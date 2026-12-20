@@ -1,6 +1,5 @@
 export { MALIGATOR_VERSION } from "./version.ts";
 
-import type { CoreInstrumentationMode } from "./compiler/core/core-optimization-report.ts";
 import type { ProgramProfileRequest } from "./native-profile.ts";
 
 export interface InternalBuildOptions {
@@ -10,7 +9,7 @@ export interface InternalBuildOptions {
 	verbose: boolean;
 	compiled: boolean;
 	dumpCore: boolean;
-	coreReport?: CoreInstrumentationMode;
+	coreReport?: "phases" | "counters" | "full";
 }
 
 export interface BuildCommand {

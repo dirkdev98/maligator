@@ -1,6 +1,5 @@
-import { primordialGlobalBindings } from "../src/compiler/shared/builtin-registry.ts";
-import { EMBED_INSTALLER } from "../src/compiler/shared/embedded-asset.ts";
-import type { EmbeddedAsset } from "../src/compiler/shared/embedded-asset.ts";
+import { EMBED_INSTALLER } from "../contracts/runtime/host-modules.ts";
+import { PRIMORDIAL_GLOBAL_BINDINGS } from "../contracts/runtime/primordial-registry.ts";
 import type { PlatformData } from "../src/platform/catalog.ts";
 
 type RawValue =
@@ -113,13 +112,15 @@ function normalizePhase(
 			if (install.installer === EMBED_INSTALLER) {
 				// The driver emits installer slots in manifest order. Both asset
 				// declarations export default, so identify each by its handle kind.
-				const asset = install.exports[assetIndex++]!.data as unknown as EmbeddedAsset;
+				const asset = install.exports[assetIndex++]!.data as {
+					readonly kind: "file" | "directory";
+				};
 				name = asset.kind === "file" ? "EmbeddedFile" : "EmbeddedDirectory";
 			}
 			return { name: `${install.installer}:${name}`, value: row.value };
 		});
 	const publicNames = new Map<string, string>();
-	for (const binding of primordialGlobalBindings) {
+	for (const binding of PRIMORDIAL_GLOBAL_BINDINGS) {
 		if (binding.intrinsic === "MAL_INTRINSIC_COUNT") continue;
 		publicNames.set(binding.intrinsic, binding.name);
 		if (binding.intrinsic.endsWith("_CONSTRUCTOR"))

@@ -82,7 +82,8 @@ typedef enum MalBuiltinError {
     MAL_BUILTIN_ERROR_COUNT,
 } MalBuiltinError;
 
-/** Exact builtin dispatch order generated from the canonical compiler registry. */
+/** Exact builtin dispatch order, generated from `DIRECT_BUILTIN_OPERATIONS` in
+ * contracts/runtime/primordial-registry.ts. */
 typedef enum MalDirectBuiltinOp {
 #define MAL_DIRECT_BUILTIN_OP(operation) operation,
 #include "generated/primordial_registry.inc"

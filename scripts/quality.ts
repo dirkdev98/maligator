@@ -19,14 +19,9 @@ const stages: Record<
 	],
 	"lint-ci": [
 		{
-			label: "check platform API generation",
+			label: "check generated outputs",
 			tool: process.execPath,
-			args: ["./scripts/generate-platform-api.ts", "--check"],
-		},
-		{
-			label: "check builtin member catalog",
-			tool: process.execPath,
-			args: ["./scripts/generate-builtin-members.ts", "--check"],
+			args: ["./scripts/generate-all.ts", "--check"],
 		},
 		{ label: "lint", tool: "oxlint", args: ["."] },
 		{ label: "check formatting", tool: "oxfmt", args: ["--check"] },

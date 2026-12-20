@@ -116,10 +116,10 @@ is a curated gate, not every native fixture or the full standards corpus; use
 `test:help`, tier `--list`/`--plan=json`, the manifests and
 [CI coverage](docs/testing.md#github-actions) for exact coverage.
 
-Captures run on CI too. The Primordial catalog workflow commits a refreshed catalog
-after a push to `main` changes the descriptor graph. Dispatch it with `force` when
-authorized to for a change only the macOS runtime installs; see
-[inventory captures](docs/testing.md#inventory-captures).
+Captures run on CI too. The Primordial catalog workflow runs on dispatch and commits a
+refreshed catalog when the descriptor graph changed. Dispatch it when authorized to
+after a change to that graph, with `force` for a change only the macOS runtime
+installs; see [inventory captures](docs/testing.md#inventory-captures).
 
 Follow [test placement](docs/testing.md#test-placement) when adding tests. Ask if the
 acceptance boundary could reasonably belong in multiple lanes. Slow unit/subprocess

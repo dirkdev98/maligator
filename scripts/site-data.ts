@@ -2,13 +2,12 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CommandProgress } from "../src/command-progress.ts";
-import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
 import {
-	HOST_MODULES,
-	SOURCE_HOST_MODULES,
-} from "../src/compiler/frontend/host-modules.ts";
-import { parseModule } from "../src/compiler/frontend/parser.ts";
+	NATIVE_NODE_MODULES,
+	SOURCE_NODE_MODULES,
+} from "../contracts/runtime/host-modules.ts";
+import { CommandProgress } from "../src/command-progress.ts";
+import { parseDefinitionModule, stripDefinitionTypes } from "../src/definition-module.ts";
 import { renderSiteTemplate } from "../website/templates/layout.ts";
 
 const TEST262_FILE = "scripts/test262.json";
@@ -508,8 +507,8 @@ interface ModuleInventory {
 /** Source built-ins declare their surface as ordinary ESM exports. */
 function sourceModuleInventory(id: string, file: string): ModuleInventory {
 	const sourcePath = path.join("src", file);
-	const { ast } = parseModule(
-		stripCompactTypes(readFileSync(sourcePath, "utf8"), sourcePath),
+	const ast = parseDefinitionModule(
+		stripDefinitionTypes(readFileSync(sourcePath, "utf8")),
 	);
 	const named: Array<string> = [];
 	let hasDefault = false;
@@ -537,10 +536,16 @@ function sourceModuleInventory(id: string, file: string): ModuleInventory {
 }
 
 function nodeCompatibilityHtml(): string {
-	const sourceModules = [...SOURCE_HOST_MODULES].map(([id, file]) =>
+	const sourceModules = [...SOURCE_NODE_MODULES].map(([id, file]) =>
 		sourceModuleInventory(id, file),
 	);
-	return [...HOST_MODULES.values(), ...sourceModules]
+	// Every native built-in also has a default export, as in Node.
+	const nativeModules = NATIVE_NODE_MODULES.map((module): ModuleInventory => ({
+		id: module.id,
+		named: module.named,
+		hasDefault: true,
+	}));
+	return [...nativeModules, ...sourceModules]
 		.sort((a, b) => a.id.localeCompare(b.id))
 		.map((module) => {
 			const rows = module.named
@@ -1064,7 +1069,7 @@ function updateCompatibility(): void {
 		html,
 		"compatibility-summary",
 		`<strong>${manifest.tests.length}</strong><span>fully passing WPT files</span>
-<strong>${HOST_MODULES.size}</strong><span>recognized Node.js modules</span>
+<strong>${NATIVE_NODE_MODULES.length}</strong><span>recognized Node.js modules</span>
 <strong>${expectations.expectations.length}</strong><span>suppressed WPT failures</span>`,
 		COMPATIBILITY_FILE,
 	);

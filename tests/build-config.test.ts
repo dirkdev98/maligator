@@ -3,8 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-	assertEvalPolicy,
-	assertRegexpPolicy,
 	BuildConfigError,
 	buildConfigCacheSuffix,
 	buildDerivationFromConfig,
@@ -15,12 +13,6 @@ import {
 } from "../src/build-config.ts";
 import type { MaligatorBuildConfig } from "../src/build-config.ts";
 import { normalizeNativeFeatures } from "../src/build-flags.ts";
-import { parseScript } from "../src/compiler/frontend/parser.ts";
-import {
-	analyzeSourceAndRunSemanticAnalysis,
-	collectDisallowedEvalUsage,
-	collectDisallowedRegexpUsage,
-} from "../src/compiler/frontend/semantic-analysis.ts";
 
 function tmpdir(): string {
 	return mkdtempSync(path.join(os.tmpdir(), "mal-cfg-"));
@@ -481,111 +473,5 @@ describe("engine.realms build plumbing", () => {
 		expect(buildConfigCacheSuffix(canonical)).toBe("");
 		expect(buildConfigCacheSuffix(realmsOff)).toMatch(/^[0-9a-f]{8}$/);
 		expect(buildConfigCacheSuffix(realmsOff)).not.toBe(buildConfigCacheSuffix(canonical));
-	});
-});
-
-/** Analyze a script and return its SemanticProgram. */
-function analyze(source: string) {
-	return analyzeSourceAndRunSemanticAnalysis(
-		source,
-		"test.js",
-		parseScript(source, { strict: true }),
-	);
-}
-
-const evalOff = resolveBuildConfig({ engine: { eval: false } });
-const evalOn = resolveBuildConfig({ engine: { eval: true } });
-const evalCompileCheck = resolveBuildConfig({ engine: { eval: "compile-check" } });
-
-describe("collectDisallowedEvalUsage (narrow static check)", () => {
-	it("flags a direct eval call", () => {
-		const usages = collectDisallowedEvalUsage(analyze(`eval("1 + 1");`));
-		expect(usages.map((u) => u.kind)).toEqual(["eval"]);
-	});
-
-	it("flags new Function and Function(...) constructions", () => {
-		const usages = collectDisallowedEvalUsage(
-			analyze(`new Function("return 1"); Function("return 2");`),
-		);
-		expect(usages.map((u) => u.kind)).toEqual(["Function", "Function"]);
-	});
-
-	it("does NOT flag aliased indirect eval (runtime gate's job)", () => {
-		expect(collectDisallowedEvalUsage(analyze(`const e = eval; e("1");`))).toEqual([]);
-	});
-
-	it("does NOT flag harmless bare references", () => {
-		const usages = collectDisallowedEvalUsage(
-			analyze(
-				`const t = typeof eval; const b = ({}) instanceof Function; Function.prototype;`,
-			),
-		);
-		expect(usages).toEqual([]);
-	});
-
-	it("does NOT flag a shadowing local eval", () => {
-		const usages = collectDisallowedEvalUsage(
-			analyzeSourceAndRunSemanticAnalysis(
-				`function eval(s){ return s; } eval("x");`,
-				"test.js",
-				parseScript(`function eval(s){ return s; } eval("x");`, { strict: false }),
-			),
-		);
-		expect(usages).toEqual([]);
-	});
-});
-
-describe("assertEvalPolicy", () => {
-	it("throws with the offending sites in compile-check mode", () => {
-		const usages = collectDisallowedEvalUsage(analyze(`eval("x");`));
-		expect(() => assertEvalPolicy(evalCompileCheck, usages)).toThrow(
-			/engine\.eval is "compile-check"/,
-		);
-	});
-
-	it("is a no-op when eval is enabled", () => {
-		const usages = collectDisallowedEvalUsage(analyze(`eval("x");`));
-		expect(() => assertEvalPolicy(evalOn, usages)).not.toThrow();
-	});
-
-	it("is a no-op when eval is runtime-disabled", () => {
-		const usages = collectDisallowedEvalUsage(analyze(`eval("x");`));
-		expect(() => assertEvalPolicy(evalOff, usages)).not.toThrow();
-	});
-});
-
-const regexpOff = resolveBuildConfig({ engine: { regexp: false } });
-const regexpOn = resolveBuildConfig({}); // default ON
-
-describe("collectDisallowedRegexpUsage + assertRegexpPolicy", () => {
-	it("flags a regex literal and new RegExp / RegExp(...) on the global", () => {
-		expect(
-			collectDisallowedRegexpUsage(analyze(`const r = /a/g;`)).map((u) => u.kind),
-		).toEqual(["literal"]);
-		expect(
-			collectDisallowedRegexpUsage(analyze(`new RegExp("a"); RegExp("b");`)).map(
-				(u) => u.kind,
-			),
-		).toEqual(["RegExp", "RegExp"]);
-	});
-
-	it("does not flag a shadowed local RegExp binding or a bare reference", () => {
-		expect(
-			collectDisallowedRegexpUsage(analyze(`function RegExp(){} RegExp();`)),
-		).toEqual([]);
-		expect(collectDisallowedRegexpUsage(analyze(`typeof RegExp;`))).toEqual([]);
-	});
-
-	it("throws when regexp is disabled and a literal is present", () => {
-		const usages = collectDisallowedRegexpUsage(analyze(`const r = /a/;`));
-		expect(() => assertRegexpPolicy(regexpOff, usages)).toThrow(
-			/engine\.regexp is false/,
-		);
-	});
-
-	it("is a no-op when regexp is enabled (the default) or nothing was flagged", () => {
-		const usages = collectDisallowedRegexpUsage(analyze(`const r = /a/;`));
-		expect(() => assertRegexpPolicy(regexpOn, usages)).not.toThrow();
-		expect(() => assertRegexpPolicy(regexpOff, [])).not.toThrow();
 	});
 });

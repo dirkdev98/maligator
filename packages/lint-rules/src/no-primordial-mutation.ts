@@ -1,8 +1,8 @@
 import { readsGlobal, staticPropertyName, stripTypeSyntax } from "./syntax.ts";
 import type { AnyNode, AstNode, Context, Rule } from "./types.ts";
 
-// The names in `primordialGlobalBindings` in `src/compiler/shared/builtin-registry.ts`,
-// copied because the plugin loads without the compiler. The rule's tests derive
+// The names in `PRIMORDIAL_GLOBAL_BINDINGS` in `contracts/runtime/primordial-registry.ts`,
+// copied so the plugin loads without the repository's contracts. The rule's tests derive
 // their cases from that list.
 const PRIMORDIAL_GLOBALS = new Set([
 	"globalThis",

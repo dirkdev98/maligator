@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { EVERY_PLATFORM_EFFECT } from "../contracts/platform/effects.ts";
 import { resolveBuildConfig } from "../src/build-config-values.ts";
 import { parseCliArgs } from "../src/cli.ts";
-import { lookupPlatformModule, validatePlatformValue } from "../src/platform/catalog.ts";
+import {
+	lookupPlatformModule,
+	PLATFORM_MODULES,
+	platformExportEffects,
+	validatePlatformValue,
+} from "../src/platform/catalog.ts";
 import {
 	executionData,
 	executionIdentity,
@@ -133,5 +139,12 @@ describe("platform execution catalog", () => {
 		expect(declarations).toContain('declare module "maligator:process"');
 		expect(declarations).toContain("export const execution: Execution;");
 		expect(declarations).toContain("https://maligator.ddv.tools/api/process#execution");
+	});
+
+	it("reports every effect for an export that declares none", () => {
+		const undeclared = PLATFORM_MODULES.flatMap((platform) => platform.exports).find(
+			(entry) => entry.contract.effects === undefined,
+		)!;
+		expect(platformExportEffects(undeclared)).toBe(EVERY_PLATFORM_EFFECT);
 	});
 });

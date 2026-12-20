@@ -1,6 +1,6 @@
 import { RuleTester } from "oxlint/plugins-dev";
 import { describe, it } from "vitest";
-import { primordialGlobalBindings } from "../../../src/compiler/shared/builtin-registry.ts";
+import { PRIMORDIAL_GLOBAL_BINDINGS } from "../../../contracts/runtime/primordial-registry.ts";
 import { noPrimordialMutation } from "../src/no-primordial-mutation.ts";
 
 RuleTester.describe = describe;
@@ -34,10 +34,10 @@ new RuleTester().run("no-primordial-mutation", noPrimordialMutation, {
 	invalid: [
 		{
 			name: "replacing any primordial global",
-			code: primordialGlobalBindings
-				.map(({ name }) => `globalThis.${name} = value;`)
-				.join("\n"),
-			errors: primordialGlobalBindings.map(({ name }) => ({
+			code: PRIMORDIAL_GLOBAL_BINDINGS.map(
+				({ name }) => `globalThis.${name} = value;`,
+			).join("\n"),
+			errors: PRIMORDIAL_GLOBAL_BINDINGS.map(({ name }) => ({
 				messageId: "locked",
 				data: { target: `globalThis.${name}`, operation: "assignment" },
 			})),

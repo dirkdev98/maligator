@@ -1,3 +1,9 @@
+import {
+	EVERY_PLATFORM_EFFECT,
+	NO_PLATFORM_EFFECTS,
+} from "../../contracts/platform/effects.ts";
+import type { PlatformEffects } from "../../contracts/platform/effects.ts";
+
 export type PlatformData =
 	| null
 	| boolean
@@ -49,6 +55,8 @@ export interface PlatformExport extends PlatformDocumentation {
 		/** The compiler replaces each literal call with what it declares. */
 		readonly declaration?: "worker-entry" | "embed";
 		readonly workerSource?: string;
+		/** Omitted means `EVERY_PLATFORM_EFFECT`; see `platformExportEffects`. */
+		readonly effects?: PlatformEffects;
 	};
 }
 
@@ -544,6 +552,7 @@ function embedExport(
 			phase: "preparation",
 			value: "callable",
 			identity: "module",
+			effects: NO_PLATFORM_EFFECTS,
 			declaration: "embed",
 		},
 	};
@@ -1019,6 +1028,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "runtime-data",
 					identity: "module",
+					effects: NO_PLATFORM_EFFECTS,
 				},
 			},
 			{
@@ -1030,6 +1040,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "runtime-data",
 					identity: "module",
+					effects: NO_PLATFORM_EFFECTS,
 				},
 			},
 		],
@@ -1094,6 +1105,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "runtime-data",
 					identity: "module",
+					effects: NO_PLATFORM_EFFECTS,
 				},
 			})),
 			{
@@ -1104,6 +1116,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "runtime-data",
 					identity: "module",
+					effects: NO_PLATFORM_EFFECTS,
 					declaration: "worker-entry",
 					workerSource: "workers/pool-worker.ts",
 				},
@@ -1269,6 +1282,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					phase: "runtime",
 					value: "runtime-data",
 					identity: "module",
+					effects: NO_PLATFORM_EFFECTS,
 				},
 			},
 		],
@@ -1616,6 +1630,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 					value: "deep-frozen-data",
 					identity: "application-context",
 					provider: "execution",
+					effects: NO_PLATFORM_EFFECTS,
 				},
 			},
 		],
@@ -1788,6 +1803,10 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 
 export function lookupPlatformModule(specifier: string): PlatformModule | undefined {
 	return PLATFORM_MODULES.find((module) => module.id === specifier);
+}
+
+export function platformExportEffects(entry: PlatformExport): PlatformEffects {
+	return entry.contract.effects ?? EVERY_PLATFORM_EFFECT;
 }
 
 /** Validate provider data against the same schema that generates the public types. */

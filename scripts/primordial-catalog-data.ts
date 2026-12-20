@@ -4,12 +4,12 @@ import type {
 	PrimordialNode,
 	PrimordialProperty,
 	PrimordialValue,
-} from "../src/compiler/shared/primordial-catalog-types.ts";
+} from "../contracts/primordials/catalog.ts";
 import { primordialInventoryContract } from "./primordial-inventory-data.ts";
 import type { PrimordialInventoryPhase } from "./primordial-inventory-data.ts";
 
 /**
- * Packs one installation phase into the compiler catalog. Generated C and program
+ * Packs one installation phase into the primordial catalog. Generated C and program
  * images embed node indices, so a refresh numbers nodes after `previous`, the
  * committed catalog: a surviving node keeps its index, a removed node leaves a null
  * row, and new nodes follow in id order. Omitting `previous` renumbers every node

@@ -8,7 +8,6 @@ import * as path from "node:path";
 import { BuildConfigError } from "./build-config-error.ts";
 import { INTL_SERVICE_FEATURES, normalizeNativeFeatures } from "./build-flags.ts";
 import type { NativeFeatureSpec, NativeHostFeatures } from "./build-flags.ts";
-import { stripCompactTypes } from "./compiler/frontend/compact-type-strip.ts";
 import type { BuildConfigTypeStripper, Leaf, ObjectSchema } from "./definition-module.ts";
 import {
 	booleanLeaf,
@@ -17,6 +16,7 @@ import {
 	stringArrayLeaf,
 	stringLeaf,
 	stringRecordLeaf,
+	stripDefinitionTypes,
 	validateDefinition,
 } from "./definition-module.ts";
 import { ffiLibrariesLeaf } from "./ffi/contract.ts";
@@ -25,10 +25,6 @@ import type { MaligatorBuildConfig } from "./public-api.d.ts";
 export type { MaligatorBuildConfig } from "./public-api.d.ts";
 export type { BuildConfigTypeStripper } from "./definition-module.ts";
 export { BuildConfigError } from "./build-config-error.ts";
-export {
-	assertEvalPolicy,
-	assertRegexpPolicy,
-} from "./compiler/frontend/build-policy.ts";
 
 /**
  * The selectable Intl services (engine.intl.features), each mapped to its Rust
@@ -123,7 +119,7 @@ const DEFAULT_CONFIG_NAME = "maligator.build.ts";
 export function loadBuildConfig(
 	configPath?: string,
 	cwd: string = process.cwd(),
-	stripTypes: BuildConfigTypeStripper = stripCompactTypes,
+	stripTypes: BuildConfigTypeStripper = stripDefinitionTypes,
 ): ResolvedBuildConfig {
 	let resolvedPath: string | undefined;
 	if (configPath !== undefined) {

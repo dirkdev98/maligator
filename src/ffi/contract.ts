@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { BuildConfigError } from "../build-config-error.ts";
-import { parseModule } from "../compiler/frontend/parser.ts";
 import type {
 	BuildConfigTypeStripper,
 	Leaf,
@@ -13,6 +12,7 @@ import {
 	expect,
 	expectKeys,
 	expectObject,
+	parseDefinitionModule,
 	validateDefinition,
 } from "../definition-module.ts";
 import type {
@@ -713,7 +713,7 @@ function validateFunctionExport(value: unknown, at: string): void {
 	let valid = false;
 	if (typeof value === "string" && C_NAME.test(value)) {
 		try {
-			parseModule(`export function ${value}() {}`);
+			parseDefinitionModule(`export function ${value}() {}`);
 			valid = true;
 		} catch {
 			valid = false;

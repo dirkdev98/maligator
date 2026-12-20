@@ -1,10 +1,11 @@
+import { stripTypeScriptTypes } from "node:module";
+import { parseModule } from "meriyah";
 import type { ESTree } from "meriyah";
 import { BuildConfigError } from "./build-config-error.ts";
 import {
 	defineBuild as defineBuildIdentity,
 	defineLibrary as defineLibraryIdentity,
 } from "./build.ts";
-import { parseModule } from "./compiler/frontend/parser.ts";
 
 /**
  * A schema node: the allowed keys at this level and, per key, either a leaf value
@@ -113,6 +114,25 @@ export function validateDefinition(
 }
 
 export type BuildConfigTypeStripper = (source: string, filePath: string) => string;
+
+/**
+ * Erase a definition module's TypeScript with Node's own stripper. Definitions are
+ * erasable TypeScript, like the rest of a Maligator project, so stripping keeps every
+ * position and needs no transform.
+ */
+export function stripDefinitionTypes(source: string): string {
+	return stripTypeScriptTypes(source, { mode: "strip" });
+}
+
+/** Parse a definition module with the early errors a module body must satisfy. */
+export function parseDefinitionModule(source: string): ESTree.Program {
+	return parseModule(source, {
+		next: true,
+		loc: true,
+		lexical: true,
+		validateRegex: true,
+	});
+}
 
 /** The kind of trusted definition module, which fixes its one importable helper. */
 export interface DefinitionKind {
@@ -265,7 +285,7 @@ export function evaluateDefinitionModule(
 	let ast: ESTree.Program;
 	try {
 		stripped = stripTypes(source, filePath);
-		ast = parseModule(stripped).ast;
+		ast = parseDefinitionModule(stripped);
 	} catch (error) {
 		throw new BuildConfigError(
 			`${label}: cannot parse ${filePath}: ${(error as Error).message}`,

@@ -367,11 +367,8 @@ describe("target-specific primordial descriptor audits", () => {
 	it("rejects captures of other sources before catalog generation can write outputs", () => {
 		fixture((directory, file) => {
 			expect(spawnSync("git", ["init", "--quiet"], { cwd: directory }).status).toBe(0);
-			mkdirSync(path.join(directory, "src/compiler/shared"), { recursive: true });
-			const catalog = path.join(
-				directory,
-				"src/compiler/shared/primordial-catalog-data.ts",
-			);
+			mkdirSync(path.join(directory, "contracts/primordials"), { recursive: true });
+			const catalog = path.join(directory, "contracts/primordials/catalog-data.ts");
 			writeFileSync(catalog, "unchanged catalog\n");
 			const before = readFileSync(file, "utf8");
 			const result = spawnSync(
