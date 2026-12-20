@@ -23,6 +23,12 @@
  */
 extern const MalRuntimeImage mal_runtime_image;
 
+/*
+ * Realms move the layouts below: they add a heap type ahead of the Array's, and the
+ * VM then keeps its primordial values and global environment in the realm instead
+ * of inline ahead of its semantic epochs.
+ */
+static_assert(!MAL_REALMS, "mal_poc.h layouts need the pack's runtime flavour, -DMAL_REALMS=0");
 static_assert(MAL_POC_NULL == MAL_VALUE_NULL, "mal_poc.h null encoding");
 static_assert(MAL_POC_UNDEFINED == MAL_VALUE_UNDEFINED, "mal_poc.h undefined encoding");
 static_assert(MAL_POC_TRUE == MAL_VALUE_TRUE, "mal_poc.h true encoding");

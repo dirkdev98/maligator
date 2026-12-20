@@ -1,6 +1,8 @@
 /**
  * The runtime pack contract generated code is written against: helper symbols,
  * operator codes, value encodings and layouts from `bench/poc/pack/src/mal_poc.h`.
+ * The layouts are the pack runtime's, built without realms, and the same on every
+ * target.
  * The pack checks each layout constant with a static assertion when it is prepared,
  * or at startup for bitfields, which C cannot assert statically, and a pack
  * declaring another ABI version is rejected before anything links.
