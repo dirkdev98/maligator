@@ -151,6 +151,19 @@ export class DestinationRequest {
 	}
 }
 
+/**
+ * A `--link linker` build found no linker: the environment lacks a tool, which the
+ * user can fix or avoid, rather than a driver failure.
+ */
+export class LinkerUnavailable extends Error {
+	constructor(reason: string) {
+		super(
+			`${reason}; build with --link standalone to write the executable without a linker`,
+		);
+		this.name = "LinkerUnavailable";
+	}
+}
+
 /** A build that a newer build of its destination overtook; see `DestinationRequest`. */
 export class Superseded extends Error {
 	constructor(output: string, latest: string | undefined) {
@@ -501,7 +514,9 @@ function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> 
 			})
 			.catch((error: unknown) => {
 				if ((error as NodeJS.ErrnoException).code === "ENOENT")
-					throw new Error(`ld.lld is not on PATH; linking for ${pack.target} needs it`);
+					throw new LinkerUnavailable(
+						`ld.lld is not on PATH; linking for ${pack.target} needs it`,
+					);
 				throw error;
 			});
 		if (result.status !== 0)
@@ -649,13 +664,21 @@ let linker: string | undefined;
 /** Finds `ld` once per process, so a watch session does not pay for `xcrun` on every build. */
 function findLinker(trace: Trace): string {
 	if (linker !== undefined) return linker;
-	const found = launch(trace, "find-linker", "/usr/bin/xcrun", [
-		"--sdk",
-		"macosx",
-		"--find",
-		"ld",
-	]);
-	if (found.status !== 0) throw new Error(`xcrun could not find ld:\n${found.stderr}`);
+	let found: ReturnType<typeof launch>;
+	try {
+		found = launch(trace, "find-linker", "/usr/bin/xcrun", [
+			"--sdk",
+			"macosx",
+			"--find",
+			"ld",
+		]);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT")
+			throw new LinkerUnavailable("/usr/bin/xcrun is missing, so ld can't be found");
+		throw error;
+	}
+	if (found.status !== 0)
+		throw new LinkerUnavailable(`xcrun could not find ld:\n${found.stderr.trim()}`);
 	linker = found.stdout.trim();
 	return linker;
 }

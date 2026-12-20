@@ -182,7 +182,7 @@ async function main(): Promise<number> {
 		{ formatDiagnostic, isCompileError },
 		pool,
 		{ isStandaloneRejection },
-		{ Superseded },
+		{ LinkerUnavailable, Superseded },
 		{ StoreFullError },
 	] = await Promise.all([
 		import("./build.ts"),
@@ -324,8 +324,13 @@ async function main(): Promise<number> {
 			process.stderr.write(`standalone output rejected the build: ${error.message}\n`);
 			return 1;
 		}
-		// A newer build of the destination took over: an outcome, not a driver failure.
-		if (error instanceof Superseded || error instanceof StoreFullError) {
+		// A newer build took over the destination, the store is full or no linker is
+		// installed: outcomes the user acts on, not driver failures with a stack trace.
+		if (
+			error instanceof Superseded ||
+			error instanceof StoreFullError ||
+			error instanceof LinkerUnavailable
+		) {
 			process.stderr.write(`${error.message}\n`);
 			return 1;
 		}

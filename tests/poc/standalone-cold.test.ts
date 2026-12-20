@@ -207,4 +207,9 @@ describe.skipIf(!buildsNative)(`cold standalone ${hostTarget} builds`, () => {
 		}).toEqual({ status: 1, published: false, started: LINKER_LOOKUP.programs });
 		expect(linkerBuild.stderr).toMatch(LINKER_LOOKUP.failure);
 	});
+
+	it("reports the missing linker with the standalone alternative instead of a stack trace", () => {
+		expect(linkerBuild.stderr).toContain("build with --link standalone");
+		expect(linkerBuild.stderr).not.toMatch(/^\s+at /m);
+	});
 });
