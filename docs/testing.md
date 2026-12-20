@@ -688,6 +688,34 @@ be added silently. Test262 manifests reject empty or unknown selections. WPT
 expectations and the committed fixture tree are validated against the complete
 curated manifest before partial selections are applied.
 
+## Clean bootstrap
+
+`npm run bootstrap:check` checks that a clean checkout builds the native seed from
+source alone. It exports `HEAD`, or the staged tree with `-- --index`, into a
+temporary directory and works there with an isolated home, empty Maligator, npm and
+Cargo caches, no network, and writes confined to that directory. It needs a Darwin
+arm64 builder, the pinned Node version, the pinned Rust toolchain and the crate
+archives in the local Cargo registry.
+
+Inside the export, the check:
+
+- deletes and regenerates the generated sources twice and requires identical bytes
+- type-checks consumers of the package entry, every public platform module and
+  every internal host module, generated from the platform catalog
+- prepares the runtime pack from cold caches, then compiles, links and runs a C
+  smoke program through its allocation and exception paths
+- prepares the pack again on the unchanged tree and requires zero rebuilt objects
+- records every module Node loads and fails on a file outside the export and its
+  dependencies, on the package resolving itself, on compiler sources other than the
+  pack ABI, or on a source the old compiler's removal deleted
+- requires an unsupported compilation to fail with `MAL_COMPILER_UNAVAILABLE` and
+  leave its destination untouched
+
+The seed build, from regeneration through the smoke runs, has a 35-second budget.
+The command prints the path of its report, `.cache/bootstrap-check/<uuid>/report.json`,
+with each command's wall and CPU time and the cold pack's build timeline.
+`imports.jsonl` beside it lists every module resolution with its parent.
+
 ## Supervisor integration
 
 `npm run selfhost:cli` builds and exercises the packaged compiler outside the

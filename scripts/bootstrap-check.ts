@@ -37,6 +37,13 @@ interface CommandResult {
 
 interface PackReport {
 	prepared: PreparedPack;
+	/** Each runtime build phase with the time it ended, from the start of preparation. */
+	buildPhases: Array<{
+		phase: string;
+		endMs: number;
+		durationMs: number;
+		units?: number;
+	}>;
 	cObjectsBuilt: number;
 	cCompile: Pick<CommandResult, "wallMs" | "userCpuMs" | "systemCpuMs" | "peakRssBytes">;
 	rustBuilds: number;
@@ -155,18 +162,43 @@ function requireSuccess(result: CommandResult, phase: string): void {
 		);
 }
 
-function fallbackGeneratedPaths(directory: string): Array<string> {
-	const declarations = readdirSync(path.join(directory, "src"))
-		.filter((name) => name.endsWith(".d.ts"))
-		.filter((name) =>
-			readFileSync(path.join(directory, "src", name), "utf8").startsWith("// Generated"),
-		)
-		.map((name) => `src/${name}`);
-	return [
-		"runtime/src/generated/bytecode_operations.inc",
-		"runtime/src/generated/known_builtin_errors.inc",
-		...declarations,
-	];
+/**
+ * Writes standalone consumers of the declarations in this tree. Both import the
+ * package by name, as an installed consumer does, and read every value export the
+ * platform catalog promises: the public one through the published module sets only,
+ * the internal one with the host module sets runtime libraries compile against.
+ */
+async function writeDeclarationConsumers(directory: string): Promise<void> {
+	const { PLATFORM_MODULES } = await import("../src/platform/catalog.ts");
+	mkdirSync(path.join(directory, "node_modules"), { recursive: true });
+	symlinkSync(root, path.join(directory, "node_modules", "maligator"), "dir");
+	writeFileSync(path.join(directory, "package.json"), '{ "type": "module" }\n');
+	const consumer = (internal: boolean) => {
+		const modules = PLATFORM_MODULES.filter(
+			(entry) => (entry.internal === true) === internal,
+		);
+		return [
+			...(internal
+				? modules.map(
+						(entry) =>
+							`/// <reference path=${JSON.stringify(path.join(root, "src", entry.declarationFile))} />`,
+					)
+				: []),
+			'import { defineBuild } from "maligator";',
+			...modules.map(
+				(entry, index) => `import * as module${index} from ${JSON.stringify(entry.id)};`,
+			),
+			"export const config = defineBuild({ engine: { eval: false } });",
+			"export const values = [",
+			...modules.flatMap((entry, index) =>
+				entry.exports.map((value) => `\tmodule${index}.${value.name},`),
+			),
+			"];",
+			"",
+		].join("\n");
+	};
+	writeFileSync(path.join(directory, "public.mts"), consumer(false));
+	writeFileSync(path.join(directory, "internal.mts"), consumer(true));
 }
 
 function snapshot(root: string, files: ReadonlyArray<string>): Record<string, string> {
@@ -179,12 +211,20 @@ function snapshot(root: string, files: ReadonlyArray<string>): Record<string, st
 
 async function prepareSeed(output: string): Promise<void> {
 	const { preparePack } = await import("../bench/poc/pack/prepare.ts");
+	const started = performance.now();
+	const buildPhases: PackReport["buildPhases"] = [];
 	let cObjectsBuilt = 0;
 	let rustBuilds = 0;
 	const cCompile = { wallMs: 0, userCpuMs: 0, systemCpuMs: 0, peakRssBytes: 0 };
 	const prepared = preparePack({
 		store: output,
 		onBuildPhase(event) {
+			buildPhases.push({
+				phase: event.phase,
+				endMs: Math.round(performance.now() - started),
+				durationMs: Math.round(event.durationMs),
+				...(event.units === undefined ? {} : { units: event.units }),
+			});
 			if (event.phase === "runtime C object compile") {
 				cObjectsBuilt += event.units ?? 0;
 				cCompile.wallMs += event.durationMs;
@@ -202,6 +242,7 @@ async function prepareSeed(output: string): Promise<void> {
 	});
 	const result: PackReport = {
 		prepared,
+		buildPhases,
 		cObjectsBuilt,
 		cCompile,
 		rustBuilds,
@@ -261,8 +302,20 @@ function bootstrap(): void {
 			NODE_OPTIONS: `--import=${pathToFileURL(path.join(exportRoot, "scripts/bootstrap-import-audit.ts")).href}`,
 			MAL_BOOTSTRAP_IMPORT_LOG: importLog,
 		});
-		// Apple's archive strip creates an intermediate in /tmp independently of TMPDIR.
-		const sandbox = `(version 1) (allow default) (deny network*) (deny file-write*) (allow file-write* (subpath ${JSON.stringify(scratch)}) (literal "/dev/null") (regex #"^/private/tmp/strip[.]"))`;
+		// Apple's strip creates its intermediate in /tmp independently of TMPDIR. The
+		// /usr/bin tool shims cache their lookups in the per-user temporary directory,
+		// replacing the cache through a sibling file. The isolated home misses that
+		// cache, and while it is read-only every compiler call repeats the lookup.
+		const xcrunCache = path.join(
+			realpathSync(
+				execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], {
+					encoding: "utf8",
+				}).trim(),
+			),
+			"xcrun_db",
+		);
+		const xcrunCachePattern = `^${xcrunCache.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(-[A-Za-z0-9]+)?$`;
+		const sandbox = `(version 1) (allow default) (deny network*) (deny file-write*) (allow file-write* (subpath ${JSON.stringify(scratch)}) (literal "/dev/null") (regex #"^/private/tmp/strip[.]") (regex #"${xcrunCachePattern}"))`;
 		const run = (
 			phase: string,
 			tool: string,
@@ -282,52 +335,30 @@ function bootstrap(): void {
 		) as {
 			scripts: Record<string, string>;
 		};
-		const generatorScript = "scripts/generate-all.ts";
-		const command =
-			manifest.scripts["generate:all"] ??
-			(existsSync(path.join(exportRoot, generatorScript))
-				? `node ./${generatorScript}`
-				: undefined);
-		report.regenerationCommand = command ?? "existing bytecode and platform generators";
+		const command = manifest.scripts["generate:all"];
+		report.regenerationCommand = command;
 		let regenerated = false;
 		check("regeneration", () => {
 			if (command === undefined)
-				failures.push(
-					"Regenerate-all is absent from the source export; trying the existing generators",
-				);
-			const generator =
-				command ??
-				["generate:bytecode-operations", "generate:platform-api"]
-					.map((name) => manifest.scripts[name])
-					.join(" && ");
-			const generated =
-				command === undefined
-					? fallbackGeneratedPaths(exportRoot)
-					: (() => {
-							const list = run("generatorOutputs", "/bin/sh", [
-								"-ec",
-								`${command} --list`,
-							]);
-							requireSuccess(list, "list generator outputs");
-							const files = list.stdout
-								.trim()
-								.split("\n")
-								.map((file) => path.relative(exportRoot, path.resolve(exportRoot, file)));
-							if (
-								files.some(
-									(file) =>
-										file === "" || file === ".." || file.startsWith(`..${path.sep}`),
-								)
-							)
-								throw new Error("Generator listed an output outside the source export");
-							return files;
-						})();
+				throw new Error("package.json has no generate:all script");
+			const list = run("generatorOutputs", "/bin/sh", ["-ec", `${command} --list`]);
+			requireSuccess(list, "list generator outputs");
+			const generated = list.stdout
+				.trim()
+				.split("\n")
+				.map((file) => path.relative(exportRoot, path.resolve(exportRoot, file)));
+			if (
+				generated.some(
+					(file) => file === "" || file === ".." || file.startsWith(`..${path.sep}`),
+				)
+			)
+				throw new Error("Generator listed an output outside the source export");
 			const regenerate = (phase: string) => {
 				for (const file of generated) {
 					// The native entry generator can add an include to a handwritten C input.
 					if (!file.endsWith(".c")) rmSync(path.join(exportRoot, file), { force: true });
 				}
-				requireSuccess(run(phase, "/bin/sh", ["-ec", generator]), phase);
+				requireSuccess(run(phase, "/bin/sh", ["-ec", command]), phase);
 				return snapshot(exportRoot, generated);
 			};
 			const first = regenerate("regenerateCold");
@@ -350,43 +381,28 @@ function bootstrap(): void {
 		}
 		report.runtimeInput = regenerated ? "regenerated" : "committed";
 		check("declarations", () => {
-			const file = path.join(exportRoot, "bootstrap-declarations.mts");
-			const declarations = readdirSync(path.join(exportRoot, "src")).filter((name) =>
-				name.endsWith("-api.d.ts"),
-			);
-			const imports = declarations.map((name) => `import "./src/${name}";`);
-			const modules = declarations.flatMap((name) =>
-				[
-					...readFileSync(path.join(exportRoot, "src", name), "utf8").matchAll(
-						/^declare module "([^"]+)"/gm,
-					),
-				].map((match) => match[1]!),
-			);
-			writeFileSync(
-				file,
-				[
-					...imports,
-					'import type { MaligatorBuildConfig } from "./src/public-api.d.ts";',
-					"export const config: MaligatorBuildConfig = { engine: { eval: false } };",
-					...modules.map(
-						(name, index) =>
-							`export type Module${index} = typeof import(${JSON.stringify(name)});`,
-					),
-					"",
-				].join("\n"),
-			);
+			const consumers = path.join(scratch, "consumers");
 			requireSuccess(
-				run("declarations", node, [
-					"node_modules/typescript/bin/tsc",
-					"--ignoreConfig",
-					"--noEmit",
-					"--strict",
-					"--module",
-					"nodenext",
-					file,
+				run("declarationConsumers", node, [
+					bootstrapScript,
+					"--declaration-consumers",
+					consumers,
 				]),
-				"standalone declaration consumer",
+				"declaration consumers",
 			);
+			for (const consumer of ["public", "internal"])
+				requireSuccess(
+					run(`declarations-${consumer}`, node, [
+						"node_modules/typescript/bin/tsc",
+						"--ignoreConfig",
+						"--noEmit",
+						"--strict",
+						"--module",
+						"nodenext",
+						path.join(consumers, `${consumer}.mts`),
+					]),
+					`standalone ${consumer} declaration consumer`,
+				);
 		});
 
 		const packStore = path.join(scratch, "packs");
@@ -399,6 +415,7 @@ function bootstrap(): void {
 			const cold = prepare("runtimeCold");
 			const { pack, includeDirectory } = cold.prepared;
 			report.coldPack = {
+				buildPhases: cold.buildPhases,
 				cObjectsBuilt: cold.cObjectsBuilt,
 				cCompile: cold.cCompile,
 				rustBuilds: cold.rustBuilds,
@@ -534,6 +551,31 @@ function bootstrap(): void {
 				status: missing.status,
 			};
 		});
+		check("legacy imports", () => {
+			// The new compiler reuses some removed paths; the audit bans that directory itself.
+			const removed = new Set(
+				git([
+					"diff",
+					"--name-only",
+					"--diff-filter=D",
+					`${removalCommit}^`,
+					removalCommit,
+				])
+					.split("\n")
+					.filter((file) => !file.startsWith("src/compiler/")),
+			);
+			const legacy = new Set(
+				readFileSync(importLog, "utf8")
+					.trim()
+					.split("\n")
+					.map((line) => (JSON.parse(line) as [string | null, string])[1])
+					.filter((file) => removed.has(file)),
+			);
+			if (legacy.size > 0)
+				throw new Error(
+					`Bootstrap imported files the compiler removal deleted: ${[...legacy].join(", ")}`,
+				);
+		});
 		if (existsSync(importLog))
 			copyFileSync(importLog, path.join(evidence, "imports.jsonl"));
 		const seedPhases = [
@@ -572,5 +614,7 @@ function bootstrap(): void {
 if (import.meta.main) {
 	const [mode, output] = process.argv.slice(2);
 	if (mode === "--prepare-pack" && output !== undefined) await prepareSeed(output);
+	else if (mode === "--declaration-consumers" && output !== undefined)
+		await writeDeclarationConsumers(output);
 	else bootstrap();
 }
