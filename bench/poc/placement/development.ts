@@ -23,6 +23,11 @@ export interface CompiledProgram {
 	readonly archives: ReadonlyArray<string>;
 	/** Family symbols in their canonical text order. */
 	readonly order: ReadonlyArray<string>;
+	/**
+	 * The program's generated link objects besides its archives, such as its
+	 * installer table; without the table the pack's default one runs instead.
+	 */
+	readonly objects: ReadonlyArray<string>;
 }
 
 /** Compiles `entry` with a production build into `store`; returns its link inputs. */
@@ -55,10 +60,14 @@ export function compile(
 			`compiling ${entry} linked nothing: ${JSON.stringify(trace.counters)}`,
 		);
 	const segments = path.join(path.resolve(store), "segments") + path.sep;
+	const blobs = path.join(path.resolve(store), "blobs") + path.sep;
 	const orderFile = argv[argv.indexOf("-order_file") + 1]!;
 	return {
 		archives: argv.filter((argument) => argument.startsWith(segments)),
 		order: readFileSync(orderFile, "utf8").trim().split("\n"),
+		objects: argv.filter(
+			(argument) => argument.startsWith(blobs) && argument !== orderFile,
+		),
 	};
 }
 
@@ -121,6 +130,7 @@ export function developmentLink(
 				"-order_file",
 				orderFile,
 				...program.archives,
+				...program.objects,
 				...objects,
 				...pack.linkInputs,
 				...pack.linkArgs,
