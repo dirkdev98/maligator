@@ -6,6 +6,7 @@
 #include "builtin_iterator.h"
 #include "gc.h"
 #include "heap_string.h"
+#include "node_module.h"
 #include "node_path.h"
 #include "object_ops.h"
 #include "utf16.h"
@@ -52,23 +53,15 @@ static bool array_keys_stay_compact(MalVm *vm) {
 }
 
 static bool path_predicate_stays_compact(MalVm *vm) {
-    MalValue predicate = mal_value_new_undefined();
-    MalValue join = mal_value_new_undefined();
-    MalValue resolve = mal_value_new_undefined();
-    for (i32 i = 0; i < vm->runtime_image->host_install_count; i++) {
-        const MalHostInstall *install = &vm->runtime_image->host_installs[i];
-        if (install->installer != mal_host_install_node_path) continue;
-        install->installer(vm, install->slots, install->slot_count, nullptr);
-        for (i32 j = 0; j < install->slot_count; j++) {
-            if (strcmp(install->slots[j].name, "isAbsolute") == 0) {
-                predicate = vm->globals[install->slots[j].slot];
-            } else if (strcmp(install->slots[j].name, "join") == 0) {
-                join = vm->globals[install->slots[j].slot];
-            } else if (strcmp(install->slots[j].name, "resolve") == 0) {
-                resolve = vm->globals[install->slots[j].slot];
-            }
-        }
-    }
+    // The module cache keeps node:path and its methods alive across the calls below.
+    mal_host_install_node_path(vm, nullptr, 0, nullptr);
+    MalValue path = mal_node_module_get_cached(vm, "node:path");
+    MalValue predicate;
+    MalValue join;
+    MalValue resolve;
+    CHECK(mal_vm_get_property(vm, path, mal_intrinsic_string_key(vm, "isAbsolute"), &predicate));
+    CHECK(mal_vm_get_property(vm, path, mal_intrinsic_string_key(vm, "join"), &join));
+    CHECK(mal_vm_get_property(vm, path, mal_intrinsic_string_key(vm, "resolve"), &resolve));
     CHECK(mal_value_is_callable(predicate) && mal_value_is_callable(join) && mal_value_is_callable(resolve));
     u8 bytes[4096];
     memset(bytes, 'x', sizeof(bytes));
