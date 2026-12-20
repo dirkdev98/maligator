@@ -67,7 +67,7 @@ const RUNTIME_TYPES: Readonly<Record<RuntimeName, number>> = {
 	literalDefine: Type.undefined,
 	literalProto: Type.undefined,
 	assignPrivateMethod: Type.undefined,
-	hostRead: Type.object,
+	hostRead: ANY,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

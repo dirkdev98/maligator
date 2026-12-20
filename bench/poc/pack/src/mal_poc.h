@@ -5,7 +5,7 @@
 
 /*
  * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
- * v17: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
+ * v18: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
  * variadic, since Darwin arm64 passes variadic arguments on the stack where the
  * other targets use registers. MalValue is the runtime's NaN-boxed word
  * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
@@ -318,6 +318,21 @@ typedef enum MalPocUnaryOp {
 typedef enum MalPocHostSlot {
     MAL_POC_HOST_READ_FILE_SYNC,
     MAL_POC_HOST_CREATE_HASH,
+    MAL_POC_HOST_PROCESS_DEFAULT,
+    MAL_POC_HOST_PROCESS_ARGV,
+    MAL_POC_HOST_PROCESS_CWD,
+    MAL_POC_HOST_PROCESS_ENV,
+    MAL_POC_HOST_PROCESS_EXIT,
+    MAL_POC_HOST_PROCESS_NEXT_TICK,
+    MAL_POC_HOST_PROCESS_PID,
+    MAL_POC_HOST_PROCESS_PLATFORM,
+    MAL_POC_HOST_PROCESS_ARCH,
+    MAL_POC_HOST_PROCESS_VERSION,
+    MAL_POC_HOST_PROCESS_VERSIONS,
+    MAL_POC_HOST_PROCESS_EXEC_PATH,
+    MAL_POC_HOST_PROCESS_STDIN,
+    MAL_POC_HOST_PROCESS_STDOUT,
+    MAL_POC_HOST_PROCESS_STDERR,
     MAL_POC_HOST_SLOT_COUNT,
 } MalPocHostSlot;
 
@@ -388,7 +403,7 @@ MalValue mal_app_main(MalVm *vm);
 /* What the pack starts the VM with; `mal_poc_launch` may change it first. */
 typedef struct MalPocLaunch {
     /*
-     * The process arguments: `process.argv` is argv[0], the script placeholder, then
+     * The process arguments: `process.argv` is argv[0], the entry script, then
      * argv[1] up to argv[argc - 1].
      */
     int argc;
@@ -402,6 +417,8 @@ typedef struct MalPocLaunch {
      */
     MalPocDefinition *const *definitions;
     int32_t definition_count;
+    /* A loaded entry's row, since its entry stub is shared with the other loaded families. */
+    const MalPocDefinition *entry_definition;
     /*
      * What every row's file is relative to, so a stack trace names files the way
      * Node does: the file URL of the package root with a trailing slash. The pack

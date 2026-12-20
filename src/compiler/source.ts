@@ -1061,14 +1061,20 @@ export function analyzeModule(
 	}
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
-		const specifier = String(statement.source.value);
+		const requested = String(statement.source.value);
+		const specifier = requested === "process" ? "node:process" : requested;
 		if (HOST_IMPORTS.some((entry) => entry.specifier === specifier)) {
 			if ((statement.attributes?.length ?? 0) > 0) {
 				reject(statement, "unsupported import attributes");
 				return;
 			}
 			for (const clause of statement.specifiers) {
-				const name = clause.type === "ImportSpecifier" ? exportName(clause.imported) : "";
+				const name =
+					clause.type === "ImportDefaultSpecifier"
+						? "default"
+						: clause.type === "ImportSpecifier"
+							? exportName(clause.imported)
+							: "";
 				const slot = HOST_IMPORTS.findIndex(
 					(entry) => entry.specifier === specifier && entry.imported === name,
 				);

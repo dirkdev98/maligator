@@ -15,6 +15,7 @@
 #include "array_object.h"
 #include "builtin_iterator.h"
 #include "gc.h"
+#include "hex.h"
 #include "intrinsics.h"
 #include "utf8.h"
 #include "value_ops.h"
@@ -271,6 +272,29 @@ static char *mal_poc_file_name(const char *root, const MalPocDefinition *row) {
     return name;
 }
 
+static char *mal_poc_entry_path(const char *url) {
+    static const char prefix[] = "file://";
+    if (strncmp(url, prefix, sizeof prefix - 1) != 0 || url[sizeof prefix - 1] != '/') return nullptr;
+    const char *path = url + sizeof prefix - 1;
+    char *result = malloc(strlen(path) + 1);
+    if (result == nullptr) abort();
+    char *out = result;
+    while (*path != '\0') {
+        if (*path == '%' && path[1] != '\0' && path[2] != '\0') {
+            i32 hi = mal_hex_decode_digit((byte) path[1]);
+            i32 lo = mal_hex_decode_digit((byte) path[2]);
+            if (hi >= 0 && lo >= 0 && (hi != 0 || lo != 0)) {
+                *out++ = (char) (hi * 16 + lo);
+                path += 3;
+                continue;
+            }
+        }
+        *out++ = *path++;
+    }
+    *out = '\0';
+    return result;
+}
+
 /*
  * A linked row's table follows its function's code. A launch row has no code of its
  * own to follow, so its table follows the row.
@@ -341,6 +365,7 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     i32 string = base;
     i32 file_count = 0;
     i32 position = 0;
+    const char *entry_path = mal_runtime_image.entry_path;
     for (i32 index = 1; index <= count; index++) {
         MalPocDefinition *row = definition_rows[index];
         row->function = index;
@@ -350,6 +375,9 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
             mal_poc_name_string(&strings[name], row);
         }
         char *file = mal_poc_file_name(launch->source_root, row);
+        if (row == launch->entry_definition || row->entry == (void *) mal_app_main) {
+            entry_path = mal_poc_entry_path(file);
+        }
         i32 file_index = 0;
         while (file_index < file_count && strcmp(files[file_index], file) != 0) file_index++;
         if (file_index == file_count) files[file_count++] = file;
@@ -391,6 +419,7 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     image_with_definitions = mal_runtime_image;
     if (mal_runtime_image.global_count != 0) abort();
     image_with_definitions.global_count = MAL_POC_HOST_SLOT_COUNT;
+    image_with_definitions.entry_path = entry_path;
     image_with_definitions.functions = functions;
     image_with_definitions.function_count = count + 1;
     image_with_definitions.string_constants = strings;

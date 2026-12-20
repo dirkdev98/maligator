@@ -14,9 +14,32 @@ export const MODULE_BODY = "<module>";
 export const MODULE_INSTANTIATE = "<instantiate>";
 
 /** Fixed native imports exposed by the pack, with one isolate slot per binding. */
+const PROCESS_EXPORTS = [
+	"default",
+	"argv",
+	"cwd",
+	"env",
+	"exit",
+	"nextTick",
+	"pid",
+	"platform",
+	"arch",
+	"version",
+	"versions",
+	"execPath",
+	"stdin",
+	"stdout",
+	"stderr",
+] as const;
+
 export const HOST_IMPORTS = [
 	{ specifier: "node:fs", imported: "readFileSync", installer: "node_fs_reader" },
 	{ specifier: "node:crypto", imported: "createHash", installer: "node_crypto_digests" },
+	...PROCESS_EXPORTS.map((imported) => ({
+		specifier: "node:process",
+		imported,
+		installer: "process",
+	})),
 ] as const;
 
 export function hostImportKey(specifier: string, imported: string): string {

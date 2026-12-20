@@ -1143,6 +1143,7 @@ void mal_poc_launch(MalPocLaunch *launch) {
         image.rows[index]->entry = (void *) (MalPocEntry) closure_entry;
     launch->definitions = image.rows;
     launch->definition_count = (int32_t) image.count;
+    launch->entry_definition = &entry->definition->row;
     launch->source_root = image.source_root;
     // The image path is the runner's argument; the program's own start after it.
     launch->argv[1] = launch->argv[0];

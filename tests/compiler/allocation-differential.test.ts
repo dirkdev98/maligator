@@ -33,13 +33,13 @@ afterAll(() => {
 	for (const directory of scratch) rmSync(directory, { recursive: true, force: true });
 });
 
-function workspace(source: string | Record<string, string>) {
+function workspace(source: string | Record<string, string>, entryName = "main.js") {
 	const root = mkdtempSync(path.join(tmpdir(), "mal-allocation-"));
 	scratch.push(root);
 	mkdirSync(path.join(root, "source"));
-	const entry = path.join(root, "source", "main.js");
+	const entry = path.join(root, "source", entryName);
 	writeFileSync(path.join(root, "source", "package.json"), '{ "type": "module" }\n');
-	const files = typeof source === "string" ? { "main.js": source } : source;
+	const files = typeof source === "string" ? { [entryName]: source } : source;
 	for (const [name, text] of Object.entries(files)) {
 		const file = path.join(root, "source", name);
 		mkdirSync(path.dirname(file), { recursive: true });
@@ -78,8 +78,8 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 	}, 30 * 60_000);
 
 	/** Builds the three products from one store, so the modes must not share families. */
-	function buildAll(source: string | Record<string, string>) {
-		const space = workspace(source);
+	function buildAll(source: string | Record<string, string>, entry?: string) {
+		const space = workspace(source, entry);
 		return {
 			space,
 			allocated: build(space, path.join(space.root, "allocated"), ["--pack", pack]),
@@ -303,6 +303,45 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 			await watcher.quit();
 		}
 	}, 120_000);
+
+	test("bare and node:process default imports preserve the original process object", () => {
+		agreeWithNode(
+			`
+import bare from "process";
+import prefixed from "node:process";
+const installed = globalThis.process;
+globalThis.process = {};
+console.log(bare === prefixed, prefixed === installed);
+`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a named process import reads the installed export even after mutation", () => {
+		agreeWithNode(
+			`
+import process, { cwd, argv } from "node:process";
+process.cwd = () => "changed";
+console.log(cwd() === process.cwd(), argv === process.argv);
+`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("process.argv reports the decoded path of the original script", () => {
+		const { space, allocated, spillOnly, image } = buildAll(
+			'import { argv } from "node:process"; console.log(argv[1]);',
+			"entry % #.mjs",
+		);
+		const expected = run(process.execPath, [space.entry]);
+		expect([run(allocated, []), run(spillOnly, []), run(runner, [image])]).toEqual([
+			expected,
+			expected,
+			expected,
+		]);
+	});
 
 	test("values reaching catch and finally handlers through exception edges agree", () => {
 		agreeWithNode(EXCEPTIONS);

@@ -47,12 +47,22 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 			"clearImmediate",
 		],
 	},
-	{ name: "process", globals: ["process"] },
-	...HOST_IMPORTS.map(({ specifier, imported, installer }) => ({
-		name: installer,
-		globals: [hostImportKey(specifier, imported)],
-		importOnly: true,
-	})),
+	{
+		name: "process",
+		globals: [
+			"process",
+			...HOST_IMPORTS.filter((entry) => entry.installer === "process").map(
+				({ specifier, imported }) => hostImportKey(specifier, imported),
+			),
+		],
+	},
+	...HOST_IMPORTS.filter((entry) => entry.installer !== "process").map(
+		({ specifier, imported, installer }) => ({
+			name: installer,
+			globals: [hostImportKey(specifier, imported)],
+			importOnly: true,
+		}),
+	),
 ];
 
 /**
