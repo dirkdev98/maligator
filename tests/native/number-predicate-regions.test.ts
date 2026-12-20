@@ -28,26 +28,6 @@ describe("Number predicates across retained numeric storage", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const named = new Map(
-				pair.programImage.native.functions.map((fn) => [
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					),
-					fn,
-				]),
-			);
-			for (const name of ["finite", "integer", "safe", "nan", "dynamic"])
-				expect(
-					named
-						.get(name)
-						?.storage?.numericLoopRegions.some((plan) => plan.kind === "fixed-numeric"),
-					name,
-				).toBe(primordials === "locked");
-			for (const name of ["recordFinite", "recordInteger", "recordSafe", "recordNan"])
-				expect(
-					(named.get(name)?.storage?.numberRecordRegions.length ?? 0) > 0,
-					name,
-				).toBe(primordials === "locked");
 			for (const mode of [
 				"typed-finite",
 				"typed-integer",

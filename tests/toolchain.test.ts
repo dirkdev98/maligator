@@ -26,13 +26,6 @@ import { normalizeNativeFeatures, selectNativeBuildPlan } from "../src/build-fla
 import type { NativeFeatureInput } from "../src/build-flags.ts";
 import { cargoCacheDirectory } from "../src/cache-root.ts";
 import {
-	buildDevelopmentRunner,
-	buildLocalBinary,
-	buildSharedDevelopmentRunner,
-	prepareGeneratedSources,
-} from "../src/local-build.ts";
-import type { GeneratedObjectMeasurement } from "../src/local-build.ts";
-import {
 	nativeBuildEnvironmentFingerprint,
 	nativeToolchainOptions,
 	resolveNativeBuildContext,
@@ -42,7 +35,6 @@ import { nativeBuildJobs, runNativeCommands } from "../src/native-command.ts";
 import { RUNTIME_PROFILE_FILE } from "../src/native-profile.ts";
 import type { ProgramProfileRequest } from "../src/native-profile.ts";
 import {
-	compilerNativeOverlayEnabled,
 	ensureNativeArtifacts,
 	generatedHeaderDependencyHash,
 	runtimeArtifactKey,
@@ -56,7 +48,6 @@ import {
 import { runToStdout } from "../src/test-harness.ts";
 import { pinnedZigDownload, PINNED_ZIG_VERSION } from "../src/toolchain-fetch.ts";
 import {
-	clangMajorVersion,
 	formatToolchainReport,
 	inspectToolchain,
 	requireToolchain,
@@ -71,15 +62,6 @@ interface FakeToolchain {
 	logPath: string;
 	env: NodeJS.ProcessEnv;
 }
-
-describe("native compiler overlay policy", () => {
-	it("keeps sanitizer and profiling builds on the compiler wire", () => {
-		expect(compilerNativeOverlayEnabled(false, {})).toBe(true);
-		expect(compilerNativeOverlayEnabled(true, {})).toBe(false);
-		expect(compilerNativeOverlayEnabled(false, { MAL_UBSAN: "1" })).toBe(false);
-		expect(compilerNativeOverlayEnabled(false, { MAL_ASAN: "1" })).toBe(false);
-	});
-});
 
 const temporaryRoots: Array<string> = [];
 
@@ -351,88 +333,6 @@ function compileInvocationCount(logPath: string): number {
 		.filter((line) => line.includes(" -c ")).length;
 }
 
-it("restores an unchanged shared development runner without invoking native tools", () => {
-	const fake = createFakeToolchain();
-	const runtimeDirectory = createMinimalRuntime(fake);
-	writeFileSync(
-		path.join(runtimeDirectory, "dev_main.c"),
-		"int main(void) { return 0; }\n",
-	);
-	mkdirSync(path.join(runtimeDirectory, "src/ffi"));
-	writeFileSync(
-		path.join(runtimeDirectory, "src/ffi/mal_ffi_shim_loader.c"),
-		"int load_shims(void) { return 0; }\n",
-	);
-	const toolchain = requireToolchain({
-		rootDir: fake.root,
-		rustDir: fake.rustDir,
-		env: fake.env,
-		platform: "linux",
-	});
-	const onCommand = vi.fn();
-	const context = resolveNativeBuildContext({
-		runtimeDirectory,
-		cacheDirectory: path.join(fake.root, "cache"),
-		environment: fake.env,
-		features: { evalEnabled: false },
-		toolchain,
-		onCommand,
-	});
-	const runner = buildSharedDevelopmentRunner(context, false);
-	expect(existsSync(runner)).toBe(true);
-
-	onCommand.mockClear();
-	rmSync(runner);
-	expect(buildSharedDevelopmentRunner(context, false)).toBe(runner);
-	expect(existsSync(runner)).toBe(true);
-	expect(onCommand).not.toHaveBeenCalled();
-});
-
-it("reuses program links within a batch and development runners across batches", () => {
-	const fake = createFakeToolchain();
-	const runtimeDirectory = createMinimalRuntime(fake);
-	writeFileSync(
-		path.join(runtimeDirectory, "dev_main.c"),
-		"int main(void) { return 0; }\n",
-	);
-	const scratch = path.join(fake.root, "batch");
-	const context = resolveNativeBuildContext({
-		runtimeDirectory,
-		cacheDirectory: path.join(fake.root, "cache"),
-		environment: { ...fake.env, MALIGATOR_LINK_SCRATCH_DIR: scratch },
-		features: { evalEnabled: false },
-		toolchain: requireToolchain({
-			rootDir: fake.root,
-			rustDir: fake.rustDir,
-			env: fake.env,
-			platform: "linux",
-		}),
-	});
-	const link = () =>
-		buildLocalBinary({
-			context,
-			outDir: scratch,
-			name: "program",
-			cSource: "int value;",
-			verbose: false,
-		});
-	expect(link().measurements.linkCache).toBe("miss");
-	expect(link().measurements.linkCache).toBe("hit");
-	const firstRunner = buildDevelopmentRunner(context, false);
-	expect(existsSync(firstRunner.binaryPath)).toBe(true);
-
-	rmSync(scratch, { recursive: true });
-	expect(existsSync(firstRunner.binaryPath)).toBe(false);
-	const next = link();
-	expect(next.measurements.linkCache).toBe("miss");
-	expect(new Set(next.measurements.objects.map((object) => object.cache))).toEqual(
-		new Set(["hit"]),
-	);
-	const nextRunner = buildDevelopmentRunner(context, false);
-	expect(nextRunner.measurements.linkCache).toBe("hit");
-	expect(existsSync(nextRunner.binaryPath)).toBe(true);
-});
-
 function productionOptions(fake: FakeToolchain) {
 	return {
 		rootDir: fake.root,
@@ -479,8 +379,8 @@ describe("pinned Zig and production toolchain selection", () => {
 			...options,
 			zigFallback: { mode: "install", download, fetch },
 		});
-		const result = buildLocalBinary({
-			context: resolveNativeBuildContext({
+		ensureNativeArtifacts(
+			resolveNativeBuildContext({
 				toolchain,
 				runtimeDirectory,
 				cacheDirectory: options.cacheDirectory,
@@ -488,12 +388,7 @@ describe("pinned Zig and production toolchain selection", () => {
 				features: { evalEnabled: false, usesHost: false },
 				production: true,
 			}),
-			name: "pinned-zig-output",
-			cSource: "int value;",
-			verbose: false,
-			outDir: path.join(fake.root, "output"),
-		});
-		expect(readFileSync(result.binaryPath, "utf8")).toBe("x");
+		);
 		expect(readFileSync(fake.logPath, "utf8")).toContain(
 			"zig cc -target x86_64-linux-gnu",
 		);
@@ -593,7 +488,7 @@ describe("pinned Zig and production toolchain selection", () => {
 
 /**
  * A clang-reporting fake with an `llvm-profdata` of the given release and a committed
- * text profile in a minimal runtime. `buildBinary` compiles two generated units.
+ * text profile in a minimal runtime.
  */
 function createProfilingToolchain(
 	options: {
@@ -627,7 +522,11 @@ printf 'indexed' > "$out"
 		target: options.target,
 	}).toolchain!;
 	return {
-		build: (environment: NodeJS.ProcessEnv = {}, production = true) =>
+		build: (
+			environment: NodeJS.ProcessEnv = {},
+			production = true,
+			programProfile?: ProgramProfileRequest,
+		) =>
 			ensureNativeArtifacts(
 				resolveNativeBuildContext({
 					toolchain,
@@ -636,37 +535,9 @@ printf 'indexed' > "$out"
 					environment: { ...fake.env, ...environment },
 					features: { evalEnabled: false, usesHost: false },
 					production,
-				}),
-			),
-		buildBinary: (name: string, programProfile?: ProgramProfileRequest) => {
-			const generatedObjects: Array<string> = [];
-			const { artifacts } = buildLocalBinary({
-				context: resolveNativeBuildContext({
-					toolchain,
-					runtimeDirectory,
-					cacheDirectory: path.join(fake.root, "cache"),
-					environment: fake.env,
-					features: { evalEnabled: false, usesHost: false },
-					production: true,
 					programProfile,
 				}),
-				name,
-				cSource: [
-					"int app_value(void) { return 1; }",
-					"int app_other(void) { return 2; }",
-				],
-				verbose: false,
-				outDir: path.join(fake.root, "output"),
-				onGeneratedObject: (object) => {
-					if (object.role === "generated") generatedObjects.push(object.path);
-				},
-			});
-			// The fake compiler writes its invocation into the object it produces.
-			const generatedUnitCompiles = generatedObjects.map((object) =>
-				readFileSync(object, "utf8"),
-			);
-			return { artifacts, generatedUnitCompiles };
-		},
+			),
 		runtimeObjectCompiles: () =>
 			readFileSync(fake.logPath, "utf8")
 				.split("\n")
@@ -677,10 +548,6 @@ printf 'indexed' > "$out"
 			return file;
 		},
 	};
-}
-
-function compiledSourceName(line: string): string {
-	return path.basename(/ -c (\S+\.c) -o /.exec(line)![1]!);
 }
 
 function profileUsedBy(line: string): string | undefined {
@@ -697,55 +564,28 @@ describe("clang profiles", () => {
 		for (const line of compiles) expect(profileUsedBy(line)).toBe("indexed");
 	});
 
-	it("leaves generated units without the runtime's own profile", () => {
-		const profiling = createProfilingToolchain();
-		const compiles = profiling.buildBinary("app").generatedUnitCompiles;
-		expect(compiles.length).toBe(2);
-		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
-	});
-
-	it("compiles the runtime and generated units with an application's profile", () => {
+	it("compiles the runtime with an application's profile over its own opt-out", () => {
 		const profiling = createProfilingToolchain();
 		const profile = profiling.writeFile("app.profraw", "raw counts\n");
-		const { generatedUnitCompiles } = profiling.buildBinary("app", {
-			kind: "use",
-			path: profile,
-		});
-		expect(generatedUnitCompiles.length).toBe(2);
-		for (const line of [...profiling.runtimeObjectCompiles(), ...generatedUnitCompiles])
-			expect(profileUsedBy(line)).toBe("indexed");
+		profiling.build({ MAL_RUNTIME_PROFILE: "off" }, true, { kind: "use", path: profile });
+		const compiles = profiling.runtimeObjectCompiles();
+		expect(compiles.length).toBeGreaterThan(0);
+		for (const line of compiles) expect(profileUsedBy(line)).toBe("indexed");
 	});
 
-	it("instruments the runtime, generated units and the link of a training build", () => {
+	it("instruments the runtime and its link for an application's training build", () => {
 		const profiling = createProfilingToolchain();
-		const { artifacts, generatedUnitCompiles } = profiling.buildBinary("app", {
-			kind: "generate",
-		});
-		expect(generatedUnitCompiles.length).toBe(2);
-		for (const line of [...profiling.runtimeObjectCompiles(), ...generatedUnitCompiles])
-			expect(line).toContain(" -fprofile-instr-generate ");
+		const artifacts = profiling.build({}, true, { kind: "generate" });
+		const compiles = profiling.runtimeObjectCompiles();
+		expect(compiles.length).toBeGreaterThan(0);
+		for (const line of compiles) expect(line).toContain(" -fprofile-instr-generate ");
 		expect(artifacts.linkArgs).toContain("-fprofile-instr-generate");
-	});
-
-	it("names generated units alike in training and profiled builds of different executables", () => {
-		const profiling = createProfilingToolchain();
-		const trained = profiling
-			.buildBinary("app-training", { kind: "generate" })
-			.generatedUnitCompiles.map(compiledSourceName)
-			.sort();
-		const profile = profiling.writeFile("app.profraw", "raw counts\n");
-		const profiled = profiling
-			.buildBinary("app", { kind: "use", path: profile })
-			.generatedUnitCompiles.map(compiledSourceName)
-			.sort();
-		expect(trained.length).toBe(2);
-		expect(profiled).toEqual(trained);
 	});
 
 	it("fails a build whose application profile the compiler cannot read", () => {
 		const profiling = createProfilingToolchain({ compilerReadsProfile: false });
 		const profile = profiling.writeFile("app.profraw", "raw counts\n");
-		expect(() => profiling.buildBinary("app", { kind: "use", path: profile })).toThrow(
+		expect(() => profiling.build({}, true, { kind: "use", path: profile })).toThrow(
 			"the compiler cannot use the profile",
 		);
 	});
@@ -803,7 +643,7 @@ describe("clang profiles", () => {
 	});
 });
 
-/** A Linux build of two generated units that records every build callback. */
+/** A Linux runtime build that records every build callback. */
 function observedBuild() {
 	const fake = createFakeToolchain();
 	const toolchain = inspectToolchain({
@@ -822,7 +662,6 @@ function observedBuild() {
 	}> = [];
 	const commands: Array<{ tool: string; args: ReadonlyArray<string> }> = [];
 	const commandResources: Array<{ durationMs: number; peakRssBytes?: number }> = [];
-	const binaryEvents: Array<{ hit: boolean; path: string }> = [];
 	const context = resolveNativeBuildContext({
 		toolchain,
 		runtimeDirectory: createMinimalRuntime(fake),
@@ -832,27 +671,14 @@ function observedBuild() {
 		onCommand: (event) => commands.push(event),
 		measureCommandResources: true,
 		onCommandResource: (event) => commandResources.push(event),
-		onCacheEvent: (event) => {
-			if (event.artifact === "binary") binaryEvents.push(event);
-		},
 	});
-	const build = (name = "fake-output") =>
-		buildLocalBinary({
-			context,
-			name,
-			cSource: ["int value;", "int other_value;"],
-			verbose: false,
-			outDir: fake.root,
-		});
 	return {
 		fake,
 		toolchain,
-		context,
 		phases,
 		commands,
 		commandResources,
-		binaryEvents,
-		build,
+		build: () => ensureNativeArtifacts(context),
 	};
 }
 
@@ -954,7 +780,7 @@ exit 7
 		expect(formatToolchainReport(report, "linux", true)).toContain("fake cc 1");
 	});
 
-	it("cross-builds C, C++, archives, Rust, and the final link through Zig", () => {
+	it("cross-builds C, C++, archives and Rust through Zig", () => {
 		const fake = createFakeToolchain();
 		const runtimeDirectory = createMinimalRuntime(fake);
 		const rustTarget = "x86_64-unknown-linux-gnu";
@@ -1028,14 +854,7 @@ exit 7
 		]);
 		expect(sanitized.nativeToolEnvironment.CFLAGS).not.toContain("-fno-unwind-tables");
 		expect(sanitized.nativeToolEnvironment.CXXFLAGS).not.toContain("-fno-unwind-tables");
-		const result = buildLocalBinary({
-			context,
-			name: "cross-output",
-			cSource: "int value;",
-			verbose: false,
-			outDir: path.join(fake.root, "output"),
-		});
-		expect(result.binaryPath).toBe(path.join(fake.root, "output", "cross-output"));
+		ensureNativeArtifacts(context);
 
 		const invocations = readFileSync(fake.logPath, "utf-8");
 		expect(invocations).toContain("zig cc -target x86_64-linux-gnu");
@@ -1054,9 +873,6 @@ exit 7
 		expect(invocations).toContain(
 			`cargo-cxx ${realpathSync(path.join(fake.bin, "zig"))} c++ -target x86_64-linux-gnu`,
 		);
-		expect(invocations).toContain(" -Wl,--gc-sections -lm -lunwind");
-		expect(invocations).toContain(" -s -o ");
-		expect(invocations).not.toContain("zig objcopy");
 	});
 
 	it("rejects unsupported Zig cross targets before probing tools", () => {
@@ -1280,21 +1096,10 @@ printf '!<arch>\\n' > "$2"
 		);
 	});
 
-	it("passes the selected compiler to runtime compilation and the final native link", () => {
-		const { fake, toolchain, context, commands, build } = observedBuild();
-		const result = build();
-		const { binaryPath: binary } = result;
-		const invocations = readFileSync(fake.logPath, "utf-8");
-		expect(result.context).toBe(context);
-		expect(invocations).toContain("ar rcs");
-		expect(invocations).toContain(`${binary}.c`);
-		expect(invocations).toMatch(
-			new RegExp(
-				`${binary.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.source-[a-f0-9]+\\.c`,
-			),
-		);
-		expect(invocations).toContain(`-o ${binary}`);
-		expect(existsSync(`${binary}.c`)).toBe(true);
+	it("passes the selected compiler to runtime compilation", () => {
+		const { fake, toolchain, commands, build } = observedBuild();
+		build();
+		expect(readFileSync(fake.logPath, "utf-8")).toContain("ar rcs");
 		expect(commands.some((command) => command.tool === toolchain.tools.cargo?.path)).toBe(
 			true,
 		);
@@ -1308,222 +1113,19 @@ printf '!<arch>\\n' > "$2"
 		expect(compilerCommands.map((command) => command.tool)).toEqual(
 			compilerCommands.map(() => toolchain.tools.cc.path),
 		);
-		expect(
-			commands.find((command) => command.args[command.args.indexOf("-o") + 1] === binary)
-				?.tool,
-		).toBe(toolchain.tools.cc.path);
 	});
 
-	it("reports build phases, command resources and per-object measurements", () => {
+	it("reports runtime build phases and command resources", () => {
 		const { phases, commandResources, build } = observedBuild();
-		const result = build();
-		expect(phases.findIndex((phase) => phase.phase === "write generated C")).toBeLessThan(
-			phases.findIndex((phase) => phase.phase === "runtime"),
-		);
+		build();
+		expect(phases.some((phase) => phase.phase === "runtime")).toBe(true);
 		expect(phases.every((phase) => phase.durationMs >= 0)).toBe(true);
-		expect(phases.find((phase) => phase.phase === "write generated C")).toMatchObject({
-			units: 2,
-			bytes: Buffer.byteLength("int value;") + Buffer.byteLength("int other_value;"),
-		});
-		expect(
-			phases.find((phase) => phase.phase === "generated C projection"),
-		).toMatchObject({
-			units: 3,
-		});
-		expect(
-			phases.find((phase) => phase.phase === "generated C objects")?.bytes,
-		).toBeGreaterThan(0);
 		expect(commandResources.length).toBeGreaterThan(0);
 		expect(commandResources.every((event) => event.durationMs >= 0)).toBe(true);
 		expect(commandResources.every((event) => (event.peakRssBytes ?? 0) > 0)).toBe(true);
-		expect(result.measurements.objects.map((event) => event.role)).toEqual([
-			"generated",
-			"generated",
-			"driver",
-		]);
-		expect(result.measurements.cToObjectDurationMs).toBeGreaterThanOrEqual(0);
-		expect(result.measurements.linkDurationMs).toBeGreaterThanOrEqual(0);
 	});
 
-	it("restores a damaged output from the binary cache and relinks over a damaged entry", () => {
-		const { fake, phases, commands, binaryEvents, build } = observedBuild();
-		const { binaryPath: binary, measurements } = build();
-		expect(measurements.linkCache).toBe("miss");
-		expect(binaryEvents.map((event) => event.hit)).toEqual([false]);
-		phases.length = 0;
-		commands.length = 0;
-		binaryEvents.length = 0;
-		writeFileSync(binary, "corrupt");
-		writeFileSync(fake.logPath, "");
-		build();
-		expect(binaryEvents.map((event) => event.hit)).toEqual([true]);
-		expect(phases.find((phase) => phase.phase === "link")?.cache).toBe("hit");
-		expect(commands).toEqual([]);
-		expect(readFileSync(binary, "utf-8")).not.toBe("corrupt");
-		writeFileSync(binaryEvents[0]!.path, "corrupt");
-		commands.length = 0;
-		binaryEvents.length = 0;
-		build();
-		expect(binaryEvents.map((event) => event.hit)).toEqual([false]);
-		expect(commands.some((command) => command.args.includes("-o"))).toBe(true);
-		commands.length = 0;
-		binaryEvents.length = 0;
-		build("same-content-different-output");
-		expect(binaryEvents.map((event) => event.hit)).toEqual([true]);
-		expect(
-			commands.some(
-				(command) => command.args.includes("-o") && !command.args.includes("-c"),
-			),
-		).toBe(false);
-	});
-
-	it("reuses content-addressed generated C objects independently", () => {
-		const fake = createFakeToolchain();
-		const report = inspectToolchain({
-			rootDir: fake.root,
-			rustDir: fake.rustDir,
-			env: fake.env,
-			needsCxx: false,
-			platform: "linux",
-		});
-		const context = resolveNativeBuildContext({
-			toolchain: report.toolchain!,
-			runtimeDirectory: createMinimalRuntime(fake),
-			cacheDirectory: path.join(fake.root, "cache"),
-			features: { evalEnabled: false, usesHost: false },
-		});
-		const events: Array<GeneratedObjectMeasurement> = [];
-		const build = (secondSource: string) =>
-			buildLocalBinary({
-				context,
-				name: "generated-cache",
-				cSource: ["int first_value;", secondSource],
-				verbose: false,
-				outDir: fake.root,
-				onGeneratedObject: (event) => events.push(event),
-			});
-
-		build("int second_value;");
-		expect(events.map((event) => event.cache)).toEqual(["miss", "miss", "miss"]);
-		expect(events.map((event) => event.unit)).toEqual([
-			expect.stringMatching(/^source-[a-f0-9]{16}$/),
-			expect.stringMatching(/^source-[a-f0-9]{16}$/),
-			"<runtime>/test262_main.c",
-		]);
-		expect(events.every((event) => event.sourceBytes > 0 && event.objectBytes > 0)).toBe(
-			true,
-		);
-		expect(
-			events.every(
-				(event) =>
-					event.compileDurationMs !== null &&
-					event.userCpuMs !== null &&
-					event.systemCpuMs !== null &&
-					(event.peakRssBytes ?? 0) > 0,
-			),
-		).toBe(true);
-		const firstCompileLog = readFileSync(fake.logPath, "utf-8");
-		expect(firstCompileLog).toContain("=<generated>/");
-		expect(firstCompileLog).toContain("=<runtime>/test262_main.c");
-
-		events.length = 0;
-		writeFileSync(fake.logPath, "");
-		build("int second_value;");
-		expect(events.map((event) => event.cache)).toEqual(["hit", "hit", "hit"]);
-		expect(events.every((event) => event.compileDurationMs === null)).toBe(true);
-		expect(readFileSync(fake.logPath, "utf-8")).not.toContain(" -c ");
-
-		writeFileSync(events[0]!.path, "corrupt");
-		events.length = 0;
-		build("int second_value;");
-		expect(events.map((event) => event.cache)).toEqual(["miss", "hit", "hit"]);
-
-		events.length = 0;
-		build("int changed_value;");
-		expect(events.map((event) => event.cache)).toEqual(["hit", "miss", "hit"]);
-	});
-
-	it("keys generated objects by stable unit identities and their expanded input", () => {
-		const fake = createFakeToolchain();
-		const runtimeDirectory = createMinimalRuntime(fake);
-		writeFileSync(
-			path.join(runtimeDirectory, "src/code-only.h"),
-			"#define CODE_ONLY_ABI 1\n",
-		);
-		const toolchain = inspectToolchain({
-			rootDir: fake.root,
-			rustDir: path.join(runtimeDirectory, "rust"),
-			env: fake.env,
-			needsCxx: false,
-			platform: "linux",
-		}).toolchain!;
-		const context = resolveNativeBuildContext({
-			toolchain,
-			runtimeDirectory,
-			cacheDirectory: path.join(fake.root, "stable-unit-cache"),
-			features: { evalEnabled: false, usesHost: false },
-		});
-		const events: Array<GeneratedObjectMeasurement> = [];
-		const build = (codeSource: string) =>
-			buildLocalBinary({
-				context,
-				name: "stable-units",
-				cSource: [
-					{
-						id: "data-010",
-						kind: "data",
-						sourceChunks: ["int data_value;"],
-						sourceCodeUnits: "int data_value;".length,
-						headerFiles: ["vm.h"],
-						definitions: [
-							{ kind: "data array", symbol: "data_value", sourceCodeUnits: 15 },
-						],
-					},
-					{
-						id: "code-101",
-						kind: "code",
-						sourceChunks: [codeSource],
-						sourceCodeUnits: codeSource.length,
-						headerFiles: ["vm.h", "code-only.h"],
-						definitions: [
-							{ kind: "compiled function", symbol: "code_value", sourceCodeUnits: 15 },
-						],
-					},
-				],
-				verbose: false,
-				outDir: fake.root,
-				onGeneratedObject: (event) => events.push(event),
-			});
-
-		build("int code_value;");
-		expect(events.map((event) => event.cache)).toEqual(["miss", "miss", "miss"]);
-		events.length = 0;
-		build("int changed_code_value;");
-		expect(events.map((event) => [event.unit, event.cache])).toEqual([
-			["data-010", "hit"],
-			["code-101", "miss"],
-			["<runtime>/test262_main.c", "hit"],
-		]);
-		expect(events[1]!.scheduledCompileDurationMs).toBeGreaterThanOrEqual(0);
-
-		events.length = 0;
-		writeFileSync(
-			path.join(runtimeDirectory, "src/code-only.h"),
-			"#define CODE_ONLY_ABI 2\n",
-		);
-		build("int changed_code_value;");
-		// This fake compiler's -E copies the unit, so the header edit leaves both expanded inputs unchanged.
-		expect(
-			events
-				.filter((event) => event.role === "generated")
-				.map((event) => [event.unit, event.cache]),
-		).toEqual([
-			["data-010", "hit"],
-			["code-101", "hit"],
-		]);
-	});
-
-	it("uses one production plan for archive/final LTO and post-link stripping", () => {
+	it("compiles runtime archives with the production plan", () => {
 		const fake = createFakeToolchain();
 		const runtimeDirectory = createMinimalRuntime(fake);
 		const report = inspectToolchain({
@@ -1551,14 +1153,7 @@ printf '!<arch>\\n' > "$2"
 				if (tool === toolchain.tools.cc.path) ccInvocations.push(args);
 			},
 		});
-		writeFileSync(fake.logPath, "");
-		const { binaryPath: binary } = buildLocalBinary({
-			context,
-			name: "production-output",
-			cSource: "int value;",
-			verbose: false,
-			outDir: fake.root,
-		});
+		ensureNativeArtifacts(context);
 
 		const preprocessing = ccInvocations.filter((args) => args.includes("-E"));
 		expect(preprocessing).toContainEqual(
@@ -1570,185 +1165,6 @@ printf '!<arch>\\n' > "$2"
 		expect(compilations).not.toHaveLength(0);
 		for (const args of compilations) {
 			expect(args).toEqual(expect.arrayContaining(productionFlags));
-		}
-		const link = ccInvocations.find((args) => args.at(-1) === binary);
-		expect(link).toEqual(
-			expect.arrayContaining([
-				...productionFlags,
-				expect.stringMatching(/^-Wl,--thinlto-cache-dir=/),
-			]),
-		);
-		expect(readFileSync(fake.logPath, "utf-8")).toContain(`strip --strip-all ${binary}`);
-	});
-
-	it("optimizes profile builds like production but keeps their symbols", () => {
-		const fake = createFakeToolchain();
-		const runtimeDirectory = createMinimalRuntime(fake);
-		const { toolchain } = inspectToolchain({
-			rootDir: fake.root,
-			rustDir: fake.rustDir,
-			env: fake.env,
-			needsCxx: false,
-			platform: "linux",
-		});
-		expect(toolchain?.probes.strip).toBe(true);
-		const ccInvocations: Array<ReadonlyArray<string>> = [];
-		const context = resolveNativeBuildContext({
-			toolchain: toolchain!,
-			runtimeDirectory,
-			plan: selectNativeBuildPlan(toolchain!, "profile"),
-			cacheDirectory: path.join(fake.root, "cache"),
-			features: { evalEnabled: false, usesHost: false },
-			onCommand: ({ tool, args }) => {
-				if (tool === toolchain!.tools.cc.path) ccInvocations.push(args);
-			},
-		});
-		writeFileSync(fake.logPath, "");
-		const { binaryPath: binary } = buildLocalBinary({
-			context,
-			name: "profile-output",
-			cSource: "int value;",
-			verbose: false,
-			outDir: fake.root,
-		});
-
-		const link = ccInvocations.find((args) => args.at(-1) === binary);
-		expect(link).toEqual(expect.arrayContaining(["-O2", "-g0", "-flto=thin"]));
-		expect(readFileSync(fake.logPath, "utf-8")).not.toContain(
-			`strip --strip-all ${binary}`,
-		);
-	});
-
-	it.each([
-		["ld64", "darwin", "-Wl,-mllvm,-threads="],
-		["lld", "linux", "-Wl,--thinlto-jobs="],
-		["gold", "linux", "-Wl,-plugin-opt,jobs="],
-		["a linker without a job limit", "linux", null],
-	] as const)(
-		"links ThinLTO with the job flags accepted by %s",
-		(_, platform, jobFlag) => {
-			const fake = createFakeToolchain({ thinLtoJobFlag: jobFlag });
-			const runtimeDirectory = createMinimalRuntime(fake);
-			const environment = { ...fake.env, MALIGATOR_WORKERS: "2", MAL_BUILD_JOBS: "8" };
-			const { toolchain } = inspectToolchain({
-				rootDir: fake.root,
-				rustDir: fake.rustDir,
-				env: environment,
-				needsCxx: false,
-				platform,
-			});
-			const invocations: Array<ReadonlyArray<string>> = [];
-			const context = resolveNativeBuildContext({
-				toolchain: toolchain!,
-				runtimeDirectory,
-				production: true,
-				cacheDirectory: path.join(fake.root, "cache"),
-				features: { evalEnabled: false, usesHost: false },
-				environment,
-				onCommand: ({ tool, args }) => {
-					if (tool === toolchain!.tools.cc.path) invocations.push(args);
-				},
-			});
-			const { binaryPath } = buildLocalBinary({
-				context,
-				name: "production-output",
-				cSource: "int value;",
-				verbose: false,
-				outDir: fake.root,
-			});
-
-			const link = invocations.find((args) => args.at(-1) === binaryPath);
-			expect(link).toContain("-flto=thin");
-			const isJobArgument = (arg: string) =>
-				/^-Wl,(?:-mllvm,-threads|--thinlto-jobs|-plugin-opt,jobs)=/.test(arg);
-			expect(link?.filter(isJobArgument)).toEqual(
-				jobFlag === null ? [] : [`${jobFlag}${Math.min(2, os.availableParallelism())}`],
-			);
-			expect(
-				invocations
-					.filter((args) => args !== link)
-					.flat()
-					.filter(isJobArgument),
-			).toEqual([]);
-		},
-	);
-
-	it("restores a production binary after the build job budget changes", () => {
-		const fake = createFakeToolchain();
-		const runtimeDirectory = createMinimalRuntime(fake);
-		const { toolchain } = inspectToolchain({
-			rootDir: fake.root,
-			rustDir: fake.rustDir,
-			env: fake.env,
-			needsCxx: false,
-			platform: "linux",
-		});
-		const build = (jobs: string) =>
-			buildLocalBinary({
-				context: resolveNativeBuildContext({
-					toolchain: toolchain!,
-					runtimeDirectory,
-					production: true,
-					cacheDirectory: path.join(fake.root, "cache"),
-					features: { evalEnabled: false, usesHost: false },
-					environment: { ...fake.env, MAL_BUILD_JOBS: jobs },
-				}),
-				name: "production-output",
-				cSource: "int value;",
-				verbose: false,
-				outDir: fake.root,
-			});
-		const original = build("1");
-		const originalBinary = readFileSync(original.binaryPath);
-		rmSync(original.binaryPath);
-		writeFileSync(fake.logPath, "");
-
-		const restored = build("2");
-
-		expect(restored.measurements.linkCache).toBe("hit");
-		expect(readFileSync(restored.binaryPath)).toEqual(originalBinary);
-		expect(readFileSync(fake.logPath, "utf-8")).toBe("");
-	});
-
-	it("keeps the binary but never caches a failed post-link strip", () => {
-		const fake = createFakeToolchain();
-		const { toolchain } = inspectToolchain({
-			rootDir: fake.root,
-			rustDir: fake.rustDir,
-			env: fake.env,
-			needsCxx: false,
-			platform: "linux",
-		});
-		expect(toolchain).toBeDefined();
-		expect(toolchain!.probes.strip).toBe(true);
-		executable(toolchain!.tools.strip!.path, "exit 1\n");
-		const binaryHits: Array<boolean> = [];
-		const warnings: Array<string> = [];
-		const context = resolveNativeBuildContext({
-			toolchain: toolchain!,
-			runtimeDirectory: createMinimalRuntime(fake),
-			production: true,
-			cacheDirectory: path.join(fake.root, "cache"),
-			features: { evalEnabled: false, usesHost: false },
-			onCacheEvent: (event) => {
-				if (event.artifact === "binary") binaryHits.push(event.hit);
-			},
-		});
-		for (let attempt = 0; attempt < 2; attempt++) {
-			const { binaryPath } = buildLocalBinary({
-				context,
-				name: "strip-failure",
-				cSource: "int value;",
-				verbose: false,
-				outDir: fake.root,
-				onWarning: (warning) => warnings.push(warning),
-			});
-			expect(existsSync(binaryPath)).toBe(true);
-		}
-		expect(binaryHits).toEqual([false, false]);
-		expect(warnings).toHaveLength(2);
-		for (const warning of warnings) {
-			expect(warning).toContain("symbol stripping failed after a successful probe");
 		}
 	});
 
@@ -1779,13 +1195,7 @@ printf '!<arch>\\n' > "$2"
 			cacheDirectory: path.join(fake.root, "development-cache"),
 			features: { evalEnabled: false, usesHost: false },
 		});
-		buildLocalBinary({
-			context: developmentContext,
-			name: "development-output",
-			cSource: "int value;",
-			verbose: false,
-			outDir: fake.root,
-		});
+		ensureNativeArtifacts(developmentContext);
 		const developmentInvocation = readFileSync(fake.logPath, "utf-8");
 		expect(developmentInvocation).toContain("-O2 -g0");
 		expect(developmentInvocation).not.toContain("-flto");
@@ -1799,20 +1209,14 @@ printf '!<arch>\\n' > "$2"
 			cacheDirectory: path.join(fake.root, "production-cache"),
 			features: { evalEnabled: false, usesHost: false },
 		});
-		buildLocalBinary({
-			context: productionContext,
-			name: "fallback-output",
-			cSource: "int value;",
-			verbose: false,
-			outDir: fake.root,
-		});
+		ensureNativeArtifacts(productionContext);
 		const invocation = readFileSync(fake.logPath, "utf-8");
 		expect(invocation).toContain("-O2 -g0");
 		expect(invocation).not.toContain("-flto");
 		expect(invocation).not.toContain("strip ");
 	});
 
-	it("caches ThinLTO through the linker plugin when the linker is not lld", () => {
+	it("probes the linker plugin's ThinLTO cache when the linker is not lld", () => {
 		const fake = createFakeToolchain({ lldThinLtoCache: false });
 		const report = inspectToolchain({
 			rootDir: fake.root,
@@ -1825,68 +1229,7 @@ printf '!<arch>\\n' > "$2"
 			ltoFlags: ["-flto=thin"],
 			thinLtoCache: "plugin",
 		});
-		const context = resolveNativeBuildContext({
-			toolchain: report.toolchain!,
-			runtimeDirectory: createMinimalRuntime(fake),
-			plan: selectNativeBuildPlan(report.toolchain!, "production"),
-			cacheDirectory: path.join(fake.root, "cache"),
-			features: { evalEnabled: false, usesHost: false },
-		});
-		writeFileSync(fake.logPath, "");
-
-		buildLocalBinary({
-			context,
-			name: "plugin-cache",
-			cSource: "int value;",
-			verbose: false,
-			outDir: fake.root,
-		});
-
-		const links = readFileSync(fake.logPath, "utf-8")
-			.split("\n")
-			.filter((line) => line.includes("-o") && !line.includes(" -c "));
-		expect(links.some((line) => line.includes("-Wl,-plugin-opt,cache-dir="))).toBe(true);
-		expect(links.some((line) => line.includes("--thinlto-cache-dir="))).toBe(false);
 	});
-
-	it.each(["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"])(
-		"omits inactive ThinLTO cache flags from production %s links",
-		(sanitizer) => {
-			const fake = createFakeToolchain({ lldThinLtoCache: false });
-			const report = inspectToolchain({
-				rootDir: fake.root,
-				rustDir: fake.rustDir,
-				env: fake.env,
-				needsCxx: false,
-				platform: "linux",
-			});
-			const context = resolveNativeBuildContext({
-				toolchain: report.toolchain!,
-				production: true,
-				cacheDirectory: path.join(fake.root, "cache"),
-				features: { evalEnabled: false, usesHost: false },
-				environment: { ...fake.env, [sanitizer]: "1" },
-			});
-			writeFileSync(fake.logPath, "");
-			buildLocalBinary({
-				context,
-				name: "sanitizer-output",
-				cSource: "int value;",
-				verbose: false,
-				outDir: fake.root,
-			});
-			const links = readFileSync(fake.logPath, "utf-8")
-				.split("\n")
-				.filter((line) => line.includes("-o") && !line.includes(" -c "));
-			expect(links.some((line) => line.includes("-fsanitize="))).toBe(true);
-			for (const link of links) {
-				expect(link).not.toContain("-flto");
-				expect(link).not.toContain("-Wl,-plugin-opt,cache-dir=");
-				expect(link).not.toContain("--thinlto-cache-dir=");
-				expect(link).not.toContain("--thinlto-jobs=");
-			}
-		},
-	);
 
 	it("falls back to full LTO when ThinLTO is unavailable", () => {
 		const fake = createFakeToolchain({ thinLto: false });
@@ -2239,55 +1582,12 @@ printf '!<arch>\\n' > "$2"
 		expect(context.features.cargoFeatures).toEqual(expected.cargoFeatures);
 	});
 
-	it("materializes each generated unit before preparing the next root", () => {
-		const fake = createFakeToolchain();
-		const runtimeDirectory = createMinimalRuntime(fake);
-		const toolchain = inspectToolchain({
-			rootDir: fake.root,
-			rustDir: path.join(runtimeDirectory, "rust"),
-			env: fake.env,
-			needsCxx: false,
-			platform: "linux",
-		}).toolchain!;
-		const context = resolveNativeBuildContext({
-			toolchain,
-			runtimeDirectory,
-			cacheDirectory: path.join(fake.root, "cache"),
-			features: { evalEnabled: false, usesHost: false },
-		});
-		const options = { context, name: "streamed", outDir: fake.root };
-		const first = "int first;\n";
-		const second = "int second;\n";
-		function* sources() {
-			yield first;
-			expect(readFileSync(path.join(fake.root, "streamed.c"), "utf8")).toBe(first);
-			yield second;
-		}
-		const prepared = prepareGeneratedSources(options, sources());
-		const result = buildLocalBinary({ ...options, cSource: prepared, verbose: false });
-		expect(existsSync(result.binaryPath)).toBe(true);
-		for (const [index, source] of [first, second].entries()) {
-			const unit = prepared.units[index]!;
-			expect(readFileSync(unit.sourcePath, "utf8")).toBe(source);
-			expect(
-				result.measurements.objects.find((object) => object.unit === unit.unitId),
-			).toMatchObject({
-				sourceBytes: Buffer.byteLength(source),
-			});
-		}
-	});
-
 	it("recompiles only the edited runtime source after restoring an archive-hit job's cache", () => {
 		const fake = createFakeToolchain();
 		vi.stubEnv("GITHUB_OUTPUT", "");
 		vi.stubEnv("GITHUB_ENV", "");
 		try {
 			const runtimeDirectory = createMinimalRuntime(fake);
-			mkdirSync(path.join(runtimeDirectory, "src/eval"));
-			writeFileSync(
-				path.join(runtimeDirectory, "src/eval/eval_component.c"),
-				"int compiler;\n",
-			);
 			const toolchain = inspectToolchain({
 				rootDir: fake.root,
 				rustDir: path.join(runtimeDirectory, "rust"),
@@ -2302,8 +1602,7 @@ printf '!<arch>\\n' > "$2"
 						runtimeDirectory,
 						cacheDirectory,
 						environment: fake.env,
-						features: { evalEnabled: true, usesHost: false },
-						compilerBake: { kind: "bytes", bytes: new Uint8Array([1]) },
+						features: { evalEnabled: false, usesHost: false },
 					}),
 				);
 			const root = path.join(fake.root, "cache");
@@ -2356,14 +1655,6 @@ printf '!<arch>\\n' > "$2"
 				evalEnabled: false,
 				usesHost: false,
 			},
-			compilerBake: {
-				kind: "source",
-				sourceDirectory: path.resolve("src"),
-				entrypoint: path.resolve("src/compiler/pipeline/eval-compiler-entry.mts"),
-				bake: () => {
-					throw new Error("eval-off build baked the compiler wire");
-				},
-			},
 			onCacheEvent: (event: {
 				artifact: "runtime" | "rust" | "binary";
 				hit: boolean;
@@ -2398,57 +1689,6 @@ printf '!<arch>\\n' > "$2"
 		ensureNativeArtifacts(context);
 		expect(events.slice(-3)).toEqual([false, true, false]);
 	});
-
-	it.for([17, 19, 20])(
-		"builds Clang %i captured embed bytes while rejecting unrelated conversion errors",
-		(major, { skip }) => {
-			const actualCompiler = requireToolchain({ needsCxx: false }).tools.cc;
-			if (clangMajorVersion(actualCompiler.version) === undefined)
-				skip("Clang conversion diagnostics require a Clang host compiler");
-			const fake = createFakeToolchain();
-			const runtimeDirectory = createMinimalRuntime(fake);
-			const highBytes = major < 20 ? "4294967168, 4294967295" : "128, 255";
-			mkdirSync(path.join(runtimeDirectory, "src/eval"));
-			writeFileSync(
-				path.join(runtimeDirectory, "src/eval/eval_component.c"),
-				`const unsigned char bytes[] = {0, 127, ${highBytes}};\n`,
-			);
-			executable(
-				path.join(fake.bin, "fake-cc"),
-				// Reproduce the older preprocessor's captured literals, then let the
-				// real C compiler enforce conversion diagnostics on every object.
-				`for argument in "$@"; do
-	case "$argument" in *.i) exec '${actualCompiler.path.replaceAll("'", "'\\''")}' -Werror=constant-conversion "$@";; esac
-done
-${compilerScript(`clang version ${major}.0.0`, fake.logPath)}`,
-			);
-			const toolchain = inspectToolchain({
-				rootDir: fake.root,
-				rustDir: path.join(runtimeDirectory, "rust"),
-				env: fake.env,
-				needsCxx: false,
-				platform: "linux",
-			}).toolchain!;
-			const context = resolveNativeBuildContext({
-				toolchain,
-				runtimeDirectory,
-				cacheDirectory: path.join(fake.root, "native-cache"),
-				environment: fake.env,
-				features: { evalEnabled: true, usesHost: false },
-				compilerBake: {
-					kind: "bytes",
-					bytes: new Uint8Array([0, 127, 128, 255]),
-					cacheRoot: path.join(fake.root, "compiler-wire"),
-				},
-			});
-			expect(existsSync(ensureNativeArtifacts(context).eval!)).toBe(true);
-			writeFileSync(
-				path.join(runtimeDirectory, "src/engine.c"),
-				"const unsigned char truncated = 4294967295;\n",
-			);
-			expect(() => ensureNativeArtifacts(context)).toThrow(/constant-conversion/);
-		},
-	);
 
 	it.each(["native", "zig"])(
 		"compiles captured runtime input through %s after source edits",

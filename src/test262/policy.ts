@@ -1,29 +1,7 @@
-import { SyntaxDiagnostic } from "../compiler/frontend/syntax-diagnostic.ts";
 import type { Test262File, Test262Output, Test262Result } from "./types.ts";
 
 export type Test262Policy = "bail" | "complete";
 export type Test262Variant = "strict" | "sloppy";
-
-/**
- * Partial selections benefit from retaining their small compiled-object set.
- * A complete strict/sloppy corpus can require tens of GiB per compiler
- * fingerprint, so default it to bounded per-worker scratch unless the caller
- * explicitly opts into the cache.
- */
-export function resolveTest262ObjectCache(
-	explicit: string | undefined,
-	isPartialRun: boolean,
-): "0" | "1" {
-	if (explicit !== undefined) return explicit === "0" ? "0" : "1";
-	return isPartialRun ? "1" : "0";
-}
-
-export function test262WorkerCount(
-	configuredWorkers: number,
-	batchCount: number,
-): number {
-	return Math.min(configuredWorkers, batchCount);
-}
 
 export function parseTest262Policy(value: string | undefined): Test262Policy {
 	if (value === undefined || value === "complete") {
@@ -75,24 +53,38 @@ export interface Test262Verdict {
 	reason: string;
 }
 
+/**
+ * An early error as the compiler classifies it: the specification phase that rejected
+ * the source and the error constructor name a negative test names as its `type`.
+ */
+export interface Test262EarlyError {
+	readonly phase: "parse" | "resolution";
+	readonly name: string;
+}
+
+/**
+ * Judges a compile failure against a negative parse or resolution test. A failure
+ * without a classified early error never passes one: an unrelated compiler error
+ * must not be credited as the rejection the test expects.
+ */
 export function test262CompileNegativeVerdict(
 	file: Pick<Test262File, "frontmatter">,
-	error: unknown,
+	earlyError: Test262EarlyError | undefined,
 ): Test262Verdict | undefined {
 	const negative = file.frontmatter.negative;
 	if (negative === undefined || negative.phase === "runtime") return undefined;
 	const passed =
-		error instanceof SyntaxDiagnostic &&
-		error.phase === negative.phase &&
-		error.name === negative.type;
+		earlyError !== undefined &&
+		earlyError.phase === negative.phase &&
+		earlyError.name === negative.type;
 	return {
 		passed,
 		reason: passed
 			? ""
 			: `negative(${negative.phase}): expected ${negative.type}, got ${
-					error instanceof SyntaxDiagnostic
-						? `${error.phase} ${error.name}`
-						: "compiler failure"
+					earlyError === undefined
+						? "compiler failure"
+						: `${earlyError.phase} ${earlyError.name}`
 				}`,
 	};
 }

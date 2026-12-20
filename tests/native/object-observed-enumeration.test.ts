@@ -38,13 +38,6 @@ describe("Accessor-backed enumeration snapshots", () => {
 					engine: { primordials: "mutable", realms: true, eval: false },
 				}),
 			});
-			for (const kind of ["values", "entries"])
-				expect(
-					built.programImage.native.functions.some((fn) =>
-						fn.storage!.objectEnumerationSnapshots.some((plan) => plan.kind === kind),
-					),
-					kind,
-				).toBe(true);
 			expect(
 				runToStdout(built.binaryPath, {
 					env: { MAL_TEST262: "1", MAL_HOST_GC: "1", ...STRESS_ENV },
@@ -66,21 +59,6 @@ describe("Accessor-backed enumeration snapshots", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const kind of ["values", "entries"] as const) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === kind,
-				)!;
-				expect(
-					fn.storage!.objectEnumerationSnapshots.some(
-						(plan) => plan.kind === kind && plan.elementIps.length > 0,
-					),
-					kind,
-				).toBe(true);
-			}
 			for (const mode of ["values", "entries", "throw", "reentry", "fallback"]) {
 				const env = {
 					OBSERVED_ENUM_MODE: mode,

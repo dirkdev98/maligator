@@ -13,13 +13,7 @@ import * as path from "node:path";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { writeFileAtomically } from "./atomic-file.ts";
 import { BuildConfigError } from "./build-config-error.ts";
-import type { EmbedDeclaration } from "./compiler/frontend/embed-declarations.ts";
-import { EMBED_INSTALLER } from "./compiler/shared/embedded-asset.ts";
-import type { EmbeddedAsset } from "./compiler/shared/embedded-asset.ts";
-import { deserializeRuntimeImage } from "./compiler/target/program-image-codec.ts";
-import type { RuntimeImage } from "./compiler/target/runtime-image.ts";
 import { walkDirectoryTree } from "./file-tree.ts";
-import type { FrontendCompilationSession } from "./frontend-cache.ts";
 
 export const ASSET_FORMAT_VERSION = "2";
 export const ASSET_COMPLETION_MARKER = ".maligator-asset-complete";
@@ -47,9 +41,20 @@ export interface CompressedAssetFile {
 	digest: string;
 }
 
+/** The files a `maligator:assets` declaration embeds, which an executable looks up. */
+export interface EmbeddedAsset {
+	readonly kind: "file" | "directory";
+	/** Absolute path of the file or directory. */
+	readonly path: string;
+	readonly include?: ReadonlyArray<string>;
+	readonly exclude?: ReadonlyArray<string>;
+	readonly dot?: true;
+	/** Identifies the embedded copy independently of producer options. */
+	readonly name: string;
+}
+
 export interface AssetCollectionOptions {
 	cacheDirectory: string;
-	session: FrontendCompilationSession;
 }
 
 interface AssetSnapshotManifest {
@@ -65,45 +70,6 @@ export interface IncludedAsset {
 	hash: string;
 	version: string;
 	files: Array<IncludedAssetFile>;
-}
-
-const installerName = new TextEncoder().encode(EMBED_INSTALLER);
-
-/**
- * The embed declarations serialized images install. Most images declare none, so an
- * image is decoded only when its bytes name the installer.
- */
-export function embedDeclarationsOfWires(
-	wires: Iterable<Uint8Array>,
-): Array<EmbedDeclaration> {
-	const images = [];
-	for (const wire of wires)
-		if (
-			Buffer.from(wire.buffer, wire.byteOffset, wire.byteLength).includes(installerName)
-		)
-			images.push(deserializeRuntimeImage(wire));
-	return embedDeclarationsOf(images);
-}
-
-/** The distinct embed declarations a set of images installs, in a stable order. */
-export function embedDeclarationsOf(
-	images: Iterable<Pick<RuntimeImage, "hostInstalls">>,
-): Array<EmbedDeclaration> {
-	const declarations = new Map<string, EmbedDeclaration>();
-	for (const image of images)
-		for (const install of image.hostInstalls) {
-			if (install.installer !== EMBED_INSTALLER) continue;
-			for (const entry of install.exports) {
-				if (entry.data === undefined) continue;
-				declarations.set(
-					JSON.stringify(entry.data),
-					entry.data as unknown as EmbedDeclaration,
-				);
-			}
-		}
-	return [...declarations]
-		.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-		.map(([, declaration]) => declaration);
 }
 
 function assetError(declaration: EmbeddedAsset, message: string): never {
@@ -238,16 +204,14 @@ function fileRow(
 	stagingDirectory: string,
 	options?: AssetCollectionOptions,
 ): IncludedAssetFile {
-	const snapshot = options?.session.snapshot(sourcePath);
-	const bytes =
-		snapshot === undefined ? new Uint8Array(readFileSync(sourcePath)) : undefined;
-	const digest = snapshot?.digest ?? hash("sha256", bytes!, "hex");
-	const size = snapshot?.size ?? bytes!.length;
+	const bytes = new Uint8Array(readFileSync(sourcePath));
+	const digest = hash("sha256", bytes, "hex");
+	const size = bytes.length;
 	let snapshotPath: string;
 	if (options === undefined) {
 		// #embed must observe the complete bytes whose digest and length were recorded.
 		snapshotPath = path.join(stagingDirectory, `${digest}-${process.pid}`);
-		writeFileAtomically(snapshotPath, bytes!);
+		writeFileAtomically(snapshotPath, bytes);
 	} else {
 		snapshotPath = cachedSnapshot(sourcePath, digest, size, options.cacheDirectory);
 	}

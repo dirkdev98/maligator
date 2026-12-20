@@ -27,20 +27,6 @@ describe.each(["conservative", "precise"] as const)(
 					engine: { eval: false, realms: false, primordials: "mutable" },
 				}),
 			});
-			const byName = (name: string) =>
-				pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-			expect(
-				byName("f").body.instructions.some((op) => op.opcode === "LOAD_CALLEE"),
-			).toBe(true);
-			expect(
-				byName("makeMapped").storage!.captures.copiedClosureIps.length,
-			).toBeGreaterThan(0);
 		});
 		it.each([
 			{

@@ -1,16 +1,112 @@
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { hash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import type { EmbeddedAsset } from "./assets.ts";
 import { BuildConfigError } from "./build-config-error.ts";
-import { producerMode } from "./compiler/frontend/embed-declarations.ts";
-import type {
-	EmbedDeclaration,
-	EmbedProducer,
-	EmbedWatchProducer,
-} from "./compiler/frontend/embed-declarations.ts";
+
+/** A command that produces the declared files, run from `cwd`. */
+export interface EmbedProducer {
+	readonly command: ReadonlyArray<string>;
+	readonly cwd?: string;
+}
+
+/** A long-running producer; `url` names the server it answers on once ready. */
+export interface EmbedWatchProducer extends EmbedProducer {
+	readonly url?: string;
+}
+
+/** The commands that run a producer, and which one: `existing` runs none. */
+export interface EmbedProducerUse {
+	readonly build?: "build" | "existing";
+	readonly run?: "build" | "watch" | "existing";
+	readonly test?: "build" | "watch" | "existing";
+	readonly dev?: "build" | "watch" | "existing";
+}
+
+export interface EmbedProducers {
+	readonly build?: EmbedProducer;
+	readonly watch?: EmbedWatchProducer;
+	readonly use?: EmbedProducerUse;
+}
+
+/**
+ * A resolved `maligator:assets` declaration with its producers. Producer `cwd` paths
+ * are absolute.
+ */
+export interface EmbedDeclaration extends EmbeddedAsset, EmbedProducers {
+	/** Set when the program passes the handle to `serveAsset`. */
+	readonly served?: true;
+	/** The watcher URL `serveAsset` forwards to in this command. */
+	readonly proxy?: string;
+}
+
+/** An `embed()` call as the program writes it, before its paths are resolved. */
+export interface EmbedRequest extends EmbedProducers {
+	readonly kind: "file" | "directory";
+	readonly specifier: string;
+	readonly include?: ReadonlyArray<string>;
+	readonly exclude?: ReadonlyArray<string>;
+	readonly dot?: true;
+}
+
+/**
+ * Resolves a request into its declaration. The name is a digest of the asset's
+ * canonical JSON at `logicalPath`, so the same files declared from any checkout
+ * share one identity in images and on the runtime's `maligator:assets` handles.
+ */
+export function canonicalEmbedDeclaration(
+	request: EmbedRequest,
+	resolvedPath: string,
+	resolveCwd: (cwd: string | undefined) => string,
+	logicalPath = resolvedPath,
+): EmbedDeclaration {
+	const asset = {
+		kind: request.kind,
+		path: resolvedPath,
+		...(request.include === undefined ? {} : { include: [...request.include] }),
+		...(request.exclude === undefined ? {} : { exclude: [...request.exclude] }),
+		...(request.dot === true ? { dot: true as const } : {}),
+	};
+	const producer = <Producer extends EmbedProducer>(entry: Producer) => ({
+		...entry,
+		command: [...entry.command],
+		cwd: resolveCwd(entry.cwd),
+	});
+	return {
+		...asset,
+		name: hash("sha256", JSON.stringify({ ...asset, path: logicalPath }), "hex").slice(
+			0,
+			32,
+		),
+		...(request.build === undefined ? {} : { build: producer(request.build) }),
+		...(request.watch === undefined ? {} : { watch: producer(request.watch) }),
+		...(request.use === undefined ? {} : { use: { ...request.use } }),
+	};
+}
 
 /** The Maligator commands an embed declaration's `use` option distinguishes. */
 export type ProducerCommand = "build" | "run" | "test" | "dev";
+
+/**
+ * The producer `command` runs for a declaration. Tests use existing files unless told
+ * otherwise, `dev` prefers a watcher, and every other command builds.
+ */
+export function producerMode(
+	declaration: EmbedProducers,
+	command: ProducerCommand,
+): "build" | "watch" | undefined {
+	if (declaration.build === undefined && declaration.watch === undefined)
+		return undefined;
+	const fallback =
+		command === "test"
+			? "existing"
+			: command === "dev" && declaration.watch !== undefined
+				? "watch"
+				: "build";
+	const mode = declaration.use?.[command] ?? fallback;
+	return mode === "existing" || declaration[mode] === undefined ? undefined : mode;
+}
 
 export interface ProducerTask {
 	readonly mode: "build" | "watch";

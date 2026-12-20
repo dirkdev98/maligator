@@ -28,21 +28,6 @@ describe("fixed storage across numeric kernels and variadic builtins", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const selected = pair.programImage.native.functions
-				.filter((fn) =>
-					fn.storage?.numericLoopRegions.some((plan) => plan.kind === "fixed-numeric"),
-				)
-				.map((fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					),
-				)
-				.sort();
-			expect(selected).toEqual(
-				primordials === "locked"
-					? ["angle", "half", "integer", "limits", "missing", "norm", "power"]
-					: [],
-			);
 			for (const mode of [
 				"integer",
 				"half",

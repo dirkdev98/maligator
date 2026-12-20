@@ -15,7 +15,6 @@ const expected = ["module-loop-bindings PASS"];
 describe("module-level loops in numeric regions", () => {
 	let compiled: string;
 	let interpreted: string;
-	let slotted = 0;
 
 	beforeAll(() => {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -23,14 +22,7 @@ describe("module-level loops in numeric regions", () => {
 			name: "module-loop-bindings",
 		});
 		({ compiled, interpreted } = pair);
-		slotted = pair.programImage.native.functions
-			.flatMap((fn) => fn.storage?.numericLoopRegions ?? [])
-			.filter((region) => (region.slotSites?.length ?? 0) > 0).length;
 	}, 600_000);
-
-	it("keeps the loops' module bindings in region locals", () => {
-		expect(slotted).toBeGreaterThan(0);
-	});
 
 	it("matches the original loops through entry declines, restarts and exits", () => {
 		assertExactLines(runToStdout(compiled), expected);
@@ -45,24 +37,13 @@ describe("module-level loops in numeric regions", () => {
 it("publishes conditional closure writes at region exits and iteration restarts", () => {
 	const fixture = "tests/local/captured-numeric-loop.mjs";
 	const expected = nodeReferenceOutput([fixture]);
-	const { programImage, binaryPath } = buildNativeBinaryResult({
+	const { binaryPath } = buildNativeBinaryResult({
 		name: "captured-numeric-loop",
 		fixture,
 		production: true,
 		mainFile: HOST_MAIN,
 		config: resolveBuildConfig({}),
 	});
-	const capturedRegions = programImage.native.functions.flatMap((fn) =>
-		(fn.storage?.numericLoopRegions ?? [])
-			.filter((region) =>
-				region.slotSites?.some(
-					(ip) => fn.body.instructions[ip]?.opcode === "STORE_CAPTURED",
-				),
-			)
-			.map((region) => region.kind),
-	);
-	expect(capturedRegions).toContain("fixed-numeric");
-	expect(capturedRegions).toContain("integer");
 	expect(runToStdout(binaryPath)).toBe(expected);
 	expect(runToStdout(binaryPath, { env: STRESS_ENV })).toBe(expected);
 });

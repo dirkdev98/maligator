@@ -18,29 +18,14 @@ it.each(["locked", "mutable"] as const)(
 		const directory = mkdtempSync(join(tmpdir(), "mal-literal-prototype-"));
 		const env = { MAL_PRIMORDIALS: primordials };
 		try {
-			const { compiled, interpreted, programImage } = buildBackendPairFromOneProgramImage(
-				{
-					fixture,
-					name: "fresh-literal-prototype",
-					outDir: directory,
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-				},
-			);
-			if (primordials === "locked") {
-				const functions = programImage.runtime.functions;
-				const strings = programImage.runtime.stringConstants;
-				for (const name of ["objectPrototype", "reflectPrototype"]) {
-					const fn = functions.find(
-						(fn) => String.fromCharCode(...(strings[fn.nameStringIndex] ?? [])) === name,
-					);
-					expect(fn, name).toBeDefined();
-					expect(
-						fn!.instructions.some((op) => op.opcode === "CREATE_OBJECT_SHAPED"),
-					).toBe(false);
-				}
-			}
+			const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
+				fixture,
+				name: "fresh-literal-prototype",
+				outDir: directory,
+				config: resolveBuildConfig({
+					engine: { primordials, eval: false, realms: false },
+				}),
+			});
 			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
 			});

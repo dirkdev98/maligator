@@ -28,30 +28,6 @@ describe("fixed storage across certified numeric builtin bodies", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const selected = pair.programImage.native.functions
-				.filter((fn) =>
-					fn.storage?.numericLoopRegions.some((plan) => plan.kind === "fixed-numeric"),
-				)
-				.map((fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					),
-				)
-				.sort();
-			// Mutable primordials check each loaded Math callee at the region entry, which
-			// a call passing more arguments than the builtin reads cannot be.
-			expect(selected).toEqual(
-				[
-					"absolute",
-					"clamp",
-					"descending",
-					"maxPair",
-					"minPair",
-					"roots",
-					"rounding",
-					"transcendental",
-				].filter((name) => primordials === "locked" || name !== "absolute"),
-			);
 			for (const mode of [
 				"rounding",
 				"minmax",

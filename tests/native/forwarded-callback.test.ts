@@ -33,29 +33,6 @@ describe("runtime nomination of forwarded callbacks", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const image = pair.programImage;
-			for (const [name, operation] of [
-				["forwardEach", "Collection.prototype.forEach"],
-				["forwardMap", "ArrayOrTypedArray.prototype.map"],
-				["forwardReduce", "ArrayOrTypedArray.prototype.reduce"],
-				["forwardRight", "ArrayOrTypedArray.prototype.reduceRight"],
-			]) {
-				const fn = image.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(image.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-						) === name,
-				)!;
-				expect(fn, name).toBeDefined();
-				const call = fn.instructions.find(
-					(plan) =>
-						plan?.kind === "call" && plan.guardedBuiltinCall?.operation === operation,
-				);
-				expect(call, name).toBeDefined();
-				if (call?.kind !== "call") throw new Error("missing forwarded call");
-				expect(call.directCallbackFunctionIndex, name).toBeUndefined();
-				expect(fn.storage!.callbackTransports, name).toEqual([]);
-			}
 			for (const kind of ["array", "typed", "map", "set", "reentry", "fallbacks"]) {
 				const env = { FORWARDED_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
 				const expected = nodeReferenceOutput(

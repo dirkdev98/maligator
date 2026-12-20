@@ -38,13 +38,6 @@ describe("Reflect own-key count and snapshot regions", () => {
 					engine: { primordials: "mutable", realms: true, eval: false },
 				}),
 			});
-			for (const kind of ["own_keys"])
-				expect(
-					built.programImage.native.functions.some((fn) =>
-						fn.storage!.objectEnumerationSnapshots.some((plan) => plan.kind === kind),
-					),
-					kind,
-				).toBe(true);
 			expect(
 				runToStdout(built.binaryPath, {
 					env: { MAL_TEST262: "1", MAL_HOST_GC: "1", ...STRESS_ENV },
@@ -66,26 +59,6 @@ describe("Reflect own-key count and snapshot regions", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [name, snapshot] of [
-				["ownCount", false],
-				["ownSnapshot", true],
-				["ownMaterialize", true],
-				["ownIgnored", true],
-			] as const) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.storage!.objectEnumerationSnapshots.some(
-						(plan) => plan.kind === "own_keys" && plan.elementIps.length > 0 === snapshot,
-					),
-					name,
-				).toBe(true);
-			}
 			for (const mode of ["count", "snapshot", "ignored", "materialize", "fallback"]) {
 				const env = {
 					REFLECT_KEYS_MODE: mode,

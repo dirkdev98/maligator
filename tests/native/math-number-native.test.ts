@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -42,24 +41,6 @@ describe("native numeric Math emission", () => {
 			outDir,
 		});
 		({ compiled, interpreted } = pair);
-		const numericOperations = new Set<string>();
-		pair.programImage.runtime.functions.forEach((fn, index) => {
-			const operations = fn.instructions.filter(
-				(instruction) => instruction.opcode === "MATH_UNARY_NUMBER",
-			);
-			if (operations.length === 0) return;
-			const emitted = emitCompiledFunction(
-				pair.programImage.native.functions[index]!,
-				index,
-				"",
-				false,
-			);
-			expect(emitted).not.toBeNull();
-			expect(emitted!.source).not.toContain("mal_builtin_math_unary_number_known");
-			expect(emitted!.source).not.toContain("mal_builtin_math_binary_number_known");
-			for (const operation of operations) numericOperations.add(operation.operation);
-		});
-		expect(numericOperations.size).toBe(27);
 	});
 
 	it("matches Node for exact operations at rounding and signed-zero boundaries", () => {

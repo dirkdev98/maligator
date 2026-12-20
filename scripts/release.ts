@@ -35,7 +35,7 @@ import {
 	readPrebuiltRuntime,
 	RELEASE_MACOS_VERSION,
 } from "../src/prebuilt-runtime.ts";
-import { buildProductCli } from "../src/product-builder.ts";
+import { prepareProductCliBuild } from "../src/product-builder.ts";
 import {
 	clangMajorVersion,
 	nativeRustTarget,
@@ -442,6 +442,7 @@ function buildRelease(args: Array<string>): void {
 	const version = packageVersion();
 	assertVersionSynchronized(version);
 	const selected = selectedTargets(args);
+	const productCli = prepareProductCliBuild(repositoryRoot);
 	rmSync(releaseRoot, { recursive: true, force: true });
 	mkdirSync(path.join(releaseRoot, "artifacts"), { recursive: true });
 	releaseLog(
@@ -470,8 +471,7 @@ function buildRelease(args: Array<string>): void {
 		if (target.platform === "darwin")
 			process.env.MACOSX_DEPLOYMENT_TARGET = RELEASE_MACOS_VERSION;
 		try {
-			buildProductCli({
-				repositoryRoot,
+			productCli.build({
 				outDir: path.join(releaseRoot, "build", target.rust),
 				name: "maligator",
 				target: native ? undefined : target.rust,

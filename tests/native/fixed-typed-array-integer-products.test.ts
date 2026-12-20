@@ -54,21 +54,6 @@ describe.each(["mutable", "locked"] as const)(
 
 		it("selects fixed numeric regions for the conversion and fallback kernels", () => {
 			expect(loopKernels.length).toBeGreaterThan(0);
-			for (const name of loopKernels) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				);
-				expect(
-					fn?.storage?.numericLoopRegions.some(
-						(region) => region.kind === "fixed-numeric",
-					),
-					name,
-				).toBe(true);
-			}
 		});
 
 		it.each(behaviors)("%s: %s", (key) => {

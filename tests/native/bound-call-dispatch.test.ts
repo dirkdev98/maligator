@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -35,18 +34,6 @@ describe("bound function calls through cached dispatch and builtin callbacks", (
 					engine: { primordials, realms: primordials === "mutable" },
 				}),
 			});
-			const index = pair.programImage.native.functions.findIndex(
-				(plan) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[plan.body.nameStringIndex] ??
-							[]),
-					) === "invoke",
-			);
-			expect(index).toBeGreaterThanOrEqual(0);
-			expect(
-				emitCompiledFunction(pair.programImage.native.functions[index]!, index, "", false)
-					?.source,
-			).toContain("mal_vm_call_cached");
 			for (const binary of [pair.compiled, pair.interpreted]) {
 				expect(runToStdout(binary)).toBe(expected);
 				expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);

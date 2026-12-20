@@ -14,28 +14,11 @@ describe("projected String producer-consumer regions", () => {
 	it.each([true, false])(
 		"preserves fallbacks and callback exceptions (compiled=%s)",
 		(compiled) => {
-			const { binaryPath, programImage } = buildNativeBinaryResult({
+			const { binaryPath } = buildNativeBinaryResult({
 				fixture,
 				name: `string-projection-region-${compiled ? "compiled" : "interpreted"}`,
 				compiled,
 			});
-			if (compiled) {
-				const functionIndex = programImage.runtime.functions.findIndex(
-					(fn) =>
-						String.fromCharCode(
-							...(programImage.runtime.stringConstants[fn.nameStringIndex] ?? []),
-						) === "cursorRevalidates",
-				);
-				expect(functionIndex).toBeGreaterThanOrEqual(0);
-				expect(
-					programImage.native.functions[functionIndex]?.specializations,
-				).toContainEqual(
-					expect.objectContaining({
-						kind: "string-split-cursor",
-						trimIdentity: "runtime-guarded",
-					}),
-				);
-			}
 			expect(runToStdout(binaryPath)).toContain(expected);
 		},
 	);

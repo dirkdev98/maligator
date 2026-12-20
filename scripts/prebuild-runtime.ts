@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import {
-	chmodSync,
 	copyFileSync,
 	mkdirSync,
 	mkdtempSync,
@@ -13,14 +12,8 @@ import {
 import * as path from "node:path";
 import { artifactFileDigest, artifactIdentity } from "../src/artifact-store.ts";
 import { writeFileAtomically } from "../src/atomic-file.ts";
-import { buildDerivationFromConfig, resolveBuildConfig } from "../src/build-config.ts";
 import { normalizeNativeFeatures } from "../src/build-flags.ts";
-import {
-	buildSharedDevelopmentRunner,
-	sharedDevelopmentRunnerKey,
-} from "../src/local-build.ts";
 import { resolveNativeBuildContext } from "../src/native-build-context.ts";
-import { portableEvalCompilerBake } from "../src/portable-compiler-bake.ts";
 import {
 	DEVELOPMENT_RUNNER,
 	PREBUILT_RUNTIME_CC_FLAGS,
@@ -41,6 +34,10 @@ import {
 	ensureNativeArtifacts,
 	runtimeReleaseArchiveIdentity,
 } from "../src/runtime-build.ts";
+import {
+	linkSeedDevelopmentRunner,
+	seedDevelopmentRunnerKey,
+} from "../src/runtime-development-runner.ts";
 import { ensureRustArtifacts } from "../src/rust-build.ts";
 import { PINNED_ZIG_VERSION } from "../src/toolchain-fetch.ts";
 import {
@@ -100,7 +97,12 @@ export function prebuildRuntime(
 	)?.[1];
 	if (rustToolchain === undefined)
 		throw new Error("runtime Rust toolchain pin is missing");
-	const { features } = buildDerivationFromConfig(resolveBuildConfig({}));
+	const features = normalizeNativeFeatures({
+		evalEnabled: false,
+		realmsEnabled: false,
+		intlEnabled: false,
+		temporalEnabled: false,
+	});
 	const {
 		PATH,
 		HOME,
@@ -110,6 +112,7 @@ export function prebuildRuntime(
 		ZIG,
 		MAL_BUILD_JOBS,
 		CARGO_BUILD_JOBS,
+		CARGO_NET_OFFLINE,
 		MALIGATOR_WORKERS,
 		MALIGATOR_CACHE_DIR,
 		ZIG_GLOBAL_CACHE_DIR,
@@ -125,6 +128,7 @@ export function prebuildRuntime(
 		ZIG,
 		MAL_BUILD_JOBS,
 		CARGO_BUILD_JOBS,
+		CARGO_NET_OFFLINE,
 		MALIGATOR_WORKERS,
 		MALIGATOR_CACHE_DIR,
 		ZIG_GLOBAL_CACHE_DIR: ZIG_GLOBAL_CACHE_DIR && path.resolve(ZIG_GLOBAL_CACHE_DIR),
@@ -212,26 +216,19 @@ export function prebuildRuntime(
 				),
 			...bundledCxxFiles(toolchain, context.environment, work),
 		];
-		const runnerContext = {
-			...context,
-			compilerBake: portableEvalCompilerBake(path.join(repositoryRoot, "src")),
-			features: normalizeNativeFeatures({ ...context.features, evalEnabled: true }),
-		};
-		const key = sharedDevelopmentRunnerKey(runnerContext, triple);
+		const key = seedDevelopmentRunnerKey(context, triple);
 		onProgress?.(`linking ${DEVELOPMENT_RUNNER}`);
-		const runner = buildSharedDevelopmentRunner(runnerContext, false);
-		if (sharedDevelopmentRunnerKey(runnerContext, triple) !== key)
-			throw new Error(`runtime sources changed during ${DEVELOPMENT_RUNNER} preparation`);
 		const runnerFile = path.join(work, DEVELOPMENT_RUNNER);
-		copyFileSync(runner, runnerFile);
-		chmodSync(runnerFile, 0o755);
+		linkSeedDevelopmentRunner(context, runnerFile);
+		if (seedDevelopmentRunnerKey(context, triple) !== key)
+			throw new Error(`runtime sources changed during ${DEVELOPMENT_RUNNER} preparation`);
 		if (runtimeReleaseArchiveIdentity(context).key !== identity.key)
 			throw new Error("runtime sources changed during archive preparation");
 		const manifest: PrebuiltRuntimeManifest = {
 			...identity,
 			runner: {
 				key,
-				evalComponent: runnerContext.features.evalEnabled,
+				evalComponent: false,
 				name: DEVELOPMENT_RUNNER,
 				sha256: artifactFileDigest(runnerFile),
 				size: statSync(runnerFile).size,

@@ -62,12 +62,11 @@ Unit commands run once by default; pass `-- --watch` for a watch loop.
 
 ## Repository layout
 
-- `src/compiler`: the compiler, from module loading
-  (`pipeline/compile-program.ts`) to the host-independent core that produces VM
-  definitions (`pipeline/compile-core.ts`).
+- `src/compiler`, `src/driver` and `src/store`: the compiler, from source to arm64
+  Mach-O objects, the driver that schedules and links its jobs, and the artifact store.
 - `src/cli-commands.ts`: installation-aware command orchestration.
-- `src/native-build-context.ts`, `src/runtime-build.ts`, `src/local-build.ts`: native
-  build context, reusable artifacts, and final linking.
+- `src/native-build-context.ts`, `src/runtime-build.ts`: native build context and
+  reusable runtime artifacts.
 - `src/platform/catalog.ts` and `src/public-api.d.ts`: public modules, build
   configuration, and globals. The website reference is generated from them.
 - `runtime`: the C runtime and its Rust crate.

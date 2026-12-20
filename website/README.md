@@ -54,6 +54,10 @@ container. The prepared Docker context is printed at completion. Build the image
 from that context with the matching Docker platform. Container preparation does not
 publish or deploy it.
 
+Building the server needs the application compiler. Without it, `site:build` and
+`site:container` stop with `MAL_COMPILER_UNAVAILABLE` before they refresh any
+generated site data.
+
 The [**Deploy website** workflow](../.github/workflows/website-build.yml) checks
 pushes to `main` that change website inputs. It fingerprints
 website sources, compiler/runtime sources, build scripts,

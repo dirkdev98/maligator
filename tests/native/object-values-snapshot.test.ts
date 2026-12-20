@@ -40,65 +40,6 @@ describe("Object enumeration snapshots", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			if (kind === "values-snapshot") {
-				const callback = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === "valuesSnapshotIndex",
-				)!;
-				expect(
-					callback.storage!.objectEnumerationSnapshots.some(
-						(plan) => plan.kind === "values" && plan.elementIps.length > 0,
-					),
-				).toBe(true);
-				expect(
-					pair.programImage.native.functions.some((fn) =>
-						fn.storage!.objectEnumerationSnapshots.some(
-							(plan) => plan.kind === "values" && plan.elementIps.length === 0,
-						),
-					),
-				).toBe(true);
-				const surviving = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === "survivingValueIndex",
-				)!;
-				expect(surviving.storage!.objectEnumerationSnapshots).toEqual([]);
-				const entry = surviving.directEntries.find(
-					(e) => e.parameterRepresentations[1] === "string",
-				)!;
-				expect(entry).toBeDefined();
-				expect(entry.storage!.objectEnumerationSnapshots).toHaveLength(1);
-				expect(
-					entry.storage!.objectEnumerationSnapshots[0]!.elementIps.length,
-				).toBeGreaterThan(0);
-			} else {
-				for (const [name, family] of [
-					["keysAfterHandler", "keys"],
-					["valuesAfterHandler", "values"],
-					["keysInCatch", "keys"],
-					["valuesInCatch", "values"],
-				]) {
-					const fn = pair.programImage.native.functions.find(
-						(fn) =>
-							String.fromCharCode(
-								...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-									[]),
-							) === name,
-					)!;
-					expect(fn.body.handlers.length, name).toBeGreaterThan(0);
-					expect(
-						fn.storage!.objectEnumerationSnapshots.some(
-							(plan) => plan.kind === family && plan.elementIps.length > 0,
-						),
-						name,
-					).toBe(true);
-				}
-			}
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

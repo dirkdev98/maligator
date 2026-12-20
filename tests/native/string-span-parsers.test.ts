@@ -63,28 +63,6 @@ describe("numeric parsers over rooted string spans", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of [
-				"parseRange",
-				"parseSplit",
-				"parseCapture",
-				"parseNested",
-				"parseBounded",
-			]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				const kinds = [
-					...fn.specializations.flatMap((r) =>
-						r.kind === "string-span" ? r.consumers : [],
-					),
-					...fn.storage!.spanContinuations.flatMap((p) => p.consumers),
-				].map((c) => c.kind);
-				expect(kinds, name).toEqual(expect.arrayContaining(["parseInt", "parseFloat"]));
-			}
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

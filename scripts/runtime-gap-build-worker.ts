@@ -1,12 +1,6 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { serializeCompilerArtifact } from "../src/compiler/target/compiler-artifact-codec.ts";
-import { programImageStats } from "../src/compiler/target/program-image.ts";
-import type {
-	BuildCacheEvent,
-	NativeBuildPhaseEvent,
-} from "../src/native-build-context.ts";
+import type { NativeBuildPhaseEvent } from "../src/native-build-context.ts";
 import { buildNativeBinaryResult } from "../src/test-harness.ts";
 import { runtimeGapBuildConfig } from "./runtime-gap-build-config.ts";
 import { runtimeGapFeatures } from "./runtime-gap-catalog.ts";
@@ -28,9 +22,6 @@ function main(args: ReadonlyArray<string>): void {
 	);
 	const binaryDirectory = path.join(path.dirname(output), "runtime-gap-binaries");
 	mkdirSync(binaryDirectory, { recursive: true });
-	const frontend: Array<{ readonly cache: "hit" | "miss"; readonly entrypoint: string }> =
-		[];
-	const nativeCaches: Array<BuildCacheEvent> = [];
 	const phases: Array<NativeBuildPhaseEvent> = [];
 	const startedAt = performance.now();
 	const result = buildNativeBinaryResult({
@@ -40,24 +31,15 @@ function main(args: ReadonlyArray<string>): void {
 		production: true,
 		outDir: binaryDirectory,
 		environment: cleanTestEnvironment(),
-		onFrontendCacheEvent: (event) => frontend.push(event),
-		onNativeCacheEvent: (event) => nativeCaches.push(event),
 		onNativeBuildPhase: (event) => phases.push(event),
 	});
-	const artifact = serializeCompilerArtifact(result.programImage, { debugInfo: false });
 	const report = {
-		schema: 2,
+		schema: 3,
 		config,
 		binaryPath: result.binaryPath,
 		buildMs: performance.now() - startedAt,
 		executableBytes: statSync(result.binaryPath).size,
-		compilerArtifactBytes: artifact.byteLength,
-		compilerArtifactDigest: createHash("sha256").update(artifact).digest("hex"),
-		programImage: programImageStats(result.programImage),
-		frontend,
-		nativeCaches,
 		phases,
-		measurements: result.measurements,
 	};
 	mkdirSync(path.dirname(output), { recursive: true });
 	writeFileSync(`${output}.tmp`, `${JSON.stringify(report, undefined, "\t")}\n`);

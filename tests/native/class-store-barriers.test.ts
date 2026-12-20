@@ -30,14 +30,6 @@ describe("class-slot and constructor stores under incremental collection", () =>
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		binary = result.binaryPath;
-		const record = result.programImage.native.functions.find(
-			(fn) =>
-				fn.body.isClassConstructor &&
-				String.fromCharCode(
-					...(result.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-				) === "Record",
-		);
-		expect(record?.storage?.constructorInitialization).toBeDefined();
 	}, 600_000);
 
 	// Neither protocol guarantees a logged overwrite: a store logs only an old value that

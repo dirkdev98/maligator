@@ -87,24 +87,12 @@ interface ResourceSample {
 }
 
 interface RuntimeGapBuildEvidence {
-	readonly schema: 2;
+	readonly schema: 3;
 	readonly config: ResolvedBuildConfig;
 	readonly binaryPath: string;
 	readonly buildMs: number;
 	readonly executableBytes: number;
-	readonly compilerArtifactBytes: number;
-	readonly compilerArtifactDigest: string;
-	readonly programImage: {
-		readonly functionCount: number;
-		readonly instructionCount: number;
-	};
-	readonly frontend: ReadonlyArray<{
-		readonly cache: "hit" | "miss";
-		readonly entrypoint: string;
-	}>;
-	readonly nativeCaches: ReadonlyArray<unknown>;
 	readonly phases: ReadonlyArray<unknown>;
-	readonly measurements: unknown;
 }
 
 interface RuntimeGapFailure {
@@ -1308,13 +1296,11 @@ async function buildRuntimeGapCase(
 			readFileSync(output, "utf8"),
 		) as Partial<RuntimeGapBuildEvidence>;
 		if (
-			report.schema !== 2 ||
+			report.schema !== 3 ||
 			report.config === undefined ||
 			typeof report.binaryPath !== "string" ||
 			!existsSync(report.binaryPath) ||
-			typeof report.buildMs !== "number" ||
-			typeof report.compilerArtifactDigest !== "string" ||
-			report.programImage === undefined
+			typeof report.buildMs !== "number"
 		) {
 			throw new Error("runtime-gap build worker produced an invalid report");
 		}

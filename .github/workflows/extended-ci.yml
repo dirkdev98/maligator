@@ -98,11 +98,6 @@ jobs:
         shell: bash
         run: node scripts/eval-strip-check.ts 2>&1 | tee .cache/extended-ci/eval-strip-check.log
 
-      - name: Verify the wire loader differential
-        if: success() || failure()
-        shell: bash
-        run: node scripts/eval-phase2-check.ts 2>&1 | tee .cache/extended-ci/eval-phase2-check.log
-
       - name: Run Rust runtime tests
         if: success() || failure()
         run: npm run test:rust
@@ -181,13 +176,6 @@ jobs:
 
       - name: Check the runner environment
         run: npm run env:check -- --json
-
-      - name: Prepare the compiled Test262 runtime
-        env:
-          MAL_INTERP: "0"
-          T262_WIRE: "0"
-          T262_OBJCACHE: "1"
-        run: node scripts/prewarm-test262-runtime.ts
 
       - name: Run slow unit integration tests
         shell: bash

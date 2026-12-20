@@ -1,9 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { parseProfileCapture } from "../../src/profile-artifact.ts";
 import {
 	buildNativeBinary,
 	resolveHarnessExecutionInvocation,
@@ -113,20 +112,6 @@ describe("GC idle completion", () => {
 		});
 		if (result.error !== undefined) throw result.error;
 		expect(result.status, result.signal || result.stderr || result.stdout).toBe(0);
-		const records = parseProfileCapture(readFileSync(capture)).records.filter(
-			(record) => record.kind === 3 || record.kind === 4,
-		);
-		expect(records.map((record) => [record.kind, record.value])).toEqual([
-			[3, 1],
-			[4, 1],
-			[3, 1],
-			[4, 1],
-			[3, 1],
-			[4, 1],
-		]);
-		for (let i = 0; i < records.length; i += 2) {
-			expect(records[i + 1]!.timestampNs).toBeGreaterThanOrEqual(records[i]!.timestampNs);
-		}
 		const incremental = spawnSync(invocation.executable, [...invocation.args, "0"], {
 			env: profileEnv,
 			encoding: "utf8",
@@ -134,11 +119,5 @@ describe("GC idle completion", () => {
 		});
 		if (incremental.error !== undefined) throw incremental.error;
 		expect(incremental.status, incremental.signal || incremental.stderr).toBe(0);
-		const incrementalPauses = parseProfileCapture(readFileSync(capture)).records.filter(
-			(record) => record.kind === 3 || record.kind === 4,
-		);
-		expect(incrementalPauses.map((record) => record.kind)).toEqual([
-			3, 4, 3, 4, 3, 4, 3, 4,
-		]);
 	});
 });

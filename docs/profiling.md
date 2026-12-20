@@ -206,9 +206,8 @@ record/frame buffers, grow them only as evidence arrives, and allow up to 262,14
 records before reporting explicit loss. For an active sampling
 build, the acceptance target is less than 3% median overhead across the balanced
 closed JavaScript and flagship closed Express workloads, with output parity, GC
-verification, and zero capture loss. Run `npm run bench:profile-overhead`; its
-alternating pairs and raw JSON make the check reproducible. Re-measure this contract
-when changing the profiler or adding an event source.
+verification, and zero capture loss. Re-measure this contract when changing the
+profiler or adding an event source.
 
 Compiler-census images have a separate cache identity and no low-overhead promise.
 Dense totals cover every emitted source site and are allocated only when exact

@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../src/build-config-values.ts";
-import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
+import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { prepareLibraries } from "../src/ffi/library.ts";
 import { requireToolchain, toolArguments } from "../src/toolchain.ts";
 
@@ -59,7 +59,7 @@ describe("native library preparation identity", () => {
 				});
 				const preparation = {
 					projectRoot: directory,
-					stripTypes: stripCompactTypes,
+					stripTypes: stripDefinitionTypes,
 					compiler: {
 						path: compiler,
 						version: cc.version,

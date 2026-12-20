@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { beforeAll, expect, it } from "vitest";
-import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
+import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
@@ -97,7 +97,7 @@ it.each([
 				"rows",
 				{ contract: "rows.ffi.ts" },
 				directory,
-				stripCompactTypes,
+				stripDefinitionTypes,
 			),
 		).toThrow("element");
 	} finally {

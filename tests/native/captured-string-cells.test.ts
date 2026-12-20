@@ -1,5 +1,4 @@
 import { beforeAll, expect, it } from "vitest";
-import { COMPILER_VALUE_KIND_STRING } from "../../src/compiler/shared/compiler-value-kinds.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -18,25 +17,6 @@ beforeAll(() => {
 		name: "captured-string-cells",
 		evalEnabled: false,
 	});
-});
-
-it("types a String-only captured cell where its append reads it", () => {
-	const { native, runtime } = binaries.programImage;
-	for (const [name, stringOnly] of [
-		["appendText", true],
-		["appendMixed", false],
-	] as const) {
-		const fn = native.functions.find(
-			({ body }) =>
-				String.fromCharCode(...(runtime.stringConstants[body.nameStringIndex] ?? [])) ===
-				name,
-		)!;
-		const add = fn.body.instructions.findIndex(
-			(op) => op.opcode === "BINARY" && op.operator === "+",
-		);
-		const inputKinds = fn.facts?.[add]?.inputKindMasks;
-		expect(inputKinds?.[0] === COMPILER_VALUE_KIND_STRING, name).toBe(stringOnly);
-	}
 });
 
 it.each(["compiled", "interpreted"] as const)(

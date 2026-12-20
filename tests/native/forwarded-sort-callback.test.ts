@@ -42,25 +42,6 @@ describe("forwarded sort comparator nomination", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of ["forwardSort", "forwardCopy"]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(fn, name).toBeDefined();
-				expect(
-					fn.body.instructions.filter((op) => op.opcode === "CALL").length,
-				).toBeGreaterThan(0);
-				const calls = fn.instructions.filter((plan) => plan?.kind === "call");
-				for (const call of calls) {
-					if (call?.kind !== "call") throw new Error("missing call");
-					expect(call.numericSortCallback).toBeUndefined();
-					expect(call.directCallbackFunctionIndex).toBeUndefined();
-				}
-			}
 			for (const kind of ["array", "typed", "bigint", "reentry", "fallbacks"]) {
 				const env = { FORWARDED_SORT_KIND: kind, MAL_HOST_GC: "1" };
 				const expected = nodeOracle(fixture, env);
@@ -132,23 +113,6 @@ describe("forwarded sort comparator nomination", () => {
 			}),
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
-		const shared = pair.programImage.native.functions.find(
-			(fn) =>
-				String.fromCharCode(
-					...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-				) === "shared",
-		)!;
-		expect(shared).toBeDefined();
-		expect(
-			pair.programImage.native.functions
-				.flatMap((fn) => fn.storage!.callbackTransports)
-				.some(
-					(transport) =>
-						transport.functionIndex === shared.functionIndex &&
-						transport.argumentCount === 3 &&
-						transport.parameters[0] === "number",
-				),
-		).toBe(true);
 		const env = { FORWARDED_SORT_KIND: "arity", MAL_HOST_GC: "1" };
 		const expected = nodeOracle(fixture, env);
 		const measured = spawnSync(pair.compiled, [], {

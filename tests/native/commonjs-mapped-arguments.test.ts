@@ -25,18 +25,6 @@ describe.each(["mutable", "locked"] as const)(
 				outDir,
 				config: resolveBuildConfig({ engine: { primordials, eval: false } }),
 			});
-			if (primordials === "locked") {
-				const { runtime } = pair.programImage;
-				const fn = runtime.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(runtime.stringConstants[fn.nameStringIndex] ?? []),
-						) === "changeMappedLength",
-				);
-				expect(
-					fn?.instructions.some((op) => op.opcode === "CREATE_ARGUMENTS_OBJECT"),
-				).toBe(false);
-			}
 			for (const backend of ["compiled", "interpreted"] as const) {
 				outputs.set(backend, {
 					normal: runToStdout(pair[backend]).trimEnd().split("\n"),

@@ -1,8 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import {
 	assertExactLines,
 	buildBackendPairFromOneProgramImage,
@@ -24,25 +23,6 @@ describe("native-host physical root planner", () => {
 			outDir,
 		});
 		({ compiled, interpreted } = pair);
-		for (const name of [
-			"selectNativeRootStorage",
-			"lowerNativeSuspension",
-			"nativeInactiveRootMasks",
-			"nativeRootMaskWordHex",
-		]) {
-			const planner = pair.programImage.native.functions.find(
-				(native) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[native.body.nameStringIndex] ??
-							[]),
-					) === name,
-			)!;
-			expect(planner, name).toBeDefined();
-			expect(
-				emitCompiledFunction(planner, planner.functionIndex, "", false),
-				name,
-			).not.toBeNull();
-		}
 	}, 600_000);
 
 	it.each(["compiled", "interpreted"])(

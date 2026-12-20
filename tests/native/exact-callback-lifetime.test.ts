@@ -29,38 +29,6 @@ describe("exact callback contexts across runtime compilation", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const image = pair.programImage;
-			const callback = (name: string) =>
-				image.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(image.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-						) === name,
-				)!;
-			const boxed = callback("growingBoxed");
-			const comparator = callback("growingComparator");
-			expect(boxed).toBeDefined();
-			expect(comparator).toBeDefined();
-			expect(
-				image.native.functions.some((fn) =>
-					fn.instructions.some(
-						(plan) =>
-							plan?.kind === "call" &&
-							plan.directCallbackFunctionIndex === boxed.functionIndex,
-					),
-				),
-			).toBe(true);
-			expect(
-				image.native.functions.some((fn) =>
-					fn.instructions.some(
-						(plan) =>
-							plan?.kind === "call" &&
-							plan.numericSortCallback?.entries.some(
-								(entry) => entry.functionIndex === comparator.functionIndex,
-							),
-					),
-				),
-			).toBe(true);
 			for (const kind of ["boxed", "reduce", "sort"]) {
 				const env = { EXACT_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
 				const expected = nodeReferenceOutput([fixture], {

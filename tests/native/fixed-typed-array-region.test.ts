@@ -31,25 +31,6 @@ describe("fixed TypedArray storage regions", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [name, stride] of [
-				["threeLanes", 3],
-				["fourLanes", 4],
-				["overshoot", 2147483647],
-			] as const) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn?.storage!.numericLoopRegions.some(
-						(plan) => plan.kind === "fixed-numeric" && plan.counter?.stride === stride,
-					),
-					name,
-				).toBe(true);
-			}
 			for (const mode of ["three", "four", "edges", "overshoot"]) {
 				const env = { TYPED_STRIDE_KIND: mode, MAL_HOST_GC: "1" };
 				const expected = nodeReferenceOutput([strideFixture], {
@@ -92,30 +73,6 @@ describe("fixed TypedArray storage regions", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			expect(
-				pair.programImage.native.functions
-					.flatMap((fn) => fn.storage!.numericLoopRegions)
-					.some((plan) => plan.kind === "fixed-numeric"),
-			).toBe(true);
-			const checkedRegions = (name: string) =>
-				(
-					pair.programImage.native.functions.find(
-						(fn) =>
-							String.fromCharCode(
-								...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-									[]),
-							) === name,
-					)?.storage?.numericLoopRegions ?? []
-				).filter(
-					(plan) =>
-						plan.kind === "fixed-numeric" &&
-						plan.views.some((view) => view.checked === true),
-				).length;
-			expect(checkedRegions("readThenBump")).toBeGreaterThan(0);
-			expect(checkedRegions("propagateKinds")).toBeGreaterThan(0);
-			for (const name of ["unionRoots", "windowSums", "settle", "tableMix"])
-				expect(checkedRegions(name), name).toBeGreaterThan(0);
-			expect(checkedRegions("bumpThenRead")).toBe(0);
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

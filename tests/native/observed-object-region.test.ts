@@ -31,21 +31,6 @@ describe("conditional object materialization", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const carried = pair.programImage.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "carriedMixed",
-			)!;
-			expect(
-				carried.specializations.some(
-					(region) =>
-						region.kind === "stack-object-plan" &&
-						region.sites.some((site) =>
-							site.materializations.some((entry) => entry.kind === "observe"),
-						),
-				),
-			).toBe(true);
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

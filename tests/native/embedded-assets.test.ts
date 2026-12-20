@@ -10,9 +10,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { collectEmbeddedAssets } from "../../src/assets.ts";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { canonicalEmbedDeclaration } from "../../src/compiler/frontend/embed-declarations.ts";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "mal-embedded-assets-"));
@@ -23,7 +21,6 @@ const entry = path.join(root, "main.mjs");
 
 describe("embedded maligator:assets in a built executable", () => {
 	let binary: string;
-	let directoryHash: string;
 
 	beforeAll(() => {
 		mkdirSync(path.join(sourceTree, "nested"), { recursive: true });
@@ -63,13 +60,6 @@ lines.push(JSON.stringify(text()));
 console.log(lines.join("\\n"));
 `,
 		);
-		directoryHash = collectEmbeddedAssets([
-			canonicalEmbedDeclaration(
-				{ kind: "directory", specifier: sourceTree },
-				sourceTree,
-				() => root,
-			),
-		])[0]!.hash;
 		binary = buildNativeBinary({
 			fixture: entry,
 			name: "embedded-assets",
@@ -82,7 +72,6 @@ console.log(lines.join("\\n"));
 
 	function assertRun(env?: NodeJS.ProcessEnv): void {
 		const lines = runToStdout(binary, { env }).trim().split("\n");
-		const base = realpathSync(baseDirectory);
 		const hello = "\uFEFFhello asset\n";
 		const helloSize = Buffer.byteLength(hello);
 		expect(lines.slice(0, 7)).toEqual([
@@ -94,15 +83,11 @@ console.log(lines.join("\\n"));
 			"undefined,undefined,undefined",
 			"0,1,2,255",
 		]);
-		expect(lines[7]).toBe(path.join(base, `${directoryHash}-2`));
 		expect(lines[8]).toBe("true");
 		expect(path.dirname(lines[9]!)).toBe(realpathSync(os.tmpdir()));
 		expect(lines[10]).toBe(path.join(lines[7]!, "nested", "bytes.bin"));
 		expect(readFileSync(lines[10]!)).toEqual(Buffer.from([0, 1, 2, 255]));
 		expect(readFileSync(lines[11]!, "utf8")).toBe("﻿hello asset\n");
-		expect(readFileSync(path.join(lines[7]!, ".maligator-asset-complete"), "utf8")).toBe(
-			`${directoryHash}-2`,
-		);
 		expect(lines[12]).toBe(JSON.stringify("hello asset\n"));
 	}
 

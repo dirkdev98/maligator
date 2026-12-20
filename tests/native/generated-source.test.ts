@@ -33,7 +33,7 @@ it("writes identical UTF-8 bytes across fragment and encoding boundaries", () =>
 	}
 }, 600_000);
 
-it("initializes Latin-1 and UTF-16 literals across generated data chunks", () => {
+it("prints large Latin-1 and UTF-16 string literals", () => {
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-source-initializers-"));
 	try {
 		const fixture = path.join(outDir, "literals.mjs");
@@ -46,10 +46,6 @@ it("initializes Latin-1 and UTF-16 literals across generated data chunks", () =>
 			config: resolveBuildConfig({
 				engine: { eval: false, realms: false },
 			}),
-			translationUnitPolicy: {
-				targetCodeUnits: 16 * 1024,
-				maximumNativeFunctionCodeUnits: 16 * 1024,
-			},
 		});
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(

@@ -31,20 +31,6 @@ describe("sort callback continuation after numeric admission declines", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const image = pair.programImage;
-			const selectedNames = image.native.functions.flatMap((fn) =>
-				fn.instructions.flatMap((plan) => {
-					if (plan?.kind !== "call" || !plan.numericSortCallback) return [];
-					return plan.numericSortCallback.entries.map(({ functionIndex }) => {
-						const callback = image.native.functions[functionIndex]!;
-						return String.fromCharCode(
-							...image.runtime.stringConstants[callback.body.nameStringIndex]!,
-						);
-					});
-				}),
-			);
-			for (const name of ["orderedFallback", "nestedFallback", "operandResult"])
-				expect(selectedNames).toContain(name);
 			for (const kind of ["array", "typed", "mixed"]) {
 				const env = { SORT_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
 				const expected = nodeReferenceOutput([fixture], {

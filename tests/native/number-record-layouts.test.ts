@@ -31,15 +31,6 @@ describe("numeric record storage across alternate shapes", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const selected = pair.programImage.native.functions
-				.filter((fn) => fn.storage?.numberRecordRegions.length)
-				.map((fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					),
-				)
-				.sort();
-			expect(selected).toEqual(["total", "update"]);
 			for (const mode of [
 				"update",
 				"grown",

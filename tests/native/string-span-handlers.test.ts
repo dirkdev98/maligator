@@ -30,26 +30,6 @@ describe("string spans beside unrelated exception handlers", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const named = (name: string) =>
-				pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-			for (const name of [
-				"afterSplit",
-				"afterRegexp",
-				"afterRange",
-				"catchRange",
-				"disjoint",
-			]) {
-				expect(named(name).body.handlers.length, name).toBeGreaterThan(0);
-				expect(named(name).storage!.spanContinuations.length, name).toBeGreaterThan(0);
-			}
-			for (const name of ["protectedAlias", "generations"])
-				expect(named(name).storage!.spanContinuations, name).toEqual([]);
 			for (const kind of [
 				"split",
 				"regexp",

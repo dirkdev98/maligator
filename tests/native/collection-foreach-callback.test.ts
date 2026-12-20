@@ -32,26 +32,6 @@ describe("Map and Set exact callback invocation", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const image = pair.programImage;
-			const callback = image.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(image.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "familyVisit",
-			)!;
-			expect(callback).toBeDefined();
-			const owner = image.native.functions.find((fn) =>
-				fn.storage!.callbackTransports.some(
-					(plan) => plan.functionIndex === callback.functionIndex,
-				),
-			)!;
-			const transport = owner.storage!.callbackTransports.find(
-				(plan) => plan.functionIndex === callback.functionIndex,
-			)!;
-			expect(transport.parameters).toEqual(["number", "number", "boxed"]);
-			expect(owner.instructions[transport.instructionIp]).toMatchObject({
-				guardedBuiltinCall: { operation: "Collection.prototype.forEach" },
-			});
 			for (const kind of ["map", "set", "array", "typed", "array-object", "controls"]) {
 				const env = { COLLECTION_FAMILY_KIND: kind, MAL_HOST_GC: "1" };
 				const expected = nodeReferenceOutput([familyFixture], {
@@ -97,23 +77,6 @@ describe("Map and Set exact callback invocation", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const selected = pair.programImage.native.functions.flatMap((fn) =>
-				fn.instructions.flatMap((plan) =>
-					plan?.kind === "call" && plan.directCallbackFunctionIndex !== undefined
-						? [plan.guardedBuiltinCall?.operation]
-						: [],
-				),
-			);
-			expect(selected).toContain(
-				primordials === "locked"
-					? "Map.prototype.forEach"
-					: "Collection.prototype.forEach",
-			);
-			expect(selected).toContain(
-				primordials === "locked"
-					? "Set.prototype.forEach"
-					: "Collection.prototype.forEach",
-			);
 			for (const kind of ["map", "set"]) {
 				const env = {
 					COLLECTION_CALLBACK_KIND: kind,

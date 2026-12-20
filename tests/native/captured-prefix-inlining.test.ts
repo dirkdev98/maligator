@@ -22,16 +22,6 @@ it("keeps getter effects and closure identity across a re-entered captured prefi
 			},
 		}),
 	});
-	const { functions, stringConstants } = pair.programImage.runtime;
-	const visit = functions.find(
-		(fn) =>
-			String.fromCharCode(...(stringConstants[fn.nameStringIndex] ?? [])) === "visit",
-	);
-	expect(
-		visit?.instructions.some(
-			(op) => op.opcode === "PROBE_READ" && op.readKind === "named",
-		),
-	).toBe(true);
 	for (const target of [pair.compiled, pair.interpreted]) {
 		expect(runToStdout(target)).toBe(expected);
 		expect(runToStdout(target, { env: STRESS_ENV, timeoutMs: 60_000 })).toBe(expected);

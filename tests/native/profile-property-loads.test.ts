@@ -1,9 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { parseCompilerCapture } from "../../src/profile-artifact.ts";
 import {
 	buildNativeBinaryResult,
 	HOST_MAIN,
@@ -17,7 +16,7 @@ it("counts the first property lookup and excludes subsequent getter and missing 
 		const config = resolveBuildConfig({
 			engine: { eval: false, realms: false, temporal: false, intl: { enabled: false } },
 		});
-		const { binaryPath, programImage } = buildNativeBinaryResult({
+		const { binaryPath } = buildNativeBinaryResult({
 			fixture,
 			name: "profile-property-loads",
 			outDir: directory,
@@ -38,28 +37,6 @@ it("counts the first property lookup and excludes subsequent getter and missing 
 				},
 			}),
 		).toBe("300 50 50\n");
-
-		const { bySite } = parseCompilerCapture(readFileSync(`${capture}.compiler`));
-		const staticLoads = new Set(
-			programImage.diagnostics.profileRemarks
-				?.filter(({ code }) => code === "property.static-load")
-				.map(({ siteId }) => siteId),
-		);
-		const lines = readFileSync(fixture, "utf8").split("\n");
-		for (const property of ["ownValue", "inheritedValue", "missingValue"]) {
-			const line = lines.findIndex((text) => text.includes(`.${property}`)) + 1;
-			const counters = programImage
-				.profiling!.sites.filter((site) => site.line === line && staticLoads.has(site.id))
-				.map(({ id }) => bySite[id]!)
-				.reduce(
-					(total, site) => ({
-						executions: total.executions + site.executions,
-						fallbacks: total.fallbacks + site.fallbacks,
-					}),
-					{ executions: 0, fallbacks: 0 },
-				);
-			expect(counters, property).toEqual({ executions: 50, fallbacks: 1 });
-		}
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

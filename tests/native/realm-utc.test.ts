@@ -26,17 +26,6 @@ beforeAll(() => {
 			engine: { primordials: "mutable", realms: true, eval: false },
 		}),
 	});
-	const fn = pair.programImage.native.functions.find(
-		(fn) =>
-			String.fromCharCode(
-				...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-			) === "utc",
-	)!;
-	expect(
-		fn.body.instructions.some(
-			(op) => op.opcode === "CALL_KNOWN" && op.operation === "Date.UTC",
-		),
-	).toBe(true);
 });
 describe("UTC arithmetic in the executing realm", () => {
 	it.each([

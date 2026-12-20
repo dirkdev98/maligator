@@ -28,27 +28,6 @@ describe("enumeration snapshots over indexed records and arrays", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [name, kind] of [
-				["count", "keys"],
-				["keys", "keys"],
-				["values", "values"],
-				["entries", "entries"],
-			] as const) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.storage!.objectEnumerationSnapshots.some(
-						(plan) =>
-							plan.kind === kind && (name !== "count" || plan.elementIps.length === 0),
-					),
-					name,
-				).toBe(true);
-			}
 			for (const mode of ["keys", "values", "entries", "count", "fallback"]) {
 				const env = { ENUM_INDEXED_KIND: mode, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" };
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {

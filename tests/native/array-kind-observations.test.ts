@@ -3,16 +3,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { analyzeSourceAndRunSemanticAnalysis } from "../../src/compiler/frontend/semantic-analysis.ts";
-import { compileSemanticProgramToProgramImage } from "../../src/compiler/pipeline/compile-core.ts";
-import { compilerProgramFactsFromConfig } from "../../src/compiler/shared/compiler-facts.ts";
 import {
-	deserializeCompilerArtifact,
-	serializeCompilerArtifact,
-} from "../../src/compiler/target/compiler-artifact-codec.ts";
-import { lowerNativeStorage } from "../../src/compiler/target/lower-native-storage.ts";
-import {
-	buildNativeProgramImage,
+	buildNativeBinary,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -46,15 +38,8 @@ it.each([
 					intl: { enabled: false },
 				},
 			});
-			const image = lowerNativeStorage(
-				compileSemanticProgramToProgramImage(
-					analyzeSourceAndRunSemanticAnalysis(source, fixture),
-					{ facts: compilerProgramFactsFromConfig(config), profile },
-				),
-				"precise",
-			);
-			const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
-			const binary = buildNativeProgramImage(restored, {
+			const binary = buildNativeBinary({
+				fixture: fixture,
 				name: "array-kind-observations",
 				outDir: directory,
 				config,

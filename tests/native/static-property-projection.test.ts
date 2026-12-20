@@ -1,5 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
-import { emitProgramImage } from "../../src/compiler/target/emit-program-image.ts";
+import { beforeAll, describe, it } from "vitest";
 import {
 	assertExactLines,
 	buildNativeBinaryResult,
@@ -11,7 +10,6 @@ const fixture = "tests/local/static-property-projection.js";
 
 describe("native static-property projections", () => {
 	let binary: string;
-	let source: string;
 	let contractBinary: string;
 
 	beforeAll(() => {
@@ -21,7 +19,6 @@ describe("native static-property projections", () => {
 			compiled: true,
 		});
 		binary = result.binaryPath;
-		source = emitProgramImage(result.programImage, { compiled: true });
 		contractBinary = buildNativeBinaryResult({
 			fixture,
 			name: "static-property-projection-contract",
@@ -35,13 +32,6 @@ describe("native static-property projections", () => {
 	});
 
 	it("shares the warmed shape guard for adjacent ordinary and builtin own-slot reads", () => {
-		expect(source).toContain("mal_vm_property_try_load_static_number_pair(");
-		expect(source).toContain("mal_vm_property_try_load_static_number_triple(");
-		expect(source).toContain("mal_vm_property_try_load_static_number_quad(");
-		expect(source).toContain("f64 __property_projection_");
-		expect(source).toMatch(
-			/__nf_\d+_ok = true; __nf_\d+_value = __property_projection_\d+_step_/,
-		);
 		assertExactLines(runToStdout(binary), ["static-property-projection PASS"]);
 	});
 

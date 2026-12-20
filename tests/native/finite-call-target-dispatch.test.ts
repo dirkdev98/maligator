@@ -16,8 +16,6 @@ const expected = ["finite-call-target-dispatch PASS"];
 describe("finite script call-target dispatch", () => {
 	let interpreted: string;
 	let compiled: string;
-	let candidateSets: Array<ReadonlyArray<number>>;
-	let interpretedSets: Array<ReadonlyArray<number>>;
 
 	beforeAll(() => {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -29,39 +27,6 @@ describe("finite script call-target dispatch", () => {
 		});
 		interpreted = pair.interpreted;
 		compiled = pair.compiled;
-		// Native plans address their own body, which can diverge from the runtime bytecode.
-		candidateSets = pair.programImage.native.functions.flatMap((plan) =>
-			plan.body.instructions.flatMap((instruction, instructionIndex) => {
-				if (
-					instruction.opcode !== "CALL" ||
-					instruction.guardedFunctionIndices === undefined
-				) {
-					return [];
-				}
-				expect(plan.instructions[instructionIndex]).toMatchObject({
-					kind: "call",
-					guardedFunctionIndices: instruction.guardedFunctionIndices,
-				});
-				return [instruction.guardedFunctionIndices];
-			}),
-		);
-		interpretedSets = pair.programImage.runtime.functions.flatMap((fn) =>
-			fn.instructions.flatMap((instruction) =>
-				instruction.opcode === "CALL" && instruction.guardedFunctionIndices !== undefined
-					? [instruction.guardedFunctionIndices]
-					: [],
-			),
-		);
-	});
-
-	it("lowers a deterministic two-target set into both outputs", () => {
-		expect(candidateSets.some((targets) => targets.length === 2)).toBe(true);
-		expect(interpretedSets.some((targets) => targets.length === 2)).toBe(true);
-		for (const targets of [...candidateSets, ...interpretedSets]) {
-			expect(targets).toEqual(
-				[...new Set(targets)].toSorted((left, right) => left - right),
-			);
-		}
 	});
 
 	it.each([
@@ -124,16 +89,6 @@ describe("open singleton script call targets", () => {
 		});
 		interpreted = pair.interpreted;
 		compiled = pair.compiled;
-		expect(
-			pair.programImage.native.functions.some((fn) =>
-				fn.instructions.some(
-					(instruction) =>
-						instruction?.kind === "call" &&
-						instruction.guardedFunctionIndices?.length === 1 &&
-						instruction.directFunctionIndex === undefined,
-				),
-			),
-		).toBe(true);
 	});
 
 	it.each([
@@ -160,24 +115,6 @@ describe("escaped object literal method calls", () => {
 		});
 		interpreted = pair.interpreted;
 		compiled = pair.compiled;
-		const { runtime, native } = pair.programImage;
-		const index = runtime.functions.findIndex(
-			(fn) =>
-				String.fromCharCode(...(runtime.stringConstants[fn.nameStringIndex] ?? [])) ===
-				"literalMethodCalls",
-		);
-		expect(index).toBeGreaterThanOrEqual(0);
-		// The initializer's method is a guarded candidate, inlined or called directly.
-		expect(
-			runtime.functions[index]!.instructions.some(
-				(instruction) => instruction.opcode === "GUARD_FUNCTION_INDEX",
-			) ||
-				native.functions[index]!.instructions.some(
-					(instruction) =>
-						instruction?.kind === "call" &&
-						instruction.guardedFunctionIndices?.length === 1,
-				),
-		).toBe(true);
 	});
 
 	it.each([

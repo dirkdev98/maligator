@@ -14,7 +14,7 @@ it("forwards and consumes record results through direct entries under GC stress"
 	const fixture = "tests/local/record-result-forwarding.mjs";
 	const outDir = mkdtempSync(join(tmpdir(), "mal-record-forwarding-"));
 	try {
-		const { compiled, interpreted, programImage } = buildBackendPairFromOneProgramImage({
+		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "record-result-forwarding",
 			outDir,
@@ -22,44 +22,6 @@ it("forwards and consumes record results through direct entries under GC stress"
 			config: resolveBuildConfig({ engine: { eval: false } }),
 			nativeStackRoots: "precise",
 		});
-		const recordEntry = (name: string) => {
-			const fn = programImage.native.functions.find(
-				(candidate) =>
-					String.fromCharCode(
-						...(programImage.runtime.stringConstants[candidate.body.nameStringIndex] ??
-							[]),
-					) === name,
-			);
-			const entry = fn?.directEntries.find((entry) => entry.resultFields);
-			if (fn === undefined || entry === undefined)
-				throw new Error(`no record entry for ${name}`);
-			return { fn, entry };
-		};
-		const producer = recordEntry("scanToken");
-		const scanner = {
-			functionIndex: producer.fn.functionIndex,
-			entryId: producer.entry.id,
-		};
-		for (const name of ["forwardToken", "uppercaseToken"]) {
-			const { fn, entry } = recordEntry(name);
-			const call = entry.storage?.callTransports.find((call) =>
-				call.targets.some(
-					(target) =>
-						target.functionIndex === scanner.functionIndex &&
-						target.entryId === scanner.entryId,
-				),
-			);
-			expect(call, name).toBeDefined();
-			expect(fn.recordCalls, name).toContainEqual(
-				expect.objectContaining({ callIp: call!.instructionIp }),
-			);
-			expect(
-				entry.resultFields?.forwards?.some(
-					(forward) => forward.callIp === call!.instructionIp,
-				) ?? false,
-				name,
-			).toBe(name === "forwardToken");
-		}
 		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [compiled, interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);

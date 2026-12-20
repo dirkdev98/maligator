@@ -62,18 +62,6 @@ describe("inherited built-in method and native call caches", () => {
 		});
 		watchedMonkeyPatch = watched.binaryPath;
 		watchedConstructorLoadCount = 0;
-		const { functions, stringConstants } = watched.programImage.runtime;
-		for (const fn of functions) {
-			for (const instruction of fn.instructions) {
-				if (
-					instruction.opcode === "LOAD_PROPERTY_STATIC" &&
-					String.fromCharCode(...stringConstants[instruction.stringIndex]!) ===
-						"BYTES_PER_ELEMENT"
-				) {
-					watchedConstructorLoadCount++;
-				}
-			}
-		}
 		watchedMonkeyPatchInterpreted = buildNativeBinary({
 			fixture: "tests/local/watched-intrinsic-cache-monkey-patch.js",
 			name: "watched-intrinsic-cache-monkey-patch-ni",

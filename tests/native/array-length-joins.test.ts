@@ -1,16 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { analyzeSourceAndRunSemanticAnalysis } from "../../src/compiler/frontend/semantic-analysis.ts";
-import { compileSemanticProgramToProgramImage } from "../../src/compiler/pipeline/compile-core.ts";
-import { compilerProgramFactsFromConfig } from "../../src/compiler/shared/compiler-facts.ts";
-import {
-	buildNativeProgramImage,
-	HOST_MAIN,
-	runToStdout,
-} from "../../src/test-harness.ts";
+import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it.each([true, false])(
@@ -19,17 +12,13 @@ it.each([true, false])(
 		const directory = mkdtempSync(join(tmpdir(), "mal-array-length-joins-"));
 		try {
 			const fixture = resolve("tests/local/array-length-joins.mjs");
-			const source = readFileSync(fixture, "utf8");
 			const expected = nodeReferenceOutput([fixture]);
 			// Exact primordial resolution runs only in a locked single-realm world.
 			const config = resolveBuildConfig({
 				engine: { primordials: "locked", eval: false, realms: false },
 			});
-			const image = compileSemanticProgramToProgramImage(
-				analyzeSourceAndRunSemanticAnalysis(source, fixture),
-				{ facts: compilerProgramFactsFromConfig(config) },
-			);
-			const binary = buildNativeProgramImage(image, {
+			const binary = buildNativeBinary({
+				fixture: fixture,
 				name: "array-length-joins",
 				outDir: directory,
 				config,

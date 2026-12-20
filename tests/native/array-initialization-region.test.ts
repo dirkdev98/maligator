@@ -40,36 +40,6 @@ describe("fresh Array initialization", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			expect(
-				pair.programImage.native.functions.some(
-					(fn) => fn.storage!.arrayInitializations.length > 0,
-				),
-			).toBe(true);
-			const expectedPlans =
-				kind === "handlers"
-					? ([
-							["afterHandler", 9],
-							["catchValues", 9],
-							["protectedValues", 3],
-						] as const)
-					: ([
-							["numeric", 5],
-							["mixedLarge", 32],
-						] as const);
-			for (const [name, length] of expectedPlans) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.storage!.arrayInitializations.some((plan) => plan.values.length === length),
-					name,
-				).toBe(true);
-				if (kind === "handlers") expect(fn.body.handlers.length, name).toBeGreaterThan(0);
-			}
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

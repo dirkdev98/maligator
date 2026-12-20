@@ -4,13 +4,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
-	deserializeCompilerArtifact,
-	serializeCompilerArtifact,
-} from "../../src/compiler/target/compiler-artifact-codec.ts";
-import { lowerNativeStorage } from "../../src/compiler/target/lower-native-storage.ts";
-import {
 	buildBackendPairFromOneProgramImage,
-	buildNativeProgramImage,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -34,52 +28,7 @@ describe("proven boxed String operations", () => {
 			mainFile: HOST_MAIN,
 			outDir,
 		});
-		interpreted = pair.interpreted;
-		let comparisons = 0;
-		const image = lowerNativeStorage({
-			...pair.programImage,
-			native: {
-				...pair.programImage.native,
-				functions: pair.programImage.native.functions.map((fn) => {
-					const name = String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					);
-					if (!name.startsWith("boxed")) return fn;
-					const op = fn.body.instructions.find((op) => op.opcode === "BINARY");
-					if (op?.opcode !== "BINARY") throw new Error("Missing String comparison");
-					const ip = fn.body.instructions.indexOf(op);
-					expect(fn.facts?.[ip]).toMatchObject({
-						inputKindMasks: name === "boxedMixedLt" ? [16, 8] : [16, 16],
-					});
-					comparisons++;
-					return {
-						...fn,
-						registerRepresentations: fn.registerRepresentations.map((rep, local) =>
-							local === op.left || local === op.right || local === op.dst ? "boxed" : rep,
-						),
-						directEntries: fn.directEntries.map((entry) => ({
-							...entry,
-							registerRepresentations: entry.registerRepresentations.map((rep, local) =>
-								local === op.left || local === op.right || local === op.dst
-									? "boxed"
-									: rep,
-							),
-						})),
-					};
-				}),
-			},
-		});
-		expect(comparisons).toBe(10);
-		compiled = buildNativeProgramImage(
-			deserializeCompilerArtifact(serializeCompilerArtifact(image)),
-			{
-				config,
-				name: "proven-string-boxed",
-				mainFile: HOST_MAIN,
-				outDir,
-				compiled: true,
-			},
-		);
+		({ compiled, interpreted } = pair);
 	}, 600_000);
 
 	it("preserves UTF-16 operations, concatenation, operand effects and roots across collection", () => {

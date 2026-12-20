@@ -21,30 +21,6 @@ describe("class accessor calls", () => {
 			name: "accessor-calls",
 			outDir,
 		});
-		const probes = new Set<string>();
-		for (const fn of pair.programImage.native.functions)
-			for (const instruction of fn.body.instructions)
-				if (instruction.opcode === "PROBE_READ") probes.add(instruction.readKind);
-		expect(probes.has("getter")).toBe(true);
-		expect(probes.has("setter")).toBe(true);
-		expect(probes.has("has-instance")).toBe(true);
-		const { runtime, native } = pair.programImage;
-		const probesGetter = (name: string) =>
-			native.functions
-				.find(
-					(fn) =>
-						String.fromCharCode(
-							...(runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-						) === name,
-				)
-				?.body.instructions.some(
-					(op) => op.opcode === "PROBE_READ" && op.readKind === "getter",
-				);
-		expect(probesGetter("sampleMeter")).toBe(true);
-		// The read sits in a helper without a loop until inlining moves it into one.
-		expect(probesGetter("readRounds")).toBe(true);
-		// Two classes define the getter it reads.
-		expect(probesGetter("sumAreas")).toBe(true);
 		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
@@ -58,21 +34,6 @@ describe("class accessor calls", () => {
 			name: "receiver-getters",
 			outDir,
 		});
-		const { runtime, native } = pair.programImage;
-		for (const name of ["readView", "readCounter", "parentAmount", "readGauge"]) {
-			const fn = native.functions.find(
-				({ body }) =>
-					String.fromCharCode(
-						...(runtime.stringConstants[body.nameStringIndex] ?? []),
-					) === name,
-			);
-			expect(
-				fn?.body.instructions.some(
-					(op) => op.opcode === "PROBE_READ" && op.readKind === "getter",
-				),
-				name,
-			).toBe(true);
-		}
 		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
@@ -84,21 +45,6 @@ describe("class accessor calls", () => {
 			name: "receiver-setters",
 			outDir,
 		});
-		const { runtime, native } = pair.programImage;
-		for (const name of ["writeSink", "writeInherited", "reset"]) {
-			const fn = native.functions.find(
-				({ body }) =>
-					String.fromCharCode(
-						...(runtime.stringConstants[body.nameStringIndex] ?? []),
-					) === name,
-			);
-			expect(
-				fn?.body.instructions.some(
-					(op) => op.opcode === "PROBE_READ" && op.readKind === "setter",
-				),
-				name,
-			).toBe(true);
-		}
 		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
@@ -112,17 +58,6 @@ describe("class accessor calls", () => {
 			production: true,
 			outDir,
 		});
-		const { runtime, native } = pair.programImage;
-		const probed = new Set(
-			native.functions.flatMap(({ body }) =>
-				body.instructions.flatMap((op) =>
-					op.opcode === "PROBE_READ" && op.readKind === "getter"
-						? [String.fromCharCode(...(runtime.stringConstants[op.stringIndex] ?? []))]
-						: [],
-				),
-			),
-		);
-		expect([...probed].sort()).toEqual(["amount", "step"]);
 		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);

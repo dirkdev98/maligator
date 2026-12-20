@@ -9,7 +9,6 @@ import {
 	readArtifactAction,
 } from "../artifact-store.ts";
 import { maligatorCacheDirectory } from "../cache-root.ts";
-import { compilerProducerIdentity } from "../compiler-cache-identity.ts";
 import { writeSourceChunks } from "../generated-source.ts";
 import {
 	extractCModel,
@@ -20,6 +19,7 @@ import {
 import type { CExtractionInput } from "./c-extract.ts";
 import type { CEnum, CModel, CRecord, CTypedef } from "./c-model.ts";
 import { FfiJsonReader, ffiJsonChunks, reviveFfiJson } from "./json.ts";
+import { ffiProducerIdentity } from "./producer-identity.ts";
 
 const STAGE = "ffi-header-model";
 
@@ -177,7 +177,7 @@ export function loadCModel(input: CExtractionInput): CModel {
 	)
 		return extractCModel(input);
 	const compiler = statSync(input.compiler.path);
-	const producer = compilerProducerIdentity(STAGE, 13);
+	const producer = ffiProducerIdentity(STAGE, 13);
 	const analysis = withCHeaders<{
 		model: CModel;
 		publication?: { key: string; dependencies: ReadonlyArray<Dependency> };

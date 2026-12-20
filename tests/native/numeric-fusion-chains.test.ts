@@ -29,44 +29,6 @@ describe("numeric fusion chains", () => {
 					engine: { primordials, eval: false, realms: false },
 				}),
 			});
-			const sum = pair.programImage.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "sum",
-			);
-			expect(
-				sum?.specializations.some(
-					(region) => region.kind === "numeric-fusion" && region.pairs.length === 3,
-				),
-			).toBe(true);
-			for (const name of [
-				"primitiveFusionStart",
-				"primitiveFusionFinish",
-				"primitiveFusionLink",
-				"primitiveFusionStringStart",
-				"primitiveFusionStringLink",
-				"primitiveFusionStringFinish",
-				"primitiveFusionStringCompare",
-				"primitiveFusionReverseCompare",
-				"resumablePrimitiveFusion",
-			]) {
-				const native = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				);
-				expect(
-					native?.specializations.some(
-						(region) =>
-							region.kind === "numeric-fusion" &&
-							region.runtimeGuard === "primitive-number-operands",
-					),
-					name,
-				).toBe(true);
-			}
 			const expected = nodeReferenceOutput([fixture]);
 			for (const binary of [pair.compiled, pair.interpreted])
 				expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
@@ -83,16 +45,6 @@ describe("numeric fusion chains", () => {
 			production: true,
 			config: resolveBuildConfig({}),
 		});
-		const { runtime, native } = pair.programImage;
-		const read = native.functions.find(
-			(fn) =>
-				String.fromCharCode(
-					...(runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-				) === "read",
-		);
-		expect(read?.specializations.some((region) => region.kind === "numeric-fusion")).toBe(
-			true,
-		);
 		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);

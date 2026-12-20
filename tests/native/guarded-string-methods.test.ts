@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { CORE_STRING_METHOD_CHAIN_OPERATIONS } from "../../src/compiler/core/core-ir-regions.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -20,28 +19,6 @@ function oracle(env: Record<string, string>): string {
 	return nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 }
 
-function guardedOperations(pair: BackendPairResult): ReadonlySet<string> {
-	return new Set(
-		pair.programImage.native.functions.flatMap((fn) =>
-			fn.instructions.flatMap((plan) =>
-				plan?.kind === "call" && plan.guardedBuiltinCall !== undefined
-					? [plan.guardedBuiltinCall.operation]
-					: [],
-			),
-		),
-	);
-}
-
-function stringMethodChains(pair: BackendPairResult): ReadonlySet<string> {
-	return new Set(
-		pair.programImage.native.functions.flatMap((fn) =>
-			fn.specializations.flatMap((region) =>
-				region.kind === "string-method-chain" ? [region.operation] : [],
-			),
-		),
-	);
-}
-
 describe.each<{ primordials: "locked" | "mutable"; env: Record<string, string> }>([
 	{ primordials: "locked", env: {} },
 	{ primordials: "mutable", env: { GUARDED_STRING_PATCH: "1" } },
@@ -56,24 +33,6 @@ describe.each<{ primordials: "locked" | "mutable"; env: Record<string, string> }
 				name: `guarded-string-methods-${primordials}`,
 				config: resolveBuildConfig({ engine: { primordials } }),
 			});
-		});
-
-		it("tests the loaded method against the String and RegExp builtins", () => {
-			const operations = guardedOperations(pair);
-			for (const operation of [
-				"String.prototype.toLowerCase",
-				"String.prototype.slice",
-				"Array.prototype.indexOf",
-				"RegExp.prototype.exec",
-			])
-				expect(operations).toContain(operation);
-		});
-
-		it("runs each String method on a primitive string without loading the method", () => {
-			const chains = stringMethodChains(pair);
-			for (const operation of CORE_STRING_METHOD_CHAIN_OPERATIONS)
-				if (operation !== "String.prototype.charCodeAt")
-					expect(chains).toContain(operation);
 		});
 
 		it("matches Node on both backends", () => {

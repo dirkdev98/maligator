@@ -28,19 +28,6 @@ describe("named own-field regions over builtin receivers", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const names = (kind: "propertyReadRegions" | "numberRecordRegions") =>
-				pair.programImage.native.functions
-					.filter((fn) => fn.storage?.[kind].length)
-					.map((fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						),
-					);
-			expect(names("propertyReadRegions")).toEqual(
-				expect.arrayContaining(["references", "extent", "internals"]),
-			);
-			expect(names("numberRecordRegions")).toContain("sum");
 			for (const mode of [
 				"array",
 				"typed",

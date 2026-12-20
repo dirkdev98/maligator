@@ -1,5 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
+import { beforeAll, describe, it } from "vitest";
 import {
 	assertExactLines,
 	buildBackendPairFromOneProgramImage,
@@ -7,13 +6,11 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
-const kernels = ["stepParticle", "mixBits", "grows", "copyAxes"];
 const expected = ["native-number-record-regions PASS"];
 
 describe("native number record regions", () => {
 	let compiled: string;
 	let interpreted: string;
-	const emittedKernels = new Map<string, string>();
 
 	beforeAll(() => {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -21,23 +18,7 @@ describe("native number record regions", () => {
 			name: "native-number-record-regions",
 		});
 		({ compiled, interpreted } = pair);
-		const image = pair.programImage;
-		for (const [index, fn] of image.runtime.functions.entries()) {
-			const name = String.fromCharCode(
-				...(image.runtime.stringConstants[fn.nameStringIndex] ?? []),
-			);
-			if (!kernels.includes(name)) continue;
-			const native = image.native.functions[index]!;
-			expect(native.storage!.numberRecordRegions).toHaveLength(1);
-			emittedKernels.set(name, emitCompiledFunction(native, index, "", false)!.source);
-		}
 	}, 600_000);
-
-	it.each(kernels)("admits %s through one receiver guard", (name) => {
-		const source = emittedKernels.get(name)!;
-		expect(source.match(/mal_vm_number_record_begin\(/g)).toHaveLength(1);
-		expect(source).toContain("mal_vm_number_record_store(");
-	});
 
 	it("matches array-slot reference arithmetic and every declined receiver", () => {
 		assertExactLines(runToStdout(compiled), expected);

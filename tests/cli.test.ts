@@ -3,40 +3,18 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
-	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import ts from "typescript-v6-api";
-import { describe, expect, it, vi } from "vitest";
-import { matchAssetPath } from "../src/assets.ts";
-import * as cacheManagement from "../src/cache-management.ts";
-import {
-	applicationDriverPath,
-	devCommand,
-	developmentCompilerInstallation,
-	productCompilerInstallation,
-	runCli,
-	runPreparedCommand,
-} from "../src/cli-commands.ts";
-import type { BuildCommandResult } from "../src/cli-commands.ts";
+import { describe, expect, it } from "vitest";
 import { BUILD_CONFIG_NAME } from "../src/cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, parseCliArgs } from "../src/cli.ts";
-import type { CompilationOptions } from "../src/compiler-service.ts";
-import {
-	stripCompactTypes,
-	TYPE_STRIPPER_IDENTITY,
-} from "../src/compiler/frontend/compact-type-strip.ts";
-import {
-	embedModuleDeclaration,
-	isEmbedModule,
-} from "../src/compiler/frontend/embed-declarations.ts";
-import { buildModuleGraph } from "../src/compiler/frontend/module-graph.ts";
-import { FrontendCompilationSession } from "../src/frontend-cache.ts";
-import { productCliConfig } from "../src/product-builder.ts";
+import { COMPILER_UNAVAILABLE } from "../src/compiler-unavailable.ts";
 import { PINNED_ZIG_VERSION } from "../src/toolchain-fetch.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
@@ -434,102 +412,6 @@ describe("parseCliArgs", () => {
 });
 
 describe("command shell", () => {
-	it("normalizes materialized product compiler resources to absolute paths", () => {
-		const installation = productCompilerInstallation(
-			"relative-runtime",
-			"compiler.malw",
-			"test-runtime.mjs",
-			undefined,
-			"bin/maligator",
-		);
-		expect(installation.runtimeDirectory).toBe(path.resolve("relative-runtime"));
-		expect(installation.testModulePath).toBe(path.resolve("test-runtime.mjs"));
-		// One stripper means the development and product front ends share cache entries.
-		expect(installation.frontendIdentity).toBe(
-			developmentCompilerInstallation(path.join(repoRoot, "src")).frontendIdentity,
-		);
-		expect(installation.frontendIdentity).toBe(TYPE_STRIPPER_IDENTITY);
-		expect(installation.evalCompiler).toEqual({
-			kind: "prebuilt",
-			wirePath: path.resolve("compiler.malw"),
-		});
-		expect(installation.developmentRunners).toEqual([
-			{
-				executablePath: path.resolve("bin/maligator"),
-				inProcess: true,
-				primordials: "locked",
-				eval: true,
-				realms: true,
-				regexp: true,
-				temporal: false,
-				intl: false,
-			},
-		]);
-	});
-
-	it("selects the event-loop driver for web or Node surfaces", () => {
-		const installation = developmentCompilerInstallation(path.join(repoRoot, "src"));
-		expect(applicationDriverPath(installation, true)).toBe(
-			path.join(repoRoot, "runtime/host_main.c"),
-		);
-		expect(applicationDriverPath(installation, false, true)).toBe(
-			path.join(repoRoot, "runtime/host_main.c"),
-		);
-		expect(applicationDriverPath(installation, false)).toBe(
-			path.join(repoRoot, "runtime/test262_main.c"),
-		);
-	});
-
-	it("embeds the runtime drivers and redistributed notices into the product CLI", () => {
-		const config = productCliConfig(
-			path.join(repoRoot, "compiler.malw"),
-			path.join(repoRoot, "compiler-producers.json"),
-		);
-		expect(config.engine.realms).toBe(true);
-		const graph = buildModuleGraph(path.join(repoRoot, "src/product-assets.mts"), {
-			buildConfig: config,
-			stripTypes: stripCompactTypes,
-		});
-		const declarations = [...graph.modules.keys()]
-			.filter(isEmbedModule)
-			.map(embedModuleDeclaration);
-		expect(declarations.map((declaration) => declaration.path)).toEqual(
-			expect.arrayContaining([
-				path.join(repoRoot, "compiler.malw"),
-				path.join(repoRoot, "compiler-producers.json"),
-				path.join(repoRoot, "LICENSE"),
-				path.join(repoRoot, "THIRD_PARTY_NOTICES.md"),
-				path.join(repoRoot, "src/testing/runtime.mjs"),
-			]),
-		);
-		const runtime = declarations.find(
-			(declaration) => declaration.path === path.join(repoRoot, "runtime"),
-		)!;
-		const sources = declarations.find(
-			(declaration) => declaration.path === path.join(repoRoot, "src"),
-		)!;
-		const embeds = (declaration: typeof runtime, file: string) =>
-			declaration.include!.some((pattern) =>
-				matchAssetPath(pattern.split("/"), file.split("/"), false),
-			);
-		for (const file of [
-			"host_main.c",
-			"dev_main.c",
-			"test262_main.c",
-			"vendor/llhttp/include/llhttp.h",
-			"vendor/sqlite/sqlite3.c",
-			"vendor/llhttp/LICENSE-MIT",
-			"vendor/libuv/LICENSE",
-			"vendor/node/LICENSE",
-			"vendor/unicode/LICENSE.txt",
-		]) {
-			expect(existsSync(path.join(repoRoot, "runtime", file))).toBe(true);
-			expect(embeds(runtime, file)).toBe(true);
-		}
-		for (const file of ["assets/runtime.ts", "workers/runtime.ts"])
-			expect(embeds(sources, file)).toBe(true);
-	});
-
 	it("lists commands in the help overview", () => {
 		const result = invokeCli(["--help"]);
 		expect(result.status).toBe(0);
@@ -566,48 +448,27 @@ describe("command shell", () => {
 		expect(result.stderr).toContain("maligator --help");
 	});
 
-	it("suggests init when build has no explicit or configured entry", () => {
-		const result = invokeCli(["build"]);
-		expect(result.status).toBe(1);
-		expect(result.stderr).toContain("run 'maligator init'");
-	});
-
-	it("skips disabled-feature policy for portable serialization", () => {
-		const dir = tmpdir();
-		const entry = path.join(dir, "entry.js");
-		const config = path.join(dir, "maligator.build.ts");
-		const output = path.join(dir, "entry.malw");
-		writeFileSync(entry, 'eval("1 + 1"); /a/.test("a");');
-		writeFileSync(config, "export default { engine: { eval: false, regexp: false } };\n");
-
-		const result = invokeCli(["build", entry, "--config", config, "--serialize", output]);
-
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		expect(result.stdout.trim()).toBe(output);
-		expect(result.stderr).toContain("Compile modules");
-		expect(result.stderr).toContain("Serialized");
-		expect(readFileSync(output).length).toBeGreaterThan(0);
-	});
-
-	it("keeps verbose build diagnostics on stderr", () => {
-		const dir = tmpdir();
-		const entry = path.join(dir, "entry.ts");
-		const output = path.join(dir, "entry.malw");
-		writeFileSync(entry, "const answer: number = 42; console.log(answer);");
-
-		const result = invokeCli(["build", entry, "--serialize", output, "--verbose"]);
-
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		expect(result.stdout).toBe(`${output}\n`);
-		expect(result.stderr).toContain("Compile modules completed");
-		expect(result.stderr).toContain("Entrypoint:");
-		expect(result.stderr).toContain("Frontend phases:");
-		expect(result.stderr).toContain("File digests:");
-		expect(result.stderr).toContain("Dependencies: 1");
-		expect(result.stderr).toContain("Compiler phase · construct core ir:");
-		expect(result.stderr).toContain("Core optimizer input:");
-		expect(result.stderr).toContain("Core optimizer queue:");
-	});
+	it.each(["build", "run", "dev", "test"])(
+		"rejects %s with the compiler-unavailable error before touching the project",
+		(command) => {
+			const dir = tmpdir();
+			try {
+				writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
+				const result = invokeCli(
+					command === "test" ? [command] : [command, "entry.mjs"],
+					dir,
+				);
+				expect(result.status).toBe(1);
+				expect(result.stderr).toContain(
+					`maligator ${command} needs the application compiler`,
+				);
+				expect(result.stderr).toContain(COMPILER_UNAVAILABLE);
+				expect(readdirSync(dir)).toEqual(["entry.mjs"]);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("rejects a configured cache root that is a file instead of reporting an empty cache", () => {
 		const configured = path.join(tmpdir(), "cache-file");
@@ -664,368 +525,6 @@ describe("command shell", () => {
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
-	});
-});
-
-describe("development coordinator", () => {
-	it("rejects a changed newly imported dependency before replacing the application", async () => {
-		const directory = tmpdir();
-		const entry = path.join(directory, "entry.mts");
-		const leaf = path.join(directory, "leaf.mts");
-		writeFileSync(entry, 'import "./leaf.mts";\n');
-		writeFileSync(leaf, "export const value = 1;\n");
-		const original = new FrontendCompilationSession().snapshot(leaf);
-		let finishFirst!: (result: BuildCommandResult) => void;
-		let beginFirst!: () => void;
-		const firstStarted = new Promise<void>((resolve) => {
-			beginFirst = resolve;
-		});
-		let wakeWatcher!: () => void;
-		const preparedOptions: Array<CompilationOptions> = [];
-		const spawned: Array<string> = [];
-		const watched: Array<Array<string>> = [];
-		let running = false;
-		const dev = devCommand(
-			{ kind: "dev", entry, verbose: false, profile: false, programArgs: [] },
-			{
-				stripTypes: stripCompactTypes,
-				installation: productCompilerInstallation(
-					directory,
-					"compiler.malw",
-					"test-runtime.mjs",
-				),
-				compiler: {
-					async prepare(_command, options = {}) {
-						preparedOptions.push(options);
-						if (preparedOptions.length === 1) {
-							beginFirst();
-							return new Promise<BuildCommandResult>((resolve) => {
-								finishFirst = resolve;
-							});
-						}
-						return {
-							binaryPath: "current",
-							dependencies: [entry, leaf],
-							dependencyIdentities: [new FrontendCompilationSession().snapshot(leaf)],
-						};
-					},
-					async close() {},
-				},
-				developmentWatcher: {
-					create(files) {
-						watched.push(files);
-						return {};
-					},
-					update(_handle, files) {
-						watched.push(files);
-						wakeWatcher();
-					},
-					wait() {
-						return new Promise<void>((resolve) => {
-							wakeWatcher = resolve;
-						});
-					},
-					close() {},
-				},
-				developmentProcesses: {
-					spawn(binaryPath) {
-						spawned.push(binaryPath);
-						running = true;
-						process.emit("SIGINT");
-						wakeWatcher();
-						return {};
-					},
-					kill() {
-						running = false;
-					},
-					status() {
-						return running ? undefined : 0;
-					},
-				},
-			},
-		);
-		try {
-			await firstStarted;
-			expect(watched[0]).not.toContain(leaf);
-			writeFileSync(leaf, "export const value = 2;\n");
-			utimesSync(leaf, new Date(original.mtimeMs), new Date(original.mtimeMs));
-			finishFirst({
-				binaryPath: "stale",
-				dependencies: [entry, leaf],
-				dependencyIdentities: [original],
-			});
-			await dev;
-			expect(spawned).toEqual(["current"]);
-			expect(preparedOptions[1]?.invalidatedPaths).toEqual([leaf]);
-			expect(watched.some((files) => files.includes(leaf))).toBe(true);
-			expect(running).toBe(false);
-		} finally {
-			rmSync(directory, { recursive: true, force: true });
-		}
-	});
-
-	it("executes a prepared process-backed run with its run arguments", async () => {
-		const directory = tmpdir();
-		const marker = path.join(directory, "executed");
-		try {
-			const outcome = await runPreparedCommand(
-				{ kind: "run", verbose: false, profile: false, programArgs: [] },
-				{
-					stripTypes: stripCompactTypes,
-					installation: productCompilerInstallation(
-						directory,
-						"compiler.malw",
-						"test-runtime.mjs",
-					),
-				},
-				{
-					binaryPath: process.execPath,
-					runArguments: [
-						"-e",
-						`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "done")`,
-					],
-				},
-			);
-			expect(outcome).toEqual({ status: 0, signal: undefined });
-			expect(readFileSync(marker, "utf8")).toBe("done");
-		} finally {
-			rmSync(directory, { recursive: true, force: true });
-		}
-	});
-
-	it("drains the compiler before releasing its cache lease or exiting after preparation failure", async () => {
-		let finishClosing!: () => void;
-		let startClosing!: () => void;
-		const closing = new Promise<void>((resolve) => {
-			finishClosing = resolve;
-		});
-		const closeStarted = new Promise<void>((resolve) => {
-			startClosing = resolve;
-		});
-		const release = vi.fn();
-		const lease = vi
-			.spyOn(cacheManagement, "createCacheLease")
-			.mockReturnValue({ release });
-		const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
-		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-		try {
-			const running = runCli(["build", "app.mts"], {
-				stripTypes: stripCompactTypes,
-				installation: productCompilerInstallation(
-					"/runtime",
-					"/compiler.malw",
-					"/test-runtime.mjs",
-				),
-				compiler: {
-					prepare() {
-						return Promise.reject(new Error("preparation failed"));
-					},
-					async close() {
-						startClosing();
-						await closing;
-					},
-				},
-			});
-			await closeStarted;
-			expect(release).not.toHaveBeenCalled();
-			expect(exit).not.toHaveBeenCalled();
-			finishClosing();
-			await running;
-			expect(release).toHaveBeenCalledOnce();
-			expect(exit).toHaveBeenCalledWith(1);
-		} finally {
-			lease.mockRestore();
-			exit.mockRestore();
-			stderr.mockRestore();
-		}
-	});
-
-	it("observes an edit during an unresolved initial prepare and launches only the newest result", async () => {
-		const directory = tmpdir();
-		const entry = path.join(directory, "entry.mts");
-		writeFileSync(entry, "console.log(1);\n");
-		let finishFirst!: (result: BuildCommandResult) => void;
-		let beginFirst!: (options: CompilationOptions) => void;
-		const firstStarted = new Promise<CompilationOptions>((resolve) => {
-			beginFirst = resolve;
-		});
-		let noticeEdit!: () => void;
-		const edited = new Promise<void>((resolve) => {
-			noticeEdit = resolve;
-		});
-		let wakeWatcher!: () => void;
-		const preparedOptions: Array<CompilationOptions> = [];
-		const spawned: Array<string> = [];
-		let running = false;
-		let watcherClosed = false;
-		const dev = devCommand(
-			{ kind: "dev", entry, verbose: false, profile: false, programArgs: [] },
-			{
-				stripTypes: stripCompactTypes,
-				installation: productCompilerInstallation(
-					directory,
-					"compiler.malw",
-					"test-runtime.mjs",
-				),
-				compiler: {
-					async prepare(_command, options = {}) {
-						preparedOptions.push(options);
-						if (preparedOptions.length === 1) {
-							options.signal?.addEventListener("abort", noticeEdit, { once: true });
-							beginFirst(options);
-							return new Promise<BuildCommandResult>((resolve) => {
-								finishFirst = resolve;
-							});
-						}
-						return { binaryPath: "newest", dependencies: [entry] };
-					},
-					async close() {},
-				},
-				developmentWatcher: {
-					create() {
-						return {};
-					},
-					update() {},
-					wait() {
-						return new Promise<void>((resolve) => {
-							wakeWatcher = resolve;
-						});
-					},
-					close() {
-						watcherClosed = true;
-					},
-				},
-				developmentProcesses: {
-					spawn(binaryPath) {
-						spawned.push(binaryPath);
-						running = true;
-						process.emit("SIGINT");
-						wakeWatcher();
-						return {};
-					},
-					kill() {
-						running = false;
-					},
-					status() {
-						return running ? undefined : 0;
-					},
-				},
-			},
-		);
-		try {
-			const first = await firstStarted;
-			writeFileSync(entry, "console.log(222);\n");
-			wakeWatcher();
-			await edited;
-			expect(first.signal?.aborted).toBe(true);
-			finishFirst({ binaryPath: "stale", dependencies: [entry] });
-			await dev;
-			expect(spawned).toEqual(["newest"]);
-			expect(preparedOptions).toHaveLength(2);
-			expect(preparedOptions[1]?.invalidatedPaths).toEqual([entry]);
-			expect(watcherClosed).toBe(true);
-			expect(running).toBe(false);
-		} finally {
-			rmSync(directory, { recursive: true, force: true });
-		}
-	});
-
-	it("invalidates an edited file and restarts a fresh application process", async () => {
-		const directory = tmpdir();
-		const entry = path.join(directory, "entry.ts");
-		writeFileSync(entry, "console.log(1);\n");
-		let spawns = 0;
-		const handles: Array<{ running: boolean }> = [];
-		const processHost = {
-			spawn() {
-				const handle = { running: true };
-				handles.push(handle);
-				spawns++;
-				if (spawns === 1) {
-					setTimeout(() => writeFileSync(entry, "console.log(2);\n"), 25);
-				} else {
-					setTimeout(() => process.emit("SIGINT"), 25);
-				}
-				return handle;
-			},
-			kill(handle: unknown) {
-				(handle as { running: boolean }).running = false;
-			},
-			status(handle: unknown) {
-				return (handle as { running: boolean }).running ? undefined : 0;
-			},
-		};
-		const installation = productCompilerInstallation(
-			directory,
-			path.join(directory, "compiler.malw"),
-			path.join(directory, "test-runtime.mjs"),
-			undefined,
-			process.execPath,
-		);
-
-		await devCommand(
-			{ kind: "dev", entry, verbose: false, profile: false, programArgs: [] },
-			{
-				stripTypes: stripCompactTypes,
-				installation,
-				developmentProcesses: processHost,
-			},
-		);
-
-		expect(spawns).toBe(2);
-		expect(handles.every((handle) => !handle.running)).toBe(true);
-	});
-
-	it("keeps the last successful application running across a failed rebuild", async () => {
-		const directory = tmpdir();
-		const entry = path.join(directory, "transactional-entry.ts");
-		writeFileSync(entry, "console.log(1);\n");
-		let spawns = 0;
-		let stoppedWhileInvalid = false;
-		const handles: Array<{ running: boolean }> = [];
-		const processHost = {
-			spawn() {
-				const handle = { running: true };
-				handles.push(handle);
-				spawns++;
-				if (spawns === 1) {
-					setTimeout(() => writeFileSync(entry, "const = ;\n"), 25);
-					setTimeout(() => writeFileSync(entry, "console.log(3);\n"), 180);
-				} else {
-					setTimeout(() => process.emit("SIGINT"), 25);
-				}
-				return handle;
-			},
-			kill(handle: unknown) {
-				if (readFileSync(entry, "utf-8").includes("const =")) {
-					stoppedWhileInvalid = true;
-				}
-				(handle as { running: boolean }).running = false;
-			},
-			status(handle: unknown) {
-				return (handle as { running: boolean }).running ? undefined : 0;
-			},
-		};
-		const installation = productCompilerInstallation(
-			directory,
-			path.join(directory, "compiler.malw"),
-			path.join(directory, "test-runtime.mjs"),
-			undefined,
-			process.execPath,
-		);
-
-		await devCommand(
-			{ kind: "dev", entry, verbose: false, profile: false, programArgs: [] },
-			{
-				stripTypes: stripCompactTypes,
-				installation,
-				developmentProcesses: processHost,
-			},
-		);
-
-		expect(spawns).toBe(2);
-		expect(stoppedWhileInvalid).toBe(false);
-		expect(handles.every((handle) => !handle.running)).toBe(true);
 	});
 });
 

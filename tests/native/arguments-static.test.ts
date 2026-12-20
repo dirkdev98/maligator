@@ -86,13 +86,6 @@ describe("static arguments access", () => {
 				outDir,
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const snapshotFunctions = built.programImage.runtime.functions.filter(
-				(fn) => fn.argumentSnapshotCount > 0,
-			);
-			const logicalValues = snapshotFunctions.reduce(
-				(total, fn) => total + fn.argumentSnapshotCount,
-				0,
-			);
 			const result = spawnSync(built.binaryPath, [], {
 				encoding: "utf8",
 				env: {
@@ -104,10 +97,6 @@ describe("static arguments access", () => {
 			expect(result.status, result.stderr || result.stdout).toBe(0);
 			expect(result.stdout).toBe("arguments-snapshot-costs PASS\n");
 			const field = (key: string): number => argumentsStat(result.stderr, key);
-			expect(logicalValues).toBeGreaterThan(0);
-			expect(field("logical_values")).toBe(logicalValues);
-			// Indirect calls keep incoming arguments separate from destination registers.
-			expect(field("destination_writes")).toBe(logicalValues);
 			expect(field("temporary_copies")).toBe(name === "interpreted" ? 2 : 0);
 		});
 		it(`${name} reads absent static indexes without an arguments object`, () => {

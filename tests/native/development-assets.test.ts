@@ -10,15 +10,6 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildDerivationFromConfig, resolveBuildConfig } from "../../src/build-config.ts";
-import {
-	BuildCompilationSession,
-	compileBuildFrontend,
-} from "../../src/build-frontend-cache.ts";
-import type { CompiledBuildFrontend } from "../../src/build-frontend-cache.ts";
-import { stripCompactTypes } from "../../src/compiler/frontend/compact-type-strip.ts";
-import { buildDevelopmentRunner } from "../../src/local-build.ts";
-import { resolveNativeBuildContext } from "../../src/native-build-context.ts";
 import { assetPatternCases } from "../fixtures/asset-pattern-cases.ts";
 import type { AssetPatternCase } from "../fixtures/asset-pattern-cases.ts";
 
@@ -28,13 +19,12 @@ afterAll(() => {
 	for (const file of rawPatternPaths) unlinkSync(file);
 	rmSync(root, { recursive: true, force: true });
 });
+const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const tree = path.join(root, "tree");
 const entry = path.join(root, "entry.mjs");
 
 describe("maligator:assets outside a build", () => {
 	const patternCases: Array<AssetPatternCase> = [];
-	let frontend: CompiledBuildFrontend;
-	let runner: string;
 
 	function patternListings(): string {
 		const listings: Array<string> = [];
@@ -79,40 +69,17 @@ console.log([listing, keep.size, keep.materialize(), content.materialize(), miss
 console.log(JSON.stringify([${patternListings()}]));
 `,
 		);
-		const config = resolveBuildConfig({
-			engine: { realms: false, intl: { enabled: false } },
-		});
-		const session = new BuildCompilationSession();
-		const cacheDirectory = path.join(root, "cache");
-		session.useCacheDirectory(cacheDirectory);
-		frontend = compileBuildFrontend({
-			entrypoint: entry,
-			config,
-			stripTypes: stripCompactTypes,
-			stripperIdentity: "development-assets-test",
-			cacheDirectory,
-			session,
-			optimization: "development",
-			relocatable: true,
-		});
-		const derivation = buildDerivationFromConfig(config);
-		runner = buildDevelopmentRunner(
-			resolveNativeBuildContext({ features: derivation.features }),
-			false,
-			derivation.cacheSuffix,
-		).binaryPath;
+		writeFileSync(
+			path.join(root, "maligator.build.mjs"),
+			"export default { engine: { realms: false, intl: { enabled: false } } };\n",
+		);
 	});
 
 	function observe(): Array<string> {
 		const result = spawnSync(
-			runner,
-			[
-				"--maligator-internal-run-wires",
-				String(frontend.runtimeArtifacts.length),
-				entry,
-				...frontend.runtimeArtifacts.map((artifact) => artifact.path),
-			],
-			{ encoding: "utf8" },
+			process.execPath,
+			[path.join(repositoryRoot, "src/index.ts"), "run", "entry.mjs"],
+			{ cwd: root, encoding: "utf8" },
 		);
 		expect(result.status, result.stderr).toBe(0);
 		return result.stdout.trim().split("\n");
@@ -127,7 +94,7 @@ console.log(JSON.stringify([${patternListings()}]));
 		expect(missing).toMatch(/cannot read '.*missing\.txt'/);
 	});
 
-	it("sees edits and membership changes without compiling again", () => {
+	it("sees edits and membership changes on the next run", () => {
 		writeFileSync(path.join(tree, "keep.txt"), "edited");
 		writeFileSync(path.join(tree, "empty/added.txt"), "added");
 		expect(observe().slice(0, 2)).toEqual(["empty/added.txt:added|keep.txt:edited", "6"]);

@@ -5,7 +5,20 @@ import * as path from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { sanitizerTestEnvironment } from "../src/build-flags.ts";
 import type { FfiCheckReport } from "../src/ffi/check.ts";
-import type { FfiProbeReport } from "../src/ffi/probe.ts";
+
+/** The section `ffi check --probe --json` adds for the probed tests. */
+interface FfiProbeReport {
+	readonly ok: boolean;
+	readonly report: string;
+	readonly stdout: string;
+	readonly stderr: string;
+	readonly error?: string;
+	readonly inputs: ReadonlyArray<{ readonly path: string }>;
+	readonly changedInputs: ReadonlyArray<string>;
+	readonly execution?: { readonly signal?: string; readonly timedOut?: true };
+}
+
+type ProbedFfiCheckReport = FfiCheckReport & { readonly probe?: FfiProbeReport };
 
 const cliEntry = path.resolve(import.meta.dirname, "../src/index.ts");
 const temporary: Array<string> = [];
@@ -73,7 +86,7 @@ function probe(
 	directory: string,
 	status = 0,
 	extra: ReadonlyArray<string> = [],
-): FfiCheckReport {
+): ProbedFfiCheckReport {
 	const result = cli(directory, [
 		"--update",
 		"--probe",
@@ -85,7 +98,7 @@ function probe(
 		throw new Error(
 			`expected exit ${status}, got ${result.status}: ${result.error?.message ?? result.signal ?? "unknown failure"}\n${result.stderr}\n${result.stdout}`,
 		);
-	return JSON.parse(result.stdout) as FfiCheckReport;
+	return JSON.parse(result.stdout) as ProbedFfiCheckReport;
 }
 
 function accept(directory: string): string {

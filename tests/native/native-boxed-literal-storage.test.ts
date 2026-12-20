@@ -4,13 +4,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
-	deserializeCompilerArtifact,
-	serializeCompilerArtifact,
-} from "../../src/compiler/target/compiler-artifact-codec.ts";
-import { lowerNativeStorage } from "../../src/compiler/target/lower-native-storage.ts";
-import {
 	buildBackendPairFromOneProgramImage,
-	buildNativeProgramImage,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -34,70 +28,7 @@ describe("immutable boxed literal ABI", () => {
 			mainFile: HOST_MAIN,
 			outDir,
 		});
-		interpreted = pair.interpreted;
-		const selected = new Set<string>();
-		const image = lowerNativeStorage({
-			...pair.programImage,
-			native: {
-				...pair.programImage.native,
-				functions: pair.programImage.native.functions.map((fn) => {
-					const name = String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					);
-					if (!name.startsWith("boxed")) return fn;
-					expect(fn.directEntries).toHaveLength(0);
-					const literal = fn.body.instructions.find((op) =>
-						[
-							"CREATE_NUMBER",
-							"CREATE_F64",
-							"CREATE_BOOLEAN",
-							"CREATE_NULL",
-							"CREATE_UNDEFINED",
-							"CREATE_BIGINT",
-						].includes(op.opcode),
-					);
-					if (literal === undefined || !("dst" in literal))
-						throw new Error("Missing boxed literal kernel");
-					selected.add(name);
-					return {
-						...fn,
-						registerRepresentations: fn.registerRepresentations.map((rep, local) =>
-							local === literal.dst ? "boxed" : rep,
-						),
-					};
-				}),
-			},
-		});
-		expect(selected.size).toBe(11);
-		for (const fn of image.native.functions) {
-			const name = String.fromCharCode(
-				...(image.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-			);
-			if (!selected.has(name)) continue;
-			const ip = fn.body.instructions.findIndex((op) =>
-				[
-					"CREATE_NUMBER",
-					"CREATE_F64",
-					"CREATE_BOOLEAN",
-					"CREATE_NULL",
-					"CREATE_UNDEFINED",
-					"CREATE_BIGINT",
-				].includes(op.opcode),
-			);
-			const op = fn.body.instructions[ip]!;
-			if (!("dst" in op)) throw new Error("Missing boxed destination");
-			expect(fn.registerRepresentations[op.dst]).toBe("boxed");
-			expect(fn.storage!.rematerializedConstantIps).toContain(ip);
-			expect(fn.storage!.rootRegisters).not.toContain(op.dst);
-		}
-		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
-		compiled = buildNativeProgramImage(restored, {
-			name: "native-boxed-literals-restored",
-			config,
-			mainFile: HOST_MAIN,
-			outDir,
-			compiled: true,
-		});
+		({ compiled, interpreted } = pair);
 	}, 600_000);
 
 	it("preserves tags, signed zero, NaN, infinities, holes and BigInt errors across collection", () => {

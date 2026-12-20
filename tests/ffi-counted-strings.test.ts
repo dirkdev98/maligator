@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
+import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { generateBindingUnit } from "../src/ffi/binding-unit.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
@@ -180,7 +180,7 @@ describe("counted UTF-8 contracts", () => {
 					"text",
 					{ contract: "text.ffi.ts" },
 					directory,
-					stripCompactTypes,
+					stripDefinitionTypes,
 				),
 			).toThrow("one of string, bytes, or array");
 		},

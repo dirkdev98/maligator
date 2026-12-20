@@ -42,18 +42,6 @@ describe("functional replacer callback nomination", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of ["forwardReplace", "forwardAll", "forwardRegExp"]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(fn, name).toBeDefined();
-				expect(fn.body.instructions.some((op) => op.opcode === "CALL")).toBe(true);
-				expect(fn.storage!.callbackTransports).toEqual([]);
-			}
 			for (const kind of [
 				"string",
 				"regexp",
@@ -128,22 +116,6 @@ describe("functional replacer callback nomination", () => {
 			}),
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
-		const shared = pair.programImage.native.functions.find(
-			(fn) =>
-				String.fromCharCode(
-					...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-				) === "shared",
-		)!;
-		expect(shared).toBeDefined();
-		expect(
-			pair.programImage.native.functions
-				.flatMap((fn) => fn.storage!.callbackTransports)
-				.some(
-					(transport) =>
-						transport.functionIndex === shared.functionIndex &&
-						transport.parameters[1] === "number",
-				),
-		).toBe(true);
 		const env = { REPLACER_KIND: "arity", MAL_HOST_GC: "1" };
 		const expected = nodeOracle(fixture, env);
 		const measured = spawnSync(pair.compiled, [], {

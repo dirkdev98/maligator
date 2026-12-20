@@ -28,27 +28,6 @@ describe("count-only enumeration across unbounded record and Array sizes", () =>
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [name, kind] of [
-				["names", "names"],
-				["symbols", "symbols"],
-				["keys", "keys"],
-				["values", "values"],
-				["entries", "entries"],
-			] as const) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.storage!.objectEnumerationSnapshots.some(
-						(plan) => plan.kind === kind && plan.elementIps.length === 0,
-					),
-					name,
-				).toBe(true);
-			}
 			for (const mode of [
 				"keys",
 				"values",

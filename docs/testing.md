@@ -329,8 +329,7 @@ and the GC helper race check under ThreadSanitizer. The slow-unit and Wasm jobs
 install WASI SDK 34. The full Test262 corpus runs in
 its own workflow after CI; these jobs do not update either baseline.
 
-The **Primordial catalog** workflow runs on manual dispatch and on pushes to `main`
-that change more than tests, prose or benchmark data. Four
+The **Primordial catalog** workflow runs on manual dispatch. Four
 Linux shards capture every descriptor inventory mode of the newest `main` and compare the
 digests with the recorded Linux audit. A changed graph, or a dispatch with `force`, adds
 four macOS shards and a job that regenerates the catalog and its generated files from
@@ -339,8 +338,10 @@ CI for it. Runs queue instead of cancelling each other. A refresh of an older re
 is rebased onto `main`, and the queued run captures whatever changed since. Captures are
 retained for fourteen days. Linux captures cannot see a change that only the macOS
 runtime installs, such as a platform-specific host constant, so such a change needs a
-`force` dispatch. [Inventory captures](#inventory-captures) covers the same steps
-locally.
+`force` dispatch. A capture compiles its inventory program, so without an application
+compiler the capture jobs stop with `MAL_COMPILER_UNAVAILABLE` and the tracked
+captures under `contracts/primordials/` stay the generators' input.
+[Inventory captures](#inventory-captures) covers the same steps locally.
 
 Linux jobs run on Ubuntu 26.04 with its Clang 21. The workflows use four workers per
 Linux job and three macOS workers
@@ -443,7 +444,7 @@ shared runtime build from compiling on one core while every other core waits on 
 artifact lock. A macOS sanitizer remainder shard that restores neither a shared
 nor a job snapshot passes `--sanitizer-workers 1` and keeps every build job in its
 one test process.
-Native global setup and Test262 runtime preparation can use the full budget.
+Native global setup can use the full budget.
 Serial WPT and self-hosted checks can also use the full build
 allocation. Cargo compiles Rust tests before running the Rust test pool.
 Native global setup prepares the shared eval compiler and default harness runtime
@@ -530,15 +531,6 @@ Canonical report commands remove ambient runtime overrides from `MAL_*` and
 `T262_*`, plus `WPT_ROOT`, Node injection, sanitizer, allocator and dynamic-loader
 dimensions before starting. Resource allocations remain: `MALIGATOR_WORKERS`,
 `MAL_BUILD_JOBS`, `MAL_SANITIZER_WORKERS`, Cargo and other worker-pool limits.
-Test262 also preserves `T262_COMPILE_WORKERS` and `T262_OBJCACHE`.
-Partial selections cache their compiled batch objects by default. A
-complete corpus defaults to bounded per-worker scratch because retaining both
-strict and sloppy object sets can consume tens of GiB while the command is active;
-set `T262_OBJCACHE=1` explicitly to retain them when sufficient disk is available.
-After each partial pass, Maligator trims that strictness/backend object-cache
-dimension to 1 GiB by least-recent use, removing an object's manifest and bytes
-as one entry. ProgramImages remain in their independently bounded compiler-generation
-cache.
 Explicit toolchain overrides such as `CC`, `CFLAGS`, and `RUSTFLAGS` remain
 supported and are part of native cache identity. Use explicit `--backend` and
 `--mode` arguments when requesting non-default Test262 dimensions.
@@ -606,9 +598,9 @@ combined skips remain visible in the total inventory. The site's percentage is
 An ordinary check exits nonzero for regressions from previously passing files;
 known baseline failures can therefore coexist with a successful gate.
 
-Pure runner contracts run in the unit lane. The native runner integration contract
-is full-only and can be selected with
-`npm run test:unit:full-only -- --run tests/test262-execution.test.ts`.
+Pure runner contracts run in the unit lane. Compiling and running a selection needs
+the application compiler: without it, the runner validates the baseline, corpus and
+selection, then stops with `MAL_COMPILER_UNAVAILABLE` before it writes a report.
 
 ## Full standards policy
 
@@ -1038,41 +1030,6 @@ to preview issue decisions. The summary shows family coverage and
 the largest measurable screen ratios. Each shard's JSONL artifact retains
 the case seed, build times, phase timings and confirmation samples.
 
-### Build cache edits
-
-Run the edit lane to check cache invalidation across deterministic changes to a
-mixed ESM, CommonJS, and TypeScript project.
-
-```sh
-npm run fuzz -- edits --seed 42
-npm run fuzz -- edits --cases 300 --minutes 60
-```
-
-Each step builds through a retained frontend session and through a fresh session
-with an empty cache. A new compiler process also opens the warm cache periodically.
-The lane compares wire bytes, the ordered runtime artifacts, and diagnostics.
-It also builds each step natively through the retained session and with an empty
-cache, and reports the first emitted C translation unit that differs. The native
-render store (`MAL_NATIVE_RENDER_STORE`) gets its own arm: each step keys and emits
-the program with a store that earlier steps filled, in this process and
-periodically in a new one, damages the newest segment on the damaged-record edits,
-and compares every unit with the same image emitted without the store.
-It runs successful builds through the development wire runner and compares their
-output and exit status. The lane builds the runner once, or uses the existing
-development wire runner passed to `--wire-runner PATH`.
-
-The edits cover module and package resolution, changes to shared bindings and
-closures, top-level suspension, lazy built-in loading, source locations, errors,
-and damaged cache records. An upgrade changes the frontend identity used by the
-image caches. The lane also changes a custom TypeScript stripper's output while
-its input file stays unchanged. The focused unit test exercises the frontend
-comparisons without starting the native runner.
-
-The output directory under `.cache/fuzz` contains a JSONL record per seed and a
-summary. A batch increments the seed after each sequence and stops at the first
-limit it reaches. Use the replay command in a finding to run its reduced list of
-edit steps. Use `--steps 0` to build the initial project by itself.
-
 ## Manual Diagnostics
 
 These investigation tools are intentionally not gates because they require a
@@ -1107,7 +1064,7 @@ checkout, so capture and regenerate before any other edit:
 node scripts/generate-primordial-catalog.ts .cache/primordial-inventory
 ```
 
-Generated C and program images embed catalog node indices, so generation keeps the
+Generated C embeds catalog node indices, so generation keeps the
 numbering of the checkout's committed catalog: new nodes take the next indices and a
 removed node leaves an unavailable row, which generation counts. A refresh then
 recompiles only the generated units that use what changed. `--renumber` numbers the

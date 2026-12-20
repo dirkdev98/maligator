@@ -29,16 +29,6 @@ describe.each([fixture, commonjsFixture])(
 				outDir,
 				config: resolveBuildConfig({}),
 			});
-			const consumed = pair.programImage.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "consumeGraphs",
-			);
-			expect(consumed).toBeDefined();
-			expect(
-				consumed!.body.instructions.some((instruction) => instruction.opcode === "CALL"),
-			).toBe(false);
 		});
 		it.each([
 			{

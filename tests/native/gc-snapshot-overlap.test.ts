@@ -4,11 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-	nativePrivateCallResultIps,
-	nativePrivateRootRegisters,
-} from "../../src/compiler/target/lower-native-root-publication.ts";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
-import {
 	buildNativeBinary,
 	buildNativeBinaryResult,
 	resolveHarnessExecutionInvocation,
@@ -168,58 +163,6 @@ describe("compiled roots while a helper traces objects", () => {
 		});
 		return build;
 	}
-
-	it("keeps the property-region fallback and publishes a private native call result", () => {
-		const image = compiledBoundary().programImage;
-		const functionIndex = (name: string): number =>
-			image.runtime.functions.findIndex(
-				(fn) =>
-					String.fromCharCode(
-						...(image.runtime.stringConstants[fn.nameStringIndex] ?? []),
-					) === name,
-			);
-		const regionIndex = functionIndex("readRegion");
-		expect(regionIndex).toBeGreaterThanOrEqual(0);
-		const regionSource = emitCompiledFunction(
-			image.native.functions[regionIndex]!,
-			regionIndex,
-			"",
-			false,
-		)?.source;
-		expect(regionSource).toContain("mal_vm_property_read_region_begin(");
-		expect(regionSource?.match(/mal_vm_property_read_region_try_load\(/g)).toHaveLength(
-			3,
-		);
-		const getterIndex = functionIndex("readReturnedToken");
-		expect(getterIndex).toBeGreaterThanOrEqual(0);
-		const native = image.native.functions[getterIndex]!;
-		const fn = native.body;
-		const privateCalls = nativePrivateCallResultIps(
-			fn,
-			native,
-			native.storage!.callTransports,
-		);
-		const frameRegisters = new Set(
-			native.gc.safepoints.flatMap((point) => point.rootRegisters),
-		);
-		const privateRegisters = nativePrivateRootRegisters(
-			fn,
-			native,
-			frameRegisters,
-			privateCalls,
-		);
-		const calls = fn.instructions.flatMap((instruction, ip) =>
-			instruction.opcode === "CALL" ? [{ instruction, ip }] : [],
-		);
-		expect(calls).toHaveLength(1);
-		const call = calls[0]!;
-		expect(privateCalls.has(call.ip)).toBe(true);
-		expect(privateRegisters.has(call.instruction.dst)).toBe(true);
-		expect(
-			native.gc.safepoints.find((point) => point.instructionIp === call.ip)
-				?.outgoingRootRegisters,
-		).toContain(call.instruction.dst);
-	}, 600_000);
 
 	for (const tracing of OBJECT_TRACING) {
 		it(`retains the returned token across the helper's poll with ${tracing.name}`, (ctx) => {

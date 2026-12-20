@@ -16,7 +16,6 @@ const expected = ["direct-known-call PASS"];
 describe("structural direct script-function calls", () => {
 	let compiled: string;
 	let interpreted: string;
-	const frontendCacheEvents: Array<"hit" | "miss"> = [];
 
 	beforeAll(() => {
 		compiled = buildNativeBinary({
@@ -25,7 +24,6 @@ describe("structural direct script-function calls", () => {
 			compiled: true,
 			mainFile: "runtime/direct_call_test_main.c",
 			outDir,
-			onFrontendCacheEvent: ({ cache }) => frontendCacheEvents.push(cache),
 		});
 		interpreted = buildNativeBinary({
 			fixture: "tests/local/direct-known-call.js",
@@ -34,7 +32,6 @@ describe("structural direct script-function calls", () => {
 			mainFile: "runtime/direct_call_test_main.c",
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
-			onFrontendCacheEvent: ({ cache }) => frontendCacheEvents.push(cache),
 		});
 	}, 600_000);
 
@@ -70,10 +67,5 @@ describe("structural direct script-function calls", () => {
 		expect(field("direct_leaf_executions")).toBeGreaterThanOrEqual(
 			(guardBranchFusions + globalTdzFusions + binaryBranchFusions) * 2,
 		);
-	});
-
-	it("reuses the shared program image across backend variants", () => {
-		expect(frontendCacheEvents).toHaveLength(2);
-		expect(frontendCacheEvents[1]).toBe("hit");
 	});
 });

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	assertExactLines,
@@ -26,26 +26,6 @@ it.each(["mutable", "locked"] as const)(
 					engine: { primordials, eval: false, realms: false },
 				}),
 			});
-			for (const [name, representation] of [
-				["numberField", "number"],
-				["booleanField", "boolean"],
-				["stringField", "string"],
-			] as const) {
-				const native = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(native.registerRepresentations[0], name).toBe("boxed");
-				expect(
-					native.storage!.stackObjects.some(
-						(site) => site.slotRepresentations[0] === representation,
-					),
-					name,
-				).toBe(true);
-			}
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const env of [{}, { ...STRESS_ENV, MAL_HOST_GC: "1" }])
 					assertExactLines(runToStdout(binary, { env }), ["stack-field-facts PASS"]);

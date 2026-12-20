@@ -29,16 +29,6 @@ describe("ordinary constructor storage capacity", () => {
 					engine: { primordials, eval: false, realms: false },
 				}),
 			});
-			for (const name of ["Pair", "Constrained"]) {
-				const constructor = pair.programImage.runtime.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.nameStringIndex] ?? []),
-						) === name,
-				);
-				expect(constructor?.isClassConstructor).toBe(false);
-				expect(constructor?.constructorSlotReserve).toBe(2);
-			}
 			for (const binary of [pair.compiled, pair.interpreted]) {
 				for (const stress of [{}, STRESS_ENV]) {
 					expect(

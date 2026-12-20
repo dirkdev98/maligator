@@ -31,29 +31,6 @@ describe("numeric sort invocation contracts", () => {
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		({ compiled, interpreted } = pair);
-		const image = pair.programImage;
-		const targets = image.native.functions.flatMap((fn) =>
-			fn.instructions.flatMap((plan) => {
-				if (plan?.kind !== "call" || plan.numericSortCallback === undefined) return [];
-				return plan.numericSortCallback.entries.map(({ functionIndex }) => {
-					const target = image.native.functions[functionIndex]!;
-					return String.fromCharCode(
-						...image.runtime.stringConstants[target.body.nameStringIndex]!,
-					);
-				});
-			}),
-		);
-		for (const target of [
-			"snapshot",
-			"missing",
-			"defaults",
-			"rest",
-			"noFormals",
-			"capture",
-			"throwing",
-		]) {
-			expect(targets, target).toContain(target);
-		}
 	}, 600_000);
 
 	it("preserves arguments, live captures, activation identity, re-entry and throws", () => {

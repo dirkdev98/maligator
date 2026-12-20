@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { emitProgramImage } from "../../src/compiler/target/emit-program-image.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -16,7 +15,6 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("inline Array iteration expansion", () => {
 	let compiled: string;
 	let interpreted: string;
-	let source: string;
 	let expected: string;
 	beforeAll(() => {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -25,13 +23,10 @@ describe("inline Array iteration expansion", () => {
 			outDir,
 		});
 		({ compiled, interpreted } = pair);
-		source = emitProgramImage(pair.programImage, { compiled: true });
 		expected = nodeReferenceOutput(["tests/local/array-iteration-inline.js"]);
 	}, 600_000);
 
 	it("defines map and filter results through the private Array store contract", () => {
-		expect(source).toContain("mal_vm_array_private_define_index(");
-		expect(source).toContain("mal_vm_array_private_append(");
 		expect(runToStdout(compiled)).toBe(expected);
 	});
 

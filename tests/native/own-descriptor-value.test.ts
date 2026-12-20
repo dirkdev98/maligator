@@ -18,29 +18,15 @@ it.each(["locked", "mutable"] as const)(
 		const directory = mkdtempSync(join(tmpdir(), "mal-own-descriptor-value-"));
 		const env = { MAL_PRIMORDIALS: primordials };
 		try {
-			const { compiled, interpreted, programImage } = buildBackendPairFromOneProgramImage(
-				{
-					fixture,
-					entryGoal: "script",
-					name: "own-descriptor-value",
-					outDir: directory,
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-				},
-			);
-			const { functions, stringConstants } = programImage.runtime;
-			for (const name of ["plain", "optional", "nested", "keepDescriptor"]) {
-				const fn = functions.find(
-					(fn) =>
-						String.fromCharCode(...(stringConstants[fn.nameStringIndex] ?? [])) === name,
-				);
-				expect(fn, name).toBeDefined();
-				expect(
-					fn!.instructions.some((op) => op.opcode === "GET_OWN_DESCRIPTOR_VALUE"),
-					name,
-				).toBe(primordials === "locked" && name !== "keepDescriptor");
-			}
+			const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
+				fixture,
+				entryGoal: "script",
+				name: "own-descriptor-value",
+				outDir: directory,
+				config: resolveBuildConfig({
+					engine: { primordials, eval: false, realms: false },
+				}),
+			});
 			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
 			});

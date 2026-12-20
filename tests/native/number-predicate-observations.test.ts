@@ -3,16 +3,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { analyzeSourceAndRunSemanticAnalysis } from "../../src/compiler/frontend/semantic-analysis.ts";
-import { compileSemanticProgramToProgramImage } from "../../src/compiler/pipeline/compile-core.ts";
-import { compilerProgramFactsFromConfig } from "../../src/compiler/shared/compiler-facts.ts";
 import {
-	deserializeCompilerArtifact,
-	serializeCompilerArtifact,
-} from "../../src/compiler/target/compiler-artifact-codec.ts";
-import { lowerNativeStorage } from "../../src/compiler/target/lower-native-storage.ts";
-import {
-	buildNativeProgramImage,
+	buildNativeBinary,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -46,41 +38,8 @@ it.each([
 					intl: { enabled: false },
 				},
 			});
-			const image = lowerNativeStorage(
-				compileSemanticProgramToProgramImage(
-					analyzeSourceAndRunSemanticAnalysis(source, fixture),
-					{ facts: compilerProgramFactsFromConfig(config), profile },
-				),
-				"precise",
-			);
-			const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
-			if (compiled && primordials === "locked") {
-				const named = (name: string) =>
-					restored.native.functions.find(
-						(fn) =>
-							String.fromCharCode(
-								...(restored.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-							) === name,
-					)!;
-				for (const name of [
-					"entryFinite",
-					"entryInteger",
-					"entrySafeInteger",
-					"entryNaN",
-				]) {
-					const entry = named(name).directEntries.find(
-						(entry) => entry.storage?.controlFlow,
-					);
-					expect(entry, name).toBeDefined();
-					expect(entry!.storage!.rootSlotCount, name).toBe(0);
-				}
-				const retained = named("entryWithRoots").directEntries.find(
-					(entry) => entry.storage?.controlFlow,
-				);
-				expect(retained).toBeDefined();
-				expect(retained!.storage!.rootSlotCount).toBeGreaterThan(0);
-			}
-			const binary = buildNativeProgramImage(restored, {
+			const binary = buildNativeBinary({
+				fixture: fixture,
 				name: "number-predicate-observations",
 				outDir: directory,
 				config,

@@ -61,8 +61,6 @@ tests/native/surviving-record-flow.test.ts
 tests/native/surviving-array-flow.test.ts
 tests/native/surviving-property-key-flow.test.ts
 tests/native/static-property-membership.test.ts
-tests/native/indexed-operand-facts.test.ts
-tests/native/indexed-operand-facts-locked.test.ts
 tests/native/call-result-kinds.test.ts
 tests/native/native-fast-entry.test.ts
 tests/native/native-leaf-operations.test.ts
@@ -103,9 +101,7 @@ tests/native/postgres-load.test.ts
 tests/native/runtime-mechanics.test.ts
 tests/native/platform-execution.test.ts
 tests/native/test-runner-regressions.test.ts
-tests/native/module-links.test.ts
 tests/native/template-literal-coercion.test.ts
-tests/native/wire-loader.test.ts
 
 tests/native/encoding-aware-text.test.ts
 
@@ -184,15 +180,10 @@ tests/native/process-memory-usage-fast.test.ts
 tests/native/worker-math-cache.test.ts
 tests/native/guarded-math-number.test.ts
 tests/native/exact-numeric-kinds.test.ts
-tests/native/operand-truthiness-facts.test.ts
-tests/native/typeof-operand-facts.test.ts
 tests/native/guarded-call-roots.test.ts
 tests/native/operator-completion-effects.test.ts
 tests/native/guarded-layout-roots.test.ts
 tests/native/number-to-uint32-boundaries.test.ts
-tests/native/image-domains.test.ts
-tests/native/application-images.test.ts
-tests/native/root-compiler.test.ts
 tests/native/record-field-kinds.test.ts
 
 tests/native/record-result-entries.test.ts

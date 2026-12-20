@@ -28,21 +28,6 @@ describe("read-only and wider numeric record state", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			// The script body may inline a reader through its global alias and carry its region.
-			const selected = pair.programImage.native.functions
-				.filter((fn) => fn.storage?.numberRecordRegions.length)
-				.map((fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					),
-				)
-				.filter((name) => name !== "")
-				.sort();
-			expect(selected).toEqual(
-				primordials === "locked"
-					? ["branch", "sum", "update", "wide"]
-					: ["sum", "update", "wide"],
-			);
 			for (const mode of [
 				"sum",
 				"frozen",

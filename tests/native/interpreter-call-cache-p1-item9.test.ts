@@ -6,7 +6,6 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
 	assertExactLines,
 	buildBackendPairFromOneProgramImage,
-	buildNativeProgramImage,
 	resolveHarnessExecutionInvocation,
 	runToStdout,
 } from "../../src/test-harness.ts";
@@ -21,7 +20,6 @@ const perfEnvironment = { ...process.env, MAL_PERF_STATS: "1" };
 describe("bounded interpreter call-site cache", () => {
 	let interpreted: string;
 	let mixed: string;
-	let mismatched: string;
 
 	beforeAll(() => {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -32,45 +30,6 @@ describe("bounded interpreter call-site cache", () => {
 		});
 		interpreted = pair.interpreted;
 		mixed = pair.compiled;
-		let exactCalls = 0;
-		let exactConstructs = 0;
-		const functions = pair.programImage.runtime.functions.map((fn) => ({
-			...fn,
-			instructions: fn.instructions.map((instruction) => {
-				if (
-					(instruction.opcode !== "CALL" && instruction.opcode !== "CONSTRUCT") ||
-					(instruction.opcode === "CALL" && instruction.exactFunctionIndex === undefined)
-				) {
-					return instruction;
-				}
-				if (instruction.opcode === "CALL") exactCalls++;
-				else exactConstructs++;
-				const target = instruction.exactFunctionIndex;
-				return {
-					...instruction,
-					exactFunctionIndex:
-						target === undefined
-							? 0
-							: (target + 1) % pair.programImage.runtime.functionCount,
-				};
-			}),
-		}));
-		if (exactCalls === 0 || exactConstructs === 0) {
-			throw new Error(
-				"fixture needs an exact call and a construction for stale target hints",
-			);
-		}
-		mismatched = buildNativeProgramImage(
-			{
-				...pair.programImage,
-				runtime: { ...pair.programImage.runtime, functions },
-			},
-			{
-				name: "interpreter-call-cache-p1-item9-mismatch",
-				outDir,
-				compiled: false,
-			},
-		);
 	});
 
 	it("preserves direct interpreted calls, eval splices, and fallback semantics", () => {
@@ -112,10 +71,6 @@ describe("bounded interpreter call-site cache", () => {
 			runToStdout(mixed, { env: { MAL_HOST_GC: "1" }, timeoutMs: 60_000 }),
 			expected,
 		);
-	});
-
-	it("falls back when portable exact-target identities do not match", () => {
-		assertExactLines(runToStdout(mismatched, { timeoutMs: 60_000 }), expected);
 	});
 
 	it("keeps epoch-guarded identities safe under GC stress", () => {

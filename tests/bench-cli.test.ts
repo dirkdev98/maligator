@@ -179,18 +179,6 @@ describe("benchmark CLI", () => {
 		expect(result.stderr).toContain("unknown benchmark family: invented");
 	});
 
-	it("rejects unknown Core optimization-family ablations before benchmarking", () => {
-		const result = spawnSync(
-			process.execPath,
-			["scripts/bench.ts", "javascript", "--ablate-core-family", "invented"],
-			{ cwd: process.cwd(), encoding: "utf8" },
-		);
-
-		expect(result.status).not.toBe(0);
-		expect(result.stdout).not.toContain("[bench]");
-		expect(result.stderr).toContain("unknown Core optimization family: invented");
-	});
-
 	it("limits resumable checkpoints to a self-compile snapshot", () => {
 		const result = spawnSync(
 			process.execPath,

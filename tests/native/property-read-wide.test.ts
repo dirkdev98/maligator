@@ -28,15 +28,6 @@ describe("wide property regions over ordinary and callable own slots", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const fn = pair.programImage.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "readWide",
-			)!;
-			expect(fn.storage!.propertyReadRegions.map((plan) => plan.loads.length)).toEqual([
-				32, 8,
-			]);
 			for (const mode of [
 				"object",
 				"frozen",

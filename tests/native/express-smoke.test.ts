@@ -5,7 +5,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
-	prebuiltCompilerBake,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -23,8 +22,6 @@ describe("Express 5 fixture smoke runner", () => {
 			name: "express-smoke",
 			mainFile: HOST_MAIN,
 			outDir,
-			// Framework coverage exercises application backends; eval can use the shared compiler wire.
-			compilerBake: prebuiltCompilerBake(),
 		}));
 	}, 1_200_000);
 

@@ -33,11 +33,6 @@ describe("Object.entries snapshots", () => {
 				mainFile: "runtime/test262_main.c",
 				config: resolveBuildConfig({ engine: { primordials: "mutable", realms: true } }),
 			});
-			expect(
-				built.programImage.native.functions.some((fn) =>
-					fn.storage!.objectEnumerationSnapshots.some((plan) => plan.kind === "entries"),
-				),
-			).toBe(true);
 			for (const stress of [{}, STRESS_ENV])
 				expect(
 					runToStdout(built.binaryPath, {
@@ -60,25 +55,6 @@ describe("Object.entries snapshots", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of [
-				"entriesImmediateCount",
-				"entriesCount",
-				"entriesIndex",
-				"entriesMaterialize",
-				"entriesRead",
-			]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.storage!.objectEnumerationSnapshots.some((plan) => plan.kind === "entries"),
-					name,
-				).toBe(true);
-			}
 			for (const mode of ["immediate", "count", "index", "materialize", "semantics"]) {
 				const env = {
 					MAL_PRIMORDIALS: primordials,

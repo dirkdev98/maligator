@@ -4,8 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { NUMERIC_TYPED_ARRAY_KINDS as kinds } from "../../src/compiler/shared/compiler-instruction.ts";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	resolveHarnessExecutionInvocation,
@@ -14,6 +12,19 @@ import {
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
+// Every numeric TypedArray constructor. The BigInt arrays store BigInts, not numbers.
+const kinds = [
+	"Int8Array",
+	"Uint8Array",
+	"Uint8ClampedArray",
+	"Int16Array",
+	"Uint16Array",
+	"Int32Array",
+	"Uint32Array",
+	"Float16Array",
+	"Float32Array",
+	"Float64Array",
+] as const;
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-contained-typed-store-"));
 const fixture = path.join(outDir, "stores.js");
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -64,36 +75,6 @@ describe("contained numeric TypedArray stores", () => {
 			config: resolveBuildConfig({}),
 		});
 		({ compiled, interpreted } = pair);
-		const directKinds = new Set<string>();
-		const boundedLoadKinds = new Set<string>();
-		pair.programImage.native.functions.forEach((plan, index) => {
-			// Native plan IPs address the native body, which can diverge from the runtime bytecode.
-			for (const [ip, instruction] of plan.body.instructions.entries()) {
-				const access = plan.instructions[ip];
-				if (
-					instruction.opcode === "LOAD_PROPERTY" &&
-					access?.kind === "contained-fixed-typed-array-element" &&
-					access.inBounds
-				) {
-					boundedLoadKinds.add(access.elementKind);
-					expect(plan.registerRepresentations[instruction.dst]).toBe("number");
-				}
-			}
-			const stores = plan.body.instructions.flatMap((instruction, ip) => {
-				const native = plan.instructions[ip];
-				return instruction.opcode === "STORE_PROPERTY" &&
-					native?.kind === "contained-fixed-typed-array-element"
-					? [native.elementKind]
-					: [];
-			});
-			if (stores.length === 0) return;
-			const emitted = emitCompiledFunction(plan, index, "", false);
-			expect(emitted).not.toBeNull();
-			expect(emitted!.source).toContain("mal_scalar_store_native_");
-			for (const kind of stores) directKinds.add(kind);
-		});
-		expect([...directKinds].sort()).toEqual(kinds.toSorted());
-		expect([...boundedLoadKinds].sort()).toEqual(kinds.toSorted());
 	});
 
 	it("matches Node for wrapping, fractions, non-finite values, signed zero, and bounds", () => {
@@ -160,21 +141,6 @@ describe("contained numeric TypedArrays in fixed storage regions", () => {
 			config: resolveBuildConfig({}),
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
-	});
-
-	it("claims contained accesses of every element kind", () => {
-		const regionKinds = new Set<string>();
-		for (const plan of pair.programImage.native.functions) {
-			const claimed = new Set(
-				plan.storage?.numericLoopRegions.flatMap((region) =>
-					region.kind === "fixed-numeric" ? region.claimedIps : [],
-				),
-			);
-			for (const [ip, access] of plan.instructions.entries())
-				if (access?.kind === "contained-fixed-typed-array-element" && claimed.has(ip))
-					regionKinds.add(access.elementKind);
-		}
-		expect([...regionKinds].sort()).toEqual(kinds.toSorted());
 	});
 
 	it("admits contained views of every element kind", () => {

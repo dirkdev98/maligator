@@ -10,25 +10,16 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-safepoint-contract-"));
 
 describe("execution safepoint contract", () => {
 	let expected: string;
-	let compiledFromArtifact: string;
+	let compiled: string;
 	let interpreted: string;
-	const frontendEvents: Array<"hit" | "miss"> = [];
 
 	beforeAll(() => {
 		expected = nodeReferenceOutput([fixture]);
-		buildNativeBinary({
+		compiled = buildNativeBinary({
 			fixture,
-			name: "safepoint-contract-warm",
+			name: "safepoint-contract-compiled",
 			compiled: true,
 			outDir,
-			onFrontendCacheEvent: ({ cache }) => frontendEvents.push(cache),
-		});
-		compiledFromArtifact = buildNativeBinary({
-			fixture,
-			name: "safepoint-contract-cached",
-			compiled: true,
-			outDir,
-			onFrontendCacheEvent: ({ cache }) => frontendEvents.push(cache),
 		});
 		interpreted = buildNativeBinary({
 			fixture,
@@ -39,10 +30,9 @@ describe("execution safepoint contract", () => {
 		});
 	}, 600_000);
 
-	it("survives calls, exceptional edges, and loop polls after artifact restore", () => {
-		expect(frontendEvents.at(-1)).toBe("hit");
+	it("survives calls, exceptional edges, and loop polls in native code", () => {
 		expect(
-			runToStdout(compiledFromArtifact, {
+			runToStdout(compiled, {
 				env: { MAL_HOST_GC: "1", ...STRESS_ENV },
 				timeoutMs: 60_000,
 			}),

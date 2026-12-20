@@ -2,10 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-	LITERAL_ONLY_SOURCE_HOST_MODULES,
-	supportedNodeBuiltinNames,
-} from "../../src/compiler/frontend/host-modules.ts";
+import { supportedNodeBuiltinNames } from "../../contracts/runtime/host-modules.ts";
 import {
 	assertResultPass,
 	buildNativeBinary,
@@ -18,6 +15,10 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-module-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+
+// Source built-ins too large to carry in every program that imports `node:module`
+// load only through a literal specifier, so the fixture's computed requires miss them.
+const LITERAL_ONLY_SOURCE_BUILTINS: ReadonlySet<string> = new Set(["node:http2"]);
 
 interface BuiltinResults {
 	names: Array<string>;
@@ -53,11 +54,8 @@ describe("node:module builtin registry", () => {
 		const oracle = JSON.parse(nodeReferenceOutput([fixture])) as BuiltinResults;
 		const names = supportedNodeBuiltinNames();
 		expect(names).toEqual(oracle.names.filter((name: string) => names.includes(name)));
-		// The fixture names no built-in literally, so its computed requires miss these.
 		const literalOnly = names.filter((name) =>
-			LITERAL_ONLY_SOURCE_HOST_MODULES.has(
-				name.startsWith("node:") ? name : `node:${name}`,
-			),
+			LITERAL_ONLY_SOURCE_BUILTINS.has(name.startsWith("node:") ? name : `node:${name}`),
 		);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,

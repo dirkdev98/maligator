@@ -6,16 +6,12 @@ tests/test-process.test.ts
 tests/cli-run.test.ts
 tests/cli-print.test.ts
 tests/fuzz-cli.test.ts
-tests/wasm-cache.test.ts
 tests/wasm-embedding.test.ts
-tests/test262-execution.test.ts
 tests/test262-input-cache.test.ts
-tests/bench-quick.test.ts
 tests/bench-compare-runner.test.ts
 tests/bench-http-comparison-runner.test.ts
 tests/bench-http-ordinary.test.ts
 tests/development-driver.test.ts
-tests/build-resolution-worker.test.ts
 tests/documentation-container.test.ts
 tests/site-deployment.test.ts
 tests/ffi-check.test.ts
@@ -29,7 +25,6 @@ tests/ffi-owner-fields.test.ts
 tests/ffi-globals.test.ts
 tests/ffi-union-values.test.ts
 tests/ffi-probe.test.ts
-tests/dependency-fragment-workers.test.ts
 tests/poc/pack.test.ts
 tests/poc/pack-runtime-boundary.test.ts
 tests/poc/two-function.test.ts

@@ -4,7 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
@@ -36,45 +35,6 @@ describe("native direct-entry ABI", () => {
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		({ compiled, interpreted } = pair);
-		const guardedTransports = pair.programImage.native.functions.flatMap((fn) =>
-			fn.directEntries.flatMap((entry) =>
-				entry.storage!.callTransports.filter((plan) =>
-					entry.callOverrides?.some(
-						(call) => call.guarded && call.instructionIp === plan.instructionIp,
-					),
-				),
-			),
-		);
-		expect(
-			guardedTransports.some((plan) =>
-				plan.targets.some(
-					(target) =>
-						target.resultRepresentation === "number" && target.result === "box-number",
-				),
-			),
-		).toBe(true);
-		const caller = pair.programImage.native.functions.find(
-			(fn) =>
-				String.fromCharCode(
-					...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-				) === "guardedCaller",
-		)!;
-		expect(emitCompiledFunction(caller, caller.functionIndex, "", false)).not.toBeNull();
-		expect(
-			caller.directEntries.some((entry) =>
-				entry.storage!.callTransports.some((plan) => {
-					const op = caller.body.instructions[plan.instructionIp]!;
-					return (
-						op.opcode === "CALL" &&
-						entry.callOverrides?.some(
-							(call) => call.guarded && call.instructionIp === plan.instructionIp,
-						) &&
-						entry.storage!.privateCallResultIps.includes(plan.instructionIp) &&
-						entry.storage!.privateRegisters.includes(op.dst)
-					);
-				}),
-			),
-		).toBe(true);
 	}, 600_000);
 
 	it("preserves calls, captures, arguments, exceptions, and GC behavior", () => {

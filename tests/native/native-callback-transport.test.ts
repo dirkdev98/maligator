@@ -31,31 +31,6 @@ describe("typed builtin callback transport", () => {
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		({ compiled, interpreted } = pair);
-		const image = pair.programImage;
-		const name = (index: number) =>
-			String.fromCharCode(
-				...(image.runtime.stringConstants[
-					image.native.functions[index]!.body.nameStringIndex
-				] ?? []),
-			);
-		for (const [caller, target, contract] of [
-			["runNumeric", "transform", { resultRepresentation: "number" }],
-			["runCaptured", "captured", { resultRepresentation: "boxed" }],
-			["runSnapshots", "snapshots", { argumentCount: 3 }],
-			["runReceiver", "receiver", {}],
-			["runReduce", "reducer", { argumentCount: 4 }],
-			["runSigned", "signed", { resultRepresentation: "number" }],
-			["runCollectionIndices", "indexOnly", { parameters: ["boxed", "number"] }],
-		] as const) {
-			const owner = image.native.functions.find(
-				(fn) => name(fn.functionIndex) === caller,
-			);
-			expect(owner, caller).toBeDefined();
-			const plan = owner!.storage!.callbackTransports.find(
-				(plan) => name(plan.functionIndex) === target,
-			);
-			expect(plan, `${caller} -> ${target}`).toMatchObject(contract);
-		}
 	}, 600_000);
 
 	it("preserves guard hits, coercing misses, captures, snapshots, nesting, and throws", () => {

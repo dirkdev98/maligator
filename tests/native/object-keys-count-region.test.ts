@@ -33,18 +33,6 @@ describe("Object.keys count regions", () => {
 				outDir,
 				config: resolveBuildConfig({ engine: { primordials: "mutable", realms: true } }),
 			});
-			expect(
-				built.programImage.native.functions.some((fn) =>
-					fn.storage!.objectEnumerationSnapshots.some(
-						(plan) => plan.elementIps.length > 0,
-					),
-				),
-			).toBe(true);
-			expect(
-				built.programImage.native.functions.some((fn) =>
-					fn.storage!.objectEnumerationSnapshots.some((plan) => plan.kind === "values"),
-				),
-			).toBe(true);
 			for (const stress of [{}, STRESS_ENV]) {
 				expect(
 					runToStdout(built.binaryPath, {
@@ -72,11 +60,6 @@ describe("Object.keys count regions", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			expect(
-				pair.programImage.native.functions.some(
-					(fn) => fn.storage!.objectEnumerationSnapshots.length > 0,
-				),
-			).toBe(true);
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

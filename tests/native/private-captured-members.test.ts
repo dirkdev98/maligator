@@ -27,34 +27,6 @@ it("keeps private member closures directly in their captures and preserves obser
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 		}
-		const { runtime, native } = pair.programImage;
-		const name = (index: number) =>
-			String.fromCharCode(...(runtime.stringConstants[index] ?? []));
-		for (const [factoryName, allocation, member] of [
-			["makeReader", "CREATE_ARRAY", "readItem"],
-			["makeOps", "CREATE_OBJECT_SHAPED", "add"],
-			["makeSpawner", "CREATE_OBJECT_SHAPED", "spawn"],
-			["makeIndexed", "CREATE_ARRAY", "0"],
-		]) {
-			const factory = native.functions.find(
-				(fn) => name(fn.body.nameStringIndex) === factoryName,
-			);
-			expect(factory).toBeDefined();
-			expect(factory!.body.instructions.some((op) => op.opcode === allocation)).toBe(
-				false,
-			);
-			expect(
-				native.functions.some((fn) =>
-					fn.body.instructions.some(
-						(op) =>
-							op.opcode.startsWith("LOAD_PROPERTY_STATIC") &&
-							"stringIndex" in op &&
-							typeof op.stringIndex === "number" &&
-							name(op.stringIndex) === member,
-					),
-				),
-			).toBe(false);
-		}
 	} finally {
 		rmSync(outDir, { recursive: true, force: true });
 	}

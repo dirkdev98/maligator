@@ -27,42 +27,6 @@ beforeAll(() => {
 	});
 });
 
-function outerReads(name: string): Array<{ cell: string; atEntry: boolean }> {
-	const { native, runtime } = pair.programImage;
-	const fn = native.functions.find(
-		({ body }) =>
-			String.fromCharCode(...(runtime.stringConstants[body.nameStringIndex] ?? [])) ===
-			name,
-	);
-	expect(fn, name).toBeDefined();
-	const { instructions } = fn!.body;
-	const firstJump = instructions.findIndex(({ opcode }) => opcode.startsWith("JUMP"));
-	return instructions.flatMap((op, ip) =>
-		op.opcode === "LOAD_CAPTURED"
-			? [{ cell: `${op.ownerFunctionIndex}:${op.index}`, atEntry: ip < firstJump }]
-			: [],
-	);
-}
-
-function readsOf(reads: ReturnType<typeof outerReads>, cell: string): number {
-	return reads.filter((read) => read.cell === cell).length;
-}
-
-it("reads an outer cell its owner alone assigns once per closure activation", () => {
-	// `visit` reads `steps` and `depth` twice each. Loop versioning may later copy the
-	// loop's other reads, but the single entry read must serve every copy.
-	const reads = outerReads("visit");
-	const hoisted = reads.filter(({ atEntry }) => atEntry).map(({ cell }) => cell);
-	expect(hoisted).toHaveLength(2);
-	for (const cell of hoisted) expect(readsOf(reads, cell), cell).toBe(1);
-});
-
-it("rereads an outer cell that a resumed generator can assign", () => {
-	const reads = outerReads("peekCell");
-	expect(reads.some(({ atEntry }) => atEntry)).toBe(false);
-	expect(reads.some(({ cell }) => readsOf(reads, cell) > 1)).toBe(true);
-});
-
 it.each(["compiled", "interpreted"] as const)(
 	"matches Node for outer cell reads, factory methods and CommonJS named imports (%s)",
 	(backend) => {

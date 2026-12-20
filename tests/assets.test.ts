@@ -8,18 +8,14 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { canonicalEmbedDeclaration } from "../src/asset-producers.ts";
+import type { EmbedDeclaration, EmbedRequest } from "../src/asset-producers.ts";
 import {
 	ASSET_FORMAT_VERSION,
 	collectEmbeddedAssets,
 	matchAssetPath,
 } from "../src/assets.ts";
 import { BuildConfigError } from "../src/build-config.ts";
-import { canonicalEmbedDeclaration } from "../src/compiler/frontend/embed-declarations.ts";
-import type {
-	EmbedDeclaration,
-	EmbedRequest,
-} from "../src/compiler/frontend/embed-declarations.ts";
-import { FrontendCompilationSession } from "../src/frontend-cache.ts";
 import { assetPatternCases } from "./fixtures/asset-pattern-cases.ts";
 
 function fixture(): string {
@@ -153,20 +149,13 @@ describe("embedded asset collection", () => {
 		const root = fixture();
 		const cacheDirectory = path.join(root, "cache");
 		const declaration = declare("file", path.join(root, "tree/root.txt"));
-		const collect = () => {
-			const session = new FrontendCompilationSession();
-			session.useCacheDirectory(cacheDirectory);
-			const file = collectEmbeddedAssets([declaration], { cacheDirectory, session })[0]!
-				.files[0]!;
-			session.flush();
-			return { file, session };
-		};
-		const cold = collect().file;
+		const collect = () =>
+			collectEmbeddedAssets([declaration], { cacheDirectory })[0]!.files[0]!;
+		const cold = collect();
 		const warm = collect();
-		expect(warm.file.sourcePath).toBe(cold.sourcePath);
-		expect(warm.session.digestStatistics()).toEqual({ hits: 1, misses: 0 });
+		expect(warm.sourcePath).toBe(cold.sourcePath);
 
-		writeFileSync(warm.file.sourcePath, "xxxxx");
-		expect(readFileSync(collect().file.sourcePath, "utf-8")).toBe("root\n");
+		writeFileSync(warm.sourcePath, "xxxxx");
+		expect(readFileSync(collect().sourcePath, "utf-8")).toBe("root\n");
 	});
 });

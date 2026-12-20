@@ -16,20 +16,6 @@ const fixture = "tests/local/dense-array-number-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-dense-array-region-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-function regionPlans(
-	pair: ReturnType<typeof buildBackendPairFromOneProgramImage>,
-	name: string,
-) {
-	const fn = pair.programImage.native.functions.find(
-		(candidate) =>
-			String.fromCharCode(
-				...(pair.programImage.runtime.stringConstants[candidate.body.nameStringIndex] ??
-					[]),
-			) === name,
-	);
-	return fn?.storage?.numericLoopRegions ?? [];
-}
-
 describe("dense Array number loop regions", () => {
 	it("updates a bounded int32 window and preserves observable fallbacks", () => {
 		const fixture = "tests/local/int32-array-window.mjs";
@@ -42,13 +28,6 @@ describe("dense Array number loop regions", () => {
 			toolchainBridge: false,
 			config: resolveBuildConfig({}),
 		});
-		for (const name of ["exchange", "transfer"])
-			expect(
-				regionPlans(pair, name).some(
-					(plan) => plan.kind === "fixed-numeric" && plan.int32PrefixLength === 4,
-				),
-				name,
-			).toBe(true);
 		const expected = nodeReferenceOutput([fixture, "13"]);
 		const result = spawnSync(pair.compiled, ["13"], {
 			env: { ...process.env, ...STRESS_ENV },
@@ -72,73 +51,10 @@ describe("dense Array number loop regions", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			expect(
-				regionPlans(pair, "sumReloaded").some(
-					(plan) =>
-						plan.kind === "fixed-numeric" && plan.counter?.boundObject !== undefined,
-				),
-			).toBe(true);
-			expect(
-				regionPlans(pair, "sumHoisted").some((plan) => plan.kind === "fixed-numeric"),
-			).toBe(true);
-			// Math calls are known builtins only under locked primordials.
-			for (const name of primordials === "locked"
-				? [
-						"fnvHash",
-						"bitMix",
-						"clzSum",
-						"wrappingRecordSum",
-						"widestSpan",
-						"descendingPairs",
-					]
-				: ["bitMix", "widestSpan", "descendingPairs"])
-				expect(regionPlans(pair, name).length, name).toBeGreaterThan(0);
-			expect(
-				regionPlans(pair, "adjacentDifferences").some(
-					(plan) =>
-						plan.kind === "fixed-numeric" &&
-						plan.counter?.boundObject !== undefined &&
-						plan.counter.limitOffset === -1,
-				),
-			).toBe(true);
-			for (const name of ["binarySearch", "probeSlot"])
-				expect(
-					regionPlans(pair, name).some(
-						(plan) => plan.kind === "fixed-numeric" && plan.counter === undefined,
-					),
-					name,
-				).toBe(true);
-			for (const name of ["lookupSum", "recordLookup"])
-				expect(
-					regionPlans(pair, name).some(
-						(plan) =>
-							plan.kind === "fixed-numeric" &&
-							plan.views.some((view) => view.checked === true),
-					),
-					name,
-				).toBe(true);
-			for (const name of ["sumOf", "centroidOf", "destructuredCentroidOf"])
-				expect(
-					regionPlans(pair, name).some((plan) => plan.kind === "array-iteration"),
-					name,
-				).toBe(true);
-			expect(
-				regionPlans(pair, "centroid").some(
-					(plan) => plan.kind === "fixed-numeric" && (plan.records?.length ?? 0) > 0,
-				),
-			).toBe(true);
 			const env = {
 				MAL_HOST_GC: "1",
 				DENSE_ARRAY_PROTOTYPE_HOLE: primordials === "mutable" ? "1" : "0",
 			};
-			for (const name of ["scatterNumbers", "incrementPresent", "addAt"])
-				expect(
-					regionPlans(pair, name).some(
-						(plan) =>
-							plan.kind === "fixed-numeric" && plan.views.some((view) => view.writable),
-					),
-					name,
-				).toBe(true);
 			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
 			});

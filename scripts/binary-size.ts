@@ -1,5 +1,4 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -12,9 +11,9 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { resolveBuildConfig } from "../src/build-config.ts";
-import type { LocalBuildResult } from "../src/local-build.ts";
 import type { NativeBuildCommandEvent } from "../src/native-build-context.ts";
 import { buildNativeBinaryResult } from "../src/test-harness.ts";
+import type { BuildNativeBinaryResult } from "../src/test-harness.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 
 const config = resolveBuildConfig({});
@@ -299,7 +298,7 @@ function rustCrate(symbol: string): string | undefined {
 
 function darwinAttribution(
 	mapFile: string,
-	built: LocalBuildResult,
+	built: BuildNativeBinaryResult,
 	forbidden: ReadonlyArray<ForbiddenComponent>,
 ) {
 	const { c, rust } = built.artifacts;
@@ -334,14 +333,11 @@ function darwinAttribution(
 			const name = path.basename(entry[2]!);
 			const archive = /^(\d+)\.a\((.+)\)$/.exec(name);
 			const original = archive === null ? undefined : originals[Number(archive[1])];
-			const unit = /^(\d+)\.o$/.exec(name);
-			const generated =
-				unit === null ? undefined : built.measurements.objects[Number(unit[1])];
 			names.set(
 				Number(entry[1]),
 				archive !== null && original !== undefined
 					? `${archiveNames.get(original) ?? path.basename(original)}(${archive[2]})`
-					: (generated?.unit ?? (name || "<no input path>")),
+					: name || "<no input path>",
 			);
 		}
 		if (section === "# Sections:") {
@@ -468,7 +464,6 @@ try {
 			toolchainBridge: false,
 			outDir: scratch,
 			environment: env,
-			nativeLinkCacheVariant: collectMap ? randomUUID() : undefined,
 			measureNativeBuildResources: collectMap,
 			onNativeCommandResource: collectMap
 				? (event) => replayWithMap(event, scratch, mapFile, env)

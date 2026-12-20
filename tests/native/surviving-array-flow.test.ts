@@ -30,26 +30,6 @@ it.each(["mutable", "locked"] as const)(
 				}),
 				nativeStackRoots: "precise",
 			});
-			for (const name of [
-				"conditionalFirst",
-				"conditionalLast",
-				"conditionalBoth",
-				"liveInitializer",
-			]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				const entry = fn.directEntries.find(
-					(e) => e.parameterRepresentations[0] === "string",
-				)!;
-				expect(entry, name).toBeDefined();
-				expect(fn.storage!.arrayInitializations, name).toEqual([]);
-				expect(entry.storage!.arrayInitializations[0]?.mode, name).toBe("incremental");
-			}
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

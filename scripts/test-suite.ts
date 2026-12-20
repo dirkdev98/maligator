@@ -10,10 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
-import {
-	ARTIFACT_STORE_DIRECTORY,
-	FRONTEND_ARTIFACT_DIRECTORY,
-} from "../src/cache-management.ts";
+import { ARTIFACT_STORE_DIRECTORY } from "../src/cache-management.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress, formatCommandDuration } from "../src/command-progress.ts";
 import { hashDirectoryTreesCached } from "../src/file-tree.ts";
@@ -699,7 +696,7 @@ const fullOnlyUnitCommand = npm("full: full-only unit suite", "test:unit:full-on
 	...fullOnlyUnit,
 ]);
 
-const milestoneScripts = ["scripts/eval-strip-check.ts", "scripts/eval-phase2-check.ts"];
+const milestoneScripts = ["scripts/eval-strip-check.ts"];
 assertCompleteSelection(
 	"milestone checks",
 	listFilesRecursively("scripts", (file) => /\/eval-.*-check\.ts$/.test(file)),
@@ -755,7 +752,6 @@ const fullCommands: Array<Command> = [
 	...checkMatrixCommands,
 	fullOnlyUnitCommand,
 	node("full: source strip differential", milestoneScripts[0]!),
-	node("full: wire loader differential", milestoneScripts[1]!),
 	npm("full: Rust runtime unit suite", "test:rust"),
 	...leakCommands,
 	...remainingNativeCommands,
@@ -1090,13 +1086,10 @@ try {
 const coldSmokeRun =
 	previousSmokeIdentity !== smokeIdentity ||
 	[
-		path.join(sharedCache, "compiler-wire"),
 		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "runtime-archive"),
 		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "rust-library"),
 		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "generated-object"),
 		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "linked-binary"),
-		path.join(sharedCache, "test262-program-images"),
-		path.join(sharedCache, FRONTEND_ARTIFACT_DIRECTORY, "artifacts"),
 		path.join(TEST262_METADATA.path, ".git"),
 		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "test262-input-index"),
 	].some((entry) => !existsSync(entry));

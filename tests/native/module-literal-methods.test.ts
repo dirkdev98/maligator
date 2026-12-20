@@ -3,12 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { compileEntrypoint } from "../../src/compiler/pipeline/compile-program.ts";
-import {
-	buildNativeProgramImage,
-	runToStdout,
-	STRESS_ENV,
-} from "../../src/test-harness.ts";
+import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/module-literal-methods.mjs";
@@ -23,13 +18,14 @@ describe("methods of module-scope object literals", () => {
 	beforeAll(() => {
 		expected = nodeReferenceOutput([fixture]);
 		const config = resolveBuildConfig({});
-		const image = compileEntrypoint(path.resolve(fixture), { buildConfig: config });
-		compiled = buildNativeProgramImage(image, {
+		compiled = buildNativeBinary({
+			fixture: path.resolve(fixture),
 			name: "module-literal-methods",
 			config,
 			outDir,
 		});
-		interpreted = buildNativeProgramImage(image, {
+		interpreted = buildNativeBinary({
+			fixture: path.resolve(fixture),
 			name: "module-literal-methods-interpreted",
 			config,
 			outDir,

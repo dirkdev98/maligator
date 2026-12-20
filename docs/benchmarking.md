@@ -249,71 +249,21 @@ Changes to captured source invalidate the run. Old reports without captured inpu
 cannot resume.
 Only complete pairs contribute metrics; a partial pair is retained but excluded.
 
-### Bounded native runtime and compiler checks
-
-`node scripts/native-micro-compare.ts --base REF --plan=json` describes a focused
-comparison of the baseline compiler and the current checkout. Remove `--plan=json`
-to execute, or select canonical kernels with repeated `--case ID` arguments:
-
-```sh
-node scripts/native-micro-compare.ts --base REF \
-  --case stable-shape-properties --case heap-valued-projection \
-  --pairs 7 --target-node-ms 80 --budget-seconds 2400 --plan=json
-```
-
-The default set contains six call, record, and allocation controls plus seven
-property/root-publication probes. The runner archives the baseline under its new
-`.cache/native-micro/` evidence directory and uses the same frozen fixture paths
-for both compilers. It requires identical dependency lockfiles and native build
-plans, records five in-process warmups per invocation, calibrates the shared work
-scale against Node with a native timeout cap, and alternates seven measured pairs.
-Each sample must match Node's case ID, scale, checksum, and operation count.
-
-`report.json` preserves every sample and complete pair, paired median reduction
-and median absolute deviation, source and fixture digests, native toolchain
-identity, generated C and compiler artifact bytes, executable and ELF `.text`
-bytes, build phases, and cache reuse. The command requires GNU-compatible `size`
-for its section measurement. Build timings are single observations with recorded
-cache state. They do not establish a build-time improvement. Logs, generated C,
-and fixtures remain in the report directory; the disposable baseline archive and
-source export are removed. Exit 2 marks failed or incomplete work, and a completed
-report does not classify a performance win.
-
-On Linux, `--diagnostics` also retains the exact timed production ELF, a symbol
-companion copied before stripping, generated-function sizes, and disassembly.
-It requires `llvm-nm-19` and `llvm-objdump-19`. A unique final-link cache key forces
-that copy without changing production flags or discarding reusable generated
-objects and runtime archives. Reapplying the recorded strip command must reproduce
-the measured executable byte for byte; the companion's `.text` bytes and address
-must also match. Function indices map symbols to the captured ProgramImage;
-inlined or eliminated functions with no final symbol remain unattributed.
-
-`--perf-pairs 3` adds separate counter samples after the ordinary timing pairs and
-requires diagnostics. The runner probes PMU availability without changing kernel
-policy or privileges. Unavailable counters are explicit, and every counter process
-must pass the same output oracle. Counters include startup and five warmups, so
-they are whole-process evidence rather than the timed kernel interval. Reports
-preserve ordinary timing completeness separately from counter status. The micro
-workflow enables both options and uploads one compressed executable bundle per
-case, each capped at 31 MiB, alongside the reports and disassembly.
+### Native performance workflow
 
 Same-repository pull requests can opt into the `Native performance` workflow with
-these labels. Adding a label starts only that family; pushing a new head starts
-every currently labeled family. Remove other family labels before a push when
-only one family needs to run:
-
-| Label                      | Work per distinct baseline                                                                                                                                            |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `native-performance`       | Separate `javascript` and `javascript-v2` comparisons in closed-compiled and open-compiled modes, five initial pairs, up to seven pairs, 45-minute comparison budgets |
-| `native-micro-performance` | The 13 frozen micro kernels above, seven pairs, a 40-minute total build/run budget                                                                                    |
+the `native-performance` label. Adding the label starts the comparison and pushing a
+new head repeats it: separate `javascript` and `javascript-v2` comparisons in
+closed-compiled and open-compiled modes, five initial pairs, up to seven pairs and
+45-minute comparison budgets.
 
 For a merged change, dispatch `Native performance` with exact `baseline` and
-`candidate` commits and select a `suite`. It runs one comparison against that
-baseline, without the duplicate cumulative job.
+`candidate` commits. It runs one comparison against that baseline, without the
+duplicate cumulative job.
 
 Every family compares the candidate with `git merge-base HEAD PR_BASE_SHA` and,
 when different, with `git merge-base HEAD origin/main` for cumulative stacked-PR
-evidence. JavaScript and micro jobs have 55-minute ceilings. These checks complement
+evidence. The jobs have 55-minute ceilings. These checks complement
 the ordinary test gate. Use the raw variability and completeness records when
 assessing a change.
 Classified metrics absent from any source/sample, such as native-build RSS on cache hits,
@@ -328,10 +278,6 @@ diagnostics, retain the source copies inside the run
 directory for resumption. After confirming the run has stopped,
 removing its directory discards only that run's evidence and scratch. Shared native
 artifacts remain under normal cache management.
-
-`npm run bench -- javascript --compare HEAD --ablate-core-family guarded-direct-call`
-compares the normal compiler with a candidate that skips guarded direct-call
-emission after plan selection. Discovery, admission, and budget charges stay fixed.
 
 ## DX performance exercise
 

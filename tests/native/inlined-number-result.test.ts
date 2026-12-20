@@ -23,31 +23,6 @@ it.each(["mutable", "locked"] as const)(
 				outDir,
 				config: resolveBuildConfig({ engine: { primordials } }),
 			});
-			const { runtime, native } = pair.programImage;
-			const sumCosts = native.functions.find(
-				({ body }) =>
-					String.fromCharCode(
-						...(runtime.stringConstants[body.nameStringIndex] ?? []),
-					) === "sumCosts",
-			);
-			expect(
-				sumCosts?.storage?.numericLoopRegions.some(
-					({ kind }) => kind === "number-record",
-				),
-			).toBe(true);
-			expect(
-				sumCosts?.storage?.numberRecordRegions.some(({ claimedIps }) => {
-					const additions = claimedIps.flatMap((ip) => {
-						const op = sumCosts.body.instructions[ip];
-						return op?.opcode === "BINARY" && op.operator === "+" ? [op] : [];
-					});
-					return additions.some((result) =>
-						additions.some(
-							(consumer) => consumer.left === result.dst || consumer.right === result.dst,
-						),
-					);
-				}),
-			).toBe(true);
 			const expected = nodeReferenceOutput([fixture]);
 			expect(runToStdout(pair.compiled)).toBe(expected);
 			expect(runToStdout(pair.compiled, { env: STRESS_ENV })).toBe(expected);

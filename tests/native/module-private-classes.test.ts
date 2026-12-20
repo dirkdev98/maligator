@@ -1,5 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
+import { beforeAll, describe, it } from "vitest";
 import {
 	assertExactLines,
 	buildBackendPairFromOneProgramImage,
@@ -12,7 +11,6 @@ const expected = ["module-private-classes PASS"];
 describe("private names of module-level classes", () => {
 	let compiled: string;
 	let interpreted: string;
-	let scanSource: string;
 
 	beforeAll(() => {
 		const pair = buildBackendPairFromOneProgramImage({
@@ -20,24 +18,7 @@ describe("private names of module-level classes", () => {
 			name: "module-private-classes",
 		});
 		({ compiled, interpreted } = pair);
-		const image = pair.programImage;
-		const index = image.runtime.functions.findIndex(
-			(fn) =>
-				String.fromCharCode(
-					...(image.runtime.stringConstants[fn.nameStringIndex] ?? []),
-				) === "scan",
-		);
-		scanSource = emitCompiledFunction(
-			image.native.functions[index]!,
-			index,
-			"",
-			false,
-		)!.source;
 	}, 600_000);
-
-	it("inlines private-field accessors into a caller outside the class", () => {
-		expect(scanSource).toContain("mal_vm_private_try_load(");
-	});
 
 	it("keeps brands, statics, and per-evaluation names", () => {
 		assertExactLines(runToStdout(compiled), expected);

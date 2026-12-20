@@ -24,29 +24,6 @@ describe("methods assigned to a constructor's prototype", () => {
 		});
 	}, 1_200_000);
 
-	const guardedNames = (caller: string) => {
-		const { runtime } = pair.programImage;
-		const name = (functionIndex: number) =>
-			String.fromCodePoint(
-				...(runtime.stringConstants[runtime.functions[functionIndex]!.nameStringIndex] ??
-					[]),
-			);
-		const index = runtime.functions.findIndex((_fn, at) => name(at) === caller);
-		return runtime.functions[index]!.instructions.flatMap((instruction) =>
-			instruction.opcode === "CALL"
-				? (instruction.guardedFunctionIndices ?? []).map(name)
-				: [],
-		);
-	};
-
-	it("guards a loop's method call on every function assigned to the prototype name", () => {
-		expect(guardedNames("count")).toEqual(expect.arrayContaining(["match", "prefix"]));
-	});
-
-	it("guards a method call outside a loop when the guess reads only its parameters and argument count", () => {
-		expect(guardedNames("handleOne")).toContain("handle");
-	});
-
 	it.each(["compiled", "interpreted"] as const)(
 		"follows own, foreign, reassigned, throwing and non-callable methods like Node on the %s backend",
 		(backend) => {

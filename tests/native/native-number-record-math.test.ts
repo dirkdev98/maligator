@@ -28,19 +28,6 @@ describe("numeric record state across proven Math bodies", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const selected = pair.programImage.native.functions
-				.filter((fn) => fn.storage?.numberRecordRegions.length)
-				.map((fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					),
-				)
-				.sort();
-			expect(selected).toEqual(
-				primordials === "locked"
-					? ["clamp", "integer", "interleaved", "missing", "round", "vector"]
-					: [],
-			);
 			for (const mode of [
 				"clamp",
 				"round",

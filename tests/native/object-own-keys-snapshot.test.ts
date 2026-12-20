@@ -38,13 +38,6 @@ describe("own string and Symbol key snapshots", () => {
 					engine: { primordials: "mutable", realms: true, eval: false },
 				}),
 			});
-			for (const kind of ["names", "symbols"])
-				expect(
-					built.programImage.native.functions.some((fn) =>
-						fn.storage!.objectEnumerationSnapshots.some((plan) => plan.kind === kind),
-					),
-					kind,
-				).toBe(true);
 			expect(
 				runToStdout(built.binaryPath, {
 					env: { MAL_TEST262: "1", MAL_HOST_GC: "1", ...STRESS_ENV },
@@ -66,24 +59,6 @@ describe("own string and Symbol key snapshots", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [name, kind] of [
-				["names", "names"],
-				["symbols", "symbols"],
-			] as const) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.storage!.objectEnumerationSnapshots.some(
-						(plan) => plan.kind === kind && plan.elementIps.length > 0,
-					),
-					name,
-				).toBe(true);
-			}
 			for (const mode of ["names", "symbols", "materialize", "fallback"]) {
 				const env = {
 					OWN_KEYS_KIND: mode,

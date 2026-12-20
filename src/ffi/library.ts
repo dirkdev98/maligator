@@ -4,9 +4,7 @@ import { artifactDigest, artifactIdentity } from "../artifact-store.ts";
 import { BuildConfigError } from "../build-config-error.ts";
 import type { FfiModule, ResolvedBuildConfig } from "../build-config-values.ts";
 import { platformCcFlags } from "../build-flags.ts";
-import { compilerProducerIdentity } from "../compiler-cache-identity.ts";
 import type { BuildConfigTypeStripper } from "../definition-module.ts";
-import type { ExternalTranslationUnit } from "../local-build.ts";
 import type { ToolExecutable } from "../toolchain.ts";
 import { planBindings } from "./binding-plan.ts";
 import type { BindingPlan } from "./binding-plan.ts";
@@ -26,6 +24,19 @@ import type { LinkInput, ResolvedLibrary } from "./discovery.ts";
 import { FfiError } from "./ffi-error.ts";
 import { macroFactRoots } from "./macros.ts";
 import { loadCModel } from "./model-cache.ts";
+import { ffiProducerIdentity } from "./producer-identity.ts";
+
+/**
+ * A translation unit compiled with its own arguments after the target's code
+ * generation flags, such as a C library binding or one of the library's sources.
+ */
+export interface ExternalTranslationUnit {
+	/** Unique among a build's units: lowercase letters, digits, `.`, `_`, and `-`. */
+	id: string;
+	/** Source text to write, or an existing file compiled in place. */
+	source: { text: string } | { path: string };
+	compileArguments: ReadonlyArray<string>;
+}
 
 /** A configured C library after discovery, header extraction, and mapping. */
 export interface PreparedLibrary {
@@ -169,7 +180,7 @@ export function prepareLibraries(
 		),
 	].sort();
 	const identity = artifactIdentity({
-		producer: compilerProducerIdentity("ffi-binding", 1),
+		producer: ffiProducerIdentity("ffi-binding", 1),
 		libraries: libraries.map((entry) => ({
 			facts: entry.contract.facts,
 			headers: entry.contract.headers,

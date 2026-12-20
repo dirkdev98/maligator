@@ -1,18 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { analyzeSourceAndRunSemanticAnalysis } from "../../src/compiler/frontend/semantic-analysis.ts";
-import { compileSemanticProgramToProgramImage } from "../../src/compiler/pipeline/compile-core.ts";
-import { compilerProgramFactsFromConfig } from "../../src/compiler/shared/compiler-facts.ts";
 import {
-	deserializeCompilerArtifact,
-	serializeCompilerArtifact,
-} from "../../src/compiler/target/compiler-artifact-codec.ts";
-import { lowerNativeStorage } from "../../src/compiler/target/lower-native-storage.ts";
-import {
-	buildNativeProgramImage,
+	buildNativeBinary,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -25,7 +17,6 @@ it.each([false, true])(
 		const directory = mkdtempSync(join(tmpdir(), "mal-reachable-entries-"));
 		try {
 			const fixture = resolve("tests/local/native-reachability-entries.mjs");
-			const source = readFileSync(fixture, "utf8");
 			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
 			const config = resolveBuildConfig({
 				engine: {
@@ -36,61 +27,9 @@ it.each([false, true])(
 					intl: { enabled: false },
 				},
 			});
-			const image = lowerNativeStorage(
-				compileSemanticProgramToProgramImage(
-					analyzeSourceAndRunSemanticAnalysis(source, fixture),
-					{ facts: compilerProgramFactsFromConfig(config), profile },
-				),
-				"precise",
-			);
-			const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
-			for (const [name, representation] of [
-				["narrowNumber", "number"],
-				["narrowBoolean", "boolean"],
-				["narrowString", "string"],
-				["phiNumber", "number"],
-				["phiText", "string"],
-				["phiCascade", "number"],
-				["phiNumberFromString", "number"],
-				["phiTextFromNumber", "string"],
-				["phiBoolean", "boolean"],
-			] as const) {
-				const fn = restored.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(restored.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-						) === name,
-				)!;
-				expect(
-					fn.directEntries.some((entry) => entry.resultRepresentation === representation),
-					name,
-				).toBe(true);
-			}
-			const native = restored.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(restored.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "refined",
-			)!;
-			const discard = restored.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(restored.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "discard",
-			)!;
-			expect(discard.storage!.elidedPureIps).toEqual([]);
-			expect(
-				discard.directEntries.some((entry) => entry.storage!.elidedPureIps.length > 0),
-			).toBe(!profile);
-			expect(
-				native.directEntries.some(
-					(entry) =>
-						entry.storage!.controlFlow !== undefined &&
-						entry.storage!.numericWorker?.pollingIps.length === 0,
-				),
-			).toBe(true);
 			for (const compiled of [true, false]) {
-				const binary = buildNativeProgramImage(restored, {
+				const binary = buildNativeBinary({
+					fixture: fixture,
 					name: `reachable-entries-${compiled}`,
 					outDir: directory,
 					config,

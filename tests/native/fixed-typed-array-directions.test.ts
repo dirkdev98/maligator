@@ -28,28 +28,6 @@ describe("directed TypedArray storage regions", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [name, count] of [
-				["reverse", 1],
-				["reverseExclusive", 2],
-				["inclusive", 2],
-				["reverseStride", 2],
-				["inclusiveStride", 1],
-				["reverseWide", 1],
-			] as const) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.storage!.numericLoopRegions.some(
-						(plan) => plan.kind === "fixed-numeric" && plan.views.length === count,
-					),
-					name,
-				).toBe(true);
-			}
 			for (const mode of ["reverse", "inclusive", "stride", "fallback"]) {
 				const env = { MAL_HOST_GC: "1", TYPED_DIRECTION_KIND: mode };
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {

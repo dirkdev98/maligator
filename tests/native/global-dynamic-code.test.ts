@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import type { ProgramImage } from "../../src/compiler/target/program-image.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -22,7 +21,7 @@ function expectNodeOutput(
 	fixture: string,
 	name: string,
 	env: NodeJS.ProcessEnv = {},
-): ProgramImage {
+): void {
 	const pair = buildBackendPairFromOneProgramImage({ fixture, name, outDir, config });
 	const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
 	for (const binary of [pair.compiled, pair.interpreted]) {
@@ -31,18 +30,6 @@ function expectNodeOutput(
 			runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 180_000 }),
 		).toBe(expected);
 	}
-	return pair.programImage;
-}
-
-function opcodes(image: ProgramImage, name: string): ReadonlySet<string> {
-	const fn = image.runtime.functions.find(
-		(candidate) =>
-			String.fromCharCode(
-				...(image.runtime.stringConstants[candidate.nameStringIndex] ?? []),
-			) === name,
-	);
-	expect(fn, name).toBeDefined();
-	return new Set(fn!.instructions.map((instruction) => instruction.opcode));
 }
 
 describe("run-time code and compiled source scopes", () => {
@@ -56,26 +43,17 @@ describe("run-time code and compiled source scopes", () => {
 		scaledNativeRunTimeoutMs(600_000, STRESS_ENV),
 	);
 	it(
-		"keeps private CommonJS lowering around a strict function's direct eval",
-		() => {
-			const image = expectNodeOutput(
+		"runs a strict CommonJS function's direct eval",
+		() =>
+			expectNodeOutput(
 				"tests/local/direct-eval-strict-function.cjs",
 				"direct-eval-strict-function",
-			);
-			expect(opcodes(image, "sumRanges").has("GET_ITERATOR")).toBe(false);
-		},
+			),
 		scaledNativeRunTimeoutMs(600_000, STRESS_ENV),
 	);
 	it(
 		"sees only the global object and the values the program hands it",
-		() => {
-			const image = expectNodeOutput(
-				"tests/local/global-dynamic-code.mjs",
-				"global-dynamic-code",
-			);
-			// The lowered private rest loop shows the build kept its closed-world passes.
-			expect(opcodes(image, "privateRest").has("GET_ITERATOR")).toBe(false);
-		},
+		() => expectNodeOutput("tests/local/global-dynamic-code.mjs", "global-dynamic-code"),
 		scaledNativeRunTimeoutMs(600_000, STRESS_ENV),
 	);
 
@@ -99,31 +77,14 @@ describe("run-time code and compiled source scopes", () => {
 	);
 
 	it(
-		"optimizes what no direct eval sees while each eval reaches its own scopes",
-		() => {
-			const image = expectNodeOutput(
-				"tests/local/direct-eval-scope/main.mjs",
-				"direct-eval-scope",
-			);
-			// Fused generator traversal and lowered rest loops iterate without the protocol.
-			for (const name of ["sumRanges", "restTotal", "restUnseen"])
-				expect(opcodes(image, name).has("GET_ITERATOR"), name).toBe(false);
-			expect(opcodes(image, "restSeen").has("GET_ITERATOR")).toBe(true);
-		},
+		"lets each direct eval reach its own scopes",
+		() => expectNodeOutput("tests/local/direct-eval-scope/main.mjs", "direct-eval-scope"),
 		scaledNativeRunTimeoutMs(600_000, STRESS_ENV),
 	);
 
 	it(
-		"keeps iteration protocols while sloppy CommonJS eval reaches its wrapper bindings",
-		() => {
-			const image = expectNodeOutput(
-				"tests/local/direct-eval-cjs/main.cjs",
-				"direct-eval-cjs",
-			);
-			// Sloppy eval opens source closure through new vars and mapped arguments.
-			for (const name of ["sumRanges", "restTotal", "restUnseen", "restSeen"])
-				expect(opcodes(image, name).has("GET_ITERATOR"), name).toBe(true);
-		},
+		"lets sloppy CommonJS eval reach its wrapper bindings",
+		() => expectNodeOutput("tests/local/direct-eval-cjs/main.cjs", "direct-eval-cjs"),
 		scaledNativeRunTimeoutMs(600_000, STRESS_ENV),
 	);
 });

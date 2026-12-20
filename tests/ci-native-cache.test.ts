@@ -44,16 +44,6 @@ function blobPath(root: string, digest: string): string {
 	return path.join(root, "blobs", "sha256", digest.slice(0, 2), digest.slice(2));
 }
 
-function publishBake(root: string, key: string, lastUsedMs: number): string {
-	const bakeDirectory = path.join(root, "compiler-wire", key.repeat(64));
-	mkdirSync(bakeDirectory, { recursive: true });
-	writeFileSync(path.join(bakeDirectory, "compiler.malw"), `wire ${key}`);
-	writeFileSync(path.join(bakeDirectory, "artifact.json"), `{"key":"${key}"}`);
-	const lastUse = new Date(lastUsedMs);
-	utimesSync(path.join(bakeDirectory, "artifact.json"), lastUse, lastUse);
-	return path.join("compiler-wire", key.repeat(64));
-}
-
 /** Publishes one single-output action the way the artifact store lays it out. */
 function publishAction(
 	root: string,
@@ -121,13 +111,7 @@ describe("CI native cache snapshots", () => {
 		const root = path.join(directory, "cache");
 		const now = Date.now();
 		const rust = publishAction(root, "rust-library", "rust", 100, now - 3_000);
-		const overlay = publishAction(
-			root,
-			"compiler-overlay-object",
-			"overlay",
-			100,
-			now - 2_000,
-		);
+		const object = publishAction(root, "runtime-object", "object", 100, now - 2_000);
 		const newest = publishAction(root, "generated-object", "newest", 100, now);
 		const older = publishAction(root, "generated-object", "older", 100, now - 1_000);
 
@@ -135,7 +119,7 @@ describe("CI native cache snapshots", () => {
 		exportSnapshot(snapshot, root, { maxBytes: 300 });
 
 		expect(existsSync(path.join(snapshot, rust))).toBe(true);
-		expect(existsSync(path.join(snapshot, overlay))).toBe(true);
+		expect(existsSync(path.join(snapshot, object))).toBe(true);
 		expect(existsSync(path.join(snapshot, newest))).toBe(true);
 		expect(existsSync(path.join(snapshot, older))).toBe(false);
 	});
@@ -219,12 +203,10 @@ describe("CI native cache snapshots", () => {
 		expect(snapshotContents(snapshot)).toEqual(new Set([read]));
 	});
 
-	it("drops bakes and libraries a completed owner left unread from its shared snapshot", () => {
+	it("drops libraries a completed owner left unread from its shared snapshot", () => {
 		const root = path.join(directory, "cache");
 		const now = Date.now();
 		const importedAt = now - 10_000;
-		const usedBake = publishBake(root, "a", now);
-		publishBake(root, "b", importedAt - DAY_MS);
 		const archive = publishAction(root, "runtime-archive", "current", 10, now);
 		publishAction(root, "runtime-archive", "earlier", 10, importedAt - DAY_MS);
 
@@ -235,7 +217,7 @@ describe("CI native cache snapshots", () => {
 			complete: true,
 		});
 
-		expect(snapshotContents(shared)).toEqual(new Set([usedBake, archive]));
+		expect(snapshotContents(shared)).toEqual(new Set([archive]));
 	});
 
 	it("keeps the ThinLTO entries a completed job wrote or read", () => {
@@ -349,42 +331,6 @@ describe("CI native cache snapshots", () => {
 		expect(readFileSync(path.join(restored, entry), "utf8")).toBe("linker cache");
 	});
 
-	it("carries the compiler bakes this job used and restores only intact ones", () => {
-		const root = path.join(directory, "cache");
-		const now = Date.now();
-		const bake = (key: string, lastUsedMs: number) => {
-			const bakeDirectory = path.join(root, "compiler-wire", key.repeat(64));
-			mkdirSync(bakeDirectory, { recursive: true });
-			writeFileSync(path.join(bakeDirectory, "compiler.malw"), `wire ${key}`);
-			writeFileSync(path.join(bakeDirectory, "compiler-native-overlay-table.c"), key);
-			writeFileSync(path.join(bakeDirectory, "artifact.json"), `{"key":"${key}"}`);
-			const lastUse = new Date(lastUsedMs);
-			utimesSync(path.join(bakeDirectory, "artifact.json"), lastUse, lastUse);
-			return path.join("compiler-wire", key.repeat(64));
-		};
-		const used = bake("a", now - 1_000);
-		const tampered = bake("b", now - 2_000);
-		const unused = bake("c", now - DAY_MS);
-		mkdirSync(path.join(root, "compiler-wire", ".source-cones"), { recursive: true });
-
-		const snapshot = path.join(directory, "snapshot");
-		exportSnapshot(snapshot, root, { usedSinceMs: now - 10_000 });
-		expect(existsSync(path.join(snapshot, unused))).toBe(false);
-		expect(existsSync(path.join(snapshot, "compiler-wire", ".source-cones"))).toBe(false);
-		writeFileSync(path.join(snapshot, tampered, "compiler.malw"), "tampered");
-		vi.spyOn(console, "warn").mockImplementation(() => {});
-
-		const restored = path.join(directory, "restored");
-		importSnapshot(snapshot, restored);
-		expect(readFileSync(path.join(restored, used, "compiler.malw"), "utf8")).toBe(
-			"wire a",
-		);
-		expect(statSync(path.join(restored, used, "artifact.json")).mtimeMs).toBe(
-			now - 1_000,
-		);
-		expect(existsSync(path.join(restored, tampered))).toBe(false);
-	});
-
 	it("restores verified actions with their last-use time and skips corrupt blobs", () => {
 		const source = path.join(directory, "source");
 		const lastUsedMs = Date.now() - DAY_MS;
@@ -412,78 +358,63 @@ describe("CI native cache snapshots", () => {
 		).toBe(false);
 	});
 
-	it("keeps only a lane's shared stages and bakes in its shared snapshot", () => {
+	it("keeps only a lane's shared stages in its shared snapshot", () => {
 		const root = path.join(directory, "cache");
 		const now = Date.now();
 		const rust = publishAction(root, "rust-library", "rust", 10, now - DAY_MS);
 		const archive = publishAction(root, "runtime-archive", "archive", 10, now);
 		const fixture = publishAction(root, "generated-object", "fixture", 10, now);
-		const bake = publishBake(root, "a", now - DAY_MS);
 
 		const shared = path.join(directory, "shared");
 		exportSnapshot(shared, root, { part: "shared", usedSinceMs: now - 1_000 });
 
-		expect(snapshotContents(shared)).toEqual(new Set([rust, archive, bake]));
+		expect(snapshotContents(shared)).toEqual(new Set([rust, archive]));
 		expect(existsSync(path.join(shared, fixture))).toBe(false);
 	});
 
-	it("keeps the libraries a job read and their member objects ahead of older bakes", () => {
+	it("keeps the libraries a job read and their member objects ahead of older libraries", () => {
 		const root = path.join(directory, "cache");
 		const now = Date.now();
-		const usedBake = publishBake(root, "a", now);
-		const member = publishAction(
-			root,
-			"compiler-overlay-object",
+		const member = publishAction(root, "runtime-object", "member", 10, now - 20 * DAY_MS);
+		const archive = publishAction(root, "runtime-archive", "archive", 10, now, [
 			"member",
-			10,
-			now - 20 * DAY_MS,
-		);
-		const archive = publishAction(root, "eval-component", "archive", 10, now, ["member"]);
-		publishBake(root, "b", now - DAY_MS);
-		const bakeBytes = "wire a".length + '{"key":"a"}'.length;
+		]);
+		publishAction(root, "rust-library", "older", 10, now - DAY_MS);
 
 		const shared = path.join(directory, "shared");
 		exportSnapshot(shared, root, {
 			part: "shared",
 			usedSinceMs: now - 1_000,
-			maxBytes: bakeBytes + 20,
+			maxBytes: 20,
 		});
 
-		expect(snapshotContents(shared)).toEqual(new Set([usedBake, archive, member]));
+		expect(snapshotContents(shared)).toEqual(new Set([archive, member]));
 	});
 
-	it("shares eval components across jobs and retains each job's additional variants", () => {
+	it("shares runtime archives across jobs and retains each job's additional variants", () => {
 		const now = Date.now();
 		const owner = path.join(directory, "owner");
-		publishAction(owner, "runtime-archive", "common", 10, now);
-		const commonEval = publishAction(owner, "eval-component", "common-eval", 10, now);
-		publishBake(owner, "a", now);
+		const common = publishAction(owner, "runtime-archive", "common", 10, now);
 		const shared = path.join(directory, "shared");
 		exportSnapshot(shared, owner, { part: "shared" });
 
 		const root = path.join(directory, "cache");
 		importSnapshot(shared, root, "shared");
-		expect(snapshotContents(path.join(root, ARTIFACT_STORE_DIRECTORY))).toContain(
-			commonEval,
-		);
+		expect(snapshotContents(path.join(root, ARTIFACT_STORE_DIRECTORY))).toContain(common);
 		const variant = publishAction(root, "runtime-archive", "sanitized", 10, now);
-		const variantEval = publishAction(root, "eval-component", "variant-eval", 10, now);
-		const variantBake = publishBake(root, "b", now);
 		const fixture = publishAction(root, "generated-object", "fixture", 10, now);
 
 		const line = path.join(directory, "line");
 		exportSnapshot(line, root, { withoutShared: snapshotContents(shared) });
 
-		expect(snapshotContents(line)).toEqual(
-			new Set([variant, variantEval, variantBake, fixture]),
-		);
+		expect(snapshotContents(line)).toEqual(new Set([variant, fixture]));
 	});
 
 	it("retains a library in its owner's job line when the shared snapshot is full", () => {
 		const root = path.join(directory, "cache");
 		const now = Date.now();
 		publishAction(root, "rust-library", "rust", 10, now);
-		const overflow = publishAction(root, "eval-component", "eval", 10, now);
+		const overflow = publishAction(root, "runtime-archive", "archive", 10, now);
 		const fixture = publishAction(root, "generated-object", "fixture", 10, now);
 
 		const shared = path.join(directory, "shared");

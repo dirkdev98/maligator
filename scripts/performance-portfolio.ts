@@ -596,6 +596,9 @@ async function quickOutcome(
 			},
 		);
 		const reportPath = path.join(output, "report.json");
+		if (completed.exitCode !== 0 && !existsSync(reportPath)) {
+			return { id: family.id, status: "failed", error: completed.stderr };
+		}
 		const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
 			readonly complete: boolean;
 			readonly status: string;

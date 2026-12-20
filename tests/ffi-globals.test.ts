@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
+import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CExtractionInput } from "../src/ffi/c-extract.ts";
@@ -235,7 +235,7 @@ describe("C global accessor contracts", () => {
 			"globals",
 			{ contract: "globals.ffi.ts" },
 			fixture,
-			stripCompactTypes,
+			stripDefinitionTypes,
 		);
 		expect(contract.facts.globals?.globals_mode).toMatchObject({
 			get: "getMode",
@@ -257,7 +257,7 @@ describe("C global accessor contracts", () => {
 						"fixture",
 						{ contract: "invalid.ffi.ts" },
 						directory,
-						stripCompactTypes,
+						stripDefinitionTypes,
 					),
 				).toThrow("function export name");
 			} finally {
@@ -310,7 +310,7 @@ describe("C global accessor contracts", () => {
 					"fixture",
 					{ contract: "invalid.ffi.ts" },
 					directory,
-					stripCompactTypes,
+					stripDefinitionTypes,
 				),
 			).toThrow("globals.buffer.value");
 		} finally {

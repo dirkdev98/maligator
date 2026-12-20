@@ -29,24 +29,6 @@ describe("builtin-only callback entry discovery", () => {
 					engine: { eval: false, realms: false, primordials },
 				}),
 			});
-			const transports = pair.programImage.native.functions.flatMap(
-				(fn) => fn.storage!.callbackTransports,
-			);
-			expect(new Set(transports.map((plan) => plan.functionIndex)).size).toBe(3);
-			for (const transport of transports) {
-				const callback = pair.programImage.native.functions[transport.functionIndex]!;
-				expect(callback.specializedOnly).not.toBe(true);
-				expect(callback.directEntries).toHaveLength(1);
-				const name = String.fromCharCode(
-					...pair.programImage.runtime.stringConstants[callback.body.nameStringIndex]!,
-				);
-				// Captured parameters stay SSA values in their owner, so they can arrive unboxed.
-				expect(transport.parameters).toEqual(
-					name === "mapper"
-						? ["number", "number", "boxed"]
-						: ["number", "number", "number", "boxed"],
-				);
-			}
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

@@ -28,29 +28,6 @@ describe("read-only and larger TypedArray regions", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [name, views, writable] of [
-				["sum", 1, false],
-				["reverseDot", 2, false],
-				["wide", 8, true],
-				["lanes", 4, true],
-			] as const) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.storage!.numericLoopRegions.some(
-						(plan) =>
-							plan.kind === "fixed-numeric" &&
-							plan.views.length === views &&
-							plan.views.some((view) => view.writable) === writable,
-					),
-					name,
-				).toBe(true);
-			}
 			for (const mode of ["reduce", "wide", "lanes", "fallback", "immutable"]) {
 				const env = {
 					TYPED_REDUCTION_KIND: mode,

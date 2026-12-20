@@ -42,18 +42,6 @@ describe("forwarded from mapper nomination", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of ["forwardArray", "forwardTyped"]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(fn, name).toBeDefined();
-				expect(fn.body.instructions.some((op) => op.opcode === "CALL")).toBe(true);
-				expect(fn.storage!.callbackTransports).toEqual([]);
-			}
 			for (const kind of [
 				"array-iter",
 				"array-like",
@@ -132,23 +120,6 @@ describe("forwarded from mapper nomination", () => {
 			}),
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
-		const shared = pair.programImage.native.functions.find(
-			(fn) =>
-				String.fromCharCode(
-					...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-				) === "shared",
-		)!;
-		expect(shared).toBeDefined();
-		expect(
-			pair.programImage.native.functions
-				.flatMap((fn) => fn.storage!.callbackTransports)
-				.some(
-					(transport) =>
-						transport.functionIndex === shared.functionIndex &&
-						transport.parameters[1] === "number" &&
-						transport.argumentCount === 3,
-				),
-		).toBe(true);
 		const env = { FROM_KIND: "arity", MAL_HOST_GC: "1" };
 		const expected = nodeOracle(fixture, env);
 		const measured = spawnSync(pair.compiled, [], {

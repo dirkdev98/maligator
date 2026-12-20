@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
+import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
@@ -206,7 +206,7 @@ describe("callback pointer result contracts", () => {
 					"results",
 					{ contract: "results.ffi.ts" },
 					directory,
-					stripCompactTypes,
+					stripDefinitionTypes,
 				),
 			).toThrow("callback.returns");
 		} finally {

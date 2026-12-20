@@ -40,12 +40,10 @@ if (values.help === true) {
 	if (entry === undefined) {
 		throw new Error("wasm:build needs --entry or an entry in the build config");
 	}
-	const result = buildWasmEngine({
+	buildWasmEngine({
 		root: process.cwd(),
 		entry,
 		config,
 		output: path.resolve(values.output ?? ".cache/wasm/engine.wasm"),
-		onProgress: (message) => console.log(`[wasm] ${message}`),
 	});
-	console.log(result.file);
 }

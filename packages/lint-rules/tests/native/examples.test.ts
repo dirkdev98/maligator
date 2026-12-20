@@ -3,8 +3,8 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { PROCESS_INSTALLER } from "../../../../contracts/runtime/host-modules.ts";
 import { resolveBuildConfig } from "../../../../src/build-config.ts";
-import { PROCESS_INSTALLER_SYMBOL } from "../../../../src/compiler/frontend/host-modules.ts";
 import { buildNativeBinaryResult, HOST_MAIN } from "../../../../src/test-harness.ts";
 
 const examples = path.join(import.meta.dirname, "../examples");
@@ -28,13 +28,20 @@ interface Run {
 	compiledEntries: number;
 	arrayCallbackCalls: number;
 	arrayMutations: number;
-	/** Host installers the compiled image links. */
+	/** Host installers the linked binary defines. */
 	installers: Array<string>;
 }
 
 function counter(stderr: string, line: string, name: string): number {
 	const found = stderr.split("\n").find((entry) => entry.startsWith(line)) ?? "";
 	return Number(found.match(new RegExp(`(?:^|\\s)${name}=(\\d+)`))?.[1] ?? 0);
+}
+
+function linkedHostInstallers(binary: string): Array<string> {
+	return execFileSync("nm", ["-g", "-U", binary], { encoding: "utf8" })
+		.split("\n")
+		.map((line) => line.trim().split(/\s+/).at(-1)?.replace(/^_/u, "") ?? "")
+		.filter((symbol) => symbol.startsWith("mal_host_install_"));
 }
 
 function run(file: string): Run {
@@ -77,7 +84,7 @@ function run(file: string): Run {
 			"[perf-collection-profile] kind=array ",
 			"mutation_events",
 		),
-		installers: built.programImage.runtime.hostInstalls.map(({ installer }) => installer),
+		installers: linkedHostInstallers(built.binaryPath),
 	};
 }
 
@@ -121,8 +128,8 @@ function perRoundCost(
 /** The bad form links the complete process installer, which neither form needs. */
 function extraInstallers(bad: Run, good: Run): void {
 	behavesLikeNode(bad);
-	expect(bad.installers).toContain(PROCESS_INSTALLER_SYMBOL);
-	expect(good.installers).not.toContain(PROCESS_INSTALLER_SYMBOL);
+	expect(bad.installers).toContain(PROCESS_INSTALLER);
+	expect(good.installers).not.toContain(PROCESS_INSTALLER);
 	expect(bad.installers.length).toBeGreaterThan(good.installers.length);
 }
 

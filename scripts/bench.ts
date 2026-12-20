@@ -2,11 +2,9 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
-	existsSync,
 	mkdtempSync,
 	mkdirSync,
 	readFileSync,
-	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -16,13 +14,7 @@ import * as path from "node:path";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import type { ResolvedBuildConfig } from "../src/build-config.ts";
 import { CommandProgress } from "../src/command-progress.ts";
-import { CORE_OPTIMIZATION_BENCHMARK_ABLATIONS } from "../src/compiler/core/core-optimization-families.ts";
-import type { CoreOptimizationBenchmarkAblation } from "../src/compiler/core/core-optimization-families.ts";
-import type { CoreOptimizationOwnerReport } from "../src/compiler/core/core-optimization-owners.ts";
-import type {
-	CoreInstrumentationMode,
-	CoreOptimizationReport,
-} from "../src/compiler/core/core-optimization-report.ts";
+import { CompilerUnavailableError } from "../src/compiler-unavailable.ts";
 import type {
 	NativeBuildCommandResourceEvent,
 	NativeBuildPhaseEvent,
@@ -47,26 +39,8 @@ import {
 	planExpressHttpWorkload,
 } from "./bench-http.ts";
 import type { ExpressHttpWorkload, OhaMetrics } from "./bench-http.ts";
-import {
-	compareCompilerOwnerLedgers,
-	compilerOwnerCoverage,
-} from "./compiler-owner-ledger.ts";
-import type {
-	CompilerOwnerCoverage,
-	CompilerOwnerLedgerRow,
-} from "./compiler-owner-ledger.ts";
-import { measureBinaryTextBytes } from "./native-binary-text.ts";
-import {
-	digestSelfCompileOutput,
-	prepareSelfCompileSource,
-	SELF_COMPILE_CONFIG,
-	selfCompileProfile,
-	summarizeEmittedC,
-} from "./self-compile-workload.ts";
-import type { EmittedCSummary } from "./self-compile-workload.ts";
 
 const BASELINE_FILE = "bench/baseline.json";
-type CoreOptimizationAblation = CoreOptimizationBenchmarkAblation["family"];
 const JAVASCRIPT_WORKLOADS = {
 	javascript: { fixture: "bench/javascript.mjs", id: "javascript-v1" },
 	"javascript-v2": { fixture: "bench/javascript-v2.mjs", id: "javascript-v2" },
@@ -172,97 +146,6 @@ interface HttpMetrics {
 	};
 }
 
-interface SelfCompilePhases {
-	graphMs: number;
-	semanticMs: number;
-	constructCoreMs: number;
-	optimizeCoreMs: number;
-	coreToExecutionMs: number;
-	executionToImageMs: number;
-	emitMs: number;
-	writeMs: number;
-}
-
-interface SelfCompileMetrics {
-	world: "closed";
-	maligatorMs: number;
-	nodeMs: number;
-	maligatorPhases: SelfCompilePhases;
-	nodePhases: SelfCompilePhases;
-	runs: number;
-	units: number;
-	maligatorCodeUnits: number;
-	nodeCodeUnits: number;
-	platform: string;
-	arch: string;
-	nodeVersion: string;
-	nativeBuild: NativeOutputBuildMetrics;
-	executable: SelfCompileExecutable;
-	emittedC: EmittedCSummary;
-	runtime: {
-		readonly maligator: NativeRuntimeMetrics;
-		readonly nodePeakRssBytes: number;
-	};
-	warm: {
-		readonly node: ReadonlyArray<SelfCompileSample>;
-		readonly maligator: ReadonlyArray<SelfCompileSample>;
-	};
-	phasesSample: {
-		readonly node: SelfCompileSample & { readonly optimizer: CoreOptimizationReport };
-		readonly maligator: SelfCompileSample & {
-			readonly optimizer: CoreOptimizationReport;
-		};
-	};
-	countersSample: {
-		readonly node: SelfCompileSample & { readonly optimizer: CoreOptimizationReport };
-		readonly maligator: SelfCompileSample & {
-			readonly optimizer: CoreOptimizationReport;
-		};
-	};
-	ownerSample: {
-		readonly node: SelfCompileSample & {
-			readonly optimizer: CoreOptimizationReport;
-			readonly owners: ReadonlyArray<CoreOptimizationOwnerReport>;
-		};
-		readonly maligator: SelfCompileSample & {
-			readonly optimizer: CoreOptimizationReport;
-			readonly owners: ReadonlyArray<CoreOptimizationOwnerReport>;
-		};
-		readonly owners: ReadonlyArray<CompilerOwnerLedgerRow>;
-		readonly coverage: CompilerOwnerCoverage;
-	};
-}
-
-interface SelfCompileExecutable {
-	readonly binaryBytes: number;
-	readonly binaryTextBytes: number;
-}
-
-interface SelfCompileCheckpoint {
-	readonly schema: 4;
-	readonly source: NonNullable<BenchmarkSnapshot["source"]>;
-	readonly runs: number;
-	readonly nativeCacheDirectory?: string;
-	readonly coreOptimizationAblation?: CoreOptimizationAblation;
-	readonly root: string;
-	readonly binary: string;
-	readonly nativeBuild: NativeOutputBuildMetrics;
-	readonly executable: SelfCompileExecutable;
-	warmup?: {
-		readonly node: SelfCompileSample;
-		readonly maligator: SelfCompileSample;
-	};
-	readonly warm: {
-		node: Array<SelfCompileSample>;
-		maligator: Array<SelfCompileSample>;
-	};
-	phasesSample?: SelfCompileMetrics["phasesSample"];
-	countersSample?: SelfCompileMetrics["countersSample"];
-	ownerSample?: SelfCompileMetrics["ownerSample"];
-	runtime?: SelfCompileMetrics["runtime"];
-	complete?: true;
-}
-
 interface NativeOutputBuildMetrics {
 	readonly phasesMs: Readonly<Record<string, number>>;
 	readonly totalMs: number;
@@ -285,7 +168,6 @@ interface NativeRuntimeMetrics {
 
 interface BenchmarkSnapshot {
 	schema: 3;
-	coreOptimizationAblation?: CoreOptimizationAblation;
 	source?: {
 		readonly commit: string;
 		readonly dirty: boolean;
@@ -298,7 +180,6 @@ interface BenchmarkSnapshot {
 	javascript?: JavascriptMetrics;
 	javascriptV2?: JavascriptMetrics;
 	http?: HttpMetrics;
-	selfCompile?: SelfCompileMetrics;
 }
 
 function median(values: ReadonlyArray<number>): number {
@@ -350,10 +231,7 @@ function benchmarkSource(): NonNullable<BenchmarkSnapshot["source"]> {
 		"bench/http/express-server.cjs",
 		"bench/http/server_mal.js",
 		"bench/http/server_node.js",
-		"bench/self-compile.mts",
 		"scripts/bench.ts",
-		"scripts/compiler-owner-ledger.ts",
-		"scripts/self-compile-workload.ts",
 		"package-lock.json",
 	];
 	const benchmarkDigest = createHash("sha256");
@@ -372,7 +250,6 @@ function benchmarkSource(): NonNullable<BenchmarkSnapshot["source"]> {
 				open: OPEN_CONFIG,
 				http: CLOSED_HTTP_CONFIG,
 				express: CLOSED_EXPRESS_CONFIG,
-				selfCompile: SELF_COMPILE_CONFIG,
 			}),
 		),
 		...(process.env.GITHUB_ACTIONS === "true"
@@ -618,7 +495,6 @@ function benchJavascript(
 	runs: number,
 	selectedModes: ReadonlyArray<JavascriptMode>,
 	nativeCacheDirectory?: string,
-	coreOptimizationAblation?: CoreOptimizationAblation,
 ): JavascriptMetrics {
 	const workload = JAVASCRIPT_WORKLOADS[lane];
 	const subjectName = lane === "javascript" ? "bench-javascript" : "bench-javascript-v2";
@@ -637,10 +513,6 @@ function benchJavascript(
 			onNativeBuildPhase: nativeBuild.observe,
 			measureNativeBuildResources: true,
 			onNativeCommandResource: nativeBuild.observeResource,
-			coreOptimizationBenchmarkAblation:
-				coreOptimizationAblation === undefined
-					? undefined
-					: { family: coreOptimizationAblation },
 		});
 		binaries["closed-compiled"] = closed.compiled;
 		binaries["closed-interpreted"] = closed.interpreted;
@@ -656,10 +528,6 @@ function benchJavascript(
 			onNativeBuildPhase: nativeBuild.observe,
 			measureNativeBuildResources: true,
 			onNativeCommandResource: nativeBuild.observeResource,
-			coreOptimizationBenchmarkAblation:
-				coreOptimizationAblation === undefined
-					? undefined
-					: { family: coreOptimizationAblation },
 		});
 		binaries["open-compiled"] = open.compiled;
 		binaries["open-interpreted"] = open.interpreted;
@@ -767,130 +635,6 @@ function benchJavascript(
 	};
 }
 
-interface SelfCompileRun {
-	wallMs: number;
-	units: number;
-	codeUnits: number;
-	digest: string;
-	phases: SelfCompilePhases;
-	optimizer: CoreOptimizationReport;
-	owners: ReadonlyArray<CoreOptimizationOwnerReport>;
-	emittedC?: EmittedCSummary;
-}
-
-type SelfCompileSample = Omit<SelfCompileRun, "optimizer" | "owners">;
-
-function selfCompileSample(run: SelfCompileRun): SelfCompileSample {
-	return {
-		wallMs: run.wallMs,
-		units: run.units,
-		codeUnits: run.codeUnits,
-		digest: run.digest,
-		phases: run.phases,
-		...(run.emittedC === undefined ? {} : { emittedC: run.emittedC }),
-	};
-}
-
-function selfCompileExecutable(binary: string): SelfCompileExecutable {
-	return {
-		binaryBytes: fileBytes(binary),
-		binaryTextBytes: measureBinaryTextBytes(binary),
-	};
-}
-
-function runSelfCompile(
-	command: string,
-	args: Array<string>,
-	output: string,
-	instrumentation: CoreInstrumentationMode = "off",
-	summarizeOutput = false,
-): SelfCompileRun {
-	const start = process.hrtime.bigint();
-	const result = spawnSync(command, [...args, output], {
-		env: {
-			...process.env,
-			MAL_CORE_INSTRUMENTATION: instrumentation,
-			...(instrumentation === "full" ? { MAL_GC_STATS: "1", MAL_GC_CONTROL: "1" } : {}),
-		},
-		encoding: "utf8",
-		maxBuffer: 1024 * 1024,
-		timeout: 900_000,
-	});
-	const wallMs = Number(process.hrtime.bigint() - start) / 1e6;
-	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0) {
-		throw new Error(
-			`self-compile failed (${result.status}): ${command} ${args.join(" ")}\n${result.stderr}`,
-		);
-	}
-	const summary = JSON.parse(result.stdout.trim()) as {
-		units: number;
-		codeUnits: number;
-		phases: SelfCompilePhases;
-		optimizer: CoreOptimizationReport;
-		owners: ReadonlyArray<CoreOptimizationOwnerReport>;
-	};
-	return {
-		wallMs,
-		units: summary.units,
-		codeUnits: summary.codeUnits,
-		digest: digestSelfCompileOutput(output),
-		phases: summary.phases,
-		optimizer: summary.optimizer,
-		owners: summary.owners,
-		...(summarizeOutput ? { emittedC: summarizeEmittedC(output) } : {}),
-	};
-}
-
-function runSelfCompileResourceSample(
-	command: string,
-	args: ReadonlyArray<string>,
-	output: string,
-	gcStatistics: boolean,
-): { readonly run: SelfCompileRun; readonly stderr: string; readonly rssBytes: number } {
-	const timeFlag = process.platform === "darwin" ? "-l" : "-v";
-	const startedAt = process.hrtime.bigint();
-	const result = spawnSync("/usr/bin/time", [timeFlag, command, ...args, output], {
-		env: {
-			...process.env,
-			MAL_CORE_INSTRUMENTATION: "off",
-			...(gcStatistics ? { MAL_GC_STATS: "1" } : {}),
-		},
-		encoding: "utf8",
-		maxBuffer: 4 * 1024 * 1024,
-		timeout: 900_000,
-	});
-	const wallMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
-	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0) {
-		throw new Error(
-			`self-compile resource probe failed (${String(result.status)}): ${result.stderr}`,
-		);
-	}
-	const summary = JSON.parse(result.stdout.trim()) as {
-		units: number;
-		codeUnits: number;
-		phases: SelfCompilePhases;
-		optimizer: CoreOptimizationReport;
-		owners: ReadonlyArray<CoreOptimizationOwnerReport>;
-	};
-	const rssBytes = parsePeakRssBytes(result.stderr);
-	if (rssBytes === undefined) throw new Error("self-compile resource probe omitted RSS");
-	return {
-		run: {
-			wallMs,
-			units: summary.units,
-			codeUnits: summary.codeUnits,
-			digest: digestSelfCompileOutput(output),
-			phases: summary.phases,
-			optimizer: summary.optimizer,
-			owners: summary.owners,
-		},
-		stderr: result.stderr,
-		rssBytes,
-	};
-}
-
 function nativeRuntimeMetrics(stderr: string, rssBytes: number): NativeRuntimeMetrics {
 	return {
 		collections: parseGcStat(stderr, "collections"),
@@ -899,583 +643,6 @@ function nativeRuntimeMetrics(stderr: string, rssBytes: number): NativeRuntimeMe
 		maxPauseMs: parseGcStat(stderr, "max_pause_ms"),
 		rssBytes,
 	};
-}
-
-function assertSameSelfCompile(reference: SelfCompileRun, actual: SelfCompileRun): void {
-	if (
-		actual.units !== reference.units ||
-		actual.codeUnits !== reference.codeUnits ||
-		actual.digest !== reference.digest
-	) {
-		throw new Error(
-			`self-compile output mismatch: ${JSON.stringify(actual)} != ${JSON.stringify(reference)}`,
-		);
-	}
-}
-
-function assertComparableSelfCompile(
-	node: SelfCompileRun,
-	maligator: SelfCompileRun,
-): void {
-	if (
-		node.units !== maligator.units ||
-		node.codeUnits !== maligator.codeUnits ||
-		node.digest !== maligator.digest
-	) {
-		throw new Error(
-			`self-compile workloads diverged: ${JSON.stringify(maligator)} != ${JSON.stringify(node)}`,
-		);
-	}
-}
-
-function assertComparableOptimizerWork(
-	node: CoreOptimizationReport,
-	maligator: CoreOptimizationReport,
-): void {
-	for (const [name, nodeValue] of Object.entries(node.counters)) {
-		if (name.endsWith("Ms")) continue;
-		const maligatorValue = maligator.counters[name as keyof typeof maligator.counters];
-		if (nodeValue !== maligatorValue) {
-			throw new Error(
-				`optimizer work counter ${name} differs between hosts: ${nodeValue} != ${maligatorValue}`,
-			);
-		}
-	}
-}
-
-function selfCompileOwnerSample(
-	node: SelfCompileRun,
-	maligator: SelfCompileRun,
-): SelfCompileMetrics["ownerSample"] {
-	if (
-		node.optimizer.instrumentation !== "full" ||
-		maligator.optimizer.instrumentation !== "full"
-	) {
-		throw new Error("self-compile owner sample did not enable full instrumentation");
-	}
-	assertComparableOptimizerWork(node.optimizer, maligator.optimizer);
-	const owners = compareCompilerOwnerLedgers(node.owners, maligator.owners);
-	return Object.freeze({
-		node: { ...selfCompileSample(node), optimizer: node.optimizer, owners: node.owners },
-		maligator: {
-			...selfCompileSample(maligator),
-			optimizer: maligator.optimizer,
-			owners: maligator.owners,
-		},
-		owners,
-		coverage: compilerOwnerCoverage(owners, {
-			nodeOptimizeCoreMs: node.phases.optimizeCoreMs,
-			maligatorOptimizeCoreMs: maligator.phases.optimizeCoreMs,
-			nodeWallMs: node.wallMs,
-			maligatorWallMs: maligator.wallMs,
-		}),
-	});
-}
-
-function medianPhases(values: ReadonlyArray<SelfCompilePhases>): SelfCompilePhases {
-	const field = (name: keyof SelfCompilePhases): number =>
-		median(values.map((value) => value[name]));
-	return {
-		graphMs: field("graphMs"),
-		semanticMs: field("semanticMs"),
-		constructCoreMs: field("constructCoreMs"),
-		optimizeCoreMs: field("optimizeCoreMs"),
-		coreToExecutionMs: field("coreToExecutionMs"),
-		executionToImageMs: field("executionToImageMs"),
-		emitMs: field("emitMs"),
-		writeMs: field("writeMs"),
-	};
-}
-
-function assembleSelfCompileMetrics(input: {
-	readonly runs: number;
-	readonly nativeBuild: NativeOutputBuildMetrics;
-	readonly executable: SelfCompileExecutable;
-	readonly emittedC: EmittedCSummary;
-	readonly warm: SelfCompileMetrics["warm"];
-	readonly phasesSample: SelfCompileMetrics["phasesSample"];
-	readonly countersSample: SelfCompileMetrics["countersSample"];
-	readonly ownerSample: SelfCompileMetrics["ownerSample"];
-	readonly runtime: SelfCompileMetrics["runtime"];
-}): SelfCompileMetrics {
-	const firstNode = input.warm.node[0];
-	const firstMaligator = input.warm.maligator[0];
-	if (firstNode === undefined || firstMaligator === undefined) {
-		throw new Error("self-compile metrics require at least one paired sample");
-	}
-	return {
-		world: "closed",
-		maligatorMs: median(input.warm.maligator.map(({ wallMs }) => wallMs)),
-		nodeMs: median(input.warm.node.map(({ wallMs }) => wallMs)),
-		maligatorPhases: medianPhases(input.warm.maligator.map(({ phases }) => phases)),
-		nodePhases: medianPhases(input.warm.node.map(({ phases }) => phases)),
-		runs: input.runs,
-		units: firstNode.units,
-		maligatorCodeUnits: firstMaligator.codeUnits,
-		nodeCodeUnits: firstNode.codeUnits,
-		platform: process.platform,
-		arch: process.arch,
-		nodeVersion: process.version,
-		nativeBuild: input.nativeBuild,
-		executable: input.executable,
-		emittedC: input.emittedC,
-		runtime: input.runtime,
-		warm: input.warm,
-		phasesSample: input.phasesSample,
-		countersSample: input.countersSample,
-		ownerSample: input.ownerSample,
-	};
-}
-
-function benchSelfCompile(
-	runs: number,
-	nativeCacheDirectory?: string,
-): SelfCompileMetrics {
-	const nativeBuild = nativeBuildRecorder();
-	const fixture = path.resolve("bench/self-compile.mts");
-	const binary = buildNativeBinary({
-		fixture,
-		name: "bench-self-compile",
-		config: SELF_COMPILE_CONFIG,
-		production: true,
-		programProfile: selfCompileProfile(),
-		cacheDirectory: nativeCacheDirectory,
-		onNativeBuildPhase: nativeBuild.observe,
-		measureNativeBuildResources: true,
-		onNativeCommandResource: nativeBuild.observeResource,
-	});
-	const executable = selfCompileExecutable(binary);
-	const root = mkdtempSync(path.join(os.tmpdir(), "mal-self-compile-"));
-	const maligatorRuns: Array<SelfCompileRun> = [];
-	const nodeRuns: Array<SelfCompileRun> = [];
-	try {
-		const target = prepareSelfCompileSource(path.join(root, "source"));
-		progress.detail("self-compile warmup");
-		const warmupNode = runSelfCompile(
-			process.execPath,
-			[fixture, target],
-			path.join(root, "warmup-node"),
-		);
-		const warmupMaligator = runSelfCompile(
-			binary,
-			[target],
-			path.join(root, "warmup-maligator"),
-			"off",
-			true,
-		);
-		assertComparableSelfCompile(warmupNode, warmupMaligator);
-		for (let index = 0; index < runs; index++) {
-			progress.detail(`self-compile paired sample ${index + 1}/${runs}`);
-			const nodeOutput = path.join(root, `node-${index}`);
-			const maligatorOutput = path.join(root, `maligator-${index}`);
-			let node: SelfCompileRun;
-			let maligator: SelfCompileRun;
-			if (index % 2 === 0) {
-				maligator = runSelfCompile(binary, [target], maligatorOutput);
-				node = runSelfCompile(process.execPath, [fixture, target], nodeOutput);
-			} else {
-				node = runSelfCompile(process.execPath, [fixture, target], nodeOutput);
-				maligator = runSelfCompile(binary, [target], maligatorOutput);
-			}
-			assertComparableSelfCompile(node, maligator);
-			if (nodeRuns[0] !== undefined) assertSameSelfCompile(nodeRuns[0], node);
-			if (maligatorRuns[0] !== undefined)
-				assertSameSelfCompile(maligatorRuns[0], maligator);
-			nodeRuns.push(node);
-			maligatorRuns.push(maligator);
-		}
-		progress.detail("self-compile phase instrumentation sample");
-		const phasesNode = runSelfCompile(
-			process.execPath,
-			[fixture, target],
-			path.join(root, "phases-node"),
-			"phases",
-		);
-		const phasesMaligator = runSelfCompile(
-			binary,
-			[target],
-			path.join(root, "phases-maligator"),
-			"phases",
-		);
-		assertComparableSelfCompile(phasesNode, phasesMaligator);
-		if (
-			phasesNode.optimizer.instrumentation !== "phases" ||
-			phasesMaligator.optimizer.instrumentation !== "phases"
-		) {
-			throw new Error("self-compile phase sample did not enable phase instrumentation");
-		}
-		progress.detail("self-compile counter instrumentation sample");
-		const countersMaligator = runSelfCompile(
-			binary,
-			[target],
-			path.join(root, "counters-maligator"),
-			"counters",
-		);
-		const countersNode = runSelfCompile(
-			process.execPath,
-			[fixture, target],
-			path.join(root, "counters-node"),
-			"counters",
-		);
-		assertComparableSelfCompile(countersNode, countersMaligator);
-		if (
-			countersNode.optimizer.instrumentation !== "counters" ||
-			countersMaligator.optimizer.instrumentation !== "counters"
-		) {
-			throw new Error(
-				"self-compile counter sample did not enable counter instrumentation",
-			);
-		}
-		assertComparableOptimizerWork(countersNode.optimizer, countersMaligator.optimizer);
-		progress.detail("self-compile owner instrumentation sample");
-		const ownerNode = runSelfCompile(
-			process.execPath,
-			[fixture, target],
-			path.join(root, "owners-node"),
-			"full",
-		);
-		const ownerMaligator = runSelfCompile(
-			binary,
-			[target],
-			path.join(root, "owners-maligator"),
-			"full",
-		);
-		assertComparableSelfCompile(ownerNode, ownerMaligator);
-		progress.detail("self-compile runtime resource samples");
-		const resourceMaligator = runSelfCompileResourceSample(
-			binary,
-			[target],
-			path.join(root, "resource-maligator"),
-			true,
-		);
-		const resourceNode = runSelfCompileResourceSample(
-			process.execPath,
-			[fixture, target],
-			path.join(root, "resource-node"),
-			false,
-		);
-		assertComparableSelfCompile(resourceNode.run, resourceMaligator.run);
-		return assembleSelfCompileMetrics({
-			runs,
-			nativeBuild: nativeBuild.metrics("bench-self-compile"),
-			executable,
-			emittedC: warmupMaligator.emittedC!,
-			warm: {
-				node: Object.freeze(nodeRuns.map(selfCompileSample)),
-				maligator: Object.freeze(maligatorRuns.map(selfCompileSample)),
-			},
-			phasesSample: {
-				node: { ...selfCompileSample(phasesNode), optimizer: phasesNode.optimizer },
-				maligator: {
-					...selfCompileSample(phasesMaligator),
-					optimizer: phasesMaligator.optimizer,
-				},
-			},
-			countersSample: {
-				node: {
-					...selfCompileSample(countersNode),
-					optimizer: countersNode.optimizer,
-				},
-				maligator: {
-					...selfCompileSample(countersMaligator),
-					optimizer: countersMaligator.optimizer,
-				},
-			},
-			ownerSample: selfCompileOwnerSample(ownerNode, ownerMaligator),
-			runtime: {
-				maligator: nativeRuntimeMetrics(
-					resourceMaligator.stderr,
-					resourceMaligator.rssBytes,
-				),
-				nodePeakRssBytes: resourceNode.rssBytes,
-			},
-		});
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
-}
-
-function writeSelfCompileCheckpoint(
-	checkpointPath: string,
-	checkpoint: SelfCompileCheckpoint,
-): void {
-	const temporaryPath = `${checkpointPath}.tmp-${process.pid}`;
-	writeFileSync(temporaryPath, `${JSON.stringify(checkpoint)}\n`);
-	renameSync(temporaryPath, checkpointPath);
-}
-
-function assertSameSelfCompileSample(
-	reference: SelfCompileSample,
-	actual: SelfCompileRun,
-): void {
-	if (
-		actual.units !== reference.units ||
-		actual.codeUnits !== reference.codeUnits ||
-		actual.digest !== reference.digest
-	) {
-		throw new Error(
-			`self-compile output changed between samples: ${JSON.stringify(actual)} != ${JSON.stringify(reference)}`,
-		);
-	}
-}
-
-function preparedCheckpointTarget(root: string, name: string): string {
-	const sourceRoot = path.join(root, name);
-	const target = path.join(sourceRoot, "bench/self-compile.mts");
-	return existsSync(target) ? target : prepareSelfCompileSource(sourceRoot);
-}
-
-function runCheckpointSelfCompilePair(
-	checkpoint: SelfCompileCheckpoint,
-	target: string,
-	label: string,
-	instrumentation: CoreInstrumentationMode = "off",
-	nodeFirst = false,
-	summarizeOutput = false,
-): { readonly node: SelfCompileRun; readonly maligator: SelfCompileRun } {
-	const nodeOutput = path.join(checkpoint.root, `${label}-node`);
-	const maligatorOutput = path.join(checkpoint.root, `${label}-maligator`);
-	rmSync(nodeOutput, { recursive: true, force: true });
-	rmSync(maligatorOutput, { recursive: true, force: true });
-	try {
-		const runMaligator = () =>
-			runSelfCompile(
-				checkpoint.binary,
-				[target],
-				maligatorOutput,
-				instrumentation,
-				summarizeOutput,
-			);
-		const runNode = () =>
-			runSelfCompile(
-				process.execPath,
-				[path.resolve("bench/self-compile.mts"), target],
-				nodeOutput,
-				instrumentation,
-			);
-		const node = nodeFirst ? runNode() : undefined;
-		const maligator = runMaligator();
-		const finalNode = node ?? runNode();
-		assertComparableSelfCompile(finalNode, maligator);
-		return { node: finalNode, maligator };
-	} finally {
-		rmSync(nodeOutput, { recursive: true, force: true });
-		rmSync(maligatorOutput, { recursive: true, force: true });
-	}
-}
-
-function checkpointSelfCompileMetrics(
-	checkpoint: SelfCompileCheckpoint,
-): SelfCompileMetrics {
-	if (
-		checkpoint.phasesSample === undefined ||
-		checkpoint.countersSample === undefined ||
-		checkpoint.ownerSample === undefined ||
-		checkpoint.runtime === undefined ||
-		checkpoint.warmup?.maligator.emittedC === undefined ||
-		checkpoint.warm.node.length !== checkpoint.runs ||
-		checkpoint.warm.maligator.length !== checkpoint.runs
-	) {
-		throw new Error("self-compile checkpoint is not complete");
-	}
-	return assembleSelfCompileMetrics({
-		runs: checkpoint.runs,
-		nativeBuild: checkpoint.nativeBuild,
-		executable: checkpoint.executable,
-		emittedC: checkpoint.warmup.maligator.emittedC,
-		warm: checkpoint.warm,
-		phasesSample: checkpoint.phasesSample,
-		countersSample: checkpoint.countersSample,
-		ownerSample: checkpoint.ownerSample,
-		runtime: checkpoint.runtime,
-	});
-}
-
-function benchSelfCompileCheckpoint(
-	runs: number,
-	nativeCacheDirectory: string | undefined,
-	checkpointPath: string,
-	source: NonNullable<BenchmarkSnapshot["source"]>,
-	coreOptimizationAblation?: CoreOptimizationAblation,
-): SelfCompileMetrics | undefined {
-	let checkpoint: SelfCompileCheckpoint;
-	if (!existsSync(checkpointPath)) {
-		progress.detail("self-compile checkpoint stage: native build");
-		const nativeBuild = nativeBuildRecorder();
-		const root = mkdtempSync(path.join(os.tmpdir(), "mal-self-compile-checkpoint-"));
-		let binary: string;
-		try {
-			binary = buildNativeBinary({
-				fixture: path.resolve("bench/self-compile.mts"),
-				name: "bench-self-compile",
-				config: SELF_COMPILE_CONFIG,
-				production: true,
-				programProfile: selfCompileProfile(),
-				cacheDirectory: nativeCacheDirectory,
-				outDir: root,
-				onNativeBuildPhase: nativeBuild.observe,
-				measureNativeBuildResources: true,
-				onNativeCommandResource: nativeBuild.observeResource,
-			});
-		} catch (error) {
-			rmSync(root, { recursive: true, force: true });
-			throw error;
-		}
-		checkpoint = {
-			schema: 4,
-			source,
-			runs,
-			nativeCacheDirectory,
-			root,
-			binary,
-			nativeBuild: nativeBuild.metrics("bench-self-compile"),
-			executable: selfCompileExecutable(binary),
-			coreOptimizationAblation,
-			warm: { node: [], maligator: [] },
-		};
-		writeSelfCompileCheckpoint(checkpointPath, checkpoint);
-		return undefined;
-	}
-
-	checkpoint = JSON.parse(readFileSync(checkpointPath, "utf8")) as SelfCompileCheckpoint;
-	if (checkpoint.schema !== 4) {
-		throw new Error("unsupported self-compile checkpoint schema");
-	}
-	if (JSON.stringify(checkpoint.source) !== JSON.stringify(source)) {
-		throw new Error("self-compile checkpoint source identity no longer matches");
-	}
-	if (
-		checkpoint.runs !== runs ||
-		checkpoint.nativeCacheDirectory !== nativeCacheDirectory ||
-		checkpoint.coreOptimizationAblation !== coreOptimizationAblation
-	) {
-		throw new Error("self-compile checkpoint options no longer match");
-	}
-	if (checkpoint.complete) return checkpointSelfCompileMetrics(checkpoint);
-	if (!existsSync(checkpoint.binary)) {
-		throw new Error(`self-compile checkpoint binary is missing: ${checkpoint.binary}`);
-	}
-
-	if (checkpoint.warmup === undefined) {
-		progress.detail("self-compile checkpoint stage: warmup pair");
-		const target = preparedCheckpointTarget(checkpoint.root, "source");
-		const pair = runCheckpointSelfCompilePair(
-			checkpoint,
-			target,
-			"warmup",
-			"off",
-			false,
-			true,
-		);
-		checkpoint.warmup = {
-			node: selfCompileSample(pair.node),
-			maligator: selfCompileSample(pair.maligator),
-		};
-	} else if (checkpoint.warm.node.length < runs) {
-		const index = checkpoint.warm.node.length;
-		progress.detail(`self-compile checkpoint stage: paired sample ${index + 1}/${runs}`);
-		const target = preparedCheckpointTarget(checkpoint.root, "source");
-		const pair = runCheckpointSelfCompilePair(
-			checkpoint,
-			target,
-			`sample-${index}`,
-			"off",
-			index % 2 === 1,
-		);
-		const referenceNode = checkpoint.warm.node[0];
-		const referenceMaligator = checkpoint.warm.maligator[0];
-		if (referenceNode !== undefined)
-			assertSameSelfCompileSample(referenceNode, pair.node);
-		if (referenceMaligator !== undefined)
-			assertSameSelfCompileSample(referenceMaligator, pair.maligator);
-		checkpoint.warm.node.push(selfCompileSample(pair.node));
-		checkpoint.warm.maligator.push(selfCompileSample(pair.maligator));
-	} else if (checkpoint.phasesSample === undefined) {
-		progress.detail("self-compile checkpoint stage: phase pair");
-		const target = preparedCheckpointTarget(checkpoint.root, "source");
-		const pair = runCheckpointSelfCompilePair(checkpoint, target, "phases", "phases");
-		if (
-			pair.node.optimizer.instrumentation !== "phases" ||
-			pair.maligator.optimizer.instrumentation !== "phases"
-		) {
-			throw new Error("self-compile phase sample did not enable phase instrumentation");
-		}
-		checkpoint.phasesSample = {
-			node: { ...selfCompileSample(pair.node), optimizer: pair.node.optimizer },
-			maligator: {
-				...selfCompileSample(pair.maligator),
-				optimizer: pair.maligator.optimizer,
-			},
-		};
-	} else if (checkpoint.countersSample === undefined) {
-		progress.detail("self-compile checkpoint stage: counter pair");
-		const target = preparedCheckpointTarget(checkpoint.root, "source");
-		const pair = runCheckpointSelfCompilePair(checkpoint, target, "counters", "counters");
-		if (
-			pair.node.optimizer.instrumentation !== "counters" ||
-			pair.maligator.optimizer.instrumentation !== "counters"
-		) {
-			throw new Error(
-				"self-compile counter sample did not enable counter instrumentation",
-			);
-		}
-		assertComparableOptimizerWork(pair.node.optimizer, pair.maligator.optimizer);
-		checkpoint.countersSample = {
-			node: { ...selfCompileSample(pair.node), optimizer: pair.node.optimizer },
-			maligator: {
-				...selfCompileSample(pair.maligator),
-				optimizer: pair.maligator.optimizer,
-			},
-		};
-	} else if (checkpoint.ownerSample === undefined) {
-		progress.detail("self-compile checkpoint stage: owner pair");
-		const target = preparedCheckpointTarget(checkpoint.root, "source");
-		const pair = runCheckpointSelfCompilePair(checkpoint, target, "owners", "full");
-		checkpoint.ownerSample = selfCompileOwnerSample(pair.node, pair.maligator);
-	} else if (checkpoint.runtime === undefined) {
-		progress.detail("self-compile checkpoint stage: runtime resource pair");
-		const target = preparedCheckpointTarget(checkpoint.root, "source");
-		const maligatorOutput = path.join(checkpoint.root, "resource-maligator");
-		const nodeOutput = path.join(checkpoint.root, "resource-node");
-		rmSync(maligatorOutput, { recursive: true, force: true });
-		rmSync(nodeOutput, { recursive: true, force: true });
-		try {
-			const maligator = runSelfCompileResourceSample(
-				checkpoint.binary,
-				[target],
-				maligatorOutput,
-				true,
-			);
-			const node = runSelfCompileResourceSample(
-				process.execPath,
-				[path.resolve("bench/self-compile.mts"), target],
-				nodeOutput,
-				false,
-			);
-			assertComparableSelfCompile(node.run, maligator.run);
-			checkpoint.runtime = {
-				maligator: nativeRuntimeMetrics(maligator.stderr, maligator.rssBytes),
-				nodePeakRssBytes: node.rssBytes,
-			};
-		} finally {
-			rmSync(maligatorOutput, { recursive: true, force: true });
-			rmSync(nodeOutput, { recursive: true, force: true });
-		}
-	}
-
-	if (
-		checkpoint.runtime !== undefined &&
-		checkpoint.phasesSample !== undefined &&
-		checkpoint.countersSample !== undefined &&
-		checkpoint.ownerSample !== undefined &&
-		checkpoint.warm.node.length === runs &&
-		checkpoint.warm.maligator.length === runs
-	) {
-		checkpoint.complete = true;
-		rmSync(checkpoint.root, { recursive: true, force: true });
-	}
-	writeSelfCompileCheckpoint(checkpointPath, checkpoint);
-	return checkpoint.complete ? checkpointSelfCompileMetrics(checkpoint) : undefined;
 }
 
 function ohaAvailable(): boolean {
@@ -1617,7 +784,6 @@ async function benchHttp(
 	durationSeconds: number,
 	concurrency: number,
 	nativeCacheDirectory?: string,
-	coreOptimizationAblation?: CoreOptimizationAblation,
 ): Promise<HttpMetrics> {
 	if (!ohaAvailable()) throw new Error("HTTP benchmark requires `oha`");
 	const nativeBuild = nativeBuildRecorder();
@@ -1630,10 +796,6 @@ async function benchHttp(
 		onNativeBuildPhase: nativeBuild.observe,
 		measureNativeBuildResources: true,
 		onNativeCommandResource: nativeBuild.observeResource,
-		coreOptimizationBenchmarkAblation:
-			coreOptimizationAblation === undefined
-				? undefined
-				: { family: coreOptimizationAblation },
 	});
 	const expressBinary = buildNativeBinary({
 		fixture: "bench/http/express-server.cjs",
@@ -1644,10 +806,6 @@ async function benchHttp(
 		onNativeBuildPhase: nativeBuild.observe,
 		measureNativeBuildResources: true,
 		onNativeCommandResource: nativeBuild.observeResource,
-		coreOptimizationBenchmarkAblation:
-			coreOptimizationAblation === undefined
-				? undefined
-				: { family: coreOptimizationAblation },
 	});
 	const bareMal = startMeasuredRuntimeProcess(bareBinary, [], process.env);
 	const bareNode = spawn(process.execPath, ["bench/http/server_node.js"], {
@@ -1809,22 +967,6 @@ function reportHttp(current: HttpMetrics, previous: HttpMetrics | undefined): vo
 	console.log(`  Express binary ${humanBytes(current.express.binaryBytes)}`);
 }
 
-function reportSelfCompile(
-	current: SelfCompileMetrics,
-	previous: SelfCompileMetrics | undefined,
-): void {
-	console.log("self-compile (fully closed compiled):");
-	console.log(
-		`  Maligator ${(current.maligatorMs / 1000).toFixed(1)}s${delta(current.maligatorMs, previous?.maligatorMs)} vs Node ${(current.nodeMs / 1000).toFixed(1)}s`,
-	);
-	console.log(
-		`  Core ${current.maligatorPhases.constructCoreMs}ms construct, ${current.maligatorPhases.optimizeCoreMs}ms optimize, ${current.maligatorPhases.coreToExecutionMs}ms execution, ${current.maligatorPhases.executionToImageMs}ms image`,
-	);
-	console.log(
-		`  emit ${(current.maligatorPhases.emitMs / 1000).toFixed(1)}s, ${current.units} units, ${current.runs} paired samples`,
-	);
-}
-
 function report(
 	current: BenchmarkSnapshot,
 	previous: BenchmarkSnapshot | undefined,
@@ -1837,9 +979,6 @@ function report(
 		reportJavascript(current.javascriptV2, previous?.javascriptV2);
 	}
 	if (current.http !== undefined) reportHttp(current.http, previous?.http);
-	if (current.selfCompile !== undefined) {
-		reportSelfCompile(current.selfCompile, previous?.selfCompile);
-	}
 }
 
 const HELP = `Usage: node scripts/bench.ts [javascript|javascript-v2|http|self-compile] [options]
@@ -1869,8 +1008,6 @@ Options:
   --native-cache-dir PATH
                       Isolate native artifacts for build-cost measurements
   --checkpoint PATH   Run one resumable self-compile stage and save its state
-  --ablate-core-family FAMILY
-                      Omit one Core optimization family for output attribution
   --update            Update selected sections in bench/baseline.json
   -h, --help          Show this help and exit
 `;
@@ -1889,7 +1026,6 @@ interface Options {
 	jsonOut?: string;
 	nativeCacheDirectory?: string;
 	checkpointPath?: string;
-	coreOptimizationAblation?: CoreOptimizationAblation;
 	mode?: JavascriptMode;
 	lanes: Array<string>;
 }
@@ -1929,7 +1065,6 @@ function parseOptions(args: Array<string>): Options | undefined {
 		jsonOut: undefined,
 		nativeCacheDirectory: undefined,
 		checkpointPath: undefined,
-		coreOptimizationAblation: undefined,
 		mode: undefined,
 		lanes: [],
 	};
@@ -1966,17 +1101,6 @@ function parseOptions(args: Array<string>): Options | undefined {
 		} else if (arg === "--checkpoint") {
 			options.checkpointPath = path.resolve(requiredValue(args, index, arg));
 			index++;
-		} else if (arg === "--ablate-core-family") {
-			const family = requiredValue(args, index, arg);
-			if (
-				!CORE_OPTIMIZATION_BENCHMARK_ABLATIONS.includes(
-					family as CoreOptimizationAblation,
-				)
-			) {
-				throw new Error(`unknown Core optimization family: ${family}`);
-			}
-			options.coreOptimizationAblation = family as CoreOptimizationAblation;
-			index++;
 		} else if (arg === "--mode") {
 			const mode = requiredValue(args, index, arg);
 			if (!JAVASCRIPT_MODES.includes(mode as JavascriptMode)) {
@@ -2008,19 +1132,11 @@ function parseOptions(args: Array<string>): Options | undefined {
 	if (options.update && options.mode !== undefined) {
 		throw new Error("a single --mode cannot replace the complete JavaScript baseline");
 	}
-	if (options.update && options.coreOptimizationAblation !== undefined) {
-		throw new Error("a Core optimization ablation cannot replace the benchmark baseline");
-	}
 	return options;
 }
 
 const options = parseOptions(process.argv.slice(2));
 if (options === undefined) process.exit(0);
-if (options.coreOptimizationAblation === undefined) {
-	delete process.env.MAL_CORE_BENCHMARK_ABLATION;
-} else {
-	process.env.MAL_CORE_BENCHMARK_ABLATION = options.coreOptimizationAblation;
-}
 
 const allLanes = ["javascript", "javascript-v2", "http", "self-compile"];
 const changedSelection = options.changed
@@ -2133,16 +1249,8 @@ if (options.compareRef !== undefined) {
 				: ["--native-cache-dir", options.nativeCacheDirectory]),
 			...(options.mode === undefined ? [] : ["--mode", options.mode]),
 		],
-		headExtraArgs:
-			options.coreOptimizationAblation === undefined
-				? undefined
-				: ["--ablate-core-family", options.coreOptimizationAblation],
 	});
-	process.exit(
-		options.coreOptimizationAblation !== undefined && comparison.exitCode === 1
-			? 0
-			: comparison.exitCode,
-	);
+	process.exit(comparison.exitCode);
 }
 
 if (requestedLanes.length === 0) {
@@ -2161,55 +1269,38 @@ if (savedBaseline !== undefined && savedBaseline.schema !== BENCHMARK_SCHEMA) {
 const baseline = savedBaseline as BenchmarkSnapshot | undefined;
 const progress = new CommandProgress("bench");
 
-const entry: BenchmarkSnapshot = {
-	schema: BENCHMARK_SCHEMA,
-	source: benchmarkSource(),
-	...(options.coreOptimizationAblation === undefined
-		? {}
-		: { coreOptimizationAblation: options.coreOptimizationAblation }),
-};
-let checkpointPending = false;
+const source = benchmarkSource();
+let javascript: JavascriptMetrics | undefined;
+let javascriptV2: JavascriptMetrics | undefined;
+let http: HttpMetrics | undefined;
 const implementations: Record<string, () => void | Promise<void>> = {
 	javascript: () => {
-		entry.javascript = benchJavascript(
+		javascript = benchJavascript(
 			"javascript",
 			options.runs,
 			options.mode === undefined ? JAVASCRIPT_MODES : [options.mode],
 			options.nativeCacheDirectory,
-			options.coreOptimizationAblation,
 		);
 	},
 	"javascript-v2": () => {
-		entry.javascriptV2 = benchJavascript(
+		javascriptV2 = benchJavascript(
 			"javascript-v2",
 			options.runs,
 			options.mode === undefined ? JAVASCRIPT_MODES : [options.mode],
 			options.nativeCacheDirectory,
-			options.coreOptimizationAblation,
 		);
 	},
 	http: async () => {
-		entry.http = await benchHttp(
+		http = await benchHttp(
 			options.runs,
 			options.httpSeconds,
 			50,
 			options.nativeCacheDirectory,
-			options.coreOptimizationAblation,
 		);
 	},
+	// The lane measures the compiler compiling itself, so it needs the compiler too.
 	"self-compile": () => {
-		const measured =
-			options.checkpointPath === undefined
-				? benchSelfCompile(options.runs, options.nativeCacheDirectory)
-				: benchSelfCompileCheckpoint(
-						options.runs,
-						options.nativeCacheDirectory,
-						options.checkpointPath,
-						entry.source!,
-						options.coreOptimizationAblation,
-					);
-		if (measured === undefined) checkpointPending = true;
-		else entry.selfCompile = measured;
+		throw new CompilerUnavailableError("the self-compile benchmark");
 	},
 };
 
@@ -2226,12 +1317,14 @@ for (const [index, lane] of requestedLanes.entries()) {
 	}
 }
 
-if (checkpointPending) {
-	console.log(`self-compile checkpoint saved to ${options.checkpointPath}`);
-	console.log("rerun the same command for the next stage");
-	progress.complete();
-	process.exit(0);
-}
+// Only the selected sections are present, so `--update` keeps the others' baselines.
+const entry: BenchmarkSnapshot = {
+	schema: BENCHMARK_SCHEMA,
+	source,
+	...(javascript === undefined ? {} : { javascript }),
+	...(javascriptV2 === undefined ? {} : { javascriptV2 }),
+	...(http === undefined ? {} : { http }),
+};
 if (options.jsonOut !== undefined) {
 	mkdirSync(path.dirname(options.jsonOut), { recursive: true });
 	writeFileSync(options.jsonOut, `${JSON.stringify(entry)}\n`);

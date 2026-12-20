@@ -32,9 +32,7 @@ import {
 	nativeToolchainOptions,
 	resolveNativeBuildContext,
 } from "../src/native-build-context.ts";
-import { buildProductCli } from "../src/product-builder.ts";
-import { parseProfileCapture, PreparedProfile } from "../src/profile-artifact.ts";
-import type { ProfileManifest } from "../src/profile-artifact.ts";
+import { prepareProductCliBuild } from "../src/product-builder.ts";
 import { ensureNativeArtifacts } from "../src/runtime-build.ts";
 import { requireToolchain, resolvePathExecutable } from "../src/toolchain.ts";
 import { requireHeapLimit } from "./heap-limit.ts";
@@ -178,8 +176,7 @@ console.log(`ok   node does not resolve on isolated PATH (${tools})`);
 
 const cli =
 	providedCli ??
-	buildProductCli({
-		repositoryRoot,
+	prepareProductCliBuild(repositoryRoot).build({
 		outDir: root,
 		onProgress: (message) => console.log(`step ${message}`),
 	});
@@ -371,22 +368,32 @@ function checkApplicationExecutablePaths(output: string): void {
 		throw new Error(`application did not use the packaged executable:\n${output}`);
 }
 
+/** What `ffi check --probe --json` adds to the check report for the probed tests. */
+interface ProbedFfiCheckReport extends FfiCheckReport {
+	readonly probe?: {
+		readonly ok: boolean;
+		readonly report: string;
+		readonly summary?: { readonly passed?: number };
+		readonly stdout: string;
+		readonly stderr: string;
+		readonly execution?: { readonly signal?: string; readonly timedOut?: true };
+	};
+}
+
+/** The completion record a profiled command publishes next to its capture. */
+interface ProfileManifestJson {
+	readonly command: string;
+	readonly status: string;
+	readonly workloadSucceeded: boolean;
+	readonly payloadDigest: string;
+}
+
 function checkProfile(directory: string, command: "run" | "test"): void {
-	const prepared = PreparedProfile.fromFile(path.join(directory, "metadata.jsonl"));
-	const metadata = prepared.readMetadata();
 	const manifest = JSON.parse(
 		readFileSync(path.join(directory, "manifest.json"), "utf-8"),
-	) as ProfileManifest;
+	) as ProfileManifestJson;
 	const payload = readFileSync(path.join(directory, "capture.bin"));
-	const capture = parseProfileCapture(payload);
-	const identity = prepared.captureIdentity;
-	if (metadata.coreOptimizationReport?.instrumentation !== "off")
-		throw new Error(`sampling profile ${command} collected optimizer instrumentation`);
 	if (
-		capture.schema < 4 ||
-		capture.captureIdentity !== identity ||
-		manifest.captureIdentity !== identity ||
-		manifest.buildId !== metadata.buildId ||
 		manifest.command !== command ||
 		manifest.status !== "complete" ||
 		!manifest.workloadSucceeded ||
@@ -1778,7 +1785,7 @@ test("passes a pointer-valued constant through a macro alias", () => {
 		];
 		const acceptedProbe = JSON.parse(
 			invoke([...ffiArguments, "--probe", "ffi-probe/pass.test.mts"]),
-		) as FfiCheckReport;
+		) as ProbedFfiCheckReport;
 		if (
 			!acceptedProbe.ok ||
 			acceptedProbe.probe?.ok !== true ||
@@ -1833,7 +1840,7 @@ test("passes a pointer-valued constant through a macro alias", () => {
 				`ffi-probe/${file}.test.mts`,
 				...(timeout === undefined ? [] : ["--probe-timeout", timeout]),
 			]);
-			const checked = JSON.parse(outcome.stdout) as FfiCheckReport;
+			const checked = JSON.parse(outcome.stdout) as ProbedFfiCheckReport;
 			if (
 				outcome.status !== 1 ||
 				checked.probe?.ok !== false ||

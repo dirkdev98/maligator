@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import type { ProgramImage } from "../../src/compiler/target/program-image.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -14,16 +13,6 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/generator-fusion.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-generator-fusion-native-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-
-function iterates(image: ProgramImage["runtime"], name: string): boolean {
-	const fn = image.functions.find(
-		(candidate) =>
-			String.fromCharCode(...(image.stringConstants[candidate.nameStringIndex] ?? [])) ===
-			name,
-	);
-	expect(fn, name).toBeDefined();
-	return fn!.instructions.some((instruction) => instruction.opcode === "GET_ITERATOR");
-}
 
 describe.each([
 	{ primordials: "locked" as const, title: "private generator traversal" },
@@ -100,13 +89,6 @@ describe("private iteration in CommonJS modules", () => {
 			outDir,
 			config: resolveBuildConfig({}),
 		});
-	});
-	it("fuses generators and lowers rest loops that only their own module calls", () => {
-		for (const name of ["sumSequences", "sumPrivateSteps", "privateTotal"])
-			expect(iterates(pair.programImage.runtime, name), name).toBe(false);
-	});
-	it("keeps the protocol for an exported generator that another module drives and patches", () => {
-		expect(iterates(pair.programImage.runtime, "sumCounts")).toBe(true);
 	});
 	it("matches Node", () => {
 		for (const binary of [pair.compiled, pair.interpreted]) {
@@ -242,14 +224,6 @@ describe.each(["mjs", "cjs"])(
 				outDir,
 				config: resolveBuildConfig({}),
 			});
-		});
-		it("fuses every loop of private generators, including one in a binding read in its dead zone", () => {
-			for (const name of ["threeLoops", "fourLoops", "deadZoneLoops"])
-				expect(iterates(pair.programImage.runtime, name), name).toBe(false);
-		});
-		it("keeps the protocol for generators published anywhere in the program", () => {
-			for (const name of ["leakedLoops", "publishedLoops"])
-				expect(iterates(pair.programImage.runtime, name), name).toBe(true);
 		});
 		it("matches Node", () => {
 			for (const binary of [pair.compiled, pair.interpreted]) {

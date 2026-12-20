@@ -32,45 +32,6 @@ describe("TypedArray callback invocation families", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const image = pair.programImage;
-			const callback = image.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(image.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "typedElement",
-			)!;
-			expect(callback).toBeDefined();
-			const selected = image.native.functions.flatMap((fn) =>
-				fn
-					.storage!.callbackTransports.filter(
-						(plan) => plan.functionIndex === callback.functionIndex,
-					)
-					.map((plan) => {
-						expect(plan.argumentCount).toBe(3);
-						expect(plan.parameters).toEqual(["number", "number", "boxed"]);
-						const call = fn.instructions[plan.instructionIp];
-						return call?.kind === "call" ? call.guardedBuiltinCall?.operation : undefined;
-					}),
-			);
-			expect(selected.toSorted()).toEqual(
-				[
-					"map",
-					"filter",
-					"forEach",
-					"some",
-					"every",
-					"find",
-					"findIndex",
-					"findLast",
-					"findLastIndex",
-				]
-					.map((method) =>
-						method === "forEach"
-							? "Collection.prototype.forEach"
-							: `ArrayOrTypedArray.prototype.${method}`,
-					)
-					.sort(),
-			);
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

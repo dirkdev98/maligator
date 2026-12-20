@@ -31,28 +31,6 @@ describe("region-local Map entries", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			expect(
-				pair.programImage.native.functions.some(
-					(fn) => fn.storage!.mapEntries.length > 0,
-				),
-			).toBe(true);
-			for (const name of [
-				"updateReferences",
-				"updateAfterHandler",
-				"updateAcrossControl",
-				"updateLoopHints",
-			]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(fn.storage!.mapEntries.length, name).toBeGreaterThan(0);
-				if (name === "updateAfterHandler" || name === "updateAcrossControl")
-					expect(fn.body.handlers.length).toBeGreaterThan(0);
-			}
 			for (const mode of ["numeric", "references", "handler", "control"]) {
 				const env = {
 					MAL_HOST_GC: "1",

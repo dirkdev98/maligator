@@ -5,14 +5,13 @@ import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+	canonicalEmbedDeclaration,
 	WatchProducers,
 	producerTasks,
 	runBuildProducers,
 } from "../src/asset-producers.ts";
-import type { ProducerCommand } from "../src/asset-producers.ts";
+import type { EmbedRequest, ProducerCommand } from "../src/asset-producers.ts";
 import { BuildConfigError } from "../src/build-config.ts";
-import { canonicalEmbedDeclaration } from "../src/compiler/frontend/embed-declarations.ts";
-import type { EmbedRequest } from "../src/compiler/frontend/embed-declarations.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "mal-asset-producers-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

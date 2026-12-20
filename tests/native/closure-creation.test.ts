@@ -13,20 +13,6 @@ const fixture = "tests/local/closure-creation.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-closure-creation-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-function copiedClosureCount(
-	pair: ReturnType<typeof buildBackendPairFromOneProgramImage>,
-	name: string,
-): number {
-	const { native, runtime } = pair.programImage;
-	const fn = native.functions.find(
-		(candidate) =>
-			String.fromCharCode(
-				...(runtime.stringConstants[candidate.body.nameStringIndex] ?? []),
-			) === name,
-	);
-	return fn?.storage?.captures.copiedClosureIps.length ?? 0;
-}
-
 // A closed image gives each definition a capture layout; eval keeps lexical chains.
 // Frame copies need a production image, since relocatable overlays cannot carry them.
 describe.each([
@@ -42,7 +28,6 @@ describe.each([
 			production,
 			outDir,
 		});
-		if (!evalEnabled) expect(copiedClosureCount(pair, "copiedValues")).toBeGreaterThan(0);
 		// Stress collections retire the allocation cursors, so stressed runs create
 		// closures on the general path and a plain run covers the fast one.
 		for (const env of [{}, STRESS_ENV]) {

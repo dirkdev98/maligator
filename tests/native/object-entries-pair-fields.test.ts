@@ -29,32 +29,6 @@ beforeAll(() => {
 		...common,
 		name: "entry-pair-fields",
 	});
-	for (const name of [
-		"readPair",
-		"readStatic",
-		"readLoop",
-		"readJoined",
-		"readJoinedWrapper",
-		"readJoinedArithmetic",
-	]) {
-		const fn = pair.programImage.native.functions.find(
-			(fn) =>
-				String.fromCharCode(
-					...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-				) === name,
-		)!;
-		expect(
-			fn.storage!.objectEnumerationSnapshots.some(
-				(plan) => plan.entryProjections.length > 0,
-			),
-			name,
-		).toBe(true);
-		if (name.startsWith("readJoined")) {
-			expect(fn.storage!.objectEnumerationSnapshots).toHaveLength(2);
-			for (const plan of fn.storage!.objectEnumerationSnapshots)
-				expect(plan.entryProjections).toHaveLength(1);
-		}
-	}
 	binaries = [
 		pair.compiled,
 		pair.interpreted,

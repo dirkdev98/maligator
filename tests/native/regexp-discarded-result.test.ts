@@ -31,21 +31,6 @@ describe("discarded regexp exec results", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of ["discard", "discardLiteral"]) {
-				const callback = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				);
-				expect(
-					callback?.specializations.some(
-						(region) =>
-							region.kind === "regexp-exec-projection" && region.loads.length === 0,
-					),
-				).toBe(true);
-			}
 			for (const binary of [pair.compiled, pair.interpreted]) {
 				for (const stress of [{}, STRESS_ENV]) {
 					expect(runToStdout(binary, { env: stress, timeoutMs: 60_000 })).toBe(expected);

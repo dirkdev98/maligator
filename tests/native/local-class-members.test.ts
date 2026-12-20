@@ -15,11 +15,11 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe("members of a class defined in their calling function", () => {
 	it.each([
-		{ name: "standalone", provider: false, guards: ["add", "step"] },
-		{ name: "with node:http2", provider: true, guards: ["add", "get value", "step"] },
+		{ name: "standalone", provider: false },
+		{ name: "with node:http2", provider: true },
 	])(
-		"inline behind environment guards $name",
-		({ provider, guards }) => {
+		"match Node $name",
+		({ provider }) => {
 			const entrypoint = provider
 				? path.join(outDir, "local-class-members-http2.mjs")
 				: fixture;
@@ -34,23 +34,6 @@ describe("members of a class defined in their calling function", () => {
 				name: provider ? "local-class-members-http2" : "local-class-members",
 				outDir,
 			});
-			const { runtime, native } = pair.programImage;
-			if (provider) {
-				expect(runtime.sourceBuiltinProviders.map(({ id }) => id)).toContain(
-					"node:http2",
-				);
-			}
-			const nameOf = (nameStringIndex: number) =>
-				String.fromCodePoint(...(runtime.stringConstants[nameStringIndex] ?? []));
-			const counters = native.functions.find(
-				(fn) => nameOf(fn.body.nameStringIndex) === "counters",
-			);
-			const guardedNames = counters?.body.instructions.flatMap((instruction) =>
-				instruction.opcode === "GUARD_CLOSURE_ENVIRONMENT"
-					? [nameOf(runtime.functions[instruction.functionIndex]!.nameStringIndex)]
-					: [],
-			);
-			expect(guardedNames).toEqual(expect.arrayContaining(guards));
 			const expected = nodeReferenceOutput([entrypoint]);
 			for (const binary of [pair.compiled, pair.interpreted]) {
 				expect(runToStdout(binary)).toBe(expected);

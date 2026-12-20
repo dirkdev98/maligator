@@ -34,22 +34,6 @@ describe("property-read input and branch regions", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [name, length] of [
-				["inspectNested", 8],
-				["readWide", 16],
-			] as const) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.storage!.propertyReadRegions.some((plan) => plan.loads.length === length),
-					name,
-				).toBe(true);
-			}
 			for (const [backend, target] of [
 				["compiled", pair.compiled],
 				["interpreted", pair.interpreted],

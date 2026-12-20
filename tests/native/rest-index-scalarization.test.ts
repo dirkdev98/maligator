@@ -23,18 +23,6 @@ it("scalarizes locked rest element reads without losing argument roots", () => {
 			}),
 			outDir,
 		});
-		const instructions = pair.programImage.runtime.functions.flatMap(
-			(fn) => fn.instructions,
-		);
-		expect(
-			instructions.some((instruction) => instruction.opcode === "LOAD_ARGUMENT"),
-		).toBe(true);
-		expect(
-			instructions.some((instruction) => instruction.opcode === "LOAD_ARGUMENT_COUNT"),
-		).toBe(true);
-		expect(
-			instructions.some((instruction) => instruction.opcode === "CREATE_REST_ARGUMENTS"),
-		).toBe(false);
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60_000 })).toBe(expected);

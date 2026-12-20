@@ -42,15 +42,6 @@ describe("retained lazy Iterator callback contracts", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const forward = pair.programImage.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "forwardLazy",
-			)!;
-			expect(forward).toBeDefined();
-			expect(forward.storage!.callbackTransports).toEqual([]);
-			expect(forward.body.instructions.some((op) => op.opcode === "CALL")).toBe(true);
 			for (const kind of [
 				"map",
 				"filter",
@@ -113,23 +104,6 @@ describe("retained lazy Iterator callback contracts", () => {
 			}),
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
-		const shared = pair.programImage.native.functions.find(
-			(fn) =>
-				String.fromCharCode(
-					...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-				) === "shared",
-		)!;
-		expect(shared).toBeDefined();
-		expect(
-			pair.programImage.native.functions
-				.flatMap((fn) => fn.storage!.callbackTransports)
-				.some(
-					(transport) =>
-						transport.functionIndex === shared.functionIndex &&
-						transport.argumentCount === 3 &&
-						transport.parameters[1] === "number",
-				),
-		).toBe(true);
 		const env = { ITERATOR_LAZY_KIND: "arity", MAL_HOST_GC: "1" };
 		const expected = nodeOracle(fixture, env);
 		const measured = spawnSync(pair.compiled, [], {

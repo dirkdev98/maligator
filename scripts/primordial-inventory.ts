@@ -2,19 +2,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parseCliArgs } from "../src/cli.ts";
-import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
-import { INTRINSIC_FAMILIES } from "../src/compiler/frontend/engine-components.ts";
-import {
-	HOST_GLOBAL_INSTALLERS,
-	HOST_MODULES,
-	installerUsesNodePersonality,
-} from "../src/compiler/frontend/host-modules.ts";
-import { compileEntrypoint } from "../src/compiler/pipeline/compile-program.ts";
-import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
-import { hostExecutionTarget, resolveExecution } from "../src/platform/execution.ts";
-import { buildNativeProgramImage } from "../src/test-harness.ts";
-import { writePrimordialInventoryDriver } from "../tests/helpers/primordial-inventory.ts";
+import type { ResolvedBuildConfig } from "../src/build-config.ts";
+import { CompilerUnavailableError } from "../src/compiler-unavailable.ts";
 import { primordialInventoryDigest } from "./primordial-catalog-data.ts";
 import type { PrimordialInventoryMetadata } from "./primordial-inventory-audit.ts";
 import {
@@ -22,95 +11,49 @@ import {
 	primordialInventoryModes,
 } from "./primordial-inventory-config.ts";
 import { normalizePrimordialInventory } from "./primordial-inventory-data.ts";
+import type { InventoryHostInstall } from "./primordial-inventory-data.ts";
 import { captureVerificationSource } from "./verification-source.ts";
+import type { VerificationSource } from "./verification-source.ts";
 
-export function capturePrimordialInventory(mode: string, outDir: string) {
-	mkdirSync(outDir, { recursive: true });
-	const config = primordialInventoryConfig(mode);
-	const metadataFile = path.join(outDir, `inventory-${mode}-metadata.json`);
-	// A failed recapture must not retain an earlier completion certificate.
-	rmSync(metadataFile, { force: true });
-	const source = captureVerificationSource(process.cwd());
-	const modules = [
-		...(mode === "minimal" || mode === "web"
-			? []
-			: Array.from(HOST_MODULES.keys(), (id) => ({ id, exports: [] }))),
-		// Reading the public namespaces retains their private native imports.
-		...PLATFORM_MODULES.filter(
-			(module) =>
-				mode !== "minimal" &&
-				!module.internal &&
-				module.id !== "maligator:test" &&
-				(mode !== "web" || module.id === "maligator:http"),
-		),
-	];
-	const fixture = path.join(outDir, `inventory-${mode}.mjs`);
-	writeFileSync(
-		fixture,
-		[
-			...[...INTRINSIC_FAMILIES.keys()].map((name) => `${name};`),
-			...modules.flatMap(({ id, exports }, index) => {
-				const moduleName = `module${index}`;
-				const specifier = JSON.stringify(id);
-				// Embed declarations must be consumed at literal call sites. Worker
-				// entry declarations also have runtime implementations to inventory.
-				if (!exports.some((entry) => entry.contract.declaration === "embed"))
-					return `import * as ${moduleName} from ${specifier};\nglobalThis.${moduleName} = ${moduleName};`;
+/**
+ * A native program that links `runtime/primordial_inventory_test_main.c` with an
+ * image whose install table retains every installer the mode allows, unstripped so
+ * native callbacks resolve to symbols.
+ */
+interface PrimordialInventoryProgram {
+	readonly binary: string;
+	readonly hostInstalls: ReadonlyArray<InventoryHostInstall>;
+}
 
-				const directory = "inventory-assets";
-				const file = "sample.txt";
-				mkdirSync(path.join(outDir, directory), { recursive: true });
-				writeFileSync(path.join(outDir, directory, file), "inventory\n");
-				return exports.map(({ name, contract }, exportIndex) => {
-					const binding = `${moduleName}Export${exportIndex}`;
-					let value = binding;
-					if (contract.declaration === "embed") {
-						switch (name) {
-							case "embedFile":
-								value = `${binding}("./${directory}/${file}")`;
-								break;
-							case "embedDirectory":
-								value = `${binding}("./${directory}", { include: ["${file}"] })`;
-								break;
-							default:
-								throw new Error(`Missing inventory fixture for ${id} export ${name}`);
-						}
-					}
-					return `import { ${name} as ${binding} } from ${specifier};\nglobalThis.${binding} = ${value};`;
-				});
-			}),
-			...(mode === "minimal"
-				? []
-				: mode === "web"
-					? HOST_GLOBAL_INSTALLERS.filter(
-							({ installer }) => !installerUsesNodePersonality(installer),
-						).flatMap(({ globals }) => globals.map((name) => `globalThis.${name};`))
-					: ["Object.getOwnPropertyNames(globalThis);"]),
-		].join("\n"),
-	);
-	const mainFile = writePrimordialInventoryDriver(outDir);
-	const command = parseCliArgs(["build", fixture]);
-	if (command.kind !== "build") throw new Error("Expected build command");
-	const image = compileEntrypoint(fixture, {
-		buildConfig: config,
-		stripTypes: stripCompactTypes,
-		execution: resolveExecution(command, config, {
-			compiled: true,
-			optimization: "full",
-			target: hostExecutionTarget(process.platform, process.arch),
-		}),
+/**
+ * Building the inventory program compiles a fixture that reaches every global and
+ * module. Without an application compiler a capture stops here, and the tracked
+ * captures under `contracts/primordials/` stay the generators' input.
+ */
+function buildPrimordialInventoryProgram(mode: string): PrimordialInventoryProgram {
+	throw new CompilerUnavailableError(`the ${mode} primordial inventory capture`);
+}
+
+/** Runs a built inventory program and records its capture for one mode. */
+function recordPrimordialInventory({
+	mode,
+	outDir,
+	config,
+	program,
+	source,
+}: {
+	readonly mode: string;
+	readonly outDir: string;
+	readonly config: ResolvedBuildConfig;
+	readonly program: PrimordialInventoryProgram;
+	/** The sources the program was built from, which must not change until recorded. */
+	readonly source: VerificationSource;
+}) {
+	execFileSync(program.binary, ["--check-no-getter"], {
+		stdio: "ignore",
+		timeout: 60_000,
 	});
-	const binary = buildNativeProgramImage(image, {
-		name: `inventory-${mode}`,
-		mainFile,
-		outDir,
-		config,
-		profileEnabled: mode === "diagnostic",
-		environment: { ...process.env, MAL_PERF_STATS: mode === "diagnostic" ? "1" : "0" },
-	});
-	execFileSync(binary, ["--check-no-getter"], { stdio: "ignore", timeout: 60_000 });
-	const output = path.join(outDir, `inventory-${mode}.jsonl`);
-	const jsonl = execFileSync(binary, {
+	const jsonl = execFileSync(program.binary, {
 		encoding: "utf8",
 		maxBuffer: 64 * 1024 * 1024,
 		timeout: 60_000,
@@ -130,9 +73,9 @@ export function capturePrimordialInventory(mode: string, outDir: string) {
 				: {}),
 		},
 	});
-	writeFileSync(output, jsonl);
+	writeFileSync(path.join(outDir, `inventory-${mode}.jsonl`), jsonl);
 	if (mode === "full") {
-		const symbols = execFileSync("nm", ["-n", binary], {
+		const symbols = execFileSync("nm", ["-n", program.binary], {
 			encoding: "utf8",
 			maxBuffer: 16 * 1024 * 1024,
 			timeout: 60_000,
@@ -160,11 +103,7 @@ export function capturePrimordialInventory(mode: string, outDir: string) {
 				symbol.name,
 			]),
 		);
-		const native = normalizePrimordialInventory(
-			jsonl,
-			image.runtime.hostInstalls,
-			callbacks,
-		);
+		const native = normalizePrimordialInventory(jsonl, program.hostInstalls, callbacks);
 		writeFileSync(
 			path.join(outDir, "native-bindings.json"),
 			`${JSON.stringify(
@@ -180,7 +119,7 @@ export function capturePrimordialInventory(mode: string, outDir: string) {
 			)}\n`,
 		);
 	}
-	const phases = normalizePrimordialInventory(jsonl, image.runtime.hostInstalls);
+	const phases = normalizePrimordialInventory(jsonl, program.hostInstalls);
 	writeFileSync(
 		path.join(outDir, `inventory-${mode}.json`),
 		`${JSON.stringify(phases, null, 2)}\n`,
@@ -188,7 +127,7 @@ export function capturePrimordialInventory(mode: string, outDir: string) {
 	writeFileSync(
 		path.join(outDir, `inventory-${mode}-config.json`),
 		`${JSON.stringify(
-			{ config, binary, hostInstalls: image.runtime.hostInstalls },
+			{ config, binary: program.binary, hostInstalls: program.hostInstalls },
 			null,
 			2,
 		)}\n`,
@@ -204,12 +143,25 @@ export function capturePrimordialInventory(mode: string, outDir: string) {
 		source,
 		phaseDigest: primordialInventoryDigest(phases),
 	};
-	writeFileSync(metadataFile, `${JSON.stringify(metadata, null, 2)}\n`);
-	return {
-		phases,
-		config,
-		metadata,
-	};
+	writeFileSync(
+		path.join(outDir, `inventory-${mode}-metadata.json`),
+		`${JSON.stringify(metadata, null, 2)}\n`,
+	);
+	return { phases, config, metadata };
+}
+
+function capturePrimordialInventory(mode: string, outDir: string) {
+	mkdirSync(outDir, { recursive: true });
+	// A failed recapture must not retain an earlier completion certificate.
+	rmSync(path.join(outDir, `inventory-${mode}-metadata.json`), { force: true });
+	const source = captureVerificationSource(process.cwd());
+	return recordPrimordialInventory({
+		mode,
+		outDir,
+		config: primordialInventoryConfig(mode),
+		program: buildPrimordialInventoryProgram(mode),
+		source,
+	});
 }
 
 if (process.argv[1]?.endsWith("/primordial-inventory.ts")) {

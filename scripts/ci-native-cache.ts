@@ -23,23 +23,21 @@ const usage = `usage: node scripts/ci-native-cache.ts import DIRECTORY [--shared
        node scripts/ci-native-cache.ts export DIRECTORY --shared
        node scripts/ci-native-cache.ts export DIRECTORY [--without SHARED]
 
-Moves completed Rust library, compiler overlay, eval components, runtime C objects and archives,
-generated C and Wasm actions, eval-compiler bakes, the product CLI binary and ThinLTO cache entries,
-between the Maligator cache and a GitHub Actions cache directory. All of them are
-content-addressed: a restored entry whose inputs no longer match is never read, so a
-stale snapshot only costs its download. import verifies every blob, bake file and
-ThinLTO entry before publishing it and keeps each one's last-use time. export keeps
-first the bakes and actions this job read, then the objects in those archives.
-ThinLTO entries in a job line or other recent bakes in a shared snapshot come next.
+Moves completed Rust library, runtime C objects and archives, generated C and Wasm
+actions, the product CLI binary and ThinLTO cache entries between the Maligator cache
+and a GitHub Actions cache directory. All of them are content-addressed: a restored
+entry whose inputs no longer match is never read, so a stale snapshot only costs its
+download. import verifies every blob and ThinLTO entry before publishing it and keeps
+each one's last-use time. export keeps first the actions this job read, then the
+objects in those archives. ThinLTO entries in a job line come next.
 Older actions follow in stage order, newest first. A job line keeps older actions
 used by its previous job. The shared snapshot keeps actions within 14 days of its
 most recent use. When MALIGATOR_NATIVE_CACHE_JOB_STATUS is success, the job read
 everything its next run needs, so export keeps only what it read or built. The
 digest lets CI skip publishing an unchanged snapshot.
 
-The lane owner publishes Rust libraries, runtime objects and archives, eval
-components, compiler overlay objects and bakes in one shared snapshot.
---shared exports those stages and bakes. A job line leaves out entries in the
+The lane owner publishes Rust libraries and runtime objects and archives in one shared
+snapshot. --shared exports those stages. A job line leaves out entries in the
 shared snapshot its job restored or exported (--without).`;
 
 // Earlier stages are costlier to rebuild and are read first in a job, so a full
@@ -47,8 +45,6 @@ shared snapshot its job restored or exported (--without).`;
 const STAGES = [
 	"rust-library",
 	"wasm-rust",
-	"eval-component",
-	"compiler-overlay-object",
 	"runtime-object",
 	"runtime-archive",
 	"wasm-object",
@@ -63,25 +59,8 @@ const STAGES = [
 // time, and only on file systems that record it, so recency is otherwise their write time.
 const THINLTO = "thinlto";
 const THINLTO_MANIFEST = "thinlto.json";
-// Bake directories are named by their compiler source key and validated on every read;
-// a hit touches `artifact.json`, so its time is the bake's last use.
-const BAKES = "compiler-wire";
-const BAKE_RECORD = "artifact.json";
-const BAKES_MANIFEST = "compiler-wire.json";
 // When the job that saved a line snapshot finished its imports; anything it read is newer.
 const GENERATION = "generation.json";
-
-interface BakeFile {
-	name: string;
-	digest: string;
-	size: number;
-}
-
-interface Bake {
-	directory: string;
-	mtimeMs: number;
-	files: Array<BakeFile>;
-}
 
 interface ThinLtoEntry {
 	file: string;
@@ -89,13 +68,7 @@ interface ThinLtoEntry {
 	size: number;
 	mtimeMs: number;
 }
-const SHARED_STAGES = new Set([
-	"rust-library",
-	"eval-component",
-	"compiler-overlay-object",
-	"runtime-object",
-	"runtime-archive",
-]);
+const SHARED_STAGES = new Set(["rust-library", "runtime-object", "runtime-archive"]);
 const RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 // Snapshots compress about 3.5x in the Actions cache. The newest snapshot of every line
 // and shared snapshot must stay inside the repository's 10 GB allowance, or eviction
@@ -177,7 +150,6 @@ function readEntries(root: string): Array<Entry> {
 function snapshotDigest(
 	entries: ReadonlyArray<Entry>,
 	thinLto: ReadonlyArray<ThinLtoEntry> = [],
-	bakes: ReadonlyArray<Bake> = [],
 ): string {
 	return hash(
 		"sha256",
@@ -192,63 +164,9 @@ function snapshotDigest(
 			...thinLto
 				.map((entry) => [entry.file, entry.digest])
 				.sort((left, right) => (left[0]! < right[0]! ? -1 : 1)),
-			...bakes
-				.map((bake) => [bake.directory, ...bake.files.map((file) => file.digest)])
-				.sort((left, right) => (left[0]! < right[0]! ? -1 : 1)),
 		]),
 		"hex",
 	);
-}
-
-/** Complete bake directories, newest use first, without file digests. */
-function readBakes(root: string): Array<Omit<Bake, "files"> & { files: Array<string> }> {
-	let directories: Array<string>;
-	try {
-		directories = readdirSync(path.join(root, BAKES));
-	} catch {
-		return [];
-	}
-	return directories
-		.filter((directory) => /^[0-9a-f]{64}$/.test(directory))
-		.flatMap((directory) => {
-			try {
-				const files = readdirSync(path.join(root, BAKES, directory)).filter(
-					(name) => !name.startsWith("."),
-				);
-				const record = statSync(path.join(root, BAKES, directory, BAKE_RECORD));
-				return files.includes(BAKE_RECORD)
-					? [{ directory, mtimeMs: record.mtimeMs, files }]
-					: [];
-			} catch {
-				return [];
-			}
-		})
-		.sort((left, right) => right.mtimeMs - left.mtimeMs);
-}
-
-function readBakesManifest(directory: string): Array<Bake> {
-	try {
-		const bakes = JSON.parse(
-			readFileSync(path.join(directory, BAKES_MANIFEST), "utf8"),
-		) as Array<Bake>;
-		return bakes.filter(
-			(bake) =>
-				/^[0-9a-f]{64}$/.test(bake.directory) &&
-				Number.isFinite(bake.mtimeMs) &&
-				Array.isArray(bake.files) &&
-				bake.files.some((file) => file.name === BAKE_RECORD) &&
-				bake.files.every(
-					(file) =>
-						typeof file.name === "string" &&
-						/^[\w.-]+$/.test(file.name) &&
-						!file.name.startsWith(".") &&
-						/^[0-9a-f]{64}$/.test(file.digest) &&
-						Number.isSafeInteger(file.size),
-				),
-		);
-	} catch {
-		return [];
-	}
 }
 
 /**
@@ -425,40 +343,16 @@ export function importSnapshot(
 		utimesSync(destination, lastUse, lastUse);
 		thinLto.push(entry);
 	}
-	const bakes: Array<Bake> = [];
-	for (const bake of readBakesManifest(directory)) {
-		const source = path.join(directory, BAKES, bake.directory);
-		if (
-			!bake.files.every((file) =>
-				validBlob(path.join(source, file.name), file.digest, file.size),
-			)
-		) {
-			console.warn(`[ci-native-cache] skipped corrupt compiler bake ${bake.directory}`);
-			continue;
-		}
-		const destination = path.join(root, BAKES, bake.directory);
-		// The record goes last, so a partly copied bake is never read as complete.
-		const ordered = [
-			...bake.files.filter((file) => file.name !== BAKE_RECORD),
-			...bake.files.filter((file) => file.name === BAKE_RECORD),
-		];
-		for (const file of ordered)
-			copyAtomically(path.join(source, file.name), path.join(destination, file.name));
-		const lastUse = new Date(bake.mtimeMs);
-		utimesSync(path.join(destination, BAKE_RECORD), lastUse, lastUse);
-		bakes.push(bake);
-	}
-	const bytes = [
-		...imported,
-		...thinLto.map((entry) => ({ bytes: entry.size })),
-		...bakes.flatMap((bake) => bake.files.map((file) => ({ bytes: file.size }))),
-	].reduce((total, entry) => total + entry.bytes, 0);
+	const bytes = [...imported, ...thinLto.map((entry) => ({ bytes: entry.size }))].reduce(
+		(total, entry) => total + entry.bytes,
+		0,
+	);
 	console.log(
-		`[ci-native-cache] imported ${imported.length} actions, ${bakes.length} compiler bakes and ${thinLto.length} ThinLTO entries (${mebibytes(bytes)}) from the ${part === "shared" ? "shared" : "job"} snapshot into ${root}`,
+		`[ci-native-cache] imported ${imported.length} actions and ${thinLto.length} ThinLTO entries (${mebibytes(bytes)}) from the ${part === "shared" ? "shared" : "job"} snapshot into ${root}`,
 	);
 	appendGitHubFile(
 		process.env.GITHUB_ENV,
-		`${part === "shared" ? "MALIGATOR_NATIVE_SHARED_RESTORED" : "MALIGATOR_NATIVE_CACHE_RESTORED"}=${imported.length + thinLto.length + bakes.length === 0 ? "" : snapshotDigest(imported, thinLto, bakes)}`,
+		`${part === "shared" ? "MALIGATOR_NATIVE_SHARED_RESTORED" : "MALIGATOR_NATIVE_CACHE_RESTORED"}=${imported.length + thinLto.length === 0 ? "" : snapshotDigest(imported, thinLto)}`,
 	);
 	// Restored manifests keep older times, so anything newer was read or built by this job.
 	appendGitHubFile(
@@ -471,17 +365,14 @@ function mebibytes(bytes: number): string {
 	return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
 }
 
-/** The action manifests and bake directories a restored snapshot holds. */
+/** The action manifests a restored snapshot holds. */
 export function snapshotContents(directory: string): Set<string> {
-	return new Set([
-		...readEntries(directory).map((entry) => entry.manifest),
-		...readBakesManifest(directory).map((bake) => path.join(BAKES, bake.directory)),
-	]);
+	return new Set(readEntries(directory).map((entry) => entry.manifest));
 }
 
 export interface ExportOptions {
 	maxBytes?: number;
-	/** When this job's imports finished; without it every action and bake counts as used. */
+	/** When this job's imports finished; without it every action counts as used. */
 	usedSinceMs?: number;
 	/**
 	 * When the job that saved the restored line snapshot finished its imports. A line
@@ -490,13 +381,13 @@ export interface ExportOptions {
 	 * later job reads, leave the snapshot. Without it a line keeps no older actions.
 	 */
 	previousUsedSinceMs?: number;
-	/** `shared` holds only the shared stages and bakes. */
+	/** `shared` holds only the shared stages. */
 	part?: "shared" | "line";
 	/** Entries in the shared snapshot this job restored or exported. */
 	withoutShared?: ReadonlySet<string>;
 	/**
 	 * The job ran to completion, so it read every entry its next run will. A snapshot
-	 * then drops what the job left unread: older actions and bakes, which belong to
+	 * then drops what the job left unread: older actions, which belong to
 	 * earlier compiler, runtime and fixture revisions, and ThinLTO entries no link read
 	 * where the file system records reads. A failed or cancelled job read only part of
 	 * its work, so its snapshot keeps them for the next run.
@@ -505,10 +396,8 @@ export interface ExportOptions {
 }
 
 /**
- * Snapshot what this job used first: its bakes, then actions it read since
- * `usedSinceMs`, then the objects in those archives. Other recent bakes in a shared
- * snapshot or ThinLTO in a line precede older actions. A bake replaces about a
- * minute of compilation per job, more than any equal share of fixture objects.
+ * Snapshot what this job used first: the actions it read since `usedSinceMs`, then the
+ * objects in those archives. ThinLTO entries in a line precede older actions.
  */
 export function exportSnapshot(
 	directory: string,
@@ -553,7 +442,7 @@ export function exportSnapshot(
 		entries.reduce((newest, entry) => Math.max(newest, entry.lastUseMs), 0) -
 		RETENTION_MS;
 	const exported: Array<Entry> = [];
-	const breakdown = { used: 0, members: 0, older: 0, bakes: 0, thinLto: 0 };
+	const breakdown = { used: 0, members: 0, older: 0, thinLto: 0 };
 	const stageBytes = new Map<string, number>();
 	let bytes = 0;
 	const exportActions = (
@@ -588,38 +477,6 @@ export function exportSnapshot(
 			);
 		}
 	};
-	const allBakes = readBakes(root);
-	const bakeCutoff = (allBakes[0]?.mtimeMs ?? 0) - RETENTION_MS;
-	const carriedBakes = allBakes.flatMap((bake) => {
-		const sizes = bake.files.map(
-			(name) => statSync(path.join(root, BAKES, bake.directory, name)).size,
-		);
-		const size = sizes.reduce((total, fileSize) => total + fileSize, 0);
-		if (!leftToShared(path.join(BAKES, bake.directory)))
-			return [{ ...bake, sizes, size }];
-		leftBytes += size;
-		return [];
-	});
-	const bakes: Array<Bake> = [];
-	const exportBakes = (selected: typeof carriedBakes) => {
-		for (const bake of selected) {
-			if (bytes + bake.size > maxBytes) continue;
-			const source = path.join(root, BAKES, bake.directory);
-			const destination = path.join(directory, BAKES, bake.directory);
-			const files = bake.files.map((name, index) => {
-				copyAtomically(path.join(source, name), path.join(destination, name));
-				return {
-					name,
-					digest: hash("sha256", readFileSync(path.join(destination, name)), "hex"),
-					size: bake.sizes[index]!,
-				};
-			});
-			bakes.push({ directory: bake.directory, mtimeMs: bake.mtimeMs, files });
-			bytes += bake.size;
-			breakdown.bakes += bake.size;
-		}
-	};
-	exportBakes(carriedBakes.filter((bake) => used(bake.mtimeMs)));
 	exportActions(
 		entries.filter((entry) => used(entry.mtimeMs)),
 		"used",
@@ -628,18 +485,6 @@ export function exportSnapshot(
 		entries.filter((entry) => !used(entry.mtimeMs) && used(entry.lastUseMs)),
 		"members",
 	);
-	// Only this job ever saves the shared snapshot, so a bake in it that this job did not
-	// read belongs to an earlier compiler revision, unless the job stopped before reading
-	// it. Such bakes come after this job's actions, or they would crowd out the libraries
-	// the job just rebuilt.
-	if (part === "shared" && !complete)
-		exportBakes(
-			carriedBakes.filter((bake) => !used(bake.mtimeMs) && bake.mtimeMs >= bakeCutoff),
-		);
-	if (bakes.length > 0) {
-		mkdirSync(directory, { recursive: true });
-		writeFileSync(path.join(directory, BAKES_MANIFEST), JSON.stringify(bakes));
-	}
 	const thinLto: Array<ThinLtoEntry> = [];
 	const thinLtoReuse = { read: 0, written: 0 };
 	if (part === "line") {
@@ -697,14 +542,12 @@ export function exportSnapshot(
 	if (part === "line" && usedSinceMs !== undefined && exported.length > 0)
 		writeFileSync(path.join(directory, GENERATION), JSON.stringify({ usedSinceMs }));
 	const digest =
-		exported.length + thinLto.length + bakes.length === 0
-			? ""
-			: snapshotDigest(exported, thinLto, bakes);
+		exported.length + thinLto.length === 0 ? "" : snapshotDigest(exported, thinLto);
 	console.log(
-		`[ci-native-cache] exported ${exported.length} actions, ${bakes.length} compiler bakes and ${thinLto.length} ThinLTO entries (${mebibytes(bytes)} of ${mebibytes(maxBytes)}) to the ${part === "shared" ? "shared" : "job"} snapshot ${directory}${digest === "" ? "" : ` · ${digest}`}`,
+		`[ci-native-cache] exported ${exported.length} actions and ${thinLto.length} ThinLTO entries (${mebibytes(bytes)} of ${mebibytes(maxBytes)}) to the ${part === "shared" ? "shared" : "job"} snapshot ${directory}${digest === "" ? "" : ` · ${digest}`}`,
 	);
 	console.log(
-		`[ci-native-cache] actions this job read ${mebibytes(breakdown.used)}, archive members ${mebibytes(breakdown.members)}, older actions ${mebibytes(breakdown.older)}, bakes ${mebibytes(breakdown.bakes)}, ThinLTO ${mebibytes(breakdown.thinLto)}${part === "line" ? `, left to the shared snapshot ${mebibytes(leftBytes)}` : ""}${complete ? "" : " (the job did not complete, so older entries stay)"}`,
+		`[ci-native-cache] actions this job read ${mebibytes(breakdown.used)}, archive members ${mebibytes(breakdown.members)}, older actions ${mebibytes(breakdown.older)}, ThinLTO ${mebibytes(breakdown.thinLto)}${part === "line" ? `, left to the shared snapshot ${mebibytes(leftBytes)}` : ""}${complete ? "" : " (the job did not complete, so older entries stay)"}`,
 	);
 	console.log(
 		`[ci-native-cache] actions by stage: ${

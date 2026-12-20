@@ -3,8 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { coreNumericTypedArrayKind } from "../../src/compiler/core/core-heap-brands.ts";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -12,10 +10,10 @@ import {
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
-const kinds = Object.getOwnPropertyNames(globalThis).flatMap((name) => {
-	const kind = coreNumericTypedArrayKind(name);
-	return kind === undefined ? [] : [kind];
-});
+// Every numeric TypedArray constructor the host defines. The BigInt arrays store BigInts.
+const kinds = Object.getOwnPropertyNames(globalThis).filter((name) =>
+	/^(?:Int|Uint|Float)\d+(?:Clamped)?Array$/u.test(name),
+);
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-exact-typed-store-"));
 const fixture = path.join(outDir, "stores.js");
 
@@ -107,22 +105,6 @@ describe("exact numeric TypedArray stores with external buffers", () => {
 			config: resolveBuildConfig({}),
 		});
 		({ compiled, interpreted } = pair);
-		const directKinds = new Set<string>();
-		pair.programImage.native.functions.forEach((plan, index) => {
-			const emitted = emitCompiledFunction(plan, index, "", false);
-			if (!emitted?.source.includes("mal_vm_numeric_typed_array_store_known_receiver("))
-				return;
-			for (const [ip, instruction] of plan.body.instructions.entries()) {
-				const access = plan.instructions[ip];
-				if (
-					instruction.opcode === "STORE_PROPERTY" &&
-					access?.kind === "exact-typed-array-element"
-				)
-					directKinds.add(access.elementKind);
-			}
-		});
-		expect(directKinds.size).toBeGreaterThan(0);
-		expect([...directKinds].sort()).toEqual(kinds.toSorted());
 	}, 600_000);
 
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));

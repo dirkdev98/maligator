@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -15,13 +15,6 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/data-view-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-data-view-region-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-
-// Every counted accessor loop in the fixture: the per-type kernels and the combined ones.
-const accessorLoops = [
-	...readFileSync(fixture, "utf8").matchAll(
-		/^function ((?:write|read)\w+|mixed|descending)\(/gm,
-	),
-].map(([, name]) => name!);
 
 describe.each(["locked", "mutable"] as const)(
 	"DataView accessor loops as numeric regions with %s primordials",
@@ -39,23 +32,6 @@ describe.each(["locked", "mutable"] as const)(
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 		}, 600_000);
-
-		it("plans every counted accessor loop as a region over its DataView", () => {
-			const planned = pair.programImage.native.functions
-				.filter((fn) =>
-					fn.storage?.numericLoopRegions.some(
-						(region) =>
-							region.kind === "fixed-numeric" &&
-							region.views.some((view) => view.byteScale !== undefined),
-					),
-				)
-				.map((fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					),
-				);
-			expect(planned.toSorted()).toEqual(accessorLoops.toSorted());
-		});
 
 		it("admits intact DataViews at run time", () => {
 			const invocation = resolveHarnessExecutionInvocation(pair.compiled);

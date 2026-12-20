@@ -3,21 +3,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { MAX_STRING_CODE_UNITS } from "../../src/compiler/shared/compiler-instruction.ts";
 import {
-	deserializeCompilerArtifact,
-	serializeCompilerArtifact,
-} from "../../src/compiler/target/compiler-artifact-codec.ts";
-import { lowerNativeStorage } from "../../src/compiler/target/lower-native-storage.ts";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
-import {
-	buildNativeProgramImage,
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
+// The runtime string length limit, `MAL_STRING_MAX_CODE_UNITS` in runtime/src/heap_string.h.
+const MAX_STRING_CODE_UNITS = 2 ** 31 - 1;
 
 describe("primitive operation differential", () => {
 	it("preserves caught over-limit String concatenation even for discarded results", () => {
@@ -41,69 +36,7 @@ console.log(used(long,long),discarded(long,long));
 				config: resolveBuildConfig({ engine: { primordials: "locked" } }),
 				outDir,
 			});
-			const image = lowerNativeStorage({
-				...pair.programImage,
-				native: {
-					...pair.programImage.native,
-					functions: pair.programImage.native.functions.map((fn) => {
-						const inputs = new Set<number>();
-						for (const [ip, op] of fn.body.instructions.entries()) {
-							const proof = fn.facts?.[ip];
-							if (
-								op.opcode !== "BINARY" ||
-								op.operator !== "+" ||
-								proof?.inputKindMasks === undefined ||
-								!proof.inputKindMasks.every((mask) => mask === 16)
-							)
-								continue;
-							expect(op.left).toBeGreaterThanOrEqual(fn.body.parameterCount);
-							expect(op.right).toBeGreaterThanOrEqual(fn.body.parameterCount);
-							for (const local of [op.left, op.right, op.dst]) inputs.add(local);
-						}
-						if (inputs.size === 0) return fn;
-						return {
-							...fn,
-							registerRepresentations: fn.registerRepresentations.map((rep, local) =>
-								inputs.has(local) ? "boxed" : rep,
-							),
-							directEntries: fn.directEntries.map((entry) => ({
-								...entry,
-								registerRepresentations: entry.registerRepresentations.map((rep, local) =>
-									inputs.has(local) ? "boxed" : rep,
-								),
-							})),
-						};
-					}),
-				},
-			});
-			let concatFunctions = 0;
-			for (const fn of image.native.functions) {
-				if (
-					!fn.body.instructions.some(
-						(op, ip) =>
-							op.opcode === "BINARY" &&
-							op.operator === "+" &&
-							fn.facts?.[ip]?.inputKindMasks !== undefined,
-					)
-				)
-					continue;
-				const emitted = emitCompiledFunction(fn, fn.functionIndex, "", false)!;
-				expect(emitted.source).toContain("mal_vm_concat_strings_known(");
-				for (const entry of emitted.directEntries)
-					expect(entry.source).toContain("mal_vm_concat_strings_known(");
-				concatFunctions++;
-			}
-			expect(concatFunctions).toBe(2);
-			const boxed = buildNativeProgramImage(
-				deserializeCompilerArtifact(serializeCompilerArtifact(image)),
-				{
-					name: "string-concat-errors-boxed",
-					config: resolveBuildConfig({ engine: { primordials: "locked" } }),
-					outDir,
-					compiled: true,
-				},
-			);
-			for (const binary of [pair.compiled, boxed, pair.interpreted])
+			for (const binary of [pair.compiled, pair.interpreted])
 				for (const env of [{}, STRESS_ENV])
 					expect(runToStdout(binary, { env, timeoutMs: 60_000 })).toBe(
 						"2048 miss\nRangeError RangeError\n",

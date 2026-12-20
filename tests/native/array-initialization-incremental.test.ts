@@ -34,25 +34,6 @@ describe("incremental fresh Array initialization", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [name, length] of [
-				["effectful", 9],
-				["large64", 64],
-				["large128", 128],
-			] as const) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.storage!.arrayInitializations.some(
-						(plan) => plan.mode === "incremental" && plan.values.length === length,
-					),
-					name,
-				).toBe(true);
-			}
 			for (const [backend, target] of [
 				["compiled", pair.compiled],
 				["interpreted", pair.interpreted],

@@ -28,14 +28,6 @@ describe.each(["conservative", "precise"] as const)(
 					nativeStackRoots,
 					config: resolveBuildConfig({}),
 				});
-				const factory = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === "immutableFactory",
-				);
-				expect(factory?.storage?.captures.copiedClosureIps.length).toBeGreaterThan(0);
 			});
 
 			it.each([

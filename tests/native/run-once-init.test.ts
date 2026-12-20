@@ -26,9 +26,6 @@ function buildRunOnceBinary(fixture: string, name: string, outDir: string): stri
 		production: true,
 		config: closedConfig,
 	});
-	expect(result.programImage.native.functions.some((fn) => fn.runOnce === true)).toBe(
-		true,
-	);
 	return result.binaryPath;
 }
 

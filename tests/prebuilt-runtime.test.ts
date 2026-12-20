@@ -4,18 +4,10 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { artifactDigest } from "../src/artifact-store.ts";
 import { buildDerivationFromConfig, resolveBuildConfig } from "../src/build-config.ts";
-import {
-	localDevelopmentRunnerKey,
-	packagedDevelopmentRunner,
-	sharedDevelopmentRunnerKey,
-} from "../src/local-build.ts";
 import { resolveNativeBuildContext } from "../src/native-build-context.ts";
 import {
-	DEVELOPMENT_RUNNER,
-	embeddedDevelopmentRunnerSourceDigests,
 	PREBUILT_RUNTIME_MANIFEST,
 	PREBUILT_RUNTIME_OVERRIDE,
-	prebuiltDevelopmentRunnerTarget,
 	prebuiltRuntimeCxxLibraries,
 	prebuiltRuntimeTarget,
 } from "../src/prebuilt-runtime.ts";
@@ -122,31 +114,14 @@ function fixtureContext(
 	});
 }
 
-function stageRelease(
-	identity: ReturnType<typeof runtimeReleaseArchiveIdentity>,
-	runner?: { key: string; evalComponent: boolean },
-) {
+function stageRelease(identity: ReturnType<typeof runtimeReleaseArchiveIdentity>) {
 	const directory = path.join(root, "package");
 	mkdirSync(directory);
-	const name = DEVELOPMENT_RUNNER;
-	const bytes = "#!/bin/sh\nprintf 'ready\\n'\n";
-	if (runner !== undefined)
-		writeFileSync(path.join(directory, name), bytes, { mode: 0o755 });
 	const cxxArchives = prebuiltRuntimeCxxLibraries(identity.target).map(
 		({ license }) => `native.ada-url.${license}.a`,
 	);
 	const manifest: PrebuiltRuntimeManifest = {
 		...identity,
-		...(runner === undefined
-			? {}
-			: {
-					runner: {
-						name,
-						...runner,
-						sha256: artifactDigest(bytes),
-						size: Buffer.byteLength(bytes),
-					},
-				}),
 		files: [...archiveNames, ...cxxArchives].map((name) => {
 			const bytes = `release fixture ${name}`;
 			writeFileSync(path.join(directory, name), bytes);
@@ -241,122 +216,4 @@ describe("prebuilt runtime archives", () => {
 			expect(() => ensureRustArtifacts(production)).toThrow(localBuild);
 		},
 	);
-});
-
-describe("local development runner keys", () => {
-	it("keeps eval-on and eval-off projects in separate runners", () => {
-		const disabled = fixtureContext("consumer", { eval: false });
-		const enabled = fixtureContext("consumer", { eval: true });
-		expect(localDevelopmentRunnerKey(disabled)).not.toBe(
-			localDevelopmentRunnerKey(enabled),
-		);
-	});
-});
-
-const hostTarget = prebuiltDevelopmentRunnerTarget({});
-
-describe.skipIf(hostTarget === undefined)("prebuilt development runners", () => {
-	const target = hostTarget!;
-
-	function stageRunner(context: ReturnType<typeof fixtureContext>): string {
-		return stageRelease(runtimeReleaseArchiveIdentity(context), {
-			key: sharedDevelopmentRunnerKey(context, target),
-			evalComponent: context.features.evalEnabled,
-		});
-	}
-
-	it.each([
-		{
-			name: "uses a runner with the eval component for an eval-off project",
-			evalComponent: true,
-			evalEnabled: false,
-			selected: true,
-		},
-		{
-			name: "uses a runner without the eval component for an eval-off project",
-			evalComponent: false,
-			evalEnabled: false,
-			selected: true,
-		},
-		{
-			name: "uses a runner with the eval component for an eval-on project",
-			evalComponent: true,
-			evalEnabled: true,
-			selected: true,
-		},
-		{
-			name: "rejects a runner without the eval component for an eval-on project",
-			evalComponent: false,
-			evalEnabled: true,
-			selected: false,
-		},
-	])("$name", ({ evalComponent, evalEnabled, selected }) => {
-		const producer = fixtureContext("producer", { target, eval: evalComponent });
-		const consumer = fixtureContext("consumer", { target, eval: evalEnabled });
-		const directory = stageRunner(producer);
-		expect(
-			packagedDevelopmentRunner(consumer, consumer.features, consumer.environment),
-		).toBe(selected ? path.join(directory, DEVELOPMENT_RUNNER) : undefined);
-	});
-
-	it("selects the same packed runner from embedded source digests", () => {
-		const producer = fixtureContext("producer", { target });
-		const source = producer.runtimeDirectory;
-		mkdirSync(path.join(source, "src", "nested"));
-		mkdirSync(path.join(source, "rust", "target"));
-		writeFileSync(path.join(source, "src/nested/a.c"), "int a;\n");
-		writeFileSync(path.join(source, "src/nested-a.c"), "int b;\n");
-		writeFileSync(path.join(source, "rust/target/object.rs"), "pub fn unused() {}\n");
-		const directory = stageRunner(producer);
-		const files = [
-			"dev_main.c",
-			"rust/src/lib.rs",
-			"rust/target/object.rs",
-			"src/nested-a.c",
-			"src/nested/a.c",
-			"src/runtime.c",
-			"src/runtime.h",
-		].map((file) => ({
-			path: file,
-			digest: artifactDigest(readFileSync(path.join(source, file))),
-		}));
-
-		expect(
-			packagedDevelopmentRunner(
-				{
-					runtimeDirectory: path.join(root, "unavailable"),
-					runnerSourceDigests: () => embeddedDevelopmentRunnerSourceDigests(files),
-				},
-				producer.features,
-				producer.environment,
-			),
-		).toBe(path.join(directory, DEVELOPMENT_RUNNER));
-	});
-
-	it.each(["dev_main.c", "vendor/simdutf/simdutf.cpp"])(
-		"rejects a runner built from a different %s",
-		(source) => {
-			const context = fixtureContext("consumer", { target });
-			stageRunner(context);
-			const file = path.join(context.runtimeDirectory, source);
-			mkdirSync(path.dirname(file), { recursive: true });
-			writeFileSync(file, "changed source\n");
-			expect(
-				packagedDevelopmentRunner(context, context.features, context.environment),
-			).toBeUndefined();
-		},
-	);
-
-	it("rejects same-size runner tampering and leaves the archives available for a local link", () => {
-		const context = fixtureContext("consumer", { target });
-		const directory = stageRunner(context);
-		const executable = path.join(directory, DEVELOPMENT_RUNNER);
-		writeFileSync(executable, readFileSync(executable, "utf8").replace("ready", "wrong"));
-		expect(
-			packagedDevelopmentRunner(context, context.features, context.environment),
-		).toBeUndefined();
-		expect(readFileSync(ensureNativeArtifacts(context).c.runtime, "utf8")).toBe(
-			"release fixture libMalRuntime.a",
-		);
-	});
 });

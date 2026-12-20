@@ -5,12 +5,11 @@ import * as path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
 	parseTest262Policy,
-	resolveTest262ObjectCache,
 	test262BatchRegressions,
+	test262CompileNegativeVerdict,
 	test262FoldedRegressions,
 	test262RuntimeVerdict,
 	test262RunsInVariant,
-	test262WorkerCount,
 } from "../src/test262/policy.ts";
 import type { Test262File, Test262Result } from "../src/test262/types.ts";
 
@@ -56,24 +55,11 @@ describe("Test262 runner policy", () => {
 			expect(run.stdout).not.toContain("[test262]");
 		},
 	);
-	it("bounds full-corpus scratch while retaining partial object caches", () => {
-		expect(resolveTest262ObjectCache(undefined, false)).toBe("0");
-		expect(resolveTest262ObjectCache(undefined, true)).toBe("1");
-		expect(resolveTest262ObjectCache("1", false)).toBe("1");
-		expect(resolveTest262ObjectCache("0", true)).toBe("0");
-	});
-
 	it("defaults to complete and validates explicit policies", () => {
 		expect(parseTest262Policy(undefined)).toBe("complete");
 		expect(parseTest262Policy("complete")).toBe("complete");
 		expect(parseTest262Policy("bail")).toBe("bail");
 		expect(() => parseTest262Policy("fast")).toThrow(/only supports/);
-	});
-
-	it("caps workers to the actual number of batches", () => {
-		expect(test262WorkerCount(8, 20)).toBe(8);
-		expect(test262WorkerCount(8, 2)).toBe(2);
-		expect(test262WorkerCount(8, 0)).toBe(0);
 	});
 
 	it("models strict and sloppy Test262 flag eligibility", () => {
@@ -92,6 +78,26 @@ describe("Test262 runner policy", () => {
 		expect(test262RunsInVariant(file("raw-module", ["raw", "module"]), "sloppy")).toBe(
 			false,
 		);
+	});
+
+	it("credits a negative compile test only with the expected early error", () => {
+		const negative = file("parse-negative");
+		negative.frontmatter.negative = { phase: "parse", type: "SyntaxError" };
+
+		expect(
+			test262CompileNegativeVerdict(negative, { phase: "parse", name: "SyntaxError" }),
+		).toEqual({ passed: true, reason: "" });
+		expect(
+			test262CompileNegativeVerdict(negative, { phase: "parse", name: "TypeError" })
+				?.passed,
+		).toBe(false);
+		expect(
+			test262CompileNegativeVerdict(negative, {
+				phase: "resolution",
+				name: "SyntaxError",
+			})?.passed,
+		).toBe(false);
+		expect(test262CompileNegativeVerdict(negative, undefined)?.passed).toBe(false);
 	});
 
 	it("uses native constructor evidence for runtime-negative tests", () => {

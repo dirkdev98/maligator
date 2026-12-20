@@ -7,12 +7,6 @@ import { buildDerivationFromConfig, resolveBuildConfig } from "../../src/build-c
 import type { ResolvedBuildConfig } from "../../src/build-config.ts";
 import { perfStatsEnabled } from "../../src/build-flags.ts";
 import { CommandProgress } from "../../src/command-progress.ts";
-import { stripCompactTypes } from "../../src/compiler/frontend/compact-type-strip.ts";
-import {
-	compileEntrypointForNativeOverlay,
-	compileEntrypointToBuffer,
-} from "../../src/compiler/pipeline/compile-program.ts";
-import { embeddedCompilerOptions } from "../../src/compiler/pipeline/embedded-compiler-options.ts";
 import { resolveNativeBuildContext } from "../../src/native-build-context.ts";
 import { ensureNativeArtifacts } from "../../src/runtime-build.ts";
 import ffiResourceArrayBuild from "../fixtures/ffi-resource-arrays/maligator.build.ts";
@@ -22,24 +16,6 @@ import {
 	preparedNativeEvalConfig,
 } from "../helpers/native-eval-config.ts";
 import { selectedNativePreparations } from "../helpers/native-preparations.ts";
-
-const compilerSourceDirectory = path.resolve("src");
-const compilerEntrypoint = path.resolve("src/compiler/pipeline/eval-compiler-entry.mts");
-const compilerBake = {
-	kind: "source" as const,
-	sourceDirectory: compilerSourceDirectory,
-	entrypoint: compilerEntrypoint,
-	bake: () =>
-		compileEntrypointToBuffer(compilerEntrypoint, {
-			...embeddedCompilerOptions(compilerSourceDirectory),
-			stripTypes: stripCompactTypes,
-		}),
-	bakeProgram: () =>
-		compileEntrypointForNativeOverlay(compilerEntrypoint, {
-			...embeddedCompilerOptions(compilerSourceDirectory),
-			stripTypes: stripCompactTypes,
-		}),
-};
 
 type Preparation =
 	| {
@@ -166,7 +142,6 @@ export function setup(project: TestProject): void {
 					resolveNativeBuildContext({
 						features: buildDerivationFromConfig(variant.config).features,
 						production: variant.production,
-						compilerBake,
 						environment: variant.environment,
 					}),
 				);

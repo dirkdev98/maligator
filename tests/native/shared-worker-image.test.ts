@@ -2,50 +2,27 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { buildDerivationFromConfig, resolveBuildConfig } from "../../src/build-config.ts";
-import { stripCompactTypes } from "../../src/compiler/frontend/compact-type-strip.ts";
-import { loadEntrypointAndRunSemanticAnalysis } from "../../src/compiler/frontend/semantic-program.ts";
-import { compileSemanticProgramToProgramImage } from "../../src/compiler/pipeline/compile-core.ts";
-import { workerRootEntries } from "../../src/compiler/pipeline/compile-worker-images.ts";
-import { compilerProgramFactsFromConfig } from "../../src/compiler/shared/compiler-facts.ts";
-import { emitProgramTranslationUnits } from "../../src/compiler/target/emit-program-image.ts";
-import { emitWorkerRegistryTranslationUnit } from "../../src/compiler/target/emit-worker-images.ts";
-import { buildLocalBinary } from "../../src/local-build.ts";
-import { resolveNativeBuildContext } from "../../src/native-build-context.ts";
-import { HOST_MAIN, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
+import { resolveBuildConfig } from "../../src/build-config.ts";
+import {
+	buildNativeBinary,
+	HOST_MAIN,
+	runToStdout,
+	STRESS_ENV,
+} from "../../src/test-harness.ts";
 
 const directory = mkdtempSync(path.join(tmpdir(), "mal-shared-worker-"));
 let binary: string;
 
 beforeAll(() => {
-	const config = resolveBuildConfig({
-		engine: { eval: false, intl: { enabled: false } },
-	});
-	const semantic = loadEntrypointAndRunSemanticAnalysis(
-		path.resolve("tests/local/shared-worker-image.mjs"),
-		{ buildConfig: config, stripTypes: stripCompactTypes },
-	);
-	const image = compileSemanticProgramToProgramImage(semantic, {
-		facts: compilerProgramFactsFromConfig(config),
-	});
-	const derivation = buildDerivationFromConfig(config);
-	binary = buildLocalBinary({
-		context: resolveNativeBuildContext({ features: derivation.features }),
+	binary = buildNativeBinary({
+		fixture: "tests/local/shared-worker-image.mjs",
 		name: "shared-worker-image",
 		outDir: directory,
 		mainFile: HOST_MAIN,
-		cacheSuffix: derivation.cacheSuffix,
-		verbose: false,
-		cSource: [
-			...emitProgramTranslationUnits(image, { compiled: true, toolchainBridge: true }),
-			emitWorkerRegistryTranslationUnit(
-				workerRootEntries(semantic.graph ?? {}).map((entry) => ({
-					entry,
-					imageSymbol: "mal_runtime_image",
-				})),
-			),
-		],
-	}).binaryPath;
+		config: resolveBuildConfig({
+			engine: { eval: false, intl: { enabled: false } },
+		}),
+	});
 }, 600_000);
 
 afterAll(() => rmSync(directory, { recursive: true, force: true }));

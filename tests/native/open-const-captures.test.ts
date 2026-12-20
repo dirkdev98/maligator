@@ -30,16 +30,6 @@ describe.each(["conservative", "precise"] as const)(
 			});
 		});
 
-		it("copies initialized const leaves despite unrelated dynamic scope", () => {
-			const factory = pair.programImage.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "immutableFactory",
-			);
-			expect(factory?.storage?.captures.copiedClosureIps.length).toBeGreaterThan(0);
-		});
-
 		it.each([
 			["retained", "retains distinct scalar and heap values after their owners return"],
 			["mixed", "preserves copies when siblings materialize shared mutable storage"],

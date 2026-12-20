@@ -26,17 +26,6 @@ beforeAll(() => {
 			engine: { primordials: "mutable", realms: true, eval: false },
 		}),
 	});
-	const fn = pair.programImage.native.functions.find(
-		(fn) =>
-			String.fromCharCode(
-				...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-			) === "clock",
-	)!;
-	expect(
-		fn.body.instructions.some(
-			(op) => op.opcode === "CALL_KNOWN" && op.operation === "Date.now",
-		),
-	).toBe(true);
 });
 describe("clock reads in the executing realm", () => {
 	it.each([

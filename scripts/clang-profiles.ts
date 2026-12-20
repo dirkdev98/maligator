@@ -20,7 +20,7 @@ import {
 	pinnedClangProfile,
 } from "../src/clang-profile-pins.ts";
 import { RUNTIME_PROFILE_FILE } from "../src/native-profile.ts";
-import { buildProductCli } from "../src/product-builder.ts";
+import { prepareProductCliBuild } from "../src/product-builder.ts";
 import { requireToolchain } from "../src/toolchain.ts";
 import type { ToolExecutable } from "../src/toolchain.ts";
 import { waitForHttpPort } from "./bench-http-ordinary.ts";
@@ -334,8 +334,7 @@ function* workloads(kind: ProfileKind, work: string): Generator<Workload> {
 		return;
 	}
 	console.log("building the product CLI");
-	const cli = buildProductCli({
-		repositoryRoot: root,
+	const cli = prepareProductCliBuild(root).build({
 		outDir: path.join(work, "cli"),
 		pgo: { kind: "generate" },
 		onProgress: (message) => console.log(`  ${message}`),

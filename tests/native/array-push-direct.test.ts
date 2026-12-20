@@ -3,8 +3,6 @@ import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { emitProgramImage } from "../../src/compiler/target/emit-program-image.ts";
-import type { ProgramImage } from "../../src/compiler/target/program-image.ts";
 import {
 	assertExactLines,
 	buildNativeBinary,
@@ -23,7 +21,6 @@ function field(line: string, name: string): number {
 describe("guarded direct Array.prototype.push", () => {
 	let compiled: string;
 	let interpreted: string;
-	let image: ProgramImage;
 	beforeAll(() => {
 		const result = buildNativeBinaryResult({
 			fixture,
@@ -33,7 +30,6 @@ describe("guarded direct Array.prototype.push", () => {
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		compiled = result.binaryPath;
-		image = result.programImage;
 		interpreted = buildNativeBinary({
 			fixture,
 			name: "array-push-direct-interpreted",
@@ -42,12 +38,6 @@ describe("guarded direct Array.prototype.push", () => {
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 	}, 600_000);
-
-	it("appends in place before calling the builtin, with one or several values", () => {
-		const source = emitProgramImage(image, { compiled: true });
-		expect(source).toMatch(/mal_vm_array_push_try\([^;]*, 1, &/);
-		expect(source).toMatch(/mal_vm_array_push_try\([^;]*, 2, &/);
-	});
 
 	it("preserves overrides, mutation, exceptional fallbacks, and return values", () => {
 		for (const binary of [compiled, interpreted]) {

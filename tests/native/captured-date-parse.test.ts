@@ -29,37 +29,6 @@ beforeAll(() => {
 			}),
 		});
 		realmPairs.push(built);
-		const fn = built.programImage.native.functions.find(
-			(fn) =>
-				String.fromCharCode(
-					...(built.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-				) === "captured",
-		)!;
-		expect(
-			fn.body.instructions.some(
-				(op) =>
-					op.opcode === "CALL_KNOWN" &&
-					op.operation === "Date.parse" &&
-					op.specialized === "Date.parse",
-			),
-		).toBe(true);
-		if (realms) {
-			const ordinary = built.programImage.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(built.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-							[]),
-					) === "ordinary",
-			)!;
-			expect(
-				ordinary.body.instructions.some(
-					(op) =>
-						op.opcode === "CALL_KNOWN" &&
-						op.operation === "Date.parse" &&
-						op.specialized === "Date.parse",
-				),
-			).toBe(true);
-		}
 	}
 });
 describe("Date.parse captured before argument conversion", () => {

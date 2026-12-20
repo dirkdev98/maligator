@@ -16,20 +16,6 @@ const fixture = "tests/local/typed-array-length-bound.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-length-bound-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-function regionPlans(
-	pair: ReturnType<typeof buildBackendPairFromOneProgramImage>,
-	name: string,
-) {
-	const fn = pair.programImage.native.functions.find(
-		(candidate) =>
-			String.fromCharCode(
-				...(pair.programImage.runtime.stringConstants[candidate.body.nameStringIndex] ??
-					[]),
-			) === name,
-	);
-	return fn?.storage?.numericLoopRegions ?? [];
-}
-
 describe("TypedArray loops bounded by their length", () => {
 	it.each(["mutable", "locked"] as const)(
 		"read and write fixed views directly while the length getter stays intrinsic (%s primordials)",
@@ -44,24 +30,6 @@ describe("TypedArray loops bounded by their length", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of ["forwardDeltas", "trailingDeltas", "backwardPairs"])
-				expect(
-					regionPlans(pair, name).some(
-						(plan) =>
-							plan.kind === "fixed-numeric" && (plan.counter?.limitOffset ?? 0) !== 0,
-					),
-					name,
-				).toBe(true);
-			for (const name of ["scaleInPlace", "copyScaled"])
-				expect(
-					regionPlans(pair, name).some(
-						(plan) =>
-							plan.kind === "fixed-numeric" &&
-							plan.counter?.boundObject !== undefined &&
-							plan.views.some((view) => view.writable),
-					),
-					name,
-				).toBe(true);
 			const node = nodeReferenceOutput([fixture]);
 			// Locked primordials reject redefining the intrinsic getter.
 			const expected =
