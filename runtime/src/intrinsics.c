@@ -1049,7 +1049,7 @@ static void mal_intrinsics_init_global_this(MalVm *vm) {
     mal_intrinsic_define_data(vm, global_this, "Number", vm->intrinsics[MAL_INTRINSIC_NUMBER_CONSTRUCTOR], flags);
     mal_intrinsic_define_data(vm, global_this, "Boolean", vm->intrinsics[MAL_INTRINSIC_BOOLEAN_CONSTRUCTOR], flags);
     mal_intrinsic_define_data(vm, global_this, "Symbol", vm->intrinsics[MAL_INTRINSIC_SYMBOL_CONSTRUCTOR], flags);
-    mal_intrinsic_define_data(vm, global_this, "BigInt", vm->intrinsics[MAL_INTRINSIC_BIGINT_CONSTRUCTOR], flags);
+    mal_intrinsic_define_optional_global(vm, global_this, "BigInt", MAL_INTRINSIC_BIGINT_CONSTRUCTOR, flags);
     mal_intrinsic_define_optional_global(vm, global_this, "Map", MAL_INTRINSIC_MAP_CONSTRUCTOR, flags);
     mal_intrinsic_define_optional_global(vm, global_this, "Set", MAL_INTRINSIC_SET_CONSTRUCTOR, flags);
     mal_intrinsic_define_optional_global(vm, global_this, "WeakMap", MAL_INTRINSIC_WEAK_MAP_CONSTRUCTOR, flags);

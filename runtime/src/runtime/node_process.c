@@ -875,6 +875,9 @@ static MalValue mal_process_stdio_write(
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
+    /* `console` writes through the stream's buffer; flushing it first keeps the
+     * program's output in the order it wrote it. */
+    fflush(fd == STDOUT_FILENO ? stdout : stderr);
     int write_error = 0;
     usize offset = 0;
     while (offset < length) {
