@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import {
 	chmodSync,
 	copyFileSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -293,6 +294,17 @@ ${options.strip === false ? "exit 1" : "exit 0"}
 		logPath,
 		env: { PATH: bin, CC: "fake-cc", CXX: "fake-cxx" },
 	};
+}
+
+function configuredRustFlags(
+	plan: { cargoArguments: ReadonlyArray<string> },
+	rustTarget: string,
+): Array<string> {
+	const prefix = `target.${rustTarget}.rustflags=`;
+	const entry = plan.cargoArguments.find((argument) => argument.startsWith(prefix));
+	return entry === undefined
+		? []
+		: (JSON.parse(entry.slice(prefix.length)) as Array<string>);
 }
 
 function createMinimalRuntime(fake: FakeToolchain): string {
@@ -825,8 +837,8 @@ exit 7
 		);
 		const artifacts = resolveRustArtifacts(context);
 		expect(artifacts.cargoArguments).toContain(rustTarget);
-		expect(artifacts.cargoArguments).toContain(
-			`target.${rustTarget}.rustflags=["-Cforce-unwind-tables=no"]`,
+		expect(configuredRustFlags(artifacts, rustTarget)).toContain(
+			"-Cforce-unwind-tables=no",
 		);
 		expect(artifacts.library).toContain(
 			`${path.sep}${rustTarget}${path.sep}release${path.sep}`,
@@ -836,22 +848,21 @@ exit 7
 			ARFLAGS: "ar",
 			CC_KNOWN_WRAPPER_CUSTOM: "zig",
 			CRATE_CC_NO_DEFAULTS: "1",
-			CFLAGS:
-				"-O3 -DNDEBUG -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-sanitize=undefined",
-			CXXFLAGS:
-				"-O3 -DNDEBUG -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions -fno-sanitize=undefined",
 		});
+		expect(artifacts.nativeToolEnvironment.CFLAGS).toContain(
+			"-O3 -DNDEBUG -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-sanitize=undefined",
+		);
+		expect(artifacts.nativeToolEnvironment.CXXFLAGS).toContain(
+			"-O3 -DNDEBUG -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions -fno-sanitize=undefined",
+		);
 		const sanitized = resolveRustArtifacts({
 			...context,
 			environment: { ...context.environment, MAL_ASAN: "1" },
 		});
-		expect(sanitized.cargoArguments).toEqual([
-			"build",
-			"--release",
-			"--all-features",
-			"--target",
-			rustTarget,
-		]);
+		expect(sanitized.cargoArguments).toContain("--all-features");
+		expect(configuredRustFlags(sanitized, rustTarget)).not.toContain(
+			"-Cforce-unwind-tables=no",
+		);
 		expect(sanitized.nativeToolEnvironment.CFLAGS).not.toContain("-fno-unwind-tables");
 		expect(sanitized.nativeToolEnvironment.CXXFLAGS).not.toContain("-fno-unwind-tables");
 		ensureNativeArtifacts(context);
@@ -1452,6 +1463,44 @@ printf '!<arch>\\n' > "$2"
 		expect(invocations).toContain("cc-env snapshot");
 		expect(invocations).toContain("ar-env snapshot");
 		expect(invocations).toContain("cargo-env snapshot");
+	});
+
+	it("shares one Rust archive key across checkouts and Cargo homes", () => {
+		const fake = createFakeToolchain();
+		const runtimeDirectory = createMinimalRuntime(fake);
+		const otherCheckout = path.join(fake.root, "other-checkout", "runtime");
+		cpSync(runtimeDirectory, otherCheckout, { recursive: true });
+		const toolchain = inspectToolchain({
+			rootDir: fake.root,
+			rustDir: path.join(runtimeDirectory, "rust"),
+			env: fake.env,
+			needsCxx: false,
+			platform: "linux",
+		}).toolchain!;
+		const plan = (directory: string, cargoHome: string) =>
+			resolveRustArtifacts(
+				resolveNativeBuildContext({
+					toolchain,
+					runtimeDirectory: directory,
+					cacheDirectory: path.join(fake.root, "checkout-cache"),
+					environment: { ...fake.env, CARGO_HOME: cargoHome },
+					features: { evalEnabled: false, usesHost: false },
+				}),
+			);
+		const otherCargoHome = path.join(fake.root, "other-cargo");
+		const first = plan(runtimeDirectory, path.join(fake.root, "cargo"));
+		const second = plan(otherCheckout, otherCargoHome);
+
+		expect(second.cacheKey).toBe(first.cacheKey);
+		expect(configuredRustFlags(second, toolchain.rustTarget)).toEqual(
+			expect.arrayContaining([
+				`--remap-path-prefix=${otherCheckout}=<runtime>`,
+				`--remap-path-prefix=${otherCargoHome}=<cargo>`,
+			]),
+		);
+		expect(second.nativeToolEnvironment.CFLAGS).toContain(
+			`-ffile-prefix-map=${otherCargoHome}=<cargo>`,
+		);
 	});
 
 	it("keys the Rust archive by relevant environment changes", () => {

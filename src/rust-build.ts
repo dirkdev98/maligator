@@ -1,6 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	realpathSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -80,7 +87,7 @@ export function rustArtifactKey(inputs: RustArtifactKeyInputs): string {
 	return artifactActionKey(RUST_PRODUCER, inputs);
 }
 
-export const RUST_PRODUCER = artifactProducer("rust-library", 7, "cargo-build");
+export const RUST_PRODUCER = artifactProducer("rust-library", 8, "cargo-build");
 const RUST_TARGET_PRODUCER = artifactProducer("rust-target", 1, "cargo-build");
 
 type RustArchiveInputs = Pick<
@@ -222,9 +229,30 @@ export interface RustArtifacts extends Partial<RustBuildPlan> {
 
 type RustLibraryAction = ReturnType<typeof publishArtifactAction>;
 
+/**
+ * The directories whose absolute paths would otherwise reach the archive: rustc
+ * writes panic locations and debug info against them, and the build scripts' C
+ * objects record `__FILE__` strings and their compilation directory. Mapping them
+ * keeps the archive bytes, and the runtime pack identity built from them,
+ * independent of the checkout, the Cargo home and the toolchain install.
+ */
+function sourcePathMaps(context: NativeBuildContext): Array<readonly [string, string]> {
+	const maps: Array<readonly [string, string]> = [
+		[context.runtimeDirectory, "<runtime>"],
+		[cargoCacheDirectory(context.environment), "<cargo>"],
+	];
+	const { rustc } = context.toolchain.tools;
+	// With rust-src installed, rustc reports std's sources under the sysroot instead
+	// of the remapped paths std was compiled with.
+	if (rustc !== undefined)
+		maps.push([path.dirname(path.dirname(realpathSync(rustc.path))), "<rust>"]);
+	return maps;
+}
+
 function cargoNativeToolEnvironment(
 	context: NativeBuildContext,
 	unwindFlags: ReadonlyArray<string>,
+	pathMaps: ReadonlyArray<readonly [string, string]>,
 ): Record<string, string> {
 	const environment: Record<string, string> = {
 		CC: formatToolCommand(context.toolchain.tools.cc),
@@ -247,32 +275,35 @@ function cargoNativeToolEnvironment(
 		environment.CC_KNOWN_WRAPPER_CUSTOM = path.basename(context.toolchain.tools.cc.path);
 		environment.CRATE_CC_NO_DEFAULTS = "1";
 	}
-	if (cross || unwindFlags.length > 0) {
-		const releaseFlags = cross
-			? [
-					`-O${context.environment.CARGO_PROFILE_RELEASE_OPT_LEVEL ?? "3"}`,
-					"-DNDEBUG",
-					"-ffunction-sections",
-					"-fdata-sections",
-				]
-			: [];
-		const flags = [...releaseFlags, ...unwindFlags];
-		// Zig otherwise emits calls into UBSan from ordinary C and C++ builds.
-		const zigFlags = cross ? ["-fno-sanitize=undefined"] : [];
-		environment.CFLAGS = [...flags, context.environment.CFLAGS, ...zigFlags]
-			.filter((value) => value !== undefined && value !== "")
-			.join(" ");
-		// The bundled Ada parser reports errors through its C API. The URLPattern
-		// provider uses the same exception-free ECMAScript engine as RegExp.
-		environment.CXXFLAGS = [
-			...flags,
-			"-fno-exceptions",
-			context.environment.CXXFLAGS,
-			...zigFlags,
-		]
-			.filter((value) => value !== undefined && value !== "")
-			.join(" ");
-	}
+	const releaseFlags = cross
+		? [
+				`-O${context.environment.CARGO_PROFILE_RELEASE_OPT_LEVEL ?? "3"}`,
+				"-DNDEBUG",
+				"-ffunction-sections",
+				"-fdata-sections",
+			]
+		: [];
+	// cc-rs splits these variables on whitespace, so a directory containing a space
+	// stays unmapped rather than breaking every C compile.
+	const prefixMaps = pathMaps
+		.filter(([from]) => !/\s/.test(from))
+		.map(([from, to]) => `-ffile-prefix-map=${from}=${to}`);
+	const flags = [...prefixMaps, ...releaseFlags, ...unwindFlags];
+	// Zig otherwise emits calls into UBSan from ordinary C and C++ builds.
+	const zigFlags = cross ? ["-fno-sanitize=undefined"] : [];
+	environment.CFLAGS = [...flags, context.environment.CFLAGS, ...zigFlags]
+		.filter((value) => value !== undefined && value !== "")
+		.join(" ");
+	// The bundled Ada parser reports errors through its C API. The URLPattern
+	// provider uses the same exception-free ECMAScript engine as RegExp.
+	environment.CXXFLAGS = [
+		...flags,
+		"-fno-exceptions",
+		context.environment.CXXFLAGS,
+		...zigFlags,
+	]
+		.filter((value) => value !== undefined && value !== "")
+		.join(" ");
 	return environment;
 }
 
@@ -320,29 +351,41 @@ export function resolveRustArtifacts(context: NativeBuildContext): RustBuildPlan
 		context.toolchain.platform ?? process.platform,
 		context.environment,
 	);
-	const nativeToolEnvironment = cargoNativeToolEnvironment(context, unwindFlags);
-	if (unwindFlags.length > 0) {
-		const flag = "-Cforce-unwind-tables=no";
-		const { CARGO_ENCODED_RUSTFLAGS, RUSTFLAGS } = context.environment;
-		if (CARGO_ENCODED_RUSTFLAGS !== undefined) {
-			nativeToolEnvironment.CARGO_ENCODED_RUSTFLAGS = CARGO_ENCODED_RUSTFLAGS
-				? `${CARGO_ENCODED_RUSTFLAGS}\x1f${flag}`
-				: flag;
-		} else if (RUSTFLAGS !== undefined) {
-			nativeToolEnvironment.RUSTFLAGS = RUSTFLAGS ? `${RUSTFLAGS} ${flag}` : flag;
-		} else {
-			cargoArguments.push(
-				"--config",
-				`target.${context.toolchain.rustTarget}.rustflags=["${flag}"]`,
-			);
-		}
+	const pathMaps = sourcePathMaps(context);
+	const nativeToolEnvironment = cargoNativeToolEnvironment(
+		context,
+		unwindFlags,
+		pathMaps,
+	);
+	const rustFlags = [
+		...(unwindFlags.length > 0 ? ["-Cforce-unwind-tables=no"] : []),
+		...pathMaps.map(([from, to]) => `--remap-path-prefix=${from}=${to}`),
+	];
+	const { CARGO_ENCODED_RUSTFLAGS, RUSTFLAGS } = context.environment;
+	const configured = CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? RUSTFLAGS?.split(/\s+/);
+	if (configured !== undefined) {
+		// Cargo splits RUSTFLAGS on whitespace, which would break a mapped directory
+		// containing a space. The encoded form takes precedence over it.
+		nativeToolEnvironment.CARGO_ENCODED_RUSTFLAGS = [
+			...configured.filter((flag) => flag !== ""),
+			...rustFlags,
+		].join("\x1f");
+	} else {
+		cargoArguments.push(
+			"--config",
+			`target.${context.toolchain.rustTarget}.rustflags=${JSON.stringify(rustFlags)}`,
+		);
 	}
+	// The maps take the mapped directories out of the archive bytes, so the key leaves
+	// them out too, and checkouts with the same sources keep sharing one build.
+	const withoutMappedDirectories = (value: string) =>
+		pathMaps.reduce((text, [from, to]) => text.replaceAll(`${from}=${to}`, to), value);
 	const inputs: RustArtifactKeyInputs = {
-		cargoArguments,
+		cargoArguments: cargoArguments.map(withoutMappedDirectories),
 		environmentFingerprint: context.environmentFingerprint,
-		nativeToolEnvironment: Object.entries(nativeToolEnvironment).sort(([a], [b]) =>
-			a < b ? -1 : a > b ? 1 : 0,
-		),
+		nativeToolEnvironment: Object.entries(nativeToolEnvironment)
+			.map(([name, value]): [string, string] => [name, withoutMappedDirectories(value)])
+			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
 		sourceDigest: cachedRustSourceDigest(rustDirectory, context.cacheDirectory),
 		toolchainFingerprint: context.toolchain.fingerprint,
 		rustTarget: context.toolchain.rustTarget,
@@ -570,9 +613,11 @@ function separateNativeComponents(
 	copyFileSync(plan.library, trimmed);
 	if (libraries.length === 0) return trimmed;
 	const ar = context.toolchain.tools.ar;
+	// Apple's ar otherwise dates the symbol table it rewrites and records the user and
+	// group, so every cold build would publish different archive bytes.
 	const runAr = (args: Array<string>): Buffer =>
 		execFileSync(ar.path, toolArguments(ar, args), {
-			env: context.environment,
+			env: { ...context.environment, ZERO_AR_DATE: "1" },
 			maxBuffer: 256 * 1024 * 1024,
 			stdio: ["ignore", "pipe", "pipe"],
 		});

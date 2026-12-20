@@ -61,6 +61,11 @@ function fixtureContext(
 		"int main(void) { return 0; }\n",
 	);
 	const toolsDirectory = path.join(directory, "tools");
+	// The Rust build maps rustc's real install directory out of its archives, so the
+	// tools have to exist even though the runner never executes them.
+	mkdirSync(toolsDirectory, { recursive: true });
+	for (const name of ["cc", "c++", "ar", "rustup", "rustc", "cargo"])
+		writeFileSync(path.join(toolsDirectory, name), "");
 	const tool = (name: string) => ({
 		path: path.join(toolsDirectory, name),
 		version: "1",

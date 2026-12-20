@@ -100,7 +100,16 @@ node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu   # x86-64 Linu
 ```
 
 Each pack lives under `<user-cache>/maligator/v1/poc-runtime-packs/<identity>/`, and
-preparation reuses the pack whose identity matches the sources and toolchain.
+preparation reuses the pack whose identity matches the sources and toolchain. The
+identity covers the digest of each runtime archive, so archives record no member
+dates or owners, and the Rust build maps the checkout, Cargo home and toolchain
+directories out of its panic locations and debug info.
+
+`pack.json` records the size and SHA-256 of every file a link reads from the pack,
+including the glibc stubs. Preparation checks them before it reuses a pack and
+replaces a damaged one. The driver checks them before it reuses a build or links,
+and names a missing or damaged file. It rehashes only files whose device, inode,
+size, modification and change times differ from its last check in the current boot.
 
 The Linux pack compiles like the release runtime archives in
 [`src/prebuilt-runtime.ts`](../src/prebuilt-runtime.ts): Zig's versioned glibc target

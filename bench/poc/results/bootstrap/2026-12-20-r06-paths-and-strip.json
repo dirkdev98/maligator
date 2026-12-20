@@ -1,0 +1,16 @@
+{
+  "absolutePathsPerPackFile": {
+    "method": "strings -a <file> | grep -c '/Users/\\|/private/\\|/var/folders/'",
+    "before": { "pack": "HEAD user-cache pack 5330e68f", "libmal_rust.a": 516, "native.ring.libring_core_0_17_14_.a": 84, "native.ring.libring_core_0_17_14__test.a": 4, "libmal_host.a": 1, "others": 0, "libmal_rust.a breakdown": { "cargoRegistry": 452, "rustupToolchain": 64 } },
+    "after": { "pack": "working tree + rust-reproducible.patch, isolated cache, identity b0a69be7", "everyFile": 0, "libmal_rust.a mapped <cargo>/<rust> paths": 516 },
+    "identityAcrossRoots": "series 2: 8 runs at two checkout roots, one identity 1e28d7c966df (bench/poc/results/bootstrap/2026-12-20T12-57-01Z and 13-01-05Z)"
+  },
+  "linuxStripDebug": {
+    "fixture": "bench/poc/fixtures/two-function/main.js",
+    "withStripDebugBytes": 2014512,
+    "withoutStripDebugBytes": 13519608,
+    "debugSections": { "with": 0, "without": 10 },
+    "allocatedSections": "same names, addresses and sizes",
+    "textAndRodata": "byte-identical (.text 1509509 bytes)"
+  }
+}
