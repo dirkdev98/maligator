@@ -224,18 +224,19 @@ export async function locatePack(
 	if (!supportsPackSanitizer(target, sanitizer))
 		throw new CompilerUnavailableError(`${target} runtime pack with ${sanitizer}`);
 	const perfStats = perfStatsEnabled(environment);
-	const matchesVariant = (manifest: string): boolean => {
+	const variantMismatch = (manifest: string): string | undefined => {
 		const pack = readPackManifest(manifest);
-		return (
-			pack.target === target &&
-			(pack.sanitizer ?? "none") === sanitizer &&
-			(pack.perfStats ?? false) === perfStats
-		);
+		if (pack.target !== target)
+			return `${manifest} is a runtime pack for ${pack.target}, not ${target}`;
+		const packSanitizer = pack.sanitizer ?? "none";
+		if (packSanitizer !== sanitizer)
+			return `${manifest} is a runtime pack with sanitizer ${packSanitizer}, not ${sanitizer}`;
+		const counters = (enabled: boolean) => (enabled ? "enabled" : "disabled");
+		const packPerfStats = pack.perfStats ?? false;
+		if (packPerfStats !== perfStats)
+			return `${manifest} is a runtime pack with performance counters ${counters(packPerfStats)}, not ${counters(perfStats)}`;
+		return undefined;
 	};
-	const mismatch = (manifest: string) =>
-		new ApplicationBuildError(
-			`${manifest} is not a ${target} runtime pack with ${sanitizer} and performance counters ${perfStats ? "enabled" : "disabled"}`,
-		);
 	const override = environment[RUNTIME_PACK_OVERRIDE];
 	if (override) {
 		const manifest = path.resolve(projectRoot, override);
@@ -243,10 +244,11 @@ export async function locatePack(
 			throw new ApplicationBuildError(
 				`no runtime pack at ${manifest}, which ${RUNTIME_PACK_OVERRIDE} names`,
 			);
-		if (matchesVariant(manifest)) return manifest;
+		const rejected = variantMismatch(manifest);
+		if (rejected === undefined) return manifest;
 		// Native setup prewarms one variant for the project. Individual fixtures
 		// can opt into a different compile-time configuration.
-		if (!prepareFixtureVariant) throw mismatch(manifest);
+		if (!prepareFixtureVariant) throw new ApplicationBuildError(rejected);
 	}
 	let manifest: string;
 	try {
@@ -264,6 +266,7 @@ export async function locatePack(
 			`cannot prepare the ${target} runtime pack: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	}
-	if (!matchesVariant(manifest)) throw mismatch(manifest);
+	const rejected = variantMismatch(manifest);
+	if (rejected !== undefined) throw new ApplicationBuildError(rejected);
 	return manifest;
 }

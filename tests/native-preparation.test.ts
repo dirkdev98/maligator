@@ -108,7 +108,7 @@ it("rejects a plain pack override for a sanitized application build", async () =
 				},
 				target,
 			),
-		).rejects.toThrow("runtime pack with asan");
+		).rejects.toThrow("runtime pack with sanitizer none, not asan");
 	} finally {
 		rmSync(projectRoot, { recursive: true, force: true });
 	}
