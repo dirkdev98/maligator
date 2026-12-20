@@ -45,10 +45,13 @@ const CONSTANTS: Record<string, string> = {
 	"y.js": "export const Y = 10\n",
 };
 
-/** The same graph with two failing initializers in different modules. */
+/**
+ * The same graph with a link error in each of two modules. A read before
+ * initialization would not do: it throws only when the module runs.
+ */
 const FAILING: Record<string, string> = {
 	...CONSTANTS,
-	"x.js": "export const X = W + 3\nexport const W = 2\n",
+	"x.js": 'import { P } from "./y.js"\nexport const X = 3\n',
 	"y.js": 'import { Q } from "./x.js"\nexport const Y = Q\n',
 };
 
