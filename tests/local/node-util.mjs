@@ -5,16 +5,6 @@ import util, {
 	inherits,
 	inspect,
 	isArray,
-	isBoolean,
-	isBuffer,
-	isFunction,
-	isNull,
-	isNullOrUndefined,
-	isNumber,
-	isObject,
-	isString,
-	isSymbol,
-	isUndefined,
 	parseArgs,
 	promisify,
 } from "node:util";
@@ -55,26 +45,8 @@ check(
 );
 check(inspect([1, "two"]) === "[ 1, 'two' ]", "array inspection");
 check(inspect("quoted") === "'quoted'" && inspect({}) === "{}", "scalar inspection");
-const legacyCases = [
-	["isArray", isArray, [], true],
-	["isBoolean", isBoolean, false, true],
-	["isBuffer", isBuffer, Buffer.from("x"), true],
-	["isFunction", isFunction, () => 1, true],
-	["isNull", isNull, null, true],
-	["isNullOrUndefined", isNullOrUndefined, undefined, true],
-	["isNumber", isNumber, 1.5, true],
-	["isObject", isObject, {}, true],
-	["isString", isString, "node", true],
-	["isSymbol", isSymbol, Symbol("node"), true],
-	["isUndefined", isUndefined, undefined, true],
-];
-for (const [name, predicate, value, expected] of legacyCases) {
-	check(predicate(value) === expected, `${name} positive`);
-	check(predicate.name === name && predicate.length === 1, `${name} metadata`);
-	check(util[name] === predicate, `${name} default/named identity`);
-}
-check(!isBuffer(new Uint8Array(1)), "isBuffer rejects plain Uint8Array");
-check(!isObject(null) && !isObject(() => 1), "isObject follows legacy Node semantics");
+check(isArray([]) && !isArray({ length: 0 }), "isArray");
+check(util.isArray === isArray, "isArray default/named identity");
 
 const collectionBrands = ["isMap", "isSet", "isWeakMap", "isWeakSet"];
 const collections = [new Map(), new Set(), new WeakMap(), new WeakSet()];

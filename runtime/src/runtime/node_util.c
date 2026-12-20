@@ -316,65 +316,16 @@ static MalValue util_types_is_promise(
         argc > 0 && mal_value_is_promise_object(args[0]));
 }
 
-typedef enum MalUtilLegacyPredicate {
-    UTIL_IS_ARRAY,
-    UTIL_IS_BOOLEAN,
-    UTIL_IS_BUFFER,
-    UTIL_IS_FUNCTION,
-    UTIL_IS_NULL,
-    UTIL_IS_NULL_OR_UNDEFINED,
-    UTIL_IS_NUMBER,
-    UTIL_IS_OBJECT,
-    UTIL_IS_STRING,
-    UTIL_IS_SYMBOL,
-    UTIL_IS_UNDEFINED,
-} MalUtilLegacyPredicate;
-
-static MalValue util_legacy_predicate(
-    MalVm *vm, const MalValue *args, i32 argc, MalUtilLegacyPredicate kind) {
+// Node 23 removed the other legacy `util.is*` predicates; `isArray` remains, deprecated.
+static MalValue util_is_array(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target,
+    MalValue callee) {
     (void) vm;
-    MalValue value = argc > 0 ? args[0] : mal_value_new_undefined();
-    bool result = false;
-    switch (kind) {
-        case UTIL_IS_ARRAY: result = mal_value_is_array_object(value); break;
-        case UTIL_IS_BOOLEAN: result = mal_value_is_boolean(value); break;
-        case UTIL_IS_BUFFER:
-            result = mal_value_is_typed_array_object(value)
-                && mal_value_to_typed_array_object(value)->is_buffer;
-            break;
-        case UTIL_IS_FUNCTION: result = mal_value_is_callable(value); break;
-        case UTIL_IS_NULL: result = mal_value_is_null(value); break;
-        case UTIL_IS_NULL_OR_UNDEFINED: result = mal_value_is_nil(value); break;
-        case UTIL_IS_NUMBER: result = mal_ops_is_number(value); break;
-        case UTIL_IS_OBJECT:
-            result = mal_value_is_object(value) && !mal_value_is_callable(value);
-            break;
-        case UTIL_IS_STRING: result = mal_value_is_string(value); break;
-        case UTIL_IS_SYMBOL: result = mal_value_is_symbol(value); break;
-        case UTIL_IS_UNDEFINED: result = mal_value_is_undefined(value); break;
-    }
-    return mal_value_new_boolean(result);
+    (void) receiver;
+    (void) new_target;
+    (void) callee;
+    return mal_value_new_boolean(argc > 0 && mal_value_is_array_object(args[0]));
 }
-
-#define UTIL_LEGACY_PREDICATE(name, kind) \
-    static MalValue util_##name( \
-        MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, \
-        MalValue new_target, MalValue callee) { \
-        (void) receiver; (void) new_target; (void) callee; \
-        return util_legacy_predicate(vm, args, argc, kind); \
-    }
-
-UTIL_LEGACY_PREDICATE(is_array, UTIL_IS_ARRAY)
-UTIL_LEGACY_PREDICATE(is_boolean, UTIL_IS_BOOLEAN)
-UTIL_LEGACY_PREDICATE(is_buffer, UTIL_IS_BUFFER)
-UTIL_LEGACY_PREDICATE(is_function, UTIL_IS_FUNCTION)
-UTIL_LEGACY_PREDICATE(is_null, UTIL_IS_NULL)
-UTIL_LEGACY_PREDICATE(is_null_or_undefined, UTIL_IS_NULL_OR_UNDEFINED)
-UTIL_LEGACY_PREDICATE(is_number, UTIL_IS_NUMBER)
-UTIL_LEGACY_PREDICATE(is_object, UTIL_IS_OBJECT)
-UTIL_LEGACY_PREDICATE(is_string, UTIL_IS_STRING)
-UTIL_LEGACY_PREDICATE(is_symbol, UTIL_IS_SYMBOL)
-UTIL_LEGACY_PREDICATE(is_undefined, UTIL_IS_UNDEFINED)
 
 typedef bool (*MalUtilTypePredicate)(MalValue value);
 
@@ -2771,16 +2722,6 @@ static void util_install_abort_controller(
     X(util_inherits, "inherits", util_install_export, 2, util_inherits) \
     X(mal_node_util_inspect, "inspect", util_install_export, 2, mal_node_util_inspect) \
     X(util_is_array, "isArray", util_install_export, 1, util_is_array) \
-    X(util_is_boolean, "isBoolean", util_install_export, 1, util_is_boolean) \
-    X(util_is_buffer, "isBuffer", util_install_export, 1, util_is_buffer) \
-    X(util_is_function, "isFunction", util_install_export, 1, util_is_function) \
-    X(util_is_null, "isNull", util_install_export, 1, util_is_null) \
-    X(util_is_null_or_undefined, "isNullOrUndefined", util_install_export, 1, util_is_null_or_undefined) \
-    X(util_is_number, "isNumber", util_install_export, 1, util_is_number) \
-    X(util_is_object, "isObject", util_install_export, 1, util_is_object) \
-    X(util_is_string, "isString", util_install_export, 1, util_is_string) \
-    X(util_is_symbol, "isSymbol", util_install_export, 1, util_is_symbol) \
-    X(util_is_undefined, "isUndefined", util_install_export, 1, util_is_undefined) \
     X(util_parse_args, "parseArgs", util_install_export, 0, util_parse_args) \
     X(util_parse_env, "parseEnv", util_install_export, 1, util_parse_env) \
     X(util_promisify, "promisify", util_install_export, 1, util_promisify) \
