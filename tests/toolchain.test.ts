@@ -1920,7 +1920,7 @@ printf '!<arch>\\n' > "$2"
 		expect(readFileSync(rebuilt.library, "utf-8")).toBe("!<arch>\n");
 	});
 
-	it("runs Cargo beside a cold runtime compile on half of the build jobs", () => {
+	it("keeps Cargo beside a cold runtime compile within the build jobs, then hands it the compile's jobs", () => {
 		const fake = createFakeToolchain();
 		const runtimeDirectory = createMinimalRuntime(fake);
 		const toolchain = inspectToolchain({
@@ -1930,26 +1930,59 @@ printf '!<arch>\\n' > "$2"
 			needsCxx: false,
 			platform: "linux",
 		}).toolchain!;
-		// Cargo and the first object compile each wait for the other to have started,
-		// so either one fails unless both run at the same time.
-		const rendezvous = (started: string, other: string) =>
-			`: > '${path.join(fake.root, started)}'
-i=0
-while [ ! -e '${path.join(fake.root, other)}' ]; do
+		const cargoStarted = path.join(fake.root, "cargo-started");
+		const cargoJobs = path.join(fake.root, "cargo-jobs.json");
+		const jobProbe = path.join(fake.root, "job-probe.mjs");
+		// Cargo runs one job of its own and one more per token it takes from the
+		// jobserver. The probe takes every token before the first object compile may
+		// start, then waits for the tokens the compile hands over when it ends.
+		writeFileSync(
+			jobProbe,
+			`import { closeSync, constants, openSync, readSync, writeFileSync, writeSync } from "node:fs";
+const [started, report] = process.argv.slice(2);
+const fifo = /--jobserver-auth=fifo:(\\S+)/.exec(process.env.CARGO_MAKEFLAGS)[1];
+const pipe = openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
+const take = () => {
+	try {
+		return readSync(pipe, Buffer.alloc(64));
+	} catch (error) {
+		if (error.code === "EAGAIN") return 0;
+		throw error;
+	}
+};
+const beside = take();
+writeFileSync(started, "");
+let handed = 0;
+for (let tries = 0; handed === 0 && tries < 1000; tries++) {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+	handed = take();
+}
+writeSync(pipe, Buffer.alloc(beside + handed, "+"));
+closeSync(pipe);
+writeFileSync(report, JSON.stringify({ beside: 1 + beside, after: 1 + beside + handed }));
+`,
+		);
+		for (const [tool, pattern, command] of [
+			[
+				"cargo",
+				'"build "*',
+				`'${process.execPath}' '${jobProbe}' '${cargoStarted}' '${cargoJobs}' || exit 1`,
+			],
+			[
+				"fake-cc",
+				'*" -c "*',
+				`i=0
+while [ ! -e '${cargoStarted}' ]; do
 	i=$((i + 1)); [ "$i" -gt 1000 ] && exit 1; /bin/sleep 0.01
-done
-`;
-		for (const [tool, pattern, started, other] of [
-			["cargo", '"build "*', "cargo", "compile"],
-			["fake-cc", '*" -c "*', "compile", "cargo"],
+done`,
+			],
 		] as const) {
 			const real = path.join(fake.bin, `${tool}-real`);
 			renameSync(path.join(fake.bin, tool), real);
 			executable(
 				path.join(fake.bin, tool),
 				`case "$* " in *--message-format*) ;; ${pattern})
-printf '%s-jobs %s\\n' '${tool}' "$CARGO_BUILD_JOBS" >> '${fake.logPath}'
-${rendezvous(started, other)};;
+${command};;
 esac
 exec '${real}' "$@"
 `,
@@ -1966,7 +1999,12 @@ exec '${real}' "$@"
 		const artifacts = ensureNativeArtifacts(context);
 
 		expect(existsSync(artifacts.rust.library)).toBe(true);
-		expect(readFileSync(fake.logPath, "utf-8")).toContain("cargo-jobs 2\n");
+		const jobs = JSON.parse(readFileSync(cargoJobs, "utf-8")) as {
+			beside: number;
+			after: number;
+		};
+		expect(jobs.beside).toBeLessThan(4);
+		expect(jobs.after).toBe(4);
 	});
 
 	it("publishes concurrent runtime builds as one complete cache entry", async () => {

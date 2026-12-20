@@ -59,8 +59,10 @@ collect them into static archives with `ar`. A prebuilt Rust archive skips Rustu
 and Cargo discovery. A local Rust build uses the toolchain selected by
 `runtime/rust/rust-toolchain.toml` and compiles the Ada URL parser with C++.
 When the C runtime has to compile too, Cargo runs in the background beside it and the
-eval compiler bake. Cargo then takes half of `MAL_BUILD_JOBS`, rounded up and at most
-`CARGO_BUILD_JOBS`, and the C compile the rest.
+eval compiler bake, and both stay within `MAL_BUILD_JOBS`. The C compile takes three
+eighths of the limit, at least one job, and Cargo the rest through a jobserver it
+shares with rustc and the build scripts' C compiles. When the C compile finishes,
+Cargo receives its jobs, up to `CARGO_BUILD_JOBS`.
 
 The C toolchain probe requires the C23 keywords, `#embed` and `__builtin_assume`
 used by the runtime.

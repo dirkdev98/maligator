@@ -1,0 +1,409 @@
+{
+	"manifest": {
+		"schema": 2,
+		"experiment": "bootstrap",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/bootstrap/compare.ts",
+			"--overlay",
+			"src/runtime-build.ts",
+			"--overlay",
+			"bench/poc/pack/prepare.ts",
+			"--overlay",
+			"scripts/bootstrap-check.ts",
+			"--overlay",
+			"src/driver/pack.ts",
+			"--patch",
+			".cache/m1-shared-limit/rust-reproducible.patch",
+			"--noise",
+			"0",
+			"--pairs",
+			"3",
+			"--max-pairs",
+			"3",
+			"--candidate-jobs",
+			"11"
+		],
+		"startedAt": "2026-12-20T12:57:01.734Z",
+		"revision": "09921e79150fa8f45c28ff055401ae9ed58f83f9",
+		"dirty": [
+			" M bench/poc/pack/prepare.ts",
+			" M docs/native-builds.md",
+			" M docs/testing.md",
+			" M scripts/bootstrap-check.ts",
+			" M src/driver/pack.ts",
+			" M src/runtime-build.ts",
+			"?? a.out",
+			"?? bench/poc/bootstrap/",
+			"?? bench/poc/results/bootstrap/",
+			"?? tests/poc/pack-integrity.test.ts"
+		],
+		"dirtyDigest": "9f6f0d76e6c60edfed93b78c57e4739fc2a414b3fcf86445029eee1626eaf1af",
+		"compiler": "838a0a2477ed503960a0f36cb65a445d6265da713d5659d801f2a15b1e5fb236",
+		"toolchain": {
+			"node": "v26.13.0",
+			"v8": "14.6.202.34-node.40",
+			"sdk": {
+				"version": "27.3",
+				"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+			},
+			"linker": {
+				"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+				"version": "@(#)PROGRAM:ld PROJECT:ld-27200"
+			}
+		},
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"osVersion": "27.2.1",
+			"osBuild": "26B131",
+			"model": "Mac15,6",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"efficiencyCores": 6,
+			"memoryBytes": 19327352832,
+			"load": [
+				3.294921875,
+				9.224609375,
+				8.9912109375
+			]
+		},
+		"power": {
+			"context": "ac",
+			"batteryPercent": 100,
+			"batteryState": "charged",
+			"lowPowerMode": false
+		},
+		"extra": {
+			"baseline": "oversubscribed",
+			"candidate": "shared",
+			"buildJobs": "default",
+			"candidateBuildJobs": "11",
+			"overlays": {
+				"src/runtime-build.ts": "8032cff75e8a9d63f89884c71af1ebb1ff4031dd101839276cad9c3363f64eda",
+				"bench/poc/pack/prepare.ts": "4c98846c796205b2ff7588a94c394cf235d2436d8a1432ddfdd64a73a81e3a22",
+				"scripts/bootstrap-check.ts": "70d40068e83663f6541922b27ff82a9ddac7591f4a2a5ca3df6be1cb26089a3e",
+				"src/driver/pack.ts": "74f3e3b4980bfefed871898e52d89173fe1ea0ea048103ef86ff2d8f64807c5c",
+				"patch:.cache/m1-shared-limit/rust-reproducible.patch": "d1cc12d08fdf45a09d906fafcfeeba78c3dcdd9305108eed2d2ecaa0db20153b"
+			},
+			"root": "/private/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-bootstrap-compare-OiASCB"
+		}
+	},
+	"data": {
+		"mode": "pairs",
+		"noise": {
+			"samples": []
+		},
+		"baseline": [
+			{
+				"policy": "oversubscribed",
+				"startedAt": "2026-12-20T12:57:02.325Z",
+				"load": [
+					3.29,
+					9.22,
+					8.99
+				],
+				"wallMs": 40500,
+				"cpuMs": 315030,
+				"peakRssBytes": 1018314752,
+				"runtimeArtifactsMs": 38454,
+				"cEndMs": 31062,
+				"rustEndMs": 38454,
+				"cCompileMs": 26206,
+				"identity": "1e28d7c966df9f4cdb9406639ced4b049690ce0e137609360c8dd527cab4aa17",
+				"inputs": {
+					"libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"libmal_rust.a": "81cc368afe35b55978e5fe2249a3eeca0f8c32c9e1d66e966503209d1e0d7774",
+					"native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"libclang_rt.osx.a": "e825da1d3312380fe344aabc8f688412b498a4b1659d2a9708ad203d29bed466"
+				},
+				"files": {
+					"objects/pack_main.o": "402ad9e39969c56715a3af589a32df398dd5d94a262c4fbb05b475c73472bee9",
+					"lib/libmal_poc_image.a": "4534d4e3e3fce62e4d7ea3bd194cde0e8622b916ff6d0fe2bb3a6476d3615348",
+					"lib/libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"lib/libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"lib/libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"lib/libmal_rust.a": "4b1d4f0206254ab0048d8f218bfd6e76f64ab9aec6432e3a86308673f47f4e1d",
+					"lib/native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"lib/native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"lib/native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"lib/libclang_rt.osx.a": "f704cfbcb8226735a9c498c1afd7550197a643fc27904dfba150b7bee4fe3b24"
+				}
+			},
+			{
+				"policy": "oversubscribed",
+				"startedAt": "2026-12-20T12:59:05.546Z",
+				"load": [
+					13.35,
+					11.6,
+					10
+				],
+				"wallMs": 38315,
+				"cpuMs": 310990,
+				"peakRssBytes": 1029750784,
+				"runtimeArtifactsMs": 36371,
+				"cEndMs": 28813,
+				"rustEndMs": 36371,
+				"cCompileMs": 24004,
+				"identity": "1e28d7c966df9f4cdb9406639ced4b049690ce0e137609360c8dd527cab4aa17",
+				"inputs": {
+					"libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"libmal_rust.a": "81cc368afe35b55978e5fe2249a3eeca0f8c32c9e1d66e966503209d1e0d7774",
+					"native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"libclang_rt.osx.a": "e825da1d3312380fe344aabc8f688412b498a4b1659d2a9708ad203d29bed466"
+				},
+				"files": {
+					"objects/pack_main.o": "402ad9e39969c56715a3af589a32df398dd5d94a262c4fbb05b475c73472bee9",
+					"lib/libmal_poc_image.a": "4534d4e3e3fce62e4d7ea3bd194cde0e8622b916ff6d0fe2bb3a6476d3615348",
+					"lib/libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"lib/libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"lib/libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"lib/libmal_rust.a": "4b1d4f0206254ab0048d8f218bfd6e76f64ab9aec6432e3a86308673f47f4e1d",
+					"lib/native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"lib/native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"lib/native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"lib/libclang_rt.osx.a": "f704cfbcb8226735a9c498c1afd7550197a643fc27904dfba150b7bee4fe3b24"
+				}
+			},
+			{
+				"policy": "oversubscribed",
+				"startedAt": "2026-12-20T12:59:44.994Z",
+				"load": [
+					13.16,
+					11.93,
+					10.2
+				],
+				"wallMs": 38622,
+				"cpuMs": 308940,
+				"peakRssBytes": 1008304128,
+				"runtimeArtifactsMs": 36650,
+				"cEndMs": 29561,
+				"rustEndMs": 36650,
+				"cCompileMs": 24577,
+				"identity": "1e28d7c966df9f4cdb9406639ced4b049690ce0e137609360c8dd527cab4aa17",
+				"inputs": {
+					"libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"libmal_rust.a": "81cc368afe35b55978e5fe2249a3eeca0f8c32c9e1d66e966503209d1e0d7774",
+					"native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"libclang_rt.osx.a": "e825da1d3312380fe344aabc8f688412b498a4b1659d2a9708ad203d29bed466"
+				},
+				"files": {
+					"objects/pack_main.o": "402ad9e39969c56715a3af589a32df398dd5d94a262c4fbb05b475c73472bee9",
+					"lib/libmal_poc_image.a": "4534d4e3e3fce62e4d7ea3bd194cde0e8622b916ff6d0fe2bb3a6476d3615348",
+					"lib/libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"lib/libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"lib/libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"lib/libmal_rust.a": "4b1d4f0206254ab0048d8f218bfd6e76f64ab9aec6432e3a86308673f47f4e1d",
+					"lib/native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"lib/native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"lib/native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"lib/libclang_rt.osx.a": "f704cfbcb8226735a9c498c1afd7550197a643fc27904dfba150b7bee4fe3b24"
+				}
+			}
+		],
+		"candidate": [
+			{
+				"policy": "shared",
+				"startedAt": "2026-12-20T12:57:43.940Z",
+				"load": [
+					8.44,
+					9.86,
+					9.24
+				],
+				"wallMs": 39568,
+				"cpuMs": 312920,
+				"peakRssBytes": 1016250368,
+				"runtimeArtifactsMs": 37545,
+				"cEndMs": 27884,
+				"rustEndMs": 37544,
+				"cCompileMs": 23303,
+				"identity": "1e28d7c966df9f4cdb9406639ced4b049690ce0e137609360c8dd527cab4aa17",
+				"inputs": {
+					"libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"libmal_rust.a": "81cc368afe35b55978e5fe2249a3eeca0f8c32c9e1d66e966503209d1e0d7774",
+					"native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"libclang_rt.osx.a": "e825da1d3312380fe344aabc8f688412b498a4b1659d2a9708ad203d29bed466"
+				},
+				"files": {
+					"objects/pack_main.o": "402ad9e39969c56715a3af589a32df398dd5d94a262c4fbb05b475c73472bee9",
+					"lib/libmal_poc_image.a": "4534d4e3e3fce62e4d7ea3bd194cde0e8622b916ff6d0fe2bb3a6476d3615348",
+					"lib/libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"lib/libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"lib/libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"lib/libmal_rust.a": "4b1d4f0206254ab0048d8f218bfd6e76f64ab9aec6432e3a86308673f47f4e1d",
+					"lib/native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"lib/native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"lib/native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"lib/libclang_rt.osx.a": "f704cfbcb8226735a9c498c1afd7550197a643fc27904dfba150b7bee4fe3b24"
+				}
+			},
+			{
+				"policy": "shared",
+				"startedAt": "2026-12-20T12:58:24.647Z",
+				"load": [
+					12.47,
+					11.03,
+					9.72
+				],
+				"wallMs": 39768,
+				"cpuMs": 314090,
+				"peakRssBytes": 1012400128,
+				"runtimeArtifactsMs": 37807,
+				"cEndMs": 28165,
+				"rustEndMs": 37807,
+				"cCompileMs": 23459,
+				"identity": "1e28d7c966df9f4cdb9406639ced4b049690ce0e137609360c8dd527cab4aa17",
+				"inputs": {
+					"libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"libmal_rust.a": "81cc368afe35b55978e5fe2249a3eeca0f8c32c9e1d66e966503209d1e0d7774",
+					"native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"libclang_rt.osx.a": "e825da1d3312380fe344aabc8f688412b498a4b1659d2a9708ad203d29bed466"
+				},
+				"files": {
+					"objects/pack_main.o": "402ad9e39969c56715a3af589a32df398dd5d94a262c4fbb05b475c73472bee9",
+					"lib/libmal_poc_image.a": "4534d4e3e3fce62e4d7ea3bd194cde0e8622b916ff6d0fe2bb3a6476d3615348",
+					"lib/libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"lib/libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"lib/libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"lib/libmal_rust.a": "4b1d4f0206254ab0048d8f218bfd6e76f64ab9aec6432e3a86308673f47f4e1d",
+					"lib/native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"lib/native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"lib/native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"lib/libclang_rt.osx.a": "f704cfbcb8226735a9c498c1afd7550197a643fc27904dfba150b7bee4fe3b24"
+				}
+			},
+			{
+				"policy": "shared",
+				"startedAt": "2026-12-20T13:00:24.740Z",
+				"load": [
+					21.32,
+					14.33,
+					11.15
+				],
+				"wallMs": 38611,
+				"cpuMs": 313170,
+				"peakRssBytes": 1025671168,
+				"runtimeArtifactsMs": 36725,
+				"cEndMs": 26762,
+				"rustEndMs": 36724,
+				"cCompileMs": 22228,
+				"identity": "1e28d7c966df9f4cdb9406639ced4b049690ce0e137609360c8dd527cab4aa17",
+				"inputs": {
+					"libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"libmal_rust.a": "81cc368afe35b55978e5fe2249a3eeca0f8c32c9e1d66e966503209d1e0d7774",
+					"native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"libclang_rt.osx.a": "e825da1d3312380fe344aabc8f688412b498a4b1659d2a9708ad203d29bed466"
+				},
+				"files": {
+					"objects/pack_main.o": "402ad9e39969c56715a3af589a32df398dd5d94a262c4fbb05b475c73472bee9",
+					"lib/libmal_poc_image.a": "4534d4e3e3fce62e4d7ea3bd194cde0e8622b916ff6d0fe2bb3a6476d3615348",
+					"lib/libmal_runtime.a": "54d2e40b2c7727e308da22dfa6f3f939b365f75108c660cd81e7dd113cb127c9",
+					"lib/libmal_host.a": "ca1e4e91a6dc0b9eb8aeed56a4ce114d62b8b7a685a25d3354a8b4c464e9412e",
+					"lib/libmal_engine.a": "9c0cdea045dd78b558d69100cc1c705aa1b59df565fb3a383f5cf0717ae64772",
+					"lib/libmal_rust.a": "4b1d4f0206254ab0048d8f218bfd6e76f64ab9aec6432e3a86308673f47f4e1d",
+					"lib/native.ring.libring_core_0_17_14_.a": "e22dc8e7e3e7cb87a9175fd1c6106e24a04326a92c71b842c42f5e9b7bcf07d9",
+					"lib/native.ring.libring_core_0_17_14__test.a": "ca418fc3b1f8ce09705ba584f30f1d3c01fe580d5c985c8130b7d1d9616d9cab",
+					"lib/native.ada-url.libada.a": "2265e5af18a6acf4361301d0de7905cd8aa0afe1a7dc777a74e1596f1a7aedb4",
+					"lib/libclang_rt.osx.a": "f704cfbcb8226735a9c498c1afd7550197a643fc27904dfba150b7bee4fe3b24"
+				}
+			}
+		],
+		"summary": {
+			"wallMs": {
+				"baselineMedian": 38622,
+				"candidateMedian": 39568,
+				"pairs": 3,
+				"medianDelta": -11,
+				"low": -932,
+				"high": 1453,
+				"deltaPercent": -0.03,
+				"lowPercent": -2.41,
+				"highPercent": 3.76
+			},
+			"cpuMs": {
+				"baselineMedian": 310990,
+				"candidateMedian": 313170,
+				"pairs": 3,
+				"medianDelta": 3100,
+				"low": -2110,
+				"high": 4230,
+				"deltaPercent": 1,
+				"lowPercent": -0.68,
+				"highPercent": 1.36
+			},
+			"peakRssBytes": {
+				"baselineMedian": 1018314752,
+				"candidateMedian": 1016250368,
+				"pairs": 3,
+				"medianDelta": -2064384,
+				"low": -17350656,
+				"high": 17367040,
+				"deltaPercent": -0.2,
+				"lowPercent": -1.7,
+				"highPercent": 1.71
+			},
+			"runtimeArtifactsMs": {
+				"baselineMedian": 36650,
+				"candidateMedian": 37545,
+				"pairs": 3,
+				"medianDelta": 75,
+				"low": -909,
+				"high": 1436,
+				"deltaPercent": 0.2,
+				"lowPercent": -2.48,
+				"highPercent": 3.92
+			},
+			"cEndMs": {
+				"baselineMedian": 29561,
+				"candidateMedian": 27884,
+				"pairs": 3,
+				"medianDelta": -2799,
+				"low": -3178,
+				"high": -648,
+				"deltaPercent": -9.47,
+				"lowPercent": -10.75,
+				"highPercent": -2.19
+			},
+			"rustEndMs": {
+				"baselineMedian": 36650,
+				"candidateMedian": 37544,
+				"pairs": 3,
+				"medianDelta": 74,
+				"low": -910,
+				"high": 1436,
+				"deltaPercent": 0.2,
+				"lowPercent": -2.48,
+				"highPercent": 3.92
+			}
+		},
+		"identities": [
+			"1e28d7c966df9f4cdb9406639ced4b049690ce0e137609360c8dd527cab4aa17"
+		]
+	}
+}

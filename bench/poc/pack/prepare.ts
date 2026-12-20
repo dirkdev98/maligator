@@ -35,7 +35,7 @@ import {
 	RELEASE_MACOS_VERSION,
 } from "../../../src/prebuilt-runtime.ts";
 import { ensureNativeArtifacts, runtimeHeaderHash } from "../../../src/runtime-build.ts";
-import type { NativeArtifacts } from "../../../src/runtime-build.ts";
+import type { NativeArtifacts, RuntimeJobPolicy } from "../../../src/runtime-build.ts";
 import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../../../src/toolchain-fetch.ts";
 import { requireToolchain, toolArguments } from "../../../src/toolchain.ts";
 import type { Toolchain } from "../../../src/toolchain.ts";
@@ -113,6 +113,8 @@ export interface PreparePackOptions {
 	readonly onBuildPhase?: NativeBuildContextOptions["onBuildPhase"];
 	readonly onCommand?: NativeBuildContextOptions["onCommand"];
 	readonly onCommandResource?: NativeBuildContextOptions["onCommandResource"];
+	/** How a cold runtime build divides its jobs; only the job-policy comparison sets it. */
+	readonly jobPolicy?: RuntimeJobPolicy;
 }
 
 interface PreparedPackOf<Pack> {
@@ -494,7 +496,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		measureCommandResources: options.onCommandResource !== undefined,
 		onCommandResource: options.onCommandResource,
 	});
-	const artifacts = ensureNativeArtifacts(context, false);
+	const artifacts = ensureNativeArtifacts(context, false, options.jobPolicy);
 	phase("runtimeArtifacts");
 
 	const sdk = {
@@ -795,7 +797,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 		measureCommandResources: options.onCommandResource !== undefined,
 		onCommandResource: options.onCommandResource,
 	});
-	const artifacts = ensureNativeArtifacts(context, false);
+	const artifacts = ensureNativeArtifacts(context, false, options.jobPolicy);
 	phase("runtimeArtifacts");
 
 	const release = prebuiltRuntimeTarget(LINUX_PACK_TARGET);

@@ -758,6 +758,16 @@ The command prints the path of its report, `.cache/bootstrap-check/<uuid>/report
 with each command's wall and CPU time and the cold pack's build timeline.
 `imports.jsonl` beside it lists every module resolution with its parent.
 
+`node bench/poc/bootstrap/compare.ts` compares the runtime job policies on the same
+cold pack preparation. It exports `HEAD`, optionally overlaid with working-tree files
+(`--overlay`) or patches (`--patch`), and prepares the pack from empty caches at one
+path, first as identical control pairs and then as alternating pairs of the shared
+job limit and the oversubscribed control. It stops once the wall-time interval
+excludes zero or at `--max-pairs`, and writes the paired medians and bootstrap
+intervals for wall and CPU time, peak RSS and the C and Cargo end times to
+`bench/poc/results/bootstrap/`, with each run's pack identity. `--trace <dir>` runs
+each policy once with Cargo's build analysis and keeps its unit timeline.
+
 ## Supervisor integration
 
 `npm run selfhost:cli` builds and exercises the packaged compiler outside the

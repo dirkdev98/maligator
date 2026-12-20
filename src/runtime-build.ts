@@ -1,13 +1,19 @@
+import { execFileSync } from "node:child_process";
 import {
+	chmodSync,
+	closeSync,
 	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	writeSync,
 } from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -57,7 +63,7 @@ import type { RustArtifacts } from "./rust-build.ts";
 import { clangMajorVersion, toolArguments } from "./toolchain.ts";
 
 const RUNTIME_OBJECT_PRODUCER = artifactProducer("runtime-object", 3, "cc");
-const RUNTIME_ARCHIVE_PRODUCER = artifactProducer("runtime-archive", 6, "ar");
+const RUNTIME_ARCHIVE_PRODUCER = artifactProducer("runtime-archive", 7, "ar");
 
 function runtimeSourceSnapshot(
 	runtimeDirectory: string,
@@ -618,15 +624,20 @@ function buildRuntimeArchives(
 					`${String(index).padStart(4, "0")}-${object.source.name.slice(0, -2)}.o`,
 				);
 				copyFileSync(object.path, destination);
+				// Member headers record the file mode, which the artifact store does not fix.
+				chmodSync(destination, 0o644);
 				return destination;
 			});
 			const archiveName = RUNTIME_ARCHIVES[layer];
 			const archive = path.join(temporaryDirectory, archiveName);
+			// Apple's ar otherwise records each member's date, user and group, so every
+			// cold build would publish different archive bytes and a different pack identity.
+			// LLVM's ar writes zeros by default.
 			runNativeCommand(
 				context,
 				context.toolchain.tools.ar.path,
 				toolArguments(context.toolchain.tools.ar, ["rcs", archive, ...materialized]),
-				{ verbose },
+				{ verbose, env: { ...context.environment, ZERO_AR_DATE: "1" } },
 			);
 			publications.push({ name: archiveName, file: archive });
 			context.onBuildPhase?.({
@@ -651,21 +662,103 @@ function buildRuntimeArchives(
 }
 
 /**
- * The build jobs of a Cargo build and of the runtime C compile running beside it.
- * A cold Cargo build is the longer of the two and keeps every job busy, and its
- * final crate's code generation can use them all once the C compile, bounded by
- * its largest unit, has finished. Cargo's job count is fixed when it starts, so it
- * takes the whole budget, up to its own limit, and the C compile half of it: the
- * two oversubscribe the budget while both run instead of idling C's share later.
+ * How a cold runtime build divides its build jobs between Cargo and the runtime C
+ * compile running beside it. `shared` keeps both within `MAL_BUILD_JOBS`.
+ * `oversubscribed` gives Cargo the whole budget and the C compile half of it on
+ * top; it remains as the control `bench/poc/bootstrap/compare.ts` measures against.
  */
-function overlappedBuildJobs(
+export type RuntimeJobPolicy = "shared" | "oversubscribed";
+
+interface OverlappedBuild {
+	/** Cargo's jobs while the C compile runs, its own process included. */
+	readonly rust: number;
+	readonly c: number;
+	/** Entries that make Cargo, and the rustc and build scripts it starts, draw jobs from the budget. */
+	readonly cargoEnvironment: Readonly<Record<string, string>>;
+	/** Hands the C compile's jobs to Cargo once the compile has ended. */
+	finishC(): void;
+	close(): void;
+}
+
+/**
+ * A jobserver: the pipe of job tokens Make, Cargo, rustc and the `cc` crate share.
+ * Each client process holds one job without a token and takes a token from the pipe
+ * for every further job it runs. A named pipe is the form a process can create
+ * without inheriting descriptors, and Cargo reads it from `CARGO_MAKEFLAGS`.
+ */
+function startJobServer(tokens: number): {
+	readonly environment: Record<string, string>;
+	readonly add: (tokens: number) => void;
+	readonly close: () => void;
+} {
+	const directory = mkdtempSync(path.join(os.tmpdir(), "maligator-jobs-"));
+	let descriptor: number | undefined;
+	const close = () => {
+		if (descriptor !== undefined) closeSync(descriptor);
+		descriptor = undefined;
+		rmSync(directory, { recursive: true, force: true });
+	};
+	try {
+		const fifo = path.join(directory, "jobs");
+		execFileSync("mkfifo", ["-m", "600", fifo]);
+		// Opening both ends keeps the queued tokens while no client has the pipe open.
+		descriptor = openSync(fifo, "r+");
+		const add = (count: number) => {
+			if (count > 0 && descriptor !== undefined)
+				writeSync(descriptor, Buffer.alloc(count, "+"));
+		};
+		add(tokens);
+		return {
+			environment: { CARGO_MAKEFLAGS: `-j${tokens + 1} --jobserver-auth=fifo:${fifo}` },
+			add,
+			close,
+		};
+	} catch (error) {
+		close();
+		throw error;
+	}
+}
+
+/**
+ * The build jobs of a Cargo build and of the runtime C compile running beside it.
+ * A cold Cargo build is the longer of the two, and its final crate's code generation
+ * can use every job once the C compile, bounded by its largest unit, has ended.
+ * Cargo's job count is fixed when it starts and it ignores `CARGO_BUILD_JOBS` once it
+ * has a jobserver, so under `shared` the pipe holds Cargo's jobs beyond its own
+ * process, and the C compile's share joins it when the compile ends. The C batch's
+ * lanes are fixed too, so a Cargo build that ends first leaves its jobs idle.
+ */
+function overlappedBuild(
 	environment: NodeJS.ProcessEnv,
-): { rust: number; c: number } | undefined {
+	policy: RuntimeJobPolicy,
+): OverlappedBuild | undefined {
 	const jobs = nativeBuildJobs(environment);
 	if (jobs < 2) return undefined;
+	const cargoJobs = Math.min(jobs, cargoBuildJobs(environment));
+	if (policy === "oversubscribed")
+		return {
+			rust: cargoJobs,
+			c: Math.floor(jobs / 2),
+			cargoEnvironment: {},
+			finishC() {},
+			close() {},
+		};
+	// Cargo's dependency chain is the critical path. At eight jobs, three of them
+	// still end the C compile about ten seconds before Cargo, while two would make
+	// it the longer branch.
+	const c = Math.max(1, Math.floor((jobs * 3) / 8));
+	const rust = Math.min(cargoJobs, jobs - c);
+	const server = startJobServer(rust - 1);
+	let returned = false;
 	return {
-		rust: Math.min(jobs, cargoBuildJobs(environment)),
-		c: Math.floor(jobs / 2),
+		rust,
+		c,
+		cargoEnvironment: server.environment,
+		finishC() {
+			if (!returned) server.add(cargoJobs - rust);
+			returned = true;
+		},
+		close: server.close,
 	};
 }
 
@@ -705,11 +798,12 @@ function publishRuntimeArchives(
 /**
  * Ensure the C and Rust runtime artifacts selected by one resolved context. A cold
  * runtime starts Cargo in the background first, so that it runs beside the runtime
- * C compile.
+ * C compile within one job budget.
  */
 export function ensureNativeArtifacts(
 	context: NativeBuildContext,
 	verbose = false,
+	jobPolicy: RuntimeJobPolicy = "shared",
 ): NativeArtifacts {
 	const startedAt = performance.now();
 	const layout = runtimeLayout(context);
@@ -745,50 +839,70 @@ export function ensureNativeArtifacts(
 		hit: cacheHit,
 		path: cached?.outputs[0]?.path ?? layout.cacheKey,
 	});
-	const split = cacheHit ? undefined : overlappedBuildJobs(context.environment);
-	const rustBuild =
-		split === undefined
-			? undefined
-			: startRustArtifacts(context, verbose, bundle, split.rust);
-	let c: RuntimeArchives;
+	const split = cacheHit ? undefined : overlappedBuild(context.environment, jobPolicy);
 	try {
-		c =
-			cached === undefined
-				? publishRuntimeArchives(
-						context,
-						layout,
+		const rustBuild =
+			split === undefined
+				? undefined
+				: startRustArtifacts(
+						{
+							...context,
+							environment: { ...context.environment, ...split.cargoEnvironment },
+						},
 						verbose,
-						rustBuild?.running() === true ? split?.c : undefined,
-					)
-				: archivesFromAction(cached);
-		if (prebuilt !== undefined) {
+						bundle,
+						split.rust,
+					);
+		let c: RuntimeArchives;
+		try {
+			try {
+				c =
+					cached === undefined
+						? publishRuntimeArchives(
+								context,
+								layout,
+								verbose,
+								rustBuild?.running() === true ? split?.c : undefined,
+							)
+						: archivesFromAction(cached);
+			} finally {
+				split?.finishC();
+			}
+			if (prebuilt !== undefined) {
+				context.onBuildPhase?.({
+					phase: "runtime prebuilt",
+					durationMs: performance.now() - startedAt,
+					cache: "hit",
+					path: c.runtime,
+				});
+			}
 			context.onBuildPhase?.({
-				phase: "runtime prebuilt",
+				phase: "runtime",
 				durationMs: performance.now() - startedAt,
-				cache: "hit",
+				cache: cacheHit ? "hit" : "miss",
 				path: c.runtime,
 			});
+		} catch (error) {
+			try {
+				rustBuild?.finish();
+			} catch {
+				// Cargo holds the Rust locks until it ends, so the failed build waits for it.
+				// A Cargo failure repeats on the next build; this error stopped this one.
+			}
+			throw error;
 		}
-		context.onBuildPhase?.({
-			phase: "runtime",
-			durationMs: performance.now() - startedAt,
-			cache: cacheHit ? "hit" : "miss",
-			path: c.runtime,
-		});
-	} catch (error) {
-		try {
-			rustBuild?.finish();
-		} catch {
-			// Cargo holds the Rust locks until it ends, so the failed build waits for it.
-			// A Cargo failure repeats on the next build; this error stopped this one.
-		}
-		throw error;
+		const rust = rustBuild?.finish() ?? ensureRustArtifacts(context, verbose, bundle);
+		return {
+			c,
+			rust,
+			linkArgs: [
+				...c.linkArgs,
+				...rust.linkArgs,
+				...profileLinkArguments(layout.profile),
+			],
+			profile: layout.profile,
+		};
+	} finally {
+		split?.close();
 	}
-	const rust = rustBuild?.finish() ?? ensureRustArtifacts(context, verbose, bundle);
-	return {
-		c,
-		rust,
-		linkArgs: [...c.linkArgs, ...rust.linkArgs, ...profileLinkArguments(layout.profile)],
-		profile: layout.profile,
-	};
 }

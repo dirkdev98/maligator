@@ -19,13 +19,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { PreparedPack } from "../bench/poc/pack/prepare.ts";
+import type { RuntimeJobPolicy } from "../src/runtime-build.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const seedNodeVersion = "26.13.0";
 const removalCommit = "dcca4924251b8ecb183ee196871de6480fab8e4d";
 const budgetMs = 35_000;
 
-interface CommandResult {
+export interface CommandResult {
 	status: number | null;
 	stdout: string;
 	stderr: string;
@@ -35,7 +36,7 @@ interface CommandResult {
 	peakRssBytes: number;
 }
 
-interface PackReport {
+export interface PackReport {
 	prepared: PreparedPack;
 	/** Each runtime build phase with the time it ended, from the start of preparation. */
 	buildPhases: Array<{
@@ -54,7 +55,7 @@ function git(args: ReadonlyArray<string>): string {
 	return execFileSync("/usr/bin/git", args, { cwd: root, encoding: "utf8" }).trimEnd();
 }
 
-function extractTree(tree: string, directory: string, archive: string): void {
+export function extractTree(tree: string, directory: string, archive: string): void {
 	mkdirSync(directory, { recursive: true });
 	execFileSync("/usr/bin/git", ["archive", "--output", archive, tree], { cwd: root });
 	execFileSync("/usr/bin/tar", ["-xf", archive, "-C", directory], {
@@ -62,15 +63,26 @@ function extractTree(tree: string, directory: string, archive: string): void {
 	});
 }
 
-function provision(exportRoot: string, scratch: string): NodeJS.ProcessEnv {
+/** Links the checkout's installed dependencies into a source export. */
+export function linkDependencies(exportRoot: string): void {
+	symlinkSync(
+		realpathSync(path.join(root, "node_modules")),
+		path.join(exportRoot, "node_modules"),
+		"dir",
+	);
+}
+
+/**
+ * An isolated home, Cargo home, rustup home, tool directory and caches under
+ * `scratch`, with only the export's pinned toolchain and the registry's crate archives.
+ */
+export function provision(exportRoot: string, scratch: string): NodeJS.ProcessEnv {
 	const home = path.join(scratch, "home");
 	const cargo = path.join(scratch, "cargo");
 	const tools = path.join(scratch, "tools");
 	const temporary = path.join(scratch, "tmp");
 	for (const directory of [home, cargo, tools, temporary]) mkdirSync(directory);
 
-	const dependencies = realpathSync(path.join(root, "node_modules"));
-	symlinkSync(dependencies, path.join(exportRoot, "node_modules"), "dir");
 	symlinkSync(process.execPath, path.join(tools, "node"));
 	const npm =
 		process.env.npm_execpath ?? path.join(path.dirname(process.execPath), "npm");
@@ -124,7 +136,8 @@ function provision(exportRoot: string, scratch: string): NodeJS.ProcessEnv {
 	};
 }
 
-function timed(
+/** Runs `tool` in `profile`'s sandbox, with its wall time, CPU time and peak RSS. */
+export function timed(
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 	profile: string,
@@ -155,7 +168,25 @@ function timed(
 	};
 }
 
-function requireSuccess(result: CommandResult, phase: string): void {
+/** A sandbox without network access that writes only below `scratch`. */
+export function sandboxProfile(scratch: string): string {
+	// Apple's strip creates its intermediate in /tmp independently of TMPDIR. The
+	// /usr/bin tool shims cache their lookups in the per-user temporary directory,
+	// replacing the cache through a sibling file. The isolated home misses that
+	// cache, and while it is read-only every compiler call repeats the lookup.
+	const xcrunCache = path.join(
+		realpathSync(
+			execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], {
+				encoding: "utf8",
+			}).trim(),
+		),
+		"xcrun_db",
+	);
+	const xcrunCachePattern = `^${xcrunCache.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(-[A-Za-z0-9]+)?$`;
+	return `(version 1) (allow default) (deny network*) (deny file-write*) (allow file-write* (subpath ${JSON.stringify(scratch)}) (literal "/dev/null") (regex #"^/private/tmp/strip[.]") (regex #"${xcrunCachePattern}"))`;
+}
+
+export function requireSuccess(result: CommandResult, phase: string): void {
 	if (result.status !== 0)
 		throw new Error(
 			`${phase} exited ${result.status}\n${result.stderr || result.stdout}`,
@@ -209,7 +240,7 @@ function snapshot(root: string, files: ReadonlyArray<string>): Record<string, st
 	);
 }
 
-async function prepareSeed(output: string): Promise<void> {
+async function prepareSeed(output: string, jobPolicy?: RuntimeJobPolicy): Promise<void> {
 	const { preparePack } = await import("../bench/poc/pack/prepare.ts");
 	const started = performance.now();
 	const buildPhases: PackReport["buildPhases"] = [];
@@ -218,6 +249,7 @@ async function prepareSeed(output: string): Promise<void> {
 	const cCompile = { wallMs: 0, userCpuMs: 0, systemCpuMs: 0, peakRssBytes: 0 };
 	const prepared = preparePack({
 		store: output,
+		...(jobPolicy === undefined ? {} : { jobPolicy }),
 		onBuildPhase(event) {
 			buildPhases.push({
 				phase: event.phase,
@@ -293,6 +325,7 @@ function bootstrap(): void {
 			flags[0] === "--index" ? git(["write-tree"]) : git(["rev-parse", "HEAD^{tree}"]);
 		Object.assign(report, { revision, tree });
 		extractTree(tree, exportRoot, archive);
+		linkDependencies(exportRoot);
 		const provisionStarted = performance.now();
 		const env = provision(exportRoot, scratch);
 		report.provisionWallMs = performance.now() - provisionStarted;
@@ -302,20 +335,7 @@ function bootstrap(): void {
 			NODE_OPTIONS: `--import=${pathToFileURL(path.join(exportRoot, "scripts/bootstrap-import-audit.ts")).href}`,
 			MAL_BOOTSTRAP_IMPORT_LOG: importLog,
 		});
-		// Apple's strip creates its intermediate in /tmp independently of TMPDIR. The
-		// /usr/bin tool shims cache their lookups in the per-user temporary directory,
-		// replacing the cache through a sibling file. The isolated home misses that
-		// cache, and while it is read-only every compiler call repeats the lookup.
-		const xcrunCache = path.join(
-			realpathSync(
-				execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], {
-					encoding: "utf8",
-				}).trim(),
-			),
-			"xcrun_db",
-		);
-		const xcrunCachePattern = `^${xcrunCache.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(-[A-Za-z0-9]+)?$`;
-		const sandbox = `(version 1) (allow default) (deny network*) (deny file-write*) (allow file-write* (subpath ${JSON.stringify(scratch)}) (literal "/dev/null") (regex #"^/private/tmp/strip[.]") (regex #"${xcrunCachePattern}"))`;
+		const sandbox = sandboxProfile(scratch);
 		const run = (
 			phase: string,
 			tool: string,
@@ -373,11 +393,7 @@ function bootstrap(): void {
 			// records that this pass used committed generated inputs.
 			rmSync(exportRoot, { recursive: true, force: true });
 			extractTree(tree, exportRoot, archive);
-			symlinkSync(
-				realpathSync(path.join(root, "node_modules")),
-				path.join(exportRoot, "node_modules"),
-				"dir",
-			);
+			linkDependencies(exportRoot);
 		}
 		report.runtimeInput = regenerated ? "regenerated" : "committed";
 		check("declarations", () => {
@@ -483,14 +499,15 @@ function bootstrap(): void {
 			cpSync(path.dirname(cold.prepared.packJson), exportedPack, {
 				recursive: true,
 			});
+			const retained = (file: string) =>
+				path.join(
+					exportedPack,
+					path.relative(path.dirname(cold.prepared.packJson), file),
+				);
 			const retainedPack = {
 				...pack,
-				linkInputs: pack.linkInputs.map((file) =>
-					path.join(
-						exportedPack,
-						path.relative(path.dirname(cold.prepared.packJson), file),
-					),
-				),
+				linkInputs: pack.linkInputs.map(retained),
+				files: pack.files.map((file) => ({ ...file, path: retained(file.path) })),
 			};
 			writeFileSync(
 				path.join(exportedPack, "pack.json"),
@@ -612,8 +629,11 @@ function bootstrap(): void {
 }
 
 if (import.meta.main) {
-	const [mode, output] = process.argv.slice(2);
-	if (mode === "--prepare-pack" && output !== undefined) await prepareSeed(output);
+	const [mode, output, jobPolicy] = process.argv.slice(2);
+	if (jobPolicy !== undefined && jobPolicy !== "shared" && jobPolicy !== "oversubscribed")
+		throw new Error(`unknown runtime job policy: ${jobPolicy}`);
+	if (mode === "--prepare-pack" && output !== undefined)
+		await prepareSeed(output, jobPolicy);
 	else if (mode === "--declaration-consumers" && output !== undefined)
 		await writeDeclarationConsumers(output);
 	else bootstrap();
