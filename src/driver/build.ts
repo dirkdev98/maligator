@@ -394,6 +394,7 @@ export async function build(
 	const durable = persist === "full" ? store : undefined;
 	const scheduler = active.scheduler(options);
 	try {
+		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
 		const compiler = trace.stage("identity", compilerIdentity);
 		const pack = trace.stage("pack", () => readPack(options.pack));
 		const target: TargetOptions = { minimumOs: pack.minimumOs, sdk: pack.sdk.version };
@@ -1535,16 +1536,17 @@ class BuildRun {
 			output: this.#c.output,
 			changedInput: () =>
 				trace.stage("recheck-inputs", () => this.#changedInput(observations)),
+			prepare: () => trace.stage("persist-modules", () => this.#persistModules(modules)),
 			commit: (product) =>
-				trace.stage("persist", () => this.#persist(modules, observations, product)),
+				trace.stage("persist", () => this.#persistHead(modules, observations, product)),
 			published: (product) =>
 				trace.stage("record-identities", () => this.#published(modules, product)),
 			...selectFault(PUBLISH_FAULTS, this.#c.options.fault),
 		};
 		const product =
 			(this.#c.options.development
-				? this.#patch(modules, publication)
-				: this.#keep(modules, publication)) ?? this.#link(modules, publication);
+				? await this.#patch(modules, publication)
+				: this.#keep(modules, publication)) ?? (await this.#link(modules, publication));
 		return this.#finish(
 			modules.some((node) => node.compileJob !== undefined || node.changed) ||
 				trace.counters.emissions > 0
@@ -1554,7 +1556,10 @@ class BuildRun {
 		);
 	}
 
-	#link(modules: ReadonlyArray<Node>, publication: Publication): PublishedProduct {
+	async #link(
+		modules: ReadonlyArray<Node>,
+		publication: Publication,
+	): Promise<PublishedProduct> {
 		const { trace, store, options } = this.#c;
 		const inputs = modules.map((node) => store.segmentPath(node.bucket!.archive));
 		for (const input of [...inputs, ...this.#c.pack.linkInputs]) {
@@ -1566,7 +1571,7 @@ class BuildRun {
 			path: "link",
 			...(reserve === undefined ? {} : { reserve }),
 		};
-		const product = linkAndPublish(trace, {
+		const product = await linkAndPublish(trace, {
 			...publication,
 			pack: this.#c.pack,
 			inputs,
@@ -1620,10 +1625,10 @@ class BuildRun {
 	 * code of families it already holds. Returns undefined, with the reason in the
 	 * trace, when the build has to link instead.
 	 */
-	#patch(
+	async #patch(
 		modules: ReadonlyArray<Node>,
 		publication: Publication,
-	): PublishedProduct | undefined {
+	): Promise<PublishedProduct | undefined> {
 		const { trace, session, previous, output } = this.#c;
 		const decline = (reason: string) => {
 			trace.details.patchDeclined = reason;
@@ -1682,7 +1687,7 @@ class BuildRun {
 		if (typeof prepared === "string") return decline(prepared);
 		trace.details.publication = { path: "patch", ...prepared.stats };
 		try {
-			return patchAndPublish(trace, publication, image, prepared);
+			return await patchAndPublish(trace, publication, image, prepared);
 		} catch (error) {
 			if (error instanceof PatchDeclined) return decline(error.message);
 			throw error;
@@ -1966,13 +1971,13 @@ class BuildRun {
 		} else this.#resolve(node);
 	}
 
-	/** Writes the module records and the head of a product about to be published. */
-	#persist(
-		modules: ReadonlyArray<Node>,
-		observations: ReadonlyArray<Observation>,
-		product: CommittedProduct,
-	): void {
-		const { options, compiler, productKey, store, trace } = this.#c;
+	/**
+	 * Writes the records of the modules whose families changed. They hold facts about
+	 * one source revision and none about the product, so they may be written before
+	 * the build knows whether it publishes; only the head must wait for that.
+	 */
+	#persistModules(modules: ReadonlyArray<Node>): void {
+		const { options, compiler } = this.#c;
 		if (options.persistence === "off") return;
 		const records: Array<{ kind: string; key: string; value: unknown }> = [];
 		for (const node of modules) {
@@ -1989,6 +1994,17 @@ class BuildRun {
 			};
 			records.push({ kind: "module", key: moduleKey(compiler, node), value: record });
 		}
+		this.#writeRecords(records);
+	}
+
+	/** Writes the head of a product about to be published. */
+	#persistHead(
+		modules: ReadonlyArray<Node>,
+		observations: ReadonlyArray<Observation>,
+		product: CommittedProduct,
+	): void {
+		const { options, productKey } = this.#c;
+		if (options.persistence === "off") return;
 		const head: ProductHead = {
 			schema: 4,
 			root: this.#rootDirectory,
@@ -2020,13 +2036,18 @@ class BuildRun {
 				placement: options.development ? "development" : "production",
 			},
 		};
-		records.push({ kind: "product", key: productKey, value: head });
 		this.#head = head;
+		this.#writeRecords([{ kind: "product", key: productKey, value: head }]);
+	}
+
+	#writeRecords(records: ReadonlyArray<{ kind: string; key: string; value: unknown }>) {
+		const { options, store, trace } = this.#c;
 		if (options.persistence === "keys") {
 			// Encode exactly what would be written, without writing it.
 			let encoded = 0;
 			for (const record of records) encoded += JSON.stringify(record.value).length;
-			trace.details.encodedRecordBytes = encoded;
+			trace.details.encodedRecordBytes =
+				Number(trace.details.encodedRecordBytes ?? 0) + encoded;
 			return;
 		}
 		for (const record of records) store.putRecord(record.kind, record.key, record.value);
@@ -2085,6 +2106,8 @@ class BuildRun {
 			recordBytesRead: store.counters.recordBytesRead,
 			damagedRecords: store.counters.damagedRecords,
 			recordWrites: store.counters.recordWrites,
+			staleLocalRecords: store.counters.staleLocalRecords,
+			temporariesReclaimed: store.counters.temporariesReclaimed,
 			blobReads: store.counters.blobReads,
 			blobWrites: store.counters.blobWrites,
 			outputBytes:

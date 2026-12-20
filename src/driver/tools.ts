@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as path from "node:path";
 import type { Trace } from "./trace.ts";
 
@@ -37,27 +37,64 @@ export function launch(
 	tool: string,
 	args: ReadonlyArray<string>,
 ): LaunchResult {
+	refuseCompilers(tool);
+	const startMs = trace.now();
+	const result = spawnSync(tool, args, {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	logLaunch(trace, purpose, [tool, ...args], startMs, result.status);
+	if (result.error) throw result.error;
+	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+/** `launch` for a tool the build overlaps with its own work, such as the linker. */
+export function launchAsync(
+	trace: Trace,
+	purpose: string,
+	tool: string,
+	args: ReadonlyArray<string>,
+): Promise<LaunchResult> {
+	refuseCompilers(tool);
+	const startMs = trace.now();
+	return new Promise((resolve, reject) => {
+		const child = spawn(tool, args, { stdio: ["ignore", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+		child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+		child.on("error", reject);
+		child.on("close", (status) => {
+			logLaunch(trace, purpose, [tool, ...args], startMs, status);
+			resolve({ status, stdout, stderr });
+		});
+	});
+}
+
+function refuseCompilers(tool: string): void {
 	const name = path.basename(tool);
 	if (FORBIDDEN_TOOLS.has(name) || /^(clang|gcc)-\d+$/.test(name)) {
 		throw new Error(
 			`refusing to launch ${name}: application builds never compile or assemble`,
 		);
 	}
-	const startMs = trace.now();
-	const result = spawnSync(tool, args, {
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", "pipe"],
-	});
+}
+
+function logLaunch(
+	trace: Trace,
+	purpose: string,
+	argv: Array<string>,
+	startMs: number,
+	status: number | null,
+): void {
 	trace.launches.push({
 		purpose,
-		argv: [tool, ...args],
+		argv,
 		startMs,
 		durationMs: trace.now() - startMs,
-		status: result.status,
+		status,
 	});
 	trace.count("toolLaunches");
-	if (result.error) throw result.error;
-	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
 /** True when the launch log holds only the tools an application build may use. */

@@ -113,7 +113,8 @@ describe.skipIf(!canLink)("R11 disk failure", () => {
 		});
 		expect(error).toContain("ENOSPC");
 		const stored = filesUnder(target.store);
-		expect(stored.filter((file) => file.endsWith(".tmp"))).toEqual([]);
+		const temporaries = path.join(target.store, "tmp");
+		expect(stored.filter((file) => path.dirname(file) === temporaries)).toEqual([]);
 		const damaged = stored
 			.filter((file) => file.endsWith(".json"))
 			.filter((file) => decodeRecord(readFileSync(file)) === undefined);

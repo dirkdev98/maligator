@@ -21,6 +21,9 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
                            auto (default) compiles on the coordinator and starts up to three
                            helpers once queued work outweighs their startup
   --coordinator-compiles   with --workers <n>, the coordinator also runs jobs while it waits
+  --memory <MiB>           memory budget of the build, shared equally by the coordinator
+                           and its helpers; a helper that outgrows its share is lost and
+                           its jobs run again once (default: half of physical memory)
   --persist <mode>         full (default) keeps records; keys computes and encodes them
                            without writing; off links from scratch and keeps nothing
   --placement <mode>       production (build's default) links every change, so the
@@ -34,9 +37,12 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
   testing only:
   --perturb <seed>         shuffle job order and delay completions; output must not change
   --fault <name>           duplicate-late-reply, kill-worker (the first helper exits in its
-                           second job), fail-record-write (the first record write fails
-                           halfway with ENOSPC), stop-before-publish (SIGSTOP once
-                           linked, to race or cancel the build), kill-before-publish or
+                           second job), exhaust-worker-memory (the first helper allocates
+                           in its second job until it reaches its heap limit),
+                           fail-record-write (the first record write fails halfway with
+                           ENOSPC), stop-in-record-write (SIGSTOP halfway through the first
+                           record write), stop-before-publish (SIGSTOP once linked, to
+                           race or cancel the build), kill-before-publish or
                            kill-after-publish
 
 watch keeps workers warm, rebuilds after a change to any observed input, and prints
@@ -49,7 +55,9 @@ every file event from now on; both test recovery) and \`quit\`.`;
 const FAULTS = [
 	"duplicate-late-reply",
 	"kill-worker",
+	"exhaust-worker-memory",
 	"fail-record-write",
+	"stop-in-record-write",
 	"stop-before-publish",
 	"kill-before-publish",
 	"kill-after-publish",
@@ -66,6 +74,7 @@ async function main(): Promise<number> {
 			store: { type: "string" },
 			workers: { type: "string", default: "auto" },
 			"coordinator-compiles": { type: "boolean", default: false },
+			memory: { type: "string" },
 			persist: { type: "string", default: "full" },
 			placement: { type: "string" },
 			trace: { type: "string" },
@@ -83,6 +92,7 @@ async function main(): Promise<number> {
 	const [command, entry, ...extra] = positionals;
 	const pack = values.pack ?? process.env.MALIGATOR_POC_PACK;
 	const workers = values.workers === "auto" ? "auto" : Number(values.workers);
+	const memoryMb = values.memory === undefined ? undefined : Number(values.memory);
 	const persistence = PERSISTENCE.find((mode) => mode === values.persist);
 	const fault = FAULTS.find((name) => name === values.fault);
 	const placement =
@@ -99,6 +109,7 @@ async function main(): Promise<number> {
 		!values.output ||
 		(workers !== "auto" && (!Number.isInteger(workers) || workers < 0)) ||
 		(values["coordinator-compiles"] && workers === "auto") ||
+		(memoryMb !== undefined && (!Number.isInteger(memoryMb) || memoryMb <= 0)) ||
 		persistence === undefined ||
 		placement === undefined ||
 		(values.fault !== undefined && fault === undefined) ||
@@ -116,8 +127,18 @@ async function main(): Promise<number> {
 
 	const loadStartMs = performance.now();
 	const pool = await import("./pool.ts");
+	const budget = memoryMb === undefined ? {} : { memoryMb };
+	const schedule =
+		workers === "auto"
+			? { ...pool.automaticPolicy(), ...budget }
+			: {
+					helpers: workers,
+					coordinatorCompiles: workers === 0 || values["coordinator-compiles"],
+					spawn: "eager" as const,
+					...budget,
+				};
 	// Requested helpers load the compiler while this thread does, instead of after it.
-	if (workers !== "auto") pool.prestartHelpers(workers);
+	if (workers !== "auto") pool.prestartHelpers(schedule);
 	const [{ build, BuildSession }, { Trace }, { formatDiagnostic, isCompileError }] =
 		await Promise.all([
 			import("./build.ts"),
@@ -129,14 +150,7 @@ async function main(): Promise<number> {
 		output: values.output,
 		pack,
 		store: values.store ?? path.join(maligatorCacheDirectory(), "compiler-store"),
-		schedule:
-			workers === "auto"
-				? pool.automaticPolicy()
-				: {
-						helpers: workers,
-						coordinatorCompiles: workers === 0 || values["coordinator-compiles"],
-						spawn: "eager" as const,
-					},
+		schedule,
 		persistence,
 		listFamilies: !values["trace-brief"],
 		...(values["trace-transport"] ? { measureTransport: true } : {}),

@@ -5,12 +5,14 @@ import {
 	lstatSync,
 	mkdirSync,
 	openSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
 	writeSync,
 } from "node:fs";
 import type { BigIntStats } from "node:fs";
+import { uptime } from "node:os";
 import * as path from "node:path";
 
 /**
@@ -21,8 +23,9 @@ import * as path from "node:path";
  * linker input: a flipped digit in a record still parses, and would otherwise be
  * trusted as a fact. A write whose name already exists compares the stored bytes
  * with the new ones and replaces a damaged file, because the name alone proves
- * nothing about bytes on disk. Writes go to a private temporary file first and are
- * then renamed into place, so a reader sees either nothing or the complete bytes.
+ * nothing about bytes on disk. Writes go to a private temporary file under `tmp/`
+ * first and are then renamed into place, so a reader sees either nothing or the
+ * complete bytes; see `reclaimTemporaries` for what a killed writer leaves there.
  *
  * Small payloads are packed into segments, because one file per payload costs more
  * in file-system metadata than the work that produced it: at 4,096 families, writing
@@ -63,6 +66,10 @@ export interface StoreCounters {
 	corrupt: number;
 	/** Records whose bytes did not match their digest or address; each was a miss. */
 	damagedRecords: number;
+	/** Local records made in another boot session; each was a miss. */
+	staleLocalRecords: number;
+	/** Temporaries of dead writers removed by `reclaimTemporaries`. */
+	temporariesReclaimed: number;
 }
 
 /** Where one payload sits inside a segment. */
@@ -146,10 +153,16 @@ export function identityOf(file: string): FileIdentity | undefined {
  * (git's "racy clean" rule). APFS and current Linux file systems stamp writes in
  * nanoseconds.
  *
+ * Writes are not flushed to stable storage, so after a crash or power loss a file
+ * can keep the identity it was recorded with while its bytes are lost: the metadata
+ * reached the disk and the data did not. An identity therefore vouches only within
+ * the boot session that recorded it, which `getLocal` enforces. Within one boot every
+ * reader sees the bytes the writer wrote, flushed or not.
+ *
  * It does not see bytes that change without a write through the file system:
  * silent media corruption, a write to the raw device or a disk image edited offline.
  * Those are found only when the file is hashed again, which happens whenever its
- * identity changed or no identity was recorded.
+ * identity changed, no identity was recorded, or the machine booted since.
  */
 export function unchangedSince(
 	current: FileIdentity | undefined,
@@ -168,21 +181,65 @@ export function unchangedSince(
 	);
 }
 
+let boot: string | null | undefined;
+
+/**
+ * The boot session this process runs in, or undefined where it cannot be read:
+ * Linux's boot id, or on Darwin the kernel's boot time. A clock step can move the
+ * Darwin boot time, which only makes the next build hash what it would have trusted.
+ */
+export function bootSession(): string | undefined {
+	if (boot === undefined) {
+		if (process.platform === "linux") {
+			try {
+				boot = `linux:${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}`;
+			} catch {
+				boot = null;
+			}
+		} else if (process.platform === "darwin") {
+			// libuv computes the uptime as `time(NULL)` less `kern.boottime` in whole
+			// seconds. Reading it between two clock reads in the same second tells which
+			// second it subtracted from; a read across a boundary is repeated.
+			for (;;) {
+				const before = Math.floor(Date.now() / 1000);
+				const seconds = Math.floor(uptime());
+				if (Math.floor(Date.now() / 1000) === before) {
+					boot = `darwin:${before - seconds}`;
+					break;
+				}
+			}
+		} else boot = null;
+	}
+	return boot ?? undefined;
+}
+
 export interface RecordEnvelope<T> {
 	readonly schema: number;
 	readonly kind: string;
 	readonly key: string;
+	/** On local records, the boot session that made the observations; see `unchangedSince`. */
+	readonly boot?: string;
 	readonly value: T;
 }
 
 const RECORD_SCHEMA = 2;
 const DIGEST = /^[0-9a-f]{64}$/;
+const TEMPORARY = /^(\d+)\.[0-9a-f]+$/;
+/**
+ * How old a dead writer's temporary must be before it is removed. The pid in its
+ * name names a process only on the host and in the pid namespace that wrote it, and
+ * a store can be shared beyond those; a live writer holds a temporary only for the
+ * length of one write.
+ */
+const TEMPORARY_GRACE_MS = 10 * 60_000;
 
 /**
- * Test-only: `fail-record-write` makes the store's first record write fail halfway
- * through its bytes with ENOSPC, the way a full disk ends a write.
+ * Test-only faults of the store's first record write, halfway through its bytes:
+ * `fail-record-write` fails it with ENOSPC, the way a full disk ends a write, and
+ * `stop-in-record-write` stops the process with SIGSTOP, so a test can race the
+ * writer or kill it mid-write.
  */
-export const STORE_FAULTS = ["fail-record-write"] as const;
+export const STORE_FAULTS = ["fail-record-write", "stop-in-record-write"] as const;
 export type StoreFault = (typeof STORE_FAULTS)[number];
 
 export class Store {
@@ -206,6 +263,8 @@ export class Store {
 		bytesCompared: 0,
 		corrupt: 0,
 		damagedRecords: 0,
+		staleLocalRecords: 0,
+		temporariesReclaimed: 0,
 	};
 	readonly #directories = new Set<string>();
 	#fault: StoreFault | undefined;
@@ -309,10 +368,17 @@ export class Store {
 	 * Reads what this machine recorded about its own files, such as the identities of
 	 * files whose bytes it verified, with the time it was written, which those
 	 * observations are judged against. Stored like records, but under `local/`:
-	 * records hold only what any machine derives alike from the same inputs.
+	 * records hold only what any machine derives alike from the same inputs. A local
+	 * record made in another boot session, or where none can be told, is a miss;
+	 * see `unchangedSince`.
 	 */
 	getLocal<T>(kind: string, key: string): { value: T; writtenNs: bigint } | undefined {
-		return this.#readRecord<T>("local", kind, key);
+		const local = this.#readRecord<T>("local", kind, key);
+		if (local === undefined) return undefined;
+		const current = bootSession();
+		if (current !== undefined && local.boot === current) return local;
+		this.counters.staleLocalRecords++;
+		return undefined;
 	}
 
 	/** Writes a local record and returns the time it was written, as `getLocal` reports it. */
@@ -324,7 +390,7 @@ export class Store {
 		area: RecordArea,
 		kind: string,
 		key: string,
-	): { value: T; writtenNs: bigint } | undefined {
+	): { value: T; boot: string | undefined; writtenNs: bigint } | undefined {
 		const file = this.#recordPath(area, kind, key);
 		let bytes: Buffer;
 		let identity: FileIdentity;
@@ -350,19 +416,30 @@ export class Store {
 			rmSync(file, { force: true });
 			return undefined;
 		}
-		return { value: envelope.value, writtenNs: BigInt(identity.mtimeNs) };
+		return {
+			value: envelope.value,
+			boot: envelope.boot,
+			writtenNs: BigInt(identity.mtimeNs),
+		};
 	}
 
 	#writeRecord<T>(area: RecordArea, kind: string, key: string, value: T): bigint {
-		const envelope: RecordEnvelope<T> = { schema: RECORD_SCHEMA, kind, key, value };
+		const session = area === "local" ? bootSession() : undefined;
+		const envelope: RecordEnvelope<T> = {
+			schema: RECORD_SCHEMA,
+			kind,
+			key,
+			...(session === undefined ? {} : { boot: session }),
+			value,
+		};
 		const json = JSON.stringify(envelope);
 		const bytes = new TextEncoder().encode(`${sha256(json)}\n${json}`);
-		const failMidway = area === "records" && this.#fault === "fail-record-write";
-		if (failMidway) this.#fault = undefined;
+		const fault = area === "records" ? this.#fault : undefined;
+		if (fault !== undefined) this.#fault = undefined;
 		const { writtenNs } = this.#atomicWrite(
 			this.#recordPath(area, kind, key),
 			bytes,
-			failMidway,
+			fault,
 		);
 		this.counters.recordWrites++;
 		this.counters.recordBytesWritten += bytes.length;
@@ -420,32 +497,72 @@ export class Store {
 	}
 
 	/**
-	 * Writes `bytes` to `file` through a private temporary file and a rename. Returns
-	 * the write time and the identity of the file once in place: a rename changes the
-	 * change time, so the identity is taken from the descriptor after it.
+	 * Removes the temporaries of writers that died mid-write and returns how many. A
+	 * temporary is named after its writer's pid. It is removed only when no process
+	 * with that pid runs, which a live writer, stopped or not, always has, and when it
+	 * is older than `TEMPORARY_GRACE_MS`. A reused pid only keeps a dead writer's file
+	 * longer.
+	 */
+	reclaimTemporaries(nowMs = Date.now()): number {
+		const directory = path.join(this.root, "tmp");
+		let entries: Array<string>;
+		try {
+			entries = readdirSync(directory);
+		} catch (error) {
+			if (isMissing(error)) return 0;
+			throw error;
+		}
+		let reclaimed = 0;
+		for (const entry of entries) {
+			const pid = Number(TEMPORARY.exec(entry)?.[1]);
+			if (!(pid > 0) || pid === process.pid || isAlive(pid)) continue;
+			const file = path.join(directory, entry);
+			const modifiedMs = lstatSync(file, { throwIfNoEntry: false })?.mtimeMs;
+			if (modifiedMs === undefined || nowMs - modifiedMs < TEMPORARY_GRACE_MS) continue;
+			rmSync(file, { force: true });
+			reclaimed++;
+		}
+		this.counters.temporariesReclaimed += reclaimed;
+		return reclaimed;
+	}
+
+	/**
+	 * Writes `bytes` to `file` through a private temporary file in `tmp/` and a
+	 * rename, which stays within the store's file system. Returns the write time and
+	 * the identity of the file once in place: a rename changes the change time, so the
+	 * identity is taken from the descriptor after it.
 	 */
 	#atomicWrite(
 		file: string,
 		bytes: Uint8Array,
-		failMidway = false,
+		fault?: StoreFault,
 	): { writtenNs: bigint; identity: FileIdentity } {
 		const directory = path.dirname(file);
-		if (!this.#directories.has(directory)) {
-			mkdirSync(directory, { recursive: true });
-			this.#directories.add(directory);
+		const temporaries = path.join(this.root, "tmp");
+		for (const needed of [directory, temporaries]) {
+			if (this.#directories.has(needed)) continue;
+			mkdirSync(needed, { recursive: true });
+			this.#directories.add(needed);
 		}
-		const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+		const temporary = path.join(
+			temporaries,
+			`${process.pid}.${randomBytes(6).toString("hex")}`,
+		);
 		const descriptor = openSync(temporary, "wx");
 		try {
-			const end = failMidway ? bytes.length >> 1 : bytes.length;
-			for (let written = 0; written < end;)
+			const half = bytes.length >> 1;
+			for (let written = 0; written < bytes.length;) {
+				const end = fault !== undefined && written < half ? half : bytes.length;
 				written += writeSync(descriptor, bytes, written, end - written);
-			if (failMidway) {
-				const error: NodeJS.ErrnoException = new Error(
-					`ENOSPC: no space left on device, write '${temporary}'`,
-				);
-				error.code = "ENOSPC";
-				throw error;
+				if (written !== half) continue;
+				if (fault === "stop-in-record-write") process.kill(process.pid, "SIGSTOP");
+				if (fault === "fail-record-write") {
+					const error: NodeJS.ErrnoException = new Error(
+						`ENOSPC: no space left on device, write '${temporary}'`,
+					);
+					error.code = "ENOSPC";
+					throw error;
+				}
 			}
 			renameSync(temporary, file);
 			const stat = fstatSync(descriptor, { bigint: true });
@@ -560,4 +677,14 @@ export function decodeRecord<T>(bytes: Uint8Array): RecordEnvelope<T> | undefine
 
 export function isMissing(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+}
+
+/** Whether a process with `pid` runs on this host, under any user. */
+export function isAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
 }

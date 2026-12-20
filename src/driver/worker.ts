@@ -55,8 +55,12 @@ port.on(
 		});
 		// `kill-worker` ends this thread in its second job, once it has written the job's
 		// objects and posted any shape but before it replies, so the coordinator loses both
-		// the job and the module the first job left resident.
-		if (fault === "kill-worker" && totals.jobs === 1) process.exit(KILLED);
+		// the job and the module the first job left resident. `exhaust-worker-memory`
+		// allocates at the same point until the thread reaches its heap limit.
+		if (totals.jobs === 1) {
+			if (fault === "kill-worker") process.exit(KILLED);
+			if (fault === "exhaust-worker-memory") exhaustHeap();
+		}
 		const used = process.threadCpuUsage(cpu);
 		const envelope: ReplyEnvelope = {
 			identity,
@@ -78,5 +82,15 @@ port.on(
 		}
 	},
 );
+
+/**
+ * Grows small objects, the way runaway compiler data grows and the shape V8 stops at
+ * the heap limit; `helperHeapLimitMb` names the shapes it does not stop.
+ */
+function exhaustHeap(): never {
+	const hoard: Array<{ readonly index: number; readonly links: Array<number> }> = [];
+	for (let index = 0; ; index++) hoard.push({ index, links: [index, index + 1] });
+}
+
 const ready: ReadyMessage = { ready: true, threadId, at: clock() };
 port.postMessage(ready);

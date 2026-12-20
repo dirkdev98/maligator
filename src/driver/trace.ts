@@ -87,7 +87,8 @@ export interface JobSpan {
  * fact evaluations; `emissions` and `objectsChanged` against the previous product;
  * `cachedObjectReads` stored objects read back to assemble link inputs;
  * `bytesHashed` by the coordinator; `damagedRecords` records that failed their
- * digest and were recomputed. Dependency traversal (`moduleVisits`,
+ * digest and were recomputed, `staleLocalRecords` identities recorded in another boot
+ * session and so not trusted. Dependency traversal (`moduleVisits`,
  * `modulesReopened`, `familyVisits`), integrity verification (`linkInputsVerified`,
  * `productBytesHashed`, and `inputsRechecked` right before publication), what the
  * build trusted from unchanged file identities instead of hashing (`linkInputsTrusted`,
@@ -95,8 +96,10 @@ export interface JobSpan {
  * separate. A watch build publishes either through `ld` (`linkJobs`) or by patching
  * the previous executable (`patchJobs`, `patchBytesWritten`); `cloneFallbacks` counts
  * patches that had to copy the previous executable because the file system cannot
- * clone it. `workersLost` counts helpers that exited during the build and
- * `jobsRetried` the jobs lost with them that ran again.
+ * clone it. `workersLost` counts helpers that exited during the build, including
+ * those that reached their memory limit, and `jobsRetried` the jobs lost with them
+ * that ran again. `temporariesReclaimed` counts files that killed writers left in the
+ * store.
  */
 export const COUNTERS = [
 	"sourceChecks",
@@ -123,6 +126,7 @@ export const COUNTERS = [
 	"recordReads",
 	"recordBytesRead",
 	"damagedRecords",
+	"staleLocalRecords",
 	"recordWrites",
 	"segmentReads",
 	"segmentBytesRead",
@@ -151,6 +155,7 @@ export const COUNTERS = [
 	"inputBytesRechecked",
 	"publishWaits",
 	"bytesHashed",
+	"temporariesReclaimed",
 ] as const;
 
 export type Counter = (typeof COUNTERS)[number];

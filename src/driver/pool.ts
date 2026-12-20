@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { getCompileCacheDir } from "node:module";
-import { availableParallelism } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import type { ModuleShape } from "../compiler/compile.ts";
@@ -26,12 +26,45 @@ import type { JobSpan, Trace, WorkerLaunch } from "./trace.ts";
  * coordinator; `coordinatorCompiles` lets the coordinator run unowned jobs itself
  * whenever it would otherwise wait, and must be set when there are no helpers.
  * `on-demand` starts helpers only once the queued work outweighs their startup, so a
- * small or skewed program never pays for them.
+ * small or skewed program never pays for them. `memoryMb` is the build's memory
+ * budget in MiB, `defaultMemoryBudgetMb()` when absent; see `helperHeapLimitMb`.
  */
 export interface SchedulePolicy {
 	readonly helpers: number;
 	readonly coordinatorCompiles: boolean;
 	readonly spawn: "eager" | "on-demand";
+	readonly memoryMb?: number;
+}
+
+/**
+ * Half the memory this process may use: the machine's, or its control group's limit
+ * when that is lower. The other half stays with the linker, the system and whatever
+ * else the developer runs.
+ */
+export function defaultMemoryBudgetMb(): number {
+	const constrained = process.constrainedMemory();
+	const usable = constrained > 0 && constrained < totalmem() ? constrained : totalmem();
+	return Math.floor(usable / 2 / 2 ** 20);
+}
+
+/**
+ * The JavaScript heap limit of every helper: an equal share of the budget, with one
+ * share left to the coordinator, whose heap Node fixes at startup. A helper that
+ * reaches it ends with `ERR_WORKER_OUT_OF_MEMORY` and is lost like any other, so its
+ * jobs are retried once elsewhere. Without it each thread may grow to V8's default
+ * limit, which together exceed the machine, and the system kills the whole process
+ * instead.
+ *
+ * A thread's limit is not a hard bound. Buffers outside the JavaScript heap are not
+ * counted. Node 26 lets a thread at its limit allocate 16 MB more while it stops it,
+ * so one allocation larger than that, such as a big `Map` rehash, aborts the whole
+ * process. A loop of `new Array(n).fill(x)` allocates in the old generation, outruns
+ * the stop and grows without bound; `terminate()` does not end it either. Only
+ * helpers in their own processes would make the bound hard.
+ */
+export function helperHeapLimitMb(policy: SchedulePolicy): number {
+	const budget = policy.memoryMb ?? defaultMemoryBudgetMb();
+	return Math.max(1, Math.floor(budget / (policy.helpers + 1)));
 }
 
 export interface SchedulerOptions {
@@ -40,8 +73,9 @@ export interface SchedulerOptions {
 	/** Seed for test-only perturbation of job order and completion timing. */
 	readonly perturb?: number;
 	/**
-	 * Test-only fault: `duplicate-late-reply` goes to every helper, `kill-worker` only
-	 * to the first one started, so the build has somewhere left to retry what it loses.
+	 * Test-only fault: `duplicate-late-reply` goes to every helper; `kill-worker` and
+	 * `exhaust-worker-memory` only to the first one started, so the build has somewhere
+	 * left to retry what it loses.
 	 */
 	readonly fault?: SchedulerFault;
 	/** Measures exact structured-clone sizes of every message; costs CPU, so off in timed runs. */
@@ -57,7 +91,11 @@ export function automaticPolicy(): SchedulePolicy {
 	};
 }
 
-export const SCHEDULER_FAULTS = ["duplicate-late-reply", "kill-worker"] as const;
+export const SCHEDULER_FAULTS = [
+	"duplicate-late-reply",
+	"kill-worker",
+	"exhaust-worker-memory",
+] as const;
 export type SchedulerFault = (typeof SCHEDULER_FAULTS)[number];
 
 export interface JobPlacement {
@@ -116,6 +154,8 @@ interface Helper {
 	readonly pinned: Array<PendingJob>;
 	totals: WorkerTotals | undefined;
 	closed: (() => void) | undefined;
+	/** Why the thread failed, such as reaching its memory limit, before it exited. */
+	failure: string | undefined;
 }
 
 /**
@@ -164,8 +204,11 @@ export class Scheduler {
 	#spawned = 0;
 	#random: () => number;
 
+	readonly #heapLimitMb: number;
+
 	constructor(options: SchedulerOptions) {
 		this.#options = options;
+		this.#heapLimitMb = helperHeapLimitMb(options.policy);
 		let state = (options.perturb ?? 0) >>> 0 || 0x9e3779b9;
 		this.#random = () => {
 			state = (Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x297a2d39) >>> 0;
@@ -181,6 +224,7 @@ export class Scheduler {
 	begin(trace: Trace): void {
 		this.#generation++;
 		this.#trace = trace;
+		trace.details.helperHeapLimitMb = this.#heapLimitMb;
 		for (const helper of this.#helpers) {
 			if (!helper.ready) continue;
 			trace.workers.push({ ...helper.launch, reused: true });
@@ -488,8 +532,11 @@ export class Scheduler {
 
 	#spawn(index = this.#helpers.length + 1): void {
 		const trace = this.#requireTrace();
-		const early = prestarted.shift();
-		const worker = early?.worker ?? startWorker();
+		const adoptable = prestarted.findIndex(
+			(entry) => entry.heapLimitMb === this.#heapLimitMb,
+		);
+		const early = adoptable < 0 ? undefined : prestarted.splice(adoptable, 1)[0];
+		const worker = early?.worker ?? startWorker(this.#heapLimitMb);
 		worker.ref();
 		const launch: WorkerLaunch = {
 			index,
@@ -511,6 +558,7 @@ export class Scheduler {
 			pinned: [],
 			totals: undefined,
 			closed: undefined,
+			failure: undefined,
 		};
 		this.#helpers[index - 1] = helper;
 		const fault = this.#options.fault;
@@ -518,7 +566,8 @@ export class Scheduler {
 			init: {
 				storeRoot: this.#options.storeRoot,
 				...(fault === "duplicate-late-reply" ||
-				(fault === "kill-worker" && this.#spawned === 0)
+				((fault === "kill-worker" || fault === "exhaust-worker-memory") &&
+					this.#spawned === 0)
 					? { fault }
 					: {}),
 			},
@@ -567,6 +616,7 @@ export class Scheduler {
 		worker.on("error", (error: Error) => {
 			// No job goes to it any more; its exit follows.
 			helper.ready = false;
+			helper.failure = error.message;
 			fail(`failed: ${error.message}`);
 		});
 		worker.on("exit", (code) => {
@@ -575,6 +625,8 @@ export class Scheduler {
 			helper.closed?.();
 			if (!this.#closing && this.#trace) {
 				this.#trace.count("workersLost");
+				const lost = (this.#trace.details.lostWorkers ??= []) as Array<unknown>;
+				lost.push({ index, cause: helper.failure ?? `exited with code ${code}` });
 				fail(`exited with code ${code}`);
 				// Unowned work no longer has these hands; the coordinator may now run it whole.
 				this.#pump();
@@ -786,9 +838,10 @@ function toTraceMs(epochMs: number): number {
 	return epochMs - performance.timeOrigin;
 }
 
-function startWorker(): Worker {
+function startWorker(heapLimitMb: number): Worker {
 	const cacheDirectory = getCompileCacheDir();
 	return new Worker(new URL("./worker.ts", import.meta.url), {
+		resourceLimits: { maxOldGenerationSizeMb: heapLimitMb },
 		// A worker is a fresh isolate that parses and compiles the whole compiler again.
 		// Node enables the bytecode cache for a worker only from its environment at
 		// startup, which also covers the worker's own entry module.
@@ -800,6 +853,7 @@ function startWorker(): Worker {
 
 interface Prestarted {
 	readonly worker: Worker;
+	readonly heapLimitMb: number;
 	readonly startMs: number;
 	readonly listener: (message: unknown) => void;
 	readyAt: number | undefined;
@@ -808,17 +862,19 @@ interface Prestarted {
 const prestarted: Array<Prestarted> = [];
 
 /**
- * Starts helper threads before the driver and compiler load, so a build that is
- * known to use them finds them ready instead of waiting for their startup. The next
- * scheduler adopts them in place of starting its own; until then they do not keep
- * the process alive.
+ * Starts the policy's helper threads before the driver and compiler load, so a build
+ * that is known to use them finds them ready instead of waiting for their startup.
+ * The next scheduler with the same heap limit adopts them in place of starting its
+ * own; until then they do not keep the process alive.
  */
-export function prestartHelpers(count: number): void {
-	while (prestarted.length < count) {
-		const worker = startWorker();
+export function prestartHelpers(policy: SchedulePolicy): void {
+	const heapLimitMb = helperHeapLimitMb(policy);
+	while (prestarted.length < policy.helpers) {
+		const worker = startWorker(heapLimitMb);
 		worker.unref();
 		const entry: Prestarted = {
 			worker,
+			heapLimitMb,
 			startMs: performance.now(),
 			readyAt: undefined,
 			listener: (message: unknown) => {

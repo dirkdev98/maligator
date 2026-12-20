@@ -1,4 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import {
 	existsSync,
 	mkdirSync,
@@ -10,9 +12,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
 import type { GeneratedGraph, GraphOptions } from "../../bench/poc/scaling/graph.ts";
 import {
+	cli,
 	cliBuild,
 	matchesOracle,
 	oracle,
@@ -194,4 +198,57 @@ export function damagedLinkInputs(command: LinkCommand): Array<string> {
 	return [command.orderFile, ...command.archives].filter(
 		(file) => !existsSync(file) || sha256(readFileSync(file)) !== storeName(file),
 	);
+}
+
+/** Starts a CLI build without waiting for it, so a test can stop, resume or cancel it. */
+export function startBuild(
+	target: Project,
+	pack: string,
+	args: ReadonlyArray<string>,
+): { child: ChildProcess; traceFile: string } {
+	const traceFile = path.join(
+		target.root,
+		`trace-${Math.random().toString(36).slice(2)}.json`,
+	);
+	const child = spawn(
+		process.execPath,
+		[
+			cli,
+			"build",
+			target.graph.entry,
+			"-o",
+			target.output,
+			"--pack",
+			pack,
+			"--store",
+			target.store,
+			"--trace",
+			traceFile,
+			...args,
+		],
+		{ stdio: "ignore" },
+	);
+	return { child, traceFile };
+}
+
+/** Waits until a build stopped itself with SIGSTOP; fails if it exited instead. */
+export async function stopped(child: ChildProcess): Promise<void> {
+	for (;;) {
+		if (child.exitCode !== null || child.signalCode !== null)
+			throw new Error(
+				`build exited (${child.exitCode ?? child.signalCode}) instead of stopping`,
+			);
+		const state = spawnSync("ps", ["-o", "stat=", "-p", String(child.pid)], {
+			encoding: "utf8",
+		}).stdout.trim();
+		if (state.startsWith("T")) return;
+		await sleep(20);
+	}
+}
+
+export async function exited(
+	child: ChildProcess,
+): Promise<{ code: number | null; signal: string | null }> {
+	if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+	return { code: child.exitCode, signal: child.signalCode };
 }

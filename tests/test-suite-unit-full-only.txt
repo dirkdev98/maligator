@@ -51,3 +51,6 @@ tests/poc/disk-failure.test.ts
 tests/poc/cache-dir.test.ts
 tests/poc/watch-rescan.test.ts
 tests/poc/link-skip.test.ts
+tests/poc/memory-budget.test.ts
+tests/poc/durable-trust.test.ts
+tests/poc/temporaries.test.ts

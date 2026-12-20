@@ -13,7 +13,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
-import { identityOf, isMissing } from "../store/store.ts";
+import { identityOf, isAlive, isMissing } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
 import {
 	END_SYMBOL,
@@ -24,7 +24,7 @@ import {
 } from "./image/image.ts";
 import type { PreparedPatch, PublishedImage } from "./image/image.ts";
 import type { RuntimePack } from "./pack.ts";
-import { launch } from "./tools.ts";
+import { launch, launchAsync } from "./tools.ts";
 import type { Trace } from "./trace.ts";
 
 /**
@@ -46,6 +46,12 @@ export interface Publication {
 	 * the build read. A build with a changed input is stale and publishes nothing.
 	 */
 	readonly changedInput: () => string | undefined;
+	/**
+	 * Persists the records that hold whatever does not depend on the product, before
+	 * `commit`. A link runs it while `ld` works, since the build would otherwise wait
+	 * for both in turn. A failure here, such as a full disk, publishes nothing.
+	 */
+	readonly prepare: () => void;
 	/**
 	 * Persists the records that describe the product, before it replaces the
 	 * destination. A failure here, such as a full disk, publishes nothing.
@@ -88,7 +94,10 @@ export interface PublishedProduct {
  * `ld` writes into a private directory next to the destination under the final file
  * name, because its ad hoc signature embeds that name.
  */
-export function linkAndPublish(trace: Trace, request: LinkRequest): PublishedProduct {
+export function linkAndPublish(
+	trace: Trace,
+	request: LinkRequest,
+): Promise<PublishedProduct> {
 	const ld = findLinker(trace);
 	const { pack, store } = request;
 	const marker = (symbol: typeof RESERVE_SYMBOL | typeof END_SYMBOL, bytes: number) =>
@@ -99,10 +108,10 @@ export function linkAndPublish(trace: Trace, request: LinkRequest): PublishedPro
 			: { reserve: marker(RESERVE_SYMBOL, request.reserve), end: marker(END_SYMBOL, 0) };
 	const order = markers ? [RESERVE_SYMBOL, ...request.order, END_SYMBOL] : request.order;
 	const orderFile = store.putBlob(new TextEncoder().encode(`${order.join("\n")}\n`));
-	return publish(trace, request, (staged) => {
-		const result = trace.stage("link", () => {
+	return publish(trace, request, async (staged) => {
+		const result = await trace.stageAsync("link", () => {
 			trace.count("linkJobs");
-			return launch(trace, "link", ld, [
+			return launchAsync(trace, "link", ld, [
 				"-o",
 				staged,
 				"-order_file",
@@ -139,7 +148,7 @@ export function patchAndPublish(
 	publication: Publication,
 	image: PublishedImage,
 	prepared: PreparedPatch,
-): PublishedProduct {
+): Promise<PublishedProduct> {
 	const previous = image.identity;
 	return publish(
 		trace,
@@ -165,6 +174,7 @@ export function republish(
 	current: PublishedProduct,
 ): PublishedProduct {
 	const directory = path.dirname(request.output);
+	request.prepare();
 	return trace.stage("publish", () => {
 		const unlock = lockDestination(directory, path.basename(request.output), trace);
 		try {
@@ -189,7 +199,7 @@ export function republish(
 
 /**
  * Has `produce` write the product into a private directory next to the destination
- * and return its digest, then publishes it. The rename replaces the previous
+ * and return its digest, prepares the records meanwhile, then publishes it. The rename replaces the previous
  * executable in one step, so a failed, cancelled or killed build leaves the last good
  * one intact, and a running previous generation keeps its inode. The staging
  * directory carries the builder's pid, so a later build can remove what a killed one
@@ -208,16 +218,16 @@ export function republish(
  * product and relinks. Only the identity, which exists once the file is in place, is
  * recorded after the rename.
  */
-function publish(
+async function publish(
 	trace: Trace,
 	request: Publication,
-	produce: (staged: string) => string,
+	produce: (staged: string) => string | Promise<string>,
 	patch?: {
 		/** The generation the patch applies to, which must still be at the destination. */
 		readonly previous: FileIdentity;
 		readonly adopt: (identity: FileIdentity) => void;
 	},
-): PublishedProduct {
+): Promise<PublishedProduct> {
 	const directory = path.dirname(request.output);
 	const name = path.basename(request.output);
 	mkdirSync(directory, { recursive: true });
@@ -225,7 +235,15 @@ function publish(
 	const staging = mkdtempSync(path.join(directory, `.${name}.${process.pid}.`));
 	try {
 		const staged = path.join(staging, name);
-		const digest = produce(staged);
+		const producing = produce(staged);
+		try {
+			request.prepare();
+		} catch (error) {
+			// `ld` writes into the staging directory, which goes only once it is done.
+			await Promise.resolve(producing).catch(() => undefined);
+			throw error;
+		}
+		const digest = await producing;
 		return trace.stage("publish", () => {
 			if (request.fault === "stop-before-publish") process.kill(process.pid, "SIGSTOP");
 			const unlock = lockDestination(directory, name, trace);
@@ -379,14 +397,5 @@ function reclaimStaging(directory: string, name: string): void {
 		if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || isAlive(pid))
 			continue;
 		rmSync(path.join(directory, entry), { recursive: true, force: true });
-	}
-}
-
-function isAlive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "EPERM";
 	}
 }
