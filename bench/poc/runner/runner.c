@@ -877,6 +877,10 @@ static MalValue execute(
     MalVm *vm, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
     MalValue new_target, MalValue callee, void *entry_state, volatile MalPocFrame *record);
 
+/* The image this process runs, loaded at launch, before the VM exists. */
+static Image image;
+static const Family *entry;
+
 /*
  * Runs one family with the receiver, capture vector and arguments a caller passed.
  * Like native code, a pending exception leaves through the block's `Check` edge into
@@ -900,7 +904,8 @@ static __attribute__((noinline)) MalValue run(
     volatile MalPocFrame record = {
         .descriptor = &mal_poc_frames,
         .frame = (uintptr_t) __builtin_frame_address(0),
-        .function = family->definition->row.function,
+        // The entry launcher's record is hidden, as compiled code hides it.
+        .function = family == entry ? -1 : family->definition->row.function,
         .position = (int32_t) family->entry,
     };
     MalValue result = MAL_POC_UNDEFINED;
@@ -1245,10 +1250,6 @@ static MalValue closure_entry(
         return mal_poc_generator_complete(vm, entry_state, MAL_POC_UNDEFINED);
     return result;
 }
-
-/* The image this process runs, loaded at launch, before the VM exists. */
-static Image image;
-static const Family *entry;
 
 #ifdef MAL_RUNNER_COMPANION
 static char *runner_path(void) {

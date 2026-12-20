@@ -171,7 +171,8 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		inputs.importMeta === undefined &&
 		!inputs.trackedEvaluation?.length &&
 		inputs.requires === undefined &&
-		!inputs.initializers?.length
+		!inputs.initializers?.length &&
+		inputs.moduleGraph === undefined
 	)
 		return ir;
 	const graph = toGraph(ir);
@@ -405,6 +406,41 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					graph.op[index] = Op.Call;
 					graph.a[index] = callee;
 				}
+			} else if (inputs.moduleGraph !== undefined && graph.op[index] === Op.Call) {
+				const callee = graph.callees[graph.a[index]!]!;
+				if (callee.kind === "local" && callee.family === MODULE_BODY) {
+					const functionValues = new Map<string, number>();
+					const fn = (symbol: string) => {
+						let value = functionValues.get(symbol);
+						if (value === undefined) {
+							value = operation(
+								Op.FunctionValue,
+								position,
+								graph.callees.push({ kind: "symbol", symbol }) - 1,
+							);
+							functionValues.set(symbol, value);
+							body.push(value);
+						}
+						return value;
+					};
+					const array = (values: ReadonlyArray<number>) => {
+						const start = graph.operands.length;
+						for (const value of values) graph.operands.push(value);
+						const value = operation(Op.Array, position, 0, start, values.length);
+						body.push(value);
+						return value;
+					};
+					const table = array(
+						inputs.moduleGraph.flatMap(({ symbol, dependencies }) => {
+							const module = fn(symbol);
+							return [module, array(dependencies.map(fn))];
+						}),
+					);
+					graph.op[index] = Op.Runtime;
+					graph.a[index] = runtime("evaluateModuleGraph");
+					graph.b[index] = graph.operands.push(table) - 1;
+					graph.c[index] = 1;
+				}
 			}
 			body.push(index);
 		}
@@ -566,6 +602,7 @@ export function emitFamily(
 		positionCount: machine.positionCount,
 		positions: machine.codeSize,
 		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
+		moduleGraph: inputs.moduleGraph !== undefined,
 		siteCount: machine.siteCount,
 		keyCount: machine.keyCount,
 	});
@@ -653,6 +690,8 @@ export interface RowSource {
 	 * portable record, whose runner lays out its own.
 	 */
 	readonly moduleCells?: number;
+	/** The family is a launcher that evaluates the program through its module graph. */
+	readonly moduleGraph?: boolean;
 	readonly siteCount: number;
 	readonly keyCount: number;
 }
@@ -685,6 +724,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.name === COMMONJS_WRAPPER ? DefinitionFlag.commonJS : 0) |
 			(ir.async ? DefinitionFlag.async : 0) |
 			(ir.generator ? DefinitionFlag.generator : 0) |
+			(source.moduleGraph ? DefinitionFlag.moduleGraph : 0) |
 			((source.moduleCells ?? 0) << DefinitionFlag.moduleCellShift),
 		true,
 	);

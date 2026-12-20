@@ -9,6 +9,7 @@ import {
 	FrameRecord,
 	FRAMES_SYMBOL,
 	HELPERS,
+	HIDDEN_FRAME,
 	INT32_CLASS,
 	int32Of,
 	NAME_SIZE,
@@ -27,6 +28,7 @@ import {
 	VM_STACK_LIMIT_OFFSET,
 } from "../abi.ts";
 import { CodegenLimit, positionTableBytes } from "../codegen.ts";
+import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
 	definesValue,
 	GlobalRead,
@@ -1514,7 +1516,9 @@ export function generateX64(
 	asm.mov(64, record(FrameRecord.frame), RBP);
 	asm.leaSymbol(RAX, inputs.row, 0);
 	asm.load(32, RAX, memory(RAX, DefinitionField.function));
-	asm.mov(32, record(FrameRecord.function), RAX);
+	if (ir.name === ENTRY_LAUNCHER)
+		asm.storeImm(32, record(FrameRecord.function), HIDDEN_FRAME);
+	else asm.mov(32, record(FrameRecord.function), RAX);
 	if (stateful) {
 		// rcx still holds the argument count, which the frame takes below.
 		asm.load(64, R11, memory(VM, VM_COMPILED_STATE_OFFSET));
@@ -1526,7 +1530,8 @@ export function generateX64(
 		record(FrameRecord.position),
 		positionRow(inputs.positions, ir.entry) + 1,
 	);
-	if (ir.kind !== "module") {
+	// A module body reads no arguments, unless top-level await makes it resumable.
+	if (ir.kind !== "module" || resumable) {
 		asm.mov(64, at(argsSlot), RDX);
 		asm.mov(64, at(argcSlot), RCX);
 		asm.mov(64, at(envSlot), R9);

@@ -7,11 +7,19 @@
 
 import { NODE_HOST_MODULES, NODE_HOST_NAMESPACE } from "./node-host.ts";
 
-/** The symbol the runtime pack calls for the entry module body. */
+/** The symbol the runtime pack calls to start the program: the entry module's launcher. */
 export const ENTRY_SYMBOL = "_mal_app_main";
 
 /** The family name of a module's top-level body. Not a valid identifier, so it never collides. */
 export const MODULE_BODY = "<module>";
+
+/**
+ * The entry module's family that starts the program: it initializes the modules,
+ * then evaluates the entry body. A body with top-level await is an async function
+ * that the module evaluation order resumes, so the body cannot be the process entry
+ * itself.
+ */
+export const ENTRY_LAUNCHER = "<main>";
 
 export const MODULE_INSTANTIATE = "<instantiate>";
 
@@ -132,7 +140,7 @@ function normalizeId(segments: ReadonlyArray<string>): string {
  * never share a symbol, and the result stays safe in an ld order file.
  */
 export function familySymbol(moduleId: string, role: ModuleRole, family: string): string {
-	if (family === MODULE_BODY && role === "entry") return ENTRY_SYMBOL;
+	if (family === ENTRY_LAUNCHER && role === "entry") return ENTRY_SYMBOL;
 	return `_mal$${escapeSymbolPart(moduleId)}$${escapeSymbolPart(family)}`;
 }
 

@@ -54,7 +54,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 32;
+export const PORTABLE_IMAGE_VERSION = 33;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -175,6 +175,7 @@ export function emitPortableFamily(
 		positionCount: positions.offsets.length,
 		positions: 0,
 		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
+		moduleGraph: inputs.moduleGraph !== undefined,
 		siteCount: 0,
 		keyCount: 0,
 	});

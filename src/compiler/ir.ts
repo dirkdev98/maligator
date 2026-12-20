@@ -369,6 +369,12 @@ export const RUNTIME = [
 	 * `process.mainModule`, and `require.main` for every `require` created afterwards.
 	 */
 	{ name: "setMainModule", operands: 1 },
+	/**
+	 * Evaluates the program's modules in the evaluation order of top-level await: an
+	 * array of module bodies, the entry's first, each followed by an array of the
+	 * bodies it waits for.
+	 */
+	{ name: "evaluateModuleGraph", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

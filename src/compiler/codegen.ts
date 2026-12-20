@@ -43,6 +43,7 @@ import {
 	FrameRecord,
 	FRAMES_SYMBOL,
 	HEAP_TYPE_OFFSET,
+	HIDDEN_FRAME,
 	HeapType,
 	HELPERS,
 	INT32_CLASS,
@@ -185,6 +186,7 @@ import {
 	ZR,
 } from "./arm64.ts";
 import type { Condition, FRegister, Register, Relocation } from "./arm64.ts";
+import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	definesValue,
 	GlobalRead,
@@ -3676,6 +3678,7 @@ function emit(
 		asm.emit(ldr(T0, 0, VM_COMPILED_STATE_OFFSET), ldrIndexed(T0, T0, TAG));
 		store(T0, stateSlot);
 	}
+	if (ir.name === ENTRY_LAUNCHER) asm.movInt32(TAG, HIDDEN_FRAME);
 	const entryRow = positionRow(inputs.positions, ir.entry) + 1;
 	if (entryRow === 0) asm.emit(stpW(TAG, ZR, FP, FrameRecord.function));
 	else {
@@ -3687,7 +3690,8 @@ function emit(
 		storeDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
 	);
 	asm.emit(mov(VM, 0));
-	if (ir.kind !== "module") {
+	// A module body reads no arguments, unless top-level await makes it resumable.
+	if (ir.kind !== "module" || resumable) {
 		store(2, argsSlot);
 		store(3, argcSlot);
 		store(5, envSlot);

@@ -9,6 +9,7 @@ import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import {
 	COMMONJS_WRAPPER,
+	ENTRY_LAUNCHER,
 	familySymbol,
 	HOST_IMPORTS,
 	hostImportKey,
@@ -200,6 +201,8 @@ export interface ModuleOutline {
 	readonly moduleCells?: number;
 	readonly importMetaSpecifiers?: ReadonlyArray<string>;
 	readonly commonJS?: true;
+	/** The body awaits outside any function, so evaluating it returns a promise. */
+	readonly topLevelAwait?: true;
 	readonly families: ReadonlyArray<FamilySummary>;
 }
 
@@ -907,6 +910,7 @@ export function analyzeModule(
 		);
 	}
 
+	const topLevelAwait = body.some(awaitsOutsideFunctions);
 	// One unit per top-level declaration, its closures included, listed in the order
 	// a complete lowering lists their families: the entry body first, then functions.
 	const units: Array<LoweringUnit> = [];
@@ -927,13 +931,44 @@ export function analyzeModule(
 						functionName: "",
 						functionLength: 0,
 						constructible: false,
+						...(topLevelAwait ? { async: true } : {}),
 						entry: body[0]?.start ?? 0,
 					},
 					null,
-				).lowerModuleBody(body, commonJS && (role === "entry" ? [] : commonJS.exports)),
+				).lowerModuleBody(
+					body,
+					commonJS && (role === "entry" ? [] : commonJS.exports),
+					topLevelAwait,
+				),
 			),
 		);
 	}
+	const initializesImports =
+		imports.length > 0 || hoistedFunctions.length > 0 || topLevelAwait;
+	if (role === "entry")
+		units.push(
+			loweringUnit(
+				ENTRY_LAUNCHER,
+				"module",
+				false,
+				[],
+				(context) =>
+					new FamilyLowering(
+						context,
+						{
+							name: ENTRY_LAUNCHER,
+							kind: "module",
+							params: 0,
+							functionName: "",
+							functionLength: 0,
+							constructible: false,
+							entry: 0,
+						},
+						null,
+					).lowerLauncher(),
+				[initializesImports],
+			),
+		);
 	if (hoistedFunctions.length > 0)
 		units.push(
 			loweringUnit(MODULE_INSTANTIATE, "module", false, hoistedFunctions, (context) =>
@@ -1017,6 +1052,7 @@ export function analyzeModule(
 		moduleCells,
 		...(meta ? { importMetaSpecifiers: [...metaSpecifiers] } : {}),
 		...(options.commonJS ? { commonJS: true as const } : {}),
+		...(topLevelAwait ? { topLevelAwait: true as const } : {}),
 	};
 	options.onShape?.(shape);
 
@@ -1088,6 +1124,8 @@ export function analyzeModule(
 		exported: boolean,
 		nodes: ReadonlyArray<ESTree.Node>,
 		run: (context: ModuleContext) => void,
+		/** What the unit's summaries depend on beyond its syntax and bindings. */
+		facts: ReadonlyArray<unknown> = [],
 	): LoweringUnit {
 		const names = new Set<string>();
 		const slices = nodes.map((node) => {
@@ -1119,6 +1157,7 @@ export function analyzeModule(
 					...(kind === "module"
 						? [moduleCells, ...(commonJS ? [commonJS.exports] : [])]
 						: []),
+					...facts,
 				]),
 			),
 		);
@@ -1650,9 +1689,7 @@ export function analyzeModule(
 			...(ir.name === MODULE_BODY && optionalInitializer
 				? { optionalInitializer: true }
 				: {}),
-			...(ir.name === MODULE_BODY &&
-			role === "entry" &&
-			(imports.length > 0 || hoistedFunctions.length > 0)
+			...(ir.name === ENTRY_LAUNCHER && initializesImports
 				? { initializesImports: true }
 				: {}),
 			body: options.digest(
@@ -1973,6 +2010,30 @@ function walkSyntax(
 	for (const child of Object.values(syntax)) walkSyntax(child, visit, moduleOnly);
 }
 
+/** Whether a statement awaits outside any function, as top-level await does. */
+function awaitsOutsideFunctions(node: unknown): boolean {
+	if (Array.isArray(node)) return node.some(awaitsOutsideFunctions);
+	if (node === null || typeof node !== "object" || !("type" in node)) return false;
+	const syntax = node as ESTree.Node;
+	switch (syntax.type) {
+		case "AwaitExpression":
+			return true;
+		case "ForOfStatement":
+			if (syntax.await) return true;
+			break;
+		case "FunctionDeclaration":
+		case "FunctionExpression":
+		case "ArrowFunctionExpression":
+			return false;
+	}
+	for (const key in syntax) {
+		if (key === "loc") continue;
+		if (awaitsOutsideFunctions((syntax as unknown as Record<string, unknown>)[key]))
+			return true;
+	}
+	return false;
+}
+
 /** Adds the name of every identifier in a syntax tree, whatever role it plays there. */
 function collectNames(
 	node: unknown,
@@ -2268,9 +2329,11 @@ class FamilyLowering {
 
 	lowerModuleBody(
 		statements: ReadonlyArray<ESTree.Statement>,
-		commonJSExports?: ReadonlyArray<string>,
+		commonJSExports: ReadonlyArray<string> | undefined,
+		topLevelAwait: boolean,
 	): void {
 		this.#scopes.push(new Map());
+		if (topLevelAwait) this.#startAsync(statements[0]?.start ?? 0);
 		if (commonJSExports) {
 			const builder = this.builder;
 			const wrapper = builder.emit(
@@ -2304,6 +2367,20 @@ class FamilyLowering {
 			if (!this.#context.closureFree.has(statement))
 				closureNames(statement, this.#capturedNames);
 		this.#statements(statements);
+		if (this.#async) this.#settle();
+		this.#finish(false);
+	}
+
+	/** The entry launcher: it evaluates the entry body, after the module initialization linking puts ahead of it. */
+	lowerLauncher(): void {
+		const builder = this.builder;
+		builder.emit(
+			Op.Call,
+			0,
+			builder.callee({ kind: "local", family: MODULE_BODY }),
+			builder.operandList([]),
+			0,
+		);
 		this.#finish(false);
 	}
 

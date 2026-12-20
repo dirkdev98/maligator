@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 40;
+export const PACK_ABI_VERSION = 41;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -308,8 +308,13 @@ export const DefinitionFlag = {
 	/** An async function, whose calls return its result promise. */
 	async: 32,
 	generator: 64,
+	/**
+	 * The entry launcher of a program that evaluates its modules through module
+	 * records, which take one global slot per definition.
+	 */
+	moduleGraph: 128,
 	/** Higher bits carry the number of binding cells owned by a module body. */
-	moduleCellShift: 7,
+	moduleCellShift: 8,
 } as const;
 
 /**
@@ -381,6 +386,11 @@ export const FrameRecord = {
 	function: -8,
 	position: -4,
 } as const;
+/**
+ * The function index of a record whose frame shows in no stack trace: the entry
+ * launcher's, since Node's traces stop at the entry body too.
+ */
+export const HIDDEN_FRAME = -1;
 /** `mal_poc_frames`, the descriptor every record names. */
 export const FRAMES_SYMBOL = "_mal_poc_frames";
 /**

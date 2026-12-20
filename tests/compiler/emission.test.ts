@@ -230,7 +230,7 @@ describe("verification", () => {
 
 	test("a product links only when every reference resolves to one definition", () => {
 		const families = [
-			{ name: "main.js#<module>", defines: ["_main"], references: ["_lib_step"] },
+			{ name: "main.js#<main>", defines: ["_main"], references: ["_lib_step"] },
 			{ name: "lib.js#step", defines: ["_lib_step"], references: [] },
 		];
 		expect(() => verifySymbolClosure(families)).not.toThrow();

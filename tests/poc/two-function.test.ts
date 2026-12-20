@@ -264,7 +264,7 @@ describe.skipIf(lld === undefined)("x86_64-unknown-linux-gnu build", () => {
 		const space = workspace();
 		const { status, stderr, trace } = linuxBuild(space);
 		expect(status, stderr).toBe(0);
-		expect(trace.counters.emissions).toBe(3);
+		expect(trace.counters.emissions).toBe(trace.families.length);
 		const tools = trace.launches.map((launch) => path.basename(launch.argv[0]!));
 		expect(tools).toEqual(["ld.lld"]);
 		const argv = trace.launches[0]!.argv;

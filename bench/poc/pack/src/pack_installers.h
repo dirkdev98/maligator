@@ -43,11 +43,17 @@ extern const MalPocInstaller *const mal_poc_installer_rows[];
 
 /*
  * Runs once the program's synchronous phase and its microtasks are done, and returns
- * the exit status. The pack's definition returns `status`; the host installer's
- * archive member, which programs using timers or `process` link, replaces it with
- * Node's event loop and exit steps.
+ * the exit status. The pack's definition settles `status` with
+ * mal_poc_module_graph_status; the host installer's archive member, which programs
+ * using timers or `process` link, replaces it with Node's event loop and exit steps.
  */
 int mal_poc_after_run(MalVm *vm, int status);
+
+/*
+ * The exit status once nothing is left to run: 13, after Node's warning, when the
+ * entry is still waiting on a top-level await, otherwise `status`.
+ */
+int mal_poc_module_graph_status(MalVm *vm, int status);
 
 /* Frees what the installers attached to the VM, before a leak audit frees the VM. */
 void mal_poc_release(MalVm *vm);

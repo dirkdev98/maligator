@@ -256,7 +256,12 @@ typedef enum MalPocDefinitionFlag {
     /* An async function, whose calls return its result promise. */
     MAL_POC_DEFINITION_ASYNC = 32,
     MAL_POC_DEFINITION_GENERATOR = 64,
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 7,
+    /*
+     * The entry launcher of a program that evaluates its modules through module
+     * records, which take one global slot per definition.
+     */
+    MAL_POC_DEFINITION_MODULE_GRAPH = 128,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 8,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {
@@ -491,6 +496,11 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_ITERATOR_RESULT,
     MAL_POC_RUNTIME_MISSING_ITERATOR_THROW,
     MAL_POC_RUNTIME_SET_MAIN_MODULE,
+    /*
+     * Evaluates the program's modules through module records: an array of module
+     * bodies, the entry's first, each followed by an array of the bodies it waits for.
+     */
+    MAL_POC_RUNTIME_EVALUATE_MODULE_GRAPH,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 

@@ -1719,7 +1719,8 @@ struct MalCompiledFrameDesc;
  * A compiled function's stack-trace record: the running function and its current
  * entry in the function's position table, written statement by statement so
  * generated code never names an image-wide position id. A hidden record (negative
- * function index) belongs to a function whose interpreted frame represents it.
+ * function index) shows no frame: it belongs to a function whose interpreted frame
+ * represents it, or to the code that starts the program.
  * A capture orders these records against interpreted frames; see
  * mal_vm_capture_stack.
  */

@@ -41,6 +41,7 @@ import {
 	sameDefinition,
 	sameFact,
 	solveProgram,
+	usesTopLevelAwait,
 } from "../compiler/facts.ts";
 import type { ProgramFacts, ProgramScope, SolvedConstant } from "../compiler/facts.ts";
 import {
@@ -299,6 +300,8 @@ interface ProductHead {
 	readonly complexExports?: boolean;
 	readonly namespaces?: true;
 	readonly commonJS?: true;
+	/** A module awaits at top level, so the entry's launcher reads the whole module graph. */
+	readonly topLevelAwait?: true;
 	readonly cyclicModules?: ReadonlyArray<string>;
 	/** The real directory of the entry's package scope, which module ids are relative to. */
 	readonly root: string;
@@ -1102,10 +1105,12 @@ class BuildRun {
 		dirty: ReadonlyArray<HeadModule>,
 	): Promise<BuildOutcome> {
 		const { trace } = this.#c;
-		if (previous.namespaces || previous.commonJS) {
+		if (previous.namespaces || previous.commonJS || previous.topLevelAwait) {
 			trace.details.rediscoverBecause = previous.commonJS
 				? "CommonJS inputs changed"
-				: "module namespace inputs changed";
+				: previous.namespaces
+					? "module namespace inputs changed"
+					: "module graph inputs changed";
 			return await this.#rediscover();
 		}
 		this.#rootDirectory = previous.root;
@@ -1128,6 +1133,10 @@ class BuildRun {
 		});
 		for (const node of edited) {
 			const before = node.prior!.imports;
+			if (node.outline!.topLevelAwait) {
+				trace.details.rediscoverBecause = `${node.id} awaits at top level`;
+				return await this.#rediscover();
+			}
 			if (
 				node.outline!.imports.some((record) => record.namespace) ||
 				node.imports!.length !== before.length ||
@@ -3005,6 +3014,9 @@ class BuildRun {
 		const head: ProductHead = {
 			schema: 7,
 			...(modules.some((module) => module.commonJS) ? { commonJS: true } : {}),
+			...(this.#program && usesTopLevelAwait(this.#program)
+				? { topLevelAwait: true }
+				: {}),
 			...(this.#program &&
 			[...this.#program.outlines.values()].some((outline) =>
 				outline.imports.some((entry) => entry.namespace),

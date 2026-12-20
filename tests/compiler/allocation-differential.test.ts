@@ -123,6 +123,23 @@ function agreeWithNode(
 	}
 }
 
+function report(command: string, args: ReadonlyArray<string>) {
+	const { status, stdout, stderr } = spawnSync(command, args, {
+		encoding: "utf8",
+		timeout: RUN_TIMEOUT_MS,
+	});
+	return { status, stdout, stderr };
+}
+
+/** Runs each product once, keeping the status and both streams of a failing program. */
+function runProducts({ allocated, spillOnly, image }: ReturnType<typeof buildAll>) {
+	return {
+		allocated: report(allocated, []),
+		spillOnly: report(spillOnly, []),
+		reference: report(runnerForImage(runners, readFileSync(image)), [image]),
+	};
+}
+
 describe.skipIf(!canLink)("mutable primordials", () => {
 	let mutablePack: string;
 	let mutableRunners: ReturnType<typeof prepareRunner>;
@@ -3396,22 +3413,6 @@ main()
 		});
 	});
 	describe("unhandled rejections", () => {
-		function report(command: string, args: ReadonlyArray<string>) {
-			const { status, stdout, stderr } = spawnSync(command, args, {
-				encoding: "utf8",
-				timeout: RUN_TIMEOUT_MS,
-			});
-			return { status, stdout, stderr };
-		}
-
-		function runProducts({ allocated, spillOnly, image }: ReturnType<typeof buildAll>) {
-			return {
-				allocated: report(allocated, []),
-				spillOnly: report(spillOnly, []),
-				reference: report(runnerForImage(runners, readFileSync(image)), [image]),
-			};
-		}
-
 		const failsAfterAwait = `async function fails(label) {
   await null
   throw new TypeError(label + " thrown after await")
@@ -3467,6 +3468,263 @@ ${failsAfterAwait}emitter.emit("ready", "job")
 				}
 			},
 		);
+	});
+	describe("top-level await", () => {
+		const settleLater = (value: string) =>
+			`await new Promise((resolve) => setTimeout(() => resolve(${value}), 2))`;
+
+		test("an entry body resumes after each await with its bindings and closures intact", () => {
+			agreeWithNode(
+				`
+let count = Number(process.argv[2])
+const read = () => count
+console.log("before", read())
+count += ${settleLater("10")}
+Promise.resolve().then(() => console.log("job before the next await"))
+console.log("after", read(), await 5)
+for (let index = 0; index < 3; index++) count += await index
+console.log("loop", read())
+`,
+				undefined,
+				[["7"], ["abc"]],
+			);
+		});
+
+		test("importers wait for an awaiting dependency while sync siblings run first", () => {
+			agreeWithNode(
+				{
+					"main.js": `import { slow } from "./slow.js"
+import "./second.js"
+import { quick } from "./quick.js"
+console.log("main", slow, quick)
+`,
+					"slow.js": `console.log("slow start")
+${settleLater('"late"')}
+console.log("slow end")
+export const slow = "slow"
+`,
+					"second.js": `console.log("second start")
+await null
+console.log("second end")
+`,
+					"quick.js": `console.log("quick")
+export const quick = "quick"
+`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a for await loop alone makes its module finish before its importer", () => {
+			agreeWithNode(
+				{
+					"main.js": `import { total } from "./sum.js"
+console.log("main", total)
+`,
+					"sum.js": `async function* ticks() {
+  for (let index = 1; index <= 3; index++) yield ${settleLater("index")}
+}
+export let total = 0
+for await (const tick of ticks()) {
+  total += tick
+  console.log("tick", tick)
+}
+`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("an exported binding written after an await is live in its importer", () => {
+			agreeWithNode(
+				{
+					"main.js": `import { count, describe } from "./counter.js"
+console.log("main", count, describe())
+`,
+					"counter.js": `export let count = 0
+let stage = "before"
+count++
+await Promise.resolve()
+stage = "after"
+count++
+export function describe() { return stage + ":" + count }
+`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("an importer of a reexport waits for the awaiting module behind it", () => {
+			agreeWithNode(
+				{
+					"main.js": `import { slow } from "./reexport.js"
+console.log("main", slow)
+`,
+					"reexport.js": 'export { slow } from "./slow.js"\n',
+					"slow.js": `console.log("slow start")
+${settleLater('"late"')}
+console.log("slow end")
+export const slow = "slow"
+`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a cycle through an awaiting module evaluates each module once in Node's order", () => {
+			agreeWithNode(
+				{
+					"main.js": `import { a } from "./a.js"
+console.log("main", a())
+`,
+					"a.js": `import { b } from "./b.js"
+console.log("a start")
+await null
+export function a() { return "a+" + b }
+console.log("a end")
+`,
+					"b.js": `import { a } from "./a.js"
+console.log("b", typeof a)
+export const b = "b"
+`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a dynamic import of an awaiting module resolves once its body finishes and evaluates it once", () => {
+			agreeWithNode(
+				{
+					"main.js": `console.log("main start")
+const first = import("./lazy.js")
+const second = import("./lazy.js")
+first.then((namespace) => console.log("main got", namespace.value))
+Promise.all([first, second]).then(([one, other]) => console.log("same", one === other))
+Promise.resolve().then(() => console.log("main job"))
+console.log("main end")
+`,
+					"lazy.js": `console.log("lazy start")
+${settleLater('"x"')}
+export const value = "lazy"
+console.log("lazy end")
+`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("an awaiting entry imports CommonJS modules statically and dynamically", () => {
+			agreeWithNode(
+				{
+					"main.js": `import config from "./config.cjs"
+import { slow } from "./slow.js"
+console.log("main", config.name, slow)
+const { helper } = await import("./helper.cjs")
+console.log("helper", helper())
+`,
+					"config.cjs": `console.log("config")
+module.exports = { name: "fictional-app" }
+`,
+					"helper.cjs": `console.log("helper loads")
+exports.helper = () => "helped"
+`,
+					"slow.js": `console.log("slow start")
+await null
+export const slow = "slow"
+`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a failing dynamic import of an awaiting module rejects every import with one error", () => {
+			agreeWithNode(
+				{
+					"main.js": `const errors = []
+for (let attempt = 0; attempt < 2; attempt++) {
+  try {
+    await import("./bad.js")
+  } catch (error) {
+    errors.push(error)
+  }
+}
+console.log(errors.length, errors[0].message, errors[0] === errors[1])
+`,
+					"bad.js": `console.log("bad evaluates once")
+await null
+throw new Error("lazy failure")
+`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("suspended module evaluations survive a collection at every allocation", () => {
+			agreeWithNode(
+				{
+					"main.js": `import { slow } from "./slow.js"
+const { value } = await import("./lazy.js")
+console.log("main", slow, value)
+`,
+					"slow.js": `const pending = [{ label: "kept" }]
+${settleLater('"late"')}
+export const slow = pending[0].label
+`,
+					"lazy.js": `await null
+export const value = ["lazy"].join("")
+`,
+				},
+				{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+				[[]],
+			);
+		});
+
+		test("a dependency's rejection exits with status 1, names the reason and skips its importers", () => {
+			const built = buildAll({
+				"main.js": `import "./ok.js"
+import "./bad.js"
+console.log("main never runs")
+`,
+				"ok.js": 'console.log("ok")\n',
+				"bad.js": `setTimeout(() => console.log("dropped timer"), 50)
+console.log("bad start")
+${settleLater("undefined")}
+throw new RangeError("dependency failed")
+`,
+			});
+			const node = report(process.execPath, [built.space.entry]);
+			expect(node.status).toBe(1);
+			for (const [mode, product] of Object.entries(runProducts(built))) {
+				expect({ status: product.status, stdout: product.stdout }, mode).toEqual({
+					status: node.status,
+					stdout: node.stdout,
+				});
+				expect(product.stderr, mode).toContain("RangeError: dependency failed");
+			}
+		});
+
+		test("an entry await that never settles exits with status 13 and warns", () => {
+			const built = buildAll('console.log("start")\nawait new Promise(() => {})\n');
+			const node = report(process.execPath, [built.space.entry]);
+			expect(node.status).toBe(13);
+			for (const [mode, product] of Object.entries(runProducts(built))) {
+				expect({ status: product.status, stdout: product.stdout }, mode).toEqual({
+					status: node.status,
+					stdout: node.stdout,
+				});
+				expect(product.stderr, mode).toContain(
+					"Warning: Detected unsettled top-level await at file://",
+				);
+			}
+		});
 	});
 	describe("global script declarations", () => {
 		test.each(["sloppy", "strict"] as const)(
