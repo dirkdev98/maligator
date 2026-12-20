@@ -1,10 +1,12 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
 	archiveMemberSegments,
 	verifyMachObjects,
+	withoutEmbeddedBitcode,
 } from "../bench/poc/pack/mach-objects.ts";
 
 let directory: string;
@@ -107,3 +109,61 @@ test("lists archive members in order with the segments their sections belong to"
 		["bitcode.o", ["__LLVM"]],
 	]);
 });
+
+const appleSilicon = process.platform === "darwin" && process.arch === "arm64";
+
+/** Compiles a C object with Apple clang's embedded bitcode and debug info. */
+function objectWithEmbeddedBitcode(): string {
+	const source = path.join(directory, "label.c");
+	const object = path.join(directory, "label.o");
+	writeFileSync(
+		source,
+		'static const char *names[] = {"amber", "basalt"};\nconst char *label(int index) { return names[index & 1]; }\n',
+	);
+	execFileSync("/usr/bin/clang", [
+		"-fembed-bitcode",
+		"-g",
+		"-O1",
+		"-c",
+		source,
+		"-o",
+		object,
+	]);
+	return object;
+}
+
+/** Each symbol with the segment and section it is defined in, as `nm` reports it. */
+function symbolSections(object: string): Array<string> {
+	return execFileSync("/usr/bin/nm", ["-m", "--no-llvm-bc", object], { encoding: "utf8" })
+		.trim()
+		.split("\n");
+}
+
+test.skipIf(!appleSilicon)(
+	"removing embedded bitcode keeps every other symbol in its section",
+	() => {
+		const object = objectWithEmbeddedBitcode();
+		const expected = symbolSections(object).filter((line) => !line.includes("(__LLVM,"));
+		writeFileSync(object, withoutEmbeddedBitcode(readFileSync(object), object) ?? "");
+
+		expect(symbolSections(object)).toEqual(expected);
+		expect(verifyMachObjects(object)).toBe(1);
+	},
+);
+
+test.skipIf(!appleSilicon)(
+	"an object without its embedded bitcode links and runs",
+	() => {
+		const object = objectWithEmbeddedBitcode();
+		const main = path.join(directory, "main.c");
+		const executable = path.join(directory, "labels");
+		writeFileSync(object, withoutEmbeddedBitcode(readFileSync(object), object) ?? "");
+		writeFileSync(
+			main,
+			"#include <stdio.h>\nconst char *label(int);\nint main(void) { puts(label(1)); return 0; }\n",
+		);
+
+		execFileSync("/usr/bin/clang", [main, object, "-o", executable]);
+		expect(execFileSync(executable, { encoding: "utf8" })).toBe("basalt\n");
+	},
+);

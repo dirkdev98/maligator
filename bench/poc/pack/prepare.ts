@@ -43,7 +43,11 @@ import {
 	verifyElfSharedLibrary,
 } from "./elf-objects.ts";
 import { glibcLink } from "./glibc-link.ts";
-import { archiveMemberSegments, verifyMachObjects } from "./mach-objects.ts";
+import {
+	archiveMemberSegments,
+	verifyMachObjects,
+	withoutEmbeddedBitcode,
+} from "./mach-objects.ts";
 
 /**
  * A Darwin arm64 pack: everything an application link needs from it.
@@ -257,9 +261,10 @@ function packEnvironment(
  * Copies a static archive with debug info and embedded bitcode stripped from the
  * members that carry them: Rust's native compiler-builtins objects come with a
  * redundant bitcode section, and LTO moves the standard library's line tables into
- * the crate's own objects. `strip` relinks every object it rewrites, so the members
- * go through it in parallel batches and the others keep their bytes. Returns the
- * archive's object count.
+ * the crate's own objects. Preparation removes the bitcode itself, since only some
+ * versions of `strip -S` drop it. `strip` relinks every object it rewrites, so the
+ * members go through it in parallel batches and the others keep their bytes. Returns
+ * the archive's object count.
  */
 function copyStripped(
 	context: NativeBuildContext,
@@ -275,6 +280,9 @@ function copyStripped(
 		throw new Error(`${source}: archive member names are not unique`);
 	const stripped = members
 		.filter(({ segments }) => segments.has("__LLVM") || segments.has("__DWARF"))
+		.map(({ name }) => name);
+	const bitcode = members
+		.filter(({ segments }) => segments.has("__LLVM"))
 		.map(({ name }) => name);
 	copyPrivately(source, destination, statSync(source).size);
 	if (stripped.length === 0) return members.length;
@@ -292,6 +300,11 @@ function copyStripped(
 			toolArguments(ar, ["x", source, ...stripped]),
 			options,
 		);
+		for (const name of bitcode) {
+			const member = path.join(scratch, name);
+			const object = withoutEmbeddedBitcode(readFileSync(member), `${source}(${name})`);
+			if (object !== undefined) writeFileSync(member, object);
+		}
 		const batch = 16;
 		runNativeCommands(
 			context,
