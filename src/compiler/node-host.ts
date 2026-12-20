@@ -1,3 +1,6 @@
+// Runtime pack preparation binds host imports to the slots this table numbers, so
+// the bootstrap shares the module with the compiler. It must import no other
+// compiler module; the bootstrap import audit holds it to that.
 import { NATIVE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
 
 const assertExports = [
@@ -292,6 +295,50 @@ export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 ];
 
 export const NODE_HOST_NAMESPACE = "*";
+
+/** Fixed native imports exposed by the pack, with one isolate slot per binding. */
+const PROCESS_EXPORTS = [
+	"default",
+	"argv",
+	"cwd",
+	"env",
+	"exit",
+	"nextTick",
+	"pid",
+	"platform",
+	"arch",
+	"version",
+	"versions",
+	"execPath",
+	"stdin",
+	"stdout",
+	"stderr",
+] as const;
+
+export const HOST_IMPORTS = [
+	...PROCESS_EXPORTS.map((imported) => ({
+		specifier: "node:process",
+		imported,
+		installer: "process",
+	})),
+	...NODE_HOST_MODULES.flatMap(({ specifier, installer, named }) =>
+		["default", ...named, NODE_HOST_NAMESPACE].map((imported) => ({
+			specifier,
+			imported,
+			installer,
+		})),
+	),
+] as const;
+
+export function hostImportSlot(specifier: string, imported: string): number {
+	return HOST_IMPORTS.findIndex(
+		(entry) => entry.specifier === specifier && entry.imported === imported,
+	);
+}
+
+export function hostImportKey(specifier: string, imported: string): string {
+	return `${specifier}#${imported}`;
+}
 
 const bareNames = new Map<string, string>([
 	["process", "node:process"],

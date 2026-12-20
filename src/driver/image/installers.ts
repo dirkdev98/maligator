@@ -1,8 +1,11 @@
 import { INTL_SERVICE_FEATURES } from "../../build-flags.ts";
-import { HOST_IMPORTS, hostImportKey } from "../../compiler/graph.ts";
-import { languageMemberInstallers } from "../../compiler/language-members.ts";
-import type { LanguageMember } from "../../compiler/language-members.ts";
-import { NODE_HOST_MODULES } from "../../compiler/node-host.ts";
+import { languageMemberInstallers } from "../../compiler/member-installers.ts";
+import type { LanguageMember } from "../../compiler/member-installers.ts";
+import {
+	HOST_IMPORTS,
+	hostImportKey,
+	NODE_HOST_MODULES,
+} from "../../compiler/node-host.ts";
 import {
 	OPTIONAL_GLOBAL_INSTALLERS,
 	WEB_GLOBAL_INSTALLERS,

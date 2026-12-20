@@ -4,10 +4,15 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(import.meta.dirname, "..");
-// The pack ABI is the one contract the bootstrap shares with the compiler: a prepared
-// pack records the version the compiler checks before it links. The module imports
-// nothing, so compiler code it came to depend on would still fail this audit.
-const PACK_CONTRACT = "src/compiler/abi.ts";
+// The contracts the bootstrap shares with the compiler: the pack ABI version the
+// compiler checks before it links, the host import slots the pack binds, and the
+// installers a language member needs. They import no other compiler module, so
+// compiler code they came to depend on would still fail this audit.
+const PACK_CONTRACTS = new Set([
+	"src/compiler/abi.ts",
+	"src/compiler/member-installers.ts",
+	"src/compiler/node-host.ts",
+]);
 const log = process.env.MAL_BOOTSTRAP_IMPORT_LOG;
 if (log !== undefined) {
 	// Provisioned dependencies resolve through their real paths. Anything else outside
@@ -37,7 +42,7 @@ if (log !== undefined) {
 				throw new Error(`Bootstrap resolved a file outside the source export: ${file}`);
 			if (/(?:^|\/)node_modules\/(?:maligator|@maligator)\//.test(file))
 				throw new Error(`Bootstrap resolved an installed Maligator package: ${file}`);
-			if (file.startsWith("src/compiler/") && file !== PACK_CONTRACT)
+			if (file.startsWith("src/compiler/") && !PACK_CONTRACTS.has(file))
 				throw new Error(`Bootstrap resolved a compiler dependency: ${file}`);
 			return target;
 		},

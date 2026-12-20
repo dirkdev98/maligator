@@ -2,14 +2,17 @@ import type { Diagnostic } from "./diagnostics.ts";
 import {
 	COMMONJS_WRAPPER,
 	familySymbol,
-	HOST_IMPORTS,
-	hostImportSlot,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
 } from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, Op } from "./ir.ts";
-import { canonicalHostSpecifier, NODE_HOST_NAMESPACE } from "./node-host.ts";
+import {
+	canonicalHostSpecifier,
+	HOST_IMPORTS,
+	hostImportSlot,
+	NODE_HOST_NAMESPACE,
+} from "./node-host.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import type { FamilySummary, ModuleConstant, ModuleOutline } from "./source.ts";

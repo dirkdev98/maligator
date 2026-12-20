@@ -45,15 +45,10 @@ import {
 	usesTopLevelAwait,
 } from "../compiler/facts.ts";
 import type { ProgramFacts, ProgramScope, SolvedConstant } from "../compiler/facts.ts";
-import {
-	familySymbol,
-	hostImportSlot,
-	MODULE_BODY,
-	MODULE_INSTANTIATE,
-} from "../compiler/graph.ts";
+import { familySymbol, MODULE_BODY, MODULE_INSTANTIATE } from "../compiler/graph.ts";
 import type { ImportResolver, ModuleRole } from "../compiler/graph.ts";
-import type { LanguageMember } from "../compiler/language-members.ts";
-import { canonicalHostSpecifier } from "../compiler/node-host.ts";
+import type { LanguageMember } from "../compiler/member-installers.ts";
+import { canonicalHostSpecifier, hostImportSlot } from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
 import {

@@ -5,8 +5,6 @@
  * module outside the root keeps the leading `..` segments that reach it.
  */
 
-import { NODE_HOST_MODULES, NODE_HOST_NAMESPACE } from "./node-host.ts";
-
 /** The symbol the runtime pack calls to start the program: the entry module's launcher. */
 export const ENTRY_SYMBOL = "_mal_app_main";
 
@@ -24,50 +22,6 @@ export const ENTRY_LAUNCHER = "<main>";
 export const MODULE_INSTANTIATE = "<instantiate>";
 
 export const COMMONJS_WRAPPER = "<commonjs>";
-
-/** Fixed native imports exposed by the pack, with one isolate slot per binding. */
-const PROCESS_EXPORTS = [
-	"default",
-	"argv",
-	"cwd",
-	"env",
-	"exit",
-	"nextTick",
-	"pid",
-	"platform",
-	"arch",
-	"version",
-	"versions",
-	"execPath",
-	"stdin",
-	"stdout",
-	"stderr",
-] as const;
-
-export const HOST_IMPORTS = [
-	...PROCESS_EXPORTS.map((imported) => ({
-		specifier: "node:process",
-		imported,
-		installer: "process",
-	})),
-	...NODE_HOST_MODULES.flatMap(({ specifier, installer, named }) =>
-		["default", ...named, NODE_HOST_NAMESPACE].map((imported) => ({
-			specifier,
-			imported,
-			installer,
-		})),
-	),
-] as const;
-
-export function hostImportSlot(specifier: string, imported: string): number {
-	return HOST_IMPORTS.findIndex(
-		(entry) => entry.specifier === specifier && entry.imported === imported,
-	);
-}
-
-export function hostImportKey(specifier: string, imported: string): string {
-	return `${specifier}#${imported}`;
-}
 
 export type ModuleRole = "entry" | "dependency";
 

@@ -11,9 +11,6 @@ import {
 	COMMONJS_WRAPPER,
 	ENTRY_LAUNCHER,
 	familySymbol,
-	HOST_IMPORTS,
-	hostImportKey,
-	hostImportSlot,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
 	resolveSpecifier,
@@ -41,9 +38,12 @@ import type {
 	RuntimeName,
 } from "./ir.ts";
 import { languageMembers } from "./language-members.ts";
-import type { LanguageMember } from "./language-members.ts";
+import type { LanguageMember } from "./member-installers.ts";
 import {
 	canonicalHostSpecifier,
+	HOST_IMPORTS,
+	hostImportKey,
+	hostImportSlot,
 	NODE_HOST_MODULES,
 	NODE_HOST_NAMESPACE,
 	sourceBuiltinBlocker,

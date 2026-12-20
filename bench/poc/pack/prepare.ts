@@ -25,8 +25,9 @@ import {
 } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
-import { HOST_IMPORTS, hostImportSlot } from "../../../src/compiler/graph.ts";
 import {
+	HOST_IMPORTS,
+	hostImportSlot,
 	NODE_HOST_MODULES,
 	NODE_HOST_NAMESPACE,
 } from "../../../src/compiler/node-host.ts";

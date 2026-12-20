@@ -1,54 +1,7 @@
-import { INTL_SERVICE_FEATURES } from "../build-flags.ts";
 import { forEachValueOperand, GlobalRead, Op, RUNTIME } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
-
-/** Null represents a computed access whose property name is unknown. */
-export type LanguageMember = string | null;
-
-const regexpOnly = ["regexp"];
-const normalizationOnly = ["unicode_normalization"];
-const both = [...regexpOnly, ...normalizationOnly];
-const intlServices = Object.values(INTL_SERVICE_FEATURES);
-const intlRows = intlServices.map(({ cargo }) => cargo.replaceAll("-", "_"));
-const intlByMember = new Map(
-	intlServices.map(({ global }, index) => [`Intl.${global}`, intlRows[index]!]),
-);
-
-export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<string> {
-	const service = name === null ? undefined : intlByMember.get(name);
-	if (service !== undefined) return [service];
-	switch (name) {
-		case "Intl.*":
-			return intlRows;
-		case "localeCompare":
-			return ["intl_collator"];
-		case "toLocaleLowerCase":
-		case "toLocaleUpperCase":
-			return ["intl"];
-		case "toLocaleString":
-			return ["intl_number_format", "intl_date_time_format"];
-		case "toLocaleDateString":
-		case "toLocaleTimeString":
-			return ["intl_date_time_format"];
-		case null:
-		case "Reflect":
-		case "getOwnPropertyDescriptor":
-		case "getOwnPropertyDescriptors":
-			return both;
-		case "normalize":
-			return normalizationOnly;
-		case "RegExp":
-		case "match":
-		case "matchAll":
-		case "search":
-		case "replace":
-		case "replaceAll":
-		case "split":
-			return regexpOnly;
-		default:
-			return [];
-	}
-}
+import { languageMemberInstallers } from "./member-installers.ts";
+import type { LanguageMember } from "./member-installers.ts";
 
 /** Preserve engine reachability after optimization, including members obtained as values. */
 export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
@@ -111,7 +64,10 @@ export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 								? keyName(ir, ir.b[index]!)
 								: null;
 				if (name === null) members.add("Intl.*");
-				else if (name !== undefined && intlByMember.has(`Intl.${name}`))
+				else if (
+					name !== undefined &&
+					languageMemberInstallers(`Intl.${name}`).length > 0
+				)
 					members.add(`Intl.${name}`);
 			});
 		}
