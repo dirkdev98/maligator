@@ -2,10 +2,10 @@
 	"manifest": {
 		"experiment": "persistence",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/restart/persistence.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/restart/persistence.ts",
 			"--pack",
-			"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json",
+			"<cache>/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json",
 			"--leaves",
 			"4096",
 			"--pairs",
@@ -15,7 +15,7 @@
 			"--edits",
 			"3",
 			"--arms",
-			"off=off@/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head,keys=keys@/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head,full=full@/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head"
+			"off=off@<tmp>/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head,keys=keys@<tmp>/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head,full=full@<tmp>/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head"
 		],
 		"startedAt": "2026-12-20T02:35:14.317Z",
 		"revision": "85ce587a94dd043c4ef97b118970a7c5f5558941",
@@ -62,7 +62,7 @@
 			"version": ""
 		},
 		"extra": {
-			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json",
+			"pack": "<cache>/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json",
 			"packDigest": "6e1ceb8b0b1671949c7cf31f621f24c09cd33d12568ca4e64c8d76ca5199c98f",
 			"graph": {
 				"leaves": 4096,
@@ -75,17 +75,17 @@
 				{
 					"label": "off",
 					"persist": "off",
-					"tree": "/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head"
+					"tree": "<tmp>/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head"
 				},
 				{
 					"label": "keys",
 					"persist": "keys",
-					"tree": "/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head"
+					"tree": "<tmp>/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head"
 				},
 				{
 					"label": "full",
 					"persist": "full",
-					"tree": "/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head"
+					"tree": "<tmp>/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/9dfd7068-1628-4d45-8716-08a88d137e1f/scratchpad/tree-head"
 				}
 			],
 			"replayRounds": 5,

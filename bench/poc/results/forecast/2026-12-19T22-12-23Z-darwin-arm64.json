@@ -2,9 +2,9 @@
 	"manifest": {
 		"experiment": "forecast",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
 			"--max-old-space-size=8192",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/forecast/run.ts",
+			"<repo>/bench/poc/forecast/run.ts",
 			"--phase",
 			"verify",
 			"--projection",
@@ -45,7 +45,7 @@
 		"extra": {
 			"phase": "verification",
 			"seed": 1,
-			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/cba50c6428727cacfa131207ecf299128d5e452f27127cf4ae77332f3207eeb0/pack.json",
+			"pack": "<cache>/v1/poc-runtime-packs/cba50c6428727cacfa131207ecf299128d5e452f27127cf4ae77332f3207eeb0/pack.json",
 			"target": {
 				"minimumOs": "27.3",
 				"sdk": "27.3"

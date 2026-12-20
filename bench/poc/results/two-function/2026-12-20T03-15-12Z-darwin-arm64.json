@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "two-function",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/two-function/run.ts"
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/two-function/run.ts"
 		],
 		"startedAt": "2026-12-20T03:15:12.297Z",
 		"revision": "85ce587a94dd043c4ef97b118970a7c5f5558941",
@@ -73,7 +73,7 @@
 			"version": ""
 		},
 		"extra": {
-			"packJson": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
+			"packJson": "<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
 			"packIdentity": "e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03",
 			"packPreparation": {
 				"wallMs": 196.41033400000003,
@@ -863,22 +863,22 @@
 								"argv": [
 									"/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
 									"-o",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/out/.app.12633.m7Q4TZ/app",
+									"<tmp>/maligator-two-function-ZdPSNC/out/.app.12633.m7Q4TZ/app",
 									"-order_file",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/7b/3ed1f98b1444a6e4ef918a1be3e615cff5b64c147fb82da846f9c4465c6818",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/28/b2c5066e59a80a7f5fe8f4b5128d24688ddd7a584ed82208ed1a00c5c9e37e",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/b9/5a575e4b297348e945d07c2068cf019b04c357e92a3f99d77cc860238358c9",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/objects/pack_main.o",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_poc_image.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_runtime.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_host.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_engine.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_rust.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14_.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14__test.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ada-url.libada.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libclang_rt.osx.a",
+									"<tmp>/maligator-two-function-ZdPSNC/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/7b/3ed1f98b1444a6e4ef918a1be3e615cff5b64c147fb82da846f9c4465c6818",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/28/b2c5066e59a80a7f5fe8f4b5128d24688ddd7a584ed82208ed1a00c5c9e37e",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/b9/5a575e4b297348e945d07c2068cf019b04c357e92a3f99d77cc860238358c9",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/objects/pack_main.o",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_poc_image.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_runtime.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_host.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_engine.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_rust.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14_.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14__test.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ada-url.libada.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libclang_rt.osx.a",
 									"-arch",
 									"arm64",
 									"-platform_version",
@@ -1014,7 +1014,7 @@
 							}
 						],
 						"product": {
-							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/out/app",
+							"path": "<tmp>/maligator-two-function-ZdPSNC/out/app",
 							"digest": "fb96d8ada9bcbccc45cce87d65c397b526ba6b5d6281c17b4ced7527ca76d92b",
 							"size": 1762016,
 							"identity": {
@@ -1247,7 +1247,7 @@
 						"jobs": [],
 						"families": [],
 						"product": {
-							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/out/app",
+							"path": "<tmp>/maligator-two-function-ZdPSNC/out/app",
 							"digest": "fb96d8ada9bcbccc45cce87d65c397b526ba6b5d6281c17b4ced7527ca76d92b",
 							"size": 1762016,
 							"identity": {
@@ -1464,22 +1464,22 @@
 								"argv": [
 									"/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
 									"-o",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/out/.app.12694.0uVIkr/app",
+									"<tmp>/maligator-two-function-ZdPSNC/out/.app.12694.0uVIkr/app",
 									"-order_file",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/7b/3ed1f98b1444a6e4ef918a1be3e615cff5b64c147fb82da846f9c4465c6818",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/28/b2c5066e59a80a7f5fe8f4b5128d24688ddd7a584ed82208ed1a00c5c9e37e",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/b9/5a575e4b297348e945d07c2068cf019b04c357e92a3f99d77cc860238358c9",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/objects/pack_main.o",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_poc_image.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_runtime.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_host.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_engine.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_rust.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14_.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14__test.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ada-url.libada.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libclang_rt.osx.a",
+									"<tmp>/maligator-two-function-ZdPSNC/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/7b/3ed1f98b1444a6e4ef918a1be3e615cff5b64c147fb82da846f9c4465c6818",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/28/b2c5066e59a80a7f5fe8f4b5128d24688ddd7a584ed82208ed1a00c5c9e37e",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/b9/5a575e4b297348e945d07c2068cf019b04c357e92a3f99d77cc860238358c9",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/objects/pack_main.o",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_poc_image.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_runtime.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_host.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_engine.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_rust.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14_.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14__test.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ada-url.libada.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libclang_rt.osx.a",
 									"-arch",
 									"arm64",
 									"-platform_version",
@@ -1538,7 +1538,7 @@
 							}
 						],
 						"product": {
-							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/out/app",
+							"path": "<tmp>/maligator-two-function-ZdPSNC/out/app",
 							"digest": "fb96d8ada9bcbccc45cce87d65c397b526ba6b5d6281c17b4ced7527ca76d92b",
 							"size": 1762016,
 							"identity": {
@@ -1763,22 +1763,22 @@
 								"argv": [
 									"/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
 									"-o",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/out/.app.12763.0zmJ7Z/app",
+									"<tmp>/maligator-two-function-ZdPSNC/out/.app.12763.0zmJ7Z/app",
 									"-order_file",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/b6/891bc75f134b499aeb48e3ec2b36f071e83b1359cb8622e30a43715b287690",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/28/b2c5066e59a80a7f5fe8f4b5128d24688ddd7a584ed82208ed1a00c5c9e37e",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/b9/5a575e4b297348e945d07c2068cf019b04c357e92a3f99d77cc860238358c9",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/objects/pack_main.o",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_poc_image.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_runtime.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_host.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_engine.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_rust.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14_.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14__test.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ada-url.libada.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libclang_rt.osx.a",
+									"<tmp>/maligator-two-function-ZdPSNC/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/b6/891bc75f134b499aeb48e3ec2b36f071e83b1359cb8622e30a43715b287690",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/28/b2c5066e59a80a7f5fe8f4b5128d24688ddd7a584ed82208ed1a00c5c9e37e",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/b9/5a575e4b297348e945d07c2068cf019b04c357e92a3f99d77cc860238358c9",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/objects/pack_main.o",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_poc_image.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_runtime.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_host.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_engine.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_rust.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14_.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14__test.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ada-url.libada.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libclang_rt.osx.a",
 									"-arch",
 									"arm64",
 									"-platform_version",
@@ -1876,7 +1876,7 @@
 							}
 						],
 						"product": {
-							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/out/app",
+							"path": "<tmp>/maligator-two-function-ZdPSNC/out/app",
 							"digest": "c1b2b34da760d67b52d3e76ae4136bcdc7212286f0e4a4ae5b6a562a5ce640e1",
 							"size": 1762016,
 							"identity": {
@@ -1890,7 +1890,7 @@
 						"details": {
 							"helperHeapLimitMb": 3072,
 							"changedInputs": [
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/source/left.js"
+								"<tmp>/maligator-two-function-ZdPSNC/source/left.js"
 							],
 							"dirtyModules": [
 								"left.js"
@@ -2177,22 +2177,22 @@
 								"argv": [
 									"/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
 									"-o",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/clean/.app.12876.e5DIgQ/app",
+									"<tmp>/maligator-two-function-ZdPSNC/clean/.app.12876.e5DIgQ/app",
 									"-order_file",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/clean-store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/clean-store/segments/c4/3460ef22016ed7553ed35188c9fda544b0dc13a6ae28292ccadb2ee88a6ffe",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/clean-store/segments/28/b2c5066e59a80a7f5fe8f4b5128d24688ddd7a584ed82208ed1a00c5c9e37e",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/clean-store/segments/b9/5a575e4b297348e945d07c2068cf019b04c357e92a3f99d77cc860238358c9",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/objects/pack_main.o",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_poc_image.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_runtime.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_host.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_engine.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_rust.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14_.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14__test.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ada-url.libada.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libclang_rt.osx.a",
+									"<tmp>/maligator-two-function-ZdPSNC/clean-store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
+									"<tmp>/maligator-two-function-ZdPSNC/clean-store/segments/c4/3460ef22016ed7553ed35188c9fda544b0dc13a6ae28292ccadb2ee88a6ffe",
+									"<tmp>/maligator-two-function-ZdPSNC/clean-store/segments/28/b2c5066e59a80a7f5fe8f4b5128d24688ddd7a584ed82208ed1a00c5c9e37e",
+									"<tmp>/maligator-two-function-ZdPSNC/clean-store/segments/b9/5a575e4b297348e945d07c2068cf019b04c357e92a3f99d77cc860238358c9",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/objects/pack_main.o",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_poc_image.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_runtime.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_host.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_engine.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_rust.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14_.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14__test.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ada-url.libada.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libclang_rt.osx.a",
 									"-arch",
 									"arm64",
 									"-platform_version",
@@ -2328,7 +2328,7 @@
 							}
 						],
 						"product": {
-							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/clean/app",
+							"path": "<tmp>/maligator-two-function-ZdPSNC/clean/app",
 							"digest": "2468c38dba8fa646f20f2c3d40b052d4576e900cc858035960e26bbc6e4d9511",
 							"size": 1762016,
 							"identity": {
@@ -2506,7 +2506,7 @@
 						"jobs": [],
 						"families": [],
 						"product": {
-							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/out/app",
+							"path": "<tmp>/maligator-two-function-ZdPSNC/out/app",
 							"digest": "2468c38dba8fa646f20f2c3d40b052d4576e900cc858035960e26bbc6e4d9511",
 							"size": 1762016,
 							"identity": {
@@ -2717,22 +2717,22 @@
 								"argv": [
 									"/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
 									"-o",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/out/.app.12839.Sxej0V/app",
+									"<tmp>/maligator-two-function-ZdPSNC/out/.app.12839.Sxej0V/app",
 									"-order_file",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/c4/3460ef22016ed7553ed35188c9fda544b0dc13a6ae28292ccadb2ee88a6ffe",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/28/b2c5066e59a80a7f5fe8f4b5128d24688ddd7a584ed82208ed1a00c5c9e37e",
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/store/segments/b9/5a575e4b297348e945d07c2068cf019b04c357e92a3f99d77cc860238358c9",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/objects/pack_main.o",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_poc_image.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_runtime.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_host.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_engine.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_rust.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14_.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14__test.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ada-url.libada.a",
-									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libclang_rt.osx.a",
+									"<tmp>/maligator-two-function-ZdPSNC/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/c4/3460ef22016ed7553ed35188c9fda544b0dc13a6ae28292ccadb2ee88a6ffe",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/28/b2c5066e59a80a7f5fe8f4b5128d24688ddd7a584ed82208ed1a00c5c9e37e",
+									"<tmp>/maligator-two-function-ZdPSNC/store/segments/b9/5a575e4b297348e945d07c2068cf019b04c357e92a3f99d77cc860238358c9",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/objects/pack_main.o",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_poc_image.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_runtime.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_host.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_engine.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libmal_rust.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14_.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ring.libring_core_0_17_14__test.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/native.ada-url.libada.a",
+									"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/lib/libclang_rt.osx.a",
 									"-arch",
 									"arm64",
 									"-platform_version",
@@ -2830,7 +2830,7 @@
 							}
 						],
 						"product": {
-							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/out/app",
+							"path": "<tmp>/maligator-two-function-ZdPSNC/out/app",
 							"digest": "2468c38dba8fa646f20f2c3d40b052d4576e900cc858035960e26bbc6e4d9511",
 							"size": 1762016,
 							"identity": {
@@ -2844,7 +2844,7 @@
 						"details": {
 							"helperHeapLimitMb": 3072,
 							"changedInputs": [
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-ZdPSNC/source/left.js"
+								"<tmp>/maligator-two-function-ZdPSNC/source/left.js"
 							],
 							"dirtyModules": [
 								"left.js"

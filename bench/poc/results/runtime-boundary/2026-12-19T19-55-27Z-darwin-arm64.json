@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "runtime-boundary",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/runtime-boundary/boundary.ts"
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/runtime-boundary/boundary.ts"
 		],
 		"startedAt": "2026-12-19T19:55:27.820Z",
 		"revision": "ea4199e922829a924938562957a153da18f8d04b",

@@ -2,10 +2,10 @@
 	"manifest": {
 		"experiment": "large-edits",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/f77988b2-2ccd-4f56-8dd6-3a12f5c8f791/scratchpad/head-driver/bench/poc/large-edits/sequence.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<tmp>/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/f77988b2-2ccd-4f56-8dd6-3a12f5c8f791/scratchpad/head-driver/bench/poc/large-edits/sequence.ts",
 			"--pack",
-			"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json"
+			"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json"
 		],
 		"startedAt": "2026-12-20T02:14:26.184Z",
 		"revision": "unknown",
@@ -36,7 +36,7 @@
 		},
 		"extra": {
 			"experiment": "sequence",
-			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
+			"pack": "<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
 			"packSha256": "1c9618893e46addfca585ddf7b68b50bc445da32bce4bf43b7d4715cf980af28",
 			"forecast": "bench/poc/results/forecast/2026-12-19T22-12-23Z-darwin-arm64.json",
 			"seed": 1,

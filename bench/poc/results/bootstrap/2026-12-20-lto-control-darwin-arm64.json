@@ -1,6 +1,6 @@
 {
- "fullPack": "/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/544fcc81-de6c-4c64-82db-a12598aeff4a/scratchpad/lto-full-store/234ea92ba07f7bb731a18a78d8b5346ae3ef1d028d977bf756150595398af0e5/pack.json",
- "thinPack": "/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/544fcc81-de6c-4c64-82db-a12598aeff4a/scratchpad/trusttree-store/8e94131fcadf45672dd3abe4e9e8959628e4d722eb7bb3292f4acf34bad43f90/pack.json",
+ "fullPack": "<tmp>/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/544fcc81-de6c-4c64-82db-a12598aeff4a/scratchpad/lto-full-store/234ea92ba07f7bb731a18a78d8b5346ae3ef1d028d977bf756150595398af0e5/pack.json",
+ "thinPack": "<tmp>/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/544fcc81-de6c-4c64-82db-a12598aeff4a/scratchpad/trusttree-store/8e94131fcadf45672dd3abe4e9e8959628e4d722eb7bb3292f4acf34bad43f90/pack.json",
  "pairs": 15,
  "report": {
   "numeric": {

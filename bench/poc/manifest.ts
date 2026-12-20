@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { maligatorCacheBaseDirectory } from "../../src/cache-root.ts";
 
 /** Version of `RunManifest`; a reader rejects any other. */
 export const RUN_MANIFEST_SCHEMA = 2;
@@ -420,6 +421,51 @@ export function resultDirectory(experiment: string): string {
 }
 
 /**
+ * Committed results name local directories by role rather than by absolute path,
+ * so they stay comparable across machines and checkouts. Each directory matches in
+ * both its given and its resolved spelling (macOS reaches temporary files through
+ * `/private`), and the most specific directory wins.
+ */
+export function withPortablePaths(value: unknown): unknown {
+	const roots = new Map<string, string>();
+	const add = (directory: string, name: string) => {
+		let resolved = directory;
+		try {
+			resolved = realpathSync.native(directory);
+		} catch {
+			// A cache that was never created has only its given spelling.
+		}
+		for (const spelling of [directory, resolved])
+			if (!roots.has(spelling)) roots.set(spelling, name);
+	};
+	add(repositoryRoot, "<repo>");
+	add(maligatorCacheBaseDirectory(), "<cache>");
+	add(os.tmpdir(), "<tmp>");
+	if (process.platform !== "win32") add("/tmp", "<tmp>");
+	add(os.homedir(), "~");
+	const replacements = [...roots]
+		.sort(([left], [right]) => right.length - left.length)
+		.map(([directory, name]) => ({
+			pattern: new RegExp(`${RegExp.escape(directory)}(?![\\w.-])`, "g"),
+			name,
+		}));
+	const replace = (value: unknown): unknown => {
+		if (typeof value === "string")
+			return replacements.reduce(
+				(text, { pattern, name }) => text.replace(pattern, name),
+				value,
+			);
+		if (Array.isArray(value)) return value.map(replace);
+		if (value !== null && typeof value === "object")
+			return Object.fromEntries(
+				Object.entries(value).map(([key, entry]) => [replace(key), replace(entry)]),
+			);
+		return value;
+	};
+	return replace(value);
+}
+
+/**
  * Writes one raw result under `bench/poc/results/<experiment>/` and prints its path.
  * Results are committed evidence, so the file name orders runs by start time. The
  * manifest is validated first: a result that cannot be traced is not evidence.
@@ -433,7 +479,8 @@ export function writeResult(manifest: RunManifest, data: unknown): string {
 		directory,
 		`${stamp}-${manifest.host.platform}-${manifest.host.arch}.json`,
 	);
-	writeFileSync(file, `${JSON.stringify({ manifest, data }, null, "\t")}\n`, {
+	const result = withPortablePaths({ manifest, data });
+	writeFileSync(file, `${JSON.stringify(result, null, "\t")}\n`, {
 		flag: "wx",
 	});
 	process.stdout.write(`result: ${path.relative(repositoryRoot, file)}\n`);

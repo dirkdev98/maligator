@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "compiler-stages",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/compiler/stages.ts"
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/compiler/stages.ts"
 		],
 		"startedAt": "2026-12-20T04:10:46.261Z",
 		"revision": "ac285436ed2466a18fc895d0557eed816fa97067",

@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "forecast",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/forecast/run.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/forecast/run.ts",
 			"--phase",
 			"slots",
 			"--slots",
@@ -65,7 +65,7 @@
 		"extra": {
 			"phase": "slots",
 			"seed": 1,
-			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json",
+			"pack": "<cache>/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json",
 			"target": {
 				"minimumOs": "27.3",
 				"sdk": "27.3"

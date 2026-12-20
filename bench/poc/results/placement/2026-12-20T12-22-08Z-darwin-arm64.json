@@ -3,10 +3,10 @@
 		"schema": 2,
 		"experiment": "placement",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/4946bee2-e09d-4b3a-8e0a-24c505a60298/scratchpad/clone/bench/poc/placement/run.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<tmp>/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/4946bee2-e09d-4b3a-8e0a-24c505a60298/scratchpad/clone/bench/poc/placement/run.ts",
 			"--pack",
-			"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/f72f432fb8023ad77ff516ea30e188d99be6faf5fbaf6ca9e54304cb30407ea7/pack.json"
+			"<cache>/v1/poc-runtime-packs/f72f432fb8023ad77ff516ea30e188d99be6faf5fbaf6ca9e54304cb30407ea7/pack.json"
 		],
 		"startedAt": "2026-12-20T12:22:08.891Z",
 		"revision": "6e263c593ba3e188c1cfb363385aece275fa0441",
@@ -34,7 +34,7 @@
 				"version": "@(#)PROGRAM:ld PROJECT:ld-27200"
 			},
 			"pack": {
-				"path": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/f72f432fb8023ad77ff516ea30e188d99be6faf5fbaf6ca9e54304cb30407ea7/pack.json",
+				"path": "<cache>/v1/poc-runtime-packs/f72f432fb8023ad77ff516ea30e188d99be6faf5fbaf6ca9e54304cb30407ea7/pack.json",
 				"sha256": "af5a346cbfa4a8cda6987ad7d77d935d766a50dedee61f21277d06e8b36ced5e",
 				"identity": "f72f432fb8023ad77ff516ea30e188d99be6faf5fbaf6ca9e54304cb30407ea7",
 				"abiVersion": 8,

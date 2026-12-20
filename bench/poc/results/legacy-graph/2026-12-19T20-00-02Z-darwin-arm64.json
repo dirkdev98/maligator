@@ -2,9 +2,9 @@
 	"manifest": {
 		"experiment": "legacy-graph",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
 			"--max-old-space-size=8192",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/fixtures/legacy-graph/generate.ts",
+			"<repo>/bench/poc/fixtures/legacy-graph/generate.ts",
 			"--native",
 			"--jobs=4"
 		],
@@ -350,16 +350,16 @@
 					"-fno-omit-frame-pointer",
 					"-DMAL_DEVELOPMENT_API=1",
 					"-I",
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src",
+					"<repo>/.cache/poc/legacy/tree/runtime/src",
 					"-I",
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/host",
+					"<repo>/.cache/poc/legacy/tree/runtime/src/host",
 					"-I",
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/src/runtime",
+					"<repo>/.cache/poc/legacy/tree/runtime/src/runtime",
 					"-I",
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/rust/include",
+					"<repo>/.cache/poc/legacy/tree/runtime/rust/include",
 					"-I",
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime/vendor/llhttp/include",
-					"-ffile-prefix-map=/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/runtime=<runtime>"
+					"<repo>/.cache/poc/legacy/tree/runtime/vendor/llhttp/include",
+					"-ffile-prefix-map=<repo>/.cache/poc/legacy/tree/runtime=<runtime>"
 				],
 				"jobs": 4,
 				"units": 242,

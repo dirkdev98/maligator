@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "output",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/output/run.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/output/run.ts",
 			"--pairs=5"
 		],
 		"startedAt": "2026-12-20T03:14:52.259Z",
@@ -74,7 +74,7 @@
 		},
 		"extra": {
 			"legacyRevision": "2fcc73ad99e5660bb6642937b50b26bb2f6bdbe1",
-			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
+			"pack": "<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
 			"size": 30000000,
 			"pairs": 5,
 			"allocationRuns": 3
@@ -107,16 +107,16 @@
 								"/usr/bin/nice",
 								"-n",
 								"15",
-								"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/src/driver/cli.ts",
+								"~/.nvm/versions/node/v26.13.0/bin/node",
+								"<repo>/src/driver/cli.ts",
 								"build",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/output/programs/numeric/main.js",
+								"<repo>/bench/poc/output/programs/numeric/main.js",
 								"-o",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/output/poc/numeric/app",
+								"<repo>/.cache/poc/output/poc/numeric/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
+								"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
 								"--store",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/output/poc/numeric/store"
+								"<repo>/.cache/poc/output/poc/numeric/store"
 							],
 							"cwd": ".",
 							"env": {},
@@ -124,7 +124,7 @@
 							"signal": null,
 							"wallMs": 123.00725,
 							"stdout": "",
-							"stderr": "built: /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/output/poc/numeric/app (1 emitted, 1 linked) in 107 ms\n"
+							"stderr": "built: <repo>/.cache/poc/output/poc/numeric/app (1 emitted, 1 linked) in 107 ms\n"
 						},
 						"text": {
 							"executableBytes": 1277376,
@@ -798,16 +798,16 @@
 								"/usr/bin/nice",
 								"-n",
 								"15",
-								"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/src/driver/cli.ts",
+								"~/.nvm/versions/node/v26.13.0/bin/node",
+								"<repo>/src/driver/cli.ts",
 								"build",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/output/programs/property/main.js",
+								"<repo>/bench/poc/output/programs/property/main.js",
 								"-o",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/output/poc/property/app",
+								"<repo>/.cache/poc/output/poc/property/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
+								"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
 								"--store",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/output/poc/property/store"
+								"<repo>/.cache/poc/output/poc/property/store"
 							],
 							"cwd": ".",
 							"env": {},
@@ -815,7 +815,7 @@
 							"signal": null,
 							"wallMs": 125.83658400000058,
 							"stdout": "",
-							"stderr": "built: /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/output/poc/property/app (1 emitted, 1 linked) in 110 ms\n"
+							"stderr": "built: <repo>/.cache/poc/output/poc/property/app (1 emitted, 1 linked) in 110 ms\n"
 						},
 						"text": {
 							"executableBytes": 1300992,
@@ -1489,16 +1489,16 @@
 								"/usr/bin/nice",
 								"-n",
 								"15",
-								"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/src/driver/cli.ts",
+								"~/.nvm/versions/node/v26.13.0/bin/node",
+								"<repo>/src/driver/cli.ts",
 								"build",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/output/programs/boundary/main.js",
+								"<repo>/bench/poc/output/programs/boundary/main.js",
 								"-o",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/output/poc/boundary/app",
+								"<repo>/.cache/poc/output/poc/boundary/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
+								"<cache>/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
 								"--store",
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/output/poc/boundary/store"
+								"<repo>/.cache/poc/output/poc/boundary/store"
 							],
 							"cwd": ".",
 							"env": {},
@@ -1506,7 +1506,7 @@
 							"signal": null,
 							"wallMs": 124.14637500000026,
 							"stdout": "",
-							"stderr": "built: /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/output/poc/boundary/app (1 emitted, 1 linked) in 108 ms\n"
+							"stderr": "built: <repo>/.cache/poc/output/poc/boundary/app (1 emitted, 1 linked) in 108 ms\n"
 						},
 						"text": {
 							"executableBytes": 1282048,

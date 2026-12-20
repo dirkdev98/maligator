@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "controls-dependencies",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/design-checks.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/controls/design-checks.ts",
 			"--repeat=3"
 		],
 		"startedAt": "2026-12-19T19:49:39.438Z",
@@ -53,8 +53,8 @@
 				"command": {
 					"label": "dependencies round 0",
 					"argv": [
-						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/poc-dependencies.mjs"
+						"~/.nvm/versions/node/v26.13.0/bin/node",
+						"<repo>/bench/poc/controls/poc-dependencies.mjs"
 					],
 					"cwd": ".cache/poc/controls/design-checks",
 					"env": {},
@@ -78,8 +78,8 @@
 				"command": {
 					"label": "dependencies round 1",
 					"argv": [
-						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/poc-dependencies.mjs"
+						"~/.nvm/versions/node/v26.13.0/bin/node",
+						"<repo>/bench/poc/controls/poc-dependencies.mjs"
 					],
 					"cwd": ".cache/poc/controls/design-checks",
 					"env": {},
@@ -103,8 +103,8 @@
 				"command": {
 					"label": "dependencies round 2",
 					"argv": [
-						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/poc-dependencies.mjs"
+						"~/.nvm/versions/node/v26.13.0/bin/node",
+						"<repo>/bench/poc/controls/poc-dependencies.mjs"
 					],
 					"cwd": ".cache/poc/controls/design-checks",
 					"env": {},

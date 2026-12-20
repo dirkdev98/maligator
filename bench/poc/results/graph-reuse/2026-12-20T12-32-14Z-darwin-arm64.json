@@ -3,8 +3,8 @@
 		"schema": 2,
 		"experiment": "graph-reuse",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/bench/poc/graph-reuse/run.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/.cache/m2-r10/after/bench/poc/graph-reuse/run.ts",
 			"--edits",
 			"3",
 			"--label",
@@ -59,7 +59,7 @@
 				"version": "@(#)PROGRAM:ld PROJECT:ld-27200"
 			},
 			"pack": {
-				"path": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+				"path": "<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 				"sha256": "d6282a19465e98e6dcec8e309ce6ee86ebd4ee841658eecd8959febcc72ef06a",
 				"identity": "fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1",
 				"abiVersion": 8,
@@ -178,17 +178,17 @@
 						"ok": true,
 						"mode": "built",
 						"argv": [
-							"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+							"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 							"build",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/graph/main.js",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/0/graph/main.js",
 							"-o",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/out/app",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/out/app",
 							"--pack",
-							"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+							"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 							"--store",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/store",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/store",
 							"--trace",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/trace.json",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/trace.json",
 							"--trace-brief"
 						],
 						"clocks": {
@@ -678,17 +678,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -1041,7 +1041,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/graph/lib/m004.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/0/graph/lib/m004.js"
 								],
 								"dirtyModules": [
 									"lib/m004.js"
@@ -1139,17 +1139,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -1502,7 +1502,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/graph/lib/m004.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/0/graph/lib/m004.js"
 								],
 								"dirtyModules": [
 									"lib/m004.js"
@@ -1600,17 +1600,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/0/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -1963,7 +1963,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/0/graph/lib/m004.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/0/graph/lib/m004.js"
 								],
 								"dirtyModules": [
 									"lib/m004.js"
@@ -2066,17 +2066,17 @@
 						"ok": true,
 						"mode": "built",
 						"argv": [
-							"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+							"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 							"build",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/graph/main.js",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/1/graph/main.js",
 							"-o",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/out/app",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/out/app",
 							"--pack",
-							"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+							"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 							"--store",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/store",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/store",
 							"--trace",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/trace.json",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/trace.json",
 							"--trace-brief"
 						],
 						"clocks": {
@@ -2830,17 +2830,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -3193,7 +3193,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/graph/lib/m016.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/1/graph/lib/m016.js"
 								],
 								"dirtyModules": [
 									"lib/m016.js"
@@ -3291,17 +3291,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -3654,7 +3654,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/graph/lib/m016.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/1/graph/lib/m016.js"
 								],
 								"dirtyModules": [
 									"lib/m016.js"
@@ -3752,17 +3752,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/1/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -4115,7 +4115,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/1/graph/lib/m016.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/1/graph/lib/m016.js"
 								],
 								"dirtyModules": [
 									"lib/m016.js"
@@ -4218,17 +4218,17 @@
 						"ok": true,
 						"mode": "built",
 						"argv": [
-							"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+							"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 							"build",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/graph/main.js",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/2/graph/main.js",
 							"-o",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/out/app",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/out/app",
 							"--pack",
-							"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+							"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 							"--store",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/store",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/store",
 							"--trace",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/trace.json",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/trace.json",
 							"--trace-brief"
 						],
 						"clocks": {
@@ -6038,17 +6038,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -6401,7 +6401,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/graph/lib/m064.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/2/graph/lib/m064.js"
 								],
 								"dirtyModules": [
 									"lib/m064.js"
@@ -6499,17 +6499,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -6862,7 +6862,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/graph/lib/m064.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/2/graph/lib/m064.js"
 								],
 								"dirtyModules": [
 									"lib/m064.js"
@@ -6960,17 +6960,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/2/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -7323,7 +7323,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/2/graph/lib/m064.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/2/graph/lib/m064.js"
 								],
 								"dirtyModules": [
 									"lib/m064.js"
@@ -7426,17 +7426,17 @@
 						"ok": true,
 						"mode": "built",
 						"argv": [
-							"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+							"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 							"build",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/graph/main.js",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/3/graph/main.js",
 							"-o",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/out/app",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/out/app",
 							"--pack",
-							"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+							"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 							"--store",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/store",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/store",
 							"--trace",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/trace.json",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/trace.json",
 							"--trace-brief"
 						],
 						"clocks": {
@@ -8189,17 +8189,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -8552,7 +8552,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/graph/lib/m16.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/3/graph/lib/m16.js"
 								],
 								"dirtyModules": [
 									"lib/m16.js"
@@ -8650,17 +8650,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -9013,7 +9013,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/graph/lib/m16.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/3/graph/lib/m16.js"
 								],
 								"dirtyModules": [
 									"lib/m16.js"
@@ -9111,17 +9111,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/3/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -9474,7 +9474,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/3/graph/lib/m16.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/3/graph/lib/m16.js"
 								],
 								"dirtyModules": [
 									"lib/m16.js"
@@ -9577,17 +9577,17 @@
 						"ok": true,
 						"mode": "built",
 						"argv": [
-							"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+							"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 							"build",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/graph/main.js",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/4/graph/main.js",
 							"-o",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/out/app",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/out/app",
 							"--pack",
-							"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+							"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 							"--store",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/store",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/store",
 							"--trace",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/trace.json",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/trace.json",
 							"--trace-brief"
 						],
 						"clocks": {
@@ -11397,17 +11397,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -11760,7 +11760,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/graph/lib/m64.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/4/graph/lib/m64.js"
 								],
 								"dirtyModules": [
 									"lib/m64.js"
@@ -11858,17 +11858,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -12221,7 +12221,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/graph/lib/m64.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/4/graph/lib/m64.js"
 								],
 								"dirtyModules": [
 									"lib/m64.js"
@@ -12319,17 +12319,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/4/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -12682,7 +12682,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/4/graph/lib/m64.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/4/graph/lib/m64.js"
 								],
 								"dirtyModules": [
 									"lib/m64.js"
@@ -12785,17 +12785,17 @@
 						"ok": true,
 						"mode": "built",
 						"argv": [
-							"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+							"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 							"build",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/graph/main.js",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/5/graph/main.js",
 							"-o",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/out/app",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/out/app",
 							"--pack",
-							"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+							"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 							"--store",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/store",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/store",
 							"--trace",
-							"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/trace.json",
+							"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/trace.json",
 							"--trace-brief"
 						],
 						"clocks": {
@@ -18829,17 +18829,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -19192,7 +19192,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/graph/lib/m256.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/5/graph/lib/m256.js"
 								],
 								"dirtyModules": [
 									"lib/m256.js"
@@ -19290,17 +19290,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -19653,7 +19653,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/graph/lib/m256.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/5/graph/lib/m256.js"
 								],
 								"dirtyModules": [
 									"lib/m256.js"
@@ -19751,17 +19751,17 @@
 							"ok": true,
 							"mode": "built",
 							"argv": [
-								"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-r10/after/src/driver/cli.ts",
+								"<repo>/.cache/m2-r10/after/src/driver/cli.ts",
 								"build",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/graph/main.js",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/graph/main.js",
 								"-o",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/out/app",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/out/app",
 								"--pack",
-								"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
+								"<cache>/v1/poc-runtime-packs/fdb66143c2b47cab78f959aaae3ce7ca2bec4b445a22cd245354710222d530c1/pack.json",
 								"--store",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/store",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/store",
 								"--trace",
-								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/traced/trace.json",
+								"<tmp>/mal-poc-graph-reuse-TdxBZM/5/traced/trace.json",
 								"--trace-brief"
 							],
 							"clocks": {
@@ -20114,7 +20114,7 @@
 							},
 							"cache": {
 								"changedInputs": [
-									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-graph-reuse-TdxBZM/5/graph/lib/m256.js"
+									"<tmp>/mal-poc-graph-reuse-TdxBZM/5/graph/lib/m256.js"
 								],
 								"dirtyModules": [
 									"lib/m256.js"

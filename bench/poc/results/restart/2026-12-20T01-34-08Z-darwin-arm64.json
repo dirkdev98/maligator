@@ -2,12 +2,12 @@
 	"manifest": {
 		"experiment": "restart",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/restart/run.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/restart/run.ts",
 			"--sections",
 			"watch",
 			"--pack",
-			"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json"
+			"<cache>/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json"
 		],
 		"startedAt": "2026-12-20T01:34:08.846Z",
 		"revision": "a145c56ad1d41790bbdb0095b424b243d9414960",
@@ -76,7 +76,7 @@
 			"version": ""
 		},
 		"extra": {
-			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json",
+			"pack": "<cache>/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json",
 			"sizes": "256,1024,4096",
 			"sequenceSize": "4096",
 			"terms": 4,
@@ -223,7 +223,7 @@
 				"dropped": true,
 				"rebuiltByALaterEventOfTheSameWrite": true,
 				"changedInputs": [
-					"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-restart-DwCCK5/watch-4096/graph/lib/m10.js"
+					"<tmp>/mal-poc-restart-DwCCK5/watch-4096/graph/lib/m10.js"
 				],
 				"checks": {
 					"bothEditsInOneBuild": true,

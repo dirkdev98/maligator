@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "controls-probes",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/controls/probes.ts",
 			"--repeat=3"
 		],
 		"startedAt": "2026-12-19T19:50:14.212Z",
@@ -62,18 +62,18 @@
 				"command": {
 					"label": "darwin-arm64 maligator-arm64.mjs --keep",
 					"argv": [
-						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-arm64.mjs",
+						"~/.nvm/versions/node/v26.13.0/bin/node",
+						"<repo>/bench/poc/controls/probes/maligator-arm64.mjs",
 						"--keep"
 					],
 					"cwd": ".",
 					"env": {
-						"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-2E3jyc"
+						"TMPDIR": "<repo>/.cache/poc/controls/probes/macho-2E3jyc"
 					},
 					"status": 0,
 					"signal": null,
 					"wallMs": 203.50216600000005,
-					"stdout": "PASS 8 14 (exit 142)\nPASS 10 14 (exit 174)\nPASS  Four Mach-O objects, two external BRANCH26 records in main.o\n/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-2E3jyc/maligator-arm64-g0S7cT\n",
+					"stdout": "PASS 8 14 (exit 142)\nPASS 10 14 (exit 174)\nPASS  Four Mach-O objects, two external BRANCH26 records in main.o\n<repo>/.cache/poc/controls/probes/macho-2E3jyc/maligator-arm64-g0S7cT\n",
 					"stderr": ""
 				},
 				"probeWallMs": 203.50216600000005,
@@ -177,8 +177,8 @@
 				"command": {
 					"label": "darwin-arm64 maligator-direct-elf.mjs",
 					"argv": [
-						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs"
+						"~/.nvm/versions/node/v26.13.0/bin/node",
+						"<repo>/bench/poc/controls/probes/maligator-direct-elf.mjs"
 					],
 					"cwd": ".",
 					"env": {},
@@ -186,7 +186,7 @@
 					"signal": null,
 					"wallMs": 48.5848749999999,
 					"stdout": "",
-					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:158:3)\n    at file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:186:14\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.13.0\n"
+					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file://<repo>/bench/poc/controls/probes/maligator-direct-elf.mjs:158:3)\n    at file://<repo>/bench/poc/controls/probes/maligator-direct-elf.mjs:186:14\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.13.0\n"
 				},
 				"stages": {
 					"functionEmission": "unsupported-host",
@@ -226,7 +226,7 @@
 						"--platform",
 						"linux/amd64",
 						"-v",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"<repo>/bench/poc/controls/probes:/probes:ro",
 						"-e",
 						"PATH=",
 						"--entrypoint",
@@ -323,7 +323,7 @@
 						"--platform",
 						"linux/arm64",
 						"-v",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"<repo>/bench/poc/controls/probes:/probes:ro",
 						"--entrypoint",
 						"/usr/local/bin/node",
 						"node:26-slim",
@@ -375,7 +375,7 @@
 						"--platform",
 						"linux/arm64",
 						"-v",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"<repo>/bench/poc/controls/probes:/probes:ro",
 						"-e",
 						"PATH=",
 						"--entrypoint",
@@ -425,18 +425,18 @@
 				"command": {
 					"label": "darwin-arm64 maligator-arm64.mjs --keep",
 					"argv": [
-						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-arm64.mjs",
+						"~/.nvm/versions/node/v26.13.0/bin/node",
+						"<repo>/bench/poc/controls/probes/maligator-arm64.mjs",
 						"--keep"
 					],
 					"cwd": ".",
 					"env": {
-						"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-bshnT3"
+						"TMPDIR": "<repo>/.cache/poc/controls/probes/macho-bshnT3"
 					},
 					"status": 0,
 					"signal": null,
 					"wallMs": 216.22229099999913,
-					"stdout": "PASS 8 14 (exit 142)\nPASS 10 14 (exit 174)\nPASS  Four Mach-O objects, two external BRANCH26 records in main.o\n/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-bshnT3/maligator-arm64-JiaoCY\n",
+					"stdout": "PASS 8 14 (exit 142)\nPASS 10 14 (exit 174)\nPASS  Four Mach-O objects, two external BRANCH26 records in main.o\n<repo>/.cache/poc/controls/probes/macho-bshnT3/maligator-arm64-JiaoCY\n",
 					"stderr": ""
 				},
 				"probeWallMs": 216.22229099999913,
@@ -540,8 +540,8 @@
 				"command": {
 					"label": "darwin-arm64 maligator-direct-elf.mjs",
 					"argv": [
-						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs"
+						"~/.nvm/versions/node/v26.13.0/bin/node",
+						"<repo>/bench/poc/controls/probes/maligator-direct-elf.mjs"
 					],
 					"cwd": ".",
 					"env": {},
@@ -549,7 +549,7 @@
 					"signal": null,
 					"wallMs": 44.528833000000304,
 					"stdout": "",
-					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:158:3)\n    at file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:186:14\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.13.0\n"
+					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file://<repo>/bench/poc/controls/probes/maligator-direct-elf.mjs:158:3)\n    at file://<repo>/bench/poc/controls/probes/maligator-direct-elf.mjs:186:14\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.13.0\n"
 				},
 				"stages": {
 					"functionEmission": "unsupported-host",
@@ -589,7 +589,7 @@
 						"--platform",
 						"linux/amd64",
 						"-v",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"<repo>/bench/poc/controls/probes:/probes:ro",
 						"-e",
 						"PATH=",
 						"--entrypoint",
@@ -686,7 +686,7 @@
 						"--platform",
 						"linux/arm64",
 						"-v",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"<repo>/bench/poc/controls/probes:/probes:ro",
 						"--entrypoint",
 						"/usr/local/bin/node",
 						"node:26-slim",
@@ -738,7 +738,7 @@
 						"--platform",
 						"linux/arm64",
 						"-v",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"<repo>/bench/poc/controls/probes:/probes:ro",
 						"-e",
 						"PATH=",
 						"--entrypoint",
@@ -788,18 +788,18 @@
 				"command": {
 					"label": "darwin-arm64 maligator-arm64.mjs --keep",
 					"argv": [
-						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-arm64.mjs",
+						"~/.nvm/versions/node/v26.13.0/bin/node",
+						"<repo>/bench/poc/controls/probes/maligator-arm64.mjs",
 						"--keep"
 					],
 					"cwd": ".",
 					"env": {
-						"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-d9iLTN"
+						"TMPDIR": "<repo>/.cache/poc/controls/probes/macho-d9iLTN"
 					},
 					"status": 0,
 					"signal": null,
 					"wallMs": 223.20558300000084,
-					"stdout": "PASS 8 14 (exit 142)\nPASS 10 14 (exit 174)\nPASS  Four Mach-O objects, two external BRANCH26 records in main.o\n/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/controls/probes/macho-d9iLTN/maligator-arm64-rrTH1c\n",
+					"stdout": "PASS 8 14 (exit 142)\nPASS 10 14 (exit 174)\nPASS  Four Mach-O objects, two external BRANCH26 records in main.o\n<repo>/.cache/poc/controls/probes/macho-d9iLTN/maligator-arm64-rrTH1c\n",
 					"stderr": ""
 				},
 				"probeWallMs": 223.20558300000084,
@@ -903,8 +903,8 @@
 				"command": {
 					"label": "darwin-arm64 maligator-direct-elf.mjs",
 					"argv": [
-						"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs"
+						"~/.nvm/versions/node/v26.13.0/bin/node",
+						"<repo>/bench/poc/controls/probes/maligator-direct-elf.mjs"
 					],
 					"cwd": ".",
 					"env": {},
@@ -912,7 +912,7 @@
 					"signal": null,
 					"wallMs": 47.45366599999943,
 					"stdout": "",
-					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:158:3)\n    at file:///Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes/maligator-direct-elf.mjs:186:14\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.13.0\n"
+					"stderr": "node:internal/modules/run_main:111\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: Requires Linux x86-64\n    at test (file://<repo>/bench/poc/controls/probes/maligator-direct-elf.mjs:158:3)\n    at file://<repo>/bench/poc/controls/probes/maligator-direct-elf.mjs:186:14\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: false,\n  expected: true,\n  operator: '==',\n  diff: 'simple'\n}\n\nNode.js v26.13.0\n"
 				},
 				"stages": {
 					"functionEmission": "unsupported-host",
@@ -952,7 +952,7 @@
 						"--platform",
 						"linux/amd64",
 						"-v",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"<repo>/bench/poc/controls/probes:/probes:ro",
 						"-e",
 						"PATH=",
 						"--entrypoint",
@@ -1049,7 +1049,7 @@
 						"--platform",
 						"linux/arm64",
 						"-v",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"<repo>/bench/poc/controls/probes:/probes:ro",
 						"--entrypoint",
 						"/usr/local/bin/node",
 						"node:26-slim",
@@ -1101,7 +1101,7 @@
 						"--platform",
 						"linux/arm64",
 						"-v",
-						"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/probes:/probes:ro",
+						"<repo>/bench/poc/controls/probes:/probes:ro",
 						"-e",
 						"PATH=",
 						"--entrypoint",

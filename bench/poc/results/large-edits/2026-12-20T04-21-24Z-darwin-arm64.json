@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "large-edits",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/large-edits/sequence.ts"
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/large-edits/sequence.ts"
 		],
 		"startedAt": "2026-12-20T04:21:24.805Z",
 		"revision": "3d77d06e2ce51fa4abc5580d45f5c3863c9915bc",
@@ -40,7 +40,7 @@
 		},
 		"extra": {
 			"experiment": "sequence",
-			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/d8ce79bbba13624f26e44dc37c9eacce312c71cc85ec5b88ca75d5bbbbd003b1/pack.json",
+			"pack": "<cache>/v1/poc-runtime-packs/d8ce79bbba13624f26e44dc37c9eacce312c71cc85ec5b88ca75d5bbbbd003b1/pack.json",
 			"packSha256": "5cc8ef79a33f9152719dbf0dd404ba25f6031d3244bd9bf1a23e593ef7f17045",
 			"forecast": "bench/poc/results/forecast/2026-12-19T22-12-23Z-darwin-arm64.json",
 			"seed": 1,

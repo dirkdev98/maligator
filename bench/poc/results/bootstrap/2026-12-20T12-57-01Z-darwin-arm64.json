@@ -3,8 +3,8 @@
 		"schema": 2,
 		"experiment": "bootstrap",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/bootstrap/compare.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/bootstrap/compare.ts",
 			"--overlay",
 			"src/runtime-build.ts",
 			"--overlay",
@@ -88,7 +88,7 @@
 				"src/driver/pack.ts": "74f3e3b4980bfefed871898e52d89173fe1ea0ea048103ef86ff2d8f64807c5c",
 				"patch:.cache/m1-shared-limit/rust-reproducible.patch": "d1cc12d08fdf45a09d906fafcfeeba78c3dcdd9305108eed2d2ecaa0db20153b"
 			},
-			"root": "/private/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-bootstrap-compare-OiASCB"
+			"root": "<tmp>/maligator-bootstrap-compare-OiASCB"
 		}
 	},
 	"data": {

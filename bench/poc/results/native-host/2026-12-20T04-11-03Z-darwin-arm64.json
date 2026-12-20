@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "native-host",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/run.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/native-host/run.ts",
 			"--only=typed-array,verifier"
 		],
 		"startedAt": "2026-12-20T04:11:03.427Z",
@@ -76,7 +76,7 @@
 						}
 					],
 					"executable": {
-						"path": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/typed-array",
+						"path": "<repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/typed-array",
 						"bytes": 3161464,
 						"sha256": "e2fa12dc3381c6dec66207477ac15c4ef682f09b79e1f18513ccb6cbfc3d7423",
 						"textSectionBytes": 2357744,
@@ -91,8 +91,8 @@
 							"/usr/bin/nice",
 							"-n",
 							"15",
-							"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-							"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/legacy/tree/src/index.ts",
+							"~/.nvm/versions/node/v26.13.0/bin/node",
+							"<repo>/.cache/poc/legacy/tree/src/index.ts",
 							"build",
 							"bench/poc/native-host/typed-array.ts",
 							"--production",
@@ -104,8 +104,8 @@
 							"MALIGATOR_CACHE_MAINTENANCE": "off",
 							"NODE_DISABLE_COMPILE_CACHE": "1",
 							"MACOSX_DEPLOYMENT_TARGET": "15.0",
-							"MALIGATOR_CACHE_DIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache",
-							"TMPDIR": "/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/tmp"
+							"MALIGATOR_CACHE_DIR": "<repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache",
+							"TMPDIR": "<repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c<tmp>"
 						},
 						"status": 0,
 						"wallMs": 45071.744083,
@@ -137,24 +137,24 @@
 							"[+1.5s] Build native binary started",
 							"    Native phase · write generated C: 3ms · 5 units",
 							"    Runtime cache: miss (de3d0525290502d7213247d251c8150a82714fe4b14c046668ac0ef6027034bb)",
-							"    Rust cache: miss (/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/rust/450a7520075482bc033f67b6de5315c98b4cf08cc81735874d6f507c54d9a107/target/release/libmal_rust.a)",
+							"    Rust cache: miss (<repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/rust/450a7520075482bc033f67b6de5315c98b4cf08cc81735874d6f507c54d9a107/target/release/libmal_rust.a)",
 							"    Native phase · runtime C projection: 3.3s · 245 units",
 							"    Native phase · runtime C object compile: 11.5s · 245 units",
-							"    Native phase · runtime C · engine: 141ms · 134 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/runtime/build-HQUZhZ/libLibMaligator.a",
-							"    Native phase · runtime C · host: 64ms · 23 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/runtime/build-HQUZhZ/libMalHost.a",
-							"    Native phase · runtime C · runtime: 134ms · 88 units · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/runtime/build-HQUZhZ/libMalRuntime.a",
-							"    Native phase · runtime local build: 15.7s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/38/103f252665d4a6d997a18c5b5cd1f81450ad5994929a03f28fdb7a2389740c",
-							"    Native phase · runtime: 15.9s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/38/103f252665d4a6d997a18c5b5cd1f81450ad5994929a03f28fdb7a2389740c",
+							"    Native phase · runtime C · engine: 141ms · 134 units · <repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/runtime/build-HQUZhZ/libLibMaligator.a",
+							"    Native phase · runtime C · host: 64ms · 23 units · <repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/runtime/build-HQUZhZ/libMalHost.a",
+							"    Native phase · runtime C · runtime: 134ms · 88 units · <repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/work/runtime/build-HQUZhZ/libMalRuntime.a",
+							"    Native phase · runtime local build: 15.7s · cache miss · <repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/38/103f252665d4a6d997a18c5b5cd1f81450ad5994929a03f28fdb7a2389740c",
+							"    Native phase · runtime: 15.9s · cache miss · <repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/38/103f252665d4a6d997a18c5b5cd1f81450ad5994929a03f28fdb7a2389740c",
 							"    Native phase · rust local build: 38.8s · cache miss",
-							"    Native phase · rust: 38.9s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/44/7842bb22dca1274ff24844c7aa3ab5df1840e0af0391fa1080f6f3659b2a05",
+							"    Native phase · rust: 38.9s · cache miss · <repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/44/7842bb22dca1274ff24844c7aa3ab5df1840e0af0391fa1080f6f3659b2a05",
 							"    Native phase · generated C projection: 183ms · 6 units",
 							"    Native phase · generated C objects: 328ms · 6 units",
 							"    Binary cache: miss (b171bbe9fbd393c63e00f1e2e243df9dd24c7a0d1022a4cfa2ffe031b1f32aed)",
-							"    Native phase · link: 3.5s · cache miss · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/project/.cache/mal-build/production/typed-array-2f257836",
+							"    Native phase · link: 3.5s · cache miss · <repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/project/.cache/mal-build/production/typed-array-2f257836",
 							"    Native phase · strip: 14ms",
-							"    Native phase · publish binary: 6ms · /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/e2/fa12dc3381c6dec66207477ac15c4ef682f09b79e1f18513ccb6cbfc3d7423",
+							"    Native phase · publish binary: 6ms · <repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/cache/v1/artifact-store-v3/blobs/sha256/e2/fa12dc3381c6dec66207477ac15c4ef682f09b79e1f18513ccb6cbfc3d7423",
 							"[+44.5s] Build native binary completed in 43.0s · runtime cache miss · rust cache miss · binary cache miss · 0/6 objects cached",
-							"Built /Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/project/.cache/mal-build/production/typed-array-2f257836 in 44.5s"
+							"Built <repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/project/.cache/mal-build/production/typed-array-2f257836 in 44.5s"
 						],
 						"runtimeCache": "miss"
 					},
@@ -175,14 +175,14 @@
 		"typedArray": {
 			"argv": {
 				"node": [
-					"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/typed-array.ts",
+					"~/.nvm/versions/node/v26.13.0/bin/node",
+					"<repo>/bench/poc/native-host/typed-array.ts",
 					"1200000",
 					"10",
 					"9"
 				],
 				"native": [
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/typed-array",
+					"<repo>/.cache/poc/native-host/legacy/typed-array-34f25c308668848c/typed-array",
 					"1200000",
 					"10",
 					"9"
@@ -1494,8 +1494,8 @@
 		},
 		"verifier": {
 			"argv": [
-				"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/native-host/verifier.ts",
+				"~/.nvm/versions/node/v26.13.0/bin/node",
+				"<repo>/bench/poc/native-host/verifier.ts",
 				"20000",
 				"1200000",
 				"4"

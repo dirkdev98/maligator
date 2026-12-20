@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "scaling",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/scaling/run.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/scaling/run.ts",
 			"--sizes",
 			"1024,4096",
 			"--repeats",
@@ -42,7 +42,7 @@
 			"version": ""
 		},
 		"extra": {
-			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/d8ce79bbba13624f26e44dc37c9eacce312c71cc85ec5b88ca75d5bbbbd003b1/pack.json",
+			"pack": "<cache>/v1/poc-runtime-packs/d8ce79bbba13624f26e44dc37c9eacce312c71cc85ec5b88ca75d5bbbbd003b1/pack.json",
 			"variants": [
 				"wide",
 				"dominant",

@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "pack",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/pack/measure.ts"
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/pack/measure.ts"
 		],
 		"startedAt": "2026-12-19T19:53:54.845Z",
 		"revision": "ea4199e922829a924938562957a153da18f8d04b",

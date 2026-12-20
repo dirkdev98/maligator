@@ -3,8 +3,8 @@
 		"schema": 2,
 		"experiment": "bootstrap",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/bootstrap/compare.ts",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/bootstrap/compare.ts",
 			"--overlay",
 			"src/runtime-build.ts",
 			"--overlay",
@@ -101,7 +101,7 @@
 				"bench/poc/pack/prepare.ts": "b428bff26fbac789e204ef66b3c36983be1c2a12e4aa17c81cc87fa743b32dbf",
 				"scripts/bootstrap-check.ts": "70d40068e83663f6541922b27ff82a9ddac7591f4a2a5ca3df6be1cb26089a3e"
 			},
-			"root": "/private/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-bootstrap-compare-nfmpz0"
+			"root": "<tmp>/maligator-bootstrap-compare-nfmpz0"
 		}
 	},
 	"data": {

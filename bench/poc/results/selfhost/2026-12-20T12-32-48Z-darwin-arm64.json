@@ -3,11 +3,11 @@
 		"schema": 2,
 		"experiment": "selfhost",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"~/.nvm/versions/node/v26.13.0/bin/node",
 			"--no-warnings",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/selfhost/run.ts",
+			"<repo>/bench/poc/selfhost/run.ts",
 			"--pack",
-			"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/2a9f869993c6bb6d446e733aca74ff38975aa8f08d8ddf3319709bc29d494044/pack.json",
+			"<cache>/v1/poc-runtime-packs/2a9f869993c6bb6d446e733aca74ff38975aa8f08d8ddf3319709bc29d494044/pack.json",
 			"--work",
 			".cache/m2-selfhost/bench"
 		],
@@ -60,7 +60,7 @@
 				"version": "@(#)PROGRAM:ld PROJECT:ld-27200"
 			},
 			"pack": {
-				"path": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/2a9f869993c6bb6d446e733aca74ff38975aa8f08d8ddf3319709bc29d494044/pack.json",
+				"path": "<cache>/v1/poc-runtime-packs/2a9f869993c6bb6d446e733aca74ff38975aa8f08d8ddf3319709bc29d494044/pack.json",
 				"sha256": "6ea892b95890f5850873f1e0f09748e66dec88c12dde851e7b03df61b7b1335e",
 				"identity": "2a9f869993c6bb6d446e733aca74ff38975aa8f08d8ddf3319709bc29d494044",
 				"abiVersion": 9,
@@ -117,7 +117,7 @@
 		},
 		"control": {
 			"argv": [
-				"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+				"~/.nvm/versions/node/v26.13.0/bin/node",
 				"bench/poc/selfhost/encode.ts",
 				".cache/m2-selfhost/bench/input/instructions.json"
 			],
@@ -141,20 +141,20 @@
 		},
 		"build": {
 			"argv": [
-				"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/src/driver/cli.ts",
+				"~/.nvm/versions/node/v26.13.0/bin/node",
+				"<repo>/src/driver/cli.ts",
 				"build",
-				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/selfhost/encode.ts",
+				"<repo>/bench/poc/selfhost/encode.ts",
 				"-o",
-				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-selfhost/bench/out/encode",
+				"<repo>/.cache/m2-selfhost/bench/out/encode",
 				"--pack",
-				"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/2a9f869993c6bb6d446e733aca74ff38975aa8f08d8ddf3319709bc29d494044/pack.json",
+				"<cache>/v1/poc-runtime-packs/2a9f869993c6bb6d446e733aca74ff38975aa8f08d8ddf3319709bc29d494044/pack.json",
 				"--workers",
 				"0",
 				"--persist",
 				"off",
 				"--store",
-				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-selfhost/bench/store"
+				"<repo>/.cache/m2-selfhost/bench/store"
 			],
 			"status": 1,
 			"wallMs": 76.871083,
@@ -170,20 +170,20 @@
 		},
 		"workers": {
 			"argv": [
-				"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/src/driver/cli.ts",
+				"~/.nvm/versions/node/v26.13.0/bin/node",
+				"<repo>/src/driver/cli.ts",
 				"build",
-				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-selfhost/bench/workers-probe/probe.js",
+				"<repo>/.cache/m2-selfhost/bench/workers-probe/probe.js",
 				"-o",
-				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-selfhost/bench/workers-probe/probe",
+				"<repo>/.cache/m2-selfhost/bench/workers-probe/probe",
 				"--pack",
-				"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/2a9f869993c6bb6d446e733aca74ff38975aa8f08d8ddf3319709bc29d494044/pack.json",
+				"<cache>/v1/poc-runtime-packs/2a9f869993c6bb6d446e733aca74ff38975aa8f08d8ddf3319709bc29d494044/pack.json",
 				"--workers",
 				"0",
 				"--persist",
 				"off",
 				"--store",
-				"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-selfhost/bench/store"
+				"<repo>/.cache/m2-selfhost/bench/store"
 			],
 			"status": 1,
 			"diagnostics": [
@@ -11026,15 +11026,15 @@
 		"participants": {
 			"argv": {
 				"one": [
-					"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/selfhost/participants.ts",
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-selfhost/bench/input/instructions.json",
+					"~/.nvm/versions/node/v26.13.0/bin/node",
+					"<repo>/bench/poc/selfhost/participants.ts",
+					"<repo>/.cache/m2-selfhost/bench/input/instructions.json",
 					"1"
 				],
 				"four": [
-					"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/selfhost/participants.ts",
-					"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/m2-selfhost/bench/input/instructions.json",
+					"~/.nvm/versions/node/v26.13.0/bin/node",
+					"<repo>/bench/poc/selfhost/participants.ts",
+					"<repo>/.cache/m2-selfhost/bench/input/instructions.json",
 					"4"
 				]
 			},

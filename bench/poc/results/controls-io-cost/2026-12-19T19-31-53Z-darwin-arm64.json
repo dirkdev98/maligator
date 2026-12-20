@@ -2,8 +2,8 @@
 	"manifest": {
 		"experiment": "controls-io-cost",
 		"command": [
-			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
-			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/controls/io-cost.ts"
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/controls/io-cost.ts"
 		],
 		"startedAt": "2026-12-19T19:31:53.597Z",
 		"revision": "ea4199e922829a924938562957a153da18f8d04b",

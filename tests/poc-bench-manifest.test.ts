@@ -1,14 +1,17 @@
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import {
 	captureRunManifest,
 	parsePower,
 	readResult,
+	repositoryRoot,
 	validateRunManifest,
+	withPortablePaths,
 } from "../bench/poc/manifest.ts";
+import { maligatorCacheBaseDirectory } from "../src/cache-root.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "mal-poc-manifest-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -62,6 +65,26 @@ describe("PoC run manifest", () => {
 		expect(() => validateRunManifest(broken)).toThrow(
 			/manifest\.host\.cores[^]*manifest\.power\.context/,
 		);
+	});
+});
+
+describe("committed result paths", () => {
+	test("local directories are named by role in values and keys", () => {
+		const result = withPortablePaths({
+			command: [path.join(repositoryRoot, "bench/poc/run.ts")],
+			pack: path.join(maligatorCacheBaseDirectory(), "v1/pack.json"),
+			[path.join(tmpdir(), "out")]: `linked ${path.join(homedir(), "tool")} into ${root}`,
+		});
+		expect(result).toEqual({
+			command: ["<repo>/bench/poc/run.ts"],
+			pack: "<cache>/v1/pack.json",
+			"<tmp>/out": `linked ~/tool into <tmp>/${path.basename(root)}`,
+		});
+	});
+
+	test("a sibling directory that shares a prefix keeps its path", () => {
+		const sibling = `${homedir()}-other/data`;
+		expect(withPortablePaths(sibling)).toBe(sibling);
 	});
 });
 
