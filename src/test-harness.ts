@@ -60,8 +60,8 @@ export interface BuildOptions {
 	/** Native code (default) or the portable image run by the runtime's interpreter. */
 	compiled?: boolean;
 	/** Explicit entry parse goal for fixtures whose semantics are script-specific. */
-	entryGoal?: "script" | "module" | "cjs";
-	/** Initial script strictness; explicit source directives still take effect. */
+	entryGoal?: "script" | "module";
+	/** Initial Script goal strictness, strict by default; source directives still apply. */
 	entryStrict?: boolean;
 	/** C driver override. Programs that need the event loop use the host driver. */
 	mainFile?: string;
@@ -130,8 +130,14 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 			: options.mainFile;
 	if (mainFile !== undefined && product === "portable")
 		unsupported(`C entry ${mainFile} for a portable image`);
-	if (options.entryGoal !== undefined || options.entryStrict !== undefined)
-		unsupported("explicit entry parse policy");
+	if (options.entryGoal !== "script" && options.entryStrict !== undefined)
+		throw new Error(`${options.fixture}: entryStrict applies only to the Script goal`);
+	const scriptGoal =
+		options.entryGoal === "script"
+			? options.entryStrict === false
+				? "sloppy"
+				: "strict"
+			: undefined;
 	if (options.toolchainBridge) unsupported("toolchain bridge");
 	if (options.profileEnabled || options.programProfile !== undefined)
 		unsupported("native profiling");
@@ -175,6 +181,7 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 				product,
 				output,
 				mainFile,
+				scriptGoal,
 				preciseRoots: options.nativeStackRoots === "precise",
 			}),
 			encoding: "utf8",
