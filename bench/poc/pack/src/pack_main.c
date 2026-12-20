@@ -1860,7 +1860,7 @@ static MalValue mal_poc_string_code_units(MalVm *vm, MalString *hex) {
     return mal_value_from_string(result);
 }
 
-static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper) {
+static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper, MalValue parent) {
     i32 function = mal_value_is_function_object(wrapper)
         ? mal_function_object_function_index(mal_value_to_function_object(wrapper)) : -1;
     if (function < 1 || function > definition_row_count ||
@@ -1870,12 +1870,14 @@ static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper) {
     }
     i32 id = commonjs_ids[function];
     if (vm->cjs_registry[id].loaded)
-        return mal_vm_cjs_require_wrapper(vm, id, wrapper, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+        return mal_vm_cjs_require_wrapper(vm, id, wrapper, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, parent, false);
     i32 file = vm->runtime_image->functions[function].file_index;
     char *filename = mal_poc_entry_path(vm->runtime_image->files[file]);
     MalValue paths[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, paths, countof(paths));
+    bool main = filename != nullptr && parent == MAL_VALUE_UNDEFINED &&
+        vm->runtime_image->entry_path != nullptr && strcmp(filename, vm->runtime_image->entry_path) == 0;
     if (filename != nullptr) {
         paths[0] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, strlen(filename)));
         const char *last = strrchr(filename, '/');
@@ -1885,7 +1887,7 @@ static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper) {
         }
         free(filename);
     }
-    MalValue result = mal_vm_cjs_require_wrapper(vm, id, wrapper, paths[0], paths[1]);
+    MalValue result = mal_vm_cjs_require_wrapper(vm, id, wrapper, paths[0], paths[1], parent, main);
     mal_gc_unroot(&root);
     return result;
 }
@@ -1898,12 +1900,14 @@ static MalValue mal_poc_require_callback(MalVm *vm, MalValue receiver, const Mal
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "require expects a module specifier");
         return MAL_VALUE_UNDEFINED;
     }
-    MalValue edges = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalNativeFunctionObject *require = mal_value_to_native_function_object(callee);
+    MalValue edges = mal_native_function_object_get_slot(require, 0);
     MalKey key;
     if (!mal_vm_value_to_property_key(vm, args[0], &key)) return MAL_VALUE_UNDEFINED;
     MalPropertyLookup found = mal_object_get_own(mal_value_to_object(edges), key);
     if (found.present) {
-        if (mal_value_is_function_object(found.desc.value)) return mal_poc_require_commonjs(vm, found.desc.value);
+        if (mal_value_is_function_object(found.desc.value))
+            return mal_poc_require_commonjs(vm, found.desc.value, mal_native_function_object_get_slot(require, 1));
         return found.desc.value;
     }
     usize length = 0;
@@ -1916,14 +1920,13 @@ static MalValue mal_poc_require_callback(MalVm *vm, MalValue receiver, const Mal
     return MAL_VALUE_UNDEFINED;
 }
 
-static MalValue mal_poc_require_function(MalVm *vm, MalValue fields) {
+static MalValue mal_poc_require_function(MalVm *vm, MalValue fields, MalValue module) {
     if (!mal_value_is_array_object(fields)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid require module table");
         return MAL_VALUE_UNDEFINED;
     }
     MalArrayObject *array = mal_value_to_array_object(fields);
-    // The module table, then the function over it.
-    MalValue values[2] = {mal_value_from_object(mal_object_new(&vm->heap, nullptr)), MAL_VALUE_UNDEFINED};
+    MalValue values[] = {mal_value_from_object(mal_object_new(&vm->heap, nullptr)), module, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, values, countof(values));
     for (u32 index = 0; index < array->length; index += 2) {
@@ -1940,15 +1943,15 @@ static MalValue mal_poc_require_function(MalVm *vm, MalValue fields) {
             goto end;
         }
     }
-    values[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+    values[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, "require"), 1, mal_poc_require_callback, &values[0], 1));
+        mal_intrinsic_ascii(vm, "require"), 1, mal_poc_require_callback, values, 2));
     // Node's makeRequireFunction: each `require` copies the main module when it is created.
-    mal_intrinsic_define_data(vm, mal_value_to_object(values[1]), "main", vm->globals[MAL_POC_MAIN_MODULE_GLOBAL],
+    mal_intrinsic_define_data(vm, mal_value_to_object(values[2]), "main", vm->globals[MAL_POC_MAIN_MODULE_GLOBAL],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
 end:
     mal_gc_unroot(&root);
-    return values[1];
+    return values[2];
 }
 
 /*
@@ -2540,9 +2543,9 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         mal_poc_populate_namespace(vm, operands[0], operands[1]);
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_REQUIRE_COMMON_JS:
-        return mal_poc_require_commonjs(vm, operands[0]);
+        return mal_poc_require_commonjs(vm, operands[0], MAL_VALUE_UNDEFINED);
     case MAL_POC_RUNTIME_REQUIRE_FUNCTION:
-        return mal_poc_require_function(vm, operands[0]);
+        return mal_poc_require_function(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_SET_MAIN_MODULE:
         if (count != 1) abort();
         mal_poc_set_main_module(vm, operands[0]);

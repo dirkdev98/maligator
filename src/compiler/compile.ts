@@ -395,11 +395,12 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 				const start = graph.operands.length;
 				for (const field of fields) graph.operands.push(field);
 				const array = operation(Op.Array, position, 0, start, fields.length);
-				body.push(array);
+				const module = operation(Op.Param, position, 0);
+				body.push(array, module);
 				graph.op[index] = Op.Runtime;
 				graph.a[index] = runtime("requireFunction");
-				graph.b[index] = graph.operands.push(array) - 1;
-				graph.c[index] = 1;
+				graph.b[index] = graph.operands.push(array, module) - 2;
+				graph.c[index] = 2;
 			} else if (graph.op[index] === Op.CallValue) {
 				const callee = direct.get(graph.a[index]!);
 				if (callee !== undefined) {

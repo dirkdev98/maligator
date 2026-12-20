@@ -273,6 +273,8 @@ export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 		needsHost: true,
 		intrinsicInstallers: ["map", "set"],
 	}),
+	nativeModule("node:tty"),
+	nativeModule("node:diagnostics_channel", { needsHost: true }),
 ];
 
 export const NODE_HOST_NAMESPACE = "*";

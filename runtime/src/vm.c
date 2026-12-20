@@ -1060,10 +1060,52 @@ void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
 }
 
 MalValue mal_vm_cjs_require(MalVm *vm, i32 id) {
-    return mal_vm_cjs_require_wrapper(vm, id, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    return mal_vm_cjs_require_wrapper(vm, id, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, false);
 }
 
-MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValue filename, MalValue dirname) {
+static bool mal_vm_cjs_add_child(MalVm *vm, MalValue parent, MalValue child, bool cached) {
+    if (mal_value_is_undefined(parent)) return true;
+    MalValue children;
+    if (!mal_vm_get_property(vm, parent, mal_intrinsic_string_key(vm, "children"), &children)) return false;
+    if (!mal_value_is_truthy(children)) return true;
+
+    MalRootSpan root;
+    mal_gc_root(&root, &children, 1);
+    MalValue already_listed = cached
+        ? mal_known_native_mal_builtin_array_includes(vm, children, &child, 1,
+            MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED)
+        : MAL_VALUE_FALSE;
+    if (vm->completion.kind != MAL_COMPLETION_THROW && already_listed != MAL_VALUE_TRUE)
+        (void) mal_known_native_mal_builtin_array_push(vm, children, &child, 1,
+            MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    mal_gc_unroot(&root);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+static void mal_vm_cjs_remove_child(MalVm *vm, MalValue parent, MalValue child) {
+    if (mal_value_is_undefined(parent)) return;
+    MalValue roots[] = {vm->completion.value, MAL_VALUE_UNDEFINED};
+    MalCompletion pending = vm->completion;
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    vm->completion = (MalCompletion) {MAL_COMPLETION_NORMAL, MAL_VALUE_UNDEFINED};
+    if (mal_vm_get_property(vm, parent, mal_intrinsic_string_key(vm, "children"), &roots[1])
+        && mal_value_is_array_object(roots[1])) {
+        MalValue index = mal_known_native_mal_builtin_array_index_of(vm, roots[1], &child, 1,
+            MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+        if (vm->completion.kind != MAL_COMPLETION_THROW && index != mal_value_from_i32(-1)) {
+            MalValue args[] = {index, mal_value_from_i32(1)};
+            (void) mal_known_native_mal_builtin_array_splice(vm, roots[1], args, countof(args),
+                MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+        }
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW) vm->completion = pending;
+    mal_gc_unroot(&root);
+}
+
+MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValue filename,
+    MalValue dirname, MalValue parent, bool main) {
     if (vm->cjs_module_bases_vary) {
         i32 caller_function_index = mal_vm_innermost_function(vm);
         if (caller_function_index >= 0) id += vm->function_cjs_module_bases[caller_function_index];
@@ -1080,14 +1122,14 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
     // Already loaded (or mid-load, for a circular require): hand back the live
     // module.exports.
     if (slot->loaded) {
-        MalValue exports;
-        mal_vm_get_property(vm, slot->module_object, exports_key, &exports);
+        MalValue module = slot->module_object;
+        if (!mal_vm_cjs_add_child(vm, parent, module, true)) return MAL_VALUE_UNDEFINED;
+        MalValue exports = MAL_VALUE_UNDEFINED;
+        mal_vm_get_property(vm, module, exports_key, &exports);
         return exports;
     }
 
-    // module = { exports: {} }. Cache it before running the wrapper so a circular
-    // require sees the partial exports object rather than re-entering.
-    // Run the wrapper: (module, exports, require, __filename, __dirname), this = exports.
+    // Publish the module before executing the wrapper so cycles see its partial exports.
     MalValue args[5] = {
         MAL_VALUE_UNDEFINED,
         MAL_VALUE_UNDEFINED,
@@ -1099,7 +1141,27 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
     mal_gc_root(&args_span, args, countof(args));
     args[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
     args[0] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    mal_object_set(mal_value_to_object(args[0]), exports_key, args[1]);
+    MalObject *module = mal_value_to_object(args[0]);
+    MalPropertyFlags visible = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+    bool has_path = !mal_value_is_undefined(filename);
+    if (has_path) {
+        MalValue module_id = main ? mal_value_from_string(mal_intrinsic_ascii(vm, ".")) : filename;
+        mal_intrinsic_define_data(vm, module, "id", module_id, visible);
+        mal_intrinsic_define_data(vm, module, "path", dirname, visible);
+    }
+    mal_object_set(module, exports_key, args[1]);
+    if (has_path) {
+        mal_intrinsic_define_data(vm, module, "filename", filename, visible);
+        mal_intrinsic_define_data(vm, module, "loaded", MAL_VALUE_FALSE, visible);
+        MalValue children = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
+        mal_intrinsic_define_data(vm, module, "children", children, visible);
+    }
+    if (!mal_vm_cjs_add_child(vm, parent, args[0], false)) {
+        mal_gc_unroot(&args_span);
+        return MAL_VALUE_UNDEFINED;
+    }
+    // Reading a user-defined parent.children can run code and grow the registry.
+    slot = &vm->cjs_registry[id];
     slot->module_object = args[0];
     slot->loaded = true;
 
@@ -1117,7 +1179,12 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
             mal_value_new_undefined(), nullptr
         );
     }
-    mal_gc_unroot(&args_span);
+    if (has_path && vm->completion.kind != MAL_COMPLETION_THROW) {
+        MalKey loaded_key = mal_intrinsic_string_key(vm, "loaded");
+        if (!mal_vm_set_property(vm, args[0], loaded_key, MAL_VALUE_TRUE, args[0])
+            && vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to module.loaded");
+    }
     // The body may splice in another image, which reallocates the registry.
     slot = &vm->cjs_registry[id];
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
@@ -1125,12 +1192,14 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
         // a fresh module object rather than return this attempt's partial exports.
         slot->module_object = mal_value_new_undefined();
         slot->loaded = false;
-        return mal_value_new_undefined();
+        mal_vm_cjs_remove_child(vm, parent, args[0]);
+        mal_gc_unroot(&args_span);
+        return MAL_VALUE_UNDEFINED;
     }
 
-    // module.exports read live: the wrapper may have reassigned `module.exports`.
-    MalValue exports;
-    mal_vm_get_property(vm, slot->module_object, exports_key, &exports);
+    MalValue exports = MAL_VALUE_UNDEFINED;
+    mal_vm_get_property(vm, args[0], exports_key, &exports);
+    mal_gc_unroot(&args_span);
     return exports;
 }
 

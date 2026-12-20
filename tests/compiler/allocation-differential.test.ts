@@ -1357,6 +1357,30 @@ exports.isMain = require.main === module;`,
 		);
 	});
 
+	test("CommonJS metadata reflects loading, cache hits, cycles and failed loads", () => {
+		agreeWithNode(
+			{
+				"main.cjs": `exports.module = module;
+const dep = require("./dep.cjs");
+require("node:path");
+require("./dep.cjs");
+console.log(module.id, module.filename === __filename, module.path === __dirname, module.loaded);
+console.log(dep.id === dep.filename, dep.filename === __dirname + "/dep.cjs", dep.path === __dirname, dep.loaded);
+console.log(module.children.length, module.children[0] === dep, dep.children[0] === module);
+try { require("./failed.cjs"); } catch (error) { console.log(error.message); }
+console.log(module.children.length);
+process.on("exit", () => console.log(module.loaded));`,
+				"dep.cjs": `const parent = require("./main.cjs").module;
+console.log(parent.children[0] === module, parent.loaded, module.loaded);
+module.exports = module;`,
+				"failed.cjs": 'throw new Error("failed");',
+			},
+			{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+			[[]],
+			"main.cjs",
+		);
+	});
+
 	test("CommonJS reached from an ES module entry has no main module", () => {
 		agreeWithNode(
 			{

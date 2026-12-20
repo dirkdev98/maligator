@@ -4,6 +4,7 @@
 
 #include "intrinsics.h"
 #include "module_namespace_object.h"
+#include "builtin_error.h"
 #include "runtime/personality.h"
 
 extern void MAL_POC_NODE_INSTALL(
@@ -43,6 +44,7 @@ static const MalHostInstaller installers[] = {
     mal_poc_install_host,
 #endif
     mal_host_install_node_web_personality,
+    mal_host_install_node_error_hooks,
     install,
 };
 

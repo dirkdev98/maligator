@@ -1,6 +1,7 @@
 #include "../pack_installers.h"
 #include "../mal_poc.h"
 #include "runtime/node_process.h"
+#include "builtin_error.h"
 #include "runtime/personality.h"
 
 static void install_process(MalVm *vm, const MalHostInstallSlot *slots, i32 count,
@@ -38,6 +39,7 @@ static void install_process(MalVm *vm, const MalHostInstallSlot *slots, i32 coun
 static const MalHostInstaller installers[] = {
     mal_poc_install_host,
     mal_host_install_node_web_personality,
+    mal_host_install_node_error_hooks,
     install_process,
 };
 

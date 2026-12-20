@@ -285,6 +285,7 @@ static void console_emit(MalVm *vm, FILE *stream, MalTextBuffer *line) {
     byte *bytes = mal_string_to_utf8(string, &byte_len);
     if (bytes != nullptr) {
         fwrite(bytes, 1, byte_len, stream);
+        if (console_node(vm)) fflush(stream);
         free(bytes);
     }
 }

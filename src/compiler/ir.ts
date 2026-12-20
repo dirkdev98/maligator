@@ -329,7 +329,7 @@ export const RUNTIME = [
 	{ name: "moduleNamespace", operands: 1 },
 	{ name: "populateNamespace", operands: 2 },
 	{ name: "requireCommonJS", operands: 1 },
-	{ name: "requireFunction", operands: 1 },
+	{ name: "requireFunction", operands: 2 },
 	{ name: "snapshotCommonJSExport", operands: 2 },
 	{ name: "evaluateModule", operands: 1 },
 	{ name: "importModule", operands: 3 },
