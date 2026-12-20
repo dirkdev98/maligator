@@ -41,6 +41,9 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
   --trace-transport        measure exact message sizes; costs CPU, so not for timed runs
 
   testing only:
+  --allocation <mode>      linear-scan (default) gives values registers; spill-only keeps
+                           every value in its frame slot, the reference allocated code is
+                           compared with; native only
   --perturb <seed>         shuffle job order and delay completions; output must not change
   --fault <name>           duplicate-late-reply, kill-worker (the first helper exits in its
                            second job), exhaust-worker-memory (the first helper allocates
@@ -75,6 +78,7 @@ const FAULTS = [
 const PRODUCTS = ["native", "portable"] as const;
 const PERSISTENCE = ["full", "keys", "off"] as const;
 const PLACEMENTS = ["production", "development"] as const;
+const ALLOCATIONS = ["linear-scan", "spill-only"] as const;
 
 async function main(): Promise<number> {
 	const { values, positionals } = parseArgs({
@@ -92,6 +96,7 @@ async function main(): Promise<number> {
 			trace: { type: "string" },
 			"trace-brief": { type: "boolean", default: false },
 			"trace-transport": { type: "boolean", default: false },
+			allocation: { type: "string" },
 			perturb: { type: "string" },
 			fault: { type: "string" },
 			help: { type: "boolean", short: "h" },
@@ -114,6 +119,7 @@ async function main(): Promise<number> {
 				? "development"
 				: "production"
 			: PLACEMENTS.find((mode) => mode === values.placement);
+	const allocation = ALLOCATIONS.find((mode) => mode === values.allocation);
 	const perturb = values.perturb === undefined ? undefined : Number(values.perturb);
 	if (
 		(command !== "build" && command !== "watch") ||
@@ -125,7 +131,11 @@ async function main(): Promise<number> {
 		(memoryMb !== undefined && (!Number.isInteger(memoryMb) || memoryMb <= 0)) ||
 		persistence === undefined ||
 		product === undefined ||
-		(product === "portable" && (command === "watch" || values.placement !== undefined)) ||
+		(product === "portable" &&
+			(command === "watch" ||
+				values.placement !== undefined ||
+				values.allocation !== undefined)) ||
+		(values.allocation !== undefined && allocation === undefined) ||
 		placement === undefined ||
 		(values.fault !== undefined && fault === undefined) ||
 		(perturb !== undefined && !Number.isInteger(perturb))
@@ -171,6 +181,7 @@ async function main(): Promise<number> {
 		...(perturb === undefined ? {} : { perturb }),
 		...(fault === undefined ? {} : { fault }),
 		...(placement === "development" ? { development: true } : {}),
+		...(allocation === undefined ? {} : { allocation }),
 	};
 
 	const traceDocument = (

@@ -142,7 +142,7 @@ import {
 	NO_LOCATION,
 	RegClass,
 } from "./regalloc.ts";
-import type { Liveness } from "./regalloc.ts";
+import type { AllocationMode, Liveness } from "./regalloc.ts";
 import { Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { analyzeInt32, Hazard, inferInt32, inferTypes, Type } from "./types.ts";
@@ -181,6 +181,11 @@ export interface CodegenInputs {
 	readonly layout: ReadonlyArray<string>;
 	/** In a closure: the vector slot of each owner binding it reads. */
 	readonly slots: ReadonlyMap<string, number>;
+}
+
+export interface CodegenOptions {
+	/** `linear-scan` unless set. */
+	readonly allocation?: AllocationMode;
 }
 
 export interface MachineFunction {
@@ -415,7 +420,12 @@ interface Versions {
 	readonly savedDouble: ReadonlyArray<number>;
 }
 
-function planVersions(ir: FamilyIr, body: Body, alloc: Allocator): Versions {
+function planVersions(
+	ir: FamilyIr,
+	body: Body,
+	mode: AllocationMode,
+	alloc: Allocator,
+): Versions {
 	const count = ir.length;
 	const types = inferTypes(ir, body.index, true, alloc);
 	const int32 = inferInt32(ir, body.index, alloc);
@@ -454,7 +464,7 @@ function planVersions(ir: FamilyIr, body: Body, alloc: Allocator): Versions {
 		live,
 		registerClasses(body, firstRep, alloc),
 		mayCalls(ir, types, speculates ? none : int32, body.fused, alloc),
-		shadowClass ? { shadowClass } : {},
+		shadowClass ? { shadowClass, mode } : { mode },
 		alloc,
 	);
 	const first: Plan = {
@@ -496,7 +506,7 @@ function planVersions(ir: FamilyIr, body: Body, alloc: Allocator): Versions {
 			live,
 			registerClasses(body, rep, alloc),
 			mayCalls(ir, genericTypes, none, body.fused, alloc),
-			{ preferred: (doubles ?? first).location },
+			{ preferred: (doubles ?? first).location, mode },
 			alloc,
 		);
 		for (const register of own.savedGeneral) savedGeneral.add(register);
@@ -587,13 +597,18 @@ function truthinessCalls(type: number): boolean {
  */
 const scratch = new Scratch();
 
-export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
+export function generate(
+	ir: FamilyIr,
+	inputs: CodegenInputs,
+	options: CodegenOptions = {},
+): MachineFunction {
+	const mode = options.allocation ?? "linear-scan";
 	try {
-		return emit(ir, inputs, false);
+		return emit(ir, inputs, mode, false);
 	} catch (error) {
 		// Conditional branches reach 1 MiB; a body beyond that takes the far forms.
 		if (error instanceof RangeError && error.message.includes("displacement"))
-			return emit(ir, inputs, true);
+			return emit(ir, inputs, mode, true);
 		throw error;
 	}
 }
@@ -619,12 +634,18 @@ interface ExitRequest {
  * A loop counter that may overflow thus costs a second copy of its loop, not of
  * the function.
  */
-function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunction {
+function emit(
+	ir: FamilyIr,
+	inputs: CodegenInputs,
+	mode: AllocationMode,
+	far: boolean,
+): MachineFunction {
 	scratch.reset();
 	const body = analyzeBody(ir, scratch);
 	const { first, doubles, generic, live, ...allocation } = planVersions(
 		ir,
 		body,
+		mode,
 		scratch,
 	);
 

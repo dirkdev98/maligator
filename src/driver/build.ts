@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import type {
+	AllocationMode,
 	FamilyInputs,
 	FamilySummary,
 	ModuleOutline,
@@ -143,6 +144,11 @@ export interface BuildOptions {
 	 * as unchanged, so their output stays byte-identical to a clean link.
 	 */
 	readonly development?: boolean;
+	/**
+	 * Test-only: `spill-only` encodes native families with every value in its frame
+	 * slot, the reference a differential test compares allocated code with.
+	 */
+	readonly allocation?: AllocationMode;
 }
 
 /** How the published executable was placed; see `BuildOptions.development`. */
@@ -475,7 +481,9 @@ export async function build(
 			"product",
 			entry,
 			output,
-			product.kind === "native" ? packKey(product.pack) : product.kind,
+			product.kind === "native"
+				? [packKey(product.pack), product.request.target.allocation ?? "linear-scan"]
+				: product.kind,
 		);
 		const previous =
 			active.headFor(productKey) ??
@@ -519,13 +527,21 @@ function productOf(options: BuildOptions, trace: Trace): Product {
 	if (kind === "portable") {
 		if (options.development)
 			throw new Error("development placement applies to native executables only");
+		if (options.allocation !== undefined)
+			throw new Error("register allocation applies to native executables only");
 		return { kind, request: { kind } };
 	}
 	if (options.pack === undefined) throw new Error("a native build needs a runtime pack");
 	const file = options.pack;
 	enterOutput(options, "native", "runtime pack");
 	const pack = trace.stage("pack", () => readPack(file));
-	const target: TargetOptions = { minimumOs: pack.minimumOs, sdk: pack.sdk.version };
+	// The default stays implicit, so asking for it explicitly keys the same families.
+	const { allocation = "linear-scan" } = options;
+	const target: TargetOptions = {
+		minimumOs: pack.minimumOs,
+		sdk: pack.sdk.version,
+		...(allocation === "linear-scan" ? {} : { allocation }),
+	};
 	return { kind, pack, request: { kind, target } };
 }
 

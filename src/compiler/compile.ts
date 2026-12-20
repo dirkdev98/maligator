@@ -20,6 +20,7 @@ import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
+import type { AllocationMode } from "./regalloc.ts";
 import type { AnalyzedModule } from "./source.ts";
 import { verifyObject, verifySsa } from "./verify.ts";
 
@@ -41,10 +42,13 @@ export { familyInputs, localInputs, needsProgramFacts, solveProgram } from "./fa
 export type { FamilyInputs, ProgramFacts } from "./facts.ts";
 export { verifyLinkSet, verifySymbolClosure } from "./verify.ts";
 export type { StageProfile } from "./profile.ts";
+export type { AllocationMode } from "./regalloc.ts";
 
 export interface TargetOptions {
 	readonly minimumOs: string;
 	readonly sdk: string;
+	/** How code places values between operations; `linear-scan` unless set. */
+	readonly allocation?: AllocationMode;
 }
 
 export interface EmittedFamily {
@@ -152,18 +156,22 @@ export function emitFamily(
 	);
 	let machine;
 	try {
-		machine = generate(ir, {
-			callee: (index) => {
-				references.add(callees[index]!);
-				return callees[index]!;
+		machine = generate(
+			ir,
+			{
+				callee: (index) => {
+					references.add(callees[index]!);
+					return callees[index]!;
+				},
+				definition: (index) => {
+					references.add(definitions[index]!);
+					return definitions[index]!;
+				},
+				layout: inputs.layout,
+				slots: new Map(inputs.slots),
 			},
-			definition: (index) => {
-				references.add(definitions[index]!);
-				return definitions[index]!;
-			},
-			layout: inputs.layout,
-			slots: new Map(inputs.slots),
-		});
+			target.allocation ? { allocation: target.allocation } : {},
+		);
 	} catch (error) {
 		if (error instanceof CodegenLimit)
 			throw sourceDiagnostic(module, error.position, error.message);

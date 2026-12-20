@@ -19,6 +19,13 @@ import type { Allocator } from "./scratch.ts";
  * frame slot is a root, and one in a caller-saved register never outlives a call.
  */
 
+/**
+ * How a family's values are placed between operations. `spill-only` keeps every
+ * value in its frame slot and assigns no register: the simplest correct frame, which
+ * the allocator's code is differentially tested against, never a production choice.
+ */
+export type AllocationMode = "linear-scan" | "spill-only";
+
 /** Register class of a value's representation. */
 export const RegClass = { none: 0, general: 1, double: 2 } as const;
 
@@ -231,6 +238,7 @@ export interface AllocateOptions {
 	 * its register across versions needs no move when an exit switches between them.
 	 */
 	readonly preferred?: Int16Array;
+	readonly mode?: AllocationMode;
 }
 
 /**
@@ -449,15 +457,18 @@ export function allocate(
 			if (groupPlace[home]! < 0) groupPlace[home] = at;
 		}
 	};
-	for (let value = 0; value < count; value++) {
-		if (end[value]! < 0) continue;
-		const kind = regClass[value]!;
-		const second = shadowClass?.[value] ?? RegClass.none;
-		if (kind === RegClass.none && second === RegClass.none) continue;
-		position = 2 * value + 1;
-		const calls = crosses[value] === 1;
-		if (kind !== RegClass.none) assign(value, kind, calls);
-		if (second !== RegClass.none) assign(count + value, second, calls);
+	// A spill-only frame assigns nothing; `settle` gives every live value its slot.
+	if (options.mode !== "spill-only") {
+		for (let value = 0; value < count; value++) {
+			if (end[value]! < 0) continue;
+			const kind = regClass[value]!;
+			const second = shadowClass?.[value] ?? RegClass.none;
+			if (kind === RegClass.none && second === RegClass.none) continue;
+			position = 2 * value + 1;
+			const calls = crosses[value] === 1;
+			if (kind !== RegClass.none) assign(value, kind, calls);
+			if (second !== RegClass.none) assign(count + value, second, calls);
+		}
 	}
 
 	let savedGeneral = 0;
