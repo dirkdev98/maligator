@@ -62,3 +62,4 @@ tests/poc/standalone-elf.test.ts
 tests/poc/builtins.test.ts
 tests/poc/isolates.test.ts
 tests/poc/standalone-macho.test.ts
+tests/poc/standalone-cold.test.ts
