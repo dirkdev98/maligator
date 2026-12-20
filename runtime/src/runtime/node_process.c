@@ -955,7 +955,7 @@ static MalValue mal_process_emit_warning(
         MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE | MAL_PROPERTY_ENUMERABLE;
         if (!mal_value_is_undefined(slots[CODE])) mal_intrinsic_define_data(vm, mal_value_to_object(slots[WARNING]), "code", slots[CODE], flags);
         if (!mal_value_is_undefined(slots[DETAIL])) mal_intrinsic_define_data(vm, mal_value_to_object(slots[WARNING]), "detail", slots[DETAIL], flags);
-        mal_builtin_error_skip_constructor(vm, slots[WARNING], slots[CTOR]);
+        mal_builtin_error_recapture_stack(vm, slots[WARNING], slots[CTOR]);
     } else if (!mal_vm_instanceof(vm, slots[WARNING], vm->intrinsics[MAL_INTRINSIC_ERROR_CONSTRUCTOR])) {
         if (vm->completion.kind != MAL_COMPLETION_THROW)
             mal_node_throw_invalid_arg_type(vm, "warning", "of type string or an instance of Error", slots[WARNING]);

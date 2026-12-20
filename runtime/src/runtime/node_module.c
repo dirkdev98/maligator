@@ -244,7 +244,7 @@ static MalValue node_new_error(MalVm *vm, MalIntrinsic base, MalString *message,
     MalObject *classes = node_class ? node_error_classes(vm) : nullptr;
     MalObject *prototype = node_class ? node_error_prototype(vm, classes, base, roots[1])
         : mal_value_to_object(vm->intrinsics[base]);
-    roots[2] = mal_builtin_new_error(vm, prototype, roots[0], node_class);
+    roots[2] = mal_builtin_new_error(vm, prototype, roots[0]);
     if (mal_value_is_object(roots[2])) {
         MalObject *error = mal_value_to_object(roots[2]);
         if (node_class) {

@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "builtin_date.h"
+#include "builtin_error.h"
 #include "gc.h"
 #include "heap_string.h"
 #include "heap_symbol.h"
@@ -343,10 +344,19 @@ CONSOLE_METHOD(console_trace) {
             return mal_value_new_undefined();
         }
     }
-    MalStackTrace *trace = mal_vm_capture_stack(vm);
-    if (trace != nullptr) {
-        mal_text_buffer_append_string(&line, mal_vm_format_stack_frames(vm, trace));
-        mal_vm_free_stack_trace(trace);
+    // Node prints the `stack` of an Error.captureStackTrace target, which a non-number
+    // Error.stackTraceLimit leaves undefined.
+    i32 limit = mal_builtin_error_stack_trace_limit(vm);
+    if (limit < 0) {
+        mal_text_buffer_dispose(&line);
+        line = (MalTextBuffer) {0};
+        mal_text_buffer_append_ascii(&line, (const byte *) "undefined");
+    } else {
+        MalStackTrace *trace = mal_vm_capture_stack(vm, limit, -1);
+        if (trace != nullptr) {
+            mal_text_buffer_append_string(&line, mal_vm_format_stack_frames(vm, trace));
+            mal_vm_free_stack_trace(trace);
+        }
     }
     console_emit(vm, stderr, &line);
     return mal_value_new_undefined();

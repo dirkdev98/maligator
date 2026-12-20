@@ -47,9 +47,21 @@ MalValue mal_builtin_new_suppressed_error(
 bool mal_builtin_value_has_error_data(MalVm *vm, MalValue value);
 
 /** Construct a branded error and capture its frames without observable argument coercion. */
-MalValue mal_builtin_new_error(MalVm *vm, MalObject *prototype, MalValue message, bool node_stack);
+MalValue mal_builtin_new_error(MalVm *vm, MalObject *prototype, MalValue message);
 
-void mal_builtin_error_skip_constructor(MalVm *vm, MalValue error, MalValue constructor);
+/**
+ * The number of frames a stack capture keeps, read from Error.stackTraceLimit the
+ * way V8 reads it when the capture happens: a number truncated and clamped into
+ * 0..INT_MAX, or -1 when it is not a number, which disables the capture.
+ */
+i32 mal_builtin_error_stack_trace_limit(MalVm *vm);
+
+/**
+ * Recapture an error's frames as Error.captureStackTrace(error, constructor) does,
+ * omitting those through the innermost call of `constructor`, while leaving the
+ * error's own properties as they are. Nothing changes unless `constructor` is a function.
+ */
+void mal_builtin_error_recapture_stack(MalVm *vm, MalValue error, MalValue constructor);
 
 /** Format the captured frames with the active prepareStackTrace hook or the supplied default header. */
 MalValue mal_builtin_error_format_captured_stack(

@@ -85,7 +85,7 @@ void mal_node_schedule_warning(MalVm *vm, MalValue warning, bool throw_deprecati
 
 MalValue mal_node_new_warning(MalVm *vm, MalValue message, MalValue name) {
     MalValue warning = mal_builtin_new_error(vm,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_PROTOTYPE]), message, true);
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_PROTOTYPE]), message);
     MalRootSpan root;
     mal_gc_root(&root, &warning, 1);
     if (mal_value_is_object(warning)) {

@@ -1782,12 +1782,17 @@ typedef struct MalStackFrameRecord {
  * stitching — the parent async trace (the awaiting context, null when none). An
  * Error stores one at construction (looked up by a recyclable id), formatted
  * lazily by the .stack getter; console.trace formats one immediately.
+ *
+ * A record can stand for several logical frames, its function and the functions
+ * inlined into it, so a reader expands records and applies the head trace's
+ * frame_skip and frame_limit to the logical frames, across every async segment.
  */
 typedef struct MalStackTrace {
     i32 frame_count;
     struct MalStackTrace *async_parent;
-    /** Logical frames to omit and retain when an explicit V8-style capture is read. */
+    /** Logical frames of the first record that precede the shown ones. */
     i32 frame_skip;
+    /** Logical frames to show at most; the last record may expand past it. */
     i32 frame_limit;
     /** Coallocated frame records, ordered top first. */
     MalStackFrameRecord frames[];
@@ -3190,12 +3195,16 @@ static inline bool mal_vm_leaf_stack_available(const MalVm *vm) {
 
 
 /**
- * Capture the current synchronous call stack (top frame first), merging the
- * interpreted frames with the native compiled frames in call order. The caller
- * owns the returned trace and must free it with mal_vm_free_stack_trace — except
- * that captures stored on an Error are owned by the VM's captured_traces table.
+ * Capture the frames a stack trace shows, top first: the interpreted and compiled
+ * frames merged in call order, then the suspended async callers awaiting them. Like
+ * V8 under Error.stackTraceLimit, it omits the logical frames up to and including
+ * the innermost one of function `skip_until` (none when negative) and keeps at most
+ * `frame_limit` logical frames after them. It stops walking once it has those, so a
+ * capture costs what it keeps, not the depth of the stack. The caller owns the
+ * returned trace and must free it with mal_vm_free_stack_trace — except that
+ * captures stored on an Error are owned by the VM's captured_traces table.
  */
-MalStackTrace *mal_vm_capture_stack(MalVm *vm);
+MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until);
 
 /** Free a captured trace and its async-parent chain. */
 void mal_vm_free_stack_trace(MalStackTrace *trace);

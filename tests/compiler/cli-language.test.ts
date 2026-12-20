@@ -799,6 +799,22 @@ console.log(result >= 0 && result < 7)
 		);
 	});
 
+	test("a stack overflow's stack keeps as many frames as Node's, the Error.stackTraceLimit default", () => {
+		// An error captures its frames as it is thrown, so keeping the whole stack would
+		// make a program that overflows again from each handler quadratic in its depth.
+		const space = workspace(
+			program(`function deep(x) { return deep(x + 1) + 1 }
+try { deep(0) } catch (e) { console.log(e.stack) }
+`),
+		);
+		const built = build(space, pack);
+		expect(built.status, built.stderr).toBe(0);
+		const frames = programFrames(run(space.output, []).stdout, space);
+		expect(frames).toHaveLength(
+			programFrames(run(process.execPath, [space.entry]).stdout, space).length,
+		);
+	});
+
 	test("collections inside a protected getter and its handlers keep the captured owner and the thrown value alive", () => {
 		const space = workspace(
 			program(`function pair(i) { return [i, i + 1] }

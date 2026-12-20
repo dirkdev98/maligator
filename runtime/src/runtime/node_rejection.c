@@ -79,7 +79,7 @@ MalValue mal_node_rejection_error(MalVm *vm, MalValue reason) {
     MalValue error = mal_value_from_string(mal_text_buffer_finish(&vm->heap, &text));
     MalRootSpan root;
     mal_gc_root(&root, &error, 1);
-    error = mal_builtin_new_error(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_PROTOTYPE]), error, true);
+    error = mal_builtin_new_error(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_PROTOTYPE]), error);
     if (mal_value_is_object(error)) {
         MalObject *object = mal_value_to_object(error);
         const MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE | MAL_PROPERTY_ENUMERABLE;

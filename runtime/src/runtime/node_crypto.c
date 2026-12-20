@@ -5474,7 +5474,7 @@ static MalValue crypto_openssl_error(MalVm *vm, const char *message, const char 
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[1] = mal_builtin_new_error(
-        vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_PROTOTYPE]), roots[0], false);
+        vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_PROTOTYPE]), roots[0]);
     if (mal_value_is_object(roots[1])) {
         crypto_define_ascii(vm, mal_value_to_object(roots[1]), "library", library);
         crypto_define_ascii(vm, mal_value_to_object(roots[1]), "reason", reason);

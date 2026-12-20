@@ -4968,7 +4968,7 @@ static MalStackTrace *mal_vm_stack_trace_new(MalVm *vm, usize frame_capacity) {
     trace->frame_count = 0;
     trace->async_parent = nullptr;
     trace->frame_skip = 0;
-    trace->frame_limit = -1;
+    trace->frame_limit = 0;
     return trace;
 }
 
@@ -5088,40 +5088,55 @@ static __attribute__((no_sanitize("address", "thread"))) const MalNativeFrame *m
     return nullptr;
 }
 
-/* Compiled frames from the innermost outwards, counting past `capacity`. The walk
- * ends at the first frame record that does not lie above the previous one. Like the
+/* A walk over the running stack's compiled frames that its reader resumes chunk by
+ * chunk, so a reader that needs the innermost few never visits the rest. */
+typedef struct MalCompiledFrameWalk {
+    /** The frame whose caller the walk examines next; zero before the first chunk. */
+    uptr frame;
+    uptr top;
+    bool ended;
+} MalCompiledFrameWalk;
+
+static MalCompiledFrameWalk mal_compiled_frame_walk_start(const MalVm *vm) {
+    return (MalCompiledFrameWalk) {.top = mal_vm_running_stack_top(vm)};
+}
+
+/* The next compiled frames outwards, at most `capacity`. The walk ends at the first
+ * frame record that does not lie above the previous one. A resumed walk starts from a
+ * frame of the reader's callers, which stay live while the reader runs. Like the
  * conservative root scan, it reads other functions' frames, which sanitizers poison. */
 static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_walk_compiled_frames(
-    const MalVm *vm, MalWalkedFrame *out, usize capacity
+    MalCompiledFrameWalk *walk, MalWalkedFrame *out, usize capacity
 ) {
-    uptr top = mal_vm_running_stack_top(vm);
-    uptr frame = (uptr) __builtin_frame_address(0);
+    if (walk->ended) return 0;
+    uptr frame = walk->frame != 0 ? walk->frame : (uptr) __builtin_frame_address(0);
     usize count = 0;
     pthread_mutex_lock(&g_compiled_frames_lock);
     if (!g_compiled_frames_loaded) mal_compiled_frames_load();
-    for (;;) {
+    while (count < capacity) {
         const uptr *link = (const uptr *) frame;
         uptr caller = link[0];
         uptr return_address = link[1];
-        if (caller <= frame || caller >= top || (caller & (sizeof(uptr) - 1)) != 0) break;
+        if (caller <= frame || caller >= walk->top || (caller & (sizeof(uptr) - 1)) != 0) {
+            walk->ended = true;
+            break;
+        }
         // A call that ends its function returns to the first byte of the next one.
         MalCompiledFrameDesc *desc = mal_compiled_frame_containing(return_address - 1);
         const MalNativeFrame *record = desc == nullptr ? nullptr : mal_compiled_frame_record(desc, frame, caller);
         if (record != nullptr) {
-            if (count < capacity) {
-                i32 function_index = desc->record_index ? record->function_index
-                    : desc->function_index_slot != nullptr ? *desc->function_index_slot
-                    : desc->function_index;
-                out[count] = (MalWalkedFrame) {
-                    .frame = caller,
-                    .row = {.function_index = function_index, .position_entry = record->position_entry},
-                };
-            }
-            count++;
+            i32 function_index = desc->record_index ? record->function_index
+                : desc->function_index_slot != nullptr ? *desc->function_index_slot
+                : desc->function_index;
+            out[count++] = (MalWalkedFrame) {
+                .frame = caller,
+                .row = {.function_index = function_index, .position_entry = record->position_entry},
+            };
         }
         frame = caller;
     }
     pthread_mutex_unlock(&g_compiled_frames_lock);
+    walk->frame = frame;
     return count;
 }
 #endif
@@ -5129,9 +5144,9 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
 i32 mal_vm_innermost_compiled_function(MalVm *vm) {
 #if MAL_NATIVE_FRAME_WALK
     MalWalkedFrame frames[16];
-    usize capacity = sizeof frames / sizeof frames[0];
-    usize count = mal_vm_walk_compiled_frames(vm, frames, capacity);
-    for (usize index = 0; index < count && index < capacity; index++) {
+    MalCompiledFrameWalk walk = mal_compiled_frame_walk_start(vm);
+    usize count = mal_vm_walk_compiled_frames(&walk, frames, sizeof frames / sizeof frames[0]);
+    for (usize index = 0; index < count; index++) {
         if (!mal_native_frame_hidden(&frames[index].row)) return frames[index].row.function_index;
     }
 #else
@@ -5148,9 +5163,9 @@ i32 mal_vm_innermost_function(MalVm *vm) {
     i32 interpreted = vm->frame_count - 1;
 #if MAL_NATIVE_FRAME_WALK
     MalWalkedFrame frames[16];
-    usize capacity = sizeof frames / sizeof frames[0];
-    usize count = mal_vm_walk_compiled_frames(vm, frames, capacity);
-    for (usize index = 0; index < count && index < capacity; index++) {
+    MalCompiledFrameWalk walk = mal_compiled_frame_walk_start(vm);
+    usize count = mal_vm_walk_compiled_frames(&walk, frames, sizeof frames / sizeof frames[0]);
+    for (usize index = 0; index < count; index++) {
         if (interpreted >= 0 && mal_vm_frame_native_positions(vm)[interpreted] <= frames[index].frame) break;
         if (!mal_native_frame_hidden(&frames[index].row)) return frames[index].row.function_index;
     }
@@ -5163,91 +5178,154 @@ i32 mal_vm_innermost_function(MalVm *vm) {
     return interpreted >= 0 ? vm->frames[interpreted].function_index : -1;
 }
 
-static void mal_stack_trace_push_interpreted(MalStackTrace *trace, const MalVmFrame *frame) {
+/* A capture in progress: the synchronous records it keeps and the logical frames they show. */
+typedef struct MalStackCapture {
+    MalVm *vm;
+    MalStackTrace *trace;
+    i32 capacity;
+    i32 limit;
+    /** The function whose innermost logical frame ends the skip, or -1 once none is pending. */
+    i32 skip_until;
+    i32 shown;
+} MalStackCapture;
+
+/* Frames before the skip ends show nothing, so a capture is full only once it shows the limit. */
+static bool mal_stack_capture_full(const MalStackCapture *capture) {
+    return capture->shown >= capture->limit;
+}
+
+/*
+ * The logical frames a record shows once the capture's skip is applied: its inline
+ * chain, innermost inlined function first, as mal_vm_format_stack_frames expands it.
+ * The record that ends the skip shows only the frames after the skip target's, and
+ * `skipped` receives how many precede them.
+ */
+static i32 mal_stack_capture_shown(MalStackCapture *capture, i32 function_index, i32 pos_id, i32 *skipped) {
+    const MalRuntimeImage *image = capture->vm->runtime_image;
+    i32 logical = 0;
+    i32 through_skip = 0;
+    for (i32 guard = 0; guard < 100000; guard++) {
+        MalSourcePos position;
+        bool inlined = mal_image_source_position(image, pos_id, &position) &&
+            position.inlined_function_index >= 0 &&
+            position.inlined_function_index < image->function_count;
+        logical++;
+        if (capture->skip_until >= 0 && through_skip == 0 &&
+                (inlined ? position.inlined_function_index : function_index) == capture->skip_until) {
+            through_skip = logical;
+        }
+        if (!inlined) break;
+        pos_id = position.caller_pos_id;
+    }
+    *skipped = 0;
+    if (capture->skip_until < 0) return logical;
+    if (through_skip == 0) return 0;
+    capture->skip_until = -1;
+    *skipped = through_skip;
+    return logical - through_skip;
+}
+
+/* The trace's head carries the skip, which only the first record that shows frames can end. */
+static void mal_stack_capture_count(MalStackCapture *capture, i32 shown, i32 skipped) {
+    if (skipped > 0) capture->trace->frame_skip = skipped;
+    capture->shown += shown;
+}
+
+static bool mal_stack_capture_record(MalStackCapture *capture, i32 function_index, i32 pos_id) {
+    i32 skipped;
+    i32 shown = mal_stack_capture_shown(capture, function_index, pos_id, &skipped);
+    if (shown == 0) return true;
+    MalStackTrace *trace = capture->trace;
+    if (trace->frame_count == capture->capacity) {
+        // Every kept record shows a frame, so the limit bounds the records too.
+        usize capacity;
+        usize frame_bytes;
+        usize bytes;
+        if (!mal_checked_size_growth(
+                (usize) capture->capacity, (usize) capture->capacity + 1, 1, (usize) capture->limit, &capacity) ||
+            !mal_checked_size_multiply(sizeof(MalStackFrameRecord), capacity, SIZE_MAX, &frame_bytes) ||
+            !mal_checked_size_add(sizeof(MalStackTrace), frame_bytes, SIZE_MAX, &bytes) ||
+            (trace = realloc(trace, bytes)) == nullptr) {
+            mal_vm_throw_allocation_error(capture->vm);
+            return false;
+        }
+        capture->trace = trace;
+        capture->capacity = (i32) capacity;
+    }
+    trace->frames[trace->frame_count++] = (MalStackFrameRecord) {
+        .function_index = function_index,
+        .pos_id = pos_id,
+    };
+    mal_stack_capture_count(capture, shown, skipped);
+    return true;
+}
+
+static bool mal_stack_capture_interpreted(MalStackCapture *capture, const MalVmFrame *frame) {
     // The instruction pointer was advanced past the executing/call
     // instruction, so ip - 1 is the responsible site (as in unwinding).
-    trace->frames[trace->frame_count++] = (MalStackFrameRecord) {
-        .function_index = frame->function_index,
-        .pos_id = mal_vm_position_for(frame->function, frame->instruction_pointer - 1),
-    };
+    return mal_stack_capture_record(
+        capture, frame->function_index, mal_vm_position_for(frame->function, frame->instruction_pointer - 1));
 }
 
-static void mal_stack_trace_push_native(
-    MalVm *vm, MalStackTrace *trace, const MalNativeFrame *frame
-) {
-    if (mal_native_frame_hidden(frame)) return;
-    trace->frames[trace->frame_count++] = (MalStackFrameRecord) {
-        .function_index = frame->function_index,
-        .pos_id = mal_vm_native_frame_pos_id(vm, frame),
-    };
+static bool mal_stack_capture_native(MalStackCapture *capture, const MalNativeFrame *frame) {
+    if (mal_native_frame_hidden(frame)) return true;
+    return mal_stack_capture_record(capture, frame->function_index, mal_vm_native_frame_pos_id(capture->vm, frame));
 }
 
-MalStackTrace *mal_vm_capture_stack(MalVm *vm) {
-    // Both live-frame stacks are already ordered. Merge them from their newest
-    // ends directly into one coallocated trace instead of sorting scratch.
-#if MAL_NATIVE_FRAME_WALK
-    MalWalkedFrame inline_native[128];
-    MalWalkedFrame *native = inline_native;
-    const usize inline_capacity = sizeof inline_native / sizeof inline_native[0];
-    usize native_count = mal_vm_walk_compiled_frames(vm, native, inline_capacity);
-    if (native_count > inline_capacity) {
-        usize bytes;
-        if (!mal_checked_size_multiply(sizeof *native, native_count, SIZE_MAX, &bytes) ||
-                (native = malloc(bytes)) == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            return nullptr;
-        }
-        usize walked = mal_vm_walk_compiled_frames(vm, native, native_count);
-        if (walked < native_count) native_count = walked;
-    }
-#else
-    usize native_count = (usize) vm->native_frame_count;
-#endif
-    usize frame_capacity;
-    MalStackTrace *trace = nullptr;
-    if (!mal_checked_size_add((usize) vm->frame_count, native_count, INT_MAX, &frame_capacity)) {
-        mal_vm_throw_allocation_error(vm);
-    } else {
-        trace = mal_vm_stack_trace_new(vm, frame_capacity);
-    }
-    if (trace == nullptr) {
-#if MAL_NATIVE_FRAME_WALK
-        if (native != inline_native) free(native);
-#endif
-        return nullptr;
-    }
-
+/* Both live-frame stacks are ordered newest first, so the capture merges them from
+ * their newest ends, walking compiled frames only as far as it keeps frames. */
+static bool mal_stack_capture_synchronous(MalStackCapture *capture) {
+    MalVm *vm = capture->vm;
     i32 interpreted = vm->frame_count - 1;
 #if MAL_NATIVE_FRAME_WALK
+    MalWalkedFrame native[32];
+    MalCompiledFrameWalk walk = mal_compiled_frame_walk_start(vm);
+    usize native_count = 0;
     usize next_native = 0;
-    while (interpreted >= 0 || next_native < native_count) {
+    while (!mal_stack_capture_full(capture)) {
+        if (next_native == native_count && !walk.ended) {
+            // A pending skip may pass any number of frames; otherwise every shown
+            // record is at least one frame, so a chunk never needs more than remain.
+            usize wanted = countof(native);
+            usize remaining = (usize) (capture->limit - capture->shown);
+            if (capture->skip_until < 0 && remaining < wanted) wanted = remaining;
+            native_count = mal_vm_walk_compiled_frames(&walk, native, wanted);
+            next_native = 0;
+        }
+        bool have_native = next_native < native_count;
         // A compiled frame is newer than an interpreted one exactly when it lies below it.
-        if (interpreted >= 0 && (next_native == native_count ||
+        if (interpreted >= 0 && (!have_native ||
                 mal_vm_frame_native_positions(vm)[interpreted] <= native[next_native].frame)) {
-            mal_stack_trace_push_interpreted(trace, &vm->frames[interpreted--]);
+            if (!mal_stack_capture_interpreted(capture, &vm->frames[interpreted--])) return false;
+        } else if (have_native) {
+            if (!mal_stack_capture_native(capture, &native[next_native++].row)) return false;
         } else {
-            mal_stack_trace_push_native(vm, trace, &native[next_native++].row);
+            break;
         }
     }
-    if (native != inline_native) free(native);
 #else
     i32 native = vm->native_frame_count - 1;
-    while (interpreted >= 0 || native >= 0) {
+    while (!mal_stack_capture_full(capture) && (interpreted >= 0 || native >= 0)) {
         if (interpreted >= 0 && (native < 0 || native < vm->frames[interpreted].native_depth)) {
-            mal_stack_trace_push_interpreted(trace, &vm->frames[interpreted--]);
-        } else {
-            mal_stack_trace_push_native(vm, trace, &vm->native_frames[native--]);
+            if (!mal_stack_capture_interpreted(capture, &vm->frames[interpreted--])) return false;
+        } else if (!mal_stack_capture_native(capture, &vm->native_frames[native--])) {
+            return false;
         }
     }
 #endif
+    return true;
+}
 
-    // Async stack stitching (v2): if execution is inside a resumed async
-    // function, follow the awaited_by chain to splice the awaiting ancestors'
-    // suspended frames in as async-parent segments. The running async function
-    // is the first async frame on the live stack; its awaiter (and theirs) is
-    // suspended and so absent from vm->frames — reconstructed here from the
-    // links recorded at await time. Near-zero cost: it only walks pointers that
-    // already exist, and only on this slow capture path.
+/*
+ * Async stack stitching: if execution is inside a resumed async function, follow
+ * the awaited_by chain to splice the awaiting ancestors' suspended frames in as
+ * async-parent segments. The running async function is the first async frame on
+ * the live stack; its awaiter (and theirs) is suspended and so absent from
+ * vm->frames — reconstructed here from the links recorded at await time.
+ */
+static bool mal_stack_capture_async(MalStackCapture *capture) {
+    if (mal_stack_capture_full(capture)) return true;
+    MalVm *vm = capture->vm;
     MalHeapHeader *async_state = nullptr;
     for (i32 i = 0; i < vm->frame_count; i++) {
         if (mal_coroutine_is_async(vm->frames[i].coroutine)) {
@@ -5255,38 +5333,53 @@ MalStackTrace *mal_vm_capture_stack(MalVm *vm) {
             break;
         }
     }
-    MalStackTrace **link = &trace->async_parent;
+    MalStackTrace **link = &capture->trace->async_parent;
     i32 guard = 0;
-    while (async_state != nullptr &&
+    while (!mal_stack_capture_full(capture) && async_state != nullptr &&
            mal_coroutine_awaited_by(async_state) != nullptr && guard++ < 100000) {
         MalHeapHeader *parent = mal_coroutine_awaited_by(async_state);
+        async_state = parent;
         MalVmFrame *parent_frame = &mal_coroutine_activation(parent)->frame;
         // Runtime eval can move the function table while the awaiter is suspended.
         const MalFunction *function =
             &vm->live_runtime_image.functions[parent_frame->function_index];
-        MalStackTrace *segment = mal_vm_stack_trace_new(vm, 1);
-        if (segment == nullptr) {
-            mal_vm_free_stack_trace(trace);
-            return nullptr;
-        }
-        segment->frame_count = 1;
         // The awaiter is suspended at its `await`; ip - 1 is that await's site.
-        segment->frames[0] = (MalStackFrameRecord) {
+        MalStackFrameRecord record = {
             .function_index = parent_frame->function_index,
             .pos_id = parent_frame->is_compiled
                 ? mal_function_position_entry_id(
                       function, parent_frame->compiled_suspend_position_entry - 1)
                 : mal_vm_position_for(function, parent_frame->instruction_pointer - 1),
         };
-        segment->async_parent = nullptr;
-        segment->frame_skip = 0;
-        segment->frame_limit = -1;
+        i32 skipped;
+        i32 shown = mal_stack_capture_shown(capture, record.function_index, record.pos_id, &skipped);
+        if (shown == 0) continue;
+        MalStackTrace *segment = mal_vm_stack_trace_new(vm, 1);
+        if (segment == nullptr) return false;
+        segment->frame_count = 1;
+        segment->frames[0] = record;
         *link = segment;
         link = &segment->async_parent;
-        async_state = parent;
+        mal_stack_capture_count(capture, shown, skipped);
     }
+    return true;
+}
 
-    return trace;
+MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until) {
+    MalStackCapture capture = {
+        .vm = vm,
+        .limit = frame_limit < 0 ? 0 : frame_limit,
+        .skip_until = skip_until < 0 ? -1 : skip_until,
+    };
+    capture.capacity = capture.limit < 16 ? capture.limit : 16;
+    capture.trace = mal_vm_stack_trace_new(vm, (usize) capture.capacity);
+    if (capture.trace == nullptr) return nullptr;
+    capture.trace->frame_limit = capture.limit;
+    if (!mal_stack_capture_synchronous(&capture) || !mal_stack_capture_async(&capture)) {
+        mal_vm_free_stack_trace(capture.trace);
+        return nullptr;
+    }
+    return capture.trace;
 }
 
 void mal_vm_free_stack_trace(MalStackTrace *trace) {
@@ -5440,7 +5533,7 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
                     pos_id = pos->caller_pos_id;
                     continue;
                 }
-                if (trace->frame_limit >= 0 && emitted >= trace->frame_limit) {
+                if (emitted >= trace->frame_limit) {
                     goto done;
                 }
                 if (emitted_segment) {
