@@ -169,6 +169,7 @@ import {
 	mayThrow,
 	isModuleBinding,
 	Op,
+	Suspension,
 	indexFamily,
 	positionRow,
 	RUNTIME,
@@ -3260,8 +3261,15 @@ function emit(
 				return;
 			}
 			case Op.Return: {
-				const value = readBoxed(a, 0);
-				if (value !== 0) asm.emit(mov(0, value));
+				if (ir.generator) {
+					const value = readBoxed(a, 2);
+					if (value !== 2) asm.emit(mov(2, value));
+					load(1, invocationSlot + 16);
+					callHelper(HELPERS.generatorComplete);
+				} else {
+					const value = readBoxed(a, 0);
+					if (value !== 0) asm.emit(mov(0, value));
+				}
 				epilogue();
 				return;
 			}
@@ -3312,7 +3320,17 @@ function emit(
 				load(T0, regionBase + regions.get(a)! + b * 8);
 				resultBoxed(index, T0);
 				return;
+			case Op.ResumeMode:
+				load(0, argcSlot);
+				boxInt32(0, 0);
+				resultBoxed(index, 0);
+				return;
 			case Op.Resumed: {
+				if (a !== 0) {
+					load(T0, invocationSlot);
+					resultBoxed(index, T0);
+					return;
+				}
 				// A resumption passes its mode as the argument count and the sent value
 				// as new.target.
 				const thrown = asm.label();
@@ -3334,7 +3352,8 @@ function emit(
 					store(readBoxed(ir.operands[b + entry]!, T0), (AwaitWord.operands + entry) * 8);
 				load(T0, thisSlot);
 				store(T0, AwaitWord.this * 8);
-				load(T0, invocationSlot + 8);
+				const owner = ir.generator && (a & 3) !== Suspension.start;
+				load(T0, invocationSlot + (owner ? 16 : 8));
 				store(T0, AwaitWord.callee * 8);
 				load(T0, envSlot);
 				store(T0, AwaitWord.captures * 8);
@@ -3440,7 +3459,11 @@ function emit(
 
 	// A pending exception returns undefined; the caller's own check propagates it.
 	asm.bind(exceptionExit);
-	asm.movConstant(0, Value.undefined);
+	if (ir.generator) {
+		load(1, invocationSlot + 16);
+		asm.movConstant(2, Value.undefined);
+		callHelper(HELPERS.generatorComplete);
+	} else asm.movConstant(0, Value.undefined);
 	epilogue();
 
 	const { code, relocations } = asm.finish();

@@ -229,7 +229,8 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_COMMONJS = 16,
     /* An async function, whose calls return its result promise. */
     MAL_POC_DEFINITION_ASYNC = 32,
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 6,
+    MAL_POC_DEFINITION_GENERATOR = 64,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 7,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {
@@ -457,6 +458,10 @@ typedef enum MalPocRuntimeFunction {
     /* Rejects an async function's result promise: the promise, then the thrown value. */
     MAL_POC_RUNTIME_ASYNC_REJECT,
     MAL_POC_RUNTIME_JSON_MODULE,
+    MAL_POC_RUNTIME_GET_ASYNC_ITERATOR,
+    MAL_POC_RUNTIME_ITERATOR_INVOKE,
+    MAL_POC_RUNTIME_ITERATOR_RESULT,
+    MAL_POC_RUNTIME_MISSING_ITERATOR_THROW,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -683,6 +688,7 @@ MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition);
 /* The words `mal_poc_await` reads, by index; `words` holds `operands` + `count` of them. */
 typedef enum MalPocAwaitWord {
     MAL_POC_AWAIT_THIS,
+    /* Function value on entry, generator activation pointer on resumption. */
     MAL_POC_AWAIT_CALLEE,
     /* The activation's capture vector, a MalEnv pointer. */
     MAL_POC_AWAIT_CAPTURES,
@@ -692,19 +698,19 @@ typedef enum MalPocAwaitWord {
     MAL_POC_AWAIT_OPERANDS,
 } MalPocAwaitWord;
 
-/*
- * Suspends an async function at an `await` and returns its result promise, which
- * the function then returns. The first suspension of an activation creates its
- * suspended state, with room for `capacity` slots; each one saves the `count` - 2
- * slots after the awaited value and the promise and records `point`, which the
- * resumption reads back through `mal_poc_resume`. The collector traces the slots up
- * to the last one holding a heap value. Reading an awaited promise's `constructor`
- * may run code and, when that throws, resumes the function with the exception
- * before this returns.
- */
+typedef enum MalPocSuspension {
+    MAL_POC_SUSPENSION_AWAIT,
+    MAL_POC_SUSPENSION_START,
+    MAL_POC_SUSPENSION_YIELD,
+    MAL_POC_SUSPENSION_DELEGATE,
+    MAL_POC_SUSPENSION_KIND_BITS = 2,
+} MalPocSuspension;
+
+/* Stores live slots and returns the result of the function's current entry. */
 MalValue mal_poc_await(
-    MalVm *vm, const MalValue *words, int32_t count, int32_t point, int32_t capacity,
+    MalVm *vm, const MalValue *words, int32_t count, int32_t suspension, int32_t capacity,
     const MalPocDefinition *definition);
+MalValue mal_poc_generator_complete(MalVm *vm, void *entry_state, MalValue value);
 /*
  * Starts a resumption of the suspended activation `entry_state`: copies its
  * `capacity` slots to `out`, clears them in the activation and returns the point its

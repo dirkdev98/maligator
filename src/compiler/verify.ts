@@ -26,6 +26,7 @@ import {
 	RUNTIME,
 	mayThrow,
 	Op,
+	Suspension,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { forEachRelocation, readMachO, relocationsOf, RelocationType } from "./macho.ts";
@@ -105,7 +106,7 @@ export function verifySsa(ir: FamilyIr): void {
 	const savedSlots: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
 		if (ir.op[index] === Op.Suspend) {
-			const point = ir.a[index]!;
+			const point = ir.a[index]! >>> Suspension.kindBits;
 			if (!inRange(point, ir.length) || savedSlots[point] !== undefined)
 				fail(`v${index}: suspension point ${point} is out of range or taken`);
 			savedSlots[point] = ir.c[index]! - 2;
@@ -177,11 +178,16 @@ export function verifySsa(ir: FamilyIr): void {
 				if (!resumable || c < 2 || c - 2 > capacity)
 					fail(`v${index}: suspension of ${c} operands with ${capacity} slots`);
 				break;
+			case Op.ResumeMode:
+				if (!ir.generator) fail(`v${index}: resume mode outside a generator`);
+				break;
 			case Op.Resumed:
-				if (!resumable) fail(`v${index}: resumption outside a resumable family`);
+				if (!resumable || !inRange(a, 2))
+					fail(`v${index}: resumption outside a resumable family`);
 				break;
 			case Op.Await:
-				if (resumable) fail(`v${index}: await left after lowering suspensions`);
+				if (resumable || !inRange(b, 4) || (b !== Suspension.await && !ir.generator))
+					fail(`v${index}: invalid suspension before lowering`);
 				break;
 			case Op.Runtime: {
 				const operands = RUNTIME[a]?.operands;
@@ -672,7 +678,8 @@ export function verifyDefinitionRow(
 		(flags & DefinitionFlag.classConstructor && !(flags & DefinitionFlag.constructor)) ||
 		(flags & DefinitionFlag.derivedConstructor &&
 			!(flags & DefinitionFlag.classConstructor)) ||
-		(flags & DefinitionFlag.async && flags & DefinitionFlag.constructor)
+		(flags & (DefinitionFlag.async | DefinitionFlag.generator) &&
+			flags & DefinitionFlag.constructor)
 	)
 		fail("definition row flags");
 	if (fileLength < 0) fail("definition row file");

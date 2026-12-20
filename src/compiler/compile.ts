@@ -684,6 +684,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.classConstructor === "derived" ? DefinitionFlag.derivedConstructor : 0) |
 			(ir.name === COMMONJS_WRAPPER ? DefinitionFlag.commonJS : 0) |
 			(ir.async ? DefinitionFlag.async : 0) |
+			(ir.generator ? DefinitionFlag.generator : 0) |
 			((source.moduleCells ?? 0) << DefinitionFlag.moduleCellShift),
 		true,
 	);

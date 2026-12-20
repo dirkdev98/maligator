@@ -1,4 +1,4 @@
-import { isBitwise, isComparison, Op, RUNTIME, successors } from "./ir.ts";
+import { isBitwise, isComparison, Op, RUNTIME, successors, Suspension } from "./ir.ts";
 import type { RuntimeName } from "./ir.ts";
 import type { FamilyIndex, FamilyIr, PhiIndex } from "./ir.ts";
 import { fresh } from "./scratch.ts";
@@ -98,6 +98,10 @@ const RUNTIME_TYPES: Readonly<
 	asyncStart: Type.object,
 	asyncResolve: Type.undefined,
 	asyncReject: Type.undefined,
+	getAsyncIterator: Type.object,
+	iteratorInvoke: ANY,
+	iteratorResult: Type.object,
+	missingIteratorThrow: Type.undefined,
 	jsonModule: ANY,
 };
 const NUMBER = Type.number;
@@ -125,7 +129,8 @@ export function inferTypes(
 	const suspensions: Array<number> = [];
 	if (ir.op[0] === Op.Resuming)
 		for (let index = 0; index < ir.length; index++)
-			if (ir.op[index] === Op.Suspend) suspensions[ir.a[index]!] = ir.b[index]! + 2;
+			if (ir.op[index] === Op.Suspend)
+				suspensions[ir.a[index]! >>> Suspension.kindBits] = ir.b[index]! + 2;
 	for (let changed = true; changed;) {
 		changed = false;
 		for (let index = 0; index < ir.length; index++) {
@@ -691,6 +696,7 @@ function typeOf(
 		case Op.Number:
 		case Op.ToNumber:
 		case Op.Resume:
+		case Op.ResumeMode:
 			return NUMBER;
 		case Op.Boolean:
 		case Op.Not:

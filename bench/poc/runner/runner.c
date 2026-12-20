@@ -409,8 +409,11 @@ static const char *prepare_operation(
         return family->resume >= 0 && a == family->resume && in_range(b, (uint32_t) family->a[a]) && c >= 0
                    ? nullptr
                    : "a restore reads no saved slot";
+    case MAL_OP_RESUME_MODE:
+        return family->resume >= 0 && (family->definition->row.flags & MAL_POC_DEFINITION_GENERATOR)
+            ? nullptr : "a resume mode is outside a generator";
     case MAL_OP_RESUMED:
-        return family->resume >= 0 ? nullptr : "a resumed value is outside a resumable family";
+        return family->resume >= 0 && (a == 0 || a == 1) ? nullptr : "invalid resumed value";
     case MAL_OP_SUSPEND:
         if (family->resume < 0 || a < 0 || c < 2 || c - 2 > family->a[family->resume])
             return "a suspension does not fit its family's slots";
@@ -1140,23 +1143,30 @@ static __attribute__((noinline)) MalValue execute(
                 result = elements[family->data[a].element + b];
                 runtime = false;
                 break;
+            case MAL_OP_RESUME_MODE:
+                result = mal_poc_int32(argc);
+                runtime = false;
+                break;
             case MAL_OP_RESUMED:
                 // A resumption passes its mode as the argument count and the sent value as `new.target`.
-                if (argc == MAL_POC_RESUME_THROW)
+                if (a == 0 && argc == MAL_POC_RESUME_THROW)
                     mal_poc_throw(vm, new_target);
                 else
                     result = new_target;
                 break;
             case MAL_OP_SUSPEND:
                 list[MAL_POC_AWAIT_THIS] = this_value;
-                list[MAL_POC_AWAIT_CALLEE] = callee;
+                list[MAL_POC_AWAIT_CALLEE] = (family->definition->row.flags & MAL_POC_DEFINITION_GENERATOR) &&
+                    (a & ((1 << MAL_POC_SUSPENSION_KIND_BITS) - 1)) != MAL_POC_SUSPENSION_START
+                    ? (MalValue) (uintptr_t) entry_state : callee;
                 list[MAL_POC_AWAIT_CAPTURES] = vector_value(captures);
                 list[MAL_POC_AWAIT_POSITION] = (MalValue) family->position[index];
                 gather(list + MAL_POC_AWAIT_OPERANDS, values, family->operands, b, c);
                 return mal_poc_await(
                     vm, list, c, a, family->a[family->resume], &family->definition->row);
             case MAL_OP_RETURN:
-                return values[a];
+                return (family->definition->row.flags & MAL_POC_DEFINITION_GENERATOR)
+                    ? mal_poc_generator_complete(vm, entry_state, values[a]) : values[a];
             case MAL_OP_JUMP: {
                 gather(list, values, family->operands, b, c);
                 int32_t target = family->block_start[a];
@@ -1230,7 +1240,10 @@ static MalValue closure_entry(
     const MalPocDefinition *row = mal_poc_callee_definition(vm, callee);
     if (row == nullptr) abort();
     const Definition *definition = (const Definition *) ((const uint8_t *) row - offsetof(Definition, row));
-    return run(vm, definition->family, this_value, captures, args, arg_count, new_target, callee, entry_state);
+    MalValue result = run(vm, definition->family, this_value, captures, args, arg_count, new_target, callee, entry_state);
+    if ((row->flags & MAL_POC_DEFINITION_GENERATOR) && exception_pending(vm))
+        return mal_poc_generator_complete(vm, entry_state, MAL_POC_UNDEFINED);
+    return result;
 }
 
 /* The image this process runs, loaded at launch, before the VM exists. */

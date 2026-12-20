@@ -2583,6 +2583,264 @@ console.log(Owner.read(owner).number, other.read())
 		});
 	});
 
+	describe("generators", () => {
+		test("parameters initialize at invocation and the body waits for next", () => {
+			agreeWithNode(
+				`
+const steps = [];
+function* parcels(item = steps.push("parameter")) {
+  steps.push("body");
+  return item;
+}
+const parcelsHere = parcels();
+console.log(steps.join());
+console.log(JSON.stringify(parcelsHere.next(7)), steps.join());
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("generator methods keep their receiver and inherit the function's instance prototype", () => {
+			agreeWithNode(
+				`
+class Shelf {
+  *items() { yield this.item; }
+}
+const shelf = new Shelf();
+shelf.item = "label";
+const items = shelf.items();
+console.log(Object.getPrototypeOf(items) === Shelf.prototype.items.prototype);
+console.log(items[Symbol.iterator]() === items, items.next().value);
+try { new Shelf.prototype.items(); } catch (error) { console.log(error.name); }
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("live locals and sent values survive repeated yields under GC stress", () => {
+			agreeWithNode(
+				`
+function* labels(item) {
+  const format = (index) => item.name + index;
+  let total = 0;
+  for (let index = 0; index < 3; index++) total += yield {label: format(index), total};
+  return total;
+}
+const iterator = labels({name: "shelf"});
+console.log(JSON.stringify([iterator.next(), iterator.next(3), iterator.next(4), iterator.next(5)]));
+`,
+				{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+				[[]],
+			);
+		});
+
+		test("a return remains pending through a yield in finally", () => {
+			agreeWithNode(
+				`
+function* parcels() {
+  try { yield "open"; } finally { yield "closing"; }
+}
+const iterator = parcels();
+console.log(JSON.stringify([iterator.next(), iterator.return("sealed"), iterator.next("ignored")]));
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a throw reaches the enclosing catch after a yield in finally", () => {
+			agreeWithNode(
+				`
+function* parcels() {
+  try {
+    try { yield "open"; } finally { yield "closing"; }
+  } catch (reason) { return reason; }
+}
+const iterator = parcels();
+console.log(JSON.stringify([iterator.next(), iterator.throw("torn"), iterator.next()]));
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("re-entering a running generator throws and closes an uncaught activation", () => {
+			agreeWithNode(
+				`
+function* parcels() { iterator.next(); }
+const iterator = parcels();
+try { iterator.next(); } catch (error) { console.log(error.name); }
+console.log(JSON.stringify(iterator.next()));
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("yield star passes through inner results and forwards every completion", () => {
+			agreeWithNode(
+				`
+const log = [];
+const packet = { get done() { log.push("done"); return false; }, get value() { log.push("value"); return 7; } };
+const source = {
+  [Symbol.iterator]() { return this; },
+  next(value) { log.push("next", arguments.length, value); return packet; },
+  throw(value) { log.push("throw", value); return packet; },
+  return(value) { log.push("return", value); return {done: true, value: "closed"}; }
+};
+function* labels() { return yield* source; }
+const iterator = labels();
+console.log(iterator.next("ignored") === packet, iterator.next("sent") === packet, iterator.throw("torn") === packet);
+console.log(JSON.stringify(iterator.return("close")), JSON.stringify(log));
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("yield star closes an inner iterator with no throw method", () => {
+			agreeWithNode(
+				`
+const inner = {
+  [Symbol.iterator]() { return this; },
+  next() { return {value: 7}; },
+  return() { console.log("close", arguments.length); return {}; }
+};
+function* outer() { yield* inner; }
+const iterator = outer();
+iterator.next();
+try { iterator.throw("broken"); } catch (error) { console.log(error.name); }
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("synchronous consumers use the generator iterator protocol", () => {
+			agreeWithNode(
+				`
+function* parcels() { yield "blue"; yield "gold"; }
+const [first, ...rest] = parcels();
+let sequence = "";
+for (const item of parcels()) sequence += item;
+console.log(first, rest.join(), sequence, [...parcels()].join(), Array.from(parcels()).join());
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("async generator requests settle in queue order", () => {
+			agreeWithNode(
+				`
+async function* parcels() {
+  yield Promise.resolve("first");
+  yield (await Promise.resolve("second")).toUpperCase();
+  return Promise.resolve("sealed");
+}
+const iterator = parcels();
+Promise.all([iterator.next(), iterator.next(), iterator.next(), iterator.next()])
+  .then(values => console.log(JSON.stringify(values)));
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("async yield star preserves a promise supplied as an asynchronous iterator value", () => {
+			agreeWithNode(
+				`
+const label = Promise.resolve("blue");
+const source = {
+  [Symbol.asyncIterator]() { return this; },
+  next() { return { value: label }; },
+};
+async function* parcels() { yield* source; }
+parcels().next().then(item => console.log(item.value === label));
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("async yield star forwards a rejected return operand to throw", () => {
+			const { allocated, spillOnly, image } = buildAll(`
+const source = {
+  [Symbol.asyncIterator]() { return this; },
+  next() { return { value: "blue" }; },
+  throw(reason) { return { done: true, value: reason }; },
+};
+async function* parcels() { return yield* source; }
+const iterator = parcels();
+iterator.next()
+  .then(() => iterator.return(Promise.reject("torn")))
+  .then(item => console.log(item.value, item.done));
+`);
+			const runner = runnerForImage(runners, readFileSync(image));
+			const expected = { stdout: "torn true\n", status: 0, signal: null };
+			expect(run(allocated, [])).toEqual(expected);
+			expect(run(spillOnly, [])).toEqual(expected);
+			expect(run(runner, [image])).toEqual(expected);
+		});
+
+		test("for await unwraps promises yielded by a synchronous iterator", () => {
+			agreeWithNode(
+				`
+function* parcels() { yield Promise.resolve("blue"); yield "gold"; }
+async function open() {
+  let sequence = "";
+  for await (const item of parcels()) sequence += item;
+  console.log(sequence);
+}
+open();
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("breaking for await waits for an asynchronous iterator's return", () => {
+			agreeWithNode(
+				`
+async function* parcels() {
+  try { yield "blue"; } finally { console.log(await Promise.resolve("closing")); }
+}
+async function open() {
+  for await (const item of parcels()) {
+    console.log(item);
+    break;
+  }
+  console.log("closed");
+}
+open();
+`,
+				undefined,
+				[[]],
+			);
+		});
+		test("for await preserves a body throw when closing rejects", () => {
+			agreeWithNode(
+				`
+const source = {
+  [Symbol.asyncIterator]() { return this; },
+  next() { return { value: "blue" }; },
+  return() { console.log("closing"); return Promise.reject("close"); },
+};
+async function open() {
+  try {
+    for await (const ignored of source) throw "body";
+  } catch (reason) { console.log(reason); }
+}
+open();
+`,
+				undefined,
+				[[]],
+			);
+		});
+	});
+
 	describe("async functions", () => {
 		test("awaits interleave with promise reactions in Node's order", () => {
 			agreeWithNode(

@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 37;
+export const PACK_ABI_VERSION = 38;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -48,6 +48,7 @@ export const HELPERS = {
 	moduleBinding: "_mal_poc_module_binding",
 	functionValue: "_mal_poc_function_value",
 	await: "_mal_poc_await",
+	generatorComplete: "_mal_poc_generator_complete",
 	resume: "_mal_poc_resume",
 } as const;
 
@@ -266,15 +267,15 @@ export const DefinitionFlag = {
 	commonJS: 16,
 	/** An async function, whose calls return its result promise. */
 	async: 32,
+	generator: 64,
 	/** Higher bits carry the number of binding cells owned by a module body. */
-	moduleCellShift: 6,
+	moduleCellShift: 7,
 } as const;
 
 /**
  * The words `mal_poc_await` reads, by index: the suspending activation's receiver,
- * callee and capture vector, the position table row of the suspension plus one or
- * zero, then the `Suspend` operands, the awaited value, the result promise and the
- * saved slots.
+ * callee or running generator activation, capture vector, position table row
+ * plus one or zero, and the `Suspend` operands.
  */
 export const AwaitWord = {
 	this: 0,

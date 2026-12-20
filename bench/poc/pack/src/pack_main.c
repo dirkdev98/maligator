@@ -21,6 +21,7 @@
 #include "builtin_regexp.h"
 #include "gc.h"
 #include "generator_object.h"
+#include "builtin_async_iterator.h"
 #include "hex.h"
 #include "intrinsics.h"
 #include "microtask.h"
@@ -208,7 +209,8 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
         row->flags >= 0 &&
         (!(row->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) ||
             !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
-        (!(row->flags & MAL_POC_DEFINITION_ASYNC) || !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
+        (!(row->flags & (MAL_POC_DEFINITION_ASYNC | MAL_POC_DEFINITION_GENERATOR)) ||
+            !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
         row->file_length >= 0 &&
         row->position_count >= 0 && (row->position_count == 0 || row->positions > 0) && row->line >= 1 &&
         row->column >= 0 && row->site_count >= 0 && row->key_count >= 0;
@@ -452,7 +454,11 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
             .compiled = (MalCompiledFunction) row->entry,
             .positions = entries,
             .name_string_index = name,
-            .kind = row->flags & MAL_POC_DEFINITION_ASYNC ? MAL_FUNCTION_KIND_ASYNC : MAL_FUNCTION_KIND_NORMAL,
+            .kind = row->flags & MAL_POC_DEFINITION_GENERATOR
+                ? (row->flags & MAL_POC_DEFINITION_ASYNC
+                    ? MAL_FUNCTION_KIND_ASYNC_GENERATOR : MAL_FUNCTION_KIND_GENERATOR)
+                : (row->flags & MAL_POC_DEFINITION_ASYNC
+                    ? MAL_FUNCTION_KIND_ASYNC : MAL_FUNCTION_KIND_NORMAL),
             .parameter_count = row->parameter_count,
             .length = row->length,
             .closure_capture_owner_count = -1,
@@ -460,7 +466,7 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
             .file_index = file_index,
             .position_count = row->position_count,
             .strict = true,
-            .has_prototype = (row->flags & MAL_POC_DEFINITION_CONSTRUCTOR) != 0,
+            .has_prototype = (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_GENERATOR)) != 0,
             .is_class_constructor = (row->flags & MAL_POC_DEFINITION_CLASS) != 0,
             .is_derived_constructor = (row->flags & MAL_POC_DEFINITION_DERIVED) != 0,
         };
@@ -1297,48 +1303,78 @@ MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition) {
 }
 
 MalValue mal_poc_await(
-    MalVm *vm, const MalValue *words, int32_t count, int32_t point, int32_t capacity,
+    MalVm *vm, const MalValue *words, int32_t count, int32_t suspension, int32_t capacity,
     const MalPocDefinition *definition) {
     const MalValue *operands = words + MAL_POC_AWAIT_OPERANDS;
     int32_t saved = count - 2;
-    MalValue promise = operands[1];
-    if (saved < 0 || saved > capacity || point < 0 || !mal_value_is_promise_object(promise)) abort();
-    // The activation exists from its first suspension on; a body that never awaits
-    // settles its promise without one.
-    MalAsyncFunctionState *state = mal_value_to_promise_object(promise)->async_owner;
-    if (state == nullptr) {
-        // A resumption enters through the callee it records, and a direct call
-        // passes none; the row's own function object leads to the same entry.
+    if (saved < 0 || saved > capacity || suspension < 0) abort();
+    int32_t point = suspension >> MAL_POC_SUSPENSION_KIND_BITS;
+    int32_t kind = suspension & ((1 << MAL_POC_SUSPENSION_KIND_BITS) - 1);
+    MalEnv *env = (MalEnv *) (uintptr_t) words[MAL_POC_AWAIT_CAPTURES];
+    int32_t position = (int32_t) words[MAL_POC_AWAIT_POSITION] - 1;
+    MalHeapHeader *owner;
+    MalValue result = MAL_VALUE_UNDEFINED;
+
+    if (kind == MAL_POC_SUSPENSION_START) {
         MalValue callee = words[MAL_POC_AWAIT_CALLEE];
         if (!mal_value_is_function_object(callee)) callee = mal_poc_function_value(vm, definition);
-        state = mal_vm_op_async_suspend_compiled(vm, callee,
-            definition->function, words[MAL_POC_AWAIT_THIS],
-            (MalEnv *) (uintptr_t) words[MAL_POC_AWAIT_CAPTURES], capacity, nullptr, nullptr, 0,
-            false, promise);
+        MalGeneratorObject *generator = mal_vm_op_generator_start_compiled(
+            vm, callee, definition->function, words[MAL_POC_AWAIT_THIS], env, capacity,
+            nullptr, nullptr, 0, false, point, (definition->flags & MAL_POC_DEFINITION_ASYNC) != 0);
+        result = mal_value_from_object(&generator->object);
+        owner = &generator->object.header;
+    } else if (definition->flags & MAL_POC_DEFINITION_GENERATOR) {
+        owner = (MalHeapHeader *) (uintptr_t) words[MAL_POC_AWAIT_CALLEE];
+    } else {
+        result = operands[1];
+        if (!mal_value_is_promise_object(result)) abort();
+        MalAsyncFunctionState *state = mal_value_to_promise_object(result)->async_owner;
+        if (state == nullptr) {
+            // A direct call passes no callee; the row's function object leads to the same entry.
+            MalValue callee = words[MAL_POC_AWAIT_CALLEE];
+            if (!mal_value_is_function_object(callee)) callee = mal_poc_function_value(vm, definition);
+            state = mal_vm_op_async_suspend_compiled(vm, callee,
+                definition->function, words[MAL_POC_AWAIT_THIS], env, capacity, nullptr, nullptr, 0,
+                false, result);
+        }
+        owner = &state->header;
     }
-    // No slot holds a heap reference here, so these stores overwrite nothing a
-    // concurrent mark must shade: a new activation starts with none, and each
-    // resumption shades and clears the traced prefix it takes back. The compiler
-    // orders possible heap values first, which keeps that prefix short.
-    MalValue *slots = state->activation.frame.registers;
+
+    // Resumption shades and clears the traced prefix before the next snapshot replaces it.
+    MalCoroutineActivation *activation = mal_coroutine_activation(owner);
+    MalValue *slots = activation->frame.registers;
     int32_t traced = 0;
     for (int32_t slot = 0; slot < saved; slot++) {
         slots[slot] = operands[2 + slot];
-        if (mal_value_is_heap(operands[2 + slot])) traced = slot + 1;
+        if (mal_value_is_heap(slots[slot])) traced = slot + 1;
     }
-    state->activation.frame.compiled_register_count = traced;
-    mal_gc_remember_if_old(&state->header);
-    mal_vm_op_await_compiled(vm, &state->header, operands[0], -1, -1, point,
-        (int32_t) words[MAL_POC_AWAIT_POSITION] - 1,
-        (MalEnv *) (uintptr_t) words[MAL_POC_AWAIT_CAPTURES]);
-    return promise;
+    activation->frame.compiled_register_count = traced;
+    mal_gc_remember_if_old(owner);
+    if (kind == MAL_POC_SUSPENSION_AWAIT) {
+        mal_vm_op_await_compiled(vm, owner, operands[0], -1, -1, point, position, env);
+    } else if (kind != MAL_POC_SUSPENSION_START) {
+        mal_vm_op_yield_compiled(vm, (MalGeneratorObject *) owner, operands[0],
+            kind == MAL_POC_SUSPENSION_DELEGATE, false, -1, -1, point, position, env);
+    }
+    return result;
+}
+
+MalValue mal_poc_generator_complete(MalVm *vm, void *entry_state, MalValue value) {
+    MalGeneratorObject *generator = entry_state;
+    if (generator == nullptr) return MAL_VALUE_UNDEFINED;
+    if (vm->completion.kind == MAL_COMPLETION_THROW)
+        mal_vm_op_coroutine_throw_compiled(vm, generator);
+    else
+        mal_vm_op_coroutine_return_compiled(vm, generator, value);
+    return MAL_VALUE_UNDEFINED;
 }
 
 int32_t mal_poc_resume(MalVm *vm, void *entry_state, MalValue *out, int32_t capacity) {
     (void) vm;
     MalHeapHeader *owner = entry_state;
-    if (owner == nullptr || owner->type != MAL_HEAP_ASYNC_FUNCTION_STATE) abort();
-    MalVmFrame *frame = &((MalAsyncFunctionState *) owner)->activation.frame;
+    if (owner == nullptr ||
+        (owner->type != MAL_HEAP_ASYNC_FUNCTION_STATE && owner->type != MAL_HEAP_GENERATOR_OBJECT)) abort();
+    MalVmFrame *frame = &mal_coroutine_activation(owner)->frame;
     for (int32_t slot = 0; slot < capacity; slot++) out[slot] = frame->registers[slot];
     mal_coroutine_clear_snapshot(frame->registers, frame->compiled_register_count,
         frame->compiled_trace_mask);
@@ -1394,12 +1430,14 @@ static void mal_poc_not_iterable(MalVm *vm, MalValue name) {
     }
 }
 
-static MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name) {
+static MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name, bool async) {
     MalIteratorRecord record = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, (MalValue *) &record, 2);
     MalValue result = MAL_VALUE_UNDEFINED;
-    if (mal_vm_get_iterator_with_error(vm, iterable, &record, mal_poc_not_iterable, name)) {
+    bool found = async ? mal_vm_get_async_iterator(vm, iterable, &record)
+        : mal_vm_get_iterator_with_error(vm, iterable, &record, mal_poc_not_iterable, name);
+    if (found) {
         MalEnv *env = mal_env_new(vm, nullptr, -1, 2);
         mal_env_slot_store(env, 0, record.iterator);
         mal_env_slot_store(env, 1, record.next_method);
@@ -1407,6 +1445,22 @@ static MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name
     }
     mal_gc_unroot(&span);
     return result;
+}
+
+static MalValue mal_poc_iterator_invoke(
+    MalVm *vm, MalValue record_value, MalValue mode, MalValue sent, bool pass_value) {
+    MalIteratorRecord record = mal_poc_record_of(record_value);
+    int32_t code = mal_value_to_i32(mode);
+    if (code != MAL_GENERATOR_RESUME_NEXT) {
+        MalKey key = code == MAL_GENERATOR_RESUME_THROW
+            ? mal_intrinsic_string_key(vm, (const byte *) "throw")
+            : mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_RETURN);
+        if (!mal_vm_get_property(vm, record.iterator, key, &record.next_method))
+            return MAL_VALUE_UNDEFINED;
+        if (mal_value_is_null(record.next_method) || mal_value_is_undefined(record.next_method))
+            return MAL_VALUE_EMPTY;
+    }
+    return mal_poc_call_method(vm, record.next_method, record.iterator, &sent, pass_value ? 1 : 0);
 }
 
 static MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
@@ -1961,7 +2015,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_GET_ITERATOR:
         if (count != 2) abort();
-        return mal_poc_get_iterator(vm, operands[0], operands[1]);
+        return mal_poc_get_iterator(vm, operands[0], operands[1], false);
     case MAL_POC_RUNTIME_ITERATOR_STEP:
         if (count != 1) abort();
         return mal_poc_iterator_step(vm, operands[0]);
@@ -2227,6 +2281,17 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         mal_vm_freeze_template_object(vm, mal_value_to_array_object(operands[0]),
             mal_value_to_array_object(operands[1]));
         return operands[0];
+    case MAL_POC_RUNTIME_GET_ASYNC_ITERATOR:
+        return mal_poc_get_iterator(vm, operands[0], MAL_VALUE_UNDEFINED, true);
+    case MAL_POC_RUNTIME_ITERATOR_INVOKE:
+        return mal_poc_iterator_invoke(vm, operands[0], operands[1], operands[2], operands[3] == MAL_VALUE_TRUE);
+    case MAL_POC_RUNTIME_ITERATOR_RESULT:
+        if (mal_value_is_object(operands[0])) return operands[0];
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object");
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_MISSING_ITERATOR_THROW:
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The iterator does not provide a 'throw' method");
+        return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_JSON_MODULE:
         if (count != 1) abort();
         return mal_poc_json_module(vm, operands[0]);

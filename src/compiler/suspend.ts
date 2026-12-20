@@ -5,6 +5,7 @@ import {
 	indexFamily,
 	Op,
 	runtime,
+	Suspension,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
@@ -37,19 +38,11 @@ function recomputable(ir: FamilyIr, value: number): boolean {
 const SCALAR = Type.number | Type.boolean | Type.undefined | Type.null;
 
 /**
- * Lowers every `Await` of an async family to a stackless suspension. The block of
- * an `Await` ends in a `Suspend` that saves, one frame slot each, the values the
- * rest of the body reads after it, then returns the result promise. Each suspension
- * point gets a resume block that restores those slots, recomputes the constants and
- * frame reads it did not save, takes the sent value and continues where the
- * `Await`'s block did, exceptional edge included. A new entry block dispatches a
- * resumption to the resume block of the point the activation suspended at, ahead of
- * every parameter read, so no value of the call path dominates a resume block and
- * the dominance check proves that every read after a suspension sees a restored or
- * recomputed value. Reads that both paths reach join through new phis.
- *
- * Slots holding values that may be heap references come first; the suspension
- * traces the slots up to the last one that holds one.
+ * A suspension saves the values live into its continuations, with possible heap
+ * references first so the collector traces only a prefix. A new entry dispatches
+ * resumptions to blocks that restore or recompute those values. No call-path
+ * definition dominates a resume block, so SSA verification checks that every use
+ * reaches the restored value, including through joins and exception handlers.
  */
 export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 	if (!ir.op.includes(Op.Await)) return ir;
@@ -60,30 +53,32 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 		throw new Error(`${ir.name}: ${message}`);
 	};
 
-	const awaits: Array<number> = [];
+	const points: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Await) awaits.push(index);
+		if (ir.op[index] === Op.Await) points.push(index);
 	let promise = -1;
 	for (let index = 0; index < ir.length; index++)
 		if (ir.op[index] === Op.Runtime && ir.a[index] === ASYNC_START) {
 			if (promise >= 0) fail("two result promises");
 			promise = index;
 		}
-	if (promise < 0) fail("an await outside an async function");
+	if (promise < 0 && !ir.generator) fail("an await outside a coroutine");
 
 	// The blocks whose live-in values a suspension saves: where each `Await`'s block
 	// continues, normally and exceptionally.
 	const liveIn = new Map<number, Array<number>>();
-	const exits = awaits.map((at) => {
+	const exits = points.map((at) => {
 		const block = blockOf[at]!;
 		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] !== Op.Check) fail(`await v${at} outside a protected block`);
+		const checked = ir.op[last] === Op.Check;
+		if (!checked && ir.op[last] !== Op.Jump)
+			fail(`suspension v${at} has no continuation`);
 		for (let index = at + 1; index < last; index++)
 			if (!isConstant(ir.op[index]!)) fail(`v${index} follows await v${at} in its block`);
-		const next = ir.b[last]!;
-		const handler = ir.c[last]!;
+		const next = checked ? ir.b[last]! : ir.a[last]!;
+		const handler = checked ? ir.c[last]! : -1;
 		liveIn.set(next, []);
-		liveIn.set(handler, []);
+		if (checked) liveIn.set(handler, []);
 		return { block, last, next, handler };
 	});
 	// Per value, walks back from each use to the definition, as register allocation
@@ -113,11 +108,11 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 		}
 	}
 
-	const plans = awaits.map((at, point) => {
+	const plans = points.map((at, point) => {
 		const exit = exits[point]!;
 		const live = new Set<number>([
 			...liveIn.get(exit.next)!,
-			...liveIn.get(exit.handler)!,
+			...(liveIn.get(exit.handler) ?? []),
 		]);
 		live.delete(at);
 		const saved: Array<number> = [];
@@ -193,23 +188,32 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 			body.push(copy);
 			define(value, block, copy);
 		}
-		const resumed = operation(Op.Resumed, position);
+		const kind = ir.b[at]!;
+		const resumed = operation(
+			Op.Resumed,
+			position,
+			kind === Suspension.yield || kind === Suspension.delegate ? 1 : 0,
+		);
 		body.push(resumed);
 		define(at, block, resumed);
-		body.push(operation(Op.Check, position, 0, exit.next, exit.handler));
+		body.push(
+			exit.handler >= 0
+				? operation(Op.Check, position, 0, exit.next, exit.handler)
+				: operation(Op.Jump, position, exit.next, ir.b[exit.last], ir.c[exit.last]),
+		);
 
 		// The await's block now suspends instead of continuing.
-		const awaitBody = graph.blocks[exit.block]!;
+		const awaitBody = graph.blocks[exit.block === 0 ? call : exit.block]!;
 		awaitBody.splice(awaitBody.indexOf(at), 1);
 		graph.op[exit.last] = Op.Suspend;
-		graph.a[exit.last] = point;
+		graph.a[exit.last] = (point << Suspension.kindBits) | kind;
 		graph.b[exit.last] = graph.operands.length;
 		graph.c[exit.last] = 2 + saved.length;
-		graph.operands.push(ir.a[at]!, promise, ...saved);
+		graph.operands.push(ir.a[at]!, promise < 0 ? ir.a[at]! : promise, ...saved);
 		return block;
 	});
 
-	// A chain of comparisons picks the resume block; most bodies await a few times.
+	// A chain of comparisons picks the resume block; most bodies have few suspension points.
 	let from = dispatch;
 	for (let point = 0; point < plans.length - 1; point++) {
 		const constant = graph.constants.push(point) - 1;

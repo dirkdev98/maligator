@@ -25,6 +25,8 @@ import {
 	mayThrow,
 	Op,
 	positionRow,
+	ResumeMode,
+	Suspension,
 	RUNTIME,
 	runtime,
 } from "./ir.ts";
@@ -460,8 +462,7 @@ function isFunctionDeclarator(
 	return (
 		declaration.kind === "const" &&
 		id.type === "Identifier" &&
-		(init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression") &&
-		!init.generator
+		(init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression")
 	);
 }
 
@@ -964,8 +965,9 @@ export function analyzeModule(
 						functionName:
 							name === DEFAULT_LOCAL ? "default" : name === COMMONJS_WRAPPER ? "" : name,
 						functionLength: expectedArgumentCount(node.params),
-						constructible: name !== COMMONJS_WRAPPER && !node.async,
+						constructible: name !== COMMONJS_WRAPPER && !node.async && !node.generator,
 						...(node.async ? { async: true } : {}),
+						...(node.generator ? { generator: true } : {}),
 						entry: node.id?.name === COMMONJS_WRAPPER ? 0 : entryPosition(text, node),
 					},
 					null,
@@ -977,8 +979,7 @@ export function analyzeModule(
 	for (const { node, exported } of functionDeclarators) {
 		const name = node.id.name;
 		const { init } = node;
-		// A function expression has a receiver and, unless async, constructs; an arrow's
-		// `this` is the module's, which is undefined.
+		// An arrow keeps the module receiver. A function expression has its own.
 		const ordinary = init.type === "FunctionExpression";
 		units.push(
 			loweringUnit(name, "function", exported, [node], (context) =>
@@ -995,8 +996,9 @@ export function analyzeModule(
 									? "default"
 									: name,
 						functionLength: expectedArgumentCount(init.params),
-						constructible: ordinary && !init.async,
+						constructible: ordinary && !init.async && !init.generator,
 						...(init.async ? { async: true } : {}),
+						...(init.generator ? { generator: true } : {}),
 						entry: entryPosition(text, init),
 					},
 					null,
@@ -1456,10 +1458,6 @@ export function analyzeModule(
 	}
 
 	function collectFunction(node: ESTree.FunctionDeclaration, exported: boolean): void {
-		if (node.generator) {
-			reject(node, "unsupported generator function");
-			return;
-		}
 		functions.push({ node, exported });
 	}
 
@@ -2218,6 +2216,7 @@ class FamilyLowering {
 	readonly #protections: Array<Protection> = [];
 	/** In an async function: its result promise and the handler that rejects it. */
 	#async: { readonly promise: number; readonly rescue: CatchProtection } | undefined;
+	#generator: { readonly async: boolean } | undefined;
 	readonly #ordinals = new Map<string, number>();
 	/** Declarations per source name; a shadowing declaration gets a numbered key. */
 	readonly #declarations = new Map<string, number>();
@@ -2365,7 +2364,16 @@ class FamilyLowering {
 			);
 			this.#receiverBinding = this.#lookup("<receiver>");
 		}
+		if ("generator" in node && node.generator) this.#generator = { async: node.async };
 		this.#parameters(node);
+		if (this.#generator) {
+			const position = node.body?.start ?? 0;
+			this.#suspend(
+				this.builder.emit(Op.Undefined, position),
+				position,
+				Suspension.start,
+			);
+		}
 		if (constructor?.defaultDerived) this.#constructSuper(node, [], true);
 		if (node.body?.type === "BlockStatement") {
 			this.#functionBody(node.body.body, node.params);
@@ -2560,7 +2568,7 @@ class FamilyLowering {
 			this.#declare("arguments", "let");
 			this.#initialize("arguments", this.#runtime("argumentsObject", position, values));
 		}
-		if (node.async) this.#startAsync(node.start ?? 0);
+		if (node.async && !this.#generator) this.#startAsync(node.start ?? 0);
 		for (const { target, argument, initializer, position } of formals) {
 			const value = initializer
 				? this.#withDefault(
@@ -2754,7 +2762,12 @@ class FamilyLowering {
 				const value = statement.argument
 					? this.#expression(statement.argument)
 					: builder.emit(Op.Undefined, position);
-				this.#return(value, position);
+				this.#return(
+					statement.argument && this.#generator?.async
+						? this.#suspend(value, position)
+						: value,
+					position,
+				);
 				return;
 			}
 			case "ThrowStatement":
@@ -3118,8 +3131,8 @@ class FamilyLowering {
 	#forOf(node: ESTree.ForOfStatement, labels?: ReadonlyArray<string>): void {
 		const builder = this.builder;
 		const position = node.start ?? 0;
-		if (node.await) {
-			this.#reject(node, "unsupported `for await`");
+		if (node.await && !this.#async && !this.#generator?.async) {
+			this.#reject(node, "unsupported top-level `for await`");
 			return;
 		}
 		const { left } = node;
@@ -3140,29 +3153,40 @@ class FamilyLowering {
 		const iterable = this.#expression(node.right);
 		this.#scopes.pop();
 		const at = node.right.start ?? position;
-		const record = builder.emit(
-			Op.Runtime,
-			at,
-			runtime("getIterator"),
-			builder.operandList([iterable, this.#sourceName(node.right)]),
-			2,
-		);
+		const record = node.await
+			? this.#runtime("getAsyncIterator", at, [iterable])
+			: this.#runtime("getIterator", at, [iterable, this.#sourceName(node.right)]);
 		const header = builder.newBlock();
 		const body = builder.newBlock();
 		const closing = builder.newBlock();
 		const exit = builder.newBlock();
 		builder.jump(header, position);
 		builder.switchTo(header);
-		const next = builder.emit(
-			Op.Runtime,
-			at,
-			runtime("iteratorStep"),
-			builder.operandList([record]),
-			1,
+		const result = node.await
+			? this.#runtime("iteratorResult", at, [
+					this.#suspend(
+						this.#iteratorInvoke(
+							record,
+							builder.number(ResumeMode.next, at),
+							builder.emit(Op.Undefined, at),
+							false,
+							at,
+						),
+						at,
+					),
+				])
+			: this.#runtime("iteratorStep", at, [record]);
+		builder.branch(
+			node.await
+				? this.#iteratorField(result, "done", at)
+				: builder.emit(Op.IsEmpty, at, result),
+			exit,
+			body,
+			position,
 		);
-		builder.branch(builder.emit(Op.IsEmpty, at, next), exit, body, position);
 		builder.seal(body);
 		builder.switchTo(body);
+		const next = node.await ? this.#iteratorField(result, "value", at) : result;
 		const cleanup = this.#enterIteration();
 		this.#scopes.push(new Map());
 		this.#bindLoopValue(target, kind, next, left.start ?? position);
@@ -3172,17 +3196,11 @@ class FamilyLowering {
 		this.#leaveIteration();
 		this.#land(cleanup, position);
 		builder.seal(header);
-		this.#closeOnExit(cleanup, record, position);
+		this.#closeOnExit(cleanup, record, position, undefined, node.await);
 		builder.seal(closing);
 		if (builder.entered(closing)) {
 			builder.switchTo(closing);
-			builder.emit(
-				Op.Runtime,
-				position,
-				runtime("iteratorClose"),
-				builder.operandList([record]),
-				1,
-			);
+			this.#iteratorClose(record, position, node.await);
 			builder.jump(exit, position);
 		}
 		builder.seal(exit);
@@ -3836,6 +3854,59 @@ class FamilyLowering {
 		return result;
 	}
 
+	#iteratorClose(
+		record: number,
+		position: number,
+		async: boolean,
+		quietly = false,
+	): void {
+		if (!async) {
+			this.#runtime(quietly ? "iteratorCloseQuietly" : "iteratorClose", position, [
+				record,
+			]);
+			return;
+		}
+
+		const builder = this.builder;
+		const done = builder.newBlock();
+		const close = builder.newBlock();
+		const rescue: CatchProtection | undefined = quietly
+			? {
+					kind: "catch",
+					landing: builder.newBlock(),
+					entry: done,
+					thrown: builder.newVariable(),
+				}
+			: undefined;
+		if (rescue) {
+			const attempt = builder.newBlock();
+			builder.jump(attempt, position);
+			builder.seal(attempt);
+			builder.switchTo(attempt);
+			this.#protections.push(rescue);
+			builder.protect(rescue.landing);
+		}
+		const result = this.#iteratorInvoke(
+			record,
+			builder.number(ResumeMode.return, position),
+			builder.emit(Op.Undefined, position),
+			false,
+			position,
+		);
+		builder.branch(builder.emit(Op.IsEmpty, position, result), done, close, position);
+		builder.seal(close);
+		builder.switchTo(close);
+		this.#runtime("iteratorResult", position, [this.#suspend(result, position)]);
+		builder.jump(done, position);
+		if (rescue) {
+			this.#protections.pop();
+			builder.protect(this.#protections.at(-1)?.landing);
+			this.#land(rescue, position);
+		}
+		builder.seal(done);
+		builder.switchTo(done);
+	}
+
 	/**
 	 * Lowers what an abrupt completion out of an iteration does: a throw closes the
 	 * iterator quietly and rethrows, a return or a jump closes it and resumes, each
@@ -3846,6 +3917,7 @@ class FamilyLowering {
 		record: number,
 		position: number,
 		done?: number,
+		async = false,
 	): void {
 		const builder = this.builder;
 		builder.seal(cleanup.entry);
@@ -3853,15 +3925,8 @@ class FamilyLowering {
 		builder.switchTo(cleanup.entry);
 		const completion = builder.read(cleanup.completion, position);
 		const thrown = cleanup.codes.delete(Completion.throw);
-		const close = (name: "iteratorClose" | "iteratorCloseQuietly") => {
-			const emitClose = () =>
-				builder.emit(
-					Op.Runtime,
-					position,
-					runtime(name),
-					builder.operandList([record]),
-					1,
-				);
+		const close = (quietly: boolean) => {
+			const emitClose = () => this.#iteratorClose(record, position, async, quietly);
 			if (done === undefined) {
 				emitClose();
 				return;
@@ -3890,7 +3955,7 @@ class FamilyLowering {
 				builder.seal(quiet);
 				builder.switchTo(quiet);
 			}
-			close("iteratorCloseQuietly");
+			close(true);
 			this.#throw(builder.read(cleanup.value, position), position);
 			if (rest !== undefined) {
 				builder.seal(rest);
@@ -3898,7 +3963,7 @@ class FamilyLowering {
 			}
 		}
 		if (cleanup.codes.size > 0) {
-			close("iteratorClose");
+			close(false);
 			this.#dispatch(cleanup, undefined, position);
 		}
 	}
@@ -4227,11 +4292,250 @@ class FamilyLowering {
 			case "FunctionExpression":
 				return this.#ordinaryFunction(node, node.id?.name ?? bindingName ?? "");
 			case "AwaitExpression":
-				if (!this.#async) return this.#reject(node, "unsupported top-level await");
-				return builder.emit(Op.Await, position, this.#expression(node.argument));
+				if (!this.#async && !this.#generator?.async)
+					return this.#reject(node, "unsupported top-level await");
+				return this.#suspend(this.#expression(node.argument), position);
+			case "YieldExpression":
+				return this.#yield(node, position);
 			default:
 				return this.#reject(node, `unsupported expression ${node.type}`);
 		}
+	}
+
+	#suspend(value: number, position: number, kind: number = Suspension.await): number {
+		const builder = this.builder;
+		const resumed = builder.emit(Op.Await, position, value, kind);
+		if (this.#protections.length === 0) {
+			const next = builder.newBlock();
+			builder.jump(next, position);
+			builder.seal(next);
+			builder.switchTo(next);
+		}
+		return resumed;
+	}
+
+	#iteratorInvoke(
+		record: number,
+		mode: number,
+		value: number,
+		passValue: boolean,
+		position: number,
+	): number {
+		return this.#runtime("iteratorInvoke", position, [
+			record,
+			mode,
+			value,
+			this.builder.emit(Op.Boolean, position, Number(passValue)),
+		]);
+	}
+
+	#iteratorField(result: number, field: "done" | "value", position: number): number {
+		return this.builder.emit(
+			Op.GetNamed,
+			position,
+			result,
+			this.builder.propertyName(field),
+		);
+	}
+
+	#yield(node: ESTree.YieldExpression, position: number): number {
+		const builder = this.builder;
+		const value = node.argument
+			? this.#expression(node.argument)
+			: builder.emit(Op.Undefined, position);
+		if (node.delegate) return this.#yieldDelegate(value, position);
+		const async = this.#generator?.async;
+		const sent = this.#suspend(
+			async ? this.#suspend(value, position) : value,
+			position,
+			Suspension.yield,
+		);
+		const mode = builder.emit(Op.ResumeMode, position);
+		const returned = builder.newBlock();
+		const checkThrow = builder.newBlock();
+		builder.branch(
+			builder.emit(
+				Op.StrictEq,
+				position,
+				mode,
+				builder.number(ResumeMode.return, position),
+			),
+			returned,
+			checkThrow,
+			position,
+		);
+		builder.seal(returned);
+		builder.switchTo(returned);
+		this.#return(async ? this.#suspend(sent, position) : sent, position);
+		builder.seal(checkThrow);
+		builder.switchTo(checkThrow);
+		const thrown = builder.newBlock();
+		const next = builder.newBlock();
+		builder.branch(
+			builder.emit(
+				Op.StrictEq,
+				position,
+				mode,
+				builder.number(ResumeMode.throw, position),
+			),
+			thrown,
+			next,
+			position,
+		);
+		builder.seal(thrown);
+		builder.switchTo(thrown);
+		this.#throw(sent, position);
+		builder.seal(next);
+		builder.switchTo(next);
+		return sent;
+	}
+
+	#yieldDelegate(iterable: number, position: number): number {
+		const builder = this.builder;
+		const async = this.#generator?.async;
+		const undefinedValue = builder.emit(Op.Undefined, position);
+		const record = async
+			? this.#runtime("getAsyncIterator", position, [iterable])
+			: this.#runtime("getIterator", position, [iterable, undefinedValue]);
+		const sent = builder.newVariable();
+		const mode = builder.newVariable();
+		builder.write(sent, undefinedValue);
+		builder.write(mode, builder.number(ResumeMode.next, position));
+
+		const header = builder.newBlock();
+		const missing = builder.newBlock();
+		const resultBlock = builder.newBlock();
+		builder.jump(header, position);
+		builder.switchTo(header);
+		const receivedMode = builder.read(mode, position);
+		const receivedValue = builder.read(sent, position);
+		const isReturn = builder.emit(
+			Op.StrictEq,
+			position,
+			receivedMode,
+			builder.number(ResumeMode.return, position),
+		);
+		const invocation = this.#iteratorInvoke(
+			record,
+			receivedMode,
+			receivedValue,
+			true,
+			position,
+		);
+		builder.branch(
+			builder.emit(Op.IsEmpty, position, invocation),
+			missing,
+			resultBlock,
+			position,
+		);
+
+		builder.seal(missing);
+		builder.switchTo(missing);
+		const returnValue = builder.newBlock();
+		const missingThrow = builder.newBlock();
+		builder.branch(isReturn, returnValue, missingThrow, position);
+		builder.seal(returnValue);
+		builder.switchTo(returnValue);
+		this.#return(
+			async ? this.#suspend(receivedValue, position) : receivedValue,
+			position,
+		);
+		builder.seal(missingThrow);
+		builder.switchTo(missingThrow);
+		this.#iteratorClose(record, position, !!async);
+		this.#runtime("missingIteratorThrow", position, []);
+		this.#throw(undefinedValue, position);
+
+		builder.seal(resultBlock);
+		builder.switchTo(resultBlock);
+		const result = this.#runtime("iteratorResult", position, [
+			async ? this.#suspend(invocation, position) : invocation,
+		]);
+		const done = builder.newBlock();
+		const yielding = builder.newBlock();
+		builder.branch(
+			this.#iteratorField(result, "done", position),
+			done,
+			yielding,
+			position,
+		);
+		builder.seal(yielding);
+		builder.switchTo(yielding);
+		// A synchronous delegation hands the inner result object to the caller.
+		const outbound = async ? this.#iteratorField(result, "value", position) : result;
+		const resumed = this.#suspend(
+			outbound,
+			position,
+			async ? Suspension.yield : Suspension.delegate,
+		);
+		const resumedMode = builder.emit(Op.ResumeMode, position);
+		if (async) {
+			const unwrap = builder.newBlock();
+			const proceed = builder.newBlock();
+			builder.branch(
+				builder.emit(
+					Op.StrictEq,
+					position,
+					resumedMode,
+					builder.number(ResumeMode.return, position),
+				),
+				unwrap,
+				proceed,
+				position,
+			);
+			builder.seal(unwrap);
+			builder.switchTo(unwrap);
+			this.#delegateAwaitReturn(resumed, sent, mode, header, position);
+			builder.seal(proceed);
+			builder.switchTo(proceed);
+		}
+		builder.write(sent, resumed);
+		builder.write(mode, resumedMode);
+		builder.jump(header, position);
+		builder.seal(header);
+
+		builder.seal(done);
+		builder.switchTo(done);
+		const value = this.#iteratorField(result, "value", position);
+		const returned = builder.newBlock();
+		const next = builder.newBlock();
+		builder.branch(isReturn, returned, next, position);
+		builder.seal(returned);
+		builder.switchTo(returned);
+		this.#return(value, position);
+		builder.seal(next);
+		builder.switchTo(next);
+		return value;
+	}
+
+	/** Rejection of the return's operand becomes a throw sent to the delegate. */
+	#delegateAwaitReturn(
+		value: number,
+		sent: number,
+		mode: number,
+		header: number,
+		position: number,
+	): void {
+		const builder = this.builder;
+		const rescue: CatchProtection = {
+			kind: "catch",
+			landing: builder.newBlock(),
+			entry: builder.newBlock(),
+			thrown: builder.newVariable(),
+		};
+		this.#protections.push(rescue);
+		builder.protect(rescue.landing);
+		builder.write(sent, this.#suspend(value, position));
+		builder.write(mode, builder.number(ResumeMode.return, position));
+		builder.jump(header, position);
+		this.#protections.pop();
+		builder.protect(this.#protections.at(-1)?.landing);
+		this.#land(rescue, position);
+		builder.seal(rescue.entry);
+		builder.switchTo(rescue.entry);
+		builder.write(sent, builder.read(rescue.thrown, position));
+		builder.write(mode, builder.number(ResumeMode.throw, position));
+		builder.jump(header, position);
 	}
 
 	#logical(
@@ -4860,14 +5164,13 @@ class FamilyLowering {
 		node: ESTree.FunctionExpression | ESTree.FunctionDeclaration,
 		name: string,
 	): number {
-		if (node.generator) return this.#reject(node, "unsupported generator function");
 		return this.#closure(
 			node,
 			name || `<function ${++this.#arrows}>`,
 			name,
 			true,
 			undefined,
-			!node.async,
+			!node.async && !node.generator,
 		);
 	}
 
@@ -4878,7 +5181,6 @@ class FamilyLowering {
 
 	/** A method, getter or setter of an object literal: a closure whose `this` is its receiver. */
 	#method(node: ESTree.FunctionExpression, name: string, home?: string): number {
-		if (node.generator) return this.#reject(node, "unsupported generator method");
 		return this.#closure(
 			node,
 			`<${name}>`,
@@ -4915,6 +5217,7 @@ class FamilyLowering {
 				functionLength: expectedArgumentCount(node.params),
 				constructible,
 				...(node.async ? { async: true } : {}),
+				...("generator" in node && node.generator ? { generator: true } : {}),
 				...(classFunction?.constructorKind
 					? { classConstructor: classFunction.constructorKind }
 					: {}),
@@ -5080,8 +5383,6 @@ class FamilyLowering {
 			const name = `#${(first.key as ESTree.PrivateIdentifier).name}`;
 			const methodHome = first.static ? staticHome : home;
 			const methods = definitions.map((method) => {
-				if (method.value.generator)
-					return this.#reject(method, "unsupported generator private method");
 				const methodName = method.kind === "method" ? name : `${method.kind} ${name}`;
 				return this.#closure(method.value, `<${methodName}>`, methodName, true, {
 					home: methodHome,
@@ -5103,10 +5404,6 @@ class FamilyLowering {
 				this.#runtime("definePrivate", at, [ctor, this.#readClassKey(key, first), fn]);
 		}
 		for (const { node: method, key } of methods) {
-			if (method.value.generator) {
-				this.#reject(method, "unsupported generator class method");
-				continue;
-			}
 			const prefix =
 				method.kind === "get" || method.kind === "set" ? `${method.kind} ` : "";
 			const methodName = key.type === "name" ? prefix + key.value : "";
@@ -6019,7 +6316,12 @@ function entryPosition(
 				: text.startsWith("function", keyword)
 					? keyword + 8
 					: keyword;
-		parameters = tokenAt(text, from, "(", false);
+		let open = from;
+		if (node.generator) {
+			const token = tokenAt(text, from, "", false);
+			open = text[token] === "*" ? token + 1 : token;
+		}
+		parameters = tokenAt(text, open, "(", false);
 	}
 	const { body } = node;
 	if (!body || node.params.some((param) => param.type !== "Identifier"))

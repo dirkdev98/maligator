@@ -176,18 +176,14 @@ export const Op = {
 	/** a: zero for new.target, one for the currently executing function. */
 	Invocation: 71,
 	/**
-	 * a: operand. `await`: suspends an async function until the operand settles,
-	 * then reads as its fulfillment value or throws its rejection reason. Only
-	 * lowering emits it; `lowerSuspensions` turns each one into a `Suspend` and a
-	 * resume block before code generation.
+	 * a: operand, b: suspension kind. Lowered to a `Suspend` and a resume block
+	 * before code generation.
 	 */
 	Await: 72,
 	/**
-	 * Ends a block at a suspension point and leaves the function, which returns the
-	 * async function's result promise. a: the point's number, which the resume block
-	 * for it is dispatched on; b: first entry in `operands`, c: entry count. The
-	 * operands are the awaited value, the result promise, then the values the rest
-	 * of the body reads, one frame slot each.
+	 * Leaves the activation. a: point number followed by the suspension kind in
+	 * its low bits, b: operand list start, c: operand count. The list starts with
+	 * the value and the async function's result promise (if any), then live slots.
 	 */
 	Suspend: 73,
 	/** Whether the call resumes a suspended activation. The entry block's first operation. */
@@ -199,12 +195,14 @@ export const Op = {
 	Resume: 75,
 	/** a: the `Resume` value, b: slot, c: point. The value suspension `c` saved in slot `b`. */
 	Restore: 76,
-	/** The value a resumption sends; throws it instead for a throw resumption. */
+	/** The sent value. a: zero to propagate a throw resumption, one to read it. */
 	Resumed: 77,
 	/** Same operands as SetNamed. A rejected [[Set]] completes normally. */
 	SetNamedSloppy: 78,
 	/** Same operands as SetElement. A rejected [[Set]] completes normally. */
 	SetElementSloppy: 79,
+	/** The completion mode passed by the resumer. */
+	ResumeMode: 80,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -362,6 +360,10 @@ export const RUNTIME = [
 	/** Rejects an async function's result promise: the promise, then the thrown value. */
 	{ name: "asyncReject", operands: 2 },
 	{ name: "jsonModule", operands: 1 },
+	{ name: "getAsyncIterator", operands: 1 },
+	{ name: "iteratorInvoke", operands: 4 },
+	{ name: "iteratorResult", operands: 1 },
+	{ name: "missingIteratorThrow", operands: 0 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
@@ -374,7 +376,17 @@ export function runtime(name: RuntimeName): number {
 }
 
 /** The highest operation code. */
-export const LAST_OP = Op.SetElementSloppy;
+export const LAST_OP = Op.ResumeMode;
+
+export const Suspension = {
+	await: 0,
+	start: 1,
+	yield: 2,
+	delegate: 3,
+	kindBits: 2,
+} as const;
+
+export const ResumeMode = { next: 0, throw: 1, return: 2 } as const;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
 
@@ -428,6 +440,7 @@ export interface FamilyHeader {
 	readonly classConstructor?: "base" | "derived";
 	/** An async function, whose calls return its result promise. */
 	readonly async?: true;
+	readonly generator?: true;
 	/** The source offset a stack overflow at the function's entry check reports. */
 	readonly entry: number;
 }
@@ -525,6 +538,7 @@ export function mayThrow(op: number): boolean {
 		case Op.IsNullish:
 		case Op.Resuming:
 		case Op.Resume:
+		case Op.ResumeMode:
 		case Op.Restore:
 			return false;
 		default:
@@ -819,6 +833,7 @@ export function emptyGraph(header: FamilyHeader): Graph {
 		constructible: header.constructible,
 		...(header.classConstructor ? { classConstructor: header.classConstructor } : {}),
 		...(header.async ? { async: true } : {}),
+		...(header.generator ? { generator: true } : {}),
 		entry: header.entry,
 		op: [],
 		a: [],
@@ -1061,6 +1076,7 @@ export function compact(
 		constructible: graph.constructible,
 		...(graph.classConstructor ? { classConstructor: graph.classConstructor } : {}),
 		...(graph.async ? { async: true } : {}),
+		...(graph.generator ? { generator: true } : {}),
 		entry: graph.entry,
 		length,
 		...out,
@@ -1141,7 +1157,7 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 		ir.functionLength,
 		ir.constructible ? 1 : 0,
 		ir.classConstructor === "derived" ? 2 : ir.classConstructor === "base" ? 1 : 0,
-		ir.async ? 1 : 0,
+		(ir.async ? 1 : 0) | (ir.generator ? 2 : 0),
 		ir.length,
 		ir.blocks,
 	);
@@ -1259,7 +1275,7 @@ export function formatIr(ir: FamilyIr): string {
 					break;
 				case Op.Suspend:
 					parts.push(
-						`point ${ir.a[index]}`,
+						`point ${ir.a[index]! >>> Suspension.kindBits} kind ${ir.a[index]! & 3}`,
 						`(${operandsOf(ir.b[index]!, ir.c[index]!)})`,
 					);
 					break;

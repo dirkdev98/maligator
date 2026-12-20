@@ -36,6 +36,7 @@ import {
 	mayThrow,
 	isModuleBinding,
 	Op,
+	Suspension,
 	positionRow,
 	successors,
 } from "../ir.ts";
@@ -1363,7 +1364,11 @@ export function generateX64(
 				helperResult(value);
 				return;
 			case Op.Return:
-				loadBoxed(RAX, a);
+				if (ir.generator) {
+					loadBoxed(RDX, a);
+					asm.load(64, RSI, at(invocationSlot + 16));
+					callHelper("generatorComplete");
+				} else loadBoxed(RAX, a);
 				epilogue();
 				return;
 			case Op.Jump:
@@ -1407,7 +1412,17 @@ export function generateX64(
 				asm.load(64, RAX, at(regionBase + regions.get(a)! + 8 * b));
 				storeResult(value, RAX);
 				return;
+			case Op.ResumeMode:
+				asm.load(32, RAX, at(argcSlot));
+				boxInt32(RAX);
+				storeResult(value, RAX);
+				return;
 			case Op.Resumed: {
+				if (a !== 0) {
+					asm.load(64, RAX, at(invocationSlot));
+					storeResult(value, RAX);
+					return;
+				}
 				// A resumption passes its mode as the argument count and the sent value
 				// as new.target.
 				const thrown = asm.label();
@@ -1423,14 +1438,15 @@ export function generateX64(
 				});
 				return;
 			}
-			case Op.Suspend:
+			case Op.Suspend: {
 				for (let entry = 0; entry < c; entry++) {
 					loadBoxed(RAX, ir.operands[b + entry]!);
 					asm.mov(64, at(vectorBase + 8 * (AwaitWord.operands + entry)), RAX);
 				}
 				asm.load(64, RAX, at(thisSlot));
 				asm.mov(64, at(vectorBase + 8 * AwaitWord.this), RAX);
-				asm.load(64, RAX, at(invocationSlot + 8));
+				const owner = ir.generator && (a & 3) !== Suspension.start;
+				asm.load(64, RAX, at(invocationSlot + (owner ? 16 : 8)));
 				asm.mov(64, at(vectorBase + 8 * AwaitWord.callee), RAX);
 				asm.load(64, RAX, at(envSlot));
 				asm.mov(64, at(vectorBase + 8 * AwaitWord.captures), RAX);
@@ -1447,6 +1463,7 @@ export function generateX64(
 				callHelper("await");
 				epilogue();
 				return;
+			}
 			case Op.Exception:
 				callHelper("catch");
 				// A termination stays pending and leaves the function past every handler.
@@ -1580,7 +1597,11 @@ export function generateX64(
 
 	// A pending exception returns undefined; the caller's own check propagates it.
 	asm.bind(exceptionExit);
-	asm.movImm(RAX, Value.undefined);
+	if (ir.generator) {
+		asm.load(64, RSI, at(invocationSlot + 16));
+		asm.movImm(RDX, Value.undefined);
+		callHelper("generatorComplete");
+	} else asm.movImm(RAX, Value.undefined);
 	epilogue();
 
 	const { code, relocations } = asm.finish();
