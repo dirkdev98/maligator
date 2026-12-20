@@ -77,7 +77,6 @@ import type {
 	PublishedProduct,
 } from "./link.ts";
 import { readPack } from "./pack.ts";
-import { StandaloneRejection } from "./standalone/writer.ts";
 import type { PackTarget, RuntimePack } from "./pack.ts";
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
@@ -85,6 +84,7 @@ import { bucketRecords } from "./portable.ts";
 import type { FamilyOutput, JobRequest, OutputRequest, ProductKind } from "./protocol.ts";
 import { importCandidate, RealPaths, sameResolution } from "./resolve.ts";
 import type { Resolution } from "./resolve.ts";
+import { StandaloneRejection } from "./standalone/writer.ts";
 import { Trace } from "./trace.ts";
 
 /**
