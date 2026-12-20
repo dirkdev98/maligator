@@ -4,6 +4,7 @@ import {
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
 	DefinitionField,
+	DefinitionFlag,
 	definitionSymbol,
 	SITE_SECTION,
 	SITE_SEGMENT,
@@ -15,6 +16,7 @@ import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { familySymbol } from "./graph.ts";
+import { compact, Op, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { writeObject } from "./macho.ts";
 import { optimize } from "./optimize.ts";
@@ -110,7 +112,7 @@ export function planFamily(
 ): FamilyPlan {
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
-	let ir = module.family(name);
+	let ir = functionValues(module.family(name), inputs);
 	if (ir.constantRefs.length > 0) {
 		const constants: Array<ConstantValue> = ir.constantRefs.map((ref) => {
 			const input = inputs.constants.find(
@@ -134,6 +136,37 @@ export function planFamily(
 		return input.symbol;
 	});
 	return { ir, symbol: familySymbol(id, role, name), callees };
+}
+
+/**
+ * The family with each read of an imported function, which lowering could not tell
+ * from a constant, reading that function's object instead. `inputs.calls` lists
+ * exactly the imported functions the family calls or reads.
+ */
+function functionValues(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
+	const isFunction = (index: number) => {
+		if (ir.op[index] !== Op.ConstantRead) return false;
+		const ref = ir.constantRefs[ir.a[index]!]!;
+		return inputs.calls.some(
+			(call) => call.specifier === ref.specifier && call.imported === ref.name,
+		);
+	};
+	let found = false;
+	for (let index = 0; index < ir.length && !found; index++) found = isFunction(index);
+	if (!found) return ir;
+	const graph = toGraph(ir);
+	for (let index = 0; index < ir.length; index++) {
+		if (!isFunction(index)) continue;
+		const ref = ir.constantRefs[ir.a[index]!]!;
+		graph.op[index] = Op.FunctionValue;
+		graph.a[index] =
+			graph.callees.push({
+				kind: "import",
+				specifier: ref.specifier!,
+				imported: ref.name,
+			}) - 1;
+	}
+	return compact(graph);
 }
 
 /** A diagnostic at a source offset of the module. */
@@ -190,6 +223,11 @@ export function emitFamily(
 				definition: (index) => {
 					references.add(definitions[index]!);
 					return definitions[index]!;
+				},
+				calleeRow: (index) => {
+					const row = definitionSymbol(callees[index]!);
+					references.add(row);
+					return row;
 				},
 				layout: inputs.layout,
 				slots: new Map(inputs.slots),
@@ -300,7 +338,12 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	view.setInt32(DefinitionField.length, ir.functionLength, true);
 	view.setInt32(DefinitionField.parameterCount, ir.params, true);
 	view.setInt32(DefinitionField.nameLength, name.length, true);
-	view.setInt32(DefinitionField.nameWide, wide ? 1 : 0, true);
+	view.setInt32(
+		DefinitionField.flags,
+		(wide ? DefinitionFlag.wideName : 0) |
+			(ir.constructible ? DefinitionFlag.constructor : 0),
+		true,
+	);
 	view.setInt32(DefinitionField.positionCount, source.positionCount, true);
 	view.setInt32(DefinitionField.positions, source.positions, true);
 	view.setInt32(DefinitionField.fileLength, file.length, true);
@@ -317,11 +360,14 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 
 /**
  * A module id as the path of a file URL relative to the source root, the way Node
- * spells the module's URL in a stack trace.
+ * spells the module's URL in a stack trace. The leading `..` segments of a module
+ * outside the package root stay, for the pack to resolve against the root: a URL
+ * path would drop them.
  */
 export function moduleFile(id: string): string {
+	const climb = /^(?:\.\.\/)*/.exec(id)![0];
 	const url = new URL("file:///");
 	// The pathname setter leaves these alone, though a file name may hold them.
-	url.pathname = `/${id.replace(/[%\\\n\r\t]/g, (character) => encodeURIComponent(character))}`;
-	return url.pathname.slice(1);
+	url.pathname = `/${id.slice(climb.length).replace(/[%\\\n\r\t]/g, (character) => encodeURIComponent(character))}`;
+	return climb + url.pathname.slice(1);
 }

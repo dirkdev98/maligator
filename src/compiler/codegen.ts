@@ -20,10 +20,6 @@ import {
 	HELPERS,
 	INT32_CLASS,
 	int32Of,
-	LITERAL_ENTRY_SIZE,
-	LITERAL_HEADER_SIZE,
-	LiteralKind,
-	NAME_SIZE,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_FLAGS_OFFSET,
 	OBJECT_PROTOTYPE_FLAG,
@@ -36,6 +32,7 @@ import {
 	UnaryCode,
 	SITE_SYMBOL,
 	STATIC_CLASS_HIGH,
+	STRING_CLASS,
 	Value,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
@@ -166,6 +163,7 @@ import {
 import type { AllocationMode, Liveness } from "./regalloc.ts";
 import { Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
+import { layoutSites } from "./sites.ts";
 import { analyzeInt32, Hazard, inferInt32, inferTypes, Type } from "./types.ts";
 
 /**
@@ -179,7 +177,8 @@ import { analyzeInt32, Hazard, inferInt32, inferTypes, Type } from "./types.ts";
  * else returns undefined so the caller's own test propagates it. Every entry
  * compares SP with the VM's entry limit once the frame is allocated: below it, the
  * runtime throws a stack overflow or services a collection or termination that
- * waits for the next entry, so compiled code is a safepoint at every entry.
+ * waits for the next entry. Loop headers poll the same limit, so compiled code is a
+ * safepoint at every entry and every loop iteration.
  *
  * Values inferred to be Numbers live unboxed in double registers; every other value
  * keeps the runtime's NaN-boxed word. Registers come from linear scan, with each
@@ -202,6 +201,8 @@ export interface CodegenInputs {
 	readonly callee: (index: number) => string;
 	/** The definition row symbol of each `closures` entry. */
 	readonly definition: (index: number) => string;
+	/** The definition row symbol of each `callees` entry, which names its function object. */
+	readonly calleeRow: (index: number) => string;
 	/** In an owner: the binding held by each capture vector slot. */
 	readonly layout: ReadonlyArray<string>;
 	/** In a closure: the vector slot of each owner binding it reads. */
@@ -352,7 +353,7 @@ interface Plan {
 }
 
 function isConstant(op: number): boolean {
-	return op === Op.Number || op === Op.Boolean || op === Op.Undefined;
+	return op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Null;
 }
 
 /** `&`, `|`, `^`, the shifts and `~`, which apply ToInt32 to Number operands. */
@@ -621,13 +622,18 @@ function mayCallAt(
 		case Op.Number:
 		case Op.Boolean:
 		case Op.Undefined:
+		case Op.Null:
 		case Op.Param:
 		case Op.Element:
 		case Op.This:
 		case Op.CaptureRead:
 		case Op.Jump:
 		case Op.Check:
+		case Op.IsEmpty:
+		case Op.IsNullish:
 			return false;
+		case Op.ToString:
+			return types[a] !== Type.string;
 		case Op.Add:
 		case Op.Sub:
 		case Op.Mul:
@@ -671,6 +677,17 @@ function elidable(ir: FamilyIr, index: number, plan: Plan): boolean {
 		case Op.CaptureRead:
 		case Op.Captures:
 			return true;
+		// A string interns its text and a function value creates the function's one
+		// object; neither runs code or throws, and whoever reads either later gets
+		// the same value.
+		case Op.String:
+		case Op.FunctionValue:
+		case Op.IsEmpty:
+		case Op.IsNullish:
+		case Op.Rest:
+			return true;
+		case Op.ToString:
+			return plan.types[ir.a[index]!] === Type.string;
 		// A speculated int32 operation reads int32 operands, and its exits only
 		// change how the result is held.
 		case Op.Add:
@@ -761,8 +778,8 @@ function emit(
 
 	// Frame, from SP up: outgoing arguments, the saved entry registers, two words a
 	// `MathCall` fallback keeps its receiver and method in, destructuring outputs, the
-	// callee-saved registers, one slot per operation, then the frame record right
-	// below the frame pointer.
+	// callee-saved registers, the caller-saved ones a loop poll keeps, one slot per
+	// operation, then the frame record right below the frame pointer.
 	let outgoing = 0;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
@@ -774,7 +791,8 @@ function emit(
 			op === Op.ConsoleLog ||
 			op === Op.Array ||
 			op === Op.Object ||
-			op === Op.MathCall
+			op === Op.MathCall ||
+			op === Op.Runtime
 		)
 			outgoing = Math.max(outgoing, ir.c[index]! * 8);
 		else if (op === Op.CallMethod) outgoing = Math.max(outgoing, (ir.c[index]! - 1) * 8);
@@ -792,8 +810,32 @@ function emit(
 	const regionBase = argsSlot + 48;
 	const savedGeneral = [VM, ...allocation.savedGeneral];
 	const savedDouble = allocation.savedDouble;
+	// A loop that calls nothing never reaches a function entry, so each loop header
+	// polls the entry limit too. In reverse postorder, an edge that does not go
+	// forward enters a loop header.
+	const loopHeader = scratch.uint8(ir.blocks);
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		const op = ir.op[last];
+		if (op === Op.Jump && ir.a[last]! <= block) loopHeader[ir.a[last]!] = 1;
+		else if (op === Op.Branch || op === Op.Check) {
+			if (ir.b[last]! <= block) loopHeader[ir.b[last]!] = 1;
+			if (ir.c[last]! <= block) loopHeader[ir.c[last]!] = 1;
+		}
+	}
+	// A poll's helper call clobbers the caller-saved registers, so it saves those
+	// holding a value live across it, each in its own word of the frame, where the
+	// collector's conservative scan sees it.
+	const callerSaved = (at: number) =>
+		(at >= 0 && at < 19) || (at >= DOUBLE_BASE + 16 && at < DOUBLE_BASE + 32);
+	const pollSlot = new Map<number, number>();
+	if (loopHeader.includes(1))
+		for (const plan of [first, doubles, generic])
+			for (const at of plan?.location ?? [])
+				if (callerSaved(at) && !pollSlot.has(at)) pollSlot.set(at, pollSlot.size);
 	const saveBase = regionBase + regionBytes;
-	const slotBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
+	const pollBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
+	const slotBase = pollBase + pollSlot.size * 8;
 	const slot = (value: number) => slotBase + value * 8;
 	const frameSize = Math.ceil((slot(ir.length) + FRAME_RECORD_SIZE) / 16) * 16;
 	if (frameSize > MAX_FRAME) {
@@ -956,6 +998,8 @@ function emit(
 				return boxNumber(ir.constants[ir.a[index]!]!);
 			case Op.Boolean:
 				return ir.a[index] === 1 ? Value.true : Value.false;
+			case Op.Null:
+				return Value.null;
 			default:
 				return Value.undefined;
 		}
@@ -966,6 +1010,8 @@ function emit(
 				return ir.constants[ir.a[index]!]!;
 			case Op.Boolean:
 				return ir.a[index] === 1 ? 1 : 0;
+			case Op.Null:
+				return 0;
 			default:
 				return Number.NaN;
 		}
@@ -2190,6 +2236,91 @@ function emit(
 	};
 
 	/**
+	 * Services a collection or termination that waits for the next function entry.
+	 * SP is the one the entry check passed, so the helper cannot throw a stack
+	 * overflow here; what it leaves pending is a termination, which leaves past
+	 * every handler, as `Op.Exception` sends it.
+	 */
+	// Live across a header's poll: a range holding the read position of the header's
+	// first operation after its phis. Headers are in position order, so each range
+	// finds the ones it covers by binary search.
+	const headers: Array<number> = [];
+	const headerReads: Array<number> = [];
+	for (let block = 0; block < ir.blocks; block++) {
+		if (loopHeader[block] !== 1) continue;
+		let after = ir.blockStart[block]!;
+		while (ir.op[after] === Op.Phi) after++;
+		headers.push(block);
+		headerReads.push(2 * after);
+	}
+	const keptByPlan = new Map<Plan, Map<number, Set<number>>>();
+	const keptAt = (plan: Plan, block: number): ReadonlySet<number> => {
+		let kept = keptByPlan.get(plan);
+		if (kept === undefined) {
+			kept = new Map();
+			for (let value = 0; value < ir.length; value++) {
+				const at = plan.location[value]!;
+				if (!callerSaved(at)) continue;
+				for (
+					let range = live.rangeIndex[value]!;
+					range < live.rangeIndex[value + 1]!;
+					range += 2
+				) {
+					const from = live.ranges[range]!;
+					const to = live.ranges[range + 1]!;
+					let low = 0;
+					let high = headerReads.length;
+					while (low < high) {
+						const middle = (low + high) >>> 1;
+						if (headerReads[middle]! < from) low = middle + 1;
+						else high = middle;
+					}
+					for (
+						let header = low;
+						header < headers.length && headerReads[header]! <= to;
+						header++
+					) {
+						const registers = kept.get(headers[header]!) ?? new Set<number>();
+						registers.add(at);
+						kept.set(headers[header]!, registers);
+					}
+				}
+			}
+			keptByPlan.set(plan, kept);
+		}
+		return kept.get(block) ?? new Set();
+	};
+	const poll = (block: number) => {
+		const kept = keptAt(current, block);
+		const slow = asm.label();
+		const resume = asm.label();
+		asm.emit(
+			ldr(TAG, VM, VM_ENTRY_STACK_LIMIT_OFFSET),
+			movSp(SCRATCH, SP),
+			cmp(SCRATCH, TAG),
+		);
+		branchTo(Cond.LO, slow);
+		asm.bind(resume);
+		later(() => {
+			asm.bind(slow);
+			for (const at of kept) {
+				const offset = pollBase + pollSlot.get(at)! * 8;
+				if (at >= DOUBLE_BASE) storeDouble(at - DOUBLE_BASE, offset);
+				else store(at, offset);
+			}
+			callHelper(HELPERS.enter);
+			for (const at of kept) {
+				const offset = pollBase + pollSlot.get(at)! * 8;
+				if (at >= DOUBLE_BASE) loadDouble(at - DOUBLE_BASE, offset);
+				else load(at, offset);
+			}
+			asm.emit(tstByte(0));
+			branchTo(Cond.EQ, exceptionExit);
+			asm.b(resume);
+		});
+	};
+
+	/**
 	 * Emits `version`, entered at the top or through the exits that target it. With
 	 * `region`, only its blocks: a branch or jump to any other block goes to the
 	 * first version's code for it, which `firstLabels` holds.
@@ -2216,6 +2347,7 @@ function emit(
 			asm.bind(blockLabels[block]!);
 			const last = ir.blockStart[block + 1]! - 1;
 			handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
+			if (loopHeader[block] === 1) poll(block);
 			for (
 				let index = ir.blockStart[block]!;
 				index < ir.blockStart[block + 1]!;
@@ -2389,6 +2521,7 @@ function emit(
 			case Op.Number:
 			case Op.Boolean:
 			case Op.Undefined:
+			case Op.Null:
 				return;
 			case Op.Param: {
 				const missing = asm.label();
@@ -2572,6 +2705,97 @@ function emit(
 				commitGeneral(index, to);
 				return;
 			}
+			case Op.String: {
+				const offset = sites.offsets.get(index)!;
+				const slow = asm.label();
+				const done = asm.label();
+				const to = defGeneral(index);
+				siteAddress(T1, offset);
+				asm.emit(ldr(to, T1, 0), cmpImm(to, 0));
+				branchTo(Cond.EQ, slow);
+				commitGeneral(index, to);
+				asm.bind(done);
+				later(() => {
+					asm.bind(slow);
+					siteAddress(1, offset);
+					callHelper(HELPERS.string);
+					resultBoxed(index, 0);
+					asm.b(done);
+				});
+				return;
+			}
+			case Op.ToString: {
+				const from = readBoxed(a, T0);
+				if (current.types[a] === Type.string) {
+					resultBoxed(index, from);
+					return;
+				}
+				const slow = asm.label();
+				const done = asm.label();
+				asm.emit(asr(TAG, from, 48), cmnImm(TAG, -STRING_CLASS));
+				branchTo(Cond.NE, slow);
+				resultBoxed(index, from);
+				asm.bind(done);
+				later(() => {
+					asm.bind(slow);
+					if (from !== 1) asm.emit(mov(1, from));
+					callHelper(HELPERS.toString);
+					helperResult();
+					asm.b(done);
+				});
+				return;
+			}
+			case Op.IsEmpty: {
+				const from = readBoxed(a, T0);
+				const to = defGeneral(index);
+				asm.movConstant(TAG, Value.empty);
+				asm.emit(cmp(from, TAG), cset(SCRATCH, Cond.EQ));
+				// true is one below false.
+				asm.movConstant(to, Value.false);
+				asm.emit(sub(to, to, SCRATCH));
+				commitGeneral(index, to);
+				return;
+			}
+			case Op.IsNullish: {
+				const from = readBoxed(a, T0);
+				const to = defGeneral(index);
+				// undefined is one above null, so the difference is at most one, unsigned,
+				// for exactly those two.
+				asm.movConstant(TAG, Value.null);
+				asm.emit(sub(TAG, from, TAG), cmpImm(TAG, 1), cset(SCRATCH, Cond.LS));
+				asm.movConstant(to, Value.false);
+				asm.emit(sub(to, to, SCRATCH));
+				commitGeneral(index, to);
+				return;
+			}
+			case Op.Runtime:
+				storeArguments(b, c);
+				asm.movInt32(1, a);
+				asm.emit(movSp(2, SP));
+				asm.movInt32(3, c);
+				callHelper(HELPERS.runtime);
+				helperResult();
+				return;
+			case Op.Rest: {
+				const counted = asm.label();
+				load(1, argsSlot);
+				load(2, argcSlot);
+				asm.movInt32(TAG, a);
+				asm.emit(subsW(2, 2, TAG));
+				asm.bcond(Cond.GT, counted);
+				asm.emit(movW(2, ZR));
+				asm.bind(counted);
+				asm.movInt32(TAG, a * 8);
+				asm.emit(add(1, 1, TAG));
+				callHelper(HELPERS.array);
+				helperResult();
+				return;
+			}
+			case Op.FunctionValue:
+				asm.address(1, inputs.calleeRow(a));
+				callHelper(HELPERS.functionValue);
+				resultBoxed(index, 0);
+				return;
 			case Op.Global:
 				siteAddress(1, sites.offsets.get(index)!);
 				callHelper(b === GlobalRead.typeof ? HELPERS.globalTypeof : HELPERS.global);
@@ -2673,10 +2897,11 @@ function emit(
 			}
 			case Op.SetElement: {
 				const object = readBoxed(a, 1);
+				// Read before the key check, whose miss branches past every later load.
+				const value = readBoxed(c, 3);
 				const miss = asm.label();
 				const done = asm.label();
 				const key = elementIndex(b, miss);
-				const value = readBoxed(c, 3);
 				denseElement(object, key.reg, miss);
 				asm.emit(ldrW(TAG, CELL, ARRAY_FLAGS_OFFSET), tstWImm(TAG, ARRAY_WRITABLE_FLAG));
 				branchTo(Cond.EQ, miss);
@@ -2792,10 +3017,13 @@ function emit(
 	asm.address(TAG, FRAMES_SYMBOL);
 	asm.emit(stp(TAG, FP, FP, FrameRecord.descriptor));
 	asm.address(TAG, inputs.row);
-	asm.emit(
-		ldrW(TAG, TAG, DefinitionField.function),
-		stpW(TAG, ZR, FP, FrameRecord.function),
-	);
+	asm.emit(ldrW(TAG, TAG, DefinitionField.function));
+	const entryRow = positionRow(inputs.positions, ir.entry) + 1;
+	if (entryRow === 0) asm.emit(stpW(TAG, ZR, FP, FrameRecord.function));
+	else {
+		asm.movInt32(SCRATCH, entryRow);
+		asm.emit(stpW(TAG, SCRATCH, FP, FrameRecord.function));
+	}
 	savedGeneral.forEach((reg, entry) => store(reg, saveBase + entry * 8));
 	savedDouble.forEach((reg, entry) =>
 		storeDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
@@ -2861,93 +3089,6 @@ export function positionTableBytes(table: PositionTable): Uint8Array {
 	const view = new DataView(bytes.buffer);
 	table.rows.forEach((value, index) => view.setInt32(index * 4, value, true));
 	return bytes;
-}
-
-/**
- * The site section of a family, in the layout of `mal_poc.h`: one `MalPocSite` per
- * named access, two per `MathCall` for its fallback's reads of `Math` and the member,
- * one `MalPocLiteral` per object literal, then each distinct name's UTF-8 bytes once.
- * Every cache word starts zero; a name row points at its bytes by an offset from
- * itself, so the section needs no relocations.
- */
-function layoutSites(ir: FamilyIr): {
-	bytes: Uint8Array;
-	offsets: ReadonlyMap<number, number>;
-} {
-	const offsets = new Map<number, number>();
-	const names: Array<{ row: number; name: string }> = [];
-	let size = 0;
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		if (
-			op === Op.Global ||
-			op === Op.SetGlobal ||
-			op === Op.GetNamed ||
-			op === Op.SetNamed
-		) {
-			offsets.set(index, size);
-			names.push({
-				row: size,
-				name: ir.names[
-					op === Op.GetNamed || op === Op.SetNamed ? ir.b[index]! : ir.a[index]!
-				]!,
-			});
-			size += SITE_SIZE;
-		} else if (op === Op.MathCall) {
-			offsets.set(index, size);
-			names.push(
-				{ row: size, name: "Math" },
-				{ row: size + SITE_SIZE, name: MATH_INTRINSICS[ir.a[index]!]!.name },
-			);
-			size += 2 * SITE_SIZE;
-		}
-	}
-	const literals: Array<{ row: number; index: number }> = [];
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.Object) continue;
-		offsets.set(index, size);
-		literals.push({ row: size, index });
-		const literal = ir.literals[ir.a[index]!]!;
-		literal.forEach((property, entry) => {
-			if (property.kind !== "prototype")
-				names.push({
-					row: size + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE,
-					name: property.name,
-				});
-		});
-		size += LITERAL_HEADER_SIZE + literal.length * LITERAL_ENTRY_SIZE;
-	}
-	if (size === 0) return { bytes: new Uint8Array(0), offsets };
-
-	const encoder = new TextEncoder();
-	const pool = new Map<string, { at: number; bytes: Uint8Array }>();
-	let poolSize = size;
-	for (const { name } of names) {
-		if (pool.has(name)) continue;
-		const bytes = encoder.encode(name);
-		pool.set(name, { at: poolSize, bytes });
-		poolSize += bytes.length;
-	}
-	const bytes = new Uint8Array(Math.ceil(poolSize / 8) * 8);
-	const view = new DataView(bytes.buffer);
-	for (const { at, bytes: text } of pool.values()) bytes.set(text, at);
-	for (const { row, name } of names) {
-		const text = pool.get(name)!;
-		view.setInt32(row + 8, text.at - row, true);
-		view.setInt32(row + 12, text.bytes.length, true);
-	}
-	for (const { row, index } of literals) {
-		const literal = ir.literals[ir.a[index]!]!;
-		view.setInt32(row, literal.length, true);
-		literal.forEach((property, entry) => {
-			view.setInt32(
-				row + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE + NAME_SIZE,
-				LiteralKind[property.kind],
-				true,
-			);
-		});
-	}
-	return { bytes, offsets };
 }
 
 /**

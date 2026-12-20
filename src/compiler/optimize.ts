@@ -16,8 +16,8 @@ import {
 import type { FamilyIr } from "./ir.ts";
 import { inferTypes, Type } from "./types.ts";
 
-/** A compile-time JavaScript value. The supported subset has no string or object constants. */
-export type ConstantValue = number | boolean | undefined;
+/** A compile-time JavaScript value: a primitive that is no symbol or BigInt. */
+export type ConstantValue = number | boolean | undefined | null | string;
 
 export interface OptimizeOptions {
 	/** The value of each `constantRefs` entry, when facts resolved it. */
@@ -123,6 +123,12 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 			case Op.ConsoleLog:
 				lower(index, CONSTANT, undefined);
 				return;
+			case Op.String:
+				lower(index, CONSTANT, ir.names[a]);
+				return;
+			case Op.Null:
+				lower(index, CONSTANT, null);
+				return;
 			case Op.ConstantRead: {
 				const known = options.constants;
 				if (known !== undefined && a < known.length) lower(index, CONSTANT, known[a]);
@@ -132,6 +138,8 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 			case Op.Neg:
 			case Op.Not:
 			case Op.ToNumber:
+			case Op.ToString:
+			case Op.IsNullish:
 			case Op.BitNot: {
 				const operandState = state[a]!;
 				if (operandState === TOP) return;
@@ -223,6 +231,7 @@ function rewrite(
 			case Op.CaptureStore:
 			case Op.Destructure:
 			case Op.ProcessArgv:
+			case Op.Runtime:
 				return true;
 			// Taking the exception ends it, even where nothing reads the value.
 			case Op.Exception:
@@ -238,6 +247,7 @@ function rewrite(
 				return true;
 			case Op.Neg:
 			case Op.ToNumber:
+			case Op.ToString:
 			case Op.BitNot:
 				return primitive[ir.a[index]!] === 0;
 			case Op.StrictEq:
@@ -261,9 +271,16 @@ function rewrite(
 		if (constant === undefined) {
 			graph.op[at] = Op.Undefined;
 			graph.a[at] = 0;
+		} else if (constant === null) {
+			graph.op[at] = Op.Null;
+			graph.a[at] = 0;
 		} else if (typeof constant === "boolean") {
 			graph.op[at] = Op.Boolean;
 			graph.a[at] = constant ? 1 : 0;
+		} else if (typeof constant === "string") {
+			graph.op[at] = Op.String;
+			const name = graph.names.indexOf(constant);
+			graph.a[at] = name >= 0 ? name : graph.names.push(constant) - 1;
 		} else {
 			graph.op[at] = Op.Number;
 			graph.constants.push(constant);
@@ -280,7 +297,14 @@ function rewrite(
 	for (let index = 0; index < ir.length; index++) {
 		if (!reachable(index) || state[index] !== CONSTANT) continue;
 		const op = ir.op[index]!;
-		if (op === Op.Number || op === Op.Boolean || op === Op.Undefined) continue;
+		if (
+			op === Op.Number ||
+			op === Op.Boolean ||
+			op === Op.Undefined ||
+			op === Op.Null ||
+			op === Op.String
+		)
+			continue;
 		if (!hasEffect(index)) {
 			setConstant(index, value[index]);
 			if (op === Op.Phi) foldedPhis[block[index]!]!.push(index);
@@ -433,12 +457,16 @@ function primitiveValues(
 			op === Op.Number ||
 			op === Op.Boolean ||
 			op === Op.Undefined ||
+			op === Op.Null ||
+			op === Op.IsNullish ||
 			isBinary(op) ||
 			op === Op.Neg ||
 			op === Op.BitNot ||
 			op === Op.Not ||
 			op === Op.TypeOf ||
 			op === Op.ToNumber ||
+			op === Op.String ||
+			op === Op.ToString ||
 			op === Op.ProcessArgv ||
 			op === Op.ConsoleLog ||
 			op === Op.ConstantRead
@@ -506,7 +534,9 @@ function fuseMathCalls(ir: FamilyIr): FamilyIr {
 			op === Op.Number ||
 			op === Op.Boolean ||
 			op === Op.Undefined ||
+			op === Op.Null ||
 			op === Op.Not ||
+			op === Op.IsNullish ||
 			op === Op.TypeOf
 		)
 			return true;
@@ -579,21 +609,26 @@ export function foldUnary(op: number, operand: ConstantValue): ConstantValue {
 			return Number(operand);
 		case Op.BitNot:
 			return ~Number(operand);
+		case Op.ToString:
+			return String(operand);
+		case Op.IsNullish:
+			return operand === null || operand === undefined;
 		default:
 			throw new Error(`not a unary operation: ${op}`);
 	}
 }
 
 /**
- * Applies a binary operator to primitives that are not strings, which is exactly
- * the domain of compile-time values: both operands convert with ToNumber, except
- * that the equality operators compare types first.
+ * Applies a binary operator to compile-time values, which are primitives without
+ * symbols and BigInts, so no operator runs user code or throws.
  */
 export function foldBinary(
 	op: number,
 	left: ConstantValue,
 	right: ConstantValue,
 ): ConstantValue {
+	if (typeof left === "string" || typeof right === "string")
+		return foldString(op, left, right);
 	if (isComparison(op) && op >= Op.Eq) {
 		const strict = left === right;
 		switch (op) {
@@ -601,13 +636,10 @@ export function foldBinary(
 				return strict;
 			case Op.StrictNe:
 				return !strict;
-			default: {
-				const loose =
-					typeof left === typeof right
-						? strict
-						: left !== undefined && right !== undefined && Number(left) === Number(right);
-				return op === Op.Eq ? loose : !loose;
-			}
+			case Op.Eq:
+				return left == right;
+			default:
+				return left != right;
 		}
 	}
 	const x = Number(left);
@@ -647,5 +679,41 @@ export function foldBinary(
 			return x >= y;
 		default:
 			throw new Error(`not a binary operation: ${op}`);
+	}
+}
+
+/**
+ * A binary operator with a string operand, applied by the host's own operators:
+ * on primitives they are the language's, and only `+` and the relational
+ * comparisons treat strings differently from Numbers.
+ */
+function foldString(
+	op: number,
+	left: ConstantValue,
+	right: ConstantValue,
+): ConstantValue {
+	const x = left as string;
+	const y = right as string;
+	switch (op) {
+		case Op.Add:
+			return x + y;
+		case Op.Lt:
+			return x < y;
+		case Op.Le:
+			return x <= y;
+		case Op.Gt:
+			return x > y;
+		case Op.Ge:
+			return x >= y;
+		case Op.Eq:
+			return x == y;
+		case Op.Ne:
+			return x != y;
+		case Op.StrictEq:
+			return x === y;
+		case Op.StrictNe:
+			return x !== y;
+		default:
+			return foldBinary(op, Number(left), Number(right));
 	}
 }

@@ -148,6 +148,27 @@ export const Op = {
 	 * it stays pending and leaves the function instead.
 	 */
 	Exception: 59,
+	/** a: index into `names`. The string with that text, interned once per site. */
+	String: 60,
+	/** a: operand. ToString, as a template literal applies it to each substitution. */
+	ToString: 61,
+	/**
+	 * a: index into `RUNTIME`, b: first entry in `operands`, c: operand count. An
+	 * operation the runtime performs, with the operands that entry describes.
+	 */
+	Runtime: 62,
+	/** a: parameter index. A new array of the arguments from that index on: a rest parameter. */
+	Rest: 63,
+	/** a: index into `callees`. The one function object of a declared function. */
+	FunctionValue: 64,
+	/**
+	 * a: operand. Whether it is the runtime's empty marker, which no JavaScript value
+	 * is: an uninitialized binding holds it, and `iteratorStep` returns it when done.
+	 */
+	IsEmpty: 65,
+	Null: 66,
+	/** a: operand. Whether it is null or undefined, as `?.` and `??` test. */
+	IsNullish: 67,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -194,8 +215,73 @@ export const MATH_INTRINSICS = [
 	{ name: "min", arity: -1 },
 ] as const;
 
+/**
+ * The operations `Runtime` performs, by index, as `MalPocRuntimeFunction` in the
+ * pack's `mal_poc.h` numbers them. `operands` is the operand count, -1 for at least
+ * one.
+ */
+export const RUNTIME = [
+	/** `new callee(...arguments)`: callee, then the arguments. */
+	{ name: "construct", operands: -1 },
+	/** `new callee(...array)`: callee, then an array of the arguments. */
+	{ name: "constructSpread", operands: 2 },
+	/** A call with an argument array: callee, receiver, then the array. */
+	{ name: "callSpread", operands: 3 },
+	/** Appends each value after the array's last element: the array, then the values. */
+	{ name: "arrayAppend", operands: -1 },
+	/** Appends what iterating a value yields after the array's last element: array, iterable. */
+	{ name: "arraySpread", operands: 2 },
+	/**
+	 * GetIterator(iterable, sync): an iterator record, the iterator and its `next`
+	 * method, which only the other iterator operations read.
+	 */
+	{ name: "getIterator", operands: 1 },
+	/**
+	 * IteratorStepValue on a record: the next value, or the empty marker `IsEmpty`
+	 * tests for once the iterator is done. The runtime steps a builtin array
+	 * iterator without calling its `next` while nothing could observe the difference.
+	 */
+	{ name: "iteratorStep", operands: 1 },
+	/** IteratorClose of a record for a normal completion: calls `return` and checks its result. */
+	{ name: "iteratorClose", operands: 1 },
+	/**
+	 * IteratorClose of a record for a throw completion: calls `return` and discards
+	 * what it returns or throws, so the original exception propagates. An isolate's
+	 * termination stays pending.
+	 */
+	{ name: "iteratorCloseQuietly", operands: 1 },
+	/**
+	 * RequireObjectCoercible for a destructuring pattern: the value, the first
+	 * property name the pattern reads, and the source text V8's message names the
+	 * value by, each a string or undefined.
+	 */
+	{ name: "requireDestructurable", operands: 3 },
+	/**
+	 * CopyDataProperties into a new object, for a rest property: the source, then
+	 * the names the pattern listed before the rest, which it leaves out.
+	 */
+	{ name: "objectRest", operands: -1 },
+	/**
+	 * A module's top-level binding that its functions share: the module's key, the
+	 * binding's slot and the module's slot count, then its name, which the
+	 * ReferenceError for a read before its initialization names.
+	 */
+	{ name: "moduleRead", operands: 4 },
+	/** Initializes a module binding: key, slot, count, then the value. */
+	{ name: "moduleInitialize", operands: 4 },
+	/** Assigns an initialized module binding: key, slot, count, name, then the value. */
+	{ name: "moduleAssign", operands: 5 },
+] as const;
+
+export type RuntimeName = (typeof RUNTIME)[number]["name"];
+
+/** The `RUNTIME` index of a runtime operation. */
+export function runtime(name: RuntimeName): number {
+	return RUNTIME.findIndex((entry) => entry.name === name);
+}
+
 /** The highest operation code. */
-export const LAST_OP = Op.Exception;
+export const LAST_OP = Op.IsNullish;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
 
@@ -239,6 +325,10 @@ export interface FamilyHeader {
 	 */
 	readonly functionName: string;
 	readonly functionLength: number;
+	/** Whether `new` may call the function object: a function declaration's may, an arrow's may not. */
+	readonly constructible: boolean;
+	/** The source offset a stack overflow at the function's entry check reports. */
+	readonly entry: number;
 }
 
 export interface FamilyIr extends FamilyHeader {
@@ -326,6 +416,11 @@ export function mayThrow(op: number): boolean {
 		case Op.Element:
 		case Op.This:
 		case Op.Exception:
+		case Op.String:
+		case Op.FunctionValue:
+		case Op.IsEmpty:
+		case Op.Null:
+		case Op.IsNullish:
 			return false;
 		default:
 			return !isTerminator(op);
@@ -376,6 +471,9 @@ const OPERAND_SHAPE = (() => {
 		Op.Return,
 		Op.Branch,
 		Op.Throw,
+		Op.ToString,
+		Op.IsEmpty,
+		Op.IsNullish,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = B;
@@ -387,7 +485,15 @@ const OPERAND_SHAPE = (() => {
 	shape[Op.SetElement] = A | B | C;
 	shape[Op.CallValue] = A | LIST;
 	shape[Op.CallMethod] = A | LIST;
-	for (const op of [Op.Call, Op.ConsoleLog, Op.Array, Op.Object, Op.Jump, Op.MathCall])
+	for (const op of [
+		Op.Call,
+		Op.ConsoleLog,
+		Op.Array,
+		Op.Object,
+		Op.Jump,
+		Op.MathCall,
+		Op.Runtime,
+	])
 		shape[op] = LIST;
 	return shape;
 })();
@@ -543,7 +649,8 @@ export function hasOperandList(op: number): boolean {
 		op === Op.Array ||
 		op === Op.Object ||
 		op === Op.Jump ||
-		op === Op.MathCall
+		op === Op.MathCall ||
+		op === Op.Runtime
 	);
 }
 
@@ -602,6 +709,8 @@ export function emptyGraph(header: FamilyHeader): Graph {
 		params: header.params,
 		functionName: header.functionName,
 		functionLength: header.functionLength,
+		constructible: header.constructible,
+		entry: header.entry,
 		op: [],
 		a: [],
 		b: [],
@@ -809,7 +918,7 @@ export function compact(
 					}
 				});
 				if (isList || hasOperandList(code)) outB = listStart;
-				if (code === Op.Call) {
+				if (code === Op.Call || code === Op.FunctionValue) {
 					let entry = calleeIndex.get(outA);
 					if (entry === undefined) {
 						entry = callees.push(graph.callees[outA]!) - 1;
@@ -840,6 +949,8 @@ export function compact(
 		params: graph.params,
 		functionName: graph.functionName,
 		functionLength: graph.functionLength,
+		constructible: graph.constructible,
+		entry: graph.entry,
 		length,
 		...out,
 		blocks: layout.length,
@@ -914,7 +1025,13 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 	string(ir.name);
 	string(ir.kind);
 	string(ir.functionName);
-	words.push(ir.params, ir.functionLength, ir.length, ir.blocks);
+	words.push(
+		ir.params,
+		ir.functionLength,
+		ir.constructible ? 1 : 0,
+		ir.length,
+		ir.blocks,
+	);
 	for (let index = 0; index < ir.length; index++)
 		words.push(ir.op[index]!, ir.a[index]!, ir.b[index]!, ir.c[index]!);
 	for (const start of ir.blockStart) words.push(start);
@@ -990,7 +1107,19 @@ export function formatIr(ir: FamilyIr): string {
 					break;
 				case Op.Param:
 				case Op.ProcessArgv:
+				case Op.Rest:
 					parts.push(String(ir.a[index]));
+					break;
+				case Op.String:
+					parts.push(JSON.stringify(ir.names[ir.a[index]!]));
+					break;
+				case Op.FunctionValue:
+					parts.push(JSON.stringify(ir.callees[ir.a[index]!]));
+					break;
+				case Op.Runtime:
+					parts.push(
+						`${RUNTIME[ir.a[index]!]!.name}(${operandsOf(ir.b[index]!, ir.c[index]!)})`,
+					);
 					break;
 				case Op.Jump:
 					parts.push(`b${ir.a[index]}(${operandsOf(ir.b[index]!, ir.c[index]!)})`);

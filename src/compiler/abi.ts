@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 10;
+export const PACK_ABI_VERSION = 11;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -40,6 +40,10 @@ export const HELPERS = {
 	catch: "_mal_poc_catch",
 	enter: "_mal_poc_enter",
 	stackOverflow: "_mal_poc_stack_overflow",
+	string: "_mal_poc_string",
+	toString: "_mal_poc_to_string",
+	runtime: "_mal_poc_runtime",
+	functionValue: "_mal_poc_function_value",
 } as const;
 
 export const HELPER_SYMBOLS: ReadonlySet<string> = new Set(Object.values(HELPERS));
@@ -86,6 +90,8 @@ export const Value = {
 	hole: 0xfff9_0000_0000_000an,
 	/** The least heap reference; every heap reference compares at or above it, unsigned. */
 	heapLow: 0xfffa_0000_0000_0000n,
+	/** The marker of an uninitialized binding and of a finished iterator step; no JavaScript value. */
+	empty: 0xfff9_0000_0000_0009n,
 	/** The bits of a heap reference that hold the cell address. */
 	payload: 0x0000_ffff_ffff_ffffn,
 } as const;
@@ -94,6 +100,8 @@ export const Value = {
 export const INT32_CLASS = -8;
 /** `value >> 48` of the first non-number class; numbers compare below it as unsigned. */
 export const STATIC_CLASS_HIGH = 0xfff9;
+/** `value >> 48` (arithmetic) of a string. */
+export const STRING_CLASS = -6;
 
 /** `offsetof(MalEnv, slots)`: where a capture vector's first slot lives. */
 export const CAPTURE_SLOTS_OFFSET = 24;
@@ -188,8 +196,8 @@ export const DefinitionField = {
 	function: 16,
 	/** The name's length in code units. */
 	nameLength: 20,
-	/** 1 when the name is UTF-16, 0 when it is Latin-1. */
-	nameWide: 24,
+	/** `DefinitionFlag` bits. */
+	flags: 24,
 	/** Rows of the family's position table; see `POSITION_ROW_SIZE`. */
 	positionCount: 28,
 	/** Where the position table starts, in bytes from the entry. */
@@ -204,6 +212,14 @@ export const DefinitionField = {
 	 */
 	line: 40,
 	column: 44,
+} as const;
+
+/** `MalPocDefinitionFlag`: what a definition row says about its function besides its fields. */
+export const DefinitionFlag = {
+	/** The name is UTF-16 rather than Latin-1. */
+	wideName: 1,
+	/** The function is a constructor and gets a `prototype` object, as a declaration does. */
+	constructor: 2,
 } as const;
 
 /**
@@ -276,6 +292,8 @@ export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
 	HELPERS.catch,
 	HELPERS.enter,
 	HELPERS.stackOverflow,
+	HELPERS.string,
+	HELPERS.functionValue,
 ]);
 /**
  * `mal_poc_source_root`: the file URL of the package root with a trailing slash,

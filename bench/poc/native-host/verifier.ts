@@ -143,6 +143,8 @@ function synthesize(index: number, target: number): FamilyIr {
 		params: 2,
 		functionName: `f${index}`,
 		functionLength: 2,
+		constructible: true,
+		entry: 0,
 		length: op.length,
 		op: Uint8Array.from(op),
 		a: Int32Array.from(a),
@@ -191,6 +193,9 @@ const objects = families.map((ir) => {
 		callee: (index) => calleeSymbols[index]!,
 		definition: () => {
 			throw new Error("synthetic families create no closures");
+		},
+		calleeRow: () => {
+			throw new Error("synthetic families create no function values");
 		},
 		layout: [],
 		slots: new Map(),

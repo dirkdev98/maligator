@@ -199,6 +199,14 @@ export class SsaBuilder {
 		this.#definitions[this.#current]!.set(variable, value);
 	}
 
+	/**
+	 * Defines a variable nothing has read yet in the entry block, from anywhere in
+	 * the lowering: every later read finds this definition through the entry block.
+	 */
+	writeAtEntry(variable: number, value: number): void {
+		this.#definitions[0]!.set(variable, value);
+	}
+
 	read(variable: number, position: number): number {
 		return this.#read(variable, this.#current, position);
 	}

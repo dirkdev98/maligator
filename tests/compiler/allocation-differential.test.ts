@@ -46,8 +46,12 @@ function build(space: Workspace, output: string, args: ReadonlyArray<string>): s
 	return output;
 }
 
-function run(command: string, args: ReadonlyArray<string>) {
-	const result = spawnSync(command, args, { encoding: "utf8", timeout: RUN_TIMEOUT_MS });
+function run(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) {
+	const result = spawnSync(command, args, {
+		encoding: "utf8",
+		timeout: RUN_TIMEOUT_MS,
+		...(env && { env: { ...process.env, ...env } }),
+	});
 	return { stdout: result.stdout, status: result.status, signal: result.signal };
 }
 
@@ -75,15 +79,15 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 		};
 	}
 
-	function agreeWithNode(source: string) {
+	function agreeWithNode(source: string, env?: NodeJS.ProcessEnv) {
 		const { space, allocated, spillOnly, image } = buildAll(source);
 		for (const args of INPUTS) {
 			const node = run(process.execPath, [space.entry, ...args]);
 			expect(
 				{
-					allocated: run(allocated, args),
-					spillOnly: run(spillOnly, args),
-					reference: run(runner, [image, ...args]),
+					allocated: run(allocated, args, env),
+					spillOnly: run(spillOnly, args, env),
+					reference: run(runner, [image, ...args], env),
 				},
 				args.join(" "),
 			).toEqual({ allocated: node, spillOnly: node, reference: node });
@@ -121,6 +125,52 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 
 	test("free globals read, assign, update and throw ReferenceError as in Node", () => {
 		agreeWithNode(GLOBALS);
+	});
+
+	test("string and template values, concatenation, comparison and string methods agree", () => {
+		agreeWithNode(STRINGS);
+	});
+
+	test("constructors, receivers, function values and spread arguments agree", () => {
+		agreeWithNode(CONSTRUCTION);
+	});
+
+	test("switch, optional chaining and nullish coalescing agree", () => {
+		agreeWithNode(BRANCHING);
+	});
+
+	test("for-of loops step and close iterators as in Node", () => {
+		agreeWithNode(ITERATION);
+	});
+
+	test("object and array patterns with defaults and rest, and rest parameters, agree", () => {
+		agreeWithNode(PATTERNS);
+	});
+
+	test("module bindings that functions read and assign keep one value and their dead zone", () => {
+		agreeWithNode(MODULE_STATE);
+	});
+
+	test("a stack overflow names the overflowing function at the position Node names", () => {
+		agreeWithNode(OVERFLOW);
+	});
+
+	test("values a loop that calls nothing keeps in registers survive the collections its polls run", () => {
+		// Stress leaves a requested collection pending, so every loop header polls the
+		// runtime and every 64th poll collects.
+		agreeWithNode(POLLED_LOOP, { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" });
+	});
+
+	test("termination stops a loop that calls nothing and runs none of its finally blocks", () => {
+		const { allocated, spillOnly, image } = buildAll(SPIN);
+		// The pack requests termination with a terminated worker's status 1.
+		const watchdog = { MAL_POC_WATCHDOG_MS: "200" };
+		const terminated = { stdout: "0\n", status: 1, signal: null };
+		expect({
+			allocated: run(allocated, ["7"], watchdog),
+			spillOnly: run(spillOnly, ["7"], watchdog),
+			reference: run(runner, [image, "7"], watchdog),
+		}).toEqual({ allocated: terminated, spillOnly: terminated, reference: terminated });
 	});
 });
 
@@ -361,4 +411,270 @@ console.log(typeof undeclared, typeof globalThis.undeclared, Infinity - n, NaN =
 globalThis.undeclared = 3
 undeclared = undeclared * n
 console.log(undeclared, globalThis.Math === Math, Math.max(n, 2), typeof Math.max)
+`;
+
+const STRINGS = `const input = process.argv[2] ?? "none"
+const n = Number(input)
+const greeting = "h\u00e9llo"
+const quoted = 'it\\'s'
+console.log(greeting, quoted, greeting.length, greeting.charCodeAt(1), greeting.slice(1, 3), greeting.indexOf("l"), greeting[4])
+console.log(\`\${input}:\${n + 1}\`, \`plain\`, \`\${n}\${n}\`, "a" + n, n + "b", "x" + true + null + undefined)
+console.log(input < "5", "abc" < "abd", "b" > "a", input == n, "10" == 10, input === "7")
+let built = ""
+for (let i = 0; i < 4; i++) built = built + String.fromCharCode(97 + i) + i
+console.log(built, built.length, built.toUpperCase(), built.includes("c2"))
+const named = { toString() { return "named" }, valueOf() { return 42 } }
+console.log(\`\${named}\`, "" + named, named + 1)
+try { console.log(\`\${Symbol("s")}\`) } catch (error) { console.log(error.name, error.message) }
+`;
+
+const CONSTRUCTION = `const n = Number(process.argv[2])
+function Point(x, y) {
+  this.x = x
+  this.y = y
+}
+function Replaced(value) {
+  this.ignored = true
+  return { value }
+}
+function Kept(value) {
+  this.kept = value
+  return 5
+}
+function Counter(start) {
+  this.count = start
+  const bump = () => { this.count = this.count + 1 }
+  bump()
+}
+function sum(a, b, c) { return a + b + c }
+function strictThis() { return typeof this }
+const point = new Point(n, 2)
+console.log(point.x, point.y, new Replaced(n).value, new Replaced(n).ignored, new Kept(n).kept, new Counter(n).count)
+console.log(typeof sum, sum.name, sum.length, Point.length, strictThis())
+const alias = sum
+const values = [n, 2, 3]
+console.log(alias(1, 2, 3), alias === sum, sum(...values), sum(0, ...[n, 6]), Math.max(...values, 9))
+console.log([0, ...values, 4].length, [...values, ...values].join("-"), new Point(...values).y)
+console.log(new Error("boom " + n).message, new Point().x)
+const arrow = () => 1
+try { new arrow() } catch (error) { console.log(error.name) }
+try { new n() } catch (error) { console.log(error.name) }
+try { sum(...n) } catch (error) { console.log(error.name) }
+`;
+
+const BRANCHING = `const n = Number(process.argv[2])
+function classify(value) {
+  switch (typeof value) {
+    case "number":
+      if (value > 5) return "big"
+    case "bigint":
+      return "numeric"
+    default:
+      return "other"
+    case "string":
+      break
+  }
+  return "text"
+}
+function letters(k) {
+  let out = ""
+  switch (k) {
+    default:
+      out += "?"
+    case 1:
+      out += "a"
+    case 2:
+      out += "b"
+      break
+    case 7:
+      out += "c"
+  }
+  return out
+}
+console.log(classify(n), classify("s"), classify(null), letters(n), letters(1), letters(2))
+const holder = { inner: { value: n }, method() { return this.inner.value } }
+const missing = n > 5 ? undefined : null
+console.log(missing?.x, holder?.inner.value, holder.absent?.value, holder.inner?.["value"], missing?.a.b.c)
+console.log(missing?.(), holder.method?.(), holder.absent?.(), holder?.method())
+console.log(missing ?? "fallback", n ?? 1, 0 ?? 1, "" ?? "x", null == undefined, null === undefined, typeof null)
+`;
+
+const ITERATION = `const n = Number(process.argv[2])
+function total(values) {
+  let sum = 0
+  for (const value of values) {
+    if (value < 0) continue
+    if (value > 100) break
+    sum += value
+  }
+  return sum
+}
+function firstOver(values, limit) {
+  for (const value of values) if (value > limit) return value
+  return -1
+}
+function trace(limit) {
+  const log = []
+  const iterator = {
+    count: 0,
+    next() {
+      this.count = this.count + 1
+      log.push("next" + this.count)
+      return { value: this.count, done: this.count > 3 }
+    },
+    return() {
+      log.push("return")
+      return {}
+    },
+  }
+  const iterable = {}
+  iterable[Symbol.iterator] = () => {
+    iterator.count = 0
+    return iterator
+  }
+  for (const value of iterable) if (value === limit) break
+  try {
+    for (const value of iterable) if (value === 1) throw new Error("stop")
+  } catch (error) {
+    log.push(error.message)
+  }
+  for (const value of iterable) log.push("v" + value)
+  return log.join(" ")
+}
+let text = ""
+for (const ch of "h\u00e9" + n) text += ch.toUpperCase()
+console.log(total([1, 2, -5, n, 200, 7]), firstOver([1, n, 9], 4), text, trace(n))
+for (const [index, value] of ["x", "y"].entries()) console.log(index, value)
+try { for (const value of n) console.log(value) } catch (error) { console.log(error.name) }
+`;
+
+const PATTERNS = `const double = (x) => x * 2
+const n = Number(process.argv[2])
+function point({ x, y = 0, ...rest }) {
+  return x + "," + y + "," + Object.keys(rest).join("|")
+}
+function options({ verbose = false, depth: level = 1 } = {}) {
+  return verbose + ":" + level
+}
+function collect(first, ...others) {
+  return first + ":" + others.length + ":" + others.join("+")
+}
+function nested(n) {
+  const { a: { b }, c: [d, ...e] } = { a: { b: n }, c: [2, 3, 4] }
+  const [f, [g, h] = [5, 6], ...i] = [7, undefined, 8, 9]
+  const { 0: zero, ["k" + 1]: k1 } = Object.assign(["z"], { k1: "one" })
+  const [late = double(n)] = []
+  return [b, d, e.join(""), f, g, h, i.join(""), zero, k1, late].join(" ")
+}
+console.log(point({ x: n, z: 3, w: 4 }), point({ x: 2, y: n }), options(), options({ verbose: true, depth: n }))
+console.log(collect(n), collect(1, 2, n), collect.length, double.name, nested(n))
+try { const { missing } = null } catch (error) { console.log(error.message) }
+try { point() } catch (error) { console.log(error.message) }
+const holder = { inner: undefined }
+try { const { field } = holder.inner } catch (error) { console.log(error.message) }
+try { for (const { a } of [undefined]) console.log(a) } catch (error) { console.log(error.message) }
+`;
+
+const MODULE_STATE = `let count = 0
+const items = []
+const label = "items"
+function add(value) {
+  count++
+  items.push(value)
+  return count
+}
+const report = () => \`\${label}: \${items.join(",")} (\${count})\`
+function early() {
+  try {
+    return pending
+  } catch (error) {
+    return error.name + ": " + error.message
+  }
+}
+function assignEarly() {
+  try {
+    pending = "too soon"
+  } catch (error) {
+    return error.name
+  }
+}
+console.log(early(), assignEarly())
+add(Number(process.argv[2]))
+add(2)
+console.log(report(), count)
+let pending = "ready"
+console.log(early())
+let total = 0
+;[1, 2, 3].forEach((value) => {
+  total += value
+})
+console.log(total)
+function reset() {
+  count = 0
+  return count
+}
+console.log(reset(), count, typeof count, (count += 5), count--, count)
+`;
+
+// `sum` makes no call, not even a comparison that could run `valueOf`, so its loop
+// values take caller-saved registers.
+const POLLED_LOOP = `const n = Number(process.argv[2])
+function churn(k) {
+  const junk = []
+  for (let i = 0; i < k; i++) junk[i] = [i]
+  return junk.length
+}
+function sum(limit) {
+  const bound = limit | 0
+  let total = 0
+  let mixed = 0
+  let scaled = 0.5
+  for (let i = 0; i < bound; i++) {
+    total = (total + i) | 0
+    mixed = mixed ^ (i * 7)
+    scaled = scaled * 1.0001 + 0.25
+  }
+  return total + mixed * 2 + scaled
+}
+churn(500)
+console.log(sum(20000 + n))
+churn(500)
+console.log(sum(30000))
+`;
+
+const SPIN = `function spin(limit) {
+  let total = 0
+  try {
+    for (let i = 0; ; i++) total = (total + i * limit) | 0
+  } finally {
+    console.log(-1)
+  }
+  return total
+}
+console.log(0)
+console.log(spin(Number(process.argv[2])))
+`;
+
+// Node names where each function's entry check would stop: the first statement, a
+// first declaration's initializer, the parameter list when a default runs first, or
+// the operator of an arrow's expression body.
+const OVERFLOW = `const n = Number(process.argv[2])
+function declared(x) { const next = x + 1; return declared(next) + 1 }
+function defaulted(x = n) { return defaulted(x + 1) + 1 }
+const arrow = (x) => arrow(x + 1) + 1
+const expression = function (x) {
+  if (x < 0) return 0
+  return expression(x + 1)
+}
+function top(overflow) {
+  try {
+    return overflow(n)
+  } catch (error) {
+    return error.stack.split("\\n").slice(0, 3).join("\\n")
+  }
+}
+console.log(top(declared))
+console.log(top(defaulted))
+console.log(top(arrow))
+console.log(top(expression))
 `;

@@ -1,6 +1,6 @@
 import type { Diagnostic } from "./diagnostics.ts";
 import { MODULE_BODY } from "./graph.ts";
-import type { ImportResolver } from "./graph.ts";
+import type { ExportInterface, ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, Op } from "./ir.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
@@ -18,12 +18,16 @@ import type { FamilySummary, ModuleConstant, ModuleOutline } from "./source.ts";
 export type EncodedConstant =
 	| { readonly kind: "number"; readonly value: string }
 	| { readonly kind: "boolean"; readonly value: boolean }
+	| { readonly kind: "string"; readonly value: string }
+	| { readonly kind: "null" }
 	| { readonly kind: "undefined" };
 
 export function encodeConstant(value: ConstantValue): EncodedConstant {
 	if (typeof value === "number")
 		return { kind: "number", value: Object.is(value, -0) ? "-0" : String(value) };
 	if (typeof value === "boolean") return { kind: "boolean", value };
+	if (typeof value === "string") return { kind: "string", value };
+	if (value === null) return { kind: "null" };
 	return { kind: "undefined" };
 }
 
@@ -32,7 +36,10 @@ export function decodeConstant(constant: EncodedConstant): ConstantValue {
 		case "number":
 			return constant.value === "-0" ? -0 : Number(constant.value);
 		case "boolean":
+		case "string":
 			return constant.value;
+		case "null":
+			return null;
 		case "undefined":
 			return undefined;
 	}
@@ -640,8 +647,8 @@ export function refreshConstants(
 
 /**
  * What a family's calls and reads may not do given the program's exports: call a
- * constant, use a function as a value, or, in a function, read a constant the entry
- * body initializes after its first effect.
+ * constant, or, in a function, read a constant the entry body initializes after its
+ * first effect.
  */
 export function familyDiagnostics(
 	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
@@ -667,12 +674,7 @@ export function familyDiagnostics(
 	}
 	for (const read of family.reads) {
 		const resolved = readTarget(scope, module, read.specifier, read.name);
-		if (resolved.kind === "function") {
-			found.push({
-				...at(read.specifier),
-				message: `unsupported use of function \`${read.name}\` from ${JSON.stringify(read.specifier)} as a value`,
-			});
-		} else if (
+		if (
 			resolved.kind === "constant" &&
 			family.name !== MODULE_BODY &&
 			// Only entry constants can initialize late, and no module imports the entry.
@@ -722,7 +724,7 @@ function previousDefinition(
 }
 
 function isLattice(value: ConstantLattice | ConstantValue): value is ConstantLattice {
-	return typeof value === "object";
+	return typeof value === "object" && value !== null;
 }
 
 export function sameFact(left: ConstantLattice, right: ConstantLattice): boolean {
@@ -821,21 +823,24 @@ export function familyInputs(
 	summary: FamilySummary,
 ): FamilyInputs {
 	const local = localInputs(outline, summary);
-	const calls = summary.consumes.map((consumed) => {
-		const id = program.resolve(outline.id, consumed.specifier);
+	const interfaceOf = (specifier: string, name: string) => {
+		const id = program.resolve(outline.id, specifier);
 		const callee = id === undefined ? undefined : program.outlines.get(id);
-		if (!callee)
-			throw new Error(`${outline.id} imports unknown module ${consumed.specifier}`);
-		const exported = callee.exports.find((entry) => entry.name === consumed.imported);
-		if (exported?.interface.kind !== "function")
+		if (!callee) throw new Error(`${outline.id} imports unknown module ${specifier}`);
+		return callee.exports.find((entry) => entry.name === name)?.interface;
+	};
+	const { functions, constants: reads } = splitReads(summary, interfaceOf);
+	const calls = [...summary.consumes, ...functions].map((consumed) => {
+		const exported = interfaceOf(consumed.specifier, consumed.imported);
+		if (exported?.kind !== "function")
 			throw new Error(
 				`${outline.id}#${summary.name} calls ${consumed.imported}, not a function`,
 			);
-		return { ...consumed, symbol: exported.interface.symbol };
+		return { ...consumed, symbol: exported.symbol };
 	});
 	const constants = constantInputs(
 		outline.id,
-		summary,
+		{ ...summary, reads },
 		(binding) => {
 			const fact = program.constants.values.get(binding);
 			return fact?.kind === "unknown" ? undefined : fact;
@@ -843,6 +848,34 @@ export function familyInputs(
 		program.resolve,
 	);
 	return { ...local, calls, constants };
+}
+
+/**
+ * A family's reads of imported functions, which it uses as values and links to like
+ * calls, apart from its reads of module constants. A function read appears once,
+ * however often the family reads it, and not when the family also calls it.
+ */
+export function splitReads(
+	summary: FamilySummary,
+	interfaceOf: (specifier: string, name: string) => ExportInterface | undefined,
+): {
+	functions: Array<{ readonly specifier: string; readonly imported: string }>;
+	constants: FamilySummary["reads"];
+} {
+	const functions: Array<{ readonly specifier: string; readonly imported: string }> = [];
+	const constants: Array<FamilySummary["reads"][number]> = [];
+	for (const read of summary.reads) {
+		const { specifier } = read;
+		if (specifier === null || interfaceOf(specifier, read.name)?.kind !== "function") {
+			constants.push(read);
+			continue;
+		}
+		const listed = (entry: { readonly specifier: string; readonly imported: string }) =>
+			entry.specifier === specifier && entry.imported === read.name;
+		if (!summary.consumes.some(listed) && !functions.some(listed))
+			functions.push({ specifier, imported: read.name });
+	}
+	return { functions, constants };
 }
 
 /** The module constants a family reads, with the values and origins `factOf` gives them. */

@@ -237,7 +237,7 @@ describe.skipIf(!canLink)("R09 module resolution by real path", () => {
 		}
 	}, 240_000);
 
-	test("a module outside the package root is identified by its real path relative to the root", () => {
+	test("a module outside the package root is identified, and named in frames, by its real path", () => {
 		const workspace = scratchRoot();
 		const shared = path.join(workspace, "shared");
 		const pkg = path.join(workspace, "pkg");
@@ -246,13 +246,13 @@ describe.skipIf(!canLink)("R09 module resolution by real path", () => {
 		writeFileSync(path.join(shared, "package.json"), '{ "type": "module" }\n');
 		writeFileSync(
 			path.join(shared, "util.js"),
-			"export function util() { return 5 }\nexport function other() { return 6 }\n",
+			'export function util() { return 5 }\nexport function other(n) {\n\tif (n > 1) throw new Error("deep")\n\treturn 6\n}\n',
 		);
 		writeFileSync(path.join(pkg, "package.json"), '{ "type": "module" }\n');
 		symlinkSync("../shared/util.js", path.join(pkg, "link.js"));
 		writeFileSync(
 			path.join(pkg, "main.js"),
-			'import { util } from "../shared/util.js"\nimport { other } from "./link.js"\nconsole.log(util(), other())\n',
+			'import { util } from "../shared/util.js"\nimport { other } from "./link.js"\ntry {\n\tconsole.log(util(), other(Number(process.argv[2])))\n} catch (error) {\n\tconsole.log(error.stack)\n}\n',
 		);
 		mkdirSync(path.join(workspace, "out"));
 		const target: Project = {
@@ -270,8 +270,8 @@ describe.skipIf(!canLink)("R09 module resolution by real path", () => {
 		};
 		const trace = requireBuild("outside the root", build(target, pack));
 		expect(moduleIds(trace)).toEqual(["../shared/util.js", "main.js"]);
-		const node = spawnSync(process.execPath, [target.graph.entry], { encoding: "utf8" });
-		expect(node.stdout).toBe("5 6\n");
-		expect(spawnSync(target.output, { encoding: "utf8" }).stdout).toBe(node.stdout);
+		expect(behaviour(target.output, [], workspace)).toEqual(
+			behaviour(process.execPath, [target.graph.entry], workspace),
+		);
 	});
 });

@@ -1,4 +1,5 @@
-import { isBitwise, isComparison, Op, successors } from "./ir.ts";
+import { isBitwise, isComparison, Op, RUNTIME, successors } from "./ir.ts";
+import type { RuntimeName } from "./ir.ts";
 import type { FamilyIndex, FamilyIr, PhiIndex } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
@@ -20,6 +21,25 @@ export const Type = {
 } as const;
 
 export const ANY = 0xff;
+
+/** What each `Runtime` operation produces. */
+const RUNTIME_TYPES: Readonly<Record<RuntimeName, number>> = {
+	construct: Type.object,
+	constructSpread: Type.object,
+	callSpread: ANY,
+	arrayAppend: Type.undefined,
+	arraySpread: Type.undefined,
+	getIterator: Type.object,
+	// A value, or the empty marker, which code only tests with `IsEmpty`.
+	iteratorStep: ANY,
+	iteratorClose: Type.undefined,
+	iteratorCloseQuietly: Type.undefined,
+	requireDestructurable: Type.undefined,
+	objectRest: Type.object,
+	moduleRead: ANY,
+	moduleInitialize: Type.undefined,
+	moduleAssign: Type.undefined,
+};
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */
 const NUMBER_LIKE = Type.number | Type.boolean | Type.undefined | Type.null;
@@ -606,6 +626,8 @@ function typeOf(
 			return NUMBER;
 		case Op.Boolean:
 		case Op.Not:
+		case Op.IsEmpty:
+		case Op.IsNullish:
 		case Op.Lt:
 		case Op.Le:
 		case Op.Gt:
@@ -618,12 +640,21 @@ function typeOf(
 		case Op.Undefined:
 		case Op.ConsoleLog:
 			return Type.undefined;
+		case Op.Null:
+			return Type.null;
 		case Op.ProcessArgv:
 			return Type.string | Type.undefined;
 		case Op.Array:
 		case Op.Object:
 		case Op.Closure:
+		case Op.Rest:
+		case Op.FunctionValue:
 			return Type.object;
+		case Op.String:
+		case Op.ToString:
+			return Type.string;
+		case Op.Runtime:
+			return RUNTIME_TYPES[RUNTIME[ir.a[index]!]!.name];
 		case Op.Neg:
 		case Op.BitNot:
 			return (left & ~NOT_NUMERIC_BIGINT) === 0 ? NUMBER : NUMBER | Type.bigint;
@@ -633,6 +664,8 @@ function typeOf(
 			return Type.string;
 		case Op.Add:
 			if ((left & ~NUMBER_LIKE) === 0 && (right & ~NUMBER_LIKE) === 0) return NUMBER;
+			// A string on either side makes `+` concatenate whatever the other converts to.
+			if (left === Type.string || right === Type.string) return Type.string;
 			return NUMBER | Type.string | Type.bigint;
 		case Op.Sub:
 		case Op.Mul:

@@ -49,14 +49,14 @@ typedef struct Definition {
 
 /* What an operation needs besides its columns, resolved when the image loads. */
 typedef struct Operation {
-    /* Global, GetNamed and SetNamed; the member of Math for MathCall. */
+    /* Global, GetNamed and SetNamed; the member of Math for MathCall; String's name. */
     MalPocSite *site;
     /* MathCall: the global `Math`. */
     MalPocSite *math;
     MalPocLiteral *literal;
     /* Call: resolved once every family of the image is read. */
     const Family *callee;
-    /* Closure: the created family's row, resolved like a callee. */
+    /* Closure and FunctionValue: the family's row, resolved like a callee. */
     const MalPocDefinition *definition;
     /* Destructure: the first of its elements in the frame's element area. */
     int32_t element;
@@ -72,6 +72,8 @@ struct Family {
     uint32_t capture_slots;
     /* In a closure: one past the highest capture slot it reads. */
     uint32_t capture_reads;
+    /* One more than the position table row the entry check reports, zero for none. */
+    uint32_t entry;
     Definition *definition;
     uint32_t length;
     uint32_t blocks;
@@ -233,6 +235,7 @@ static const char *prepare_operation(
         return a >= 0 ? nullptr : "a parameter index is negative";
     case MAL_OP_PHI:
     case MAL_OP_UNDEFINED:
+    case MAL_OP_NULL:
     case MAL_OP_EXCEPTION:
     case MAL_OP_CAPTURES:
     case MAL_OP_THIS:
@@ -275,7 +278,18 @@ static const char *prepare_operation(
     case MAL_OP_TYPE_OF:
     case MAL_OP_RETURN:
     case MAL_OP_THROW:
+    case MAL_OP_TO_STRING:
+    case MAL_OP_IS_EMPTY:
+    case MAL_OP_IS_NULLISH:
         return in_range(a, length) ? nullptr : "an operand is out of range";
+    case MAL_OP_STRING:
+        if (!in_range(a, name_count)) return "a string is out of range";
+        data->site = new_site(names[a].bytes, names[a].length);
+        return data->site != nullptr ? nullptr : "out of memory";
+    case MAL_OP_REST:
+        return a >= 0 && family->kind != FAMILY_MODULE ? nullptr : "a rest parameter is out of range";
+    case MAL_OP_FUNCTION_VALUE:
+        return in_range(a, callee_count) ? nullptr : "a function value is out of range";
     case MAL_OP_PROCESS_ARGV:
         return nullptr;
     case MAL_OP_DESTRUCTURE:
@@ -310,6 +324,7 @@ static const char *prepare_operation(
     case MAL_OP_CALL_VALUE:
     case MAL_OP_CALL_METHOD:
     case MAL_OP_JUMP:
+    case MAL_OP_RUNTIME:
         if (!list_in_range(family, b, c, operands)) return "an operand list is out of range";
         if (c > family->widest) family->widest = c;
         break;
@@ -352,6 +367,8 @@ static const char *prepare_operation(
         return in_range(a, length) ? nullptr : "a callee is out of range";
     case MAL_OP_CALL_METHOD:
         return in_range(a, length) && c >= 1 ? nullptr : "a method call has no receiver";
+    case MAL_OP_RUNTIME:
+        return a >= 0 && a < MAL_POC_RUNTIME_FUNCTION_COUNT ? nullptr : "a runtime operation is unknown";
     case MAL_OP_JUMP:
         return in_range(a, family->blocks) && phi_count(family, a) == (uint32_t) c
                    ? nullptr
@@ -375,9 +392,11 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
     if (definition == nullptr) return "out of memory";
     memcpy(&definition->row, bytes, size);
     const MalPocDefinition *row = &definition->row;
-    uint64_t name = row->name_wide ? (uint64_t) row->name_length * 2 : (uint64_t) row->name_length;
+    uint64_t name = row->flags & MAL_POC_DEFINITION_WIDE_NAME ? (uint64_t) row->name_length * 2
+                                                              : (uint64_t) row->name_length;
     uint64_t row_size = sizeof(MalPocDefinition) + padded(name) + padded((uint64_t) (uint32_t) row->file_length);
-    if (row->name_length < 0 || (row->name_wide & ~1) != 0 || row->file_length < 0 || row->position_count < 0 ||
+    if (row->name_length < 0 || (row->flags & ~(MAL_POC_DEFINITION_WIDE_NAME | MAL_POC_DEFINITION_CONSTRUCTOR)) != 0 ||
+        row->file_length < 0 || row->position_count < 0 ||
         (uint64_t) row->positions != row_size ||
         row_size + (uint64_t) row->position_count * sizeof(MalPocPosition) != size || row->entry != nullptr ||
         row->function != 0 || row->parameter_count != (int32_t) parameters || row->line < 1 || row->column < 0)
@@ -408,6 +427,7 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
     uint32_t closure_count = read_u32(&reader);
     uint32_t name_count = read_u32(&reader);
     uint32_t literal_count = read_u32(&reader);
+    family->entry = read_u32(&reader);
     family->symbol = read_string(&reader, &family->symbol_length);
     uint32_t definition_size;
     const uint8_t *definition = read_string(&reader, &definition_size);
@@ -487,6 +507,8 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
         }
     }
     if (phi_count(family, 0) != 0) return "the entry block has parameters";
+    if (family->entry > (uint32_t) family->definition->row.position_count)
+        return "the entry check reports a position its table lacks";
     static const uint8_t math_name[] = "Math";
     Text math = {.bytes = math_name, .length = sizeof math_name - 1};
     for (uint32_t index = 0; index < family->length; index++) {
@@ -578,6 +600,12 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
                 if (callee == nullptr || callee->kind == FAMILY_CLOSURE)
                     return "a call reaches no function of the image";
                 family->data[op].callee = callee;
+            } else if (family->op[op] == MAL_OP_FUNCTION_VALUE) {
+                const Text *symbol = &callees[index][family->a[op]];
+                const Family *function = find_family(image, symbol->bytes, symbol->length);
+                if (function == nullptr || function->kind != FAMILY_FUNCTION)
+                    return "a function value names no declared function of the image";
+                family->data[op].definition = &function->definition->row;
             } else if (family->op[op] == MAL_OP_CLOSURE) {
                 const Text *symbol = &closures[index][family->a[op]];
                 const Family *created = find_family(image, symbol->bytes, symbol->length);
@@ -671,18 +699,18 @@ static __attribute__((noinline)) MalValue run(
                    FRAME_MARGIN;
     uintptr_t sp = (uintptr_t) __builtin_frame_address(0);
     uintptr_t limit = vm_word(vm, MAL_POC_VM_STACK_LIMIT_OFFSET);
-    if (limit != 0 && (sp < frame || sp - frame < limit)) {
-        mal_poc_stack_overflow(vm);
-        return MAL_POC_UNDEFINED;
-    }
+    /* Published before the stack check, so an overflow names this function's entry as a compiled one's does. */
     volatile MalPocFrame record = {
         .descriptor = &mal_poc_frames,
         .frame = (uintptr_t) __builtin_frame_address(0),
         .function = family->definition->row.function,
+        .position = (int32_t) family->entry,
     };
-    MalValue result = sp - frame < vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET) && !mal_poc_enter(vm)
-        ? MAL_POC_UNDEFINED
-        : execute(vm, family, this_value, captures, args, argc, &record);
+    MalValue result = MAL_POC_UNDEFINED;
+    if (limit != 0 && (sp < frame || sp - frame < limit))
+        mal_poc_stack_overflow(vm);
+    else if (sp - frame >= vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET) || mal_poc_enter(vm))
+        result = execute(vm, family, this_value, captures, args, argc, &record);
     record.descriptor = nullptr;
     return result;
 }
@@ -697,6 +725,7 @@ static __attribute__((noinline)) MalValue execute(
 
     int32_t block = 0;
     for (;;) {
+        const int32_t from = block;
         int32_t index = family->block_start[block];
         int32_t last = family->block_start[block + 1] - 1;
         int32_t handler = family->op[last] == MAL_OP_CHECK ? family->c[last] : -1;
@@ -720,6 +749,10 @@ static __attribute__((noinline)) MalValue execute(
                 runtime = false;
                 break;
             case MAL_OP_UNDEFINED:
+                runtime = false;
+                break;
+            case MAL_OP_NULL:
+                result = MAL_POC_NULL;
                 runtime = false;
                 break;
             case MAL_OP_BOOLEAN:
@@ -825,6 +858,32 @@ static __attribute__((noinline)) MalValue execute(
                 result = this_value;
                 runtime = false;
                 break;
+            case MAL_OP_STRING:
+                result = mal_poc_string(vm, &data->site->name);
+                runtime = false;
+                break;
+            case MAL_OP_TO_STRING:
+                result = mal_poc_to_string(vm, values[a]);
+                break;
+            case MAL_OP_IS_EMPTY:
+                result = values[a] == MAL_POC_EMPTY ? MAL_POC_TRUE : MAL_POC_FALSE;
+                runtime = false;
+                break;
+            case MAL_OP_IS_NULLISH:
+                result = values[a] == MAL_POC_NULL || values[a] == MAL_POC_UNDEFINED ? MAL_POC_TRUE : MAL_POC_FALSE;
+                runtime = false;
+                break;
+            case MAL_OP_RUNTIME:
+                gather(list, values, family->operands, b, c);
+                result = mal_poc_runtime(vm, a, list, c);
+                break;
+            case MAL_OP_REST:
+                result = mal_poc_array_new(vm, a < argc ? args + a : nullptr, a < argc ? argc - a : 0);
+                break;
+            case MAL_OP_FUNCTION_VALUE:
+                result = mal_poc_function_value(vm, data->definition);
+                runtime = false;
+                break;
             case MAL_OP_GLOBAL:
                 result = b == 1 ? mal_poc_global_typeof(vm, data->site) : mal_poc_global(vm, data->site);
                 break;
@@ -892,7 +951,17 @@ static __attribute__((noinline)) MalValue execute(
                 goto next_block;
             }
         }
-    next_block:;
+    next_block:
+        /*
+         * A loop that calls nothing never reaches a function entry, so an edge back to
+         * a loop header polls the entry limit too. The frame passed the entry check, so
+         * the helper cannot throw a stack overflow here; a termination leaves past every
+         * handler.
+         */
+        if (block <= from &&
+            (uintptr_t) __builtin_frame_address(0) < vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET) &&
+            !mal_poc_enter(vm))
+            return MAL_POC_UNDEFINED;
     }
 }
 
@@ -916,7 +985,7 @@ static uint8_t *read_file(const char *path, size_t *size) {
     return bytes;
 }
 
-/* Every closure of the image enters here; the row it was created from names its family. */
+/* Every function object of the image enters here; the row it was created from names its family. */
 static MalValue closure_entry(
     MalVm *vm, MalValue this_value, const MalValue *args, int32_t arg_count, MalValue new_target, MalEnv *captures,
     MalValue callee, void *entry_state) {
@@ -950,7 +1019,8 @@ void mal_poc_launch(MalPocLaunch *launch) {
         exit(2);
     }
     free(bytes);
-    // Only closures are called through their row; the other families' rows name frames.
+    // Closures and function values are called through their row, which names the
+    // family; a module body's row only names its frames.
     for (uint32_t index = 0; index < image.count; index++)
         image.rows[index]->entry = (void *) (MalPocEntry) closure_entry;
     launch->definitions = image.rows;

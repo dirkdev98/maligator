@@ -10,14 +10,11 @@ import {
 	HELPERS,
 	INT32_CLASS,
 	int32Of,
-	LITERAL_ENTRY_SIZE,
-	LITERAL_HEADER_SIZE,
-	LiteralKind,
-	NAME_SIZE,
 	SEMANTIC_EPOCH_INITIAL,
 	SITE_SIZE,
 	SITE_SYMBOL,
 	STATIC_CLASS_HIGH,
+	STRING_CLASS,
 	UnaryCode,
 	UNPOSITIONED_HELPERS,
 	Value,
@@ -36,8 +33,10 @@ import {
 	mayThrow,
 	Op,
 	positionRow,
+	successors,
 } from "../ir.ts";
 import type { FamilyIr, PositionTable } from "../ir.ts";
+import { layoutSites } from "../sites.ts";
 import { inferTypes, Type } from "../types.ts";
 import {
 	Assembler,
@@ -87,6 +86,8 @@ export interface X64CodegenInputs {
 	readonly callee: (index: number) => string;
 	/** The ELF symbol of each `closures` entry's definition row. */
 	readonly definition: (index: number) => string;
+	/** The ELF symbol of each `callees` entry's definition row, which names its function object. */
+	readonly calleeRow: (index: number) => string;
 	/** In an owner: the binding held by each capture vector slot. */
 	readonly layout: ReadonlyArray<string>;
 	/** In a closure: the vector slot of each owner binding it reads. */
@@ -180,7 +181,7 @@ const helper = (role: keyof typeof HELPERS) => elfSymbol(HELPERS[role]);
 const SITES = elfSymbol(SITE_SYMBOL);
 
 function isConstant(op: number): boolean {
-	return op === Op.Number || op === Op.Boolean || op === Op.Undefined;
+	return op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Null;
 }
 
 /** ToBoolean is inline for Numbers, booleans, undefined and null. */
@@ -237,7 +238,8 @@ export function generateX64(
 			op === Op.ConsoleLog ||
 			op === Op.Array ||
 			op === Op.Object ||
-			op === Op.MathCall
+			op === Op.MathCall ||
+			op === Op.Runtime
 		)
 			vectorBytes = Math.max(vectorBytes, c * 8);
 		else if (op === Op.CallMethod) vectorBytes = Math.max(vectorBytes, (c - 1) * 8);
@@ -294,6 +296,8 @@ export function generateX64(
 				return ir.constants[ir.a[value]!]!;
 			case Op.Boolean:
 				return ir.a[value] === 1 ? 1 : 0;
+			case Op.Null:
+				return 0;
 			default:
 				return Number.NaN;
 		}
@@ -304,6 +308,8 @@ export function generateX64(
 				return boxNumber(constantNumber(value));
 			case Op.Boolean:
 				return ir.a[value] === 1 ? Value.true : Value.false;
+			case Op.Null:
+				return Value.null;
 			default:
 				return Value.undefined;
 		}
@@ -989,6 +995,7 @@ export function generateX64(
 			case Op.Number:
 			case Op.Boolean:
 			case Op.Undefined:
+			case Op.Null:
 				return;
 			case Op.Param: {
 				if (located[value] === 0) return;
@@ -1158,6 +1165,84 @@ export function generateX64(
 				asm.load(64, RAX, at(thisSlot));
 				storeResult(value, RAX);
 				return;
+			case Op.String: {
+				if (located[value] === 0) return;
+				const done = asm.label();
+				asm.leaSymbol(RSI, SITES, siteOf(value));
+				asm.load(64, RAX, memory(RSI, 0));
+				asm.test(64, RAX, RAX);
+				asm.jcc(Cc.ne, done);
+				callHelper("string");
+				asm.bind(done);
+				storeResult(value, RAX);
+				return;
+			}
+			case Op.ToString: {
+				const done = asm.label();
+				loadBoxed(RSI, a);
+				asm.mov(64, RAX, RSI);
+				if (types[a] !== Type.string) {
+					asm.mov(64, TAG, RSI);
+					asm.shift("sar", 64, TAG, 48);
+					asm.aluImm("cmp", 32, TAG, STRING_CLASS);
+					asm.jcc(Cc.e, done);
+					callHelper("toString");
+					checkException();
+				}
+				asm.bind(done);
+				storeResult(value, RAX);
+				return;
+			}
+			case Op.IsEmpty:
+				if (located[value] === 0) return;
+				booleanFrom(value, (truthy, falsy) => {
+					loadBoxed(RAX, a);
+					asm.movImm(TAG, Value.empty);
+					asm.alu("cmp", 64, RAX, TAG);
+					asm.jcc(Cc.e, truthy);
+					asm.jmp(falsy);
+				});
+				return;
+			case Op.IsNullish:
+				if (located[value] === 0) return;
+				booleanFrom(value, (truthy, falsy) => {
+					// undefined is one above null, so the difference is at most one, unsigned,
+					// for exactly those two.
+					loadBoxed(RAX, a);
+					asm.movImm(TAG, Value.null);
+					asm.alu("sub", 64, RAX, TAG);
+					asm.aluImm("cmp", 64, RAX, 1);
+					asm.jcc(Cc.be, truthy);
+					asm.jmp(falsy);
+				});
+				return;
+			case Op.Runtime:
+				storeArguments(b, c);
+				asm.movImm(RSI, BigInt(a));
+				asm.lea(RDX, at(vectorBase));
+				asm.movImm(RCX, BigInt(c));
+				callHelper("runtime");
+				helperResult(value);
+				return;
+			case Op.Rest: {
+				const counted = asm.label();
+				asm.load(64, RSI, at(argsSlot));
+				asm.load(32, RDX, at(argcSlot));
+				asm.aluImm("sub", 32, RDX, a);
+				asm.jcc(Cc.g, counted);
+				asm.alu("xor", 32, RDX, RDX);
+				asm.bind(counted);
+				asm.aluImm("add", 64, RSI, a * 8);
+				callHelper("array");
+				helperResult(value);
+				return;
+			}
+			case Op.FunctionValue:
+				if (located[value] === 0) return;
+				asm.leaSymbol(RSI, inputs.calleeRow(a), 0);
+				callHelper("functionValue");
+				storeResult(value, RAX);
+				return;
 			case Op.Global:
 				asm.leaSymbol(RSI, SITES, siteOf(value));
 				callHelper(b === GlobalRead.typeof ? "globalTypeof" : "global");
@@ -1290,7 +1375,11 @@ export function generateX64(
 	asm.leaSymbol(RAX, inputs.row, 0);
 	asm.load(32, RAX, memory(RAX, DefinitionField.function));
 	asm.mov(32, record(FrameRecord.function), RAX);
-	asm.storeImm(32, record(FrameRecord.position), 0);
+	asm.storeImm(
+		32,
+		record(FrameRecord.position),
+		positionRow(inputs.positions, ir.entry) + 1,
+	);
 	if (ir.kind !== "module") {
 		asm.mov(64, at(argsSlot), RDX);
 		asm.mov(64, at(argcSlot), RCX);
@@ -1305,11 +1394,36 @@ export function generateX64(
 	asm.jcc(Cc.b, enterLimit);
 	asm.bind(entered);
 
+	// A loop that calls nothing never reaches a function entry, so each loop header,
+	// which an edge that does not go forward in reverse postorder enters, polls the
+	// entry limit too. SP is the one the entry check passed, so the helper cannot
+	// throw a stack overflow; a termination leaves past every handler.
+	const loopHeader = new Uint8Array(ir.blocks);
+	for (let block = 0; block < ir.blocks; block++)
+		for (const target of successors(ir, block))
+			if (target <= block) loopHeader[target] = 1;
+	const poll = () => {
+		const slow = asm.label();
+		const resume = asm.label();
+		asm.load(64, RAX, memory(VM, VM_ENTRY_STACK_LIMIT_OFFSET));
+		asm.alu("cmp", 64, RSP, RAX);
+		asm.jcc(Cc.b, slow);
+		asm.bind(resume);
+		later(() => {
+			asm.bind(slow);
+			callHelper("enter");
+			asm.test(8, RAX, RAX);
+			asm.jcc(Cc.e, exceptionExit);
+			asm.jmp(resume);
+		});
+	};
+
 	blockLabels = Array.from({ length: ir.blocks }, () => asm.label());
 	for (let block = 0; block < ir.blocks; block++) {
 		asm.bind(blockLabels[block]!);
 		const last = ir.blockStart[block + 1]! - 1;
 		handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
+		if (loopHeader[block] === 1) poll();
 		const next = block + 1 < ir.blocks ? blockLabels[block + 1] : undefined;
 		for (let value = ir.blockStart[block]!; value <= last; value++)
 			emitOperation(value, next);
@@ -1354,91 +1468,4 @@ function doubleBits(value: number): bigint {
 	const view = new DataView(new ArrayBuffer(8));
 	view.setFloat64(0, value, true);
 	return view.getBigUint64(0, true);
-}
-
-/**
- * The site section of a family, in the layout of `mal_poc.h`, identical to the
- * arm64 backend's: one `MalPocSite` per named access, two per `MathCall` for its
- * fallback's reads of `Math` and the member, one `MalPocLiteral` per object literal,
- * then each distinct name's UTF-8 bytes once. Name rows point at their bytes by an
- * offset from themselves, so the section needs no relocations.
- */
-function layoutSites(ir: FamilyIr): {
-	bytes: Uint8Array;
-	offsets: ReadonlyMap<number, number>;
-} {
-	const offsets = new Map<number, number>();
-	const names: Array<{ row: number; name: string }> = [];
-	let size = 0;
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		if (
-			op === Op.Global ||
-			op === Op.SetGlobal ||
-			op === Op.GetNamed ||
-			op === Op.SetNamed
-		) {
-			offsets.set(index, size);
-			names.push({
-				row: size,
-				name: ir.names[
-					op === Op.GetNamed || op === Op.SetNamed ? ir.b[index]! : ir.a[index]!
-				]!,
-			});
-			size += SITE_SIZE;
-		} else if (op === Op.MathCall) {
-			offsets.set(index, size);
-			names.push(
-				{ row: size, name: "Math" },
-				{ row: size + SITE_SIZE, name: MATH_INTRINSICS[ir.a[index]!]!.name },
-			);
-			size += 2 * SITE_SIZE;
-		}
-	}
-	const literals: Array<{ row: number; index: number }> = [];
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.Object) continue;
-		offsets.set(index, size);
-		literals.push({ row: size, index });
-		const literal = ir.literals[ir.a[index]!]!;
-		literal.forEach((property, entry) => {
-			if (property.kind !== "prototype")
-				names.push({
-					row: size + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE,
-					name: property.name,
-				});
-		});
-		size += LITERAL_HEADER_SIZE + literal.length * LITERAL_ENTRY_SIZE;
-	}
-	if (size === 0) return { bytes: new Uint8Array(0), offsets };
-
-	const encoder = new TextEncoder();
-	const pool = new Map<string, { at: number; bytes: Uint8Array }>();
-	let poolSize = size;
-	for (const { name } of names) {
-		if (pool.has(name)) continue;
-		const bytes = encoder.encode(name);
-		pool.set(name, { at: poolSize, bytes });
-		poolSize += bytes.length;
-	}
-	const bytes = new Uint8Array(Math.ceil(poolSize / 8) * 8);
-	const view = new DataView(bytes.buffer);
-	for (const { at, bytes: text } of pool.values()) bytes.set(text, at);
-	for (const { row, name } of names) {
-		const text = pool.get(name)!;
-		view.setInt32(row + 8, text.at - row, true);
-		view.setInt32(row + 12, text.bytes.length, true);
-	}
-	for (const { row, index } of literals) {
-		const literal = ir.literals[ir.a[index]!]!;
-		view.setInt32(row, literal.length, true);
-		literal.forEach((property, entry) => {
-			view.setInt32(
-				row + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE + NAME_SIZE,
-				LiteralKind[property.kind],
-				true,
-			);
-		});
-	}
-	return { bytes, offsets };
 }

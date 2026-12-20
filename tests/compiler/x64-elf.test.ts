@@ -125,6 +125,25 @@ console.log(f(), g(), tested[1](), [1, 2, 3].map((x) => x * offset))
 		"pair.js":
 			"export function pair(a, c) {\n  const f = () => a + c\n  const g = () => c * 10\n  return [f, g]\n}\n",
 	},
+	"strings, construction, iteration and patterns": {
+		"main.js": `const n = Number(process.argv[2])
+function Point(x, y) { this.x = x; this.y = y }
+function sum(first, ...rest) {
+  let total = first
+  for (const value of rest) total += value
+  return total
+}
+function describe({ x, y = 0, ...others }, [head, ...tail] = []) {
+  switch (typeof head) {
+    case "number": return \`\${x},\${y},\${head}\`
+    default: return x ?? others.z ?? tail.length
+  }
+}
+const point = new Point(n, null)
+const values = [1, 2, n]
+console.log(describe(point, values), sum(...values), sum.name, point?.x, point.missing?.y, new Point(...values).y)
+`,
+	},
 	"bitwise operators, exponents and free globals": {
 		"main.js": `const n = Number(process.argv[2])
 function mix(x, y) { return [x | y, x & y, x ^ y, ~x, x << y, x >> y, x >>> y, x ** y] }

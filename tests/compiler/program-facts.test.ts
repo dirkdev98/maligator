@@ -98,14 +98,6 @@ describe("program facts", () => {
 		).toEqual(['b.js:2: `B` reads `A` from "./a.js" before it is initialized']);
 	});
 
-	test("a function that reads a constant the entry body initializes after its first effect is rejected", () => {
-		expect(() =>
-			solve({ "main.js": "function f() { return K }\nconsole.log(f())\nconst K = 1\n" }),
-		).toThrow(
-			"main.js:1:23: unsupported read of `K` in a function: the module body may call it before `K` is initialized",
-		);
-	});
-
 	test("an imported function used as a constant value is rejected at the constant", () => {
 		expect(
 			messages({

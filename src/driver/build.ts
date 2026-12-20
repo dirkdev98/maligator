@@ -35,6 +35,7 @@ import {
 	sameDefinition,
 	sameFact,
 	solveProgram,
+	splitReads,
 } from "../compiler/facts.ts";
 import type { ProgramScope, SolvedConstant } from "../compiler/facts.ts";
 import type { ExportInterface, ImportResolver, ModuleRole } from "../compiler/graph.ts";
@@ -1673,7 +1674,7 @@ class BuildRun {
 
 	#readsFailedConstant(node: Node): boolean {
 		return node.outline!.families.some((summary) =>
-			summary.reads.some((read) => {
+			this.#constantReads(node, summary).some((read) => {
 				const target =
 					read.specifier === null
 						? node.id
@@ -1702,7 +1703,7 @@ class BuildRun {
 			outline.constants.length > 0 ||
 			outline.families.some(
 				(summary) =>
-					summary.reads.length > 0 ||
+					this.#constantReads(node, summary).length > 0 ||
 					summary.consumes.some(
 						(consumed) =>
 							this.#interfaceOf(
@@ -1714,19 +1715,26 @@ class BuildRun {
 		);
 	}
 
+	/** The reads of a family that take a constant's value, not an imported function. */
+	#constantReads(node: Node, summary: FamilySummary): FamilySummary["reads"] {
+		return splitReads(summary, (specifier, name) =>
+			this.#interfaceOf(this.#importTarget(node.id, specifier)!, name),
+		).constants;
+	}
+
 	/**
 	 * Everything outside a family's body that shapes its bytes. Calls need only the
 	 * callee's interface; constant values come from the program's facts.
 	 */
 	#familyInputs(node: Node, summary: FamilySummary): FamilyInputs {
 		const outline = node.outline!;
+		const interfaceOf = (specifier: string, name: string) =>
+			this.#interfaceOf(this.#importTarget(node.id, specifier)!, name);
+		const { functions, constants: reads } = splitReads(summary, interfaceOf);
 		return {
 			...localInputs(outline, summary),
-			calls: summary.consumes.map((consumed) => {
-				const callee = this.#interfaceOf(
-					this.#importTarget(node.id, consumed.specifier)!,
-					consumed.imported,
-				);
+			calls: [...summary.consumes, ...functions].map((consumed) => {
+				const callee = interfaceOf(consumed.specifier, consumed.imported);
 				if (callee.kind !== "function")
 					throw new Error(
 						`${node.id}#${summary.name} calls ${consumed.imported}, not a function`,
@@ -1734,11 +1742,11 @@ class BuildRun {
 				return { ...consumed, symbol: callee.symbol };
 			}),
 			constants:
-				summary.reads.length === 0
+				reads.length === 0
 					? []
 					: constantInputs(
 							node.id,
-							summary,
+							{ ...summary, reads },
 							(binding) => this.#constants!.get(binding)?.fact,
 							this.#resolver,
 						),

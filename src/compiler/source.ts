@@ -16,6 +16,7 @@ import {
 	mayThrow,
 	Op,
 	positionRow,
+	runtime,
 } from "./ir.ts";
 import type {
 	FamilyHeader,
@@ -26,6 +27,7 @@ import type {
 	PositionTable,
 } from "./ir.ts";
 import { optimize } from "./optimize.ts";
+import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { SsaBuilder } from "./ssa.ts";
@@ -178,9 +180,29 @@ export interface AnalyzedModule {
 
 type ModuleBinding =
 	| { readonly kind: "import"; readonly specifier: string; readonly imported: string }
-	| { readonly kind: "function"; readonly family: string }
+	/**
+	 * A function declaration, or a module `const` initialized with a function or
+	 * arrow expression. `early` is false for such a `const` that the entry body may
+	 * call a function before initializing.
+	 */
+	| { readonly kind: "function"; readonly family: string; readonly early: boolean }
 	| { readonly kind: "constant"; readonly early: boolean }
-	| { readonly kind: "module-lexical" };
+	| { readonly kind: "module-lexical" }
+	/**
+	 * A top-level `let` or `const` of the entry that a function or closure mentions,
+	 * unless it is a constant or function every function may read: every family
+	 * reads and assigns it in the module's shared state, at `slot` of `count`, which
+	 * is uninitialized until its declaration runs. `family` is the function family
+	 * a function `const` holds.
+	 */
+	| {
+			readonly kind: "state";
+			readonly module: string;
+			readonly slot: number;
+			readonly count: number;
+			readonly mutable: boolean;
+			readonly family?: string;
+	  };
 
 interface ModuleContext {
 	readonly text: string;
@@ -214,6 +236,19 @@ interface LoweringUnit {
 type Member =
 	| { readonly kind: "named"; readonly object: number; readonly name: number }
 	| { readonly kind: "element"; readonly object: number; readonly key: number };
+
+/** What a destructuring pattern binds from. */
+interface PatternSource {
+	/**
+	 * How V8 names the value in its TypeError for destructuring null or undefined:
+	 * the source text of a declaration's initializer, or undefined for none.
+	 */
+	readonly text: string | undefined;
+	/** A pattern inside another reads its value's properties without that check. */
+	readonly nested: boolean;
+	/** Where an array pattern gets its iterator. */
+	readonly at: number;
+}
 
 /**
  * How control reaches a `finally` block, which it resumes once the block completes
@@ -300,6 +335,26 @@ type ConstantDeclarator = ESTree.VariableDeclarator & {
 	readonly init: ESTree.Expression;
 };
 
+type FunctionDeclarator = ESTree.VariableDeclarator & {
+	readonly id: ESTree.Identifier;
+	readonly init: ESTree.ArrowFunctionExpression | ESTree.FunctionExpression;
+};
+
+/** A module `const` whose initializer is a function or arrow expression. */
+function isFunctionDeclarator(
+	declaration: ESTree.VariableDeclaration,
+	declarator: ESTree.VariableDeclarator,
+): declarator is FunctionDeclarator {
+	const { id, init } = declarator;
+	return (
+		declaration.kind === "const" &&
+		id.type === "Identifier" &&
+		(init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression") &&
+		!init.async &&
+		!init.generator
+	);
+}
+
 export function analyzeModule(
 	id: string,
 	role: ModuleRole,
@@ -341,6 +396,7 @@ export function analyzeModule(
 	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
 	const functions: Array<{ node: ESTree.FunctionDeclaration; exported: boolean }> = [];
+	const functionDeclarators: Array<{ node: FunctionDeclarator; exported: boolean }> = [];
 	const constantDeclarators: Array<{ node: ConstantDeclarator; exported: boolean }> = [];
 	const body: Array<ESTree.Statement> = [];
 
@@ -348,7 +404,11 @@ export function analyzeModule(
 		if (statement.type === "ImportDeclaration") collectImport(statement);
 		const declaration = declarationOf(statement);
 		if (declaration?.type === "FunctionDeclaration" && declaration.id) {
-			scope.set(declaration.id.name, { kind: "function", family: declaration.id.name });
+			scope.set(declaration.id.name, {
+				kind: "function",
+				family: declaration.id.name,
+				early: true,
+			});
 		} else if (declaration?.type === "VariableDeclaration") {
 			for (const declarator of declaration.declarations)
 				for (const name of boundNames(declarator.id))
@@ -379,12 +439,15 @@ export function analyzeModule(
 			}
 		}
 	}
-	const isConstantDeclaration = (statement: ESTree.Node | null) =>
+	const isConstantDeclarator = (declarator: ESTree.VariableDeclarator) =>
+		declarator.id.type === "Identifier" && constantNames.has(declarator.id.name);
+	/** A `const` of constants and functions, which runs no code when evaluated. */
+	const isStaticDeclaration = (statement: ESTree.Node | null) =>
 		statement?.type === "VariableDeclaration" &&
 		statement.kind === "const" &&
 		statement.declarations.every(
 			(declarator) =>
-				declarator.id.type === "Identifier" && constantNames.has(declarator.id.name),
+				isConstantDeclarator(declarator) || isFunctionDeclarator(statement, declarator),
 		);
 	const firstEffect =
 		role === "entry"
@@ -393,7 +456,7 @@ export function analyzeModule(
 					return (
 						statement.type !== "ImportDeclaration" &&
 						declaration?.type !== "FunctionDeclaration" &&
-						!isConstantDeclaration(declaration)
+						!isStaticDeclaration(declaration)
 					);
 				})?.start ?? Number.POSITIVE_INFINITY)
 			: Number.POSITIVE_INFINITY;
@@ -401,6 +464,19 @@ export function analyzeModule(
 		if (constantNames.has(declarator.id.name)) {
 			scope.set(declarator.id.name, {
 				kind: "constant",
+				early: (declarator.start ?? 0) < firstEffect,
+			});
+		}
+	}
+	for (const statement of program.body) {
+		const declaration = declarationOf(statement);
+		if (!isStaticDeclaration(declaration)) continue;
+		for (const declarator of (declaration as ESTree.VariableDeclaration).declarations) {
+			if (!isFunctionDeclarator(declaration as ESTree.VariableDeclaration, declarator))
+				continue;
+			scope.set(declarator.id.name, {
+				kind: "function",
+				family: declarator.id.name,
 				early: (declarator.start ?? 0) < firstEffect,
 			});
 		}
@@ -447,13 +523,18 @@ export function analyzeModule(
 		}
 	}
 	if (diagnostics.length > 0) throw new CompileError(diagnostics);
+	if (role === "entry") shareModuleState();
 
 	const exports: Array<{ name: string; interface: ExportInterface }> = [];
-	for (const { node, exported } of functions) {
-		if (!exported) continue;
+	for (const name of [
+		...functions.filter(({ exported }) => exported).map(({ node }) => node.id!.name),
+		...functionDeclarators
+			.filter(({ exported }) => exported)
+			.map(({ node }) => node.id.name),
+	]) {
 		exports.push({
-			name: node.id!.name,
-			interface: { kind: "function", symbol: familySymbol(id, role, node.id!.name) },
+			name,
+			interface: { kind: "function", symbol: familySymbol(id, role, name) },
 		});
 	}
 	const constants: Array<ModuleConstant> = constantDeclarators.map(
@@ -499,6 +580,8 @@ export function analyzeModule(
 						params: 0,
 						functionName: "",
 						functionLength: 0,
+						constructible: false,
+						entry: body[0]?.start ?? 0,
 					},
 					null,
 				).lowerModuleBody(body),
@@ -517,9 +600,37 @@ export function analyzeModule(
 						params: node.params.length,
 						functionName: name,
 						functionLength: expectedArgumentCount(node.params),
+						constructible: true,
+						entry: entryPosition(text, node),
 					},
 					null,
+					true,
 				).lowerFunction(node, exported),
+			),
+		);
+	}
+	for (const { node, exported } of functionDeclarators) {
+		const name = node.id.name;
+		const { init } = node;
+		// A function expression has a receiver and constructs; an arrow's `this` is the
+		// module's, which is undefined.
+		const ordinary = init.type === "FunctionExpression";
+		units.push(
+			loweringUnit(name, "function", exported, [node], (context) =>
+				new FamilyLowering(
+					context,
+					{
+						name,
+						kind: "function",
+						params: init.params.length,
+						functionName: name,
+						functionLength: expectedArgumentCount(init.params),
+						constructible: ordinary,
+						entry: entryPosition(text, init),
+					},
+					null,
+					ordinary,
+				).lowerFunction(init, exported),
 			),
 		);
 	}
@@ -647,6 +758,7 @@ export function analyzeModule(
 	 */
 	function positionTable(ir: FamilyIr, unit: LoweringUnit): PositionTable {
 		const offsets = new Set<number>();
+		if (ir.entry >= unit.start && ir.entry < unit.end) offsets.add(ir.entry);
 		for (let index = 0; index < ir.length; index++) {
 			const offset = ir.position[index]!;
 			if (mayThrow(ir.op[index]!) && offset >= unit.start && offset < unit.end)
@@ -791,6 +903,48 @@ export function analyzeModule(
 		}
 	}
 
+	/**
+	 * Moves the entry's top-level `let` and `const` bindings that a function or
+	 * closure mentions to the module's shared state, so every family sees one
+	 * binding, assignments and its temporal dead zone included. Mentioning a name
+	 * is enough, which may share a binding that only a shadowing name matches.
+	 */
+	function shareModuleState(): void {
+		const mentioned = new Set<string>();
+		for (const { node } of functions) collectNames(node, mentioned);
+		for (const { node } of functionDeclarators) collectNames(node.init, mentioned);
+		closureNames(body, mentioned);
+		const shared: Array<{ name: string; mutable: boolean; family?: string }> = [];
+		for (const statement of body) {
+			if (statement.type !== "VariableDeclaration") continue;
+			for (const declarator of statement.declarations) {
+				for (const name of boundNames(declarator.id)) {
+					const binding = scope.get(name);
+					const late =
+						binding?.kind === "module-lexical" ||
+						((binding?.kind === "constant" || binding?.kind === "function") &&
+							!binding.early);
+					if (!late || !mentioned.has(name)) continue;
+					shared.push({
+						name,
+						mutable: statement.kind !== "const",
+						family: binding.kind === "function" ? binding.family : undefined,
+					});
+				}
+			}
+		}
+		shared.forEach(({ name, mutable, family }, slot) =>
+			scope.set(name, {
+				kind: "state",
+				module: id,
+				slot,
+				count: shared.length,
+				mutable,
+				...(family === undefined ? {} : { family }),
+			}),
+		);
+	}
+
 	function collectFunction(node: ESTree.FunctionDeclaration, exported: boolean): void {
 		if (node.async || node.generator) {
 			reject(node, `unsupported ${node.async ? "async" : "generator"} function`);
@@ -803,17 +957,21 @@ export function analyzeModule(
 		declaration: ESTree.VariableDeclaration,
 		exported: boolean,
 	): void {
-		if (isConstantDeclaration(declaration)) {
-			for (const declarator of declaration.declarations)
-				constantDeclarators.push({ node: declarator as ConstantDeclarator, exported });
-			// The entry body still evaluates its constants, so its own reads stay local.
+		if (isStaticDeclaration(declaration)) {
+			for (const declarator of declaration.declarations) {
+				if (isFunctionDeclarator(declaration, declarator))
+					functionDeclarators.push({ node: declarator, exported });
+				else
+					constantDeclarators.push({ node: declarator as ConstantDeclarator, exported });
+			}
+			// The entry body still evaluates them, so its own reads stay local.
 			if (role === "entry") body.push(declaration);
 			return;
 		}
 		if (exported || role === "dependency") {
 			reject(
 				declaration,
-				`unsupported ${exported ? "exported " : ""}module-level \`${declaration.kind}\`: only \`const\` bindings with constant initializers`,
+				`unsupported ${exported ? "exported " : ""}module-level \`${declaration.kind}\`: only \`const\` bindings with constant or function initializers`,
 			);
 			return;
 		}
@@ -830,9 +988,22 @@ export function analyzeModule(
 	): ConstantExpression | undefined {
 		switch (node.type) {
 			case "Literal":
-				if (typeof node.value === "number" || typeof node.value === "boolean")
-					return { kind: "literal", value: encodeConstant(node.value) };
+				if (
+					typeof node.value === "number" ||
+					typeof node.value === "boolean" ||
+					isNullLiteral(node) ||
+					(typeof node.value === "string" && node.value.isWellFormed())
+				)
+					return { kind: "literal", value: encodeConstant(node.value as ConstantValue) };
 				return undefined;
+			case "TemplateLiteral": {
+				const text = node.quasis[0]?.value.cooked;
+				return node.expressions.length === 0 &&
+					typeof text === "string" &&
+					text.isWellFormed()
+					? { kind: "literal", value: encodeConstant(text) }
+					: undefined;
+			}
 			case "Identifier": {
 				const binding = scope.get(node.name);
 				if (binding?.kind === "import")
@@ -937,7 +1108,7 @@ export function analyzeModule(
  */
 function codeInputs(ir: FamilyIr, table: PositionTable): Uint8Array {
 	const canonical = canonicalBytes(ir);
-	const reported: Array<number> = [];
+	const reported: Array<number> = [positionRow(table, ir.entry)];
 	for (let index = 0; index < ir.length; index++)
 		if (mayThrow(ir.op[index]!)) reported.push(positionRow(table, ir.position[index]!));
 	const words = Int32Array.from([table.rows.length, ...table.rows, ...reported]);
@@ -1136,10 +1307,13 @@ class FamilyLowering {
 	readonly #context: ModuleContext;
 	readonly #outer: FamilyLowering | undefined;
 	readonly #scopes: Array<Map<string, Binding>> = [];
+	/**
+	 * The statements `break` and `continue` may leave, innermost last: loops, and
+	 * `switch` statements, which only `break` targets.
+	 */
 	readonly #loops: Array<{
-		readonly breakTarget: number;
-		readonly continueTarget: number;
-		readonly depth: number;
+		readonly break: JumpTarget;
+		readonly continue: JumpTarget | undefined;
 	}> = [];
 	/** The `try` statements protecting the code being lowered, innermost last. */
 	readonly #protections: Array<Protection> = [];
@@ -1147,12 +1321,16 @@ class FamilyLowering {
 	/** Declarations per source name; a shadowing declaration gets a numbered key. */
 	readonly #declarations = new Map<string, number>();
 	/**
-	 * Whether `this` is the call's receiver: true in methods, getters and setters.
-	 * Elsewhere `this` is undefined: the module body's, a strict function's called
-	 * without a receiver, which is the only way the subset calls a declaration, and
-	 * an arrow's, which is lexical and owned by one of those.
+	 * Whether `this` is the call's receiver: true in function declarations, methods,
+	 * getters and setters. A direct call passes undefined, as a strict call without
+	 * a receiver does. An arrow's `this` is its owner's, and the module body's is
+	 * undefined.
 	 */
 	readonly #receiver: boolean;
+	/** The receiver as a binding the family's arrows capture, declared on first use. */
+	#receiverBinding: Binding | undefined;
+	/** Inside an optional chain: the block a nullish optional link continues at. */
+	#chainExit: number | undefined;
 	#arrows = 0;
 	/** The family's capture vector, created at entry once something needs it. */
 	#vector: number | undefined;
@@ -1189,15 +1367,13 @@ class FamilyLowering {
 		this.#finish(false);
 	}
 
-	lowerFunction(node: ESTree.FunctionDeclaration, exported: boolean): void {
-		this.#scopes.push(new Map());
-		this.#parameters(node.params);
-		this.#scopes.push(new Map());
-		this.#statements(node.body?.body ?? []);
-		this.#finish(exported);
-	}
-
-	#lowerClosure(node: ESTree.ArrowFunctionExpression | ESTree.FunctionExpression): void {
+	lowerFunction(
+		node:
+			| ESTree.FunctionDeclaration
+			| ESTree.FunctionExpression
+			| ESTree.ArrowFunctionExpression,
+		exported: boolean,
+	): void {
 		this.#scopes.push(new Map());
 		this.#parameters(node.params);
 		if (node.body?.type === "BlockStatement") {
@@ -1207,7 +1383,7 @@ class FamilyLowering {
 			const value = this.#expression(node.body);
 			this.builder.emit(Op.Return, node.body.start ?? 0, value);
 		}
-		this.#finish(false);
+		this.#finish(exported);
 	}
 
 	#reject(node: ESTree._Node, message: string): number {
@@ -1233,27 +1409,32 @@ class FamilyLowering {
 	 */
 	#parameters(params: ReadonlyArray<ESTree.Parameter>): void {
 		const formals = params.map((param, index) => {
-			const target = param.type === "AssignmentPattern" ? param.left : param;
-			if (target.type !== "Identifier") {
-				this.#reject(target, `unsupported parameter form ${target.type}`);
-				return undefined;
-			}
 			const position = param.start ?? 0;
+			const rest = param.type === "RestElement";
+			const target =
+				param.type === "AssignmentPattern"
+					? param.left
+					: param.type === "RestElement"
+						? param.argument
+						: param;
+			for (const name of boundNames(target)) this.#declare(name, "param");
 			return {
-				binding: this.#declare(target.name, "param"),
-				argument: this.builder.emit(Op.Param, position, index),
+				target,
+				argument: this.builder.emit(rest ? Op.Rest : Op.Param, position, index),
 				initializer: param.type === "AssignmentPattern" ? param.right : undefined,
 				position,
 			};
 		});
-		for (const formal of formals) {
-			if (formal === undefined) continue;
-			const { binding, argument, initializer, position } = formal;
+		for (const { target, argument, initializer, position } of formals) {
 			const value = initializer
-				? this.#withDefault(argument, initializer, binding.name, position)
+				? this.#withDefault(
+						argument,
+						initializer,
+						target.type === "Identifier" ? target.name : "",
+						position,
+					)
 				: argument;
-			binding.initialized = true;
-			this.#assign(binding, value);
+			this.#bind(target, value, { text: undefined, nested: false, at: position });
 		}
 	}
 
@@ -1334,12 +1515,16 @@ class FamilyLowering {
 	}
 
 	#statements(statements: ReadonlyArray<ESTree.Statement>): void {
-		// Lexical declarations are in scope, but uninitialized, from the start of their block.
+		// Lexical declarations are in scope, but uninitialized, from the start of their
+		// block; the module's shared bindings live in its state instead.
+		const topLevel = this.kind === "module" && this.#scopes.length === 1;
 		for (const statement of statements) {
 			if (statement.type !== "VariableDeclaration") continue;
 			if (statement.kind !== "const" && statement.kind !== "let") continue;
 			for (const declarator of statement.declarations)
-				for (const name of boundNames(declarator.id)) this.#declare(name, statement.kind);
+				for (const name of boundNames(declarator.id))
+					if (!topLevel || this.#context.scope.get(name)?.kind !== "state")
+						this.#declare(name, statement.kind);
 		}
 		for (const statement of statements) this.#statement(statement);
 	}
@@ -1499,29 +1684,174 @@ class FamilyLowering {
 					this.#reject(statement, `unsupported labeled ${statement.type}`);
 					return;
 				}
-				const loop = this.#loops[this.#loops.length - 1];
-				if (!loop) {
+				const loop = this.#loops.at(-1);
+				const target = statement.type === "BreakStatement" ? loop?.break : loop?.continue;
+				if (!target) {
 					this.#reject(statement, `unsupported ${statement.type} outside a loop`);
 					return;
 				}
-				this.#jumpTo(
-					{
-						block:
-							statement.type === "BreakStatement"
-								? loop.breakTarget
-								: loop.continueTarget,
-						depth: loop.depth,
-					},
-					position,
-				);
+				this.#jumpTo(target, position);
 				return;
 			}
+			case "SwitchStatement":
+				this.#switch(statement);
+				return;
+			case "ForOfStatement":
+				this.#forOf(statement);
+				return;
 			case "FunctionDeclaration":
 				this.#reject(statement, "unsupported nested function declaration");
 				return;
 			default:
 				this.#reject(statement, `unsupported statement ${statement.type}`);
 		}
+	}
+
+	/**
+	 * `switch` compares with strict equality in case order, skipping `default`
+	 * wherever it stands, and falls through from case to case. Its cases share one
+	 * block scope, where a lexical declaration would be initialized only on the
+	 * paths through its own case, so declarations there are rejected.
+	 */
+	#switch(node: ESTree.SwitchStatement): void {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		for (const switchCase of node.cases)
+			for (const statement of switchCase.consequent)
+				if (
+					statement.type === "VariableDeclaration" ||
+					statement.type === "ClassDeclaration"
+				) {
+					this.#reject(statement, "unsupported declaration directly in a switch case");
+					return;
+				}
+		const discriminant = this.#expression(node.discriminant);
+		const exit = builder.newBlock();
+		const bodies = node.cases.map(() => builder.newBlock());
+		node.cases.forEach((switchCase, index) => {
+			if (switchCase.test === null) return;
+			const at = switchCase.test.start ?? position;
+			const matches = builder.emit(
+				Op.StrictEq,
+				at,
+				discriminant,
+				this.#expression(switchCase.test),
+			);
+			const next = builder.newBlock();
+			builder.branch(matches, bodies[index]!, next, at);
+			builder.seal(next);
+			builder.switchTo(next);
+		});
+		const fallback = node.cases.findIndex((switchCase) => switchCase.test === null);
+		builder.jump(fallback < 0 ? exit : bodies[fallback]!, position);
+		this.#loops.push({
+			break: { block: exit, depth: this.#protections.length },
+			continue: this.#loops.at(-1)?.continue,
+		});
+		this.#scopes.push(new Map());
+		node.cases.forEach((switchCase, index) => {
+			builder.seal(bodies[index]!);
+			builder.switchTo(bodies[index]!);
+			for (const statement of switchCase.consequent) this.#statement(statement);
+			builder.jump(bodies[index + 1] ?? exit, position);
+		});
+		this.#scopes.pop();
+		this.#loops.pop();
+		builder.seal(exit);
+		builder.switchTo(exit);
+	}
+
+	/**
+	 * `for (... of iterable)` through the iterator protocol; the runtime steps a
+	 * builtin array iterator without calling `next` while nothing could observe it.
+	 * Leaving the body by `break`, `return` or a throw closes the iterator; a throw
+	 * from the protocol itself does not.
+	 */
+	#forOf(node: ESTree.ForOfStatement): void {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		if (node.await) {
+			this.#reject(node, "unsupported `for await`");
+			return;
+		}
+		const { left } = node;
+		let target: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression;
+		let kind: "const" | "let" | undefined;
+		if (left.type === "VariableDeclaration") {
+			if (left.kind !== "const" && left.kind !== "let") {
+				this.#reject(left, `unsupported \`${left.kind}\` declaration`);
+				return;
+			}
+			kind = left.kind;
+			target = left.declarations[0]!.id;
+		} else if (left.type === "Identifier") target = left;
+		else {
+			this.#reject(left, `unsupported for-of target ${left.type}`);
+			return;
+		}
+		// The iterable is evaluated with the loop's bindings in scope, uninitialized.
+		this.#scopes.push(new Map());
+		if (kind) for (const name of boundNames(target)) this.#declare(name, kind);
+		const iterable = this.#expression(node.right);
+		this.#scopes.pop();
+		const at = node.right.start ?? position;
+		const record = builder.emit(
+			Op.Runtime,
+			at,
+			runtime("getIterator"),
+			builder.operandList([iterable]),
+			1,
+		);
+		const header = builder.newBlock();
+		const body = builder.newBlock();
+		const closing = builder.newBlock();
+		const exit = builder.newBlock();
+		builder.jump(header, position);
+		builder.switchTo(header);
+		const next = builder.emit(
+			Op.Runtime,
+			at,
+			runtime("iteratorStep"),
+			builder.operandList([record]),
+			1,
+		);
+		builder.branch(builder.emit(Op.IsEmpty, at, next), exit, body, position);
+		builder.seal(body);
+		builder.switchTo(body);
+		const cleanup = this.#enterIteration();
+		this.#scopes.push(new Map());
+		if (kind) {
+			for (const name of boundNames(target)) this.#declare(name, kind);
+			this.#bind(target, next, {
+				text: ".for",
+				nested: false,
+				at: left.start ?? position,
+			});
+		} else {
+			const binding = this.#assignable(target as ESTree.Identifier);
+			if (binding) this.#assign(binding, next);
+		}
+		this.#loopBody(node.body, closing, header);
+		this.#scopes.pop();
+		builder.jump(header, position);
+		this.#leaveIteration();
+		this.#land(cleanup, position);
+		builder.seal(header);
+		this.#closeOnExit(cleanup, record, position);
+		builder.seal(closing);
+		if (builder.entered(closing)) {
+			builder.switchTo(closing);
+			builder.emit(
+				Op.Runtime,
+				position,
+				runtime("iteratorClose"),
+				builder.operandList([record]),
+				1,
+			);
+			builder.jump(exit, position);
+		}
+		builder.seal(exit);
+		builder.switchTo(exit);
 	}
 
 	/** The body of `if` or a loop: a statement in its own block scope. */
@@ -1537,7 +1867,11 @@ class FamilyLowering {
 		breakTarget: number,
 		continueTarget: number,
 	): void {
-		this.#loops.push({ breakTarget, continueTarget, depth: this.#protections.length });
+		const depth = this.#protections.length;
+		this.#loops.push({
+			break: { block: breakTarget, depth },
+			continue: { block: continueTarget, depth },
+		});
 		this.#nested(statement);
 		this.#loops.pop();
 	}
@@ -1659,8 +1993,15 @@ class FamilyLowering {
 		builder.jump(protection.entry, position);
 	}
 
-	/** After a finally block that completed normally: resumes what entered it. */
-	#dispatch(cleanup: FinallyProtection, after: number, position: number): void {
+	/**
+	 * After a finally block that completed normally: resumes what entered it, or
+	 * continues at `after` for a normal completion.
+	 */
+	#dispatch(
+		cleanup: FinallyProtection,
+		after: number | undefined,
+		position: number,
+	): void {
 		const builder = this.builder;
 		if (builder.terminated) return;
 		const codes = [...cleanup.codes].sort((left, right) => left - right);
@@ -1687,7 +2028,10 @@ class FamilyLowering {
 			builder.seal(rest);
 			builder.switchTo(rest);
 		});
-		if (normal) builder.jump(after, position);
+		if (!normal) return;
+		if (after === undefined)
+			throw new Error(`${this.name}: a normal completion entered an iterator cleanup`);
+		builder.jump(after, position);
 	}
 
 	#resume(cleanup: FinallyProtection, code: number, position: number): void {
@@ -1739,22 +2083,418 @@ class FamilyLowering {
 		for (const declarator of statement.declarations) {
 			const { id: target, init } = declarator;
 			if (target.type === "Identifier") {
-				const value = init
-					? this.#expression(init, target.name)
-					: this.builder.emit(Op.Undefined, declarator.start ?? 0);
+				const module =
+					this.kind === "module" ? this.#context.scope.get(target.name) : undefined;
+				const family =
+					module?.kind === "function" || module?.kind === "state"
+						? module.family
+						: undefined;
+				const value =
+					family !== undefined && isFunctionDeclarator(statement, declarator)
+						? this.builder.emit(
+								Op.FunctionValue,
+								declarator.start ?? 0,
+								this.builder.callee({ kind: "local", family }),
+							)
+						: init
+							? this.#expression(init, target.name)
+							: this.builder.emit(Op.Undefined, declarator.start ?? 0);
 				this.#initialize(target.name, value);
-			} else if (target.type === "ArrayPattern" && init) {
+			} else if (init) {
 				const value = this.#expression(init);
 				// V8 iterates at the token after `=`, a parenthesis included.
 				const equals = tokenAt(this.#context.text, target.end ?? 0, "=", false);
-				this.#destructure(
-					target,
-					value,
-					tokenAt(this.#context.text, equals + 1, "", false),
-				);
+				this.#bind(target, value, {
+					text: renderedValue(init),
+					nested: false,
+					at: tokenAt(this.#context.text, equals + 1, "", false),
+				});
 			} else {
-				this.#reject(target, `unsupported binding pattern ${target.type}`);
+				this.#reject(
+					target,
+					`unsupported binding pattern ${target.type} without an initializer`,
+				);
 			}
+		}
+	}
+
+	/** Initializes the declared names of `target`, a name or a pattern, from `value`. */
+	#bind(
+		target: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression,
+		value: number,
+		source: PatternSource,
+	): void {
+		switch (target.type) {
+			case "Identifier":
+				this.#initialize(target.name, value);
+				return;
+			case "ObjectPattern":
+				this.#objectPattern(target, value, source);
+				return;
+			case "ArrayPattern":
+				if (this.#simpleArrayPattern(target)) this.#destructure(target, value, source.at);
+				else this.#arrayPattern(target, value, source.at);
+				return;
+			default:
+				this.#reject(target, `unsupported binding pattern ${target.type}`);
+		}
+	}
+
+	/** A default, if any, then the binding of one pattern element. */
+	#bindElement(
+		element: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression,
+		value: number,
+	): void {
+		const position = element.start ?? 0;
+		const target = element.type === "AssignmentPattern" ? element.left : element;
+		const initializer = element.type === "AssignmentPattern" ? element.right : undefined;
+		const bound = initializer
+			? this.#withDefault(
+					value,
+					initializer,
+					target.type === "Identifier" ? target.name : "",
+					position,
+				)
+			: value;
+		this.#bind(target, bound, { text: undefined, nested: true, at: position });
+	}
+
+	/**
+	 * An object pattern reads each property in order, with GetV, and a rest
+	 * property copies the own enumerable properties it did not name. The pattern
+	 * a declaration or parameter binds first requires an object-coercible value,
+	 * failing with V8's message for it; a nested pattern's property reads fail
+	 * instead, as V8 lowers them.
+	 */
+	#objectPattern(
+		pattern: ESTree.ObjectPattern,
+		value: number,
+		source: PatternSource,
+	): void {
+		const builder = this.builder;
+		const [first] = pattern.properties;
+		if (!source.nested || first === undefined) {
+			const name =
+				first?.type === "Property" && !first.computed
+					? this.#staticKey(first.key)
+					: undefined;
+			const position =
+				first === undefined
+					? (pattern.start ?? 0)
+					: ((first.type === "Property" ? first.key : first).start ?? 0);
+			const text = (string: string | undefined) =>
+				string === undefined
+					? builder.emit(Op.Undefined, position)
+					: this.#string(pattern, string);
+			builder.emit(
+				Op.Runtime,
+				position,
+				runtime("requireDestructurable"),
+				builder.operandList([value, text(name?.text), text(source.text)]),
+				3,
+			);
+		}
+		const excluded: Array<number> = [];
+		for (const property of pattern.properties) {
+			if (property.type === "RestElement") {
+				const rest = builder.emit(
+					Op.Runtime,
+					property.start ?? 0,
+					runtime("objectRest"),
+					builder.operandList([value, ...excluded]),
+					excluded.length + 1,
+				);
+				this.#bind(property.argument, rest, {
+					text: undefined,
+					nested: true,
+					at: property.start ?? 0,
+				});
+				continue;
+			}
+			const position = property.key.start ?? 0;
+			let member: Member;
+			if (property.computed) {
+				const key = builder.emit(
+					Op.PropertyKey,
+					position,
+					value,
+					this.#expression(property.key),
+				);
+				member = { kind: "element", object: value, key };
+				excluded.push(key);
+			} else {
+				const key = this.#staticKey(property.key);
+				if (key === undefined) return;
+				if (key.index) {
+					const index = builder.number(Number(key.text), position);
+					member = { kind: "element", object: value, key: index };
+					excluded.push(this.#string(property.key, key.text));
+				} else {
+					member = { kind: "named", object: value, name: builder.propertyName(key.text) };
+					excluded.push(this.#string(property.key, key.text));
+				}
+			}
+			this.#bindElement(property.value, this.#get(member, position));
+		}
+	}
+
+	/**
+	 * A pattern key that is not computed: its property name, and whether the name is
+	 * an array index, which the runtime keys as an element.
+	 */
+	#staticKey(
+		key: ESTree.Expression | ESTree.PrivateIdentifier,
+	): { text: string; index: boolean } | undefined {
+		let text: string;
+		if (key.type === "Identifier") text = key.name;
+		else if (key.type === "Literal" && typeof key.value === "string") text = key.value;
+		else if (key.type === "Literal" && typeof key.value === "number")
+			text = String(key.value);
+		else {
+			this.#reject(key, `unsupported property key ${key.type}`);
+			return undefined;
+		}
+		if (!text.isWellFormed()) {
+			this.#reject(key, "unsupported property key with a lone surrogate");
+			return undefined;
+		}
+		const number = Number(text);
+		return {
+			text,
+			index:
+				String(number) === text &&
+				Number.isInteger(number) &&
+				number >= 0 &&
+				number < 2 ** 32 - 1,
+		};
+	}
+
+	/** Whether `Destructure`, which steps the iterator before any default runs, binds it. */
+	#simpleArrayPattern(pattern: ESTree.ArrayPattern): boolean {
+		return pattern.elements.every((element) => {
+			if (element === null || element.type === "Identifier") return true;
+			return (
+				element.type === "AssignmentPattern" &&
+				element.left.type === "Identifier" &&
+				element.right !== undefined &&
+				this.#iterationBlind(element.right)
+			);
+		});
+	}
+
+	/**
+	 * An array pattern through the iterator protocol, as the specification orders
+	 * it: each element steps the iterator, then runs its default and binds. When a
+	 * default or a nested pattern throws, the iterator is closed unless it is done;
+	 * when stepping throws, it is not.
+	 */
+	#arrayPattern(pattern: ESTree.ArrayPattern, value: number, at: number): void {
+		const builder = this.builder;
+		const position = pattern.start ?? 0;
+		const record = builder.emit(
+			Op.Runtime,
+			at,
+			runtime("getIterator"),
+			builder.operandList([value]),
+			1,
+		);
+		const done = builder.newVariable();
+		builder.write(done, builder.emit(Op.Boolean, position, 0));
+		const cleanup = this.#enterIteration();
+		const step = (where: number): number => {
+			const result = builder.newVariable();
+			builder.write(result, builder.emit(Op.Undefined, where));
+			const live = builder.newBlock();
+			const after = builder.newBlock();
+			builder.branch(builder.read(done, where), after, live, where);
+			builder.seal(live);
+			builder.switchTo(live);
+			const next = this.#unprotected(() =>
+				builder.emit(
+					Op.Runtime,
+					where,
+					runtime("iteratorStep"),
+					builder.operandList([record]),
+					1,
+				),
+			);
+			const finished = builder.newBlock();
+			const yielded = builder.newBlock();
+			builder.branch(builder.emit(Op.IsEmpty, where, next), finished, yielded, where);
+			builder.seal(finished);
+			builder.switchTo(finished);
+			builder.write(done, builder.emit(Op.Boolean, where, 1));
+			builder.jump(after, where);
+			builder.seal(yielded);
+			builder.switchTo(yielded);
+			builder.write(result, next);
+			builder.jump(after, where);
+			builder.seal(after);
+			builder.switchTo(after);
+			return builder.read(result, where);
+		};
+		for (const element of pattern.elements) {
+			if (element === null) {
+				step(position);
+				continue;
+			}
+			const where = element.start ?? position;
+			if (element.type !== "RestElement") {
+				this.#bindElement(element, step(where));
+				continue;
+			}
+			const rest = builder.emit(Op.Array, where, 0, builder.operandList([]), 0);
+			const header = builder.newBlock();
+			const body = builder.newBlock();
+			const exit = builder.newBlock();
+			builder.jump(header, where);
+			builder.switchTo(header);
+			builder.branch(builder.read(done, where), exit, body, where);
+			builder.seal(body);
+			builder.switchTo(body);
+			const next = step(where);
+			const append = builder.newBlock();
+			builder.branch(builder.read(done, where), exit, append, where);
+			builder.seal(append);
+			builder.switchTo(append);
+			builder.emit(
+				Op.Runtime,
+				where,
+				runtime("arrayAppend"),
+				builder.operandList([rest, next]),
+				2,
+			);
+			builder.jump(header, where);
+			builder.seal(header);
+			builder.seal(exit);
+			builder.switchTo(exit);
+			this.#bind(element.argument, rest, { text: undefined, nested: true, at: where });
+		}
+		this.#leaveIteration();
+		const open = builder.newBlock();
+		const after = builder.newBlock();
+		builder.branch(builder.read(done, position), after, open, position);
+		builder.seal(open);
+		builder.switchTo(open);
+		builder.emit(
+			Op.Runtime,
+			position,
+			runtime("iteratorClose"),
+			builder.operandList([record]),
+			1,
+		);
+		builder.jump(after, position);
+		this.#land(cleanup, position);
+		this.#closeOnExit(cleanup, record, position, done);
+		builder.seal(after);
+		builder.switchTo(after);
+	}
+
+	/**
+	 * Starts code that closes an iterator when it completes abruptly: a protection
+	 * that `return`, `throw` and jumps out of it pass through, like a finally block.
+	 */
+	#enterIteration(): FinallyProtection {
+		const builder = this.builder;
+		const cleanup: FinallyProtection = {
+			kind: "finally",
+			landing: builder.newBlock(),
+			entry: builder.newBlock(),
+			completion: builder.newVariable(),
+			value: builder.newVariable(),
+			codes: new Set(),
+			targets: [],
+		};
+		this.#protections.push(cleanup);
+		// The entry block takes operations placed at the function's start, so protected
+		// code starts a block of its own.
+		const body = builder.newBlock();
+		builder.jump(body, 0);
+		builder.seal(body);
+		builder.switchTo(body);
+		builder.protect(cleanup.landing);
+		return cleanup;
+	}
+
+	/** Ends the protected code; the normal completion continues outside it. */
+	#leaveIteration(): void {
+		this.#protections.pop();
+		this.builder.protect(this.#protections.at(-1)?.landing);
+	}
+
+	/** Runs `emit` under the handler outside the innermost protection. */
+	#unprotected<T>(emit: () => T): T {
+		const builder = this.builder;
+		builder.protect(this.#protections.at(-2)?.landing);
+		const result = emit();
+		builder.protect(this.#protections.at(-1)?.landing);
+		return result;
+	}
+
+	/**
+	 * Lowers what an abrupt completion out of an iteration does: a throw closes the
+	 * iterator quietly and rethrows, a return or a jump closes it and resumes, each
+	 * unless `done` says the iterator finished. No completion continues after it.
+	 */
+	#closeOnExit(
+		cleanup: FinallyProtection,
+		record: number,
+		position: number,
+		done?: number,
+	): void {
+		const builder = this.builder;
+		builder.seal(cleanup.entry);
+		if (!builder.entered(cleanup.entry)) return;
+		builder.switchTo(cleanup.entry);
+		const completion = builder.read(cleanup.completion, position);
+		const thrown = cleanup.codes.delete(Completion.throw);
+		const close = (name: "iteratorClose" | "iteratorCloseQuietly") => {
+			const emitClose = () =>
+				builder.emit(
+					Op.Runtime,
+					position,
+					runtime(name),
+					builder.operandList([record]),
+					1,
+				);
+			if (done === undefined) {
+				emitClose();
+				return;
+			}
+			const open = builder.newBlock();
+			const after = builder.newBlock();
+			builder.branch(builder.read(done, position), after, open, position);
+			builder.seal(open);
+			builder.switchTo(open);
+			emitClose();
+			builder.jump(after, position);
+			builder.seal(after);
+			builder.switchTo(after);
+		};
+		if (thrown) {
+			const rest = cleanup.codes.size > 0 ? builder.newBlock() : undefined;
+			if (rest !== undefined) {
+				const quiet = builder.newBlock();
+				const isThrow = builder.emit(
+					Op.StrictEq,
+					position,
+					completion,
+					builder.number(Completion.throw, position),
+				);
+				builder.branch(isThrow, quiet, rest, position);
+				builder.seal(quiet);
+				builder.switchTo(quiet);
+			}
+			close("iteratorCloseQuietly");
+			this.#throw(builder.read(cleanup.value, position), position);
+			if (rest !== undefined) {
+				builder.seal(rest);
+				builder.switchTo(rest);
+			}
+		}
+		if (cleanup.codes.size > 0) {
+			close("iteratorClose");
+			this.#dispatch(cleanup, undefined, position);
 		}
 	}
 
@@ -1803,8 +2543,8 @@ class FamilyLowering {
 	 * Whether a destructuring default may run after the whole iteration. `Destructure`
 	 * steps and closes the iterator before any default runs, where the specification
 	 * runs each default between steps. That is unobservable when the default runs no
-	 * code and reads nothing the iterator's code can change: the subset never lets
-	 * other code assign a local, captured or module binding.
+	 * code and reads nothing the iterator's code can change: other code never assigns
+	 * a local or captured binding, nor a module binding outside the shared state.
 	 */
 	#iterationBlind(node: ESTree.Expression): boolean {
 		switch (node.type) {
@@ -1813,13 +2553,15 @@ class FamilyLowering {
 				return true;
 			case "UnaryExpression":
 				return node.argument.type === "Literal";
-			case "Identifier":
+			case "Identifier": {
+				const binding = this.#context.scope.get(node.name);
 				return (
 					node.name === "undefined" ||
 					this.#lookup(node.name) !== undefined ||
 					this.#outerBinding(node.name) !== undefined ||
-					this.#context.scope.has(node.name)
+					(binding !== undefined && binding.kind !== "state")
 				);
+			}
 			default:
 				return false;
 		}
@@ -1827,6 +2569,11 @@ class FamilyLowering {
 
 	#initialize(name: string, value: number): void {
 		const binding = this.#lookup(name);
+		const shared = this.#context.scope.get(name);
+		if (!binding && shared?.kind === "state") {
+			this.#stateOperation("moduleInitialize", shared, 0, [value]);
+			return;
+		}
 		if (!binding) throw new Error(`${this.name}: \`${name}\` was not declared`);
 		binding.initialized = true;
 		this.#assign(binding, value);
@@ -1890,7 +2637,11 @@ class FamilyLowering {
 				if (typeof node.value === "number") return builder.number(node.value, position);
 				if (typeof node.value === "boolean")
 					return builder.emit(Op.Boolean, position, node.value ? 1 : 0);
+				if (typeof node.value === "string") return this.#string(node, node.value);
+				if (isNullLiteral(node)) return builder.emit(Op.Null, position);
 				return this.#reject(node, `unsupported ${literalKind(node)} literal`);
+			case "TemplateLiteral":
+				return this.#template(node);
 			case "Identifier":
 				return this.#identifier(node);
 			case "UnaryExpression": {
@@ -1915,15 +2666,20 @@ class FamilyLowering {
 				return builder.emit(op, this.#token(node.left.end, node.operator), left, right);
 			}
 			case "LogicalExpression": {
-				if (node.operator === "??")
-					return this.#reject(node, "unsupported operator `??`");
 				const result = builder.newVariable();
 				const left = this.#expression(node.left);
 				builder.write(result, left);
 				const right = builder.newBlock();
 				const join = builder.newBlock();
 				if (node.operator === "&&") builder.branch(left, right, join, position);
-				else builder.branch(left, join, right, position);
+				else if (node.operator === "||") builder.branch(left, join, right, position);
+				else
+					builder.branch(
+						builder.emit(Op.IsNullish, position, left),
+						right,
+						join,
+						position,
+					);
 				builder.seal(right);
 				builder.switchTo(right);
 				builder.write(result, this.#expression(node.right));
@@ -1957,6 +2713,10 @@ class FamilyLowering {
 				return this.#update(node);
 			case "CallExpression":
 				return this.#call(node);
+			case "NewExpression":
+				return this.#new(node);
+			case "ChainExpression":
+				return this.#chain(node);
 			case "MemberExpression": {
 				const index = this.#processArgvIndex(node);
 				if (index !== undefined) return builder.emit(Op.ProcessArgv, position, index);
@@ -1968,23 +2728,13 @@ class FamilyLowering {
 			case "ObjectExpression":
 				return this.#object(node);
 			case "ThisExpression":
-				return builder.emit(this.#receiver ? Op.This : Op.Undefined, position);
+				return this.#this(position);
 			case "ArrayExpression": {
-				const values: Array<number> = [];
-				for (const element of node.elements) {
-					if (element === null || element.type === "SpreadElement")
-						return this.#reject(
-							element ?? node,
-							"unsupported array hole or spread element",
-						);
-					values.push(this.#expression(element));
-				}
-				return builder.emit(
-					Op.Array,
+				const hole = node.elements.indexOf(null);
+				if (hole >= 0) return this.#reject(node, "unsupported array hole");
+				return this.#array(
+					node.elements as Array<ESTree.Expression | ESTree.SpreadElement>,
 					position,
-					0,
-					builder.operandList(values),
-					values.length,
 				);
 			}
 			case "ArrowFunctionExpression":
@@ -1992,6 +2742,73 @@ class FamilyLowering {
 			default:
 				return this.#reject(node, `unsupported expression ${node.type}`);
 		}
+	}
+
+	/**
+	 * A string value. Site sections hold names as UTF-8, which cannot carry a lone
+	 * surrogate, so a string with one is rejected rather than changed.
+	 */
+	#string(node: ESTree._Node, text: string): number {
+		if (!text.isWellFormed())
+			return this.#reject(node, "unsupported string with a lone surrogate");
+		return this.builder.emit(Op.String, node.start ?? 0, this.builder.propertyName(text));
+	}
+
+	/**
+	 * A template literal concatenates its strings and the ToString of each
+	 * substitution, converted as soon as it is evaluated, before the next one runs.
+	 */
+	#template(node: ESTree.TemplateLiteral): number {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		const [head, ...spans] = node.quasis;
+		let result =
+			head!.value.cooked !== "" || node.expressions.length === 0
+				? this.#string(head!, head!.value.cooked ?? "")
+				: undefined;
+		const append = (part: number) => {
+			result = result === undefined ? part : builder.emit(Op.Add, position, result, part);
+		};
+		node.expressions.forEach((expression, index) => {
+			const value = this.#expression(expression);
+			append(builder.emit(Op.ToString, expression.start ?? position, value));
+			const text = spans[index]!.value.cooked ?? "";
+			if (text !== "") append(this.#string(spans[index]!, text));
+		});
+		return result!;
+	}
+
+	#this(position: number): number {
+		const builder = this.builder;
+		if (this.#receiver) return builder.emit(Op.This, position);
+		const outer = this.#outer;
+		if (outer === undefined || !outer.#receiver)
+			return builder.emit(Op.Undefined, position);
+		const binding = outer.#capturedReceiver();
+		this.captures.add(binding);
+		return builder.emit(Op.CaptureRead, position, builder.binding(binding.key));
+	}
+
+	/**
+	 * `this` never changes within a call, so the binding is defined once, at entry,
+	 * however late the first arrow that reads it is lowered. The key cannot collide
+	 * with a declared name: `this` is a reserved word.
+	 */
+	#capturedReceiver(): Binding {
+		if (this.#receiverBinding) return this.#receiverBinding;
+		const builder = this.builder;
+		const binding: Binding = {
+			name: "this",
+			variable: builder.newVariable(),
+			key: "this",
+			kind: "const",
+			initialized: true,
+			captured: false,
+		};
+		builder.writeAtEntry(binding.variable, builder.atEntry(Op.This, 0));
+		this.#ordinals.set(binding.key, this.#ordinals.size);
+		this.#receiverBinding = binding;
+		return binding;
 	}
 
 	#identifier(node: ESTree.Identifier): number {
@@ -2019,37 +2836,91 @@ class FamilyLowering {
 		const binding = this.#context.scope.get(node.name);
 		switch (binding?.kind) {
 			case "import":
-				// Reading an imported function as a value is rejected once facts say it is one.
+				// An imported function read as a value becomes a `FunctionValue` once facts
+				// say the import is a function.
 				return builder.emit(
 					Op.ConstantRead,
 					position,
 					builder.constantRef({ specifier: binding.specifier, name: binding.imported }),
 				);
 			case "constant":
-				if (!binding.early) {
-					return this.#reject(
-						node,
-						`unsupported read of \`${node.name}\` in a function: the module body may call it before \`${node.name}\` is initialized`,
-					);
-				}
+				if (!binding.early) return this.#rejectLate(node);
 				return builder.emit(
 					Op.ConstantRead,
 					position,
 					builder.constantRef({ specifier: null, name: node.name }),
 				);
+			case "state":
+				return this.#stateOperation("moduleRead", binding, position, [
+					this.#string(node, node.name),
+				]);
 			case "module-lexical":
 				return this.#reject(
 					node,
 					`unsupported read of module binding \`${node.name}\` in a function`,
 				);
 			case "function":
-				return this.#reject(
-					node,
-					`unsupported use of function \`${node.name}\` as a value`,
+				if (!binding.early) return this.#rejectLate(node);
+				return builder.emit(
+					Op.FunctionValue,
+					position,
+					builder.callee({ kind: "local", family: binding.family }),
 				);
 			default:
 				return this.#global(node, GlobalRead.strict);
 		}
+	}
+
+	/** A `Runtime` operation on a shared module binding, after its key, slot and count. */
+	#stateOperation(
+		name: "moduleRead" | "moduleInitialize" | "moduleAssign",
+		binding: Extract<ModuleBinding, { kind: "state" }>,
+		position: number,
+		rest: ReadonlyArray<number>,
+	): number {
+		const builder = this.builder;
+		const operands = [
+			builder.emit(Op.String, position, builder.propertyName(binding.module)),
+			builder.number(binding.slot, position),
+			builder.number(binding.count, position),
+			...rest,
+		];
+		return builder.emit(
+			Op.Runtime,
+			position,
+			runtime(name),
+			builder.operandList(operands),
+			operands.length,
+		);
+	}
+
+	/** The shared module binding `node` names, unless a local or captured one shadows it. */
+	#shared(
+		node: ESTree.Identifier,
+	): Extract<ModuleBinding, { kind: "state" }> | undefined {
+		if (this.#lookup(node.name) || this.#outerBinding(node.name)) return undefined;
+		const binding = this.#context.scope.get(node.name);
+		return binding?.kind === "state" ? binding : undefined;
+	}
+
+	/** Assigns a shared module binding, which throws while it is uninitialized. */
+	#assignShared(
+		node: ESTree.Identifier,
+		binding: Extract<ModuleBinding, { kind: "state" }>,
+		value: number,
+		position: number,
+	): void {
+		this.#stateOperation("moduleAssign", binding, position, [
+			this.#string(node, node.name),
+			value,
+		]);
+	}
+
+	#rejectLate(node: ESTree.Identifier): number {
+		return this.#reject(
+			node,
+			`unsupported read of \`${node.name}\` in a function: the module body may call it before \`${node.name}\` is initialized`,
+		);
 	}
 
 	/** A free identifier: a property of the global object. */
@@ -2109,6 +2980,25 @@ class FamilyLowering {
 			this.#assignGlobal(node.left, value, position);
 			return value;
 		}
+		const shared = this.#shared(node.left);
+		if (shared) {
+			if (!shared.mutable)
+				return this.#reject(
+					node.left,
+					`unsupported assignment to constant \`${node.left.name}\``,
+				);
+			const value =
+				op === undefined
+					? this.#expression(node.right, node.left.name)
+					: this.builder.emit(
+							op,
+							position,
+							this.#identifier(node.left),
+							this.#expression(node.right),
+						);
+			this.#assignShared(node.left, shared, value, position);
+			return value;
+		}
 		const binding = this.#assignable(node.left);
 		if (!binding) return this.builder.emit(Op.Undefined, position);
 		let value: number;
@@ -2143,11 +3033,19 @@ class FamilyLowering {
 		const global = this.#isGlobal(node.argument.name);
 		if (global && !this.#globalAssignable(node.argument))
 			return this.builder.emit(Op.Undefined, position);
-		const binding = global ? undefined : this.#assignable(node.argument);
-		if (!global && !binding) return this.builder.emit(Op.Undefined, position);
+		const shared = global ? undefined : this.#shared(node.argument);
+		if (shared && !shared.mutable)
+			return this.#reject(
+				node.argument,
+				`unsupported assignment to constant \`${node.argument.name}\``,
+			);
+		const binding = global || shared ? undefined : this.#assignable(node.argument);
+		if (!global && !shared && !binding) return this.builder.emit(Op.Undefined, position);
 		const current = binding
 			? this.builder.read(binding.variable, position)
-			: this.#global(node.argument, GlobalRead.strict);
+			: shared
+				? this.#identifier(node.argument)
+				: this.#global(node.argument, GlobalRead.strict);
 		// TODO: `x++` applies ToNumeric, which keeps a BigInt; ToNumber throws for one instead.
 		const old = this.builder.emit(Op.ToNumber, position, current);
 		const value = this.builder.emit(
@@ -2157,6 +3055,7 @@ class FamilyLowering {
 			this.builder.number(1, position),
 		);
 		if (binding) this.#assign(binding, value);
+		else if (shared) this.#assignShared(node.argument, shared, value, position);
 		else this.#assignGlobal(node.argument, value, position);
 		return node.prefix ? value : old;
 	}
@@ -2213,7 +3112,7 @@ class FamilyLowering {
 			return this.#reject(node, "unsupported closure inside a closure");
 		// Only a `for` head gets per-iteration capture vectors; a closure in a loop body
 		// would need them for the body's own bindings too.
-		if (this.#loops.length > 0)
+		if (this.#loops.some((loop) => loop.continue !== undefined))
 			return this.#reject(node, "unsupported closure inside a loop");
 		const base = `${this.name}/${label}`;
 		let name = base;
@@ -2228,11 +3127,13 @@ class FamilyLowering {
 				params: node.params.length,
 				functionName,
 				functionLength: expectedArgumentCount(node.params),
+				constructible: false,
+				entry: entryPosition(this.#context.text, node),
 			},
 			this,
 			receiver,
 		);
-		child.#lowerClosure(node);
+		child.lowerFunction(node, false);
 		const position = node.start ?? 0;
 		// A closure over a binding its loop copies per iteration takes that iteration's
 		// vector. Each of its other bindings then needs a copy there too, which only
@@ -2262,17 +3163,15 @@ class FamilyLowering {
 	#call(node: ESTree.CallExpression): number {
 		const builder = this.builder;
 		const position = this.#positionOf(node);
-		if (node.optional) return this.#reject(node, "unsupported optional call");
-		const spread = node.arguments.find((argument) => argument.type === "SpreadElement");
-		if (spread) return this.#reject(spread, "unsupported spread argument");
 		const { callee } = node;
-		const argumentsOf = () =>
-			node.arguments.map((argument) => this.#expression(argument));
+		const spread = node.arguments.some((argument) => argument.type === "SpreadElement");
+		const plain = !node.optional && !spread;
 		const call = (op: OpCode, a: number) => {
-			const values = argumentsOf();
+			const values = this.#values(node.arguments);
 			return builder.emit(op, position, a, builder.operandList(values), values.length);
 		};
 		if (
+			plain &&
 			callee.type === "Identifier" &&
 			!this.#lookup(callee.name) &&
 			!this.#outerBinding(callee.name)
@@ -2288,18 +3187,21 @@ class FamilyLowering {
 					}),
 				);
 			}
-			if (binding?.kind === "function")
+			if (binding?.kind === "function") {
+				if (!binding.early) return this.#rejectLate(callee);
 				return call(Op.Call, builder.callee({ kind: "local", family: binding.family }));
+			}
 			if (binding?.kind === "constant")
 				return this.#reject(callee, `unsupported call of constant \`${callee.name}\``);
 			if (binding === undefined && callee.name === "Number") {
-				const [first] = argumentsOf();
+				const [first] = this.#values(node.arguments);
 				return first === undefined
 					? builder.number(0, position)
 					: builder.emit(Op.ToNumber, position, first);
 			}
 		}
 		if (
+			plain &&
 			callee.type === "MemberExpression" &&
 			!callee.computed &&
 			!callee.optional &&
@@ -2320,29 +3222,180 @@ class FamilyLowering {
 			const member = this.#member(callee);
 			if (!member) return builder.emit(Op.Undefined, position);
 			const method = this.#get(member, this.#positionOf(callee));
-			const values = argumentsOf();
+			if (node.optional) this.#skipNullish(method, position);
+			return this.#invoke(method, member.object, node.arguments, position);
+		}
+		if (callee.type === "Super") return this.#reject(callee, "unsupported `super` call");
+		const value = this.#expression(callee);
+		if (node.optional) this.#skipNullish(value, position);
+		return this.#invoke(value, undefined, node.arguments, position);
+	}
+
+	/** Calls a function value, with `receiver` as `this`, or undefined without one. */
+	#invoke(
+		callee: number,
+		receiver: number | undefined,
+		args: ReadonlyArray<ESTree.Expression | ESTree.SpreadElement>,
+		position: number,
+	): number {
+		const builder = this.builder;
+		if (args.some((argument) => argument.type === "SpreadElement")) {
+			const list = this.#array(args, position);
 			return builder.emit(
-				Op.CallMethod,
+				Op.Runtime,
 				position,
-				method,
-				builder.operandList([member.object, ...values]),
-				values.length + 1,
+				runtime("callSpread"),
+				builder.operandList([
+					callee,
+					receiver ?? builder.emit(Op.Undefined, position),
+					list,
+				]),
+				3,
 			);
 		}
-		if (callee.type === "Identifier" || callee.type === "CallExpression")
-			return call(Op.CallValue, this.#expression(callee));
-		return this.#reject(
-			callee,
-			"unsupported call target: only declared functions, function values, methods, `Number` and `console.log`",
+		const values = this.#values(args);
+		return receiver === undefined
+			? builder.emit(
+					Op.CallValue,
+					position,
+					callee,
+					builder.operandList(values),
+					values.length,
+				)
+			: builder.emit(
+					Op.CallMethod,
+					position,
+					callee,
+					builder.operandList([receiver, ...values]),
+					values.length + 1,
+				);
+	}
+
+	/** Arguments without spread elements, evaluated in order. */
+	#values(args: ReadonlyArray<ESTree.Expression | ESTree.SpreadElement>): Array<number> {
+		return args.map((argument) => this.#expression(argument));
+	}
+
+	/**
+	 * A new array of `elements`, spreads iterated in place. Values evaluated before
+	 * a spread are appended just before it runs: nothing else can reach the array
+	 * while it is built, so when they are stored is unobservable.
+	 */
+	#array(
+		elements: ReadonlyArray<ESTree.Expression | ESTree.SpreadElement>,
+		position: number,
+	): number {
+		const builder = this.builder;
+		let at = 0;
+		const leading: Array<number> = [];
+		for (; at < elements.length && elements[at]!.type !== "SpreadElement"; at++)
+			leading.push(this.#expression(elements[at]!));
+		const array = builder.emit(
+			Op.Array,
+			position,
+			0,
+			builder.operandList(leading),
+			leading.length,
 		);
+		let pending: Array<number> = [];
+		const flush = () => {
+			if (pending.length === 0) return;
+			builder.emit(
+				Op.Runtime,
+				position,
+				runtime("arrayAppend"),
+				builder.operandList([array, ...pending]),
+				pending.length + 1,
+			);
+			pending = [];
+		};
+		for (; at < elements.length; at++) {
+			const element = elements[at]!;
+			if (element.type !== "SpreadElement") {
+				pending.push(this.#expression(element));
+				continue;
+			}
+			const iterable = this.#expression(element.argument);
+			flush();
+			builder.emit(
+				Op.Runtime,
+				element.argument.start ?? position,
+				runtime("arraySpread"),
+				builder.operandList([array, iterable]),
+				2,
+			);
+		}
+		flush();
+		return array;
+	}
+
+	/**
+	 * `new callee(...args)`. The runtime's [[Construct]] takes the receiver's
+	 * prototype from `newTarget.prototype`, which is the callee, and lets a returned
+	 * object replace the receiver.
+	 */
+	#new(node: ESTree.NewExpression): number {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		const callee = this.#expression(node.callee);
+		if (node.arguments.some((argument) => argument.type === "SpreadElement")) {
+			const list = this.#array(node.arguments, position);
+			return builder.emit(
+				Op.Runtime,
+				position,
+				runtime("constructSpread"),
+				builder.operandList([callee, list]),
+				2,
+			);
+		}
+		const values = this.#values(node.arguments);
+		return builder.emit(
+			Op.Runtime,
+			position,
+			runtime("construct"),
+			builder.operandList([callee, ...values]),
+			values.length + 1,
+		);
+	}
+
+	/**
+	 * An optional chain: every optional link whose base is null or undefined skips
+	 * the rest of the chain, which then evaluates to undefined.
+	 */
+	#chain(node: ESTree.ChainExpression): number {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		const enclosing = this.#chainExit;
+		const skipped = builder.newBlock();
+		this.#chainExit = skipped;
+		const value = this.#expression(node.expression);
+		this.#chainExit = enclosing;
+		const result = builder.newVariable();
+		const join = builder.newBlock();
+		builder.write(result, value);
+		builder.jump(join, position);
+		builder.seal(skipped);
+		builder.switchTo(skipped);
+		builder.write(result, builder.emit(Op.Undefined, position));
+		builder.jump(join, position);
+		builder.seal(join);
+		builder.switchTo(join);
+		return builder.read(result, position);
+	}
+
+	#skipNullish(value: number, position: number): void {
+		const builder = this.builder;
+		const exit = this.#chainExit;
+		if (exit === undefined)
+			throw new Error(`${this.name}: an optional link outside a chain`);
+		const next = builder.newBlock();
+		builder.branch(builder.emit(Op.IsNullish, position, value), exit, next, position);
+		builder.seal(next);
+		builder.switchTo(next);
 	}
 
 	/** Evaluates a member expression's object, then its computed key. */
 	#member(node: ESTree.MemberExpression): Member | undefined {
-		if (node.optional) {
-			this.#reject(node, "unsupported optional chaining");
-			return undefined;
-		}
 		if (node.object.type === "Super") {
 			this.#reject(node.object, "unsupported `super` property");
 			return undefined;
@@ -2353,6 +3406,7 @@ class FamilyLowering {
 			return undefined;
 		}
 		const object = this.#expression(node.object);
+		if (node.optional) this.#skipNullish(object, node.object.end ?? 0);
 		if (node.computed)
 			return { kind: "element", object, key: this.#expression(property) };
 		const { name } = property as ESTree.Identifier;
@@ -2443,14 +3497,14 @@ class FamilyLowering {
 		switch (node.type) {
 			case "MemberExpression":
 				return node.computed
-					? this.#token(node.object.end, "[")
+					? this.#bracket(node.object.end, node.optional, "[")
 					: (node.property.start ?? 0);
 			case "CallExpression": {
 				const { callee } = node;
 				if (callee.type === "Identifier") return callee.start ?? 0;
 				if (callee.type === "MemberExpression" && !callee.computed)
 					return callee.property.start ?? 0;
-				return this.#token(callee.end, "(");
+				return this.#bracket(callee.end, node.optional, "(");
 			}
 			default:
 				return node.start ?? 0;
@@ -2467,6 +3521,11 @@ class FamilyLowering {
 	/** The offset of `token`, the next token at or after `from` past closing parentheses. */
 	#token(from: number | undefined, token: string): number {
 		return tokenAt(this.#context.text, from ?? 0, token, true);
+	}
+
+	/** The `[` or `(` that follows `from`, past the `?.` of an optional link. */
+	#bracket(from: number | undefined, optional: boolean, token: string): number {
+		return this.#token(optional ? this.#token(from, "?.") + 2 : from, token);
 	}
 
 	/**
@@ -2591,12 +3650,118 @@ class FamilyLowering {
 	}
 }
 
-function boundNames(pattern: ESTree.BindingPattern | ESTree.Pattern): Array<string> {
-	if (pattern.type === "Identifier") return [pattern.name];
-	if (pattern.type === "AssignmentPattern") return boundNames(pattern.left);
-	if (pattern.type === "ArrayPattern")
-		return pattern.elements.flatMap((element) => (element ? boundNames(element) : []));
-	return [];
+function boundNames(
+	pattern: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression,
+): Array<string> {
+	switch (pattern.type) {
+		case "Identifier":
+			return [pattern.name];
+		case "AssignmentPattern":
+			return boundNames(pattern.left);
+		case "RestElement":
+			return boundNames(pattern.argument);
+		case "ArrayPattern":
+			return pattern.elements.flatMap((element) => (element ? boundNames(element) : []));
+		case "ObjectPattern":
+			return pattern.properties.flatMap((property) =>
+				boundNames(property.type === "Property" ? property.value : property),
+			);
+		default:
+			return [];
+	}
+}
+
+/**
+ * How V8 names a value in a destructuring TypeError, for the forms it prints from
+ * source: names, `this`, property chains and calls of those. Anything else gets the
+ * value's kind, which is what V8 prints for the literals `null` and `undefined`.
+ */
+function renderedValue(node: ESTree.Expression): string | undefined {
+	switch (node.type) {
+		case "Identifier":
+			return node.name;
+		case "ThisExpression":
+			return "this";
+		case "MemberExpression": {
+			if (node.computed || node.optional || node.property.type !== "Identifier")
+				return undefined;
+			const object =
+				node.object.type === "Super" ? undefined : renderedValue(node.object);
+			return object === undefined ? undefined : `${object}.${node.property.name}`;
+		}
+		case "CallExpression": {
+			if (node.optional || node.callee.type === "Super") return undefined;
+			const callee = renderedValue(node.callee);
+			return callee === undefined ? undefined : `${callee}(...)`;
+		}
+		default:
+			return undefined;
+	}
+}
+
+/**
+ * Where V8 reports a stack overflow at a function's entry check: at its first
+ * statement, a first declaration's initializer or name, or an arrow's expression
+ * body. Initializing a parameter with a default or pattern comes first, and an
+ * empty body has nothing, so those report the parameter list.
+ */
+function entryPosition(
+	text: string,
+	node:
+		| ESTree.FunctionDeclaration
+		| ESTree.FunctionExpression
+		| ESTree.ArrowFunctionExpression,
+): number {
+	const start = node.start ?? 0;
+	let parameters = start;
+	if (node.type !== "ArrowFunctionExpression") {
+		const from = node.id
+			? (node.id.end ?? start)
+			: text.startsWith("function", start)
+				? start + 8
+				: start;
+		parameters = tokenAt(text, from, "(", false);
+	}
+	const { body } = node;
+	if (!body || node.params.some((param) => param.type !== "Identifier"))
+		return parameters;
+	if (body.type !== "BlockStatement") return expressionPosition(text, body);
+	const [first] = body.body;
+	if (first === undefined) return parameters;
+	if (first.type === "VariableDeclaration") {
+		const [declarator] = first.declarations;
+		return (declarator?.init ?? declarator?.id ?? first).start ?? parameters;
+	}
+	return first.start ?? parameters;
+}
+
+/**
+ * Where V8 positions an arrow's expression body: an operation at its operator, except
+ * a chain of one operator, which it merges into one operation at the chain's start.
+ */
+function expressionPosition(text: string, node: ESTree.Expression): number {
+	const start = node.start ?? 0;
+	switch (node.type) {
+		case "BinaryExpression":
+		case "LogicalExpression":
+			if (node.left.type === node.type && node.left.operator === node.operator)
+				return start;
+			return tokenAt(text, node.left.end ?? start, node.operator, true);
+		case "AssignmentExpression":
+			return tokenAt(text, node.left.end ?? start, node.operator, true);
+		case "MemberExpression": {
+			const after = node.object.end ?? start;
+			if (!node.computed) return tokenAt(text, after, node.optional ? "?." : ".", true);
+			return tokenAt(
+				text,
+				node.optional ? tokenAt(text, after, "?.", true) + 2 : after,
+				"[",
+				true,
+			);
+		}
+		default:
+			return start;
+	}
 }
 
 /** ExpectedArgumentCount: a function's `length`, the parameters before the first default. */
@@ -2605,6 +3770,11 @@ function expectedArgumentCount(params: ReadonlyArray<ESTree.Parameter>): number 
 		(param) => param.type === "AssignmentPattern" || param.type === "RestElement",
 	);
 	return first === -1 ? params.length : first;
+}
+
+/** `null`: a regular expression the host cannot construct also has a null value. */
+function isNullLiteral(node: ESTree.Literal): boolean {
+	return node.value === null && !("regex" in node) && !("bigint" in node);
 }
 
 function literalKind(node: ESTree.Literal): string {

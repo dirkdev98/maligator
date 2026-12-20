@@ -5,7 +5,7 @@
 
 /*
  * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
- * v10: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
+ * v11: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
  * variadic, since Darwin arm64 passes variadic arguments on the stack where the
  * other targets use registers. MalValue is the runtime's NaN-boxed word
  * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
@@ -35,6 +35,11 @@ typedef struct MalEnv MalEnv;
 #define MAL_POC_FALSE ((MalValue) 0xFFF9000000000005u)
 #define MAL_POC_INT32_TAG ((MalValue) 0xFFF8000000000000u)
 #define MAL_POC_ARRAY_HOLE ((MalValue) 0xFFF900000000000Au)
+/*
+ * No JavaScript value: an uninitialized binding holds it, and the runtime operation
+ * that steps an iterator returns it once the iterator is done.
+ */
+#define MAL_POC_EMPTY ((MalValue) 0xFFF9000000000009u)
 /* Heap references compare at or above this; the low 48 bits address the cell. */
 #define MAL_POC_HEAP_LOW ((MalValue) 0xFFFA000000000000u)
 #define MAL_POC_PAYLOAD_MASK ((MalValue) 0x0000FFFFFFFFFFFFu)
@@ -55,8 +60,9 @@ static inline MalValue mal_poc_int32(int32_t value) {
 /*
  * offsetof(MalVm, stack_limit) and offsetof(MalVm, entry_stack_limit), uintptr_t
  * words. Every function compares SP against the entry limit once its frame is
- * allocated and calls mal_poc_enter when SP is below it; the entry limit rises above
- * every address while a collection or termination waits for the next entry. A frame
+ * allocated, and again at each loop header, and calls mal_poc_enter when SP is below
+ * it; the entry limit rises above every address while a collection or termination
+ * waits for the next entry. A frame
  * too large for the runtime's stack margin first checks that SP minus the frame
  * stays above the stack limit, or 0 when the stack's bounds are unknown, and calls
  * mal_poc_stack_overflow otherwise.
@@ -122,7 +128,8 @@ typedef MalValue (*MalPocEntry)(
  * MalPocLaunch) follow them.
  *
  * The function's `name` follows the row: `name_length` Latin-1 bytes, or UTF-16
- * units when `name_wide` is 1, zero-padded to a multiple of the row's alignment.
+ * units under MAL_POC_DEFINITION_WIDE_NAME, zero-padded to a multiple of the row's
+ * alignment.
  * The module's file follows the name: `file_length` UTF-8 bytes of its URL path
  * relative to the source root (see MalPocLaunch), padded the same way. Rows
  * therefore differ in size, and the pack walks the section to find them.
@@ -136,7 +143,8 @@ typedef struct MalPocDefinition {
     /* Zero in the object; the row's function index once the pack has numbered it. */
     int32_t function;
     int32_t name_length;
-    int32_t name_wide;
+    /* MalPocDefinitionFlag bits. */
+    int32_t flags;
     /*
      * The rows of the function's position table, which starts `positions` bytes after
      * `entry`, or after the row itself for a row added at launch.
@@ -158,6 +166,13 @@ typedef struct MalPocDefinition {
  * at the 1-based `column`, which on the row's own line counts from the row's column.
  * A table lies in the function's read-only text after its instructions.
  */
+typedef enum MalPocDefinitionFlag {
+    /* The name is UTF-16 units rather than Latin-1 bytes. */
+    MAL_POC_DEFINITION_WIDE_NAME = 1,
+    /* The function is a constructor with a `prototype` object, as a declaration is. */
+    MAL_POC_DEFINITION_CONSTRUCTOR = 2,
+} MalPocDefinitionFlag;
+
 typedef struct MalPocPosition {
     int32_t line;
     int32_t column;
@@ -265,6 +280,48 @@ typedef enum MalPocUnaryOp {
     /* Never runs JavaScript or throws; the result is an interned string. */
     MAL_POC_TYPEOF,
 } MalPocUnaryOp;
+
+/*
+ * The operations mal_poc_runtime performs, numbered as the compiler's `RUNTIME`
+ * table lists them, each with the operands it reads.
+ */
+typedef enum MalPocRuntimeFunction {
+    /* `new callee(...arguments)`: the callee, then the arguments. */
+    MAL_POC_RUNTIME_CONSTRUCT,
+    /* `new callee(...array)`: the callee, then an array of the arguments. */
+    MAL_POC_RUNTIME_CONSTRUCT_SPREAD,
+    /* A call with an argument array: the callee, the receiver, then the array. */
+    MAL_POC_RUNTIME_CALL_SPREAD,
+    /* Defines each value after an array's last element: the array, then the values. */
+    MAL_POC_RUNTIME_ARRAY_APPEND,
+    /* Defines what iterating a value yields after an array's last element: the array, the iterable. */
+    MAL_POC_RUNTIME_ARRAY_SPREAD,
+    /* GetIterator: an iterator record, which only the iterator operations below read. */
+    MAL_POC_RUNTIME_GET_ITERATOR,
+    /* The record's next value, or MAL_POC_EMPTY once its iterator is done. */
+    MAL_POC_RUNTIME_ITERATOR_STEP,
+    /* IteratorClose of a record for a normal completion. */
+    MAL_POC_RUNTIME_ITERATOR_CLOSE,
+    /*
+     * IteratorClose of a record for a throw completion: what `return` returns or
+     * throws is discarded, but a termination stays pending.
+     */
+    MAL_POC_RUNTIME_ITERATOR_CLOSE_QUIETLY,
+    /* RequireObjectCoercible for a destructuring pattern: the value, then the first name it reads or undefined. */
+    MAL_POC_RUNTIME_REQUIRE_DESTRUCTURABLE,
+    /* A rest property's object: the source, then the names the pattern read before it. */
+    MAL_POC_RUNTIME_OBJECT_REST,
+    /*
+     * A module binding's value: the module's key, the slot, the module's slot count
+     * and the binding's name. Throws a ReferenceError before its initialization.
+     */
+    MAL_POC_RUNTIME_MODULE_READ,
+    /* Initializes a module binding: key, slot, count, value. */
+    MAL_POC_RUNTIME_MODULE_INITIALIZE,
+    /* Assigns an initialized module binding: key, slot, count, name, value. */
+    MAL_POC_RUNTIME_MODULE_ASSIGN,
+    MAL_POC_RUNTIME_FUNCTION_COUNT,
+} MalPocRuntimeFunction;
 
 /** The application's entry, called once after the VM and its host installs are ready. */
 MalValue mal_app_main(MalVm *vm);
@@ -391,13 +448,27 @@ MalValue mal_poc_catch(MalVm *vm);
 bool mal_poc_enter(MalVm *vm);
 /** Throws the RangeError of a stack overflow, for a frame that would cross the stack limit. */
 void mal_poc_stack_overflow(MalVm *vm);
+/*
+ * The interned string a name row holds, interned and cached in the row on first use.
+ * Never throws: interning fails only when memory is exhausted, which aborts.
+ */
+MalValue mal_poc_string(MalVm *vm, MalPocName *name);
+/* ToString, as a template literal applies it to a substitution. */
+MalValue mal_poc_to_string(MalVm *vm, MalValue value);
+/* Performs a MalPocRuntimeFunction on `count` operands. */
+MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
+/*
+ * The one function object of a declared function, created on first use. Never
+ * throws: creating it fails only when memory is exhausted, which aborts.
+ */
+MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition);
 
 /*
  * Terminates the running program, like `worker.terminate()` ends a worker: the next
- * function entry leaves a throw completion that no catch and no finally block takes,
- * every frame unwinds, and the process exits with `status` and reports nothing.
- * Thread-safe; any thread may call it once the VM runs, and the first request's
- * status wins. A loop that calls no function does not reach an entry.
+ * function entry or loop header leaves a throw completion that no catch and no
+ * finally block takes, every frame unwinds, and the process exits with `status` and
+ * reports nothing. Thread-safe; any thread may call it once the VM runs, and the
+ * first request's status wins.
  *
  * When the environment sets MAL_POC_WATCHDOG_MS to a positive count of milliseconds,
  * the pack requests termination with status 1, a terminated worker's exit code,

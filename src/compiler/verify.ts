@@ -4,6 +4,7 @@ import {
 	DEFINITION_HEADER_SIZE,
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
+	DefinitionFlag,
 	DefinitionField,
 	FrameRecord,
 	FRAMES_SYMBOL,
@@ -22,6 +23,7 @@ import {
 	isTerminator,
 	LAST_OP,
 	MATH_INTRINSICS,
+	RUNTIME,
 	mayThrow,
 	Op,
 } from "./ir.ts";
@@ -107,8 +109,21 @@ export function verifySsa(ir: FamilyIr): void {
 				if (a !== 0 && a !== 1) fail(`v${index}: boolean ${a}`);
 				break;
 			case Op.Call:
+			case Op.FunctionValue:
 				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				break;
+			case Op.String:
+				if (!inRange(a, ir.names.length)) fail(`v${index}: name ${a} out of range`);
+				break;
+			case Op.Rest:
+				if (ir.kind === "module" || a < 0) fail(`v${index}: rest parameter ${a}`);
+				break;
+			case Op.Runtime: {
+				const operands = RUNTIME[a]?.operands;
+				if (operands === undefined || (operands < 0 ? c < 1 : c !== operands))
+					fail(`v${index}: runtime operation ${a} with ${c} operands`);
+				break;
+			}
 			case Op.ConstantRead:
 				if (!inRange(a, ir.constantRefs.length))
 					fail(`v${index}: constant ref ${a} out of range`);
@@ -135,7 +150,7 @@ export function verifySsa(ir: FamilyIr): void {
 					fail(`v${index}: element ${b} of v${a}`);
 				break;
 			case Op.This:
-				if (ir.kind !== "closure") fail(`v${index}: \`this\` outside a method`);
+				if (ir.kind === "module") fail(`v${index}: \`this\` in a module body`);
 				break;
 			case Op.Global:
 				if (!inRange(a, ir.names.length)) fail(`v${index}: name ${a} out of range`);
@@ -354,7 +369,7 @@ export function verifySsa(ir: FamilyIr): void {
 }
 
 function isConstant(op: number): boolean {
-	return op === Op.Number || op === Op.Boolean || op === Op.Undefined;
+	return op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Null;
 }
 
 export interface ObjectExpectation {
@@ -565,9 +580,12 @@ export function verifyDefinitionRow(
 	fail: (message: string) => never,
 ): void {
 	const nameLength = field(DefinitionField.nameLength);
-	const wide = field(DefinitionField.nameWide);
+	const flags = field(DefinitionField.flags);
+	const wide = flags & DefinitionFlag.wideName ? 1 : 0;
 	const fileLength = field(DefinitionField.fileLength);
-	if (nameLength < 0 || (wide !== 0 && wide !== 1)) fail("definition row name");
+	if (nameLength < 0) fail("definition row name");
+	if ((flags & ~(DefinitionFlag.wideName | DefinitionFlag.constructor)) !== 0)
+		fail("definition row flags");
 	if (fileLength < 0) fail("definition row file");
 	const padded = (bytes: number) =>
 		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;

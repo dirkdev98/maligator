@@ -54,6 +54,11 @@ export function emitFamilyX64(
 					references.add(definitions[index]!);
 					return definitions[index]!;
 				},
+				calleeRow: (index) => {
+					const row = elfSymbol(definitionSymbol(plan.callees[index]!));
+					references.add(row);
+					return row;
+				},
 				layout: inputs.layout,
 				slots: new Map(inputs.slots),
 			},

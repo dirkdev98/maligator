@@ -36,7 +36,8 @@ import type { AnalyzedModule } from "./source.ts";
  *             literals[]: u32 entries, then u32 kind and string name per entry
  *
  * Columns follow `FamilyIr`, except where an operation needs what the family's
- * inputs resolved: `Call` indexes only the callees the family calls, `Closure` only
+ * inputs resolved: `Call` and `FunctionValue` index only the callees the family
+ * names, `Closure` only
  * the closure families it creates, and `MathCall` indexes `names` with the member of
  * `Math` it calls. `CaptureRead` holds the vector slot it reads in `a`, and
  * `CaptureStore` the slot it writes, or -1 when no closure reads the binding and the
@@ -51,7 +52,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 4;
+export const PORTABLE_IMAGE_VERSION = 5;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -121,6 +122,7 @@ export function emitPortableFamily(
 					`${ir.name}: constant read v${index} reached encoding unresolved`,
 				);
 			case Op.Call:
+			case Op.FunctionValue:
 				a[index] = called.indexOf(callees[a[index]!]!);
 				break;
 			case Op.Closure:
@@ -155,8 +157,9 @@ export function emitPortableFamily(
 	out.u32(created.entries.length);
 	out.u32(names.entries.length);
 	out.u32(ir.literals.length);
-	out.string(symbol);
 	const positions = module.positions(name);
+	out.u32(positionRow(positions, ir.entry) + 1);
+	out.string(symbol);
 	const rows = new Int32Array(ir.length);
 	for (let index = 0; index < ir.length; index++)
 		rows[index] = positionRow(positions, ir.position[index]!) + 1;

@@ -227,6 +227,27 @@ describe.skipIf(!canLink)("compiled language through the CLI", () => {
 		expect(existsSync(space.output)).toBe(false);
 	});
 
+	test("an imported function is a value that `new`, a callback and property reads see as Node does", () => {
+		buildMatchingNode(
+			{
+				"main.js": `import { Point, describe } from "./shapes.js"
+const n = Number(process.argv[2])
+const point = new Point(n, 2)
+console.log(point.x + point.y, point.constructor === Point, [1, n].map(describe).join(","), typeof Point, Point.name, Point.length)
+`,
+				"shapes.js": `export function Point(x, y) {
+  this.x = x
+  this.y = y
+}
+export function describe(value) {
+  return "#" + value
+}
+`,
+			},
+			pack,
+		);
+	});
+
 	test("object literals, property writes and compound updates print what Node prints", () => {
 		buildMatchingNode(
 			program(`const n = Number(process.argv[2])
@@ -543,16 +564,19 @@ console.log(whiles[0](), whiles.length, dos[0](), dos.length)
 
 	test("a loop-head closure over a per-iteration binding and a changing one fails the build with a diagnostic", () => {
 		const space = workspace(
-			program(`let n = 2
-const reads = []
-for (let i = 0; i < n && reads.push(() => i + n); i++) {}
-console.log(reads.length)
+			program(`function collect() {
+  let n = 2
+  const reads = []
+  for (let i = 0; i < n && reads.push(() => i + n); i++) {}
+  return reads.length
+}
+console.log(collect())
 `),
 		);
 		const built = build(space, pack);
 		expect(built.status).toBe(1);
 		expect(built.stderr).toContain(
-			"main.js:3:37: unsupported closure in a loop head over both `i`, which each iteration copies, and `n`, which is not a `const`",
+			"main.js:4:39: unsupported closure in a loop head over both `i`, which each iteration copies, and `n`, which is not a `const`",
 		);
 		expect(existsSync(space.output)).toBe(false);
 	});
@@ -613,19 +637,29 @@ console.log(two.length, one.length)
 		);
 	});
 
-	test("a destructuring default that iteration could observe fails the build with a diagnostic", () => {
-		const space = workspace(
-			program(`const make = () => 1
-const [value = make()] = []
-console.log(value)
+	test("a destructuring default that calls code runs between the iterator's steps", () => {
+		buildMatchingNode(
+			program(`function main() {
+  const log = []
+  const iterator = {
+    count: 0,
+    next() {
+      this.count = this.count + 1
+      log.push("next")
+      return { value: undefined, done: this.count > 1 }
+    },
+  }
+  const iterable = {}
+  iterable[Symbol.iterator] = () => iterator
+  const note = (text) => log.push(text)
+  const [first = note("first"), second = note("second")] = iterable
+  console.log(first, second, log.join(" "))
+}
+main()
 `),
+			pack,
+			[[]],
 		);
-		const built = build(space, pack);
-		expect(built.status).toBe(1);
-		expect(built.stderr).toContain(
-			"main.js:2:16: unsupported destructuring default: only number and boolean literals, bindings and arrow functions",
-		);
-		expect(existsSync(space.output)).toBe(false);
 	});
 
 	test("a getter that throws stops the program with a TypeError after the output before it", () => {
@@ -1098,9 +1132,8 @@ console.log(g(Number(process.argv[2])), C)
 const spread = { ...n }
 const computed = { [n]: 1 }
 const indexed = { 0: n }
-const optional = spread?.x
 const accessor = { get __proto__() { return 1 } }
-console.log(spread, computed, indexed, optional, accessor)
+console.log(spread, computed, indexed, accessor)
 `),
 		);
 		const built = build(space, pack);
@@ -1109,8 +1142,7 @@ console.log(spread, computed, indexed, optional, accessor)
 			"main.js:2:18: unsupported SpreadElement in an object literal",
 			"main.js:3:21: unsupported computed property name",
 			"main.js:4:19: unsupported array-index key `0` in an object literal",
-			"main.js:5:18: unsupported expression ChainExpression",
-			"main.js:6:24: unsupported `__proto__` method or accessor",
+			"main.js:5:24: unsupported `__proto__` method or accessor",
 		])
 			expect(built.stderr).toContain(diagnostic);
 		expect(existsSync(space.output)).toBe(false);
