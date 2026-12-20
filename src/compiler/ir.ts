@@ -1,3 +1,6 @@
+import { fresh } from "./scratch.ts";
+import type { Allocator } from "./scratch.ts";
+
 /**
  * Compact SSA for one function family: a control-flow graph whose blocks own a
  * contiguous range of operations, phis first and one terminator last. Every
@@ -191,6 +194,37 @@ export function isComparison(op: number): boolean {
 	return op >= Op.Lt && op <= Op.StrictNe;
 }
 
+/** The columns of an operation that hold value operands: `a`, `b`, `c`, and the `operands` list `b` starts with `c` entries. */
+const A = 1;
+const B = 2;
+const C = 4;
+const LIST = 8;
+const OPERAND_SHAPE = (() => {
+	const shape = new Uint8Array(LAST_OP + 1);
+	for (let op = Op.Add; op <= Op.StrictNe; op++) shape[op] = A | B;
+	for (const op of [
+		Op.Neg,
+		Op.Not,
+		Op.ToNumber,
+		Op.Destructure,
+		Op.Element,
+		Op.GetNamed,
+		Op.Return,
+		Op.Branch,
+	])
+		shape[op] = A;
+	shape[Op.CaptureStore] = B;
+	shape[Op.SetNamed] = A | C;
+	shape[Op.GetElement] = A | B;
+	shape[Op.PropertyKey] = A | B;
+	shape[Op.SetElement] = A | B | C;
+	shape[Op.CallValue] = A | LIST;
+	shape[Op.CallMethod] = A | LIST;
+	for (const op of [Op.Call, Op.ConsoleLog, Op.Array, Op.Object, Op.Jump, Op.MathCall])
+		shape[op] = LIST;
+	return shape;
+})();
+
 /** Calls `visit` with every value operand of operation `index`, and its slot for rewriting. */
 export function forEachValueOperand(
 	ir: {
@@ -203,63 +237,131 @@ export function forEachValueOperand(
 	index: number,
 	visit: (value: number, slot: OperandSlot) => void,
 ): void {
-	const op = ir.op[index]!;
-	const a = ir.a[index]!;
-	const b = ir.b[index]!;
-	const c = ir.c[index]!;
-	const list = (start: number, count: number) => {
-		for (let entry = start; entry < start + count; entry++)
+	const shape = OPERAND_SHAPE[ir.op[index]!] ?? 0;
+	if ((shape & A) !== 0) visit(ir.a[index]!, "a");
+	if ((shape & B) !== 0) visit(ir.b[index]!, "b");
+	if ((shape & C) !== 0) visit(ir.c[index]!, "c");
+	if ((shape & LIST) !== 0) {
+		const end = ir.b[index]! + ir.c[index]!;
+		for (let entry = ir.b[index]!; entry < end; entry++)
 			visit(ir.operands[entry]!, { list: entry });
+	}
+}
+
+/**
+ * Lookups derived from a family that several passes read, built once per family
+ * instead of by each pass. Each list is a column with a start index per owner:
+ * owner `k`'s entries run from `start[k]` up to, not including, `start[k + 1]`.
+ */
+export interface PhiIndex {
+	/** Per operation: for a phi, each value it receives and the jump that passes it. */
+	readonly phiStart: Int32Array;
+	readonly phiValues: Int32Array;
+	readonly phiJumps: Int32Array;
+}
+
+export interface FamilyIndex extends PhiIndex {
+	/** Per value: the operations that read it, increasing, once per read. */
+	readonly userStart: Int32Array;
+	readonly users: Int32Array;
+	readonly blockOf: Int32Array;
+	/** Per block: the block of each edge into it, so a branch with one target twice counts twice. */
+	readonly predecessorStart: Int32Array;
+	readonly predecessors: Int32Array;
+}
+
+// Each list below is filled in two passes over a start column two longer than its
+// owners: the first counts owner k's entries into start[k + 2], so that after the
+// running sum start[k + 1] is where k's entries begin. The second places each entry
+// at start[k + 1]++, which leaves start[k + 1] where k's entries end, so the column
+// ends up with the usual meaning and no cursor array or copy is needed.
+
+export function indexPhis(ir: FamilyIr, alloc: Allocator = fresh): PhiIndex {
+	const count = ir.length;
+	const phiStart = alloc.int32(count + 2);
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] !== Op.Jump) continue;
+		const target = ir.blockStart[ir.a[last]!]!;
+		for (let entry = 0; entry < ir.c[last]!; entry++) phiStart[target + entry + 2]!++;
+	}
+	for (let index = 2; index <= count + 1; index++)
+		phiStart[index] = phiStart[index]! + phiStart[index - 1]!;
+	const phiValues = alloc.int32(phiStart[count + 1]!);
+	const phiJumps = alloc.int32(phiStart[count + 1]!);
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] !== Op.Jump) continue;
+		const target = ir.blockStart[ir.a[last]!]!;
+		for (let entry = 0; entry < ir.c[last]!; entry++) {
+			const at = phiStart[target + entry + 1]!++;
+			phiValues[at] = ir.operands[ir.b[last]! + entry]!;
+			phiJumps[at] = last;
+		}
+	}
+	return { phiStart, phiValues, phiJumps };
+}
+
+export function indexFamily(ir: FamilyIr, alloc: Allocator = fresh): FamilyIndex {
+	const count = ir.length;
+	const { op, a, b, c, operands } = ir;
+	const userStart = alloc.int32(count + 2);
+	for (let index = 0; index < count; index++) {
+		const shape = OPERAND_SHAPE[op[index]!] ?? 0;
+		if ((shape & A) !== 0) userStart[a[index]! + 2]!++;
+		if ((shape & B) !== 0) userStart[b[index]! + 2]!++;
+		if ((shape & C) !== 0) userStart[c[index]! + 2]!++;
+		if ((shape & LIST) !== 0)
+			for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++)
+				userStart[operands[entry]! + 2]!++;
+	}
+	for (let value = 2; value <= count + 1; value++)
+		userStart[value] = userStart[value]! + userStart[value - 1]!;
+	const users = alloc.int32(userStart[count + 1]!);
+	for (let index = 0; index < count; index++) {
+		const shape = OPERAND_SHAPE[op[index]!] ?? 0;
+		if ((shape & A) !== 0) users[userStart[a[index]! + 1]!++] = index;
+		if ((shape & B) !== 0) users[userStart[b[index]! + 1]!++] = index;
+		if ((shape & C) !== 0) users[userStart[c[index]! + 1]!++] = index;
+		if ((shape & LIST) !== 0)
+			for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++)
+				users[userStart[operands[entry]! + 1]!++] = index;
+	}
+
+	const blocks = ir.blocks;
+	const blockOf = alloc.int32(count);
+	const predecessorStart = alloc.int32(blocks + 2);
+	for (let block = 0; block < blocks; block++) {
+		blockOf.fill(block, ir.blockStart[block], ir.blockStart[block + 1]);
+		const last = ir.blockStart[block + 1]! - 1;
+		if (op[last] === Op.Jump) predecessorStart[a[last]! + 2]!++;
+		else if (op[last] === Op.Branch) {
+			predecessorStart[b[last]! + 2]!++;
+			predecessorStart[c[last]! + 2]!++;
+		}
+	}
+	for (let block = 2; block <= blocks + 1; block++)
+		predecessorStart[block] = predecessorStart[block]! + predecessorStart[block - 1]!;
+	const predecessors = alloc.int32(predecessorStart[blocks + 1]!);
+	for (let block = 0; block < blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (op[last] === Op.Jump) predecessors[predecessorStart[a[last]! + 1]!++] = block;
+		else if (op[last] === Op.Branch) {
+			predecessors[predecessorStart[b[last]! + 1]!++] = block;
+			predecessors[predecessorStart[c[last]! + 1]!++] = block;
+		}
+	}
+	const { phiStart, phiValues, phiJumps } = indexPhis(ir, alloc);
+	return {
+		phiStart,
+		phiValues,
+		phiJumps,
+		userStart,
+		users,
+		blockOf,
+		predecessorStart,
+		predecessors,
 	};
-	if (isBinary(op)) {
-		visit(a, "a");
-		visit(b, "b");
-		return;
-	}
-	switch (op) {
-		case Op.Neg:
-		case Op.Not:
-		case Op.ToNumber:
-		case Op.Destructure:
-		case Op.Element:
-		case Op.GetNamed:
-		case Op.Return:
-		case Op.Branch:
-			visit(a, "a");
-			return;
-		case Op.CaptureStore:
-			visit(b, "b");
-			return;
-		case Op.SetNamed:
-			visit(a, "a");
-			visit(c, "c");
-			return;
-		case Op.GetElement:
-		case Op.PropertyKey:
-			visit(a, "a");
-			visit(b, "b");
-			return;
-		case Op.SetElement:
-			visit(a, "a");
-			visit(b, "b");
-			visit(c, "c");
-			return;
-		case Op.CallValue:
-		case Op.CallMethod:
-			visit(a, "a");
-			list(b, c);
-			return;
-		case Op.Call:
-		case Op.ConsoleLog:
-		case Op.Array:
-		case Op.Object:
-		case Op.Jump:
-		case Op.MathCall:
-			list(b, c);
-			return;
-		default:
-			return;
-	}
 }
 
 export type OperandSlot = "a" | "b" | "c" | { readonly list: number };

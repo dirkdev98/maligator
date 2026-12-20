@@ -3,6 +3,7 @@ import {
 	compact,
 	definesValue,
 	forEachValueOperand,
+	indexPhis,
 	isBinary,
 	isComparison,
 	MATH_INTRINSICS,
@@ -306,7 +307,7 @@ function rewrite(
 	}
 
 	// ToNumber of a Number is the Number itself, as the update operators leave it.
-	const types = inferTypes(ir, false);
+	const types = inferTypes(ir, indexPhis(ir), false);
 	for (let index = 0; index < ir.length; index++) {
 		if (reachable(index) && ir.op[index] === Op.ToNumber && find(index) === index) {
 			if (types[ir.a[index]!] === Type.number) forward[index] = find(ir.a[index]!);

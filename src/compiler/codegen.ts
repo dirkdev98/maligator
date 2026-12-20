@@ -122,13 +122,14 @@ import {
 import type { Condition, FRegister, Register, Relocation } from "./arm64.ts";
 import {
 	definesValue,
-	forEachValueOperand,
 	isBinary,
 	isComparison,
 	MATH_INTRINSICS,
 	Op,
+	indexFamily,
+	successors,
 } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
+import type { FamilyIndex, FamilyIr } from "./ir.ts";
 import {
 	allocate,
 	DOUBLE_BASE,
@@ -138,7 +139,9 @@ import {
 	NO_LOCATION,
 	RegClass,
 } from "./regalloc.ts";
-import type { Allocation, Liveness } from "./regalloc.ts";
+import type { Liveness } from "./regalloc.ts";
+import { Scratch } from "./scratch.ts";
+import type { Allocator } from "./scratch.ts";
 import { analyzeInt32, Hazard, inferInt32, inferTypes, Type } from "./types.ts";
 
 /**
@@ -289,9 +292,8 @@ interface Plan {
 	readonly nonNegative: Uint8Array;
 	/** `INT32` for a speculated int32, `DOUBLE` for an unboxed Number, else `BOXED`. */
 	readonly rep: Uint8Array;
-	/** A comparison emitted as part of the branch that follows it. */
-	readonly fused: Uint8Array;
-	readonly allocation: Allocation;
+	/** Per value: a general register, `DOUBLE_BASE` + a double register, or a sentinel. */
+	readonly location: Int16Array;
 }
 
 function isConstant(op: number): boolean {
@@ -301,93 +303,206 @@ function isConstant(op: number): boolean {
 /** What the versions of one body share, since none of it depends on representations. */
 interface Body {
 	readonly numericUse: Uint8Array;
+	/** A comparison emitted as part of the branch that follows it. */
 	readonly fused: Uint8Array;
 	/** `RegClass.general` for each value that needs a location, else `RegClass.none`. */
 	readonly located: Uint8Array;
-	readonly live: Liveness;
+	readonly index: FamilyIndex;
 }
 
-function analyzeBody(ir: FamilyIr): Body {
-	const users = new Int32Array(ir.length);
-	const numericUse = new Uint8Array(ir.length);
+function analyzeBody(ir: FamilyIr, alloc: Allocator): Body {
+	const family = indexFamily(ir, alloc);
+	const { userStart, users } = family;
+	const numericUse = alloc.uint8(ir.length);
+	const fused = alloc.uint8(ir.length);
+	const located = alloc.uint8(ir.length);
 	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		const numeric =
-			isBinary(op) ||
-			op === Op.Neg ||
-			op === Op.ToNumber ||
-			op === Op.Not ||
-			op === Op.Branch ||
-			op === Op.MathCall ||
-			op === Op.Jump;
-		forEachValueOperand(ir, index, (value) => {
-			users[value] = users[value]! + 1;
-			if (numeric) numericUse[value] = 1;
-		});
-	}
-	const fused = new Uint8Array(ir.length);
-	const located = new Uint8Array(ir.length);
-	for (let index = 0; index < ir.length; index++) {
+		const reads = userStart[index + 1]! - userStart[index]!;
+		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
+			const user = ir.op[users[use]!]!;
+			if (
+				isBinary(user) ||
+				user === Op.Neg ||
+				user === Op.ToNumber ||
+				user === Op.Not ||
+				user === Op.Branch ||
+				user === Op.MathCall ||
+				user === Op.Jump
+			) {
+				numericUse[index] = 1;
+				break;
+			}
+		}
 		const op = ir.op[index]!;
 		if (
 			isComparison(op) &&
-			users[index] === 1 &&
+			reads === 1 &&
 			ir.op[index + 1] === Op.Branch &&
 			ir.a[index + 1] === index
 		)
 			fused[index] = 1;
 		located[index] =
 			!definesValue(op) ||
-			users[index] === 0 ||
+			reads === 0 ||
 			isConstant(op) ||
 			fused[index] === 1 ||
 			op === Op.Destructure
 				? RegClass.none
 				: RegClass.general;
 	}
-	return { numericUse, fused, located, live: liveness(ir, located) };
+	return { numericUse, fused, located, index: family };
+}
+
+/** `DOUBLE` for a Number worth keeping unboxed, else `BOXED`. */
+function unboxedRep(ir: FamilyIr, body: Body, types: Uint8Array, value: number): number {
+	return types[value] === Type.number &&
+		(ir.op[value] === Op.Phi || body.numericUse[value] === 1)
+		? DOUBLE
+		: BOXED;
+}
+
+function registerClasses(body: Body, rep: Uint8Array, alloc: Allocator): Uint8Array {
+	const classes = alloc.uint8(rep.length);
+	for (let value = 0; value < rep.length; value++) {
+		if (body.located[value] === RegClass.none) continue;
+		classes[value] = rep[value] === DOUBLE ? RegClass.double : RegClass.general;
+	}
+	return classes;
+}
+
+function mayCalls(
+	ir: FamilyIr,
+	types: Uint8Array,
+	int32: Uint8Array,
+	fused: Uint8Array,
+	alloc: Allocator,
+): Uint8Array {
+	const mayCall = alloc.uint8(ir.length);
+	for (let index = 0; index < ir.length; index++)
+		mayCall[index] = mayCallAt(ir, index, types, int32, fused) ? 1 : 0;
+	return mayCall;
 }
 
 /**
- * Plans one version. `previous`, the version exits come from, lends its types when
- * it makes the same `MathCall` assumption and its registers as allocation hints.
+ * The versions of one body, as `emit` describes them, and how each places its
+ * values. The int32 and doubles versions differ only in the representation of the
+ * speculated int32 values, so they share one allocation in which each such value
+ * also gets a place for its double: every other value has the same place in both,
+ * an exit moves only the speculated values, and the doubles version can rejoin the
+ * first one wherever none of them is live.
  */
-function plan(
-	ir: FamilyIr,
-	body: Body,
-	mathNumbers: boolean,
-	speculateInt32: boolean,
-	previous?: Plan,
-): Plan {
-	const { numericUse, fused, located } = body;
-	const types =
-		previous?.mathNumbers === mathNumbers ? previous.types : inferTypes(ir, mathNumbers);
-	const int32 = speculateInt32 ? inferInt32(ir) : new Uint8Array(ir.length);
-	const rep = new Uint8Array(ir.length);
-	const regClass = new Uint8Array(ir.length);
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		if (int32[index] === 1) rep[index] = INT32;
-		else if (types[index] === Type.number && (op === Op.Phi || numericUse[index] === 1))
-			rep[index] = DOUBLE;
-		regClass[index] =
-			located[index] === RegClass.none
-				? RegClass.none
-				: rep[index] === DOUBLE
-					? RegClass.double
-					: RegClass.general;
+interface Versions {
+	readonly first: Plan;
+	readonly doubles: Plan | undefined;
+	readonly generic: Plan | undefined;
+	readonly live: Liveness;
+	readonly savedGeneral: ReadonlyArray<number>;
+	readonly savedDouble: ReadonlyArray<number>;
+}
+
+function planVersions(ir: FamilyIr, body: Body, alloc: Allocator): Versions {
+	const count = ir.length;
+	const types = inferTypes(ir, body.index, true, alloc);
+	const int32 = inferInt32(ir, body.index, alloc);
+	const { hazards, nonNegative } = analyzeInt32(ir, body.index, int32, alloc);
+	const firstRep = alloc.uint8(count);
+	const doublesRep = alloc.uint8(count);
+	// Only an int32 operation with a hazard exits; without one, no doubles version.
+	let speculates = false;
+	for (let value = 0; value < count; value++) {
+		doublesRep[value] = unboxedRep(ir, body, types, value);
+		firstRep[value] = int32[value] === 1 ? INT32 : doublesRep[value]!;
+		if (
+			int32[value] === 1 &&
+			hazards[value] !== 0 &&
+			body.located[value] !== RegClass.none
+		)
+			speculates = true;
 	}
-	const mayCall = new Uint8Array(ir.length);
-	for (let index = 0; index < ir.length; index++)
-		mayCall[index] = mayCallAt(ir, index, types, int32, fused) ? 1 : 0;
-	return {
-		mathNumbers,
+	const none = alloc.uint8(count);
+	let shadowClass: Uint8Array | undefined;
+	let marked: Uint8Array | undefined;
+	if (speculates) {
+		shadowClass = alloc.uint8(count);
+		marked = alloc.uint8(count);
+		for (let value = 0; value < count; value++) {
+			if (int32[value] === 0 || body.located[value] === RegClass.none) continue;
+			marked[value] = 1;
+			if (doublesRep[value] === DOUBLE) shadowClass[value] = RegClass.double;
+		}
+	}
+	const live = liveness(ir, body.index, body.located, marked, alloc);
+	// Values live across an operation that calls in either version keep a
+	// callee-saved register in both; only the doubles version's `%` adds calls.
+	const allocation = allocate(
+		ir,
+		live,
+		registerClasses(body, firstRep, alloc),
+		mayCalls(ir, types, speculates ? none : int32, body.fused, alloc),
+		shadowClass ? { shadowClass } : {},
+		alloc,
+	);
+	const first: Plan = {
+		mathNumbers: true,
 		types,
 		int32,
-		...analyzeInt32(ir, int32),
-		rep,
-		fused,
-		allocation: allocate(ir, body.live, regClass, mayCall, previous?.allocation.location),
+		hazards,
+		nonNegative,
+		rep: firstRep,
+		location: allocation.location,
+	};
+	let doubles: Plan | undefined;
+	if (shadowClass) {
+		const location = alloc.int16(count);
+		location.set(allocation.location);
+		for (let value = 0; value < count; value++)
+			if (shadowClass[value] !== RegClass.none)
+				location[value] = allocation.shadow[value]!;
+		doubles = {
+			mathNumbers: true,
+			types,
+			int32: none,
+			hazards: none,
+			nonNegative: none,
+			rep: doublesRep,
+			location,
+		};
+	}
+	const savedGeneral = new Set(allocation.savedGeneral);
+	const savedDouble = new Set(allocation.savedDouble);
+	let generic: Plan | undefined;
+	if (ir.op.includes(Op.MathCall)) {
+		const genericTypes = inferTypes(ir, body.index, false, alloc);
+		const rep = alloc.uint8(count);
+		for (let value = 0; value < count; value++)
+			rep[value] = unboxedRep(ir, body, genericTypes, value);
+		const own = allocate(
+			ir,
+			live,
+			registerClasses(body, rep, alloc),
+			mayCalls(ir, genericTypes, none, body.fused, alloc),
+			{ preferred: (doubles ?? first).location },
+			alloc,
+		);
+		for (const register of own.savedGeneral) savedGeneral.add(register);
+		for (const register of own.savedDouble) savedDouble.add(register);
+		generic = {
+			mathNumbers: false,
+			types: genericTypes,
+			int32: none,
+			hazards: none,
+			nonNegative: none,
+			rep,
+			location: own.location,
+		};
+	}
+	return {
+		first,
+		doubles,
+		generic,
+		live,
+		savedGeneral: [...savedGeneral].sort((left, right) => left - right),
+		savedDouble: [...savedDouble].sort((left, right) => left - right),
 	};
 }
 
@@ -449,6 +564,13 @@ function truthinessCalls(type: number): boolean {
 	);
 }
 
+/**
+ * The analysis arrays of the family being generated. Code generation never runs
+ * user code or nests, so one buffer serves every family; none of it escapes
+ * `generate`.
+ */
+const scratch = new Scratch();
+
 export function generate(ir: FamilyIr, inputs: CodegenInputs): MachineFunction {
 	try {
 		return emit(ir, inputs, false);
@@ -473,16 +595,21 @@ interface ExitRequest {
  * nothing. A failed int32 speculation exits to the second, a `MathCall` that returns
  * something else than a Number to the third, so each exit lands in a version whose
  * assumptions still hold. A version is emitted only when an exit targets it.
+ *
+ * The doubles version holds only the blocks an exit reaches while a speculated
+ * int32 value is live. Its edges into any other block rejoin the first version
+ * there: no speculated value crosses them, and every other value has the same
+ * place and representation in both, so the first version's code continues as is.
+ * A loop counter that may overflow thus costs a second copy of its loop, not of
+ * the function.
  */
 function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunction {
-	const body = analyzeBody(ir);
-	const first = plan(ir, body, true, true);
-	const doubles = first.rep.includes(INT32) ? plan(ir, body, true, false, first) : first;
-	const generic = ir.op.includes(Op.MathCall)
-		? plan(ir, body, false, false, doubles)
-		: undefined;
-	const versions = [...new Set([first, doubles, generic])].filter(
-		(version): version is Plan => version !== undefined,
+	scratch.reset();
+	const body = analyzeBody(ir, scratch);
+	const { first, doubles, generic, live, ...allocation } = planVersions(
+		ir,
+		body,
+		scratch,
 	);
 
 	// Frame, from SP up: outgoing arguments, the saved entry registers, two words a
@@ -516,13 +643,8 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 	const receiverSlot = argsSlot + 40;
 	const methodSlot = argsSlot + 48;
 	const regionBase = argsSlot + 56;
-	const savedGeneral = [
-		VM,
-		...new Set(versions.flatMap((version) => version.allocation.savedGeneral)),
-	].sort((left, right) => left - right);
-	const savedDouble = [
-		...new Set(versions.flatMap((version) => version.allocation.savedDouble)),
-	].sort((left, right) => left - right);
+	const savedGeneral = [VM, ...allocation.savedGeneral];
+	const savedDouble = allocation.savedDouble;
 	const saveBase = regionBase + regionBytes;
 	const slotBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
 	const slot = (value: number) => slotBase + value * 8;
@@ -551,6 +673,8 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 	const exceptionExit = asm.label();
 	let current = first;
 	let blockLabels: Array<number> = [];
+	/** The block emitted after the current one in the current version, or -1. */
+	let following = -1;
 	let deferred: Array<() => void> = [];
 	const exits: Array<ExitRequest> = [];
 
@@ -671,7 +795,7 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 		}
 	};
 
-	const locationOf = (value: number) => current.allocation.location[value]!;
+	const locationOf = (value: number) => current.location[value]!;
 	const isNumber = (value: number) => current.types[value] === Type.number;
 	/** Whether the value is an int32 in this version: a speculated one or a constant. */
 	const isInt32 = (value: number) => current.int32[value] === 1;
@@ -1501,17 +1625,17 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 		exits.push({ target, after: index, label });
 		const place = (version: Plan, value: number): Place => ({
 			value,
-			at: version.allocation.location[value]!,
+			at: version.location[value]!,
 			rep: version.rep[value]!,
 		});
 		const pending: Array<{ from: Place; to: Place }> = [];
-		if (target.allocation.location[index] !== NO_LOCATION)
+		if (target.location[index] !== NO_LOCATION)
 			pending.push({
 				from: { value: index, at: result, rep: BOXED },
 				to: place(target, index),
 			});
-		const here = current.allocation.location;
-		const there = target.allocation.location;
+		const here = current.location;
+		const there = target.location;
 		for (const value of liveAcross(2 * index + 1)) {
 			if (value === index) continue;
 			if (here[value] === there[value] && current.rep[value] === target.rep[value])
@@ -1523,31 +1647,25 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 	};
 
 	/**
-	 * The located values of the current version live across `position`, from a sweep
-	 * over the spans of their ranges sorted by start, then without the values in a
-	 * hole there, whose registers other values may hold. Exits ask in nearly
-	 * increasing order, so the sweep restarts only when a position goes backwards.
+	 * The located values live across `position`, from a sweep over values in the
+	 * order their ranges start, then without the values in a hole there, whose
+	 * registers other values may hold. Every version locates the same values. Exits
+	 * ask in nearly increasing order, so the sweep restarts only when a position goes
+	 * backwards.
 	 */
-	let sweep = { version: undefined as Plan | undefined, position: -1, next: 0 };
-	let sweepOrder: Array<number> = [];
+	let sweepPosition = -1;
+	let sweepNext = 0;
 	let sweepActive: Array<number> = [];
 	const liveAcross = (position: number): ReadonlyArray<number> => {
-		const { start, end } = current.allocation;
-		if (sweep.version !== current || position < sweep.position) {
-			if (sweep.version !== current) {
-				sweepOrder = [];
-				for (let value = 0; value < ir.length; value++)
-					if (locationOf(value) !== NO_LOCATION) sweepOrder.push(value);
-				sweepOrder.sort((left, right) => start[left]! - start[right]!);
-			}
-			sweep = { version: current, position: -1, next: 0 };
+		if (position < sweepPosition) {
+			sweepNext = 0;
 			sweepActive = [];
 		}
-		while (sweep.next < sweepOrder.length && start[sweepOrder[sweep.next]!]! <= position)
-			sweepActive.push(sweepOrder[sweep.next++]!);
-		sweepActive = sweepActive.filter((value) => end[value]! > position);
-		sweep.position = position;
-		return sweepActive.filter((value) => liveAfter(current.allocation, value, position));
+		for (; sweepNext < ir.length && 2 * sweepNext + 1 <= position; sweepNext++)
+			if (locationOf(sweepNext) !== NO_LOCATION) sweepActive.push(sweepNext);
+		sweepActive = sweepActive.filter((value) => live.end[value]! > position);
+		sweepPosition = position;
+		return sweepActive.filter((value) => liveAfter(live, value, position));
 	};
 
 	interface Place {
@@ -1612,9 +1730,15 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 	};
 
 	// Scratch for `parallelMove`, indexed by place key; every call leaves it reset.
-	const pendingReads = new Int32Array(64 + ir.length);
-	const writerOf = new Int32Array(64 + ir.length).fill(-1);
-	const firstReader = new Int32Array(64 + ir.length).fill(-1);
+	const pendingReads = scratch.int32(64 + ir.length);
+	const writerOf = scratch.int32(64 + ir.length).fill(-1);
+	const firstReader = scratch.int32(64 + ir.length).fill(-1);
+	// And indexed by move, grown to the largest move so far: every jump that passes
+	// phi arguments makes a move, too many to allocate for each.
+	let moveSource: Int32Array = new Int32Array(8);
+	let moveDestination: Int32Array = new Int32Array(8);
+	let moveNextReader: Int32Array = new Int32Array(8);
+	let moveDone: Uint8Array = new Uint8Array(8);
 	// Registers are numbered below 64 and slots above; -1 is no place, such as a
 	// constant source, and never blocks a move.
 	const placeKey = (place: Place) =>
@@ -1632,10 +1756,21 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 	 */
 	const parallelMove = (moves: ReadonlyArray<{ from: Place; to: Place }>) => {
 		const count = moves.length;
+		if (count <= 1) {
+			if (count === 1) move(moves[0]!.from, moves[0]!.to);
+			return;
+		}
 		const from = moves.map((entry) => entry.from);
-		const source = new Int32Array(count);
-		const destination = new Int32Array(count);
-		const nextReader = new Int32Array(count);
+		if (count > moveSource.length) {
+			moveSource = scratch.int32(2 * count);
+			moveDestination = scratch.int32(2 * count);
+			moveNextReader = scratch.int32(2 * count);
+			moveDone = scratch.uint8(2 * count);
+		}
+		const source = moveSource;
+		const destination = moveDestination;
+		const nextReader = moveNextReader;
+		const done = moveDone.fill(0, 0, count);
 		for (let index = 0; index < count; index++) {
 			const read = placeKey(from[index]!);
 			const write = placeKey(moves[index]!.to);
@@ -1655,7 +1790,6 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 				writerOf[write] = index;
 			}
 		}
-		const done = new Uint8Array(count);
 		const isReady = (index: number) => {
 			const place = destination[index]!;
 			return place < 0 || pendingReads[place]! - (source[index] === place ? 1 : 0) === 0;
@@ -1728,25 +1862,38 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 		parallelMove(pending);
 	};
 
-	/** Emits `version`, entered at the top or through the exits that target it. */
-	const emitVersion = (version: Plan) => {
+	/**
+	 * Emits `version`, entered at the top or through the exits that target it. With
+	 * `region`, only its blocks: a branch or jump to any other block goes to the
+	 * first version's code for it, which `firstLabels` holds.
+	 */
+	let firstLabels: Array<number> = [];
+	const emitVersion = (version: Plan, region?: Uint8Array) => {
 		current = version;
-		blockLabels = Array.from({ length: ir.blocks }, () => asm.label());
-		const entries = new Map<number, Array<number>>();
-		for (const exit of exits) {
-			if (exit.target !== version) continue;
-			const labels = entries.get(exit.after + 1) ?? [];
-			labels.push(exit.label);
-			entries.set(exit.after + 1, labels);
-		}
-		for (let block = 0; block < ir.blocks; block++) {
+		blockLabels = new Array<number>(ir.blocks);
+		for (let block = 0; block < ir.blocks; block++)
+			blockLabels[block] =
+				region === undefined || region[block] === 1 ? asm.label() : firstLabels[block]!;
+		if (version === first) firstLabels = blockLabels;
+		const entries = exits
+			.filter((exit) => exit.target === version)
+			.sort((left, right) => left.after - right.after);
+		let entry = 0;
+		const nextBlock = (block: number) => {
+			let next = block + 1;
+			if (region !== undefined) while (next < ir.blocks && region[next] === 0) next++;
+			return next < ir.blocks ? next : -1;
+		};
+		for (let block = nextBlock(-1); block >= 0; block = following) {
+			following = nextBlock(block);
 			asm.bind(blockLabels[block]!);
 			for (
 				let index = ir.blockStart[block]!;
 				index < ir.blockStart[block + 1]!;
 				index++
 			) {
-				for (const label of entries.get(index) ?? []) asm.bind(label);
+				while (entry < entries.length && entries[entry]!.after + 1 === index)
+					asm.bind(entries[entry++]!.label);
 				emitOperation(block, index);
 			}
 		}
@@ -1755,6 +1902,30 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 			deferred = [];
 			for (const code of pending) code();
 		}
+	};
+
+	/**
+	 * The blocks of the doubles version: those an exit to it lands in, and every
+	 * block they reach before one no speculated int32 value is live into.
+	 */
+	const doublesRegion = (): Uint8Array => {
+		const region = scratch.uint8(ir.blocks);
+		const stack: Array<number> = [];
+		for (const exit of exits) {
+			if (exit.target !== doubles) continue;
+			const block = body.index.blockOf[exit.after + 1]!;
+			if (region[block] === 1) continue;
+			region[block] = 1;
+			stack.push(block);
+		}
+		while (stack.length > 0) {
+			for (const next of successors(ir, stack.pop()!)) {
+				if (region[next] === 1 || live.markedLiveIn[next] === 0) continue;
+				region[next] = 1;
+				stack.push(next);
+			}
+		}
+		return region;
 	};
 
 	/**
@@ -1917,7 +2088,7 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 			case Op.Ne:
 			case Op.StrictEq:
 			case Op.StrictNe:
-				if (current.fused[index] === 0) emitComparison(index);
+				if (body.fused[index] === 0) emitComparison(index);
 				return;
 			case Op.Neg:
 				emitNegate(index);
@@ -2185,13 +2356,17 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 			}
 			case Op.Jump:
 				jumpMoves(index);
-				if (a !== block + 1) asm.b(blockLabels[a]!);
+				if (a !== following) asm.b(blockLabels[a]!);
 				return;
 			case Op.Branch: {
 				const truthy = blockLabels[b]!;
 				const falsy = blockLabels[c]!;
-				if (current.fused[a] === 1)
-					emitComparison(a, { truthy, falsy, next: blockLabels[block + 1] });
+				if (body.fused[a] === 1)
+					emitComparison(a, {
+						truthy,
+						falsy,
+						next: following >= 0 ? blockLabels[following] : undefined,
+					});
 				else truthiness(a, truthy, falsy);
 				return;
 			}
@@ -2229,8 +2404,8 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 
 	// The doubles version's own exits target the generic one, so it is emitted first.
 	emitVersion(first);
-	if (doubles !== first && exits.some((exit) => exit.target === doubles))
-		emitVersion(doubles);
+	if (doubles && exits.some((exit) => exit.target === doubles))
+		emitVersion(doubles, doublesRegion());
 	if (generic && exits.some((exit) => exit.target === generic)) emitVersion(generic);
 
 	// A pending exception returns undefined; the caller's own check propagates it.

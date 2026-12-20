@@ -1,5 +1,7 @@
-import { blockOf, isComparison, Op, successors } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
+import { isComparison, Op, successors } from "./ir.ts";
+import type { FamilyIndex, FamilyIr, PhiIndex } from "./ir.ts";
+import { fresh } from "./scratch.ts";
+import type { Allocator } from "./scratch.ts";
 
 /**
  * The JavaScript types a value may hold, as a bit set. Code generation keeps a value
@@ -32,16 +34,21 @@ const NOT_NUMERIC_BIGINT = NUMBER_LIKE | Type.string;
  * fallback call's result and leaves the speculative code when it is anything else.
  * Without it, the fallback's result may be any value.
  */
-export function inferTypes(ir: FamilyIr, speculate: boolean): Uint8Array {
-	const types = new Uint8Array(ir.length);
-	const inputs = phiInputs(ir);
+export function inferTypes(
+	ir: FamilyIr,
+	{ phiStart, phiValues }: PhiIndex,
+	speculate: boolean,
+	alloc: Allocator = fresh,
+): Uint8Array {
+	const types = alloc.uint8(ir.length);
 	for (let changed = true; changed;) {
 		changed = false;
 		for (let index = 0; index < ir.length; index++) {
-			const next =
-				ir.op[index] === Op.Phi
-					? (inputs[index] ?? []).reduce((union, input) => union | types[input]!, 0)
-					: typeOf(ir, index, types, speculate);
+			let next = 0;
+			if (ir.op[index] === Op.Phi) {
+				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+					next |= types[phiValues[entry]!]!;
+			} else next = typeOf(ir, index, types, speculate);
 			const merged = next | types[index]!;
 			if (merged !== types[index]) {
 				types[index] = merged;
@@ -60,8 +67,12 @@ export function inferTypes(ir: FamilyIr, speculate: boolean): Uint8Array {
  * this is a speculation: code generation checks every result for overflow, -0 and
  * NaN and leaves the speculative code when one occurs.
  */
-export function inferInt32(ir: FamilyIr): Uint8Array {
-	const int32 = new Uint8Array(ir.length);
+export function inferInt32(
+	ir: FamilyIr,
+	{ phiStart, phiValues }: PhiIndex,
+	alloc: Allocator = fresh,
+): Uint8Array {
+	const int32 = alloc.uint8(ir.length);
 	for (let index = 0; index < ir.length; index++) {
 		switch (ir.op[index]) {
 			case Op.Number: {
@@ -79,15 +90,15 @@ export function inferInt32(ir: FamilyIr): Uint8Array {
 				int32[index] = 1;
 		}
 	}
-	const inputs = phiInputs(ir);
 	for (let changed = true; changed;) {
 		changed = false;
 		for (let index = 0; index < ir.length; index++) {
 			if (int32[index] === 0 || ir.op[index] === Op.Number) continue;
-			let keep: boolean;
+			let keep = true;
 			switch (ir.op[index]) {
 				case Op.Phi:
-					keep = (inputs[index] ?? []).every((input) => int32[input] === 1);
+					for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+						if (int32[phiValues[entry]!] === 0) keep = false;
 					break;
 				case Op.Neg:
 				case Op.ToNumber:
@@ -139,102 +150,145 @@ export interface Int32Facts {
  * Loop phis widen to the int32 limits after a few rounds, and two descending rounds
  * then recover the bounds the branch conditions imply.
  */
-export function analyzeInt32(ir: FamilyIr, int32: Uint8Array): Int32Facts {
-	const hazards = new Uint8Array(ir.length);
-	const nonNegative = new Uint8Array(ir.length);
-	if (!int32.includes(1)) return { hazards, nonNegative };
-	const low = new Float64Array(ir.length).fill(Infinity);
-	const high = new Float64Array(ir.length).fill(-Infinity);
-	const block = blockOf(ir);
-	const predecessors = blockPredecessors(ir);
-	const idom = immediateDominators(ir, predecessors);
-	const facts = branchFacts(ir, int32, predecessors);
-	const inputs = phiJumps(ir);
+export function analyzeInt32(
+	ir: FamilyIr,
+	family: FamilyIndex,
+	int32: Uint8Array,
+	alloc: Allocator = fresh,
+): Int32Facts {
+	const count = ir.length;
+	const hazards = alloc.uint8(count);
+	const nonNegative = alloc.uint8(count);
+	// Constants keep their own bounds; anything else needs the analysis.
+	const tracked: Array<number> = [];
+	let operations = 0;
+	for (let index = 0; index < count; index++) {
+		if (int32[index] === 0) continue;
+		tracked.push(index);
+		if (ir.op[index] !== Op.Number) operations++;
+		else if (ir.constants[ir.a[index]!]! >= 0) nonNegative[index] = 1;
+	}
+	if (operations === 0) return { hazards, nonNegative };
+	const low = alloc.float64(count).fill(Infinity);
+	const high = alloc.float64(count).fill(-Infinity);
+	const facts = branchFacts(ir, family, int32);
+	const block = family.blockOf;
+	const idom = facts.size > 0 ? immediateDominators(ir, family) : undefined;
+	const { phiStart, phiValues, phiJumps } = family;
 
+	// `bounds` and `exact` leave their result here instead of allocating a pair per call.
+	let boundMin = 0;
+	let boundMax = 0;
 	/** The bounds of `value` where operation `at` reads it; empty when low > high. */
-	const bounds = (value: number, at: number): [number, number] => {
+	const bounds = (value: number, at: number) => {
 		let min = low[value]!;
 		let max = high[value]!;
 		const list = facts.get(value);
-		if (list === undefined || min > max) return [min, max];
-		for (const fact of list) {
-			const otherMin = low[fact.other]!;
-			const otherMax = high[fact.other]!;
-			if (otherMin > otherMax || !dominates(idom, fact.block, block[at]!)) continue;
-			if (fact.relation === Relation.less) max = Math.min(max, otherMax - 1);
-			else if (fact.relation === Relation.lessEqual) max = Math.min(max, otherMax);
-			else if (fact.relation === Relation.greater) min = Math.max(min, otherMin + 1);
-			else if (fact.relation === Relation.greaterEqual) min = Math.max(min, otherMin);
-			else {
-				min = Math.max(min, otherMin);
-				max = Math.min(max, otherMax);
+		if (list !== undefined && min <= max) {
+			for (const fact of list) {
+				const otherMin = low[fact.other]!;
+				const otherMax = high[fact.other]!;
+				if (otherMin > otherMax || !dominates(idom!, fact.block, block[at]!)) continue;
+				if (fact.relation === Relation.less) max = Math.min(max, otherMax - 1);
+				else if (fact.relation === Relation.lessEqual) max = Math.min(max, otherMax);
+				else if (fact.relation === Relation.greater) min = Math.max(min, otherMin + 1);
+				else if (fact.relation === Relation.greaterEqual) min = Math.max(min, otherMin);
+				else {
+					min = Math.max(min, otherMin);
+					max = Math.min(max, otherMax);
+				}
 			}
 		}
-		return [min, max];
+		boundMin = min;
+		boundMax = max;
 	};
 
+	let exactMin = 0;
+	let exactMax = 0;
 	/** The exact bounds of operation `index` from its operands, before clamping. */
-	const exact = (index: number): [number, number] => {
+	const exact = (index: number) => {
 		const op = ir.op[index]!;
+		exactMin = Infinity;
+		exactMax = -Infinity;
 		if (op === Op.Number) {
-			const value = ir.constants[ir.a[index]!]!;
-			return [value, value];
+			exactMin = exactMax = ir.constants[ir.a[index]!]!;
+			return;
 		}
 		if (op === Op.Phi) {
-			let min = Infinity;
-			let max = -Infinity;
-			for (const [value, jump] of inputs[index] ?? []) {
-				const [inputMin, inputMax] = bounds(value, jump);
-				if (inputMin > inputMax) continue;
-				min = Math.min(min, inputMin);
-				max = Math.max(max, inputMax);
+			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
+				bounds(phiValues[entry]!, phiJumps[entry]!);
+				if (boundMin > boundMax) continue;
+				exactMin = Math.min(exactMin, boundMin);
+				exactMax = Math.max(exactMax, boundMax);
 			}
-			return [min, max];
+			return;
 		}
-		const [aMin, aMax] = bounds(ir.a[index]!, index);
-		if (aMin > aMax) return [Infinity, -Infinity];
-		if (op === Op.ToNumber) return [aMin, aMax];
-		if (op === Op.Neg) return [-aMax, -aMin];
-		const [bMin, bMax] = bounds(ir.b[index]!, index);
-		if (bMin > bMax) return [Infinity, -Infinity];
+		bounds(ir.a[index]!, index);
+		const aMin = boundMin;
+		const aMax = boundMax;
+		if (aMin > aMax) return;
+		if (op === Op.ToNumber) {
+			exactMin = aMin;
+			exactMax = aMax;
+			return;
+		}
+		if (op === Op.Neg) {
+			exactMin = -aMax;
+			exactMax = -aMin;
+			return;
+		}
+		bounds(ir.b[index]!, index);
+		const bMin = boundMin;
+		const bMax = boundMax;
+		if (bMin > bMax) return;
 		switch (op) {
 			case Op.Add:
-				return [aMin + bMin, aMax + bMax];
+				exactMin = aMin + bMin;
+				exactMax = aMax + bMax;
+				return;
 			case Op.Sub:
-				return [aMin - bMax, aMax - bMin];
+				exactMin = aMin - bMax;
+				exactMax = aMax - bMin;
+				return;
 			case Op.Mul: {
-				const products = [aMin * bMin, aMin * bMax, aMax * bMin, aMax * bMax];
-				return [Math.min(...products), Math.max(...products)];
+				const p1 = aMin * bMin;
+				const p2 = aMin * bMax;
+				const p3 = aMax * bMin;
+				const p4 = aMax * bMax;
+				exactMin = Math.min(p1, p2, p3, p4);
+				exactMax = Math.max(p1, p2, p3, p4);
+				return;
 			}
 			default: {
 				// The magnitude stays below the divisor's and the dividend's; the sign
 				// follows the dividend. A zero divisor exits instead.
 				const limit = Math.max(Math.abs(bMin), Math.abs(bMax)) - 1;
-				if (limit < 0) return [Infinity, -Infinity];
-				return [
-					aMin >= 0 ? 0 : Math.max(aMin, -limit),
-					aMax <= 0 ? 0 : Math.min(aMax, limit),
-				];
+				if (limit < 0) return;
+				exactMin = aMin >= 0 ? 0 : Math.max(aMin, -limit);
+				exactMax = aMax <= 0 ? 0 : Math.min(aMax, limit);
 			}
 		}
 	};
 
-	const clamped = (index: number): [number, number] => {
-		const [min, max] = exact(index);
-		const clampedMin = Math.max(min, INT32_MIN);
-		const clampedMax = Math.min(max, INT32_MAX);
-		return clampedMin <= clampedMax ? [clampedMin, clampedMax] : [Infinity, -Infinity];
+	/** `exact`, clamped to the int32 range; empty when nothing is left. */
+	const clamped = (index: number) => {
+		exact(index);
+		exactMin = Math.max(exactMin, INT32_MIN);
+		exactMax = Math.min(exactMax, INT32_MAX);
+		if (exactMin > exactMax) {
+			exactMin = Infinity;
+			exactMax = -Infinity;
+		}
 	};
 
-	const growth = new Uint8Array(ir.length);
+	const growth = alloc.uint8(count);
 	for (let changed = true; changed;) {
 		changed = false;
-		for (let index = 0; index < ir.length; index++) {
-			if (int32[index] === 0) continue;
-			const [min, max] = clamped(index);
-			if (min > max) continue;
-			let nextMin = Math.min(min, low[index]!);
-			let nextMax = Math.max(max, high[index]!);
+		for (const index of tracked) {
+			clamped(index);
+			if (exactMin > exactMax) continue;
+			let nextMin = Math.min(exactMin, low[index]!);
+			let nextMax = Math.max(exactMax, high[index]!);
 			if (nextMin === low[index] && nextMax === high[index]) continue;
 			if (
 				ir.op[index] === Op.Phi &&
@@ -250,23 +304,33 @@ export function analyzeInt32(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 		}
 	}
 	// Any round from bounds that cover every result again covers every result.
+	// Constants hold their own value already.
 	for (let round = 0; round < 2; round++) {
-		for (let index = 0; index < ir.length; index++) {
-			if (int32[index] === 0) continue;
-			[low[index], high[index]] = clamped(index);
+		for (const index of tracked) {
+			if (ir.op[index] === Op.Number) continue;
+			clamped(index);
+			low[index] = exactMin;
+			high[index] = exactMax;
 		}
 	}
 
-	for (let index = 0; index < ir.length; index++) {
-		if (int32[index] === 0) continue;
+	for (const index of tracked) {
 		if (low[index]! >= 0) nonNegative[index] = 1;
 		const op = ir.op[index]!;
 		if (op === Op.Number || op === Op.Phi || op === Op.ToNumber) continue;
-		const [min, max] = exact(index);
-		if (min > max) continue;
-		if (min < INT32_MIN || max > INT32_MAX) hazards[index]! |= Hazard.overflow;
-		const [aMin, aMax] = bounds(ir.a[index]!, index);
-		const [bMin, bMax] = op === Op.Neg ? [0, 0] : bounds(ir.b[index]!, index);
+		exact(index);
+		if (exactMin > exactMax) continue;
+		if (exactMin < INT32_MIN || exactMax > INT32_MAX) hazards[index]! |= Hazard.overflow;
+		bounds(ir.a[index]!, index);
+		const aMin = boundMin;
+		const aMax = boundMax;
+		let bMin = 0;
+		let bMax = 0;
+		if (op !== Op.Neg) {
+			bounds(ir.b[index]!, index);
+			bMin = boundMin;
+			bMax = boundMax;
+		}
 		const aZero = aMin <= 0 && aMax >= 0;
 		const bZero = bMin <= 0 && bMax >= 0;
 		if (op === Op.Neg && aZero) hazards[index]! |= Hazard.negativeZero;
@@ -305,8 +369,8 @@ const mirrored: ReadonlyArray<Relation> = [
 /** What each branch on an int32 comparison says about its operands, per value. */
 function branchFacts(
 	ir: FamilyIr,
+	{ predecessorStart }: FamilyIndex,
 	int32: Uint8Array,
-	predecessors: ReadonlyArray<ReadonlyArray<number>>,
 ): Map<number, Array<BranchFact>> {
 	const facts = new Map<number, Array<BranchFact>>();
 	const add = (
@@ -315,7 +379,11 @@ function branchFacts(
 		right: number,
 		relation: Relation | undefined,
 	) => {
-		if (relation === undefined || predecessors[target]!.length !== 1) return;
+		if (
+			relation === undefined ||
+			predecessorStart[target + 1]! - predecessorStart[target]! !== 1
+		)
+			return;
 		(facts.get(left) ?? facts.set(left, []).get(left)!).push({
 			block: target,
 			relation,
@@ -361,17 +429,10 @@ function relations(op: number): [Relation | undefined, Relation | undefined] {
 	}
 }
 
-function blockPredecessors(ir: FamilyIr): Array<Array<number>> {
-	const predecessors: Array<Array<number>> = Array.from({ length: ir.blocks }, () => []);
-	for (let block = 0; block < ir.blocks; block++)
-		for (const successor of successors(ir, block)) predecessors[successor]!.push(block);
-	return predecessors;
-}
-
 /** Immediate dominators by Cooper, Harvey and Kennedy's iteration over reverse postorder. */
 function immediateDominators(
 	ir: FamilyIr,
-	predecessors: ReadonlyArray<ReadonlyArray<number>>,
+	{ predecessorStart, predecessors }: FamilyIndex,
 ): Int32Array {
 	const postorder: Array<number> = [];
 	const visited = new Uint8Array(ir.blocks);
@@ -404,9 +465,11 @@ function immediateDominators(
 		for (let index = postorder.length - 2; index >= 0; index--) {
 			const block = postorder[index]!;
 			let next = -1;
-			for (const predecessor of predecessors[block]!)
+			for (let at = predecessorStart[block]!; at < predecessorStart[block + 1]!; at++) {
+				const predecessor = predecessors[at]!;
 				if (idom[predecessor] !== -1)
 					next = next === -1 ? predecessor : intersect(predecessor, next);
+			}
 			if (idom[block] !== next) {
 				idom[block] = next;
 				changed = true;
@@ -422,36 +485,6 @@ function dominates(idom: Int32Array, dominator: number, block: number): boolean 
 		if (block <= 0) return false;
 		block = idom[block]!;
 	}
-}
-
-/** The values each phi receives, with the jump that passes each one. */
-function phiJumps(ir: FamilyIr): Array<Array<[number, number]>> {
-	const inputs: Array<Array<[number, number]>> = [];
-	for (let block = 0; block < ir.blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] !== Op.Jump) continue;
-		const target = ir.a[last]!;
-		for (let entry = 0; entry < ir.c[last]!; entry++) {
-			const phi = ir.blockStart[target]! + entry;
-			(inputs[phi] ??= []).push([ir.operands[ir.b[last]! + entry]!, last]);
-		}
-	}
-	return inputs;
-}
-
-/** The values each phi receives, one per incoming jump. */
-function phiInputs(ir: FamilyIr): Array<Array<number>> {
-	const inputs: Array<Array<number>> = [];
-	for (let block = 0; block < ir.blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] !== Op.Jump) continue;
-		const target = ir.a[last]!;
-		for (let entry = 0; entry < ir.c[last]!; entry++) {
-			const phi = ir.blockStart[target]! + entry;
-			(inputs[phi] ??= []).push(ir.operands[ir.b[last]! + entry]!);
-		}
-	}
-	return inputs;
 }
 
 function typeOf(

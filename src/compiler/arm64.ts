@@ -835,18 +835,31 @@ function trailingZeros64(low: number, high: number): number {
 	return low !== 0 ? trailingZeros32(low) : 32 + trailingZeros32(high);
 }
 
+/** A64 words are little-endian; a host of the same order copies its words as they are. */
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
 export class Assembler {
-	#words: Array<number> = [];
+	#words = new Uint32Array(256);
+	#size = 0;
 	#labels: Array<number> = [];
 	#fixups: Array<LabelFixup> = [];
 	#relocations: Array<Relocation> = [];
 
 	get offset(): number {
-		return this.#words.length * 4;
+		return this.#size * 4;
+	}
+
+	#push(word: number): void {
+		if (this.#size === this.#words.length) {
+			const grown = new Uint32Array(2 * this.#words.length);
+			grown.set(this.#words);
+			this.#words = grown;
+		}
+		this.#words[this.#size++] = word;
 	}
 
 	emit(...words: ReadonlyArray<number>): void {
-		for (const word of words) this.#words.push(word >>> 0);
+		for (const word of words) this.#push(word);
 	}
 
 	label(): number {
@@ -856,18 +869,18 @@ export class Assembler {
 
 	bind(label: number): void {
 		if (this.#labels[label] !== -1) fail(`label ${label} bound twice`);
-		this.#labels[label] = this.#words.length;
+		this.#labels[label] = this.#size;
 	}
 
 	b(label: number): void {
-		this.#fixups.push({ at: this.#words.length, label, kind: "b" });
-		this.#words.push(0);
+		this.#fixups.push({ at: this.#size, label, kind: "b" });
+		this.#push(0);
 	}
 
 	/** B.cond to a nearby label (within 1 MiB). */
 	bcond(cond: Condition, label: number): void {
-		this.#fixups.push({ at: this.#words.length, label, kind: "bcond", cond });
-		this.#words.push(0);
+		this.#fixups.push({ at: this.#size, label, kind: "bcond", cond });
+		this.#push(0);
 	}
 
 	/** A conditional branch to any label of the function: B.<inverse> over a B. */
@@ -878,52 +891,52 @@ export class Assembler {
 
 	/** TBZ <reg>, #bit, label (within 32 KiB); bits 32-63 test the x register. */
 	tbz(reg: Register, bit: number, label: number): void {
-		this.#fixups.push({ at: this.#words.length, label, kind: "tbz", reg, bit });
-		this.#words.push(0);
+		this.#fixups.push({ at: this.#size, label, kind: "tbz", reg, bit });
+		this.#push(0);
 	}
 
 	/** TBNZ <reg>, #bit, label (within 32 KiB); bits 32-63 test the x register. */
 	tbnz(reg: Register, bit: number, label: number): void {
-		this.#fixups.push({ at: this.#words.length, label, kind: "tbnz", reg, bit });
-		this.#words.push(0);
+		this.#fixups.push({ at: this.#size, label, kind: "tbnz", reg, bit });
+		this.#push(0);
 	}
 
 	/** CBZ w<reg>, label (within 1 MiB). */
 	cbzW(reg: Register, label: number): void {
-		this.#fixups.push({ at: this.#words.length, label, kind: "cbz", reg, wide: false });
-		this.#words.push(0);
+		this.#fixups.push({ at: this.#size, label, kind: "cbz", reg, wide: false });
+		this.#push(0);
 	}
 
 	/** CBNZ w<reg>, label (within 1 MiB). */
 	cbnzW(reg: Register, label: number): void {
-		this.#fixups.push({ at: this.#words.length, label, kind: "cbnz", reg, wide: false });
-		this.#words.push(0);
+		this.#fixups.push({ at: this.#size, label, kind: "cbnz", reg, wide: false });
+		this.#push(0);
 	}
 
 	/** CBZ x<reg>, label (within 1 MiB). */
 	cbz(reg: Register, label: number): void {
-		this.#fixups.push({ at: this.#words.length, label, kind: "cbz", reg, wide: true });
-		this.#words.push(0);
+		this.#fixups.push({ at: this.#size, label, kind: "cbz", reg, wide: true });
+		this.#push(0);
 	}
 
 	/** CBNZ x<reg>, label (within 1 MiB). */
 	cbnz(reg: Register, label: number): void {
-		this.#fixups.push({ at: this.#words.length, label, kind: "cbnz", reg, wide: true });
-		this.#words.push(0);
+		this.#fixups.push({ at: this.#size, label, kind: "cbnz", reg, wide: true });
+		this.#push(0);
 	}
 
 	/** BL to an external symbol; the linker fills the displacement. */
 	bl(symbol: string): void {
 		this.#relocations.push({ offset: this.offset, symbol, kind: "branch26" });
-		this.#words.push(0x94000000);
+		this.#push(0x94000000);
 	}
 
 	/** x<d> = the address of an external symbol, through ADRP and ADD. */
 	address(d: Register, symbol: string): void {
 		this.#relocations.push({ offset: this.offset, symbol, kind: "page21" });
-		this.#words.push((0x90000000 | register(d)) >>> 0);
+		this.#push((0x90000000 | register(d)) >>> 0);
 		this.#relocations.push({ offset: this.offset, symbol, kind: "pageoff12" });
-		this.#words.push(addImm(d, d, 0));
+		this.#push(addImm(d, d, 0));
 	}
 
 	/** Materializes a 64-bit constant with MOVZ and the fewest MOVKs. */
@@ -935,7 +948,7 @@ export class Assembler {
 			constantSequences.set(key, words);
 		}
 		// Every form in the sequence names its destination in bits 0-4.
-		for (const word of words) this.emit((word | register(d)) >>> 0);
+		for (const word of words) this.#push(word | register(d));
 	}
 
 	/** Materializes an int32 in w<d>, clearing the upper half of x<d>. */
@@ -989,11 +1002,15 @@ export class Assembler {
 						register(fixup.reg);
 					break;
 			}
-			this.#words[fixup.at] = word >>> 0;
+			this.#words[fixup.at] = word;
 		}
-		const code = new Uint8Array(this.#words.length * 4);
-		const view = new DataView(code.buffer);
-		this.#words.forEach((word, index) => view.setUint32(index * 4, word, true));
+		// The words become the code in place; the assembler is done with them.
+		const code = new Uint8Array(this.#words.buffer, 0, this.#size * 4);
+		if (!LITTLE_ENDIAN) {
+			const view = new DataView(code.buffer);
+			for (let index = 0; index < this.#size; index++)
+				view.setUint32(index * 4, this.#words[index]!, true);
+		}
 		return { code, relocations: this.#relocations };
 	}
 }
