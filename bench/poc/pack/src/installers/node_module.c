@@ -43,8 +43,10 @@ static const MalHostInstaller installers[] = {
 #ifdef MAL_POC_NODE_NEEDS_HOST
     mal_poc_install_host,
 #endif
+#ifndef MAL_POC_PLATFORM_MODULE
     mal_host_install_node_web_personality,
     mal_host_install_node_error_hooks,
+#endif
     install,
 };
 

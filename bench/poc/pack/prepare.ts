@@ -29,6 +29,7 @@ import {
 	HOST_IMPORTS,
 	hostImportSlot,
 	NODE_HOST_MODULES,
+	PLATFORM_HOST_MODULES,
 	WORKERS_HOST_MODULE,
 	NODE_HOST_NAMESPACE,
 } from "../../../src/compiler/node-host.ts";
@@ -426,13 +427,16 @@ function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
 	}
 }
 
-const nativeNodeInstallers = new Map(
-	NODE_HOST_MODULES.map((module) => [module.installer as string, module]),
+const nativeModuleInstallers = new Map(
+	[...NODE_HOST_MODULES, ...PLATFORM_HOST_MODULES].map((module) => [
+		module.installer as string,
+		module,
+	]),
 );
 const installerSources = [
 	...INSTALLERS.map(({ name }) => ({
 		name,
-		source: nativeNodeInstallers.has(name)
+		source: nativeModuleInstallers.has(name)
 			? "installers/node_module.c"
 			: name === "intl" || name.startsWith("intl_")
 				? "installers/intl.c"
@@ -445,16 +449,18 @@ function installerDefines(name: string | undefined): Array<string> {
 	if (name === undefined) return [];
 	const defines = [`-DMAL_POC_INSTALLER=${name}`];
 	const module =
-		name === "workers" ? WORKERS_HOST_MODULE : nativeNodeInstallers.get(name);
+		name === "workers" ? WORKERS_HOST_MODULE : nativeModuleInstallers.get(name);
 	if (module === undefined) return defines;
 
-	const names = ["default", ...module.named].sort();
+	const platform = name !== "workers" && module.specifier.startsWith("maligator:");
+	const names = (platform ? [...module.named] : ["default", ...module.named]).sort();
 	const bindings = names.map(
 		(imported) =>
 			`{${JSON.stringify(imported)},${hostImportSlot(module.specifier, imported)}}`,
 	);
 	return [
 		...defines,
+		...(platform ? ["-DMAL_POC_PLATFORM_MODULE"] : []),
 		`-DMAL_POC_NODE_INSTALL=mal_host_install_${name}`,
 		`-DMAL_POC_NODE_BINDINGS={${bindings.join(",")}}`,
 		`-DMAL_POC_NODE_NAMESPACE=${hostImportSlot(module.specifier, NODE_HOST_NAMESPACE)}`,

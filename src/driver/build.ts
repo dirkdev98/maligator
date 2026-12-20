@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveBuildConfig } from "../build-config-values.ts";
 import { stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
 import type {
@@ -58,6 +59,8 @@ import {
 	canonicalHostSpecifier,
 	hostImportSlot,
 	INTERNAL_WORKERS_MODULE,
+	isPlatformSourceModule,
+	PROCESS_MODULE,
 	WORKERS_MODULE,
 } from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
@@ -70,6 +73,14 @@ import {
 } from "../ffi/module-contract.ts";
 import type { NativeFfi } from "../ffi/native.ts";
 import { lookupPlatformModule } from "../platform/catalog.ts";
+import type { PlatformData } from "../platform/catalog.ts";
+import {
+	executionData,
+	executionTarget,
+	hostExecutionTarget,
+	resolveExecution,
+} from "../platform/execution.ts";
+import type { Execution } from "../platform/execution.ts";
 import {
 	fileIdentity,
 	identityOf,
@@ -179,6 +190,7 @@ export interface BuildOptions {
 	/** The runtime pack manifest; only a native build reads it. */
 	readonly pack?: string;
 	readonly ffi?: NativeFfi;
+	readonly execution?: Execution;
 	/** Native builds default to the pack policy. Portable images default to locked. */
 	readonly primordials?: PrimordialPolicy;
 	readonly realms?: boolean;
@@ -727,6 +739,7 @@ export async function build(
 			...(options.conditions === undefined ? [] : [options.conditions]),
 			...(options.scriptGoals === undefined ? [] : [options.scriptGoals]),
 			...(options.ffi === undefined ? [] : [options.ffi.identity]),
+			...(options.execution === undefined ? [] : [executionData(options.execution)]),
 		);
 		const previous =
 			active.headFor(productKey) ??
@@ -1547,7 +1560,10 @@ class BuildRun {
 		this.#c.trace.count("moduleVisits");
 		const file = path.join(this.#rootDirectory, id);
 		const at = importer ?? { id, line: 1, column: 1, specifier: id };
-		const generated = this.#c.options.ffi?.modules.get(id);
+		const generated =
+			id === PROCESS_MODULE
+				? { source: this.#processSource() }
+				: this.#c.options.ffi?.modules.get(id);
 		const observed = generated
 			? { bytes: generated.source, digest: sha256(generated.source) }
 			: this.#observer.read(file);
@@ -1721,6 +1737,40 @@ class BuildRun {
 			this.#workerRoleChanged = true;
 	}
 
+	#processSource(): Uint8Array {
+		const { options, product } = this.#c;
+		let execution = options.execution;
+		if (execution === undefined) {
+			const compiled = product.kind === "native";
+			const production = product.placement === "production";
+			const engine = options.engine;
+			const config = resolveBuildConfig({
+				engine: {
+					primordials: product.request.mutablePrimordials ? "mutable" : "locked",
+					realms: compiled ? product.pack.realmsEnabled : product.request.realms,
+					regexp: engine?.regexp,
+					temporal: engine?.temporal,
+					intl: { enabled: engine?.intl.enabled },
+				},
+			});
+			if (engine !== undefined) config.engine.intl.features = [...engine.intl.features];
+			execution = resolveExecution(
+				{ kind: "build", production, profile: false },
+				config,
+				{
+					compiled,
+					optimization: production ? "full" : "development",
+					target: compiled
+						? executionTarget(product.pack.target)
+						: hostExecutionTarget(process.platform, process.arch),
+				},
+			);
+		}
+		return new TextEncoder().encode(
+			`export const execution = ${frozenDataSource(executionData(execution))};`,
+		);
+	}
+
 	/**
 	 * The id of the module an import loads, found as Node finds it: the specifier
 	 * resolved against the importer's real path, then every link followed. Imports
@@ -1734,9 +1784,11 @@ class BuildRun {
 		optional?: true,
 		createdRequireBase?: string,
 	): string | undefined {
-		if (at.specifier === WORKERS_MODULE) {
-			const builtin = lookupPlatformModule(WORKERS_MODULE);
-			if (builtin?.kind !== "source") throw new Error("missing public workers source");
+		if (at.specifier === PROCESS_MODULE) return PROCESS_MODULE;
+		if (isPlatformSourceModule(at.specifier)) {
+			const builtin = lookupPlatformModule(at.specifier);
+			if (builtin?.kind !== "source")
+				throw new Error(`missing platform source for ${at.specifier}`);
 			const file = fileURLToPath(new URL(`../${builtin.sourceFile}`, import.meta.url));
 			return moduleId(this.#rootDirectory, file);
 		}
@@ -4124,4 +4176,14 @@ function packageScope(
 		if (parent === directory) return { root: path.dirname(file), module: false };
 		directory = parent;
 	}
+}
+
+function frozenDataSource(value: PlatformData): string {
+	if (value === null || typeof value !== "object") return JSON.stringify(value);
+	if (Array.isArray(value))
+		return `Object.freeze([${value.map(frozenDataSource).join(",")}])`;
+	const entries = Object.entries(value).map(
+		([key, child]) => `[${JSON.stringify(key)}]:${frozenDataSource(child)}`,
+	);
+	return `Object.freeze({${entries.join(",")}})`;
 }

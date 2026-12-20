@@ -5,6 +5,7 @@ import {
 	HOST_IMPORTS,
 	hostImportKey,
 	NODE_HOST_MODULES,
+	PLATFORM_HOST_MODULES,
 } from "../../compiler/node-host.ts";
 import {
 	OPTIONAL_GLOBAL_INSTALLERS,
@@ -20,6 +21,7 @@ function hostGlobals(installer: string): Array<string> {
 const hostInstallers = new Set(HOST_IMPORTS.map(({ installer }) => installer));
 hostInstallers.delete("process");
 hostInstallers.delete("workers");
+for (const { installer } of PLATFORM_HOST_MODULES) hostInstallers.delete(installer);
 
 /** A free global a module reads; `optional` when it only probes it with `typeof`. */
 export interface GlobalUse {
@@ -108,6 +110,19 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	...[...hostInstallers].map((name) => ({
 		name,
 		globals: hostGlobals(name),
+		importOnly: true,
+	})),
+	...PLATFORM_HOST_MODULES.map((module) => ({
+		name: module.installer,
+		globals: hostGlobals(module.installer),
+		requires: module.webFetch
+			? ["fetch", "url"]
+			: module.webStreams
+				? ["streams"]
+				: module.webURL
+					? ["url"]
+					: undefined,
+		deferredInPortableRunner: module.deferredInPortableRunner,
 		importOnly: true,
 	})),
 ];

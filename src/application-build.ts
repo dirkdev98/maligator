@@ -9,6 +9,7 @@ import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildConfigTypeStripper } from "./definition-module.ts";
 import type { PackSanitizer, PackTarget, PrimordialPolicy } from "./driver/pack.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
+import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
 /** A prepared runtime pack manifest that replaces the one the installation provides. */
@@ -136,6 +137,12 @@ export async function buildApplication(
 					);
 		const outcome = await build({
 			entry,
+			execution: resolveExecution(command, config, {
+				compiled: true,
+				optimization:
+					command.kind === "build" && command.production ? "full" : "development",
+				target: executionTarget(target),
+			}),
 			...(ffi === undefined ? {} : { ffi }),
 			conditions: config.modules.conditions,
 			primordials: config.engine.primordials,

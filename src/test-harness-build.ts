@@ -7,6 +7,7 @@ import { locatePack, rejectUnsupportedConfiguration } from "./application-build.
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { compilerStoreDirectory } from "./cache-root.ts";
 import { developmentInstallation } from "./cli-commands.ts";
+import { parseCliArgs } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { formatDiagnostic, isCompileError } from "./compiler/diagnostics.ts";
 import { stripDefinitionTypes } from "./definition-module.ts";
@@ -14,6 +15,7 @@ import { build } from "./driver/build.ts";
 import { PACK_TARGETS } from "./driver/pack.ts";
 import { FFI_NATIVE_LINK_REQUIRED } from "./ffi/module-contract.ts";
 import { prepareNativeFfi } from "./ffi/native.ts";
+import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
 interface FixtureBuild {
@@ -81,7 +83,14 @@ try {
 		stripDefinitionTypes,
 		process.env,
 	);
+	const testCommand = parseCliArgs(["test"]);
+	if (testCommand.kind !== "test") throw new Error("expected fixture test defaults");
 	await build({
+		execution: resolveExecution(testCommand, config, {
+			compiled: product === "native",
+			optimization: "development",
+			target: executionTarget(target),
+		}),
 		...(ffi === undefined ? {} : { ffi }),
 		entry: path.resolve(projectRoot, fixture),
 		conditions: config.modules.conditions,

@@ -299,14 +299,57 @@ export const NODE_HOST_NAMESPACE = "*";
 
 export const WORKERS_MODULE = "maligator:workers";
 export const INTERNAL_WORKERS_MODULE = "maligator:internal/workers";
-const workerModule = lookupPlatformModule(INTERNAL_WORKERS_MODULE);
-if (workerModule?.kind !== "native") throw new Error("missing native workers contract");
+export const PROCESS_MODULE = "maligator:process";
+
+const PLATFORM_SOURCE_MODULES = new Set([
+	WORKERS_MODULE,
+	"maligator:http",
+	"maligator:fs",
+	PROCESS_MODULE,
+]);
+
+export function isPlatformSourceModule(specifier: string): boolean {
+	return PLATFORM_SOURCE_MODULES.has(specifier);
+}
+
+function platformModule(
+	specifier: string,
+	options: Omit<NodeHostModule, "specifier" | "installer" | "named"> = {},
+): NodeHostModule {
+	const platform = lookupPlatformModule(specifier);
+	if (platform?.kind !== "native")
+		throw new Error(`missing native module contract for ${specifier}`);
+	return {
+		specifier,
+		installer: platform.installer.slice("mal_host_install_".length),
+		named: platform.exports.map(({ name }) => name),
+		deferredInPortableRunner: true,
+		...options,
+	};
+}
 
 export const WORKERS_HOST_MODULE: NodeHostModule = {
-	specifier: INTERNAL_WORKERS_MODULE,
+	...platformModule(INTERNAL_WORKERS_MODULE),
 	installer: "workers",
-	named: workerModule.exports.map(({ name }) => name),
 };
+
+export const PLATFORM_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
+	platformModule("maligator:application"),
+	platformModule("maligator:internal/http", {
+		needsHost: true,
+		webFetch: true,
+		webURL: true,
+	}),
+	platformModule("maligator:internal/fetch", {
+		needsHost: true,
+		webFetch: true,
+		webURL: true,
+	}),
+	platformModule("maligator:internal/fs", { needsHost: true, webURL: true }),
+	platformModule("maligator:internal/fs-descriptor", { needsHost: true }),
+	platformModule("maligator:internal/fs-stream", { needsHost: true, webStreams: true }),
+	platformModule("maligator:internal/fs-watch", { needsHost: true }),
+];
 
 /** Fixed native imports exposed by the pack, with one isolate slot per binding. */
 const PROCESS_EXPORTS = [
@@ -340,6 +383,13 @@ export const HOST_IMPORTS = [
 				imported,
 				installer,
 			})),
+	),
+	...PLATFORM_HOST_MODULES.flatMap(({ specifier, installer, named }) =>
+		[...named, NODE_HOST_NAMESPACE].map((imported) => ({
+			specifier,
+			imported,
+			installer,
+		})),
 	),
 ] as const;
 

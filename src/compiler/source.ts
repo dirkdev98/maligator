@@ -48,7 +48,7 @@ import {
 	hostImportSlot,
 	NODE_HOST_MODULES,
 	INTERNAL_WORKERS_MODULE,
-	WORKERS_MODULE,
+	isPlatformSourceModule,
 	NODE_HOST_NAMESPACE,
 	sourceBuiltinBlocker,
 } from "./node-host.ts";
@@ -685,9 +685,10 @@ export function analyzeModule(
 			)
 				return;
 			const specifier = canonicalHostSpecifier(node.source.value);
-			if (specifier === "node:worker_threads") hostInitializers.add(specifier);
 			if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0)
 				recordImport(node, node.source.value, [], true, true);
+			else if (specifier === "node:worker_threads" || specifier.startsWith("maligator:"))
+				hostInitializers.add(specifier);
 		});
 	const workerRequests: Array<WorkerRequest> = [];
 	if (
@@ -1541,7 +1542,7 @@ export function analyzeModule(
 				return;
 			}
 			if (
-				specifier === INTERNAL_WORKERS_MODULE ||
+				specifier.startsWith("maligator:") ||
 				NODE_HOST_MODULES.some((module) => module.specifier === specifier)
 			)
 				hostInitializers.add(specifier);
@@ -1589,7 +1590,7 @@ export function analyzeModule(
 		specifier: string,
 		names: ReadonlyArray<string>,
 	): boolean {
-		if (hostImportSlot(specifier, "default") < 0) return false;
+		if (!HOST_IMPORTS.some((entry) => entry.specifier === specifier)) return false;
 		hostInitializers.add(specifier);
 		if ((statement.attributes?.length ?? 0) > 0)
 			reject(statement, "unsupported import attributes");
@@ -1620,7 +1621,7 @@ export function analyzeModule(
 		}
 		const relative = specifier.startsWith("./") || specifier.startsWith("../");
 		if (
-			specifier === WORKERS_MODULE
+			isPlatformSourceModule(specifier)
 				? false
 				: relative
 					? resolveSpecifier(id, specifier) === undefined
@@ -1834,7 +1835,13 @@ export function analyzeModule(
 		const seen = new Set<string>();
 		if (ir.name === MODULE_BODY)
 			for (const specifier of hostInitializers)
-				useGlobal(hostImportKey(specifier, "default"), false);
+				useGlobal(
+					hostImportKey(
+						specifier,
+						specifier.startsWith("maligator:") ? NODE_HOST_NAMESPACE : "default",
+					),
+					false,
+				);
 		if (ir.name === COMMONJS_WRAPPER) {
 			for (const { require } of imports) {
 				if (require === undefined) continue;

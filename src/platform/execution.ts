@@ -51,7 +51,20 @@ export function executionIdentity(execution: Execution | undefined): string {
 }
 
 export function resolveExecution(
-	command: BuildCommand | RunCommand | DevCommand | TestCommand,
+	command:
+		| Pick<BuildCommand, "kind" | "production" | "profile" | "profileCompiler">
+		| Pick<RunCommand | DevCommand, "kind" | "profile" | "profileCompiler">
+		| Pick<
+				TestCommand,
+				| "kind"
+				| "profile"
+				| "profileCompiler"
+				| "shuffle"
+				| "nameFilter"
+				| "repeat"
+				| "bail"
+				| "timeoutMs"
+		  >,
 	config: ResolvedBuildConfig,
 	plan: ExecutionPlan,
 	shuffleSeed: number | null = null,
