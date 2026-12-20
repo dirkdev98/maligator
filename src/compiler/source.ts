@@ -1822,24 +1822,26 @@ function collectNames(
 	}
 	if (node === null || typeof node !== "object") return;
 	const fields = node as Record<string, unknown>;
+	const type = fields.type;
+	if (type === "Identifier" && typeof fields.name === "string") {
+		names.add(fields.name);
+		return;
+	}
+	if (type === "Literal") return;
 	if (
 		containsClosure &&
 		!containsClosure.found &&
-		(fields.type === "ArrowFunctionExpression" ||
-			fields.type === "FunctionExpression" ||
-			(fields.type === "FunctionDeclaration" && !root) ||
-			(fields.type === "PropertyDefinition" &&
-				fields.static === false &&
-				fields.value !== null))
+		(type === "ArrowFunctionExpression" ||
+			type === "FunctionExpression" ||
+			(type === "FunctionDeclaration" && !root) ||
+			(type === "PropertyDefinition" && fields.static === false && fields.value !== null))
 	)
 		containsClosure.found = true;
-	if (fields.type === "Identifier" && typeof fields.name === "string")
-		names.add(fields.name);
-	else if (writes !== undefined) {
+	if (writes !== undefined) {
 		const target =
-			fields.type === "AssignmentExpression"
+			type === "AssignmentExpression"
 				? fields.left
-				: fields.type === "UpdateExpression"
+				: type === "UpdateExpression"
 					? fields.argument
 					: undefined;
 		if (target !== undefined) {
@@ -1848,7 +1850,7 @@ function collectNames(
 		}
 	}
 	for (const key in fields) {
-		if (key === "loc") continue;
+		if (key === "loc" || key === "range") continue;
 		const value = fields[key];
 		if (value !== null && typeof value === "object")
 			collectNames(value, names, writes, containsClosure, false);
