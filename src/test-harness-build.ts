@@ -9,8 +9,11 @@ import { compilerStoreDirectory } from "./cache-root.ts";
 import { developmentInstallation } from "./cli-commands.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { formatDiagnostic, isCompileError } from "./compiler/diagnostics.ts";
+import { FFI_NATIVE_LINK_REQUIRED } from "./compiler/ffi-host.ts";
+import { stripDefinitionTypes } from "./definition-module.ts";
 import { build } from "./driver/build.ts";
 import { PACK_TARGETS } from "./driver/pack.ts";
+import { prepareNativeFfi } from "./ffi/native.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
 interface FixtureBuild {
@@ -33,6 +36,8 @@ try {
 		readFileSync(0, "utf8"),
 	) as FixtureBuild;
 	rejectUnsupportedConfiguration(config);
+	if (product === "portable" && Object.keys(config.ffi).length !== 0)
+		throw new Error(FFI_NATIVE_LINK_REQUIRED);
 	const host = nativeRustTarget(process.platform, process.arch);
 	const target = PACK_TARGETS.find((supported) => supported === host);
 	if (target === undefined)
@@ -40,11 +45,12 @@ try {
 			`native fixtures on ${process.platform} ${process.arch}`,
 		);
 	const projectRoot = process.cwd();
+	const installation = developmentInstallation(import.meta.dirname);
 	const pack = await locatePack(
 		{
 			projectRoot,
 			environment: process.env,
-			runtimePack: developmentInstallation(import.meta.dirname).runtimePack,
+			runtimePack: installation.runtimePack,
 			report,
 		},
 		target,
@@ -67,7 +73,16 @@ try {
 			rmSync(scratch, { recursive: true, force: true });
 		}
 	}
+	const ffi = await prepareNativeFfi(
+		config,
+		projectRoot,
+		installation.runtimeDirectory,
+		pack,
+		stripDefinitionTypes,
+		process.env,
+	);
 	await build({
+		...(ffi === undefined ? {} : { ffi }),
 		entry: path.resolve(projectRoot, fixture),
 		conditions: config.modules.conditions,
 		output,

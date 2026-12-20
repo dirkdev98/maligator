@@ -94,6 +94,17 @@ function runCompiler(
 	args: ReadonlyArray<string>,
 	scratchDirectory: string,
 ): { status: number | null; stdout: Buffer; stderr: string } {
+	// Zig's cc driver expects an object even when Clang only examines syntax,
+	// and lacks a cpp-output input kind. Use its stdout-producing mode and
+	// forward the syntax action and preprocessed input kind to Clang.
+	const compilerArgs = input.compiler.version.startsWith("zig cc ")
+		? args.flatMap((arg, index) => {
+				if (arg === "-fsyntax-only") return ["-E", "-Xclang", "-fsyntax-only"];
+				if (arg === "cpp-output" && args[index - 1] === "-x")
+					return ["c", "-Xclang", "-x", "-Xclang", "cpp-output"];
+				return [arg];
+			})
+		: [...args];
 	const stdout = path.join(scratchDirectory, "compiler.stdout");
 	const stderr = path.join(scratchDirectory, "compiler.stderr");
 	const descriptors: Array<number> = [];
@@ -102,7 +113,7 @@ function runCompiler(
 		descriptors.push(openSync(stderr, "w"));
 		const result = spawnSync(
 			input.compiler.path,
-			toolArguments(input.compiler, [...args]),
+			toolArguments(input.compiler, compilerArgs),
 			{
 				env: input.environment,
 				stdio: ["ignore", descriptors[0]!, descriptors[1]!],

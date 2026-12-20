@@ -4,6 +4,7 @@ import { artifactDigest, artifactIdentity } from "../artifact-store.ts";
 import { BuildConfigError } from "../build-config-error.ts";
 import type { FfiModule, ResolvedBuildConfig } from "../build-config-values.ts";
 import { platformCcFlags } from "../build-flags.ts";
+import { ffiExportSymbol } from "../compiler/ffi-host.ts";
 import type { BuildConfigTypeStripper } from "../definition-module.ts";
 import type { ToolExecutable } from "../toolchain.ts";
 import { planBindings } from "./binding-plan.ts";
@@ -146,6 +147,7 @@ export interface PreparedLibraries {
 	readonly modules: ReadonlyArray<FfiModule>;
 	/** Contracts, headers, sources and resolved library files that invalidate native hosts. */
 	readonly dependencies: ReadonlyArray<string>;
+	readonly dependencyDigests: ReadonlyArray<readonly [string, string]>;
 	/** Changes whenever a binding, header, source, or linker input changes. */
 	readonly identity: string;
 }
@@ -179,6 +181,9 @@ export function prepareLibraries(
 			]),
 		),
 	].sort();
+	const dependencyDigests = dependencies.map(
+		(file) => [file, artifactDigest(readFileSync(file))] as const,
+	);
 	const identity = artifactIdentity({
 		producer: ffiProducerIdentity("ffi-binding", 1),
 		libraries: libraries.map((entry) => ({
@@ -188,10 +193,7 @@ export function prepareLibraries(
 			compileArguments: entry.library.compileArguments,
 			linkInputs: entry.library.linkInputs,
 		})),
-		files: dependencies.map((file) => [
-			file,
-			artifactDigest(new Uint8Array(readFileSync(file))),
-		]),
+		files: dependencyDigests,
 	});
 	return {
 		libraries,
@@ -213,6 +215,7 @@ export function prepareLibraries(
 				: {}),
 		})),
 		dependencies,
+		dependencyDigests,
 		identity,
 	};
 }
@@ -235,6 +238,7 @@ export function nativeLibraryInputs(
 	prepared: PreparedLibraries,
 	runtimeDirectory: string,
 	selectedExports?: ReadonlyMap<string, ReadonlySet<string>>,
+	output: "wire" | "compiled" = "wire",
 ): {
 	externalUnits: Array<ExternalTranslationUnit>;
 	linkInputs: Array<LinkInput>;
@@ -257,19 +261,27 @@ export function nativeLibraryInputs(
 			selections[index]!.exports,
 		),
 	);
-	const externalUnits: Array<ExternalTranslationUnit> = [
-		{
-			id: "ffi-registry",
-			source: {
-				text: generateInstallerRegistry(units),
-			},
-			compileArguments: bindingArguments,
-		},
-	];
+	const externalUnits: Array<ExternalTranslationUnit> =
+		output === "compiled"
+			? []
+			: [
+					{
+						id: "ffi-registry",
+						source: {
+							text: generateInstallerRegistry(units),
+						},
+						compileArguments: bindingArguments,
+					},
+				];
 	for (const [index, entry] of prepared.libraries.entries()) {
 		externalUnits.push({
 			id: unitId("ffi", entry.contract.name, "binding"),
-			source: { text: units[index]!.source },
+			source: {
+				text:
+					output === "compiled"
+						? compiledBindingSource(entry, units[index]!)
+						: units[index]!.source,
+			},
 			compileArguments: [...bindingArguments, ...entry.library.compileArguments],
 		});
 		entry.library.sources.forEach((source, index) => {
@@ -289,4 +301,34 @@ export function nativeLibraryInputs(
 				plan.functions.some(({ async }) => async !== undefined),
 			),
 	};
+}
+
+/**
+ * The machine compiler's ordinary direct call is a platform C ABI call. Keep the
+ * JS entry and the actual library call in C so Clang handles the target's record,
+ * variadic and callback ABI using the same headers as contract extraction.
+ */
+function compiledBindingSource(
+	entry: PreparedLibraries["libraries"][number],
+	unit: BindingUnit,
+): string {
+	const retained = new Set(unit.exports);
+	return [
+		unit.source,
+		"struct MalEnv;",
+		...entry.unit.exports.flatMap((name, index) => {
+			const symbol = ffiExportSymbol(entry.contract.name, index);
+			// Keep the module's cell layout stable when another module changes which
+			// exports it reads. Unobserved cells need no native function or constant.
+			const body = retained.has(name)
+				? `return mal_ffi_export(vm, &mal_ffi_library, ${JSON.stringify(name)});`
+				: "(void) vm; return mal_ffi_undefined();";
+			return [
+				`MalValue ${symbol}(MalVm *vm, MalValue, const MalValue *, int32_t, MalValue, struct MalEnv *, MalValue, void *) {`,
+				`	${body}`,
+				"}",
+			];
+		}),
+		"",
+	].join("\n");
 }

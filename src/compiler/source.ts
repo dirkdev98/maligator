@@ -7,6 +7,7 @@ import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
+import { ffiExportSymbol, ffiModuleName } from "./ffi-host.ts";
 import {
 	COMMONJS_WRAPPER,
 	ENTRY_LAUNCHER,
@@ -84,6 +85,8 @@ import { verifySsa } from "./verify.ts";
  */
 
 export interface AnalyzeOptions {
+	/** Authorizes the private calls in a driver-generated FFI module. */
+	readonly ffiModule?: true;
 	/** Digests a family's canonical bytes; the host owns hashing. */
 	readonly digest: (bytes: Uint8Array) => string;
 	readonly profile?: StageProfile;
@@ -270,6 +273,7 @@ type ModuleBinding =
 type ModuleCell = Extract<ModuleBinding, { kind: "state" }>;
 
 interface ModuleContext {
+	readonly ffiLibrary: string | undefined;
 	readonly mutablePrimordials: boolean;
 	readonly script: boolean;
 	readonly strict: boolean;
@@ -1425,6 +1429,7 @@ export function analyzeModule(
 		if (batch.length === 0) return;
 		const contexts = batch.map((unit) => {
 			const context: ModuleContext = {
+				ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
 				mutablePrimordials: options.mutablePrimordials === true,
 				script: options.script !== undefined,
 				strict: options.script !== "sloppy" || hasStrictDirective(program.body),
@@ -1619,7 +1624,8 @@ export function analyzeModule(
 				? false
 				: relative
 					? resolveSpecifier(id, specifier) === undefined
-					: !specifier || /^[/.]|:/.test(specifier)
+					: ffiModuleName(specifier) === undefined &&
+						(!specifier || /^[/.]|:/.test(specifier))
 		) {
 			reject(
 				statement.source!,
@@ -5917,6 +5923,17 @@ class FamilyLowering {
 			!this.#lookup(callee.name) &&
 			!this.#outerBinding(callee.name)
 		) {
+			const library = this.#context.ffiLibrary;
+			const ffiBinding =
+				library === undefined ? undefined : /^__ffi_(\d+)$/.exec(callee.name);
+			if (ffiBinding && node.arguments.length === 0)
+				return call(
+					Op.Call,
+					builder.callee({
+						kind: "symbol",
+						symbol: `_${ffiExportSymbol(library!, Number(ffiBinding[1]))}`,
+					}),
+				);
 			const binding = this.#context.scope.get(callee.name);
 			if (binding?.kind === "function") {
 				if (!binding.early) return this.#rejectLate(callee);

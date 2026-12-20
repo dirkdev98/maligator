@@ -64,6 +64,9 @@ typedef struct MalFfiLibrary {
     int32_t export_count;
 } MalFfiLibrary;
 
+/* Materialize an export of a statically linked C module in the current isolate. */
+MalValue mal_ffi_export(MalVm *vm, const MalFfiLibrary *library, const char *name);
+
 /** How a property load reads a scalar field without calling its getter. */
 typedef enum MalFfiFieldScalar {
     /** Only the getter reads the field. */

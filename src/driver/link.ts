@@ -192,6 +192,7 @@ export interface LinkRequest extends Publication {
 	readonly pack: RuntimePack;
 	/** Verified archives, in link order, holding exactly the product's families. */
 	readonly inputs: ReadonlyArray<string>;
+	readonly linkArgs?: ReadonlyArray<string>;
 	/** Symbols in their required text order; `ld` places them first, in this order. */
 	readonly order: ReadonlyArray<string>;
 	/** What the program's stack traces name files relative to; see `sourceRoot`. */
@@ -264,6 +265,7 @@ export function linkAndPublish(
 				"-order_file",
 				orderFile.path,
 				...request.inputs,
+				...(request.linkArgs ?? []),
 				root,
 				installers,
 				...markers,
@@ -510,6 +512,7 @@ function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> 
 					"--symbol-ordering-file",
 					orderFile.path,
 					...request.inputs,
+					...(request.linkArgs ?? []),
 					root,
 					installers,
 					...pack.linkInputs,

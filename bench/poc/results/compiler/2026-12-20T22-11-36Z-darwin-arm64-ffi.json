@@ -1,0 +1,692 @@
+{
+  "base": "ab151a2c8d4b7692565139c8760daf6f3ec2fe47",
+  "patchSha256": "2b383b5ef13a3a25cadee2531fbdfe27ba697577943756cbd82f3a12fd7c32df",
+  "host": "arm64 macOS",
+  "runtimePackABI": {
+    "base": 48,
+    "slice": 51
+  },
+  "portableImageVersion": 40,
+  "startupMethod": "Eight interleaved process runs per arm and fixture using macOS time -l. All stdout matched. Counts are indicative under concurrent local work.",
+  "startup": {
+    "empty": {
+      "base": {
+        "bytes": 1632552,
+        "sha256": "169f24d7f122a6c73f2e085f044dad9cd757dcea12f0e1d098fc96295975521f",
+        "medianInstructions": 20233356.5,
+        "instructions": [
+          25690531,
+          20213473,
+          20205052,
+          20430136,
+          20253240,
+          20330385,
+          20133752,
+          20047251
+        ]
+      },
+      "slice": {
+        "bytes": 1632552,
+        "sha256": "169f24d7f122a6c73f2e085f044dad9cd757dcea12f0e1d098fc96295975521f",
+        "medianInstructions": 20547214.5,
+        "instructions": [
+          25550792,
+          20454894,
+          20381062,
+          20599102,
+          21070033,
+          20497098,
+          20034017,
+          20597331
+        ]
+      },
+      "byteIdentical": true,
+      "deltaBytes": 0,
+      "deltaMedianInstructionsPercent": 1.5511909751602548
+    },
+    "hello": {
+      "base": {
+        "bytes": 1740008,
+        "sha256": "9bf5f49c3721bdca689a8806a34d544a2154533d0813f10641c81ab867b534b8",
+        "medianInstructions": 20643246.0,
+        "instructions": [
+          26335687,
+          21069428,
+          20565152,
+          20581495,
+          20164794,
+          20874800,
+          20704997,
+          20437953
+        ]
+      },
+      "slice": {
+        "bytes": 1740008,
+        "sha256": "9bf5f49c3721bdca689a8806a34d544a2154533d0813f10641c81ab867b534b8",
+        "medianInstructions": 21538556.0,
+        "instructions": [
+          25135179,
+          22038078,
+          20219824,
+          21250294,
+          20923725,
+          22020899,
+          21826818,
+          20267597
+        ]
+      },
+      "byteIdentical": true,
+      "deltaBytes": 0,
+      "deltaMedianInstructionsPercent": 4.337060169703921
+    }
+  },
+  "ffiCallLoop": {
+    "status": "indicative",
+    "iterations": 1000000,
+    "output": 1000000,
+    "method": "Six interleaved process runs per runtime. All call the same C int32 step. Node uses Node-API with a checked scalar; Bun uses bun:ffi and matches the valid input domain.",
+    "nodeVersion": "v26.13.0",
+    "bunVersion": "1.5.0",
+    "runtimes": {
+      "maligator": {
+        "medianBodyMs": 15.9269795,
+        "medianProcessInstructions": 278655277.0,
+        "samples": [
+          {
+            "bodyMs": 17.249167,
+            "processInstructions": 283646126
+          },
+          {
+            "bodyMs": 14.604792,
+            "processInstructions": 277759348
+          },
+          {
+            "bodyMs": 19.253166999999998,
+            "processInstructions": 280875371
+          },
+          {
+            "bodyMs": 10.843125,
+            "processInstructions": 278902838
+          },
+          {
+            "bodyMs": 10.213167,
+            "processInstructions": 277759351
+          },
+          {
+            "bodyMs": 17.468583,
+            "processInstructions": 278407716
+          }
+        ]
+      },
+      "node": {
+        "medianBodyMs": 33.545896,
+        "medianProcessInstructions": 659550774.0,
+        "samples": [
+          {
+            "bodyMs": 47.503417000000006,
+            "processInstructions": 661339239
+          },
+          {
+            "bodyMs": 52.416292,
+            "processInstructions": 656331604
+          },
+          {
+            "bodyMs": 20.066584,
+            "processInstructions": 659172550
+          },
+          {
+            "bodyMs": 37.285833999999994,
+            "processInstructions": 659928998
+          },
+          {
+            "bodyMs": 29.805958000000004,
+            "processInstructions": 657405188
+          },
+          {
+            "bodyMs": 21.775084,
+            "processInstructions": 661967750
+          }
+        ]
+      },
+      "bun": {
+        "medianBodyMs": 7.462104,
+        "medianProcessInstructions": 170149683.5,
+        "samples": [
+          {
+            "bodyMs": 9.295209,
+            "processInstructions": 268438866
+          },
+          {
+            "bodyMs": 9.662082999999999,
+            "processInstructions": 187594718
+          },
+          {
+            "bodyMs": 8.580708,
+            "processInstructions": 181350140
+          },
+          {
+            "bodyMs": 6.3435,
+            "processInstructions": 158949227
+          },
+          {
+            "bodyMs": 6.179499999999999,
+            "processInstructions": 139042577
+          },
+          {
+            "bodyMs": 3.8049589999999993,
+            "processInstructions": 156736467
+          }
+        ]
+      }
+    }
+  },
+  "checks": [
+    {
+      "command": "npm run env:check -- --json",
+      "exitCode": 0,
+      "result": "workspace, temporary, cache and loopback probes passed"
+    },
+    {
+      "command": "npx tsc -p . --noEmit",
+      "exitCode": 0
+    },
+    {
+      "command": "npx oxlint <changed TypeScript files>",
+      "exitCode": 0
+    },
+    {
+      "command": "npx oxfmt --check <changed TypeScript files>",
+      "exitCode": 0
+    },
+    {
+      "command": "npm run generate:check",
+      "exitCode": 0,
+      "result": "61 files current"
+    },
+    {
+      "command": "npm run test:unit -- tests/compiler",
+      "exitCode": 0,
+      "passed": 31,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "command": "npm run test:unit:full-only -- allocation-differential, cli-language, regalloc-fuzz, ffi-library, development-driver",
+      "exitCode": 0,
+      "passed": 346,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "command": "npm run test:native -- all 44 FFI files and development-runner",
+      "exitCode": 1,
+      "passed": 48,
+      "failed": 148,
+      "skipped": 10
+    },
+    {
+      "command": "npm run test:native -- tests/native/ffi-large-header.test.ts",
+      "exitCode": 0,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "command": "npm run test:native -- scalar-entry, selected-exports, string-input and development-runner, filtered",
+      "exitCode": 1,
+      "passed": 6,
+      "failed": 1,
+      "skipped": 3
+    },
+    {
+      "command": "npm run test:sanitize -- tests/native/ffi-discard-delivery.test.ts",
+      "exitCode": 0,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "command": "npm run test:sanitize -- tests/native/ffi-string-input.test.ts -t through compiled calls",
+      "exitCode": 0,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 1
+    },
+    {
+      "command": "maligator ffi types --out scalar.d.ts",
+      "exitCode": 0,
+      "result": "generated declarations for the scalar module"
+    },
+    {
+      "command": "maligator ffi check --update --json",
+      "exitCode": 0,
+      "result": "accepted one scalar contract and built its development shim"
+    },
+    {
+      "command": "portable test harness with FFI config",
+      "exitCode": 1,
+      "result": "expected stable FFI native-link error; output absent"
+    },
+    {
+      "command": "arm64 Linux scalar and libm builds",
+      "exitCode": 0,
+      "result": "both ELF executables linked; execution unverified"
+    },
+    {
+      "command": "x86-64 Linux scalar and libm builds",
+      "exitCode": 0,
+      "result": "both ELF executables linked; execution unverified"
+    },
+    {
+      "command": "cross-library callback build and run with GC stress",
+      "exitCode": 0,
+      "result": "bridge pin 6 TypeError 3 false; bridge released 3 0; bridge threw bridge failed"
+    },
+    {
+      "command": "async C record build and run with GC stress",
+      "exitCode": 0,
+      "result": "{\"x\":4,\"y\":6}"
+    },
+    {
+      "command": "rebuild after changing only the C function body",
+      "exitCode": 0,
+      "result": "output changed from 1000000 to 2000000"
+    },
+    {
+      "command": "git apply --3way --check changes.patch",
+      "exitCode": 0
+    }
+  ],
+  "fullOnlyByFile": {
+    "development-driver.test.ts": {
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    "ffi-library.test.ts": {
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    "allocation-differential.test.ts": {
+      "passed": 280,
+      "failed": 0,
+      "skipped": 0
+    },
+    "cli-language.test.ts": {
+      "passed": 54,
+      "failed": 0,
+      "skipped": 0
+    },
+    "regalloc-fuzz.test.ts": {
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "nativeByFile": {
+    "development-runner.test.ts": {
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "firstError": null
+    },
+    "ffi-aligned-values.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-array-fields.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-array-order.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-array-rows.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-async-callbacks.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 22,
+      "skipped": 0,
+      "firstError": "error: engine.eval: true in the build configuration is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-bindings.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 0,
+      "skipped": 10,
+      "firstError": "beforeAll: main.ts:129:2: unsupported `using` declaration"
+    },
+    "ffi-bit-fields.test.ts": {
+      "status": "failed",
+      "passed": 2,
+      "failed": 2,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-callables.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-callback-records.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-callback-results.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 18,
+      "skipped": 0,
+      "firstError": "error: engine.eval: true in the build configuration is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-caller-storage.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 8,
+      "skipped": 0,
+      "firstError": "main.ts:174:2: unsupported `using` declaration",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)",
+        "opaque-only.ts:2:1: unsupported `using` declaration",
+        "error: engine.eval: true in the build configuration is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-close-callback.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 15,
+      "skipped": 0,
+      "firstError": "error: engine.eval: true in the build configuration is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-conditional-destroy.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-const-results.test.ts": {
+      "status": "failed",
+      "passed": 3,
+      "failed": 3,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-const-tagged.test.ts": {
+      "status": "failed",
+      "passed": 2,
+      "failed": 2,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-counted-strings.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-discard-delivery.test.ts": {
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "firstError": null
+    },
+    "ffi-effects.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 3,
+      "skipped": 0,
+      "firstError": "error: engine.eval: true in the build configuration is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-end-pointers.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-globals.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 5,
+      "skipped": 0,
+      "firstError": "main.ts:53:41: unsupported import specifier \"maligator:workers\"",
+      "otherErrors": [
+        "retained.ts:18:41: unsupported import specifier \"maligator:workers\"",
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-handle-sweep.test.ts": {
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "firstError": null
+    },
+    "ffi-handle-views.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-large-header.test.ts": {
+      "status": "failed",
+      "passed": 4,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "expected 12 to be 8"
+    },
+    "ffi-managed-state.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 4,
+      "skipped": 0,
+      "firstError": "error: engine.eval: true in the build configuration is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-native-values.test.ts": {
+      "status": "failed",
+      "passed": 4,
+      "failed": 4,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-numeric-views.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-owner-fields.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 2,
+      "skipped": 0,
+      "firstError": "error: engine.eval: true in the build configuration is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-product-lengths.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-record-shapes.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-reentry.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-resource-arrays.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 2,
+      "skipped": 0,
+      "firstError": "main.ts:3:41: unsupported import specifier \"maligator:workers\"",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-result-transactions.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 2,
+      "skipped": 0,
+      "firstError": "main.ts:3:41: unsupported import specifier \"maligator:workers\"",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-root-registrations.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 2,
+      "skipped": 0,
+      "firstError": "main.ts:3:41: unsupported import specifier \"maligator:workers\"",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-scalar-entry.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-selected-exports.test.ts": {
+      "status": "failed",
+      "passed": 2,
+      "failed": 2,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)",
+      "otherErrors": [
+        "worker-main.ts:2:41: unsupported import specifier \"maligator:workers\""
+      ]
+    },
+    "ffi-shared-counts.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-string-input.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-struct-pointers.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 2,
+      "skipped": 0,
+      "firstError": "main.ts:16:2: unsupported `using` declaration",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-test-watch.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 7,
+      "skipped": 0,
+      "firstError": "maligator test is unavailable (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-typed-pointees.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-union-values.test.ts": {
+      "status": "failed",
+      "passed": 3,
+      "failed": 3,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-variadic-dispatch.test.ts": {
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "firstError": "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+    },
+    "ffi-waiting.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 8,
+      "skipped": 0,
+      "firstError": "error: engine.eval: true in the build configuration is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    },
+    "ffi-worker-destroy.test.ts": {
+      "status": "failed",
+      "passed": 0,
+      "failed": 12,
+      "skipped": 0,
+      "firstError": "error: engine.eval: true in the build configuration is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)",
+      "otherErrors": [
+        "error: build --no-compiled is not available with the new compiler yet (MAL_COMPILER_UNAVAILABLE)"
+      ]
+    }
+  }
+}

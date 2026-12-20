@@ -263,6 +263,8 @@ async function buildCommand(command: BuildCommand | RunCommand, context: Command
 			config: loadBuildConfig(command.configPath, projectRoot, context.stripTypes),
 			projectRoot,
 			runtimePack: context.installation.runtimePack,
+			runtimeDirectory: context.installation.runtimeDirectory,
+			stripTypes: context.stripTypes,
 			environment: process.env,
 			report: writeStderr,
 		});

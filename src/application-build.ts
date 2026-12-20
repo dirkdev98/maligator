@@ -6,7 +6,9 @@ import { perfStatsEnabled, sanitizerMode } from "./build-flags.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
 import type { BuildCommand, RunCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
+import type { BuildConfigTypeStripper } from "./definition-module.ts";
 import type { PackSanitizer, PackTarget, PrimordialPolicy } from "./driver/pack.ts";
+import { FfiError } from "./ffi/ffi-error.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
 /** A prepared runtime pack manifest that replaces the one the installation provides. */
@@ -47,6 +49,8 @@ export interface ApplicationBuildRequest {
 	/** The directory entries, the package name and `.cache/mal-build` resolve from. */
 	readonly projectRoot: string;
 	readonly runtimePack: RuntimePackLocator;
+	readonly runtimeDirectory: string;
+	readonly stripTypes: BuildConfigTypeStripper;
 	readonly environment: NodeJS.ProcessEnv;
 	/** Receives progress and the build summary requested by `--verbose` on stderr. */
 	readonly report: (line: string) => void;
@@ -117,8 +121,22 @@ export async function buildApplication(
 		? automaticPolicy()
 		: { helpers: participants - 1, coordinatorCompiles: true, spawn: "eager" as const };
 	try {
+		const ffi =
+			Object.keys(config.ffi).length === 0
+				? undefined
+				: await (
+						await import("./ffi/native.ts")
+					).prepareNativeFfi(
+						config,
+						projectRoot,
+						request.runtimeDirectory,
+						pack,
+						request.stripTypes,
+						request.environment,
+					);
 		const outcome = await build({
 			entry,
+			...(ffi === undefined ? {} : { ffi }),
 			conditions: config.modules.conditions,
 			primordials: config.engine.primordials,
 			realms: config.engine.realms,
@@ -145,6 +163,7 @@ export async function buildApplication(
 			);
 		// Outcomes the user acts on, reported in one line like the driver's own CLI does.
 		if (
+			error instanceof FfiError ||
 			error instanceof LinkerUnavailable ||
 			error instanceof Superseded ||
 			error instanceof StoreFullError
@@ -179,7 +198,6 @@ export function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): voi
 	if (Object.keys(modules.aliases).length > 0) throw rejected("modules.aliases");
 	if (engine.eval !== false)
 		throw rejected(`engine.eval: ${JSON.stringify(engine.eval)}`);
-	if (Object.keys(config.ffi).length > 0) throw rejected("ffi");
 }
 
 function resolveEntry(

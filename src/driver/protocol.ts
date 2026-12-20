@@ -35,6 +35,7 @@ export interface CompileRequest {
 	readonly moduleId: string;
 	readonly role: ModuleRole;
 	readonly commonJS?: true;
+	readonly ffiModule?: true;
 	readonly script?: "sloppy" | "strict";
 	readonly digest: string;
 	readonly source: Uint8Array;

@@ -47,6 +47,11 @@ import {
 } from "../compiler/facts.ts";
 import type { ProgramFacts, ProgramScope, SolvedConstant } from "../compiler/facts.ts";
 import {
+	FFI_NATIVE_LINK_REQUIRED,
+	ffiExportSymbol,
+	ffiModuleName,
+} from "../compiler/ffi-host.ts";
+import {
 	familySymbol,
 	isEntryRole,
 	MODULE_BODY,
@@ -62,6 +67,8 @@ import {
 } from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
+import { elfSymbol } from "../compiler/x64/elf.ts";
+import type { NativeFfi } from "../ffi/native.ts";
 import { lookupPlatformModule } from "../platform/catalog.ts";
 import {
 	fileIdentity,
@@ -171,6 +178,7 @@ export interface BuildOptions {
 	readonly product?: ProductKind;
 	/** The runtime pack manifest; only a native build reads it. */
 	readonly pack?: string;
+	readonly ffi?: NativeFfi;
 	/** Native builds default to the pack policy. Portable images default to locked. */
 	readonly primordials?: PrimordialPolicy;
 	readonly realms?: boolean;
@@ -277,6 +285,7 @@ interface ImportEdge {
 /** An import edge with the names the module imports through it. */
 interface ImportUse extends ImportEdge {
 	readonly names: ReadonlyArray<string>;
+	readonly all?: true;
 }
 
 interface HeadModule {
@@ -717,6 +726,7 @@ export async function build(
 					],
 			...(options.conditions === undefined ? [] : [options.conditions]),
 			...(options.scriptGoals === undefined ? [] : [options.scriptGoals]),
+			...(options.ffi === undefined ? [] : [options.ffi.identity]),
 		);
 		const previous =
 			active.headFor(productKey) ??
@@ -803,6 +813,11 @@ function productOf(
 ): Product {
 	const kind = options.product ?? "native";
 	const { placement = "production" } = options;
+	if (
+		options.ffi !== undefined &&
+		(kind === "portable" || placement !== "production" || options.link === "standalone")
+	)
+		throw new Error(FFI_NATIVE_LINK_REQUIRED);
 	if (
 		options.entryObject !== undefined &&
 		(kind !== "native" || placement !== "production" || options.link === "standalone")
@@ -1116,8 +1131,11 @@ class BuildRun {
 			) {
 				const verified = trace.stage("verify-product", () => this.#verifiedProduct());
 				if (verified) {
-					confirmUnchanged(trace, this.#c.destination, verified.product, () =>
-						this.#changedPackFile(),
+					confirmUnchanged(
+						trace,
+						this.#c.destination,
+						verified.product,
+						() => this.#changedPackFile() ?? this.#c.options.ffi?.changedInput(),
 					);
 					const stored = this.#c.previous;
 					// A product whose bytes still match under a new identity, such as after a
@@ -1529,7 +1547,10 @@ class BuildRun {
 		this.#c.trace.count("moduleVisits");
 		const file = path.join(this.#rootDirectory, id);
 		const at = importer ?? { id, line: 1, column: 1, specifier: id };
-		const observed = this.#observer.read(file);
+		const generated = this.#c.options.ffi?.modules.get(id);
+		const observed = generated
+			? { bytes: generated.source, digest: sha256(generated.source) }
+			: this.#observer.read(file);
 		if (observed.bytes === null || observed.digest === null) {
 			this.#diagnostics.push({
 				file: at.id,
@@ -1540,7 +1561,7 @@ class BuildRun {
 			return;
 		}
 		const json = file.endsWith(".json") && importer?.require === true;
-		if (!json && !/\.(?:[cm]?js|m?ts)$/.test(file)) {
+		if (!generated && !json && !/\.(?:[cm]?js|m?ts)$/.test(file)) {
 			this.#diagnostics.push({
 				file: at.id,
 				line: at.line,
@@ -1551,7 +1572,8 @@ class BuildRun {
 		}
 		const commonJS =
 			json ||
-			(this.#c.options.scriptGoals === undefined &&
+			(!generated &&
+				this.#c.options.scriptGoals === undefined &&
 				(file.endsWith(".cjs") ||
 					(!alwaysModule(file) && !packageScope(file, this.#observer).module)));
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
@@ -1731,6 +1753,7 @@ class BuildRun {
 				return undefined;
 			}
 		}
+		if (this.#c.options.ffi?.modules.has(at.specifier)) return at.specifier;
 		if (!at.specifier.startsWith("./") && !at.specifier.startsWith("../")) {
 			let message = `cannot find module ${JSON.stringify(at.specifier)}`;
 			try {
@@ -1794,6 +1817,9 @@ class BuildRun {
 					role: node.role,
 					...(node.script ? { script: node.script } : {}),
 					...(node.commonJS ? { commonJS: true } : {}),
+					...(this.#c.options.ffi?.modules.has(node.id)
+						? { ffiModule: true as const }
+						: {}),
 					digest: node.digest,
 					source: node.source,
 					previous: this.#previousSummaries(node),
@@ -2361,6 +2387,9 @@ class BuildRun {
 						role: node.role,
 						...(node.script ? { script: node.script } : {}),
 						...(node.commonJS ? { commonJS: true } : {}),
+						...(this.#c.options.ffi?.modules.has(node.id)
+							? { ffiModule: true as const }
+							: {}),
 						digest: node.digest,
 						source: node.source,
 						previous: this.#previousSummaries(node),
@@ -2481,7 +2510,9 @@ class BuildRun {
 			changedInput: () =>
 				trace.stage("recheck-inputs", () =>
 					this.#changedInput(observations, resolutions),
-				) ?? this.#changedPackFile(),
+				) ??
+				this.#changedPackFile() ??
+				this.#c.options.ffi?.changedInput(),
 			prepare: () => trace.stage("persist-modules", () => this.#persistModules()),
 			commit: (product) =>
 				trace.stage("persist", () =>
@@ -2496,7 +2527,9 @@ class BuildRun {
 				? (this.#keep(publication) ?? (await this.#writeImage(publication)))
 				: ((this.#c.product.placement === "development"
 						? await this.#patch(publication)
-						: this.#keep(publication)) ?? (await this.#link(publication)));
+						: this.#c.options.ffi === undefined
+							? this.#keep(publication)
+							: undefined) ?? (await this.#link(publication)));
 		return this.#finish(
 			[...this.#nodes.values()].some(
 				(node) => node.compileJob !== undefined || node.changed,
@@ -2550,6 +2583,19 @@ class BuildRun {
 		}> = [];
 		const external: Array<string> = [];
 		for (const module of this.#modules()) {
+			const ffi = this.#c.options.ffi?.modules.get(module.id);
+			if (ffi) {
+				const library = ffiModuleName(module.id)!;
+				for (const index of ffi.exports.keys()) {
+					const symbol = `_${ffiExportSymbol(library, index)}`;
+					external.push(
+						this.#c.product.kind === "native" &&
+							this.#c.product.pack.target !== "aarch64-apple-darwin"
+							? elfSymbol(symbol)
+							: symbol,
+					);
+				}
+			}
 			if (isNode(module) && module.families) {
 				for (const family of module.families)
 					families.push({
@@ -2604,6 +2650,47 @@ class BuildRun {
 		return await writeAndPublish(trace, publication, image);
 	}
 
+	/** Named imports follow reexports. An escaping namespace can observe any export it reaches. */
+	#ffiExports(
+		ffi: NativeFfi,
+		modules: ReadonlyArray<Linked>,
+	): ReadonlyMap<string, ReadonlySet<string>> {
+		const uses = new Map(modules.map((module) => [module.id, this.#importUses(module)]));
+		const selected = new Map<string, Set<string>>();
+		for (const { id } of modules) if (ffi.modules.has(id)) selected.set(id, new Set());
+		const scope = this.#exportScope();
+		const visited = new Set<string>();
+		const keepNamespace = (root: string): void => {
+			const pending = [root];
+			for (const id of pending) {
+				if (visited.has(id)) continue;
+				visited.add(id);
+				const library = ffi.modules.get(id);
+				if (library) selected.set(id, new Set(library.exports));
+				else for (const { module } of uses.get(id) ?? []) pending.push(module);
+			}
+		};
+		for (const imports of uses.values()) {
+			for (const { names, module, all } of imports) {
+				if (all) keepNamespace(module);
+				for (const name of names) {
+					const found = resolveExport(scope, module, name);
+					if (found === undefined || found === "ambiguous") continue;
+					if (found.interface.kind === "namespace") keepNamespace(found.module);
+					else {
+						const names = selected.get(found.module);
+						if (names === undefined) continue;
+						const exported = this.#exportsOf(found.module)!.find(
+							(entry) => entry.interface === found.interface,
+						)!;
+						names.add(exported.name);
+					}
+				}
+			}
+		}
+		return selected;
+	}
+
 	async #link(publication: Publication): Promise<PublishedProduct> {
 		const { trace, store, options, product: native } = this.#c;
 		if (native.kind !== "native") throw new Error("a portable build links nothing");
@@ -2616,30 +2703,49 @@ class BuildRun {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
 		}
-		const installers = this.#installers(
-			modules.map((module) => ({
-				id: module.id,
-				globals: this.#globals(module),
-				languageMembers: this.#languageMembers(module),
-			})),
-		);
+		const installerUses = modules.map((module) => ({
+			id: module.id,
+			globals: this.#globals(module),
+			languageMembers: this.#languageMembers(module),
+		}));
 		const development = native.placement === "development";
 		const reserve = development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {
 			path: options.link === "standalone" ? "standalone" : "link",
 			...(reserve === undefined ? {} : { reserve }),
 		};
-		const product = await linkAndPublish(trace, {
-			...publication,
-			pack: native.pack,
-			inputs,
-			installers,
-			order: modules.flatMap((node) => this.#symbols(node)),
-			sourceRoot: sourceRoot(this.#rootDirectory),
-			store,
-			...(reserve === undefined ? {} : { reserve }),
-			...(options.link === undefined ? {} : { link: options.link }),
-		});
+		const publish = (
+			objects: ReadonlyArray<string>,
+			linkArgs: ReadonlyArray<string>,
+			host: boolean,
+		) =>
+			linkAndPublish(trace, {
+				...publication,
+				pack: native.pack,
+				inputs: objects.length ? [...inputs, ...objects] : inputs,
+				linkArgs,
+				installers: this.#installers(
+					host
+						? [
+								...installerUses,
+								{
+									id: "FFI callbacks and async calls",
+									globals: [{ name: "process", optional: false }],
+									languageMembers: [],
+								},
+							]
+						: installerUses,
+				),
+				order: modules.flatMap((node) => this.#symbols(node)),
+				sourceRoot: sourceRoot(this.#rootDirectory),
+				store,
+				...(reserve === undefined ? {} : { reserve }),
+				...(options.link === undefined ? {} : { link: options.link }),
+			});
+		const ffi = options.ffi;
+		const product = ffi
+			? await ffi.link(this.#ffiExports(ffi, modules), publish)
+			: await publish([], [], false);
 		// Modeled now, so the next edit's patch does not pay for it.
 		if (development) trace.stage("model-image", () => this.#openImage(product.digest));
 		return product;
@@ -3253,6 +3359,27 @@ class BuildRun {
 		this.#writeRecords([{ kind: "product", key: productKey, value: head }]);
 	}
 
+	#importUses(module: Linked): ReadonlyArray<ImportUse> {
+		if (!isNode(module)) return module.imports;
+		return (
+			module.outline?.imports.flatMap((record): Array<ImportUse> => {
+				const target = this.#importTarget(module.id, record.specifier);
+				return target === undefined
+					? []
+					: [
+							{
+								specifier: record.specifier,
+								module: target,
+								names: record.names,
+								...(record.namespace || record.dynamic || record.require !== undefined
+									? { all: true }
+									: {}),
+							},
+						];
+			}) ?? module.prior!.imports
+		);
+	}
+
 	#headEntry(node: Node): HeadModule {
 		return {
 			id: node.id,
@@ -3261,20 +3388,7 @@ class BuildRun {
 			...(node.script ? { script: node.script } : {}),
 			...(node.commonJS ? { commonJS: true } : {}),
 			digest: node.digest,
-			imports: node.outline
-				? node.outline.imports.flatMap((record): Array<ImportUse> => {
-						const target = this.#importTarget(node.id, record.specifier);
-						return target === undefined
-							? []
-							: [
-									{
-										specifier: record.specifier,
-										module: target,
-										names: record.names,
-									},
-								];
-					})
-				: node.prior!.imports,
+			imports: this.#importUses(node),
 			exports: node.exports ?? node.prior!.exports,
 			reads: node.outline
 				? familyReads(

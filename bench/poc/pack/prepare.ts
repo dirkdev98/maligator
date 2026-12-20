@@ -1163,6 +1163,14 @@ export function prepareLinuxPack(
 	}
 }
 
+/** Use the pack's Linux CPU and libc baseline for user C translation units. */
+export function linuxPackCompiler(
+	target: LinuxPackTarget,
+	environment: NodeJS.ProcessEnv,
+) {
+	return linuxToolchain(target, environment, true).toolchain;
+}
+
 /** Compiles a fixture main against the same target and C feature defines as its pack. */
 export function compilePackEntry(manifest: string, source: string, output: string): void {
 	const pack = readPackManifest(manifest);

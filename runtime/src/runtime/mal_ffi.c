@@ -5153,24 +5153,33 @@ static MalValue ffi_export_value(
     return value;
 }
 
-void mal_ffi_install(
-    MalVm *vm, const MalFfiLibrary *library, const MalHostInstallSlot *slots, int32_t count) {
+static void ffi_register_runtime(void) {
     mal_gc_register_finalizer(MAL_HEAP_FFI_HANDLE_OBJECT, ffi_handle_finalize);
     mal_gc_register_tracer(MAL_HEAP_FFI_HANDLE_OBJECT, ffi_handle_trace);
     mal_vm_register_native_getter_read(ffi_scalar_field_read);
     mal_gc_register_root_source(ffi_scan_roots, nullptr);
     mal_gc_register_weak_source(ffi_clean_weak_handles, nullptr);
+}
+
+static MalValue ffi_export_named(MalVm *vm, const MalFfiLibrary *library, const char *name) {
+    const MalFfiExport *entry = ffi_find_export(library, name);
+    if (entry != nullptr) return ffi_export_value(vm, library, entry);
+    char message[512];
+    snprintf(message, sizeof(message), "%s has no export '%s'", library->specifier, name);
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+    return mal_value_new_undefined();
+}
+
+MalValue mal_ffi_export(MalVm *vm, const MalFfiLibrary *library, const char *name) {
+    ffi_register_runtime();
+    return ffi_export_named(vm, library, name);
+}
+
+void mal_ffi_install(
+    MalVm *vm, const MalFfiLibrary *library, const MalHostInstallSlot *slots, int32_t count) {
+    ffi_register_runtime();
     for (i32 index = 0; index < count; index++) {
-        const MalFfiExport *entry = ffi_find_export(library, slots[index].name);
-        if (entry == nullptr) {
-            char message[512];
-            snprintf(
-                message, sizeof(message), "%s has no export '%s'", library->specifier,
-                slots[index].name);
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
-            return;
-        }
-        MalValue value = ffi_export_value(vm, library, entry);
+        MalValue value = ffi_export_named(vm, library, slots[index].name);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return;
         vm->globals[slots[index].slot] = value;
     }

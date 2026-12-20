@@ -88,6 +88,7 @@ export class JobHandler {
 						mutablePrimordials: request.output.mutablePrimordials === true,
 						...(request.script ? { script: request.script } : {}),
 						...(request.commonJS ? { commonJS: true } : {}),
+						...(request.ffiModule ? { ffiModule: true } : {}),
 						...(request.reportShape && onShape ? { onShape } : {}),
 					},
 				);
