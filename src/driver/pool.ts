@@ -199,6 +199,7 @@ export class Scheduler {
 	#closing = false;
 	#trace: Trace | undefined;
 	#generation = 0;
+	#workStarted = false;
 	#nextJob = 0;
 	/** Helpers started by this scheduler, replacements included. */
 	#spawned = 0;
@@ -223,19 +224,13 @@ export class Scheduler {
 	/** Starts a build generation; replies from earlier generations are rejected from now on. */
 	begin(trace: Trace): void {
 		this.#generation++;
+		this.#workStarted = false;
 		this.#trace = trace;
 		trace.details.helperHeapLimitMb = this.#heapLimitMb;
 		for (const helper of this.#helpers) {
 			if (!helper.ready) continue;
 			trace.workers.push({ ...helper.launch, reused: true });
 		}
-		// A helper lost in an earlier build of this session is replaced once per build,
-		// so a session gets its slots back without respawning one in a loop.
-		for (const [position, helper] of this.#helpers.entries())
-			if (helper.exited) this.#spawn(position + 1);
-		// Helpers load the compiler while the coordinator validates and discovers.
-		if (this.#options.policy.spawn === "eager")
-			this.#spawnUpTo(this.#options.policy.helpers);
 	}
 
 	nextJob(): number {
@@ -249,6 +244,15 @@ export class Scheduler {
 		onShape?: (shape: ModuleShape) => void,
 	): Promise<JobResult> {
 		const trace = this.#requireTrace();
+		if (!this.#workStarted) {
+			this.#workStarted = true;
+			// With the first job certain, start eager helpers and replace losses from
+			// earlier generations once, without starting threads for a link-only build.
+			for (const [position, helper] of this.#helpers.entries())
+				if (helper.exited) this.#spawn(position + 1);
+			const { policy } = this.#options;
+			if (policy.spawn === "eager") this.#spawnUpTo(policy.helpers);
+		}
 		const identity: JobIdentity = {
 			session: this.session,
 			generation: this.#generation,
@@ -369,8 +373,7 @@ export class Scheduler {
 	#pump(): void {
 		if (this.#closing) return;
 		const policy = this.#options.policy;
-		if (policy.spawn === "eager") this.#spawnUpTo(policy.helpers);
-		else this.#spawnOnDemand();
+		if (policy.spawn === "on-demand") this.#spawnOnDemand();
 		// A helper lost during a build is replaced only when the next build begins, so
 		// whatever killed it cannot kill replacements in a loop; meanwhile unowned work
 		// goes to the helpers left, or to the coordinator when the policy lets it compile.
@@ -532,16 +535,12 @@ export class Scheduler {
 
 	#spawn(index = this.#helpers.length + 1): void {
 		const trace = this.#requireTrace();
-		const adoptable = prestarted.findIndex(
-			(entry) => entry.heapLimitMb === this.#heapLimitMb,
-		);
-		const early = adoptable < 0 ? undefined : prestarted.splice(adoptable, 1)[0];
-		const worker = early?.worker ?? startWorker(this.#heapLimitMb);
-		worker.ref();
+		const startMs = trace.now();
+		const worker = startWorker(this.#heapLimitMb);
 		const launch: WorkerLaunch = {
 			index,
 			threadId: worker.threadId,
-			startMs: early?.startMs ?? trace.now(),
+			startMs,
 			readyMs: undefined,
 			reused: false,
 		};
@@ -579,10 +578,6 @@ export class Scheduler {
 			launch.readyMs = toTraceMs(at);
 			this.#pump();
 		};
-		if (early) {
-			worker.off("message", early.listener);
-			if (early.readyAt !== undefined) queueMicrotask(() => becameReady(early.readyAt!));
-		}
 		worker.on(
 			"message",
 			(message: ReplyEnvelope | ShapeEnvelope | ReadyMessage | WorkerTotals) => {
@@ -849,40 +844,4 @@ function startWorker(heapLimitMb: number): Worker {
 			? { ...process.env, NODE_COMPILE_CACHE: cacheDirectory }
 			: process.env,
 	});
-}
-
-interface Prestarted {
-	readonly worker: Worker;
-	readonly heapLimitMb: number;
-	readonly startMs: number;
-	readonly listener: (message: unknown) => void;
-	readyAt: number | undefined;
-}
-
-const prestarted: Array<Prestarted> = [];
-
-/**
- * Starts the policy's helper threads before the driver and compiler load, so a build
- * that is known to use them finds them ready instead of waiting for their startup.
- * The next scheduler with the same heap limit adopts them in place of starting its
- * own; until then they do not keep the process alive.
- */
-export function prestartHelpers(policy: SchedulePolicy): void {
-	const heapLimitMb = helperHeapLimitMb(policy);
-	while (prestarted.length < policy.helpers) {
-		const worker = startWorker(heapLimitMb);
-		worker.unref();
-		const entry: Prestarted = {
-			worker,
-			heapLimitMb,
-			startMs: performance.now(),
-			readyAt: undefined,
-			listener: (message: unknown) => {
-				if ((message as Partial<ReadyMessage>).ready)
-					entry.readyAt = (message as ReadyMessage).at;
-			},
-		};
-		worker.on("message", entry.listener);
-		prestarted.push(entry);
-	}
 }

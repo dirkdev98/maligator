@@ -126,7 +126,13 @@ async function main(): Promise<number> {
 	}
 
 	const loadStartMs = performance.now();
-	const pool = await import("./pool.ts");
+	const [{ build, BuildSession }, { Trace }, { formatDiagnostic, isCompileError }, pool] =
+		await Promise.all([
+			import("./build.ts"),
+			import("./trace.ts"),
+			import("../compiler/diagnostics.ts"),
+			import("./pool.ts"),
+		]);
 	const budget = memoryMb === undefined ? {} : { memoryMb };
 	const schedule =
 		workers === "auto"
@@ -137,14 +143,6 @@ async function main(): Promise<number> {
 					spawn: "eager" as const,
 					...budget,
 				};
-	// Requested helpers load the compiler while this thread does, instead of after it.
-	if (workers !== "auto") pool.prestartHelpers(schedule);
-	const [{ build, BuildSession }, { Trace }, { formatDiagnostic, isCompileError }] =
-		await Promise.all([
-			import("./build.ts"),
-			import("./trace.ts"),
-			import("../compiler/diagnostics.ts"),
-		]);
 	const options = {
 		entry,
 		output: values.output,

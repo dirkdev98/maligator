@@ -122,14 +122,17 @@ describe.skipIf(!canLink)("native two-function build", () => {
 
 	test("an unchanged rebuild in a new process opens no body and launches nothing", () => {
 		const space = workspace();
-		expect(build(space, pack).status).toBe(0);
+		const workers = ["--workers", "2"];
+		expect(build(space, pack, workers).status).toBe(0);
 		const before = readFileSync(space.output);
-		const { trace } = build(space, pack);
+		const { status, stderr, trace } = build(space, pack, workers);
+		expect(status, stderr).toBe(0);
 		expect(trace.mode).toBe("unchanged");
 		expect(trace.counters).toMatchObject({
 			bodyOpens: 0,
 			parses: 0,
 			emissions: 0,
+			jobs: 0,
 			workerLaunches: 0,
 			linkJobs: 0,
 			toolLaunches: 0,
@@ -139,14 +142,17 @@ describe.skipIf(!canLink)("native two-function build", () => {
 
 	test("a missing executable is reassembled from records without emitting", () => {
 		const space = workspace();
-		expect(build(space, pack).status).toBe(0);
+		const workers = ["--workers", "2"];
+		expect(build(space, pack, workers).status).toBe(0);
 		const before = readFileSync(space.output);
 		rmSync(space.output);
-		const { trace } = build(space, pack);
+		const { status, stderr, trace } = build(space, pack, workers);
+		expect(status, stderr).toBe(0);
 		expect(trace.mode).toBe("relinked");
 		expect(trace.counters).toMatchObject({
 			parses: 0,
 			emissions: 0,
+			jobs: 0,
 			workerLaunches: 0,
 			linkJobs: 1,
 		});

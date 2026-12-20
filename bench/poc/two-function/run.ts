@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { decodeBranch26 } from "../../../src/compiler/arm64.ts";
+import { decodeBranch26, isBl } from "../../../src/compiler/arm64.ts";
 import {
 	findSection,
 	readMachO,
@@ -30,8 +30,8 @@ import {
 
 /**
  * PoC section 2, first deliverable: two workers emit two functions that run in one
- * executable; a fresh process reuses the result; a one-line edit changes the output,
- * moves the untouched function and repairs the call to it. Every build is a fresh
+ * executable; a fresh process reuses the result; edits change the output, move the
+ * untouched function and repair the call to it. Every build is a fresh
  * CLI process against the same store, checked against Node on the same inputs.
  *
  *   node bench/poc/two-function/run.ts [--pack <pack.json>] [--repeats N] [--pairs N]
@@ -205,6 +205,12 @@ function codesignValid(executable: string): boolean {
 function layout(workspace: Workspace, trace: TraceFile) {
 	const image = readMachO(readFileSync(workspace.output));
 	const store = new Store(workspace.store);
+	const addressOf = (symbol: string) => {
+		const address = symbolAddress(image, symbol);
+		if (address === undefined)
+			throw new Error(`${symbol} is missing from the executable`);
+		return address;
+	};
 	const objectOf = (family: TraceFile["families"][number]) => {
 		const segment = store.readSegment(family.segment);
 		const object =
@@ -225,7 +231,7 @@ function layout(workspace: Workspace, trace: TraceFile) {
 				family.id,
 				{
 					symbol: family.symbol,
-					address: symbolAddress(image, family.symbol),
+					address: addressOf(family.symbol),
 					textSize: family.textSize,
 					object: family.object,
 					unplacedTextSha256: sha256(text),
@@ -236,19 +242,19 @@ function layout(workspace: Workspace, trace: TraceFile) {
 	);
 	const main = trace.families.find((family) => family.id === "main.js#<module>")!;
 	const mainObject = readMachO(objectOf(main));
-	const mainAddress = symbolAddress(image, main.symbol)!;
+	const mainAddress = families[main.id]!.address;
 	const calls = relocationsOf(mainObject, findSection(mainObject, "__TEXT", "__text"))
 		.filter((relocation) => relocation.symbol?.startsWith("_mal$"))
 		.map((relocation) => {
 			const pc = mainAddress + relocation.address;
 			const word = wordAt(image, pc);
-			const target = decodeBranch26(word, pc);
+			const target = isBl(word) ? decodeBranch26(word, pc) : undefined;
 			return {
 				callee: relocation.symbol!,
 				pc,
 				word: `0x${word.toString(16).padStart(8, "0")}`,
 				target,
-				calleeAddress: symbolAddress(image, relocation.symbol!),
+				calleeAddress: addressOf(relocation.symbol!),
 			};
 		});
 	const text = findSection(image, "__TEXT", "__text");
@@ -331,10 +337,10 @@ function summarizeBuild(
 	};
 }
 
-function writeLeft(workspace: Workspace, body: string): void {
+function writeLeft(workspace: Workspace, body: string, imports = ""): void {
 	writeFileSync(
 		path.join(workspace.source, "left.js"),
-		`export function left(n) { return ${body} }\n`,
+		`${imports}export function left(n) { return ${body} }\n`,
 	);
 }
 
@@ -474,18 +480,22 @@ function scenario(packJson: string, repeat: number) {
 			}),
 		);
 
-		// Grow left by appending `+ 0` until the linker has to move right.
+		// Link order follows evaluation order. Making right a dependency of left moves
+		// right ahead of the growing body, so right and main cannot move in lockstep.
 		const growth: Array<unknown> = [];
+		const leftBefore = editLayout.families["left.js#left"]!;
 		const rightBefore = editLayout.families["right.js#right"]!;
+		const callBefore = editLayout.calls.find(
+			(call) => call.callee === rightBefore.symbol,
+		)!;
 		let moved:
 			| {
 					terms: number;
 					layout: ReturnType<typeof layout>;
-					build: ReturnType<typeof buildOnce>;
 			  }
 			| undefined;
 		for (let terms = 1; terms <= maxGrowth && !moved; terms++) {
-			writeLeft(workspace, `n + 3${" + 0".repeat(terms)}`);
+			writeLeft(workspace, `n + 3${" + 0".repeat(terms)}`, 'import "./right.js";\n');
 			const expected = oracle(workspace.source);
 			const grown = buildOnce(workspace, `grow-${terms}`);
 			const grownLayout = layout(workspace, grown.trace);
@@ -504,8 +514,11 @@ function scenario(packJson: string, repeat: number) {
 					layout: grownLayout,
 				}),
 			);
-			if (grownLayout.families["right.js#right"]!.address !== rightBefore.address) {
-				moved = { terms, layout: grownLayout, build: grown };
+			if (
+				grownLayout.families["left.js#left"]!.textSize > leftBefore.textSize &&
+				grownLayout.families["right.js#right"]!.address !== rightBefore.address
+			) {
+				moved = { terms, layout: grownLayout };
 			}
 		}
 		let proof: unknown;
@@ -513,9 +526,6 @@ function scenario(packJson: string, repeat: number) {
 			const after = moved!.layout;
 			const rightAfter = after.families["right.js#right"]!;
 			const rightCold = coldLayout.families["right.js#right"]!;
-			const callBefore = editLayout.calls.find(
-				(call) => call.callee === rightCold.symbol,
-			)!;
 			const callAfter = after.calls.find((call) => call.callee === rightCold.symbol)!;
 			proof = {
 				growthTerms: moved!.terms,
@@ -529,7 +539,7 @@ function scenario(packJson: string, repeat: number) {
 				},
 				left: {
 					textSize: {
-						before: editLayout.families["left.js#left"]!.textSize,
+						before: leftBefore.textSize,
 						after: after.families["left.js#left"]!.textSize,
 					},
 				},
@@ -547,8 +557,8 @@ function scenario(packJson: string, repeat: number) {
 				proof,
 			);
 			check(
-				label("moved right: its address in the executable changed"),
-				rightAfter.address !== rightBefore.address,
+				label("moved right: its displacement from main's call site changed"),
+				rightAfter.address - callAfter.pc !== rightBefore.address - callBefore.pc,
 			);
 			check(
 				label("moved right: main's BL decodes to right's new address"),

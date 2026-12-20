@@ -12,7 +12,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { localInputs, solveProgram, verifySymbolClosure } from "../compiler/compile.ts";
 import type {
 	FamilyInputs,
 	FamilySummary,
@@ -28,13 +27,16 @@ import {
 	constantInputs,
 	constantReads,
 	familyDiagnostics,
+	localInputs,
 	refreshConstants,
 	sameDefinition,
 	sameFact,
+	solveProgram,
 } from "../compiler/facts.ts";
 import type { ProgramScope, SolvedConstant } from "../compiler/facts.ts";
 import { resolveSpecifier } from "../compiler/graph.ts";
 import type { ExportInterface, ModuleRole } from "../compiler/graph.ts";
+import { verifySymbolClosure } from "../compiler/verify.ts";
 import {
 	fileIdentity,
 	identityOf,
