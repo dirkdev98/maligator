@@ -154,7 +154,8 @@ ok(
 	invokeCallFactory(5) === "Function.call result fallback throw",
 );
 
-const classCallMessage = "Class constructor cannot be invoked without 'new'";
+const classCallMessage = (name) =>
+	`Class constructor ${name} cannot be invoked without 'new'`;
 const closedClassSemantics = function (value) {
 	class ClosedClass {
 		constructor(input) {
@@ -170,7 +171,7 @@ const closedClassSemantics = function (value) {
 	const instance = new ClosedClass(value);
 	return (
 		callError instanceof TypeError &&
-		callError.message === classCallMessage &&
+		callError.message === classCallMessage("ClosedClass") &&
 		instance instanceof ClosedClass
 	);
 };
@@ -195,7 +196,7 @@ ok(
 	"open class call throws",
 	mutableClassArgumentEvaluated &&
 		mutableClassCallError instanceof TypeError &&
-		mutableClassCallError.message === classCallMessage,
+		mutableClassCallError.message === classCallMessage("MutableClass"),
 );
 const mutableClassInstance = new MutableClass(1);
 ok("open class constructs", mutableClassInstance instanceof MutableClass);
@@ -221,7 +222,7 @@ ok(
 	"class call evaluation order",
 	classCallOrder.join(",") === "receiver,callee,argument" &&
 		orderedClassCallError instanceof TypeError &&
-		orderedClassCallError.message === classCallMessage,
+		orderedClassCallError.message === classCallMessage("MutableClass"),
 );
 
 class RepeatedMutableClass {
@@ -235,7 +236,10 @@ for (let classCall = 0; classCall < 2; classCall++) {
 	try {
 		MutableClass(classCall);
 	} catch (error) {
-		if (error instanceof TypeError && error.message === classCallMessage) {
+		if (
+			error instanceof TypeError &&
+			error.message === classCallMessage("RepeatedMutableClass")
+		) {
 			repeatedClassThrows++;
 		}
 	}
@@ -252,7 +256,10 @@ for (let classCall = 0; classCall < 2; classCall++) {
 	try {
 		globalThis.invokeUnknown(RepeatedMutableClass);
 	} catch (error) {
-		if (error instanceof TypeError && error.message === classCallMessage) {
+		if (
+			error instanceof TypeError &&
+			error.message === classCallMessage("RepeatedMutableClass")
+		) {
 			genericRepeatedClassThrows++;
 		}
 	}
