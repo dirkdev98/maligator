@@ -272,8 +272,8 @@ function diagnosticsUnderPerturbation(
 	for (const module of [3, Math.min(17, options.modules - 1)]) {
 		const file = path.join(graph.root, `lib/m${String(module).padStart(2, "0")}.js`);
 		const text = readFileSync(file, "utf8");
-		// Exponentiation is outside the PoC language, so the compiler must reject it with a location.
-		writeFileSync(file, text.replace(/\n\treturn (t\d+);\n/, "\n\treturn $1 ** 2;\n"));
+		// A syntax error stays rejected with a location whatever the compiler learns to lower.
+		writeFileSync(file, text.replace(/\n\treturn (t\d+);\n/, "\n\treturn $1 +;\n"));
 	}
 	const facets = perturbations(seeds, workers).map((run, index) => {
 		const store = path.join(options.scratch, `failing-store-${index}`);
