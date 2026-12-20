@@ -774,18 +774,24 @@ function productOf(
 }
 
 /**
- * Everything the build takes from the runtime pack manifest. The identity vouches for
- * the bytes of the link inputs, which preparation never rewrites in place; the rest
- * is keyed as written, so a manifest replaced at the same path keys another product
- * even when it kept the identity.
+ * Product reuse requires the same ordered recipe and verified bytes, even if a
+ * replacement manifest keeps its identity. Search directories also key their
+ * resolved paths because the linker can embed those paths in the executable.
  */
 function packKey(pack: RuntimePack): ReadonlyArray<unknown> {
+	const { linkInputs, linkArgs, files } = pack.recipe;
+	const searchPaths = linkArgs.flatMap((arg, index) =>
+		typeof arg !== "string" && "directory" in arg ? [pack.linkArgs[index]] : [],
+	);
 	const common = [
+		pack.schema,
 		pack.abiVersion,
 		pack.target,
 		pack.identity,
-		pack.linkInputs,
-		pack.linkArgs,
+		linkInputs,
+		linkArgs,
+		searchPaths,
+		files.map(({ path, size, sha256 }) => [path, size, sha256]),
 		pack.installers,
 	];
 	return pack.target === "aarch64-apple-darwin"

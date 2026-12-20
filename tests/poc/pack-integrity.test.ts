@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
+	cpSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -19,12 +20,19 @@ import {
 	expect,
 	test,
 } from "vitest";
+import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
-import { packFile, readPack } from "../../src/driver/pack.ts";
+import { Assembler as ArmAssembler, movzW, RET } from "../../src/compiler/arm64.ts";
+import { writeObject } from "../../src/compiler/macho.ts";
+import { Assembler as X64Assembler, RAX } from "../../src/compiler/x64/assembler.ts";
+import { writeElfObject } from "../../src/compiler/x64/elf.ts";
+import { PACK_MANIFEST_SCHEMA, packFile, readPack } from "../../src/driver/pack.ts";
+import type { PackFile, RuntimePack } from "../../src/driver/pack.ts";
 import { Store } from "../../src/store/store.ts";
 import {
 	build,
 	buildsNative,
+	preparedPack,
 	prepareHostPack,
 	removeProjects,
 	sourceProject,
@@ -53,17 +61,19 @@ function linuxPack() {
 		mkdirSync(path.dirname(file), { recursive: true });
 		writeFileSync(file, `${name} bytes\n`.repeat(64));
 	}
+	const relative = (file: string) => path.relative(directory, file);
 	const manifest = path.join(directory, "pack.json");
 	writeFileSync(
 		manifest,
 		JSON.stringify({
+			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
 			target: "x86_64-unknown-linux-gnu",
 			identity: "0".repeat(64),
-			linkInputs: [files.startup, files.archive],
-			linkArgs: ["--as-needed", files.stub],
+			linkInputs: [relative(files.startup), relative(files.archive)],
+			linkArgs: ["--as-needed", { file: relative(files.stub) }],
 			installers: [],
-			files: Object.values(files).map((file) => packFile(file)),
+			files: Object.values(files).map((file) => packFile(directory, relative(file))),
 		}),
 	);
 	return { manifest, files };
@@ -90,21 +100,38 @@ test("rejects a manifest that records no file digests", () => {
 	expect(() => readPack(manifest)).toThrow("not a runtime pack manifest");
 });
 
-test("rejects a link input the manifest records no digest for", () => {
-	const { manifest, files } = linuxPack();
-	const unrecorded = path.join(path.dirname(files.archive), "libextra.a");
-	writeFileSync(unrecorded, "extra");
-	rewriteManifest(manifest, (value) => {
-		value.linkInputs = [...(value.linkInputs as Array<string>), unrecorded];
-	});
-	expect(() => readPack(manifest)).toThrow(`${unrecorded} has no recorded digest`);
-});
+test.each(["linkInputs", "linkArgs"] as const)(
+	"rejects an unrecorded file in %s",
+	(field) => {
+		const { manifest } = linuxPack();
+		const unrecorded = "lib/libextra.a";
+		writeFileSync(path.join(path.dirname(manifest), unrecorded), "extra");
+		rewriteManifest(manifest, (value) => {
+			const operands = value[field] as Array<unknown>;
+			operands.push(field === "linkInputs" ? unrecorded : { file: unrecorded });
+		});
+		expect(() => readPack(manifest)).toThrow(`${unrecorded} has no recorded digest`);
+	},
+);
 
 test("hashes a trusted file again once it is rewritten, and names its damage", () => {
 	const { manifest, files } = linuxPack();
 	const store = new Store(path.join(scratch, "store"));
 	readPack(manifest, { store });
 	writeFileSync(files.startup, "y".repeat(statSync(files.startup).size));
+	expect(() => readPack(manifest, { store })).toThrow(`${files.startup} is damaged`);
+});
+
+test("rejects a changed recorded size even when the file is trusted", () => {
+	const { manifest, files } = linuxPack();
+	const store = new Store(path.join(scratch, "store"));
+	readPack(manifest, { store });
+	rewriteManifest(manifest, (value) => {
+		const entry = (value.files as Array<{ path: string; size: number }>).find(
+			({ path: file }) => file === "objects/crt1.o",
+		)!;
+		entry.size--;
+	});
 	expect(() => readPack(manifest, { store })).toThrow(`${files.startup} is damaged`);
 });
 
@@ -164,5 +191,111 @@ describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 			packJson,
 		});
 		expect(build(target, packJson).status).toBe(0);
+	});
+});
+
+/** A strong main replaces the pack's weak entry point on both linkers. */
+function exitMain(pack: RuntimePack, status: number): Uint8Array {
+	if (pack.target === "x86_64-unknown-linux-gnu") {
+		const assembly = new X64Assembler();
+		assembly.movImm(RAX, BigInt(status));
+		assembly.ret();
+		const { code, relocations } = assembly.finish();
+		return writeElfObject({
+			text: { bytes: code, relocations },
+			symbols: [{ name: "main", section: "text", offset: 0, size: code.length }],
+		}).bytes;
+	}
+	const assembly = new ArmAssembler();
+	assembly.emit(movzW(0, status), RET);
+	const { code, relocations } = assembly.finish();
+	return writeObject({
+		text: { segment: "__TEXT", name: "__text", bytes: code, relocations },
+		symbols: [{ name: "_main", section: "text", offset: 0 }],
+		minimumOs: pack.minimumOs,
+		sdk: pack.sdk.version,
+	}).bytes;
+}
+
+function packWithReplaceableMain(original: string) {
+	const directory = path.join(scratch, "pack");
+	cpSync(path.dirname(original), directory, { recursive: true });
+	const manifest = path.join(directory, "pack.json");
+	const pack = readPack(manifest);
+	const main = "objects/fixture-main.o";
+	writeFileSync(path.join(directory, main), exitMain(pack, 0));
+	rewriteManifest(manifest, (value) => {
+		(value.linkArgs as Array<unknown>).push({ file: main });
+		(value.files as Array<PackFile>).push(packFile(directory, main));
+	});
+	const replaceMain = () => {
+		writeFileSync(path.join(directory, main), exitMain(pack, 23));
+		rewriteManifest(manifest, (value) => {
+			value.files = (value.files as Array<PackFile>).map((entry) =>
+				entry.path === main ? packFile(directory, main) : entry,
+			);
+		});
+	};
+	return { manifest, replaceMain };
+}
+
+function exitStatus(target: Project): number | null {
+	return spawnSync(target.output).status;
+}
+
+function expectReplacement(target: Project, manifest: string): void {
+	const reused = exitStatus(target);
+	const clean = build(
+		{ ...target, store: path.join(target.root, "clean-store") },
+		manifest,
+	);
+	expect(clean.status, clean.stderr).toBe(0);
+	expect({ reused, clean: exitStatus(target) }).toEqual({ reused: 23, clean: 23 });
+}
+
+describe.skipIf(!buildsNative)("same-identity pack replacement", () => {
+	let original: string;
+
+	beforeAll(() => {
+		original = preparedPack();
+	}, 30 * 60_000);
+
+	afterAll(removeProjects);
+
+	test("a fresh process relinks when a file named only by the link arguments changes", () => {
+		const target = sourceProject({ "main.js": "export const answer = 42;\n" });
+		const { manifest, replaceMain } = packWithReplaceableMain(original);
+		const first = build(target, manifest);
+		expect(first.status, first.stderr).toBe(0);
+		expect(exitStatus(target)).toBe(0);
+
+		replaceMain();
+		const restarted = build(target, manifest);
+		expect(restarted.status, restarted.stderr).toBe(0);
+		expectReplacement(target, manifest);
+	});
+
+	test("a resident watcher relinks when a file named only by the link arguments changes", async () => {
+		const target = sourceProject({ "main.js": "export const answer = 42;\n" });
+		const { manifest, replaceMain } = packWithReplaceableMain(original);
+		const watcher = new WatchProcess({
+			entry: target.graph.entry,
+			output: target.output,
+			store: target.store,
+			pack: manifest,
+			args: ["--placement", "production"],
+		});
+		try {
+			expect((await watcher.build(0)).ok).toBe(true);
+			expect(exitStatus(target)).toBe(0);
+
+			replaceMain();
+			const after = watcher.messages.length;
+			await watcher.command("rebuild");
+			expect((await watcher.build(after)).ok).toBe(true);
+		} finally {
+			await watcher.quit();
+		}
+		expectReplacement(target, manifest);
 	});
 });

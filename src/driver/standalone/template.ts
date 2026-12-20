@@ -202,17 +202,17 @@ export function standaloneTemplateRoot(
 }
 
 /**
- * What a template depends on in its pack: the content identity, the link recipe
- * and every file the link reads, so a manifest rewritten under the same identity
- * keys another template.
+ * The original recipe keeps pack-owned paths relative when the same template is
+ * opened against a copy of the pack.
  */
 function packKey(pack: RuntimePack): string {
+	const { linkInputs, linkArgs, files } = pack.recipe;
 	return recordKey(
 		pack.identity,
 		pack.target,
-		pack.linkInputs,
-		pack.linkArgs,
-		pack.files.map((file) => [file.path, file.sha256]),
+		linkInputs,
+		linkArgs,
+		files.map(({ path, size, sha256 }) => [path, size, sha256]),
 	);
 }
 
@@ -242,6 +242,10 @@ export function prepareStandaloneTemplate(
 	options: PrepareTemplateOptions = {},
 ): PreparedTemplate & { readonly hit: boolean } {
 	const format = pack.target === "x86_64-unknown-linux-gnu" ? "elf" : "macho";
+	if (pack.recipe.linkArgs.some((arg) => typeof arg !== "string" && "directory" in arg))
+		throw new Error(
+			"a standalone template cannot embed an absolute search path into its pack",
+		);
 	const capacities = { ...DEFAULT_CAPACITIES, ...options.capacities };
 	for (const [role, capacity] of Object.entries(capacities))
 		if (!Number.isSafeInteger(capacity) || capacity <= 0 || capacity > MAXIMUM_CAPACITY)

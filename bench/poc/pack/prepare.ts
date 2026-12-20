@@ -22,8 +22,17 @@ import { ccExtraFlags, sanitizerMode } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
 import { INSTALLERS } from "../../../src/driver/image/installers.ts";
-import { packFile, verifyPackFiles } from "../../../src/driver/pack.ts";
-import type { PackFile } from "../../../src/driver/pack.ts";
+import {
+	PACK_MANIFEST_SCHEMA,
+	packFile,
+	readPack,
+	resolvePack,
+} from "../../../src/driver/pack.ts";
+import type {
+	DarwinPackManifest,
+	LinuxPackManifest,
+	ResolvedPack,
+} from "../../../src/driver/pack.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
 import type {
 	NativeBuildContext,
@@ -54,62 +63,34 @@ import {
 	withoutEmbeddedBitcode,
 } from "./mach-objects.ts";
 
-/**
- * A Darwin arm64 pack: everything an application link needs from it.
- * An application links with Apple `ld` as `ld -o <out> <objects> <linkInputs>
- * <linkArgs>`. Inputs are absolute paths inside the content-addressed pack directory;
- * the default image is an archive member, so `-all_load` must not be added.
- */
-export interface RuntimePack {
-	readonly abiVersion: typeof PACK_ABI_VERSION;
-	readonly target: "aarch64-apple-darwin";
-	readonly identity: string;
-	readonly linkInputs: ReadonlyArray<string>;
-	readonly linkArgs: ReadonlyArray<string>;
-	readonly minimumOs: string;
-	readonly sdk: { readonly version: string; readonly path: string };
-	/** Every installer `libmal_poc_installers.a` carries a row for, by name. */
-	readonly installers: ReadonlyArray<string>;
+interface PreparedPackMetadata {
 	readonly objectCount: number;
-	readonly files: ReadonlyArray<PackFile>;
 	/** The SHA-256 of each runtime input the identity covers, before the pack copied it. */
 	readonly inputDigests: Readonly<Record<string, string>>;
 }
+
+interface PreparedDarwinManifest extends DarwinPackManifest, PreparedPackMetadata {}
 
 export const LINUX_PACK_TARGET = "x86_64-unknown-linux-gnu";
 
 /**
- * Link flags of the pack itself. The runtime archives carry DWARF that would make
- * up most of an ELF executable's bytes. Apple's ld leaves DWARF in the objects, but
- * records a debug map naming every function of an object that has it, which the Rust
- * members `copyStripped` cannot strip would grow; `-S` leaves that map out.
+ * The runtime archives carry DWARF that would make up most of an ELF executable's
+ * bytes. Apple's ld leaves DWARF in the objects, but records a debug map naming
+ * every function of an object that has it, which the Rust members `copyStripped`
+ * cannot strip would grow; `-S` leaves that map out.
  */
 const LINUX_PACK_LINK_FLAGS = ["--strip-debug"];
 const DARWIN_PACK_LINK_FLAGS = ["-S"];
 
-/**
- * An x86-64 Linux pack, linked with `ld.lld` as `ld.lld -o <out> <objects>
- * <linkInputs> <linkArgs>`. The link arguments select the loader and end with
- * glibc's link stubs, which follow `--as-needed` so that only the libraries a
- * definition comes from become dependencies; they are files in the pack too.
- */
-export interface LinuxRuntimePack {
-	readonly abiVersion: typeof PACK_ABI_VERSION;
-	readonly target: typeof LINUX_PACK_TARGET;
-	readonly identity: string;
-	readonly linkInputs: ReadonlyArray<string>;
-	readonly linkArgs: ReadonlyArray<string>;
+interface PreparedLinuxManifest extends LinuxPackManifest, PreparedPackMetadata {
 	/** The oldest glibc the executable loads on, the release whose stubs it links. */
 	readonly glibc: string;
 	/** The `-march` CPU baseline of every object in the pack. */
 	readonly cpu: string;
-	/** Every installer `libmal_poc_installers.a` carries a row for, by name. */
-	readonly installers: ReadonlyArray<string>;
-	readonly objectCount: number;
-	readonly files: ReadonlyArray<PackFile>;
-	/** The SHA-256 of each runtime input the identity covers, before the pack copied it. */
-	readonly inputDigests: Readonly<Record<string, string>>;
 }
+
+export type RuntimePack = ResolvedPack<PreparedDarwinManifest>;
+export type LinuxRuntimePack = ResolvedPack<PreparedLinuxManifest>;
 
 export type PackSanitizer = "none" | "ubsan";
 
@@ -144,7 +125,7 @@ export interface PreparedPack extends PreparedPackOf<RuntimePack> {
 	readonly fixtureCompileArguments: ReadonlyArray<string>;
 }
 
-const PACK_SCHEMA = `maligator-poc-runtime-pack-${PACK_ABI_VERSION}-machine-objects`;
+const PACK_SCHEMA = `maligator-poc-runtime-pack-${PACK_ABI_VERSION}-machine-objects-${PACK_MANIFEST_SCHEMA}`;
 const sourceDirectory = path.join(import.meta.dirname, "src");
 const runtimeDirectory = path.join(repositoryRoot, "runtime");
 // The pack's runtime matches the PoC target: no eval, no realms, locked primordials.
@@ -382,26 +363,13 @@ function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
 	const directory = path.dirname(packJson);
 	if (!existsSync(directory)) return undefined;
 	try {
-		const pack = JSON.parse(readFileSync(packJson, "utf8")) as Pack;
+		const pack = readPack(packJson) as Pack;
 		if (
-			pack.abiVersion !== PACK_ABI_VERSION ||
 			pack.target !== target ||
 			pack.identity !== identity ||
-			!Number.isSafeInteger(pack.objectCount) ||
-			!Array.isArray(pack.files)
+			!Number.isSafeInteger(pack.objectCount)
 		)
 			throw new Error(`${packJson}: not a manifest this preparation writes`);
-		verifyPackFiles(packJson, pack);
-		const owned = `${directory}${path.sep}`;
-		const listed = new Set(pack.files.map((file) => file.path));
-		const unlisted = pack.linkArgs.find(
-			(argument) =>
-				argument.startsWith(owned) &&
-				!listed.has(argument) &&
-				statSync(argument, { throwIfNoEntry: false })?.isFile() === true,
-		);
-		if (unlisted !== undefined)
-			throw new Error(`${packJson}: link argument ${unlisted} has no recorded digest`);
 		return pack;
 	} catch (error) {
 		process.stderr.write(
@@ -461,17 +429,6 @@ function recipeDigests(): Array<[string, string]> {
 		path.relative(repositoryRoot, file),
 		sha256(readFileSync(file)),
 	]);
-}
-
-/** Records `files`, paths in the published `directory`, from their staged copies. */
-function stagedFiles(
-	staging: string,
-	directory: string,
-	files: ReadonlyArray<string>,
-): Array<PackFile> {
-	return files.map((file) =>
-		packFile(file, path.join(staging, path.relative(directory, file))),
-	);
 }
 
 /** Starts a pack directory with the header C applications compile against. */
@@ -545,10 +502,10 @@ const shimFiles = [
 ];
 
 /** Publishes a staged pack under its identity, unless a concurrent preparation did. */
-function publishPack<Pack extends RuntimePack | LinuxRuntimePack>(
+function publishPack(
 	staging: string,
 	directory: string,
-	pack: Pack,
+	pack: PreparedDarwinManifest | PreparedLinuxManifest,
 ): void {
 	writeFileSync(path.join(staging, "pack.json"), `${JSON.stringify(pack, null, "\t")}\n`);
 	try {
@@ -737,12 +694,12 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		}
 		phase("copyInputs");
 
-		const libraries = path.join(directory, "lib");
 		const linkInputs = [
-			...shimFiles.map((file) => path.join(directory, file)),
-			...inputs.map(({ name }) => path.join(libraries, name)),
+			...shimFiles,
+			...inputs.map(({ name }) => path.join("lib", name)),
 		];
-		const pack: RuntimePack = {
+		const pack: PreparedDarwinManifest = {
+			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
 			target: "aarch64-apple-darwin",
 			identity,
@@ -758,21 +715,21 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				sdk.path,
 				...runtime.flags,
 				...DARWIN_PACK_LINK_FLAGS,
-				...(sanitizer === "ubsan" ? ["-rpath", libraries] : []),
+				...(sanitizer === "ubsan" ? ["-rpath", { directory: "lib" }] : []),
 				"-lSystem",
 			],
 			minimumOs,
 			sdk,
 			installers: INSTALLERS.map(({ name }) => name),
 			objectCount,
-			files: stagedFiles(staging, directory, linkInputs),
+			files: linkInputs.map((file) => packFile(staging, file)),
 			inputDigests: Object.fromEntries(inputs.map(({ name, digest }) => [name, digest])),
 		};
 		publishPack(staging, directory, pack);
 		phase("publish");
 		return {
 			packJson,
-			pack,
+			pack: resolvePack(packJson, pack),
 			hit: false,
 			includeDirectory,
 			fixtureCompileArguments: [...compileArguments, "-I", includeDirectory],
@@ -1004,17 +961,14 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 		const inPack = (sources: ReadonlyArray<string>) =>
 			sources.map((source) => copies.find((copy) => copy.source === source)!.relative);
 		const linkInputs = [
-			...inPack(system.startup).map((file) => path.join(directory, file)),
-			...shimFiles.map((file) => path.join(directory, file)),
-			...inPack(runtime.inputs.map(({ source }) => source)).map((file) =>
-				path.join(directory, file),
-			),
-			...inPack(system.archives).map((file) => path.join(directory, file)),
+			...inPack(system.startup),
+			...shimFiles,
+			...inPack(runtime.inputs.map(({ source }) => source)),
+			...inPack(system.archives),
 		];
-		const stubs = inPack(system.sharedLibraries).map((file) =>
-			path.join(directory, file),
-		);
-		const pack: LinuxRuntimePack = {
+		const stubs = inPack(system.sharedLibraries);
+		const pack: PreparedLinuxManifest = {
+			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
 			target: LINUX_PACK_TARGET,
 			identity,
@@ -1024,20 +978,26 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 				...system.flags,
 				...runtimeFlags.filter((flag) => !system.flags.includes(flag)),
 				"--as-needed",
-				...stubs,
+				...stubs.map((file) => ({ file })),
 			],
 			glibc,
 			cpu,
 			installers: INSTALLERS.map(({ name }) => name),
 			objectCount,
-			files: stagedFiles(staging, directory, [...linkInputs, ...stubs]),
+			files: [...linkInputs, ...stubs].map((file) => packFile(staging, file)),
 			inputDigests: Object.fromEntries(
 				runtime.inputs.map(({ name, digest }) => [name, digest]),
 			),
 		};
 		publishPack(staging, directory, pack);
 		phase("publish");
-		return { packJson, pack, hit: false, includeDirectory, phasesMs };
+		return {
+			packJson,
+			pack: resolvePack(packJson, pack),
+			hit: false,
+			includeDirectory,
+			phasesMs,
+		};
 	} finally {
 		rmSync(staging, { recursive: true, force: true });
 	}

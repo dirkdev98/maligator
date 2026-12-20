@@ -499,20 +499,6 @@ function bootstrap(): void {
 			cpSync(path.dirname(cold.prepared.packJson), exportedPack, {
 				recursive: true,
 			});
-			const retained = (file: string) =>
-				path.join(
-					exportedPack,
-					path.relative(path.dirname(cold.prepared.packJson), file),
-				);
-			const retainedPack = {
-				...pack,
-				linkInputs: pack.linkInputs.map(retained),
-				files: pack.files.map((file) => ({ ...file, path: retained(file.path) })),
-			};
-			writeFileSync(
-				path.join(exportedPack, "pack.json"),
-				`${JSON.stringify(retainedPack, null, 2)}\n`,
-			);
 			report.packManifest = path.join(exportedPack, "pack.json");
 		});
 

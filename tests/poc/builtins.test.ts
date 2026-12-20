@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { LINUX_PACK_TARGET, prepareLinuxPack } from "../../bench/poc/pack/prepare.ts";
@@ -48,7 +48,9 @@ function packWithout(pack: string, ...removed: ReadonlyArray<string>): string {
 		installers: Array<string>;
 	};
 	manifest.installers = manifest.installers.filter((name) => !removed.includes(name));
-	const reduced = path.join(scratchRoot(), "pack.json");
+	const copy = scratchRoot();
+	cpSync(path.dirname(pack), copy, { recursive: true });
+	const reduced = path.join(copy, "pack.json");
 	writeFileSync(reduced, JSON.stringify(manifest));
 	return reduced;
 }

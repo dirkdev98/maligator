@@ -2,6 +2,7 @@ import {
 	accessSync,
 	chmodSync,
 	constants,
+	cpSync,
 	existsSync,
 	readdirSync,
 	readFileSync,
@@ -234,7 +235,9 @@ describe.skipIf(!buildsNative)("publication", () => {
 		expect(build(target, pack).status).toBe(0);
 		const before = executableDigest(target);
 		const expected = oracle(target.graph.entry, INPUTS);
-		const failing = path.join(target.root, "failing-pack.json");
+		const copy = path.join(target.root, "pack");
+		cpSync(path.dirname(pack), copy, { recursive: true });
+		const failing = path.join(copy, "pack.json");
 		const manifest = JSON.parse(readFileSync(pack, "utf8")) as {
 			linkArgs: Array<string>;
 		};

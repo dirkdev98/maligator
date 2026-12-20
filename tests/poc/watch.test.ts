@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
@@ -95,9 +95,10 @@ describe.skipIf(!buildsNative)("watch", () => {
 
 	test("a rebuild after the pack manifest is replaced at the same path links what a clean build with it links", async () => {
 		const target = project();
-		const manifest = path.join(target.root, "pack.json");
-		const original = readFileSync(pack, "utf8");
-		writeFileSync(manifest, original);
+		const copy = path.join(target.root, "pack");
+		cpSync(path.dirname(pack), copy, { recursive: true });
+		const manifest = path.join(copy, "pack.json");
+		const original = readFileSync(manifest, "utf8");
 		await withWatch(target, manifest, ["--placement", "production"], async (watcher) => {
 			const before = executableDigest(target);
 			// Same identity, other link arguments: only the manifest's content changed.

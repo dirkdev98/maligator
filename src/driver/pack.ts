@@ -9,54 +9,60 @@ import type { FileIdentity, Store } from "../store/store.ts";
 export const PACK_TARGETS = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] as const;
 export type PackTarget = (typeof PACK_TARGETS)[number];
 
-/**
- * A prepared runtime pack for the compiler's `PACK_ABI_VERSION` and one target.
- * Preparation compiles the pack's C once; an application build only links against
- * it: `<linker> -o <out> <objects> <linkInputs> <linkArgs>`. The identity is the
- * pack's content digest; with the rest of the manifest it keys every product.
- */
-export type RuntimePack = DarwinPack | LinuxPack;
+export const PACK_MANIFEST_SCHEMA = 2;
 
 /** A file of the pack that links read, with the bytes preparation wrote. */
 export interface PackFile {
-	/** Absolute, as the link reads it. */
 	readonly path: string;
 	readonly size: number;
 	readonly sha256: string;
 }
 
-interface PackManifest {
+/** Pack-owned paths are relative to the manifest. String arguments are linker literals. */
+interface PackRecipe {
+	readonly linkInputs: ReadonlyArray<string>;
+	readonly linkArgs: ReadonlyArray<
+		string | { readonly file: string } | { readonly directory: string }
+	>;
+	readonly files: ReadonlyArray<PackFile>;
+}
+
+export interface PackManifest extends PackRecipe {
+	readonly schema: typeof PACK_MANIFEST_SCHEMA;
 	readonly abiVersion: typeof PACK_ABI_VERSION;
 	readonly target: PackTarget;
 	readonly identity: string;
-	readonly linkInputs: ReadonlyArray<string>;
-	readonly linkArgs: ReadonlyArray<string>;
 	/**
 	 * The installers the pack carries a row for, by name. A program's table names the
 	 * ones its globals select, and a build that needs one the pack lacks fails.
 	 */
 	readonly installers: ReadonlyArray<string>;
-	/**
-	 * Every link input, and every file of the pack that `linkArgs` names. A manifest
-	 * derived elsewhere from a prepared one keeps verifying the files its link reads.
-	 */
-	readonly files: ReadonlyArray<PackFile>;
 }
 
-/** Links Mach-O with Apple `ld`, which `xcrun` finds, for macOS `minimumOs` with `sdk`. */
-export interface DarwinPack extends PackManifest {
+export interface DarwinPackManifest extends PackManifest {
 	readonly target: "aarch64-apple-darwin";
 	readonly minimumOs: string;
 	readonly sdk: { readonly version: string; readonly path: string };
 }
 
-/**
- * Links ELF with `ld.lld` from PATH; `linkArgs` name the startup objects, loader and
- * libraries a compiler driver would otherwise choose.
- */
-export interface LinuxPack extends PackManifest {
+export interface LinuxPackManifest extends PackManifest {
 	readonly target: "x86_64-unknown-linux-gnu";
 }
+
+/** A prepared pack with absolute link operands and its original, pack-relative recipe. */
+export type ResolvedPack<Manifest extends PackManifest> = Omit<
+	Manifest,
+	keyof PackRecipe
+> & {
+	readonly recipe: PackRecipe;
+	readonly linkInputs: ReadonlyArray<string>;
+	readonly linkArgs: ReadonlyArray<string>;
+	readonly files: ReadonlyArray<PackFile>;
+};
+
+export type DarwinPack = ResolvedPack<DarwinPackManifest>;
+export type LinuxPack = ResolvedPack<LinuxPackManifest>;
+export type RuntimePack = DarwinPack | LinuxPack;
 
 export type PackCounter = "packFilesVerified" | "packBytesVerified" | "packFilesTrusted";
 
@@ -85,16 +91,39 @@ export function readPack(file: string, trust?: PackTrust): RuntimePack {
 	const pack: unknown = JSON.parse(readFileSync(file, "utf8"));
 	if (!isRuntimePack(pack)) {
 		throw new Error(
-			`${file}: not a runtime pack manifest with ABI version ${PACK_ABI_VERSION} for ${PACK_TARGETS.join(" or ")}`,
+			`${file}: not a runtime pack manifest with schema ${PACK_MANIFEST_SCHEMA} and ABI version ${PACK_ABI_VERSION} for ${PACK_TARGETS.join(" or ")}`,
 		);
 	}
 	verifyPackFiles(file, pack, trust);
-	return pack;
+	return resolvePack(file, pack) as RuntimePack;
 }
 
-/** Records `file`, as a link reads it, with the bytes of `written`, which becomes it. */
-export function packFile(file: string, written = file): PackFile {
-	const bytes = readFileSync(written);
+/**
+ * Resolves the owned operands against the manifest. Literal arguments preserve
+ * external paths such as the SDK and the ELF interpreter.
+ */
+export function resolvePack<Manifest extends PackManifest>(
+	manifest: string,
+	pack: Manifest,
+): ResolvedPack<Manifest> {
+	const directory = path.dirname(path.resolve(manifest));
+	const { linkInputs, linkArgs, files, ...metadata } = pack;
+	return {
+		...metadata,
+		recipe: { linkInputs, linkArgs, files },
+		linkInputs: linkInputs.map((file) => path.join(directory, file)),
+		linkArgs: linkArgs.map((arg) =>
+			typeof arg === "string"
+				? arg
+				: path.join(directory, "file" in arg ? arg.file : arg.directory),
+		),
+		files: files.map((entry) => ({ ...entry, path: path.join(directory, entry.path) })),
+	};
+}
+
+/** Records a pack-relative file from the directory in which it was written. */
+export function packFile(directory: string, file: string): PackFile {
+	const bytes = readFileSync(path.join(directory, file));
 	return {
 		path: file,
 		size: bytes.length,
@@ -107,28 +136,32 @@ export function packFile(file: string, written = file): PackFile {
  * bytes and each link input is one of them. With `trust`, a file whose identity is
  * unchanged since a build verified it is not read again.
  */
-export function verifyPackFiles(
-	manifest: string,
-	pack: Pick<PackManifest, "identity" | "linkInputs" | "files">,
-	trust?: PackTrust,
-): void {
+function verifyPackFiles(manifest: string, pack: PackManifest, trust?: PackTrust): void {
 	const listed = new Set(pack.files.map((entry) => entry.path));
-	const unlisted = pack.linkInputs.find((input) => !listed.has(input));
+	const inputs = [
+		...pack.linkInputs,
+		...pack.linkArgs.flatMap((arg) =>
+			typeof arg !== "string" && "file" in arg ? [arg.file] : [],
+		),
+	];
+	const unlisted = inputs.find((input) => !listed.has(input));
 	if (unlisted !== undefined)
 		throw new Error(`${manifest}: link input ${unlisted} has no recorded digest`);
 
 	const key = createHash("sha256")
 		.update(`${path.resolve(manifest)}\0${pack.identity}`)
 		.digest("hex");
+	const directory = path.dirname(path.resolve(manifest));
 	const recorded = trust?.store.getLocal<TrustedFiles>("pack-files", key);
 	const trusted: TrustedFiles = {};
 	let verified = 0;
 	for (const entry of pack.files) {
-		const file = entry.path;
+		const file = path.join(directory, entry.path);
 		const known = recorded?.value[file];
 		if (
 			recorded !== undefined &&
 			known?.sha256 === entry.sha256 &&
+			known.identity.size === entry.size &&
 			unchangedSince(identityOf(file), known.identity, recorded.writtenNs)
 		) {
 			trust?.count?.("packFilesTrusted", 1);
@@ -157,15 +190,18 @@ export function verifyPackFiles(
 		trust.store.putLocal("pack-files", key, trusted);
 }
 
-function isRuntimePack(value: unknown): value is RuntimePack {
-	const pack = value as Partial<DarwinPack> | Partial<LinuxPack> | null;
+function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackManifest {
+	const pack = value as Partial<DarwinPackManifest> | Partial<LinuxPackManifest> | null;
 	if (
 		typeof pack !== "object" ||
 		pack === null ||
+		pack.schema !== PACK_MANIFEST_SCHEMA ||
 		pack.abiVersion !== PACK_ABI_VERSION ||
 		typeof pack.identity !== "string" ||
-		!isStringArray(pack.linkInputs) ||
-		!isStringArray(pack.linkArgs) ||
+		!Array.isArray(pack.linkInputs) ||
+		!pack.linkInputs.every(isPackPath) ||
+		!Array.isArray(pack.linkArgs) ||
+		!pack.linkArgs.every(isLinkArg) ||
 		!isStringArray(pack.installers) ||
 		!Array.isArray(pack.files) ||
 		!pack.files.every(isPackFile)
@@ -185,11 +221,32 @@ function isPackFile(value: unknown): value is PackFile {
 	return (
 		typeof file === "object" &&
 		file !== null &&
-		typeof file.path === "string" &&
-		path.isAbsolute(file.path) &&
+		isPackPath(file.path) &&
+		typeof file.size === "number" &&
 		Number.isSafeInteger(file.size) &&
+		file.size >= 0 &&
 		typeof file.sha256 === "string" &&
 		/^[0-9a-f]{64}$/.test(file.sha256)
+	);
+}
+
+function isPackPath(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		!/[\\\0]/.test(value) &&
+		value.split("/").every((part) => part !== "" && part !== "." && part !== "..")
+	);
+}
+
+function isLinkArg(value: unknown): boolean {
+	if (typeof value === "string") return true;
+	if (typeof value !== "object" || value === null) return false;
+	const keys = Object.keys(value);
+	return (
+		keys.length === 1 &&
+		("file" in value
+			? isPackPath(value.file)
+			: "directory" in value && isPackPath(value.directory))
 	);
 }
 

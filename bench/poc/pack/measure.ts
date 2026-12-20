@@ -1,12 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { captureRunManifest, writeResult } from "../manifest.ts";
 import { compileCApplication, linkWithPack } from "./link.ts";
 import { preparePack } from "./prepare.ts";
-import type { RuntimePack } from "./prepare.ts";
 
 /*
  * Measures the pack the way an application build meets it: `prepare.ts` as its own
@@ -100,8 +99,8 @@ try {
 	});
 
 	const packJson = cold[0]!.packJson;
-	const pack = JSON.parse(readFileSync(packJson, "utf8")) as RuntimePack;
 	const prepared = preparePack({ store });
+	const { pack } = prepared;
 	const files = packFiles(path.dirname(packJson));
 
 	const object = path.join(scratch, "app.o");
