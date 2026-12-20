@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 39;
+export const PACK_ABI_VERSION = 40;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -52,7 +52,17 @@ export const HELPERS = {
 	resume: "_mal_poc_resume",
 } as const;
 
-export const HELPER_SYMBOLS: ReadonlySet<string> = new Set(Object.values(HELPERS));
+/** Native callbacks whose identity licenses a generated Number kernel. */
+export const MATH_CALLBACKS = {
+	max: "_mal_builtin_math_max",
+	min: "_mal_builtin_math_min",
+	trunc: "_mal_builtin_math_trunc",
+} as const;
+
+export const HELPER_SYMBOLS: ReadonlySet<string> = new Set([
+	...Object.values(HELPERS),
+	...Object.values(MATH_CALLBACKS),
+]);
 
 /** `MalPocBinaryOp`: the operator `mal_poc_binary` applies. */
 export const BinaryCode = {
@@ -156,12 +166,19 @@ export const SEMANTIC_EPOCH_INITIAL = 1;
  */
 export const HEAP_TYPE_OFFSET = 0;
 /** `MalHeapType` bytes of an ordinary object and an Array. */
-export const HeapType = { object: 4, array: 9, typedArray: 16 } as const;
+export const HeapType = {
+	object: 4,
+	nativeFunction: 7,
+	array: 9,
+	typedArray: 16,
+} as const;
+export const NATIVE_CALLBACK_OFFSET = 56;
 /** `MalObject`'s flag halfword, holding `is_prototype` and `storage_kind`. */
 export const OBJECT_FLAGS_OFFSET = 4;
 export const OBJECT_PROTOTYPE_FLAG = 1 << 5;
 /** The `storage_kind` bits; they are zero for compact storage. */
 export const OBJECT_STORAGE_MASK = 3 << 14;
+export const OBJECT_EXTERNAL_STORAGE = 2 << 14;
 export const OBJECT_SHAPE_OFFSET = 8;
 /** A compact object's first field, after the object and its prototype word. */
 export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
@@ -172,6 +189,15 @@ export const CACHE_SHAPE_OFFSET = 0;
 export const CACHE_SLOT_OFFSET = 56;
 /** A byte that is `CACHE_MODE_SHAPE` for a monomorphic own-slot row. */
 export const CACHE_MODE_OFFSET = 67;
+export const CACHE_VALUE_OFFSET = 16;
+export const CACHE_OBJECT_OFFSET = 24;
+export const CACHE_PROTO_OFFSET = 32;
+export const CACHE_WATCHED_EPOCH_OFFSET = 32;
+export const CACHE_POLY_COUNT_OFFSET = 66;
+export const CACHE_RECEIVER_TYPE_OFFSET = 68;
+export const CACHE_MODE_INHERITED_VALUE = 1;
+export const CACHE_MODE_WATCHED_VALUE = 15;
+export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_560;
 export const CACHE_MODE_SHAPE = 0;
 /** `MalArrayObject`'s dense elements, the u32 count of leading dense slots, and flags. */
 export const ARRAY_ELEMENTS_OFFSET = 24;
@@ -179,6 +205,20 @@ export const ARRAY_DENSE_COUNT_OFFSET = 40;
 export const ARRAY_FLAGS_OFFSET = 44;
 /** `dense_elements_writable` in the u32 at `ARRAY_FLAGS_OFFSET`. */
 export const ARRAY_WRITABLE_FLAG = 1 << 4;
+
+/** State read by dense array mutation guards. */
+export const VM_ARRAY_PROTOTYPE_OFFSET = 56_056;
+export const VM_ARRAY_PUSH_OFFSET = 56_072;
+export const VM_ARRAY_POP_OFFSET = 58_824;
+export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_544;
+export const OBJECT_PROTOTYPE_OFFSET = 16;
+export const ARRAY_LENGTH_OFFSET = 32;
+export const ARRAY_CAPACITY_OFFSET = 36;
+export const OBJECT_EXTENSIBLE_FLAG = 1 << 0;
+export const ARRAY_LENGTH_WRITABLE_FLAG = 1 << 0;
+export const ARRAY_DEOPTED_FLAG = 1 << 2;
+export const ARRAY_CONFIGURABLE_FLAG = 1 << 5;
+export const ARRAY_SHIFTED_FLAG = 1 << 10;
 
 /** Fixed-view fields from `MalTypedArrayObject` and its `MalArrayBufferObject`. */
 export const TYPED_ARRAY_BUFFER_OFFSET = 40;
@@ -385,9 +425,10 @@ export const LITERAL_HEADER_SIZE = 8;
 export const LITERAL_ENTRY_SIZE = 16;
 /**
  * `MalPocSite`, one access site's state in an isolate: the name's interned string,
- * then the runtime's inline cache.
+ * the runtime's inline cache, and the value of an immutable own global binding.
  */
-export const SITE_SIZE = 80;
+export const SITE_SIZE = 88;
+export const SITE_CONSTANT_OFFSET = 80;
 /** An interned-key word of a state block. */
 export const KEY_SIZE = 8;
 

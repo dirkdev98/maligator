@@ -15,6 +15,7 @@
 #include "arguments_object.h"
 #include "array_object.h"
 #include "async_function.h"
+#include "builtin_array.h"
 #include "builtin_iterator.h"
 #include "builtin_object.h"
 #include "builtin_promise.h"
@@ -56,6 +57,9 @@ static_assert(MAL_POC_PAYLOAD_MASK == MAKS_PTR, "mal_poc.h heap payload mask");
 static_assert(MAL_POC_HEAP_TYPE_OFFSET == offsetof(MalHeapHeader, type), "mal_poc.h heap type offset");
 static_assert(sizeof(MalHeapType) == 1, "mal_poc.h heap type size");
 static_assert(MAL_POC_HEAP_TYPE_OBJECT == MAL_HEAP_OBJECT, "mal_poc.h object heap type");
+static_assert(MAL_POC_HEAP_TYPE_NATIVE_FUNCTION == MAL_HEAP_NATIVE_FUNCTION_OBJECT, "mal_poc.h native function type");
+static_assert(MAL_POC_NATIVE_CALLBACK_OFFSET == offsetof(MalNativeFunctionObject, callback), "mal_poc.h native callback");
+static_assert(MAL_POC_OBJECT_EXTERNAL_STORAGE == (MAL_OBJECT_EXTERNAL << 14), "mal_poc.h external storage flags");
 static_assert(MAL_POC_HEAP_TYPE_ARRAY == MAL_HEAP_ARRAY_OBJECT, "mal_poc.h array heap type");
 static_assert(MAL_POC_OBJECT_SHAPE_OFFSET == offsetof(MalObject, shape), "mal_poc.h object shape");
 static_assert(MAL_POC_OBJECT_FLAGS_OFFSET == offsetof(MalObject, header) + sizeof(MalHeapHeader), "mal_poc.h object flags");
@@ -97,6 +101,22 @@ static_assert(sizeof(((MalTypedArrayObject *) nullptr)->byte_offset) == 4, "mal_
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->length) == 4, "mal_poc.h typed array length size");
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->fixed_element_bounds) == 1, "mal_poc.h typed array fixed_element_bounds size");
 static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.h capture slots");
+static_assert(MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), "mal_poc.h vm_array_prototype_offset");
+static_assert(MAL_POC_VM_ARRAY_PUSH_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]), "mal_poc.h vm_array_push_offset");
+static_assert(MAL_POC_VM_ARRAY_POP_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]), "mal_poc.h vm_array_pop_offset");
+static_assert(MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");
+static_assert(MAL_POC_OBJECT_PROTOTYPE_OFFSET == sizeof(MalObject), "mal_poc.h object_prototype_offset");
+static_assert(MAL_POC_ARRAY_LENGTH_OFFSET == offsetof(MalArrayObject, length), "mal_poc.h array_length_offset");
+static_assert(MAL_POC_ARRAY_CAPACITY_OFFSET == offsetof(MalArrayObject, capacity), "mal_poc.h array_capacity_offset");
+static_assert(MAL_POC_CACHE_VALUE_OFFSET == offsetof(MalInlineCache, value), "mal_poc.h cache_value_offset");
+static_assert(MAL_POC_CACHE_OBJECT_OFFSET == offsetof(MalInlineCache, obj), "mal_poc.h cache_object_offset");
+static_assert(MAL_POC_CACHE_PROTO_OFFSET == offsetof(MalInlineCache, proto_object), "mal_poc.h cache_proto_offset");
+static_assert(MAL_POC_CACHE_WATCHED_EPOCH_OFFSET == offsetof(MalInlineCache, watched_epoch), "mal_poc.h cache_watched_epoch_offset");
+static_assert(MAL_POC_CACHE_POLY_COUNT_OFFSET == offsetof(MalInlineCache, poly_count), "mal_poc.h cache_poly_count_offset");
+static_assert(MAL_POC_CACHE_RECEIVER_TYPE_OFFSET == offsetof(MalInlineCache, receiver_type), "mal_poc.h cache_receiver_type_offset");
+static_assert(MAL_POC_CACHE_MODE_INHERITED_VALUE == MAL_IC_MODE_INHERITED_VALUE, "mal_poc.h cache_mode_inherited_value");
+static_assert(MAL_POC_CACHE_MODE_WATCHED_VALUE == MAL_IC_MODE_WATCHED_VALUE, "mal_poc.h cache_mode_watched_value");
+static_assert(MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.watched_methods), "mal_poc.h vm_watched_methods_epoch_offset");
 static_assert(MAL_POC_VM_COMPLETION_KIND_OFFSET == offsetof(MalVm, completion.kind), "mal_poc.h completion kind");
 static_assert(sizeof(((MalVm *) nullptr)->completion.kind) == 1, "mal_poc.h completion kind size");
 static_assert(MAL_POC_COMPLETION_THROW == MAL_COMPLETION_THROW, "mal_poc.h throw completion");
@@ -152,7 +172,8 @@ static_assert(
 static_assert(sizeof(MalPocName) == 8, "mal_poc.h name row size");
 static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache), "mal_poc.h site cache size");
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
-static_assert(sizeof(MalPocSite) == 80, "mal_poc.h site size");
+static_assert(sizeof(MalPocSite) == 88, "mal_poc.h site size");
+static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
 static_assert(sizeof(MalPocLiteral) == 8, "mal_poc.h literal header size");
 static_assert(sizeof(MalPocLiteralEntry) == 16, "mal_poc.h literal entry size");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
@@ -611,16 +632,23 @@ static void mal_poc_check_bitfields(void) {
     MalObject object;
     memset(&object, 0, sizeof object);
     object.is_prototype = true;
+    object.extensible = true;
     object.storage_kind = 3;
     uint16_t object_flags;
     memcpy(&object_flags, (const byte *) &object + MAL_POC_OBJECT_FLAGS_OFFSET, sizeof object_flags);
     MalArrayObject array;
     memset(&array, 0, sizeof array);
     array.dense_elements_writable = 1;
+    array.length_writable = 1;
+    array.dense_deopted = 1;
+    array.dense_elements_configurable = 1;
+    array.dense_has_head = 1;
     uint32_t array_flags;
     memcpy(&array_flags, (const byte *) &array + MAL_POC_ARRAY_FLAGS_OFFSET, sizeof array_flags);
-    if (object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_STORAGE_MASK) ||
-        array_flags != MAL_POC_ARRAY_WRITABLE_FLAG) {
+    if (object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_STORAGE_MASK |
+            MAL_POC_OBJECT_EXTENSIBLE_FLAG) ||
+        array_flags != (MAL_POC_ARRAY_WRITABLE_FLAG | MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG |
+            MAL_POC_ARRAY_DEOPTED_FLAG | MAL_POC_ARRAY_CONFIGURABLE_FLAG | MAL_POC_ARRAY_SHIFTED_FLAG)) {
         fputs("mal_poc.h: object or array flag bits moved; rebuild the pack against them\n", stderr);
         abort();
     }
@@ -1109,6 +1137,7 @@ static void mal_poc_throw_not_defined(MalVm *vm, const MalPocName *name) {
 }
 
 MalValue mal_poc_global(MalVm *vm, const MalPocName *name, MalPocSite *site) {
+    if (site->constant != 0) return site->constant;
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue out;
@@ -1118,6 +1147,13 @@ MalValue mal_poc_global(MalVm *vm, const MalPocName *name, MalPocSite *site) {
     if (!mal_poc_global_has(vm, name, site, &key)) {
         if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, name);
         return MAL_VALUE_UNDEFINED;
+    }
+    MalPropertyLookup own = mal_object_get_own(mal_value_to_object(global),
+        (MalKey) {.kind = MAL_KEY_STRING, .value = key});
+    if (own.present && !(own.desc.flags & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE |
+            MAL_PROPERTY_CONFIGURABLE))) {
+        site->constant = own.desc.value;
+        return own.desc.value;
     }
     return mal_vm_op_load_property_ic(vm, global, key, cache);
 }
@@ -1149,6 +1185,8 @@ void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, Mal
 MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue out;
+    if (cache->mode == MAL_IC_MODE_INHERITED_VALUE &&
+        mal_vm_inherited_value_row_try_load(vm, object, cache, &out)) return out;
     if (mal_vm_watched_own_value_try_load_static(vm, object, cache, &out)) return out;
     // The site owns one name, and the generated caller publishes its roots before this helper.
     // A held getter row can call immediately without converting the key or probing the stub.
@@ -1247,6 +1285,15 @@ MalValue mal_poc_object_new(
 
 MalValue mal_poc_call_method(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
+    MalValue result;
+    if (mal_value_is_array_object(receiver) && mal_value_is_native_function_object(callee) &&
+        vm->completion.kind != MAL_COMPLETION_THROW) {
+        if (callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP] &&
+            mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &result)) {
+            return result;
+        }
+        if (mal_vm_array_push_try(vm, callee, receiver, args, (u32) count, &result)) return result;
+    }
     if (!mal_value_is_callable(callee)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
         return MAL_VALUE_UNDEFINED;

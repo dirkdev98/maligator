@@ -295,27 +295,36 @@ MalValue mal_builtin_array_pop(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue new_target, MalValue callee
 );
 
+static inline __attribute__((always_inline)) bool mal_builtin_array_pop_dense(
+    MalArrayObject *array, MalValue *out
+) {
+    // An own data tail shadows every inherited index. A shifted buffer can
+    // require compaction when its last element is removed.
+    if (array->length_writable && array->dense_elements_configurable &&
+        !array->object.is_prototype && !array->dense_has_head &&
+        array->length != 0 && array->dense_count == array->length) {
+        u32 index = array->length - 1;
+        MalValue value = array->elements[index];
+        if (!mal_value_is_array_hole(value)) {
+            mal_array_object_remove_dense_tail(array, index, value);
+            MAL_PERF_COUNT(array_deque_direct_hits);
+            *out = value;
+            return true;
+        }
+    }
+    return false;
+}
+
 static inline __attribute__((always_inline)) MalCompletion mal_builtin_array_pop_direct(
     MalVm *vm, MalValue callee, MalValue receiver,
     const MalValue *args, i32 count
 ) {
+    MalValue out;
     if (mal_value_is_array_object(receiver) &&
         mal_value_is_native_function_object(callee) &&
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) == mal_builtin_array_pop) {
-        MalArrayObject *array = mal_value_to_array_object(receiver);
-        // An own data tail shadows every inherited index. A shifted buffer can
-        // require compaction when its last element is removed.
-        if (array->length_writable && array->dense_elements_configurable &&
-            !array->object.is_prototype && !array->dense_has_head &&
-            array->length != 0 && array->dense_count == array->length) {
-            u32 index = array->length - 1;
-            MalValue value = array->elements[index];
-            if (!mal_value_is_array_hole(value)) {
-                mal_array_object_remove_dense_tail(array, index, value);
-                MAL_PERF_COUNT(array_deque_direct_hits);
-                return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
-            }
-        }
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) == mal_builtin_array_pop &&
+        mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &out)) {
+        return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = out};
     }
     return mal_builtin_array_deque_direct(vm, MAL_GUARDED_BUILTIN_ARRAY_POP, callee, receiver, args, count);
 }

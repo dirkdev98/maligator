@@ -41,8 +41,8 @@ static bool mal_builtin_math_to_number(MalVm *vm, const MalValue *args, i32 arg_
     return mal_builtin_math_value_to_number(vm, args[index], out);
 }
 
-#define MAL_BUILTIN_MATH_UNARY(name, expression) \
-    static MalValue mal_builtin_math_##name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) { \
+#define MAL_BUILTIN_MATH_UNARY_IMPL(linkage, name, expression) \
+    linkage MalValue mal_builtin_math_##name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) { \
         (void) this_value; \
         (void) new_target; \
         (void) callee; \
@@ -53,10 +53,11 @@ static bool mal_builtin_math_to_number(MalVm *vm, const MalValue *args, i32 arg_
         return mal_ops_number_value(expression); \
     }
 
+#define MAL_BUILTIN_MATH_UNARY(name, expression) MAL_BUILTIN_MATH_UNARY_IMPL(static, name, expression)
+MAL_BUILTIN_MATH_UNARY_IMPL(, trunc, trunc(x))
 MAL_BUILTIN_MATH_UNARY(abs, fabs(x))
 MAL_BUILTIN_MATH_UNARY(floor, floor(x))
 MAL_BUILTIN_MATH_UNARY(ceil, ceil(x))
-MAL_BUILTIN_MATH_UNARY(trunc, trunc(x))
 MAL_BUILTIN_MATH_UNARY(sqrt, sqrt(x))
 MAL_BUILTIN_MATH_UNARY(cbrt, cbrt(x))
 MAL_BUILTIN_MATH_UNARY(sign, mal_number_sign(x))
@@ -414,14 +415,14 @@ static MalValue mal_builtin_math_min_max(MalVm *vm, const MalValue *args, i32 ar
     return mal_ops_number_value(result);
 }
 
-static MalValue mal_builtin_math_min(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+MalValue mal_builtin_math_min(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
     (void) callee;
     return mal_builtin_math_min_max(vm, args, arg_count, false);
 }
 
-static MalValue mal_builtin_math_max(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+MalValue mal_builtin_math_max(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
     (void) callee;

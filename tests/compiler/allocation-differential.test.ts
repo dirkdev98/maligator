@@ -462,6 +462,207 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 		agreeWithNode(NUMBERS);
 	});
 
+	describe("array mutation and Math calls", () => {
+		test("push leaves a hole absent", () => {
+			agreeWithNode(
+				`
+const baskets = [4, , 7];
+console.log(baskets.push(9), 1 in baskets, baskets[3]);
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("pop reads an inherited index after the prototype changes", () => {
+			agreeWithNode(
+				`
+function take(baskets) { return baskets.pop(); }
+const baskets = [4, 7];
+console.log(take(baskets));
+baskets.length = 2;
+const prototype = Object.create(Array.prototype, {
+  1: { get() { console.log("inherited"); return 11; } },
+});
+Object.setPrototypeOf(baskets, prototype);
+console.log(take(baskets), baskets.length);
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("push uses an inherited index setter after the prototype changes", () => {
+			agreeWithNode(
+				`
+function add(baskets, parcel) { return baskets.push(parcel); }
+const baskets = [4];
+console.log(add(baskets, 7));
+const prototype = Object.create(Array.prototype);
+Object.setPrototypeOf(baskets, prototype);
+Object.defineProperty(prototype, "2", {
+  set(parcel) { console.log("inherited", parcel, this === baskets); },
+});
+console.log(add(baskets, 11), Object.hasOwn(baskets, "2"), baskets.length);
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("pop reads and deletes an accessor in a non-dense array", () => {
+			agreeWithNode(
+				`
+const baskets = [4];
+Object.defineProperty(baskets, "4", {
+  configurable: true,
+  get() { console.log("own"); return 7; },
+});
+console.log(baskets.pop(), baskets.length, Object.hasOwn(baskets, "4"));
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("push rejects a non-writable length before creating the index", () => {
+			agreeWithNode(
+				`
+const baskets = [4];
+Object.defineProperty(baskets, "length", { writable: false });
+try { baskets.push(7); } catch (error) { console.log(error.name); }
+console.log(baskets.length, 1 in baskets);
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("pop deletes the own index before a non-writable length rejects the update", () => {
+			agreeWithNode(
+				`
+const baskets = [4, 7];
+Object.defineProperty(baskets, "length", { writable: false });
+try { baskets.pop(); } catch (error) { console.log(error.name); }
+console.log(baskets.length, 1 in baskets);
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test.each(["push", "pop"])("%s rejects a frozen array", (method) => {
+			agreeWithNode(
+				`
+const baskets = Object.freeze([4, 7]);
+try { baskets.${method}(${method === "push" ? "11" : ""}); }
+catch (error) { console.log(error.name); }
+console.log(baskets.length, baskets[1]);
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test.each(["push", "pop"])("%s never consults array species", (method) => {
+			agreeWithNode(
+				`
+const baskets = [4, 7];
+baskets.constructor = {
+  get [Symbol.species]() { throw new Error("species was read"); },
+};
+console.log(baskets.${method}(${method === "push" ? "11" : ""}), baskets.length);
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a shadowing push getter runs before the argument and its method keeps the receiver", () => {
+			agreeWithNode(
+				`
+const baskets = [4];
+function add() {
+  return baskets.push((console.log("argument"), 7));
+}
+console.log(add());
+Object.defineProperty(baskets, "push", { get() {
+  console.log("getter");
+  return function (parcel) { return this[0] + parcel; };
+} });
+console.log(add(), baskets.length);
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("push and pop retain a heap value across a collection", () => {
+			agreeWithNode(
+				`
+const baskets = [4];
+baskets.push(7);
+baskets.pop();
+baskets.push({ parcel: 11 });
+const scratch = [];
+for (let index = 0; index < 32; index++) scratch.push({ index });
+console.log(baskets.pop().parcel, scratch.length);
+`,
+				{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+				[[]],
+			);
+		});
+
+		test("Math.max converts both operands in order even when the first becomes NaN", () => {
+			agreeWithNode(
+				`
+function maximum(values) { return Math.max(values[0], values[1]); }
+console.log(Number.isNaN(maximum([
+  { valueOf() { console.log("first"); return NaN; } },
+  { valueOf() { console.log("second"); return 7; } },
+])));
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("Math.max propagates NaN and prefers positive zero", () => {
+			agreeWithNode(
+				`
+function maximum(values) { return Math.max(values[0], values[1]); }
+console.log(Number.isNaN(maximum([NaN, 7])));
+console.log(Object.is(maximum([-0, -0]), -0), Object.is(maximum([-0, 0]), 0));
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("Math.trunc calls valueOf exactly once", () => {
+			agreeWithNode(
+				`
+const measurements = [{ valueOf() { console.log("coerce"); return -7.5; } }];
+console.log(Math.trunc(measurements[0]));
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("Math.trunc preserves NaN and the sign of a negative value truncated to zero", () => {
+			agreeWithNode(
+				`
+function truncate(values) { return Math.trunc(values[0]); }
+console.log(Number.isNaN(truncate([NaN])));
+console.log(Object.is(truncate([-0.5]), -0), Object.is(truncate([-0]), -0));
+`,
+				undefined,
+				[[]],
+			);
+		});
+	});
+
 	test("calls, recursion, returns and values live across calls agree", () => {
 		agreeWithNode(CALLS);
 	});

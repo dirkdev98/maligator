@@ -108,15 +108,31 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_HEAP_TYPE_OFFSET 0
 #define MAL_POC_HEAP_TYPE_OBJECT 4
 #define MAL_POC_HEAP_TYPE_ARRAY 9
+#define MAL_POC_HEAP_TYPE_NATIVE_FUNCTION 7
+#define MAL_POC_NATIVE_CALLBACK_OFFSET 56
 #define MAL_POC_OBJECT_FLAGS_OFFSET 4
 #define MAL_POC_OBJECT_PROTOTYPE_FLAG (1u << 5)
 #define MAL_POC_OBJECT_STORAGE_MASK (3u << 14)
+#define MAL_POC_OBJECT_EXTERNAL_STORAGE (2u << 14)
 #define MAL_POC_OBJECT_SHAPE_OFFSET 8
 #define MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET 24
 #define MAL_POC_ARRAY_ELEMENTS_OFFSET 24
 #define MAL_POC_ARRAY_DENSE_COUNT_OFFSET 40
 #define MAL_POC_ARRAY_FLAGS_OFFSET 44
 #define MAL_POC_ARRAY_WRITABLE_FLAG (1u << 4)
+
+#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56056
+#define MAL_POC_VM_ARRAY_PUSH_OFFSET 56072
+#define MAL_POC_VM_ARRAY_POP_OFFSET 58824
+#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110544
+#define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
+#define MAL_POC_ARRAY_LENGTH_OFFSET 32
+#define MAL_POC_ARRAY_CAPACITY_OFFSET 36
+#define MAL_POC_OBJECT_EXTENSIBLE_FLAG (1u << 0)
+#define MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG (1u << 0)
+#define MAL_POC_ARRAY_DEOPTED_FLAG (1u << 2)
+#define MAL_POC_ARRAY_CONFIGURABLE_FLAG (1u << 5)
+#define MAL_POC_ARRAY_SHIFTED_FLAG (1u << 10)
 
 /* Fixed typed-array view and backing fields used by native integer-indexed access. */
 #define MAL_POC_HEAP_TYPE_TYPED_ARRAY 16
@@ -143,9 +159,19 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * holds a receiver shape and the field index of the property's own data slot.
  */
 #define MAL_POC_SITE_CACHE_OFFSET 8
+#define MAL_POC_SITE_CONSTANT_OFFSET 80
 #define MAL_POC_CACHE_SHAPE_OFFSET 0
 #define MAL_POC_CACHE_SLOT_OFFSET 56
 #define MAL_POC_CACHE_MODE_OFFSET 67
+#define MAL_POC_CACHE_VALUE_OFFSET 16
+#define MAL_POC_CACHE_OBJECT_OFFSET 24
+#define MAL_POC_CACHE_PROTO_OFFSET 32
+#define MAL_POC_CACHE_WATCHED_EPOCH_OFFSET 32
+#define MAL_POC_CACHE_POLY_COUNT_OFFSET 66
+#define MAL_POC_CACHE_RECEIVER_TYPE_OFFSET 68
+#define MAL_POC_CACHE_MODE_INHERITED_VALUE 1
+#define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
+#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110560
 #define MAL_POC_CACHE_MODE_SHAPE 0
 
 /*
@@ -287,6 +313,8 @@ typedef struct MalPocName {
 typedef struct MalPocSite {
     MalValue key;
     uint64_t cache[9];
+    /* An immutable own global data property's value remains rooted by its slot. */
+    MalValue constant;
 } MalPocSite;
 
 typedef enum MalPocLiteralKind {

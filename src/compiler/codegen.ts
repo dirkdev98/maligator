@@ -1,4 +1,28 @@
 import {
+	CACHE_VALUE_OFFSET,
+	CACHE_OBJECT_OFFSET,
+	CACHE_PROTO_OFFSET,
+	CACHE_WATCHED_EPOCH_OFFSET,
+	CACHE_POLY_COUNT_OFFSET,
+	CACHE_RECEIVER_TYPE_OFFSET,
+	CACHE_MODE_INHERITED_VALUE,
+	CACHE_MODE_WATCHED_VALUE,
+	VM_WATCHED_METHODS_EPOCH_OFFSET,
+	VM_ARRAY_PROTOTYPE_OFFSET,
+	VM_ARRAY_PUSH_OFFSET,
+	VM_ARRAY_POP_OFFSET,
+	VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
+	OBJECT_PROTOTYPE_OFFSET,
+	ARRAY_LENGTH_OFFSET,
+	ARRAY_CAPACITY_OFFSET,
+	OBJECT_EXTENSIBLE_FLAG,
+	OBJECT_EXTERNAL_STORAGE,
+	MATH_CALLBACKS,
+	NATIVE_CALLBACK_OFFSET,
+	ARRAY_LENGTH_WRITABLE_FLAG,
+	ARRAY_DEOPTED_FLAG,
+	ARRAY_CONFIGURABLE_FLAG,
+	ARRAY_SHIFTED_FLAG,
 	ARRAY_BUFFER_DATA_OFFSET,
 	AwaitWord,
 	ARRAY_BUFFER_SHARED_MEMORY_OFFSET,
@@ -31,6 +55,7 @@ import {
 	SEMANTIC_EPOCH_INITIAL,
 	NAME_SIZE,
 	SITE_CACHE_OFFSET,
+	SITE_CONSTANT_OFFSET,
 	SITE_SIZE,
 	UNPOSITIONED_HELPERS,
 	UnaryCode,
@@ -144,6 +169,7 @@ import {
 	strD,
 	strFloatIndexed,
 	strIndexed,
+	strW,
 	strIntIndexed,
 	stur,
 	sturW,
@@ -2630,6 +2656,165 @@ function emit(
 		branchTo(Cond.NE, notArray);
 	};
 
+	const loadVmWord = (to: Register, offset: number) => {
+		asm.emit(addImmHigh(to, VM, offset >>> 12), ldr(to, to, offset & 0xfff));
+	};
+	const checkWatchedMethod = (cache: Register, miss: number) => {
+		loadVmWord(TAG, VM_WATCHED_METHODS_EPOCH_OFFSET);
+		asm.emit(ldrW(LOADED, cache, CACHE_WATCHED_EPOCH_OFFSET), cmp(TAG, LOADED));
+		branchTo(Cond.NE, miss);
+	};
+	const emitCachedArrayMethod = (object: Register, state: number, miss: number) => {
+		requireCell(CELL, object, HeapType.array, miss);
+		stateAddress(ROW, state + SITE_CACHE_OFFSET);
+		asm.emit(ldrb(TAG, ROW, CACHE_MODE_OFFSET), cmpWImm(TAG, CACHE_MODE_INHERITED_VALUE));
+		branchTo(Cond.NE, miss);
+		asm.emit(ldrb(TAG, ROW, CACHE_RECEIVER_TYPE_OFFSET), cmpWImm(TAG, HeapType.array));
+		branchTo(Cond.NE, miss);
+		asm.emit(
+			ldr(TAG, CELL, OBJECT_SHAPE_OFFSET),
+			ldr(WORD, ROW, CACHE_SHAPE_OFFSET),
+			cmp(TAG, WORD),
+		);
+		branchTo(Cond.NE, miss);
+		// Compact and deferred receivers have no public overflow to shadow a row.
+		const prototype = asm.label();
+		asm.emit(ldrh(TAG, CELL, OBJECT_FLAGS_OFFSET), tstWImm(TAG, OBJECT_STORAGE_MASK));
+		asm.bcond(Cond.EQ, prototype);
+		asm.movInt32(WORD, OBJECT_STORAGE_MASK);
+		asm.emit(andW(TAG, TAG, WORD), cmpW(TAG, WORD));
+		branchTo(Cond.NE, miss);
+		asm.bind(prototype);
+		const watched = asm.label();
+		const compare = asm.label();
+		asm.emit(
+			ldr(WORD, CELL, OBJECT_PROTOTYPE_OFFSET),
+			ldrb(TAG, ROW, CACHE_POLY_COUNT_OFFSET),
+		);
+		asm.cbzW(TAG, watched);
+		asm.emit(ldr(TAG, ROW, CACHE_PROTO_OFFSET));
+		asm.b(compare);
+		asm.bind(watched);
+		checkWatchedMethod(ROW, miss);
+		asm.emit(ldr(TAG, ROW, CACHE_OBJECT_OFFSET));
+		asm.bind(compare);
+		asm.emit(cmp(TAG, WORD));
+		branchTo(Cond.NE, miss);
+		asm.emit(ldr(LOADED, ROW, CACHE_VALUE_OFFSET));
+	};
+	const emitCachedMathMember = (object: Register, state: number, miss: number) => {
+		requireCell(CELL, object, HeapType.object, miss);
+		stateAddress(ROW, state + SITE_CACHE_OFFSET);
+		asm.emit(ldrb(TAG, ROW, CACHE_MODE_OFFSET), cmpWImm(TAG, CACHE_MODE_WATCHED_VALUE));
+		branchTo(Cond.NE, miss);
+		asm.emit(ldr(WORD, ROW, CACHE_OBJECT_OFFSET), cmp(CELL, WORD));
+		branchTo(Cond.NE, miss);
+		checkWatchedMethod(ROW, miss);
+		asm.emit(ldr(LOADED, ROW, CACHE_VALUE_OFFSET));
+	};
+	const emitMathMethod = (
+		index: number,
+		callee: number,
+		start: number,
+		name: keyof typeof MATH_CALLBACKS,
+		miss: number,
+	) => {
+		// The callee was resolved before argument evaluation. Its identity survives
+		// any effects in those arguments, including a replacement of Math itself.
+		requireCell(CELL, readBoxed(callee, T1), HeapType.nativeFunction, miss);
+		asm.address(WORD, MATH_CALLBACKS[name]);
+		asm.emit(ldr(TAG, CELL, NATIVE_CALLBACK_OFFSET), cmp(TAG, WORD));
+		branchTo(Cond.NE, miss);
+		const left = readNumber(ir.operands[start]!, D0, miss, T0);
+		if (name === "trunc") asm.emit(frintz(D2, left));
+		else {
+			const right = readNumber(ir.operands[start + 1]!, D1, miss, T1);
+			asm.emit(name === "max" ? fmax(D2, left, right) : fmin(D2, left, right));
+		}
+		resultDouble(index, D2);
+	};
+	const emitArrayMutation = (
+		index: number,
+		receiver: number,
+		callee: number,
+		argument: number | undefined,
+		miss: number,
+	) => {
+		const push = argument !== undefined;
+		const method = readBoxed(callee, T1);
+		loadHeapLow();
+		asm.emit(cmp(method, TAG));
+		branchTo(Cond.LO, miss);
+		loadVmWord(TAG, push ? VM_ARRAY_PUSH_OFFSET : VM_ARRAY_POP_OFFSET);
+		asm.emit(cmp(method, TAG));
+		branchTo(Cond.NE, miss);
+		arrayReceiver(readBoxed(receiver, 2), miss, miss);
+		asm.emit(ldrh(ROW, CELL, OBJECT_FLAGS_OFFSET), tstWImm(ROW, OBJECT_PROTOTYPE_FLAG));
+		branchTo(Cond.NE, miss);
+		asm.emit(ldrW(WORD, CELL, ARRAY_FLAGS_OFFSET));
+		const required = ARRAY_LENGTH_WRITABLE_FLAG | (push ? 0 : ARRAY_CONFIGURABLE_FLAG);
+		const prohibited = ARRAY_DEOPTED_FLAG | (push ? 0 : ARRAY_SHIFTED_FLAG);
+		asm.movInt32(TAG, required | prohibited);
+		asm.emit(andW(WORD, WORD, TAG), cmpWImm(WORD, required));
+		branchTo(Cond.NE, miss);
+		asm.emit(
+			ldrW(T2, CELL, ARRAY_LENGTH_OFFSET),
+			ldrW(WORD, CELL, ARRAY_DENSE_COUNT_OFFSET),
+		);
+		asm.emit(cmpW(T2, WORD));
+		branchTo(Cond.NE, miss);
+		if (push) {
+			// Appending sets a missing index. Only the protected intrinsic chain
+			// excludes an inherited setter or a non-writable indexed property.
+			asm.emit(tstWImm(ROW, OBJECT_EXTENSIBLE_FLAG));
+			branchTo(Cond.EQ, miss);
+			asm.movInt32(TAG, OBJECT_STORAGE_MASK);
+			asm.emit(andW(ROW, ROW, TAG));
+			asm.movInt32(TAG, OBJECT_EXTERNAL_STORAGE);
+			asm.emit(cmpW(ROW, TAG));
+			branchTo(Cond.EQ, miss);
+			loadVmWord(TAG, VM_ARRAY_ELEMENTS_EPOCH_OFFSET);
+			asm.emit(cmpImm(TAG, SEMANTIC_EPOCH_INITIAL));
+			branchTo(Cond.NE, miss);
+			loadVmWord(TAG, VM_ARRAY_PROTOTYPE_OFFSET);
+			asm.emit(andImm(TAG, TAG, Value.payload), ldr(ROW, CELL, OBJECT_PROTOTYPE_OFFSET));
+			asm.emit(cmp(TAG, ROW));
+			branchTo(Cond.NE, miss);
+			asm.emit(ldrW(WORD, CELL, ARRAY_CAPACITY_OFFSET), cmpW(T2, WORD));
+			branchTo(Cond.HS, miss);
+			asm.emit(addsWImm(ROW, T2, 1));
+			branchTo(Cond.MI, miss);
+			const value = readBoxed(argument, T0);
+			if (mayBeHeap(argument)) {
+				loadHeapLow();
+				requireNotHeap(value, miss);
+			}
+			asm.emit(ldr(WORD, CELL, ARRAY_ELEMENTS_OFFSET), strIndexed(value, WORD, T2));
+			asm.emit(
+				strW(ROW, CELL, ARRAY_DENSE_COUNT_OFFSET),
+				strW(ROW, CELL, ARRAY_LENGTH_OFFSET),
+			);
+			boxInt32(LOADED, ROW);
+		} else {
+			asm.emit(subsWImm(T2, T2, 1));
+			branchTo(Cond.LO, miss);
+			asm.emit(ldr(WORD, CELL, ARRAY_ELEMENTS_OFFSET), ldrIndexed(LOADED, WORD, T2));
+			asm.movConstant(ROW, Value.hole);
+			asm.emit(cmp(LOADED, ROW));
+			branchTo(Cond.EQ, miss);
+			loadHeapLow();
+			requireNotHeap(LOADED, miss);
+			// Removing a present own primitive tail neither consults its prototype
+			// nor needs the collector's deletion barrier.
+			asm.emit(strIndexed(ROW, WORD, T2));
+			asm.emit(
+				strW(T2, CELL, ARRAY_DENSE_COUNT_OFFSET),
+				strW(T2, CELL, ARRAY_LENGTH_OFFSET),
+			);
+		}
+		resultBoxed(index, LOADED);
+	};
+
 	const loadTypedElement = (
 		result: number,
 		key: Register,
@@ -3092,12 +3277,33 @@ function emit(
 				callHelper(HELPERS.functionValue);
 				resultBoxed(index, 0);
 				return;
-			case Op.Global:
-				siteAddress(1, sites.offsets.get(index)!);
-				stateAddress(2, sites.state.get(index)!);
-				callHelper(b === GlobalRead.typeof ? HELPERS.globalTypeof : HELPERS.global);
-				helperResult();
+			case Op.Global: {
+				const state = sites.state.get(index)!;
+				if (b === GlobalRead.typeof) {
+					siteAddress(1, sites.offsets.get(index)!);
+					stateAddress(2, state);
+					callHelper(HELPERS.globalTypeof);
+					helperResult();
+					return;
+				}
+				const miss = asm.label();
+				const done = asm.label();
+				stateAddress(ROW, state);
+				asm.emit(ldr(LOADED, ROW, SITE_CONSTANT_OFFSET));
+				asm.emit(cmpImm(LOADED, 0));
+				branchTo(Cond.EQ, miss);
+				resultBoxed(index, LOADED);
+				asm.bind(done);
+				later(() => {
+					asm.bind(miss);
+					siteAddress(1, sites.offsets.get(index)!);
+					stateAddress(2, state);
+					callHelper(HELPERS.global);
+					helperResult();
+					asm.b(done);
+				});
 				return;
+			}
 			case Op.SetGlobal: {
 				const value = readBoxed(c, 3);
 				if (value !== 3) asm.emit(mov(3, value));
@@ -3113,13 +3319,38 @@ function emit(
 				const object = readBoxed(a, 1);
 				const miss = asm.label();
 				const done = asm.label();
-				namedField(object, stateOffset, miss, false);
-				const to = defGeneral(index);
-				asm.emit(ldr(to, CELL, OBJECT_COMPACT_FIELDS_OFFSET));
-				commitGeneral(index, to);
+				const name = ir.names[b]!;
+				const arrayMethod = name === "push" || name === "pop";
+				const mathMember = ir.op[a] === Op.Global && ir.names[ir.a[a]!] === "Math";
+				const specialized = arrayMethod || mathMember || name === "length";
+				const emitOwnSlot = (fallback: number) => {
+					namedField(object, stateOffset, fallback, false);
+					const to = defGeneral(index);
+					asm.emit(ldr(to, CELL, OBJECT_COMPACT_FIELDS_OFFSET));
+					commitGeneral(index, to);
+				};
+				if (arrayMethod) {
+					emitCachedArrayMethod(object, stateOffset, miss);
+					commitGeneral(index, LOADED);
+				} else if (mathMember) {
+					emitCachedMathMember(object, stateOffset, miss);
+					commitGeneral(index, LOADED);
+				} else if (name === "length") {
+					requireCell(CELL, object, HeapType.array, miss);
+					asm.emit(ldrW(LOADED, CELL, ARRAY_LENGTH_OFFSET), cmpWImm(LOADED, 0));
+					branchTo(Cond.MI, miss);
+					boxInt32(LOADED, LOADED);
+					commitGeneral(index, LOADED);
+				} else emitOwnSlot(miss);
 				asm.bind(done);
 				later(() => {
 					asm.bind(miss);
+					if (specialized) {
+						const fallback = asm.label();
+						emitOwnSlot(fallback);
+						asm.b(done);
+						asm.bind(fallback);
+					}
 					if (object !== 1) asm.emit(mov(1, object));
 					siteAddress(2, siteOffset);
 					stateAddress(3, stateOffset);
@@ -3249,15 +3480,44 @@ function emit(
 				helperResult();
 				return;
 			case Op.CallMethod: {
-				storeArguments(b + 1, c - 1);
-				const callee = readBoxed(a, 1);
-				if (callee !== 1) asm.emit(mov(1, callee));
-				const receiver = readBoxed(ir.operands[b]!, 2);
-				if (receiver !== 2) asm.emit(mov(2, receiver));
-				asm.emit(movSp(3, SP));
-				asm.movInt32(4, c - 1);
-				callHelper(HELPERS.callMethod);
-				helperResult();
+				const receiver = ir.operands[b]!;
+				const emitCall = () => {
+					storeArguments(b + 1, c - 1);
+					const calleeReg = readBoxed(a, 1);
+					if (calleeReg !== 1) asm.emit(mov(1, calleeReg));
+					const receiverReg = readBoxed(receiver, 2);
+					if (receiverReg !== 2) asm.emit(mov(2, receiverReg));
+					asm.emit(movSp(3, SP));
+					asm.movInt32(4, c - 1);
+					callHelper(HELPERS.callMethod);
+					helperResult();
+				};
+				const name = ir.op[a] === Op.GetNamed ? ir.names[ir.b[a]!] : undefined;
+				const array = (name === "push" && c === 2) || (name === "pop" && c === 1);
+				const math =
+					ir.op[receiver] === Op.Global &&
+					ir.names[ir.a[receiver]!] === "Math" &&
+					((name === "trunc" && c === 2) ||
+						((name === "max" || name === "min") && c === 3));
+				if (array || math) {
+					const miss = asm.label();
+					const done = asm.label();
+					if (math) emitMathMethod(index, a, b + 1, name, miss);
+					else
+						emitArrayMutation(
+							index,
+							receiver,
+							a,
+							c === 2 ? ir.operands[b + 1]! : undefined,
+							miss,
+						);
+					asm.bind(done);
+					later(() => {
+						asm.bind(miss);
+						emitCall();
+						asm.b(done);
+					});
+				} else emitCall();
 				return;
 			}
 			case Op.Return: {

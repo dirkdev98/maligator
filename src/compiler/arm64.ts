@@ -457,6 +457,18 @@ export function ldrh(t: Register, n: Register, offset: number): number {
 	);
 }
 
+/** STR w<t>, [x<n>, #offset] */
+export function strW(t: Register, n: Register, offset: number): number {
+	if (offset % 4 !== 0) fail(`str w offset ${offset}`);
+	return (
+		(0xb9000000 |
+			(unsigned(offset / 4, 12, "str w offset") << 10) |
+			(register(n) << 5) |
+			register(t)) >>>
+		0
+	);
+}
+
 /** LDR w<t>, [x<n>, #offset] */
 export function ldrW(t: Register, n: Register, offset: number): number {
 	if (offset % 4 !== 0) fail(`ldr w offset ${offset}`);
