@@ -48,7 +48,7 @@ import { verifySsa } from "./verify.ts";
  * revision supplies is lowered only once one of its families is emitted; parsing
  * always covers the whole module, so every early error is still reported.
  *
- * The accepted subset: named relative imports of functions and constants, function
+ * The accepted subset: relative imports of functions and constants, function
  * declarations, module constants with constant initializers, `const`/`let` locals
  * with assignment and update, `if`, `?:`, `&&`, `||`, `while`, `do`/`while`, `for`,
  * `break`, `continue`, `throw`, `try` with `catch`, `finally` or both, arithmetic,
@@ -387,6 +387,8 @@ type ConstantDeclarator = ESTree.VariableDeclarator & {
 	readonly init: ESTree.Expression;
 };
 
+const DEFAULT_LOCAL = "<default>";
+
 type FunctionDeclarator = ESTree.VariableDeclarator & {
 	readonly id: ESTree.Identifier;
 	readonly init: ESTree.ArrowFunctionExpression | ESTree.FunctionExpression;
@@ -444,6 +446,11 @@ export function analyzeModule(
 	}
 
 	lap("parse");
+	const statements = program.body.map((statement) =>
+		statement.type === "ExportDefaultDeclaration"
+			? defaultDeclaration(statement)
+			: statement,
+	);
 	const lines = lineStarts(text);
 	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
@@ -456,7 +463,7 @@ export function analyzeModule(
 	const exports: Array<ModuleOutline["exports"][number]> = [];
 	let moduleCells = 0;
 
-	for (const statement of program.body) {
+	for (const statement of statements) {
 		if (statement.type === "ImportDeclaration") collectImport(statement);
 		else if (statement.type === "ExportNamedDeclaration" && statement.source) {
 			const specifier = String(statement.source.value);
@@ -478,12 +485,16 @@ export function analyzeModule(
 				exportedLocals.set(exportName(clause.exported), exportName(clause.local));
 			const declaration = statement.declaration;
 			if (
+				statement.specifiers.length === 0 &&
 				(declaration?.type === "FunctionDeclaration" ||
 					declaration?.type === "ClassDeclaration") &&
 				declaration.id
 			)
 				exportedLocals.set(declaration.id.name, declaration.id.name);
-			if (declaration?.type === "VariableDeclaration")
+			if (
+				statement.specifiers.length === 0 &&
+				declaration?.type === "VariableDeclaration"
+			)
 				for (const declarator of declaration.declarations)
 					for (const name of boundNames(declarator.id)) exportedLocals.set(name, name);
 		}
@@ -505,7 +516,7 @@ export function analyzeModule(
 	// Whether an initializer is constant depends on the other constants, so decide to
 	// a fixed point: a `const` is a module constant once every name it reads is one.
 	const candidates: Array<ConstantDeclarator> = [];
-	for (const statement of program.body) {
+	for (const statement of statements) {
 		const declaration = declarationOf(statement);
 		if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
 			continue;
@@ -537,7 +548,7 @@ export function analyzeModule(
 				isConstantDeclarator(declarator) || isFunctionDeclarator(statement, declarator),
 		);
 	const firstEffect =
-		program.body.find((statement) => {
+		statements.find((statement) => {
 			const declaration = declarationOf(statement);
 			return (
 				statement.type !== "ImportDeclaration" &&
@@ -555,7 +566,7 @@ export function analyzeModule(
 			});
 		}
 	}
-	for (const statement of program.body) {
+	for (const statement of statements) {
 		const declaration = declarationOf(statement);
 		if (!isStaticDeclaration(declaration)) continue;
 		for (const declarator of (declaration as ESTree.VariableDeclaration).declarations) {
@@ -569,7 +580,7 @@ export function analyzeModule(
 		}
 	}
 
-	for (const statement of program.body) {
+	for (const statement of statements) {
 		switch (statement.type) {
 			case "ImportDeclaration":
 				break;
@@ -590,9 +601,6 @@ export function analyzeModule(
 			case "VariableDeclaration":
 				collectDeclaration(statement, false);
 				break;
-			case "ExportDefaultDeclaration":
-				reject(statement, `unsupported ${statement.type}`);
-				break;
 			case "ExportAllDeclaration":
 				if (statement.exported) reject(statement, "unsupported namespace reexport");
 				break;
@@ -604,7 +612,7 @@ export function analyzeModule(
 	const namesOf = new Map<ESTree.Node, Set<string>>();
 	const closureFree = new WeakSet<ESTree.Node>();
 	const writes = new Set<string>();
-	for (const statement of program.body) {
+	for (const statement of statements) {
 		const declaration = declarationOf(statement);
 		if (declaration === null || statement.type === "ImportDeclaration") continue;
 		const names = new Set<string>();
@@ -755,7 +763,7 @@ export function analyzeModule(
 						name,
 						kind: "function",
 						params: node.params.length,
-						functionName: name,
+						functionName: name === DEFAULT_LOCAL ? "default" : name,
 						functionLength: expectedArgumentCount(node.params),
 						constructible: true,
 						entry: entryPosition(text, node),
@@ -780,7 +788,12 @@ export function analyzeModule(
 						name,
 						kind: "function",
 						params: init.params.length,
-						functionName: name,
+						functionName:
+							init.type === "FunctionExpression" && init.id
+								? init.id.name
+								: name === DEFAULT_LOCAL
+									? "default"
+									: name,
 						functionLength: expectedArgumentCount(init.params),
 						constructible: ordinary,
 						entry: entryPosition(text, init),
@@ -1070,15 +1083,19 @@ export function analyzeModule(
 		}
 		const names: Array<string> = [];
 		for (const clause of statement.specifiers) {
-			if (clause.type !== "ImportSpecifier" || clause.imported.type !== "Identifier") {
+			if (clause.type === "ImportNamespaceSpecifier") {
 				reject(clause, `unsupported ${clause.type}: only named imports`);
 				continue;
 			}
-			names.push(clause.imported.name);
+			const imported =
+				clause.type === "ImportDefaultSpecifier"
+					? "default"
+					: exportName(clause.imported);
+			names.push(imported);
 			scope.set(clause.local.name, {
 				kind: "import",
 				specifier,
-				imported: clause.imported.name,
+				imported,
 			});
 		}
 		recordImport(statement, specifier, names);
@@ -1092,10 +1109,15 @@ export function analyzeModule(
 		specifier: string,
 		names: ReadonlyArray<string>,
 	): void {
-		if (resolveSpecifier(id, specifier) === undefined) {
+		const relative = specifier.startsWith("./") || specifier.startsWith("../");
+		if (
+			relative
+				? resolveSpecifier(id, specifier) === undefined
+				: !specifier || /^[/.]|:/.test(specifier)
+		) {
 			reject(
 				statement.source!,
-				`unsupported import specifier ${JSON.stringify(specifier)}: only relative .js, .mjs, .ts or .mts paths`,
+				`unsupported import specifier ${JSON.stringify(specifier)}`,
 			);
 			return;
 		}
@@ -1504,6 +1526,61 @@ function exportName(node: ESTree.Identifier | ESTree.Literal): string {
 	return node.type === "Identifier" ? node.name : String(node.value);
 }
 
+function defaultDeclaration(
+	statement: ESTree.ExportDefaultDeclaration,
+): ESTree.ExportNamedDeclaration {
+	const declaration = statement.declaration;
+	const local: ESTree.Identifier = {
+		type: "Identifier",
+		name: DEFAULT_LOCAL,
+		start: declaration.start,
+		end: declaration.start,
+	};
+	let binding: ESTree.ExportDeclaration;
+	if (declaration.type === "FunctionDeclaration") {
+		binding = declaration.id ? declaration : { ...declaration, id: local };
+	} else if (declaration.type === "ClassDeclaration" && declaration.id) {
+		binding = declaration;
+	} else {
+		// Only a declaration exports a named binding. An expression takes its value
+		// when execution reaches the export, including an anonymous class body.
+		const init =
+			declaration.type === "ClassDeclaration"
+				? { ...declaration, type: "ClassExpression" as const }
+				: (declaration as ESTree.Expression);
+		binding = {
+			...statement,
+			type: "VariableDeclaration",
+			kind: "const",
+			declarations: [
+				{
+					...statement,
+					type: "VariableDeclarator",
+					id: local,
+					init,
+				},
+			],
+		};
+	}
+	return {
+		...statement,
+		type: "ExportNamedDeclaration",
+		declaration: binding,
+		attributes: [],
+		source: null,
+		specifiers: [
+			{
+				type: "ExportSpecifier",
+				local:
+					binding.type === "FunctionDeclaration" || binding.type === "ClassDeclaration"
+						? binding.id!
+						: local,
+				exported: { type: "Identifier", name: "default" },
+			},
+		],
+	};
+}
+
 function declarationOf(
 	statement: ESTree.Statement | ESTree.ModuleDeclaration,
 ): ESTree.Node | null {
@@ -1710,6 +1787,14 @@ class FamilyLowering {
 		if (!this.#context.closureFree.has(node)) {
 			closureNames(node.params, this.#capturedNames);
 			closureNames(node.body, this.#capturedNames);
+		}
+		if (!this.owner && node.type === "FunctionExpression" && node.id) {
+			this.#declare(node.id.name, "const");
+			this.#initialize(
+				node.id.name,
+				this.builder.emit(Op.Invocation, node.start ?? 0, 1),
+			);
+			this.#scopes.push(new Map());
 		}
 		if (constructor?.constructorKind === "derived") {
 			const receiver = this.#declare("this", "let", true);
@@ -2462,7 +2547,10 @@ class FamilyLowering {
 								this.builder.callee({ kind: "local", family }),
 							)
 						: init
-							? this.#expression(init, target.name)
+							? this.#expression(
+									init,
+									target.name === DEFAULT_LOCAL ? "default" : target.name,
+								)
 							: this.builder.emit(Op.Undefined, declarator.start ?? 0);
 				this.#initialize(target.name, value);
 			} else if (init) {
@@ -4589,11 +4677,12 @@ function entryPosition(
 	const start = node.start ?? 0;
 	let parameters = start;
 	if (node.type !== "ArrowFunctionExpression") {
-		const from = node.id
-			? (node.id.end ?? start)
-			: text.startsWith("function", start)
-				? start + 8
-				: start;
+		const from =
+			node.id && node.id.name !== DEFAULT_LOCAL
+				? (node.id.end ?? start)
+				: text.startsWith("function", start)
+					? start + 8
+					: start;
 		parameters = tokenAt(text, from, "(", false);
 	}
 	const { body } = node;

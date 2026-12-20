@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import * as path from "node:path";
-import { DEFAULT_EXPORT_CONDITIONS } from "./build-config-values.ts";
 import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
@@ -110,6 +109,7 @@ export async function buildApplication(
 	try {
 		const outcome = await build({
 			entry,
+			conditions: config.modules.conditions,
 			output,
 			pack,
 			target,
@@ -177,13 +177,6 @@ function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): void {
 		new CompilerUnavailableError(`${setting} in the build configuration`);
 	const { modules, engine } = config;
 	if (Object.keys(modules.aliases).length > 0) throw rejected("modules.aliases");
-	if (
-		modules.conditions.length !== DEFAULT_EXPORT_CONDITIONS.length ||
-		modules.conditions.some(
-			(condition, index) => condition !== DEFAULT_EXPORT_CONDITIONS[index],
-		)
-	)
-		throw rejected("modules.conditions");
 	if (engine.primordials !== "locked")
 		throw rejected(`engine.primordials: ${JSON.stringify(engine.primordials)}`);
 	if (engine.eval !== false)

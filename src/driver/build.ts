@@ -89,7 +89,13 @@ import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
 import type { FamilyOutput, JobRequest, OutputRequest, ProductKind } from "./protocol.ts";
-import { importCandidate, RealPaths, sameResolution } from "./resolve.ts";
+import {
+	importCandidate,
+	PackageResolutionError,
+	Packages,
+	RealPaths,
+	sameResolution,
+} from "./resolve.ts";
 import type { Resolution } from "./resolve.ts";
 import { Trace } from "./trace.ts";
 
@@ -133,6 +139,7 @@ function selectFault<T extends BuildFault>(
 export interface BuildOptions {
 	readonly entry: string;
 	readonly output: string;
+	readonly conditions?: ReadonlyArray<string>;
 	/**
 	 * `native` (the default) links an executable against the runtime pack; `portable`
 	 * writes an image for a prebuilt runner and neither reads the pack nor encodes
@@ -653,6 +660,7 @@ export async function build(
 						...(options.link === "standalone" ? ["standalone"] : []),
 					]
 				: product.kind,
+			...(options.conditions === undefined ? [] : [options.conditions]),
 		);
 		const previous =
 			active.headFor(productKey) ??
@@ -893,6 +901,7 @@ class BuildRun {
 	readonly #work = new Set<Promise<void>>();
 	readonly #failures: Array<unknown> = [];
 	readonly #diagnostics: Array<Diagnostic> = [];
+	readonly #packages: Packages;
 	/** Segments read and verified by this build, with their identity before the read. */
 	readonly #segments = new Map<
 		string,
@@ -947,6 +956,7 @@ class BuildRun {
 
 	constructor(context: RunContext) {
 		this.#c = context;
+		this.#packages = new Packages(context.options.conditions);
 		this.#observer = new Observer(
 			context.trace,
 			context.session.inputs,
@@ -1383,6 +1393,15 @@ class BuildRun {
 			});
 			return;
 		}
+		if (!/\.m?[jt]s$/.test(file)) {
+			this.#diagnostics.push({
+				file: at.id,
+				line: at.line,
+				column: at.column,
+				message: `unsupported module format ${JSON.stringify(id)}`,
+			});
+			return;
+		}
 		if (!alwaysModule(file) && !packageScope(file, this.#observer).module) {
 			this.#diagnostics.push({
 				file: at.id,
@@ -1415,14 +1434,19 @@ class BuildRun {
 		// edited module that imports anything else sends the build to rediscovery.
 		const discovering = this.#observations === undefined;
 		const imports: Array<ImportEdge> = [];
-		for (const record of shape.imports) {
+		for (const [index, record] of shape.imports.entries()) {
 			const at = {
 				id: node.id,
 				line: record.line,
 				column: record.column,
 				specifier: record.specifier,
 			};
-			const module = this.#locate(node, at, discovering);
+			const previous = node.prior?.imports[index];
+			const module = discovering
+				? this.#locate(node, at)
+				: previous?.specifier === record.specifier
+					? previous.module
+					: undefined;
 			// An invalid specifier fails the build, so its edge leads nowhere.
 			imports.push({ specifier: record.specifier, module: module ?? "" });
 			if (discovering && module !== undefined) this.#visit(module, "dependency", at);
@@ -1441,8 +1465,19 @@ class BuildRun {
 	#locate(
 		node: Node,
 		at: { id: string; line: number; column: number; specifier: string },
-		observe: boolean,
 	): string | undefined {
+		if (!at.specifier.startsWith("./") && !at.specifier.startsWith("../")) {
+			let message = `cannot find module ${JSON.stringify(at.specifier)}`;
+			try {
+				const file = this.#packages.resolve(node.path, at.specifier, this.#observer);
+				if (file !== undefined) return moduleId(this.#rootDirectory, file);
+			} catch (error) {
+				if (!(error instanceof PackageResolutionError)) throw error;
+				message += `: ${error.message}`;
+			}
+			this.#diagnostics.push({ file: at.id, line: at.line, column: at.column, message });
+			return undefined;
+		}
 		const candidate = importCandidate(node.path, at.specifier);
 		if (candidate === undefined) {
 			this.#diagnostics.push({
@@ -1453,9 +1488,7 @@ class BuildRun {
 			});
 			return undefined;
 		}
-		const named = observe
-			? this.#observer.resolve(candidate)
-			: this.#observer.peekResolution(candidate);
+		const named = this.#observer.resolve(candidate);
 		return moduleId(this.#rootDirectory, named.real ?? candidate);
 	}
 
@@ -3105,6 +3138,7 @@ function committedPaths(head: ProductHead): CommittedPaths {
 	for (const resolution of head.resolutions) {
 		add(resolution.path, resolution);
 		for (const link of resolution.links) add(link.path, resolution);
+		if (resolution.missing !== undefined) add(resolution.missing, resolution);
 	}
 	return {
 		head,
@@ -3494,6 +3528,8 @@ function packageScope(
 ): { root: string; module: boolean } {
 	let directory = path.dirname(file);
 	for (;;) {
+		if (path.basename(directory) === "node_modules")
+			return { root: path.dirname(file), module: false };
 		const manifest = path.join(directory, "package.json");
 		const candidate = observer.read(manifest);
 		if (candidate.bytes !== null) {

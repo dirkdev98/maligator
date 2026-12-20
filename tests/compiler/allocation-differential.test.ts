@@ -1,9 +1,18 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
+import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { canLink, preparedPack } from "../poc/support.ts";
 import { repositoryRoot } from "./program.ts";
 
@@ -31,8 +40,11 @@ function workspace(source: string | Record<string, string>) {
 	const entry = path.join(root, "source", "main.js");
 	writeFileSync(path.join(root, "source", "package.json"), '{ "type": "module" }\n');
 	const files = typeof source === "string" ? { "main.js": source } : source;
-	for (const [name, text] of Object.entries(files))
-		writeFileSync(path.join(root, "source", name), text);
+	for (const [name, text] of Object.entries(files)) {
+		const file = path.join(root, "source", name);
+		mkdirSync(path.dirname(file), { recursive: true });
+		writeFileSync(file, text);
+	}
 	return { root, entry, store: path.join(root, "store") };
 }
 
@@ -116,6 +128,181 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 	test("calls, recursion, returns and values live across calls agree", () => {
 		agreeWithNode(CALLS);
 	});
+
+	test("a default expression exports the value at evaluation", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import value, { current } from "./values.js"; console.log(value, current);',
+				"values.js": "export let current = 4; export default current; current += 3;",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a named default function is available during cyclic evaluation", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import "./consumer.js"; export default function answer() { return 42; }',
+				"consumer.js":
+					'import answer from "./main.js"; console.log(answer.name, answer());',
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("an anonymous default function has the inferred name and constructs", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import Create from "./create.js"; console.log(Create.name, new Create(42).value);',
+				"create.js": "export default function (value) { this.value = value; }",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("an anonymous default class has the inferred name when its static body runs", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import Counter from "./counter.js"; console.log(Counter.label, new Counter().read());',
+				"counter.js":
+					"export default class { static label = this.name; read() { return 42; } }",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("assigning a named default class updates its imported binding", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import Counter, { change } from "./counter.js"; change(); console.log(Counter);',
+				"counter.js":
+					"export default class Counter {} export function change() { Counter = 42; }",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("package exports select the first matching condition for a subpath pattern", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import answer from "@local/example/feature/answer"; console.log(answer);',
+				"node_modules/@local/example/package.json": JSON.stringify({
+					exports: {
+						"./feature/*": {
+							require: "./wrong.cjs",
+							node: "./features/*.mjs",
+							import: "./wrong.mjs",
+						},
+					},
+				}),
+				"node_modules/@local/example/features/answer.mjs": "export default 42;",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("package imports may delegate to a dependency's main entry", () => {
+		agreeWithNode(
+			{
+				"main.js": 'import answer from "#answer"; console.log(answer);',
+				"package.json": JSON.stringify({
+					type: "module",
+					imports: { "#answer": "example" },
+				}),
+				"node_modules/example/package.json": JSON.stringify({
+					type: "module",
+					main: "src/answer",
+				}),
+				"node_modules/example/src/answer.js": "export default 42;",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a package export edit, symlink retarget and previously absent nearer package update the same import on watch and restart", async () => {
+		const space = workspace({
+			"main.js": 'import "./feature/use.js";',
+			"feature/use.js": 'import value from "sample/value"; console.log(value);',
+			"node_modules/sample/package.json": '{"exports":{"./value":"./first.mjs"}}',
+			"node_modules/sample/first.mjs": "export default 1;",
+			"node_modules/sample/second.mjs": "export default 2;",
+			"node_modules/sample/third.mjs": "export default 3;",
+		});
+		const directory = path.dirname(space.entry);
+		const pkg = path.join(directory, "node_modules/sample");
+		const selected = path.join(pkg, "selected.mjs");
+		symlinkSync("second.mjs", selected);
+		const output = path.join(space.root, "app");
+		const watched = path.join(space.root, "watched");
+		const watcher = new WatchProcess({
+			entry: space.entry,
+			store: path.join(space.root, "watch-store"),
+			output: watched,
+			pack,
+		});
+		async function check(after: number) {
+			const message = await watcher.next(
+				(value) => value.type === "build" && value.ok === true,
+				after,
+				15_000,
+			);
+			expect(message).toBeDefined();
+			const expected = run(process.execPath, [space.entry]);
+			expect(expected.status).toBe(0);
+			const restarted = build(space, output, ["--pack", pack]);
+			const clean = build(
+				{ ...space, store: mkdtempSync(path.join(space.root, "clean-")) },
+				path.join(space.root, "clean"),
+				["--pack", pack],
+			);
+			expect([run(watched, []), run(restarted, []), run(clean, [])]).toEqual([
+				expected,
+				expected,
+				expected,
+			]);
+		}
+		try {
+			await check(0);
+			let after = watcher.messages.length;
+			writeFileSync(
+				path.join(pkg, "next.json"),
+				'{"exports":{"./value":"./selected.mjs"}}',
+			);
+			renameSync(path.join(pkg, "next.json"), path.join(pkg, "package.json"));
+			await check(after);
+			after = watcher.messages.length;
+			symlinkSync("third.mjs", `${selected}.new`);
+			renameSync(`${selected}.new`, selected);
+			await check(after);
+			after = watcher.messages.length;
+			const nearer = path.join(directory, "feature/node_modules");
+			mkdirSync(nearer);
+			const ready = path.join(space.root, "ready");
+			mkdirSync(ready);
+			writeFileSync(
+				path.join(ready, "package.json"),
+				'{"exports":{"./value":"./value.mjs"}}',
+			);
+			writeFileSync(path.join(ready, "value.mjs"), "export default 4;");
+			renameSync(ready, path.join(nearer, "sample"));
+			await check(after);
+		} finally {
+			await watcher.quit();
+		}
+	}, 120_000);
 
 	test("values reaching catch and finally handlers through exception edges agree", () => {
 		agreeWithNode(EXCEPTIONS);
