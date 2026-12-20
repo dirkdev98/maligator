@@ -20,10 +20,9 @@
  * Every helper may allocate, collect and run JavaScript unless it says otherwise. A
  * helper that throws leaves the exception pending and returns undefined; the caller
  * tests `mal_poc_exception_pending`, or the completion byte below, before it uses
- * the result. The default image
- * scans native stacks conservatively, so a live heap value must sit in a
- * callee-saved register or in the caller's own stack frame across every helper
- * call, never only in static or malloc'ed memory.
+ * the result. A family that advertises precise roots must publish the live values
+ * before any collecting helper or call. Conservative images scan callee-saved
+ * registers and native stacks.
  *
  * An application's static data is immutable once linked and shared by every isolate
  * of the process: the pack writes only each definition row's function index, once,
@@ -34,6 +33,11 @@
  */
 typedef uint64_t MalValue;
 typedef struct MalVm MalVm;
+struct MalRootFrame;
+void mal_poc_push_root_frame(MalVm *vm, struct MalRootFrame *frame);
+void mal_poc_pop_root_frame(MalVm *vm, struct MalRootFrame *frame);
+void mal_poc_direct_call_poll(MalVm *vm);
+
 typedef struct MalEnv MalEnv;
 
 /* Immediate encodings from runtime/src/value.h that generated code embeds as constants. */
@@ -261,7 +265,8 @@ typedef enum MalPocDefinitionFlag {
      * records, which take one global slot per definition.
      */
     MAL_POC_DEFINITION_MODULE_GRAPH = 128,
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 8,
+    MAL_POC_DEFINITION_PRECISE_ROOTS = 256,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 9,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {

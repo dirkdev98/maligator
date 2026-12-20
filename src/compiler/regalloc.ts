@@ -176,10 +176,12 @@ export function liveness(
 		for (let entry = 0; entry < touchedCount; entry++) {
 			const block = touched[entry]!;
 			const from = liveInFor[block] === value ? 2 * blockStart[block]! : 2 * value + 1;
+			// A live-out range ends before the next block's first read, which may
+			// belong to a different control-flow path.
 			const to =
-				liveOutFor[block] === value ? 2 * blockStart[block + 1]! : lastRead[block]!;
+				liveOutFor[block] === value ? 2 * blockStart[block + 1]! - 1 : lastRead[block]!;
 			if (to < from) continue;
-			if (used > firstPair && ranges[used - 1]! >= from) {
+			if (used > firstPair && ranges[used - 1]! + 1 >= from) {
 				if (to > ranges[used - 1]!) ranges[used - 1] = to;
 			} else {
 				ranges[used++] = from;

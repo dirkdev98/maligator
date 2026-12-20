@@ -71,6 +71,8 @@ import {
 	TypedArrayKind,
 	Value,
 	VM_COMPILED_STATE_OFFSET,
+	VM_ROOT_FRAME_HEAD_OFFSET,
+	RootFrame,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
@@ -214,6 +216,12 @@ import {
 	RegClass,
 } from "./regalloc.ts";
 import type { AllocationMode, Liveness } from "./regalloc.ts";
+import {
+	captureVectors,
+	frameInputRoots,
+	liveRootCandidates,
+	exactRootCandidates,
+} from "./root-map.ts";
 import { Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { layoutSites } from "./sites.ts";
@@ -267,6 +275,7 @@ export interface CodegenOptions {
 	readonly baseline?: boolean;
 	/** `linear-scan` unless set. */
 	readonly allocation?: AllocationMode;
+	readonly preciseRoots?: true;
 }
 
 export interface MachineFunction {
@@ -795,11 +804,11 @@ export function generate(
 ): MachineFunction {
 	const mode = options.allocation ?? "linear-scan";
 	try {
-		return emit(ir, inputs, mode, false, options.baseline === true);
+		return emit(ir, inputs, mode, false, options);
 	} catch (error) {
 		// Conditional branches reach 1 MiB; a body beyond that takes the far forms.
 		if (error instanceof RangeError && error.message.includes("displacement"))
-			return emit(ir, inputs, mode, true, options.baseline === true);
+			return emit(ir, inputs, mode, true, options);
 		throw error;
 	}
 }
@@ -830,8 +839,9 @@ function emit(
 	inputs: CodegenInputs,
 	mode: AllocationMode,
 	far: boolean,
-	baseline: boolean,
+	options: CodegenOptions,
 ): MachineFunction {
+	const baseline = options.baseline === true;
 	scratch.reset();
 	const body = analyzeBody(ir, scratch);
 	const { first, doubles, generic, live, ...allocation } = planVersions(
@@ -916,7 +926,52 @@ function emit(
 	const pollBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
 	const slotBase = pollBase + pollSlot.size * 8;
 	const slot = (value: number) => slotBase + value * 8;
-	const frameSize = Math.ceil((slot(ir.length) + FRAME_RECORD_SIZE) / 16) * 16;
+	const rootBase = slot(ir.length);
+	const readPositions = new Set<number>([0]);
+	const pollReads = new Map<number, number>();
+	if (options.preciseRoots) {
+		for (let block = 0; block < ir.blocks; block++) {
+			if (!loopHeader[block]) continue;
+			let index = ir.blockStart[block]!;
+			while (ir.op[index] === Op.Phi) index++;
+			pollReads.set(block, 2 * index);
+			readPositions.add(2 * index);
+		}
+		for (let index = 0; index < ir.length; index++) readPositions.add(2 * index);
+	}
+	const rootCandidates = options.preciseRoots
+		? exactRootCandidates(
+				ir,
+				body.located,
+				liveRootCandidates(
+					live,
+					[...readPositions].sort((a, b) => a - b),
+				),
+			)
+		: undefined;
+	const rawVectors = options.preciseRoots ? captureVectors(ir, body.index) : undefined;
+	const enterStateSlot = invocationSlot + 16;
+	const implicitRoots = options.preciseRoots
+		? frameInputRoots(ir, readPositions, {
+				args: argsSlot,
+				env: envSlot,
+				thisValue: thisSlot,
+				newTarget: invocationSlot,
+				callee: invocationSlot + 8,
+				entryState: enterStateSlot,
+				region: (producer) => regionBase + regions.get(producer)!,
+			})
+		: undefined;
+	let rootCapacity = 0;
+	for (const [read, values] of rootCandidates ?? [])
+		rootCapacity = Math.max(
+			rootCapacity,
+			values.length + (implicitRoots?.get(read)?.size ?? 0),
+		);
+	// The guarded Math path owns its argument vector and up to two temporary values.
+	rootCapacity += options.preciseRoots ? outgoing / 8 + 3 : 0;
+	const rootBytes = options.preciseRoots ? RootFrame.values + 8 * rootCapacity : 0;
+	const frameSize = Math.ceil((rootBase + rootBytes + FRAME_RECORD_SIZE) / 16) * 16;
 	if (frameSize > MAX_FRAME) {
 		throw new CodegenLimit(
 			`unsupported function size: ${ir.length} operations need a ${frameSize}-byte frame (limit ${MAX_FRAME})`,
@@ -999,10 +1054,93 @@ function emit(
 		asm.movInt32(TAG, entry);
 		asm.emit(sturW(TAG, FP, FrameRecord.position));
 	};
-	const callHelper = (symbol: string) => {
+	/**
+	 * Publishes the AAPCS64 allocation's live values before the callee can collect.
+	 * The copy area is private to the collector. No allocator home can be cleared
+	 * by the shadow-stack walker or by a callee's register spills.
+	 */
+	const publishRoots = (
+		read: number,
+		extra: ReadonlyArray<number>,
+		acrossOnly: boolean,
+	) => {
+		if (!rootCandidates) return;
+		const candidates = read < 0 ? [] : rootCandidates.get(read);
+		if (!candidates) throw new Error(`${ir.name}: no root map for read position ${read}`);
+		const implicit = read < 0 ? [] : implicitRoots!.get(read)!;
+		let count = 0;
+		const homes = new Set<number>();
+		const copy = (reg: Register) => {
+			if (count >= rootCapacity)
+				throw new Error(`${ir.name}: root map exceeds its frame`);
+			store(reg, rootBase + RootFrame.values + 8 * count++);
+		};
+		const boxPointer = (from: Register) => {
+			asm.emit(mov(TAG, from), cmpImm(TAG, 0), movk(TAG, Value.objectClass, 3));
+			asm.emit(csel(TAG, TAG, ZR, Cond.NE));
+			return TAG;
+		};
+		for (const value of candidates) {
+			if (current.rep[value] !== BOXED || (acrossOnly && !liveAfter(live, value, read)))
+				continue;
+			const at = current.location[value]!;
+			const key = at === IN_SLOT ? slot(value) : -1 - at;
+			if ((at < 0 && at !== IN_SLOT) || at >= DOUBLE_BASE || homes.has(key))
+				throw new Error(`${ir.name}: v${value} has no unique tagged home at ${read}`);
+			homes.add(key);
+			if (at === IN_SLOT) load(TAG, slot(value));
+			const from = at === IN_SLOT ? TAG : at;
+			copy(rawVectors![value] ? boxPointer(from) : from);
+		}
+		let argumentsLive = false;
+		let envLive = false;
+		for (const offset of new Set([...implicit, ...extra])) {
+			if (offset === argsSlot) argumentsLive = true;
+			else if (offset === envSlot) envLive = true;
+			else {
+				load(TAG, offset);
+				copy(resumable && offset === enterStateSlot ? boxPointer(TAG) : TAG);
+			}
+		}
+		if (argumentsLive) {
+			load(TAG, argsSlot);
+			load(T0, argcSlot);
+			asm.emit(cmpImm(TAG, 0), csel(T0, T0, ZR, Cond.NE));
+			store(TAG, rootBase + RootFrame.args);
+			store(T0, rootBase + RootFrame.argc);
+		} else store(ZR, rootBase + RootFrame.argc);
+		if (envLive) load(TAG, envSlot);
+		store(envLive ? TAG : ZR, rootBase + RootFrame.env);
+		asm.movConstant(TAG, BigInt(count) << 32n);
+		store(TAG, rootBase + RootFrame.descriptorOffset);
+		frameAddress(TAG, rootBase);
+		asm.emit(str(TAG, VM, VM_ROOT_FRAME_HEAD_OFFSET));
+	};
+	const unpublishRoots = () => {
+		if (!options.preciseRoots) return;
+		load(TAG, rootBase + RootFrame.prev);
+		asm.emit(str(TAG, VM, VM_ROOT_FRAME_HEAD_OFFSET));
+	};
+	const call = (
+		symbol: string,
+		read = 2 * site,
+		extra: ReadonlyArray<number> = [],
+		acrossOnly = false,
+	) => {
+		publishRoots(read, extra, acrossOnly);
+		asm.bl(symbol);
+		unpublishRoots();
+	};
+	const callHelper = (
+		symbol: string,
+		read = 2 * site,
+		extra?: ReadonlyArray<number>,
+		acrossOnly = false,
+	) => {
 		if (!UNPOSITIONED_HELPERS.has(symbol)) storePosition();
 		asm.emit(mov(0, VM));
-		asm.bl(symbol);
+		if (symbol === HELPERS.toBoolean) asm.bl(symbol);
+		else call(symbol, read, extra, acrossOnly);
 	};
 	/** Leaves for the handler when an exception is pending. Clobbers x16. */
 	const checkException = () => {
@@ -2066,20 +2204,26 @@ function emit(
 			storeArguments(start, count);
 			siteAddress(1, offset);
 			stateAddress(2, state);
+			const argumentsOnStack = Array.from({ length: count }, (_, entry) => entry * 8);
 			callHelper(HELPERS.global);
 			checkException();
 			store(0, receiverSlot);
 			asm.emit(mov(1, 0));
 			siteAddress(2, offset + NAME_SIZE);
 			stateAddress(3, state + SITE_SIZE);
-			callHelper(HELPERS.getNamed);
+			callHelper(HELPERS.getNamed, 2 * index, [...argumentsOnStack, receiverSlot], true);
 			checkException();
 			store(0, methodSlot);
 			asm.emit(mov(1, 0));
 			load(2, receiverSlot);
 			asm.emit(movSp(3, SP));
 			asm.movInt32(4, count);
-			callHelper(HELPERS.callMethod);
+			callHelper(
+				HELPERS.callMethod,
+				2 * index,
+				[...argumentsOnStack, receiverSlot, methodSlot],
+				true,
+			);
 			checkException();
 			if (!speculative) {
 				resultBoxed(index, 0);
@@ -2418,7 +2562,7 @@ function emit(
 				if (at >= DOUBLE_BASE) storeDouble(at - DOUBLE_BASE, offset);
 				else store(at, offset);
 			}
-			callHelper(HELPERS.enter);
+			callHelper(HELPERS.enter, pollReads.get(block) ?? 0);
 			for (const at of kept) {
 				const offset = pollBase + pollSlot.get(at)! * 8;
 				if (at >= DOUBLE_BASE) loadDouble(at - DOUBLE_BASE, offset);
@@ -3045,8 +3189,15 @@ function emit(
 				callHelper(HELPERS.consoleLog);
 				checkException();
 				return;
-			case Op.Call:
+			case Op.Call: {
 				storeArguments(b, c);
+				publishRoots(2 * index, [], false);
+				const invoke = asm.label();
+				asm.emit(ldr(TAG, VM, VM_ENTRY_STACK_LIMIT_OFFSET), cmnImm(TAG, 1));
+				asm.bcond(Cond.NE, invoke);
+				asm.emit(mov(0, VM));
+				asm.bl(HELPERS.directCallPoll);
+				asm.bind(invoke);
 				storePosition();
 				asm.emit(mov(0, VM));
 				asm.movConstant(1, Value.undefined);
@@ -3057,8 +3208,10 @@ function emit(
 				asm.movConstant(6, Value.undefined);
 				asm.movConstant(7, 0n);
 				asm.bl(inputs.callee(a));
+				unpublishRoots();
 				helperResult();
 				return;
+			}
 			case Op.CallValue: {
 				storeArguments(b, c);
 				const callee = readBoxed(a, 1);
@@ -3702,6 +3855,17 @@ function emit(
 		}
 		if (resumable) store(7, invocationSlot + 16);
 	}
+	if (options.preciseRoots) {
+		asm.emit(ldr(TAG, VM, VM_ROOT_FRAME_HEAD_OFFSET));
+		store(TAG, rootBase + RootFrame.prev);
+		frameAddress(TAG, rootBase + RootFrame.descriptorOffset);
+		store(TAG, rootBase + RootFrame.descriptor);
+		frameAddress(TAG, rootBase + RootFrame.values);
+		store(TAG, rootBase + RootFrame.slots);
+		store(ZR, rootBase + RootFrame.inactive);
+		store(ZR, rootBase + RootFrame.inactiveTail);
+		store(ZR, rootBase + RootFrame.inactiveCount);
+	}
 	// Every argument is in the frame, so the entry check's call clobbers nothing live.
 	const entered = asm.label();
 	const enterLimit = asm.label();
@@ -3716,7 +3880,7 @@ function emit(
 	if (generic && exits.some((exit) => exit.target === generic)) emitVersion(generic);
 
 	asm.bind(enterLimit);
-	callHelper(HELPERS.enter);
+	callHelper(HELPERS.enter, 0);
 	asm.emit(tstByte(0));
 	branchTo(Cond.EQ, exceptionExit);
 	asm.b(entered);
@@ -3726,7 +3890,7 @@ function emit(
 	if (ir.generator) {
 		load(1, invocationSlot + 16);
 		asm.movConstant(2, Value.undefined);
-		callHelper(HELPERS.generatorComplete);
+		callHelper(HELPERS.generatorComplete, -1, [enterStateSlot]);
 	} else asm.movConstant(0, Value.undefined);
 	epilogue();
 

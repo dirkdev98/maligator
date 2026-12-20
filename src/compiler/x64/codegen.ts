@@ -13,6 +13,7 @@ import {
 	INT32_CLASS,
 	int32Of,
 	NAME_SIZE,
+	RootFrame,
 	SEMANTIC_EPOCH_INITIAL,
 	SITE_SIZE,
 	SITE_SYMBOL,
@@ -25,6 +26,7 @@ import {
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
+	VM_ROOT_FRAME_HEAD_OFFSET,
 	VM_STACK_LIMIT_OFFSET,
 } from "../abi.ts";
 import { CodegenLimit, positionTableBytes } from "../codegen.ts";
@@ -43,6 +45,13 @@ import {
 	successors,
 } from "../ir.ts";
 import type { FamilyIr, PositionTable } from "../ir.ts";
+import { liveness } from "../regalloc.ts";
+import {
+	captureVectors,
+	exactRootCandidates,
+	frameInputRoots,
+	liveRootCandidates,
+} from "../root-map.ts";
 import { layoutSites } from "../sites.ts";
 import { inferTypes, Type } from "../types.ts";
 import {
@@ -52,6 +61,7 @@ import {
 	memory,
 	R8,
 	R9,
+	R10,
 	R11,
 	RAX,
 	RBP,
@@ -105,6 +115,7 @@ export interface X64CodegenInputs {
 export interface X64Features {
 	/** SSE4.1 `roundsd`; without it `Math.floor`, `ceil`, `trunc` and `round` call the builtin. */
 	readonly sse41: boolean;
+	readonly preciseRoots?: true;
 }
 
 export interface X64Function {
@@ -292,7 +303,38 @@ export function generateX64(
 	const stagingBase = regionBase + regionBytes;
 	const saveBase = stagingBase + stagingBytes;
 	const slotBase = saveBase + 8;
-	const frameSize = Math.ceil((slotBase + 8 * ir.length + FRAME_RECORD_SIZE) / 16) * 16;
+	const rootBase = slotBase + 8 * ir.length;
+	const reads = features.preciseRoots
+		? Array.from({ length: ir.length }, (_, value) => 2 * value)
+		: [];
+	const live = features.preciseRoots
+		? liveness(ir, index, located, undefined)
+		: undefined;
+	const candidates = live
+		? exactRootCandidates(ir, located, liveRootCandidates(live, reads))
+		: undefined;
+	const rawVectors = features.preciseRoots ? captureVectors(ir, index) : undefined;
+	const entryState = invocationSlot + 16;
+	const implicitRoots = features.preciseRoots
+		? frameInputRoots(ir, new Set(reads), {
+				args: argsSlot,
+				env: envSlot,
+				thisValue: thisSlot,
+				newTarget: invocationSlot,
+				callee: invocationSlot + 8,
+				entryState,
+				region: (producer) => regionBase + regions.get(producer)!,
+			})
+		: undefined;
+	let rootCapacity = 0;
+	for (const [read, values] of candidates ?? [])
+		rootCapacity = Math.max(
+			rootCapacity,
+			values.length + (implicitRoots?.get(read)?.size ?? 0),
+		);
+	rootCapacity += features.preciseRoots ? 2 : 0;
+	const rootBytes = features.preciseRoots ? RootFrame.values + 8 * rootCapacity : 0;
+	const frameSize = Math.ceil((rootBase + rootBytes + FRAME_RECORD_SIZE) / 16) * 16;
 	if (frameSize > MAX_FRAME)
 		throw new CodegenLimit(
 			`unsupported function size: ${ir.length} operations need a ${frameSize}-byte frame (limit ${MAX_FRAME})`,
@@ -379,10 +421,75 @@ export function generateX64(
 		const entry = positionRow(inputs.positions, ir.position[site]!) + 1;
 		asm.storeImm(32, record(FrameRecord.position), entry);
 	};
-	const callHelper = (role: keyof typeof HELPERS) => {
+	const rootRegister = (raw: boolean) => {
+		if (!raw) return;
+		const empty = asm.label();
+		asm.test(64, TAG, TAG);
+		asm.jcc(Cc.e, empty);
+		asm.movImm(R10, BigInt(Value.objectClass) << 48n);
+		asm.alu("or", 64, TAG, R10);
+		asm.bind(empty);
+	};
+	const publishRoots = (read: number, extra: ReadonlyArray<number>) => {
+		if (!candidates) return;
+		const values = read < 0 ? [] : candidates.get(read);
+		if (!values) throw new Error(`${ir.name}: no root map for read position ${read}`);
+		const implicit = read < 0 ? [] : implicitRoots!.get(read)!;
+		let count = 0;
+		const copy = () => {
+			if (count >= rootCapacity)
+				throw new Error(`${ir.name}: root map exceeds its frame`);
+			asm.mov(64, at(rootBase + RootFrame.values + 8 * count++), TAG);
+		};
+		for (const value of values) {
+			if (located[value] !== 1)
+				throw new Error(`${ir.name}: v${value} has no tagged home at ${read}`);
+			asm.load(64, TAG, slot(value));
+			rootRegister(rawVectors![value] === 1);
+			copy();
+		}
+		let argumentsLive = false;
+		let envLive = false;
+		for (const offset of new Set([...implicit, ...extra])) {
+			if (offset === argsSlot) argumentsLive = true;
+			else if (offset === envSlot) envLive = true;
+			else {
+				asm.load(64, TAG, at(offset));
+				rootRegister(resumable && offset === entryState);
+				copy();
+			}
+		}
+		if (argumentsLive) {
+			asm.load(64, TAG, at(argsSlot));
+			asm.mov(64, at(rootBase + RootFrame.args), TAG);
+			asm.load(32, R10, at(argcSlot));
+			asm.test(64, TAG, TAG);
+			asm.cmov(Cc.e, 32, R10, TAG);
+			asm.mov(32, at(rootBase + RootFrame.argc), R10);
+		} else asm.storeImm(32, at(rootBase + RootFrame.argc), 0);
+		if (envLive) {
+			asm.load(64, TAG, at(envSlot));
+			asm.mov(64, at(rootBase + RootFrame.env), TAG);
+		} else asm.storeImm(64, at(rootBase + RootFrame.env), 0);
+		asm.storeImm(32, at(rootBase + RootFrame.slotCount), count);
+		asm.lea(TAG, at(rootBase));
+		asm.mov(64, memory(VM, VM_ROOT_FRAME_HEAD_OFFSET), TAG);
+	};
+	const unpublishRoots = () => {
+		if (!features.preciseRoots) return;
+		asm.load(64, TAG, at(rootBase + RootFrame.prev));
+		asm.mov(64, memory(VM, VM_ROOT_FRAME_HEAD_OFFSET), TAG);
+	};
+	const callHelper = (
+		role: keyof typeof HELPERS,
+		read = 2 * site,
+		extra: ReadonlyArray<number> = [],
+	) => {
 		if (!UNPOSITIONED_HELPERS.has(HELPERS[role])) storePosition();
 		asm.mov(64, RDI, VM);
+		if (role !== "toBoolean") publishRoots(read, extra);
 		asm.call(helper(role));
+		if (role !== "toBoolean") unpublishRoots();
 	};
 	/** Leaves for the handler when an exception is pending. */
 	const checkException = () => {
@@ -987,14 +1094,14 @@ export function generateX64(
 			asm.mov(64, RSI, RAX);
 			asm.leaSymbol(RDX, SITES, offset + NAME_SIZE);
 			stateAddress(RCX, state + SITE_SIZE);
-			callHelper("getNamed");
+			callHelper("getNamed", 2 * value, [receiverSlot]);
 			checkException();
 			asm.mov(64, at(methodSlot), RAX);
 			asm.mov(64, RSI, RAX);
 			asm.load(64, RDX, at(receiverSlot));
 			asm.lea(RCX, at(vectorBase));
 			asm.movImm(R8, BigInt(count));
-			callHelper("callMethod");
+			callHelper("callMethod", 2 * value, [receiverSlot, methodSlot]);
 			helperResult(value);
 			asm.jmp(done);
 		});
@@ -1115,8 +1222,15 @@ export function generateX64(
 				callHelper("consoleLog");
 				checkException();
 				return;
-			case Op.Call:
+			case Op.Call: {
 				storeArguments(b, c);
+				publishRoots(2 * value, []);
+				const invoke = asm.label();
+				asm.aluImm("cmp", 64, memory(VM, VM_ENTRY_STACK_LIMIT_OFFSET), -1);
+				asm.jcc(Cc.ne, invoke);
+				asm.mov(64, RDI, VM);
+				asm.call(helper("directCallPoll"));
+				asm.bind(invoke);
 				asm.mov(64, RDI, VM);
 				asm.movImm(RSI, Value.undefined);
 				asm.lea(RDX, at(vectorBase));
@@ -1129,8 +1243,10 @@ export function generateX64(
 				asm.storeImm(64, at(8), 0);
 				storePosition();
 				asm.call(inputs.callee(a));
+				unpublishRoots();
 				helperResult(value);
 				return;
+			}
 			case Op.CallValue:
 				storeArguments(b, c);
 				loadBoxed(RSI, a);
@@ -1546,6 +1662,18 @@ export function generateX64(
 			asm.mov(64, at(invocationSlot + 16), RAX);
 		}
 	}
+	if (features.preciseRoots) {
+		asm.load(64, TAG, memory(VM, VM_ROOT_FRAME_HEAD_OFFSET));
+		asm.mov(64, at(rootBase + RootFrame.prev), TAG);
+		asm.lea(TAG, at(rootBase + RootFrame.descriptorOffset));
+		asm.mov(64, at(rootBase + RootFrame.descriptor), TAG);
+		asm.lea(TAG, at(rootBase + RootFrame.values));
+		asm.mov(64, at(rootBase + RootFrame.slots), TAG);
+		asm.storeImm(64, at(rootBase + RootFrame.inactive), 0);
+		asm.storeImm(64, at(rootBase + RootFrame.inactiveTail), 0);
+		asm.storeImm(64, at(rootBase + RootFrame.inactiveCount), 0);
+		asm.storeImm(32, at(rootBase + RootFrame.descriptorOffset), 0);
+	}
 	// Every argument is in the frame, so the entry check's call clobbers nothing live.
 	const entered = asm.label();
 	const enterLimit = asm.label();
@@ -1562,7 +1690,9 @@ export function generateX64(
 	for (let block = 0; block < ir.blocks; block++)
 		for (const target of successors(ir, block))
 			if (target <= block) loopHeader[target] = 1;
-	const poll = () => {
+	const poll = (block: number) => {
+		let operation = ir.blockStart[block]!;
+		while (ir.op[operation] === Op.Phi) operation++;
 		const slow = asm.label();
 		const resume = asm.label();
 		asm.load(64, RAX, memory(VM, VM_ENTRY_STACK_LIMIT_OFFSET));
@@ -1571,7 +1701,7 @@ export function generateX64(
 		asm.bind(resume);
 		later(() => {
 			asm.bind(slow);
-			callHelper("enter");
+			callHelper("enter", 2 * operation);
 			asm.test(8, RAX, RAX);
 			asm.jcc(Cc.e, exceptionExit);
 			asm.jmp(resume);
@@ -1583,7 +1713,7 @@ export function generateX64(
 		asm.bind(blockLabels[block]!);
 		const last = ir.blockStart[block + 1]! - 1;
 		handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
-		if (loopHeader[block] === 1) poll();
+		if (loopHeader[block] === 1) poll(block);
 		const next = block + 1 < ir.blocks ? blockLabels[block + 1] : undefined;
 		for (let value = ir.blockStart[block]!; value <= last; value++)
 			emitOperation(value, next);
@@ -1595,7 +1725,7 @@ export function generateX64(
 	}
 
 	asm.bind(enterLimit);
-	callHelper("enter");
+	callHelper("enter", 0);
 	asm.test(8, RAX, RAX);
 	asm.jcc(Cc.e, exceptionExit);
 	asm.jmp(entered);
@@ -1605,7 +1735,7 @@ export function generateX64(
 	if (ir.generator) {
 		asm.load(64, RSI, at(invocationSlot + 16));
 		asm.movImm(RDX, Value.undefined);
-		callHelper("generatorComplete");
+		callHelper("generatorComplete", -1, [entryState]);
 	} else asm.movImm(RAX, Value.undefined);
 	epilogue();
 

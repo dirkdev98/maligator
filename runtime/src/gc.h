@@ -263,36 +263,7 @@ static inline void mal_gc_card(MalHeapHeader *owner, MalValue new_value) {
     }
 }
 
-/*
- * Compiled root frame: a shadow-stack node holding the
- * GC-live MalValues of a compiled function that are live across a safepoint.
- * render-native-c declares one per such function, links it on entry, unlinks on every
- * exit; the collector walks the chain. The interpreter's MalVmFrame is the
- * sibling representation. `desc` is baked, static program-image data.
- */
-typedef struct MalFrameDescriptor {
-    i32 function_index;
-    i32 slot_count;
-} MalFrameDescriptor;
-
-typedef struct MalEnv MalEnv;
-
-typedef struct MalRootFrame {
-    struct MalRootFrame *prev;
-    const MalFrameDescriptor *desc;
-    /* slot_count MalValues, owned by the compiled frame (a stack local there). */
-    MalValue *slots;
-    /* Uncovered slots remain active, including runtime-owned slots after the
-     * compiler's root set. Tail words have static storage across suspension. */
-    u64 inactive_slots;
-    const u64 *inactive_slot_words;
-    i32 inactive_slot_word_count;
-    /* This activation's own captured-slot env (the compiled analogue of the
-     * interpreter frame's env), or null when the function captures nothing. Its
-     * slots hold values not yet reachable through any live closure, so the
-     * collector must trace it while the function runs. */
-    MalEnv *env;
-} MalRootFrame;
+#include "gc_root_frame.h"
 
 static inline void mal_gc_root_frame_set_inactive(
     MalRootFrame *frame, u64 first_word, const u64 *tail_words, i32 tail_count) {

@@ -87,7 +87,7 @@ export interface BuildOptions {
 	programProfile?: ProgramProfileRequest;
 	/** Include the toolchain bridge exposed to the internal test drivers. */
 	toolchainBridge?: boolean;
-	/** Requested root policy. The pack compiler's native frames require conservative scanning. */
+	/** Select the collector's root policy for the fixture. */
 	nativeStackRoots?: "precise" | "conservative";
 	/**
 	 * A fully resolved build config to build under. It wins over the flat engine
@@ -133,7 +133,6 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 	if (options.entryGoal !== undefined || options.entryStrict !== undefined)
 		unsupported("explicit entry parse policy");
 	if (options.toolchainBridge) unsupported("toolchain bridge");
-	if (options.nativeStackRoots === "precise") unsupported("precise native stack roots");
 	if (options.profileEnabled || options.programProfile !== undefined)
 		unsupported("native profiling");
 	if (options.cacheDirectory !== undefined)
@@ -176,6 +175,7 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 				product,
 				output,
 				mainFile,
+				preciseRoots: options.nativeStackRoots === "precise",
 			}),
 			encoding: "utf8",
 			timeout: 240_000,

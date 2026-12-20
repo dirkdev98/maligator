@@ -31,10 +31,8 @@
  * The whole image is validated before any of it runs: every index a plan holds
  * stays inside its family, every call and closure resolves to a family of the right
  * kind, every capture slot a closure reads exists in the vectors it is created over,
- * and every operation is one this runner executes. Values live in each frame's
- * arrays on the C stack, which the collector scans conservatively, as it scans
- * native frames; a capture vector is a raw MalEnv pointer among them, as it is in a
- * native register or slot.
+ * and every operation is one this runner executes. A precise image also describes
+ * each operation's live SSA values and implicit frame inputs.
  */
 
 // glibc declares realpath under -std=c2x only for an X/Open feature level.
@@ -43,6 +41,7 @@
 #endif
 
 #include "mal_poc.h"
+#include "gc_root_frame.h"
 #include "portable_ops.h"
 
 #include <math.h>
@@ -98,6 +97,8 @@ typedef struct Operation {
     const MalPocDefinition *definition;
     /* Destructure and Resume: the first of its elements in the frame's element area. */
     int32_t element;
+    const uint32_t *roots;
+    uint32_t root_count;
 } Operation;
 
 typedef enum FamilyKind { FAMILY_MODULE, FAMILY_FUNCTION, FAMILY_CLOSURE } FamilyKind;
@@ -136,6 +137,7 @@ struct Family {
     int32_t widest;
     /* A resumable family's Resume operation, which every Restore reads; -1 otherwise. */
     int32_t resume;
+    uint32_t max_roots;
 };
 
 typedef struct Image {
@@ -634,7 +636,6 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
         literals[index] = literal;
     }
     if (reader.error != nullptr) return reader.error;
-    if (reader.at != reader.end) return "a family record has trailing bytes";
 
     if (family->block_start[0] != 0 || family->block_start[family->blocks] != (int32_t) family->length)
         return "blocks do not cover the family";
@@ -670,6 +671,23 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
         if (family->position[index] < 0 || family->position[index] > family->definition->row.position_count)
             return "an operation reports a position its table lacks";
     }
+    if (family->definition->row.flags & MAL_POC_DEFINITION_PRECISE_ROOTS) {
+        uint64_t limit = (uint64_t) family->length + MAL_ROOT_ELEMENTS + (uint32_t) family->elements;
+        for (uint32_t index = 0; index < family->length; index++) {
+            uint32_t count = read_u32(&reader);
+            if (reader.error != nullptr || count > limit ||
+                (uint64_t) count * 4 > (uint64_t) (reader.end - reader.at))
+                return "a root map row is truncated";
+            const uint32_t *roots = read_column(&reader, count, 4);
+            if (reader.error != nullptr) return reader.error;
+            family->data[index].roots = roots;
+            family->data[index].root_count = count;
+            if (count > family->max_roots) family->max_roots = count;
+            for (uint32_t root = 0; root < count; root++)
+                if (roots[root] >= limit) return "a root map slot is out of range";
+        }
+    }
+    if (reader.at != reader.end) return "a family record has trailing bytes";
     const char *state_error = lay_out_state(family);
     if (state_error != nullptr) return state_error;
     free(names);
@@ -861,12 +879,13 @@ static void gather(MalValue *list, const MalValue *values, const int32_t *operan
 /* What a frame needs beyond its arrays: the runner's own locals and a helper's entry. */
 #define FRAME_MARGIN 1024
 
-static MalValue vector_value(MalEnv *vector) {
-    return (MalValue) (uintptr_t) vector;
+static MalValue root_pointer(const void *pointer) {
+    return pointer == nullptr ? MAL_POC_UNDEFINED
+        : MAL_RUNNER_OBJECT_CLASS | ((MalValue) (uintptr_t) pointer & MAL_POC_PAYLOAD_MASK);
 }
 
 static MalEnv *vector_of(MalValue value) {
-    return (MalEnv *) (uintptr_t) value;
+    return (MalEnv *) (uintptr_t) (value == MAL_POC_UNDEFINED ? 0 : value & MAL_POC_PAYLOAD_MASK);
 }
 
 static MalPocSite *site_at(uint8_t *state, int32_t offset) {
@@ -875,7 +894,7 @@ static MalPocSite *site_at(uint8_t *state, int32_t offset) {
 
 static MalValue execute(
     MalVm *vm, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
-    MalValue new_target, MalValue callee, void *entry_state, volatile MalPocFrame *record);
+    MalValue new_target, MalValue callee, void *entry_state, volatile MalPocFrame *record, MalRootFrame *roots, bool poll_entry);
 
 /* The image this process runs, loaded at launch, before the VM exists. */
 static Image image;
@@ -896,8 +915,9 @@ static const Family *entry;
 static __attribute__((noinline)) MalValue run(
     MalVm *vm, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
     MalValue new_target, MalValue callee, void *entry_state) {
-    size_t frame = ((size_t) family->length + (size_t) family->elements + (size_t) family->widest) * sizeof(MalValue) +
-                   FRAME_MARGIN;
+    bool precise = (family->definition->row.flags & MAL_POC_DEFINITION_PRECISE_ROOTS) != 0;
+    size_t frame = ((size_t) family->length + (size_t) family->elements + (size_t) family->widest +
+        (precise ? (size_t) family->max_roots + 2 : 0)) * sizeof(MalValue) + FRAME_MARGIN;
     uintptr_t sp = (uintptr_t) __builtin_frame_address(0);
     uintptr_t limit = vm_word(vm, MAL_POC_VM_STACK_LIMIT_OFFSET);
     /* Published before the stack check, so an overflow names this function's entry as a compiled one's does. */
@@ -911,19 +931,72 @@ static __attribute__((noinline)) MalValue run(
     MalValue result = MAL_POC_UNDEFINED;
     if (limit != 0 && (sp < frame || sp - frame < limit))
         mal_poc_stack_overflow(vm);
-    else if (sp - frame >= vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET) || mal_poc_enter(vm))
-        result = execute(vm, family, this_value, captures, args, argc, new_target, callee, entry_state, &record);
+    else {
+        const bool poll_entry = sp - frame < vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET);
+        MalFrameDescriptor descriptor = {.function_index = record.function};
+        MalRootFrame roots = {.desc = &descriptor};
+        if (precise) mal_poc_push_root_frame(vm, &roots);
+        result = execute(vm, family, this_value, captures, args, argc, new_target, callee,
+            entry_state, &record, precise ? &roots : nullptr, poll_entry);
+        if (precise) mal_poc_pop_root_frame(vm, &roots);
+    }
     record.descriptor = nullptr;
     return result;
 }
 
+/* Copy only live values; the execution's arrays can retain stale words between uses. */
+static void publish_root_row(
+    const Family *family, const Operation *operation, MalRootFrame *roots, MalFrameDescriptor *descriptor,
+    const MalValue *values, const MalValue *elements, const MalValue *args, int32_t argc,
+    MalValue this_value, MalEnv *captures, MalValue new_target, MalValue callee, void *entry_state) {
+    descriptor->slot_count = 0;
+    roots->argument_count = 0;
+    roots->env = nullptr;
+    for (uint32_t index = 0; index < operation->root_count; index++) {
+        uint32_t slot = operation->roots[index];
+        MalValue value;
+        if (slot < family->length) {
+            value = values[slot];
+        } else {
+            switch (slot - family->length) {
+            case MAL_ROOT_ARGUMENTS:
+                roots->arguments = args;
+                roots->argument_count = args == nullptr ? 0 : argc;
+                continue;
+            case MAL_ROOT_CAPTURES:
+                roots->env = captures;
+                continue;
+            case MAL_ROOT_THIS_VALUE: value = this_value; break;
+            case MAL_ROOT_NEW_TARGET: value = new_target; break;
+            case MAL_ROOT_CALLEE: value = callee; break;
+            case MAL_ROOT_ENTRY_STATE: value = root_pointer(entry_state); break;
+            default: value = elements[slot - family->length - MAL_ROOT_ELEMENTS]; break;
+            }
+        }
+        roots->slots[descriptor->slot_count++] = value;
+    }
+}
+
 static __attribute__((noinline)) MalValue execute(
     MalVm *vm, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
-    MalValue new_target, MalValue callee, void *entry_state, volatile MalPocFrame *record) {
+    MalValue new_target, MalValue callee, void *entry_state, volatile MalPocFrame *record,
+    MalRootFrame *roots, bool poll_entry) {
     MalValue values[family->length];
     MalValue elements[family->elements > 0 ? family->elements : 1];
     MalValue list[family->widest > 0 ? family->widest : 1];
+    MalValue live[roots == nullptr ? 1 : (size_t) family->max_roots + 2];
+    MalFrameDescriptor descriptor = {.function_index = record->function};
+    if (roots != nullptr) {
+        roots->slots = live;
+        roots->desc = &descriptor;
+    }
     for (uint32_t index = 0; index < family->length; index++) values[index] = MAL_POC_UNDEFINED;
+    if (poll_entry) {
+        if (roots != nullptr)
+            publish_root_row(family, &family->data[0], roots, &descriptor,
+                values, elements, args, argc, this_value, captures, new_target, callee, entry_state);
+        if (!mal_poc_enter(vm)) return MAL_POC_UNDEFINED;
+    }
     void *const *blocks = (void *const *) vm_word(vm, MAL_POC_VM_COMPILED_STATE_OFFSET);
     uint8_t *state = blocks[family->definition->row.function];
 
@@ -941,6 +1014,9 @@ static __attribute__((noinline)) MalValue execute(
             MalValue result = MAL_POC_UNDEFINED;
             bool runtime = true;
             record->position = family->position[index];
+            if (roots != nullptr && family->op[index] != MAL_OP_PHI)
+                publish_root_row(family, data, roots, &descriptor,
+                    values, elements, args, argc, this_value, captures, new_target, callee, entry_state);
             switch (family->op[index]) {
             case MAL_OP_PARAM:
                 result = a < argc ? args[a] : MAL_POC_UNDEFINED;
@@ -1004,6 +1080,7 @@ static __attribute__((noinline)) MalValue execute(
                 break;
             case MAL_OP_CALL:
                 gather(list, values, family->operands, b, c);
+                mal_poc_direct_call_poll(vm);
                 result = run(
                     vm, data->callee, MAL_POC_UNDEFINED, nullptr, list, c, MAL_POC_UNDEFINED, MAL_POC_UNDEFINED, nullptr);
                 break;
@@ -1037,10 +1114,10 @@ static __attribute__((noinline)) MalValue execute(
             case MAL_OP_CAPTURES:
                 // Closures that capture nothing get no vector.
                 if (family->capture_slots == 0) {
-                    result = vector_value(nullptr);
+                    result = MAL_POC_UNDEFINED;
                     runtime = false;
                 } else {
-                    result = vector_value(mal_poc_captures_new(vm, (int32_t) family->capture_slots));
+                    result = root_pointer(mal_poc_captures_new(vm, (int32_t) family->capture_slots));
                 }
                 break;
             case MAL_OP_CLOSURE:
@@ -1130,9 +1207,13 @@ static __attribute__((noinline)) MalValue execute(
                 // generic path is the same program.
                 MalValue math = mal_poc_global(vm, data->math, site_at(state, data->state));
                 if (!exception_pending(vm)) {
+                    if (roots != nullptr) live[descriptor.slot_count++] = math;
                     MalValue member = mal_poc_get(vm, math, data->name, site_at(state, data->state) + 1);
                     gather(list, values, family->operands, b, c);
-                    if (!exception_pending(vm)) result = mal_poc_call_method(vm, member, math, list, c);
+                    if (!exception_pending(vm)) {
+                        if (roots != nullptr) live[descriptor.slot_count++] = member;
+                        result = mal_poc_call_method(vm, member, math, list, c);
+                    }
                 }
                 break;
             }
@@ -1164,7 +1245,7 @@ static __attribute__((noinline)) MalValue execute(
                 list[MAL_POC_AWAIT_CALLEE] = (family->definition->row.flags & MAL_POC_DEFINITION_GENERATOR) &&
                     (a & ((1 << MAL_POC_SUSPENSION_KIND_BITS) - 1)) != MAL_POC_SUSPENSION_START
                     ? (MalValue) (uintptr_t) entry_state : callee;
-                list[MAL_POC_AWAIT_CAPTURES] = vector_value(captures);
+                list[MAL_POC_AWAIT_CAPTURES] = (MalValue) (uintptr_t) captures;
                 list[MAL_POC_AWAIT_POSITION] = (MalValue) family->position[index];
                 gather(list + MAL_POC_AWAIT_OPERANDS, values, family->operands, b, c);
                 return mal_poc_await(
@@ -1212,9 +1293,14 @@ static __attribute__((noinline)) MalValue execute(
          * handler.
          */
         if (block <= from &&
-            (uintptr_t) __builtin_frame_address(0) < vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET) &&
-            !mal_poc_enter(vm))
-            return MAL_POC_UNDEFINED;
+            (uintptr_t) __builtin_frame_address(0) < vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET)) {
+            if (roots != nullptr) {
+                int32_t next = family->block_start[block] + (int32_t) phi_count(family, block);
+                publish_root_row(family, &family->data[next], roots, &descriptor,
+                    values, elements, args, argc, this_value, captures, new_target, callee, entry_state);
+            }
+            if (!mal_poc_enter(vm)) return MAL_POC_UNDEFINED;
+        }
     }
 }
 

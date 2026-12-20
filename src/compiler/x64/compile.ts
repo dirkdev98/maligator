@@ -81,6 +81,7 @@ export function emitFamilyX64(
 		positions: machine.codeSize,
 		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
 		moduleGraph: inputs.moduleGraph !== undefined,
+		...(features.preciseRoots ? { preciseRoots: true } : {}),
 		siteCount: machine.siteCount,
 		keyCount: machine.keyCount,
 	});

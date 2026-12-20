@@ -19,6 +19,7 @@ interface FixtureBuild {
 	product: "native" | "portable";
 	output: string;
 	mainFile?: string;
+	preciseRoots?: boolean;
 }
 
 function report(line: string): void {
@@ -28,7 +29,7 @@ function report(line: string): void {
 // The native tests expose a synchronous harness. Isolate the asynchronous driver so
 // the parent never has to synchronize with its own compiler or linker callbacks.
 try {
-	const { fixture, config, product, output, mainFile } = JSON.parse(
+	const { fixture, config, product, output, mainFile, preciseRoots } = JSON.parse(
 		readFileSync(0, "utf8"),
 	) as FixtureBuild;
 	rejectUnsupportedConfiguration(config);
@@ -72,6 +73,7 @@ try {
 		output,
 		...(product === "native" ? { pack, target, entryObject } : {}),
 		product,
+		...(preciseRoots ? { preciseRoots: true } : {}),
 		primordials: config.engine.primordials,
 		engine: config.engine,
 		store: compilerStoreDirectory(),

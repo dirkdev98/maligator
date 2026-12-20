@@ -4,10 +4,12 @@ import { definitionRow, moduleFile, planFamily } from "./compile.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { MODULE_BODY } from "./graph.ts";
 import { familySymbol } from "./graph.ts";
-import { MATH_INTRINSICS, Op, positionRow } from "./ir.ts";
-import type { LiteralProperty } from "./ir.ts";
+import { definesValue, indexFamily, MATH_INTRINSICS, Op, positionRow } from "./ir.ts";
+import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
+import { liveness, RegClass } from "./regalloc.ts";
+import { frameInputRoots, liveRootCandidates, exactRootCandidates } from "./root-map.ts";
 import type { AnalyzedModule } from "./source.ts";
 
 /**
@@ -35,6 +37,7 @@ import type { AnalyzedModule } from "./source.ts";
  *             i32 position[], i32 blockStart[blocks + 1], i32 operands[],
  *             f64 numbers[], string callees[], string closures[], string names[],
  *             literals[]: u32 entries, then u32 kind and string name per entry
+ *             for precise families: one root row per operation (u32 count, u32 roots[])
  *
  * Columns follow `FamilyIr`, except where an operation needs what the family's
  * inputs resolved: `Call` and `FunctionValue` index only the callees the family
@@ -54,7 +57,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 37;
+export const PORTABLE_IMAGE_VERSION = 38;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -65,6 +68,17 @@ const LITERAL_KINDS: ReadonlyArray<LiteralProperty["kind"]> = [
 	"setter",
 	"prototype",
 ];
+
+/** Implicit operation inputs follow the SSA values and precede the region words. */
+export const PortableRoot = {
+	arguments: 0,
+	captures: 1,
+	thisValue: 2,
+	newTarget: 3,
+	callee: 4,
+	entryState: 5,
+	elements: 6,
+} as const;
 
 const FAMILY_KINDS = { module: 0, function: 1, closure: 2 } as const;
 
@@ -108,6 +122,7 @@ export function emitPortableFamily(
 	name: string,
 	inputs: FamilyInputs,
 	profile?: StageProfile,
+	preciseRoots = false,
 ): PortableFamily {
 	const { ir, symbol, callees } = planFamily(module, name, inputs, profile);
 	const { id, role } = module.outline;
@@ -176,6 +191,7 @@ export function emitPortableFamily(
 		positions: 0,
 		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
 		moduleGraph: inputs.moduleGraph !== undefined,
+		...(preciseRoots ? { preciseRoots: true } : {}),
 		siteCount: 0,
 		keyCount: 0,
 	});
@@ -207,6 +223,7 @@ export function emitPortableFamily(
 			out.string(property.name);
 		}
 	}
+	if (preciseRoots) writePortableRoots(out, ir);
 	const record = out.finish();
 	new DataView(record.buffer).setUint32(0, record.length, true);
 	lap("encode");
@@ -220,6 +237,44 @@ export function emitPortableFamily(
 			.filter((reference) => reference !== symbol)
 			.sort(),
 	};
+}
+
+function writePortableRoots(out: Writer, ir: FamilyIr): void {
+	const located = Uint8Array.from(ir.op.subarray(0, ir.length), (op) =>
+		definesValue(op) ? RegClass.general : RegClass.none,
+	);
+	const reads = Array.from({ length: ir.length }, (_, index) => 2 * index);
+	const live = liveness(ir, indexFamily(ir), located, undefined);
+	const rows = exactRootCandidates(ir, located, liveRootCandidates(live, reads));
+	const regions = new Map<number, number>();
+	let elements = ir.length + PortableRoot.elements;
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index];
+		if (op !== Op.Destructure && op !== Op.Resume) continue;
+		regions.set(index, elements);
+		const count = op === Op.Resume ? ir.a[index]! : ir.c[index]!;
+		elements += 8 * count;
+	}
+	const aux = frameInputRoots(ir, new Set(reads), {
+		args: ir.length + PortableRoot.arguments,
+		env: ir.length + PortableRoot.captures,
+		thisValue: ir.length + PortableRoot.thisValue,
+		newTarget: ir.length + PortableRoot.newTarget,
+		callee: ir.length + PortableRoot.callee,
+		entryState: ir.length + PortableRoot.entryState,
+		region: (producer) => regions.get(producer)!,
+	});
+	for (const read of reads) {
+		const roots = [...rows.get(read)!, ...aux.get(read)!].map((id) =>
+			id < ir.length + PortableRoot.elements
+				? id
+				: ir.length +
+					PortableRoot.elements +
+					(id - ir.length - PortableRoot.elements) / 8,
+		);
+		out.u32(roots.length);
+		for (const root of roots) out.u32(root);
+	}
 }
 
 /**

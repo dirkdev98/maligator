@@ -1615,8 +1615,10 @@ void mal_gc_init(MalVm *vm) {
             g->assist = (u32) v;
         }
     }
+    vm->gc_stress_enabled = false;
     const char *stress = getenv("MAL_GC_STRESS");
     if (stress != nullptr && stress[0] != '\0' && stress[0] != '0') {
+        vm->gc_stress_enabled = true;
         g->stress_interval = atoi(stress);
         if (g->stress_interval < 1) {
             g->stress_interval = 1;
@@ -2813,6 +2815,7 @@ static void mal_gc_scan_fiber_exec(
             }
         }
         mal_gc_trace_env(frame->env);
+        if (frame->argument_count != 0) mal_gc_mark_values(frame->arguments, frame->argument_count);
     }
     for (MalRootSpan *span = root_span_head; span != nullptr; span = span->prev) {
         i32 count = span->count;

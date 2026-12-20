@@ -8,10 +8,11 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 45;
+export const PACK_ABI_VERSION = 46;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
+	directCallPoll: "_mal_poc_direct_call_poll",
 	binary: "_mal_poc_binary",
 	negate: "_mal_poc_negate",
 	unary: "_mal_poc_unary",
@@ -106,6 +107,7 @@ export const Value = {
 	hole: 0xfff9_0000_0000_000an,
 	/** The least heap reference; every heap reference compares at or above it, unsigned. */
 	heapLow: 0xfffa_0000_0000_0000n,
+	objectClass: 0xfffd,
 	/** The marker of an uninitialized binding and of a finished iterator step; no JavaScript value. */
 	empty: 0xfff9_0000_0000_0009n,
 	/** The bits of a heap reference that hold the cell address. */
@@ -148,6 +150,23 @@ export const VM_ENTRY_STACK_LIMIT_OFFSET = 32;
  * there, so isolates that run one image never see each other's atoms and shapes.
  */
 export const VM_COMPILED_STATE_OFFSET = 80;
+export const VM_ROOT_FRAME_HEAD_OFFSET = 64;
+
+/** A stack-owned MalRootFrame and its embedded MalFrameDescriptor. */
+export const RootFrame = {
+	prev: 0,
+	descriptor: 8,
+	slots: 16,
+	inactive: 24,
+	inactiveTail: 32,
+	inactiveCount: 40,
+	env: 48,
+	args: 56,
+	argc: 64,
+	descriptorOffset: 72,
+	slotCount: 76,
+	values: 80,
+} as const;
 
 /**
  * `offsetof(MalVm, semantic_epochs.primordial_bindings)`, a u64 that holds
@@ -314,7 +333,8 @@ export const DefinitionFlag = {
 	 */
 	moduleGraph: 128,
 	/** Higher bits carry the number of binding cells owned by a module body. */
-	moduleCellShift: 8,
+	preciseRoots: 256,
+	moduleCellShift: 9,
 } as const;
 
 /**
@@ -398,6 +418,7 @@ export const FRAMES_SYMBOL = "_mal_poc_frames";
  * while they run and a call needs no position.
  */
 export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
+	HELPERS.directCallPoll,
 	HELPERS.toBoolean,
 	HELPERS.captureStore,
 	HELPERS.exceptionPending,

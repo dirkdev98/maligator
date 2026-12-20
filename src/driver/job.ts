@@ -209,7 +209,13 @@ export class JobHandler {
 		if (this.#refuse === output.kind)
 			throw new Error(`test fault: the ${output.kind} encoder was entered for ${name}`);
 		if (output.kind === "portable") {
-			const family = emitPortableFamily(module, name, inputs);
+			const family = emitPortableFamily(
+				module,
+				name,
+				inputs,
+				undefined,
+				output.preciseRoots,
+			);
 			stats.portableEmissions++;
 			return {
 				output: {

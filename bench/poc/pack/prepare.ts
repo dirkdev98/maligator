@@ -521,6 +521,10 @@ function stagePack(store: string, identity: string): string {
 		path.join(staging, "include", "mal_poc.h"),
 		readFileSync(path.join(sourceDirectory, "mal_poc.h")),
 	);
+	writeFileSync(
+		path.join(staging, "include", "gc_root_frame.h"),
+		readFileSync(path.join(runtimeDirectory, "src/gc_root_frame.h")),
+	);
 	return staging;
 }
 

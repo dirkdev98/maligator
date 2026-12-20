@@ -1398,6 +1398,7 @@ typedef struct MalRuntimeImage {
     /** Compiled functions keep live values in C locals, so collections scan native
      * stacks. Precise images (Wasm, bytecode wires) publish shadow-frame roots. */
     bool conservative_stack_roots;
+    bool compiled_entry_polls;
     /** Fixed native rows are widened once when the VM adopts the image. */
     bool native_function_rows;
     /** The entry evaluates inside the ES module loader's microtask checkpoint. */
@@ -2141,12 +2142,9 @@ typedef struct MalVm {
      */
     uptr stack_limit;
     /**
-     * The limit compiled entries compare against. It holds stack_limit except while
-     * a conservative image's poll is pending: its calls skip return polls, so a
-     * request raises this word through the isolate's entry_stack_limit pointer and
-     * the next entry services the safepoint. A precise image's word is not reachable
-     * from requests, since its roots are only published at polls. See
-     * mal_vm_sync_entry_stack_limit.
+     * An entry-polling image compares against this word. A poll request raises it
+     * through the isolate's entry_stack_limit pointer, and the next function entry
+     * or loop header publishes its roots and services the request.
      */
 #if defined(__wasi__)
     uptr entry_stack_limit;
@@ -2772,6 +2770,7 @@ typedef struct MalVm {
     MalAsyncExecution async_execution;
     MalValue async_resource_key;
     void (*async_hook_emit)(MalVm *, MalAsyncHookEvent, MalValue *, i32);
+    bool gc_stress_enabled;
 } MalVm;
 
 static inline MalString *mal_vm_cached_code_unit(MalVm *vm, c16 unit) {
@@ -3074,7 +3073,7 @@ static inline uptr mal_vm_entry_stack_limit(const MalVm *vm) {
 #endif
 }
 
-/** Load the running stack's limit; a conservative image's word also takes poll requests. */
+/** Load the running stack's limit, which compiled entries also use for poll requests. */
 void mal_vm_sync_entry_stack_limit(MalVm *vm);
 /** Withdraw the VM's limit word from poll requests before its memory goes away. */
 void mal_vm_detach_entry_stack_limit(MalVm *vm);

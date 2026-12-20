@@ -18,6 +18,7 @@ import { NODE_HOST_MODULES } from "../../../src/compiler/node-host.ts";
 import {
 	portableImageHeader,
 	PORTABLE_IMAGE_VERSION,
+	PortableRoot,
 } from "../../../src/compiler/portable.ts";
 import { INSTALLERS } from "../../../src/driver/image/installers.ts";
 import { readPack } from "../../../src/driver/pack.ts";
@@ -199,6 +200,11 @@ function operationsHeader(
 		lines.push(
 			`#define MAL_OP_${name.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()} ${code}`,
 		);
+	for (const [name, code] of Object.entries(PortableRoot))
+		lines.push(
+			`#define MAL_ROOT_${name.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()} ${code}`,
+		);
+	lines.push(`#define MAL_RUNNER_OBJECT_CLASS (((MalValue) ${Value.objectClass}) << 48)`);
 	// Only names from the compiler's installer registry become C identifiers.
 	const names = INSTALLERS.filter(({ name }) => providedInstallers.includes(name)).map(
 		({ name }) => name,

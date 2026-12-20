@@ -15,6 +15,7 @@ import type {
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { readMachO } from "../../src/compiler/macho.ts";
+import { exactRootCandidates } from "../../src/compiler/root-map.ts";
 import { verifyObject, verifySsa } from "../../src/compiler/verify.ts";
 import { analyzeProgram } from "./program.ts";
 
@@ -94,6 +95,20 @@ describe("optimization", () => {
 });
 
 describe("verification", () => {
+	test("a safepoint rejects a root row missing a live value", () => {
+		const ir = compile({
+			"main.js": `function preserve(fruit, inspect) { inspect(); return fruit; }
+console.log(preserve({ name: "plum" }, () => {}))`,
+		})
+			.modules.get("main.js")!
+			.family("preserve");
+		const reach = ir.op.indexOf(Op.CallValue);
+		const tagged = Uint8Array.from(ir.op, (op) => Number(op === Op.Param));
+		expect(() =>
+			exactRootCandidates(ir, tagged, new Map([[2 * reach, [ir.a[reach]!]]])),
+		).toThrow(/root map.*without allocated homes/);
+	});
+
 	test("an operand that its definition does not dominate is rejected", () => {
 		const ir = compile({
 			"main.js": "function f(n) { return n + 1 }\nconsole.log(f(2))\n",

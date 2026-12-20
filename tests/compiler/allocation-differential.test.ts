@@ -88,10 +88,12 @@ function buildAll(
 	source: string | Record<string, string>,
 	entry?: string,
 	mutablePack?: string,
+	preciseRoots = false,
 ) {
 	const space = workspace(source, entry);
-	const native = ["--pack", mutablePack ?? pack];
-	const portable = ["--product", "portable"];
+	const roots = preciseRoots ? ["--precise-roots"] : [];
+	const native = ["--pack", mutablePack ?? pack, ...roots];
+	const portable = ["--product", "portable", ...roots];
 	if (mutablePack !== undefined) portable.push("--primordials", "mutable");
 	return {
 		space,
@@ -110,8 +112,14 @@ function agreeWithNode(
 	env?: NodeJS.ProcessEnv,
 	inputs: ReadonlyArray<ReadonlyArray<string>> = INPUTS,
 	entry?: string,
+	preciseRoots = false,
 ) {
-	const { space, allocated, spillOnly, image } = buildAll(source, entry);
+	const { space, allocated, spillOnly, image } = buildAll(
+		source,
+		entry,
+		undefined,
+		preciseRoots,
+	);
 	const runner = runnerForImage(runners, readFileSync(image));
 	for (const args of inputs) {
 		const node = run(process.execPath, [space.entry, ...args]);
@@ -1899,6 +1907,35 @@ try { console.log([...explosive]) } catch (error) { console.log(error.name, erro
 		// Stress leaves a requested collection pending, so every loop header polls the
 		// runtime and every 64th poll collects.
 		agreeWithNode(POLLED_LOOP, { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" });
+	});
+
+	test("precise roots preserve loop and exception locals through collecting calls", () => {
+		agreeWithNode(
+			`
+function grow(seed) {
+	let value = { weight: seed }
+	let total = 0.5
+	for (let step = 0; step < 70; step++) {
+		const previous = value
+		const use = () => previous.weight
+		try {
+			const scratch = { step, use }
+			if (step % 3 === 0) throw { delta: scratch.use() }
+			value = { weight: previous.weight + scratch.step }
+		} catch (error) {
+			total += error.delta / 2
+			value = { weight: use() + 1 }
+		}
+	}
+	return [value.weight, total]
+}
+console.log(grow(Number(process.argv[2])).join(","))
+`,
+			{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+			[["7"], ["-3"]],
+			undefined,
+			true,
+		);
 	});
 
 	test("termination stops a loop that calls nothing and runs none of its finally blocks", () => {

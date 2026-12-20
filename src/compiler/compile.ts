@@ -65,6 +65,7 @@ export interface Arm64Target {
 	readonly sdk: string;
 	/** How code places values between operations; `linear-scan` unless set. */
 	readonly allocation?: AllocationMode;
+	readonly preciseRoots?: true;
 }
 
 /** Baseline AAPCS64 ELF objects for the Linux arm64 runtime pack. */
@@ -72,6 +73,7 @@ export interface Arm64ElfTarget {
 	readonly arch: "arm64";
 	readonly format: "elf";
 	readonly allocation?: AllocationMode;
+	readonly preciseRoots?: true;
 }
 
 /** System V ELF objects for x86-64, with the CPU features beyond the baseline they may use. */
@@ -598,6 +600,7 @@ export function emitFamily(
 			{
 				...(target.allocation ? { allocation: target.allocation } : {}),
 				baseline: target.format === "elf" || target.baseline === true,
+				...(target.preciseRoots ? { preciseRoots: true } : {}),
 			},
 		);
 	} catch (error) {
@@ -619,6 +622,7 @@ export function emitFamily(
 		positions: machine.codeSize,
 		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
 		moduleGraph: inputs.moduleGraph !== undefined,
+		...(target.preciseRoots ? { preciseRoots: true } : {}),
 		siteCount: machine.siteCount,
 		keyCount: machine.keyCount,
 	});
@@ -708,6 +712,7 @@ export interface RowSource {
 	readonly moduleCells?: number;
 	/** The family is a launcher that evaluates the program through its module graph. */
 	readonly moduleGraph?: boolean;
+	readonly preciseRoots?: true;
 	readonly siteCount: number;
 	readonly keyCount: number;
 }
@@ -741,6 +746,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.async ? DefinitionFlag.async : 0) |
 			(ir.generator ? DefinitionFlag.generator : 0) |
 			(source.moduleGraph ? DefinitionFlag.moduleGraph : 0) |
+			(source.preciseRoots ? DefinitionFlag.preciseRoots : 0) |
 			((source.moduleCells ?? 0) << DefinitionFlag.moduleCellShift),
 		true,
 	);

@@ -60,6 +60,7 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --trace-transport        measure exact message sizes; costs CPU, so not for timed runs
 
   testing only:
+  --precise-roots          publish exact roots at collection points
   --allocation <mode>      linear-scan (default) gives values registers; spill-only keeps
                            every value in its frame slot, the reference allocated code is
                            compared with; native only
@@ -119,6 +120,7 @@ async function main(): Promise<number> {
 			"trace-brief": { type: "boolean", default: false },
 			"trace-transport": { type: "boolean", default: false },
 			allocation: { type: "string" },
+			"precise-roots": { type: "boolean", default: false },
 			link: { type: "string" },
 			perturb: { type: "string" },
 			fault: { type: "string" },
@@ -227,6 +229,7 @@ async function main(): Promise<number> {
 		...(fault === undefined ? {} : { fault }),
 		...(placement === "production" ? {} : { placement }),
 		...(allocation === undefined ? {} : { allocation }),
+		...(values["precise-roots"] ? { preciseRoots: true } : {}),
 		...(link === undefined ? {} : { link }),
 	};
 

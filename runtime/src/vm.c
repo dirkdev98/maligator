@@ -4937,13 +4937,14 @@ __attribute__((cold, noinline)) void mal_vm_throw_stack_overflow(MalVm *vm) {
 
 void mal_vm_sync_entry_stack_limit(MalVm *vm) {
 #if !defined(__wasi__)
-    bool conservative = vm->runtime_image != nullptr && vm->runtime_image->conservative_stack_roots;
+    bool poll_entries = vm->runtime_image != nullptr &&
+        (vm->runtime_image->compiled_entry_polls || vm->runtime_image->conservative_stack_roots);
     atomic_store_explicit(
-        &vm->isolate->entry_stack_limit, conservative ? &vm->entry_stack_limit : nullptr,
+        &vm->isolate->entry_stack_limit, poll_entries ? &vm->entry_stack_limit : nullptr,
         memory_order_release);
     atomic_store_explicit(&vm->entry_stack_limit, vm->stack_limit, memory_order_relaxed);
     // Stored after the real limit, so a request between the two is not lost.
-    if (conservative && mal_vm_gc_poll_requested(vm)) {
+    if (poll_entries && mal_vm_gc_poll_requested(vm)) {
         atomic_store_explicit(&vm->entry_stack_limit, UINTPTR_MAX, memory_order_relaxed);
     }
 #else

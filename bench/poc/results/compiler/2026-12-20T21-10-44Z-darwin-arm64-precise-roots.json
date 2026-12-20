@@ -1,0 +1,1603 @@
+{
+  "base": "3a0355a67f2d9b6354beef4973d195ad5998e504",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "node": "v26.13.0",
+  "bun": "1.5.0",
+  "pairs": 12,
+  "indicative": true,
+  "workloads": {
+    "empty": {
+      "source": "",
+      "executable_bytes": {
+        "base": 1632472,
+        "precise": 1632544
+      },
+      "stdout": "",
+      "samples": [
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 6.160416,
+            "cpu_ms": 0.0,
+            "retired_instructions": 22604160
+          },
+          "precise": {
+            "wall_ms": 5.885792,
+            "cpu_ms": 0.0,
+            "retired_instructions": 22414650
+          },
+          "node": {
+            "wall_ms": 29.5295,
+            "cpu_ms": 20.0,
+            "retired_instructions": 305713557
+          },
+          "bun": {
+            "wall_ms": 31.041917,
+            "cpu_ms": 0.0,
+            "retired_instructions": 104828274
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 5.218083,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19973406
+          },
+          "node": {
+            "wall_ms": 28.231667,
+            "cpu_ms": 20.0,
+            "retired_instructions": 301489762
+          },
+          "bun": {
+            "wall_ms": 12.099208,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80545125
+          },
+          "base": {
+            "wall_ms": 4.769833,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19929236
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 29.73775,
+            "cpu_ms": 20.0,
+            "retired_instructions": 308225865
+          },
+          "bun": {
+            "wall_ms": 11.618917,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80375031
+          },
+          "base": {
+            "wall_ms": 4.803042,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19966097
+          },
+          "precise": {
+            "wall_ms": 4.619417,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19941650
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 10.984167,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80493761
+          },
+          "base": {
+            "wall_ms": 4.8605,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19974625
+          },
+          "precise": {
+            "wall_ms": 4.59675,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19946193
+          },
+          "node": {
+            "wall_ms": 27.721208,
+            "cpu_ms": 20.0,
+            "retired_instructions": 300258972
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 4.919583,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19902517
+          },
+          "precise": {
+            "wall_ms": 4.754417,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19952859
+          },
+          "node": {
+            "wall_ms": 27.571333,
+            "cpu_ms": 20.0,
+            "retired_instructions": 298484084
+          },
+          "bun": {
+            "wall_ms": 11.87975,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80995252
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 4.850125,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19952724
+          },
+          "node": {
+            "wall_ms": 29.353416,
+            "cpu_ms": 20.0,
+            "retired_instructions": 306762705
+          },
+          "bun": {
+            "wall_ms": 11.617125,
+            "cpu_ms": 0.0,
+            "retired_instructions": 81011941
+          },
+          "base": {
+            "wall_ms": 4.635083,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19931531
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 29.550042,
+            "cpu_ms": 20.0,
+            "retired_instructions": 306637033
+          },
+          "bun": {
+            "wall_ms": 11.529083,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80911830
+          },
+          "base": {
+            "wall_ms": 4.80175,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19903460
+          },
+          "precise": {
+            "wall_ms": 4.773416,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19941472
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 11.016916,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80881359
+          },
+          "base": {
+            "wall_ms": 4.749083,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19901136
+          },
+          "precise": {
+            "wall_ms": 4.545333,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19908752
+          },
+          "node": {
+            "wall_ms": 28.373542,
+            "cpu_ms": 20.0,
+            "retired_instructions": 303173719
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 5.11025,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19945834
+          },
+          "precise": {
+            "wall_ms": 4.707333,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19912826
+          },
+          "node": {
+            "wall_ms": 29.930542,
+            "cpu_ms": 20.0,
+            "retired_instructions": 307233864
+          },
+          "bun": {
+            "wall_ms": 11.238583,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80875663
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 4.823625,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19931783
+          },
+          "node": {
+            "wall_ms": 28.46525,
+            "cpu_ms": 20.0,
+            "retired_instructions": 302240367
+          },
+          "bun": {
+            "wall_ms": 11.593458,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80419628
+          },
+          "base": {
+            "wall_ms": 4.730167,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19880538
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 28.514833,
+            "cpu_ms": 20.0,
+            "retired_instructions": 301210766
+          },
+          "bun": {
+            "wall_ms": 11.508042,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80405065
+          },
+          "base": {
+            "wall_ms": 4.588167,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19926691
+          },
+          "precise": {
+            "wall_ms": 5.039084,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19970013
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 11.348083,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80707329
+          },
+          "base": {
+            "wall_ms": 4.771458,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19920704
+          },
+          "precise": {
+            "wall_ms": 4.642667,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19903639
+          },
+          "node": {
+            "wall_ms": 29.672417,
+            "cpu_ms": 20.0,
+            "retired_instructions": 305391095
+          }
+        }
+      ]
+    },
+    "hello": {
+      "source": "console.log(\"hello\")\n",
+      "executable_bytes": {
+        "base": 1739912,
+        "precise": 1740000
+      },
+      "stdout": "hello",
+      "samples": [
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 5.9405,
+            "cpu_ms": 0.0,
+            "retired_instructions": 22708975
+          },
+          "precise": {
+            "wall_ms": 5.703167,
+            "cpu_ms": 0.0,
+            "retired_instructions": 22521201
+          },
+          "node": {
+            "wall_ms": 33.252416,
+            "cpu_ms": 20.0,
+            "retired_instructions": 350100634
+          },
+          "bun": {
+            "wall_ms": 15.388667,
+            "cpu_ms": 0.0,
+            "retired_instructions": 85916052
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 5.193792,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20075819
+          },
+          "node": {
+            "wall_ms": 34.294667,
+            "cpu_ms": 20.0,
+            "retired_instructions": 353935930
+          },
+          "bun": {
+            "wall_ms": 11.628458,
+            "cpu_ms": 0.0,
+            "retired_instructions": 81212159
+          },
+          "base": {
+            "wall_ms": 5.1865,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20103756
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 33.862,
+            "cpu_ms": 20.0,
+            "retired_instructions": 352466165
+          },
+          "bun": {
+            "wall_ms": 11.958458,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80980427
+          },
+          "base": {
+            "wall_ms": 4.971708,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20019802
+          },
+          "precise": {
+            "wall_ms": 4.753833,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20049916
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 11.521833,
+            "cpu_ms": 0.0,
+            "retired_instructions": 81076256
+          },
+          "base": {
+            "wall_ms": 5.165708,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20029059
+          },
+          "precise": {
+            "wall_ms": 4.84075,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20040345
+          },
+          "node": {
+            "wall_ms": 35.087542,
+            "cpu_ms": 20.0,
+            "retired_instructions": 359550792
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 5.249,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20060706
+          },
+          "precise": {
+            "wall_ms": 4.774083,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20033226
+          },
+          "node": {
+            "wall_ms": 34.323833,
+            "cpu_ms": 20.0,
+            "retired_instructions": 354705102
+          },
+          "bun": {
+            "wall_ms": 12.315167,
+            "cpu_ms": 0.0,
+            "retired_instructions": 81370017
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 4.936375,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20100779
+          },
+          "node": {
+            "wall_ms": 32.764458,
+            "cpu_ms": 20.0,
+            "retired_instructions": 349641228
+          },
+          "bun": {
+            "wall_ms": 11.747125,
+            "cpu_ms": 0.0,
+            "retired_instructions": 81241641
+          },
+          "base": {
+            "wall_ms": 5.041042,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20066488
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 35.139917,
+            "cpu_ms": 20.0,
+            "retired_instructions": 358541754
+          },
+          "bun": {
+            "wall_ms": 12.025708,
+            "cpu_ms": 0.0,
+            "retired_instructions": 81142290
+          },
+          "base": {
+            "wall_ms": 5.010541,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20045039
+          },
+          "precise": {
+            "wall_ms": 4.751959,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20022942
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 11.298,
+            "cpu_ms": 0.0,
+            "retired_instructions": 81411946
+          },
+          "base": {
+            "wall_ms": 4.932791,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20071794
+          },
+          "precise": {
+            "wall_ms": 4.660625,
+            "cpu_ms": 0.0,
+            "retired_instructions": 19975978
+          },
+          "node": {
+            "wall_ms": 33.005625,
+            "cpu_ms": 20.0,
+            "retired_instructions": 349675694
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 5.374083,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20068881
+          },
+          "precise": {
+            "wall_ms": 5.106041,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20081846
+          },
+          "node": {
+            "wall_ms": 33.539459,
+            "cpu_ms": 20.0,
+            "retired_instructions": 350406352
+          },
+          "bun": {
+            "wall_ms": 11.876375,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80883653
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 4.865958,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20019996
+          },
+          "node": {
+            "wall_ms": 33.544167,
+            "cpu_ms": 20.0,
+            "retired_instructions": 349734766
+          },
+          "bun": {
+            "wall_ms": 13.388375,
+            "cpu_ms": 0.0,
+            "retired_instructions": 81053304
+          },
+          "base": {
+            "wall_ms": 7.260083,
+            "cpu_ms": 0.0,
+            "retired_instructions": 21539720
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 33.526708,
+            "cpu_ms": 20.0,
+            "retired_instructions": 347308282
+          },
+          "bun": {
+            "wall_ms": 11.723416,
+            "cpu_ms": 0.0,
+            "retired_instructions": 81012206
+          },
+          "base": {
+            "wall_ms": 5.309625,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20040958
+          },
+          "precise": {
+            "wall_ms": 4.846125,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20088686
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 11.602125,
+            "cpu_ms": 0.0,
+            "retired_instructions": 80878322
+          },
+          "base": {
+            "wall_ms": 4.901334,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20053996
+          },
+          "precise": {
+            "wall_ms": 4.547583,
+            "cpu_ms": 0.0,
+            "retired_instructions": 20023159
+          },
+          "node": {
+            "wall_ms": 33.92375,
+            "cpu_ms": 20.0,
+            "retired_instructions": 353637474
+          }
+        }
+      ]
+    },
+    "alloc": {
+      "source": "\nconst collect = globalThis.__mal_collect_garbage ?? (typeof Bun === \"undefined\" ? globalThis.gc : () => Bun.gc(true));\nfunction allocate() {\n  const ring = Array(192).fill(null);\n  let result = 0;\n  for (let i = 0; i < 180000; i++) {\n    const record = { x: i & 127, y: i % 23 };\n    ring[i % ring.length] = record;\n    result += ring[(i + 1) % ring.length]?.x ?? 0;\n    if (i % 30000 === 29999) collect();\n  }\n  return result + ring[41].y;\n}\nconsole.log(allocate());\n",
+      "executable_bytes": {
+        "base": 21030504,
+        "precise": 21047136
+      },
+      "stdout": "11416384",
+      "samples": [
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 16.9505,
+            "cpu_ms": 10.0,
+            "retired_instructions": 251210582
+          },
+          "precise": {
+            "wall_ms": 18.098292,
+            "cpu_ms": 10.0,
+            "retired_instructions": 255906143
+          },
+          "node": {
+            "wall_ms": 44.852542,
+            "cpu_ms": 40.0,
+            "retired_instructions": 565456412
+          },
+          "bun": {
+            "wall_ms": 66.475375,
+            "cpu_ms": 20.0,
+            "retired_instructions": 224879313
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 15.725,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249515618
+          },
+          "node": {
+            "wall_ms": 40.95525,
+            "cpu_ms": 40.0,
+            "retired_instructions": 566786907
+          },
+          "bun": {
+            "wall_ms": 17.518667,
+            "cpu_ms": 0.0,
+            "retired_instructions": 145622658
+          },
+          "base": {
+            "wall_ms": 14.694708,
+            "cpu_ms": 10.0,
+            "retired_instructions": 244761940
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 41.409958,
+            "cpu_ms": 40.0,
+            "retired_instructions": 565621153
+          },
+          "bun": {
+            "wall_ms": 16.711125,
+            "cpu_ms": 0.0,
+            "retired_instructions": 145999422
+          },
+          "base": {
+            "wall_ms": 15.241708,
+            "cpu_ms": 10.0,
+            "retired_instructions": 244733579
+          },
+          "precise": {
+            "wall_ms": 15.988,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249303843
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 16.875291,
+            "cpu_ms": 0.0,
+            "retired_instructions": 145963552
+          },
+          "base": {
+            "wall_ms": 15.229916,
+            "cpu_ms": 10.0,
+            "retired_instructions": 244523733
+          },
+          "precise": {
+            "wall_ms": 15.230916,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249415399
+          },
+          "node": {
+            "wall_ms": 41.094417,
+            "cpu_ms": 40.0,
+            "retired_instructions": 563401066
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 15.353375,
+            "cpu_ms": 10.0,
+            "retired_instructions": 244574465
+          },
+          "precise": {
+            "wall_ms": 14.898375,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249248884
+          },
+          "node": {
+            "wall_ms": 40.878459,
+            "cpu_ms": 40.0,
+            "retired_instructions": 564127536
+          },
+          "bun": {
+            "wall_ms": 16.541333,
+            "cpu_ms": 0.0,
+            "retired_instructions": 146136426
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 15.242167,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249181219
+          },
+          "node": {
+            "wall_ms": 41.739666,
+            "cpu_ms": 40.0,
+            "retired_instructions": 570946749
+          },
+          "bun": {
+            "wall_ms": 16.765416,
+            "cpu_ms": 0.0,
+            "retired_instructions": 147389778
+          },
+          "base": {
+            "wall_ms": 16.158542,
+            "cpu_ms": 10.0,
+            "retired_instructions": 245110445
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 41.364833,
+            "cpu_ms": 40.0,
+            "retired_instructions": 566923120
+          },
+          "bun": {
+            "wall_ms": 17.111834,
+            "cpu_ms": 0.0,
+            "retired_instructions": 146389333
+          },
+          "base": {
+            "wall_ms": 15.142417,
+            "cpu_ms": 10.0,
+            "retired_instructions": 244926943
+          },
+          "precise": {
+            "wall_ms": 15.188209,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249527394
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 16.612458,
+            "cpu_ms": 0.0,
+            "retired_instructions": 146279557
+          },
+          "base": {
+            "wall_ms": 15.246375,
+            "cpu_ms": 10.0,
+            "retired_instructions": 244817084
+          },
+          "precise": {
+            "wall_ms": 14.811542,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249425212
+          },
+          "node": {
+            "wall_ms": 43.494875,
+            "cpu_ms": 40.0,
+            "retired_instructions": 573830354
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 15.32675,
+            "cpu_ms": 10.0,
+            "retired_instructions": 244892203
+          },
+          "precise": {
+            "wall_ms": 14.942625,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249230064
+          },
+          "node": {
+            "wall_ms": 41.491,
+            "cpu_ms": 40.0,
+            "retired_instructions": 565663295
+          },
+          "bun": {
+            "wall_ms": 17.014459,
+            "cpu_ms": 0.0,
+            "retired_instructions": 147632807
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 15.748958,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249688020
+          },
+          "node": {
+            "wall_ms": 41.383,
+            "cpu_ms": 40.0,
+            "retired_instructions": 568377900
+          },
+          "bun": {
+            "wall_ms": 17.71425,
+            "cpu_ms": 0.0,
+            "retired_instructions": 146660465
+          },
+          "base": {
+            "wall_ms": 15.226792,
+            "cpu_ms": 10.0,
+            "retired_instructions": 244775108
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 41.318209,
+            "cpu_ms": 40.0,
+            "retired_instructions": 566332903
+          },
+          "bun": {
+            "wall_ms": 16.693625,
+            "cpu_ms": 0.0,
+            "retired_instructions": 146421747
+          },
+          "base": {
+            "wall_ms": 14.951792,
+            "cpu_ms": 10.0,
+            "retired_instructions": 244814026
+          },
+          "precise": {
+            "wall_ms": 15.27875,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249611955
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 16.401167,
+            "cpu_ms": 0.0,
+            "retired_instructions": 147046871
+          },
+          "base": {
+            "wall_ms": 15.256667,
+            "cpu_ms": 10.0,
+            "retired_instructions": 244923056
+          },
+          "precise": {
+            "wall_ms": 14.868,
+            "cpu_ms": 10.0,
+            "retired_instructions": 249327210
+          },
+          "node": {
+            "wall_ms": 41.351667,
+            "cpu_ms": 40.0,
+            "retired_instructions": 566738579
+          }
+        }
+      ],
+      "collections": {
+        "base": 6,
+        "precise": 6
+      }
+    },
+    "compile_400_functions": {
+      "source": "function item0(x) { const r = {x: x + 0, y: x ^ 0}; return r.x + r.y; }\nfunction item1(x) { const r = {x: x + 1, y: x ^ 1}; return r.x + r.y; }\nfunction item2(x) { const r = {x: x + 2, y: x ^ 2}; return r.x + r.y; }\nfunction item3(x) { const r = {x: x + 3, y: x ^ 3}; return r.x + r.y; }\nfunction item4(x) { const r = {x: x + 4, y: x ^ 4}; return r.x + r.y; }\nfunction item5(x) { const r = {x: x + 5, y: x ^ 5}; return r.x + r.y; }\nfunction item6(x) { const r = {x: x + 6, y: x ^ 6}; return r.x + r.y; }\nfunction item7(x) { const r = {x: x + 7, y: x ^ 7}; return r.x + r.y; }\nfunction item8(x) { const r = {x: x + 8, y: x ^ 8}; return r.x + r.y; }\nfunction item9(x) { const r = {x: x + 9, y: x ^ 9}; return r.x + r.y; }\nfunction item10(x) { const r = {x: x + 10, y: x ^ 10}; return r.x + r.y; }\nfunction item11(x) { const r = {x: x + 11, y: x ^ 11}; return r.x + r.y; }\nfunction item12(x) { const r = {x: x + 12, y: x ^ 12}; return r.x + r.y; }\nfunction item13(x) { const r = {x: x + 13, y: x ^ 13}; return r.x + r.y; }\nfunction item14(x) { const r = {x: x + 14, y: x ^ 14}; return r.x + r.y; }\nfunction item15(x) { const r = {x: x + 15, y: x ^ 15}; return r.x + r.y; }\nfunction item16(x) { const r = {x: x + 16, y: x ^ 16}; return r.x + r.y; }\nfunction item17(x) { const r = {x: x + 17, y: x ^ 17}; return r.x + r.y; }\nfunction item18(x) { const r = {x: x + 18, y: x ^ 18}; return r.x + r.y; }\nfunction item19(x) { const r = {x: x + 19, y: x ^ 19}; return r.x + r.y; }\nfunction item20(x) { const r = {x: x + 20, y: x ^ 20}; return r.x + r.y; }\nfunction item21(x) { const r = {x: x + 21, y: x ^ 21}; return r.x + r.y; }\nfunction item22(x) { const r = {x: x + 22, y: x ^ 22}; return r.x + r.y; }\nfunction item23(x) { const r = {x: x + 23, y: x ^ 23}; return r.x + r.y; }\nfunction item24(x) { const r = {x: x + 24, y: x ^ 24}; return r.x + r.y; }\nfunction item25(x) { const r = {x: x + 25, y: x ^ 25}; return r.x + r.y; }\nfunction item26(x) { const r = {x: x + 26, y: x ^ 26}; return r.x + r.y; }\nfunction item27(x) { const r = {x: x + 27, y: x ^ 27}; return r.x + r.y; }\nfunction item28(x) { const r = {x: x + 28, y: x ^ 28}; return r.x + r.y; }\nfunction item29(x) { const r = {x: x + 29, y: x ^ 29}; return r.x + r.y; }\nfunction item30(x) { const r = {x: x + 30, y: x ^ 30}; return r.x + r.y; }\nfunction item31(x) { const r = {x: x + 31, y: x ^ 31}; return r.x + r.y; }\nfunction item32(x) { const r = {x: x + 32, y: x ^ 32}; return r.x + r.y; }\nfunction item33(x) { const r = {x: x + 33, y: x ^ 33}; return r.x + r.y; }\nfunction item34(x) { const r = {x: x + 34, y: x ^ 34}; return r.x + r.y; }\nfunction item35(x) { const r = {x: x + 35, y: x ^ 35}; return r.x + r.y; }\nfunction item36(x) { const r = {x: x + 36, y: x ^ 36}; return r.x + r.y; }\nfunction item37(x) { const r = {x: x + 37, y: x ^ 37}; return r.x + r.y; }\nfunction item38(x) { const r = {x: x + 38, y: x ^ 38}; return r.x + r.y; }\nfunction item39(x) { const r = {x: x + 39, y: x ^ 39}; return r.x + r.y; }\nfunction item40(x) { const r = {x: x + 40, y: x ^ 40}; return r.x + r.y; }\nfunction item41(x) { const r = {x: x + 41, y: x ^ 41}; return r.x + r.y; }\nfunction item42(x) { const r = {x: x + 42, y: x ^ 42}; return r.x + r.y; }\nfunction item43(x) { const r = {x: x + 43, y: x ^ 43}; return r.x + r.y; }\nfunction item44(x) { const r = {x: x + 44, y: x ^ 44}; return r.x + r.y; }\nfunction item45(x) { const r = {x: x + 45, y: x ^ 45}; return r.x + r.y; }\nfunction item46(x) { const r = {x: x + 46, y: x ^ 46}; return r.x + r.y; }\nfunction item47(x) { const r = {x: x + 47, y: x ^ 47}; return r.x + r.y; }\nfunction item48(x) { const r = {x: x + 48, y: x ^ 48}; return r.x + r.y; }\nfunction item49(x) { const r = {x: x + 49, y: x ^ 49}; return r.x + r.y; }\nfunction item50(x) { const r = {x: x + 50, y: x ^ 50}; return r.x + r.y; }\nfunction item51(x) { const r = {x: x + 51, y: x ^ 51}; return r.x + r.y; }\nfunction item52(x) { const r = {x: x + 52, y: x ^ 52}; return r.x + r.y; }\nfunction item53(x) { const r = {x: x + 53, y: x ^ 53}; return r.x + r.y; }\nfunction item54(x) { const r = {x: x + 54, y: x ^ 54}; return r.x + r.y; }\nfunction item55(x) { const r = {x: x + 55, y: x ^ 55}; return r.x + r.y; }\nfunction item56(x) { const r = {x: x + 56, y: x ^ 56}; return r.x + r.y; }\nfunction item57(x) { const r = {x: x + 57, y: x ^ 57}; return r.x + r.y; }\nfunction item58(x) { const r = {x: x + 58, y: x ^ 58}; return r.x + r.y; }\nfunction item59(x) { const r = {x: x + 59, y: x ^ 59}; return r.x + r.y; }\nfunction item60(x) { const r = {x: x + 60, y: x ^ 60}; return r.x + r.y; }\nfunction item61(x) { const r = {x: x + 61, y: x ^ 61}; return r.x + r.y; }\nfunction item62(x) { const r = {x: x + 62, y: x ^ 62}; return r.x + r.y; }\nfunction item63(x) { const r = {x: x + 63, y: x ^ 63}; return r.x + r.y; }\nfunction item64(x) { const r = {x: x + 64, y: x ^ 64}; return r.x + r.y; }\nfunction item65(x) { const r = {x: x + 65, y: x ^ 65}; return r.x + r.y; }\nfunction item66(x) { const r = {x: x + 66, y: x ^ 66}; return r.x + r.y; }\nfunction item67(x) { const r = {x: x + 67, y: x ^ 67}; return r.x + r.y; }\nfunction item68(x) { const r = {x: x + 68, y: x ^ 68}; return r.x + r.y; }\nfunction item69(x) { const r = {x: x + 69, y: x ^ 69}; return r.x + r.y; }\nfunction item70(x) { const r = {x: x + 70, y: x ^ 70}; return r.x + r.y; }\nfunction item71(x) { const r = {x: x + 71, y: x ^ 71}; return r.x + r.y; }\nfunction item72(x) { const r = {x: x + 72, y: x ^ 72}; return r.x + r.y; }\nfunction item73(x) { const r = {x: x + 73, y: x ^ 73}; return r.x + r.y; }\nfunction item74(x) { const r = {x: x + 74, y: x ^ 74}; return r.x + r.y; }\nfunction item75(x) { const r = {x: x + 75, y: x ^ 75}; return r.x + r.y; }\nfunction item76(x) { const r = {x: x + 76, y: x ^ 76}; return r.x + r.y; }\nfunction item77(x) { const r = {x: x + 77, y: x ^ 77}; return r.x + r.y; }\nfunction item78(x) { const r = {x: x + 78, y: x ^ 78}; return r.x + r.y; }\nfunction item79(x) { const r = {x: x + 79, y: x ^ 79}; return r.x + r.y; }\nfunction item80(x) { const r = {x: x + 80, y: x ^ 80}; return r.x + r.y; }\nfunction item81(x) { const r = {x: x + 81, y: x ^ 81}; return r.x + r.y; }\nfunction item82(x) { const r = {x: x + 82, y: x ^ 82}; return r.x + r.y; }\nfunction item83(x) { const r = {x: x + 83, y: x ^ 83}; return r.x + r.y; }\nfunction item84(x) { const r = {x: x + 84, y: x ^ 84}; return r.x + r.y; }\nfunction item85(x) { const r = {x: x + 85, y: x ^ 85}; return r.x + r.y; }\nfunction item86(x) { const r = {x: x + 86, y: x ^ 86}; return r.x + r.y; }\nfunction item87(x) { const r = {x: x + 87, y: x ^ 87}; return r.x + r.y; }\nfunction item88(x) { const r = {x: x + 88, y: x ^ 88}; return r.x + r.y; }\nfunction item89(x) { const r = {x: x + 89, y: x ^ 89}; return r.x + r.y; }\nfunction item90(x) { const r = {x: x + 90, y: x ^ 90}; return r.x + r.y; }\nfunction item91(x) { const r = {x: x + 91, y: x ^ 91}; return r.x + r.y; }\nfunction item92(x) { const r = {x: x + 92, y: x ^ 92}; return r.x + r.y; }\nfunction item93(x) { const r = {x: x + 93, y: x ^ 93}; return r.x + r.y; }\nfunction item94(x) { const r = {x: x + 94, y: x ^ 94}; return r.x + r.y; }\nfunction item95(x) { const r = {x: x + 95, y: x ^ 95}; return r.x + r.y; }\nfunction item96(x) { const r = {x: x + 96, y: x ^ 96}; return r.x + r.y; }\nfunction item97(x) { const r = {x: x + 97, y: x ^ 97}; return r.x + r.y; }\nfunction item98(x) { const r = {x: x + 98, y: x ^ 98}; return r.x + r.y; }\nfunction item99(x) { const r = {x: x + 99, y: x ^ 99}; return r.x + r.y; }\nfunction item100(x) { const r = {x: x + 100, y: x ^ 100}; return r.x + r.y; }\nfunction item101(x) { const r = {x: x + 101, y: x ^ 101}; return r.x + r.y; }\nfunction item102(x) { const r = {x: x + 102, y: x ^ 102}; return r.x + r.y; }\nfunction item103(x) { const r = {x: x + 103, y: x ^ 103}; return r.x + r.y; }\nfunction item104(x) { const r = {x: x + 104, y: x ^ 104}; return r.x + r.y; }\nfunction item105(x) { const r = {x: x + 105, y: x ^ 105}; return r.x + r.y; }\nfunction item106(x) { const r = {x: x + 106, y: x ^ 106}; return r.x + r.y; }\nfunction item107(x) { const r = {x: x + 107, y: x ^ 107}; return r.x + r.y; }\nfunction item108(x) { const r = {x: x + 108, y: x ^ 108}; return r.x + r.y; }\nfunction item109(x) { const r = {x: x + 109, y: x ^ 109}; return r.x + r.y; }\nfunction item110(x) { const r = {x: x + 110, y: x ^ 110}; return r.x + r.y; }\nfunction item111(x) { const r = {x: x + 111, y: x ^ 111}; return r.x + r.y; }\nfunction item112(x) { const r = {x: x + 112, y: x ^ 112}; return r.x + r.y; }\nfunction item113(x) { const r = {x: x + 113, y: x ^ 113}; return r.x + r.y; }\nfunction item114(x) { const r = {x: x + 114, y: x ^ 114}; return r.x + r.y; }\nfunction item115(x) { const r = {x: x + 115, y: x ^ 115}; return r.x + r.y; }\nfunction item116(x) { const r = {x: x + 116, y: x ^ 116}; return r.x + r.y; }\nfunction item117(x) { const r = {x: x + 117, y: x ^ 117}; return r.x + r.y; }\nfunction item118(x) { const r = {x: x + 118, y: x ^ 118}; return r.x + r.y; }\nfunction item119(x) { const r = {x: x + 119, y: x ^ 119}; return r.x + r.y; }\nfunction item120(x) { const r = {x: x + 120, y: x ^ 120}; return r.x + r.y; }\nfunction item121(x) { const r = {x: x + 121, y: x ^ 121}; return r.x + r.y; }\nfunction item122(x) { const r = {x: x + 122, y: x ^ 122}; return r.x + r.y; }\nfunction item123(x) { const r = {x: x + 123, y: x ^ 123}; return r.x + r.y; }\nfunction item124(x) { const r = {x: x + 124, y: x ^ 124}; return r.x + r.y; }\nfunction item125(x) { const r = {x: x + 125, y: x ^ 125}; return r.x + r.y; }\nfunction item126(x) { const r = {x: x + 126, y: x ^ 126}; return r.x + r.y; }\nfunction item127(x) { const r = {x: x + 127, y: x ^ 127}; return r.x + r.y; }\nfunction item128(x) { const r = {x: x + 128, y: x ^ 128}; return r.x + r.y; }\nfunction item129(x) { const r = {x: x + 129, y: x ^ 129}; return r.x + r.y; }\nfunction item130(x) { const r = {x: x + 130, y: x ^ 130}; return r.x + r.y; }\nfunction item131(x) { const r = {x: x + 131, y: x ^ 131}; return r.x + r.y; }\nfunction item132(x) { const r = {x: x + 132, y: x ^ 132}; return r.x + r.y; }\nfunction item133(x) { const r = {x: x + 133, y: x ^ 133}; return r.x + r.y; }\nfunction item134(x) { const r = {x: x + 134, y: x ^ 134}; return r.x + r.y; }\nfunction item135(x) { const r = {x: x + 135, y: x ^ 135}; return r.x + r.y; }\nfunction item136(x) { const r = {x: x + 136, y: x ^ 136}; return r.x + r.y; }\nfunction item137(x) { const r = {x: x + 137, y: x ^ 137}; return r.x + r.y; }\nfunction item138(x) { const r = {x: x + 138, y: x ^ 138}; return r.x + r.y; }\nfunction item139(x) { const r = {x: x + 139, y: x ^ 139}; return r.x + r.y; }\nfunction item140(x) { const r = {x: x + 140, y: x ^ 140}; return r.x + r.y; }\nfunction item141(x) { const r = {x: x + 141, y: x ^ 141}; return r.x + r.y; }\nfunction item142(x) { const r = {x: x + 142, y: x ^ 142}; return r.x + r.y; }\nfunction item143(x) { const r = {x: x + 143, y: x ^ 143}; return r.x + r.y; }\nfunction item144(x) { const r = {x: x + 144, y: x ^ 144}; return r.x + r.y; }\nfunction item145(x) { const r = {x: x + 145, y: x ^ 145}; return r.x + r.y; }\nfunction item146(x) { const r = {x: x + 146, y: x ^ 146}; return r.x + r.y; }\nfunction item147(x) { const r = {x: x + 147, y: x ^ 147}; return r.x + r.y; }\nfunction item148(x) { const r = {x: x + 148, y: x ^ 148}; return r.x + r.y; }\nfunction item149(x) { const r = {x: x + 149, y: x ^ 149}; return r.x + r.y; }\nfunction item150(x) { const r = {x: x + 150, y: x ^ 150}; return r.x + r.y; }\nfunction item151(x) { const r = {x: x + 151, y: x ^ 151}; return r.x + r.y; }\nfunction item152(x) { const r = {x: x + 152, y: x ^ 152}; return r.x + r.y; }\nfunction item153(x) { const r = {x: x + 153, y: x ^ 153}; return r.x + r.y; }\nfunction item154(x) { const r = {x: x + 154, y: x ^ 154}; return r.x + r.y; }\nfunction item155(x) { const r = {x: x + 155, y: x ^ 155}; return r.x + r.y; }\nfunction item156(x) { const r = {x: x + 156, y: x ^ 156}; return r.x + r.y; }\nfunction item157(x) { const r = {x: x + 157, y: x ^ 157}; return r.x + r.y; }\nfunction item158(x) { const r = {x: x + 158, y: x ^ 158}; return r.x + r.y; }\nfunction item159(x) { const r = {x: x + 159, y: x ^ 159}; return r.x + r.y; }\nfunction item160(x) { const r = {x: x + 160, y: x ^ 160}; return r.x + r.y; }\nfunction item161(x) { const r = {x: x + 161, y: x ^ 161}; return r.x + r.y; }\nfunction item162(x) { const r = {x: x + 162, y: x ^ 162}; return r.x + r.y; }\nfunction item163(x) { const r = {x: x + 163, y: x ^ 163}; return r.x + r.y; }\nfunction item164(x) { const r = {x: x + 164, y: x ^ 164}; return r.x + r.y; }\nfunction item165(x) { const r = {x: x + 165, y: x ^ 165}; return r.x + r.y; }\nfunction item166(x) { const r = {x: x + 166, y: x ^ 166}; return r.x + r.y; }\nfunction item167(x) { const r = {x: x + 167, y: x ^ 167}; return r.x + r.y; }\nfunction item168(x) { const r = {x: x + 168, y: x ^ 168}; return r.x + r.y; }\nfunction item169(x) { const r = {x: x + 169, y: x ^ 169}; return r.x + r.y; }\nfunction item170(x) { const r = {x: x + 170, y: x ^ 170}; return r.x + r.y; }\nfunction item171(x) { const r = {x: x + 171, y: x ^ 171}; return r.x + r.y; }\nfunction item172(x) { const r = {x: x + 172, y: x ^ 172}; return r.x + r.y; }\nfunction item173(x) { const r = {x: x + 173, y: x ^ 173}; return r.x + r.y; }\nfunction item174(x) { const r = {x: x + 174, y: x ^ 174}; return r.x + r.y; }\nfunction item175(x) { const r = {x: x + 175, y: x ^ 175}; return r.x + r.y; }\nfunction item176(x) { const r = {x: x + 176, y: x ^ 176}; return r.x + r.y; }\nfunction item177(x) { const r = {x: x + 177, y: x ^ 177}; return r.x + r.y; }\nfunction item178(x) { const r = {x: x + 178, y: x ^ 178}; return r.x + r.y; }\nfunction item179(x) { const r = {x: x + 179, y: x ^ 179}; return r.x + r.y; }\nfunction item180(x) { const r = {x: x + 180, y: x ^ 180}; return r.x + r.y; }\nfunction item181(x) { const r = {x: x + 181, y: x ^ 181}; return r.x + r.y; }\nfunction item182(x) { const r = {x: x + 182, y: x ^ 182}; return r.x + r.y; }\nfunction item183(x) { const r = {x: x + 183, y: x ^ 183}; return r.x + r.y; }\nfunction item184(x) { const r = {x: x + 184, y: x ^ 184}; return r.x + r.y; }\nfunction item185(x) { const r = {x: x + 185, y: x ^ 185}; return r.x + r.y; }\nfunction item186(x) { const r = {x: x + 186, y: x ^ 186}; return r.x + r.y; }\nfunction item187(x) { const r = {x: x + 187, y: x ^ 187}; return r.x + r.y; }\nfunction item188(x) { const r = {x: x + 188, y: x ^ 188}; return r.x + r.y; }\nfunction item189(x) { const r = {x: x + 189, y: x ^ 189}; return r.x + r.y; }\nfunction item190(x) { const r = {x: x + 190, y: x ^ 190}; return r.x + r.y; }\nfunction item191(x) { const r = {x: x + 191, y: x ^ 191}; return r.x + r.y; }\nfunction item192(x) { const r = {x: x + 192, y: x ^ 192}; return r.x + r.y; }\nfunction item193(x) { const r = {x: x + 193, y: x ^ 193}; return r.x + r.y; }\nfunction item194(x) { const r = {x: x + 194, y: x ^ 194}; return r.x + r.y; }\nfunction item195(x) { const r = {x: x + 195, y: x ^ 195}; return r.x + r.y; }\nfunction item196(x) { const r = {x: x + 196, y: x ^ 196}; return r.x + r.y; }\nfunction item197(x) { const r = {x: x + 197, y: x ^ 197}; return r.x + r.y; }\nfunction item198(x) { const r = {x: x + 198, y: x ^ 198}; return r.x + r.y; }\nfunction item199(x) { const r = {x: x + 199, y: x ^ 199}; return r.x + r.y; }\nfunction item200(x) { const r = {x: x + 200, y: x ^ 200}; return r.x + r.y; }\nfunction item201(x) { const r = {x: x + 201, y: x ^ 201}; return r.x + r.y; }\nfunction item202(x) { const r = {x: x + 202, y: x ^ 202}; return r.x + r.y; }\nfunction item203(x) { const r = {x: x + 203, y: x ^ 203}; return r.x + r.y; }\nfunction item204(x) { const r = {x: x + 204, y: x ^ 204}; return r.x + r.y; }\nfunction item205(x) { const r = {x: x + 205, y: x ^ 205}; return r.x + r.y; }\nfunction item206(x) { const r = {x: x + 206, y: x ^ 206}; return r.x + r.y; }\nfunction item207(x) { const r = {x: x + 207, y: x ^ 207}; return r.x + r.y; }\nfunction item208(x) { const r = {x: x + 208, y: x ^ 208}; return r.x + r.y; }\nfunction item209(x) { const r = {x: x + 209, y: x ^ 209}; return r.x + r.y; }\nfunction item210(x) { const r = {x: x + 210, y: x ^ 210}; return r.x + r.y; }\nfunction item211(x) { const r = {x: x + 211, y: x ^ 211}; return r.x + r.y; }\nfunction item212(x) { const r = {x: x + 212, y: x ^ 212}; return r.x + r.y; }\nfunction item213(x) { const r = {x: x + 213, y: x ^ 213}; return r.x + r.y; }\nfunction item214(x) { const r = {x: x + 214, y: x ^ 214}; return r.x + r.y; }\nfunction item215(x) { const r = {x: x + 215, y: x ^ 215}; return r.x + r.y; }\nfunction item216(x) { const r = {x: x + 216, y: x ^ 216}; return r.x + r.y; }\nfunction item217(x) { const r = {x: x + 217, y: x ^ 217}; return r.x + r.y; }\nfunction item218(x) { const r = {x: x + 218, y: x ^ 218}; return r.x + r.y; }\nfunction item219(x) { const r = {x: x + 219, y: x ^ 219}; return r.x + r.y; }\nfunction item220(x) { const r = {x: x + 220, y: x ^ 220}; return r.x + r.y; }\nfunction item221(x) { const r = {x: x + 221, y: x ^ 221}; return r.x + r.y; }\nfunction item222(x) { const r = {x: x + 222, y: x ^ 222}; return r.x + r.y; }\nfunction item223(x) { const r = {x: x + 223, y: x ^ 223}; return r.x + r.y; }\nfunction item224(x) { const r = {x: x + 224, y: x ^ 224}; return r.x + r.y; }\nfunction item225(x) { const r = {x: x + 225, y: x ^ 225}; return r.x + r.y; }\nfunction item226(x) { const r = {x: x + 226, y: x ^ 226}; return r.x + r.y; }\nfunction item227(x) { const r = {x: x + 227, y: x ^ 227}; return r.x + r.y; }\nfunction item228(x) { const r = {x: x + 228, y: x ^ 228}; return r.x + r.y; }\nfunction item229(x) { const r = {x: x + 229, y: x ^ 229}; return r.x + r.y; }\nfunction item230(x) { const r = {x: x + 230, y: x ^ 230}; return r.x + r.y; }\nfunction item231(x) { const r = {x: x + 231, y: x ^ 231}; return r.x + r.y; }\nfunction item232(x) { const r = {x: x + 232, y: x ^ 232}; return r.x + r.y; }\nfunction item233(x) { const r = {x: x + 233, y: x ^ 233}; return r.x + r.y; }\nfunction item234(x) { const r = {x: x + 234, y: x ^ 234}; return r.x + r.y; }\nfunction item235(x) { const r = {x: x + 235, y: x ^ 235}; return r.x + r.y; }\nfunction item236(x) { const r = {x: x + 236, y: x ^ 236}; return r.x + r.y; }\nfunction item237(x) { const r = {x: x + 237, y: x ^ 237}; return r.x + r.y; }\nfunction item238(x) { const r = {x: x + 238, y: x ^ 238}; return r.x + r.y; }\nfunction item239(x) { const r = {x: x + 239, y: x ^ 239}; return r.x + r.y; }\nfunction item240(x) { const r = {x: x + 240, y: x ^ 240}; return r.x + r.y; }\nfunction item241(x) { const r = {x: x + 241, y: x ^ 241}; return r.x + r.y; }\nfunction item242(x) { const r = {x: x + 242, y: x ^ 242}; return r.x + r.y; }\nfunction item243(x) { const r = {x: x + 243, y: x ^ 243}; return r.x + r.y; }\nfunction item244(x) { const r = {x: x + 244, y: x ^ 244}; return r.x + r.y; }\nfunction item245(x) { const r = {x: x + 245, y: x ^ 245}; return r.x + r.y; }\nfunction item246(x) { const r = {x: x + 246, y: x ^ 246}; return r.x + r.y; }\nfunction item247(x) { const r = {x: x + 247, y: x ^ 247}; return r.x + r.y; }\nfunction item248(x) { const r = {x: x + 248, y: x ^ 248}; return r.x + r.y; }\nfunction item249(x) { const r = {x: x + 249, y: x ^ 249}; return r.x + r.y; }\nfunction item250(x) { const r = {x: x + 250, y: x ^ 250}; return r.x + r.y; }\nfunction item251(x) { const r = {x: x + 251, y: x ^ 251}; return r.x + r.y; }\nfunction item252(x) { const r = {x: x + 252, y: x ^ 252}; return r.x + r.y; }\nfunction item253(x) { const r = {x: x + 253, y: x ^ 253}; return r.x + r.y; }\nfunction item254(x) { const r = {x: x + 254, y: x ^ 254}; return r.x + r.y; }\nfunction item255(x) { const r = {x: x + 255, y: x ^ 255}; return r.x + r.y; }\nfunction item256(x) { const r = {x: x + 256, y: x ^ 256}; return r.x + r.y; }\nfunction item257(x) { const r = {x: x + 257, y: x ^ 257}; return r.x + r.y; }\nfunction item258(x) { const r = {x: x + 258, y: x ^ 258}; return r.x + r.y; }\nfunction item259(x) { const r = {x: x + 259, y: x ^ 259}; return r.x + r.y; }\nfunction item260(x) { const r = {x: x + 260, y: x ^ 260}; return r.x + r.y; }\nfunction item261(x) { const r = {x: x + 261, y: x ^ 261}; return r.x + r.y; }\nfunction item262(x) { const r = {x: x + 262, y: x ^ 262}; return r.x + r.y; }\nfunction item263(x) { const r = {x: x + 263, y: x ^ 263}; return r.x + r.y; }\nfunction item264(x) { const r = {x: x + 264, y: x ^ 264}; return r.x + r.y; }\nfunction item265(x) { const r = {x: x + 265, y: x ^ 265}; return r.x + r.y; }\nfunction item266(x) { const r = {x: x + 266, y: x ^ 266}; return r.x + r.y; }\nfunction item267(x) { const r = {x: x + 267, y: x ^ 267}; return r.x + r.y; }\nfunction item268(x) { const r = {x: x + 268, y: x ^ 268}; return r.x + r.y; }\nfunction item269(x) { const r = {x: x + 269, y: x ^ 269}; return r.x + r.y; }\nfunction item270(x) { const r = {x: x + 270, y: x ^ 270}; return r.x + r.y; }\nfunction item271(x) { const r = {x: x + 271, y: x ^ 271}; return r.x + r.y; }\nfunction item272(x) { const r = {x: x + 272, y: x ^ 272}; return r.x + r.y; }\nfunction item273(x) { const r = {x: x + 273, y: x ^ 273}; return r.x + r.y; }\nfunction item274(x) { const r = {x: x + 274, y: x ^ 274}; return r.x + r.y; }\nfunction item275(x) { const r = {x: x + 275, y: x ^ 275}; return r.x + r.y; }\nfunction item276(x) { const r = {x: x + 276, y: x ^ 276}; return r.x + r.y; }\nfunction item277(x) { const r = {x: x + 277, y: x ^ 277}; return r.x + r.y; }\nfunction item278(x) { const r = {x: x + 278, y: x ^ 278}; return r.x + r.y; }\nfunction item279(x) { const r = {x: x + 279, y: x ^ 279}; return r.x + r.y; }\nfunction item280(x) { const r = {x: x + 280, y: x ^ 280}; return r.x + r.y; }\nfunction item281(x) { const r = {x: x + 281, y: x ^ 281}; return r.x + r.y; }\nfunction item282(x) { const r = {x: x + 282, y: x ^ 282}; return r.x + r.y; }\nfunction item283(x) { const r = {x: x + 283, y: x ^ 283}; return r.x + r.y; }\nfunction item284(x) { const r = {x: x + 284, y: x ^ 284}; return r.x + r.y; }\nfunction item285(x) { const r = {x: x + 285, y: x ^ 285}; return r.x + r.y; }\nfunction item286(x) { const r = {x: x + 286, y: x ^ 286}; return r.x + r.y; }\nfunction item287(x) { const r = {x: x + 287, y: x ^ 287}; return r.x + r.y; }\nfunction item288(x) { const r = {x: x + 288, y: x ^ 288}; return r.x + r.y; }\nfunction item289(x) { const r = {x: x + 289, y: x ^ 289}; return r.x + r.y; }\nfunction item290(x) { const r = {x: x + 290, y: x ^ 290}; return r.x + r.y; }\nfunction item291(x) { const r = {x: x + 291, y: x ^ 291}; return r.x + r.y; }\nfunction item292(x) { const r = {x: x + 292, y: x ^ 292}; return r.x + r.y; }\nfunction item293(x) { const r = {x: x + 293, y: x ^ 293}; return r.x + r.y; }\nfunction item294(x) { const r = {x: x + 294, y: x ^ 294}; return r.x + r.y; }\nfunction item295(x) { const r = {x: x + 295, y: x ^ 295}; return r.x + r.y; }\nfunction item296(x) { const r = {x: x + 296, y: x ^ 296}; return r.x + r.y; }\nfunction item297(x) { const r = {x: x + 297, y: x ^ 297}; return r.x + r.y; }\nfunction item298(x) { const r = {x: x + 298, y: x ^ 298}; return r.x + r.y; }\nfunction item299(x) { const r = {x: x + 299, y: x ^ 299}; return r.x + r.y; }\nfunction item300(x) { const r = {x: x + 300, y: x ^ 300}; return r.x + r.y; }\nfunction item301(x) { const r = {x: x + 301, y: x ^ 301}; return r.x + r.y; }\nfunction item302(x) { const r = {x: x + 302, y: x ^ 302}; return r.x + r.y; }\nfunction item303(x) { const r = {x: x + 303, y: x ^ 303}; return r.x + r.y; }\nfunction item304(x) { const r = {x: x + 304, y: x ^ 304}; return r.x + r.y; }\nfunction item305(x) { const r = {x: x + 305, y: x ^ 305}; return r.x + r.y; }\nfunction item306(x) { const r = {x: x + 306, y: x ^ 306}; return r.x + r.y; }\nfunction item307(x) { const r = {x: x + 307, y: x ^ 307}; return r.x + r.y; }\nfunction item308(x) { const r = {x: x + 308, y: x ^ 308}; return r.x + r.y; }\nfunction item309(x) { const r = {x: x + 309, y: x ^ 309}; return r.x + r.y; }\nfunction item310(x) { const r = {x: x + 310, y: x ^ 310}; return r.x + r.y; }\nfunction item311(x) { const r = {x: x + 311, y: x ^ 311}; return r.x + r.y; }\nfunction item312(x) { const r = {x: x + 312, y: x ^ 312}; return r.x + r.y; }\nfunction item313(x) { const r = {x: x + 313, y: x ^ 313}; return r.x + r.y; }\nfunction item314(x) { const r = {x: x + 314, y: x ^ 314}; return r.x + r.y; }\nfunction item315(x) { const r = {x: x + 315, y: x ^ 315}; return r.x + r.y; }\nfunction item316(x) { const r = {x: x + 316, y: x ^ 316}; return r.x + r.y; }\nfunction item317(x) { const r = {x: x + 317, y: x ^ 317}; return r.x + r.y; }\nfunction item318(x) { const r = {x: x + 318, y: x ^ 318}; return r.x + r.y; }\nfunction item319(x) { const r = {x: x + 319, y: x ^ 319}; return r.x + r.y; }\nfunction item320(x) { const r = {x: x + 320, y: x ^ 320}; return r.x + r.y; }\nfunction item321(x) { const r = {x: x + 321, y: x ^ 321}; return r.x + r.y; }\nfunction item322(x) { const r = {x: x + 322, y: x ^ 322}; return r.x + r.y; }\nfunction item323(x) { const r = {x: x + 323, y: x ^ 323}; return r.x + r.y; }\nfunction item324(x) { const r = {x: x + 324, y: x ^ 324}; return r.x + r.y; }\nfunction item325(x) { const r = {x: x + 325, y: x ^ 325}; return r.x + r.y; }\nfunction item326(x) { const r = {x: x + 326, y: x ^ 326}; return r.x + r.y; }\nfunction item327(x) { const r = {x: x + 327, y: x ^ 327}; return r.x + r.y; }\nfunction item328(x) { const r = {x: x + 328, y: x ^ 328}; return r.x + r.y; }\nfunction item329(x) { const r = {x: x + 329, y: x ^ 329}; return r.x + r.y; }\nfunction item330(x) { const r = {x: x + 330, y: x ^ 330}; return r.x + r.y; }\nfunction item331(x) { const r = {x: x + 331, y: x ^ 331}; return r.x + r.y; }\nfunction item332(x) { const r = {x: x + 332, y: x ^ 332}; return r.x + r.y; }\nfunction item333(x) { const r = {x: x + 333, y: x ^ 333}; return r.x + r.y; }\nfunction item334(x) { const r = {x: x + 334, y: x ^ 334}; return r.x + r.y; }\nfunction item335(x) { const r = {x: x + 335, y: x ^ 335}; return r.x + r.y; }\nfunction item336(x) { const r = {x: x + 336, y: x ^ 336}; return r.x + r.y; }\nfunction item337(x) { const r = {x: x + 337, y: x ^ 337}; return r.x + r.y; }\nfunction item338(x) { const r = {x: x + 338, y: x ^ 338}; return r.x + r.y; }\nfunction item339(x) { const r = {x: x + 339, y: x ^ 339}; return r.x + r.y; }\nfunction item340(x) { const r = {x: x + 340, y: x ^ 340}; return r.x + r.y; }\nfunction item341(x) { const r = {x: x + 341, y: x ^ 341}; return r.x + r.y; }\nfunction item342(x) { const r = {x: x + 342, y: x ^ 342}; return r.x + r.y; }\nfunction item343(x) { const r = {x: x + 343, y: x ^ 343}; return r.x + r.y; }\nfunction item344(x) { const r = {x: x + 344, y: x ^ 344}; return r.x + r.y; }\nfunction item345(x) { const r = {x: x + 345, y: x ^ 345}; return r.x + r.y; }\nfunction item346(x) { const r = {x: x + 346, y: x ^ 346}; return r.x + r.y; }\nfunction item347(x) { const r = {x: x + 347, y: x ^ 347}; return r.x + r.y; }\nfunction item348(x) { const r = {x: x + 348, y: x ^ 348}; return r.x + r.y; }\nfunction item349(x) { const r = {x: x + 349, y: x ^ 349}; return r.x + r.y; }\nfunction item350(x) { const r = {x: x + 350, y: x ^ 350}; return r.x + r.y; }\nfunction item351(x) { const r = {x: x + 351, y: x ^ 351}; return r.x + r.y; }\nfunction item352(x) { const r = {x: x + 352, y: x ^ 352}; return r.x + r.y; }\nfunction item353(x) { const r = {x: x + 353, y: x ^ 353}; return r.x + r.y; }\nfunction item354(x) { const r = {x: x + 354, y: x ^ 354}; return r.x + r.y; }\nfunction item355(x) { const r = {x: x + 355, y: x ^ 355}; return r.x + r.y; }\nfunction item356(x) { const r = {x: x + 356, y: x ^ 356}; return r.x + r.y; }\nfunction item357(x) { const r = {x: x + 357, y: x ^ 357}; return r.x + r.y; }\nfunction item358(x) { const r = {x: x + 358, y: x ^ 358}; return r.x + r.y; }\nfunction item359(x) { const r = {x: x + 359, y: x ^ 359}; return r.x + r.y; }\nfunction item360(x) { const r = {x: x + 360, y: x ^ 360}; return r.x + r.y; }\nfunction item361(x) { const r = {x: x + 361, y: x ^ 361}; return r.x + r.y; }\nfunction item362(x) { const r = {x: x + 362, y: x ^ 362}; return r.x + r.y; }\nfunction item363(x) { const r = {x: x + 363, y: x ^ 363}; return r.x + r.y; }\nfunction item364(x) { const r = {x: x + 364, y: x ^ 364}; return r.x + r.y; }\nfunction item365(x) { const r = {x: x + 365, y: x ^ 365}; return r.x + r.y; }\nfunction item366(x) { const r = {x: x + 366, y: x ^ 366}; return r.x + r.y; }\nfunction item367(x) { const r = {x: x + 367, y: x ^ 367}; return r.x + r.y; }\nfunction item368(x) { const r = {x: x + 368, y: x ^ 368}; return r.x + r.y; }\nfunction item369(x) { const r = {x: x + 369, y: x ^ 369}; return r.x + r.y; }\nfunction item370(x) { const r = {x: x + 370, y: x ^ 370}; return r.x + r.y; }\nfunction item371(x) { const r = {x: x + 371, y: x ^ 371}; return r.x + r.y; }\nfunction item372(x) { const r = {x: x + 372, y: x ^ 372}; return r.x + r.y; }\nfunction item373(x) { const r = {x: x + 373, y: x ^ 373}; return r.x + r.y; }\nfunction item374(x) { const r = {x: x + 374, y: x ^ 374}; return r.x + r.y; }\nfunction item375(x) { const r = {x: x + 375, y: x ^ 375}; return r.x + r.y; }\nfunction item376(x) { const r = {x: x + 376, y: x ^ 376}; return r.x + r.y; }\nfunction item377(x) { const r = {x: x + 377, y: x ^ 377}; return r.x + r.y; }\nfunction item378(x) { const r = {x: x + 378, y: x ^ 378}; return r.x + r.y; }\nfunction item379(x) { const r = {x: x + 379, y: x ^ 379}; return r.x + r.y; }\nfunction item380(x) { const r = {x: x + 380, y: x ^ 380}; return r.x + r.y; }\nfunction item381(x) { const r = {x: x + 381, y: x ^ 381}; return r.x + r.y; }\nfunction item382(x) { const r = {x: x + 382, y: x ^ 382}; return r.x + r.y; }\nfunction item383(x) { const r = {x: x + 383, y: x ^ 383}; return r.x + r.y; }\nfunction item384(x) { const r = {x: x + 384, y: x ^ 384}; return r.x + r.y; }\nfunction item385(x) { const r = {x: x + 385, y: x ^ 385}; return r.x + r.y; }\nfunction item386(x) { const r = {x: x + 386, y: x ^ 386}; return r.x + r.y; }\nfunction item387(x) { const r = {x: x + 387, y: x ^ 387}; return r.x + r.y; }\nfunction item388(x) { const r = {x: x + 388, y: x ^ 388}; return r.x + r.y; }\nfunction item389(x) { const r = {x: x + 389, y: x ^ 389}; return r.x + r.y; }\nfunction item390(x) { const r = {x: x + 390, y: x ^ 390}; return r.x + r.y; }\nfunction item391(x) { const r = {x: x + 391, y: x ^ 391}; return r.x + r.y; }\nfunction item392(x) { const r = {x: x + 392, y: x ^ 392}; return r.x + r.y; }\nfunction item393(x) { const r = {x: x + 393, y: x ^ 393}; return r.x + r.y; }\nfunction item394(x) { const r = {x: x + 394, y: x ^ 394}; return r.x + r.y; }\nfunction item395(x) { const r = {x: x + 395, y: x ^ 395}; return r.x + r.y; }\nfunction item396(x) { const r = {x: x + 396, y: x ^ 396}; return r.x + r.y; }\nfunction item397(x) { const r = {x: x + 397, y: x ^ 397}; return r.x + r.y; }\nfunction item398(x) { const r = {x: x + 398, y: x ^ 398}; return r.x + r.y; }\nfunction item399(x) { const r = {x: x + 399, y: x ^ 399}; return r.x + r.y; }\nlet result = Number(process.argv[2] ?? \"7\");\nresult = (result + item0(result)) & 65535;\nresult = (result + item1(result)) & 65535;\nresult = (result + item2(result)) & 65535;\nresult = (result + item3(result)) & 65535;\nresult = (result + item4(result)) & 65535;\nresult = (result + item5(result)) & 65535;\nresult = (result + item6(result)) & 65535;\nresult = (result + item7(result)) & 65535;\nresult = (result + item8(result)) & 65535;\nresult = (result + item9(result)) & 65535;\nresult = (result + item10(result)) & 65535;\nresult = (result + item11(result)) & 65535;\nresult = (result + item12(result)) & 65535;\nresult = (result + item13(result)) & 65535;\nresult = (result + item14(result)) & 65535;\nresult = (result + item15(result)) & 65535;\nresult = (result + item16(result)) & 65535;\nresult = (result + item17(result)) & 65535;\nresult = (result + item18(result)) & 65535;\nresult = (result + item19(result)) & 65535;\nresult = (result + item20(result)) & 65535;\nresult = (result + item21(result)) & 65535;\nresult = (result + item22(result)) & 65535;\nresult = (result + item23(result)) & 65535;\nresult = (result + item24(result)) & 65535;\nresult = (result + item25(result)) & 65535;\nresult = (result + item26(result)) & 65535;\nresult = (result + item27(result)) & 65535;\nresult = (result + item28(result)) & 65535;\nresult = (result + item29(result)) & 65535;\nresult = (result + item30(result)) & 65535;\nresult = (result + item31(result)) & 65535;\nresult = (result + item32(result)) & 65535;\nresult = (result + item33(result)) & 65535;\nresult = (result + item34(result)) & 65535;\nresult = (result + item35(result)) & 65535;\nresult = (result + item36(result)) & 65535;\nresult = (result + item37(result)) & 65535;\nresult = (result + item38(result)) & 65535;\nresult = (result + item39(result)) & 65535;\nresult = (result + item40(result)) & 65535;\nresult = (result + item41(result)) & 65535;\nresult = (result + item42(result)) & 65535;\nresult = (result + item43(result)) & 65535;\nresult = (result + item44(result)) & 65535;\nresult = (result + item45(result)) & 65535;\nresult = (result + item46(result)) & 65535;\nresult = (result + item47(result)) & 65535;\nresult = (result + item48(result)) & 65535;\nresult = (result + item49(result)) & 65535;\nresult = (result + item50(result)) & 65535;\nresult = (result + item51(result)) & 65535;\nresult = (result + item52(result)) & 65535;\nresult = (result + item53(result)) & 65535;\nresult = (result + item54(result)) & 65535;\nresult = (result + item55(result)) & 65535;\nresult = (result + item56(result)) & 65535;\nresult = (result + item57(result)) & 65535;\nresult = (result + item58(result)) & 65535;\nresult = (result + item59(result)) & 65535;\nresult = (result + item60(result)) & 65535;\nresult = (result + item61(result)) & 65535;\nresult = (result + item62(result)) & 65535;\nresult = (result + item63(result)) & 65535;\nresult = (result + item64(result)) & 65535;\nresult = (result + item65(result)) & 65535;\nresult = (result + item66(result)) & 65535;\nresult = (result + item67(result)) & 65535;\nresult = (result + item68(result)) & 65535;\nresult = (result + item69(result)) & 65535;\nresult = (result + item70(result)) & 65535;\nresult = (result + item71(result)) & 65535;\nresult = (result + item72(result)) & 65535;\nresult = (result + item73(result)) & 65535;\nresult = (result + item74(result)) & 65535;\nresult = (result + item75(result)) & 65535;\nresult = (result + item76(result)) & 65535;\nresult = (result + item77(result)) & 65535;\nresult = (result + item78(result)) & 65535;\nresult = (result + item79(result)) & 65535;\nresult = (result + item80(result)) & 65535;\nresult = (result + item81(result)) & 65535;\nresult = (result + item82(result)) & 65535;\nresult = (result + item83(result)) & 65535;\nresult = (result + item84(result)) & 65535;\nresult = (result + item85(result)) & 65535;\nresult = (result + item86(result)) & 65535;\nresult = (result + item87(result)) & 65535;\nresult = (result + item88(result)) & 65535;\nresult = (result + item89(result)) & 65535;\nresult = (result + item90(result)) & 65535;\nresult = (result + item91(result)) & 65535;\nresult = (result + item92(result)) & 65535;\nresult = (result + item93(result)) & 65535;\nresult = (result + item94(result)) & 65535;\nresult = (result + item95(result)) & 65535;\nresult = (result + item96(result)) & 65535;\nresult = (result + item97(result)) & 65535;\nresult = (result + item98(result)) & 65535;\nresult = (result + item99(result)) & 65535;\nresult = (result + item100(result)) & 65535;\nresult = (result + item101(result)) & 65535;\nresult = (result + item102(result)) & 65535;\nresult = (result + item103(result)) & 65535;\nresult = (result + item104(result)) & 65535;\nresult = (result + item105(result)) & 65535;\nresult = (result + item106(result)) & 65535;\nresult = (result + item107(result)) & 65535;\nresult = (result + item108(result)) & 65535;\nresult = (result + item109(result)) & 65535;\nresult = (result + item110(result)) & 65535;\nresult = (result + item111(result)) & 65535;\nresult = (result + item112(result)) & 65535;\nresult = (result + item113(result)) & 65535;\nresult = (result + item114(result)) & 65535;\nresult = (result + item115(result)) & 65535;\nresult = (result + item116(result)) & 65535;\nresult = (result + item117(result)) & 65535;\nresult = (result + item118(result)) & 65535;\nresult = (result + item119(result)) & 65535;\nresult = (result + item120(result)) & 65535;\nresult = (result + item121(result)) & 65535;\nresult = (result + item122(result)) & 65535;\nresult = (result + item123(result)) & 65535;\nresult = (result + item124(result)) & 65535;\nresult = (result + item125(result)) & 65535;\nresult = (result + item126(result)) & 65535;\nresult = (result + item127(result)) & 65535;\nresult = (result + item128(result)) & 65535;\nresult = (result + item129(result)) & 65535;\nresult = (result + item130(result)) & 65535;\nresult = (result + item131(result)) & 65535;\nresult = (result + item132(result)) & 65535;\nresult = (result + item133(result)) & 65535;\nresult = (result + item134(result)) & 65535;\nresult = (result + item135(result)) & 65535;\nresult = (result + item136(result)) & 65535;\nresult = (result + item137(result)) & 65535;\nresult = (result + item138(result)) & 65535;\nresult = (result + item139(result)) & 65535;\nresult = (result + item140(result)) & 65535;\nresult = (result + item141(result)) & 65535;\nresult = (result + item142(result)) & 65535;\nresult = (result + item143(result)) & 65535;\nresult = (result + item144(result)) & 65535;\nresult = (result + item145(result)) & 65535;\nresult = (result + item146(result)) & 65535;\nresult = (result + item147(result)) & 65535;\nresult = (result + item148(result)) & 65535;\nresult = (result + item149(result)) & 65535;\nresult = (result + item150(result)) & 65535;\nresult = (result + item151(result)) & 65535;\nresult = (result + item152(result)) & 65535;\nresult = (result + item153(result)) & 65535;\nresult = (result + item154(result)) & 65535;\nresult = (result + item155(result)) & 65535;\nresult = (result + item156(result)) & 65535;\nresult = (result + item157(result)) & 65535;\nresult = (result + item158(result)) & 65535;\nresult = (result + item159(result)) & 65535;\nresult = (result + item160(result)) & 65535;\nresult = (result + item161(result)) & 65535;\nresult = (result + item162(result)) & 65535;\nresult = (result + item163(result)) & 65535;\nresult = (result + item164(result)) & 65535;\nresult = (result + item165(result)) & 65535;\nresult = (result + item166(result)) & 65535;\nresult = (result + item167(result)) & 65535;\nresult = (result + item168(result)) & 65535;\nresult = (result + item169(result)) & 65535;\nresult = (result + item170(result)) & 65535;\nresult = (result + item171(result)) & 65535;\nresult = (result + item172(result)) & 65535;\nresult = (result + item173(result)) & 65535;\nresult = (result + item174(result)) & 65535;\nresult = (result + item175(result)) & 65535;\nresult = (result + item176(result)) & 65535;\nresult = (result + item177(result)) & 65535;\nresult = (result + item178(result)) & 65535;\nresult = (result + item179(result)) & 65535;\nresult = (result + item180(result)) & 65535;\nresult = (result + item181(result)) & 65535;\nresult = (result + item182(result)) & 65535;\nresult = (result + item183(result)) & 65535;\nresult = (result + item184(result)) & 65535;\nresult = (result + item185(result)) & 65535;\nresult = (result + item186(result)) & 65535;\nresult = (result + item187(result)) & 65535;\nresult = (result + item188(result)) & 65535;\nresult = (result + item189(result)) & 65535;\nresult = (result + item190(result)) & 65535;\nresult = (result + item191(result)) & 65535;\nresult = (result + item192(result)) & 65535;\nresult = (result + item193(result)) & 65535;\nresult = (result + item194(result)) & 65535;\nresult = (result + item195(result)) & 65535;\nresult = (result + item196(result)) & 65535;\nresult = (result + item197(result)) & 65535;\nresult = (result + item198(result)) & 65535;\nresult = (result + item199(result)) & 65535;\nresult = (result + item200(result)) & 65535;\nresult = (result + item201(result)) & 65535;\nresult = (result + item202(result)) & 65535;\nresult = (result + item203(result)) & 65535;\nresult = (result + item204(result)) & 65535;\nresult = (result + item205(result)) & 65535;\nresult = (result + item206(result)) & 65535;\nresult = (result + item207(result)) & 65535;\nresult = (result + item208(result)) & 65535;\nresult = (result + item209(result)) & 65535;\nresult = (result + item210(result)) & 65535;\nresult = (result + item211(result)) & 65535;\nresult = (result + item212(result)) & 65535;\nresult = (result + item213(result)) & 65535;\nresult = (result + item214(result)) & 65535;\nresult = (result + item215(result)) & 65535;\nresult = (result + item216(result)) & 65535;\nresult = (result + item217(result)) & 65535;\nresult = (result + item218(result)) & 65535;\nresult = (result + item219(result)) & 65535;\nresult = (result + item220(result)) & 65535;\nresult = (result + item221(result)) & 65535;\nresult = (result + item222(result)) & 65535;\nresult = (result + item223(result)) & 65535;\nresult = (result + item224(result)) & 65535;\nresult = (result + item225(result)) & 65535;\nresult = (result + item226(result)) & 65535;\nresult = (result + item227(result)) & 65535;\nresult = (result + item228(result)) & 65535;\nresult = (result + item229(result)) & 65535;\nresult = (result + item230(result)) & 65535;\nresult = (result + item231(result)) & 65535;\nresult = (result + item232(result)) & 65535;\nresult = (result + item233(result)) & 65535;\nresult = (result + item234(result)) & 65535;\nresult = (result + item235(result)) & 65535;\nresult = (result + item236(result)) & 65535;\nresult = (result + item237(result)) & 65535;\nresult = (result + item238(result)) & 65535;\nresult = (result + item239(result)) & 65535;\nresult = (result + item240(result)) & 65535;\nresult = (result + item241(result)) & 65535;\nresult = (result + item242(result)) & 65535;\nresult = (result + item243(result)) & 65535;\nresult = (result + item244(result)) & 65535;\nresult = (result + item245(result)) & 65535;\nresult = (result + item246(result)) & 65535;\nresult = (result + item247(result)) & 65535;\nresult = (result + item248(result)) & 65535;\nresult = (result + item249(result)) & 65535;\nresult = (result + item250(result)) & 65535;\nresult = (result + item251(result)) & 65535;\nresult = (result + item252(result)) & 65535;\nresult = (result + item253(result)) & 65535;\nresult = (result + item254(result)) & 65535;\nresult = (result + item255(result)) & 65535;\nresult = (result + item256(result)) & 65535;\nresult = (result + item257(result)) & 65535;\nresult = (result + item258(result)) & 65535;\nresult = (result + item259(result)) & 65535;\nresult = (result + item260(result)) & 65535;\nresult = (result + item261(result)) & 65535;\nresult = (result + item262(result)) & 65535;\nresult = (result + item263(result)) & 65535;\nresult = (result + item264(result)) & 65535;\nresult = (result + item265(result)) & 65535;\nresult = (result + item266(result)) & 65535;\nresult = (result + item267(result)) & 65535;\nresult = (result + item268(result)) & 65535;\nresult = (result + item269(result)) & 65535;\nresult = (result + item270(result)) & 65535;\nresult = (result + item271(result)) & 65535;\nresult = (result + item272(result)) & 65535;\nresult = (result + item273(result)) & 65535;\nresult = (result + item274(result)) & 65535;\nresult = (result + item275(result)) & 65535;\nresult = (result + item276(result)) & 65535;\nresult = (result + item277(result)) & 65535;\nresult = (result + item278(result)) & 65535;\nresult = (result + item279(result)) & 65535;\nresult = (result + item280(result)) & 65535;\nresult = (result + item281(result)) & 65535;\nresult = (result + item282(result)) & 65535;\nresult = (result + item283(result)) & 65535;\nresult = (result + item284(result)) & 65535;\nresult = (result + item285(result)) & 65535;\nresult = (result + item286(result)) & 65535;\nresult = (result + item287(result)) & 65535;\nresult = (result + item288(result)) & 65535;\nresult = (result + item289(result)) & 65535;\nresult = (result + item290(result)) & 65535;\nresult = (result + item291(result)) & 65535;\nresult = (result + item292(result)) & 65535;\nresult = (result + item293(result)) & 65535;\nresult = (result + item294(result)) & 65535;\nresult = (result + item295(result)) & 65535;\nresult = (result + item296(result)) & 65535;\nresult = (result + item297(result)) & 65535;\nresult = (result + item298(result)) & 65535;\nresult = (result + item299(result)) & 65535;\nresult = (result + item300(result)) & 65535;\nresult = (result + item301(result)) & 65535;\nresult = (result + item302(result)) & 65535;\nresult = (result + item303(result)) & 65535;\nresult = (result + item304(result)) & 65535;\nresult = (result + item305(result)) & 65535;\nresult = (result + item306(result)) & 65535;\nresult = (result + item307(result)) & 65535;\nresult = (result + item308(result)) & 65535;\nresult = (result + item309(result)) & 65535;\nresult = (result + item310(result)) & 65535;\nresult = (result + item311(result)) & 65535;\nresult = (result + item312(result)) & 65535;\nresult = (result + item313(result)) & 65535;\nresult = (result + item314(result)) & 65535;\nresult = (result + item315(result)) & 65535;\nresult = (result + item316(result)) & 65535;\nresult = (result + item317(result)) & 65535;\nresult = (result + item318(result)) & 65535;\nresult = (result + item319(result)) & 65535;\nresult = (result + item320(result)) & 65535;\nresult = (result + item321(result)) & 65535;\nresult = (result + item322(result)) & 65535;\nresult = (result + item323(result)) & 65535;\nresult = (result + item324(result)) & 65535;\nresult = (result + item325(result)) & 65535;\nresult = (result + item326(result)) & 65535;\nresult = (result + item327(result)) & 65535;\nresult = (result + item328(result)) & 65535;\nresult = (result + item329(result)) & 65535;\nresult = (result + item330(result)) & 65535;\nresult = (result + item331(result)) & 65535;\nresult = (result + item332(result)) & 65535;\nresult = (result + item333(result)) & 65535;\nresult = (result + item334(result)) & 65535;\nresult = (result + item335(result)) & 65535;\nresult = (result + item336(result)) & 65535;\nresult = (result + item337(result)) & 65535;\nresult = (result + item338(result)) & 65535;\nresult = (result + item339(result)) & 65535;\nresult = (result + item340(result)) & 65535;\nresult = (result + item341(result)) & 65535;\nresult = (result + item342(result)) & 65535;\nresult = (result + item343(result)) & 65535;\nresult = (result + item344(result)) & 65535;\nresult = (result + item345(result)) & 65535;\nresult = (result + item346(result)) & 65535;\nresult = (result + item347(result)) & 65535;\nresult = (result + item348(result)) & 65535;\nresult = (result + item349(result)) & 65535;\nresult = (result + item350(result)) & 65535;\nresult = (result + item351(result)) & 65535;\nresult = (result + item352(result)) & 65535;\nresult = (result + item353(result)) & 65535;\nresult = (result + item354(result)) & 65535;\nresult = (result + item355(result)) & 65535;\nresult = (result + item356(result)) & 65535;\nresult = (result + item357(result)) & 65535;\nresult = (result + item358(result)) & 65535;\nresult = (result + item359(result)) & 65535;\nresult = (result + item360(result)) & 65535;\nresult = (result + item361(result)) & 65535;\nresult = (result + item362(result)) & 65535;\nresult = (result + item363(result)) & 65535;\nresult = (result + item364(result)) & 65535;\nresult = (result + item365(result)) & 65535;\nresult = (result + item366(result)) & 65535;\nresult = (result + item367(result)) & 65535;\nresult = (result + item368(result)) & 65535;\nresult = (result + item369(result)) & 65535;\nresult = (result + item370(result)) & 65535;\nresult = (result + item371(result)) & 65535;\nresult = (result + item372(result)) & 65535;\nresult = (result + item373(result)) & 65535;\nresult = (result + item374(result)) & 65535;\nresult = (result + item375(result)) & 65535;\nresult = (result + item376(result)) & 65535;\nresult = (result + item377(result)) & 65535;\nresult = (result + item378(result)) & 65535;\nresult = (result + item379(result)) & 65535;\nresult = (result + item380(result)) & 65535;\nresult = (result + item381(result)) & 65535;\nresult = (result + item382(result)) & 65535;\nresult = (result + item383(result)) & 65535;\nresult = (result + item384(result)) & 65535;\nresult = (result + item385(result)) & 65535;\nresult = (result + item386(result)) & 65535;\nresult = (result + item387(result)) & 65535;\nresult = (result + item388(result)) & 65535;\nresult = (result + item389(result)) & 65535;\nresult = (result + item390(result)) & 65535;\nresult = (result + item391(result)) & 65535;\nresult = (result + item392(result)) & 65535;\nresult = (result + item393(result)) & 65535;\nresult = (result + item394(result)) & 65535;\nresult = (result + item395(result)) & 65535;\nresult = (result + item396(result)) & 65535;\nresult = (result + item397(result)) & 65535;\nresult = (result + item398(result)) & 65535;\nresult = (result + item399(result)) & 65535;\nconsole.log(result);",
+      "executable_bytes": {
+        "base": 3103080,
+        "precise": 3334688
+      },
+      "stdout": "4439",
+      "samples": [
+        {
+          "order": [
+            "base",
+            "precise"
+          ],
+          "base": {
+            "wall_ms": 295.948458,
+            "cpu_ms": 679.9999999999999,
+            "retired_instructions": 5094277393
+          },
+          "precise": {
+            "wall_ms": 306.530583,
+            "cpu_ms": 710.0,
+            "retired_instructions": 5368473983
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 317.375083,
+            "cpu_ms": 710.0,
+            "retired_instructions": 5506137482
+          },
+          "base": {
+            "wall_ms": 296.161709,
+            "cpu_ms": 669.9999999999999,
+            "retired_instructions": 5101321330
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise"
+          ],
+          "base": {
+            "wall_ms": 316.325084,
+            "cpu_ms": 710.0,
+            "retired_instructions": 5090563157
+          },
+          "precise": {
+            "wall_ms": 308.076875,
+            "cpu_ms": 710.0,
+            "retired_instructions": 5387059074
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 299.550584,
+            "cpu_ms": 700.0,
+            "retired_instructions": 5422038201
+          },
+          "base": {
+            "wall_ms": 296.377458,
+            "cpu_ms": 679.9999999999999,
+            "retired_instructions": 5126760111
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise"
+          ],
+          "base": {
+            "wall_ms": 292.319417,
+            "cpu_ms": 669.9999999999999,
+            "retired_instructions": 5107576006
+          },
+          "precise": {
+            "wall_ms": 306.989417,
+            "cpu_ms": 710.0,
+            "retired_instructions": 5391402167
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 306.412083,
+            "cpu_ms": 720.0,
+            "retired_instructions": 5386686119
+          },
+          "base": {
+            "wall_ms": 318.855416,
+            "cpu_ms": 679.9999999999999,
+            "retired_instructions": 5112008708
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise"
+          ],
+          "base": {
+            "wall_ms": 298.362417,
+            "cpu_ms": 690.0,
+            "retired_instructions": 5101994773
+          },
+          "precise": {
+            "wall_ms": 377.914959,
+            "cpu_ms": 890.0,
+            "retired_instructions": 5479861074
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 303.139333,
+            "cpu_ms": 700.0,
+            "retired_instructions": 5385649361
+          },
+          "base": {
+            "wall_ms": 534.714083,
+            "cpu_ms": 990.0,
+            "retired_instructions": 5219392824
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise"
+          ],
+          "base": {
+            "wall_ms": 606.859792,
+            "cpu_ms": 1130.0,
+            "retired_instructions": 5425337813
+          },
+          "precise": {
+            "wall_ms": 590.974667,
+            "cpu_ms": 1200.0000000000002,
+            "retired_instructions": 5810535069
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 562.977375,
+            "cpu_ms": 1160.0000000000002,
+            "retired_instructions": 5548275535
+          },
+          "base": {
+            "wall_ms": 565.51075,
+            "cpu_ms": 1109.9999999999998,
+            "retired_instructions": 5309727136
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise"
+          ],
+          "base": {
+            "wall_ms": 514.792292,
+            "cpu_ms": 1069.9999999999998,
+            "retired_instructions": 5299385546
+          },
+          "precise": {
+            "wall_ms": 631.731,
+            "cpu_ms": 1200.0,
+            "retired_instructions": 5937132171
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 606.275459,
+            "cpu_ms": 1130.0,
+            "retired_instructions": 5605028075
+          },
+          "base": {
+            "wall_ms": 590.431583,
+            "cpu_ms": 1109.9999999999998,
+            "retired_instructions": 5334152972
+          }
+        }
+      ],
+      "runtime_samples": [
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 35.552958,
+            "cpu_ms": 0.0,
+            "retired_instructions": 30663515
+          },
+          "precise": {
+            "wall_ms": 20.292167,
+            "cpu_ms": 0.0,
+            "retired_instructions": 30312762
+          },
+          "node": {
+            "wall_ms": 68.475958,
+            "cpu_ms": 40.0,
+            "retired_instructions": 382119032
+          },
+          "bun": {
+            "wall_ms": 28.358208,
+            "cpu_ms": 0.0,
+            "retired_instructions": 111413572
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 15.197834,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24823158
+          },
+          "node": {
+            "wall_ms": 55.789958,
+            "cpu_ms": 40.0,
+            "retired_instructions": 383949500
+          },
+          "bun": {
+            "wall_ms": 35.891042,
+            "cpu_ms": 0.0,
+            "retired_instructions": 107870031
+          },
+          "base": {
+            "wall_ms": 19.73275,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24720251
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 66.191792,
+            "cpu_ms": 50.0,
+            "retired_instructions": 385205729
+          },
+          "bun": {
+            "wall_ms": 37.630708,
+            "cpu_ms": 0.0,
+            "retired_instructions": 107018170
+          },
+          "base": {
+            "wall_ms": 27.537208,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24921156
+          },
+          "precise": {
+            "wall_ms": 18.841375,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24861328
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 36.704291,
+            "cpu_ms": 10.0,
+            "retired_instructions": 107303080
+          },
+          "base": {
+            "wall_ms": 103.364083,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24871842
+          },
+          "precise": {
+            "wall_ms": 21.49275,
+            "cpu_ms": 0.0,
+            "retired_instructions": 26393445
+          },
+          "node": {
+            "wall_ms": 72.655625,
+            "cpu_ms": 50.0,
+            "retired_instructions": 388171644
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 10.283708,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24765488
+          },
+          "precise": {
+            "wall_ms": 14.078583,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24730967
+          },
+          "node": {
+            "wall_ms": 59.138875,
+            "cpu_ms": 40.0,
+            "retired_instructions": 388539110
+          },
+          "bun": {
+            "wall_ms": 24.950667,
+            "cpu_ms": 0.0,
+            "retired_instructions": 107046010
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 12.817875,
+            "cpu_ms": 0.0,
+            "retired_instructions": 25182307
+          },
+          "node": {
+            "wall_ms": 64.722709,
+            "cpu_ms": 40.0,
+            "retired_instructions": 381296420
+          },
+          "bun": {
+            "wall_ms": 28.53025,
+            "cpu_ms": 0.0,
+            "retired_instructions": 107181615
+          },
+          "base": {
+            "wall_ms": 27.720084,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24798995
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 61.556958,
+            "cpu_ms": 40.0,
+            "retired_instructions": 385498875
+          },
+          "bun": {
+            "wall_ms": 30.846875,
+            "cpu_ms": 20.0,
+            "retired_instructions": 108672147
+          },
+          "base": {
+            "wall_ms": 18.321834,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24802675
+          },
+          "precise": {
+            "wall_ms": 6.285375,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24840682
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 18.369125,
+            "cpu_ms": 0.0,
+            "retired_instructions": 106975511
+          },
+          "base": {
+            "wall_ms": 14.28675,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24780178
+          },
+          "precise": {
+            "wall_ms": 12.147125,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24994598
+          },
+          "node": {
+            "wall_ms": 52.819792,
+            "cpu_ms": 30.0,
+            "retired_instructions": 382183162
+          }
+        },
+        {
+          "order": [
+            "base",
+            "precise",
+            "node",
+            "bun"
+          ],
+          "base": {
+            "wall_ms": 11.739042,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24790505
+          },
+          "precise": {
+            "wall_ms": 11.760084,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24874029
+          },
+          "node": {
+            "wall_ms": 55.38775,
+            "cpu_ms": 30.0,
+            "retired_instructions": 383728107
+          },
+          "bun": {
+            "wall_ms": 19.699083,
+            "cpu_ms": 0.0,
+            "retired_instructions": 106933854
+          }
+        },
+        {
+          "order": [
+            "precise",
+            "node",
+            "bun",
+            "base"
+          ],
+          "precise": {
+            "wall_ms": 6.140834,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24712147
+          },
+          "node": {
+            "wall_ms": 48.630833,
+            "cpu_ms": 30.0,
+            "retired_instructions": 381330829
+          },
+          "bun": {
+            "wall_ms": 24.512875,
+            "cpu_ms": 0.0,
+            "retired_instructions": 106827739
+          },
+          "base": {
+            "wall_ms": 8.562459,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24808394
+          }
+        },
+        {
+          "order": [
+            "node",
+            "bun",
+            "base",
+            "precise"
+          ],
+          "node": {
+            "wall_ms": 48.646916,
+            "cpu_ms": 30.0,
+            "retired_instructions": 384511119
+          },
+          "bun": {
+            "wall_ms": 23.263833,
+            "cpu_ms": 0.0,
+            "retired_instructions": 106666368
+          },
+          "base": {
+            "wall_ms": 8.22425,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24807258
+          },
+          "precise": {
+            "wall_ms": 8.768291,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24751755
+          }
+        },
+        {
+          "order": [
+            "bun",
+            "base",
+            "precise",
+            "node"
+          ],
+          "bun": {
+            "wall_ms": 18.3965,
+            "cpu_ms": 0.0,
+            "retired_instructions": 106748879
+          },
+          "base": {
+            "wall_ms": 8.719667,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24810250
+          },
+          "precise": {
+            "wall_ms": 5.785625,
+            "cpu_ms": 0.0,
+            "retired_instructions": 24774139
+          },
+          "node": {
+            "wall_ms": 48.745167,
+            "cpu_ms": 30.0,
+            "retired_instructions": 384863824
+          }
+        }
+      ]
+    }
+  },
+  "runtime_binary_bytes": {
+    "node": 147346864,
+    "bun": 138704976
+  },
+  "method": {
+    "compilation": "fresh production build, persistence off, coordinator only, native macOS pack",
+    "execution": "new processes with matching source and stdout; Node --expose-gc",
+    "collector": "six explicit synchronous collections for the allocation workload",
+    "timing": "Python monotonic wall time and macOS time -l retired instructions"
+  },
+  "patch_sha256": "dba41bb0486c83aa537a986c22d81cb452eda35d5f9dec4225ef62294fcbbcde"
+}

@@ -169,6 +169,8 @@ export interface BuildOptions {
 	readonly engine?: EngineSelection;
 	/** A fixture entry object linked with the compiled program and runtime pack. */
 	readonly entryObject?: Uint8Array;
+	/** Publish the live values at collecting boundaries. */
+	readonly preciseRoots?: true;
 	/**
 	 * The target a native build is for, which the pack must be prepared for; the
 	 * pack's own target when unset.
@@ -699,7 +701,9 @@ export async function build(
 						...(options.link === "standalone" ? ["standalone"] : []),
 						...(options.entryObject === undefined ? [] : [sha256(options.entryObject)]),
 					]
-				: product.kind,
+				: product.request.preciseRoots
+					? [product.kind, "precise-roots"]
+					: product.kind,
 			...(options.conditions === undefined ? [] : [options.conditions]),
 			...(options.scriptGoals === undefined ? [] : [options.scriptGoals]),
 		);
@@ -802,7 +806,11 @@ function productOf(
 			throw new Error("the link mode applies to native executables only");
 		return {
 			kind,
-			request: { kind, ...primordialOptions(options.primordials) },
+			request: {
+				kind,
+				...primordialOptions(options.primordials),
+				...(options.preciseRoots ? { preciseRoots: true } : {}),
+			},
 			placement: "production",
 		};
 	}
@@ -839,13 +847,24 @@ function productOf(
 			kind,
 			pack,
 			changedPackFile,
-			request: { kind, ...policy, target: { arch: "x86-64", sse41: false } },
+			request: {
+				kind,
+				...policy,
+				target: {
+					arch: "x86-64",
+					sse41: false,
+					...(options.preciseRoots ? { preciseRoots: true } : {}),
+				},
+			},
 			placement: "production",
 		};
 	}
 	// The default stays implicit, so asking for it explicitly keys the same families.
 	const { allocation = "linear-scan" } = options;
-	const allocationOption = allocation === "linear-scan" ? {} : { allocation };
+	const allocationOption = {
+		...(allocation === "linear-scan" ? {} : { allocation }),
+		...(options.preciseRoots ? { preciseRoots: true as const } : {}),
+	};
 	if (pack.target === "aarch64-unknown-linux-gnu")
 		return {
 			kind,

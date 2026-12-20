@@ -1,0 +1,187 @@
+import { forEachValueOperand, mayThrow, Op, successors, Suspension } from "./ir.ts";
+import type { FamilyIndex, FamilyIr } from "./ir.ts";
+import type { Liveness } from "./regalloc.ts";
+
+/** Project allocation ranges onto the read positions at which a family may collect. */
+export function liveRootCandidates(
+	live: Liveness,
+	reads: ReadonlyArray<number>,
+): ReadonlyMap<number, ReadonlyArray<number>> {
+	const rows = reads.map((): Array<number> => []);
+	for (let value = 0; value < live.end.length; value++) {
+		for (
+			let range = live.rangeIndex[value]!;
+			range < live.rangeIndex[value + 1]!;
+			range += 2
+		) {
+			const first = live.ranges[range]!;
+			const last = live.ranges[range + 1]!;
+			let lo = 0;
+			let hi = reads.length;
+			while (lo < hi) {
+				const mid = (lo + hi) >>> 1;
+				if (reads[mid]! < first) lo = mid + 1;
+				else hi = mid;
+			}
+			for (let row = lo; row < reads.length && reads[row]! <= last; row++)
+				rows[row]!.push(value);
+		}
+	}
+	return new Map(reads.map((read, index) => [read, rows[index]!]));
+}
+
+/** Which SSA values hold raw MalEnv pointers, including loop-carried capture vectors. */
+export function captureVectors(ir: FamilyIr, index: FamilyIndex): Uint8Array {
+	const vectors = new Uint8Array(ir.length);
+	const pending: Array<number> = [];
+	for (let value = 0; value < ir.length; value++) {
+		if (ir.op[value] === Op.CaptureStore) pending.push(ir.c[value]!);
+		if (ir.op[value] === Op.Closure) pending.push(ir.b[value]!);
+	}
+	while (pending.length > 0) {
+		const value = pending.pop()!;
+		if (vectors[value]) continue;
+		vectors[value] = 1;
+		for (let edge = index.phiStart[value]!; edge < index.phiStart[value + 1]!; edge++)
+			pending.push(index.phiValues[edge]!);
+	}
+	return vectors;
+}
+
+/**
+ * Some inputs bypass SSA locations: entry metadata and the output words of
+ * destructuring and resume. A successful producer replaces its whole output range;
+ * its exception edge observes the inputs to the producer.
+ */
+function implicitRootReads(
+	ir: FamilyIr,
+	reads: ReadonlySet<number>,
+	uses: (index: number) => ReadonlyArray<number>,
+	definitions: (index: number) => readonly [number, number] | undefined,
+): ReadonlyMap<number, ReadonlySet<number>> {
+	const input = Array.from({ length: ir.blocks }, () => new Set<number>());
+	const rows = new Map<number, ReadonlySet<number>>();
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (let block = ir.blocks - 1; block >= 0; block--) {
+			const first = ir.blockStart[block]!;
+			const last = ir.blockStart[block + 1]! - 1;
+			const caught = ir.op[last] === Op.Check ? ir.c[last]! : -1;
+			const live = new Set<number>();
+			for (const target of successors(ir, block))
+				if (target !== caught) for (const root of input[target]!) live.add(root);
+			for (let index = last; index >= first; index--) {
+				const defined = definitions(index);
+				if (defined) {
+					const [start, count] = defined;
+					for (let slot = start; slot < start + count * 8; slot += 8) live.delete(slot);
+				}
+				if (caught >= 0 && mayThrow(ir.op[index]!))
+					for (const root of input[caught]!) live.add(root);
+				for (const root of uses(index)) live.add(root);
+				if (reads.has(2 * index)) rows.set(2 * index, new Set(live));
+			}
+			if (live.size !== input[block]!.size) {
+				input[block] = live;
+				changed = true;
+			}
+		}
+	}
+	return rows;
+}
+
+export interface RootInputs {
+	readonly args: number;
+	readonly env: number;
+	readonly thisValue: number;
+	readonly newTarget: number;
+	readonly callee: number;
+	readonly entryState: number;
+	readonly region: (producer: number) => number;
+}
+
+export function frameInputRoots(
+	ir: FamilyIr,
+	reads: ReadonlySet<number>,
+	frame: RootInputs,
+): ReadonlyMap<number, ReadonlySet<number>> {
+	return implicitRootReads(
+		ir,
+		reads,
+		(index) => {
+			const a = ir.a[index]!;
+			switch (ir.op[index]) {
+				case Op.Param:
+				case Op.Rest:
+					return [frame.args];
+				case Op.This:
+					return [frame.thisValue];
+				case Op.CaptureRead:
+					return [frame.env];
+				case Op.Invocation:
+					return [a === 0 ? frame.newTarget : frame.callee];
+				case Op.Element:
+				case Op.Restore:
+					return [frame.region(a) + 8 * ir.b[index]!];
+				case Op.Resuming:
+				case Op.Resume:
+					return [frame.entryState];
+				case Op.Resumed:
+					return [frame.newTarget];
+				case Op.Suspend:
+					return [
+						frame.thisValue,
+						frame.env,
+						ir.generator && (a & 3) !== Suspension.start
+							? frame.entryState
+							: frame.callee,
+					];
+				case Op.Return:
+					return ir.generator ? [frame.entryState] : [];
+				default:
+					return [];
+			}
+		},
+		(index) => {
+			const op = ir.op[index]!;
+			if (op !== Op.Destructure && op !== Op.Resume) return undefined;
+			return [frame.region(index), op === Op.Resume ? ir.a[index]! : ir.c[index]!];
+		},
+	);
+}
+
+/**
+ * Allocation reserves locations across an entire Check block for values the
+ * exception edge can read. A safepoint only needs that edge's values at the
+ * throwing operation. Check each narrower GC row against the allocated range.
+ */
+export function exactRootCandidates(
+	ir: FamilyIr,
+	located: Uint8Array,
+	rows: ReadonlyMap<number, ReadonlyArray<number>>,
+): ReadonlyMap<number, ReadonlyArray<number>> {
+	const expected = implicitRootReads(
+		ir,
+		new Set(rows.keys()),
+		(index) => {
+			const uses: Array<number> = [];
+			forEachValueOperand(ir, index, (value) => {
+				if (located[value]) uses.push(value);
+			});
+			return uses;
+		},
+		(index) => (located[index] ? [index, 1] : undefined),
+	);
+	const result = new Map<number, ReadonlyArray<number>>();
+	for (const [read, allocated] of rows) {
+		const live = expected.get(read)!;
+		const exact = allocated.filter((value) => live.has(value));
+		if (exact.length !== live.size || new Set(exact).size !== live.size)
+			throw new Error(
+				`${ir.name}: root map at v${read / 2} includes values without allocated homes`,
+			);
+		result.set(read, exact);
+	}
+	return result;
+}

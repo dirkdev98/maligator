@@ -152,6 +152,19 @@ static_assert(sizeof(MalPocPosition) == 8, "mal_poc.h position row size");
 #if !MAL_NATIVE_FRAME_WALK
 #error "compiled frames name themselves through frame records, which this target's stack walk does not read"
 #endif
+static_assert(offsetof(MalVm, root_frame_head) == 64, "root chain head offset");
+static_assert(offsetof(MalRootFrame, prev) == 0, "root frame link offset");
+static_assert(offsetof(MalRootFrame, desc) == 8, "root frame descriptor offset");
+static_assert(offsetof(MalRootFrame, slots) == 16, "root frame slots offset");
+static_assert(offsetof(MalRootFrame, inactive_slots) == 24, "root frame inactive bits offset");
+static_assert(offsetof(MalRootFrame, inactive_slot_words) == 32, "root frame inactive tail offset");
+static_assert(offsetof(MalRootFrame, inactive_slot_word_count) == 40, "root frame inactive count offset");
+static_assert(offsetof(MalRootFrame, env) == 48, "root frame env offset");
+static_assert(offsetof(MalRootFrame, arguments) == 56, "root frame arguments offset");
+static_assert(offsetof(MalRootFrame, argument_count) == 64, "root frame argument count offset");
+static_assert(sizeof(MalRootFrame) == 72, "root frame descriptor placement");
+static_assert(offsetof(MalFrameDescriptor, slot_count) == 4 &&
+              sizeof(MalFrameDescriptor) == 8, "root frame slots placement");
 static_assert(sizeof(MalPocFrameDescriptor) == sizeof(MalCompiledFrameDesc), "mal_poc.h frame descriptor size");
 static_assert(offsetof(MalPocFrameDescriptor, code) == offsetof(MalCompiledFrameDesc, code), "mal_poc.h descriptor code");
 static_assert(
@@ -420,6 +433,9 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
         definition_rows[++definition_row_count] = row;
     for (i32 index = 0; index < launch->definition_count; index++)
         definition_rows[++definition_row_count] = launch->definitions[index];
+    bool precise_roots = true;
+    for (i32 index = 1; index <= count; index++)
+        precise_roots &= (definition_rows[index]->flags & MAL_POC_DEFINITION_PRECISE_ROOTS) != 0;
     i32 named = 0;
     i32 commonjs_count = 0;
     i64 positions = 0;
@@ -520,6 +536,8 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     mal_runtime_image.entry_path = entry_path;
     mal_runtime_image.cjs_module_count = commonjs_count;
     mal_runtime_image.cjs_module_function_indices = commonjs_functions;
+    mal_runtime_image.conservative_stack_roots = !precise_roots;
+    mal_runtime_image.compiled_entry_polls = true;
     mal_runtime_image.functions = functions;
     mal_runtime_image.function_count = count + 1;
     mal_runtime_image.string_constants = strings;
@@ -1007,6 +1025,15 @@ static const MalUnaryOp unary_ops[] = {
     [MAL_POC_TYPEOF] = MAL_UNARY_TYPEOF,
 };
 
+/* Pack operation entries are collecting boundaries even when they never call JS. */
+static inline void mal_poc_stress_effect(MalVm *vm) {
+    if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
+}
+
+void mal_poc_direct_call_poll(MalVm *vm) {
+    mal_poc_stress_effect(vm);
+}
+
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
     if (op < 0 || op >= (int32_t) countof(binary_ops)) abort();
     return mal_vm_binary_op(vm, binary_ops[op], left, right);
@@ -1078,6 +1105,7 @@ static bool mal_poc_reject_class_call(MalVm *vm, MalValue callee) {
 }
 
 MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t count) {
+    mal_poc_stress_effect(vm);
     if (!mal_value_is_callable(callee)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
         return MAL_VALUE_UNDEFINED;
@@ -1087,11 +1115,16 @@ MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t 
     return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
 }
 
-MalEnv *mal_poc_captures_new(MalVm *vm, int32_t count) {
+static MalEnv *mal_poc_new_captures(MalVm *vm, int32_t count) {
     // A negative scope id marks a synthetic scope that no bytecode capture op matches.
     MalEnv *env = mal_env_new(vm, nullptr, -1, count);
     for (int32_t slot = 0; slot < count; slot++) mal_env_slot_store(env, slot, MAL_VALUE_UNDEFINED);
     return env;
+}
+
+MalEnv *mal_poc_captures_new(MalVm *vm, int32_t count) {
+    mal_poc_stress_effect(vm);
+    return mal_poc_new_captures(vm, count);
 }
 
 void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue value) {
@@ -1102,6 +1135,7 @@ void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue 
 }
 
 MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalEnv *captures) {
+    mal_poc_stress_effect(vm);
     i32 function = definition->function;
     if (function < 1 || function > definition_row_count || definition_rows[function] != definition) abort();
     return mal_vm_op_create_function(vm, function, captures);
@@ -1115,6 +1149,7 @@ const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee) {
 }
 
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
+    mal_poc_stress_effect(vm);
     MalArrayObject *array = mal_array_object_new_from_values(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), values,
         (u32) count);
@@ -1127,6 +1162,8 @@ void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t co
     MalIteratorRecord record = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, (MalValue *) &record, 2);
+    MalRootSpan outputs;
+    mal_gc_root(&outputs, out, count);
     bool done = false;
     if (mal_vm_get_iterator(vm, iterable, &record)) {
         for (int32_t index = 0; index < count && !done; index++) {
@@ -1137,6 +1174,7 @@ void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t co
         }
         if (!done) (void) mal_vm_iterator_close_normal(vm, &record);
     }
+    mal_gc_unroot(&outputs);
     mal_gc_unroot(&span);
 }
 
@@ -1294,6 +1332,7 @@ MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key) {
 
 MalValue mal_poc_object_new(
     MalVm *vm, const MalPocLiteral *literal, MalValue *keys, const MalValue *values, int32_t count) {
+    mal_poc_stress_effect(vm);
     if (count != literal->count) abort();
     // A field for every entry keeps the object's fields compact, the layout property
     // hits in generated code read directly; growing an empty object externalizes them.
@@ -1326,7 +1365,7 @@ MalValue mal_poc_object_new(
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : object;
 }
 
-MalValue mal_poc_call_method(
+static MalValue mal_poc_invoke_method(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     MalValue result;
     if (mal_value_is_array_object(receiver) && mal_value_is_native_function_object(callee) &&
@@ -1346,6 +1385,12 @@ MalValue mal_poc_call_method(
     return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
 }
 
+MalValue mal_poc_call_method(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
+    mal_poc_stress_effect(vm);
+    return mal_poc_invoke_method(vm, callee, receiver, args, count);
+}
+
 bool mal_poc_exception_pending(MalVm *vm) {
     return vm->completion.kind == MAL_COMPLETION_THROW;
 }
@@ -1359,6 +1404,16 @@ MalValue mal_poc_catch(MalVm *vm) {
     MalValue value = vm->completion.value;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
     return value;
+}
+
+void mal_poc_push_root_frame(MalVm *vm, MalRootFrame *frame) {
+    frame->prev = vm->root_frame_head;
+    vm->root_frame_head = frame;
+}
+
+void mal_poc_pop_root_frame(MalVm *vm, MalRootFrame *frame) {
+    if (vm->root_frame_head != frame) abort();
+    vm->root_frame_head = frame->prev;
 }
 
 bool mal_poc_enter(MalVm *vm) {
@@ -1377,6 +1432,7 @@ static void mal_poc_require_memory(MalVm *vm, const char *what) {
 }
 
 MalValue mal_poc_string(MalVm *vm, const MalPocName *name, MalValue *key) {
+    mal_poc_stress_effect(vm);
     MalValue interned = mal_poc_name_key(vm, name, key);
     if (interned == 0) mal_poc_require_memory(vm, "interning a string");
     return interned;
@@ -1559,7 +1615,7 @@ static MalValue mal_poc_iterator_invoke(
         if (mal_value_is_null(record.next_method) || mal_value_is_undefined(record.next_method))
             return MAL_VALUE_EMPTY;
     }
-    return mal_poc_call_method(vm, record.next_method, record.iterator, &sent, pass_value ? 1 : 0);
+    return mal_poc_invoke_method(vm, record.next_method, record.iterator, &sent, pass_value ? 1 : 0);
 }
 
 static MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
@@ -1929,9 +1985,13 @@ static MalValue mal_poc_require_callback(MalVm *vm, MalValue receiver, const Mal
     if (!mal_vm_value_to_property_key(vm, args[0], &key)) return MAL_VALUE_UNDEFINED;
     MalPropertyLookup found = mal_object_get_own(mal_value_to_object(edges), key);
     if (found.present) {
-        if (mal_value_is_function_object(found.desc.value))
-            return mal_poc_require_commonjs(vm, found.desc.value, mal_native_function_object_get_slot(require, 1));
-        return found.desc.value;
+        if (!mal_value_is_function_object(found.desc.value)) return found.desc.value;
+        // The dispatcher's callee root owns the edge table and the selected wrapper.
+        mal_gc_native_rooted_begin(vm);
+        MalValue result = mal_poc_require_commonjs(
+            vm, found.desc.value, mal_native_function_object_get_slot(require, 1));
+        mal_gc_native_rooted_end(vm);
+        return result;
     }
     usize length = 0;
     char *specifier = (char *) mal_poc_utf8(vm, args[0], &length);
@@ -2375,6 +2435,7 @@ static MalValue mal_poc_import_module(MalVm *vm, const MalValue *operands) {
 }
 
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
+    mal_poc_stress_effect(vm);
     switch (function) {
     case MAL_POC_RUNTIME_CONSTRUCT:
     case MAL_POC_RUNTIME_CONSTRUCT_SPREAD:
@@ -2753,7 +2814,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         bool mapped = operands[1] == MAL_VALUE_TRUE;
         int32_t map_count = count - 3;
         if ((u32) map_count > actual->dense_count) map_count = (i32) actual->dense_count;
-        MalEnv *bindings = map_count ? mal_poc_captures_new(vm, map_count) : nullptr;
+        MalEnv *bindings = map_count ? mal_poc_new_captures(vm, map_count) : nullptr;
         MalValue root = bindings ? mal_value_from_heap(&bindings->header) : MAL_VALUE_UNDEFINED;
         MalRootSpan span;
         mal_gc_root(&span, &root, 1);
@@ -2806,7 +2867,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
             return MAL_VALUE_UNDEFINED;
         }
         if (!mal_value_is_undefined(method))
-            return mal_poc_call_method(vm, method, operands[0], setter ? operands + 2 : nullptr, setter ? 1 : 0);
+            return mal_poc_invoke_method(vm, method, operands[0], setter ? operands + 2 : nullptr, setter ? 1 : 0);
         if (!mal_array_object_dense_get(mal_value_to_array_object(record), 2, &name) || !mal_value_is_string(name)) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid private accessor name");
             return MAL_VALUE_UNDEFINED;

@@ -26,7 +26,7 @@ export type ProductKind = "native" | "portable";
  */
 export type OutputRequest = (
 	| { readonly kind: "native"; readonly target: TargetOptions }
-	| { readonly kind: "portable" }
+	| { readonly kind: "portable"; readonly preciseRoots?: true }
 ) & { readonly mutablePrimordials?: true };
 
 export interface CompileRequest {
