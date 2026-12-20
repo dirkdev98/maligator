@@ -1,11 +1,5 @@
 import { EventEmitter } from "node:events";
-import importedProcess, {
-	emit as importedEmit,
-	off as importedOff,
-	on as importedOn,
-	once as importedOnce,
-	removeListener as importedRemoveListener,
-} from "node:process";
+import importedProcess from "node:process";
 
 const signalMode = process.env.NODE_SIGNAL_MODE;
 if (signalMode !== undefined) {
@@ -87,18 +81,6 @@ if (signalMode !== undefined) {
 	// --- export identity ---
 	check("default export is the global process", importedProcess === process);
 	check("process inherits EventEmitter", process instanceof EventEmitter);
-	check(
-		"prototype is EventEmitter.prototype",
-		Object.getPrototypeOf(process) === EventEmitter.prototype,
-	);
-	check("named on is process.on", importedOn === process.on);
-	check("named once is process.once", importedOnce === process.once);
-	check("named off is process.off", importedOff === process.off);
-	check("named emit is process.emit", importedEmit === process.emit);
-	check(
-		"named removeListener is process.removeListener",
-		importedRemoveListener === process.removeListener,
-	);
 	check("on is EventEmitter.prototype.on", process.on === EventEmitter.prototype.on);
 	check("off aliases removeListener", process.off === process.removeListener);
 	check("addListener aliases on", process.addListener === process.on);

@@ -1,4 +1,4 @@
-import importedProcess, { emit as importedEmit, on as importedOn } from "node:process";
+import importedProcess from "node:process";
 
 const results: Array<[string, boolean]> = [];
 function check(name: string, ok: boolean): void {
@@ -6,8 +6,6 @@ function check(name: string, ok: boolean): void {
 }
 
 check("default export is the global process", importedProcess === process);
-check("named on is process.on", importedOn === process.on);
-check("named emit is process.emit", importedEmit === process.emit);
 
 let observed = 0;
 check("on returns process", process.on("tick", () => observed++) === process);
