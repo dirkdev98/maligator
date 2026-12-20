@@ -399,25 +399,6 @@ typedef enum MalPocUnaryOp {
  * The operations mal_poc_runtime performs, numbered as the compiler's `RUNTIME`
  * table lists them, each with the operands it reads.
  */
-typedef enum MalPocHostSlot {
-    MAL_POC_HOST_PROCESS_DEFAULT,
-    MAL_POC_HOST_PROCESS_ARGV,
-    MAL_POC_HOST_PROCESS_CWD,
-    MAL_POC_HOST_PROCESS_ENV,
-    MAL_POC_HOST_PROCESS_EXIT,
-    MAL_POC_HOST_PROCESS_NEXT_TICK,
-    MAL_POC_HOST_PROCESS_PID,
-    MAL_POC_HOST_PROCESS_PLATFORM,
-    MAL_POC_HOST_PROCESS_ARCH,
-    MAL_POC_HOST_PROCESS_VERSION,
-    MAL_POC_HOST_PROCESS_VERSIONS,
-    MAL_POC_HOST_PROCESS_EXEC_PATH,
-    MAL_POC_HOST_PROCESS_STDIN,
-    MAL_POC_HOST_PROCESS_STDOUT,
-    MAL_POC_HOST_PROCESS_STDERR,
-    MAL_POC_HOST_SLOT_COUNT,
-} MalPocHostSlot;
-
 typedef enum MalPocRuntimeFunction {
     /* `new callee(...arguments)`: the callee, then the arguments. */
     MAL_POC_RUNTIME_CONSTRUCT,

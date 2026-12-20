@@ -115,3 +115,19 @@ console.log(typeof sys.getSystemErrorMap().get);
 		"function\n",
 	);
 });
+
+it("imports node:process exports by name and as a namespace as Node does", () => {
+	expectBothProducts(
+		{
+			"main.mjs": `
+import process, { cpuUsage, emitWarning, exitCode, hrtime, title, uptime } from "node:process";
+import * as namespace from "node:process";
+console.log(cpuUsage === process.cpuUsage, emitWarning === process.emitWarning);
+console.log(hrtime === process.hrtime, typeof uptime(), title === process.title);
+console.log(exitCode === undefined, namespace.default === process);
+console.log(namespace.cwd === process.cwd, "emit" in namespace, "on" in namespace);
+`,
+		},
+		"true true\ntrue number true\ntrue true\ntrue false false\n",
+	);
+});

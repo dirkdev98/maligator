@@ -1,5 +1,10 @@
 #include "../pack_installers.h"
 #include "../mal_poc.h"
+
+#include <stdlib.h>
+
+#include "intrinsics.h"
+#include "module_namespace_object.h"
 #include "runtime/node_process.h"
 #include "builtin_error.h"
 #include "runtime/personality.h"
@@ -8,28 +13,29 @@ static void install_process(MalVm *vm, const MalHostInstallSlot *slots, i32 coun
     const MalHostLaunchContext *launch) {
     (void) slots;
     (void) count;
-    static const MalHostInstallSlot bindings[] = {
-        {.name = "default", .slot = MAL_POC_HOST_PROCESS_DEFAULT},
-        {.name = "argv", .slot = MAL_POC_HOST_PROCESS_ARGV},
-        {.name = "cwd", .slot = MAL_POC_HOST_PROCESS_CWD},
-        {.name = "env", .slot = MAL_POC_HOST_PROCESS_ENV},
-        {.name = "exit", .slot = MAL_POC_HOST_PROCESS_EXIT},
-        {.name = "nextTick", .slot = MAL_POC_HOST_PROCESS_NEXT_TICK},
-        {.name = "pid", .slot = MAL_POC_HOST_PROCESS_PID},
-        {.name = "platform", .slot = MAL_POC_HOST_PROCESS_PLATFORM},
-        {.name = "arch", .slot = MAL_POC_HOST_PROCESS_ARCH},
-        {.name = "version", .slot = MAL_POC_HOST_PROCESS_VERSION},
-        {.name = "versions", .slot = MAL_POC_HOST_PROCESS_VERSIONS},
-        {.name = "execPath", .slot = MAL_POC_HOST_PROCESS_EXEC_PATH},
-        {.name = "stdin", .slot = MAL_POC_HOST_PROCESS_STDIN},
-        {.name = "stdout", .slot = MAL_POC_HOST_PROCESS_STDOUT},
-        {.name = "stderr", .slot = MAL_POC_HOST_PROCESS_STDERR},
-    };
-    if (vm->runtime_image->global_count < MAL_POC_HOST_SLOT_COUNT) {
+    // An image that never imports node:process has no slots for it but still reads
+    // the `process` global.
+    if (vm->runtime_image->global_count <= MAL_POC_NODE_NAMESPACE) {
         mal_host_install_process(vm, nullptr, 0, launch);
         return;
     }
+    static const MalHostInstallSlot bindings[] = MAL_POC_NODE_BINDINGS;
     mal_host_install_process(vm, bindings, countof(bindings), launch);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+
+    MalModuleNamespaceExport *exports = malloc(sizeof(*exports) * countof(bindings));
+    if (exports == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return;
+    }
+    for (usize i = 0; i < countof(bindings); i++) {
+        exports[i] = (MalModuleNamespaceExport) {
+            .name = mal_intrinsic_ascii(vm, (const byte *) bindings[i].name),
+            .slot = bindings[i].slot,
+        };
+    }
+    vm->globals[MAL_POC_NODE_NAMESPACE] = mal_value_from_module_namespace_object(
+        mal_module_namespace_object_new(&vm->heap, exports, countof(bindings)));
 }
 
 /*

@@ -30,6 +30,7 @@ import {
 	hostImportSlot,
 	NODE_HOST_MODULES,
 	PLATFORM_HOST_MODULES,
+	PROCESS_HOST_MODULE,
 	WORKERS_HOST_MODULE,
 	NODE_HOST_NAMESPACE,
 } from "../../../src/compiler/node-host.ts";
@@ -449,7 +450,11 @@ function installerDefines(name: string | undefined): Array<string> {
 	if (name === undefined) return [];
 	const defines = [`-DMAL_POC_INSTALLER=${name}`];
 	const module =
-		name === "workers" ? WORKERS_HOST_MODULE : nativeModuleInstallers.get(name);
+		name === "workers"
+			? WORKERS_HOST_MODULE
+			: name === "process"
+				? PROCESS_HOST_MODULE
+				: nativeModuleInstallers.get(name);
 	if (module === undefined) return defines;
 
 	const platform = name !== "workers" && module.specifier.startsWith("maligator:");
