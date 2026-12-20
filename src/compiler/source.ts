@@ -7,7 +7,13 @@ import type { ConstantExpression } from "./facts.ts";
 import { familySymbol, MODULE_BODY, resolveSpecifier } from "./graph.ts";
 import type { ExportInterface, ModuleRole } from "./graph.ts";
 import { canonicalBytes, Op } from "./ir.ts";
-import type { FamilyIr, FamilyKind, LiteralProperty, OpCode } from "./ir.ts";
+import type {
+	FamilyHeader,
+	FamilyIr,
+	FamilyKind,
+	LiteralProperty,
+	OpCode,
+} from "./ir.ts";
 import { optimize } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
@@ -410,7 +416,17 @@ export function analyzeModule(
 	if (role === "entry") {
 		units.push(
 			loweringUnit(MODULE_BODY, "module", false, body, (context) =>
-				new FamilyLowering(context, MODULE_BODY, "module", null, 0).lowerModuleBody(body),
+				new FamilyLowering(
+					context,
+					{
+						name: MODULE_BODY,
+						kind: "module",
+						params: 0,
+						functionName: "",
+						functionLength: 0,
+					},
+					null,
+				).lowerModuleBody(body),
 			),
 		);
 	}
@@ -420,10 +436,14 @@ export function analyzeModule(
 			loweringUnit(name, "function", exported, [node], (context) =>
 				new FamilyLowering(
 					context,
-					name,
-					"function",
+					{
+						name,
+						kind: "function",
+						params: node.params.length,
+						functionName: name,
+						functionLength: expectedArgumentCount(node.params),
+					},
 					null,
-					node.params.length,
 				).lowerFunction(node, exported),
 			),
 		);
@@ -849,19 +869,17 @@ class FamilyLowering {
 
 	constructor(
 		context: ModuleContext,
-		name: string,
-		kind: FamilyKind,
+		header: FamilyHeader,
 		outer: FamilyLowering | null,
-		params: number,
 		receiver = false,
 	) {
 		this.#context = context;
-		this.name = name;
-		this.kind = kind;
+		this.name = header.name;
+		this.kind = header.kind;
 		this.owner = outer?.name ?? null;
 		this.#outer = outer ?? undefined;
 		this.#receiver = receiver;
-		this.builder = new SsaBuilder(name, kind, params);
+		this.builder = new SsaBuilder(header);
 	}
 
 	ordinalOf(key: string): number {
@@ -914,19 +932,65 @@ class FamilyLowering {
 		});
 	}
 
+	/**
+	 * Every parameter is in scope, uninitialized, before the first default runs, and
+	 * each is initialized in order. Arguments are read up front, in the entry block.
+	 */
 	#parameters(params: ReadonlyArray<ESTree.Parameter>): void {
-		params.forEach((param, index) => {
-			if (param.type !== "Identifier") {
-				this.#reject(param, `unsupported parameter form ${param.type}`);
-				return;
+		const formals = params.map((param, index) => {
+			const target = param.type === "AssignmentPattern" ? param.left : param;
+			if (target.type !== "Identifier") {
+				this.#reject(target, `unsupported parameter form ${target.type}`);
+				return undefined;
 			}
-			const binding = this.#declare(param.name, "param");
-			binding.initialized = true;
-			this.builder.write(
-				binding.variable,
-				this.builder.emit(Op.Param, param.start ?? 0, index),
-			);
+			const position = param.start ?? 0;
+			return {
+				binding: this.#declare(target.name, "param"),
+				argument: this.builder.emit(Op.Param, position, index),
+				initializer: param.type === "AssignmentPattern" ? param.right : undefined,
+				position,
+			};
 		});
+		for (const formal of formals) {
+			if (formal === undefined) continue;
+			const { binding, argument, initializer, position } = formal;
+			const value = initializer
+				? this.#withDefault(argument, initializer, binding.name, position)
+				: argument;
+			binding.initialized = true;
+			this.#assign(binding, value);
+		}
+	}
+
+	/**
+	 * `value`, or the default `initializer` when `value` is undefined. An anonymous
+	 * function as the default takes `name`, the binding it initializes.
+	 */
+	#withDefault(
+		value: number,
+		initializer: ESTree.Expression,
+		name: string,
+		position: number,
+	): number {
+		const builder = this.builder;
+		const result = builder.newVariable();
+		builder.write(result, value);
+		const missing = builder.emit(
+			Op.StrictEq,
+			position,
+			value,
+			builder.emit(Op.Undefined, position),
+		);
+		const fill = builder.newBlock();
+		const join = builder.newBlock();
+		builder.branch(missing, fill, join, position);
+		builder.seal(fill);
+		builder.switchTo(fill);
+		builder.write(result, this.#expression(initializer, name));
+		builder.jump(join, position);
+		builder.seal(join);
+		builder.switchTo(join);
+		return builder.read(result, position);
 	}
 
 	#declare(name: string, kind: Binding["kind"]): Binding {
@@ -1192,14 +1256,28 @@ class FamilyLowering {
 	}
 
 	#destructure(pattern: ESTree.ArrayPattern, value: number): void {
-		const names: Array<{ name: string; index: number }> = [];
+		const names: Array<{
+			name: string;
+			index: number;
+			initializer: ESTree.Expression | undefined;
+		}> = [];
 		pattern.elements.forEach((element, index) => {
 			if (element === null) return;
-			if (element.type !== "Identifier") {
-				this.#reject(element, `unsupported destructuring element ${element.type}`);
+			const target = element.type === "AssignmentPattern" ? element.left : element;
+			if (target.type !== "Identifier") {
+				this.#reject(target, `unsupported destructuring element ${target.type}`);
 				return;
 			}
-			names.push({ name: element.name, index });
+			const initializer =
+				element.type === "AssignmentPattern" ? element.right : undefined;
+			if (initializer && !this.#iterationBlind(initializer)) {
+				this.#reject(
+					initializer,
+					"unsupported destructuring default: only number and boolean literals, bindings and arrow functions",
+				);
+				return;
+			}
+			names.push({ name: target.name, index, initializer });
 		});
 		const position = pattern.start ?? 0;
 		const result = this.builder.emit(
@@ -1209,8 +1287,39 @@ class FamilyLowering {
 			0,
 			pattern.elements.length,
 		);
-		for (const { name, index } of names)
-			this.#initialize(name, this.builder.emit(Op.Element, position, result, index));
+		for (const { name, index, initializer } of names) {
+			const element = this.builder.emit(Op.Element, position, result, index);
+			this.#initialize(
+				name,
+				initializer ? this.#withDefault(element, initializer, name, position) : element,
+			);
+		}
+	}
+
+	/**
+	 * Whether a destructuring default may run after the whole iteration. `Destructure`
+	 * steps and closes the iterator before any default runs, where the specification
+	 * runs each default between steps. That is unobservable when the default runs no
+	 * code and reads nothing the iterator's code can change: the subset never lets
+	 * other code assign a local, captured or module binding.
+	 */
+	#iterationBlind(node: ESTree.Expression): boolean {
+		switch (node.type) {
+			case "Literal":
+			case "ArrowFunctionExpression":
+				return true;
+			case "UnaryExpression":
+				return node.argument.type === "Literal";
+			case "Identifier":
+				return (
+					node.name === "undefined" ||
+					this.#lookup(node.name) !== undefined ||
+					this.#outerBinding(node.name) !== undefined ||
+					this.#context.scope.has(node.name)
+				);
+			default:
+				return false;
+		}
 	}
 
 	#initialize(name: string, value: number): void {
@@ -1457,7 +1566,7 @@ class FamilyLowering {
 		const binding = this.#assignable(node.left);
 		if (!binding) return this.builder.emit(Op.Undefined, position);
 		let value: number;
-		if (node.operator === "=") value = this.#expression(node.right);
+		if (node.operator === "=") value = this.#expression(node.right, node.left.name);
 		else {
 			const op = COMPOUND[node.operator];
 			if (op === undefined)
@@ -1521,24 +1630,27 @@ class FamilyLowering {
 		return binding;
 	}
 
-	#arrow(node: ESTree.ArrowFunctionExpression, bindingName: string | undefined): number {
+	/** `name` is the name NamedEvaluation gives the arrow, if any. */
+	#arrow(node: ESTree.ArrowFunctionExpression, name: string | undefined): number {
 		if (node.async) return this.#reject(node, "unsupported async arrow function");
-		return this.#closure(node, bindingName ?? `<arrow ${++this.#arrows}>`, false);
+		return this.#closure(node, name ?? `<arrow ${++this.#arrows}>`, name ?? "", false);
 	}
 
 	/** A method, getter or setter of an object literal: a closure whose `this` is its receiver. */
-	#method(node: ESTree.FunctionExpression, label: string): number {
+	#method(node: ESTree.FunctionExpression, name: string): number {
 		if (node.async || node.generator)
 			return this.#reject(
 				node,
 				`unsupported ${node.async ? "async" : "generator"} method`,
 			);
-		return this.#closure(node, label, true);
+		return this.#closure(node, `<${name}>`, name, true);
 	}
 
+	/** `label` names the family; `functionName` is the function object's `name`. */
 	#closure(
 		node: ESTree.ArrowFunctionExpression | ESTree.FunctionExpression,
 		label: string,
+		functionName: string,
 		receiver: boolean,
 	): number {
 		if (this.kind === "closure")
@@ -1554,10 +1666,14 @@ class FamilyLowering {
 		this.closures.push(name);
 		const child = new FamilyLowering(
 			this.#context,
-			name,
-			"closure",
+			{
+				name,
+				kind: "closure",
+				params: node.params.length,
+				functionName,
+				functionLength: expectedArgumentCount(node.params),
+			},
 			this,
-			node.params.length,
 			receiver,
 		);
 		child.#lowerClosure(node);
@@ -1783,8 +1899,12 @@ class FamilyLowering {
 						: property.kind === "set"
 							? "setter"
 							: "data";
-				const label = property.kind === "init" ? name : `${property.kind} ${name}`;
-				values.push(this.#method(value as ESTree.FunctionExpression, `<${label}>`));
+				values.push(
+					this.#method(
+						value as ESTree.FunctionExpression,
+						property.kind === "init" ? name : `${property.kind} ${name}`,
+					),
+				);
 				properties.push({ kind, name });
 				continue;
 			}
@@ -1873,9 +1993,18 @@ class FamilyLowering {
 
 function boundNames(pattern: ESTree.BindingPattern | ESTree.Pattern): Array<string> {
 	if (pattern.type === "Identifier") return [pattern.name];
+	if (pattern.type === "AssignmentPattern") return boundNames(pattern.left);
 	if (pattern.type === "ArrayPattern")
 		return pattern.elements.flatMap((element) => (element ? boundNames(element) : []));
 	return [];
+}
+
+/** ExpectedArgumentCount: a function's `length`, the parameters before the first default. */
+function expectedArgumentCount(params: ReadonlyArray<ESTree.Parameter>): number {
+	const first = params.findIndex(
+		(param) => param.type === "AssignmentPattern" || param.type === "RestElement",
+	);
+	return first === -1 ? params.length : first;
 }
 
 function literalKind(node: ESTree.Literal): string {

@@ -457,6 +457,77 @@ console.log(reads.length)
 		expect(existsSync(space.output)).toBe(false);
 	});
 
+	test("an arrow bound by a declaration, an assignment or a default value takes the binding's name", () => {
+		buildMatchingNode(
+			program(`const f = () => 1
+let assigned = 0
+assigned = () => 2
+function defaultName(callback = () => 3) { return callback.name }
+const [destructured = () => 4, plain = 5] = []
+console.log(f.name, f.name.length, assigned.name, defaultName(), defaultName(f), destructured.name, plain)
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("object literal methods, accessors and arrow-valued properties take their key as name", () => {
+		buildMatchingNode(
+			program(`const counter = {
+  get count() { return 1 },
+  set count(value) {},
+  reset() { return 0 },
+  step: () => 1,
+  π: () => 2,
+  2.5: () => 3,
+}
+const Obj = counter.constructor
+const accessors = Obj.getOwnPropertyDescriptor(counter, Obj.keys(counter)[0])
+console.log(accessors.get.name, accessors.set.name, counter.reset.name, counter.step.name, counter.π.name, counter[2.5].name)
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("an arrow passed as an argument or assigned to a property stays anonymous", () => {
+		buildMatchingNode(
+			program(`const nameLength = (callback) => callback.name.length
+const holder = { slot: 0 }
+holder.slot = () => 1
+console.log(nameLength(() => 2), holder.slot.name.length)
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("an arrow's length counts the parameters before the first default", () => {
+		buildMatchingNode(
+			program(`const two = (a, b) => a
+const one = (a, b = 1, c) => a
+console.log(two.length, one.length)
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("a destructuring default that iteration could observe fails the build with a diagnostic", () => {
+		const space = workspace(
+			program(`const make = () => 1
+const [value = make()] = []
+console.log(value)
+`),
+		);
+		const built = build(space, pack);
+		expect(built.status).toBe(1);
+		expect(built.stderr).toContain(
+			"main.js:2:16: unsupported destructuring default: only number and boolean literals, bindings and arrow functions",
+		);
+		expect(existsSync(space.output)).toBe(false);
+	});
+
 	test("a getter that throws stops the program with a TypeError after the output before it", () => {
 		const space = buildMatchingNode(
 			program(`const n = Number(process.argv[2])

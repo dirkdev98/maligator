@@ -1,7 +1,9 @@
 import {
+	DEFINITION_ALIGNMENT,
+	DEFINITION_HEADER_SIZE,
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
-	DEFINITION_SIZE,
+	DefinitionField,
 	definitionSymbol,
 	SITE_SECTION,
 	SITE_SEGMENT,
@@ -12,6 +14,7 @@ import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { familySymbol } from "./graph.ts";
+import type { FamilyIr } from "./ir.ts";
 import { writeObject } from "./macho.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
@@ -141,14 +144,10 @@ export function emitFamily(
 	const definition = ir.kind === "closure" ? definitionSymbol(symbol) : undefined;
 	let data;
 	if (definition) {
-		const row = new Uint8Array(DEFINITION_SIZE);
-		const view = new DataView(row.buffer);
-		view.setInt32(8, ir.params, true);
-		view.setInt32(12, ir.params, true);
 		data = {
 			segment: DEFINITION_SEGMENT,
 			name: DEFINITION_SECTION,
-			bytes: row,
+			bytes: definitionRow(ir),
 			relocations: [{ offset: 0, symbol, kind: "pointer64" as const }],
 		};
 	}
@@ -203,4 +202,26 @@ export function emitFamily(
 		defines: definition ? [symbol, definition] : [symbol],
 		references: [...references].sort(),
 	};
+}
+
+/** A closure family's `MalPocDefinition` row; a relocation fills in its entry. */
+function definitionRow(ir: FamilyIr): Uint8Array {
+	const name = ir.functionName;
+	let wide = false;
+	for (let index = 0; index < name.length; index++)
+		if (name.charCodeAt(index) > 0xff) wide = true;
+	const bytes = name.length * (wide ? 2 : 1);
+	const padded = Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
+	const row = new Uint8Array(DEFINITION_HEADER_SIZE + padded);
+	const view = new DataView(row.buffer);
+	view.setInt32(DefinitionField.length, ir.functionLength, true);
+	view.setInt32(DefinitionField.parameterCount, ir.params, true);
+	view.setInt32(DefinitionField.nameLength, name.length, true);
+	view.setInt32(DefinitionField.nameWide, wide ? 1 : 0, true);
+	for (let index = 0; index < name.length; index++) {
+		if (wide)
+			view.setUint16(DEFINITION_HEADER_SIZE + 2 * index, name.charCodeAt(index), true);
+		else row[DEFINITION_HEADER_SIZE + index] = name.charCodeAt(index);
+	}
+	return row;
 }

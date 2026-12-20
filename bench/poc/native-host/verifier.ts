@@ -135,6 +135,8 @@ function synthesize(index: number, target: number): FamilyIr {
 		name: `f${index}`,
 		kind: "function",
 		params: 2,
+		functionName: `f${index}`,
+		functionLength: 2,
 		length: op.length,
 		op: Uint8Array.from(op),
 		a: Int32Array.from(a),

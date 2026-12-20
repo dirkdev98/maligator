@@ -800,7 +800,7 @@ class PatchPlan {
 				decline(`${symbol} changed the size of its site data`);
 			pages.write(this.#offset(sites, next.sites.length), next.sites);
 		}
-		this.#rewriteDefinition(symbol, next, from.start, to.start);
+		this.#rewriteDefinition(symbol, previous, next, from.start, to.start);
 		return next.relocations.length;
 	}
 
@@ -837,17 +837,34 @@ class PatchPlan {
 		return address;
 	}
 
-	/** Rewrites a closure's definition row: its length and parameters, and its entry when it moved. */
-	#rewriteDefinition(symbol: string, next: FamilyObject, from: number, to: number): void {
+	/**
+	 * Rewrites a closure's definition row in place: its entry when it moved, and its
+	 * `length`, parameters and name. Rows hold the name, so they differ in size, and
+	 * the pack walks the section row by row; a row that changes size needs a link.
+	 */
+	#rewriteDefinition(
+		symbol: string,
+		previous: FamilyObject,
+		next: FamilyObject,
+		from: number,
+		to: number,
+	): void {
 		const row = this.#image.symbols.get(definitionSymbol(symbol));
 		if (row === undefined && next.definition === undefined) return;
-		if (row === undefined || next.definition?.length !== 16)
+		if (
+			row === undefined ||
+			previous.definition === undefined ||
+			next.definition === undefined
+		)
 			decline(`${symbol} changed whether it is a closure`);
+		const size = next.definition.length;
+		if (previous.definition.length !== size)
+			decline(`${symbol} changed the size of its definition row`);
 		const format =
 			this.#image.pointerFormat ??
 			decline("definition rows use an unsupported pointer format");
-		const at = this.#offset(row.address, 16);
-		const current = this.#pages.read(at, 16);
+		const at = this.#offset(row.address, size);
+		const current = this.#pages.read(at, size);
 		const raw = current.readBigUInt64LE(0);
 		if (rebaseTarget(raw, format, this.#image.metadata.base) !== from)
 			decline(`the definition row of ${symbol} does not point at it`);
@@ -858,8 +875,8 @@ class PatchPlan {
 			);
 			this.#pages.write(at, pointer);
 		}
-		const tail = next.definition.subarray(8, 16);
-		if (!current.subarray(8, 16).equals(tail)) this.#pages.write(at + 8, tail);
+		const tail = next.definition.subarray(8);
+		if (!current.subarray(8).equals(tail)) this.#pages.write(at + 8, tail);
 	}
 
 	/** Repoints every call in `caller` that targets `from` at the moved `symbol`. */

@@ -23,7 +23,7 @@ import { toolArguments } from "../../../src/toolchain.ts";
 import { repositoryRoot } from "../manifest.ts";
 
 /**
- * Everything an application link needs from a prepared runtime pack, contract v4.
+ * Everything an application link needs from a prepared runtime pack.
  * An application links with Apple `ld` as `ld -o <out> <objects> <linkInputs>
  * <linkArgs>`. Inputs are absolute paths inside the content-addressed pack directory;
  * the default image is an archive member, so `-all_load` must not be added.

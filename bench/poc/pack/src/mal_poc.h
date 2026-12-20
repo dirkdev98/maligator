@@ -5,7 +5,7 @@
 
 /*
  * The C ABI (AAPCS64) a prebuilt PoC runtime pack offers to application objects,
- * contract v5. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
+ * contract v6. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
  * MalEnv stays opaque. Of MalVm, an application reads only the two words below and
  * otherwise passes on the pointer the pack hands it. Of heap cells it reads only
  * the object, array and inline cache fields below, to take a property access's
@@ -93,6 +93,10 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * holds its row in the `__DATA,__mal_poc_defs` section; before the VM starts, the
  * pack turns the section's rows into function definitions 1..n, in link order, so
  * a family needs no index assigned across the program.
+ *
+ * The function's `name` follows the row: `name_length` Latin-1 bytes, or UTF-16
+ * units when `name_wide` is 1, zero-padded to a multiple of the row's alignment.
+ * Rows therefore differ in size, and the pack walks the section to find them.
  */
 typedef struct MalPocDefinition {
     /* A MalCompiledFunction. */
@@ -100,6 +104,10 @@ typedef struct MalPocDefinition {
     /* The function's `length`. */
     int32_t length;
     int32_t parameter_count;
+    /* Zero in the object; the row's function index once the pack has numbered it. */
+    int32_t function;
+    int32_t name_length;
+    int32_t name_wide;
 } MalPocDefinition;
 
 /*

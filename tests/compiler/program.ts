@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import {
@@ -20,6 +20,8 @@ import type {
 import { CompileError } from "../../src/compiler/diagnostics.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
+import { readPack } from "../../src/driver/pack.ts";
+import type { RuntimePack } from "../../src/driver/pack.ts";
 
 /**
  * Compiles a program through the portable compiler API alone: analyze every module
@@ -36,14 +38,12 @@ export function sha256(bytes: Uint8Array | string): string {
 	return createHash("sha256").update(bytes).digest("hex");
 }
 
-export interface RuntimePack {
-	readonly linkInputs: ReadonlyArray<string>;
-	readonly linkArgs: ReadonlyArray<string>;
-	readonly minimumOs: string;
-	readonly sdk: { readonly version: string };
-}
+export type { RuntimePack };
 
-/** Prepares (or reuses) the PoC runtime pack, honoring `MALIGATOR_POC_PACK`. */
+/**
+ * Prepares (or reuses) the PoC runtime pack, honoring `MALIGATOR_POC_PACK`. A pack
+ * for another ABI version is rejected: objects would misread its layouts.
+ */
 export function preparedPack(): RuntimePack {
 	const file =
 		process.env.MALIGATOR_POC_PACK ??
@@ -58,7 +58,7 @@ export function preparedPack(): RuntimePack {
 			.split("\n")
 			.at(-1);
 	if (!file) throw new Error("runtime pack preparation printed no pack.json");
-	return JSON.parse(readFileSync(file, "utf8")) as RuntimePack;
+	return readPack(file);
 }
 
 export type KeyFunction = (

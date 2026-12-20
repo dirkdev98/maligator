@@ -154,10 +154,21 @@ export interface LiteralProperty {
 	readonly name: string;
 }
 
-export interface FamilyIr {
+/** What a family is besides its operations. */
+export interface FamilyHeader {
 	readonly name: string;
 	readonly kind: FamilyKind;
 	readonly params: number;
+	/**
+	 * The function object's own `name` and `length`: the name NamedEvaluation gives
+	 * it, empty when it gets none, and the parameters before the first default. Only
+	 * a closure's become observable; they count toward the body like its operations.
+	 */
+	readonly functionName: string;
+	readonly functionLength: number;
+}
+
+export interface FamilyIr extends FamilyHeader {
 	readonly length: number;
 	readonly op: Uint8Array;
 	readonly a: Int32Array;
@@ -416,10 +427,7 @@ export function blockOf(ir: FamilyIr): Int32Array {
  * order; `compact` lays them out in reverse postorder, drops unreachable blocks,
  * splits branch edges into blocks with phis and renumbers every reference.
  */
-export interface Graph {
-	readonly name: string;
-	readonly kind: FamilyKind;
-	readonly params: number;
+export interface Graph extends FamilyHeader {
 	readonly op: Array<number>;
 	readonly a: Array<number>;
 	readonly b: Array<number>;
@@ -441,11 +449,13 @@ export interface Graph {
 	readonly phiInputs: Map<number, Array<number>>;
 }
 
-export function emptyGraph(name: string, kind: FamilyKind, params: number): Graph {
+export function emptyGraph(header: FamilyHeader): Graph {
 	return {
-		name,
-		kind,
-		params,
+		name: header.name,
+		kind: header.kind,
+		params: header.params,
+		functionName: header.functionName,
+		functionLength: header.functionLength,
 		op: [],
 		a: [],
 		b: [],
@@ -655,6 +665,8 @@ export function compact(
 		name: graph.name,
 		kind: graph.kind,
 		params: graph.params,
+		functionName: graph.functionName,
+		functionLength: graph.functionLength,
 		length,
 		...out,
 		blocks: layout.length,
@@ -685,7 +697,7 @@ function existingJumpArgument(
 
 /** A graph holding the operations of a compact family, for rewriting passes. */
 export function toGraph(ir: FamilyIr): Graph {
-	const graph = emptyGraph(ir.name, ir.kind, ir.params);
+	const graph = emptyGraph(ir);
 	graph.op.push(...ir.op);
 	graph.a.push(...ir.a);
 	graph.b.push(...ir.b);
@@ -724,7 +736,8 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 	};
 	string(ir.name);
 	string(ir.kind);
-	words.push(ir.params, ir.length, ir.blocks);
+	string(ir.functionName);
+	words.push(ir.params, ir.functionLength, ir.length, ir.blocks);
 	for (let index = 0; index < ir.length; index++)
 		words.push(ir.op[index]!, ir.a[index]!, ir.b[index]!, ir.c[index]!);
 	words.push(...ir.blockStart, ir.operands.length, ...ir.operands);
@@ -776,7 +789,9 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 
 /** A readable listing for diagnostics and tests. */
 export function formatIr(ir: FamilyIr): string {
-	const lines = [`family ${ir.name} (${ir.kind}, ${ir.params} params)`];
+	const lines = [
+		`family ${ir.name} (${ir.kind}, ${ir.params} params, name ${JSON.stringify(ir.functionName)}, length ${ir.functionLength})`,
+	];
 	for (let block = 0; block < ir.blocks; block++) {
 		lines.push(`b${block}:`);
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {

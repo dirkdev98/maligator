@@ -2,8 +2,8 @@ import { compact, emptyGraph, Op } from "./ir.ts";
 import type {
 	CalleeRef,
 	ConstantRef,
+	FamilyHeader,
 	FamilyIr,
-	FamilyKind,
 	Graph,
 	LiteralProperty,
 	OpCode,
@@ -31,8 +31,8 @@ export class SsaBuilder {
 	#current = 0;
 	#variables = 0;
 
-	constructor(name: string, kind: FamilyKind, params: number) {
-		this.#graph = emptyGraph(name, kind, params);
+	constructor(header: FamilyHeader) {
+		this.#graph = emptyGraph(header);
 		this.#current = this.newBlock();
 		this.seal(this.#current);
 	}

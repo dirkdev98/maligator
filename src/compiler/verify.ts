@@ -1,8 +1,10 @@
 import {
 	HELPER_SYMBOLS,
+	DEFINITION_ALIGNMENT,
+	DEFINITION_HEADER_SIZE,
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
-	DEFINITION_SIZE,
+	DefinitionField,
 	SITE_SECTION,
 	SITE_SEGMENT,
 	SITE_SYMBOL,
@@ -440,7 +442,19 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	});
 
 	if (data) {
-		if (data.size !== DEFINITION_SIZE) fail(`definition row of ${data.size} bytes`);
+		const field = (offset: number) => view.getInt32(data.offset + offset, true);
+		const nameLength = field(DefinitionField.nameLength);
+		const wide = field(DefinitionField.nameWide);
+		if (nameLength < 0 || (wide !== 0 && wide !== 1)) fail("definition row name");
+		// The pack sizes each row from its name to find the next one, so a size that
+		// disagrees would shift every later row.
+		const nameBytes = nameLength * (wide + 1);
+		if (
+			data.size !==
+			DEFINITION_HEADER_SIZE +
+				Math.ceil(nameBytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT
+		)
+			fail(`definition row of ${data.size} bytes for a name of ${nameBytes}`);
 		const rows = relocationsOf(image, data);
 		if (
 			rows.length !== 1 ||
@@ -450,9 +464,11 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 			rows[0]!.symbol !== expected.symbol
 		)
 			fail("definition row does not point at the family");
-		const length = view.getInt32(data.offset + 8, true);
-		const params = view.getInt32(data.offset + 12, true);
-		if (length < 0 || params < 0) fail("definition row counts");
+		const length = field(DefinitionField.length);
+		const params = field(DefinitionField.parameterCount);
+		if (length < 0 || params < 0 || length > params) fail("definition row counts");
+		if (field(DefinitionField.function) !== 0)
+			fail("definition row carries a function index");
 	}
 
 	// Prologue: frame record, then SP lowered in steps of at most 4 KiB, each probed.

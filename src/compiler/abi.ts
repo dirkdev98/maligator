@@ -6,7 +6,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 5;
+export const PACK_ABI_VERSION = 6;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -131,8 +131,25 @@ export const ARRAY_WRITABLE_FLAG = 1 << 4;
  */
 export const DEFINITION_SEGMENT = "__DATA";
 export const DEFINITION_SECTION = "__mal_poc_defs";
-/** `sizeof(MalPocDefinition)`: the entry pointer, `length` and parameter count. */
-export const DEFINITION_SIZE = 16;
+/**
+ * `sizeof(MalPocDefinition)`, the fixed part of a row: the entry pointer, then the
+ * `int32_t` fields at `DefinitionField`. The function's `name` follows as Latin-1
+ * bytes, or as UTF-16 units when any unit exceeds 0xFF, padded to
+ * `DEFINITION_ALIGNMENT`. Rows differ in size, so the pack walks the section and
+ * writes each row's function index into it before the VM starts.
+ */
+export const DEFINITION_HEADER_SIZE = 32;
+export const DEFINITION_ALIGNMENT = 8;
+export const DefinitionField = {
+	length: 8,
+	parameterCount: 12,
+	/** Zero in an object; the pack's function index for the row once it runs. */
+	function: 16,
+	/** The name's length in code units. */
+	nameLength: 20,
+	/** 1 when the name is UTF-16, 0 when it is Latin-1. */
+	nameWide: 24,
+} as const;
 
 /**
  * A family's property sites and object literal rows live in its own writable data
