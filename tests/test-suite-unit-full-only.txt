@@ -55,3 +55,4 @@ tests/poc-bench-build-record.test.ts
 tests/image-relocation-index.test.ts
 tests/image-placement.test.ts
 tests/poc/graph-reuse.test.ts
+tests/poc/pack-integrity.test.ts

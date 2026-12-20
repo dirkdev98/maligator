@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -20,6 +21,8 @@ import {
 import { ccExtraFlags, sanitizerMode } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
+import { packFile, verifyPackFiles } from "../../../src/driver/pack.ts";
+import type { PackFile } from "../../../src/driver/pack.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
 import type {
 	NativeBuildContext,
@@ -64,9 +67,19 @@ export interface RuntimePack {
 	readonly minimumOs: string;
 	readonly sdk: { readonly version: string; readonly path: string };
 	readonly objectCount: number;
+	readonly files: ReadonlyArray<PackFile>;
+	/** The SHA-256 of each runtime input the identity covers, before the pack copied it. */
+	readonly inputDigests: Readonly<Record<string, string>>;
 }
 
 export const LINUX_PACK_TARGET = "x86_64-unknown-linux-gnu";
+
+/**
+ * Link flags of the pack itself. The runtime archives carry DWARF that would make
+ * up most of an executable's bytes; a Mach-O executable carries none either, since
+ * Apple's ld leaves debug information in the objects.
+ */
+const LINUX_PACK_LINK_FLAGS = ["--strip-debug"];
 
 /**
  * An x86-64 Linux pack, linked with `ld.lld` as `ld.lld -o <out> <objects>
@@ -85,6 +98,9 @@ export interface LinuxRuntimePack {
 	/** The `-march` CPU baseline of every object in the pack. */
 	readonly cpu: string;
 	readonly objectCount: number;
+	readonly files: ReadonlyArray<PackFile>;
+	/** The SHA-256 of each runtime input the identity covers, before the pack copied it. */
+	readonly inputDigests: Readonly<Record<string, string>>;
 }
 
 export type PackSanitizer = "none" | "ubsan";
@@ -329,26 +345,52 @@ function copyStripped(
 	return members.length;
 }
 
+/**
+ * The prepared pack in `packJson`'s directory, after checking that its manifest is
+ * the one this preparation would write and every file still holds its recorded
+ * bytes; undefined when there is none. A directory that fails either check is
+ * removed, so that preparation publishes a sound pack in its place.
+ */
 function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
 	packJson: string,
 	identity: string,
 	target: Pack["target"],
 ): Pack | undefined {
-	if (!existsSync(packJson)) return undefined;
-	const pack = JSON.parse(readFileSync(packJson, "utf8")) as Pack;
-	if (
-		pack.abiVersion !== PACK_ABI_VERSION ||
-		pack.target !== target ||
-		pack.identity !== identity ||
-		!Number.isSafeInteger(pack.objectCount)
-	)
+	const directory = path.dirname(packJson);
+	if (!existsSync(directory)) return undefined;
+	try {
+		const pack = JSON.parse(readFileSync(packJson, "utf8")) as Pack;
+		if (
+			pack.abiVersion !== PACK_ABI_VERSION ||
+			pack.target !== target ||
+			pack.identity !== identity ||
+			!Number.isSafeInteger(pack.objectCount) ||
+			!Array.isArray(pack.files)
+		)
+			throw new Error(`${packJson}: not a manifest this preparation writes`);
+		verifyPackFiles(packJson, pack);
+		const owned = `${directory}${path.sep}`;
+		const listed = new Set(pack.files.map((file) => file.path));
+		const unlisted = pack.linkArgs.find(
+			(argument) =>
+				argument.startsWith(owned) &&
+				!listed.has(argument) &&
+				statSync(argument, { throwIfNoEntry: false })?.isFile() === true,
+		);
+		if (unlisted !== undefined)
+			throw new Error(`${packJson}: link argument ${unlisted} has no recorded digest`);
+		return pack;
+	} catch (error) {
+		process.stderr.write(
+			`replacing the prepared pack: ${error instanceof Error ? error.message : String(error)}\n`,
+		);
+		// A concurrent reader of a damaged pack fails either way; the rename keeps
+		// publication from meeting a half-removed directory.
+		const discarded = `${directory}.discarded-${process.pid}`;
+		renameSync(directory, discarded);
+		rmSync(discarded, { recursive: true, force: true });
 		return undefined;
-	const directory = `${path.dirname(packJson)}${path.sep}`;
-	const files = [
-		...pack.linkInputs,
-		...pack.linkArgs.filter((argument) => argument.startsWith(directory)),
-	];
-	return files.every((file) => existsSync(file)) ? pack : undefined;
+	}
 }
 
 const packSources = ["mal_poc.h", "pack_main.c", "pack_image.c"];
@@ -363,6 +405,17 @@ function packSourceDigests(): Array<[string, string]> {
 	]);
 }
 
+/** Records `files`, paths in the published `directory`, from their staged copies. */
+function stagedFiles(
+	staging: string,
+	directory: string,
+	files: ReadonlyArray<string>,
+): Array<PackFile> {
+	return files.map((file) =>
+		packFile(file, path.join(staging, path.relative(directory, file))),
+	);
+}
+
 /** Starts a pack directory with the header C applications compile against. */
 function stagePack(store: string, identity: string): string {
 	mkdirSync(store, { recursive: true });
@@ -374,6 +427,27 @@ function stagePack(store: string, identity: string): string {
 		readFileSync(path.join(sourceDirectory, "mal_poc.h")),
 	);
 	return staging;
+}
+
+/**
+ * Moves the default image object into the staged pack's `libmal_poc_image.a`. Apple's
+ * ar records a member's date, user and group unless `ZERO_AR_DATE` is set, and its
+ * mode always, so both are fixed: equal sources give equal pack bytes.
+ */
+function archiveImageObject(
+	context: NativeBuildContext,
+	object: string,
+	staging: string,
+	environment: NodeJS.ProcessEnv,
+): void {
+	const { ar } = context.toolchain.tools;
+	chmodSync(object, 0o644);
+	run(
+		ar.path,
+		toolArguments(ar, ["rcs", path.join(staging, "lib", "libmal_poc_image.a"), object]),
+		{ ...environment, ZERO_AR_DATE: "1" },
+	);
+	rmSync(object);
 }
 
 /** Publishes a staged pack under its identity, unless a concurrent preparation did. */
@@ -420,7 +494,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		measureCommandResources: options.onCommandResource !== undefined,
 		onCommandResource: options.onCommandResource,
 	});
-	const artifacts = ensureNativeArtifacts(context);
+	const artifacts = ensureNativeArtifacts(context, false);
 	phase("runtimeArtifacts");
 
 	const sdk = {
@@ -527,17 +601,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		// An application that defines its own `mal_runtime_image` never loads this member.
 		const imageObject = path.join(staging, "pack_image.o");
 		compile("pack_image.c", imageObject);
-		const ar = context.toolchain.tools.ar;
-		run(
-			ar.path,
-			toolArguments(ar, [
-				"rcs",
-				path.join(staging, "lib", "libmal_poc_image.a"),
-				imageObject,
-			]),
-			environment,
-		);
-		rmSync(imageObject);
+		archiveImageObject(context, imageObject, staging, environment);
 		phase("compileShim");
 
 		let objectCount =
@@ -576,15 +640,16 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		phase("copyInputs");
 
 		const libraries = path.join(directory, "lib");
+		const linkInputs = [
+			path.join(directory, "objects", "pack_main.o"),
+			path.join(libraries, "libmal_poc_image.a"),
+			...inputs.map(({ name }) => path.join(libraries, name)),
+		];
 		const pack: RuntimePack = {
 			abiVersion: PACK_ABI_VERSION,
 			target: "aarch64-apple-darwin",
 			identity,
-			linkInputs: [
-				path.join(directory, "objects", "pack_main.o"),
-				path.join(libraries, "libmal_poc_image.a"),
-				...inputs.map(({ name }) => path.join(libraries, name)),
-			],
+			linkInputs,
 			linkArgs: [
 				"-arch",
 				"arm64",
@@ -601,6 +666,8 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			minimumOs,
 			sdk,
 			objectCount,
+			files: stagedFiles(staging, directory, linkInputs),
+			inputDigests: Object.fromEntries(inputs.map(({ name, digest }) => [name, digest])),
 		};
 		publishPack(staging, directory, pack);
 		phase("publish");
@@ -728,7 +795,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 		measureCommandResources: options.onCommandResource !== undefined,
 		onCommandResource: options.onCommandResource,
 	});
-	const artifacts = ensureNativeArtifacts(context);
+	const artifacts = ensureNativeArtifacts(context, false);
 	phase("runtimeArtifacts");
 
 	const release = prebuiltRuntimeTarget(LINUX_PACK_TARGET);
@@ -759,6 +826,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 				argument.replaceAll(repositoryRoot, "<repo>"),
 			),
 			runtimeFlags: runtime.flags,
+			packFlags: LINUX_PACK_LINK_FLAGS,
 		}),
 	);
 	phase("identity");
@@ -778,7 +846,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 
 	const staging = stagePack(store, identity);
 	try {
-		const { cc, ar } = context.toolchain.tools;
+		const { cc } = context.toolchain.tools;
 		const compile = (source: string, object: string) =>
 			run(
 				cc.path,
@@ -794,16 +862,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 		compile("pack_main.c", path.join(staging, "objects", "pack_main.o"));
 		const imageObject = path.join(staging, "pack_image.o");
 		compile("pack_image.c", imageObject);
-		run(
-			ar.path,
-			toolArguments(ar, [
-				"rcs",
-				path.join(staging, "lib", "libmal_poc_image.a"),
-				imageObject,
-			]),
-			context.environment,
-		);
-		rmSync(imageObject);
+		archiveImageObject(context, imageObject, staging, context.environment);
 		phase("compileShim");
 
 		const probe = path.join(staging, "probe");
@@ -843,28 +902,37 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 
 		const inPack = (sources: ReadonlyArray<string>) =>
 			sources.map((source) => copies.find((copy) => copy.source === source)!.relative);
+		const linkInputs = [
+			...inPack(system.startup).map((file) => path.join(directory, file)),
+			path.join(objects, "pack_main.o"),
+			path.join(lib, "libmal_poc_image.a"),
+			...inPack(runtime.inputs.map(({ source }) => source)).map((file) =>
+				path.join(directory, file),
+			),
+			...inPack(system.archives).map((file) => path.join(directory, file)),
+		];
+		const stubs = inPack(system.sharedLibraries).map((file) =>
+			path.join(directory, file),
+		);
 		const pack: LinuxRuntimePack = {
 			abiVersion: PACK_ABI_VERSION,
 			target: LINUX_PACK_TARGET,
 			identity,
-			linkInputs: [
-				...inPack(system.startup).map((file) => path.join(directory, file)),
-				path.join(objects, "pack_main.o"),
-				path.join(lib, "libmal_poc_image.a"),
-				...inPack(runtime.inputs.map(({ source }) => source)).map((file) =>
-					path.join(directory, file),
-				),
-				...inPack(system.archives).map((file) => path.join(directory, file)),
-			],
+			linkInputs,
 			linkArgs: [
+				...LINUX_PACK_LINK_FLAGS,
 				...system.flags,
 				...runtimeFlags.filter((flag) => !system.flags.includes(flag)),
 				"--as-needed",
-				...inPack(system.sharedLibraries).map((file) => path.join(directory, file)),
+				...stubs,
 			],
 			glibc,
 			cpu,
 			objectCount,
+			files: stagedFiles(staging, directory, [...linkInputs, ...stubs]),
+			inputDigests: Object.fromEntries(
+				runtime.inputs.map(({ name, digest }) => [name, digest]),
+			),
 		};
 		publishPack(staging, directory, pack);
 		phase("publish");

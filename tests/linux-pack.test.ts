@@ -88,6 +88,17 @@ function readElfExecutable(file: string): ElfExecutable {
 	};
 }
 
+function sectionNames(file: string): Array<string> {
+	const bytes = readFileSync(file);
+	const headers = Number(bytes.readBigUInt64LE(40));
+	const header = (index: number) => headers + index * bytes.readUInt16LE(58);
+	const names = Number(bytes.readBigUInt64LE(header(bytes.readUInt16LE(62)) + 24));
+	return Array.from({ length: bytes.readUInt16LE(60) }, (_, index) => {
+		const start = names + bytes.readUInt32LE(header(index));
+		return bytes.toString("latin1", start, bytes.indexOf(0, start));
+	});
+}
+
 function newerThan(
 	version: ReadonlyArray<number>,
 	floor: ReadonlyArray<number>,
@@ -156,6 +167,12 @@ describe.skipIf(!linkable)(`${LINUX_PACK_TARGET} runtime pack`, () => {
 		const { glibcVersions } = readElfExecutable(executable);
 		expect(glibcVersions.length).toBeGreaterThan(0);
 		expect(glibcVersions.filter((version) => newerThan(version, floor))).toEqual([]);
+	});
+
+	it("links without the runtime's debug information", () => {
+		expect(sectionNames(executable).filter((name) => name.startsWith(".debug_"))).toEqual(
+			[],
+		);
 	});
 
 	it
