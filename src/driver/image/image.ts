@@ -16,12 +16,7 @@ import {
 	SITE_SEGMENT,
 	SITE_SYMBOL,
 } from "../../compiler/abi.ts";
-import {
-	readMachO,
-	relocationsOf,
-	RelocationType,
-	writeObject,
-} from "../../compiler/macho.ts";
+import { readMachO, relocationsOf, RelocationType } from "../../compiler/macho.ts";
 import { fileIdentity, identityOf } from "../../store/store.ts";
 import type { FileIdentity, Store } from "../../store/store.ts";
 import { launch } from "../tools.ts";
@@ -128,11 +123,6 @@ export interface FamilyChange {
 
 export interface PatchRequest {
 	readonly changes: ReadonlyArray<FamilyChange>;
-	/**
-	 * Ignored: the relocation index lists every reference to a family. Removed once
-	 * the driver stops passing it.
-	 */
-	readonly callers?: (symbol: string) => Iterable<string>;
 }
 
 /**
@@ -475,30 +465,6 @@ export function verifiedDigest(bytes: Uint8Array): string | undefined {
 		if (error instanceof PatchDeclined || error instanceof RangeError) return undefined;
 		throw error;
 	}
-}
-
-/**
- * A zero-filled text object that a development link orders around the program's
- * families, `RESERVE_SYMBOL` before them or `END_SYMBOL` after them. `-u` keeps it
- * through dead stripping.
- */
-export function markerObject(
-	symbol: typeof RESERVE_SYMBOL | typeof END_SYMBOL,
-	bytes: number,
-	minimumOs: string,
-	sdk: string,
-): Uint8Array {
-	return writeObject({
-		text: {
-			segment: "__TEXT",
-			name: "__text",
-			bytes: new Uint8Array(Math.max(bytes, ALIGN)),
-			relocations: [],
-		},
-		symbols: [{ name: symbol, section: "text", offset: 0 }],
-		minimumOs,
-		sdk,
-	}).bytes;
 }
 
 /** A group's members lie in `[start, end)`; its free tail is its slack. */

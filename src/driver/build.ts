@@ -1822,9 +1822,13 @@ class BuildRun {
 		const { session, output } = this.#c;
 		session.image = undefined;
 		try {
-			const image = PublishedImage.open(output, digest);
+			const image = PublishedImage.open(output, digest, { store: this.#c.store });
 			session.image = image;
 			session.unreservedTextBytes = image.unreservedTextBytes;
+			this.#c.trace.details.relocationIndex = {
+				...image.indexSource,
+				persistedBytes: image.persistIndex(),
+			};
 			return image;
 		} catch (error) {
 			if (error instanceof PatchDeclined) return error.message;
@@ -1891,7 +1895,7 @@ class BuildRun {
 		}
 		const prepared = trace.stage("patch-plan", () => {
 			try {
-				return image.prepare({ changes, callers: callersOf(head) });
+				return image.prepare({ changes });
 			} catch (error) {
 				if (error instanceof PatchDeclined) return error.message;
 				throw error;
@@ -1900,7 +1904,13 @@ class BuildRun {
 		if (typeof prepared === "string") return decline(prepared);
 		trace.details.publication = { path: "patch", ...prepared.stats };
 		try {
-			return await patchAndPublish(trace, publication, image, prepared);
+			const product = await patchAndPublish(trace, publication, image, prepared);
+			// After publication, so the index a restarted session reads stays off the patch's clock.
+			trace.details.relocationIndex = {
+				...image.indexSource,
+				persistedBytes: image.persistIndex(),
+			};
+			return product;
 		} catch (error) {
 			if (error instanceof PatchDeclined) return decline(error.message);
 			throw error;
@@ -2505,30 +2515,6 @@ function sameList(left: ReadonlyArray<string>, right: ReadonlyArray<string>): bo
 	return (
 		left.length === right.length && left.every((value, index) => value === right[index])
 	);
-}
-
-/**
- * For a family symbol, the symbols whose code may reference it directly: those of its
- * own module and of the modules importing it, since no module re-exports.
- */
-function callersOf(head: ProductHead): (symbol: string) => Array<string> {
-	const owners = new Map<string, HeadModule>();
-	const importers = new Map<string, Array<HeadModule>>();
-	for (const module of head.modules) {
-		for (const symbol of module.symbols) owners.set(symbol, module);
-		for (const use of module.imports) {
-			const list = importers.get(use.module);
-			if (list) list.push(module);
-			else importers.set(use.module, [module]);
-		}
-	}
-	return (symbol) => {
-		const owner = owners.get(symbol);
-		if (owner === undefined) throw new Error(`${symbol} is in no module of the product`);
-		return [owner, ...(importers.get(owner.id) ?? [])].flatMap(
-			(module) => module.symbols,
-		);
-	};
 }
 
 /**

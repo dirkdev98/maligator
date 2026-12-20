@@ -15,14 +15,9 @@ import {
 import * as path from "node:path";
 import { identityOf, isAlive, isMissing, sha256 } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
-import {
-	END_SYMBOL,
-	markerObject,
-	productDigest,
-	RESERVE_SYMBOL,
-	sameIdentity,
-} from "./image/image.ts";
+import { productDigest, sameIdentity } from "./image/image.ts";
 import type { PreparedPatch, PublishedImage } from "./image/image.ts";
+import { DEFAULT_PLACEMENT, planText } from "./image/placement.ts";
 import type { RuntimePack } from "./pack.ts";
 import { launch, launchAsync } from "./tools.ts";
 import type { Trace } from "./trace.ts";
@@ -74,8 +69,8 @@ export interface LinkRequest extends Publication {
 	readonly store: Store;
 	/**
 	 * Links for patching: bytes of zero-filled text to place before the program, which
-	 * a watch session patches growing code into instead of linking again, and the
-	 * markers that bound the program's text.
+	 * a watch session patches growing code into instead of linking again, with the
+	 * program's text laid out by `DEFAULT_PLACEMENT` between markers.
 	 */
 	readonly reserve?: number;
 }
@@ -106,13 +101,21 @@ export function linkAndPublish(
 	const { pack, store } = request;
 	if (pack.target === "x86_64-unknown-linux-gnu") return linkElf(trace, request);
 	const ld = findLinker(trace);
-	const marker = (symbol: typeof RESERVE_SYMBOL | typeof END_SYMBOL, bytes: number) =>
-		store.putBlob(markerObject(symbol, bytes, pack.minimumOs, pack.sdk.version)).path;
-	const markers =
+	const plan =
 		request.reserve === undefined
 			? undefined
-			: { reserve: marker(RESERVE_SYMBOL, request.reserve), end: marker(END_SYMBOL, 0) };
-	const order = markers ? [RESERVE_SYMBOL, ...request.order, END_SYMBOL] : request.order;
+			: planText(request.order, request.reserve, DEFAULT_PLACEMENT, {
+					minimumOs: pack.minimumOs,
+					sdk: pack.sdk.version,
+				});
+	// `-u` keeps each marker through dead stripping, since nothing references it.
+	const markers =
+		plan?.markers.flatMap((marker) => [
+			store.putBlob(marker.object).path,
+			"-u",
+			marker.symbol,
+		]) ?? [];
+	const order = plan?.order ?? request.order;
 	const orderFile = store.putBlob(new TextEncoder().encode(`${order.join("\n")}\n`));
 	return publish(trace, request, async (staged) => {
 		const result = await trace.stageAsync("link", () => {
@@ -123,9 +126,7 @@ export function linkAndPublish(
 				"-order_file",
 				orderFile.path,
 				...request.inputs,
-				...(markers
-					? [markers.reserve, "-u", RESERVE_SYMBOL, markers.end, "-u", END_SYMBOL]
-					: []),
+				...markers,
 				...pack.linkInputs,
 				...pack.linkArgs,
 			]);
