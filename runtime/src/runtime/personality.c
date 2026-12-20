@@ -27,9 +27,14 @@ static MalObject *personality_global(MalVm *vm) {
     return mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
 }
 
-// A host driver may already have applied the personality its image lists.
+/*
+ * A host driver may already have applied the personality its image lists. Node's
+ * personality extends the web one, so Node use anywhere in a program replaces an
+ * earlier web personality; installers run before any JavaScript, so nothing has
+ * observed the web one yet.
+ */
 static bool personality_begin(MalVm *vm, bool node) {
-    if (vm->host_personality_installed) return false;
+    if (vm->host_personality_installed && (vm->host_node || !node)) return false;
     vm->host_personality_installed = true;
     vm->host_node = node;
     return true;

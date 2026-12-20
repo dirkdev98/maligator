@@ -2793,41 +2793,61 @@ main()
 			};
 		}
 
-		test("a program that uses a Node module exits as Node does and names the reason", () => {
-			const built = buildAll(`import { EventEmitter } from "node:events"
-const emitter = new EventEmitter()
-emitter.on("ready", (label) => fails(label))
-async function fails(label) {
+		const failsAfterAwait = `async function fails(label) {
   await null
   throw new TypeError(label + " thrown after await")
 }
 console.log("start")
-emitter.emit("ready", "job")
-`);
-			const node = report(process.execPath, [built.space.entry]);
-			const reason = node.stderr.split("\n").find((line) => /^[A-Z]\w*: /.test(line));
-			expect(reason, node.stderr).toBeDefined();
-			for (const [mode, product] of Object.entries(runProducts(built))) {
-				expect({ status: product.status, stdout: product.stdout }, mode).toEqual({
-					status: node.status,
-					stdout: node.stdout,
-				});
-				expect(product.stderr, mode).toContain(reason);
-			}
-		});
+`;
 
-		test("a program that uses no host API reports the rejection and exits with status 0", () => {
-			const built = buildAll(
-				'console.log("start")\nPromise.reject(new Error("unobserved"))\n',
-			);
-			for (const [mode, product] of Object.entries(runProducts(built))) {
-				expect({ status: product.status, stdout: product.stdout }, mode).toEqual({
-					status: 0,
-					stdout: "start\n",
-				});
-				expect(product.stderr, mode).toContain("Uncaught (in promise) Error: unobserved");
-			}
-		});
+		test.each([
+			[
+				"a Node module",
+				`import { EventEmitter } from "node:events"
+const emitter = new EventEmitter()
+emitter.on("ready", (label) => fails(label))
+${failsAfterAwait}emitter.emit("ready", "job")
+`,
+			],
+			[
+				"setImmediate next to web timers",
+				`${failsAfterAwait}setTimeout(() => setImmediate(() => fails("job")), 0)\n`,
+			],
+		])(
+			"a program that uses %s exits as Node does and names the reason",
+			(_use, source) => {
+				const built = buildAll(source);
+				const node = report(process.execPath, [built.space.entry]);
+				const reason = node.stderr.split("\n").find((line) => /^[A-Z]\w*: /.test(line));
+				expect(reason, node.stderr).toBeDefined();
+				for (const [mode, product] of Object.entries(runProducts(built))) {
+					expect({ status: product.status, stdout: product.stdout }, mode).toEqual({
+						status: node.status,
+						stdout: node.stdout,
+					});
+					expect(product.stderr, mode).toContain(reason);
+				}
+			},
+		);
+
+		test.each([
+			["no host API", 'Promise.reject(new Error("unobserved"))'],
+			["only web timers", 'setTimeout(() => Promise.reject(new Error("unobserved")), 0)'],
+		])(
+			"a program that uses %s reports the rejection and exits with status 0",
+			(_use, rejection) => {
+				const built = buildAll(`console.log("start")\n${rejection}\n`);
+				for (const [mode, product] of Object.entries(runProducts(built))) {
+					expect({ status: product.status, stdout: product.stdout }, mode).toEqual({
+						status: 0,
+						stdout: "start\n",
+					});
+					expect(product.stderr, mode).toContain(
+						"Uncaught (in promise) Error: unobserved",
+					);
+				}
+			},
+		);
 	});
 	describe("global script declarations", () => {
 		test.each(["sloppy", "strict"] as const)(

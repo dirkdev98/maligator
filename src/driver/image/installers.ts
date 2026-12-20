@@ -56,15 +56,9 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "microtask", globals: ["queueMicrotask"] },
 	{
 		name: "timers",
-		globals: [
-			"setTimeout",
-			"clearTimeout",
-			"setInterval",
-			"clearInterval",
-			"setImmediate",
-			"clearImmediate",
-		],
+		globals: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
 	},
+	{ name: "immediates", globals: ["setImmediate", "clearImmediate"] },
 	{
 		name: "process",
 		globals: ["process", ...hostGlobals("process")],

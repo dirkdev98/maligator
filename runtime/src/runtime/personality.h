@@ -6,7 +6,8 @@
  * The host personalities a compiled image lists first in its install table, so a
  * program links only its own: the web one for web use, the Node and web one, which
  * adds immediates and Node's console and host behaviour, for Node use. Each applies
- * once per isolate: a personality the driver already applied wins.
+ * once per isolate: a personality the driver already applied wins, except that the
+ * Node one replaces an earlier web one.
  */
 void mal_host_install_web_personality(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
