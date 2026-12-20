@@ -39,6 +39,7 @@ tests/poc/integrity.test.ts
 tests/poc/link-order.test.ts
 tests/poc/locality.test.ts
 tests/poc/semantic.test.ts
+tests/poc/redirect.test.ts
 tests/poc/scheduling.test.ts
 tests/poc/watch.test.ts
 tests/poc/records.test.ts
