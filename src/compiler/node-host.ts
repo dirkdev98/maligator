@@ -288,6 +288,7 @@ export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 		intrinsicInstallers: ["set"],
 		webStreams: true,
 	}),
+	nativeModule("node:async_hooks"),
 ];
 
 export const NODE_HOST_NAMESPACE = "*";
