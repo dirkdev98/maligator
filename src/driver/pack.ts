@@ -4,8 +4,8 @@ import { PACK_ABI_VERSION } from "../compiler/abi.ts";
 /**
  * A prepared runtime pack for the compiler's `PACK_ABI_VERSION`. Preparation compiles
  * the pack's C once; an application build only links against it: `ld -o <out>
- * <objects> <linkInputs> <linkArgs>`. The identity is the pack's content digest and
- * keys every product.
+ * <objects> <linkInputs> <linkArgs>`. The identity is the pack's content digest; with
+ * the rest of the manifest it keys every product.
  */
 export interface RuntimePack {
 	readonly abiVersion: typeof PACK_ABI_VERSION;

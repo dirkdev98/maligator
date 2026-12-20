@@ -31,7 +31,8 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
                            (watch's default) links with free text and patches an edit
                            that only changes code into the previous executable
   --trace <file.json>      write the build trace as JSON
-  --trace-brief            leave families of reused modules out of the trace
+  --trace-brief            leave the family list out of the trace; listing reads the
+                           record of every reused module
   --trace-transport        measure exact message sizes; costs CPU, so not for timed runs
 
   testing only:
@@ -150,7 +151,7 @@ async function main(): Promise<number> {
 		store: values.store ?? path.join(maligatorCacheDirectory(), "compiler-store"),
 		schedule,
 		persistence,
-		listFamilies: !values["trace-brief"],
+		listFamilies: values.trace !== undefined && !values["trace-brief"],
 		...(values["trace-transport"] ? { measureTransport: true } : {}),
 		...(perturb === undefined ? {} : { perturb }),
 		...(fault === undefined ? {} : { fault }),

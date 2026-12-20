@@ -273,14 +273,19 @@ class Observer {
 		return seen;
 	}
 
-	/** Whether `file` still holds `digest`, reading it only when its identity changed. */
+	/**
+	 * Whether `file` still holds `digest`, reading it only when its identity changed.
+	 * Other bytes found here are not what the build read, so they are not recorded:
+	 * the session keeps them pending for a build that reads them.
+	 */
 	holds(file: string, digest: string | null): boolean {
 		const known = this.#inputs.get(file);
 		if (known && known.digest === digest && unchangedInput(file, known)) return true;
 		const state = readInputState(file);
-		this.#inputs.set(file, state);
 		this.#trace.count("inputBytesRechecked", state.bytes?.length ?? 0);
-		return state.digest === digest;
+		if (state.digest !== digest) return false;
+		this.#inputs.set(file, state);
+		return true;
 	}
 
 	#readInput(file: string): InputState {
@@ -305,21 +310,41 @@ class Observer {
 
 /**
  * State a resident watch session keeps between builds: warm workers, the head of
- * the last published product, so a rebuild neither restarts threads nor rereads the
- * head, what it last read of each input, and a model of the published executable
+ * the last published product with its key, so a rebuild of that product neither
+ * restarts threads nor rereads the head, what it last read of each input, and a model
+ * of the published executable
  * that the next edit patches. Every build still validates every input, from its
  * bytes or from an identity unchanged since they were read. Without persistence the
  * session owns a scratch store that exists only to hand objects to ld; workers keep
  * writing to the root they started with, so it lives as long as they do.
  */
 export class BuildSession {
-	stored: StoredHead | undefined;
+	#committed: { readonly key: string; readonly stored: StoredHead } | undefined;
 	readonly inputs = new Map<string, InputState>();
 	image: PublishedImage | undefined;
 	/** Text the last development link needed besides its reserve, to size the next one. */
 	unreservedTextBytes: number | undefined;
 	#scheduler: Scheduler | undefined;
 	#scratch: string | undefined;
+
+	/** The head of the product this session last committed. */
+	get stored(): StoredHead | undefined {
+		return this.#committed?.stored;
+	}
+
+	/**
+	 * The committed head when it belongs to the product `key` names. The key covers
+	 * what shapes the product besides its observed inputs, such as the runtime pack,
+	 * so a build whose pack changed at the same path starts from that product's own
+	 * head, as a fresh process would.
+	 */
+	headFor(key: string): StoredHead | undefined {
+		return this.#committed?.key === key ? this.#committed.stored : undefined;
+	}
+
+	commit(key: string, stored: StoredHead | undefined): void {
+		this.#committed = stored && { key, stored };
+	}
 
 	/**
 	 * Whether `file` holds the bytes the committed product was built from, so a
@@ -338,9 +363,12 @@ export class BuildSession {
 	}
 
 	/**
-	 * Inputs this session read whose bytes changed since, reading only those whose
-	 * identity changed. What it reads replaces what the session knew, so each change is
-	 * reported once. An input it cannot read now is left to the build that next reads it.
+	 * Inputs whose bytes changed since a build of this session last read them, reading
+	 * only those whose identity changed. What it reads replaces what the session knew,
+	 * so each change is reported once. A build's last recheck before publication
+	 * records nothing it finds changed, so an edit that makes it reject its stale
+	 * publication stays reported here until a build reads it. An input it cannot read
+	 * now is left to the build that next reads it.
 	 */
 	changedInputs(): Array<string> {
 		const changed: Array<string> = [];
@@ -402,9 +430,10 @@ export async function build(
 		const target: TargetOptions = { minimumOs: pack.minimumOs, sdk: pack.sdk.version };
 		const entry = path.resolve(options.entry);
 		const output = path.resolve(options.output);
-		const productKey = recordKey(compiler, "product", entry, output, pack.identity);
+		const productKey = recordKey(compiler, "product", entry, output, packKey(pack));
 		const previous =
-			session?.stored ?? trace.stage("head", () => readHead(durable, productKey));
+			active.headFor(productKey) ??
+			trace.stage("head", () => readHead(durable, productKey));
 		const run = new BuildRun({
 			options,
 			session: active,
@@ -421,11 +450,29 @@ export async function build(
 			previous,
 		});
 		const outcome = await run.execute();
-		if (session && persist === "full") session.stored = run.committed;
+		if (session && persist === "full") session.commit(productKey, run.committed);
 		return outcome;
 	} finally {
 		if (ownSession) await trace.stageAsync("shutdown", () => active.close());
 	}
+}
+
+/**
+ * Everything the build takes from the runtime pack manifest. The identity vouches for
+ * the bytes of the link inputs, which preparation never rewrites in place; the rest
+ * is keyed as written, so a manifest replaced at the same path keys another product
+ * even when it kept the identity.
+ */
+function packKey(pack: RuntimePack): ReadonlyArray<unknown> {
+	return [
+		pack.abiVersion,
+		pack.identity,
+		pack.linkInputs,
+		pack.linkArgs,
+		pack.minimumOs,
+		pack.sdk.version,
+		pack.sdk.path,
+	];
 }
 
 function readHead(store: Store | undefined, key: string): StoredHead | undefined {
@@ -516,6 +563,11 @@ class BuildRun {
 	/** Reverse edges of the previous head, built when an edit changes an interface or a fact. */
 	#consumers: Consumers | undefined;
 	#observations: Array<Observation> | undefined;
+	/**
+	 * Set once an incremental build confirmed that no module's imports changed: the
+	 * graph is then the previous head's, whose modules are in link order already.
+	 */
+	#headGraph = false;
 	#rootDirectory = "";
 	/** Null once the previous product failed verification. */
 	#productCheck: VerifiedProduct | null | undefined;
@@ -627,6 +679,7 @@ class BuildRun {
 				return await this.#rediscover();
 			}
 		}
+		this.#headGraph = true;
 		const changedFacts = trace.stage("refresh-constants", () =>
 			this.#refreshConstants(edited),
 		);
@@ -785,6 +838,7 @@ class BuildRun {
 		this.#consumers = undefined;
 		this.#deferred.clear();
 		this.#observations = undefined;
+		this.#headGraph = false;
 		const entry = this.#c.entry;
 		const scope = packageScope(entry, this.#observer);
 		this.#rootDirectory = scope.root;
@@ -1352,10 +1406,7 @@ class BuildRun {
 	#moduleRecord(node: Node): ModuleRecord | undefined {
 		if (!node.recordLoaded) {
 			node.recordLoaded = true;
-			node.record = this.#c.durable?.getRecord<ModuleRecord>(
-				"module",
-				moduleKey(this.#c.compiler, node),
-			);
+			node.record = this.#readModuleRecord(node);
 		}
 		return node.record;
 	}
@@ -1365,16 +1416,26 @@ class BuildRun {
 		if (!node.prior || node.prior.digest === node.digest) return undefined;
 		if (!node.priorRecordLoaded) {
 			node.priorRecordLoaded = true;
-			node.priorRecord = this.#c.durable?.getRecord<ModuleRecord>(
-				"module",
-				moduleKey(this.#c.compiler, {
-					id: node.id,
-					role: node.role,
-					digest: node.prior.digest,
-				}),
-			);
+			node.priorRecord = this.#readModuleRecord({
+				id: node.id,
+				role: node.role,
+				digest: node.prior.digest,
+			});
 		}
 		return node.priorRecord;
+	}
+
+	#readModuleRecord(module: {
+		id: string;
+		role: ModuleRole;
+		digest: string;
+	}): ModuleRecord | undefined {
+		const record = this.#c.durable?.getRecord<ModuleRecord>(
+			"module",
+			moduleKey(this.#c.compiler, module),
+		);
+		if (record !== undefined) this.#c.trace.count("moduleRecordReads");
+		return record;
 	}
 
 	async #run(
@@ -1739,15 +1800,20 @@ class BuildRun {
 	 * Modules in JavaScript evaluation order: depth first from the entry, each module
 	 * after the modules it imports, in the order its source imports them. Discovery
 	 * follows whichever compile reply arrives first, so linking in discovery order
-	 * would make the executable depend on the schedule.
+	 * would make the executable depend on the schedule. The order depends on the
+	 * import edges alone, so on the previous head's graph it is the head's order and
+	 * an edit walks nothing.
 	 */
 	#linkOrder(): Array<Node> {
+		if (this.#headGraph)
+			return this.#c.previous!.head.modules.map((module) => this.#nodes.get(module.id)!);
 		const entry = [...this.#nodes.values()].find((node) => node.role === "entry")!;
 		const ordered: Array<Node> = [];
 		const visited = new Set([entry.id]);
 		// Iterative, because an import chain can be as long as the program.
 		const stack = [{ node: entry, next: 0 }];
 		while (stack.length > 0) {
+			this.#c.trace.count("linkOrderSteps");
 			const top = stack.at(-1)!;
 			const imports = top.node.imports!;
 			if (top.next === imports.length) {
@@ -2103,6 +2169,8 @@ class BuildRun {
 
 	#finish(mode: BuildMode, product: PublishedProduct): BuildOutcome {
 		const { trace, store } = this.#c;
+		if (this.#c.options.listFamilies) this.#listFamilies();
+		// Copied after the listing, so they cover every store read of the build.
 		Object.assign(trace.counters, {
 			recordReads: store.counters.recordReads,
 			recordBytesRead: store.counters.recordBytesRead,
@@ -2129,8 +2197,12 @@ class BuildRun {
 			trace.counters.productBytesHashed;
 		trace.details.mode = mode;
 		trace.details.storeCounters = { ...store.counters };
-		if (!this.#c.options.listFamilies) return { mode, product, trace };
-		// Counters are final above: the reads below only describe reused modules in the trace.
+		return { mode, product, trace };
+	}
+
+	/** Lists every family of the product in the trace, reading the records of reused modules. */
+	#listFamilies(): void {
+		const { trace } = this.#c;
 		for (const node of this.#nodes.values()) {
 			const families: ReadonlyArray<{
 				state: FamilyState;
@@ -2153,7 +2225,6 @@ class BuildRun {
 				});
 			}
 		}
-		return { mode, product, trace };
 	}
 
 	/** The families of a module carried over from the previous head, read back from its record. */
@@ -2162,10 +2233,7 @@ class BuildRun {
 		action: "reused-product" | "reused-record",
 	): Array<{ state: FamilyState; fresh: boolean; action: typeof action }> {
 		const prior = node.prior;
-		const record = this.#c.durable?.getRecord<ModuleRecord>(
-			"module",
-			moduleKey(this.#c.compiler, node),
-		);
+		const record = this.#readModuleRecord(node);
 		const current = prior && record && linkedFamilies(record, prior);
 		return (current ?? []).map((state) => ({ state, fresh: false, action }));
 	}

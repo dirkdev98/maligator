@@ -88,8 +88,10 @@ export interface JobSpan {
  * `cachedObjectReads` stored objects read back to assemble link inputs;
  * `bytesHashed` by the coordinator; `damagedRecords` records that failed their
  * digest and were recomputed, `staleLocalRecords` identities recorded in another boot
- * session and so not trusted. Dependency traversal (`moduleVisits`,
- * `modulesReopened`, `familyVisits`), integrity verification (`linkInputsVerified`,
+ * session and so not trusted; `moduleRecordReads` counts the module records among
+ * `recordReads`. Dependency traversal (`moduleVisits`, `modulesReopened`,
+ * `familyVisits`, and `linkOrderSteps` taken to order the modules for linking),
+ * integrity verification (`linkInputsVerified`,
  * `productBytesHashed`, and `inputsRechecked` right before publication), what the
  * build trusted from unchanged file identities instead of hashing (`linkInputsTrusted`,
  * `productBytesTrusted`, `sourceChecksTrusted`) and what `ld` reads (`linkInputs`) stay
@@ -122,8 +124,10 @@ export const COUNTERS = [
 	"modulesReopened",
 	"familyVisits",
 	"familyKeys",
+	"linkOrderSteps",
 	"programSolves",
 	"recordReads",
+	"moduleRecordReads",
 	"recordBytesRead",
 	"damagedRecords",
 	"staleLocalRecords",

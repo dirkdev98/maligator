@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { moduleFile } from "../../bench/poc/scaling/graph.ts";
+import { editLeaf, leafConstants, moduleFile } from "../../bench/poc/scaling/graph.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
@@ -10,6 +10,7 @@ import {
 	cleanCopy,
 	executableDigest,
 	preparedPack,
+	project,
 	removeProjects,
 	scratchRoot,
 } from "./support.ts";
@@ -79,8 +80,12 @@ function rewrite(target: Project, file: string, edit: (text: string) => string):
 	writeFileSync(absolute, after);
 }
 
-function traced(target: Project, pack: string): TraceDocument {
-	const result = build(target, pack);
+function traced(
+	target: Project,
+	pack: string,
+	args: ReadonlyArray<string> = [],
+): TraceDocument {
+	const result = build(target, pack, args);
 	if (result.status !== 0 || !result.trace?.ok)
 		throw new Error(`build failed (${result.status}):\n${result.stderr}`);
 	return result.trace;
@@ -227,4 +232,43 @@ describe.skipIf(!canLink)("R10 edit locality on 32 modules", () => {
 				.map((family) => family.id),
 		).toEqual(["lib.js#Number", "lib.js#next"]);
 	});
+});
+
+describe.skipIf(!canLink)("R10 edit work as the module graph grows", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
+
+	test("a private leaf edit reads, orders and emits as much at 8, 32 and 128 modules and equals a clean build", () => {
+		// The normal command lists no families; the trace only reports its counters.
+		const brief = ["--trace-brief"];
+		const runs = [8, 32, 128].map((modules) => {
+			const target = project({ modules, leaves: 4 * modules });
+			const cold = traced(target, pack, brief);
+			const leaf = target.graph.leaves.find((entry) => entry.file === EDITED)!;
+			const values = leafConstants(target.options, leaf);
+			values[0] = values[0]! + 1;
+			editLeaf(target.graph, leaf, values);
+			const edit = traced(target, pack, brief);
+
+			const clean = cleanCopy(target);
+			expect(build(clean, pack).status).toBe(0);
+			expect(executableDigest(target)).toBe(executableDigest(clean));
+			return {
+				coldOrderSteps: cold.counters.linkOrderSteps!,
+				edit: {
+					moduleRecordReads: edit.counters.moduleRecordReads,
+					linkOrderSteps: edit.counters.linkOrderSteps,
+					emissions: edit.counters.emissions,
+				},
+			};
+		});
+		expect(runs.map((run) => run.edit)).toEqual(runs.map(() => runs[0]!.edit));
+		expect(runs[0]!.edit.emissions).toBe(1);
+		// The same counter grows with a cold build's graph, so the edit's stays put by not walking it.
+		const coldSteps = runs.map((run) => run.coldOrderSteps);
+		expect(coldSteps).toEqual([...coldSteps].sort((left, right) => left - right));
+		expect(new Set(coldSteps).size).toBe(coldSteps.length);
+	}, 180_000);
 });

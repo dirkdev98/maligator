@@ -1,10 +1,14 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import type { WatchMessage } from "../../bench/poc/scaling/harness.ts";
 import {
+	build,
 	canLink,
+	cleanCopy,
+	executableDigest,
 	matchesNode,
 	preparedPack,
 	project,
@@ -79,6 +83,33 @@ describe.skipIf(!canLink)("watch", () => {
 			const next = editFirstLeafOf(target, "lib/m03.js", 62);
 			expect((await watcher.next(sawChange(next), after, 30_000))?.ok).toBe(true);
 			expect(matchesNode(target)).toBe(true);
+		});
+	});
+
+	test("a rebuild after the pack manifest is replaced at the same path links what a clean build with it links", async () => {
+		const target = project();
+		const manifest = path.join(target.root, "pack.json");
+		const original = readFileSync(pack, "utf8");
+		writeFileSync(manifest, original);
+		await withWatch(target, manifest, ["--placement", "production"], async (watcher) => {
+			const before = executableDigest(target);
+			// Same identity, other link arguments: only the manifest's content changed.
+			const parsed = JSON.parse(original) as { linkArgs: Array<string> };
+			writeFileSync(
+				manifest,
+				JSON.stringify({
+					...parsed,
+					linkArgs: [...parsed.linkArgs, "-headerpad", "0x8000"],
+				}),
+			);
+			const after = watcher.messages.length;
+			await watcher.command("rebuild");
+			expect((await watcher.build(after)).ok).toBe(true);
+
+			const clean = cleanCopy(target);
+			expect(build(clean, manifest).status).toBe(0);
+			expect(executableDigest(clean)).not.toBe(before);
+			expect(executableDigest(target)).toBe(executableDigest(clean));
 		});
 	});
 

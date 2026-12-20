@@ -231,19 +231,39 @@ export function startBuild(
 	return { child, traceFile };
 }
 
-/** Waits until a build stopped itself with SIGSTOP; fails if it exited instead. */
-export async function stopped(child: ChildProcess): Promise<void> {
+/**
+ * Waits until a build stopped itself with SIGSTOP; fails if it exited instead, or if
+ * it has not stopped within `timeoutMs`.
+ */
+export async function stopped(
+	stopping: { readonly pid?: number | undefined },
+	timeoutMs = Number.POSITIVE_INFINITY,
+): Promise<void> {
+	const deadline = performance.now() + timeoutMs;
 	for (;;) {
-		if (child.exitCode !== null || child.signalCode !== null)
-			throw new Error(
-				`build exited (${child.exitCode ?? child.signalCode}) instead of stopping`,
-			);
-		const state = spawnSync("ps", ["-o", "stat=", "-p", String(child.pid)], {
+		const state = spawnSync("ps", ["-o", "stat=", "-p", String(stopping.pid)], {
 			encoding: "utf8",
 		}).stdout.trim();
 		if (state.startsWith("T")) return;
+		if (state === "" || state.startsWith("Z"))
+			throw new Error(`build ${stopping.pid} exited instead of stopping`);
+		if (performance.now() > deadline)
+			throw new Error(`build ${stopping.pid} did not stop within ${timeoutMs} ms`);
 		await sleep(20);
 	}
+}
+
+/** The pid of the one process whose command line names `argument`, such as its output path. */
+export function processNaming(argument: string): number {
+	const pids = spawnSync("ps", ["-ax", "-ww", "-o", "pid=,command="], {
+		encoding: "utf8",
+	})
+		.stdout.split("\n")
+		.filter((line) => line.includes(argument))
+		.map((line) => Number(line.trim().split(" ", 1)[0]));
+	if (pids.length !== 1)
+		throw new Error(`expected one process naming ${argument}, found ${pids.length}`);
+	return pids[0]!;
 }
 
 export async function exited(
