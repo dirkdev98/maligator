@@ -199,11 +199,11 @@ test("unsupported syntax is rejected with its location and produces no executabl
 	const pack = runtimelessPack(space, DARWIN);
 	writeFileSync(
 		path.join(space.source, "left.js"),
-		"export function left(n) { using resource = null; return n }\n",
+		'export function left(n) { import.defer("./right.js"); return n }\n',
 	);
 	const { status, stderr, trace } = build(space, pack);
 	expect(status).toBe(1);
-	expect(stderr).toContain("left.js:1:27: unsupported `using` declaration");
+	expect(stderr).toContain("left.js:1:27: unsupported `import.defer()`");
 	expect(trace.counters.linkJobs).toBe(0);
 	expect(existsSync(space.output)).toBe(false);
 });
