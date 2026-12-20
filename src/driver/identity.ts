@@ -7,7 +7,8 @@ let identity: string | undefined;
 
 /**
  * The producer identity in every record key: the bytes of the compiler, driver and
- * store sources plus the parser's own bytes. Any change to code that can affect output
+ * store sources plus the parser's own bytes and the version of Node's TypeScript
+ * stripper, which turns a `.ts` module into the text the parser reads. Any change to code that can affect output
  * starts a disjoint key space instead of trusting records an older producer wrote.
  * It is computed once per process: a resident watch session keeps running the code
  * it loaded, so hashing the files again after an edit would label its records with
@@ -33,6 +34,8 @@ function hashSources(): string {
 	parts.push(
 		"meriyah",
 		sha256(readFileSync(fileURLToPath(import.meta.resolve("meriyah")))),
+		"amaro",
+		process.versions.amaro ?? "",
 	);
 	return sha256(parts.join("\n"));
 }

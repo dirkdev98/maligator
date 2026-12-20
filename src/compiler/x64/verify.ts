@@ -54,6 +54,7 @@ function writesRm(instruction: Decoded): boolean {
 		case 0x88:
 		case 0x89:
 		case 0xc1:
+		case 0xd3:
 		case 0xc6:
 		case 0xc7:
 			return true;

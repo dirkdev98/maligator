@@ -179,8 +179,17 @@ export class ScratchFile {
 		this.#originalLines = lineStarts(original);
 	}
 
+	/**
+	 * The syntax tree of the text, with any TypeScript blanked first: the compiler
+	 * accepts erasable TypeScript, so a copy keeps its types, and blanking them keeps
+	 * every offset a diagnostic names.
+	 */
 	get parsed(): Parsed {
-		this.#parsed ??= parse(this.text);
+		this.#parsed ??= parse(
+			this.source.endsWith(".ts")
+				? stripTypeScriptTypes(this.text, { mode: "strip" })
+				: this.text,
+		);
 		return this.#parsed;
 	}
 

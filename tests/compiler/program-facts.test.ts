@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { familyInputs, solveProgram } from "../../src/compiler/compile.ts";
 import type { ProgramFacts } from "../../src/compiler/compile.ts";
 import { encodeConstant } from "../../src/compiler/facts.ts";
-import { MODULE_BODY } from "../../src/compiler/graph.ts";
+import { MODULE_BODY, resolveSpecifier } from "../../src/compiler/graph.ts";
 import { analyzeProgram } from "./program.ts";
 
 function solve(files: Record<string, string>, previous?: ProgramFacts): ProgramFacts {
@@ -10,6 +10,7 @@ function solve(files: Record<string, string>, previous?: ProgramFacts): ProgramF
 	return solveProgram(
 		"main.js",
 		new Map([...modules].map(([id, module]) => [id, module.outline])),
+		resolveSpecifier,
 		previous,
 	);
 }

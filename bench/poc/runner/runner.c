@@ -246,6 +246,13 @@ static const char *prepare_operation(
     case MAL_OP_MUL:
     case MAL_OP_DIV:
     case MAL_OP_MOD:
+    case MAL_OP_POW:
+    case MAL_OP_BIT_AND:
+    case MAL_OP_BIT_OR:
+    case MAL_OP_BIT_XOR:
+    case MAL_OP_SHIFT_LEFT:
+    case MAL_OP_SHIFT_RIGHT:
+    case MAL_OP_SHIFT_RIGHT_UNSIGNED:
     case MAL_OP_LT:
     case MAL_OP_LE:
     case MAL_OP_GT:
@@ -264,6 +271,8 @@ static const char *prepare_operation(
     case MAL_OP_NEG:
     case MAL_OP_NOT:
     case MAL_OP_TO_NUMBER:
+    case MAL_OP_BIT_NOT:
+    case MAL_OP_TYPE_OF:
     case MAL_OP_RETURN:
     case MAL_OP_THROW:
         return in_range(a, length) ? nullptr : "an operand is out of range";
@@ -280,7 +289,10 @@ static const char *prepare_operation(
                    ? nullptr
                    : "an element reads no earlier destructuring";
     case MAL_OP_GLOBAL:
+    case MAL_OP_SET_GLOBAL:
         if (!in_range(a, name_count)) return "a name is out of range";
+        if (family->op[index] == MAL_OP_GLOBAL ? b != 0 && b != 1 : !in_range(c, length))
+            return "a global access is out of range";
         data->site = new_site(names[a].bytes, names[a].length);
         return data->site != nullptr ? nullptr : "out of memory";
     case MAL_OP_GET_NAMED:
@@ -610,6 +622,13 @@ static int32_t binary_op(uint8_t op) {
     case MAL_OP_EQ: return MAL_POC_EQ;
     case MAL_OP_NE: return MAL_POC_NE;
     case MAL_OP_STRICT_EQ: return MAL_POC_STRICT_EQ;
+    case MAL_OP_POW: return MAL_POC_POW;
+    case MAL_OP_BIT_AND: return MAL_POC_BIT_AND;
+    case MAL_OP_BIT_OR: return MAL_POC_BIT_OR;
+    case MAL_OP_BIT_XOR: return MAL_POC_BIT_XOR;
+    case MAL_OP_SHIFT_LEFT: return MAL_POC_SHL;
+    case MAL_OP_SHIFT_RIGHT: return MAL_POC_SHR;
+    case MAL_OP_SHIFT_RIGHT_UNSIGNED: return MAL_POC_USHR;
     default: return MAL_POC_STRICT_NE;
     }
 }
@@ -712,6 +731,13 @@ static __attribute__((noinline)) MalValue execute(
             case MAL_OP_MUL:
             case MAL_OP_DIV:
             case MAL_OP_MOD:
+            case MAL_OP_POW:
+            case MAL_OP_BIT_AND:
+            case MAL_OP_BIT_OR:
+            case MAL_OP_BIT_XOR:
+            case MAL_OP_SHIFT_LEFT:
+            case MAL_OP_SHIFT_RIGHT:
+            case MAL_OP_SHIFT_RIGHT_UNSIGNED:
             case MAL_OP_LT:
             case MAL_OP_LE:
             case MAL_OP_GT:
@@ -724,6 +750,13 @@ static __attribute__((noinline)) MalValue execute(
                 break;
             case MAL_OP_NEG:
                 result = mal_poc_negate(vm, values[a]);
+                break;
+            case MAL_OP_BIT_NOT:
+                result = mal_poc_unary(vm, MAL_POC_BIT_NOT, values[a]);
+                break;
+            case MAL_OP_TYPE_OF:
+                result = mal_poc_unary(vm, MAL_POC_TYPEOF, values[a]);
+                runtime = false;
                 break;
             case MAL_OP_NOT:
                 result = mal_poc_to_boolean(vm, values[a]) ? MAL_POC_FALSE : MAL_POC_TRUE;
@@ -793,7 +826,10 @@ static __attribute__((noinline)) MalValue execute(
                 runtime = false;
                 break;
             case MAL_OP_GLOBAL:
-                result = mal_poc_global(vm, data->site);
+                result = b == 1 ? mal_poc_global_typeof(vm, data->site) : mal_poc_global(vm, data->site);
+                break;
+            case MAL_OP_SET_GLOBAL:
+                mal_poc_set_global(vm, data->site, values[c]);
                 break;
             case MAL_OP_GET_NAMED:
                 result = mal_poc_get(vm, values[a], data->site);

@@ -12,6 +12,7 @@ import type {
 	EmittedFamily,
 	ProgramFacts,
 } from "../../src/compiler/compile.ts";
+import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { readMachO } from "../../src/compiler/macho.ts";
 import { verifyObject, verifySsa } from "../../src/compiler/verify.ts";
@@ -28,6 +29,7 @@ function compile(files: Record<string, string>): {
 	const program = solveProgram(
 		"main.js",
 		new Map([...modules].map(([id, module]) => [id, module.outline])),
+		resolveSpecifier,
 	);
 	expect(program.diagnostics).toEqual([]);
 	return {

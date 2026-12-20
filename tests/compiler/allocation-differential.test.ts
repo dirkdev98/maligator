@@ -114,6 +114,14 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 	test("nested loops with break, continue and more live values than registers agree", () => {
 		agreeWithNode(LOOPS);
 	});
+
+	test("bitwise, shift and exponent operators on int32s, doubles, conversions and BigInts agree", () => {
+		agreeWithNode(OPERATORS);
+	});
+
+	test("free globals read, assign, update and throw ReferenceError as in Node", () => {
+		agreeWithNode(GLOBALS);
+	});
 });
 
 const ARGUMENT_MOVES = `const n = Number(process.argv[2])
@@ -274,4 +282,83 @@ for (let i = 0; i < 9; i++) {
 }
 console.log(total, product, alternating, k, steps, w)
 console.log(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13)
+`;
+
+// The exponent RangeError and the assignment to `undefined` print only the error's
+// name: the runtime words those two messages differently from V8.
+const OPERATORS = `const text = process.argv[2]
+const n = Number(text)
+function bits(x, y) {
+  console.log(x | y, x & y, x ^ y, ~x, x << y, x >> y, x >>> y, x ** y)
+}
+bits(n, 3)
+bits(n, 33)
+bits(n, -1)
+bits(-n, 31)
+bits(n * 2147483648, 32)
+bits(n + 4294967296, 0)
+bits(-0, n)
+bits(n / 0, 1)
+bits(text, n)
+bits(true, n)
+bits(undefined, false)
+let hash = 0
+for (let i = 0; i < 50; i++) hash = (hash * 31 + i + n) | 0
+let rotate = -1640531527
+for (let i = 0; i < 20; i++) rotate = (rotate << 5) | (rotate >>> 27)
+let unsigned = 0
+for (let i = 0; i < 40; i++) unsigned = (unsigned + 123456789 * i) >>> 0
+let flags = n | 0
+flags |= 12
+flags &= ~4
+flags ^= 3
+flags <<= 2
+flags >>= 1
+flags >>>= 0
+let power = 2
+power **= n
+console.log(hash, rotate, unsigned, flags, power, 2 ** 31 | 0, 2 ** 32 >>> 0, -1 >>> 0, (-1 >>> 0) | 0, 2 ** -1, (-2) ** 0.5, 0 ** -1, (-8) ** (1 / 3))
+const first = { valueOf() { console.log(1); return n } }
+const second = { valueOf() { console.log(2); return 3 }, toString() { return text } }
+console.log(first | second, first << second, first ** second)
+const named = { toString() { console.log(3); return text } }
+console.log(named >>> 1, ~named)
+const big = BigInt(5)
+function attempt(compute) {
+  try { console.log(compute()) } catch (e) { console.log(e.name, e.message) }
+}
+attempt(() => big | BigInt(3))
+attempt(() => big << BigInt(2))
+attempt(() => big >> BigInt(1))
+attempt(() => big ** BigInt(3))
+attempt(() => ~big)
+attempt(() => big ^ n)
+attempt(() => big >>> BigInt(1))
+attempt(() => n ** big)
+try { big ** BigInt(-1) } catch (e) { console.log(e.name) }
+console.log(typeof n, typeof text, typeof first, typeof (() => n), typeof big, typeof undefined)
+`;
+
+const GLOBALS = `const n = Number(process.argv[2])
+globalThis.counter = n
+counter = counter + 1
+counter++
+++counter
+counter |= 0
+counter **= 2
+counter -= 1
+console.log(counter, globalThis.counter, typeof counter, typeof missing)
+function bump(step) { counter += step; return typeof missing === typeof undefined ? counter : -1 }
+console.log(bump(2), bump(-1), globalThis.counter)
+const calls = { count: 0 }
+const probe = () => { calls.count = calls.count + 1; return calls.count }
+try { undeclared = probe() } catch (e) { console.log(e.name, e.message, calls.count) }
+try { console.log(undeclared) } catch (e) { console.log(e.name, e.message) }
+try { undeclaredCount++ } catch (e) { console.log(e.name, e.message) }
+try { undeclared += probe() } catch (e) { console.log(e.name, e.message, calls.count) }
+try { undefined = n } catch (e) { console.log(e.name) }
+console.log(typeof undeclared, typeof globalThis.undeclared, Infinity - n, NaN === NaN, undefined)
+globalThis.undeclared = 3
+undeclared = undeclared * n
+console.log(undeclared, globalThis.Math === Math, Math.max(n, 2), typeof Math.max)
 `;

@@ -226,6 +226,36 @@ export function orrW(d: Register, n: Register, m: Register): number {
 	return (0x2a000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** AND w<d>, w<n>, w<m> */
+export function andW(d: Register, n: Register, m: Register): number {
+	return (0x0a000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** EOR w<d>, w<n>, w<m> */
+export function eorW(d: Register, n: Register, m: Register): number {
+	return (0x4a000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** MVN w<d>, w<m> */
+export function mvnW(d: Register, m: Register): number {
+	return (0x2a2003e0 | (register(m) << 16) | register(d)) >>> 0;
+}
+
+/** LSL w<d>, w<n>, w<m>: shifts by w<m> modulo 32, as JavaScript's `<<` does. */
+export function lslvW(d: Register, n: Register, m: Register): number {
+	return (0x1ac02000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** LSR w<d>, w<n>, w<m>: shifts by w<m> modulo 32. */
+export function lsrvW(d: Register, n: Register, m: Register): number {
+	return (0x1ac02400 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** ASR w<d>, w<n>, w<m>: shifts by w<m> modulo 32. */
+export function asrvW(d: Register, n: Register, m: Register): number {
+	return (0x1ac02800 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** TST w<n>, #0xff: tests a C `bool` result, whose upper bits the ABI leaves unspecified. */
 export function tstByte(n: Register): number {
 	return (0x72001c1f | (register(n) << 5)) >>> 0;
@@ -593,6 +623,13 @@ export const fmovToX = (d: Register, n: FRegister) => twoFp(0x9e660000, d, n);
 export const scvtfW = (d: FRegister, n: Register) => twoFp(0x1e620000, d, n);
 /** SCVTF d<d>, x<n> */
 export const scvtfX = (d: FRegister, n: Register) => twoFp(0x9e620000, d, n);
+/** UCVTF d<d>, w<n>: w<n> read as unsigned. */
+export const ucvtfW = (d: FRegister, n: Register) => twoFp(0x1e630000, d, n);
+/**
+ * FJCVTZS w<d>, d<n>: JavaScript's ToInt32 of a Number, modulo 2^32 with NaN and the
+ * infinities as 0 (ARMv8.3 JSCVT, which every Apple arm64 core has).
+ */
+export const fjcvtzs = (d: Register, n: FRegister) => twoFp(0x1e7e0000, d, n);
 /** FCVTZS w<d>, d<n>: truncates, saturating at the int32 bounds; NaN gives 0. */
 export const fcvtzsW = (d: Register, n: FRegister) => twoFp(0x1e780000, d, n);
 /** FCVTZS x<d>, d<n>: truncates, saturating at the int64 bounds; NaN gives 0. */

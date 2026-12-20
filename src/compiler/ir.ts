@@ -27,72 +27,95 @@ export const Op = {
 	Mul: 8,
 	Div: 9,
 	Mod: 10,
-	Lt: 11,
-	Le: 12,
-	Gt: 13,
-	Ge: 14,
-	Eq: 15,
-	Ne: 16,
-	StrictEq: 17,
-	StrictNe: 18,
+	/** `**`. */
+	Pow: 11,
+	/** `&`, `|`, `^`, `<<`, `>>` and `>>>`: ToNumeric on both operands, then int32 or BigInt arithmetic. */
+	BitAnd: 12,
+	BitOr: 13,
+	BitXor: 14,
+	ShiftLeft: 15,
+	ShiftRight: 16,
+	ShiftRightUnsigned: 17,
+	Lt: 18,
+	Le: 19,
+	Gt: 20,
+	Ge: 21,
+	Eq: 22,
+	Ne: 23,
+	StrictEq: 24,
+	StrictNe: 25,
 	/** a: operand. Unary `-`. */
-	Neg: 19,
+	Neg: 26,
 	/** a: operand. `!`, which never runs user code. */
-	Not: 20,
+	Not: 27,
 	/** a: operand. ToNumber, as unary `+` and the update operators apply it. */
-	ToNumber: 21,
+	ToNumber: 28,
+	/** a: operand. `~`. */
+	BitNot: 29,
+	/** a: operand. `typeof`, which never runs user code. */
+	TypeOf: 30,
 	/** a: process.argv index. */
-	ProcessArgv: 22,
+	ProcessArgv: 31,
 	/** a: callee index, b: first entry in `operands`, c: argument count. */
-	Call: 23,
+	Call: 32,
 	/** a: callee value, b: first entry in `operands`, c: argument count. */
-	CallValue: 24,
+	CallValue: 33,
 	/** b: first entry in `operands`, c: argument count. Its value is undefined. */
-	ConsoleLog: 25,
+	ConsoleLog: 34,
 	/** a: index into `closures`, b: a `Captures` vector. A new closure over that vector. */
-	Closure: 26,
+	Closure: 35,
 	/** a: index into `bindings`. A closure's read of an owner binding. */
-	CaptureRead: 27,
+	CaptureRead: 36,
 	/**
 	 * a: index into `bindings`, b: value, c: a `Captures` vector. Publishes an owner
 	 * binding to the closures over that vector.
 	 */
-	CaptureStore: 28,
+	CaptureStore: 37,
 	/** a: index into `constantRefs`. Resolved through facts before emission. */
-	ConstantRead: 29,
+	ConstantRead: 38,
 	/** b: first entry in `operands`, c: element count. An array literal. */
-	Array: 30,
+	Array: 39,
 	/** a: iterable, c: element count. Array destructuring through the iterator protocol. */
-	Destructure: 31,
+	Destructure: 40,
 	/** a: a Destructure value, b: element index. */
-	Element: 32,
+	Element: 41,
 	/** The receiver of a method, getter or setter. */
-	This: 33,
-	/** a: index into `names`. A global variable; a missing one throws a ReferenceError. */
-	Global: 34,
+	This: 42,
+	/**
+	 * a: index into `names`, b: `GlobalRead` mode. A free identifier, read from the
+	 * global object: a missing one throws a ReferenceError, or reads as undefined
+	 * under `typeof`.
+	 */
+	Global: 43,
+	/**
+	 * a: index into `names`, c: value. Assignment to a free identifier in strict
+	 * code: a ReferenceError when the global object lacks the name when the value is
+	 * stored, as V8 checks it, and a TypeError when the property is read-only.
+	 */
+	SetGlobal: 44,
 	/** a: object, b: index into `names`. `object.name`. */
-	GetNamed: 35,
+	GetNamed: 45,
 	/** a: object, b: index into `names`, c: value. `object.name = value` in strict code. */
-	SetNamed: 36,
+	SetNamed: 46,
 	/** a: object, b: key. `object[key]`. */
-	GetElement: 37,
+	GetElement: 47,
 	/** a: object, b: key, c: value. `object[key] = value` in strict code. */
-	SetElement: 38,
+	SetElement: 48,
 	/**
 	 * a: object, b: key. Throws for a null or undefined object, then applies
 	 * ToPropertyKey, so a read-modify-write of `object[key]` converts the key once.
 	 */
-	PropertyKey: 39,
+	PropertyKey: 49,
 	/** a: index into `literals`, b: first entry in `operands`, c: value count. An object literal. */
-	Object: 40,
+	Object: 50,
 	/** a: callee value, b: first entry in `operands`, the receiver then the arguments, c: entry count. */
-	CallMethod: 41,
+	CallMethod: 51,
 	/** a: returned value. */
-	Return: 42,
+	Return: 52,
 	/** a: target block, b: first argument in `operands`, c: argument count. */
-	Jump: 43,
+	Jump: 53,
 	/** a: condition, b: block when truthy, c: block when falsy. */
-	Branch: 44,
+	Branch: 54,
 	/**
 	 * a: index into `MATH_INTRINSICS`, b: first argument in `operands`, c: argument
 	 * count. `Math.<name>(...args)` on the global `Math`, which the optimizer forms
@@ -100,14 +123,14 @@ export const Op = {
 	 * runtime reports every primordial binding unmodified, it computes the builtin
 	 * directly; otherwise it reads `Math`, the member, and calls it.
 	 */
-	MathCall: 45,
+	MathCall: 55,
 	/**
 	 * A new capture vector, one slot per binding of the owner's layout. A family has
 	 * one for its own bindings, and a `for (let ...)` loop whose head creates closures
 	 * over the loop's bindings has one per iteration, so those closures see that
 	 * iteration's copies.
 	 */
-	Captures: 46,
+	Captures: 56,
 	/**
 	 * Ends a block of a protected region: continues at block `b` when the block's
 	 * operations completed, or at handler block `c` with the exception still pending.
@@ -115,17 +138,49 @@ export const Op = {
 	 * throw, so the handler sees the values of the block wherever it throws, and the
 	 * handler never reads that operation's own value.
 	 */
-	Check: 47,
+	Check: 57,
 	/** a: thrown value. Leaves the function with the exception pending; no handler of the family covers it. */
-	Throw: 48,
+	Throw: 58,
 	/**
 	 * Takes the pending exception: its value is the thrown value, and no exception
 	 * is pending afterwards. The first operation after the phis of a block that only
 	 * exceptional edges enter. An isolate's termination is no JavaScript exception:
 	 * it stays pending and leaves the function instead.
 	 */
-	Exception: 49,
+	Exception: 59,
 } as const;
+
+/** How a `Global` treats a name the global object lacks. */
+export const GlobalRead = {
+	/** Throws a ReferenceError, as evaluating an unresolvable reference does. */
+	strict: 0,
+	/** Reads undefined, as `typeof` of an unresolvable reference does. */
+	typeof: 1,
+} as const;
+
+/** The binary operators of the language that lower to one operation, by source token. */
+export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
+	"+": Op.Add,
+	"-": Op.Sub,
+	"*": Op.Mul,
+	"/": Op.Div,
+	"%": Op.Mod,
+	"**": Op.Pow,
+	"&": Op.BitAnd,
+	"|": Op.BitOr,
+	"^": Op.BitXor,
+	"<<": Op.ShiftLeft,
+	">>": Op.ShiftRight,
+	">>>": Op.ShiftRightUnsigned,
+	"<": Op.Lt,
+	"<=": Op.Le,
+	">": Op.Gt,
+	">=": Op.Ge,
+	"==": Op.Eq,
+	"!=": Op.Ne,
+	"===": Op.StrictEq,
+	"!==": Op.StrictNe,
+};
 
 /** The `Math` members a `MathCall` names, and how many arguments each converts. */
 export const MATH_INTRINSICS = [
@@ -264,6 +319,7 @@ export function mayThrow(op: number): boolean {
 		case Op.Undefined:
 		case Op.Boolean:
 		case Op.Not:
+		case Op.TypeOf:
 		case Op.CaptureRead:
 		case Op.CaptureStore:
 		case Op.ConstantRead:
@@ -281,6 +337,7 @@ export function definesValue(op: number): boolean {
 	return (
 		!isTerminator(op) &&
 		op !== Op.CaptureStore &&
+		op !== Op.SetGlobal &&
 		op !== Op.SetNamed &&
 		op !== Op.SetElement
 	);
@@ -292,6 +349,11 @@ export function isBinary(op: number): boolean {
 
 export function isComparison(op: number): boolean {
 	return op >= Op.Lt && op <= Op.StrictNe;
+}
+
+/** `&`, `|`, `^` and the shifts, whose Number results are int32, or uint32 for `>>>`. */
+export function isBitwise(op: number): boolean {
+	return op >= Op.BitAnd && op <= Op.ShiftRightUnsigned;
 }
 
 /** The columns of an operation that hold value operands: `a`, `b`, `c`, and the `operands` list `b` starts with `c` entries. */
@@ -306,6 +368,8 @@ const OPERAND_SHAPE = (() => {
 		Op.Neg,
 		Op.Not,
 		Op.ToNumber,
+		Op.BitNot,
+		Op.TypeOf,
 		Op.Destructure,
 		Op.Element,
 		Op.GetNamed,
@@ -316,6 +380,7 @@ const OPERAND_SHAPE = (() => {
 		shape[op] = A;
 	shape[Op.Closure] = B;
 	shape[Op.CaptureStore] = B | C;
+	shape[Op.SetGlobal] = C;
 	shape[Op.SetNamed] = A | C;
 	shape[Op.GetElement] = A | B;
 	shape[Op.PropertyKey] = A | B;
@@ -698,6 +763,14 @@ export function compact(
 		position: new Int32Array(length),
 	};
 	const outOperands: Array<number> = [];
+	// Only the callees and constants the laid-out operations still name stay in their
+	// tables: emission resolves every entry through facts, and a summary lists only
+	// the reads and calls of operations, so an entry left behind by code that turned
+	// out unreachable would have no fact to resolve it.
+	const callees: Array<CalleeRef> = [];
+	const calleeIndex = new Map<number, number>();
+	const constantRefs: Array<ConstantRef> = [];
+	const constantRefIndex = new Map<number, number>();
 	const blockStart = new Int32Array(layout.length + 1);
 	const tables = { op, a, b, c, operands: graph.operands };
 	let at = 0;
@@ -736,6 +809,21 @@ export function compact(
 					}
 				});
 				if (isList || hasOperandList(code)) outB = listStart;
+				if (code === Op.Call) {
+					let entry = calleeIndex.get(outA);
+					if (entry === undefined) {
+						entry = callees.push(graph.callees[outA]!) - 1;
+						calleeIndex.set(outA, entry);
+					}
+					outA = entry;
+				} else if (code === Op.ConstantRead) {
+					let entry = constantRefIndex.get(outA);
+					if (entry === undefined) {
+						entry = constantRefs.push(graph.constantRefs[outA]!) - 1;
+						constantRefIndex.set(outA, entry);
+					}
+					outA = entry;
+				}
 			}
 			out.op[at] = code;
 			out.a[at] = outA;
@@ -758,10 +846,10 @@ export function compact(
 		blockStart,
 		operands: Int32Array.from(outOperands),
 		constants: Float64Array.from(graph.constants),
-		callees: graph.callees,
+		callees,
 		bindings: graph.bindings,
 		closures: graph.closures,
-		constantRefs: graph.constantRefs,
+		constantRefs,
 		names: graph.names,
 		literals: graph.literals,
 	};
@@ -937,6 +1025,10 @@ export function formatIr(ir: FamilyIr): string {
 					break;
 				case Op.Global:
 					parts.push(ir.names[ir.a[index]!]!);
+					if (ir.b[index] === GlobalRead.typeof) parts.push("typeof");
+					break;
+				case Op.SetGlobal:
+					parts.push(ir.names[ir.a[index]!]!, `v${ir.c[index]}`);
 					break;
 				case Op.GetNamed:
 					parts.push(`v${ir.a[index]}`, ir.names[ir.b[index]!]!);

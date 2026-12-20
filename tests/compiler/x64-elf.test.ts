@@ -10,6 +10,7 @@ import {
 } from "../../src/compiler/abi.ts";
 import { familyInputs, solveProgram } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
+import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { X64Features } from "../../src/compiler/x64/codegen.ts";
 import { emitFamilyX64 } from "../../src/compiler/x64/compile.ts";
 import { readElf } from "../../src/compiler/x64/elf.ts";
@@ -124,6 +125,20 @@ console.log(f(), g(), tested[1](), [1, 2, 3].map((x) => x * offset))
 		"pair.js":
 			"export function pair(a, c) {\n  const f = () => a + c\n  const g = () => c * 10\n  return [f, g]\n}\n",
 	},
+	"bitwise operators, exponents and free globals": {
+		"main.js": `const n = Number(process.argv[2])
+function mix(x, y) { return [x | y, x & y, x ^ y, ~x, x << y, x >> y, x >>> y, x ** y] }
+let hash = 0
+for (let i = 0; i < 50; i++) hash = (hash * 31 + i) | 0
+let flags = n | 0
+flags |= 3
+flags >>>= 1
+globalThis.count = n
+count = count + 1
+count++
+console.log(mix(n, 3), mix(n / 3, -1), hash, flags, count, typeof missing, typeof n)
+`,
+	},
 	"a frame past the unchecked stack margin": {
 		"main.js": `function table(k) { const values = [${Array.from({ length: 12_000 }, (_, index) => index).join(",")}]; return values[k % 7] }
 function deep(x) { return deep(x + 1) + table(x) }
@@ -143,6 +158,7 @@ function compileProgram(files: Record<string, string>, features: X64Features) {
 	const program = solveProgram(
 		"main.js",
 		new Map([...modules].map(([id, module]) => [id, module.outline])),
+		resolveSpecifier,
 	);
 	expect(program.diagnostics).toEqual([]);
 	return [...modules.values()].flatMap((module) =>

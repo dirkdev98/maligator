@@ -14,6 +14,7 @@ import type {
 	StageProfile,
 	TargetOptions,
 } from "../../../src/compiler/compile.ts";
+import { resolveSpecifier } from "../../../src/compiler/graph.ts";
 import { recordedBuild } from "../build-record.ts";
 import type { BuildRecord } from "../build-record.ts";
 import { readLegacyGraph } from "../fixtures/legacy-graph/graph.ts";
@@ -189,7 +190,7 @@ function inProcess(program: SynthesizedProgram) {
 	const outlines = new Map<string, ModuleOutline>(
 		[...modules].map(([id, module]) => [id, module.outline]),
 	);
-	const facts = solveProgram("main.js", outlines);
+	const facts = solveProgram("main.js", outlines, resolveSpecifier);
 	meter.flush("solve");
 	peaks.sample("solve");
 	meter.phase = "emit";

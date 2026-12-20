@@ -209,11 +209,11 @@ test("unsupported syntax is rejected with its location and produces no executabl
 	const pack = runtimelessPack(space, DARWIN);
 	writeFileSync(
 		path.join(space.source, "left.js"),
-		"export function left(n) { return n ** 2 }\n",
+		"export function left(n) { return n ?? 2 }\n",
 	);
 	const { status, stderr, trace } = build(space, pack);
 	expect(status).toBe(1);
-	expect(stderr).toContain("left.js:1:34: unsupported binary operator `**`");
+	expect(stderr).toContain("left.js:1:34: unsupported operator `??`");
 	expect(trace.counters.linkJobs).toBe(0);
 	expect(existsSync(space.output)).toBe(false);
 });

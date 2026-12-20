@@ -118,7 +118,7 @@ export type AluOp = keyof typeof ALU;
 /** `/digit` of the 0xF7 group. */
 export const UNARY = { not: 2, neg: 3, idiv: 7 } as const;
 export type UnaryOp = keyof typeof UNARY;
-/** `/digit` of the 0xC1 shifts. */
+/** `/digit` of the 0xC1 and 0xD3 shifts. */
 export const SHIFT = { shl: 4, shr: 5, sar: 7 } as const;
 export type ShiftOp = keyof typeof SHIFT;
 /** `/digit` of the 0x0F 0xBA bit tests. */
@@ -175,6 +175,7 @@ const FORMS = {
 	testImm32: modrm([0xf7], { digit: 0, imm: 4 }),
 	unary: (op: UnaryOp) => modrm([0xf7], { digit: UNARY[op] }),
 	shift: (op: ShiftOp) => modrm([0xc1], { digit: SHIFT[op], imm: 1 }),
+	shiftCl: (op: ShiftOp) => modrm([0xd3], { digit: SHIFT[op] }),
 	bit: (op: BitOp) => modrm([0x0f, 0xba], { digit: BIT[op], imm: 1, w: true }),
 	imul: modrm([0x0f, 0xaf]),
 	movzx8: modrm([0x0f, 0xb6]),
@@ -213,6 +214,7 @@ const FAMILY_KEYS: { readonly [K in keyof typeof FORMS]?: ReadonlyArray<unknown>
 	aluImm8: Object.keys(ALU),
 	unary: Object.keys(UNARY),
 	shift: Object.keys(SHIFT),
+	shiftCl: Object.keys(SHIFT),
 	bit: Object.keys(BIT),
 	setcc: CONDITIONS,
 	cmov: CONDITIONS,
@@ -558,6 +560,11 @@ export class Assembler {
 	shift(op: ShiftOp, width: 32 | 64, operand: Operand, count: number): void {
 		if (!(Number.isInteger(count) && count >= 0 && count < width)) fail(`shift ${count}`);
 		encode(this.#out, { ...FORMS.shift(op), w: width === 64 }, 0, operand, count);
+	}
+
+	/** Shifts by CL, which the processor takes modulo the operand width. */
+	shiftCl(op: ShiftOp, width: 32 | 64, operand: Operand): void {
+		encode(this.#out, { ...FORMS.shiftCl(op), w: width === 64 }, 0, operand);
 	}
 
 	/** BT/BTS/BTR/BTC on a 64-bit operand. */

@@ -57,7 +57,7 @@ afterAll(() => {
 	for (const directory of scratch) rmSync(directory, { recursive: true, force: true });
 });
 
-function workspace(files: Record<string, string>) {
+function workspace(files: Record<string, string>, entry = "main.js") {
 	const root = mkdtempSync(path.join(tmpdir(), "mal-compiler-cli-"));
 	scratch.push(root);
 	const source = path.join(root, "source");
@@ -65,7 +65,7 @@ function workspace(files: Record<string, string>) {
 	writeFileSync(path.join(source, "package.json"), '{ "type": "module" }\n');
 	for (const [name, text] of Object.entries(files))
 		writeFileSync(path.join(source, name), text);
-	return { root, entry: path.join(source, "main.js"), output: path.join(root, "app") };
+	return { root, entry: path.join(source, entry), output: path.join(root, "app") };
 }
 
 function build(space: ReturnType<typeof workspace>, pack: string) {
@@ -102,8 +102,9 @@ function buildMatchingNode(
 	files: Record<string, string>,
 	pack: string,
 	inputs: ReadonlyArray<ReadonlyArray<string>> = INPUTS,
+	entry?: string,
 ) {
-	const space = workspace(files);
+	const space = workspace(files, entry);
 	const built = build(space, pack);
 	expect(built.status, built.stderr).toBe(0);
 	for (const args of inputs) {
@@ -115,6 +116,31 @@ function buildMatchingNode(
 }
 
 const program = (text: string) => ({ "main.js": text });
+
+const TYPESCRIPT_PROGRAM = {
+	"main.ts": `import { scale, type Shape } from "./shapes.ts"
+import type { Point } from "./shapes.ts"
+import { half } from "./util.mts"
+interface Labeled { label: number }
+type Pair<T> = [T, T]
+declare const ambient: number
+const n: number = Number(process.argv[2])
+function area<T extends Shape>(shape: T, factor: number = 1): number {
+  return shape.width * shape.height * factor
+}
+const box = { width: n, height: 3 } satisfies Shape
+const point = { x: n as number, y: 2 } as Point
+const pair: Pair<number> = [n, n + 1]
+const maybe: number | undefined = pair[0]
+const labeled: Labeled = { label: n }
+console.log(area(box, scale), point.x + point.y, pair[1], maybe! * 2, labeled.label, half(n))
+`,
+	"shapes.ts": `export interface Shape { width: number; height: number }
+export type Point = { x: number; y: number }
+export const scale: number = 2
+`,
+	"util.mts": "export function half(value: number): number { return value / 2 }\n",
+};
 
 /** A throw two calls below a getter that a closure reads. */
 const THROWING_LIB = `function inner(x) {
@@ -937,6 +963,121 @@ console.log(-3)
 		const collections = Number(/collections=(\d+)/.exec(terminated.stderr)?.[1]);
 		// One collection is the exit audit's own.
 		expect(collections).toBeGreaterThan(1);
+	});
+
+	test("an erasable TypeScript program importing .ts and .mts modules prints what Node prints", () => {
+		buildMatchingNode(TYPESCRIPT_PROGRAM, pack, INPUTS, "main.ts");
+	});
+
+	test("a caught error's stack in TypeScript modules names Node's functions, lines and columns", () => {
+		const space = workspace(
+			{
+				"lib.ts": `interface Holder { v: number }
+type Maybe<T> = T | undefined
+
+function inner(x: number): number {
+	const missing: Maybe<Holder> = x > 1 ? undefined : { v: x };
+	return missing!.v;
+}
+
+export function outer(x: number): number {
+	return inner(x + 1) * 2;
+}
+`,
+				"main.ts": `import { outer } from "./lib.ts";
+const input: string = process.argv[2] as string;
+try {
+	console.log(outer(Number(input) satisfies number));
+} catch (error) {
+	console.log((error as Error).stack);
+}
+`,
+			},
+			"main.ts",
+		);
+		const built = build(space, pack);
+		expect(built.status, built.stderr).toBe(0);
+		const frames = programFrames(run(space.output, ["7"]).stdout, space);
+		expect(frames).not.toHaveLength(0);
+		expect(frames).toEqual(
+			programFrames(run(process.execPath, [space.entry, "7"]).stdout, space),
+		);
+	});
+
+	test("TypeScript that type stripping cannot erase fails the build at each construct", () => {
+		const space = workspace(
+			{
+				"main.ts": `import { Color } from "./color.ts"
+import { Account } from "./account.ts"
+import { Units } from "./units.ts"
+import { tagged } from "./tagged.ts"
+console.log(Color, Account, Units, tagged)
+`,
+				"color.ts": "export const unused = 1\nexport enum Color { Red, Green }\n",
+				"account.ts":
+					"export class Account {\n  constructor(public balance: number) {}\n}\n",
+				"units.ts": "export namespace Units {\n  export const size = 1\n}\n",
+				"tagged.ts":
+					"function mark(value: unknown) { return value }\n@mark\nclass Tagged {}\nexport const tagged = Tagged\n",
+			},
+			"main.ts",
+		);
+		const built = build(space, pack);
+		expect(built.status).toBe(1);
+		for (const diagnostic of [
+			"color.ts:2:8: unsupported TypeScript syntax: TypeScript enum is not supported in strip-only mode",
+			"account.ts:2:22: unsupported TypeScript syntax: TypeScript parameter property is not supported in strip-only mode",
+			"units.ts:1:1: unsupported TypeScript syntax: TypeScript namespace declaration is not supported in strip-only mode",
+			"tagged.ts:2:1: syntax error:",
+		])
+			expect(built.stderr).toContain(diagnostic);
+		expect(existsSync(space.output)).toBe(false);
+	});
+
+	test("a redeclared binding or export fails the build with Node's early error", () => {
+		const space = workspace({
+			"main.js": `import { edge } from "./edge.js"
+import "./lets.js"
+import "./exports.js"
+import "./caught.js"
+console.log(edge())
+`,
+			"source.js": "export function edge() { return 0 }\n",
+			"edge.js":
+				'import { edge } from "./source.js"\nexport function edge() { return 1 }\n',
+			"lets.js": "let x = 1\nconst y = 2\nlet x = 3\nconsole.log(x, y)\n",
+			"exports.js": "const a = 1\nconst b = 2\nexport { a, b as a }\n",
+			"caught.js": "try { console.log(1) } catch (e) { let e = 2; console.log(e) }\n",
+		});
+		const built = build(space, pack);
+		expect(built.status).toBe(1);
+		expect(built.stderr).toMatch(
+			/edge\.js:2:\d+: syntax error: Identifier 'edge' has already been declared/,
+		);
+		expect(built.stderr).toContain(
+			"lets.js:3:5: syntax error: Identifier 'x' has already been declared",
+		);
+		expect(built.stderr).toMatch(
+			/exports\.js:3:\d+: syntax error: Duplicate export of 'a'/,
+		);
+		expect(built.stderr).toContain(
+			"caught.js:1:40: syntax error: Identifier 'e' has already been declared",
+		);
+		expect(existsSync(space.output)).toBe(false);
+	});
+
+	test("a module constant read only after a return builds and prints what Node prints", () => {
+		buildMatchingNode(
+			{
+				"main.js": `import { C } from "./a.js"
+import { g } from "./b.js"
+console.log(g(Number(process.argv[2])), C)
+`,
+				"a.js": "export const C = 0\n",
+				"b.js": "const C = 0\nexport function g(x) { return x; C }\n",
+			},
+			pack,
+		);
 	});
 
 	test("a destructuring catch binding fails the build with a diagnostic", () => {

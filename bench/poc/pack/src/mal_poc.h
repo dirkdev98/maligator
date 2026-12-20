@@ -5,7 +5,7 @@
 
 /*
  * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
- * v9: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
+ * v10: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
  * variadic, since Darwin arm64 passes variadic arguments on the stack where the
  * other targets use registers. MalValue is the runtime's NaN-boxed word
  * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
@@ -251,7 +251,20 @@ typedef enum MalPocBinaryOp {
     MAL_POC_NE,
     MAL_POC_STRICT_EQ,
     MAL_POC_STRICT_NE,
+    MAL_POC_POW,
+    MAL_POC_BIT_AND,
+    MAL_POC_BIT_OR,
+    MAL_POC_BIT_XOR,
+    MAL_POC_SHL,
+    MAL_POC_SHR,
+    MAL_POC_USHR,
 } MalPocBinaryOp;
+
+typedef enum MalPocUnaryOp {
+    MAL_POC_BIT_NOT,
+    /* Never runs JavaScript or throws; the result is an interned string. */
+    MAL_POC_TYPEOF,
+} MalPocUnaryOp;
 
 /** The application's entry, called once after the VM and its host installs are ready. */
 MalValue mal_app_main(MalVm *vm);
@@ -301,6 +314,8 @@ MalValue mal_poc_to_number(MalVm *vm, MalValue value);
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right);
 /** Unary `-`. */
 MalValue mal_poc_negate(MalVm *vm, MalValue value);
+/** A unary operator (MalPocUnaryOp) with the complete language semantics. */
+MalValue mal_poc_unary(MalVm *vm, int32_t op, MalValue value);
 /** ToBoolean. Never runs JavaScript, allocates or throws. */
 bool mal_poc_to_boolean(MalVm *vm, MalValue value);
 /** `left + right`; kept for C applications written against v1. */
@@ -333,6 +348,14 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count);
 void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t count);
 /** The global variable `site` names; a missing one throws a ReferenceError. */
 MalValue mal_poc_global(MalVm *vm, MalPocSite *site);
+/** The global variable `site` names, or undefined when it is missing, as `typeof` reads it. */
+MalValue mal_poc_global_typeof(MalVm *vm, MalPocSite *site);
+/**
+ * Assigns the global variable `site` names in strict code: a ReferenceError when the
+ * global object lacks it at the store, as V8 checks it, and a TypeError when it is
+ * read-only.
+ */
+void mal_poc_set_global(MalVm *vm, MalPocSite *site, MalValue value);
 /** `object.name`, the site's name, through the site's inline cache. */
 MalValue mal_poc_get(MalVm *vm, MalValue object, MalPocSite *site);
 /** `object.name = value` in strict code, through the site's inline cache. */

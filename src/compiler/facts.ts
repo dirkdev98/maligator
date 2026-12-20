@@ -1,6 +1,7 @@
 import type { Diagnostic } from "./diagnostics.ts";
-import { MODULE_BODY, resolveSpecifier } from "./graph.ts";
-import { Op } from "./ir.ts";
+import { MODULE_BODY } from "./graph.ts";
+import type { ImportResolver } from "./graph.ts";
+import { BINARY_OPERATORS, Op } from "./ir.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import type { FamilySummary, ModuleConstant, ModuleOutline } from "./source.ts";
@@ -44,7 +45,7 @@ export type ConstantExpression =
 	| { readonly kind: "read"; readonly specifier: string | null; readonly name: string }
 	| {
 			readonly kind: "unary";
-			readonly operator: "-" | "+" | "!";
+			readonly operator: "-" | "+" | "!" | "~";
 			readonly argument: ConstantExpression;
 	  }
 	| {
@@ -246,6 +247,7 @@ export interface ProgramFacts {
 	readonly outlines: ReadonlyMap<string, ModuleOutline>;
 	/** Module evaluation order: dependencies before importers, the entry last. */
 	readonly evaluation: ReadonlyMap<string, number>;
+	readonly resolve: ImportResolver;
 	readonly constants: FactSolution<ConstantLattice>;
 	/** The module constants each constant's initializer reads, by binding. */
 	readonly dependencies: ReadonlyMap<string, ReadonlyArray<string>>;
@@ -265,12 +267,13 @@ export function bindingModule(binding: string): string {
 
 /**
  * What solving the constants of some modules needs from the whole program: where
- * each module evaluates and what it exports.
+ * each module evaluates, what it exports and which module each import loads.
  */
 export interface ProgramScope {
 	readonly evaluation: ReadonlyMap<string, number>;
 	/** The exports of a module of the program; undefined for any other id. */
 	exportsOf(moduleId: string): ModuleOutline["exports"] | undefined;
+	readonly resolve: ImportResolver;
 }
 
 /** A module constant as solved, kept so that a later build re-solves only what an edit reaches. */
@@ -289,14 +292,14 @@ interface ReadTarget {
 }
 
 function readTarget(
-	scope: Pick<ProgramScope, "exportsOf">,
+	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
 	module: ModuleOutline,
 	specifier: string | null,
 	name: string,
 ): ReadTarget {
 	if (specifier === null)
 		return { kind: "constant", key: bindingKey(module.id, name), module: module.id };
-	const targetId = resolveSpecifier(module.id, specifier);
+	const targetId = scope.resolve(module.id, specifier);
 	const key = bindingKey(targetId ?? "", name);
 	const exports = targetId === undefined ? undefined : scope.exportsOf(targetId);
 	const exported = exports?.find((entry) => entry.name === name);
@@ -445,12 +448,12 @@ function constantProblem(
 					case "unary": {
 						const argument = evaluate(expression.argument);
 						if (isLattice(argument)) return argument;
-						const op =
-							expression.operator === "-"
-								? Op.Neg
-								: expression.operator === "!"
-									? Op.Not
-									: Op.ToNumber;
+						const op = {
+							"-": Op.Neg,
+							"+": Op.ToNumber,
+							"!": Op.Not,
+							"~": Op.BitNot,
+						}[expression.operator];
 						return foldUnary(op, argument);
 					}
 					case "binary": {
@@ -458,7 +461,7 @@ function constantProblem(
 						if (isLattice(left)) return left;
 						const right = evaluate(expression.right);
 						if (isLattice(right)) return right;
-						return foldBinary(BINARY_OPS[expression.operator]!, left, right);
+						return foldBinary(BINARY_OPERATORS[expression.operator]!, left, right);
 					}
 					case "conditional": {
 						const test = evaluate(expression.test);
@@ -523,12 +526,14 @@ function constantProblem(
 export function solveProgram(
 	entry: string,
 	outlines: ReadonlyMap<string, ModuleOutline>,
+	resolve: ImportResolver,
 	previous?: ProgramFacts,
 ): ProgramFacts {
-	const evaluation = evaluationOrder(entry, outlines);
+	const evaluation = evaluationOrder(entry, outlines, resolve);
 	const scope: ProgramScope = {
 		evaluation,
 		exportsOf: (id) => outlines.get(id)?.exports,
+		resolve,
 	};
 	const problem = constantProblem(scope, outlines.values(), () => undefined);
 	const { graph, definitions } = problem;
@@ -584,6 +589,7 @@ export function solveProgram(
 		entry,
 		outlines,
 		evaluation,
+		resolve,
 		constants,
 		dependencies: problem.dependencies,
 		diagnostics,
@@ -638,7 +644,7 @@ export function refreshConstants(
  * body initializes after its first effect.
  */
 export function familyDiagnostics(
-	scope: Pick<ProgramScope, "exportsOf">,
+	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
 	module: ModuleOutline,
 	family: FamilySummary,
 ): Array<Diagnostic> {
@@ -684,7 +690,7 @@ export function familyDiagnostics(
 
 /** The bindings a constant's initializer reads, whatever kind of binding they resolve to. */
 export function constantReads(
-	scope: Pick<ProgramScope, "exportsOf">,
+	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
 	module: ModuleOutline,
 	constant: ModuleConstant,
 ): Array<string> {
@@ -715,22 +721,6 @@ function previousDefinition(
 	return module && constant ? { module, constant } : undefined;
 }
 
-const BINARY_OPS: Readonly<Record<string, number>> = {
-	"+": Op.Add,
-	"-": Op.Sub,
-	"*": Op.Mul,
-	"/": Op.Div,
-	"%": Op.Mod,
-	"<": Op.Lt,
-	"<=": Op.Le,
-	">": Op.Gt,
-	">=": Op.Ge,
-	"==": Op.Eq,
-	"!=": Op.Ne,
-	"===": Op.StrictEq,
-	"!==": Op.StrictNe,
-};
-
 function isLattice(value: ConstantLattice | ConstantValue): value is ConstantLattice {
 	return typeof value === "object";
 }
@@ -751,6 +741,7 @@ export function sameFact(left: ConstantLattice, right: ConstantLattice): boolean
 export function evaluationOrder(
 	entry: string,
 	outlines: ReadonlyMap<string, ModuleOutline>,
+	resolve: ImportResolver,
 ): Map<string, number> {
 	const order = new Map<string, number>();
 	const visiting = new Set<string>();
@@ -758,7 +749,7 @@ export function evaluationOrder(
 		if (order.has(id) || visiting.has(id)) return;
 		visiting.add(id);
 		for (const record of outlines.get(id)?.imports ?? []) {
-			const imported = resolveSpecifier(id, record.specifier);
+			const imported = resolve(id, record.specifier);
 			if (imported !== undefined) visit(imported);
 		}
 		order.set(id, order.size);
@@ -831,7 +822,7 @@ export function familyInputs(
 ): FamilyInputs {
 	const local = localInputs(outline, summary);
 	const calls = summary.consumes.map((consumed) => {
-		const id = resolveSpecifier(outline.id, consumed.specifier);
+		const id = program.resolve(outline.id, consumed.specifier);
 		const callee = id === undefined ? undefined : program.outlines.get(id);
 		if (!callee)
 			throw new Error(`${outline.id} imports unknown module ${consumed.specifier}`);
@@ -842,10 +833,15 @@ export function familyInputs(
 			);
 		return { ...consumed, symbol: exported.interface.symbol };
 	});
-	const constants = constantInputs(outline.id, summary, (binding) => {
-		const fact = program.constants.values.get(binding);
-		return fact?.kind === "unknown" ? undefined : fact;
-	});
+	const constants = constantInputs(
+		outline.id,
+		summary,
+		(binding) => {
+			const fact = program.constants.values.get(binding);
+			return fact?.kind === "unknown" ? undefined : fact;
+		},
+		program.resolve,
+	);
 	return { ...local, calls, constants };
 }
 
@@ -854,10 +850,10 @@ export function constantInputs(
 	moduleId: string,
 	summary: FamilySummary,
 	factOf: (binding: string) => ConstantFact | undefined,
+	resolve: ImportResolver,
 ): Array<ConstantInput> {
 	return summary.reads.map((read) => {
-		const target =
-			read.specifier === null ? moduleId : resolveSpecifier(moduleId, read.specifier);
+		const target = read.specifier === null ? moduleId : resolve(moduleId, read.specifier);
 		const fact = target === undefined ? undefined : factOf(bindingKey(target, read.name));
 		if (fact?.kind !== "value")
 			throw new Error(`${moduleId}#${summary.name} reads ${read.name} without a value`);

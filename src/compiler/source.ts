@@ -1,3 +1,4 @@
+import { stripTypeScriptTypes } from "node:module";
 import { isParseError, parseModule } from "meriyah";
 import type { ESTree } from "meriyah";
 import { POSITION_LIMIT } from "./abi.ts";
@@ -8,7 +9,14 @@ import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import { familySymbol, MODULE_BODY, resolveSpecifier } from "./graph.ts";
 import type { ExportInterface, ModuleRole } from "./graph.ts";
-import { canonicalBytes, mayThrow, Op, positionRow } from "./ir.ts";
+import {
+	BINARY_OPERATORS,
+	canonicalBytes,
+	GlobalRead,
+	mayThrow,
+	Op,
+	positionRow,
+} from "./ir.ts";
 import type {
 	FamilyHeader,
 	FamilyIr,
@@ -32,15 +40,20 @@ import { verifySsa } from "./verify.ts";
  * The accepted subset: named relative imports of functions and constants, function
  * declarations, module constants with constant initializers, `const`/`let` locals
  * with assignment and update, `if`, `?:`, `&&`, `||`, `while`, `do`/`while`, `for`,
- * `break`, `continue`, `throw`, `try` with `catch`, `finally` or both, arithmetic
- * and comparison operators, direct calls, calls of function values, arrow functions
- * over the bindings of the function that creates them, array literals, array
- * destructuring in declarations, `Number(x)`, `process.argv[k]` and `console.log`.
+ * `break`, `continue`, `throw`, `try` with `catch`, `finally` or both, arithmetic,
+ * bitwise, shift and comparison operators, `typeof`, direct calls, calls of function
+ * values, arrow functions over the bindings of the function that creates them, array
+ * literals, array destructuring in declarations, `Number(x)`, `process.argv[k]` and
+ * `console.log`. Free identifiers read and assign the global object's properties.
  * Properties go through the runtime's object model: object literals with static
  * keys, getters, setters, methods and `__proto__`, `this` in their bodies, reads,
- * writes, compound assignment and updates of `o.name` and `o[key]`, method calls
- * with their receiver, and the global `Math`. Anything else is rejected with a
- * diagnostic naming the construct, never compiled into something else.
+ * writes, compound assignment and updates of `o.name` and `o[key]`, and method calls
+ * with their receiver. Anything else is rejected with a diagnostic naming the
+ * construct, never compiled into something else.
+ *
+ * A `.ts` or `.mts` module holds erasable TypeScript: Node's strip mode blanks its
+ * types in place, so every offset, and every position a stack trace reports, is
+ * the one in the file as written.
  */
 
 export interface AnalyzeOptions {
@@ -251,37 +264,36 @@ interface Binding {
 	captured: boolean;
 }
 
-const GLOBALS = new Set(["Number", "process", "console", "undefined", "Math"]);
 /**
- * Globals a program may read as values. Each must exist in the runtime pack's image
- * with the members Node gives it; reading one that the image lacks would throw a
- * ReferenceError where Node succeeds.
+ * Globals whose uses lowering turns into dedicated operations, `Number(x)`,
+ * `console.log(...)` and `process.argv[k]`, which hold only while the program never
+ * replaces them, so it may not assign them.
  */
-const VALUE_GLOBALS = new Set(["Math"]);
+const LOWERED_GLOBALS = new Set(["Number", "process", "console"]);
 
-const BINARY: Readonly<Record<string, OpCode>> = {
-	"+": Op.Add,
-	"-": Op.Sub,
-	"*": Op.Mul,
-	"/": Op.Div,
-	"%": Op.Mod,
-	"<": Op.Lt,
-	"<=": Op.Le,
-	">": Op.Gt,
-	">=": Op.Ge,
-	"==": Op.Eq,
-	"!=": Op.Ne,
-	"===": Op.StrictEq,
-	"!==": Op.StrictNe,
+/**
+ * Global value properties that are neither writable nor configurable, so reading
+ * one always yields its initial value.
+ */
+const IMMUTABLE_GLOBALS: Readonly<Record<string, number | undefined>> = {
+	undefined: undefined,
+	NaN: Number.NaN,
+	Infinity: Number.POSITIVE_INFINITY,
 };
 
-const COMPOUND: Readonly<Record<string, OpCode>> = {
-	"+=": Op.Add,
-	"-=": Op.Sub,
-	"*=": Op.Mul,
-	"/=": Op.Div,
-	"%=": Op.Mod,
+const UNARY: Readonly<Record<string, OpCode>> = {
+	"-": Op.Neg,
+	"+": Op.ToNumber,
+	"!": Op.Not,
+	"~": Op.BitNot,
+	typeof: Op.TypeOf,
 };
+
+const COMPOUND: Readonly<Record<string, OpCode>> = Object.fromEntries(
+	Object.entries(BINARY_OPERATORS)
+		.filter(([, op]) => op <= Op.ShiftRightUnsigned)
+		.map(([operator, op]) => [`${operator}=`, op]),
+);
 
 type ConstantDeclarator = ESTree.VariableDeclarator & {
 	readonly id: ESTree.Identifier;
@@ -291,9 +303,10 @@ type ConstantDeclarator = ESTree.VariableDeclarator & {
 export function analyzeModule(
 	id: string,
 	role: ModuleRole,
-	text: string,
+	input: string,
 	options: AnalyzeOptions,
 ): AnalyzedModule {
+	const text = isTypeScript(id) ? stripTypes(id, input) : input;
 	const diagnostics: Array<Diagnostic> = [];
 	const reject = (node: ESTree._Node, message: string): void => {
 		diagnostics.push({
@@ -307,7 +320,8 @@ export function analyzeModule(
 	const lap = stageTimer(options.profile);
 	let program: ESTree.Program;
 	try {
-		program = parseModule(text, { loc: true, ranges: true });
+		// `lexical` reports the redeclaration early errors, which Node raises as well.
+		program = parseModule(text, { loc: true, ranges: true, lexical: true });
 	} catch (error) {
 		if (isParseError(error)) {
 			throw new CompileError([
@@ -315,7 +329,7 @@ export function analyzeModule(
 					file: id,
 					line: error.loc.start.line,
 					column: error.loc.start.column + 1,
-					message: `syntax error: ${error.description}`,
+					message: `syntax error: ${nodeSyntaxMessage(error.description)}`,
 				},
 			]);
 		}
@@ -742,7 +756,7 @@ export function analyzeModule(
 		if (resolveSpecifier(id, specifier) === undefined) {
 			reject(
 				statement.source,
-				`unsupported import specifier ${JSON.stringify(specifier)}: only relative .js or .mjs paths`,
+				`unsupported import specifier ${JSON.stringify(specifier)}: only relative .js, .mjs, .ts or .mts paths`,
 			);
 			return;
 		}
@@ -828,18 +842,26 @@ export function analyzeModule(
 					isConstant(node.name)
 				)
 					return { kind: "read", specifier: null, name: node.name };
-				if (binding === undefined && node.name === "undefined")
-					return { kind: "literal", value: encodeConstant(undefined) };
+				if (binding === undefined && Object.hasOwn(IMMUTABLE_GLOBALS, node.name))
+					return { kind: "literal", value: encodeConstant(IMMUTABLE_GLOBALS[node.name]) };
 				return undefined;
 			}
 			case "UnaryExpression": {
-				if (node.operator !== "-" && node.operator !== "+" && node.operator !== "!")
+				if (
+					node.operator !== "-" &&
+					node.operator !== "+" &&
+					node.operator !== "!" &&
+					node.operator !== "~"
+				)
 					return undefined;
 				const argument = constantExpression(node.argument, isConstant);
 				return argument && { kind: "unary", operator: node.operator, argument };
 			}
 			case "BinaryExpression": {
-				if (!(node.operator in BINARY) || node.left.type === "PrivateIdentifier")
+				if (
+					!Object.hasOwn(BINARY_OPERATORS, node.operator) ||
+					node.left.type === "PrivateIdentifier"
+				)
 					return undefined;
 				const left = constantExpression(node.left, isConstant);
 				const right = constantExpression(node.right, isConstant);
@@ -923,6 +945,67 @@ function codeInputs(ir: FamilyIr, table: PositionTable): Uint8Array {
 	bytes.set(canonical);
 	bytes.set(new Uint8Array(words.buffer), canonical.length);
 	return bytes;
+}
+
+/** Whether a module holds TypeScript, which Node decides by the file extension alone. */
+export function isTypeScript(id: string): boolean {
+	return id.endsWith(".ts") || id.endsWith(".mts");
+}
+
+/**
+ * The module with its TypeScript types blanked out, as Node runs a `.ts` file.
+ * Syntax that strip mode cannot erase, such as an enum or a parameter property, is
+ * rejected where it starts. Decorators pass through unchanged, so parsing rejects them.
+ */
+function stripTypes(id: string, text: string): string {
+	try {
+		return stripTypeScriptTypes(text, { mode: "strip" });
+	} catch (error) {
+		const code = (error as { code?: unknown }).code;
+		if (
+			code !== "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX" &&
+			code !== "ERR_INVALID_TYPESCRIPT_SYNTAX"
+		)
+			throw error;
+		const { message, stack = "" } = error as Error;
+		const { line, column } = stripErrorPosition(stack);
+		throw new CompileError([
+			{
+				file: id,
+				line,
+				column,
+				message:
+					code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX"
+						? `unsupported TypeScript syntax: ${message}`
+						: `syntax error: ${message}`,
+			},
+		]);
+	}
+}
+
+/**
+ * Where a strip error points. Node reports it only in the code frame that leads the
+ * error's stack, `:<line>` then the source and a line of carets under the
+ * construct, so the start of the file stands in when that frame is missing.
+ */
+function stripErrorPosition(stack: string): { line: number; column: number } {
+	const frame = stack.split("\n");
+	const line = /:(\d+)$/.exec(frame[0] ?? "");
+	const carets = frame.findIndex((entry) => /^\s*\^+\s*$/.test(entry));
+	if (line === null || carets < 0) return { line: 1, column: 1 };
+	return { line: Number(line[1]), column: frame[carets]!.indexOf("^") + 1 };
+}
+
+/** Meriyah's early-error descriptions in the words V8 uses, where they differ. */
+function nodeSyntaxMessage(description: string): string {
+	const redeclared =
+		/^Duplicate binding '(.*)'$/.exec(description) ??
+		/^'(.*)' shadowed a catch clause binding$/.exec(description) ??
+		/^'(.*)' has already been declared$/.exec(description);
+	if (redeclared) return `Identifier '${redeclared[1]}' has already been declared`;
+	const exported = /^Cannot export a duplicate name '(.*)'$/.exec(description);
+	if (exported) return `Duplicate export of '${exported[1]}'`;
+	return description;
 }
 
 /**
@@ -1811,20 +1894,20 @@ class FamilyLowering {
 			case "Identifier":
 				return this.#identifier(node);
 			case "UnaryExpression": {
-				const op =
-					node.operator === "-"
-						? Op.Neg
-						: node.operator === "!"
-							? Op.Not
-							: node.operator === "+"
-								? Op.ToNumber
-								: undefined;
+				const op = UNARY[node.operator];
 				if (op === undefined)
 					return this.#reject(node, `unsupported unary operator \`${node.operator}\``);
-				return builder.emit(op, position, this.#expression(node.argument));
+				// `typeof` of an unresolvable reference reads undefined instead of throwing.
+				const operand =
+					op === Op.TypeOf &&
+					node.argument.type === "Identifier" &&
+					this.#isGlobal(node.argument.name)
+						? this.#global(node.argument, GlobalRead.typeof)
+						: this.#expression(node.argument);
+				return builder.emit(op, position, operand);
 			}
 			case "BinaryExpression": {
-				const op = BINARY[node.operator];
+				const op = BINARY_OPERATORS[node.operator];
 				if (op === undefined)
 					return this.#reject(node, `unsupported binary operator \`${node.operator}\``);
 				const left = this.#expression(node.left);
@@ -1965,16 +2048,39 @@ class FamilyLowering {
 					`unsupported use of function \`${node.name}\` as a value`,
 				);
 			default:
-				if (node.name === "undefined") return builder.emit(Op.Undefined, position);
-				if (VALUE_GLOBALS.has(node.name))
-					return builder.emit(Op.Global, position, builder.propertyName(node.name));
-				return this.#reject(
-					node,
-					GLOBALS.has(node.name)
-						? `unsupported use of global \`${node.name}\` as a value`
-						: `unsupported reference to unknown binding \`${node.name}\``,
-				);
+				return this.#global(node, GlobalRead.strict);
 		}
+	}
+
+	/** A free identifier: a property of the global object. */
+	#global(node: ESTree.Identifier, mode: number): number {
+		const position = node.start ?? 0;
+		if (Object.hasOwn(IMMUTABLE_GLOBALS, node.name)) {
+			const value = IMMUTABLE_GLOBALS[node.name];
+			return value === undefined
+				? this.builder.emit(Op.Undefined, position)
+				: this.builder.number(value, position);
+		}
+		return this.builder.emit(
+			Op.Global,
+			position,
+			this.builder.propertyName(node.name),
+			mode,
+		);
+	}
+
+	/**
+	 * Assigns a free identifier, which strict code may do only while the global
+	 * object has the property.
+	 */
+	#assignGlobal(node: ESTree.Identifier, value: number, position: number): void {
+		this.builder.emit(
+			Op.SetGlobal,
+			position,
+			this.builder.propertyName(node.name),
+			0,
+			value,
+		);
 	}
 
 	#assignment(node: ESTree.AssignmentExpression): number {
@@ -1983,19 +2089,46 @@ class FamilyLowering {
 			return this.#memberAssignment(node, node.left);
 		if (node.left.type !== "Identifier")
 			return this.#reject(node.left, `unsupported assignment target ${node.left.type}`);
+		const op = node.operator === "=" ? undefined : COMPOUND[node.operator];
+		if (node.operator !== "=" && op === undefined)
+			return this.#reject(node, `unsupported assignment operator \`${node.operator}\``);
+		if (this.#isGlobal(node.left.name)) {
+			if (!this.#globalAssignable(node.left))
+				return this.builder.emit(Op.Undefined, position);
+			// The reference is resolved once, at the store: the right side runs before the
+			// global object is asked whether it has the name.
+			const value =
+				op === undefined
+					? this.#expression(node.right, node.left.name)
+					: this.builder.emit(
+							op,
+							position,
+							this.#global(node.left, GlobalRead.strict),
+							this.#expression(node.right),
+						);
+			this.#assignGlobal(node.left, value, position);
+			return value;
+		}
 		const binding = this.#assignable(node.left);
 		if (!binding) return this.builder.emit(Op.Undefined, position);
 		let value: number;
-		if (node.operator === "=") value = this.#expression(node.right, node.left.name);
+		if (op === undefined) value = this.#expression(node.right, node.left.name);
 		else {
-			const op = COMPOUND[node.operator];
-			if (op === undefined)
-				return this.#reject(node, `unsupported assignment operator \`${node.operator}\``);
 			const current = this.builder.read(binding.variable, position);
 			value = this.builder.emit(op, position, current, this.#expression(node.right));
 		}
 		this.#assign(binding, value);
 		return value;
+	}
+
+	/** Whether a free identifier may be assigned; rejects it otherwise. */
+	#globalAssignable(node: ESTree.Identifier): boolean {
+		if (!LOWERED_GLOBALS.has(node.name)) return true;
+		this.#reject(
+			node,
+			`unsupported assignment to global \`${node.name}\`, whose uses compile to dedicated operations`,
+		);
+		return false;
 	}
 
 	#update(node: ESTree.UpdateExpression): number {
@@ -2007,21 +2140,24 @@ class FamilyLowering {
 				node.argument,
 				`unsupported update target ${node.argument.type}`,
 			);
-		const binding = this.#assignable(node.argument);
-		if (!binding) return this.builder.emit(Op.Undefined, position);
-		// `x++` applies ToNumeric and yields the converted old value; the subset has no BigInt.
-		const old = this.builder.emit(
-			Op.ToNumber,
-			position,
-			this.builder.read(binding.variable, position),
-		);
+		const global = this.#isGlobal(node.argument.name);
+		if (global && !this.#globalAssignable(node.argument))
+			return this.builder.emit(Op.Undefined, position);
+		const binding = global ? undefined : this.#assignable(node.argument);
+		if (!global && !binding) return this.builder.emit(Op.Undefined, position);
+		const current = binding
+			? this.builder.read(binding.variable, position)
+			: this.#global(node.argument, GlobalRead.strict);
+		// TODO: `x++` applies ToNumeric, which keeps a BigInt; ToNumber throws for one instead.
+		const old = this.builder.emit(Op.ToNumber, position, current);
 		const value = this.builder.emit(
 			node.operator === "++" ? Op.Add : Op.Sub,
 			position,
 			old,
 			this.builder.number(1, position),
 		);
-		this.#assign(binding, value);
+		if (binding) this.#assign(binding, value);
+		else this.#assignGlobal(node.argument, value, position);
 		return node.prefix ? value : old;
 	}
 
@@ -2032,7 +2168,7 @@ class FamilyLowering {
 				node,
 				this.#outerBinding(node.name)
 					? `unsupported assignment to captured binding \`${node.name}\``
-					: `unsupported assignment to \`${node.name}\`: only local \`let\` bindings and parameters`,
+					: `unsupported assignment to module binding \`${node.name}\``,
 			);
 			return undefined;
 		}

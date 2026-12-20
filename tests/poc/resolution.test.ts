@@ -1,0 +1,277 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { requireBuild, WatchProcess } from "../../bench/poc/scaling/harness.ts";
+import type { CliBuild, TraceDocument } from "../../bench/poc/scaling/harness.ts";
+import {
+	build,
+	canLink,
+	cleanCopy,
+	preparedPack,
+	removeProjects,
+	scratchRoot,
+	sourceProject,
+} from "./support.ts";
+import type { Project } from "./support.ts";
+
+afterAll(removeProjects);
+
+/** Byte-identical in the root and in `sub/`, so only its real path tells which `value.js` it loads. */
+const SELECTOR = `import { value } from "./value.js"
+export function current(x) {
+	const missing = x > 1 ? undefined : { v: value() };
+	return missing.v;
+}
+`;
+
+const MAIN = `import { current } from "./current.js"
+import { left } from "./a.js"
+import { right } from "./b.js"
+try {
+	console.log(current(Number(process.argv[2])), left(), right())
+} catch (error) {
+	console.log(error.stack)
+}
+`;
+
+/** Argument 2 throws two calls deep, so the run prints the frames of the module `current.js` reaches. */
+const RUNS = [["1"], ["2"]];
+
+/** Replaces `file` in one rename, so a watcher never sees it half written or missing. */
+function replace(file: string, text: string): void {
+	const temporary = `${file}.tmp`;
+	writeFileSync(temporary, text);
+	renameSync(temporary, file);
+}
+
+function relink(link: string, target: string): void {
+	const temporary = `${link}.tmp`;
+	symlinkSync(target, temporary);
+	renameSync(temporary, link);
+}
+
+/** A stack trace reduced to the frames in `root`: function name and location from it. */
+function programFrames(stdout: string, root: string): string {
+	const base = `${pathToFileURL(realpathSync(root)).href}/`;
+	const frames: Array<string> = [];
+	for (const line of stdout.split("\n")) {
+		const match = /^\s+at (?:(.+) \()?(file:\/\/[^)]+)\)?$/.exec(line);
+		if (!match?.[2]?.startsWith(base)) continue;
+		// The runtime names an anonymous function `<anonymous>` where Node prints no name.
+		const name = match[1] === "<anonymous>" ? "" : (match[1] ?? "");
+		frames.push(`${name} ${match[2].slice(base.length)}`.trim());
+	}
+	return frames.join("\n");
+}
+
+/** What each run prints, with a stack trace reduced to its program frames, or how it failed. */
+function behaviour(
+	command: string,
+	prefix: ReadonlyArray<string>,
+	root: string,
+): Array<string> {
+	return RUNS.map((args) => {
+		const result = spawnSync(command, [...prefix, ...args], { encoding: "utf8" });
+		if (result.status !== 0) return `exit ${result.status}`;
+		return result.stdout.includes("\n    at ")
+			? programFrames(result.stdout, root)
+			: result.stdout;
+	});
+}
+
+function nodeBehaviour(target: Project): Array<string> {
+	return behaviour(process.execPath, [target.graph.entry], target.graph.root);
+}
+
+function productBehaviour(target: Project): Array<string> {
+	return behaviour(target.output, [], target.graph.root);
+}
+
+function diagnosticsOf(result: CliBuild): string {
+	return JSON.stringify(result.trace?.diagnostics ?? result.stderr);
+}
+
+function moduleIds(trace: TraceDocument): Array<string> {
+	return [...new Set(trace.families.map((family) => family.id.split("#")[0]!))].sort();
+}
+
+describe.skipIf(!canLink)("R09 module resolution by real path", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
+
+	test("each edit to links, packages and files gives a clean build, the watch session and a restart Node's behaviour", async () => {
+		const target = sourceProject({
+			"value.js": "export function value() { return 1 }\n",
+			"sub/value.js": "export function value() { return 2 }\n",
+			"first.js": SELECTOR,
+			"sub/second.js": SELECTOR,
+			"shared.js":
+				"export function left() { return 3 }\nexport function right() { return 4 }\n",
+			"main.js": MAIN,
+		});
+		const source = target.graph.root;
+		symlinkSync("first.js", path.join(source, "current.js"));
+		symlinkSync("shared.js", path.join(source, "a.js"));
+		symlinkSync("shared.js", path.join(source, "b.js"));
+
+		const watched = cleanCopy(target);
+		const watcher = new WatchProcess({
+			entry: target.graph.entry,
+			output: watched.output,
+			store: watched.store,
+			pack,
+		});
+
+		/**
+		 * Waits for the watch session to answer the edit made after message `after`, then
+		 * builds a restart on the persisted store and a clean build, and compares all
+		 * three with Node. Returns the restart's trace and the clean build's.
+		 */
+		async function check(
+			step: string,
+			after: number,
+			expected: { ok: true } | { ok: false; diagnostic: string },
+		): Promise<{ restart: CliBuild; clean: CliBuild }> {
+			const report = await watcher.next(
+				(message) => message.type === "build" && message.ok === expected.ok,
+				after,
+				30_000,
+			);
+			expect(report, `${step}: the watch session rebuilds`).toBeDefined();
+			const restart = build(target, pack);
+			const clean = cleanCopy(target);
+			const cleanBuild = build(clean, pack);
+			const node = nodeBehaviour(target);
+			if (expected.ok) {
+				requireBuild(`${step} (restart)`, restart);
+				requireBuild(`${step} (clean)`, cleanBuild);
+				expect(node, `${step}: Node`).not.toContain("exit 1");
+				expect(productBehaviour(clean), `${step}: clean build`).toEqual(node);
+				expect(productBehaviour(watched), `${step}: watch session`).toEqual(node);
+				expect(productBehaviour(target), `${step}: restart`).toEqual(node);
+			} else {
+				expect(node, `${step}: Node`).toEqual(RUNS.map(() => "exit 1"));
+				for (const [label, result] of [
+					["restart", restart],
+					["clean", cleanBuild],
+				] as const) {
+					expect(result.status, `${step}: ${label} fails`).not.toBe(0);
+					expect(diagnosticsOf(result), `${step}: ${label}`).toContain(
+						expected.diagnostic,
+					);
+				}
+				expect(JSON.stringify(report!.diagnostics), `${step}: watch session`).toContain(
+					expected.diagnostic,
+				);
+			}
+			return { restart, clean: cleanBuild };
+		}
+
+		try {
+			const first = await check("first build", 0, { ok: true });
+			expect(nodeBehaviour(target)[0]).toBe("1 3 4\n");
+			// Two links to one file load one module, named by its real path.
+			expect(moduleIds(first.clean.trace!)).toEqual([
+				"first.js",
+				"main.js",
+				"shared.js",
+				"value.js",
+			]);
+			const intact = requireBuild("intact restart", build(target, pack));
+			expect(intact.mode).toBe("unchanged");
+			expect(intact.counters).toMatchObject({
+				jobs: 0,
+				bodyOpens: 0,
+				lowerings: 0,
+				emissions: 0,
+				linkJobs: 0,
+			});
+
+			let after = watcher.messages.length;
+			relink(path.join(source, "current.js"), "sub/second.js");
+			const retarget = await check("link retargeted to identical bytes", after, {
+				ok: true,
+			});
+			expect(nodeBehaviour(target)[0]).toBe("2 3 4\n");
+			expect(nodeBehaviour(target)[1]).toContain("sub/second.js:");
+			expect(retarget.restart.trace!.mode).toBe("built");
+			expect(retarget.restart.trace!.details.changedResolutions).toEqual([
+				path.join(source, "current.js"),
+			]);
+
+			after = watcher.messages.length;
+			replace(path.join(source, "sub/second.js"), `\n\n${SELECTOR}`);
+			await check("source location shifted", after, { ok: true });
+
+			after = watcher.messages.length;
+			replace(path.join(source, "sub/package.json"), '{ "type": "commonjs" }\n');
+			await check("package scope turned CommonJS", after, {
+				ok: false,
+				diagnostic: "unsupported CommonJS module",
+			});
+
+			after = watcher.messages.length;
+			replace(path.join(source, "sub/package.json"), '{ "type": "module" }\n');
+			await check("package scope back to ESM", after, { ok: true });
+
+			after = watcher.messages.length;
+			replace(
+				target.graph.entry,
+				`import { extra } from "./extra.js"\n${MAIN.replace("left(), right()", "left(), right(), extra()")}`,
+			);
+			await check("import of a missing file", after, {
+				ok: false,
+				diagnostic: 'cannot find module \\"./extra.js\\"',
+			});
+
+			after = watcher.messages.length;
+			replace(path.join(source, "extra.js"), "export function extra() { return 5 }\n");
+			await check("missing file created", after, { ok: true });
+			expect(nodeBehaviour(target)[0]).toBe("2 3 4 5\n");
+		} finally {
+			await watcher.quit();
+		}
+	}, 240_000);
+
+	test("a module outside the package root is identified by its real path relative to the root", () => {
+		const workspace = scratchRoot();
+		const shared = path.join(workspace, "shared");
+		const pkg = path.join(workspace, "pkg");
+		mkdirSync(shared);
+		mkdirSync(pkg);
+		writeFileSync(path.join(shared, "package.json"), '{ "type": "module" }\n');
+		writeFileSync(
+			path.join(shared, "util.js"),
+			"export function util() { return 5 }\nexport function other() { return 6 }\n",
+		);
+		writeFileSync(path.join(pkg, "package.json"), '{ "type": "module" }\n');
+		symlinkSync("../shared/util.js", path.join(pkg, "link.js"));
+		writeFileSync(
+			path.join(pkg, "main.js"),
+			'import { util } from "../shared/util.js"\nimport { other } from "./link.js"\nconsole.log(util(), other())\n',
+		);
+		mkdirSync(path.join(workspace, "out"));
+		const target: Project = {
+			root: workspace,
+			graph: {
+				root: pkg,
+				entry: path.join(pkg, "main.js"),
+				files: [],
+				leaves: [],
+				sourceBytes: 0,
+			},
+			options: { leaves: 0, modules: 2, variant: "wide", terms: 0 },
+			store: path.join(workspace, "store"),
+			output: path.join(workspace, "out", "app"),
+		};
+		const trace = requireBuild("outside the root", build(target, pack));
+		expect(moduleIds(trace)).toEqual(["../shared/util.js", "main.js"]);
+		const node = spawnSync(process.execPath, [target.graph.entry], { encoding: "utf8" });
+		expect(node.stdout).toBe("5 6\n");
+		expect(spawnSync(target.output, { encoding: "utf8" }).stdout).toBe(node.stdout);
+	});
+});

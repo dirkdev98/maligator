@@ -913,7 +913,7 @@ MalBigInt *mal_bigint_width(MalHeap *heap, const MalBigInt *value, u64 bits, boo
 MalBigInt *mal_bigint_power(MalHeap *heap, const MalBigInt *base, const MalBigInt *exponent) {
     if (exponent->sign < 0) {
         mal_vm_throw_error(mal_vm_from_heap(heap), MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "Exponent must be non-negative");
+            "Exponent must be positive");
         return nullptr;
     }
     if (exponent->sign == 0) return mal_bigint_new(heap, 1);

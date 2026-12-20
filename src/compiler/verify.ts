@@ -17,6 +17,7 @@ import { decodeLocalBranch, FP, isAddImm, isAdrp, isBl, RET, stur, ZR } from "./
 import {
 	definesValue,
 	forEachValueOperand,
+	GlobalRead,
 	hasOperandList,
 	isTerminator,
 	LAST_OP,
@@ -137,6 +138,11 @@ export function verifySsa(ir: FamilyIr): void {
 				if (ir.kind !== "closure") fail(`v${index}: \`this\` outside a method`);
 				break;
 			case Op.Global:
+				if (!inRange(a, ir.names.length)) fail(`v${index}: name ${a} out of range`);
+				if (b !== GlobalRead.strict && b !== GlobalRead.typeof)
+					fail(`v${index}: global read mode ${b} is unknown`);
+				break;
+			case Op.SetGlobal:
 				if (!inRange(a, ir.names.length)) fail(`v${index}: name ${a} out of range`);
 				break;
 			case Op.GetNamed:

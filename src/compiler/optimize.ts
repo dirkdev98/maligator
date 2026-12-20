@@ -3,6 +3,7 @@ import {
 	compact,
 	definesValue,
 	forEachValueOperand,
+	GlobalRead,
 	indexPhis,
 	isBinary,
 	isComparison,
@@ -130,7 +131,8 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 			}
 			case Op.Neg:
 			case Op.Not:
-			case Op.ToNumber: {
+			case Op.ToNumber:
+			case Op.BitNot: {
 				const operandState = state[a]!;
 				if (operandState === TOP) return;
 				if (operandState === BOTTOM) lower(index, BOTTOM);
@@ -227,6 +229,7 @@ function rewrite(
 				return true;
 			// Each may run a getter, setter or conversion, or throw.
 			case Op.Global:
+			case Op.SetGlobal:
 			case Op.GetNamed:
 			case Op.SetNamed:
 			case Op.GetElement:
@@ -235,9 +238,11 @@ function rewrite(
 				return true;
 			case Op.Neg:
 			case Op.ToNumber:
+			case Op.BitNot:
 				return primitive[ir.a[index]!] === 0;
 			case Op.StrictEq:
 			case Op.StrictNe:
+			case Op.TypeOf:
 				return false;
 			default:
 				return (
@@ -408,8 +413,11 @@ function rewrite(
 }
 
 /**
- * Which values are primitives, so that coercing them cannot run user code: a phi
- * is one when every input that reaches it is.
+ * Which values are primitives whose coercion neither runs user code nor throws:
+ * numbers, booleans, undefined and strings, never a BigInt or a Symbol. A
+ * comparison, `typeof` or conversion to a number always yields one. Arithmetic
+ * yields one when its operands are, since a BigInt operand gives a BigInt result,
+ * and so does a phi when every input that reaches it is one.
  */
 function primitiveValues(
 	ir: FamilyIr,
@@ -427,7 +435,9 @@ function primitiveValues(
 			op === Op.Undefined ||
 			isBinary(op) ||
 			op === Op.Neg ||
+			op === Op.BitNot ||
 			op === Op.Not ||
+			op === Op.TypeOf ||
 			op === Op.ToNumber ||
 			op === Op.ProcessArgv ||
 			op === Op.ConsoleLog ||
@@ -438,15 +448,26 @@ function primitiveValues(
 	for (let changed = true; changed;) {
 		changed = false;
 		for (let index = 0; index < ir.length; index++) {
-			if (ir.op[index] !== Op.Phi || primitive[index] === 0 || !reachable(index))
-				continue;
-			const position = index - ir.blockStart[block[index]!]!;
-			for (const jump of liveIncoming(block[index]!)) {
-				if (primitive[ir.operands[ir.b[jump]! + position]!] === 0) {
-					primitive[index] = 0;
-					changed = true;
-					break;
-				}
+			if (primitive[index] === 0) continue;
+			const op = ir.op[index]!;
+			let operandsPrimitive = true;
+			if (op === Op.Phi) {
+				if (!reachable(index)) continue;
+				const position = index - ir.blockStart[block[index]!]!;
+				for (const jump of liveIncoming(block[index]!))
+					if (primitive[ir.operands[ir.b[jump]! + position]!] === 0) {
+						operandsPrimitive = false;
+						break;
+					}
+			} else if (op === Op.Neg || op === Op.BitNot)
+				operandsPrimitive = primitive[ir.a[index]!] === 1;
+			// `>>>` throws for a BigInt operand, so its result is always a Number.
+			else if (isBinary(op) && !isComparison(op) && op !== Op.ShiftRightUnsigned)
+				operandsPrimitive =
+					primitive[ir.a[index]!] === 1 && primitive[ir.b[index]!] === 1;
+			if (!operandsPrimitive) {
+				primitive[index] = 0;
+				changed = true;
 			}
 		}
 	}
@@ -481,12 +502,19 @@ function fuseMathCalls(ir: FamilyIr): FamilyIr {
 	);
 	const pure = (index: number): boolean => {
 		const op = ir.op[index]!;
-		if (op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Not)
+		if (
+			op === Op.Number ||
+			op === Op.Boolean ||
+			op === Op.Undefined ||
+			op === Op.Not ||
+			op === Op.TypeOf
+		)
 			return true;
 		if (op === Op.StrictEq || op === Op.StrictNe) return true;
 		if (isBinary(op))
 			return primitive[ir.a[index]!] === 1 && primitive[ir.b[index]!] === 1;
-		if (op === Op.Neg || op === Op.ToNumber) return primitive[ir.a[index]!] === 1;
+		if (op === Op.Neg || op === Op.ToNumber || op === Op.BitNot)
+			return primitive[ir.a[index]!] === 1;
 		return false;
 	};
 
@@ -504,6 +532,7 @@ function fuseMathCalls(ir: FamilyIr): FamilyIr {
 			ir.op[member] !== Op.GetNamed ||
 			ir.op[global] !== Op.Global ||
 			ir.a[global] !== mathName ||
+			ir.b[global] !== GlobalRead.strict ||
 			ir.a[member] !== global ||
 			block[member] !== block[call] ||
 			block[global] !== block[call] ||
@@ -548,6 +577,8 @@ export function foldUnary(op: number, operand: ConstantValue): ConstantValue {
 			return !operand;
 		case Op.ToNumber:
 			return Number(operand);
+		case Op.BitNot:
+			return ~Number(operand);
 		default:
 			throw new Error(`not a unary operation: ${op}`);
 	}
@@ -592,6 +623,20 @@ export function foldBinary(
 			return x / y;
 		case Op.Mod:
 			return x % y;
+		case Op.Pow:
+			return x ** y;
+		case Op.BitAnd:
+			return x & y;
+		case Op.BitOr:
+			return x | y;
+		case Op.BitXor:
+			return x ^ y;
+		case Op.ShiftLeft:
+			return x << y;
+		case Op.ShiftRight:
+			return x >> y;
+		case Op.ShiftRightUnsigned:
+			return x >>> y;
 		case Op.Lt:
 			return x < y;
 		case Op.Le:

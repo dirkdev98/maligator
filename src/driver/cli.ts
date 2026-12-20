@@ -11,8 +11,11 @@ const cliStartMs = performance.now();
 // thread tens of milliseconds; Node's bytecode cache makes that a one-time cost.
 enableCompileCache();
 
-const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
-       node src/driver/cli.ts watch <entry.js> -o <exe> [options]
+const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
+       node src/driver/cli.ts watch <entry> -o <exe> [options]
+
+  <entry> is a .js, .mjs, .ts or .mts module; TypeScript must be erasable, as in
+  Node's type stripping.
 
   --product <kind>         native (default) links an executable against the runtime
                            pack; portable writes an image that a prebuilt runner

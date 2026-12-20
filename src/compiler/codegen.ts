@@ -33,6 +33,7 @@ import {
 	SITE_CACHE_OFFSET,
 	SITE_SIZE,
 	UNPOSITIONED_HELPERS,
+	UnaryCode,
 	SITE_SYMBOL,
 	STATIC_CLASS_HIGH,
 	Value,
@@ -51,8 +52,10 @@ import {
 	addsW,
 	addsWImm,
 	andImm,
+	andW,
 	andWLowBits,
 	asr,
+	asrvW,
 	Assembler,
 	cmnImm,
 	cmp,
@@ -64,6 +67,7 @@ import {
 	Cond,
 	cset,
 	csnegW,
+	eorW,
 	fabs,
 	fadd,
 	fcmp,
@@ -72,6 +76,7 @@ import {
 	fcvtzsW,
 	fcvtzsX,
 	fdiv,
+	fjcvtzs,
 	fmax,
 	fmin,
 	fmovD,
@@ -95,6 +100,8 @@ import {
 	ldrh,
 	ldrIndexed,
 	ldrW,
+	lslvW,
+	lsrvW,
 	mov,
 	movk,
 	movSp,
@@ -102,6 +109,7 @@ import {
 	movz,
 	msub,
 	msubW,
+	mvnW,
 	negsW,
 	orrW,
 	RET,
@@ -128,12 +136,15 @@ import {
 	sxtw,
 	tstByte,
 	tstWImm,
+	ucvtfW,
 	ZR,
 } from "./arm64.ts";
 import type { Condition, FRegister, Register, Relocation } from "./arm64.ts";
 import {
 	definesValue,
+	GlobalRead,
 	isBinary,
+	isBitwise,
 	isComparison,
 	MATH_INTRINSICS,
 	mayThrow,
@@ -270,6 +281,13 @@ const BINARY_CODES: Readonly<Record<number, number>> = {
 	[Op.Mul]: BinaryCode.mul,
 	[Op.Div]: BinaryCode.div,
 	[Op.Mod]: BinaryCode.mod,
+	[Op.Pow]: BinaryCode.pow,
+	[Op.BitAnd]: BinaryCode.bitAnd,
+	[Op.BitOr]: BinaryCode.bitOr,
+	[Op.BitXor]: BinaryCode.bitXor,
+	[Op.ShiftLeft]: BinaryCode.shiftLeft,
+	[Op.ShiftRight]: BinaryCode.shiftRight,
+	[Op.ShiftRightUnsigned]: BinaryCode.shiftRightUnsigned,
 	[Op.Lt]: BinaryCode.lt,
 	[Op.Le]: BinaryCode.le,
 	[Op.Gt]: BinaryCode.gt,
@@ -337,6 +355,27 @@ function isConstant(op: number): boolean {
 	return op === Op.Number || op === Op.Boolean || op === Op.Undefined;
 }
 
+/** `&`, `|`, `^`, the shifts and `~`, which apply ToInt32 to Number operands. */
+function isInt32Operator(op: number): boolean {
+	return isBitwise(op) || op === Op.BitNot;
+}
+
+/**
+ * Whether a bitwise operator converts every operand inline: constants, speculated
+ * int32 values and Numbers convert without running code, anything else through
+ * the runtime's helper.
+ */
+function int32OperandsInline(
+	ir: FamilyIr,
+	index: number,
+	types: Uint8Array,
+	int32: Uint8Array,
+): boolean {
+	const inline = (value: number) =>
+		isConstant(ir.op[value]!) || int32[value] === 1 || types[value] === Type.number;
+	return inline(ir.a[index]!) && (ir.op[index] === Op.BitNot || inline(ir.b[index]!));
+}
+
 /** What the versions of one body share, since none of it depends on representations. */
 interface Body {
 	readonly numericUse: Uint8Array;
@@ -360,6 +399,7 @@ function analyzeBody(ir: FamilyIr, alloc: Allocator): Body {
 			if (
 				isBinary(user) ||
 				user === Op.Neg ||
+				user === Op.BitNot ||
 				user === Op.ToNumber ||
 				user === Op.Not ||
 				user === Op.Branch ||
@@ -447,6 +487,19 @@ function planVersions(
 	const types = inferTypes(ir, body.index, true, alloc);
 	const int32 = inferInt32(ir, body.index, alloc);
 	const { hazards, nonNegative } = analyzeInt32(ir, body.index, int32, alloc);
+	// A bitwise operator's helper returns a BigInt for an operand whose ToNumeric is
+	// one, which only an object or a BigInt can produce; `>>>` throws for it instead.
+	const mayBeBigInt = (value: number) =>
+		int32[value] === 0 &&
+		!isConstant(ir.op[value]!) &&
+		(types[value]! & (Type.object | Type.bigint)) !== 0;
+	for (let value = 0; value < count; value++) {
+		const op = ir.op[value]!;
+		if (int32[value] === 0 || !isInt32Operator(op) || op === Op.ShiftRightUnsigned)
+			continue;
+		if (mayBeBigInt(ir.a[value]!) || (op !== Op.BitNot && mayBeBigInt(ir.b[value]!)))
+			hazards[value]! |= Hazard.bigint;
+	}
 	const firstRep = alloc.uint8(count);
 	const doublesRep = alloc.uint8(count);
 	// Only an int32 operation with a hazard exits; without one, no doubles version.
@@ -559,6 +612,8 @@ function mayCallAt(
 	const number = (value: number) => types[value] === Type.number;
 	const a = ir.a[index]!;
 	const b = ir.b[index]!;
+	if (isInt32Operator(ir.op[index]!))
+		return !int32OperandsInline(ir, index, types, int32);
 	// An int32 operation's exits compute their result inline.
 	if (int32[index] === 1) return false;
 	switch (ir.op[index]) {
@@ -626,8 +681,14 @@ function elidable(ir: FamilyIr, index: number, plan: Plan): boolean {
 			return plan.int32[index] === 1;
 		case Op.ToNumber:
 			return plan.int32[index] === 1 || plan.types[ir.a[index]!] === Type.number;
+		// The pack answers `typeof` without running code or throwing.
+		case Op.TypeOf:
+			return true;
 		default:
-			return false;
+			return (
+				isInt32Operator(ir.op[index]!) &&
+				int32OperandsInline(ir, index, plan.types, plan.int32)
+			);
 	}
 }
 
@@ -1612,6 +1673,159 @@ function emit(
 	};
 
 	/**
+	 * w<temp> = ToInt32 of a constant, a speculated int32 or a value that may be a
+	 * Number; anything else branches to `slow`. FJCVTZS is exactly ToInt32 for every
+	 * double, so a Number converts without a call.
+	 */
+	const toInt32 = (value: number, temp: Register, slow: number): Register => {
+		if (isConstant(ir.op[value]!)) {
+			asm.movInt32(temp, constantNumber(value) | 0);
+			return temp;
+		}
+		if (current.rep[value] === INT32) return readInt(value, temp);
+		if (current.rep[value] === DOUBLE) {
+			asm.emit(fjcvtzs(temp, readDouble(value, D3, temp)));
+			return temp;
+		}
+		const boxed = readBoxed(value, temp);
+		const notInt32 = asm.label();
+		const done = asm.label();
+		requireInt32(boxed, notInt32);
+		asm.emit(movW(temp, boxed));
+		asm.bind(done);
+		later(() => {
+			asm.bind(notInt32);
+			if (!isNumber(value)) requireNumber(boxed, slow);
+			unbox(D3, boxed);
+			asm.emit(fjcvtzs(temp, D3));
+			asm.b(done);
+		});
+		return temp;
+	};
+
+	/**
+	 * `&`, `|`, `^`, the shifts and `~`. Number operands convert inline and the result
+	 * is an int32, or for `>>>` a uint32; any other operand takes the helper, whose
+	 * result may be a BigInt. A speculated int32 result exits when `>>>` leaves the
+	 * int32 range or the helper's result is not an int32.
+	 */
+	const emitBitwise = (index: number) => {
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		const slow = asm.label();
+		const back = asm.label();
+		const done = asm.label();
+		const int32Result = current.rep[index] === INT32;
+		const located = locationOf(index) !== NO_LOCATION;
+		const exits = int32Result && located && current.hazards[index] !== 0;
+		const dest = int32Result ? defGeneral(index) : T2;
+		const inline = (value: number) =>
+			isConstant(ir.op[value]!) ||
+			current.rep[value] !== BOXED ||
+			(current.types[value]! & Type.number) !== 0;
+		if (inline(a) && (op === Op.BitNot || inline(b))) {
+			const left = toInt32(a, T0, slow);
+			const right = op === Op.BitNot ? ZR : toInt32(b, T1, slow);
+			switch (op) {
+				case Op.BitAnd:
+					asm.emit(andW(dest, left, right));
+					break;
+				case Op.BitOr:
+					asm.emit(orrW(dest, left, right));
+					break;
+				case Op.BitXor:
+					asm.emit(eorW(dest, left, right));
+					break;
+				case Op.ShiftLeft:
+					asm.emit(lslvW(dest, left, right));
+					break;
+				case Op.ShiftRight:
+					asm.emit(asrvW(dest, left, right));
+					break;
+				case Op.ShiftRightUnsigned:
+					asm.emit(lsrvW(dest, left, right));
+					break;
+				default:
+					asm.emit(mvnW(dest, left));
+			}
+			if (exits && (current.hazards[index]! & Hazard.overflow) !== 0) {
+				asm.emit(cmpWImm(dest, 0));
+				branchTo(
+					Cond.LT,
+					int32Exit(index, () => {
+						asm.emit(ucvtfW(D2, dest));
+						box(0, D2);
+					}),
+				);
+			}
+		} else asm.b(slow);
+		asm.bind(back);
+		if (int32Result) commitGeneral(index, dest);
+		else if (located && op === Op.ShiftRightUnsigned) {
+			asm.emit(ucvtfW(D2, dest));
+			resultDouble(index, D2);
+		} else if (located && current.rep[index] === DOUBLE) {
+			const to = defDouble(index);
+			asm.emit(scvtfW(to, dest));
+			commitDouble(index, to);
+		} else if (located) {
+			const to = defGeneral(index);
+			boxInt32(to, dest);
+			commitGeneral(index, to);
+		}
+		asm.bind(done);
+		later(() => {
+			asm.bind(slow);
+			const left = readBoxed(a, 2);
+			if (left !== 2) asm.emit(mov(2, left));
+			if (op === Op.BitNot) {
+				asm.movInt32(1, UnaryCode.bitNot);
+				callHelper(HELPERS.unary);
+			} else {
+				const right = readBoxed(b, 3);
+				if (right !== 3) asm.emit(mov(3, right));
+				asm.movInt32(1, BINARY_CODES[op]!);
+				callHelper(HELPERS.binary);
+			}
+			checkException();
+			if (!int32Result) {
+				resultBoxed(index, 0);
+				asm.b(done);
+				return;
+			}
+			if (exits) {
+				const notInt32 = asm.label();
+				requireInt32(0, notInt32);
+				asm.emit(movW(dest, 0));
+				asm.b(back);
+				asm.bind(notInt32);
+				exitTo(doubles, index, 0);
+				return;
+			}
+			// The types rule out a BigInt and the bounds a uint32 above the int32 range,
+			// so the result is an int32, which the helper may still have boxed as a double.
+			if (located) {
+				unbox(D3, 0);
+				asm.emit(fcvtzsW(dest, D3));
+			}
+			asm.b(back);
+		});
+	};
+
+	/** `**`, which always takes the helper. */
+	const emitPow = (index: number) => {
+		const left = readBoxed(ir.a[index]!, 2);
+		if (left !== 2) asm.emit(mov(2, left));
+		const right = readBoxed(ir.b[index]!, 3);
+		if (right !== 3) asm.emit(mov(3, right));
+		asm.movInt32(1, BinaryCode.pow);
+		callHelper(HELPERS.binary);
+		checkException();
+		resultBoxed(index, 0);
+	};
+
+	/**
 	 * `Math.<name>(...)`: while the runtime's primordial-binding epoch is still the
 	 * initial one, `Math` and its members are the realm's own, so reading them runs
 	 * no code and the builtin can be computed here on Number arguments. Otherwise the
@@ -2196,6 +2410,26 @@ function emit(
 			case Op.Mod:
 				emitArithmetic(index);
 				return;
+			case Op.Pow:
+				emitPow(index);
+				return;
+			case Op.BitAnd:
+			case Op.BitOr:
+			case Op.BitXor:
+			case Op.ShiftLeft:
+			case Op.ShiftRight:
+			case Op.ShiftRightUnsigned:
+			case Op.BitNot:
+				emitBitwise(index);
+				return;
+			case Op.TypeOf: {
+				const from = readBoxed(a, 2);
+				if (from !== 2) asm.emit(mov(2, from));
+				asm.movInt32(1, UnaryCode.typeOf);
+				callHelper(HELPERS.unary);
+				resultBoxed(index, 0);
+				return;
+			}
 			case Op.Lt:
 			case Op.Le:
 			case Op.Gt:
@@ -2340,9 +2574,17 @@ function emit(
 			}
 			case Op.Global:
 				siteAddress(1, sites.offsets.get(index)!);
-				callHelper(HELPERS.global);
+				callHelper(b === GlobalRead.typeof ? HELPERS.globalTypeof : HELPERS.global);
 				helperResult();
 				return;
+			case Op.SetGlobal: {
+				const value = readBoxed(c, 2);
+				if (value !== 2) asm.emit(mov(2, value));
+				siteAddress(1, sites.offsets.get(index)!);
+				callHelper(HELPERS.setGlobal);
+				checkException();
+				return;
+			}
 			case Op.GetNamed: {
 				const siteOffset = sites.offsets.get(index)!;
 				const object = readBoxed(a, 1);
@@ -2637,11 +2879,18 @@ function layoutSites(ir: FamilyIr): {
 	let size = 0;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		if (op === Op.Global || op === Op.GetNamed || op === Op.SetNamed) {
+		if (
+			op === Op.Global ||
+			op === Op.SetGlobal ||
+			op === Op.GetNamed ||
+			op === Op.SetNamed
+		) {
 			offsets.set(index, size);
 			names.push({
 				row: size,
-				name: ir.names[op === Op.Global ? ir.a[index]! : ir.b[index]!]!,
+				name: ir.names[
+					op === Op.GetNamed || op === Op.SetNamed ? ir.b[index]! : ir.a[index]!
+				]!,
 			});
 			size += SITE_SIZE;
 		} else if (op === Op.MathCall) {

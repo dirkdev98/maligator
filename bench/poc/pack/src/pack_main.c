@@ -602,6 +602,18 @@ static const MalBinaryOp binary_ops[] = {
     [MAL_POC_NE] = MAL_BIN_NEQ,
     [MAL_POC_STRICT_EQ] = MAL_BIN_STRICT_EQ,
     [MAL_POC_STRICT_NE] = MAL_BIN_STRICT_NEQ,
+    [MAL_POC_POW] = MAL_BIN_POW,
+    [MAL_POC_BIT_AND] = MAL_BIN_BIT_AND,
+    [MAL_POC_BIT_OR] = MAL_BIN_BIT_OR,
+    [MAL_POC_BIT_XOR] = MAL_BIN_BIT_XOR,
+    [MAL_POC_SHL] = MAL_BIN_SHL,
+    [MAL_POC_SHR] = MAL_BIN_SHR,
+    [MAL_POC_USHR] = MAL_BIN_USHR,
+};
+
+static const MalUnaryOp unary_ops[] = {
+    [MAL_POC_BIT_NOT] = MAL_UNARY_BIT_NOT,
+    [MAL_POC_TYPEOF] = MAL_UNARY_TYPEOF,
 };
 
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
@@ -611,6 +623,11 @@ MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
 
 MalValue mal_poc_negate(MalVm *vm, MalValue value) {
     return mal_vm_unary_op(vm, MAL_UNARY_NEGATE, value);
+}
+
+MalValue mal_poc_unary(MalVm *vm, int32_t op, MalValue value) {
+    if (op < 0 || op >= (int32_t) countof(unary_ops)) abort();
+    return mal_vm_unary_op(vm, unary_ops[op], value);
 }
 
 bool mal_poc_to_boolean(MalVm *vm, MalValue value) {
@@ -724,23 +741,61 @@ static MalInlineCache *mal_poc_cache(MalPocSite *site) {
     return (MalInlineCache *) site->cache;
 }
 
+/*
+ * Whether the global object has the property `site` names, its key in `*key`.
+ * False with an exception pending when the name could not be interned or the
+ * lookup threw, and false with none when the property is missing.
+ */
+static bool mal_poc_global_has(MalVm *vm, MalPocSite *site, MalValue *key) {
+    *key = mal_poc_name_key(vm, &site->name);
+    if (*key == 0) return false;
+    return mal_vm_has_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS],
+        (MalKey) {.kind = MAL_KEY_STRING, .value = *key});
+}
+
+static void mal_poc_throw_not_defined(MalVm *vm, MalPocSite *site) {
+    char message[256];
+    snprintf(message, sizeof message, "%.*s is not defined", (int) site->name.length,
+        (const char *) &site->name + site->name.offset);
+    mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
+}
+
 MalValue mal_poc_global(MalVm *vm, MalPocSite *site) {
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue out;
     if (mal_vm_property_try_load_static(vm, global, cache, &out)) return out;
-    MalValue key = mal_poc_name_key(vm, &site->name);
-    if (key == 0) return MAL_VALUE_UNDEFINED;
+    MalValue key;
     // Only a missing binding throws; one whose value is undefined reads as undefined.
-    if (!mal_vm_has_property(vm, global, (MalKey) {.kind = MAL_KEY_STRING, .value = key})) {
-        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-        char message[256];
-        snprintf(message, sizeof message, "%.*s is not defined", (int) site->name.length,
-            (const char *) &site->name + site->name.offset);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
+    if (!mal_poc_global_has(vm, site, &key)) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, site);
         return MAL_VALUE_UNDEFINED;
     }
     return mal_vm_op_load_property_ic(vm, global, key, cache);
+}
+
+MalValue mal_poc_global_typeof(MalVm *vm, MalPocSite *site) {
+    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    MalInlineCache *cache = mal_poc_cache(site);
+    MalValue out;
+    if (mal_vm_property_try_load_static(vm, global, cache, &out)) return out;
+    MalValue key;
+    if (!mal_poc_global_has(vm, site, &key)) return MAL_VALUE_UNDEFINED;
+    return mal_vm_op_load_property_ic(vm, global, key, cache);
+}
+
+void mal_poc_set_global(MalVm *vm, MalPocSite *site, MalValue value) {
+    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    MalInlineCache *cache = mal_poc_cache(site);
+    // A cache hit is an own writable data property, which exists.
+    if (mal_vm_property_try_store_static(vm, global, value, cache)) return;
+    MalValue key;
+    // A strict assignment never creates a global: the binding must exist at the store.
+    if (!mal_poc_global_has(vm, site, &key)) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, site);
+        return;
+    }
+    mal_vm_op_store_property_ic(vm, global, key, value, true, cache);
 }
 
 MalValue mal_poc_get(MalVm *vm, MalValue object, MalPocSite *site) {

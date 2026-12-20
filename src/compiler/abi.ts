@@ -8,12 +8,13 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 9;
+export const PACK_ABI_VERSION = 10;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
 	binary: "_mal_poc_binary",
 	negate: "_mal_poc_negate",
+	unary: "_mal_poc_unary",
 	toNumber: "_mal_poc_to_number",
 	toBoolean: "_mal_poc_to_boolean",
 	processArgv: "_mal_poc_process_argv",
@@ -26,6 +27,8 @@ export const HELPERS = {
 	array: "_mal_poc_array_new",
 	destructure: "_mal_poc_destructure",
 	global: "_mal_poc_global",
+	globalTypeof: "_mal_poc_global_typeof",
+	setGlobal: "_mal_poc_set_global",
 	getNamed: "_mal_poc_get",
 	setNamed: "_mal_poc_set",
 	getElement: "_mal_poc_get_element",
@@ -56,6 +59,19 @@ export const BinaryCode = {
 	ne: 10,
 	strictEq: 11,
 	strictNe: 12,
+	pow: 13,
+	bitAnd: 14,
+	bitOr: 15,
+	bitXor: 16,
+	shiftLeft: 17,
+	shiftRight: 18,
+	shiftRightUnsigned: 19,
+} as const;
+
+/** `MalPocUnaryOp`: the operator `mal_poc_unary` applies. */
+export const UnaryCode = {
+	bitNot: 0,
+	typeOf: 1,
 } as const;
 
 /** NaN-boxed immediates from `runtime/src/value.h`. */

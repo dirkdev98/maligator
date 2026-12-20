@@ -1,7 +1,8 @@
 /**
  * Module identity, specifier resolution and the cross-module interface. A module id
- * is a normalized POSIX path relative to the package root, so emitted symbols and
- * record keys do not depend on where the checkout lives.
+ * is the module's real path as a normalized POSIX path relative to the package root,
+ * so emitted symbols and record keys do not depend on where the checkout lives. A
+ * module outside the root keeps the leading `..` segments that reach it.
  */
 
 /** The symbol the runtime pack calls for the entry module body. */
@@ -25,17 +26,35 @@ export type ExportInterface =
 	| { readonly kind: "constant"; readonly definitions: string }
 	| { readonly kind: "missing" };
 
-/** Resolves a relative import against its importer, or returns undefined for unsupported specifiers. */
+/**
+ * The module an import of `specifier` from the module `importerId` loads, by id, or
+ * undefined when it loads none. Only a driver that reads the file system can tell:
+ * Node resolves an import against the importer's real path and follows symbolic
+ * links, so two imports that `resolveSpecifier` joins differently may load one
+ * module. A program without a file system resolves with `resolveSpecifier` itself.
+ */
+export type ImportResolver = (
+	importerId: string,
+	specifier: string,
+) => string | undefined;
+
+/**
+ * Joins a relative import to its importer's directory, or returns undefined for
+ * unsupported specifiers. A `.ts` or `.mts` specifier names the TypeScript file
+ * itself, as Node's type stripping requires. The result is lexical: symbolic links
+ * on the way are the `ImportResolver`'s to follow.
+ */
 export function resolveSpecifier(
 	importerId: string,
 	specifier: string,
 ): string | undefined {
 	if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
-	if (!specifier.endsWith(".js") && !specifier.endsWith(".mjs")) return undefined;
+	if (!/\.m?[jt]s$/.test(specifier)) return undefined;
 	const base = importerId.split("/").slice(0, -1);
 	return normalizeId([...base, ...specifier.split("/")]);
 }
 
+/** Joins id segments, dropping `.` and resolving `..`; `..` segments that climb above the root stay. */
 function normalizeId(segments: ReadonlyArray<string>): string {
 	const out: Array<string> = [];
 	for (const segment of segments) {

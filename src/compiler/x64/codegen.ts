@@ -18,6 +18,7 @@ import {
 	SITE_SIZE,
 	SITE_SYMBOL,
 	STATIC_CLASS_HIGH,
+	UnaryCode,
 	UNPOSITIONED_HELPERS,
 	Value,
 	VM_COMPLETION_KIND_OFFSET,
@@ -28,6 +29,7 @@ import {
 import { CodegenLimit, positionTableBytes } from "../codegen.ts";
 import {
 	definesValue,
+	GlobalRead,
 	indexFamily,
 	isComparison,
 	MATH_INTRINSICS,
@@ -139,6 +141,13 @@ const BINARY_CODES: Readonly<Record<number, number>> = {
 	[Op.Mul]: BinaryCode.mul,
 	[Op.Div]: BinaryCode.div,
 	[Op.Mod]: BinaryCode.mod,
+	[Op.Pow]: BinaryCode.pow,
+	[Op.BitAnd]: BinaryCode.bitAnd,
+	[Op.BitOr]: BinaryCode.bitOr,
+	[Op.BitXor]: BinaryCode.bitXor,
+	[Op.ShiftLeft]: BinaryCode.shiftLeft,
+	[Op.ShiftRight]: BinaryCode.shiftRight,
+	[Op.ShiftRightUnsigned]: BinaryCode.shiftRightUnsigned,
 	[Op.Lt]: BinaryCode.lt,
 	[Op.Le]: BinaryCode.le,
 	[Op.Gt]: BinaryCode.gt,
@@ -700,6 +709,98 @@ export function generateX64(
 		});
 	};
 
+	/**
+	 * The low word of `reg` = ToInt32 of a value that may be a Number; anything else
+	 * branches to `slow`. CVTTSD2SI truncates a double below 2^63 in magnitude to the
+	 * int64 whose low word is ToInt32; its indefinite result, for NaN, the
+	 * infinities and larger magnitudes, takes `slow` too.
+	 */
+	const toInt32 = (reg: Gpr, value: number, slow: number) => {
+		if (isConstant(ir.op[value]!)) {
+			asm.movImm(reg, BigInt(constantNumber(value) | 0));
+			return;
+		}
+		loadBoxed(reg, value);
+		const notInt32 = asm.label();
+		const ready = asm.label();
+		requireInt32(reg, notInt32);
+		asm.bind(ready);
+		later(() => {
+			asm.bind(notInt32);
+			if (!isNumber(value)) requireNumber(reg, slow);
+			asm.movqToXmm(XMM0, reg);
+			asm.cvttsd2si(64, reg, XMM0);
+			asm.movImm(TAG, 0x8000_0000_0000_0000n);
+			asm.alu("cmp", 64, reg, TAG);
+			asm.jcc(Cc.e, slow);
+			asm.jmp(ready);
+		});
+	};
+
+	/** `&`, `|`, `^`, the shifts and `~`: Numbers through ToInt32, anything else through the helper. */
+	const emitBitwise = (value: number) => {
+		const op = ir.op[value]!;
+		const a = ir.a[value]!;
+		const b = ir.b[value]!;
+		const slow = asm.label();
+		const done = asm.label();
+		if (mayBeNumber(a) && (op === Op.BitNot || mayBeNumber(b))) {
+			toInt32(RAX, a, slow);
+			if (op !== Op.BitNot) toInt32(RCX, b, slow);
+			switch (op) {
+				case Op.BitAnd:
+					asm.alu("and", 32, RAX, RCX);
+					break;
+				case Op.BitOr:
+					asm.alu("or", 32, RAX, RCX);
+					break;
+				case Op.BitXor:
+					asm.alu("xor", 32, RAX, RCX);
+					break;
+				case Op.ShiftLeft:
+					asm.shiftCl("shl", 32, RAX);
+					break;
+				case Op.ShiftRight:
+					asm.shiftCl("sar", 32, RAX);
+					break;
+				case Op.ShiftRightUnsigned:
+					asm.shiftCl("shr", 32, RAX);
+					break;
+				default:
+					asm.unary("not", 32, RAX);
+			}
+			if (op === Op.ShiftRightUnsigned) {
+				// A uint32 above the int32 range is a double, whose bits are its boxing.
+				const large = asm.label();
+				asm.test(32, RAX, RAX);
+				asm.jcc(Cc.s, large);
+				boxInt32(RAX);
+				storeResult(value, RAX);
+				asm.jmp(done);
+				asm.bind(large);
+				asm.mov(32, RAX, RAX);
+				asm.cvtsi2sd(XMM0, 64, RAX);
+				asm.movqFromXmm(RAX, XMM0);
+			} else boxInt32(RAX);
+			storeResult(value, RAX);
+		} else asm.jmp(slow);
+		asm.bind(done);
+		later(() => {
+			asm.bind(slow);
+			loadBoxed(RDX, a);
+			if (op === Op.BitNot) {
+				asm.movImm(RSI, BigInt(UnaryCode.bitNot));
+				callHelper("unary");
+			} else {
+				asm.movImm(RSI, BigInt(BINARY_CODES[op]!));
+				loadBoxed(RCX, b);
+				callHelper("binary");
+			}
+			helperResult(value);
+			asm.jmp(done);
+		});
+	};
+
 	const emitToNumber = (value: number) => {
 		const a = ir.a[value]!;
 		if (isNumber(a)) {
@@ -908,6 +1009,30 @@ export function generateX64(
 			case Op.Mod:
 				emitArithmetic(value);
 				return;
+			case Op.Pow:
+				asm.movImm(RSI, BigInt(BinaryCode.pow));
+				loadBoxed(RDX, a);
+				loadBoxed(RCX, b);
+				callHelper("binary");
+				helperResult(value);
+				return;
+			case Op.BitAnd:
+			case Op.BitOr:
+			case Op.BitXor:
+			case Op.ShiftLeft:
+			case Op.ShiftRight:
+			case Op.ShiftRightUnsigned:
+			case Op.BitNot:
+				emitBitwise(value);
+				return;
+			case Op.TypeOf:
+				if (located[value] === 0) return;
+				// The pack answers `typeof` without running code or throwing.
+				asm.movImm(RSI, BigInt(UnaryCode.typeOf));
+				loadBoxed(RDX, a);
+				callHelper("unary");
+				storeResult(value, RAX);
+				return;
 			case Op.Lt:
 			case Op.Le:
 			case Op.Gt:
@@ -1035,8 +1160,14 @@ export function generateX64(
 				return;
 			case Op.Global:
 				asm.leaSymbol(RSI, SITES, siteOf(value));
-				callHelper("global");
+				callHelper(b === GlobalRead.typeof ? "globalTypeof" : "global");
 				helperResult(value);
+				return;
+			case Op.SetGlobal:
+				asm.leaSymbol(RSI, SITES, siteOf(value));
+				loadBoxed(RDX, c);
+				callHelper("setGlobal");
+				checkException();
 				return;
 			case Op.GetNamed:
 				loadBoxed(RSI, a);
@@ -1241,11 +1372,18 @@ function layoutSites(ir: FamilyIr): {
 	let size = 0;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		if (op === Op.Global || op === Op.GetNamed || op === Op.SetNamed) {
+		if (
+			op === Op.Global ||
+			op === Op.SetGlobal ||
+			op === Op.GetNamed ||
+			op === Op.SetNamed
+		) {
 			offsets.set(index, size);
 			names.push({
 				row: size,
-				name: ir.names[op === Op.Global ? ir.a[index]! : ir.b[index]!]!,
+				name: ir.names[
+					op === Op.GetNamed || op === Op.SetNamed ? ir.b[index]! : ir.a[index]!
+				]!,
 			});
 			size += SITE_SIZE;
 		} else if (op === Op.MathCall) {

@@ -1,4 +1,4 @@
-import { statSync, watch as watchFiles } from "node:fs";
+import { realpathSync, statSync, watch as watchFiles } from "node:fs";
 import type { FSWatcher } from "node:fs";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
@@ -24,6 +24,21 @@ interface Trigger {
 }
 
 const epoch = () => performance.timeOrigin + performance.now();
+
+/**
+ * `file` through its links, or, while it does not exist, its nearest existing
+ * directory's real path joined with the rest. Builds name inputs and the package
+ * root by real path, which file events then use too, so the paths a session compares
+ * them with must be real as well.
+ */
+function realLocation(file: string): string {
+	try {
+		return realpathSync(file);
+	} catch {
+		const parent = path.dirname(file);
+		return parent === file ? file : path.join(realLocation(parent), path.basename(file));
+	}
+}
 
 /** Inputs watched one by one at most; the recursive watcher still covers the rest. */
 const FILE_WATCH_LIMIT = 4096;
@@ -55,9 +70,9 @@ const RESCAN_MS = 1000;
  */
 export async function watch(context: WatchContext): Promise<number> {
 	const { options, session } = context;
-	const output = path.resolve(options.output);
-	const store = path.resolve(options.store);
-	const entryDirectory = path.dirname(path.resolve(options.entry));
+	const output = realLocation(path.resolve(options.output));
+	const store = realLocation(path.resolve(options.store));
+	const entryDirectory = path.dirname(realLocation(path.resolve(options.entry)));
 	let pending: Trigger | undefined;
 	let running: Promise<void> | undefined;
 	let dropNext = false;
@@ -93,10 +108,9 @@ export async function watch(context: WatchContext): Promise<number> {
 		)
 			return false;
 		if (file.startsWith(`${store}${path.sep}`)) return false;
-		if (session.stored?.head.observations.some((entry) => entry.path === file))
-			return true;
+		if (session.observes(file)) return true;
 		const name = path.basename(file);
-		return name === "package.json" || name.endsWith(".js") || name.endsWith(".mjs");
+		return name === "package.json" || /\.m?[jt]s$/.test(name);
 	};
 
 	const request = (trigger: Trigger) => {

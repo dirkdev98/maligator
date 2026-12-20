@@ -15,6 +15,7 @@ import type {
 	StageProfile,
 	TargetOptions,
 } from "../../../src/compiler/compile.ts";
+import { resolveSpecifier } from "../../../src/compiler/graph.ts";
 import type { JobSpan, ToolLaunch } from "../../../src/driver/trace.ts";
 import { buildRecord } from "../build-record.ts";
 import type { BuildRecord } from "../build-record.ts";
@@ -458,7 +459,7 @@ function stageProfile(program: SynthesizedProgram) {
 		[...modules].map(([id, module]) => [id, module.outline]),
 	);
 	const solveStarted = performance.now();
-	const facts = solveProgram("main.js", outlines);
+	const facts = solveProgram("main.js", outlines, resolveSpecifier);
 	totals.set("solve.program", performance.now() - solveStarted);
 	let objectBytes = 0;
 	let textBytes = 0;

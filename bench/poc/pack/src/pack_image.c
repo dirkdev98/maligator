@@ -6,8 +6,10 @@
 /*
  * The smallest image the VM starts from: one native entry row that calls the
  * application, no constants, globals, files or source positions, the `console.log`
- * host install with Node's value formatting, and the Math component, the one
- * global besides `console` that compiled programs may read. Compiled code reaches
+ * host install with Node's value formatting, and the Math and BigInt components.
+ * Compiled code reads free identifiers from the global object, so these installs
+ * and the core's globals are the names a program finds there; BigInt is the only
+ * way to make a BigInt until the compiler lowers its literals. Compiled code reaches
  * every builtin the core installs through prototypes and `constructor`, so the image
  * selects the member lists of those builtins in full, as Node has them. Components
  * no installer adds (JSON, the collections, Date, Proxy), timers, `process` and the
@@ -36,6 +38,7 @@ static const MalFunction default_functions[] = {
 static const MalHostInstall default_host_installs[] = {
     {.installer = mal_host_install_node_console_hooks},
     {.installer = mal_host_install_intrinsic_math},
+    {.installer = mal_host_install_intrinsic_bigint},
 };
 
 /*

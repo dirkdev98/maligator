@@ -1,4 +1,4 @@
-import { isComparison, Op, successors } from "./ir.ts";
+import { isBitwise, isComparison, Op, successors } from "./ir.ts";
 import type { FamilyIndex, FamilyIr, PhiIndex } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
@@ -63,9 +63,12 @@ export function inferTypes(
  * The Numbers worth speculating to stay int32: integral constants in range other
  * than -0, and `+`, `-`, `*`, `%`, negation, ToNumber and phis over such values.
  * Starting from every candidate and removing the ones with another input keeps loop
- * counters and accumulators int32 unless something else flows in. Unlike `Type`,
- * this is a speculation: code generation checks every result for overflow, -0 and
- * NaN and leaves the speculative code when one occurs.
+ * counters and accumulators int32 unless something else flows in. The bitwise
+ * operators and `~` stay candidates whatever their operands, since ToInt32 makes any
+ * Number result int32; only `>>>` can leave the range, and a BigInt result leaves
+ * the speculative code. Unlike `Type`, this is a speculation: code generation checks
+ * every result for overflow, -0 and NaN and leaves the speculative code when one
+ * occurs.
  */
 export function inferInt32(
 	ir: FamilyIr,
@@ -87,13 +90,19 @@ export function inferInt32(
 			case Op.Neg:
 			case Op.ToNumber:
 			case Op.Phi:
+			case Op.BitNot:
 				int32[index] = 1;
+				break;
+			default:
+				if (isBitwise(ir.op[index]!)) int32[index] = 1;
 		}
 	}
 	for (let changed = true; changed;) {
 		changed = false;
 		for (let index = 0; index < ir.length; index++) {
-			if (int32[index] === 0 || ir.op[index] === Op.Number) continue;
+			const op = ir.op[index]!;
+			if (int32[index] === 0 || op === Op.Number || op === Op.BitNot || isBitwise(op))
+				continue;
 			let keep = true;
 			switch (ir.op[index]) {
 				case Op.Phi:
@@ -124,6 +133,8 @@ export const Hazard = {
 	negativeZero: 2,
 	/** A `%` divisor can be zero, making the result NaN. */
 	zeroDivisor: 4,
+	/** An operand of a bitwise operator can convert to a BigInt, making the result one. */
+	bigint: 8,
 } as const;
 
 const INT32_MIN = -(2 ** 31);
@@ -203,6 +214,17 @@ export function analyzeInt32(
 		boundMax = max;
 	};
 
+	/**
+	 * `bounds`, except that a bitwise operator converts an operand that is not
+	 * speculated int32 with ToInt32, which may give any int32.
+	 */
+	const operandBounds = (value: number, at: number) => {
+		if (int32[value] === 0 && (isBitwise(ir.op[at]!) || ir.op[at] === Op.BitNot)) {
+			boundMin = INT32_MIN;
+			boundMax = INT32_MAX;
+		} else bounds(value, at);
+	};
+
 	let exactMin = 0;
 	let exactMax = 0;
 	/** The exact bounds of operation `index` from its operands, before clamping. */
@@ -223,7 +245,7 @@ export function analyzeInt32(
 			}
 			return;
 		}
-		bounds(ir.a[index]!, index);
+		operandBounds(ir.a[index]!, index);
 		const aMin = boundMin;
 		const aMax = boundMax;
 		if (aMin > aMax) return;
@@ -237,10 +259,21 @@ export function analyzeInt32(
 			exactMax = -aMin;
 			return;
 		}
-		bounds(ir.b[index]!, index);
+		if (op === Op.BitNot) {
+			exactMin = -aMax - 1;
+			exactMax = -aMin - 1;
+			return;
+		}
+		operandBounds(ir.b[index]!, index);
 		const bMin = boundMin;
 		const bMax = boundMax;
 		if (bMin > bMax) return;
+		if (isBitwise(op)) {
+			bitwiseBounds(op, aMin, aMax, bMin, bMax);
+			exactMin = bitwiseMin;
+			exactMax = bitwiseMax;
+			return;
+		}
 		switch (op) {
 			case Op.Add:
 				exactMin = aMin + bMin;
@@ -318,13 +351,13 @@ export function analyzeInt32(
 		if (low[index]! >= 0) nonNegative[index] = 1;
 		const op = ir.op[index]!;
 		if (op === Op.Number || op === Op.Phi || op === Op.ToNumber) continue;
-		bounds(ir.a[index]!, index);
+		operandBounds(ir.a[index]!, index);
 		const aMin = boundMin;
 		const aMax = boundMax;
 		let bMin = 0;
 		let bMax = 0;
-		if (op !== Op.Neg) {
-			bounds(ir.b[index]!, index);
+		if (op !== Op.Neg && op !== Op.BitNot) {
+			operandBounds(ir.b[index]!, index);
 			bMin = boundMin;
 			bMax = boundMax;
 		}
@@ -344,6 +377,73 @@ export function analyzeInt32(
 		if (op === Op.Mod && bZero) hazards[index]! |= Hazard.zeroDivisor;
 	}
 	return { hazards, nonNegative };
+}
+
+let bitwiseMin = 0;
+let bitwiseMax = 0;
+/**
+ * Bounds on a bitwise operator's result from int32 bounds on its operands, left in
+ * `bitwiseMin` and `bitwiseMax`. Only `>>>` can exceed the int32 range: by a count
+ * that may be 0 modulo 32, a negative operand stays as large as 2^32 - 1.
+ */
+function bitwiseBounds(
+	op: number,
+	aMin: number,
+	aMax: number,
+	bMin: number,
+	bMax: number,
+): void {
+	const count = bMin === bMax ? bMin & 31 : -1;
+	bitwiseMin = INT32_MIN;
+	bitwiseMax = INT32_MAX;
+	switch (op) {
+		case Op.BitAnd:
+			// A non-negative side clears the sign and bounds the result.
+			if (aMin >= 0 || bMin >= 0) {
+				bitwiseMin = 0;
+				bitwiseMax = Math.min(aMin >= 0 ? aMax : INT32_MAX, bMin >= 0 ? bMax : INT32_MAX);
+			}
+			return;
+		case Op.BitOr:
+		case Op.BitXor:
+			if (aMin >= 0 && bMin >= 0) {
+				bitwiseMin = op === Op.BitOr ? Math.max(aMin, bMin) : 0;
+				bitwiseMax = 2 ** bitLength(Math.max(aMax, bMax)) - 1;
+			}
+			return;
+		case Op.ShiftLeft:
+			if (
+				count >= 0 &&
+				aMin * 2 ** count >= INT32_MIN &&
+				aMax * 2 ** count <= INT32_MAX
+			) {
+				bitwiseMin = aMin * 2 ** count;
+				bitwiseMax = aMax * 2 ** count;
+			}
+			return;
+		case Op.ShiftRight:
+			if (count >= 0) {
+				bitwiseMin = Math.floor(aMin / 2 ** count);
+				bitwiseMax = Math.floor(aMax / 2 ** count);
+			} else {
+				bitwiseMin = Math.min(aMin, 0);
+				bitwiseMax = Math.max(aMax, 0);
+			}
+			return;
+		default:
+			if (aMin >= 0) {
+				bitwiseMin = count >= 0 ? Math.floor(aMin / 2 ** count) : 0;
+				bitwiseMax = count >= 0 ? Math.floor(aMax / 2 ** count) : aMax;
+			} else {
+				bitwiseMin = 0;
+				bitwiseMax = count > 0 ? 2 ** (32 - count) - 1 : 2 ** 32 - 1;
+			}
+	}
+}
+
+/** The number of bits a non-negative int32 needs. */
+function bitLength(value: number): number {
+	return 32 - Math.clz32(value);
 }
 
 const Relation = {
@@ -525,7 +625,12 @@ function typeOf(
 		case Op.Closure:
 			return Type.object;
 		case Op.Neg:
+		case Op.BitNot:
 			return (left & ~NOT_NUMERIC_BIGINT) === 0 ? NUMBER : NUMBER | Type.bigint;
+		case Op.ShiftRightUnsigned:
+			return NUMBER;
+		case Op.TypeOf:
+			return Type.string;
 		case Op.Add:
 			if ((left & ~NUMBER_LIKE) === 0 && (right & ~NUMBER_LIKE) === 0) return NUMBER;
 			return NUMBER | Type.string | Type.bigint;
@@ -533,6 +638,12 @@ function typeOf(
 		case Op.Mul:
 		case Op.Div:
 		case Op.Mod:
+		case Op.Pow:
+		case Op.BitAnd:
+		case Op.BitOr:
+		case Op.BitXor:
+		case Op.ShiftLeft:
+		case Op.ShiftRight:
 			// A Number on either side makes a BigInt on the other throw instead.
 			return (left & ~NOT_NUMERIC_BIGINT) === 0 || (right & ~NOT_NUMERIC_BIGINT) === 0
 				? NUMBER

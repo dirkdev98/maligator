@@ -230,8 +230,10 @@ function cases(): Array<Case> {
 		for (const op of Object.keys(UNARY) as Array<UnaryOp>)
 			for (const width of [32, 64] as const)
 				add(`${op} ${name(register, width)}`, (asm) => asm.unary(op, width, register));
-		for (const op of Object.keys(SHIFT) as Array<ShiftOp>)
+		for (const op of Object.keys(SHIFT) as Array<ShiftOp>) {
 			add(`${op} ${name(register, 64)}, 0x30`, (asm) => asm.shift(op, 64, register, 48));
+			add(`${op} ${name(register, 32)}, cl`, (asm) => asm.shiftCl(op, 32, register));
+		}
 		for (const op of Object.keys(BIT) as Array<BitOp>)
 			add(`${op} ${name(register, 64)}, 0x3f`, (asm) => asm.bit(op, register, 63));
 	}

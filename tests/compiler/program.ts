@@ -112,6 +112,7 @@ export class ProgramHarness {
 		const program = solveProgram(
 			entry,
 			new Map([...modules].map(([id, module]) => [id, module.outline])),
+			resolveSpecifier,
 		);
 		if (program.diagnostics.length > 0) throw new CompileError(program.diagnostics);
 		const objects: Array<{ name: string; bytes: Uint8Array }> = [];
