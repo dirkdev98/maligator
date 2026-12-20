@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import * as path from "node:path";
+import type { CommandProducers } from "./asset-producers.ts";
 import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { perfStatsEnabled, sanitizerMode } from "./build-flags.ts";
@@ -46,6 +47,7 @@ export class ApplicationBuildError extends Error {
 
 export interface ApplicationBuildRequest {
 	readonly command: BuildCommand | RunCommand;
+	readonly assetProducers?: CommandProducers;
 	readonly config: ResolvedBuildConfig;
 	/** The directory entries, the package name and `.cache/mal-build` resolve from. */
 	readonly projectRoot: string;
@@ -137,6 +139,9 @@ export async function buildApplication(
 					);
 		const outcome = await build({
 			entry,
+			...(request.assetProducers === undefined
+				? {}
+				: { assetProducers: request.assetProducers }),
 			execution: resolveExecution(command, config, {
 				compiled: true,
 				optimization:

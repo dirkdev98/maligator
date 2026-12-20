@@ -57,13 +57,14 @@ import type { AnalyzedModule } from "./source.ts";
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 46;
+export const PORTABLE_IMAGE_VERSION = 47;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
 export const PortableEngineFlag = {
 	mutablePrimordials: 1,
 	realms: 2,
+	assets: 4,
 } as const;
 
 /** The order of `MalPocLiteralKind`, which the runner hands to the runtime unchanged. */
@@ -305,13 +306,15 @@ export function assembleImage(
 	installers: ReadonlyArray<string>,
 	mutablePrimordials: boolean,
 	realms: boolean,
+	assets?: Uint8Array,
 ): Uint8Array {
 	const header = new Writer();
 	header.bytes(encoder.encode(IMAGE_MAGIC));
 	header.u32(PORTABLE_IMAGE_VERSION);
 	header.u32(
 		(mutablePrimordials ? PortableEngineFlag.mutablePrimordials : 0) |
-			(realms ? PortableEngineFlag.realms : 0),
+			(realms ? PortableEngineFlag.realms : 0) |
+			(assets === undefined ? 0 : PortableEngineFlag.assets),
 	);
 	header.u32(records.length);
 	header.string(sourceRoot);
@@ -319,11 +322,15 @@ export function assembleImage(
 	for (const name of installers) header.string(name);
 	const bytes = header.finish();
 
-	let size = bytes.length;
+	let size = bytes.length + (assets?.length ?? 0);
 	for (const record of records) size += record.length;
 	const image = new Uint8Array(size);
 	image.set(bytes);
 	let at = bytes.length;
+	if (assets !== undefined) {
+		image.set(assets, at);
+		at += assets.length;
+	}
 	for (const record of records) {
 		image.set(record, at);
 		at += record.length;
@@ -423,7 +430,14 @@ export function portableImageHeader(image: Uint8Array): {
 	};
 	if (word() !== PORTABLE_IMAGE_VERSION) throw new Error("an image of another version");
 	const flags = word();
-	if (flags & ~(PortableEngineFlag.mutablePrimordials | PortableEngineFlag.realms))
+	if (
+		flags &
+		~(
+			PortableEngineFlag.mutablePrimordials |
+			PortableEngineFlag.realms |
+			PortableEngineFlag.assets
+		)
+	)
 		throw new Error("invalid image engine flags");
 	const functionCount = word();
 	const rootLength = word();
@@ -436,6 +450,11 @@ export function portableImageHeader(image: Uint8Array): {
 		if (end > image.byteLength) throw new RangeError("truncated installer table");
 		installers.push(decoder.decode(image.subarray(offset, end)));
 		offset = end;
+	}
+	if (flags & PortableEngineFlag.assets) {
+		const size = word();
+		offset += size;
+		if (offset > image.byteLength) throw new RangeError("truncated asset table");
 	}
 	return {
 		functionCount,

@@ -1,0 +1,152 @@
+import type { ESTree } from "meriyah";
+import { traverseEstree } from "./estree-traversal.ts";
+
+function bindsName(pattern: ESTree.Node | null, local: string): boolean {
+	if (pattern === null) return false;
+	switch (pattern.type) {
+		case "Identifier":
+			return pattern.name === local;
+		case "RestElement":
+			return bindsName(pattern.argument, local);
+		case "AssignmentPattern":
+			return bindsName(pattern.left, local);
+		case "ArrayPattern":
+			return pattern.elements.some((element) => bindsName(element, local));
+		case "ObjectPattern":
+			return pattern.properties.some((property) =>
+				property.type === "Property"
+					? bindsName(property.value, local)
+					: property.type === "RestElement" && bindsName(property.argument, local),
+			);
+		default:
+			return false;
+	}
+}
+
+function loopBinding(node: ESTree.Node): ESTree.VariableDeclaration | undefined {
+	const binding =
+		node.type === "ForStatement"
+			? node.init
+			: node.type === "ForInStatement" || node.type === "ForOfStatement"
+				? node.left
+				: undefined;
+	return binding?.type === "VariableDeclaration" ? binding : undefined;
+}
+
+const hoistedVariables = new WeakMap<
+	ESTree.Node,
+	ReadonlyArray<ESTree.VariableDeclarator>
+>();
+
+function hoistedVariable(scope: ESTree.Node, local: string): ESTree.Node | undefined {
+	let declarations = hoistedVariables.get(scope);
+	if (declarations === undefined) {
+		const found: Array<ESTree.VariableDeclarator> = [];
+		traverseEstree(scope, (node) => {
+			if (
+				node !== scope &&
+				(node.type === "FunctionDeclaration" ||
+					node.type === "FunctionExpression" ||
+					node.type === "ArrowFunctionExpression" ||
+					node.type === "ClassDeclaration" ||
+					node.type === "ClassExpression" ||
+					node.type === "StaticBlock")
+			)
+				return false;
+			if (node.type === "VariableDeclaration" && node.kind === "var")
+				found.push(...node.declarations);
+		});
+		declarations = found;
+		hoistedVariables.set(scope, declarations);
+	}
+	return declarations.some((declaration) => bindsName(declaration.id, local))
+		? scope
+		: undefined;
+}
+
+function statementBinding(
+	statement: ESTree.Node,
+	local: string,
+): ESTree.Node | undefined {
+	const declaration =
+		statement.type === "ExportNamedDeclaration" ||
+		statement.type === "ExportDefaultDeclaration"
+			? statement.declaration
+			: statement;
+	if (declaration?.type === "VariableDeclaration")
+		return declaration.declarations.find((entry) => bindsName(entry.id, local));
+	if (declaration?.type === "ImportDeclaration")
+		return declaration.specifiers.find((entry) => entry.local.name === local);
+	if (
+		(declaration?.type === "FunctionDeclaration" ||
+			declaration?.type === "ClassDeclaration") &&
+		declaration.id?.name === local
+	)
+		return declaration;
+	return undefined;
+}
+
+/** The declaration `local` resolves to at `node`, or undefined for a free name. */
+export function bindingAt(
+	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
+	node: ESTree.Node,
+	local: string,
+): ESTree.Node | undefined {
+	for (
+		let child = node, scope = parents.get(child);
+		scope !== undefined;
+		child = scope, scope = parents.get(scope)
+	) {
+		if (loopBinding(scope)?.declarations.some((entry) => bindsName(entry.id, local)))
+			return scope;
+		if (
+			scope.type === "FunctionDeclaration" ||
+			scope.type === "FunctionExpression" ||
+			scope.type === "ArrowFunctionExpression"
+		) {
+			if (
+				scope.params.some((parameter) => bindsName(parameter, local)) ||
+				(scope.type !== "ArrowFunctionExpression" && scope.id?.name === local)
+			)
+				return scope;
+		}
+		if (scope.type === "CatchClause" && bindsName(scope.param, local)) return scope;
+		if (
+			(scope.type === "ClassDeclaration" || scope.type === "ClassExpression") &&
+			scope.id?.name === local
+		)
+			return scope;
+		if (scope.type === "SwitchStatement" && child !== scope.discriminant) {
+			for (const clause of scope.cases)
+				for (const statement of clause.consequent) {
+					const binding = statementBinding(statement, local);
+					if (binding !== undefined) return binding;
+				}
+		}
+		if (
+			scope.type !== "Program" &&
+			scope.type !== "BlockStatement" &&
+			scope.type !== "StaticBlock"
+		)
+			continue;
+		for (const statement of scope.body) {
+			const binding = statementBinding(statement, local);
+			if (binding !== undefined) return binding;
+		}
+		const owner = parents.get(scope);
+		// Body vars do not participate in parameter-default name resolution.
+		if (
+			scope.type === "Program" ||
+			scope.type === "StaticBlock" ||
+			(owner !== undefined &&
+				(owner.type === "FunctionDeclaration" ||
+					owner.type === "FunctionExpression" ||
+					owner.type === "ArrowFunctionExpression") &&
+				owner.body === scope)
+		) {
+			const binding = hoistedVariable(scope, local);
+			if (binding !== undefined) return binding;
+		}
+	}
+	return undefined;
+}

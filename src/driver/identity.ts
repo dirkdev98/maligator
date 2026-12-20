@@ -21,11 +21,12 @@ export function compilerIdentity(): string {
 
 function hashSources(): string {
 	const sourceRoot = path.resolve(import.meta.dirname, "..");
-	const hostModules = "contracts/runtime/host-modules.ts";
 	const parts = [
-		hostModules,
-		sha256(readFileSync(path.resolve(sourceRoot, "..", hostModules))),
-	];
+		"contracts/runtime/host-modules.ts",
+		"src/assets.ts",
+		"src/asset-producers.ts",
+		"src/file-tree.ts",
+	].flatMap((file) => [file, sha256(readFileSync(path.resolve(sourceRoot, "..", file)))]);
 	for (const directory of ["compiler", "driver", "store"]) {
 		const absolute = path.join(sourceRoot, directory);
 		const files = readdirSync(absolute, { recursive: true, encoding: "utf8" })

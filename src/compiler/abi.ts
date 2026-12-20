@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 54;
+export const PACK_ABI_VERSION = 55;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -46,6 +46,7 @@ export const HELPERS = {
 	string: "_mal_poc_string",
 	toString: "_mal_poc_to_string",
 	runtime: "_mal_poc_runtime",
+	assetHandle: "_mal_poc_asset_handle",
 	moduleBinding: "_mal_poc_module_binding",
 	functionValue: "_mal_poc_function_value",
 	await: "_mal_poc_await",

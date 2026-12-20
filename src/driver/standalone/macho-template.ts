@@ -5,6 +5,7 @@ import {
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
 	FRAMES_SYMBOL,
+	HELPERS,
 	HELPER_SYMBOLS,
 	SOURCE_ROOT_SYMBOL,
 } from "../../compiler/abi.ts";
@@ -107,7 +108,9 @@ export interface MachOTemplateFields {
 
 /** Every symbol a family may reference in the runtime, by Mach-O name. */
 export function machOFixedImports(): Array<string> {
-	return [...HELPER_SYMBOLS, FRAMES_SYMBOL].sort();
+	return [...HELPER_SYMBOLS, FRAMES_SYMBOL]
+		.filter((symbol) => symbol !== HELPERS.assetHandle)
+		.sort();
 }
 
 const TRAP = Uint8Array.of(0x20, 0x00, 0x20, 0xd4);

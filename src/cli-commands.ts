@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ApplicationBuildError, buildApplication } from "./application-build.ts";
 import type { RuntimePackLocator } from "./application-build.ts";
+import { CommandProducers } from "./asset-producers.ts";
 import { BuildConfigError, loadBuildConfig } from "./build-config.ts";
 import type { BuildConfigTypeStripper } from "./build-config.ts";
 import {
@@ -199,19 +200,23 @@ export async function runCli(
 			return;
 		}
 		if (command.kind === "run") {
-			const executable = await buildCommand(command, context);
-			// The application may run for as long as it likes; the build was the only
-			// part that used the cache.
-			cacheLease?.release();
-			const outcome = spawnSync(executable, command.programArgs, { stdio: "inherit" });
-			if (outcome.error !== undefined) throw outcome.error;
-			if (outcome.signal !== null) {
-				writeStderr(`Exited with signal ${outcome.signal}`);
-				exitSignal = outcome.signal;
-				exitCode = 128 + os.constants.signals[outcome.signal];
-			} else if (outcome.status !== 0) {
-				writeStderr(`Exited with code ${outcome.status}`);
-				exitCode = outcome.status ?? 1;
+			const producers = new CommandProducers("run", writeStderr);
+			try {
+				const executable = await buildCommand(command, context, producers);
+				// The application may run for as long as it likes; the build was the only
+				// part that used the cache.
+				cacheLease?.release();
+				const outcome = await runExecutable(executable, command.programArgs);
+				if (outcome.signal !== null) {
+					writeStderr(`Exited with signal ${outcome.signal}`);
+					exitSignal = outcome.signal;
+					exitCode = 128 + os.constants.signals[outcome.signal];
+				} else if (outcome.status !== 0) {
+					writeStderr(`Exited with code ${outcome.status}`);
+					exitCode = outcome.status ?? 1;
+				}
+			} finally {
+				await producers.close();
 			}
 			return;
 		}
@@ -255,11 +260,36 @@ export async function runCli(
 	}
 }
 
-async function buildCommand(command: BuildCommand | RunCommand, context: CommandContext) {
+/** Forward termination to the program so its CLI can close detached asset watchers. */
+async function runExecutable(file: string, args: ReadonlyArray<string>) {
+	const child = spawn(file, args, { stdio: "inherit" });
+	const interrupt = () => child.kill("SIGINT");
+	const terminate = () => child.kill("SIGTERM");
+	process.on("SIGINT", interrupt);
+	process.on("SIGTERM", terminate);
+	try {
+		return await new Promise<{ status: number | null; signal: NodeJS.Signals | null }>(
+			(resolve, reject) => {
+				child.once("error", reject);
+				child.once("exit", (status, signal) => resolve({ status, signal }));
+			},
+		);
+	} finally {
+		process.off("SIGINT", interrupt);
+		process.off("SIGTERM", terminate);
+	}
+}
+
+async function buildCommand(
+	command: BuildCommand | RunCommand,
+	context: CommandContext,
+	assetProducers?: CommandProducers,
+) {
 	const projectRoot = process.cwd();
 	try {
 		return await buildApplication({
 			command,
+			...(assetProducers === undefined ? {} : { assetProducers }),
 			config: loadBuildConfig(command.configPath, projectRoot, context.stripTypes),
 			projectRoot,
 			runtimePack: context.installation.runtimePack,

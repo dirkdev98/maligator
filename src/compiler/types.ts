@@ -111,6 +111,7 @@ const RUNTIME_TYPES: Readonly<
 	addDisposableResource: ANY,
 	disposeScope: Type.undefined,
 	disposeScopeStep: ANY,
+	assetHandle: Type.object,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

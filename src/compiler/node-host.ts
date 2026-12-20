@@ -345,10 +345,12 @@ export const NODE_HOST_NAMESPACE = "*";
 
 export const WORKERS_MODULE = "maligator:workers";
 export const INTERNAL_WORKERS_MODULE = "maligator:internal/workers";
+export const EMBED_SOURCE_MODULE = "maligator:assets";
 export const PROCESS_MODULE = "maligator:process";
 
 const PLATFORM_SOURCE_MODULES = new Set([
 	WORKERS_MODULE,
+	EMBED_SOURCE_MODULE,
 	"maligator:http",
 	"maligator:fs",
 	PROCESS_MODULE,

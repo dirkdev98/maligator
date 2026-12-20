@@ -675,6 +675,45 @@ export function installerTableObject(
 	}).bytes;
 }
 
+/** The optional asset helper and the portable runner read the same length-prefixed table. */
+export function assetTableObject(pack: RuntimePack, table: Uint8Array): Uint8Array {
+	const bytes = new Uint8Array(8 + table.length);
+	bytes.set(table, 8);
+	const symbol = "_mal_poc_asset_bytes";
+	const payload = "_mal_poc_asset_payload";
+	const text = { bytes: new Uint8Array(0), relocations: [] };
+	const symbols = [
+		{ name: symbol, section: "data" as const, offset: 0, size: 8 },
+		{ name: payload, section: "data" as const, offset: 8, size: table.length },
+	];
+	if (pack.target !== "aarch64-apple-darwin") {
+		const spec = {
+			text,
+			symbols: symbols.map((row) => ({ ...row, name: elfSymbol(row.name) })),
+		};
+		const data = <Kind extends "pointer64" | "abs64">(kind: Kind) => ({
+			name: "mal_poc_assets",
+			bytes,
+			relocations: [{ offset: 0, symbol: elfSymbol(payload), kind, addend: 0 }],
+		});
+		return pack.target === "aarch64-unknown-linux-gnu"
+			? writeElfObject({ ...spec, machine: EM_AARCH64, data: data("pointer64") }).bytes
+			: writeElfObject({ ...spec, data: data("abs64") }).bytes;
+	}
+	return writeObject({
+		text: { segment: "__TEXT", name: "__text", ...text },
+		data: {
+			segment: "__DATA",
+			name: "__const",
+			bytes,
+			relocations: [{ offset: 0, symbol: payload, kind: "pointer64" }],
+		},
+		symbols,
+		minimumOs: pack.minimumOs,
+		sdk: pack.sdk.version,
+	}).bytes;
+}
+
 let linker: string | undefined;
 
 /** Finds `ld` once per process, so a watch session does not pay for `xcrun` on every build. */

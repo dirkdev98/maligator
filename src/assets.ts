@@ -9,11 +9,12 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
+import type { Dirent } from "node:fs";
 import * as path from "node:path";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { writeFileAtomically } from "./atomic-file.ts";
 import { BuildConfigError } from "./build-config-error.ts";
-import { walkDirectoryTree } from "./file-tree.ts";
+import { lexicalNameComparator, walkDirectoryTree } from "./file-tree.ts";
 
 export const ASSET_FORMAT_VERSION = "2";
 export const ASSET_COMPLETION_MARKER = ".maligator-asset-complete";
@@ -55,6 +56,8 @@ export interface EmbeddedAsset {
 
 export interface AssetCollectionOptions {
 	cacheDirectory: string;
+	readFile?: (file: string) => Uint8Array;
+	observeDirectory?: (directory: string, entries: ReadonlyArray<Dirent>) => void;
 }
 
 interface AssetSnapshotManifest {
@@ -161,7 +164,7 @@ function validSnapshot(
 }
 
 function cachedSnapshot(
-	sourcePath: string,
+	bytes: Uint8Array,
 	digest: string,
 	size: number,
 	cacheDirectory: string,
@@ -171,10 +174,6 @@ function cachedSnapshot(
 	const manifestPath = path.join(directory, `${digest}.json`);
 	if (validSnapshot(file, manifestPath, digest, size)) return file;
 
-	const bytes = new Uint8Array(readFileSync(sourcePath));
-	if (bytes.length !== size || hash("sha256", bytes, "hex") !== digest) {
-		throw new Error(`asset changed while it was being collected: ${sourcePath}`);
-	}
 	mkdirSync(directory, { recursive: true });
 	const temporaryDirectory = mkdtempSync(path.join(directory, ".publish-"));
 	try {
@@ -204,7 +203,7 @@ function fileRow(
 	stagingDirectory: string,
 	options?: AssetCollectionOptions,
 ): IncludedAssetFile {
-	const bytes = new Uint8Array(readFileSync(sourcePath));
+	const bytes = options?.readFile?.(sourcePath) ?? readFileSync(sourcePath);
 	const digest = hash("sha256", bytes, "hex");
 	const size = bytes.length;
 	let snapshotPath: string;
@@ -213,7 +212,7 @@ function fileRow(
 		snapshotPath = path.join(stagingDirectory, `${digest}-${process.pid}`);
 		writeFileAtomically(snapshotPath, bytes);
 	} else {
-		snapshotPath = cachedSnapshot(sourcePath, digest, size, options.cacheDirectory);
+		snapshotPath = cachedSnapshot(bytes, digest, size, options.cacheDirectory);
 	}
 	return {
 		path: relativePath,
@@ -240,25 +239,31 @@ function includeDirectory(
 	const matched = include.map(() => false);
 	const files: Array<IncludedAssetFile> = [];
 
-	walkDirectoryTree(declaration.path, ({ dirent, fullPath, relativeSegments }) => {
-		let included = false;
-		for (let index = 0; index < include.length; index++) {
-			if (!matchAssetPath(include[index]!, relativeSegments, dot)) continue;
-			matched[index] = true;
-			included = true;
-		}
-		if (
-			!included ||
-			exclude.some((pattern) => matchAssetPath(pattern, relativeSegments, dot))
-		)
-			return;
-		const relativePath = relativeSegments.join("/");
-		if (!dirent.isFile())
-			assetError(declaration, `'${relativePath}' is not a regular file`);
-		if (relativePath === ASSET_COMPLETION_MARKER)
-			assetError(declaration, `path '${ASSET_COMPLETION_MARKER}' is reserved`);
-		files.push(fileRow(fullPath, relativePath, stagingDirectory, options));
-	});
+	walkDirectoryTree(
+		declaration.path,
+		({ dirent, fullPath, relativeSegments }) => {
+			let included = false;
+			for (let index = 0; index < include.length; index++) {
+				if (!matchAssetPath(include[index]!, relativeSegments, dot)) continue;
+				matched[index] = true;
+				included = true;
+			}
+			if (
+				!included ||
+				exclude.some((pattern) => matchAssetPath(pattern, relativeSegments, dot))
+			)
+				return;
+			const relativePath = relativeSegments.join("/");
+			if (!dirent.isFile())
+				assetError(declaration, `'${relativePath}' is not a regular file`);
+			if (relativePath === ASSET_COMPLETION_MARKER)
+				assetError(declaration, `path '${ASSET_COMPLETION_MARKER}' is reserved`);
+			files.push(fileRow(fullPath, relativePath, stagingDirectory, options));
+		},
+		lexicalNameComparator,
+		undefined,
+		options?.observeDirectory,
+	);
 	if (declaration.include !== undefined)
 		for (let index = 0; index < matched.length; index++) {
 			if (!matched[index])

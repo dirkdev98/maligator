@@ -6,6 +6,11 @@ import { POSITION_LIMIT } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
+import {
+	EMBED_MODULE_PREFIX,
+	EMBED_REQUEST_PREFIX,
+	transformEmbedDeclarations,
+} from "./embed-declarations.ts";
 import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import {
@@ -285,6 +290,7 @@ type ModuleCell = Extract<ModuleBinding, { kind: "state" }>;
 
 interface ModuleContext {
 	readonly ffiLibrary: string | undefined;
+	readonly assetModule: boolean;
 	readonly mutablePrimordials: boolean;
 	readonly script: boolean;
 	readonly strict: boolean;
@@ -509,7 +515,7 @@ export function analyzeModule(
 	input: string,
 	options: AnalyzeOptions,
 ): AnalyzedModule {
-	const text = isTypeScript(id) ? stripTypes(id, input) : input;
+	let text = isTypeScript(id) ? stripTypes(id, input) : input;
 	const json = options.commonJS === true && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
 	const reject = (node: ESTree._Node, message: string): void => {
@@ -551,6 +557,11 @@ export function analyzeModule(
 			// `next` option also enables decorators and `import source`, which Node rejects.
 			const moduleOptions = { ...parseOptions, features: IMPORT_DEFER_FEATURE };
 			program = parseModule(text, moduleOptions);
+			const transformed = transformEmbedDeclarations(text, id, program);
+			if (transformed !== text) {
+				text = transformed;
+				program = parseModule(text, moduleOptions);
+			}
 		}
 	} catch (error) {
 		if (isParseError(error)) {
@@ -1446,6 +1457,7 @@ export function analyzeModule(
 		if (batch.length === 0) return;
 		const contexts = batch.map((unit) => {
 			const context: ModuleContext = {
+				assetModule: id.startsWith(EMBED_MODULE_PREFIX),
 				ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
 				mutablePrimordials: options.mutablePrimordials === true,
 				script: options.script !== undefined,
@@ -1650,7 +1662,7 @@ export function analyzeModule(
 		}
 		const relative = specifier.startsWith("./") || specifier.startsWith("../");
 		if (
-			isPlatformSourceModule(specifier)
+			isPlatformSourceModule(specifier) || specifier.startsWith(EMBED_REQUEST_PREFIX)
 				? false
 				: relative
 					? resolveSpecifier(id, specifier) === undefined
@@ -1937,6 +1949,8 @@ export function analyzeModule(
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "bigintLiteral") {
 				// The literal needs the BigInt implementation even without a global read.
 				useGlobal("BigInt", false);
+			} else if (op === Op.Runtime && RUNTIME[a]?.name === "assetHandle") {
+				useGlobal("maligator:assets", false);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "hostRead") {
 				const slot = ir.operands[ir.b[index]!]!;
 				const entry = HOST_IMPORTS[ir.constants[ir.a[slot]!]!]!;
@@ -6099,6 +6113,8 @@ class FamilyLowering {
 			!this.#lookup(callee.name) &&
 			!this.#outerBinding(callee.name)
 		) {
+			if (this.#context.assetModule && callee.name === "__maligator_asset")
+				return this.#runtime("assetHandle", position, this.#values(node.arguments));
 			const library = this.#context.ffiLibrary;
 			const ffiBinding =
 				library === undefined ? undefined : /^__ffi_(\d+)$/.exec(callee.name);

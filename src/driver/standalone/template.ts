@@ -14,6 +14,7 @@ import { maligatorCacheDirectory } from "../../cache-root.ts";
 import {
 	ELF_DEFINITION_SECTION,
 	FRAMES_SYMBOL,
+	HELPERS,
 	HELPER_SYMBOLS,
 } from "../../compiler/abi.ts";
 import { elfSymbol } from "../../compiler/x64/elf.ts";
@@ -126,7 +127,10 @@ const MAXIMUM_CAPACITY = 256 << 20;
  * and the frame descriptor; `machOFixedImports` names them for Mach-O.
  */
 export function fixedImports(): Array<string> {
-	return [...HELPER_SYMBOLS, FRAMES_SYMBOL].map(elfSymbol).sort();
+	return [...HELPER_SYMBOLS, FRAMES_SYMBOL]
+		.filter((symbol) => symbol !== HELPERS.assetHandle)
+		.map(elfSymbol)
+		.sort();
 }
 
 export interface Region {

@@ -65,6 +65,9 @@ const MalPocInstaller *const mal_poc_installer_rows[] = MAL_RUNNER_IMAGE_INSTALL
 const int32_t mal_poc_installer_count = MAL_RUNNER_LINKED_INSTALLER_COUNT;
 static const MalPocInstaller *const available_installers[] = MAL_RUNNER_INSTALLER_ROWS;
 static const char *const installer_names[] = MAL_RUNNER_INSTALLER_NAMES;
+#if MAL_RUNNER_ASSETS
+const uint8_t *mal_poc_asset_bytes;
+#endif
 
 static const int8_t runtime_arities[] = MAL_RUNNER_RUNTIME_ARITIES;
 static_assert(sizeof runtime_arities == MAL_POC_RUNTIME_FUNCTION_COUNT, "portable runtime arities");
@@ -150,6 +153,7 @@ typedef struct Image {
     /* MalPocLaunch.source_root, NUL-terminated. */
     char *source_root;
     bool needs_companion;
+    bool selects_assets;
 } Image;
 
 /* Images are little-endian, as every target of the pack is. */
@@ -727,7 +731,7 @@ static const Family *find_family(const Image *image, const uint8_t *symbol, uint
     return nullptr;
 }
 
-static const char *read_installers(Reader *reader, bool *needs_companion) {
+static const char *read_installers(Reader *reader, Image *image) {
     uint32_t count = read_u32(reader);
     if (reader->error != nullptr) return reader->error;
     if (count > MAL_RUNNER_INSTALLER_COUNT) return "too many installers for this runner";
@@ -746,8 +750,9 @@ static const char *read_installers(Reader *reader, bool *needs_companion) {
             if (strlen(provided) == length && memcmp(provided, name, length) == 0) break;
         }
         if (candidate == MAL_RUNNER_INSTALLER_COUNT) return "an installer is unavailable, repeated or out of order";
+        if (strcmp(installer_names[candidate], "assets") == 0) image->selects_assets = true;
         if (available_installers[candidate] == nullptr)
-            *needs_companion = true;
+            image->needs_companion = true;
         else
             installer_slots[candidate] = *available_installers[candidate];
         candidate++;
@@ -763,7 +768,7 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
     if (header == nullptr || memcmp(header, magic, sizeof magic - 1) != 0) return "not a portable image";
     if (read_u32(&reader) != MAL_RUNNER_IMAGE_VERSION) return "an image of another version";
     uint32_t engine = read_u32(&reader);
-    if (engine & ~(MAL_IMAGE_MUTABLE_PRIMORDIALS | MAL_IMAGE_REALMS)) return "invalid image engine flags";
+    if (engine & ~(MAL_IMAGE_MUTABLE_PRIMORDIALS | MAL_IMAGE_REALMS | MAL_IMAGE_ASSETS)) return "invalid image engine flags";
     if (((engine & MAL_IMAGE_MUTABLE_PRIMORDIALS) != 0) != MAL_RUNNER_MUTABLE_PRIMORDIALS)
         return "the image and runner have different primordials policies";
     if (((engine & MAL_IMAGE_REALMS) != 0) != MAL_RUNNER_REALMS)
@@ -774,8 +779,26 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
     if (reader.error != nullptr || image->count == 0 || image->count > (size - 16) / 4)
         return "the image holds no families";
     if (memchr(root, '\0', root_length) != nullptr) return "the source root holds a NUL";
-    const char *installer_error = read_installers(&reader, &image->needs_companion);
+    const char *installer_error = read_installers(&reader, image);
     if (installer_error != nullptr || image->needs_companion) return installer_error;
+    if (image->selects_assets != ((engine & MAL_IMAGE_ASSETS) != 0))
+        return "asset data and installer selection disagree";
+    if (image->selects_assets) {
+#if MAL_RUNNER_ASSETS
+        const uint8_t *start = reader.at;
+        uint32_t length;
+        read_string(&reader, &length);
+        if (reader.error != nullptr) return "truncated asset table";
+        size_t bytes = (size_t) length + 4;
+        uint8_t *copy = malloc(bytes);
+        if (copy == nullptr) return "out of memory";
+        memcpy(copy, start, bytes);
+        mal_poc_asset_bytes = copy;
+        if (!mal_poc_prepare_assets()) return "invalid asset table";
+#else
+        return "this runner does not provide assets";
+#endif
+    }
     image->source_root = malloc((size_t) root_length + 1);
     if (image->source_root == nullptr) return "out of memory";
     memcpy(image->source_root, root, root_length);
@@ -819,6 +842,8 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
                     (module->definition->row.flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) == 0)
                     return "a module binding names no state in the image";
                 family->data[op].definition = &module->definition->row;
+            } else if (family->op[op] == MAL_OP_RUNTIME && family->a[op] == MAL_POC_RUNTIME_ASSET_HANDLE) {
+                if (!image->selects_assets) return "an asset handle has no asset table";
             } else if (family->op[op] == MAL_OP_FUNCTION_VALUE) {
                 const Text *symbol = &callees[index][family->a[op]];
                 const Family *function = find_family(image, symbol->bytes, symbol->length);
@@ -1169,6 +1194,12 @@ static __attribute__((noinline)) MalValue execute(
                 break;
             case MAL_OP_RUNTIME:
                 gather(list, values, family->operands, b, c);
+#if MAL_RUNNER_ASSETS
+                if (a == MAL_POC_RUNTIME_ASSET_HANDLE) {
+                    result = mal_poc_asset_handle(vm, a, list, c);
+                    break;
+                }
+#endif
                 result = mal_poc_runtime(vm, a, list, c);
                 break;
             case MAL_OP_REST:

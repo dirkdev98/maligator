@@ -532,6 +532,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_ADD_DISPOSABLE_RESOURCE,
     MAL_POC_RUNTIME_DISPOSE_SCOPE,
     MAL_POC_RUNTIME_DISPOSE_SCOPE_STEP,
+    MAL_POC_RUNTIME_ASSET_HANDLE,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -757,6 +758,9 @@ typedef enum MalPocModuleOperation {
 /* The slot is one's complement for a var binding, which starts as undefined. */
 MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const MalValue *operands, int32_t operation);
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
+/* This helper lives in the optional assets installer so unrelated executables never link it. */
+bool mal_poc_prepare_assets(void);
+MalValue mal_poc_asset_handle(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 /*
  * The calling isolate's one function object of a declared function, created on
  * first use. Never throws: creating it fails only when memory is exhausted, which

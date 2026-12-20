@@ -41,6 +41,7 @@ import {
 	mayThrow,
 	isModuleBinding,
 	Op,
+	RUNTIME,
 	Suspension,
 	positionRow,
 	successors,
@@ -1393,7 +1394,7 @@ export function generateX64(
 				asm.movImm(RSI, BigInt(a));
 				asm.lea(RDX, at(vectorBase));
 				asm.movImm(RCX, BigInt(c));
-				callHelper("runtime");
+				callHelper(RUNTIME[a]?.name === "assetHandle" ? "assetHandle" : "runtime");
 				helperResult(value);
 				return;
 			case Op.Rest: {

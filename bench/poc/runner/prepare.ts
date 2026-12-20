@@ -257,6 +257,8 @@ function operationsHeader(
 		`#define MAL_RUNNER_IMAGE_VERSION ${PORTABLE_IMAGE_VERSION}`,
 		`#define MAL_IMAGE_MUTABLE_PRIMORDIALS ${PortableEngineFlag.mutablePrimordials}`,
 		`#define MAL_IMAGE_REALMS ${PortableEngineFlag.realms}`,
+		`#define MAL_IMAGE_ASSETS ${PortableEngineFlag.assets}`,
+		`#define MAL_RUNNER_ASSETS ${Number(names.includes("assets") && !deferred.has("assets"))}`,
 		`#define MAL_RUNNER_MUTABLE_PRIMORDIALS ${Number(mutablePrimordials)}`,
 		`#define MAL_RUNNER_REALMS ${Number(realms)}`,
 		`#define MAL_RUNNER_CANONICAL_NAN ((MalValue) 0x${Value.nan.toString(16)}ull)`,

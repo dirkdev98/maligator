@@ -10,9 +10,14 @@ import {
 	rmSync,
 	statSync,
 } from "node:fs";
+import type { Dirent } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { CommandProducers, producerTasks } from "../asset-producers.ts";
+import type { EmbedDeclaration, EmbedRequest } from "../asset-producers.ts";
+import { collectEmbeddedAssets } from "../assets.ts";
+import { BuildConfigError } from "../build-config-error.ts";
 import { resolveBuildConfig } from "../build-config-values.ts";
 import { stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
@@ -27,6 +32,10 @@ import type {
 import { moduleFile } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
+import {
+	EMBED_MODULE_PREFIX,
+	EMBED_REQUEST_PREFIX,
+} from "../compiler/embed-declarations.ts";
 import {
 	bindingKey,
 	bindingModule,
@@ -57,6 +66,7 @@ import type { ImportResolver, ModuleRole } from "../compiler/graph.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
 import {
 	canonicalHostSpecifier,
+	hostImportKey,
 	hostImportSlot,
 	INTERNAL_WORKERS_MODULE,
 	isPlatformSourceModule,
@@ -95,6 +105,7 @@ import {
 	unchangedSince,
 } from "../store/store.ts";
 import type { FileIdentity, StoreFault } from "../store/store.ts";
+import { assetDeclaration, encodeAssetTable, resolveAsset } from "./assets.ts";
 import { compilerIdentity } from "./identity.ts";
 import { PatchDeclined, PublishedImage, verifiedDigest } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
@@ -106,6 +117,7 @@ import {
 } from "./image/installers.ts";
 import type { EngineSelection, GlobalUse } from "./image/installers.ts";
 import {
+	assetTableObject,
 	confirmUnchanged,
 	DestinationRequest,
 	linkAndPublish,
@@ -129,6 +141,7 @@ import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./
 import { bucketRecords } from "./portable.ts";
 import type { FamilyOutput, JobRequest, OutputRequest, ProductKind } from "./protocol.ts";
 import {
+	directoryMembership,
 	importCandidate,
 	PackageResolutionError,
 	Packages,
@@ -191,6 +204,8 @@ export interface BuildOptions {
 	readonly pack?: string;
 	readonly ffi?: NativeFfi;
 	readonly execution?: Execution;
+	/** A CLI command may keep its producers alive while the application runs. */
+	readonly assetProducers?: CommandProducers;
 	/** Native builds default to the pack policy. Portable images default to locked. */
 	readonly primordials?: PrimordialPolicy;
 	readonly realms?: boolean;
@@ -330,6 +345,7 @@ interface HeadModule {
  */
 interface ProductHead {
 	readonly schema: 7;
+	readonly assetDigest?: string;
 	readonly complexExports?: boolean;
 	readonly namespaces?: true;
 	readonly commonJS?: true;
@@ -449,10 +465,10 @@ class Observer {
 	}
 
 	/** Validates a resolution without making it part of the new product. */
-	peekResolution(file: string): Resolution {
+	peekResolution(file: string, membership = false): Resolution {
 		let walked = this.#walked.get(file);
-		if (walked) return walked;
-		walked = this.#walk(this.#paths, file);
+		if (walked && (!membership || walked.members !== undefined)) return walked;
+		walked = this.#walk(this.#paths, file, membership);
 		this.#walked.set(file, walked);
 		this.#resolved.set(file, walked);
 		return walked;
@@ -464,17 +480,32 @@ class Observer {
 		return this.peekResolution(file);
 	}
 
+	observeDirectory(file: string, entries: ReadonlyArray<Dirent>): void {
+		const previous = this.resolve(file);
+		const members = directoryMembership(entries);
+		if (previous.members !== undefined && previous.members !== members)
+			throw new BuildConfigError(
+				`embedded directory '${file}' changed while it was being collected`,
+			);
+		const walked = { ...previous, members };
+		this.#walked.set(file, walked);
+		this.#resolved.set(file, walked);
+	}
+
 	/**
 	 * Whether `recorded` still resolves alike, walking its path afresh with `paths`,
 	 * which one recheck shares across its resolutions.
 	 */
 	holdsResolution(recorded: Resolution, paths: RealPaths): boolean {
-		return sameResolution(this.#walk(paths, recorded.path), recorded);
+		return sameResolution(
+			this.#walk(paths, recorded.path, recorded.members !== undefined),
+			recorded,
+		);
 	}
 
-	#walk(paths: RealPaths, file: string): Resolution {
+	#walk(paths: RealPaths, file: string, membership: boolean): Resolution {
 		const before = paths.lookups;
-		const walked = paths.resolve(file);
+		const walked = paths.resolve(file, membership);
 		this.work.walks++;
 		this.work.lookups += paths.lookups - before;
 		return walked;
@@ -597,7 +628,7 @@ export class BuildSession {
 		if (committed === undefined && resolutions === undefined) return false;
 		const paths = new RealPaths();
 		for (const resolution of resolutions ?? []) {
-			const current = paths.resolve(resolution.path);
+			const current = paths.resolve(resolution.path, resolution.members !== undefined);
 			this.resolutions.set(resolution.path, current);
 			if (!sameResolution(current, resolution)) return false;
 		}
@@ -641,7 +672,7 @@ export class BuildSession {
 		const paths = new RealPaths();
 		for (const [file, known] of this.resolutions) {
 			try {
-				const current = paths.resolve(file);
+				const current = paths.resolve(file, known.members !== undefined);
 				if (sameResolution(current, known)) continue;
 				this.resolutions.set(file, current);
 				changed.push(file);
@@ -693,6 +724,12 @@ export async function build(
 	const persist = options.persistence;
 	const ownSession = session === undefined;
 	const active = session ?? new BuildSession();
+	const ownProducers = options.assetProducers === undefined;
+	const assetProducers =
+		options.assetProducers ??
+		new CommandProducers(options.execution?.command ?? "build", (message) =>
+			process.stderr.write(`${message}\n`),
+		);
 	let store: Store | undefined;
 	let published = false;
 	try {
@@ -745,7 +782,7 @@ export async function build(
 			active.headFor(productKey) ??
 			trace.stage("head", () => readHead(durable, productKey));
 		const run = new BuildRun({
-			options,
+			options: { ...options, assetProducers },
 			session: active,
 			trace,
 			store,
@@ -767,6 +804,7 @@ export async function build(
 		try {
 			withdraw(trace, destination);
 			if (ownSession) await trace.stageAsync("shutdown", () => active.close());
+			if (ownProducers) await assetProducers.close();
 		} finally {
 			store?.releasePins();
 			if (published && persist === "full") {
@@ -1084,6 +1122,8 @@ class BuildRun {
 	/** The product's modules in link order, once the build published. */
 	#order: ReadonlyArray<Linked> | undefined;
 	#rootDirectory = "";
+	#assetTable: Uint8Array | undefined;
+	#assetDigest: string | undefined;
 	readonly #workerRoles = new Map<string, "worker" | "pool">();
 	readonly #workerAliases = new Map<string, Set<string>>();
 	readonly #workerRequestNodes = new Set<Node>();
@@ -1111,6 +1151,16 @@ class BuildRun {
 		const previous = this.#c.previous?.head;
 		this.#c.scheduler.begin(trace);
 		if (previous) {
+			// Discover the current declarations before running a command that might write
+			// inputs. A previous head can name a producer the source has since removed.
+			if (
+				previous.assetDigest !== undefined &&
+				producerTasks(
+					this.#assetDeclarations(previous.modules),
+					this.#c.options.execution?.command ?? "build",
+				).length > 0
+			)
+				return await this.#rediscover();
 			const { observations, changed, moved } = trace.stage("validate-inputs", () => {
 				const changed: Array<Observation> = [];
 				const observations = previous.observations.map((entry) => {
@@ -1121,7 +1171,11 @@ class BuildRun {
 				});
 				const moved = previous.resolutions
 					.filter(
-						(entry) => !sameResolution(entry, this.#observer.peekResolution(entry.path)),
+						(entry) =>
+							!sameResolution(
+								entry,
+								this.#observer.peekResolution(entry.path, entry.members !== undefined),
+							),
 					)
 					.map((entry) => entry.path);
 				return { observations, changed, moved };
@@ -1459,7 +1513,7 @@ class BuildRun {
 			prior.id,
 			prior.path,
 			prior.role,
-			this.#observer.peek(prior.path),
+			this.#assetSource(prior.id) ?? this.#observer.peek(prior.path),
 			prior,
 		);
 		node.exports = prior.exports;
@@ -1564,9 +1618,12 @@ class BuildRun {
 			id === PROCESS_MODULE
 				? { source: this.#processSource() }
 				: this.#c.options.ffi?.modules.get(id);
-		const observed = generated
-			? { bytes: generated.source, digest: sha256(generated.source) }
-			: this.#observer.read(file);
+		const asset = this.#assetSource(id);
+		const observed =
+			asset ??
+			(generated
+				? { bytes: generated.source, digest: sha256(generated.source) }
+				: this.#observer.read(file));
 		if (observed.bytes === null || observed.digest === null) {
 			this.#diagnostics.push({
 				file: at.id,
@@ -1577,7 +1634,7 @@ class BuildRun {
 			return;
 		}
 		const json = file.endsWith(".json") && importer?.require === true;
-		if (!generated && !json && !/\.(?:[cm]?js|m?ts)$/.test(file)) {
+		if (!generated && !asset && !json && !/\.(?:[cm]?js|m?ts)$/.test(file)) {
 			this.#diagnostics.push({
 				file: at.id,
 				line: at.line,
@@ -1589,6 +1646,7 @@ class BuildRun {
 		const commonJS =
 			json ||
 			(!generated &&
+				!asset &&
 				this.#c.options.scriptGoals === undefined &&
 				(file.endsWith(".cjs") ||
 					(!alwaysModule(file) && !packageScope(file, this.#observer).module)));
@@ -1737,6 +1795,17 @@ class BuildRun {
 			this.#workerRoleChanged = true;
 	}
 
+	#assetSource(id: string): { bytes: Uint8Array; digest: string } | undefined {
+		const asset = assetDeclaration(id);
+		if (asset === undefined) return undefined;
+		const { kind, name, path, include, exclude, dot, proxy } = asset;
+		const data = JSON.stringify({ kind, name, path, include, exclude, dot, proxy });
+		const bytes = new TextEncoder().encode(
+			`export default __maligator_asset(${JSON.stringify(data)});`,
+		);
+		return { bytes, digest: sha256(bytes) };
+	}
+
 	#processSource(): Uint8Array {
 		const { options, product } = this.#c;
 		let execution = options.execution;
@@ -1785,6 +1854,19 @@ class BuildRun {
 		createdRequireBase?: string,
 	): string | undefined {
 		if (at.specifier === PROCESS_MODULE) return PROCESS_MODULE;
+		if (at.specifier.startsWith(EMBED_REQUEST_PREFIX)) {
+			const request = JSON.parse(
+				at.specifier.slice(EMBED_REQUEST_PREFIX.length),
+			) as EmbedRequest;
+			const declaration = resolveAsset(
+				request,
+				node.path,
+				this.#rootDirectory,
+				this.#c.options.execution?.command ?? "build",
+				(file) => this.#observer.resolve(file),
+			);
+			return EMBED_MODULE_PREFIX + JSON.stringify(declaration);
+		}
 		if (isPlatformSourceModule(at.specifier)) {
 			const builtin = lookupPlatformModule(at.specifier);
 			if (builtin?.kind !== "source")
@@ -2171,7 +2253,11 @@ class BuildRun {
 	#keep(publication: Publication): PublishedProduct | undefined {
 		const { trace, previous } = this.#c;
 		const head = previous?.head;
-		if (head?.product.placement !== "production") return undefined;
+		if (
+			head?.product.placement !== "production" ||
+			head.assetDigest !== this.#assetDigest
+		)
+			return undefined;
 		const differs = (module: Linked, linked: HeadModule | undefined) =>
 			module.id !== linked?.id ||
 			module.bucket!.archive !== linked.bucket.archive ||
@@ -2551,6 +2637,7 @@ class BuildRun {
 		trace.mark("records");
 		trace.stage("release", () => scheduler.releaseAll());
 		this.#order = this.#linkOrder();
+		await this.#prepareAssets();
 		// Nothing links, publishes or persists unless every reference resolves.
 		trace.stage("symbol-check", () => this.#checkSymbols());
 		this.#countChangedObjects();
@@ -2590,6 +2677,50 @@ class BuildRun {
 				: "relinked",
 			product,
 		);
+	}
+
+	#assetDeclarations(
+		modules: Iterable<{ readonly id: string }>,
+	): Array<EmbedDeclaration> {
+		return Array.from(modules, ({ id }) => assetDeclaration(id)).filter(
+			(asset) => asset !== undefined,
+		);
+	}
+
+	async #prepareAssets(): Promise<void> {
+		const declarations = this.#assetDeclarations(this.#order!);
+		if (declarations.length === 0) return;
+		const { options, session } = this.#c;
+		await options.assetProducers!.prepare(declarations);
+		const command = options.execution?.command;
+		const embedded =
+			command === "run" || command === "dev"
+				? []
+				: [...new Map(declarations.map((asset) => [asset.name, asset])).values()];
+		const assetResponse = hostImportKey("maligator:internal/http", "assetResponse");
+		const compress = [...this.#modules()].some((module) =>
+			this.#globals(module).some(({ name }) => name === assetResponse),
+		);
+		const assets = collectEmbeddedAssets(
+			embedded.map((asset) => (compress ? { ...asset, served: true } : asset)),
+			{
+				cacheDirectory: session.storeRoot(options),
+				readFile: (file) => {
+					const resolved = this.#observer.resolve(file);
+					const bytes = this.#observer.read(resolved.real ?? file).bytes;
+					if (bytes === null)
+						throw new BuildConfigError(
+							`embedded file '${file}' disappeared during the build`,
+						);
+					return bytes;
+				},
+				observeDirectory: (file, entries) =>
+					this.#observer.observeDirectory(file, entries),
+			},
+			compress,
+		);
+		this.#assetTable = encodeAssetTable(assets);
+		this.#assetDigest = sha256(this.#assetTable);
 	}
 
 	/**
@@ -2696,6 +2827,7 @@ class BuildRun {
 				installers,
 				product.request.mutablePrimordials === true,
 				product.request.realms === true,
+				installers.includes("assets") ? this.#assetTable : undefined,
 			);
 		});
 		trace.details.publication = { path: "image" };
@@ -2749,6 +2881,11 @@ class BuildRun {
 		enterOutput(options, "native", "linker");
 		const modules = [...this.#modules()];
 		const inputs = modules.map((node) => store.segmentPath(node.bucket!.archive));
+		if (this.#assetTable !== undefined) {
+			if (options.link === "standalone")
+				throw new BuildConfigError("embedded assets require --link linker");
+			inputs.push(store.putBlob(assetTableObject(native.pack, this.#assetTable)).path);
+		}
 		if (options.entryObject !== undefined)
 			inputs.push(store.putBlob(options.entryObject).path);
 		for (const input of [...inputs, ...native.pack.linkInputs]) {
@@ -2857,6 +2994,8 @@ class BuildRun {
 		};
 		if (previous === undefined) return decline("no previous product");
 		const { head, identities } = previous;
+		if (head.assetDigest !== this.#assetDigest)
+			return decline("embedded asset data changed");
 		const current = identityOf(output);
 		let image = session.image;
 		if (
@@ -3379,6 +3518,7 @@ class BuildRun {
 		}
 		const head: ProductHead = {
 			schema: 7,
+			...(this.#assetDigest === undefined ? {} : { assetDigest: this.#assetDigest }),
 			...(modules.some((module) => module.commonJS) ? { commonJS: true } : {}),
 			...(this.#program?.workers ? { workers: true } : {}),
 			...(this.#program && usesTopLevelAwait(this.#program)

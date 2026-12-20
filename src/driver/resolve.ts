@@ -1,4 +1,6 @@
-import { lstatSync, readlinkSync } from "node:fs";
+import { hash } from "node:crypto";
+import { lstatSync, readdirSync, readlinkSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DEFAULT_EXPORT_CONDITIONS } from "../build-config-values.ts";
@@ -25,6 +27,8 @@ export interface Resolution {
 	readonly real: string | null;
 	readonly kind: "file" | "directory" | "other" | "missing";
 	readonly missing?: string;
+	/** The directory entries enumerated while collecting an asset tree. */
+	readonly members?: string | null;
 }
 
 interface PackageInputs {
@@ -411,6 +415,7 @@ export function sameResolution(left: Resolution, right: Resolution): boolean {
 		left.real === right.real &&
 		left.kind === right.kind &&
 		left.missing === right.missing &&
+		left.members === right.members &&
 		left.links.length === right.links.length &&
 		left.links.every(
 			(link, index) =>
@@ -437,7 +442,24 @@ export class RealPaths {
 	/** `lstat` calls made, for traces. */
 	lookups = 0;
 
-	resolve(file: string): Resolution {
+	resolve(file: string, membership = false): Resolution {
+		const resolved = this.#resolve(file);
+		if (!membership || resolved.kind !== "directory") return resolved;
+		try {
+			return {
+				...resolved,
+				members: directoryMembership(
+					readdirSync(resolved.real!, { withFileTypes: true }),
+				),
+			};
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+			return { ...resolved, members: null };
+		}
+	}
+
+	#resolve(file: string): Resolution {
 		const links: Array<SymbolicLink> = [];
 		const pending = path.resolve(file).split("/").reverse();
 		pending.pop();
@@ -488,4 +510,19 @@ export class RealPaths {
 			throw error;
 		}
 	}
+}
+
+export function directoryMembership(entries: ReadonlyArray<Dirent>): string {
+	return hash(
+		"sha256",
+		JSON.stringify(
+			entries
+				.map((entry) => [
+					entry.name,
+					entry.isDirectory() ? "directory" : entry.isFile() ? "file" : "other",
+				])
+				.sort(([a], [b]) => (a! < b! ? -1 : a! > b! ? 1 : 0)),
+		),
+		"hex",
+	);
 }

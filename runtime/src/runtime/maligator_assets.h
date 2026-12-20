@@ -11,6 +11,9 @@
 void mal_host_install_maligator_assets(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
 
+/** Creates a handle from a compiler-resolved JSON declaration. */
+MalValue mal_asset_handle(MalVm *vm, MalValue json);
+
 /**
  * Write an embedded asset below `base` once per content identity and return the
  * malloc'd path of its file or directory. Returns 0 or an errno.

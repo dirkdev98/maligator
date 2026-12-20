@@ -168,11 +168,16 @@ export async function watch(context: WatchContext): Promise<number> {
 	 * did not read is replaced.
 	 */
 	const followInputs = () => {
+		const head = session.stored?.head;
 		const inputs = new Set(
-			(session.stored?.head.observations ?? [])
-				.filter((entry) => entry.digest !== null)
-				.slice(0, FILE_WATCH_LIMIT)
-				.map((entry) => entry.path),
+			[
+				...(head?.observations ?? [])
+					.filter((entry) => entry.digest !== null)
+					.map((entry) => entry.path),
+				...(head?.resolutions ?? [])
+					.filter((entry) => entry.members !== undefined)
+					.map((entry) => entry.path),
+			].slice(0, FILE_WATCH_LIMIT),
 		);
 		for (const file of fileWatchers.keys()) if (!inputs.has(file)) unwatchFile(file);
 		for (const file of inputs) {

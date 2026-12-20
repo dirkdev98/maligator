@@ -125,6 +125,12 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 		deferredInPortableRunner: module.deferredInPortableRunner,
 		importOnly: true,
 	})),
+	{
+		name: "assets",
+		globals: ["maligator:assets"],
+		importOnly: true,
+		deferredInPortableRunner: true,
+	},
 ];
 
 /**

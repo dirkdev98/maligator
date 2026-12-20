@@ -1376,7 +1376,9 @@ function emit(
 		asm.movInt32(1, code);
 		asm.emit(movSp(2, SP));
 		asm.movInt32(3, count);
-		callHelper(HELPERS.runtime);
+		callHelper(
+			RUNTIME[code]?.name === "assetHandle" ? HELPERS.assetHandle : HELPERS.runtime,
+		);
 		resultBoxed(index, 0);
 		checkException();
 	};

@@ -910,7 +910,8 @@ static i32 asset_find(const MalVm *vm, const char *name) {
     return -1;
 }
 
-static MalValue asset_install_one(MalVm *vm, const char *data) {
+/* Preserve the legacy installer's layout when the optional pack entry also uses this body. */
+static inline __attribute__((always_inline)) MalValue asset_install_one(MalVm *vm, const char *data) {
     if (data == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             (const byte *) "Missing embedded asset declaration");
@@ -1219,4 +1220,12 @@ fail:
     free(identity);
     free(target);
     return err;
+}
+
+MalValue mal_asset_handle(MalVm *vm, MalValue json) {
+    char *data = asset_cstr(vm, json, "name");
+    if (data == nullptr) return mal_value_new_undefined();
+    MalValue handle = asset_install_one(vm, data);
+    free(data);
+    return handle;
 }
