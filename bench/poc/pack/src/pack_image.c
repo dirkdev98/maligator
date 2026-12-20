@@ -72,7 +72,6 @@ static const MalBuiltinMemberList *selected_member_lists[MAL_BUILTIN_MEMBER_GROU
 
 /*
  * The host installs of the selected rows, in table order and each installer once.
- * The capacity bounds resolution, while the image exposes only the filled entries.
  */
 #ifdef MAL_POC_TEST262
 // The conformance realm exposes the full language surface, without selecting
@@ -108,8 +107,7 @@ extern const MalPocInstaller mal_poc_installer_json;
 extern const MalPocInstaller mal_poc_installer_map;
 extern const MalPocInstaller mal_poc_installer_set;
 #else
-enum { MAL_POC_HOST_INSTALL_CAPACITY = 64 };
-static MalHostInstall selected_installs[MAL_POC_HOST_INSTALL_CAPACITY];
+static MalHostInstall *selected_installs;
 #endif
 
 [[noreturn]] static void mal_poc_reject_installer(i32 row, const char *problem) {
@@ -125,8 +123,6 @@ static void mal_poc_select_installs(i32 row, const MalPocInstaller *installer, i
         i32 at = 0;
         while (at < *count && selected_installs[at].installer != install) at++;
         if (at < *count) continue;
-        if (*count == MAL_POC_HOST_INSTALL_CAPACITY)
-            mal_poc_reject_installer(row, "exceeds the image's host install capacity");
         selected_installs[(*count)++] = (MalHostInstall) {.installer = install};
     }
 }
@@ -153,7 +149,12 @@ static void mal_poc_resolve_installer_table(void) {
     mal_poc_select_members(3, &mal_poc_installer_set);
 #else
     if (mal_poc_installer_count < 0) mal_poc_reject_installer(0, "count is negative");
-    i32 count = 0;
+    /*
+     * Rows share installers, so the rows' installer counts together bound the
+     * distinct installs. Any fixed capacity would turn a program that reaches enough
+     * globals and modules into one that cannot start.
+     */
+    usize capacity = 0;
     for (i32 row = 0; row < mal_poc_installer_count; row++) {
         const MalPocInstaller *installer = mal_poc_installer_rows[row];
         if (installer == nullptr || installer->version != MAL_POC_INSTALLER_VERSION || installer->name == nullptr ||
@@ -162,6 +163,17 @@ static void mal_poc_resolve_installer_table(void) {
         for (i32 earlier = 0; earlier < row; earlier++) {
             if (mal_poc_installer_rows[earlier] == installer) mal_poc_reject_installer(row, "repeats an earlier row");
         }
+        capacity += (usize) installer->installer_count;
+    }
+    selected_installs = calloc(capacity + 1, sizeof *selected_installs);
+    if (selected_installs == nullptr) {
+        fprintf(stderr, "mal_poc: out of memory for the host installs\n");
+        abort();
+    }
+    mal_runtime_image.host_installs = selected_installs;
+    i32 count = 0;
+    for (i32 row = 0; row < mal_poc_installer_count; row++) {
+        const MalPocInstaller *installer = mal_poc_installer_rows[row];
         mal_runtime_image.engine_policy |= installer->engine_policy;
         mal_poc_select_installs(row, installer, &count);
         mal_poc_select_members(row, installer);
@@ -190,6 +202,6 @@ MalRuntimeImage mal_runtime_image = {
     .initialize_generated_data = mal_poc_initialize_image,
 #ifdef MAL_POC_TEST262
     .host_install_count = countof(selected_installs),
-#endif
     .host_installs = selected_installs,
+#endif
 };
