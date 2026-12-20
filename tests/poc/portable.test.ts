@@ -19,6 +19,26 @@ const cli = path.join(repositoryRoot, "src/driver/cli.ts");
 const fixture = path.join(repositoryRoot, "bench/poc/fixtures/two-function");
 const INPUTS = [["7"], ["0"], ["-1"], ["1.5"], ["2147483647"], ["abc"], []];
 
+/** Closures over owner bindings and loop iterations, with their names, lengths and receivers. */
+const CLOSURES = `import { left } from "./left.js"
+const n = Number(process.argv[2])
+const scale = left(2)
+const reads = []
+for (let i = 0; i < 3 && reads.push(() => i * scale + n); i++) {}
+const point = {
+  x: n,
+  sum() { return this.x + scale },
+  get twice() { return this.x * 2 },
+  set twice(value) { this.x = value / 2 },
+}
+point.twice = n + 4
+const add = (a, b = 1) => a + b + scale
+const Obj = point.constructor
+const accessor = Obj.getOwnPropertyDescriptor(point, Obj.keys(point)[2])
+console.log(reads[0](), reads[1](), reads[2](), point.sum(), point.twice, add(n), add.name, add.length)
+console.log(accessor.get.name, accessor.set.name, point.sum.name, [3, 1, 2].map((value) => value * scale).join())
+`;
+
 interface BuildTrace {
 	readonly mode: string;
 	readonly counters: Record<string, number>;
@@ -88,11 +108,8 @@ function buildImage(space: Workspace, args: ReadonlyArray<string> = []) {
 	]);
 }
 
-function run(command: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv = {}) {
-	const result = spawnSync(command, args, {
-		encoding: "utf8",
-		env: { ...process.env, ...env },
-	});
+function run(command: string, args: ReadonlyArray<string>) {
+	const result = spawnSync(command, args, { encoding: "utf8" });
 	return { stdout: result.stdout, status: result.status };
 }
 
@@ -119,7 +136,7 @@ describe.skipIf(!canLink)("portable two-function image", () => {
 	}, 30 * 60_000);
 
 	function runImage(space: Workspace, args: ReadonlyArray<string>) {
-		return run(runner, args, { MALIGATOR_IMAGE: space.image });
+		return run(runner, [space.image, ...args]);
 	}
 
 	test("an image built from an empty store with native output refused runs as Node does", () => {
@@ -129,6 +146,19 @@ describe.skipIf(!canLink)("portable two-function image", () => {
 		for (const args of INPUTS) {
 			expect(runImage(space, args), args.join(" ")).toEqual(
 				run(process.execPath, [path.join(space.source, "main.js"), ...args]),
+			);
+		}
+	});
+
+	test("closures, methods, accessors and per-iteration loop closures in an image run as Node does", () => {
+		const space = workspace();
+		const main = path.join(space.source, "main.js");
+		writeFileSync(main, CLOSURES);
+		const { status, stderr } = buildImage(space);
+		expect(status, stderr).toBe(0);
+		for (const args of INPUTS) {
+			expect(runImage(space, args), args.join(" ")).toEqual(
+				run(process.execPath, [main, ...args]),
 			);
 		}
 	});
@@ -200,18 +230,4 @@ describe.skipIf(!canLink)("portable two-function image", () => {
 		});
 		expect(readFileSync(space.image).equals(before)).toBe(true);
 	});
-});
-
-test("a closure is rejected with its location and produces no image", () => {
-	const space = workspace();
-	writeFileSync(
-		path.join(space.source, "left.js"),
-		"export function left(n) { const add = (m) => m + n; return add(1) }\n",
-	);
-	const { status, stderr } = buildImage(space);
-	expect(status).toBe(1);
-	expect(stderr).toContain(
-		"left.js:1:39: closures are not supported in portable images yet",
-	);
-	expect(existsSync(space.image)).toBe(false);
 });

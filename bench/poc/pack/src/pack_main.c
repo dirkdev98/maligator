@@ -67,6 +67,7 @@ static_assert(
 );
 static_assert(sizeof(((MalVm *) nullptr)->semantic_epochs.primordial_bindings) == 8, "mal_poc.h primordial epoch size");
 static_assert(MAL_POC_SEMANTIC_EPOCH_INITIAL == MAL_SEMANTIC_EPOCH_INITIAL, "mal_poc.h initial epoch");
+static_assert(_Generic((MalPocEntry) nullptr, MalCompiledFunction: true, default: false), "mal_poc.h entry signature");
 static_assert(sizeof(MalPocDefinition) == 32, "mal_poc.h definition row size");
 static_assert(_Alignof(MalPocDefinition) == 8, "mal_poc.h definition row alignment");
 static_assert(offsetof(MalPocDefinition, length) == 8, "mal_poc.h definition length");
@@ -109,32 +110,64 @@ static void mal_poc_name_string(MalString *string, const MalPocDefinition *row) 
 }
 
 /*
+ * The pack's own launch, for every application that loads no code at run time. It
+ * is weak, so an application that defines `mal_poc_launch` replaces it, and hidden,
+ * so the executable exports nothing for the loader to coalesce.
+ */
+__attribute__((weak, visibility("hidden"))) void mal_poc_launch(MalPocLaunch *launch) {
+    (void) launch;
+}
+
+/* Every definition row by its function index, from 1; index 0 is the entry. */
+static MalPocDefinition **definition_rows;
+static i32 definition_row_count;
+
+/*
  * The image the VM runs: the linked image's functions, then one row per closure
- * definition, and its strings, then one per named definition. Definition i becomes
- * function i + 1, which the pack writes into the row, so creating a closure needs
- * only its row's address and no family needs an index assigned across the program.
+ * definition, the linked ones before those the launch added, and its strings, then
+ * one per named definition. Definition i becomes function i + 1, which the pack
+ * writes into the row, so creating a closure needs only its row's address and no
+ * family needs an index assigned across the program.
  */
 static MalRuntimeImage image_with_definitions;
 
-static const MalRuntimeImage *mal_poc_image(void) {
+static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     MalPocDefinition *start = (MalPocDefinition *) mal_poc_definitions_start;
     MalPocDefinition *end = (MalPocDefinition *) mal_poc_definitions_end;
-    if (start == end) return &mal_runtime_image;
-    if (mal_runtime_image.function_count != 1 || mal_runtime_image.native_function_rows) {
-        // Definitions number from 1; another image layout would shift every index.
-        fprintf(stderr, "mal_poc: closure definitions need the pack's one-row image\n");
-        abort();
-    }
     i32 count = 0;
-    i32 named = 0;
     for (MalPocDefinition *row = start; row != end; row = mal_poc_next_definition(row)) {
         if (row == nullptr) {
             fprintf(stderr, "mal_poc: a closure definition row overruns its section\n");
             abort();
         }
         count++;
-        if (row->name_length > 0) named++;
     }
+    bool malformed = launch->definition_count < 0 || (launch->definition_count > 0 && launch->definitions == nullptr);
+    for (i32 index = 0; !malformed && index < launch->definition_count; index++) {
+        const MalPocDefinition *row = launch->definitions[index];
+        malformed = row == nullptr || row->entry == nullptr || row->name_length < 0 || (row->name_wide & ~1) != 0;
+    }
+    if (malformed) {
+        fprintf(stderr, "mal_poc: the launch added a malformed definition row\n");
+        abort();
+    }
+    count += launch->definition_count;
+    if (count == 0) return &mal_runtime_image;
+    if (mal_runtime_image.function_count != 1 || mal_runtime_image.native_function_rows) {
+        // Definitions number from 1; another image layout would shift every index.
+        fprintf(stderr, "mal_poc: closure definitions need the pack's one-row image\n");
+        abort();
+    }
+    definition_rows = calloc((usize) count + 1, sizeof *definition_rows);
+    if (definition_rows == nullptr) abort();
+    for (MalPocDefinition *row = start; row != end; row = mal_poc_next_definition(row))
+        definition_rows[++definition_row_count] = row;
+    for (i32 index = 0; index < launch->definition_count; index++)
+        definition_rows[++definition_row_count] = launch->definitions[index];
+    i32 named = 0;
+    for (i32 index = 1; index <= count; index++)
+        if (definition_rows[index]->name_length > 0) named++;
+
     MalFunction *functions = calloc((usize) count + 1, sizeof(MalFunction));
     if (functions == nullptr) abort();
     functions[0] = mal_runtime_image.functions[0];
@@ -145,10 +178,10 @@ static const MalRuntimeImage *mal_poc_image(void) {
         if (strings == nullptr) abort();
         if (base > 0) memcpy(strings, mal_runtime_image.string_constants, sizeof(MalString) * (usize) base);
     }
-    i32 index = 0;
     i32 string = base;
-    for (MalPocDefinition *row = start; row != end; row = mal_poc_next_definition(row)) {
-        row->function = ++index;
+    for (i32 index = 1; index <= count; index++) {
+        MalPocDefinition *row = definition_rows[index];
+        row->function = index;
         i32 name = -1;
         if (row->name_length > 0) {
             name = string++;
@@ -245,15 +278,17 @@ static bool mal_poc_stack_depths_equal(const MalPocStackDepths *before, const Ma
 
 int main(int argc, char **argv) {
     mal_poc_check_bitfields();
+    MalPocLaunch launch = {.argc = argc, .argv = argv};
+    mal_poc_launch(&launch);
     MalVm vm;
-    const MalRuntimeImage *image = mal_poc_image();
+    const MalRuntimeImage *image = mal_poc_image(&launch);
     mal_vm_init(&vm, image);
-    MalHostLaunchContext launch = {
-        .argc = argc,
-        .argv = argv,
+    MalHostLaunchContext host = {
+        .argc = launch.argc,
+        .argv = launch.argv,
         .script_path = image->entry_path,
     };
-    mal_vm_run_host_installs(&vm, &launch);
+    mal_vm_run_host_installs(&vm, &host);
     // Running function 0 as the image entry gives the application the runtime's own
     // uncaught-exception report, microtask drain and entry completion checks.
     MalCallable *callable = mal_vm_create_callable(&vm, 0);
@@ -387,10 +422,16 @@ void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue 
 }
 
 MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalEnv *captures) {
-    const byte *row = (const byte *) definition;
-    if (row < mal_poc_definitions_start || row >= mal_poc_definitions_end || definition->function < 1)
-        abort();
-    return mal_vm_op_create_function(vm, definition->function, captures);
+    i32 function = definition->function;
+    if (function < 1 || function > definition_row_count || definition_rows[function] != definition) abort();
+    return mal_vm_op_create_function(vm, function, captures);
+}
+
+const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee) {
+    (void) vm;
+    if (!mal_value_is_function_object(callee)) return nullptr;
+    i32 function = mal_function_object_function_index(mal_value_to_function_object(callee));
+    return function >= 1 && function <= definition_row_count ? definition_rows[function] : nullptr;
 }
 
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {

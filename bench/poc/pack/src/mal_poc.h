@@ -5,7 +5,7 @@
 
 /*
  * The C ABI (AAPCS64) a prebuilt PoC runtime pack offers to application objects,
- * contract v7. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
+ * contract v8. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
  * MalEnv stays opaque. Of MalVm, an application reads only the words below and
  * otherwise passes on the pointer the pack hands it. Of heap cells it reads only
  * the object, array and inline cache fields below, to take a property access's
@@ -101,17 +101,28 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_MODE_SHAPE 0
 
 /*
+ * The runtime's calling convention for a function's code: the receiver, the
+ * arguments, the capture vector its closure was created over and the function
+ * object itself. `new_target` is undefined and `entry_state` null for every call a
+ * pack function receives. A throw leaves the exception pending and returns anything.
+ */
+typedef MalValue (*MalPocEntry)(
+    MalVm *vm, MalValue this_value, const MalValue *args, int32_t arg_count, MalValue new_target,
+    MalEnv *captures, MalValue callee, void *entry_state);
+
+/*
  * The runtime function a closure family compiles to. Each closure family's object
  * holds its row in the `__DATA,__mal_poc_defs` section; before the VM starts, the
  * pack turns the section's rows into function definitions 1..n, in link order, so
- * a family needs no index assigned across the program.
+ * a family needs no index assigned across the program. Rows an application adds at
+ * launch (see MalPocLaunch) follow them.
  *
  * The function's `name` follows the row: `name_length` Latin-1 bytes, or UTF-16
  * units when `name_wide` is 1, zero-padded to a multiple of the row's alignment.
  * Rows therefore differ in size, and the pack walks the section to find them.
  */
 typedef struct MalPocDefinition {
-    /* A MalCompiledFunction. */
+    /* A MalPocEntry. */
     void *entry;
     /* The function's `length`. */
     int32_t length;
@@ -185,6 +196,31 @@ typedef enum MalPocBinaryOp {
 /** The application's entry, called once after the VM and its host installs are ready. */
 MalValue mal_app_main(MalVm *vm);
 
+/* What the pack starts the VM with; `mal_poc_launch` may change it first. */
+typedef struct MalPocLaunch {
+    /*
+     * The process arguments: `process.argv` is argv[0], the script placeholder, then
+     * argv[1] up to argv[argc - 1].
+     */
+    int argc;
+    char **argv;
+    /*
+     * Definition rows besides the linked ones, numbered after them, for code that
+     * creates closures of functions it loaded at run time. Each row is aligned like
+     * MalPocDefinition, followed by its name, and stays in place for the process.
+     */
+    MalPocDefinition *const *definitions;
+    int32_t definition_count;
+} MalPocLaunch;
+
+/*
+ * Called once before the VM starts, with no VM to call helpers on. The pack's own
+ * definition changes nothing; an application that loads code at run time defines it
+ * to consume its own leading arguments and add the definition rows of the closures
+ * that code creates.
+ */
+void mal_poc_launch(MalPocLaunch *launch);
+
 /** `process.argv[index]` in Node's layout: index 2 is the first user argument. */
 MalValue mal_poc_process_argv(MalVm *vm, int32_t index);
 /** ToNumber, including ToPrimitive on objects. */
@@ -209,6 +245,12 @@ MalEnv *mal_poc_captures_new(MalVm *vm, int32_t count);
 void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue value);
 /** A closure of `definition`, whose code reads `captures` as its environment. */
 MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalEnv *captures);
+/**
+ * The definition row the closure `callee` was created from, or null for any other
+ * value, so one entry shared by several definitions finds which one it runs. Never
+ * runs JavaScript, allocates or throws.
+ */
+const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee);
 /** An array literal of `count` values. */
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count);
 /**

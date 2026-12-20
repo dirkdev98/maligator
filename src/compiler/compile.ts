@@ -237,8 +237,11 @@ export function emitFamily(
 	};
 }
 
-/** A closure family's `MalPocDefinition` row; a relocation fills in its entry. */
-function definitionRow(ir: FamilyIr): Uint8Array {
+/**
+ * A closure family's `MalPocDefinition` row with a zero entry, which a relocation
+ * fills in an object and a runner fills in when it loads the portable record.
+ */
+export function definitionRow(ir: FamilyIr): Uint8Array {
 	const name = ir.functionName;
 	let wide = false;
 	for (let index = 0; index < name.length; index++)

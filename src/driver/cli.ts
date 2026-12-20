@@ -15,7 +15,8 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
 
   --product <kind>         native (default) links an executable against the runtime
                            pack; portable writes an image that a prebuilt runner
-                           executes (\`node bench/poc/runner/prepare.ts\` prints one), and
+                           executes as \`<runner> <image> [arguments...]\`
+                           (\`node bench/poc/runner/prepare.ts\` prints one), and
                            reads no pack; build only
   --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_POC_PACK);
                            \`node bench/poc/pack/prepare.ts\` prints one

@@ -9,26 +9,41 @@
  * bench/poc/runner/prepare.ts generates from the compiler's own tables, and links it
  * with the pack; an application build only writes the image.
  *
- *     MALIGATOR_IMAGE=<app.image> <runner> [arguments...]
+ *     <runner> <app.image> [arguments...]
  *
- * The image comes from the environment rather than argv, because the pack hands
- * argv to the runtime as the program's `process.argv` before the runner starts.
+ * The runner loads the image in the pack's launch hook, before the VM starts, and
+ * consumes its path there, so `process.argv` holds only the program's arguments.
+ * Loading that early is also what lets the image's closures exist: the pack numbers
+ * a definition row per closure family with the linked ones, and every row's entry
+ * is the runner's one closure entry, which asks the pack for the row of the closure
+ * it was called through to find the family it runs.
  *
  * The whole image is validated before any of it runs: every index a plan holds
- * stays inside its family, every call resolves to a family, and every operation
- * is one this runner executes. Values live in each frame's arrays on the C stack,
- * which the collector scans conservatively, as it scans native frames.
+ * stays inside its family, every call and closure resolves to a family of the right
+ * kind, every capture slot a closure reads exists in the vectors it is created over,
+ * and every operation is one this runner executes. Values live in each frame's
+ * arrays on the C stack, which the collector scans conservatively, as it scans
+ * native frames; a capture vector is a raw MalEnv pointer among them, as it is in a
+ * native register or slot.
  */
 
 #include "mal_poc.h"
 #include "portable_ops.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct Family Family;
+
+/* A closure family's definition row, which the pack numbers, and the family it runs. */
+typedef struct Closure {
+    const Family *family;
+    /* Followed by its name, as the image holds the row. */
+    MalPocDefinition row;
+} Closure;
 
 /* What an operation needs besides its columns, resolved when the image loads. */
 typedef struct Operation {
@@ -39,13 +54,24 @@ typedef struct Operation {
     MalPocLiteral *literal;
     /* Call: resolved once every family of the image is read. */
     const Family *callee;
+    /* Closure: the created family's row, resolved like a callee. */
+    const MalPocDefinition *definition;
     /* Destructure: the first of its elements in the frame's element area. */
     int32_t element;
 } Operation;
 
+typedef enum FamilyKind { FAMILY_MODULE, FAMILY_FUNCTION, FAMILY_CLOSURE } FamilyKind;
+
 struct Family {
     const uint8_t *symbol;
     uint32_t symbol_length;
+    FamilyKind kind;
+    /* The slots of every capture vector the family creates; none when zero. */
+    uint32_t capture_slots;
+    /* In a closure: one past the highest capture slot it reads. */
+    uint32_t capture_reads;
+    /* A closure's own row; null for other families. */
+    Closure *closure;
     uint32_t length;
     uint32_t blocks;
     uint8_t *op;
@@ -67,6 +93,9 @@ typedef struct Image {
     uint32_t count;
     /* Families sorted by symbol, for resolving calls. */
     Family **by_symbol;
+    /* The closure families' rows, in image order, for the pack to number. */
+    MalPocDefinition **rows;
+    int32_t closures;
 } Image;
 
 /* Images are little-endian, as every target of the pack is. */
@@ -174,6 +203,12 @@ static uint32_t phi_count(const Family *family, int32_t block) {
     return count;
 }
 
+/* A capture vector operand: a `Captures`, or a loop's per-iteration vector through its phi. */
+static bool is_vector(const Family *family, int32_t value) {
+    return in_range(value, family->length) &&
+           (family->op[value] == MAL_OP_CAPTURES || family->op[value] == MAL_OP_PHI);
+}
+
 static bool is_terminator(uint8_t op) {
     return op == MAL_OP_RETURN || op == MAL_OP_JUMP || op == MAL_OP_BRANCH || op == MAL_OP_CHECK ||
            op == MAL_OP_THROW;
@@ -183,7 +218,7 @@ static bool is_terminator(uint8_t op) {
 static const char *prepare_operation(
     Family *family, int32_t index, uint32_t operands, uint32_t numbers, const Text *names,
     uint32_t name_count, MalPocLiteral **literals, uint32_t literal_count, uint32_t callee_count,
-    const Text *math) {
+    uint32_t closure_count, const Text *math) {
     int32_t a = family->a[index];
     int32_t b = family->b[index];
     int32_t c = family->c[index];
@@ -195,6 +230,8 @@ static const char *prepare_operation(
     case MAL_OP_PHI:
     case MAL_OP_UNDEFINED:
     case MAL_OP_EXCEPTION:
+    case MAL_OP_CAPTURES:
+    case MAL_OP_THIS:
         return nullptr;
     case MAL_OP_NUMBER:
         return in_range(a, numbers) ? nullptr : "a number is out of range";
@@ -269,11 +306,16 @@ static const char *prepare_operation(
                    ? nullptr
                    : "a branch targets no block without parameters";
     case MAL_OP_CLOSURE:
-    case MAL_OP_CAPTURES:
+        return in_range(a, closure_count) && is_vector(family, b) ? nullptr : "a closure is out of range";
     case MAL_OP_CAPTURE_READ:
+        if (family->kind != FAMILY_CLOSURE || a < 0) return "a capture read is outside a closure";
+        if ((uint32_t) a >= family->capture_reads) family->capture_reads = (uint32_t) a + 1;
+        return nullptr;
     case MAL_OP_CAPTURE_STORE:
-    case MAL_OP_THIS:
-        return "closures are not supported by this runner";
+        return a >= -1 && (a < 0 || (uint32_t) a < family->capture_slots) && in_range(b, length) &&
+                       is_vector(family, c)
+                   ? nullptr
+                   : "a capture store is out of range";
     default:
         return "an operation is unknown to this runner";
     }
@@ -303,8 +345,26 @@ static const char *prepare_operation(
     }
 }
 
-/* Reads one family record; its callees stay symbols until every family is read. */
-static const char *read_family(Reader *image, Family *family, Text **callees_out) {
+/* A closure's definition row as the image holds it, checked and owned by the runner. */
+static const char *read_definition(Family *family, const uint8_t *bytes, uint32_t size, uint32_t parameters) {
+    if (size < sizeof(MalPocDefinition)) return "a closure's definition row is truncated";
+    Closure *closure = calloc(1, offsetof(Closure, row) + size);
+    if (closure == nullptr) return "out of memory";
+    memcpy(&closure->row, bytes, size);
+    const MalPocDefinition *row = &closure->row;
+    uint64_t name = row->name_wide ? (uint64_t) row->name_length * 2 : (uint64_t) row->name_length;
+    uint64_t padded = (name + _Alignof(MalPocDefinition) - 1) / _Alignof(MalPocDefinition) *
+                      _Alignof(MalPocDefinition);
+    if (row->name_length < 0 || (row->name_wide & ~1) != 0 || sizeof(MalPocDefinition) + padded != size ||
+        row->entry != nullptr || row->function != 0 || row->parameter_count != (int32_t) parameters)
+        return "a closure's definition row is malformed";
+    closure->family = family;
+    family->closure = closure;
+    return nullptr;
+}
+
+/* Reads one family record; its callees and closures stay symbols until every family is read. */
+static const char *read_family(Reader *image, Family *family, Text **callees_out, Text **closures_out) {
     const uint8_t *start = image->at;
     uint32_t record_length = read_u32(image);
     if (image->error != nullptr || record_length < 4 ||
@@ -313,17 +373,29 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
     Reader reader = {.at = image->at, .end = start + record_length, .error = nullptr};
     image->at = start + record_length;
     uint32_t kind = read_u32(&reader);
-    (void) read_u32(&reader); /* parameters: Param reads what the caller passed */
+    // Param reads what the caller passed; only a closure's row declares the count.
+    uint32_t parameters = read_u32(&reader);
+    family->capture_slots = read_u32(&reader);
     family->length = read_u32(&reader);
     family->blocks = read_u32(&reader);
     uint32_t operands = read_u32(&reader);
     uint32_t numbers = read_u32(&reader);
     uint32_t callee_count = read_u32(&reader);
+    uint32_t closure_count = read_u32(&reader);
     uint32_t name_count = read_u32(&reader);
     uint32_t literal_count = read_u32(&reader);
     family->symbol = read_string(&reader, &family->symbol_length);
+    uint32_t definition_size;
+    const uint8_t *definition = read_string(&reader, &definition_size);
     if (reader.error != nullptr) return reader.error;
-    if (kind > 1) return "a family is neither a module body nor a function";
+    if (kind > FAMILY_CLOSURE) return "a family is neither a module body, a function nor a closure";
+    family->kind = (FamilyKind) kind;
+    if ((family->kind == FAMILY_CLOSURE) != (definition_size > 0))
+        return "a family's definition row does not match its kind";
+    if (family->kind == FAMILY_CLOSURE) {
+        const char *error = read_definition(family, definition, definition_size, parameters);
+        if (error != nullptr) return error;
+    }
     if (family->length == 0 || family->blocks == 0 || family->blocks > family->length)
         return "a family has no operations or blocks";
     family->op = read_column(&reader, family->length, 1);
@@ -334,18 +406,21 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
     family->operands = read_column(&reader, operands, 4);
     double *values = read_column(&reader, numbers, 8);
     Text *callees = calloc(callee_count > 0 ? callee_count : 1, sizeof(Text));
+    Text *closures = calloc(closure_count > 0 ? closure_count : 1, sizeof(Text));
     Text *names = calloc(name_count > 0 ? name_count : 1, sizeof(Text));
     MalPocLiteral **literals = calloc(literal_count > 0 ? literal_count : 1, sizeof *literals);
     family->data = calloc(family->length, sizeof(Operation));
     family->numbers = calloc(numbers > 0 ? numbers : 1, sizeof(MalValue));
     if (reader.error != nullptr) return reader.error;
-    if (callees == nullptr || names == nullptr || literals == nullptr || family->data == nullptr ||
-        family->numbers == nullptr)
+    if (callees == nullptr || closures == nullptr || names == nullptr || literals == nullptr ||
+        family->data == nullptr || family->numbers == nullptr)
         return "out of memory";
     for (uint32_t index = 0; index < numbers; index++) family->numbers[index] = box_number(values[index]);
     free(values);
     for (uint32_t index = 0; index < callee_count; index++)
         callees[index].bytes = read_string(&reader, &callees[index].length);
+    for (uint32_t index = 0; index < closure_count; index++)
+        closures[index].bytes = read_string(&reader, &closures[index].length);
     for (uint32_t index = 0; index < name_count; index++)
         names[index].bytes = read_string(&reader, &names[index].length);
     for (uint32_t index = 0; index < literal_count && reader.error == nullptr; index++) {
@@ -396,12 +471,13 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
     for (uint32_t index = 0; index < family->length; index++) {
         const char *error = prepare_operation(
             family, (int32_t) index, operands, numbers, names, name_count, literals, literal_count,
-            callee_count, &math);
+            callee_count, closure_count, &math);
         if (error != nullptr) return error;
     }
     free(names);
     free(literals);
     *callees_out = callees;
+    *closures_out = closures;
     return nullptr;
 }
 
@@ -443,12 +519,18 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
         return "the image holds no families";
     image->families = calloc(image->count, sizeof(Family));
     image->by_symbol = calloc(image->count, sizeof(Family *));
+    image->rows = calloc(image->count, sizeof(MalPocDefinition *));
     Text **callees = calloc(image->count, sizeof(Text *));
-    if (image->families == nullptr || image->by_symbol == nullptr || callees == nullptr) return "out of memory";
+    Text **closures = calloc(image->count, sizeof(Text *));
+    if (image->families == nullptr || image->by_symbol == nullptr || image->rows == nullptr || callees == nullptr ||
+        closures == nullptr)
+        return "out of memory";
     for (uint32_t index = 0; index < image->count; index++) {
-        const char *error = read_family(&reader, &image->families[index], &callees[index]);
+        Family *family = &image->families[index];
+        const char *error = read_family(&reader, family, &callees[index], &closures[index]);
         if (error != nullptr) return error;
-        image->by_symbol[index] = &image->families[index];
+        image->by_symbol[index] = family;
+        if (family->closure != nullptr) image->rows[image->closures++] = &family->closure->row;
     }
     if (reader.at != reader.end) return "the image has trailing bytes";
     qsort(image->by_symbol, image->count, sizeof(Family *), compare_families);
@@ -459,17 +541,31 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
     for (uint32_t index = 0; index < image->count; index++) {
         Family *family = &image->families[index];
         for (uint32_t op = 0; op < family->length; op++) {
-            if (family->op[op] != MAL_OP_CALL) continue;
-            const Text *symbol = &callees[index][family->a[op]];
-            family->data[op].callee = find_family(image, symbol->bytes, symbol->length);
-            if (family->data[op].callee == nullptr) return "a call reaches no family of the image";
+            if (family->op[op] == MAL_OP_CALL) {
+                const Text *symbol = &callees[index][family->a[op]];
+                const Family *callee = find_family(image, symbol->bytes, symbol->length);
+                // A direct call passes no capture vector, which a closure would read.
+                if (callee == nullptr || callee->kind == FAMILY_CLOSURE)
+                    return "a call reaches no function of the image";
+                family->data[op].callee = callee;
+            } else if (family->op[op] == MAL_OP_CLOSURE) {
+                const Text *symbol = &closures[index][family->a[op]];
+                const Family *created = find_family(image, symbol->bytes, symbol->length);
+                if (created == nullptr || created->kind != FAMILY_CLOSURE)
+                    return "a closure reaches no closure family of the image";
+                if (created->capture_reads > family->capture_slots)
+                    return "a closure reads capture slots its vector lacks";
+                family->data[op].definition = &created->closure->row;
+            }
         }
         free(callees[index]);
+        free(closures[index]);
     }
     free(callees);
+    free(closures);
     static const uint8_t entry_symbol[] = MAL_RUNNER_ENTRY_SYMBOL;
     *entry = find_family(image, entry_symbol, sizeof entry_symbol - 1);
-    return *entry != nullptr ? nullptr : "the image has no entry";
+    return *entry != nullptr && (*entry)->kind == FAMILY_MODULE ? nullptr : "the image has no entry";
 }
 
 static bool exception_pending(MalVm *vm) {
@@ -508,12 +604,21 @@ static void gather(MalValue *list, const MalValue *values, const int32_t *operan
 /* What a frame needs beyond its arrays: the runner's own locals and a helper's entry. */
 #define FRAME_MARGIN 1024
 
+static MalValue vector_value(MalEnv *vector) {
+    return (MalValue) (uintptr_t) vector;
+}
+
+static MalEnv *vector_of(MalValue value) {
+    return (MalEnv *) (uintptr_t) value;
+}
+
 /*
- * Runs one family with the arguments a caller passed. Like native code, a pending
- * exception leaves through the block's `Check` edge into its handler, or returns
- * undefined for the caller's own check to propagate.
+ * Runs one family with the receiver, capture vector and arguments a caller passed.
+ * Like native code, a pending exception leaves through the block's `Check` edge into
+ * its handler, or returns undefined for the caller's own check to propagate.
  */
-static MalValue run(MalVm *vm, const Family *family, const MalValue *args, int32_t argc) {
+static MalValue run(
+    MalVm *vm, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc) {
     size_t frame = ((size_t) family->length + (size_t) family->elements + (size_t) family->widest) * sizeof(MalValue) +
                    FRAME_MARGIN;
     uintptr_t sp = (uintptr_t) __builtin_frame_address(0);
@@ -589,7 +694,7 @@ static MalValue run(MalVm *vm, const Family *family, const MalValue *args, int32
                 break;
             case MAL_OP_CALL:
                 gather(list, values, family->operands, b, c);
-                result = run(vm, data->callee, list, c);
+                result = run(vm, data->callee, MAL_POC_UNDEFINED, nullptr, list, c);
                 break;
             case MAL_OP_CALL_VALUE:
                 gather(list, values, family->operands, b, c);
@@ -616,6 +721,32 @@ static MalValue run(MalVm *vm, const Family *family, const MalValue *args, int32
                 break;
             case MAL_OP_ELEMENT:
                 result = elements[family->data[a].element + b];
+                runtime = false;
+                break;
+            case MAL_OP_CAPTURES:
+                // Closures that capture nothing get no vector.
+                if (family->capture_slots == 0) {
+                    result = vector_value(nullptr);
+                    runtime = false;
+                } else {
+                    result = vector_value(mal_poc_captures_new(vm, (int32_t) family->capture_slots));
+                }
+                break;
+            case MAL_OP_CLOSURE:
+                result = mal_poc_closure_new(vm, data->definition, vector_of(values[b]));
+                break;
+            case MAL_OP_CAPTURE_READ:
+                memcpy(&result, (const uint8_t *) captures + MAL_POC_CAPTURE_SLOTS_OFFSET + (size_t) a * sizeof result,
+                       sizeof result);
+                runtime = false;
+                break;
+            case MAL_OP_CAPTURE_STORE:
+                // A binding no closure reads has no slot, and its stores vanish.
+                if (a >= 0) mal_poc_captures_store(vm, vector_of(values[c]), a, values[b]);
+                runtime = false;
+                break;
+            case MAL_OP_THIS:
+                result = this_value;
                 runtime = false;
                 break;
             case MAL_OP_GLOBAL:
@@ -706,27 +837,50 @@ static uint8_t *read_file(const char *path, size_t *size) {
     return bytes;
 }
 
-MalValue mal_app_main(MalVm *vm) {
-    const char *path = getenv("MALIGATOR_IMAGE");
-    if (path == nullptr || path[0] == '\0') {
-        fputs("maligator runner: set MALIGATOR_IMAGE to the portable image to run\n", stderr);
+/* Every closure of the image enters here; the row it was created from names its family. */
+static MalValue closure_entry(
+    MalVm *vm, MalValue this_value, const MalValue *args, int32_t arg_count, MalValue new_target, MalEnv *captures,
+    MalValue callee, void *entry_state) {
+    (void) new_target;
+    (void) entry_state;
+    const MalPocDefinition *row = mal_poc_callee_definition(vm, callee);
+    if (row == nullptr) abort();
+    const Closure *closure = (const Closure *) ((const uint8_t *) row - offsetof(Closure, row));
+    return run(vm, closure->family, this_value, captures, args, arg_count);
+}
+
+/* The image this process runs, loaded at launch, before the VM exists. */
+static Image image;
+static const Family *entry;
+
+void mal_poc_launch(MalPocLaunch *launch) {
+    if (launch->argc < 2 || launch->argv[1][0] == '\0') {
+        fputs("usage: maligator-runner <app.image> [arguments...]\n", stderr);
         exit(2);
     }
+    const char *path = launch->argv[1];
     size_t size = 0;
     uint8_t *bytes = read_file(path, &size);
     if (bytes == nullptr) {
         fprintf(stderr, "maligator runner: cannot read %s\n", path);
         exit(2);
     }
-    Image image = {0};
-    const Family *entry = nullptr;
     const char *error = load_image(bytes, size, &image, &entry);
     if (error != nullptr) {
         fprintf(stderr, "maligator runner: %s: %s\n", path, error);
         exit(2);
     }
     free(bytes);
-    // The program's own children never see how the runner was started.
-    unsetenv("MALIGATOR_IMAGE");
-    return run(vm, entry, nullptr, 0);
+    for (int32_t index = 0; index < image.closures; index++)
+        image.rows[index]->entry = (void *) (MalPocEntry) closure_entry;
+    launch->definitions = image.rows;
+    launch->definition_count = image.closures;
+    // The image path is the runner's argument; the program's own start after it.
+    launch->argv[1] = launch->argv[0];
+    launch->argv++;
+    launch->argc--;
+}
+
+MalValue mal_app_main(MalVm *vm) {
+    return run(vm, entry, MAL_POC_UNDEFINED, nullptr, nullptr, 0);
 }

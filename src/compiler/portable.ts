@@ -1,7 +1,8 @@
-import { planFamily, sourceDiagnostic } from "./compile.ts";
+import { definitionRow, planFamily } from "./compile.ts";
 import type { FamilyInputs } from "./facts.ts";
+import { familySymbol } from "./graph.ts";
 import { MATH_INTRINSICS, Op } from "./ir.ts";
-import type { FamilyIr, LiteralProperty } from "./ir.ts";
+import type { LiteralProperty } from "./ir.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import type { AnalyzedModule } from "./source.ts";
@@ -18,23 +19,34 @@ import type { AnalyzedModule } from "./source.ts";
  * already verified and every output starts from it; a second instruction set would
  * need its own lowering and verifier before it could be trusted.
  *
- * All integers are little-endian; a string is a u32 byte length and UTF-8 bytes.
+ * All integers are little-endian; a string is a u32 byte length and UTF-8 bytes, and
+ * `bytes` a u32 length and that many bytes.
  *
  *     image   "MALIMAGE", u32 version, u32 family count, family records
- *     record  u32 byte length of the record, u32 kind (0 module body, 1 function),
- *             u32 parameters, u32 operations, u32 blocks, u32 operand entries,
- *             u32 numbers, u32 callees, u32 names, u32 literals, string symbol,
- *             u8 op[], i32 a[], i32 b[], i32 c[], i32 blockStart[blocks + 1],
- *             i32 operands[], f64 numbers[], string callees[], string names[],
+ *     record  u32 byte length of the record, u32 kind (0 module body, 1 function,
+ *             2 closure), u32 parameters, u32 capture slots, u32 operations,
+ *             u32 blocks, u32 operand entries, u32 numbers, u32 callees,
+ *             u32 closures, u32 names, u32 literals, string symbol,
+ *             bytes definition, u8 op[], i32 a[], i32 b[], i32 c[],
+ *             i32 blockStart[blocks + 1], i32 operands[], f64 numbers[],
+ *             string callees[], string closures[], string names[],
  *             literals[]: u32 entries, then u32 kind and string name per entry
  *
- * Columns follow `FamilyIr`, except that `Call` indexes only the callees the family
- * calls and `MathCall` indexes `names` with the member of `Math` it calls. Callees are
- * symbols, which the runner resolves against the image's families when it loads it,
- * so a record stays valid wherever an edit moves the families around it. The entry
- * is the family whose symbol is `ENTRY_SYMBOL`.
+ * Columns follow `FamilyIr`, except where an operation needs what the family's
+ * inputs resolved: `Call` indexes only the callees the family calls, `Closure` only
+ * the closure families it creates, and `MathCall` indexes `names` with the member of
+ * `Math` it calls. `CaptureRead` holds the vector slot it reads in `a`, and
+ * `CaptureStore` the slot it writes, or -1 when no closure reads the binding and the
+ * store does nothing. Every capture vector a family creates has `capture slots`
+ * slots, and none when that is zero. A closure's `definition` is its
+ * `MalPocDefinition` row as its object holds it, entry zero; other families have
+ * none.
+ *
+ * Callees and closures are symbols, which the runner resolves against the image's
+ * families when it loads it, so a record stays valid wherever an edit moves the
+ * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 1;
+export const PORTABLE_IMAGE_VERSION = 2;
 
 const IMAGE_MAGIC = "MALIMAGE";
 const IMAGE_HEADER_SIZE = IMAGE_MAGIC.length + 8;
@@ -47,47 +59,28 @@ const LITERAL_KINDS: ReadonlyArray<LiteralProperty["kind"]> = [
 	"prototype",
 ];
 
-/**
- * Operations a runner cannot execute yet: a closure needs a runtime function whose
- * entry runs its plan, and the pack can only create functions from definitions that
- * were linked into the executable.
- */
-const CLOSURE_OPERATIONS: ReadonlySet<number> = new Set([
-	Op.Closure,
-	Op.Captures,
-	Op.CaptureRead,
-	Op.CaptureStore,
-	Op.This,
-]);
+const FAMILY_KINDS = { module: 0, function: 1, closure: 2 } as const;
 
-/**
- * Where a family that is or creates a closure reports it: the expression creating the
- * closure. A closure and its owner then name the same place, which the build reports
- * once, whichever of the two is emitted first.
- */
-function closureSite(module: AnalyzedModule, ir: FamilyIr): number | undefined {
-	if (ir.kind === "closure") {
-		const owner = module.outline.families.find(
-			(family) => family.name === ir.name,
-		)?.owner;
-		const creator = owner ? module.family(owner) : undefined;
-		return (creator && creationOf(creator, ir.name)) ?? ir.position[0] ?? 0;
-	}
-	const created = creationOf(ir);
-	if (created !== undefined) return created;
-	for (let index = 0; index < ir.length; index++)
-		if (CLOSURE_OPERATIONS.has(ir.op[index]!)) return ir.position[index];
-	return undefined;
-}
+/** A table of the record that `a` indexes: the plan's own entries, then each new one once. */
+class Table<Key> {
+	readonly entries: Array<Key>;
+	readonly #index = new Map<Key, number>();
 
-/** The position of the first `Closure` operation, or of the one creating `name`. */
-function creationOf(ir: FamilyIr, name?: string): number | undefined {
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.Closure) continue;
-		if (name === undefined || ir.closures[ir.a[index]!] === name)
-			return ir.position[index];
+	constructor(entries: ReadonlyArray<Key> = []) {
+		this.entries = [...entries];
+		for (const [index, key] of this.entries.entries())
+			if (!this.#index.has(key)) this.#index.set(key, index);
 	}
-	return undefined;
+
+	indexOf(key: Key): number {
+		let index = this.#index.get(key);
+		if (index === undefined) {
+			index = this.entries.length;
+			this.#index.set(key, index);
+			this.entries.push(key);
+		}
+		return index;
+	}
 }
 
 export interface PortableFamily {
@@ -96,7 +89,7 @@ export interface PortableFamily {
 	/** The family's record, which an image holds verbatim. */
 	readonly record: Uint8Array;
 	readonly defines: ReadonlyArray<string>;
-	/** Symbols of the families it calls, besides itself. */
+	/** Symbols of the families it calls or creates closures of, besides itself. */
 	readonly references: ReadonlyArray<string>;
 }
 
@@ -108,55 +101,58 @@ export function emitPortableFamily(
 	profile?: StageProfile,
 ): PortableFamily {
 	const { ir, symbol, callees } = planFamily(module, name, inputs, profile);
+	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
-	const closure = closureSite(module, ir);
-	if (closure !== undefined)
-		throw sourceDiagnostic(
-			module,
-			closure,
-			"closures are not supported in portable images yet",
-		);
 	const a = Int32Array.from(ir.a.subarray(0, ir.length));
-	const names = [...ir.names];
-	const nameIndex = new Map(names.map((text, index) => [text, index]));
-	const called: Array<string> = [];
-	const calleeIndex = new Map<number, number>();
+	const names = new Table(ir.names);
+	const called = new Table<string>();
+	const created = new Table<string>();
+	const slots = new Map(inputs.slots);
 	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		if (op === Op.ConstantRead)
-			throw new Error(`${ir.name}: constant read v${index} reached encoding unresolved`);
-		if (op === Op.Call) {
-			let compact = calleeIndex.get(a[index]!);
-			if (compact === undefined) {
-				compact = called.length;
-				calleeIndex.set(a[index]!, compact);
-				called.push(callees[a[index]!]!);
+		switch (ir.op[index]!) {
+			case Op.ConstantRead:
+				throw new Error(
+					`${ir.name}: constant read v${index} reached encoding unresolved`,
+				);
+			case Op.Call:
+				a[index] = called.indexOf(callees[a[index]!]!);
+				break;
+			case Op.Closure:
+				a[index] = created.indexOf(familySymbol(id, role, ir.closures[a[index]!]!));
+				break;
+			case Op.MathCall:
+				a[index] = names.indexOf(MATH_INTRINSICS[a[index]!]!.name);
+				break;
+			case Op.CaptureRead: {
+				const slot = slots.get(ir.bindings[a[index]!]!);
+				if (slot === undefined)
+					throw new Error(`${ir.name}: no capture slot for ${ir.bindings[a[index]!]}`);
+				a[index] = slot;
+				break;
 			}
-			a[index] = compact;
-		} else if (op === Op.MathCall) {
-			const member = MATH_INTRINSICS[a[index]!]!.name;
-			let entry = nameIndex.get(member);
-			if (entry === undefined) {
-				entry = names.length;
-				nameIndex.set(member, entry);
-				names.push(member);
-			}
-			a[index] = entry;
+			case Op.CaptureStore:
+				a[index] = inputs.layout.indexOf(ir.bindings[a[index]!]!);
+				break;
 		}
 	}
 
 	const out = new Writer();
 	out.u32(0);
-	out.u32(ir.kind === "module" ? 0 : 1);
+	out.u32(FAMILY_KINDS[ir.kind]);
 	out.u32(ir.params);
+	out.u32(inputs.layout.length);
 	out.u32(ir.length);
 	out.u32(ir.blocks);
 	out.u32(ir.operands.length);
 	out.u32(ir.constants.length);
-	out.u32(called.length);
-	out.u32(names.length);
+	out.u32(called.entries.length);
+	out.u32(created.entries.length);
+	out.u32(names.entries.length);
 	out.u32(ir.literals.length);
 	out.string(symbol);
+	const definition = ir.kind === "closure" ? definitionRow(ir) : new Uint8Array(0);
+	out.u32(definition.length);
+	out.bytes(definition);
 	out.bytes(ir.op.subarray(0, ir.length));
 	out.i32s(a);
 	out.i32s(ir.b.subarray(0, ir.length));
@@ -164,8 +160,9 @@ export function emitPortableFamily(
 	out.i32s(ir.blockStart.subarray(0, ir.blocks + 1));
 	out.i32s(ir.operands);
 	for (const value of ir.constants) out.f64(value);
-	for (const callee of called) out.string(callee);
-	for (const text of names) out.string(text);
+	for (const callee of called.entries) out.string(callee);
+	for (const closure of created.entries) out.string(closure);
+	for (const text of names.entries) out.string(text);
 	for (const literal of ir.literals) {
 		out.u32(literal.length);
 		for (const property of literal) {
@@ -181,7 +178,9 @@ export function emitPortableFamily(
 		symbol,
 		record,
 		defines: [symbol],
-		references: called.filter((callee) => callee !== symbol).sort(),
+		references: [...new Set([...called.entries, ...created.entries])]
+			.filter((reference) => reference !== symbol)
+			.sort(),
 	};
 }
 
