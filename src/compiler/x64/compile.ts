@@ -1,4 +1,4 @@
-import { definitionSymbol, SITE_SYMBOL } from "../abi.ts";
+import { definitionSymbol, ELF_DEFINITION_SECTION, SITE_SYMBOL } from "../abi.ts";
 import { CodegenLimit } from "../codegen.ts";
 import { definitionRow, planFamily, sourceDiagnostic } from "../compile.ts";
 import type { EmittedFamily, FamilyInputs, StageProfile } from "../compile.ts";
@@ -9,13 +9,6 @@ import { generateX64 } from "./codegen.ts";
 import type { X64Features } from "./codegen.ts";
 import { elfSymbol, writeElfObject } from "./elf.ts";
 import { verifyX64Object } from "./verify.ts";
-
-/**
- * The ELF section of closure definition rows. A C identifier, so GNU ld and lld
- * define `__start_mal_poc_defs` and `__stop_mal_poc_defs` around the rows the pack
- * walks, as Mach-O's `section$start$__DATA$__mal_poc_defs` does.
- */
-export const ELF_DEFINITION_SECTION = "mal_poc_defs";
 
 /**
  * Emits one family as an x86-64 System V ELF relocatable object from the same plan

@@ -147,6 +147,12 @@ export const ARRAY_WRITABLE_FLAG = 1 << 4;
 export const DEFINITION_SEGMENT = "__DATA";
 export const DEFINITION_SECTION = "__mal_poc_defs";
 /**
+ * The same section in an ELF object. Its name is a C identifier, so GNU ld and lld
+ * define `__start_mal_poc_defs` and `__stop_mal_poc_defs` around its rows, and it
+ * carries SHF_GNU_RETAIN, since only those symbols reach it under `--gc-sections`.
+ */
+export const ELF_DEFINITION_SECTION = "mal_poc_defs";
+/**
  * `sizeof(MalPocDefinition)`, the fixed part of a row: the entry pointer, then the
  * `int32_t` fields at `DefinitionField`. The function's `name` follows as Latin-1
  * bytes, or as UTF-16 units when any unit exceeds 0xFF, padded to

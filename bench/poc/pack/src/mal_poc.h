@@ -4,13 +4,15 @@
 #include <stdint.h>
 
 /*
- * The C ABI (AAPCS64) a prebuilt PoC runtime pack offers to application objects,
- * contract v8. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
- * MalEnv stays opaque. Of MalVm, an application reads only the words below and
- * otherwise passes on the pointer the pack hands it. Of heap cells it reads only
- * the object, array and inline cache fields below, to take a property access's
- * monomorphic cache hit without a call. src/compiler/abi.ts mirrors every constant
- * and layout here.
+ * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
+ * v8: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
+ * variadic, since Darwin arm64 passes variadic arguments on the stack where the
+ * other targets use registers. MalValue is the runtime's NaN-boxed word
+ * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
+ * only the words below and otherwise passes on the pointer the pack hands it. Of
+ * heap cells it reads only the object, array and inline cache fields below, to
+ * take a property access's monomorphic cache hit without a call.
+ * src/compiler/abi.ts mirrors every constant and layout here.
  *
  * Every helper may allocate, collect and run JavaScript unless it says otherwise. A
  * helper that throws leaves the exception pending and returns undefined; the caller

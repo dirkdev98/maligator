@@ -83,12 +83,22 @@ static_assert(sizeof(MalPocLiteral) == 8, "mal_poc.h literal header size");
 static_assert(sizeof(MalPocLiteralEntry) == 24, "mal_poc.h literal entry size");
 
 /*
- * The definition rows of every linked closure family. `ld` synthesizes the section
- * bounds, including an empty range when no object contributes a row. Each object's
- * row is aligned and sized to the row alignment, so the linker leaves no gaps.
+ * The definition rows of every linked closure family. The linker synthesizes the
+ * section bounds. Each object's row is aligned and sized to the row alignment, so
+ * the linker leaves no gaps.
  */
+#if defined(__APPLE__)
+/* ld64 defines these, also as an empty range when no object contributes a row. */
 extern byte mal_poc_definitions_start[] __asm("section$start$__DATA$__mal_poc_defs");
 extern byte mal_poc_definitions_end[] __asm("section$end$__DATA$__mal_poc_defs");
+#else
+/*
+ * GNU ld and lld define these only when some object has the section; weak, a
+ * program without closures sees two null bounds, an empty range.
+ */
+extern byte mal_poc_definitions_start[] __asm("__start_mal_poc_defs") __attribute__((weak));
+extern byte mal_poc_definitions_end[] __asm("__stop_mal_poc_defs") __attribute__((weak));
+#endif
 
 /* The row after `row`, past its name, or nullptr when the row overruns the section. */
 static MalPocDefinition *mal_poc_next_definition(MalPocDefinition *row) {
