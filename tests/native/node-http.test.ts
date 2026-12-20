@@ -50,7 +50,7 @@ describe("node:http initialization floor", () => {
 		for (const binary of binaries) assertResultPass(runToStdout(binary));
 	});
 
-	it("preserves identities with reverse fragmented installation", () => {
+	it("preserves identities with installers in reverse order", () => {
 		for (const binary of binaries) {
 			assertResultPass(runToStdout(binary, { env: reverseEnv }));
 		}

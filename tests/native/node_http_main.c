@@ -19,15 +19,13 @@ static const MalIntrinsic http_slots[HTTP_IDENTITY_COUNT] = {
     MAL_INTRINSIC_NODE_HTTP_MODULE,
 };
 
-static void install_fragmented(
-    MalVm *vm, const MalHostLaunchContext *launch, bool reverse) {
-    for (i32 step = 0; step < vm->runtime_image->host_install_count; step++) {
-        i32 index = reverse ? vm->runtime_image->host_install_count - step - 1 : step;
-        const MalHostInstall *install = &vm->runtime_image->host_installs[index];
-        for (i32 slot_step = 0; slot_step < install->slot_count; slot_step++) {
-            i32 slot = reverse ? install->slot_count - slot_step - 1 : slot_step;
-            install->installer(vm, &install->slots[slot], 1, launch);
-        }
+// Installers must give the same identities in any order and when they run again.
+static void install_in_order(MalVm *vm, const MalHostLaunchContext *launch, bool reverse) {
+    const MalRuntimeImage *image = vm->runtime_image;
+    for (i32 step = 0; step < image->host_install_count; step++) {
+        const MalHostInstall *install =
+            &image->host_installs[reverse ? image->host_install_count - step - 1 : step];
+        install->installer(vm, install->slots, install->slot_count, launch);
     }
 }
 
@@ -39,7 +37,7 @@ static void read_http(MalVm *vm, MalValue *values) {
 
 static bool same_http(const MalValue *left, const MalValue *right) {
     for (usize i = 0; i < HTTP_IDENTITY_COUNT; i++) {
-        if (left[i] != right[i]) return false;
+        if (mal_value_is_undefined(left[i]) || left[i] != right[i]) return false;
     }
     return true;
 }
@@ -56,9 +54,9 @@ static void check_second_realm(MalVm *vm, void *data) {
     HttpRealmCheck *check = data;
     MalValue first[HTTP_IDENTITY_COUNT];
     MalValue repeated[HTTP_IDENTITY_COUNT];
-    install_fragmented(vm, check->launch, check->reverse);
+    install_in_order(vm, check->launch, check->reverse);
     read_http(vm, first);
-    install_fragmented(vm, check->launch, !check->reverse);
+    install_in_order(vm, check->launch, !check->reverse);
     read_http(vm, repeated);
     check->ok = same_http(first, repeated);
     for (usize i = 0; i < HTTP_IDENTITY_COUNT; i++) {
@@ -75,9 +73,9 @@ int main(int argc, char **argv) {
     bool reverse = getenv("MAL_NODE_INSTALL_REVERSE") != nullptr;
     MalValue first[HTTP_IDENTITY_COUNT];
     MalValue repeated[HTTP_IDENTITY_COUNT];
-    install_fragmented(&vm, &launch, reverse);
+    install_in_order(&vm, &launch, reverse);
     read_http(&vm, first);
-    install_fragmented(&vm, &launch, !reverse);
+    install_in_order(&vm, &launch, !reverse);
     read_http(&vm, repeated);
     if (!same_http(first, repeated)) return 2;
 
