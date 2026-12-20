@@ -463,6 +463,113 @@ console.log(process.argv[2]);
 		]);
 	});
 
+	test("dynamic import waits until after the requesting job and returns a live namespace", () => {
+		agreeWithNode(
+			{
+				"main.js": `console.log("start");
+import("./counter.js").then(ns => { console.log(ns.count); ns.bump(); console.log(ns.count); });
+queueMicrotask(() => console.log("microtask"));
+console.log("end");`,
+				"counter.js":
+					'console.log("evaluate"); export let count = 0; export function bump() { count++; }',
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("static and dynamic imports share one module evaluation and namespace", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import * as first from "./value.js"; import("./value.js").then(next => console.log(first === next, next.default));',
+				"value.js": 'console.log("evaluated"); export default 42;',
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("dynamic import reuses the failure of a module that threw", () => {
+		agreeWithNode(
+			{
+				"main.js": `import("./fail.js").catch(first => {
+  import("./fail.js").catch(second => console.log(first === second, second.message));
+});`,
+				"fail.js": 'console.log("evaluated"); throw new Error("failed");',
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a missing dynamic import rejects its promise", () => {
+		agreeWithNode(
+			'import("./missing.js").catch(error => console.log(error.code));',
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a dynamic dependency can read the entry's evaluated bindings", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'export const base = 41; import("./reply.js").then(ns => console.log(ns.answer));',
+				"reply.js": 'import { base } from "./main.js"; export const answer = base + 1;',
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("creating a missing dynamic dependency updates watch, restart and clean builds", async () => {
+		const space = workspace(
+			'import("./optional.js").then(ns => console.log(ns.default), error => console.log(error.code));',
+		);
+		const output = path.join(space.root, "app");
+		const watched = path.join(space.root, "watched");
+		const watcher = new WatchProcess({
+			entry: space.entry,
+			store: path.join(space.root, "watch-store"),
+			output: watched,
+			pack,
+		});
+		async function check(after: number) {
+			expect(
+				await watcher.next(
+					(value) => value.type === "build" && value.ok === true,
+					after,
+					15_000,
+				),
+			).toBeDefined();
+			const expected = run(process.execPath, [space.entry]);
+			expect(expected.status).toBe(0);
+			const restarted = build(space, output, ["--pack", pack]);
+			const clean = build(
+				{ ...space, store: mkdtempSync(path.join(space.root, "clean-")) },
+				path.join(space.root, "clean"),
+				["--pack", pack],
+			);
+			expect([run(watched, []), run(restarted, []), run(clean, [])]).toEqual([
+				expected,
+				expected,
+				expected,
+			]);
+		}
+		try {
+			await check(0);
+			const after = watcher.messages.length;
+			writeFileSync(
+				path.join(path.dirname(space.entry), "optional.js"),
+				"export default 42;",
+			);
+			await check(after);
+		} finally {
+			await watcher.quit();
+		}
+	}, 120_000);
+
 	test("a conditional require runs its dependency on first use and caches it", () => {
 		const { space, allocated, spillOnly, image } = buildAll(
 			{
@@ -1119,6 +1226,7 @@ try { console.log([...explosive]) } catch (error) { console.log(error.name, erro
 			reference: run(runner, [image, "7"], watchdog),
 		}).toEqual({ allocated: terminated, spillOnly: terminated, reference: terminated });
 	});
+
 	describe("integer-indexed views", () => {
 		const indexed = `
 function read(view, key) { return view[key] }

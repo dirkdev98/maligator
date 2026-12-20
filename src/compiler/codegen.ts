@@ -2828,11 +2828,6 @@ function emit(
 			case Op.MathCall:
 				emitMathCall(index);
 				return;
-			case Op.ProcessArgv:
-				asm.movInt32(1, a);
-				callHelper(HELPERS.processArgv);
-				helperResult();
-				return;
 			case Op.ConsoleLog:
 				storeArguments(b, c);
 				asm.emit(movSp(1, SP));

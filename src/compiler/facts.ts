@@ -258,8 +258,10 @@ type ConstantLattice = typeof UNKNOWN | ConstantFact;
 export interface ProgramFacts {
 	readonly entry: string;
 	readonly outlines: ReadonlyMap<string, ModuleOutline>;
-	/** Module evaluation order: dependencies before importers, the entry last. */
+	/** Static dependencies precede importers, including subgraphs reached on demand. */
 	readonly evaluation: ReadonlyMap<string, number>;
+	readonly commonJS: boolean;
+	readonly dynamic: boolean;
 	readonly cyclic: ReadonlySet<string>;
 	readonly resolve: ImportResolver;
 	readonly constants: FactSolution<ConstantLattice>;
@@ -621,11 +623,18 @@ export function solveProgram(
 	resolve: ImportResolver,
 	previous?: ProgramFacts,
 ): ProgramFacts {
-	const evaluation = evaluationOrder(entry, outlines, resolve);
+	const evaluation = evaluationOrder(entry, outlines, resolve, true, true);
+	let commonJS = false;
+	let dynamic = false;
+	for (const module of outlines.values()) {
+		commonJS ||= module.commonJS === true;
+		dynamic ||= module.imports.some((record) => record.dynamic);
+	}
 	const edges = new Map(
 		[...evaluation.keys()].map((id) => [
 			id,
 			(outlines.get(id)?.imports ?? []).flatMap((record) => {
+				if (record.deferred || record.require !== undefined) return [];
 				const target = resolve(id, record.specifier);
 				return target === undefined ? [] : [target];
 			}),
@@ -699,6 +708,8 @@ export function solveProgram(
 		entry,
 		outlines,
 		evaluation,
+		commonJS,
+		dynamic,
 		cyclic,
 		resolve,
 		constants,
@@ -857,6 +868,7 @@ export function evaluationOrder(
 	outlines: ReadonlyMap<string, ModuleOutline>,
 	resolve: ImportResolver,
 	staticOnly = false,
+	includeLazyRoots = false,
 ): Map<string, number> {
 	const order = new Map<string, number>();
 	const visiting = new Set<string>();
@@ -864,13 +876,15 @@ export function evaluationOrder(
 		if (order.has(id) || visiting.has(id)) return;
 		visiting.add(id);
 		for (const record of outlines.get(id)?.imports ?? []) {
-			if (staticOnly && record.require) continue;
+			if (staticOnly && (record.deferred || record.require !== undefined)) continue;
 			const imported = resolve(id, record.specifier);
 			if (imported !== undefined) visit(imported);
 		}
 		order.set(id, order.size);
 	};
 	visit(entry);
+	if (includeLazyRoots && order.size !== outlines.size)
+		for (const id of [...outlines.keys()].sort()) visit(id);
 	return order;
 }
 
@@ -927,6 +941,12 @@ export interface FamilyInputs {
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
 	readonly namespaceReads?: ReadonlyArray<NamespaceRead>;
 	readonly namespaces?: ReadonlyArray<NamespaceDefinition>;
+	readonly dynamicImports?: ReadonlyArray<{
+		readonly specifier: string;
+		readonly module?: string;
+		readonly initializers: ReadonlyArray<string>;
+	}>;
+	readonly trackedEvaluation?: ReadonlyArray<string>;
 	readonly requires?: ReadonlyArray<
 		{ readonly specifier: string } & (
 			| { readonly kind: "commonjs"; readonly symbol: string }
@@ -990,28 +1010,57 @@ export function familyInputs(
 		const fact = program.constants.values.get(binding);
 		return fact?.kind === "unknown" ? undefined : fact;
 	});
-	if (summary.requires) return { ...inputs, ...commonJSInputs(program, outline) };
-	if (!summary.initializesImports) return inputs;
+	const factOf = (binding: string) => {
+		const fact = program.constants.values.get(binding);
+		return fact?.kind === "unknown" ? undefined : fact;
+	};
+	const hasFamily = (id: string, name: string) => {
+		const module = program.outlines.get(id);
+		const family = module?.families.find((entry) => entry.name === name);
+		return (
+			family !== undefined &&
+			!omitInitializer(module!, family, program.cyclic.has(id), factOf)
+		);
+	};
+	const dynamic = dynamicImportInputs(program, outline, summary, (id) =>
+		hasFamily(id, MODULE_BODY),
+	);
+	if (summary.requires)
+		return { ...inputs, ...dynamic, ...commonJSInputs(program, outline) };
+	if (!summary.initializesImports) return { ...inputs, ...dynamic };
 	return {
 		...inputs,
-		...namespaceInputs(program, (binding) => {
-			const fact = program.constants.values.get(binding);
-			return fact?.kind === "unknown" ? undefined : fact;
-		}),
+		...dynamic,
+		...namespaceInputs(program, factOf),
+		...evaluationInputs(program, hasFamily),
+	};
+}
+
+export function evaluationInputs(
+	program: ProgramFacts,
+	hasFamily: (id: string, name: string) => boolean,
+): Pick<FamilyInputs, "initializers" | "trackedEvaluation"> {
+	if (!program.commonJS && !program.dynamic)
+		return {
+			initializers: moduleInitializers(
+				program.evaluation.keys(),
+				program.entry,
+				hasFamily,
+			),
+		};
+	const eager = evaluationOrder(program.entry, program.outlines, program.resolve, true);
+	if (!program.dynamic)
+		return { initializers: moduleInitializers(eager.keys(), program.entry, hasFamily) };
+	return {
 		initializers: moduleInitializers(
 			program.evaluation.keys(),
 			program.entry,
-			(id, name) => {
-				const module = program.outlines.get(id);
-				const family = module?.families.find((entry) => entry.name === name);
-				return (
-					family !== undefined &&
-					!omitInitializer(module!, family, program.cyclic.has(id), (binding) => {
-						const fact = program.constants.values.get(binding);
-						return fact?.kind === "unknown" ? undefined : fact;
-					})
-				);
-			},
+			(id, name) => name === MODULE_INSTANTIATE && hasFamily(id, name),
+		),
+		trackedEvaluation: moduleInitializers(
+			eager.keys(),
+			program.entry,
+			(id, name) => name === MODULE_BODY && hasFamily(id, name),
 		),
 	};
 }
@@ -1022,8 +1071,8 @@ export function commonJSInputs(
 ): Pick<FamilyInputs, "requires"> {
 	const requires: Array<NonNullable<FamilyInputs["requires"]>[number]> = [];
 	for (const record of outline.imports) {
-		if (!record.require) continue;
-		const { specifier } = record;
+		const specifier = record.require;
+		if (specifier === undefined) continue;
 		const builtin = specifier === "process" ? "node:process" : specifier;
 		const slot = HOST_IMPORTS.findIndex(
 			(entry) => entry.specifier === builtin && entry.imported === "default",
@@ -1032,7 +1081,7 @@ export function commonJSInputs(
 			requires.push({ specifier, kind: "host", slot });
 			continue;
 		}
-		const id = program.resolve(outline.id, specifier);
+		const id = program.resolve(outline.id, record.specifier);
 		const target = id === undefined ? undefined : program.outlines.get(id);
 		if (target?.commonJS)
 			requires.push({
@@ -1042,6 +1091,29 @@ export function commonJSInputs(
 			});
 	}
 	return { requires };
+}
+
+export function dynamicImportInputs(
+	program: ProgramFacts,
+	node: ModuleOutline,
+	summary: FamilySummary,
+	hasBody: (id: string) => boolean,
+): Pick<FamilyInputs, "dynamicImports"> {
+	if (!program.dynamic) return {};
+	const dynamicImports = summary.reads.flatMap<
+		NonNullable<FamilyInputs["dynamicImports"]>[number]
+	>(({ specifier, dynamic }) => {
+		if (!dynamic || specifier === null) return [];
+		const id = program.resolve(node.id, specifier);
+		if (id === undefined) return [{ specifier, initializers: [] }];
+		const initializers = [
+			...evaluationOrder(id, program.outlines, program.resolve, true).keys(),
+		]
+			.filter((target) => target !== program.entry && hasBody(target))
+			.map((target) => familySymbol(target, "dependency", MODULE_BODY));
+		return [{ specifier, module: id, initializers }];
+	});
+	return dynamicImports.length > 0 ? { dynamicImports } : {};
 }
 
 /** Each requested namespace gets one object for its module's unambiguous exports. */
@@ -1167,7 +1239,8 @@ export function resolvedInputs(
 	const constants: Array<ConstantInput> = [];
 	const moduleReads: Array<ModuleReadInput> = [];
 	const namespaceReads: Array<NamespaceRead> = [];
-	for (const { specifier, name, namespace } of summary.reads) {
+	for (const { specifier, name, namespace, dynamic } of summary.reads) {
+		if (dynamic) continue;
 		if (namespace && specifier !== null) {
 			const module = scope.resolve(outline.id, specifier);
 			if (module === undefined)

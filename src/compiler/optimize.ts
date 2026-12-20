@@ -233,7 +233,6 @@ function rewrite(
 			case Op.ConsoleLog:
 			case Op.CaptureStore:
 			case Op.Destructure:
-			case Op.ProcessArgv:
 			case Op.ModuleRead:
 			case Op.ModuleInitialize:
 			case Op.ModuleAssign:
@@ -497,7 +496,6 @@ function primitiveValues(
 			op === Op.ToNumber ||
 			op === Op.String ||
 			op === Op.ToString ||
-			op === Op.ProcessArgv ||
 			op === Op.ConsoleLog ||
 			(op === Op.ConstantRead && ir.constantRefs[ir.a[index]!]!.specifier === null)
 				? 1

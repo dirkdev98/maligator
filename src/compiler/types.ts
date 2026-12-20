@@ -73,6 +73,8 @@ const RUNTIME_TYPES: Readonly<Record<RuntimeName, number>> = {
 	requireCommonJS: ANY,
 	requireFunction: Type.object,
 	snapshotCommonJSExport: ANY,
+	evaluateModule: Type.undefined,
+	importModule: Type.object,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */
@@ -678,8 +680,6 @@ function typeOf(
 			return Type.undefined;
 		case Op.Null:
 			return Type.null;
-		case Op.ProcessArgv:
-			return Type.string | Type.undefined;
 		case Op.Array:
 		case Op.Object:
 		case Op.Closure:

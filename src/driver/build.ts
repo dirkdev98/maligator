@@ -29,7 +29,8 @@ import {
 	bindingModule,
 	commonJSInputs,
 	constantReads,
-	evaluationOrder,
+	dynamicImportInputs,
+	evaluationInputs,
 	familyDiagnostics,
 	moduleInitializers,
 	namespaceInputs,
@@ -1448,12 +1449,13 @@ class BuildRun {
 			};
 			const previous = node.prior?.imports[index];
 			const module = discovering
-				? this.#locate(node, at, record.require)
+				? this.#locate(node, at, record.require, record.deferred)
 				: previous?.specifier === record.specifier
 					? previous.module
 					: undefined;
 			// An invalid specifier fails the build, so its edge leads nowhere.
-			if (record.require && module === undefined) continue;
+			if ((record.require !== undefined || record.deferred) && module === undefined)
+				continue;
 			imports.push({ specifier: record.specifier, module: module ?? "" });
 			if (discovering && module !== undefined) this.#visit(module, "dependency", at);
 		}
@@ -1471,16 +1473,13 @@ class BuildRun {
 	#locate(
 		node: Node,
 		at: { id: string; line: number; column: number; specifier: string },
-		require?: true,
+		require?: string,
+		optional?: true,
 	): string | undefined {
-		if (require) {
-			if (at.specifier === "node:process" || at.specifier === "process") return undefined;
+		if (require !== undefined) {
+			if (require === "node:process" || require === "process") return undefined;
 			try {
-				const file = this.#requiredPackages.resolve(
-					node.path,
-					at.specifier,
-					this.#observer,
-				);
+				const file = this.#requiredPackages.resolve(node.path, require, this.#observer);
 				return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
 			} catch (error) {
 				if (!(error instanceof PackageResolutionError)) throw error;
@@ -1496,20 +1495,28 @@ class BuildRun {
 				if (!(error instanceof PackageResolutionError)) throw error;
 				message += `: ${error.message}`;
 			}
-			this.#diagnostics.push({ file: at.id, line: at.line, column: at.column, message });
+			if (!optional)
+				this.#diagnostics.push({
+					file: at.id,
+					line: at.line,
+					column: at.column,
+					message,
+				});
 			return undefined;
 		}
 		const candidate = importCandidate(node.path, at.specifier);
 		if (candidate === undefined) {
-			this.#diagnostics.push({
-				file: at.id,
-				line: at.line,
-				column: at.column,
-				message: `invalid module specifier ${JSON.stringify(at.specifier)}: it names no file path`,
-			});
+			if (!optional)
+				this.#diagnostics.push({
+					file: at.id,
+					line: at.line,
+					column: at.column,
+					message: `invalid module specifier ${JSON.stringify(at.specifier)}: it names no file path`,
+				});
 			return undefined;
 		}
 		const named = this.#observer.resolve(candidate);
+		if (optional && named.kind !== "file") return undefined;
 		return moduleId(this.#rootDirectory, named.real ?? candidate);
 	}
 
@@ -1880,8 +1887,8 @@ class BuildRun {
 			if (hasComplexExports(this.#exportsOf(module) ?? [])) return true;
 		const scope = this.#exportScope();
 		return outline.families.some((summary) =>
-			summary.reads.some(({ specifier, name, namespace }) => {
-				if (namespace) return true;
+			summary.reads.some(({ specifier, name, namespace, dynamic }) => {
+				if (namespace || dynamic) return true;
 				if (specifier === null) return true;
 				const id = this.#importTarget(node.id, specifier);
 				const found = id === undefined ? undefined : resolveExport(scope, id, name);
@@ -1916,27 +1923,35 @@ class BuildRun {
 			summary,
 			(binding) => this.#constants?.get(binding)?.fact,
 		);
-		if (summary.requires)
-			return { ...inputs, ...commonJSInputs(this.#program!, node.outline!) };
-		if (!summary.initializesImports) return inputs;
-		const order =
-			this.#program &&
-			[...this.#program.outlines.values()].some((module) => module.commonJS)
-				? evaluationOrder(node.id, this.#program.outlines, this.#resolver, true).keys()
-				: (this.#program?.evaluation.keys() ??
-					this.#base!.modules.map((module) => module.id));
-		const initializers = moduleInitializers(order, node.id, (id, name) => {
+		const hasFamily = (id: string, name: string) => {
 			const current = this.#nodes.get(id)?.outline;
 			if (current) return this.#hasFamily(current, name);
 			const prior = this.#baseModule(id)!;
 			return prior.symbols.includes(familySymbol(id, prior.role, name));
-		});
+		};
+		const dynamic = this.#program
+			? dynamicImportInputs(this.#program, node.outline!, summary, (id) =>
+					hasFamily(id, MODULE_BODY),
+				)
+			: {};
+		if (summary.requires)
+			return { ...inputs, ...dynamic, ...commonJSInputs(this.#program!, node.outline!) };
+		if (!summary.initializesImports) return { ...inputs, ...dynamic };
 		return {
 			...inputs,
+			...dynamic,
 			...(this.#program
 				? namespaceInputs(this.#program, (binding) => this.#constants?.get(binding)?.fact)
 				: {}),
-			initializers,
+			...(this.#program
+				? evaluationInputs(this.#program, hasFamily)
+				: {
+						initializers: moduleInitializers(
+							this.#base!.modules.map((module) => module.id),
+							node.id,
+							hasFamily,
+						),
+					}),
 		};
 	}
 
@@ -3460,8 +3475,8 @@ function familyReads(
 	const reads = new Set<string>();
 	for (const family of outline.families) {
 		if (!emitted(family)) continue;
-		for (const { specifier, name, namespace } of family.reads) {
-			if (namespace) continue;
+		for (const { specifier, name, namespace, dynamic } of family.reads) {
+			if (namespace || dynamic) continue;
 			if (specifier === null) {
 				reads.add(bindingKey(outline.id, name));
 				continue;

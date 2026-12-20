@@ -310,8 +310,6 @@ static const char *prepare_operation(
         return a >= 0 && family->kind != FAMILY_MODULE ? nullptr : "a rest parameter is out of range";
     case MAL_OP_FUNCTION_VALUE:
         return in_range(a, callee_count) ? nullptr : "a function value is out of range";
-    case MAL_OP_PROCESS_ARGV:
-        return nullptr;
     case MAL_OP_DESTRUCTURE:
         if (!in_range(a, length) || c < 0) return "a destructuring is out of range";
         data->element = family->elements;
@@ -704,10 +702,8 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
             } else if (family->op[op] == MAL_OP_FUNCTION_VALUE) {
                 const Text *symbol = &callees[index][family->a[op]];
                 const Family *function = find_family(image, symbol->bytes, symbol->length);
-                if (function == nullptr || function->kind == FAMILY_CLOSURE ||
-                    (function->kind == FAMILY_MODULE &&
-                    (function->definition->row.flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) == 0))
-                    return "a function value names neither a function nor a module with bindings";
+                if (function == nullptr || function->kind == FAMILY_CLOSURE)
+                    return "a function value names no standalone function of the image";
                 family->data[op].definition = &function->definition->row;
             } else if (family->op[op] == MAL_OP_CLOSURE) {
                 const Text *symbol = &closures[index][family->a[op]];
@@ -907,9 +903,6 @@ static __attribute__((noinline)) MalValue execute(
                 break;
             case MAL_OP_TO_NUMBER:
                 result = b == 1 ? mal_poc_number(vm, values[a]) : mal_poc_to_number(vm, values[a]);
-                break;
-            case MAL_OP_PROCESS_ARGV:
-                result = mal_poc_process_argv(vm, a);
                 break;
             case MAL_OP_CALL:
                 gather(list, values, family->operands, b, c);

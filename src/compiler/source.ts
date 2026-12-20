@@ -93,7 +93,9 @@ export interface ImportRecord {
 	readonly column: number;
 	readonly names: ReadonlyArray<string>;
 	readonly namespace?: true;
-	readonly require?: true;
+	readonly require?: string;
+	readonly dynamic?: true;
+	readonly deferred?: true;
 }
 
 /** A module-level `const` with a constant initializer: a fact other families read. */
@@ -150,6 +152,7 @@ export interface FamilySummary {
 		readonly specifier: string | null;
 		readonly name: string;
 		readonly namespace?: true;
+		readonly dynamic?: true;
 	}>;
 	/** Closure families this family creates. */
 	readonly closures: ReadonlyArray<string>;
@@ -360,8 +363,8 @@ interface Binding {
 }
 
 /**
- * Globals whose uses lowering turns into dedicated operations, `Number(x)` and
- * `console.log(...)`, which hold only while the program never
+ * Globals whose uses lowering turns into dedicated operations, `Number(x)`
+ * and `console.log(...)`, which hold only while the program never
  * replaces them, so it may not assign them.
  */
 const LOWERED_GLOBALS = new Set(["Number", "console"]);
@@ -467,12 +470,13 @@ export function analyzeModule(
 	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
 	for (const source of commonJS?.requires ?? []) {
+		const request = String(source.value);
 		imports.push({
-			specifier: String(source.value),
+			specifier: `\0require:${request}`,
 			line: source.loc?.start.line ?? 0,
 			column: (source.loc?.start.column ?? 0) + 1,
 			names: [],
-			require: true,
+			require: request,
 		});
 	}
 	const functions: Array<{ node: ESTree.FunctionDeclaration; exported: boolean }> = [];
@@ -552,6 +556,19 @@ export function analyzeModule(
 					scope.set(name, { kind: "module-lexical" });
 		}
 	}
+	// Static imports do not need the syntax walk that discovers dynamic edges.
+	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*\(/u.test(text))
+		walkSyntax(statements, (node) => {
+			if (
+				node.type !== "ImportExpression" ||
+				node.options ||
+				node.phase ||
+				node.source.type !== "Literal" ||
+				typeof node.source.value !== "string"
+			)
+				return;
+			recordImport(node, node.source.value, [], true, true);
+		});
 	// Whether an initializer is constant depends on the other constants, so decide to
 	// a fixed point: a `const` is a module constant once every name it reads is one.
 	const candidates: Array<ConstantDeclarator> = [];
@@ -1164,11 +1181,13 @@ export function analyzeModule(
 	function recordImport(
 		statement:
 			| ESTree.ImportDeclaration
+			| ESTree.ImportExpression
 			| ESTree.ExportNamedDeclaration
 			| ESTree.ExportAllDeclaration,
 		specifier: string,
 		names: ReadonlyArray<string>,
 		namespace?: true,
+		dynamic?: true,
 	): void {
 		const relative = specifier.startsWith("./") || specifier.startsWith("../");
 		if (
@@ -1182,7 +1201,7 @@ export function analyzeModule(
 			);
 			return;
 		}
-		if ((statement.attributes?.length ?? 0) > 0) {
+		if ("attributes" in statement && (statement.attributes?.length ?? 0) > 0) {
 			reject(statement, "unsupported import attributes");
 			return;
 		}
@@ -1194,12 +1213,14 @@ export function analyzeModule(
 				column: (statement.loc?.start.column ?? 0) + 1,
 				names,
 				...(namespace ? { namespace } : {}),
+				...(dynamic ? { dynamic, deferred: true } : {}),
 			});
 		} else {
 			const record = imports[existing]!;
 			imports[existing] = {
 				...record,
 				...(namespace ? { namespace } : {}),
+				...(dynamic ? { dynamic } : {}),
 				names: [...record.names, ...names],
 			};
 		}
@@ -1383,9 +1404,7 @@ export function analyzeModule(
 		const seen = new Set<string>();
 		if (
 			ir.name === COMMONJS_WRAPPER &&
-			imports.some(
-				({ specifier }) => specifier === "process" || specifier === "node:process",
-			)
+			imports.some(({ require }) => require === "process" || require === "node:process")
 		)
 			useGlobal(hostImportKey("node:process", "default"), false);
 		const first = (key: string) => {
@@ -1402,12 +1421,22 @@ export function analyzeModule(
 					consumes.push({ specifier: callee.specifier, imported: callee.imported });
 			} else if (op === Op.CallValue && ir.op[a] === Op.ConstantRead) {
 				const ref = ir.constantRefs[ir.a[a]!]!;
-				if (ref.specifier !== null && !ref.namespace && first(`call-read ${ir.a[a]}`))
+				if (
+					ref.specifier !== null &&
+					!ref.namespace &&
+					!ref.dynamic &&
+					first(`call-read ${ir.a[a]}`)
+				)
 					consumes.push({ specifier: ref.specifier, imported: ref.name });
 			} else if (op === Op.ConstantRead && first(`read ${a}`)) {
-				const { specifier, name, namespace } = ir.constantRefs[a]!;
-				if (first(JSON.stringify([specifier, name, namespace])))
-					reads.push({ specifier, name, ...(namespace ? { namespace } : {}) });
+				const { specifier, name, namespace, dynamic } = ir.constantRefs[a]!;
+				if (first(JSON.stringify([specifier, name, namespace, dynamic])))
+					reads.push({
+						specifier,
+						name,
+						...(namespace ? { namespace } : {}),
+						...(dynamic ? { dynamic } : {}),
+					});
 			} else if (op === Op.Closure && first(`closure ${a}`)) {
 				closures.push(ir.closures[a]!);
 			} else if (op === Op.Global) {
@@ -3422,6 +3451,22 @@ class FamilyLowering {
 				return this.#update(node);
 			case "CallExpression":
 				return this.#call(node);
+			case "ImportExpression":
+				if (
+					node.options ||
+					node.phase ||
+					node.source.type !== "Literal" ||
+					typeof node.source.value !== "string"
+				)
+					return this.#reject(
+						node,
+						"dynamic import requires a constant specifier without attributes",
+					);
+				return builder.emit(
+					Op.ConstantRead,
+					position,
+					builder.constantRef({ specifier: node.source.value, name: "", dynamic: true }),
+				);
 			case "NewExpression":
 				return this.#new(node);
 			case "ChainExpression":

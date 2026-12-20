@@ -158,6 +158,8 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		!inputs.moduleReads?.length &&
 		!inputs.namespaceReads?.length &&
 		!inputs.namespaces?.length &&
+		!inputs.dynamicImports?.length &&
+		!inputs.trackedEvaluation?.length &&
 		inputs.requires === undefined &&
 		!inputs.initializers?.length
 	)
@@ -190,7 +192,50 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 						entry.name === ref.name &&
 						entry.namespace === ref.namespace,
 				);
-				if (namespace !== undefined) {
+				if (ref.dynamic) {
+					const imported = inputs.dynamicImports!.find(
+						(entry) => entry.specifier === ref.specifier,
+					)!;
+					const specifier = operation(
+						Op.String,
+						position,
+						graph.names.push(imported.specifier) - 1,
+					);
+					body.push(specifier);
+					let module = operation(Op.Undefined, position, 0);
+					body.push(module);
+					if (imported.module !== undefined) {
+						const key = operation(
+							Op.String,
+							position,
+							graph.names.push(imported.module) - 1,
+						);
+						module = operation(
+							Op.Runtime,
+							position,
+							runtime("moduleNamespace"),
+							graph.operands.push(key) - 1,
+							1,
+						);
+						body.push(key, module);
+					}
+					const functions = imported.initializers.map((symbol) =>
+						operation(
+							Op.FunctionValue,
+							position,
+							graph.callees.push({ kind: "symbol", symbol }) - 1,
+						),
+					);
+					body.push(...functions);
+					const start = graph.operands.length;
+					for (const initializer of functions) graph.operands.push(initializer);
+					const array = operation(Op.Array, position, 0, start, functions.length);
+					body.push(array);
+					graph.op[index] = Op.Runtime;
+					graph.a[index] = runtime("importModule");
+					graph.b[index] = graph.operands.push(specifier, module, array) - 3;
+					graph.c[index] = 3;
+				} else if (namespace !== undefined) {
 					const key = operation(
 						Op.String,
 						position,
@@ -277,7 +322,11 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		}
 		graph.blocks[block] = body;
 	}
-	if (inputs.initializers?.length || inputs.namespaces?.length) {
+	if (
+		inputs.initializers?.length ||
+		inputs.namespaces?.length ||
+		inputs.trackedEvaluation?.length
+	) {
 		const prefix: Array<number> = [];
 		const append = (op: number, a = 0, b = 0, c = 0) => {
 			const index = operation(op, ir.entry, a, b, c);
@@ -287,7 +336,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		const string = (value: string) => append(Op.String, graph.names.push(value) - 1);
 		const number = (value: number) => append(Op.Number, graph.constants.push(value) - 1);
 		const runtimeCall = (
-			name: "moduleNamespace" | "populateNamespace",
+			name: "moduleNamespace" | "populateNamespace" | "evaluateModule",
 			operands: Array<number>,
 		) =>
 			append(
@@ -331,6 +380,8 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 				operation(Op.Call, ir.entry, graph.callees.push({ kind: "symbol", symbol }) - 1),
 			),
 		);
+		for (const symbol of inputs.trackedEvaluation ?? [])
+			runtimeCall("evaluateModule", [fn(symbol)]);
 		graph.blocks[0] = [...prefix, ...graph.blocks[0]!];
 	}
 	return optimize(compact(graph));

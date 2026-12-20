@@ -1094,11 +1094,6 @@ export function generateX64(
 			case Op.MathCall:
 				emitMathCall(value);
 				return;
-			case Op.ProcessArgv:
-				asm.movImm(RSI, BigInt(a));
-				callHelper("processArgv");
-				helperResult(value);
-				return;
 			case Op.ConsoleLog:
 				storeArguments(b, c);
 				asm.lea(RSI, at(vectorBase));

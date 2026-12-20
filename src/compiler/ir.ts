@@ -54,8 +54,6 @@ export const Op = {
 	BitNot: 29,
 	/** a: operand. `typeof`, which never runs user code. */
 	TypeOf: 30,
-	/** a: process.argv index. */
-	ProcessArgv: 31,
 	/** a: callee index, b: first entry in `operands`, c: argument count. */
 	Call: 32,
 	/** a: callee value, b: first entry in `operands`, c: argument count. */
@@ -305,6 +303,8 @@ export const RUNTIME = [
 	{ name: "requireCommonJS", operands: 1 },
 	{ name: "requireFunction", operands: 1 },
 	{ name: "snapshotCommonJSExport", operands: 2 },
+	{ name: "evaluateModule", operands: 1 },
+	{ name: "importModule", operands: 3 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
@@ -334,6 +334,7 @@ export interface ConstantRef {
 	readonly specifier: string | null;
 	readonly name: string;
 	readonly namespace?: true;
+	readonly dynamic?: true;
 	/** Imported binding's local name in a TDZ error. */
 	readonly local?: string;
 }
@@ -1108,7 +1109,7 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 	words.push(ir.constantRefs.length);
 	for (const ref of ir.constantRefs) {
 		string(ref.specifier ?? "");
-		words.push(ref.namespace ? 2 : ref.specifier === null ? 0 : 1);
+		words.push(ref.dynamic ? 3 : ref.namespace ? 2 : ref.specifier === null ? 0 : 1);
 		string(ref.name);
 		string(ref.local ?? "");
 	}
@@ -1160,7 +1161,6 @@ export function formatIr(ir: FamilyIr): string {
 					parts.push(ir.a[index] === 1 ? "true" : "false");
 					break;
 				case Op.Param:
-				case Op.ProcessArgv:
 				case Op.Rest:
 					parts.push(String(ir.a[index]));
 					break;
