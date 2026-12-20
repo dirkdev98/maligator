@@ -783,9 +783,7 @@ export function refreshConstants(
 }
 
 /**
- * What a family's calls and reads may not do given the program's exports: call a
- * constant, or, in a function, read a constant the entry body initializes after its
- * first effect.
+ * Finds reads a function could make before the entry body initializes the constant.
  */
 export function familyDiagnostics(
 	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
@@ -800,23 +798,6 @@ export function familyDiagnostics(
 		return { file: module.id, line: found?.line ?? 1, column: found?.column ?? 1 };
 	};
 	const found: Array<Diagnostic> = [];
-	for (const consumed of family.consumes) {
-		const resolved = readTarget(scope, module, consumed.specifier, consumed.imported);
-		const target = scope.resolve(module.id, consumed.specifier);
-		const exported =
-			target === undefined ? undefined : resolveExport(scope, target, consumed.imported);
-		if (
-			resolved.kind === "constant" &&
-			exported &&
-			exported !== "ambiguous" &&
-			exported.interface.kind === "constant"
-		) {
-			found.push({
-				...at(consumed.specifier),
-				message: `unsupported call of constant \`${consumed.imported}\` from ${JSON.stringify(consumed.specifier)}`,
-			});
-		}
-	}
 	for (const read of family.reads) {
 		const resolved = readTarget(scope, module, read.specifier, read.name);
 		if (

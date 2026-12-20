@@ -140,6 +140,69 @@ function runProducts({ allocated, spillOnly, image }: ReturnType<typeof buildAll
 	};
 }
 
+describe.skipIf(!canLink)("runtime errors in compiled code", () => {
+	test("calling a noncallable constant evaluates arguments before throwing", () => {
+		agreeWithNode(
+			`
+const f = 1;
+function attempt() { f(console.log("argument")); }
+try {
+  if (process.argv[2]) attempt();
+} catch (error) { console.log(error.name); }
+console.log("done");
+`,
+			undefined,
+			[[], ["call"]],
+		);
+	});
+
+	test("assigning to a const evaluates the RHS before throwing", () => {
+		agreeWithNode(
+			`
+const value = 3;
+let seen = 0;
+function attempt() { value = ++seen; }
+try {
+  if (process.argv[2]) attempt();
+} catch (error) { console.log(error.name); }
+console.log(value, seen);
+`,
+			undefined,
+			[[], ["assign"]],
+		);
+	});
+
+	test("a locked global rejects writes after evaluating the RHS", () => {
+		const { space, allocated, spillOnly, image } = buildAll(`
+function attempt() { Number = (console.log("right"), () => 99); }
+try {
+  if (process.argv[2]) attempt();
+} catch (error) {
+  console.log(error.name);
+  if (process.argv[3]) console.log(error.message);
+}
+console.log(Number("7"));
+`);
+		const runner = runnerForImage(runners, readFileSync(image));
+		const lock =
+			'data:text/javascript,Object.defineProperty(globalThis,"Number",{writable:false})';
+		for (const args of [[], ["assign"]]) {
+			const node = run(process.execPath, ["--import", lock, space.entry, ...args]);
+			expect(run(allocated, args)).toEqual(node);
+			expect(run(spillOnly, args)).toEqual(node);
+			expect(run(runner, [image, ...args])).toEqual(node);
+		}
+		for (const [command, args] of [
+			[allocated, []],
+			[spillOnly, []],
+			[runner, [image]],
+		] as const)
+			expect(run(command, [...args, "assign", "message"]).stdout).toContain(
+				"Cannot assign locked primordial binding 'Number'",
+			);
+	});
+});
+
 describe.skipIf(!canLink)("mutable primordials", () => {
 	let mutablePack: string;
 	let mutableRunners: ReturnType<typeof prepareRunner>;

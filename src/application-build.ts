@@ -120,6 +120,7 @@ export async function buildApplication(
 			entry,
 			conditions: config.modules.conditions,
 			primordials: config.engine.primordials,
+			engine: config.engine,
 			output,
 			pack,
 			target,
@@ -169,13 +170,6 @@ function rejectUnsupportedOptions(command: BuildCommand | RunCommand): void {
 	if (internal.coreReport !== undefined) throw rejected("--core-report");
 }
 
-/**
- * Settings that differ from what every program linked against a runtime pack gets:
- * RegExp allowed, and no eval, realms, Intl, Temporal or C
- * libraries. A program that uses a feature outside that set fails with the compiler's
- * diagnostic instead, so only a setting that asks for another configuration is
- * rejected here, whether or not the program uses it.
- */
 export function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): void {
 	const rejected = (setting: string) =>
 		new CompilerUnavailableError(`${setting} in the build configuration`);
@@ -184,9 +178,6 @@ export function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): voi
 	if (engine.eval !== false)
 		throw rejected(`engine.eval: ${JSON.stringify(engine.eval)}`);
 	if (engine.realms) throw rejected("engine.realms: true");
-	if (!engine.regexp) throw rejected("engine.regexp: false");
-	if (engine.temporal) throw rejected("engine.temporal: true");
-	if (engine.intl.enabled) throw rejected("engine.intl.enabled: true");
 	if (Object.keys(config.ffi).length > 0) throw rejected("ffi");
 }
 

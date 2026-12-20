@@ -234,7 +234,12 @@ type ModuleBinding =
 	 * arrow expression. `early` is false for such a `const` that the entry body may
 	 * call a function before initializing.
 	 */
-	| { readonly kind: "function"; readonly family: string; readonly early: boolean }
+	| {
+			readonly kind: "function";
+			readonly family: string;
+			readonly early: boolean;
+			readonly immutable: boolean;
+	  }
 	| { readonly kind: "constant"; readonly early: boolean }
 	| { readonly kind: "module-lexical" }
 	/** A binding that can be observed through more than one module or family. */
@@ -402,7 +407,6 @@ interface Binding {
  * Locked lowering skips the binding read for `Number(x)` and delays the
  * property reads for `console.log(...)` until after its arguments.
  */
-const LOWERED_GLOBALS = new Set(["Number", "console"]);
 
 /**
  * Global value properties that are neither writable nor configurable, so reading
@@ -636,6 +640,7 @@ export function analyzeModule(
 				kind: "function",
 				family: declaration.id.name,
 				early: true,
+				immutable: false,
 			});
 		} else if (declaration?.type === "ClassDeclaration" && declaration.id) {
 			scope.set(declaration.id.name, { kind: "module-lexical" });
@@ -721,6 +726,7 @@ export function analyzeModule(
 				kind: "function",
 				family: declarator.id.name,
 				early: (declarator.start ?? 0) < firstEffect,
+				immutable: true,
 			});
 		}
 	}
@@ -4140,6 +4146,11 @@ class FamilyLowering {
 			this.#runtime("uninitialized", position, [this.#bindingName(binding, position)]);
 			return;
 		}
+		if (binding.kind === "const") {
+			if (binding.cell) this.#readBinding(binding, position);
+			this.#runtime("assignConstant", position, []);
+			return;
+		}
 		if (binding.cell) {
 			const cell = this.#rawBinding(binding, position);
 			if (binding.name === "this")
@@ -5102,51 +5113,16 @@ class FamilyLowering {
 		const op = node.operator === "=" ? undefined : COMPOUND[node.operator];
 		if (node.operator !== "=" && op === undefined)
 			return this.#reject(node, `unsupported assignment operator \`${node.operator}\``);
-		if (this.#isGlobal(node.left.name)) {
-			if (!this.#globalAssignable(node.left))
-				return this.builder.emit(Op.Undefined, position);
-			// The reference is resolved once, at the store: the right side runs before the
-			// global object is asked whether it has the name.
-			const value =
-				op === undefined
-					? this.#expression(node.right, node.left.name)
-					: this.builder.emit(
-							op,
-							position,
-							this.#global(node.left, GlobalRead.strict),
-							this.#expression(node.right),
-						);
-			this.#assignGlobal(node.left, value, position);
-			return value;
-		}
-		const shared = this.#shared(node.left);
-		if (shared) {
-			if (!shared.mutable)
-				return this.#reject(
-					node.left,
-					`unsupported assignment to constant \`${node.left.name}\``,
-				);
-			const value =
-				op === undefined
-					? this.#expression(node.right, node.left.name)
-					: this.builder.emit(
-							op,
-							position,
-							this.#identifier(node.left),
-							this.#expression(node.right),
-						);
-			this.#assignShared(node.left, shared, value, position);
-			return value;
-		}
-		const binding = this.#assignable(node.left);
-		if (!binding) return this.builder.emit(Op.Undefined, position);
-		let value: number;
-		if (op === undefined) value = this.#expression(node.right, node.left.name);
-		else {
-			const current = this.#readBinding(binding, position);
-			value = this.builder.emit(op, position, current, this.#expression(node.right));
-		}
-		this.#assign(binding, value, position);
+		const value =
+			op === undefined
+				? this.#expression(node.right, node.left.name)
+				: this.builder.emit(
+						op,
+						position,
+						this.#identifier(node.left),
+						this.#expression(node.right),
+					);
+		this.#assignIdentifier(node.left, value, position);
 		return value;
 	}
 
@@ -5156,33 +5132,37 @@ class FamilyLowering {
 		operator: LogicalOperator,
 		position: number,
 	): number {
-		const { name } = target;
-		const binding = this.#lookup(name) ?? this.#outerBinding(name);
-		const shared = this.#shared(target);
-		const global = this.#isGlobal(name);
 		const current = this.#identifier(target);
 		return this.#logical(operator, current, position, () => {
-			const value = this.#expression(right, name);
-			if (binding && (binding.kind !== "const" || binding.functionName))
-				this.#assign(binding, value, position);
-			else if (shared?.mutable) this.#assignShared(target, shared, value, position);
-			else if (!global) this.#runtime("assignConstant", position, []);
-			else if (this.#globalAssignable(target)) {
-				if (this.#strict) this.#assignGlobal(target, value, position);
-				else this.#assignSloppyGlobal(target, value, position);
-			}
+			const value = this.#expression(right, target.name);
+			this.#assignIdentifier(target, value, position);
 			return value;
 		});
 	}
 
-	/** Whether a free identifier may be assigned; rejects it otherwise. */
-	#globalAssignable(node: ESTree.Identifier): boolean {
-		if (this.#context.mutablePrimordials || !LOWERED_GLOBALS.has(node.name)) return true;
-		this.#reject(
-			node,
-			`unsupported assignment to global \`${node.name}\`, whose uses compile to dedicated operations`,
-		);
-		return false;
+	#assignIdentifier(node: ESTree.Identifier, value: number, position: number): void {
+		const binding = this.#lookup(node.name) ?? this.#outerBinding(node.name);
+		if (binding) {
+			this.#assign(binding, value, position);
+			return;
+		}
+		const module = this.#context.scope.get(node.name);
+		if (module === undefined) this.#assignGlobal(node, value, position);
+		else if (module.kind === "state") {
+			if (module.mutable) this.#assignShared(node, module, value, position);
+			else {
+				this.#identifier(node);
+				this.#runtime("assignConstant", position, []);
+			}
+		} else if (
+			module.kind === "constant" ||
+			(module.kind === "function" && module.immutable) ||
+			module.kind === "import" ||
+			module.kind === "namespace" ||
+			module.kind === "host"
+		)
+			this.#runtime("assignConstant", position, []);
+		else this.#reject(node, `unsupported assignment to module binding \`${node.name}\``);
 	}
 
 	#update(node: ESTree.UpdateExpression): number {
@@ -5194,26 +5174,9 @@ class FamilyLowering {
 				node.argument,
 				`unsupported update target ${node.argument.type}`,
 			);
-		const global = this.#isGlobal(node.argument.name);
-		if (global && !this.#globalAssignable(node.argument))
-			return this.builder.emit(Op.Undefined, position);
-		const shared = global ? undefined : this.#shared(node.argument);
-		if (shared && !shared.mutable)
-			return this.#reject(
-				node.argument,
-				`unsupported assignment to constant \`${node.argument.name}\``,
-			);
-		const binding = global || shared ? undefined : this.#assignable(node.argument);
-		if (!global && !shared && !binding) return this.builder.emit(Op.Undefined, position);
-		const current = binding
-			? this.#readBinding(binding, position)
-			: shared
-				? this.#identifier(node.argument)
-				: this.#global(node.argument, GlobalRead.strict);
+		const current = this.#identifier(node.argument);
 		const { old, value } = this.#numericUpdate(node.operator, position, current);
-		if (binding) this.#assign(binding, value, position);
-		else if (shared) this.#assignShared(node.argument, shared, value, position);
-		else this.#assignGlobal(node.argument, value, position);
+		this.#assignIdentifier(node.argument, value, position);
 		return node.prefix ? value : old;
 	}
 
@@ -5224,20 +5187,6 @@ class FamilyLowering {
 			this.builder.number(operator === "++" ? 1 : -1, position),
 		]);
 		return { old, value };
-	}
-
-	#assignable(node: ESTree.Identifier): Binding | undefined {
-		const binding = this.#lookup(node.name) ?? this.#outerBinding(node.name);
-		if (!binding) {
-			this.#reject(node, `unsupported assignment to module binding \`${node.name}\``);
-			return undefined;
-		}
-		if (binding.kind === "const" && !binding.functionName) {
-			this.#reject(node, `unsupported assignment to constant \`${node.name}\``);
-			return undefined;
-		}
-
-		return binding;
 	}
 
 	#ordinaryFunction(
@@ -5684,8 +5633,6 @@ class FamilyLowering {
 				if (!binding.early) return this.#rejectLate(callee);
 				return call(Op.Call, builder.callee({ kind: "local", family: binding.family }));
 			}
-			if (binding?.kind === "constant")
-				return this.#reject(callee, `unsupported call of constant \`${callee.name}\``);
 			if (
 				!this.#context.mutablePrimordials &&
 				binding === undefined &&

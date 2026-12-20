@@ -154,7 +154,7 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 				realms: options.realmsEnabled,
 				regexp: options.regexpEnabled,
 				temporal: options.temporalEnabled,
-				intl: { enabled: options.intlEnabled, features: options.intlFeatures },
+				intl: { enabled: options.intlEnabled ?? true, features: options.intlFeatures },
 			},
 		});
 	const base = process.env.MAL_TEST_ARTIFACT_DIRECTORY ?? tmpdir();

@@ -78,7 +78,7 @@ import {
 	mergeGlobals,
 	selectInstallers,
 } from "./image/installers.ts";
-import type { GlobalUse } from "./image/installers.ts";
+import type { EngineSelection, GlobalUse } from "./image/installers.ts";
 import {
 	confirmUnchanged,
 	DestinationRequest,
@@ -165,6 +165,7 @@ export interface BuildOptions {
 	readonly pack?: string;
 	/** Native builds default to the pack policy. Portable images default to locked. */
 	readonly primordials?: PrimordialPolicy;
+	readonly engine?: EngineSelection;
 	/** A fixture entry object linked with the compiled program and runtime pack. */
 	readonly entryObject?: Uint8Array;
 	/**
@@ -671,9 +672,18 @@ export async function build(
 		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
 		const producer = trace.stage("identity", compilerIdentity);
 		const product = productOf(options, trace, durable);
-		const compiler = product.request.mutablePrimordials
+		const primordialCompiler = product.request.mutablePrimordials
 			? recordKey(producer, "primordials", "mutable")
 			: producer;
+		const engine = options.engine;
+		const compiler =
+			engine === undefined
+				? primordialCompiler
+				: recordKey(primordialCompiler, "engine", {
+						regexp: engine.regexp,
+						temporal: engine.temporal,
+						intl: engine.intl.enabled ? [...new Set(engine.intl.features)].sort() : false,
+					});
 		const entry = path.resolve(options.entry);
 		const productKey = recordKey(
 			compiler,
@@ -2389,6 +2399,7 @@ class BuildRun {
 				})),
 				INSTALLERS.map(({ name }) => name),
 				"portable runner",
+				options.engine,
 			);
 			return assembleImage(
 				records,
@@ -2705,7 +2716,12 @@ class BuildRun {
 						...modules,
 						{ id: "the C entry object", globals: GLOBAL_OBJECT_USE, languageMembers: [] },
 					];
-		return selectInstallers(reached, product.pack.installers, options.pack!);
+		return selectInstallers(
+			reached,
+			product.pack.installers,
+			options.pack!,
+			options.engine,
+		);
 	}
 
 	#globals(module: Linked): ReadonlyArray<GlobalUse> {

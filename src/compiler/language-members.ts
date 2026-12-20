@@ -1,3 +1,4 @@
+import { INTL_SERVICE_FEATURES } from "../build-flags.ts";
 import { forEachValueOperand, GlobalRead, Op, RUNTIME } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 
@@ -7,9 +8,28 @@ export type LanguageMember = string | null;
 const regexpOnly = ["regexp"];
 const normalizationOnly = ["unicode_normalization"];
 const both = [...regexpOnly, ...normalizationOnly];
+const intlServices = Object.values(INTL_SERVICE_FEATURES);
+const intlRows = intlServices.map(({ cargo }) => cargo.replaceAll("-", "_"));
+const intlByMember = new Map(
+	intlServices.map(({ global }, index) => [`Intl.${global}`, intlRows[index]!]),
+);
 
 export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<string> {
+	const service = name === null ? undefined : intlByMember.get(name);
+	if (service !== undefined) return [service];
 	switch (name) {
+		case "Intl.*":
+			return intlRows;
+		case "localeCompare":
+			return ["intl_collator"];
+		case "toLocaleLowerCase":
+		case "toLocaleUpperCase":
+			return ["intl"];
+		case "toLocaleString":
+			return ["intl_number_format", "intl_date_time_format"];
+		case "toLocaleDateString":
+		case "toLocaleTimeString":
+			return ["intl_date_time_format"];
 		case null:
 		case "Reflect":
 		case "getOwnPropertyDescriptor":
@@ -34,11 +54,14 @@ export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<st
 export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 	const members = new Set<LanguageMember>();
 	const conditional = new Map<number, string>();
+	const intl = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
 		let name: LanguageMember | undefined;
+		if (op === Op.Global && ir.names[a] === "Intl" && b !== GlobalRead.typeof)
+			intl.add(index);
 		if (op === Op.GetNamed || op === Op.SetNamed) name = ir.names[b]!;
 		else if (op === Op.GetElement || op === Op.SetElement) name = keyName(ir, b);
 		else if (op === Op.Global && ir.names[a] === "Reflect" && b !== GlobalRead.typeof)
@@ -70,6 +93,26 @@ export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 				}
 				members.add(name);
 				conditional.delete(value);
+			});
+		}
+	}
+	if (intl.size > 0) {
+		for (let index = 0; index < ir.length; index++) {
+			forEachValueOperand(ir, index, (value, slot) => {
+				if (!intl.has(value)) return;
+				// A namespace passed as a value can be inspected with any key.
+				const op = ir.op[index]!;
+				const name =
+					slot !== "a"
+						? null
+						: op === Op.GetNamed || op === Op.SetNamed
+							? ir.names[ir.b[index]!]!
+							: op === Op.GetElement || op === Op.SetElement
+								? keyName(ir, ir.b[index]!)
+								: null;
+				if (name === null) members.add("Intl.*");
+				else if (name !== undefined && intlByMember.has(`Intl.${name}`))
+					members.add(`Intl.${name}`);
 			});
 		}
 	}

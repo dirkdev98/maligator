@@ -73,6 +73,7 @@ try {
 		...(product === "native" ? { pack, target, entryObject } : {}),
 		product,
 		primordials: config.engine.primordials,
+		engine: config.engine,
 		store: compilerStoreDirectory(),
 		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
 		persistence: "full",

@@ -2,16 +2,7 @@
 #include "language_components.h"
 
 static const MalHostInstaller installers[] = {
-    mal_host_install_intl,
-    mal_host_install_intl_collator,
-    mal_host_install_intl_plural_rules,
-    mal_host_install_intl_number_format,
-    mal_host_install_intl_date_time_format,
-    mal_host_install_intl_list_format,
-    mal_host_install_intl_display_names,
-    mal_host_install_intl_relative_time_format,
-    mal_host_install_intl_segmenter,
-    mal_host_install_intl_duration_format,
+    MAL_POC_INSTALLER_EXPAND(mal_host_install_, MAL_POC_INSTALLER),
 };
 
 const MalPocInstaller MAL_POC_INSTALLER_ROW = {

@@ -1,3 +1,4 @@
+import { INTL_SERVICE_FEATURES } from "../../build-flags.ts";
 import { HOST_IMPORTS, hostImportKey } from "../../compiler/graph.ts";
 import { languageMemberInstallers } from "../../compiler/language-members.ts";
 import type { LanguageMember } from "../../compiler/language-members.ts";
@@ -46,8 +47,13 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "disposable_stack", deferredInPortableRunner: true },
 	{ name: "temporal", deferredInPortableRunner: true },
 	{ name: "intl", deferredInPortableRunner: true },
+	...Object.values(INTL_SERVICE_FEATURES).map(({ cargo }) => ({
+		name: cargo.replaceAll("-", "_"),
+		deferredInPortableRunner: true,
+	})),
 	{ name: "url", globals: ["URL", "URLSearchParams"], deferredInPortableRunner: true },
 	{ name: "regexp", globals: ["RegExp"], deferredInPortableRunner: true },
+	{ name: "regexp_disabled", importOnly: true },
 	{ name: "unicode_normalization", deferredInPortableRunner: true },
 	{ name: "import_meta", globals: ["import.meta"], importOnly: true },
 	{ name: "date" },
@@ -117,6 +123,13 @@ export function mergeGlobals(
 		.map(([name, optional]) => ({ name, optional }));
 }
 
+/** Engine capabilities of an application linked against a general-purpose pack. */
+export interface EngineSelection {
+	readonly regexp: boolean;
+	readonly temporal: boolean;
+	readonly intl: { readonly enabled: boolean; readonly features: ReadonlyArray<string> };
+}
+
 /**
  * The installers a program's modules select from `provided`, the pack's, in table
  * order. Global and member reads fail the build when the pack lacks a required
@@ -131,7 +144,18 @@ export function selectInstallers(
 	}>,
 	provided: ReadonlyArray<string>,
 	pack: string,
+	engine?: EngineSelection,
 ): ReadonlyArray<string> {
+	const omitted = new Set<string>();
+	if (engine?.regexp === false) omitted.add("regexp");
+	if (engine?.temporal === false) omitted.add("temporal");
+	if (engine?.intl.enabled === false) omitted.add("intl");
+	if (engine !== undefined) {
+		const features = new Set(engine.intl.features);
+		for (const [service, { cargo }] of Object.entries(INTL_SERVICE_FEATURES))
+			if (!engine.intl.enabled || (features.size > 0 && !features.has(service)))
+				omitted.add(cargo.replaceAll("-", "_"));
+	}
 	const available = new Set(provided.filter((name) => installerNames.has(name)));
 	const selected = new Set<string>();
 	const missing = new Map<string, { read: string; module: string }>();
@@ -141,15 +165,21 @@ export function selectInstallers(
 		read: string,
 		optional = false,
 	) {
-		if (available.has(installer)) selected.add(installer);
-		else if (!optional && !missing.has(installer))
+		if (omitted.has(installer)) return;
+		if (available.has(installer)) {
+			selected.add(installer);
+			if (installer.startsWith("intl_")) requireInstaller("intl", module, read, optional);
+		} else if (!optional && !missing.has(installer))
 			missing.set(installer, { read, module });
 	}
+	if (engine?.regexp === false)
+		requireInstaller("regexp_disabled", "the application", "engine.regexp: false");
 	for (const { id, globals, languageMembers } of modules) {
 		for (const { name, optional } of globals) {
 			if (name === GLOBAL_OBJECT) {
 				for (const installer of provided)
-					if (!importsOnly.has(installer)) selected.add(installer);
+					if (!importsOnly.has(installer) && !omitted.has(installer))
+						selected.add(installer);
 				continue;
 			}
 			const installer = installerOf.get(name);

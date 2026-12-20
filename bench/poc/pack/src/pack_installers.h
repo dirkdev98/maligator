@@ -23,7 +23,7 @@
  * missing.
  */
 
-enum { MAL_POC_INSTALLER_VERSION = 1 };
+enum { MAL_POC_INSTALLER_VERSION = 2 };
 
 /* A member list an installer's builtins take their methods from. */
 typedef struct MalPocMemberSelection {

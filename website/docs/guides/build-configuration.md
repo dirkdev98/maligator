@@ -26,9 +26,13 @@ Use supported Web APIs and `node:` or `maligator:` modules directly. Maligator c
 
 By default, an unhandled promise rejection is reported. It exits with status 1 under the Node personality. With the Web personality or no personality, the rejection alone leaves the exit status at 0.
 
-Built-ins and their global bindings are locked by default. Set `engine.primordials: "mutable"` if your application replaces global bindings or modifies built-in objects and prototypes. The CLI prepares a runtime pack for the chosen policy.
+Built-ins and their global bindings are locked by default. Assigning to a locked binding throws a `TypeError`, including in non-strict code. Set `engine.primordials: "mutable"` if your application replaces global bindings or modifies built-in objects and prototypes. The CLI prepares a runtime pack for the chosen policy.
 
-Engine choices apply to the application and its workers. Each image records its eval and RegExp policies. RegExp is enabled by default. Eval, Realm support, Temporal, and Intl are opt-in. `engine.eval: true` embeds the runtime compiler for eval, function constructors, and `ShadowRealm.evaluate` when `engine.realms` is enabled. The embedded compiler needs RegExp, so keep `engine.regexp` enabled when using runtime eval. `"compile-check"` rejects statically visible dynamic compilation calls and keeps runtime compilation disabled.
+RegExp is enabled by default. With `engine.regexp: false`, the RegExp constructor is unavailable and using a regular expression literal, `match`, `matchAll`, or `search` where a regular expression is needed throws a `TypeError` at runtime. String-only operations and custom symbol methods remain available.
+
+Set `engine.temporal: true` or `engine.intl.enabled: true` to allow those globals. An empty `engine.intl.features` list allows all services. With a nonempty list, the namespace exposes `Intl.Locale` and the selected services that the program can reach. Locale-sensitive methods use their built-in fallback if the corresponding service is unavailable.
+
+Runtime compilation and Realm support require compiler and pack support. The new compiler does not yet accept `engine.eval: true`, `engine.eval: "compile-check"`, or `engine.realms: true`.
 
 Production builds link language and host components by use, including the RegExp matcher, Unicode normalization, Temporal, Intl services, TLS, and compression. They also link Ada and the C++ runtime when a retained API needs the URL parser. Shared runners and the GNU linker fallback include Ada so they can resolve additional references. See the [native build reference](https://github.com/dirkdev98/maligator/blob/main/docs/native-builds.md#rust-archive).
 

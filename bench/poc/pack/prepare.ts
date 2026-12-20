@@ -434,7 +434,9 @@ const installerSources = [
 		name,
 		source: nativeNodeInstallers.has(name)
 			? "installers/node_module.c"
-			: `installers/${name}.c`,
+			: name === "intl" || name.startsWith("intl_")
+				? "installers/intl.c"
+				: `installers/${name}.c`,
 	})),
 	{ name: undefined, source: "installers/host.c" },
 ];

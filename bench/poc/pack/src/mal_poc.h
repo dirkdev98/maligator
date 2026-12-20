@@ -560,6 +560,7 @@ typedef struct MalPocInstaller {
     int32_t installer_count;
     const MalPocHostInstaller *installers;
     int32_t member_count;
+    uint32_t engine_policy;
     const struct MalPocMemberSelection *members;
     const char *name;
 } MalPocInstaller;

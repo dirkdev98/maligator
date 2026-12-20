@@ -162,6 +162,7 @@ static void mal_poc_resolve_installer_table(void) {
         for (i32 earlier = 0; earlier < row; earlier++) {
             if (mal_poc_installer_rows[earlier] == installer) mal_poc_reject_installer(row, "repeats an earlier row");
         }
+        mal_runtime_image.engine_policy |= installer->engine_policy;
         mal_poc_select_installs(row, installer, &count);
         mal_poc_select_members(row, installer);
     }

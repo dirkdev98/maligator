@@ -36,7 +36,7 @@ For an uncaught error, start with the first stack frame in your code. The frame 
 
 ## Eval or RegExp is disabled
 
-`eval is disabled in this build` means a dynamic compilation call ran under the default `engine.eval: false`. Set `engine.eval: true` to embed the runtime compiler, or `"compile-check"` to reject statically visible calls during the build instead. `RegExp is disabled by your build config` lists the regular expressions in an `engine.regexp: false` build; remove the setting or the expressions. See [engine choices](/guides/build-configuration).
+`eval is disabled in this build` means a dynamic compilation call ran under the default `engine.eval: false`. Set `engine.eval: true` to embed the runtime compiler, or `"compile-check"` to reject statically visible calls during the build instead. A `TypeError` mentioning `engine.regexp is false` means executed code needed the matcher. Enable RegExp or use string-only operations. See [engine choices](/guides/build-configuration).
 
 ## Import syntax is rejected
 

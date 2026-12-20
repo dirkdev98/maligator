@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import type { MaligatorBuildConfig } from "../../src/public-api.d.ts";
 import { canLink, repositoryRoot } from "./program.ts";
 
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
@@ -214,17 +215,103 @@ describe.skipIf(!canLink)("compiled language through the CLI", () => {
 		buildMatchingNode(PROGRAM, pack);
 	});
 
-	test("calling an imported constant fails the build at the import and publishes nothing", () => {
-		const space = workspace({
-			"main.js": `import { LIMIT } from "./config.js"\nconsole.log(LIMIT())\n`,
-			"config.js": "export const LIMIT = 3\n",
-		});
-		const built = build(space, pack);
-		expect(built.status).toBe(1);
-		expect(built.stderr).toContain(
-			'main.js:1:1: unsupported call of constant `LIMIT` from "./config.js"',
+	test("an imported noncallable constant throws only when called", () => {
+		buildMatchingNode(
+			{
+				"main.js": `import { LIMIT } from "./config.js"
+try {
+  if (process.argv[2] === "7") LIMIT(console.log("argument"));
+} catch (error) {
+  console.log(error.name);
+}
+console.log("done");
+`,
+				"config.js": "export const LIMIT = 3",
+			},
+			pack,
 		);
-		expect(existsSync(space.output)).toBe(false);
+	});
+
+	function runWithEngine(
+		space: ReturnType<typeof workspace>,
+		engine: NonNullable<MaligatorBuildConfig["engine"]>,
+	) {
+		const config = path.join(space.root, "maligator.build.ts");
+		writeFileSync(config, `export default ${JSON.stringify({ engine })};`);
+		const built = spawnSync(
+			process.execPath,
+			[
+				path.join(repositoryRoot, "src/index.ts"),
+				"build",
+				space.entry,
+				"--persist",
+				"--verbose",
+			],
+			{
+				cwd: space.root,
+				env: {
+					...process.env,
+					MALIGATOR_RUNTIME_PACK: pack,
+					MALIGATOR_CACHE_DIR: path.join(space.root, "cache"),
+				},
+				encoding: "utf8",
+			},
+		);
+		expect(built.status, built.stderr).toBe(0);
+		const binary = path.join(
+			space.root,
+			".cache",
+			"mal-build",
+			"production",
+			path.basename(space.root),
+		);
+		const result = spawnSync(binary, [], { encoding: "utf8" });
+		expect(result.status, result.stderr).toBe(0);
+		return result.stdout;
+	}
+
+	test("disabling RegExp leaves string operations and reports disabled use at runtime", () => {
+		const space = workspace(
+			program(`
+console.log(typeof RegExp, "ab".split("b").length);
+for (const use of [() => /b/, () => "ab".match("b")]) {
+  try { use(); } catch (error) { console.log(error.name, error.message.includes("engine.regexp is false")); }
+}
+`),
+		);
+		expect(runWithEngine(space, { regexp: false })).toBe(
+			"undefined 2\nTypeError true\nTypeError true\n",
+		);
+	});
+
+	test("Intl exposes the selected services and disappears when excluded", () => {
+		const space = workspace(
+			program(`
+console.log(typeof Intl, typeof Intl === "undefined" ? "-" : typeof Intl.Collator, typeof Intl === "undefined" ? "-" : typeof Intl.NumberFormat);
+if (typeof Intl !== "undefined" && typeof Intl.NumberFormat === "function") console.log(new Intl.NumberFormat("en-US").format(12345));
+`),
+		);
+		expect(
+			runWithEngine(space, { intl: { enabled: true, features: ["number-format"] } }),
+		).toBe("object undefined function\n12,345\n");
+		expect(runWithEngine(space, { intl: { enabled: false } })).toBe("undefined - -\n");
+		expect(runWithEngine(space, { intl: { enabled: true } })).toBe(
+			"object function function\n12,345\n",
+		);
+	});
+
+	test("rebuilding a destination preserves distinct Temporal policies", () => {
+		const space = workspace(
+			program(`
+console.log(typeof Temporal);
+if (typeof Temporal !== "undefined") console.log(Temporal.PlainDate.from("2024-02-29").day);
+`),
+		);
+		for (const temporal of [false, true, false, true]) {
+			expect(runWithEngine(space, { temporal })).toBe(
+				temporal ? "object\n29\n" : "undefined\n",
+			);
+		}
 	});
 
 	test("an imported function is a value that `new`, a callback and property reads see as Node does", () => {
