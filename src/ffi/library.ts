@@ -4,7 +4,6 @@ import { artifactDigest, artifactIdentity } from "../artifact-store.ts";
 import { BuildConfigError } from "../build-config-error.ts";
 import type { FfiModule, ResolvedBuildConfig } from "../build-config-values.ts";
 import { platformCcFlags } from "../build-flags.ts";
-import { ffiExportSymbol } from "../compiler/ffi-host.ts";
 import type { BuildConfigTypeStripper } from "../definition-module.ts";
 import type { ToolExecutable } from "../toolchain.ts";
 import { planBindings } from "./binding-plan.ts";
@@ -25,6 +24,7 @@ import type { LinkInput, ResolvedLibrary } from "./discovery.ts";
 import { FfiError } from "./ffi-error.ts";
 import { macroFactRoots } from "./macros.ts";
 import { loadCModel } from "./model-cache.ts";
+import { ffiExportSymbol } from "./module-contract.ts";
 import { ffiProducerIdentity } from "./producer-identity.ts";
 
 /**

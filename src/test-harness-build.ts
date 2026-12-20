@@ -9,10 +9,10 @@ import { compilerStoreDirectory } from "./cache-root.ts";
 import { developmentInstallation } from "./cli-commands.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { formatDiagnostic, isCompileError } from "./compiler/diagnostics.ts";
-import { FFI_NATIVE_LINK_REQUIRED } from "./compiler/ffi-host.ts";
 import { stripDefinitionTypes } from "./definition-module.ts";
 import { build } from "./driver/build.ts";
 import { PACK_TARGETS } from "./driver/pack.ts";
+import { FFI_NATIVE_LINK_REQUIRED } from "./ffi/module-contract.ts";
 import { prepareNativeFfi } from "./ffi/native.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 

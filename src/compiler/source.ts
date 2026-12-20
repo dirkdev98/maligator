@@ -1,13 +1,13 @@
 import { stripTypeScriptTypes } from "node:module";
 import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
+import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { POSITION_LIMIT } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
-import { ffiExportSymbol, ffiModuleName } from "./ffi-host.ts";
 import {
 	COMMONJS_WRAPPER,
 	ENTRY_LAUNCHER,

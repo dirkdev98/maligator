@@ -47,11 +47,6 @@ import {
 } from "../compiler/facts.ts";
 import type { ProgramFacts, ProgramScope, SolvedConstant } from "../compiler/facts.ts";
 import {
-	FFI_NATIVE_LINK_REQUIRED,
-	ffiExportSymbol,
-	ffiModuleName,
-} from "../compiler/ffi-host.ts";
-import {
 	familySymbol,
 	isEntryRole,
 	MODULE_BODY,
@@ -68,6 +63,11 @@ import {
 import { assembleImage } from "../compiler/portable.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
 import { elfSymbol } from "../compiler/x64/elf.ts";
+import {
+	FFI_NATIVE_LINK_REQUIRED,
+	ffiExportSymbol,
+	ffiModuleName,
+} from "../ffi/module-contract.ts";
 import type { NativeFfi } from "../ffi/native.ts";
 import { lookupPlatformModule } from "../platform/catalog.ts";
 import {
