@@ -175,9 +175,8 @@ sites, more metadata than fits in one JavaScript string. The first line carries 
 following section line names its `path` and either holds its `value` or announces
 `items` element lines. Sites and remarks use interned encodings: sites reference
 shared tables of strings and source positions (with region and inline chain), and
-remarks reference a table of distinct decision bodies. `PreparedProfile.fromFile`
-in `src/profile-artifact.ts` verifies the identity and `readMetadata()` decodes the
-complete metadata.
+remarks reference a table of distinct decision bodies. A reader checks the
+`captureIdentity` on the first line before it decodes the rest.
 
 The joined findings keep CPU and allocation confidence separate and use all CPU
 records as the percentage denominator. `manifest.json` reports attributed and
