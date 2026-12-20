@@ -1,0 +1,1103 @@
+{
+  "base": "bb645089e67700983e62cf4b9cf0e3e1db7c1339",
+  "context": "macOS arm64, AC, shared load, indicative",
+  "node": "v26.13.0",
+  "bun": "1.5.0",
+  "workloadSource": "let sum = 0;\nfor (let index = 0; index < 30000; index++) {\n\tconst bytes = Buffer.from(\"fig and pear\", \"utf8\");\n\tsum += bytes[index % bytes.length];\n}\nconsole.log(sum);\n",
+  "controls": {
+    "empty": {
+      "stdout": "",
+      "rounds": [
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 24838318,
+              "cycles elapsed": 10369042,
+              "maximum resident set size": 3211264,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 22685796,
+              "cycles elapsed": 9258636,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 20102755,
+              "cycles elapsed": 7923945,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20330013,
+              "cycles elapsed": 8732881,
+              "maximum resident set size": 3211264,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 20055910,
+              "cycles elapsed": 7859289,
+              "maximum resident set size": 3211264,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 20187131,
+              "cycles elapsed": 7306530,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 20102035,
+              "cycles elapsed": 6846931,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20072407,
+              "cycles elapsed": 7424474,
+              "maximum resident set size": 3211264,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 19968659,
+              "cycles elapsed": 7528610,
+              "maximum resident set size": 3211264,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 20087772,
+              "cycles elapsed": 6820527,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 20091359,
+              "cycles elapsed": 7915060,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20010608,
+              "cycles elapsed": 6707879,
+              "maximum resident set size": 3211264,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 20000055,
+              "cycles elapsed": 6427461,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 20015851,
+              "cycles elapsed": 7592537,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 20045839,
+              "cycles elapsed": 7020462,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20008862,
+              "cycles elapsed": 6799077,
+              "maximum resident set size": 3211264,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 19996592,
+              "cycles elapsed": 6599000,
+              "maximum resident set size": 3211264,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 20097690,
+              "cycles elapsed": 6998840,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 20118139,
+              "cycles elapsed": 6820561,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20056106,
+              "cycles elapsed": 6875731,
+              "maximum resident set size": 3211264,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 20115293,
+              "cycles elapsed": 7258590,
+              "maximum resident set size": 3211264,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 20986711,
+              "cycles elapsed": 7750604,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 19903868,
+              "cycles elapsed": 6776602,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 19918432,
+              "cycles elapsed": 6991405,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        }
+      ],
+      "medianInstructions": {
+        "base": 20033259.0,
+        "candidate": 20099862.5
+      },
+      "bytes": {
+        "base": 1632536,
+        "candidate": 1632536
+      },
+      "sameUndefinedSymbols": true
+    },
+    "hello": {
+      "stdout": "hello\n",
+      "rounds": [
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 24787820,
+              "cycles elapsed": 11876182,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 22716587,
+              "cycles elapsed": 9142075,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 21322989,
+              "cycles elapsed": 7110176,
+              "maximum resident set size": 3244032,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20509283,
+              "cycles elapsed": 7223110,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 20122161,
+              "cycles elapsed": 6513470,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 20135129,
+              "cycles elapsed": 6719083,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 20119279,
+              "cycles elapsed": 7095391,
+              "maximum resident set size": 3244032,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20138148,
+              "cycles elapsed": 6721912,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 20157208,
+              "cycles elapsed": 6725235,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 20152416,
+              "cycles elapsed": 6723690,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 20157052,
+              "cycles elapsed": 6842091,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20092865,
+              "cycles elapsed": 6969503,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 20078904,
+              "cycles elapsed": 6660399,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 20205276,
+              "cycles elapsed": 7055535,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 20029897,
+              "cycles elapsed": 6638691,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20054042,
+              "cycles elapsed": 8050584,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 20193759,
+              "cycles elapsed": 10467733,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 20069414,
+              "cycles elapsed": 9237120,
+              "maximum resident set size": 3227648,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 20199139,
+              "cycles elapsed": 7500209,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20192475,
+              "cycles elapsed": 7431593,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "samples": {
+            "base": {
+              "instructions retired": 20128359,
+              "cycles elapsed": 7653039,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "candidate": {
+              "instructions retired": 20238615,
+              "cycles elapsed": 7238040,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        },
+        {
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "samples": {
+            "candidate": {
+              "instructions retired": 20197078,
+              "cycles elapsed": 6930701,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            },
+            "base": {
+              "instructions retired": 20152262,
+              "cycles elapsed": 6901967,
+              "maximum resident set size": 3260416,
+              "real": 0.0,
+              "user": 0.0,
+              "sys": 0.0,
+              "exit": 0
+            }
+          }
+        }
+      ],
+      "medianInstructions": {
+        "base": 20145205.0,
+        "candidate": 20177065.0
+      },
+      "bytes": {
+        "base": 1739992,
+        "candidate": 1739992
+      },
+      "sameUndefinedSymbols": true
+    }
+  },
+  "buffer": {
+    "stdout": "2762500\n",
+    "rounds": [
+      {
+        "order": [
+          "maligator",
+          "node",
+          "bun"
+        ],
+        "samples": {
+          "maligator": {
+            "instructions retired": 67828777,
+            "cycles elapsed": 18227168,
+            "maximum resident set size": 8060928,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "node": {
+            "instructions retired": 430867391,
+            "cycles elapsed": 142313395,
+            "maximum resident set size": 62521344,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "bun": {
+            "instructions retired": 179747986,
+            "cycles elapsed": 68538547,
+            "maximum resident set size": 15679488,
+            "real": 0.04,
+            "user": 0.0,
+            "sys": 0.01,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "node",
+          "bun",
+          "maligator"
+        ],
+        "samples": {
+          "node": {
+            "instructions retired": 432934599,
+            "cycles elapsed": 146198109,
+            "maximum resident set size": 62504960,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "bun": {
+            "instructions retired": 129651901,
+            "cycles elapsed": 41209077,
+            "maximum resident set size": 16187392,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "maligator": {
+            "instructions retired": 65187626,
+            "cycles elapsed": 15585698,
+            "maximum resident set size": 8060928,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "bun",
+          "maligator",
+          "node"
+        ],
+        "samples": {
+          "bun": {
+            "instructions retired": 130249480,
+            "cycles elapsed": 39688927,
+            "maximum resident set size": 16777216,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "maligator": {
+            "instructions retired": 64943883,
+            "cycles elapsed": 15472443,
+            "maximum resident set size": 8060928,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "node": {
+            "instructions retired": 433063259,
+            "cycles elapsed": 142559615,
+            "maximum resident set size": 62504960,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "bun",
+          "node",
+          "maligator"
+        ],
+        "samples": {
+          "bun": {
+            "instructions retired": 130374894,
+            "cycles elapsed": 41535436,
+            "maximum resident set size": 17268736,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "node": {
+            "instructions retired": 419317114,
+            "cycles elapsed": 145944027,
+            "maximum resident set size": 62701568,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "maligator": {
+            "instructions retired": 65283875,
+            "cycles elapsed": 16209319,
+            "maximum resident set size": 8060928,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "maligator",
+          "bun",
+          "node"
+        ],
+        "samples": {
+          "maligator": {
+            "instructions retired": 64984246,
+            "cycles elapsed": 15676312,
+            "maximum resident set size": 8060928,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "bun": {
+            "instructions retired": 122101361,
+            "cycles elapsed": 41594299,
+            "maximum resident set size": 18448384,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "node": {
+            "instructions retired": 405777411,
+            "cycles elapsed": 132946163,
+            "maximum resident set size": 62128128,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "node",
+          "maligator",
+          "bun"
+        ],
+        "samples": {
+          "node": {
+            "instructions retired": 399621797,
+            "cycles elapsed": 131229099,
+            "maximum resident set size": 62177280,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "maligator": {
+            "instructions retired": 65930865,
+            "cycles elapsed": 15873535,
+            "maximum resident set size": 8060928,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "bun": {
+            "instructions retired": 122119659,
+            "cycles elapsed": 39842364,
+            "maximum resident set size": 18612224,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "maligator",
+          "node",
+          "bun"
+        ],
+        "samples": {
+          "maligator": {
+            "instructions retired": 64841199,
+            "cycles elapsed": 15023097,
+            "maximum resident set size": 8060928,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "node": {
+            "instructions retired": 402582749,
+            "cycles elapsed": 131210561,
+            "maximum resident set size": 62242816,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "bun": {
+            "instructions retired": 120313885,
+            "cycles elapsed": 45042561,
+            "maximum resident set size": 18399232,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "node",
+          "bun",
+          "maligator"
+        ],
+        "samples": {
+          "node": {
+            "instructions retired": 434235565,
+            "cycles elapsed": 145805655,
+            "maximum resident set size": 62324736,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "bun": {
+            "instructions retired": 120090547,
+            "cycles elapsed": 39984203,
+            "maximum resident set size": 18956288,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "maligator": {
+            "instructions retired": 64761948,
+            "cycles elapsed": 15494538,
+            "maximum resident set size": 8060928,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "bun",
+          "maligator",
+          "node"
+        ],
+        "samples": {
+          "bun": {
+            "instructions retired": 118382003,
+            "cycles elapsed": 41566491,
+            "maximum resident set size": 17842176,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "maligator": {
+            "instructions retired": 64821020,
+            "cycles elapsed": 16493493,
+            "maximum resident set size": 8060928,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "node": {
+            "instructions retired": 405268973,
+            "cycles elapsed": 131515801,
+            "maximum resident set size": 62390272,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "bun",
+          "node",
+          "maligator"
+        ],
+        "samples": {
+          "bun": {
+            "instructions retired": 118630101,
+            "cycles elapsed": 39354552,
+            "maximum resident set size": 17907712,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "node": {
+            "instructions retired": 401892466,
+            "cycles elapsed": 134156818,
+            "maximum resident set size": 62259200,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "maligator": {
+            "instructions retired": 65176968,
+            "cycles elapsed": 16258642,
+            "maximum resident set size": 8028160,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "maligator",
+          "bun",
+          "node"
+        ],
+        "samples": {
+          "maligator": {
+            "instructions retired": 64829350,
+            "cycles elapsed": 15370027,
+            "maximum resident set size": 8060928,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "bun": {
+            "instructions retired": 119624081,
+            "cycles elapsed": 41275958,
+            "maximum resident set size": 18235392,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "node": {
+            "instructions retired": 420892046,
+            "cycles elapsed": 144956312,
+            "maximum resident set size": 62750720,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      },
+      {
+        "order": [
+          "node",
+          "maligator",
+          "bun"
+        ],
+        "samples": {
+          "node": {
+            "instructions retired": 402444076,
+            "cycles elapsed": 132160449,
+            "maximum resident set size": 62210048,
+            "real": 0.03,
+            "user": 0.03,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "maligator": {
+            "instructions retired": 65097173,
+            "cycles elapsed": 15742584,
+            "maximum resident set size": 8028160,
+            "real": 0.0,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          },
+          "bun": {
+            "instructions retired": 119415419,
+            "cycles elapsed": 41852652,
+            "maximum resident set size": 17940480,
+            "real": 0.01,
+            "user": 0.0,
+            "sys": 0.0,
+            "exit": 0
+          }
+        }
+      }
+    ],
+    "medianInstructions": {
+      "maligator": 65040709.5,
+      "node": 412547262.5,
+      "bun": 121207623.0
+    }
+  }
+}
