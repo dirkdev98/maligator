@@ -1,0 +1,2181 @@
+{
+	"manifest": {
+		"schema": 1,
+		"experiment": "optional-global-installers",
+		"metric": "retired instructions and elapsed ms per fresh process (/usr/bin/time -l), interleaved rounds after three warm-up rounds",
+		"control": "b9f9b2224",
+		"candidate": "dd179bbe9",
+		"platform": "darwin-arm64",
+		"machine": "Apple M3 Pro, macOS 27.2.1, Apple clang 21, SDK 27.3, AC power",
+		"references": "Node 26.13.0, Bun 1.5.0 on the same source",
+		"workloads": {
+			"empty": "(empty module)",
+			"hello": "console.log(\"hello\")",
+			"split": "console.log(\"a,b,c\".split(\",\").join(\"|\"))",
+			"intl": "console.log(new Intl.NumberFormat(\"en-US\").format(12345))"
+		},
+		"note": "The control has no Intl installer and exits with a ReferenceError, so intl has no matched control startup."
+	},
+	"pairs": 31,
+	"results": {
+		"empty": {
+			"bytes": {
+				"control": 1631272,
+				"candidate": 1631272,
+				"node": 147346864,
+				"bun": 138704976
+			},
+			"expectedStdout": "",
+			"samples": [
+				{
+					"control": {
+						"instructions": 19922070,
+						"elapsedMs": 10.915333000000004
+					},
+					"candidate": {
+						"instructions": 19689575,
+						"elapsedMs": 4.522207999999978
+					},
+					"node": {
+						"instructions": 307252879,
+						"elapsedMs": 30.649
+					},
+					"bun": {
+						"instructions": 83676949,
+						"elapsedMs": 12.541083999999984
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20033025,
+						"elapsedMs": 4.336083999999971
+					},
+					"node": {
+						"instructions": 304376178,
+						"elapsedMs": 29.39420800000005
+					},
+					"bun": {
+						"instructions": 82876319,
+						"elapsedMs": 16.981291
+					},
+					"control": {
+						"instructions": 20794072,
+						"elapsedMs": 8.680999999999983
+					}
+				},
+				{
+					"node": {
+						"instructions": 300557339,
+						"elapsedMs": 29.32458299999996
+					},
+					"bun": {
+						"instructions": 84000909,
+						"elapsedMs": 12.140250000000037
+					},
+					"control": {
+						"instructions": 20027191,
+						"elapsedMs": 4.534375000000011
+					},
+					"candidate": {
+						"instructions": 20025979,
+						"elapsedMs": 4.088542000000018
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81905252,
+						"elapsedMs": 11.812999999999988
+					},
+					"control": {
+						"instructions": 19751590,
+						"elapsedMs": 5.148459000000003
+					},
+					"candidate": {
+						"instructions": 19771474,
+						"elapsedMs": 4.509334000000024
+					},
+					"node": {
+						"instructions": 300795858,
+						"elapsedMs": 33.39970900000003
+					}
+				},
+				{
+					"control": {
+						"instructions": 20006968,
+						"elapsedMs": 6.931542000000036
+					},
+					"candidate": {
+						"instructions": 20026976,
+						"elapsedMs": 6.4077910000000315
+					},
+					"node": {
+						"instructions": 309356239,
+						"elapsedMs": 34.60245800000001
+					},
+					"bun": {
+						"instructions": 81884714,
+						"elapsedMs": 18.283833999999956
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19918895,
+						"elapsedMs": 7.779375000000016
+					},
+					"node": {
+						"instructions": 301179834,
+						"elapsedMs": 43.82470799999993
+					},
+					"bun": {
+						"instructions": 81528700,
+						"elapsedMs": 15.205417000000011
+					},
+					"control": {
+						"instructions": 20700232,
+						"elapsedMs": 4.787459000000013
+					}
+				},
+				{
+					"node": {
+						"instructions": 301546065,
+						"elapsedMs": 31.367708000000107
+					},
+					"bun": {
+						"instructions": 83951736,
+						"elapsedMs": 24.254832999999962
+					},
+					"control": {
+						"instructions": 21936789,
+						"elapsedMs": 6.8275000000001
+					},
+					"candidate": {
+						"instructions": 20198358,
+						"elapsedMs": 9.599500000000035
+					}
+				},
+				{
+					"bun": {
+						"instructions": 84104535,
+						"elapsedMs": 22.535791000000017
+					},
+					"control": {
+						"instructions": 20329765,
+						"elapsedMs": 4.722832999999923
+					},
+					"candidate": {
+						"instructions": 21438822,
+						"elapsedMs": 5.090749999999957
+					},
+					"node": {
+						"instructions": 305503398,
+						"elapsedMs": 34.48341699999992
+					}
+				},
+				{
+					"control": {
+						"instructions": 20221277,
+						"elapsedMs": 4.88516699999991
+					},
+					"candidate": {
+						"instructions": 19872485,
+						"elapsedMs": 4.970000000000027
+					},
+					"node": {
+						"instructions": 304804456,
+						"elapsedMs": 32.76112499999999
+					},
+					"bun": {
+						"instructions": 83371088,
+						"elapsedMs": 13.673541
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19909293,
+						"elapsedMs": 10.084749999999985
+					},
+					"node": {
+						"instructions": 300045845,
+						"elapsedMs": 37.18312500000002
+					},
+					"bun": {
+						"instructions": 84415538,
+						"elapsedMs": 18.36333300000001
+					},
+					"control": {
+						"instructions": 19914737,
+						"elapsedMs": 7.396291000000019
+					}
+				},
+				{
+					"node": {
+						"instructions": 302468408,
+						"elapsedMs": 53.914499999999975
+					},
+					"bun": {
+						"instructions": 82425856,
+						"elapsedMs": 13.378583000000049
+					},
+					"control": {
+						"instructions": 20655875,
+						"elapsedMs": 7.108834000000002
+					},
+					"candidate": {
+						"instructions": 19823671,
+						"elapsedMs": 7.803750000000036
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81733423,
+						"elapsedMs": 12.013249999999971
+					},
+					"control": {
+						"instructions": 19910200,
+						"elapsedMs": 4.517917000000011
+					},
+					"candidate": {
+						"instructions": 20894746,
+						"elapsedMs": 4.208292000000029
+					},
+					"node": {
+						"instructions": 303605576,
+						"elapsedMs": 30.21645799999999
+					}
+				},
+				{
+					"control": {
+						"instructions": 19664408,
+						"elapsedMs": 4.328834000000029
+					},
+					"candidate": {
+						"instructions": 20040174,
+						"elapsedMs": 9.43541700000003
+					},
+					"node": {
+						"instructions": 318076611,
+						"elapsedMs": 41.502624999999966
+					},
+					"bun": {
+						"instructions": 85313825,
+						"elapsedMs": 12.615749999999935
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20176097,
+						"elapsedMs": 5.267875000000004
+					},
+					"node": {
+						"instructions": 309775135,
+						"elapsedMs": 30.857749999999896
+					},
+					"bun": {
+						"instructions": 83836910,
+						"elapsedMs": 12.728500000000167
+					},
+					"control": {
+						"instructions": 20012164,
+						"elapsedMs": 4.899458999999979
+					}
+				},
+				{
+					"node": {
+						"instructions": 301478298,
+						"elapsedMs": 33.314791000000014
+					},
+					"bun": {
+						"instructions": 81633641,
+						"elapsedMs": 17.807624999999916
+					},
+					"control": {
+						"instructions": 19784397,
+						"elapsedMs": 6.508958000000121
+					},
+					"candidate": {
+						"instructions": 20463652,
+						"elapsedMs": 5.227792000000136
+					}
+				},
+				{
+					"bun": {
+						"instructions": 84111672,
+						"elapsedMs": 19.393375000000106
+					},
+					"control": {
+						"instructions": 21131673,
+						"elapsedMs": 10.995791999999938
+					},
+					"candidate": {
+						"instructions": 20862821,
+						"elapsedMs": 8.334749999999985
+					},
+					"node": {
+						"instructions": 307299277,
+						"elapsedMs": 42.46808299999998
+					}
+				},
+				{
+					"control": {
+						"instructions": 20819476,
+						"elapsedMs": 6.2371250000001055
+					},
+					"candidate": {
+						"instructions": 19770317,
+						"elapsedMs": 7.420082999999977
+					},
+					"node": {
+						"instructions": 303396371,
+						"elapsedMs": 30.252792
+					},
+					"bun": {
+						"instructions": 83931194,
+						"elapsedMs": 12.083958000000166
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19950981,
+						"elapsedMs": 4.260541999999987
+					},
+					"node": {
+						"instructions": 300128045,
+						"elapsedMs": 32.429792000000134
+					},
+					"bun": {
+						"instructions": 81862972,
+						"elapsedMs": 16.909458000000086
+					},
+					"control": {
+						"instructions": 20236453,
+						"elapsedMs": 9.74679100000003
+					}
+				},
+				{
+					"node": {
+						"instructions": 305171092,
+						"elapsedMs": 32.271124999999984
+					},
+					"bun": {
+						"instructions": 83816029,
+						"elapsedMs": 12.30616699999996
+					},
+					"control": {
+						"instructions": 20363066,
+						"elapsedMs": 5.70595800000001
+					},
+					"candidate": {
+						"instructions": 19968058,
+						"elapsedMs": 4.76558399999999
+					}
+				},
+				{
+					"bun": {
+						"instructions": 84099013,
+						"elapsedMs": 12.154332999999951
+					},
+					"control": {
+						"instructions": 20033489,
+						"elapsedMs": 4.4373749999999745
+					},
+					"candidate": {
+						"instructions": 19922154,
+						"elapsedMs": 4.840875000000096
+					},
+					"node": {
+						"instructions": 302393783,
+						"elapsedMs": 32.52820900000006
+					}
+				},
+				{
+					"control": {
+						"instructions": 19932302,
+						"elapsedMs": 4.83920900000021
+					},
+					"candidate": {
+						"instructions": 19727852,
+						"elapsedMs": 4.548583000000008
+					},
+					"node": {
+						"instructions": 301771067,
+						"elapsedMs": 29.400666
+					},
+					"bun": {
+						"instructions": 81475241,
+						"elapsedMs": 11.69162499999993
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20261029,
+						"elapsedMs": 4.751125000000002
+					},
+					"node": {
+						"instructions": 300373529,
+						"elapsedMs": 32.581874999999854
+					},
+					"bun": {
+						"instructions": 81701154,
+						"elapsedMs": 12.319124999999985
+					},
+					"control": {
+						"instructions": 19965633,
+						"elapsedMs": 4.685666999999967
+					}
+				},
+				{
+					"node": {
+						"instructions": 302399665,
+						"elapsedMs": 28.486625000000004
+					},
+					"bun": {
+						"instructions": 83883447,
+						"elapsedMs": 12.547416999999996
+					},
+					"control": {
+						"instructions": 20157157,
+						"elapsedMs": 4.370875000000069
+					},
+					"candidate": {
+						"instructions": 20102408,
+						"elapsedMs": 5.544499999999971
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81585091,
+						"elapsedMs": 12.029916000000185
+					},
+					"control": {
+						"instructions": 19814339,
+						"elapsedMs": 7.131125000000111
+					},
+					"candidate": {
+						"instructions": 19678323,
+						"elapsedMs": 4.850916999999981
+					},
+					"node": {
+						"instructions": 303250377,
+						"elapsedMs": 32.62262499999997
+					}
+				},
+				{
+					"control": {
+						"instructions": 19808148,
+						"elapsedMs": 4.158584000000019
+					},
+					"candidate": {
+						"instructions": 19808285,
+						"elapsedMs": 4.346209000000044
+					},
+					"node": {
+						"instructions": 303351332,
+						"elapsedMs": 28.74341699999991
+					},
+					"bun": {
+						"instructions": 83414330,
+						"elapsedMs": 12.041332999999895
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20020843,
+						"elapsedMs": 4.353207999999995
+					},
+					"node": {
+						"instructions": 301351134,
+						"elapsedMs": 28.001915999999937
+					},
+					"bun": {
+						"instructions": 81580599,
+						"elapsedMs": 14.223541999999952
+					},
+					"control": {
+						"instructions": 19907275,
+						"elapsedMs": 5.081042000000025
+					}
+				},
+				{
+					"node": {
+						"instructions": 299998136,
+						"elapsedMs": 29.40645900000004
+					},
+					"bun": {
+						"instructions": 82254842,
+						"elapsedMs": 15.204249999999774
+					},
+					"control": {
+						"instructions": 19746846,
+						"elapsedMs": 6.027707999999848
+					},
+					"candidate": {
+						"instructions": 19717300,
+						"elapsedMs": 4.992750000000115
+					}
+				},
+				{
+					"bun": {
+						"instructions": 82009376,
+						"elapsedMs": 12.282666999999947
+					},
+					"control": {
+						"instructions": 19934222,
+						"elapsedMs": 4.359667000000172
+					},
+					"candidate": {
+						"instructions": 19865018,
+						"elapsedMs": 4.380083000000013
+					},
+					"node": {
+						"instructions": 302661326,
+						"elapsedMs": 32.037166999999954
+					}
+				},
+				{
+					"control": {
+						"instructions": 19897015,
+						"elapsedMs": 6.892959000000019
+					},
+					"candidate": {
+						"instructions": 19957010,
+						"elapsedMs": 4.648167000000058
+					},
+					"node": {
+						"instructions": 302681544,
+						"elapsedMs": 33.125125000000025
+					},
+					"bun": {
+						"instructions": 83808323,
+						"elapsedMs": 12.986582999999882
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20042396,
+						"elapsedMs": 4.69991600000003
+					},
+					"node": {
+						"instructions": 305821593,
+						"elapsedMs": 30.42425000000003
+					},
+					"bun": {
+						"instructions": 83892517,
+						"elapsedMs": 13.502666999999974
+					},
+					"control": {
+						"instructions": 20200765,
+						"elapsedMs": 4.691250000000082
+					}
+				},
+				{
+					"node": {
+						"instructions": 301094813,
+						"elapsedMs": 30.301333000000113
+					},
+					"bun": {
+						"instructions": 81844480,
+						"elapsedMs": 13.324499999999944
+					},
+					"control": {
+						"instructions": 19763462,
+						"elapsedMs": 4.823957999999948
+					},
+					"candidate": {
+						"instructions": 20079449,
+						"elapsedMs": 6.019832999999835
+					}
+				}
+			]
+		},
+		"hello": {
+			"bytes": {
+				"control": 1738712,
+				"candidate": 1738712,
+				"node": 147346864,
+				"bun": 138704976
+			},
+			"expectedStdout": "hello\n",
+			"samples": [
+				{
+					"control": {
+						"instructions": 20153413,
+						"elapsedMs": 4.715333000000101
+					},
+					"candidate": {
+						"instructions": 20167063,
+						"elapsedMs": 4.64620799999966
+					},
+					"node": {
+						"instructions": 320555671,
+						"elapsedMs": 31.222000000000207
+					},
+					"bun": {
+						"instructions": 83823867,
+						"elapsedMs": 12.456749999999829
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20113719,
+						"elapsedMs": 4.32833299999993
+					},
+					"node": {
+						"instructions": 319247930,
+						"elapsedMs": 32.801916999999776
+					},
+					"bun": {
+						"instructions": 86370251,
+						"elapsedMs": 12.992083000000093
+					},
+					"control": {
+						"instructions": 19968733,
+						"elapsedMs": 5.7155830000001515
+					}
+				},
+				{
+					"node": {
+						"instructions": 317894589,
+						"elapsedMs": 30.60891700000002
+					},
+					"bun": {
+						"instructions": 83115128,
+						"elapsedMs": 12.09295800000018
+					},
+					"control": {
+						"instructions": 20144126,
+						"elapsedMs": 4.284417000000303
+					},
+					"candidate": {
+						"instructions": 20149693,
+						"elapsedMs": 3.832832999999937
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81576587,
+						"elapsedMs": 11.477374999999938
+					},
+					"control": {
+						"instructions": 19864234,
+						"elapsedMs": 4.518165999999837
+					},
+					"candidate": {
+						"instructions": 21190837,
+						"elapsedMs": 5.1357090000001335
+					},
+					"node": {
+						"instructions": 321865009,
+						"elapsedMs": 32.495124999999916
+					}
+				},
+				{
+					"control": {
+						"instructions": 20721995,
+						"elapsedMs": 4.51299999999992
+					},
+					"candidate": {
+						"instructions": 20098854,
+						"elapsedMs": 4.1652500000000146
+					},
+					"node": {
+						"instructions": 315019533,
+						"elapsedMs": 27.527500000000146
+					},
+					"bun": {
+						"instructions": 83055333,
+						"elapsedMs": 11.77658399999973
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19853324,
+						"elapsedMs": 4.323290999999699
+					},
+					"node": {
+						"instructions": 315647352,
+						"elapsedMs": 30.706666999999925
+					},
+					"bun": {
+						"instructions": 80996713,
+						"elapsedMs": 12.427458000000115
+					},
+					"control": {
+						"instructions": 20046910,
+						"elapsedMs": 4.510458000000199
+					}
+				},
+				{
+					"node": {
+						"instructions": 318668677,
+						"elapsedMs": 30.47870899999998
+					},
+					"bun": {
+						"instructions": 81214270,
+						"elapsedMs": 12.665833999999904
+					},
+					"control": {
+						"instructions": 19929261,
+						"elapsedMs": 6.3628749999998035
+					},
+					"candidate": {
+						"instructions": 20041615,
+						"elapsedMs": 7.302791999999954
+					}
+				},
+				{
+					"bun": {
+						"instructions": 83797131,
+						"elapsedMs": 12.660458999999719
+					},
+					"control": {
+						"instructions": 19891457,
+						"elapsedMs": 4.448167000000012
+					},
+					"candidate": {
+						"instructions": 20741003,
+						"elapsedMs": 4.143290999999863
+					},
+					"node": {
+						"instructions": 323146461,
+						"elapsedMs": 29.824458999999933
+					}
+				},
+				{
+					"control": {
+						"instructions": 20063894,
+						"elapsedMs": 4.3586669999999685
+					},
+					"candidate": {
+						"instructions": 19853118,
+						"elapsedMs": 3.886167000000114
+					},
+					"node": {
+						"instructions": 322769707,
+						"elapsedMs": 31.61087499999985
+					},
+					"bun": {
+						"instructions": 83265656,
+						"elapsedMs": 12.763291999999637
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19964835,
+						"elapsedMs": 4.513334000000214
+					},
+					"node": {
+						"instructions": 324518917,
+						"elapsedMs": 31.539999999999964
+					},
+					"bun": {
+						"instructions": 83167795,
+						"elapsedMs": 11.616084000000228
+					},
+					"control": {
+						"instructions": 20064229,
+						"elapsedMs": 4.2748750000000655
+					}
+				},
+				{
+					"node": {
+						"instructions": 317771823,
+						"elapsedMs": 29.66858400000001
+					},
+					"bun": {
+						"instructions": 81382014,
+						"elapsedMs": 11.251000000000204
+					},
+					"control": {
+						"instructions": 19846475,
+						"elapsedMs": 4.367125000000215
+					},
+					"candidate": {
+						"instructions": 20058134,
+						"elapsedMs": 3.7625419999999394
+					}
+				},
+				{
+					"bun": {
+						"instructions": 80971762,
+						"elapsedMs": 12.508209000000079
+					},
+					"control": {
+						"instructions": 19840147,
+						"elapsedMs": 4.2756249999997635
+					},
+					"candidate": {
+						"instructions": 19818863,
+						"elapsedMs": 3.7859160000002703
+					},
+					"node": {
+						"instructions": 316573007,
+						"elapsedMs": 30.324416999999812
+					}
+				},
+				{
+					"control": {
+						"instructions": 19943691,
+						"elapsedMs": 4.735374999999749
+					},
+					"candidate": {
+						"instructions": 19911386,
+						"elapsedMs": 4.2668749999998
+					},
+					"node": {
+						"instructions": 318565459,
+						"elapsedMs": 30.303249999999935
+					},
+					"bun": {
+						"instructions": 81887281,
+						"elapsedMs": 12.162500000000364
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19880143,
+						"elapsedMs": 4.299915999999939
+					},
+					"node": {
+						"instructions": 317498881,
+						"elapsedMs": 32.4040829999999
+					},
+					"bun": {
+						"instructions": 81788843,
+						"elapsedMs": 13.841249999999945
+					},
+					"control": {
+						"instructions": 19988746,
+						"elapsedMs": 4.523417000000336
+					}
+				},
+				{
+					"node": {
+						"instructions": 321127804,
+						"elapsedMs": 30.270915999999943
+					},
+					"bun": {
+						"instructions": 83087094,
+						"elapsedMs": 12.212416999999732
+					},
+					"control": {
+						"instructions": 19974574,
+						"elapsedMs": 3.981000000000222
+					},
+					"candidate": {
+						"instructions": 20060833,
+						"elapsedMs": 4.199749999999767
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81137390,
+						"elapsedMs": 11.867041999999856
+					},
+					"control": {
+						"instructions": 19850267,
+						"elapsedMs": 4.829333000000133
+					},
+					"candidate": {
+						"instructions": 20003281,
+						"elapsedMs": 6.747833999999784
+					},
+					"node": {
+						"instructions": 321410491,
+						"elapsedMs": 31.226750000000266
+					}
+				},
+				{
+					"control": {
+						"instructions": 19860952,
+						"elapsedMs": 4.779208000000381
+					},
+					"candidate": {
+						"instructions": 19891272,
+						"elapsedMs": 4.247957999999926
+					},
+					"node": {
+						"instructions": 318625212,
+						"elapsedMs": 31.09024999999974
+					},
+					"bun": {
+						"instructions": 81491427,
+						"elapsedMs": 12.300916000000143
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19846842,
+						"elapsedMs": 4.64770899999985
+					},
+					"node": {
+						"instructions": 317645720,
+						"elapsedMs": 29.28737500000034
+					},
+					"bun": {
+						"instructions": 83044869,
+						"elapsedMs": 12.063208999999915
+					},
+					"control": {
+						"instructions": 20127684,
+						"elapsedMs": 4.295458000000053
+					}
+				},
+				{
+					"node": {
+						"instructions": 314673586,
+						"elapsedMs": 30.880916999999954
+					},
+					"bun": {
+						"instructions": 81307960,
+						"elapsedMs": 12.88391700000011
+					},
+					"control": {
+						"instructions": 19947338,
+						"elapsedMs": 4.684708000000228
+					},
+					"candidate": {
+						"instructions": 20226044,
+						"elapsedMs": 4.474458000000141
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81276701,
+						"elapsedMs": 11.787209000000075
+					},
+					"control": {
+						"instructions": 19812939,
+						"elapsedMs": 4.323291000000154
+					},
+					"candidate": {
+						"instructions": 19913750,
+						"elapsedMs": 4.3884579999999005
+					},
+					"node": {
+						"instructions": 318322741,
+						"elapsedMs": 29.3832910000001
+					}
+				},
+				{
+					"control": {
+						"instructions": 20112050,
+						"elapsedMs": 4.443499999999858
+					},
+					"candidate": {
+						"instructions": 20062669,
+						"elapsedMs": 4.363791000000219
+					},
+					"node": {
+						"instructions": 317638756,
+						"elapsedMs": 29.343832999999904
+					},
+					"bun": {
+						"instructions": 82998845,
+						"elapsedMs": 12.319625000000087
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19728047,
+						"elapsedMs": 4.090125000000171
+					},
+					"node": {
+						"instructions": 325710515,
+						"elapsedMs": 32.203207999999904
+					},
+					"bun": {
+						"instructions": 81256568,
+						"elapsedMs": 12.80724999999984
+					},
+					"control": {
+						"instructions": 19898353,
+						"elapsedMs": 4.444916999999805
+					}
+				},
+				{
+					"node": {
+						"instructions": 315831378,
+						"elapsedMs": 30.13970900000004
+					},
+					"bun": {
+						"instructions": 81630059,
+						"elapsedMs": 12.01962500000036
+					},
+					"control": {
+						"instructions": 19867528,
+						"elapsedMs": 4.365125000000262
+					},
+					"candidate": {
+						"instructions": 19875794,
+						"elapsedMs": 4.263124999999945
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81703336,
+						"elapsedMs": 11.875333999999839
+					},
+					"control": {
+						"instructions": 20483369,
+						"elapsedMs": 6.899832999999944
+					},
+					"candidate": {
+						"instructions": 20760362,
+						"elapsedMs": 4.33704200000011
+					},
+					"node": {
+						"instructions": 320283489,
+						"elapsedMs": 31.458208000000013
+					}
+				},
+				{
+					"control": {
+						"instructions": 20084212,
+						"elapsedMs": 4.337582999999995
+					},
+					"candidate": {
+						"instructions": 20127174,
+						"elapsedMs": 4.033750000000055
+					},
+					"node": {
+						"instructions": 319627972,
+						"elapsedMs": 29.98849999999993
+					},
+					"bun": {
+						"instructions": 82999465,
+						"elapsedMs": 12.119791999999961
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19826757,
+						"elapsedMs": 6.876208000000133
+					},
+					"node": {
+						"instructions": 314074732,
+						"elapsedMs": 29.944290999999794
+					},
+					"bun": {
+						"instructions": 81154158,
+						"elapsedMs": 12.331957999999759
+					},
+					"control": {
+						"instructions": 19887548,
+						"elapsedMs": 4.399291000000176
+					}
+				},
+				{
+					"node": {
+						"instructions": 316409299,
+						"elapsedMs": 30.919290999999703
+					},
+					"bun": {
+						"instructions": 81515672,
+						"elapsedMs": 12.331290999999965
+					},
+					"control": {
+						"instructions": 19846102,
+						"elapsedMs": 4.3162499999998545
+					},
+					"candidate": {
+						"instructions": 20788472,
+						"elapsedMs": 4.286833000000115
+					}
+				},
+				{
+					"bun": {
+						"instructions": 83427743,
+						"elapsedMs": 11.697208000000046
+					},
+					"control": {
+						"instructions": 20094972,
+						"elapsedMs": 3.921332999999777
+					},
+					"candidate": {
+						"instructions": 19888596,
+						"elapsedMs": 4.081541999999899
+					},
+					"node": {
+						"instructions": 316472175,
+						"elapsedMs": 29.001874999999927
+					}
+				},
+				{
+					"control": {
+						"instructions": 19853234,
+						"elapsedMs": 5.09741699999995
+					},
+					"candidate": {
+						"instructions": 19819454,
+						"elapsedMs": 6.70904100000007
+					},
+					"node": {
+						"instructions": 324190493,
+						"elapsedMs": 31.599083999999948
+					},
+					"bun": {
+						"instructions": 81138636,
+						"elapsedMs": 12.128250000000207
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20815536,
+						"elapsedMs": 4.441624999999931
+					},
+					"node": {
+						"instructions": 316279725,
+						"elapsedMs": 29.344916999999896
+					},
+					"bun": {
+						"instructions": 83185308,
+						"elapsedMs": 11.590999999999894
+					},
+					"control": {
+						"instructions": 20069165,
+						"elapsedMs": 4.106334000000061
+					}
+				},
+				{
+					"node": {
+						"instructions": 323190850,
+						"elapsedMs": 30.44300000000021
+					},
+					"bun": {
+						"instructions": 81132175,
+						"elapsedMs": 12.154125000000022
+					},
+					"control": {
+						"instructions": 19802018,
+						"elapsedMs": 4.3491250000001855
+					},
+					"candidate": {
+						"instructions": 19819587,
+						"elapsedMs": 4.372875000000022
+					}
+				}
+			]
+		},
+		"split": {
+			"bytes": {
+				"control": 1738920,
+				"candidate": 1738920,
+				"node": 147346864,
+				"bun": 138704976
+			},
+			"expectedStdout": "a|b|c\n",
+			"samples": [
+				{
+					"control": {
+						"instructions": 19932178,
+						"elapsedMs": 5.415916000000379
+					},
+					"candidate": {
+						"instructions": 19927954,
+						"elapsedMs": 4.024958999999853
+					},
+					"node": {
+						"instructions": 313086363,
+						"elapsedMs": 29.877250000000004
+					},
+					"bun": {
+						"instructions": 83461917,
+						"elapsedMs": 12.500708999999915
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19958383,
+						"elapsedMs": 4.470958000000337
+					},
+					"node": {
+						"instructions": 314306949,
+						"elapsedMs": 29.3410829999998
+					},
+					"bun": {
+						"instructions": 81179640,
+						"elapsedMs": 11.642917000000125
+					},
+					"control": {
+						"instructions": 20501216,
+						"elapsedMs": 4.72820800000045
+					}
+				},
+				{
+					"node": {
+						"instructions": 315573571,
+						"elapsedMs": 30.461500000000342
+					},
+					"bun": {
+						"instructions": 83755624,
+						"elapsedMs": 12.0889159999997
+					},
+					"control": {
+						"instructions": 20189547,
+						"elapsedMs": 4.250499999999192
+					},
+					"candidate": {
+						"instructions": 20200956,
+						"elapsedMs": 3.930750000000444
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81208743,
+						"elapsedMs": 11.51495900000009
+					},
+					"control": {
+						"instructions": 19959295,
+						"elapsedMs": 4.280457999999271
+					},
+					"candidate": {
+						"instructions": 19994235,
+						"elapsedMs": 4.163209000000279
+					},
+					"node": {
+						"instructions": 317180826,
+						"elapsedMs": 31.326874999999745
+					}
+				},
+				{
+					"control": {
+						"instructions": 19812531,
+						"elapsedMs": 4.589625000000524
+					},
+					"candidate": {
+						"instructions": 20049877,
+						"elapsedMs": 4.621957999999722
+					},
+					"node": {
+						"instructions": 315191023,
+						"elapsedMs": 29.550333000000137
+					},
+					"bun": {
+						"instructions": 83607194,
+						"elapsedMs": 12.656874999999673
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20164264,
+						"elapsedMs": 4.380583000000115
+					},
+					"node": {
+						"instructions": 316892862,
+						"elapsedMs": 28.70445800000016
+					},
+					"bun": {
+						"instructions": 81225722,
+						"elapsedMs": 11.569875000000138
+					},
+					"control": {
+						"instructions": 20082851,
+						"elapsedMs": 4.297875000000204
+					}
+				},
+				{
+					"node": {
+						"instructions": 316497959,
+						"elapsedMs": 30.717500000000655
+					},
+					"bun": {
+						"instructions": 81452174,
+						"elapsedMs": 12.19733400000041
+					},
+					"control": {
+						"instructions": 19830465,
+						"elapsedMs": 4.457707999999911
+					},
+					"candidate": {
+						"instructions": 19959299,
+						"elapsedMs": 4.588874999999462
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81329046,
+						"elapsedMs": 11.510667000000467
+					},
+					"control": {
+						"instructions": 19946076,
+						"elapsedMs": 4.4160830000000715
+					},
+					"candidate": {
+						"instructions": 19949240,
+						"elapsedMs": 3.9044999999996435
+					},
+					"node": {
+						"instructions": 321507580,
+						"elapsedMs": 30.85175000000072
+					}
+				},
+				{
+					"control": {
+						"instructions": 19775982,
+						"elapsedMs": 6.929583000000093
+					},
+					"candidate": {
+						"instructions": 20042937,
+						"elapsedMs": 6.224166999999397
+					},
+					"node": {
+						"instructions": 319072387,
+						"elapsedMs": 31.49383399999988
+					},
+					"bun": {
+						"instructions": 83187194,
+						"elapsedMs": 11.753208000000086
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20185502,
+						"elapsedMs": 4.142165999999634
+					},
+					"node": {
+						"instructions": 315570584,
+						"elapsedMs": 29.697415999999976
+					},
+					"bun": {
+						"instructions": 81135688,
+						"elapsedMs": 12.790459000000737
+					},
+					"control": {
+						"instructions": 20218626,
+						"elapsedMs": 4.747875000000022
+					}
+				},
+				{
+					"node": {
+						"instructions": 319807550,
+						"elapsedMs": 30.444750000000568
+					},
+					"bun": {
+						"instructions": 81112640,
+						"elapsedMs": 11.681499999999687
+					},
+					"control": {
+						"instructions": 19906446,
+						"elapsedMs": 4.342125000000124
+					},
+					"candidate": {
+						"instructions": 19945980,
+						"elapsedMs": 5.57233400000041
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81233114,
+						"elapsedMs": 13.569958999999471
+					},
+					"control": {
+						"instructions": 19948285,
+						"elapsedMs": 6.354750000000422
+					},
+					"candidate": {
+						"instructions": 19941972,
+						"elapsedMs": 4.478917000000365
+					},
+					"node": {
+						"instructions": 316049213,
+						"elapsedMs": 29.42987499999981
+					}
+				},
+				{
+					"control": {
+						"instructions": 20147091,
+						"elapsedMs": 4.418040999999903
+					},
+					"candidate": {
+						"instructions": 20230671,
+						"elapsedMs": 4.030374999999367
+					},
+					"node": {
+						"instructions": 320370583,
+						"elapsedMs": 32.103665999999976
+					},
+					"bun": {
+						"instructions": 84247141,
+						"elapsedMs": 13.221666000000369
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20001333,
+						"elapsedMs": 4.826000000000022
+					},
+					"node": {
+						"instructions": 318539780,
+						"elapsedMs": 30.284749999999804
+					},
+					"bun": {
+						"instructions": 83418280,
+						"elapsedMs": 12.247207999999773
+					},
+					"control": {
+						"instructions": 20164817,
+						"elapsedMs": 4.143000000000029
+					}
+				},
+				{
+					"node": {
+						"instructions": 319079244,
+						"elapsedMs": 29.214834000000337
+					},
+					"bun": {
+						"instructions": 81142785,
+						"elapsedMs": 11.585665999999947
+					},
+					"control": {
+						"instructions": 19900309,
+						"elapsedMs": 4.244375000000218
+					},
+					"candidate": {
+						"instructions": 20174858,
+						"elapsedMs": 3.7929999999996653
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81167268,
+						"elapsedMs": 11.655375000000276
+					},
+					"control": {
+						"instructions": 19927044,
+						"elapsedMs": 4.997875000000022
+					},
+					"candidate": {
+						"instructions": 19940766,
+						"elapsedMs": 3.9360829999995985
+					},
+					"node": {
+						"instructions": 319630040,
+						"elapsedMs": 31.219958000000588
+					}
+				},
+				{
+					"control": {
+						"instructions": 19987651,
+						"elapsedMs": 4.5011249999997744
+					},
+					"candidate": {
+						"instructions": 20018096,
+						"elapsedMs": 4.251333999999588
+					},
+					"node": {
+						"instructions": 314324073,
+						"elapsedMs": 29.535499999999956
+					},
+					"bun": {
+						"instructions": 81637994,
+						"elapsedMs": 13.257499999999709
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20044448,
+						"elapsedMs": 7.887499999999818
+					},
+					"node": {
+						"instructions": 319048458,
+						"elapsedMs": 37.496374999999716
+					},
+					"bun": {
+						"instructions": 81724695,
+						"elapsedMs": 18.353791999999885
+					},
+					"control": {
+						"instructions": 20050550,
+						"elapsedMs": 8.620167000000038
+					}
+				},
+				{
+					"node": {
+						"instructions": 319016092,
+						"elapsedMs": 33.63916699999936
+					},
+					"bun": {
+						"instructions": 83584523,
+						"elapsedMs": 11.947917000000416
+					},
+					"control": {
+						"instructions": 20148795,
+						"elapsedMs": 4.166416999999456
+					},
+					"candidate": {
+						"instructions": 20175898,
+						"elapsedMs": 3.573250000000371
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81488868,
+						"elapsedMs": 11.450209000000541
+					},
+					"control": {
+						"instructions": 19894851,
+						"elapsedMs": 4.1131249999998545
+					},
+					"candidate": {
+						"instructions": 19922406,
+						"elapsedMs": 3.853791000000456
+					},
+					"node": {
+						"instructions": 320680292,
+						"elapsedMs": 31.990374999999403
+					}
+				},
+				{
+					"control": {
+						"instructions": 19891411,
+						"elapsedMs": 4.43566600000031
+					},
+					"candidate": {
+						"instructions": 19931152,
+						"elapsedMs": 4.338792000000467
+					},
+					"node": {
+						"instructions": 319385784,
+						"elapsedMs": 30.964374999999563
+					},
+					"bun": {
+						"instructions": 82113437,
+						"elapsedMs": 12.092875000000276
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 20004152,
+						"elapsedMs": 4.413375000000087
+					},
+					"node": {
+						"instructions": 316575310,
+						"elapsedMs": 30.082125000000815
+					},
+					"bun": {
+						"instructions": 82152841,
+						"elapsedMs": 12.512666999999965
+					},
+					"control": {
+						"instructions": 19814287,
+						"elapsedMs": 5.882916999999907
+					}
+				},
+				{
+					"node": {
+						"instructions": 319395420,
+						"elapsedMs": 30.02954200000022
+					},
+					"bun": {
+						"instructions": 83547172,
+						"elapsedMs": 12.141959000000497
+					},
+					"control": {
+						"instructions": 20156029,
+						"elapsedMs": 4.236041999999543
+					},
+					"candidate": {
+						"instructions": 20196797,
+						"elapsedMs": 4.1663750000006985
+					}
+				},
+				{
+					"bun": {
+						"instructions": 81910794,
+						"elapsedMs": 11.495208999999704
+					},
+					"control": {
+						"instructions": 19915967,
+						"elapsedMs": 4.303417000000081
+					},
+					"candidate": {
+						"instructions": 19906214,
+						"elapsedMs": 4.114666999999827
+					},
+					"node": {
+						"instructions": 318355303,
+						"elapsedMs": 31.010833000000275
+					}
+				},
+				{
+					"control": {
+						"instructions": 20053257,
+						"elapsedMs": 4.592165999999452
+					},
+					"candidate": {
+						"instructions": 20085186,
+						"elapsedMs": 4.484207999999853
+					},
+					"node": {
+						"instructions": 319348046,
+						"elapsedMs": 29.628458000000137
+					},
+					"bun": {
+						"instructions": 82005994,
+						"elapsedMs": 12.073207999999795
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19976132,
+						"elapsedMs": 4.0590000000001965
+					},
+					"node": {
+						"instructions": 317280781,
+						"elapsedMs": 32.16570900000079
+					},
+					"bun": {
+						"instructions": 81838685,
+						"elapsedMs": 12.914166999999907
+					},
+					"control": {
+						"instructions": 20838306,
+						"elapsedMs": 4.462292000000161
+					}
+				},
+				{
+					"node": {
+						"instructions": 322063635,
+						"elapsedMs": 30.182416999999987
+					},
+					"bun": {
+						"instructions": 83430085,
+						"elapsedMs": 11.889917000000423
+					},
+					"control": {
+						"instructions": 20963734,
+						"elapsedMs": 5.167790999999852
+					},
+					"candidate": {
+						"instructions": 20186166,
+						"elapsedMs": 4.743500000000495
+					}
+				},
+				{
+					"bun": {
+						"instructions": 82634561,
+						"elapsedMs": 12.126249999999345
+					},
+					"control": {
+						"instructions": 19911656,
+						"elapsedMs": 4.599167000000307
+					},
+					"candidate": {
+						"instructions": 19972761,
+						"elapsedMs": 4.340499999999338
+					},
+					"node": {
+						"instructions": 317242996,
+						"elapsedMs": 29.991292000000612
+					}
+				},
+				{
+					"control": {
+						"instructions": 20166414,
+						"elapsedMs": 4.4942080000000715
+					},
+					"candidate": {
+						"instructions": 20158203,
+						"elapsedMs": 3.9122919999999795
+					},
+					"node": {
+						"instructions": 317286551,
+						"elapsedMs": 27.863624999999956
+					},
+					"bun": {
+						"instructions": 84024670,
+						"elapsedMs": 11.909332999999606
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 19887719,
+						"elapsedMs": 4.090874999999869
+					},
+					"node": {
+						"instructions": 318091092,
+						"elapsedMs": 31.420000000000073
+					},
+					"bun": {
+						"instructions": 82283631,
+						"elapsedMs": 12.634000000000015
+					},
+					"control": {
+						"instructions": 20156394,
+						"elapsedMs": 4.622041000000536
+					}
+				},
+				{
+					"node": {
+						"instructions": 315540771,
+						"elapsedMs": 29.183334000000286
+					},
+					"bun": {
+						"instructions": 82517136,
+						"elapsedMs": 12.059708000000683
+					},
+					"control": {
+						"instructions": 19970410,
+						"elapsedMs": 5.951375000000553
+					},
+					"candidate": {
+						"instructions": 21054282,
+						"elapsedMs": 5.73700000000008
+					}
+				}
+			]
+		},
+		"intl": {
+			"bytes": {
+				"control": 1794088,
+				"candidate": 13825800,
+				"node": 147346864,
+				"bun": 138704976
+			},
+			"expectedStdout": "12,345\n",
+			"samples": [
+				{
+					"node": {
+						"instructions": 446511841,
+						"elapsedMs": 38.807582999999795
+					},
+					"bun": {
+						"instructions": 97571086,
+						"elapsedMs": 12.948958999999377
+					},
+					"candidate": {
+						"instructions": 21426786,
+						"elapsedMs": 5.068666000000121
+					}
+				},
+				{
+					"bun": {
+						"instructions": 95606525,
+						"elapsedMs": 12.623416000000361
+					},
+					"candidate": {
+						"instructions": 21207436,
+						"elapsedMs": 4.671832999999424
+					},
+					"node": {
+						"instructions": 444032690,
+						"elapsedMs": 40.86583299999984
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 21174246,
+						"elapsedMs": 5.53491699999995
+					},
+					"node": {
+						"instructions": 443707762,
+						"elapsedMs": 38.52616699999999
+					},
+					"bun": {
+						"instructions": 95648490,
+						"elapsedMs": 12.844375000000582
+					}
+				},
+				{
+					"node": {
+						"instructions": 444150507,
+						"elapsedMs": 39.72050000000036
+					},
+					"bun": {
+						"instructions": 98052445,
+						"elapsedMs": 12.855333000000428
+					},
+					"candidate": {
+						"instructions": 21336579,
+						"elapsedMs": 4.414541999999528
+					}
+				},
+				{
+					"bun": {
+						"instructions": 95484459,
+						"elapsedMs": 12.664332999999715
+					},
+					"candidate": {
+						"instructions": 21180543,
+						"elapsedMs": 4.348624999999629
+					},
+					"node": {
+						"instructions": 441152364,
+						"elapsedMs": 39.308790999999474
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 21182795,
+						"elapsedMs": 4.846291000000747
+					},
+					"node": {
+						"instructions": 439952099,
+						"elapsedMs": 38.42883399999937
+					},
+					"bun": {
+						"instructions": 95453239,
+						"elapsedMs": 12.90416599999935
+					}
+				},
+				{
+					"node": {
+						"instructions": 444628498,
+						"elapsedMs": 42.03458299999966
+					},
+					"bun": {
+						"instructions": 97867431,
+						"elapsedMs": 12.58520899999985
+					},
+					"candidate": {
+						"instructions": 21331592,
+						"elapsedMs": 4.683207999999468
+					}
+				},
+				{
+					"bun": {
+						"instructions": 95567141,
+						"elapsedMs": 12.8609579999993
+					},
+					"candidate": {
+						"instructions": 21097823,
+						"elapsedMs": 5.435165999999299
+					},
+					"node": {
+						"instructions": 437593036,
+						"elapsedMs": 37.756249999999454
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 21300646,
+						"elapsedMs": 4.887665999999626
+					},
+					"node": {
+						"instructions": 442096191,
+						"elapsedMs": 38.52179199999955
+					},
+					"bun": {
+						"instructions": 97957337,
+						"elapsedMs": 13.209583999999268
+					}
+				},
+				{
+					"node": {
+						"instructions": 441352306,
+						"elapsedMs": 37.7231670000001
+					},
+					"bun": {
+						"instructions": 95696845,
+						"elapsedMs": 12.748083000000406
+					},
+					"candidate": {
+						"instructions": 21477608,
+						"elapsedMs": 4.487207999999555
+					}
+				},
+				{
+					"bun": {
+						"instructions": 95582823,
+						"elapsedMs": 12.695459000000483
+					},
+					"candidate": {
+						"instructions": 21140977,
+						"elapsedMs": 4.2274170000000595
+					},
+					"node": {
+						"instructions": 445341343,
+						"elapsedMs": 37.90016699999978
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 21257245,
+						"elapsedMs": 4.28466600000047
+					},
+					"node": {
+						"instructions": 442778019,
+						"elapsedMs": 37.56145800000013
+					},
+					"bun": {
+						"instructions": 95544833,
+						"elapsedMs": 12.700249999999869
+					}
+				},
+				{
+					"node": {
+						"instructions": 443318226,
+						"elapsedMs": 37.75324999999975
+					},
+					"bun": {
+						"instructions": 95545192,
+						"elapsedMs": 12.383582999999817
+					},
+					"candidate": {
+						"instructions": 21236021,
+						"elapsedMs": 4.014917000000423
+					}
+				},
+				{
+					"bun": {
+						"instructions": 95543320,
+						"elapsedMs": 12.415625000000546
+					},
+					"candidate": {
+						"instructions": 21220376,
+						"elapsedMs": 4.326375000000553
+					},
+					"node": {
+						"instructions": 442096162,
+						"elapsedMs": 37.700708000000304
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 21068899,
+						"elapsedMs": 4.286124999999629
+					},
+					"node": {
+						"instructions": 442190494,
+						"elapsedMs": 37.609707999999955
+					},
+					"bun": {
+						"instructions": 95511009,
+						"elapsedMs": 12.416333000000122
+					}
+				},
+				{
+					"node": {
+						"instructions": 447841291,
+						"elapsedMs": 41.00808400000005
+					},
+					"bun": {
+						"instructions": 95618170,
+						"elapsedMs": 13.511042000000089
+					},
+					"candidate": {
+						"instructions": 21229675,
+						"elapsedMs": 4.3564589999996315
+					}
+				},
+				{
+					"bun": {
+						"instructions": 95832559,
+						"elapsedMs": 12.019332999999278
+					},
+					"candidate": {
+						"instructions": 21493833,
+						"elapsedMs": 6.016833000000588
+					},
+					"node": {
+						"instructions": 440711846,
+						"elapsedMs": 37.72383300000001
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 21248574,
+						"elapsedMs": 4.397957999999562
+					},
+					"node": {
+						"instructions": 448636771,
+						"elapsedMs": 42.549041999999645
+					},
+					"bun": {
+						"instructions": 98158034,
+						"elapsedMs": 13.094374999999673
+					}
+				},
+				{
+					"node": {
+						"instructions": 444614271,
+						"elapsedMs": 41.0834590000004
+					},
+					"bun": {
+						"instructions": 95743136,
+						"elapsedMs": 17.423999999999978
+					},
+					"candidate": {
+						"instructions": 21461503,
+						"elapsedMs": 5.1667080000006536
+					}
+				},
+				{
+					"bun": {
+						"instructions": 95782909,
+						"elapsedMs": 14.124749999999949
+					},
+					"candidate": {
+						"instructions": 22949583,
+						"elapsedMs": 5.980083000000377
+					},
+					"node": {
+						"instructions": 448433399,
+						"elapsedMs": 44.489582999999584
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 21473083,
+						"elapsedMs": 5.410791000000245
+					},
+					"node": {
+						"instructions": 445463293,
+						"elapsedMs": 41.83691700000054
+					},
+					"bun": {
+						"instructions": 97713961,
+						"elapsedMs": 13.460415999999896
+					}
+				},
+				{
+					"node": {
+						"instructions": 446606424,
+						"elapsedMs": 42.06708299999991
+					},
+					"bun": {
+						"instructions": 98025496,
+						"elapsedMs": 14.391583999999966
+					},
+					"candidate": {
+						"instructions": 21631745,
+						"elapsedMs": 5.010124999999789
+					}
+				},
+				{
+					"bun": {
+						"instructions": 96097532,
+						"elapsedMs": 13.013541999999688
+					},
+					"candidate": {
+						"instructions": 21943372,
+						"elapsedMs": 7.747875000000022
+					},
+					"node": {
+						"instructions": 447384955,
+						"elapsedMs": 41.51795899999979
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 21476631,
+						"elapsedMs": 4.690292000000227
+					},
+					"node": {
+						"instructions": 438685080,
+						"elapsedMs": 38.11008299999958
+					},
+					"bun": {
+						"instructions": 97572980,
+						"elapsedMs": 14.133249999999862
+					}
+				},
+				{
+					"node": {
+						"instructions": 440211447,
+						"elapsedMs": 41.774499999999534
+					},
+					"bun": {
+						"instructions": 96344392,
+						"elapsedMs": 15.347875000000386
+					},
+					"candidate": {
+						"instructions": 21296726,
+						"elapsedMs": 5.5280830000001515
+					}
+				},
+				{
+					"bun": {
+						"instructions": 96005575,
+						"elapsedMs": 13.275708000000122
+					},
+					"candidate": {
+						"instructions": 21257478,
+						"elapsedMs": 5.1030000000000655
+					},
+					"node": {
+						"instructions": 448307429,
+						"elapsedMs": 41.98895900000025
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 21631733,
+						"elapsedMs": 7.5367499999993015
+					},
+					"node": {
+						"instructions": 447066971,
+						"elapsedMs": 42.294167000000016
+					},
+					"bun": {
+						"instructions": 97607787,
+						"elapsedMs": 13.693874999999935
+					}
+				},
+				{
+					"node": {
+						"instructions": 439662015,
+						"elapsedMs": 41.401708000000326
+					},
+					"bun": {
+						"instructions": 98161827,
+						"elapsedMs": 13.443707999999788
+					},
+					"candidate": {
+						"instructions": 21600539,
+						"elapsedMs": 4.946041999999579
+					}
+				},
+				{
+					"bun": {
+						"instructions": 95741049,
+						"elapsedMs": 13.47400000000016
+					},
+					"candidate": {
+						"instructions": 21121483,
+						"elapsedMs": 4.7801250000002256
+					},
+					"node": {
+						"instructions": 442587018,
+						"elapsedMs": 39.51050000000032
+					}
+				},
+				{
+					"candidate": {
+						"instructions": 22534681,
+						"elapsedMs": 5.495165999999699
+					},
+					"node": {
+						"instructions": 441896994,
+						"elapsedMs": 42.56595800000014
+					},
+					"bun": {
+						"instructions": 97632022,
+						"elapsedMs": 13.97137500000008
+					}
+				},
+				{
+					"node": {
+						"instructions": 440496221,
+						"elapsedMs": 41.70408300000054
+					},
+					"bun": {
+						"instructions": 95732226,
+						"elapsedMs": 13.675250000000233
+					},
+					"candidate": {
+						"instructions": 21441864,
+						"elapsedMs": 5.2354999999997744
+					}
+				}
+			],
+			"controlIntl": {
+				"instructions": 26892418,
+				"elapsedMs": 14.787959000000228,
+				"status": 1,
+				"stdout": "",
+				"stderr": "Uncaught ReferenceError: Intl is not defined\n    at <anonymous> (file:///<workspace>/source/intl.mjs:1:17)\n        0.01 real         0.00 user         0.00 sys\n             3391488  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                 320  page reclaims\n                  61  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                 196  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                  49  involuntary context switches\n            26892418  instructions retired\n            13141652  cycles elapsed\n             1868160  peak memory footprint\n"
+			}
+		}
+	}
+}

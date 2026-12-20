@@ -1,0 +1,1101 @@
+{
+	"manifest": {
+		"schema": 1,
+		"experiment": "sloppy-property-stores",
+		"metric": "Darwin retired instructions per process (time -l) for the runtime lane; retired instructions and per-stage thread CPU for the compile lane",
+		"control": "b9f9b2224",
+		"candidate": "e5d0eaf06",
+		"platform": "darwin-arm64",
+		"machine": "Apple M3 Pro, AC power",
+		"references": "Node 26.13.0, Bun 1.5.0 (cold processes including startup and tiering)",
+		"fixtures": {
+			"sloppy": "store-loop.cjs",
+			"strict": "strict-store-loop.cjs"
+		},
+		"runtime": "native arm64, workers 0, persistence off; six alternating pairs, warmup per executable, Node and Bun references",
+		"compile": "192 CommonJS loop functions, six alternating pairs, Darwin retired instructions in plain runs and thread CPU by stage in instrumented runs",
+		"workload": "12 million iterations, each with a named store and a dense array store; every run prints 23999993"
+	},
+	"samples": [
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 1,
+			"side": "control",
+			"retired": 872244230,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 1,
+			"side": "candidate",
+			"retired": 872035513,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 1,
+			"side": "node",
+			"retired": 493155427,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 1,
+			"side": "bun",
+			"retired": 689537034,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 2,
+			"side": "candidate",
+			"retired": 872175747,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 2,
+			"side": "control",
+			"retired": 872830360,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 2,
+			"side": "node",
+			"retired": 508795691,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 2,
+			"side": "bun",
+			"retired": 288884570,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 3,
+			"side": "control",
+			"retired": 872242289,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 3,
+			"side": "candidate",
+			"retired": 872140765,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 3,
+			"side": "node",
+			"retired": 499620595,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 3,
+			"side": "bun",
+			"retired": 230741250,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 4,
+			"side": "candidate",
+			"retired": 873692687,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 4,
+			"side": "control",
+			"retired": 872099614,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 4,
+			"side": "node",
+			"retired": 510044349,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 4,
+			"side": "bun",
+			"retired": 230650485,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 5,
+			"side": "control",
+			"retired": 872236805,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 5,
+			"side": "candidate",
+			"retired": 872070101,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 5,
+			"side": "node",
+			"retired": 500579938,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 5,
+			"side": "bun",
+			"retired": 231265759,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 6,
+			"side": "candidate",
+			"retired": 872199529,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 6,
+			"side": "control",
+			"retired": 872165003,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 6,
+			"side": "node",
+			"retired": 494415317,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "sloppy",
+			"pair": 6,
+			"side": "bun",
+			"retired": 230722552,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 1,
+			"side": "control",
+			"retired": 14151741404,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 1,
+			"side": "candidate",
+			"retired": 14189055064,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 1,
+			"side": "control",
+			"retired": 14186907772,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 9995,
+				"identify": 9332,
+				"ssa": 31513,
+				"verify": 44187,
+				"optimize": 33312,
+				"summarize": 14030,
+				"encode": 124069,
+				"object": 11688
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 1,
+			"side": "candidate",
+			"retired": 14230366192,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 10016,
+				"identify": 9651,
+				"ssa": 30063,
+				"verify": 45635,
+				"optimize": 35135,
+				"summarize": 9362,
+				"encode": 120445,
+				"object": 11550
+			}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 2,
+			"side": "candidate",
+			"retired": 14189629892,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 2,
+			"side": "control",
+			"retired": 14158406092,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 2,
+			"side": "candidate",
+			"retired": 14219248760,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 9996,
+				"identify": 9722,
+				"ssa": 33148,
+				"verify": 42214,
+				"optimize": 31002,
+				"summarize": 9016,
+				"encode": 114534,
+				"object": 10116
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 2,
+			"side": "control",
+			"retired": 14184370809,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 9997,
+				"identify": 9159,
+				"ssa": 31509,
+				"verify": 42186,
+				"optimize": 30630,
+				"summarize": 8667,
+				"encode": 117318,
+				"object": 10775
+			}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 3,
+			"side": "control",
+			"retired": 14160751628,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 3,
+			"side": "candidate",
+			"retired": 14191678408,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 3,
+			"side": "control",
+			"retired": 14185987049,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 9946,
+				"identify": 9341,
+				"ssa": 30607,
+				"verify": 42297,
+				"optimize": 30903,
+				"summarize": 8884,
+				"encode": 115707,
+				"object": 10373
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 3,
+			"side": "candidate",
+			"retired": 14213090398,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 10132,
+				"identify": 9260,
+				"ssa": 29360,
+				"verify": 42063,
+				"optimize": 30938,
+				"summarize": 8809,
+				"encode": 115383,
+				"object": 10375
+			}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 4,
+			"side": "candidate",
+			"retired": 14189583215,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 4,
+			"side": "control",
+			"retired": 14158897386,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 4,
+			"side": "candidate",
+			"retired": 14215084586,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 10097,
+				"identify": 9267,
+				"ssa": 30759,
+				"verify": 42227,
+				"optimize": 30898,
+				"summarize": 8922,
+				"encode": 116395,
+				"object": 12920
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 4,
+			"side": "control",
+			"retired": 14201024073,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 9959,
+				"identify": 11737,
+				"ssa": 30791,
+				"verify": 42098,
+				"optimize": 31296,
+				"summarize": 9732,
+				"encode": 115579,
+				"object": 10275
+			}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 5,
+			"side": "control",
+			"retired": 14165860479,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 5,
+			"side": "candidate",
+			"retired": 14206290382,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 5,
+			"side": "control",
+			"retired": 14199847239,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 9961,
+				"identify": 9109,
+				"ssa": 30787,
+				"verify": 42335,
+				"optimize": 31165,
+				"summarize": 8850,
+				"encode": 117242,
+				"object": 10395
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 5,
+			"side": "candidate",
+			"retired": 14224614088,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 9942,
+				"identify": 9027,
+				"ssa": 30363,
+				"verify": 42713,
+				"optimize": 31978,
+				"summarize": 8867,
+				"encode": 115324,
+				"object": 10169
+			}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 6,
+			"side": "candidate",
+			"retired": 14194450798,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "sloppy",
+			"pair": 6,
+			"side": "control",
+			"retired": 14161892742,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 6,
+			"side": "candidate",
+			"retired": 14220286650,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 9846,
+				"identify": 9209,
+				"ssa": 30364,
+				"verify": 42320,
+				"optimize": 30823,
+				"summarize": 8904,
+				"encode": 115563,
+				"object": 10247
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "sloppy",
+			"pair": 6,
+			"side": "control",
+			"retired": 14191303228,
+			"families": 194,
+			"storesText": "641d339df6443ad8ac739dd60dc4cd689e269155f11a1d4c05f3b0d668cec4e1",
+			"stages": {
+				"parse": 10174,
+				"identify": 9006,
+				"ssa": 30156,
+				"verify": 42459,
+				"optimize": 30799,
+				"summarize": 9045,
+				"encode": 117260,
+				"object": 10488
+			}
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 1,
+			"side": "control",
+			"retired": 872810134,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 1,
+			"side": "candidate",
+			"retired": 872170439,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 1,
+			"side": "node",
+			"retired": 495142609,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 1,
+			"side": "bun",
+			"retired": 236458056,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 2,
+			"side": "candidate",
+			"retired": 872259368,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 2,
+			"side": "control",
+			"retired": 872089505,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 2,
+			"side": "node",
+			"retired": 498107510,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 2,
+			"side": "bun",
+			"retired": 229529149,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 3,
+			"side": "control",
+			"retired": 872133739,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 3,
+			"side": "candidate",
+			"retired": 872287298,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 3,
+			"side": "node",
+			"retired": 506919479,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 3,
+			"side": "bun",
+			"retired": 232679865,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 4,
+			"side": "candidate",
+			"retired": 871982056,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 4,
+			"side": "control",
+			"retired": 872193612,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 4,
+			"side": "node",
+			"retired": 492572731,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 4,
+			"side": "bun",
+			"retired": 230720800,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 5,
+			"side": "control",
+			"retired": 872254953,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 5,
+			"side": "candidate",
+			"retired": 872184731,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 5,
+			"side": "node",
+			"retired": 494799744,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 5,
+			"side": "bun",
+			"retired": 230404590,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 6,
+			"side": "candidate",
+			"retired": 872221854,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 6,
+			"side": "control",
+			"retired": 872765146,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 6,
+			"side": "node",
+			"retired": 494877222,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "runtime",
+			"mode": "strict",
+			"pair": 6,
+			"side": "bun",
+			"retired": 232216819,
+			"stdout": "23999993"
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 1,
+			"side": "control",
+			"retired": 13812987805,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 1,
+			"side": "candidate",
+			"retired": 13834642066,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 1,
+			"side": "control",
+			"retired": 13831592641,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 10055,
+				"identify": 8997,
+				"ssa": 29643,
+				"verify": 40891,
+				"optimize": 29330,
+				"summarize": 8281,
+				"encode": 111735,
+				"object": 9325
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 1,
+			"side": "candidate",
+			"retired": 13857336886,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 10034,
+				"identify": 9080,
+				"ssa": 28680,
+				"verify": 41512,
+				"optimize": 29259,
+				"summarize": 8125,
+				"encode": 112975,
+				"object": 9454
+			}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 2,
+			"side": "candidate",
+			"retired": 13827345010,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 2,
+			"side": "control",
+			"retired": 13808315588,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 2,
+			"side": "candidate",
+			"retired": 13857853346,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 10083,
+				"identify": 9174,
+				"ssa": 27903,
+				"verify": 41369,
+				"optimize": 29170,
+				"summarize": 8106,
+				"encode": 112174,
+				"object": 9444
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 2,
+			"side": "control",
+			"retired": 13831458880,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 10159,
+				"identify": 9185,
+				"ssa": 29311,
+				"verify": 40421,
+				"optimize": 29148,
+				"summarize": 8368,
+				"encode": 111588,
+				"object": 9345
+			}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 3,
+			"side": "control",
+			"retired": 13810678987,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 3,
+			"side": "candidate",
+			"retired": 13831633186,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 3,
+			"side": "control",
+			"retired": 13831502163,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 10117,
+				"identify": 9223,
+				"ssa": 29708,
+				"verify": 40989,
+				"optimize": 29932,
+				"summarize": 8131,
+				"encode": 111399,
+				"object": 9355
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 3,
+			"side": "candidate",
+			"retired": 13859210031,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 10284,
+				"identify": 9310,
+				"ssa": 30129,
+				"verify": 41141,
+				"optimize": 29284,
+				"summarize": 8232,
+				"encode": 112683,
+				"object": 9549
+			}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 4,
+			"side": "candidate",
+			"retired": 13824362807,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 4,
+			"side": "control",
+			"retired": 13808112671,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 4,
+			"side": "candidate",
+			"retired": 13858750818,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 10055,
+				"identify": 9337,
+				"ssa": 30257,
+				"verify": 41736,
+				"optimize": 28985,
+				"summarize": 8127,
+				"encode": 114091,
+				"object": 9565
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 4,
+			"side": "control",
+			"retired": 13840715562,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 12126,
+				"identify": 9392,
+				"ssa": 39678,
+				"verify": 45053,
+				"optimize": 37029,
+				"summarize": 8372,
+				"encode": 120988,
+				"object": 10804
+			}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 5,
+			"side": "control",
+			"retired": 13813482362,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 5,
+			"side": "candidate",
+			"retired": 13830260742,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 5,
+			"side": "control",
+			"retired": 13830613154,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 10037,
+				"identify": 9224,
+				"ssa": 29640,
+				"verify": 40962,
+				"optimize": 29303,
+				"summarize": 8244,
+				"encode": 112511,
+				"object": 9548
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 5,
+			"side": "candidate",
+			"retired": 13854959276,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 10020,
+				"identify": 9105,
+				"ssa": 28378,
+				"verify": 41091,
+				"optimize": 29230,
+				"summarize": 8063,
+				"encode": 111722,
+				"object": 9242
+			}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 6,
+			"side": "candidate",
+			"retired": 13828998572,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "plain",
+			"mode": "strict",
+			"pair": 6,
+			"side": "control",
+			"retired": 13802833187,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 6,
+			"side": "candidate",
+			"retired": 13859353583,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 10286,
+				"identify": 9457,
+				"ssa": 28729,
+				"verify": 44187,
+				"optimize": 31617,
+				"summarize": 9714,
+				"encode": 120915,
+				"object": 10967
+			}
+		},
+		{
+			"lane": "stages",
+			"mode": "strict",
+			"pair": 6,
+			"side": "control",
+			"retired": 13890343862,
+			"families": 194,
+			"storesText": "01b4e086b29ffbff377ac13777c0b40526c1c4d5bece6486909c4726202d1140",
+			"stages": {
+				"parse": 12392,
+				"identify": 16604,
+				"ssa": 45462,
+				"verify": 49797,
+				"optimize": 39166,
+				"summarize": 10468,
+				"encode": 140759,
+				"object": 13879
+			}
+		}
+	]
+}
