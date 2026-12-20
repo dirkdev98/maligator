@@ -137,7 +137,7 @@ describe.skipIf(!canLink)("development placement", () => {
 		const writeLeft = (statements: number) =>
 			writeFileSync(
 				path.join(source, "lib.js"),
-				`export function left(n) {\n${"\tn = n * 3 + 1;\n".repeat(statements)}\treturn n % 1000003;\n}\n` +
+				`export function left(n) {\n\t${"n = n * 3 + 1; ".repeat(statements)}\n\treturn n % 1000003;\n}\n` +
 					"export function right(n) {\n\treturn (n * 7 + 2) % 1000003;\n}\n",
 			);
 		writeLeft(1);

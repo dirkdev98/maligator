@@ -44,15 +44,22 @@ export function leafSymbol(module: number, leaf: number): string {
 	return `_mal$lib_2fm${String(module).padStart(2, "0")}_2ejs$f${leaf}`;
 }
 
+/**
+ * One line holds a leaf's whole body, so an edit that reshapes one leaf leaves the
+ * source positions of every other family in the module where they were: a moved
+ * declaration changes its family's definition row, which a placement experiment
+ * would otherwise count as a change.
+ */
 function leaf(module: number, index: number, shape: LeafShape): string {
-	const lines: Array<string> = [];
+	const statements: Array<string> = [];
 	for (let i = 0; i < shape.heavy; i++)
-		lines.push(
-			`\tn = (n * 3 + ${(module * 7 + index * 3 + i + shape.seed) % 97}) % 1000003;`,
+		statements.push(
+			`n = (n * 3 + ${(module * 7 + index * 3 + i + shape.seed) % 97}) % 1000003;`,
 		);
-	for (let i = 0; i < shape.light; i++) lines.push(`\tn = n * 3 + ${(index + i) % 11};`);
-	if (index === 0 && module > 0) lines.push("\tn = n + previous(n % 7);");
-	return `function f${index}(n) {\n${lines.join("\n")}\n\treturn n % 1000003 + ${index};\n}\n`;
+	for (let i = 0; i < shape.light; i++)
+		statements.push(`n = n * 3 + ${(index + i) % 11};`);
+	if (index === 0 && module > 0) statements.push("n = n + previous(n % 7);");
+	return `function f${index}(n) {\n\t${statements.join(" ")}\n\treturn n % 1000003 + ${index};\n}\n`;
 }
 
 /** The source of module `module`, with `shapes` overriding the shape of single leaves. */

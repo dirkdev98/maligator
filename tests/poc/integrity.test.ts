@@ -93,9 +93,10 @@ describe.skipIf(!canLink)("cache integrity", () => {
 		expect(build(target, pack).status).toBe(0);
 		const before = executableDigest(target);
 		damageBucket(target, "lib/m01.js");
-		// A blank line shifts every source position in the module but none of its code.
+		// A trailing comment changes the module's bytes but neither its code nor any
+		// source position, which stack traces and definition rows record.
 		const file = path.join(target.graph.root, "lib/m01.js");
-		writeFileSync(file, `\n${readFileSync(file, "utf8")}`);
+		writeFileSync(file, `${readFileSync(file, "utf8")}// edited\n`);
 		// Without it the unchanged link inputs would keep the executable and nothing links.
 		rmSync(target.output);
 		const result = build(target, pack);
