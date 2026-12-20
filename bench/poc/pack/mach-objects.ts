@@ -4,8 +4,18 @@ const archiveMagic = "!<arch>\n";
 const arm64CpuType = 0x0100000c;
 const machObject = 1;
 const segment64 = 0x19;
+const symbolTables = new Set([
+	"/",
+	"/SYM64/",
+	"//",
+	"__.SYMDEF",
+	"__.SYMDEF SORTED",
+	"__.SYMDEF_64",
+	"__.SYMDEF_64 SORTED",
+]);
 
-function verifyObject(bytes: Buffer, name: string, allowEmbeddedBitcode: boolean): void {
+/** An arm64 object's section segment names, after checking its header and commands. */
+function objectSegments(bytes: Buffer, name: string): Set<string> {
 	if (
 		bytes.length < 32 ||
 		bytes.readUInt32LE(0) !== 0xfeedfacf ||
@@ -14,6 +24,7 @@ function verifyObject(bytes: Buffer, name: string, allowEmbeddedBitcode: boolean
 		bytes.readUInt32LE(12) !== machObject
 	)
 		throw new Error(`${name}: expected an arm64 Mach-O object (bitcode is unsupported)`);
+	const segments = new Set<string>();
 	const commandsEnd = 32 + bytes.readUInt32LE(20);
 	let offset = 32;
 	for (let i = 0; i < bytes.readUInt32LE(16); i++) {
@@ -29,29 +40,28 @@ function verifyObject(bytes: Buffer, name: string, allowEmbeddedBitcode: boolean
 				throw new Error(`${name}: truncated Mach-O sections`);
 			for (let section = 0; section < sections; section++) {
 				const nameOffset = offset + 72 + section * 80 + 16;
-				if (
-					!allowEmbeddedBitcode &&
-					bytes.toString("ascii", nameOffset, nameOffset + 7) === "__LLVM\0"
-				)
-					throw new Error(`${name}: embedded LLVM bitcode is unsupported`);
+				segments.add(
+					bytes.toString("ascii", nameOffset, nameOffset + 16).replace(/\0+$/, ""),
+				);
 			}
 		}
 		offset += size;
 	}
 	if (offset !== commandsEnd) throw new Error(`${name}: invalid Mach-O command table`);
+	return segments;
 }
 
-/** Verify all linkable members, including the ones the smoke link may dead-strip. */
-export function verifyMachObjects(
+/**
+ * The linkable members of an archive in order, each with the segments its sections
+ * belong to, or the file itself when it is one object.
+ */
+export function archiveMemberSegments(
 	file: string,
-	{ allowEmbeddedBitcode = false }: { allowEmbeddedBitcode?: boolean } = {},
-): number {
+): Array<{ readonly name: string; readonly segments: ReadonlySet<string> }> {
 	const bytes = readFileSync(file);
-	if (bytes.toString("ascii", 0, 8) !== archiveMagic) {
-		verifyObject(bytes, file, allowEmbeddedBitcode);
-		return 1;
-	}
-	let count = 0;
+	if (bytes.toString("ascii", 0, 8) !== archiveMagic)
+		return [{ name: file, segments: objectSegments(bytes, file) }];
+	const objects: Array<{ name: string; segments: ReadonlySet<string> }> = [];
 	let offset = 8;
 	while (offset < bytes.length) {
 		const header = bytes.subarray(offset, offset + 60);
@@ -74,22 +84,24 @@ export function verifyMachObjects(
 			name = bytes.toString("utf8", start, start + nameLength).replace(/\0+$/, "");
 			start += nameLength;
 		}
-		if (
-			![
-				"/",
-				"/SYM64/",
-				"//",
-				"__.SYMDEF",
-				"__.SYMDEF SORTED",
-				"__.SYMDEF_64",
-				"__.SYMDEF_64 SORTED",
-			].includes(name)
-		) {
-			verifyObject(bytes.subarray(start, end), `${file}(${name})`, allowEmbeddedBitcode);
-			count++;
-		}
+		if (!symbolTables.has(name))
+			objects.push({
+				name,
+				segments: objectSegments(bytes.subarray(start, end), `${file}(${name})`),
+			});
 		offset = end + (length % 2);
 	}
-	if (count === 0) throw new Error(`${file}: archive contains no arm64 objects`);
-	return count;
+	if (objects.length === 0) throw new Error(`${file}: archive contains no arm64 objects`);
+	return objects;
+}
+
+/** Verify all linkable members, including the ones the smoke link may dead-strip. */
+export function verifyMachObjects(file: string): number {
+	const objects = archiveMemberSegments(file);
+	const embedded = objects.find(({ segments }) => segments.has("__LLVM"));
+	if (embedded !== undefined)
+		throw new Error(
+			`${embedded.name === file ? file : `${file}(${embedded.name})`}: embedded LLVM bitcode is unsupported`,
+		);
+	return objects.length;
 }

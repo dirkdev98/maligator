@@ -17,13 +17,17 @@ import { ccExtraFlags, sanitizerMode } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
-import type { NativeBuildContextOptions } from "../../../src/native-build-context.ts";
+import type {
+	NativeBuildContext,
+	NativeBuildContextOptions,
+} from "../../../src/native-build-context.ts";
+import { runNativeCommand, runNativeCommands } from "../../../src/native-command.ts";
 import { RELEASE_MACOS_VERSION } from "../../../src/prebuilt-runtime.ts";
 import { ensureNativeArtifacts, runtimeHeaderHash } from "../../../src/runtime-build.ts";
 import type { NativeArtifacts } from "../../../src/runtime-build.ts";
 import { toolArguments } from "../../../src/toolchain.ts";
 import { repositoryRoot } from "../manifest.ts";
-import { verifyMachObjects } from "./mach-objects.ts";
+import { archiveMemberSegments, verifyMachObjects } from "./mach-objects.ts";
 
 /**
  * Everything an application link needs from a prepared runtime pack.
@@ -193,7 +197,76 @@ function packEnvironment(options: PreparePackOptions): NodeJS.ProcessEnv {
 	// R06 targets the oldest supported release, not the host's. Clang, rustc and the
 	// `cc` crate all read this, and it is part of the runtime artifacts' identity.
 	environment.MACOSX_DEPLOYMENT_TARGET = RELEASE_MACOS_VERSION;
+	// Full LTO generates the whole Rust archive in one codegen unit on one core, the
+	// longest step of a cold pack. Thin LTO spreads it over the build jobs. Cargo reads
+	// these release-profile overrides, and they key the archive like any
+	// CARGO_PROFILE_ variable; the shipped release runtime keeps the manifest's full LTO.
+	environment.CARGO_PROFILE_RELEASE_LTO ??= "thin";
+	environment.CARGO_PROFILE_RELEASE_CODEGEN_UNITS ??= "8";
 	return environment;
+}
+
+/**
+ * Copies a static archive with debug info and embedded bitcode stripped from the
+ * members that carry them: Rust's native compiler-builtins objects come with a
+ * redundant bitcode section, and LTO moves the standard library's line tables into
+ * the crate's own objects. `strip` relinks every object it rewrites, so the members
+ * go through it in parallel batches and the others keep their bytes. Returns the
+ * archive's object count.
+ */
+function copyStripped(
+	context: NativeBuildContext,
+	source: string,
+	destination: string,
+	scratch: string,
+): number {
+	const { ar, strip } = context.toolchain.tools;
+	if (strip === undefined) throw new Error("preparing a runtime pack requires strip");
+	const members = archiveMemberSegments(source);
+	// `ar` extracts and replaces members by name.
+	if (new Set(members.map(({ name }) => name)).size !== members.length)
+		throw new Error(`${source}: archive member names are not unique`);
+	const stripped = members
+		.filter(({ segments }) => segments.has("__LLVM") || segments.has("__DWARF"))
+		.map(({ name }) => name);
+	copyPrivately(source, destination, statSync(source).size);
+	if (stripped.length === 0) return members.length;
+	mkdirSync(scratch);
+	try {
+		// Without member dates, the archive's bytes depend only on its contents.
+		const options = {
+			cwd: scratch,
+			env: { ...context.environment, ZERO_AR_DATE: "1" },
+			verbose: false,
+		};
+		runNativeCommand(
+			context,
+			ar.path,
+			toolArguments(ar, ["x", source, ...stripped]),
+			options,
+		);
+		const batch = 16;
+		runNativeCommands(
+			context,
+			Array.from({ length: Math.ceil(stripped.length / batch) }, (_, index) => ({
+				tool: strip.path,
+				args: toolArguments(strip, [
+					"-S",
+					...stripped.slice(index * batch, (index + 1) * batch),
+				]),
+			})),
+			options,
+		);
+		runNativeCommand(
+			context,
+			ar.path,
+			toolArguments(ar, ["rs", destination, ...stripped]),
+			options,
+		);
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+	return members.length;
 }
 
 function readHit(packJson: string, identity: string): RuntimePack | undefined {
@@ -385,15 +458,11 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 					environment,
 				);
 			} else if (input.name === "libmal_rust.a") {
-				// Rust ships native compiler-builtins with a redundant embedded bitcode section.
-				// Strip the payload from the exported copy, then verify every member.
-				originalObjectCount = verifyMachObjects(input.source, {
-					allowEmbeddedBitcode: true,
-				});
-				run(
-					"/usr/bin/xcrun",
-					["--no-cache", "strip", "-S", "-o", file, input.source],
-					environment,
+				originalObjectCount = copyStripped(
+					context,
+					input.source,
+					file,
+					path.join(staging, "strip"),
 				);
 			} else {
 				copyPrivately(input.source, file, statSync(input.source).size);

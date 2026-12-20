@@ -2,7 +2,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { verifyMachObjects } from "../bench/poc/pack/mach-objects.ts";
+import {
+	archiveMemberSegments,
+	verifyMachObjects,
+} from "../bench/poc/pack/mach-objects.ts";
 
 let directory: string;
 
@@ -20,6 +23,20 @@ function arm64Object(): Buffer {
 		"cffaedfe0c000001000000000100000000000000000000000000000000000000",
 		"hex",
 	);
+}
+
+/** A header-only object plus one segment command holding a section of `segment`. */
+function objectWithSection(segment: string): Buffer {
+	const header = arm64Object();
+	const command = Buffer.alloc(152);
+	header.writeUInt32LE(1, 16);
+	header.writeUInt32LE(command.length, 20);
+	command.writeUInt32LE(0x19, 0);
+	command.writeUInt32LE(command.length, 4);
+	command.writeUInt32LE(1, 64);
+	command.write("__section", 72);
+	command.write(segment, 88);
+	return Buffer.concat([header, command]);
 }
 
 function archive(...members: Array<readonly [string, Buffer]>): Buffer {
@@ -67,15 +84,26 @@ test("rejects an object compiled for x86-64", () => {
 
 test("rejects the LLVM segment of an otherwise native Mach-O object", () => {
 	const file = path.join(directory, "embedded.o");
-	const header = arm64Object();
-	const command = Buffer.alloc(152);
-	header.writeUInt32LE(1, 16);
-	header.writeUInt32LE(command.length, 20);
-	command.writeUInt32LE(0x19, 0);
-	command.writeUInt32LE(command.length, 4);
-	command.writeUInt32LE(1, 64);
-	command.write("__bitcode", 72);
-	command.write("__LLVM", 88);
-	writeFileSync(file, Buffer.concat([header, command]));
+	writeFileSync(file, objectWithSection("__LLVM"));
 	expect(() => verifyMachObjects(file)).toThrow("embedded LLVM bitcode is unsupported");
+});
+
+test("lists archive members in order with the segments their sections belong to", () => {
+	const file = path.join(directory, "seed.a");
+	writeFileSync(
+		file,
+		archive(
+			["__.SYMDEF", Buffer.alloc(8)],
+			["plain.o", arm64Object()],
+			["debug.o", objectWithSection("__DWARF")],
+			["bitcode.o", objectWithSection("__LLVM")],
+		),
+	);
+	expect(
+		archiveMemberSegments(file).map(({ name, segments }) => [name, [...segments]]),
+	).toEqual([
+		["plain.o", []],
+		["debug.o", ["__DWARF"]],
+		["bitcode.o", ["__LLVM"]],
+	]);
 });
