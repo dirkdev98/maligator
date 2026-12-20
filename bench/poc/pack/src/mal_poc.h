@@ -117,6 +117,26 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_FLAGS_OFFSET 44
 #define MAL_POC_ARRAY_WRITABLE_FLAG (1u << 4)
 
+/* Fixed typed-array view and backing fields used by native integer-indexed access. */
+#define MAL_POC_HEAP_TYPE_TYPED_ARRAY 16
+#define MAL_POC_TYPED_ARRAY_BUFFER_OFFSET 40
+#define MAL_POC_TYPED_ARRAY_KIND_OFFSET 48
+#define MAL_POC_TYPED_ARRAY_BYTE_OFFSET 52
+#define MAL_POC_TYPED_ARRAY_LENGTH_OFFSET 56
+#define MAL_POC_TYPED_ARRAY_FIXED_BOUNDS_OFFSET 62
+#define MAL_POC_ARRAY_BUFFER_SHARED_MEMORY_OFFSET 24
+#define MAL_POC_ARRAY_BUFFER_DATA_OFFSET 32
+#define MAL_POC_TA_INT8 0
+#define MAL_POC_TA_UINT8 1
+#define MAL_POC_TA_UINT8_CLAMPED 2
+#define MAL_POC_TA_INT16 3
+#define MAL_POC_TA_UINT16 4
+#define MAL_POC_TA_INT32 5
+#define MAL_POC_TA_UINT32 6
+#define MAL_POC_TA_FLOAT32 7
+#define MAL_POC_TA_FLOAT64 8
+#define MAL_POC_TA_FLOAT16 11
+
 /*
  * The runtime's inline cache inside a MalPocSite: a row in MAL_POC_CACHE_MODE_SHAPE
  * holds a receiver shape and the field index of the property's own data slot.

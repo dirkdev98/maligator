@@ -414,6 +414,11 @@ export function addLsl(d: Register, n: Register, m: Register, amount: number): n
 	);
 }
 
+/** ADD x<d>, x<n>, w<m>, UXTW. */
+export function addUxtw(d: Register, n: Register, m: Register): number {
+	return (0x8b204000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** CMP x<n>, x<m>, LSR #amount */
 export function cmpLsr(n: Register, m: Register, amount: number): number {
 	return (
@@ -472,6 +477,61 @@ export function ldrIndexed(t: Register, n: Register, m: Register): number {
 /** STR x<t>, [x<n>, w<m>, UXTW #3] */
 export function strIndexed(t: Register, n: Register, m: Register): number {
 	return (0xf8205800 | (register(m) << 16) | (register(n) << 5) | register(t)) >>> 0;
+}
+
+const indexedIntegerLoads = {
+	i8: 0x38e04800,
+	u8: 0x38604800,
+	i16: 0x78e05800,
+	u16: 0x78605800,
+	i32: 0xb8605800,
+} as const;
+const indexedIntegerStores = { 1: 0x38204800, 2: 0x78205800, 4: 0xb8205800 } as const;
+const indexedFloatLoads = { 2: 0x7c605800, 4: 0xbc605800, 8: 0xfc605800 } as const;
+const indexedFloatStores = { 2: 0x7c205800, 4: 0xbc205800, 8: 0xfc205800 } as const;
+
+function indexed(base: number, t: Register, n: Register, m: Register): number {
+	return (base | (register(m) << 16) | (register(n) << 5) | register(t)) >>> 0;
+}
+
+/** Integer load into w<t>, sign-extended for i8 and i16, with a scaled UXTW index. */
+export function ldrIntIndexed(
+	t: Register,
+	n: Register,
+	m: Register,
+	kind: keyof typeof indexedIntegerLoads,
+): number {
+	return indexed(indexedIntegerLoads[kind], t, n, m);
+}
+
+/** Integer store from w<t> with a scaled UXTW index. */
+export function strIntIndexed(
+	t: Register,
+	n: Register,
+	m: Register,
+	bytes: 1 | 2 | 4,
+): number {
+	return indexed(indexedIntegerStores[bytes], t, n, m);
+}
+
+/** Floating-point load with a scaled UXTW index. */
+export function ldrFloatIndexed(
+	t: FRegister,
+	n: Register,
+	m: Register,
+	bytes: 2 | 4 | 8,
+): number {
+	return indexed(indexedFloatLoads[bytes], t, n, m);
+}
+
+/** Floating-point store with a scaled UXTW index. */
+export function strFloatIndexed(
+	t: FRegister,
+	n: Register,
+	m: Register,
+	bytes: 2 | 4 | 8,
+): number {
+	return indexed(indexedFloatStores[bytes], t, n, m);
 }
 
 /** ADD x<d>, x<n>, x<m>, LSR #amount */
@@ -634,6 +694,15 @@ export const fjcvtzs = (d: Register, n: FRegister) => twoFp(0x1e7e0000, d, n);
 export const fcvtzsW = (d: Register, n: FRegister) => twoFp(0x1e780000, d, n);
 /** FCVTZS x<d>, d<n>: truncates, saturating at the int64 bounds; NaN gives 0. */
 export const fcvtzsX = (d: Register, n: FRegister) => twoFp(0x9e780000, d, n);
+
+/** FCVT to and from single or half precision. Half precision requires FEAT_FP16. */
+export const fcvtDFromS = (d: FRegister, n: FRegister) => twoFp(0x1e22c000, d, n);
+export const fcvtSFromD = (d: FRegister, n: FRegister) => twoFp(0x1e624000, d, n);
+export const fcvtDFromH = (d: FRegister, n: FRegister) => twoFp(0x1ee2c000, d, n);
+export const fcvtHFromD = (d: FRegister, n: FRegister) => twoFp(0x1e63c000, d, n);
+
+/** FCVTNU w<d>, d<n>: saturates to uint32, rounds ties to even, and maps NaN to zero. */
+export const fcvtnuW = (d: Register, n: FRegister) => twoFp(0x1e610000, d, n);
 
 /** FCMP d<n>, d<m>. Unordered sets C and V, so MI, LS, GT, GE and EQ are false for NaN. */
 export function fcmp(n: FRegister, m: FRegister): number {

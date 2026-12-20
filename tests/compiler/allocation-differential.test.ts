@@ -965,6 +965,161 @@ try { console.log([...explosive]) } catch (error) { console.log(error.name, erro
 			reference: run(runner, [image, "7"], watchdog),
 		}).toEqual({ allocated: terminated, spillOnly: terminated, reference: terminated });
 	});
+	describe("integer-indexed views", () => {
+		const indexed = `
+function read(view, key) { return view[key] }
+function write(view, key, value) { view[key] = value }
+`;
+
+		test("numeric element kinds round, narrow and read back at a nonzero byte offset", () => {
+			agreeWithNode(
+				`${indexed}
+const kinds = [
+  Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
+  Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array
+]
+const values = [-65537, -129, -0, 0.5, 1.5, 2.5, 127.5, 254.5, 255.5,
+  65537, 2147483648, 4294967295, 1.00048828125, 1.0000000596046448, NaN, Infinity, -Infinity]
+for (const Kind of kinds) {
+  const width = Kind.BYTES_PER_ELEMENT
+  const buffer = new ArrayBuffer((values.length + 2) * width)
+  const view = new Kind(buffer, width, values.length)
+  const full = new Kind(buffer)
+  for (let i = 0; i < values.length; i++) write(view, i, values[i])
+  console.log(Kind.name, full[0], full[values.length + 1])
+  for (let i = 0; i < values.length; i++) {
+    const result = read(view, i)
+    console.log(Object.is(result, -0) ? "-0" : String(result))
+  }
+}
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("numeric misses retain coercion while other keys and receivers use property semantics", () => {
+			agreeWithNode(
+				`${indexed}
+const view = new Uint8Array([5, 9])
+let coerced = 0
+const value = { valueOf() { return ++coerced + 20 } }
+const prototype = Object.create(Object.getPrototypeOf(view))
+Object.defineProperty(prototype, "01", { get() { return this[1] + 80 } })
+Object.setPrototypeOf(view, prototype)
+for (const key of [0, -0, -1, 2, 0.25, NaN, "1", "-0", "01"]) {
+  console.log(String(key), read(view, key))
+  try { write(view, key, value) } catch (error) { console.log(error.name) }
+}
+console.log(coerced, view[0], view[1], read({ 0: 123 }, 0), read([456], 0), read("abc", 0))
+const accessor = { get 0() { return view[0] + 100 } }
+console.log(read(accessor, 0))
+try { write(view, 100, Symbol()) } catch (error) { console.log(error.name) }
+const signed = new BigInt64Array(1)
+const unsigned = new BigUint64Array(1)
+write(signed, 0, 9223372036854775808n)
+write(unsigned, 0, "-1")
+console.log(String(read(signed, 0)), String(read(unsigned, 0)))
+const whole = new Uint8Array([83, 91, 47])
+const narrow = new Uint8Array(whole.buffer, 1, 1)
+console.log(read(narrow, 1))
+write(narrow, 1, 101)
+console.log(whole[2])
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a callback can detach the active view and replace its owner's field", () => {
+			agreeWithNode(
+				`${indexed}
+function sweep(owner, change) {
+  const first = owner.column
+  for (let i = 0; i < 4; i++) {
+    if (i === 1) change(owner)
+    write(first, i, i + 10)
+    console.log(read(first, i), read(owner.column, i))
+  }
+}
+sweep({ column: new Uint8Array(4) }, (owner) => {
+  const old = owner.column.buffer.transfer()
+  owner.column = new Int32Array(4).fill(new Uint8Array(old)[0] + 50)
+})
+const view = new Uint8Array([2])
+write(view, 0, { valueOf() { view.buffer.transfer(); return 255 } })
+console.log(read(view, 0))
+`,
+				{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+				[[]],
+			);
+		});
+
+		test("a private own data field keeps its view through calls that receive the view", () => {
+			agreeWithNode(
+				`
+function update(view, index) { view[index] += 5 }
+function kernel(length) {
+  const owner = { column: new Int32Array(1), column: new Uint8Array(length) }
+  for (let i = 0; i < length; i++) {
+    update(owner.column, i)
+    owner.column[i] += i
+  }
+  return owner.column[length - 1]
+}
+console.log(kernel(Number(process.argv[2])))
+`,
+				undefined,
+				[["9"], ["513"]],
+			);
+		});
+
+		test("fixed-length and length-tracking views recheck their extent after shrink and growth", () => {
+			agreeWithNode(
+				`${indexed}
+const buffer = new ArrayBuffer(16, { maxByteLength: 32 })
+const fixed = new Int32Array(buffer, 4, 3)
+const tracking = new Int32Array(buffer, 4)
+for (const bytes of [16, 8, 0, 16, 24]) {
+  buffer.resize(bytes)
+  console.log(fixed.length, tracking.length, read(fixed, 0), read(tracking, 0))
+  write(fixed, 2, 33)
+  write(tracking, 3, 44)
+  console.log(read(fixed, 2), read(tracking, 2), read(tracking, 3))
+}
+const shared = new SharedArrayBuffer(4, { maxByteLength: 8 })
+const words = new Int32Array(shared)
+const alias = new Int32Array(shared)
+write(words, 0, 123)
+console.log(read(alias, 0), read(words, 1))
+shared.grow(8)
+write(alias, 1, 456)
+console.log(read(words, 1))
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a leaf loop can keep the view as the sole root for its backing buffer", () => {
+			agreeWithNode(
+				`
+function kernel(view) {
+  const length = view.length | 0
+  let sum = 0
+  for (let i = 0; i < length; i++) {
+    view[i] = i - 257
+    sum += view[i]
+  }
+  return sum
+}
+console.log(kernel(new Int32Array(Number(process.argv[2]))))
+`,
+				{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+				[["9"], ["513"]],
+			);
+		});
+	});
 });
 
 const ARGUMENT_MOVES = `const n = Number(process.argv[2])

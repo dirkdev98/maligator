@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 19;
+export const PACK_ABI_VERSION = 20;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -152,7 +152,7 @@ export const SEMANTIC_EPOCH_INITIAL = 1;
  */
 export const HEAP_TYPE_OFFSET = 0;
 /** `MalHeapType` bytes of an ordinary object and an Array. */
-export const HeapType = { object: 4, array: 9 } as const;
+export const HeapType = { object: 4, array: 9, typedArray: 16 } as const;
 /** `MalObject`'s flag halfword, holding `is_prototype` and `storage_kind`. */
 export const OBJECT_FLAGS_OFFSET = 4;
 export const OBJECT_PROTOTYPE_FLAG = 1 << 5;
@@ -175,6 +175,29 @@ export const ARRAY_DENSE_COUNT_OFFSET = 40;
 export const ARRAY_FLAGS_OFFSET = 44;
 /** `dense_elements_writable` in the u32 at `ARRAY_FLAGS_OFFSET`. */
 export const ARRAY_WRITABLE_FLAG = 1 << 4;
+
+/** Fixed-view fields from `MalTypedArrayObject` and its `MalArrayBufferObject`. */
+export const TYPED_ARRAY_BUFFER_OFFSET = 40;
+export const TYPED_ARRAY_KIND_OFFSET = 48;
+export const TYPED_ARRAY_BYTE_OFFSET = 52;
+export const TYPED_ARRAY_LENGTH_OFFSET = 56;
+export const TYPED_ARRAY_FIXED_BOUNDS_OFFSET = 62;
+export const ARRAY_BUFFER_SHARED_MEMORY_OFFSET = 24;
+export const ARRAY_BUFFER_DATA_OFFSET = 32;
+
+/** `MalTypedArrayKind` discriminants used by native integer-indexed accesses. */
+export const TypedArrayKind = {
+	int8: 0,
+	uint8: 1,
+	clamped: 2,
+	int16: 3,
+	uint16: 4,
+	int32: 5,
+	uint32: 6,
+	float32: 7,
+	float64: 8,
+	float16: 11,
+} as const;
 
 /**
  * The section holding one `MalPocDefinition` per family. The pack turns the

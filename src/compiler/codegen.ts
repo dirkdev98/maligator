@@ -1,4 +1,6 @@
 import {
+	ARRAY_BUFFER_DATA_OFFSET,
+	ARRAY_BUFFER_SHARED_MEMORY_OFFSET,
 	ARRAY_DENSE_COUNT_OFFSET,
 	ARRAY_ELEMENTS_OFFSET,
 	ARRAY_FLAGS_OFFSET,
@@ -34,6 +36,12 @@ import {
 	SITE_SYMBOL,
 	STATIC_CLASS_HIGH,
 	STRING_CLASS,
+	TYPED_ARRAY_BUFFER_OFFSET,
+	TYPED_ARRAY_BYTE_OFFSET,
+	TYPED_ARRAY_FIXED_BOUNDS_OFFSET,
+	TYPED_ARRAY_KIND_OFFSET,
+	TYPED_ARRAY_LENGTH_OFFSET,
+	TypedArrayKind,
 	Value,
 	VM_COMPILED_STATE_OFFSET,
 	VM_COMPLETION_KIND_OFFSET,
@@ -46,6 +54,7 @@ import {
 	addImmHigh,
 	addLsl,
 	addLsr,
+	addUxtw,
 	addsImm,
 	add,
 	addsW,
@@ -65,6 +74,7 @@ import {
 	cmpWImm,
 	Cond,
 	cset,
+	csel,
 	csnegW,
 	eorW,
 	fabs,
@@ -72,6 +82,11 @@ import {
 	fcmp,
 	fcmpZero,
 	fcsel,
+	fcvtDFromH,
+	fcvtDFromS,
+	fcvtHFromD,
+	fcvtSFromD,
+	fcvtnuW,
 	fcvtzsW,
 	fcvtzsX,
 	fdiv,
@@ -96,8 +111,10 @@ import {
 	ldr,
 	ldrb,
 	ldrD,
+	ldrFloatIndexed,
 	ldrh,
 	ldrIndexed,
+	ldrIntIndexed,
 	ldrW,
 	lslvW,
 	lsrvW,
@@ -124,7 +141,9 @@ import {
 	stpW,
 	str,
 	strD,
+	strFloatIndexed,
 	strIndexed,
+	strIntIndexed,
 	stur,
 	sturW,
 	sub,
@@ -2533,8 +2552,7 @@ function emit(
 	 * element at the index in w<index>, which is loaded into x<LOADED>; otherwise
 	 * branches to `miss`. `mal_array_object_dense_has` decides the same way.
 	 */
-	const denseElement = (object: Register, index: Register, miss: number) => {
-		requireCell(CELL, object, HeapType.array, miss);
+	const denseElement = (index: Register, miss: number) => {
 		asm.emit(ldrW(WORD, CELL, ARRAY_DENSE_COUNT_OFFSET), cmpW(WORD, index));
 		branchTo(Cond.LS, miss);
 		asm.emit(ldr(WORD, CELL, ARRAY_ELEMENTS_OFFSET), cmpImm(WORD, 0));
@@ -2543,6 +2561,179 @@ function emit(
 		asm.movConstant(TAG, Value.hole);
 		asm.emit(cmp(LOADED, TAG));
 		branchTo(Cond.EQ, miss);
+	};
+
+	const mayBeTypedArray = (object: number, key: number) =>
+		(current.types[object]! & Type.object) !== 0 &&
+		(current.types[key]! & Type.number) !== 0 &&
+		ir.op[object] !== Op.Array &&
+		ir.op[object] !== Op.Object;
+
+	/**
+	 * x<WORD> = the current base of a fixed, writable, unshared view, with kind
+	 * in w<ROW>. Keep the boxed receiver in its original location for the slow
+	 * path. Only leaf instructions may run between checking and using the bytes.
+	 */
+	const fixedTypedElement = (index: Register, miss: number) => {
+		asm.emit(cmpWImm(TAG, HeapType.typedArray));
+		branchTo(Cond.NE, miss);
+		// The runtime sets this bit only for views whose extent cannot resize.
+		asm.emit(ldrb(TAG, CELL, TYPED_ARRAY_FIXED_BOUNDS_OFFSET), cmpWImm(TAG, 0));
+		branchTo(Cond.EQ, miss);
+		asm.emit(ldrW(TAG, CELL, TYPED_ARRAY_LENGTH_OFFSET), cmpW(index, TAG));
+		branchTo(Cond.HS, miss);
+		asm.emit(
+			ldr(ROW, CELL, TYPED_ARRAY_BUFFER_OFFSET),
+			ldr(WORD, ROW, ARRAY_BUFFER_SHARED_MEMORY_OFFSET),
+			cmpImm(WORD, 0),
+		);
+		branchTo(Cond.NE, miss);
+		// Detach clears data, including for buffers backed by their own inline bytes.
+		asm.emit(ldr(WORD, ROW, ARRAY_BUFFER_DATA_OFFSET), cmpImm(WORD, 0));
+		branchTo(Cond.EQ, miss);
+		asm.emit(
+			ldrW(LOADED, CELL, TYPED_ARRAY_BYTE_OFFSET),
+			ldrW(ROW, CELL, TYPED_ARRAY_KIND_OFFSET),
+			addUxtw(WORD, WORD, LOADED),
+		);
+	};
+
+	const arrayReceiver = (object: Register, notArray: number, miss: number) => {
+		loadHeapLow();
+		asm.emit(cmp(object, TAG));
+		branchTo(Cond.LO, miss);
+		asm.emit(andImm(CELL, object, Value.payload), ldrb(TAG, CELL, HEAP_TYPE_OFFSET));
+		asm.emit(cmpWImm(TAG, HeapType.array));
+		branchTo(Cond.NE, notArray);
+	};
+
+	const loadTypedElement = (
+		result: number,
+		key: Register,
+		miss: number,
+		done: number,
+	) => {
+		fixedTypedElement(key, miss);
+		const intResult = asm.label();
+		const uint32 = asm.label();
+		const floats = [
+			[TypedArrayKind.float64, 8],
+			[TypedArrayKind.float32, 4],
+		] as Array<readonly [number, 2 | 4 | 8]>;
+		if (!baseline) floats.push([TypedArrayKind.float16, 2]);
+		const integerLoads = [
+			[TypedArrayKind.uint8, "u8"],
+			[TypedArrayKind.int32, "i32"],
+			[TypedArrayKind.int8, "i8"],
+			[TypedArrayKind.int16, "i16"],
+			[TypedArrayKind.uint16, "u16"],
+		] as const;
+		const integerLabels = integerLoads.map(() => asm.label());
+		const floatLabels = floats.map(() => asm.label());
+		const kindIs = (kind: number, label: number) => {
+			asm.emit(cmpWImm(ROW, kind));
+			asm.bcond(Cond.EQ, label);
+		};
+		kindIs(TypedArrayKind.uint8, integerLabels[0]!);
+		kindIs(TypedArrayKind.int32, integerLabels[1]!);
+		kindIs(TypedArrayKind.float64, floatLabels[0]!);
+		kindIs(TypedArrayKind.clamped, integerLabels[0]!);
+		kindIs(TypedArrayKind.uint32, uint32);
+		for (let n = 2; n < integerLoads.length; n++)
+			kindIs(integerLoads[n]![0], integerLabels[n]!);
+		for (let n = 1; n < floats.length; n++) kindIs(floats[n]![0], floatLabels[n]!);
+		asm.b(miss);
+		for (let n = 0; n < integerLoads.length; n++) {
+			asm.bind(integerLabels[n]!);
+			asm.emit(ldrIntIndexed(LOADED, WORD, key, integerLoads[n]![1]));
+			asm.b(intResult);
+		}
+		asm.bind(uint32);
+		asm.emit(ldrIntIndexed(LOADED, WORD, key, "i32"));
+		asm.tbz(LOADED, 31, intResult);
+		// This half of uint32 cannot be represented by an int32 tag.
+		asm.emit(ucvtfW(D0, LOADED), fmovToX(LOADED, D0));
+		commitGeneral(result, LOADED);
+		asm.b(done);
+		asm.bind(intResult);
+		boxInt32(LOADED, LOADED);
+		commitGeneral(result, LOADED);
+		asm.b(done);
+		for (let n = 0; n < floats.length; n++) {
+			asm.bind(floatLabels[n]!);
+			const bytes = floats[n]![1];
+			asm.emit(ldrFloatIndexed(D0, WORD, key, bytes));
+			if (bytes === 2) asm.emit(fcvtDFromH(D0, D0));
+			if (bytes === 4) asm.emit(fcvtDFromS(D0, D0));
+			resultDouble(result, D0);
+			asm.b(done);
+		}
+	};
+
+	const storeTypedElement = (
+		value: number,
+		key: Register,
+		miss: number,
+		done: number,
+	) => {
+		fixedTypedElement(key, miss);
+		const clamped = asm.label();
+		const float64 = asm.label();
+		const float32 = asm.label();
+		const float16 = baseline ? undefined : asm.label();
+		asm.emit(cmpWImm(ROW, TypedArrayKind.uint32));
+		const integer = asm.label();
+		asm.bcond(Cond.LS, integer);
+		asm.emit(cmpWImm(ROW, TypedArrayKind.float64));
+		asm.bcond(Cond.EQ, float64);
+		asm.emit(cmpWImm(ROW, TypedArrayKind.float32));
+		asm.bcond(Cond.EQ, float32);
+		if (float16 !== undefined) {
+			asm.emit(cmpWImm(ROW, TypedArrayKind.float16));
+			asm.bcond(Cond.EQ, float16);
+		}
+		asm.b(miss);
+		asm.bind(integer);
+		asm.emit(cmpWImm(ROW, TypedArrayKind.clamped));
+		asm.bcond(Cond.EQ, clamped);
+		const converted = toInt32(value, LOADED, miss);
+		const byte = asm.label();
+		const half = asm.label();
+		asm.emit(cmpWImm(ROW, TypedArrayKind.clamped));
+		asm.bcond(Cond.LO, byte);
+		asm.emit(cmpWImm(ROW, TypedArrayKind.int32));
+		asm.bcond(Cond.LO, half);
+		asm.emit(strIntIndexed(converted, WORD, key, 4));
+		asm.b(done);
+		asm.bind(half);
+		asm.emit(strIntIndexed(converted, WORD, key, 2));
+		asm.b(done);
+		asm.bind(byte);
+		asm.emit(strIntIndexed(converted, WORD, key, 1));
+		asm.b(done);
+		asm.bind(clamped);
+		const number = readNumber(value, D3, miss, LOADED);
+		asm.emit(
+			fcvtnuW(LOADED, number),
+			cmpWImm(LOADED, 255),
+			movz(TAG, 255, 0),
+			csel(LOADED, LOADED, TAG, Cond.LS),
+			strIntIndexed(LOADED, WORD, key, 1),
+		);
+		asm.b(done);
+		asm.bind(float64);
+		asm.emit(strFloatIndexed(readNumber(value, D3, miss, LOADED), WORD, key, 8));
+		asm.b(done);
+		asm.bind(float32);
+		asm.emit(fcvtSFromD(D3, readNumber(value, D3, miss, LOADED)));
+		asm.emit(strFloatIndexed(D3, WORD, key, 4));
+		asm.b(done);
+		if (float16 !== undefined) {
+			asm.bind(float16);
+			asm.emit(fcvtHFromD(D3, readNumber(value, D3, miss, LOADED)));
+			asm.emit(strFloatIndexed(D3, WORD, key, 2));
+			asm.b(done);
+		}
 	};
 
 	const emitOperation = (block: number, index: number) => {
@@ -2928,10 +3119,16 @@ function emit(
 				const miss = asm.label();
 				const done = asm.label();
 				const key = elementIndex(b, miss);
-				denseElement(object, key.reg, miss);
+				const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
+				arrayReceiver(object, typed, miss);
+				denseElement(key.reg, miss);
 				commitGeneral(index, LOADED);
 				asm.bind(done);
 				later(() => {
+					if (typed !== miss) {
+						asm.bind(typed);
+						loadTypedElement(index, key.reg, miss, done);
+					}
 					asm.bind(miss);
 					if (object !== 1) asm.emit(mov(1, object));
 					boxedKey(key);
@@ -2967,12 +3164,13 @@ function emit(
 			}
 			case Op.SetElement: {
 				const object = readBoxed(a, 1);
-				// Read before the key check, whose miss branches past every later load.
-				const value = readBoxed(c, 3);
 				const miss = asm.label();
 				const done = asm.label();
 				const key = elementIndex(b, miss);
-				denseElement(object, key.reg, miss);
+				const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
+				arrayReceiver(object, typed, miss);
+				denseElement(key.reg, miss);
+				const value = readBoxed(c, 3);
 				asm.emit(ldrW(TAG, CELL, ARRAY_FLAGS_OFFSET), tstWImm(TAG, ARRAY_WRITABLE_FLAG));
 				branchTo(Cond.EQ, miss);
 				loadHeapLow();
@@ -2981,10 +3179,15 @@ function emit(
 				asm.emit(strIndexed(value, WORD, key.reg));
 				asm.bind(done);
 				later(() => {
+					if (typed !== miss) {
+						asm.bind(typed);
+						storeTypedElement(c, key.reg, miss, done);
+					}
 					asm.bind(miss);
 					if (object !== 1) asm.emit(mov(1, object));
 					boxedKey(key);
-					if (value !== 3) asm.emit(mov(3, value));
+					const from = readBoxed(c, 3);
+					if (from !== 3) asm.emit(mov(3, from));
 					callHelper(HELPERS.setElement);
 					checkException();
 					asm.b(done);

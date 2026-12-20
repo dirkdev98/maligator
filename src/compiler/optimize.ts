@@ -200,7 +200,9 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 		}
 	}
 
-	return fuseMathCalls(rewrite(ir, block, state, value, executable, phisOf, incoming));
+	return fuseMathCalls(
+		rewrite(ir, block, state, value, executable, phisOf, incoming, users),
+	);
 }
 
 function rewrite(
@@ -211,6 +213,7 @@ function rewrite(
 	executable: Uint8Array,
 	phisOf: (target: number) => Array<number>,
 	incoming: ReadonlyArray<ReadonlyArray<number>>,
+	users: ReadonlyArray<ReadonlyArray<number>>,
 ): FamilyIr {
 	const reachable = (index: number) => executable[block[index]!] === 1;
 	const liveIncoming = (target: number) =>
@@ -359,6 +362,23 @@ function rewrite(
 		}
 	}
 
+	// A literal that only serves own data-property reads cannot be observed or
+	// mutated through another reference. Its fields retain the original SSA values
+	// across calls, even if a field's value itself escapes.
+	for (let index = 0; index < ir.length; index++) {
+		if (!reachable(index) || ir.op[index] !== Op.Object) continue;
+		const reads = users[index]!;
+		if (reads.length === 0 || !reads.every((use) => ir.op[use] === Op.GetNamed)) continue;
+		const literal = ir.literals[ir.a[index]!]!;
+		if (literal.some(({ kind }) => kind !== "data")) continue;
+		const fields = new Map<string, number>();
+		literal.forEach(({ name }, field) =>
+			fields.set(name, ir.operands[ir.b[index]! + field]!),
+		);
+		if (!reads.every((use) => fields.has(ir.names[ir.b[use]!]!))) continue;
+		for (const use of reads) forward[use] = fields.get(ir.names[ir.b[use]!]!)!;
+	}
+
 	// Backward liveness from effects and terminators. A jump argument is read only
 	// through the phi it feeds, so a dead phi takes its inputs with it.
 	const live = new Uint8Array(graph.op.length);
@@ -372,7 +392,10 @@ function rewrite(
 	for (let index = 0; index < ir.length; index++) {
 		if (!reachable(index)) continue;
 		const op = ir.op[index]!;
-		if (isTerminator(op) || hasEffect(index)) {
+		if (
+			isTerminator(op) ||
+			(hasEffect(index) && (find(index) === index || insertedAfter.has(index)))
+		) {
 			live[index] = 1;
 			work.push(index);
 		}
