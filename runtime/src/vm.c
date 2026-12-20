@@ -1154,6 +1154,8 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
     if (has_path) {
         mal_intrinsic_define_data(vm, module, "filename", filename, visible);
         mal_intrinsic_define_data(vm, module, "loaded", MAL_VALUE_FALSE, visible);
+        mal_intrinsic_define_data(vm, module, "parent", main ? MAL_VALUE_NULL : parent,
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
         MalValue children = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
         mal_intrinsic_define_data(vm, module, "children", children, visible);
     }

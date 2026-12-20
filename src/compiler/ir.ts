@@ -375,6 +375,7 @@ export const RUNTIME = [
 	 * bodies it waits for.
 	 */
 	{ name: "evaluateModuleGraph", operands: 1 },
+	{ name: "attachCreatedRequire", operands: 2 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

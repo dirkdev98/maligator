@@ -574,6 +574,9 @@ typedef enum MalIntrinsic {
     MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SUBARRAY,
     MAL_INTRINSIC_TYPED_ARRAY_SUBARRAY_BYTE_LENGTH,
     MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS,
+    /* The CommonJS entry's module, shared by wrapper and created require functions. */
+    MAL_INTRINSIC_CJS_MAIN_MODULE,
+
     MAL_INTRINSIC_COUNT,
 } MalIntrinsic;
 

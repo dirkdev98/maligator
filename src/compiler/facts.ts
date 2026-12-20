@@ -965,7 +965,7 @@ export interface FamilyInputs {
 	readonly trackedEvaluation?: ReadonlyArray<string>;
 	readonly importMeta?: ImportMetaResolution;
 	readonly requires?: ReadonlyArray<
-		{ readonly specifier: string } & (
+		{ readonly specifier: string; readonly base?: string } & (
 			| { readonly kind: "commonjs"; readonly symbol: string }
 			| { readonly kind: "host"; readonly slot: number }
 		)
@@ -992,6 +992,7 @@ export function needsProgramFacts(summary: FamilySummary): boolean {
 		summary.importMeta === true ||
 		summary.optionalInitializer === true ||
 		summary.requires === true ||
+		summary.createdRequires === true ||
 		summary.consumes.length > 0 ||
 		summary.reads.length > 0
 	);
@@ -1050,12 +1051,15 @@ export function familyInputs(
 	const dynamic = dynamicImportInputs(program, outline, summary, (id) =>
 		hasFamily(id, MODULE_BODY),
 	);
-	if (summary.requires)
-		return { ...inputs, ...dynamic, ...commonJSInputs(program, outline) };
-	if (!summary.initializesImports) return { ...inputs, ...dynamic };
+	const required =
+		summary.requires || summary.createdRequires
+			? commonJSInputs(outline, program.resolve, (id) => program.outlines.get(id))
+			: {};
+	if (!summary.initializesImports) return { ...inputs, ...dynamic, ...required };
 	return {
 		...inputs,
 		...dynamic,
+		...required,
 		...namespaceInputs(program, factOf),
 		...evaluationInputs(program, hasFamily),
 	};
@@ -1155,8 +1159,9 @@ export function evaluationInputs(
 }
 
 export function commonJSInputs(
-	program: ProgramFacts,
 	outline: ModuleOutline,
+	resolve: ImportResolver,
+	moduleOf: (id: string) => Pick<ModuleOutline, "id" | "role" | "commonJS"> | undefined,
 ): Pick<FamilyInputs, "requires"> {
 	const requires: Array<NonNullable<FamilyInputs["requires"]>[number]> = [];
 	for (const record of outline.imports) {
@@ -1164,14 +1169,18 @@ export function commonJSInputs(
 		if (specifier === undefined) continue;
 		const slot = hostImportSlot(canonicalHostSpecifier(specifier), "default");
 		if (slot >= 0) {
-			requires.push({ specifier, kind: "host", slot });
+			if (record.createdRequireBase === undefined)
+				requires.push({ specifier, kind: "host", slot });
 			continue;
 		}
-		const id = program.resolve(outline.id, record.specifier);
-		const target = id === undefined ? undefined : program.outlines.get(id);
+		const id = resolve(outline.id, record.specifier);
+		const target = id === undefined ? undefined : moduleOf(id);
 		if (target?.commonJS)
 			requires.push({
 				specifier,
+				...(record.createdRequireBase === undefined
+					? {}
+					: { base: record.createdRequireBase }),
 				kind: "commonjs",
 				symbol: familySymbol(target.id, target.role, COMMONJS_WRAPPER),
 			});

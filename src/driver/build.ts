@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
 import type {
@@ -1148,7 +1149,9 @@ class BuildRun {
 				return await this.#rediscover();
 			}
 			if (
-				node.outline!.imports.some((record) => record.namespace) ||
+				node.outline!.imports.some(
+					(record) => record.namespace || record.createdRequireBase !== undefined,
+				) ||
 				node.imports!.length !== before.length ||
 				node.imports!.some(
 					(edge, index) =>
@@ -1530,7 +1533,13 @@ class BuildRun {
 			};
 			const previous = node.prior?.imports[index];
 			const module = discovering
-				? this.#locate(node, at, record.require, record.deferred)
+				? this.#locate(
+						node,
+						at,
+						record.require,
+						record.deferred,
+						record.createdRequireBase,
+					)
 				: previous?.specifier === record.specifier
 					? previous.module
 					: undefined;
@@ -1556,12 +1565,15 @@ class BuildRun {
 		at: { id: string; line: number; column: number; specifier: string },
 		require?: string,
 		optional?: true,
+		createdRequireBase?: string,
 	): string | undefined {
 		if (require !== undefined) {
 			if (hostImportSlot(canonicalHostSpecifier(require), "default") >= 0)
 				return undefined;
 			try {
-				const file = this.#requiredPackages.resolve(node.path, require, this.#observer);
+				const base = createdRequirePath(node.path, createdRequireBase);
+				if (base === undefined) return undefined;
+				const file = this.#requiredPackages.resolve(base, require, this.#observer);
 				return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
 			} catch (error) {
 				if (!(error instanceof PackageResolutionError)) throw error;
@@ -2028,13 +2040,21 @@ class BuildRun {
 					),
 				}
 			: {};
-		if (summary.requires)
-			return { ...inputs, ...dynamic, ...commonJSInputs(this.#program!, node.outline!) };
-		if (!summary.initializesImports) return { ...inputs, ...dynamic, ...meta };
+		const required =
+			summary.requires || summary.createdRequires
+				? commonJSInputs(
+						node.outline!,
+						this.#resolver,
+						(id) => this.#nodes.get(id) ?? this.#baseModule(id),
+					)
+				: {};
+		if (!summary.initializesImports)
+			return { ...inputs, ...dynamic, ...meta, ...required };
 		return {
 			...inputs,
 			...dynamic,
 			...meta,
+			...required,
 			...(this.#program
 				? namespaceInputs(this.#program, (binding) => this.#constants?.get(binding)?.fact)
 				: {}),
@@ -3389,6 +3409,21 @@ function committedPaths(head: ProductHead): CommittedPaths {
 function moduleAt(head: ProductHead, file: string): HeadModule | undefined {
 	const module = headEntry(head, moduleId(head.root, file));
 	return module?.path === file ? module : undefined;
+}
+
+function createdRequirePath(
+	importer: string,
+	base: string | undefined,
+): string | undefined {
+	if (!base) return importer;
+	try {
+		const filename = base.startsWith("file:") ? fileURLToPath(base) : base;
+		if (path.isAbsolute(filename))
+			return filename.endsWith("/") ? path.join(filename, "noop.js") : filename;
+	} catch {
+		// The runtime reports an invalid createRequire argument when the call executes.
+	}
+	return undefined;
 }
 
 /** The id of the module at the real path `file`; see graph.ts. */

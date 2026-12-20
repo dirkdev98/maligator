@@ -587,6 +587,29 @@ static bool url_decode_file_path(MalVm *vm, bool silent, byte *encoded, usize en
     return true;
 }
 
+bool mal_node_file_url_string_to_path_bytes(
+    MalVm *vm, MalString *input, char **out, usize *out_length) {
+    void *url = mal_url_parse(mal_string_code_units(input), mal_string_length(input), nullptr, 0, false);
+    if (url == nullptr) return false;
+    byte protocol[5];
+    bool file = mal_url_protocol(url, protocol, sizeof protocol) == sizeof protocol &&
+        memcmp(protocol, "file:", sizeof protocol) == 0;
+    if (!file || mal_url_hostname(url, nullptr, 0) != 0) {
+        mal_url_free(url);
+        return false;
+    }
+    i32 length = mal_url_pathname(url, nullptr, 0);
+    byte *encoded = malloc((usize) length + 1);
+    if (encoded == nullptr) {
+        mal_url_free(url);
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    mal_url_pathname(url, encoded, length);
+    mal_url_free(url);
+    return url_decode_file_path(vm, true, encoded, (usize) length, out, out_length);
+}
+
 bool mal_node_realpath_file_url(MalVm *vm, void *url) {
     u8 scheme[5];
     if (mal_url_protocol(url, scheme, 5) != 5 || memcmp(scheme, "file:", 5) != 0 ||

@@ -294,8 +294,6 @@ static i32 *commonjs_ids;
 enum {
     MAL_POC_NAMESPACES_GLOBAL = MAL_POC_TOTAL_HOST_SLOTS,
     MAL_POC_EVALUATIONS_GLOBAL,
-    /* A CommonJS entry's `module`, undefined under an ES module entry. */
-    MAL_POC_MAIN_MODULE_GLOBAL,
     MAL_POC_GLOBAL_COUNT,
 };
 
@@ -1972,11 +1970,66 @@ static MalValue mal_poc_require_function(MalVm *vm, MalValue fields, MalValue mo
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, "require"), 1, mal_poc_require_callback, values, 2));
     // Node's makeRequireFunction: each `require` copies the main module when it is created.
-    mal_intrinsic_define_data(vm, mal_value_to_object(values[2]), "main", vm->globals[MAL_POC_MAIN_MODULE_GLOBAL],
+    mal_intrinsic_define_data(vm, mal_value_to_object(values[2]), "main", vm->intrinsics[MAL_INTRINSIC_CJS_MAIN_MODULE],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
 end:
     mal_gc_unroot(&root);
     return values[2];
+}
+
+static MalValue mal_poc_created_require_load(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt;
+    MalValue wrapper = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    return mal_poc_require_commonjs(vm, wrapper, receiver);
+}
+
+static MalValue mal_poc_attach_created_require(MalVm *vm, MalValue require, MalValue fields) {
+    if (!mal_value_is_array_object(fields)) abort();
+    MalArrayObject *array = mal_value_to_array_object(fields);
+    if (array->length == 0) return require;
+
+    MalValue records[] = {require, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, records, countof(records));
+    records[1] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+    records[2] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+    for (u32 index = 0; index < array->length; index += 2) {
+        MalValue name, wrapper;
+        if (!mal_array_object_dense_get(array, index, &name) || !mal_value_is_string(name) ||
+            !mal_array_object_dense_get(array, index + 1, &wrapper) || !mal_value_is_function_object(wrapper))
+            abort();
+        MalKey key = mal_key_from_value(name);
+        i32 function = mal_function_object_function_index(mal_value_to_function_object(wrapper));
+        i32 file = vm->runtime_image->functions[function].file_index;
+        char *filename = mal_poc_entry_path(vm->runtime_image->files[file]);
+        if (filename == nullptr) goto allocation_error;
+        MalString *path = mal_string_from_utf8(&vm->heap, (const byte *) filename, strlen(filename));
+        free(filename);
+        if (path == nullptr ||
+            !mal_object_set(mal_value_to_object(records[2]), key, mal_value_from_string(path)))
+            goto allocation_error;
+
+        // The native module API invokes a thunk for a lazy target, preserving the
+        // wrapper's normal CommonJS identity, cycle handling and failure rollback.
+        MalArrayObject *thunk = mal_intrinsic_new_dense_array(vm, 1);
+        records[3] = mal_value_from_array_object(thunk);
+        MalNativeFunctionObject *load = mal_native_function_object_new_with_slots_arity(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, ""), 0, mal_poc_created_require_load, &wrapper, 1);
+        mal_array_object_store(thunk, mal_key_index(0), mal_value_from_native_function_object(load));
+        if (!mal_object_set(mal_value_to_object(records[1]), key, records[3]))
+            goto allocation_error;
+    }
+    mal_vm_call_value(vm, vm->intrinsics[MAL_INTRINSIC_ATTACH_REQUIRE_TABLE],
+        MAL_VALUE_UNDEFINED, records, 3);
+    mal_gc_unroot(&root);
+    return require;
+
+allocation_error:
+    mal_vm_throw_allocation_error(vm);
+    mal_gc_unroot(&root);
+    return MAL_VALUE_UNDEFINED;
 }
 
 /*
@@ -1985,7 +2038,7 @@ end:
  * the entry requires during startup already sees it.
  */
 static void mal_poc_set_main_module(MalVm *vm, MalValue module) {
-    vm->globals[MAL_POC_MAIN_MODULE_GLOBAL] = module;
+    vm->intrinsics[MAL_INTRINSIC_CJS_MAIN_MODULE] = module;
     MalValue process = vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE];
     if (mal_value_is_object(process))
         mal_intrinsic_define_data(vm, mal_value_to_object(process), "mainModule", module,
@@ -2607,6 +2660,8 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 1) abort();
         mal_poc_evaluate_module_graph(vm, operands[0]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_ATTACH_CREATED_REQUIRE:
+        return mal_poc_attach_created_require(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_STRING_CODE_UNITS:
         if (count != 1 || !mal_value_is_string(operands[0])) abort();
         return mal_poc_string_code_units(vm, mal_value_to_string(operands[0]));

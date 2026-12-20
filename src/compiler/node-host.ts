@@ -275,6 +275,19 @@ export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 	}),
 	nativeModule("node:tty"),
 	nativeModule("node:diagnostics_channel", { needsHost: true }),
+	nativeModule("node:module", { needsHost: true }),
+	nativeModule("node:tls", {
+		needsHost: true,
+		intrinsicInstallers: ["set"],
+		webStreams: true,
+	}),
+	nativeModule("node:dns", { needsHost: true }),
+	nativeModule("node:dns/promises", { needsHost: true }),
+	nativeModule("node:stream/promises", {
+		needsHost: true,
+		intrinsicInstallers: ["set"],
+		webStreams: true,
+	}),
 ];
 
 export const NODE_HOST_NAMESPACE = "*";

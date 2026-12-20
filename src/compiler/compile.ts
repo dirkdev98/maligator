@@ -211,6 +211,43 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 	const blocks = graph.blocks.length;
 	for (let block = 0; block < blocks; block++) {
 		const body: Array<number> = [];
+		const requireFields = (position: number, base?: string): number => {
+			const fields: Array<number> = [];
+			for (const { specifier, ...target } of inputs.requires ?? []) {
+				if (target.base !== base) continue;
+				const name = operation(Op.String, position, graph.names.push(specifier) - 1);
+				body.push(name);
+				let value: number;
+				if (target.kind === "commonjs") {
+					value = operation(
+						Op.FunctionValue,
+						position,
+						graph.callees.push({ kind: "symbol", symbol: target.symbol }) - 1,
+					);
+				} else {
+					const slot = operation(
+						Op.Number,
+						position,
+						graph.constants.push(target.slot) - 1,
+					);
+					body.push(slot);
+					value = operation(
+						Op.Runtime,
+						position,
+						runtime("hostRead"),
+						graph.operands.push(slot) - 1,
+						1,
+					);
+				}
+				body.push(value);
+				fields.push(name, value);
+			}
+			const start = graph.operands.length;
+			for (const field of fields) graph.operands.push(field);
+			const array = operation(Op.Array, position, 0, start, fields.length);
+			body.push(array);
+			return array;
+		};
 		for (const index of graph.blocks[block]!) {
 			const position = graph.position[index]!;
 			const meta = inputs.importMeta;
@@ -361,46 +398,24 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 			} else if (
 				graph.op[index] === Op.Param &&
 				graph.a[index] === 2 &&
+				ir.name === COMMONJS_WRAPPER &&
 				inputs.requires !== undefined
 			) {
-				const fields: Array<number> = [];
-				for (const { specifier, ...target } of inputs.requires) {
-					const name = operation(Op.String, position, graph.names.push(specifier) - 1);
-					body.push(name);
-					let value: number;
-					if (target.kind === "commonjs") {
-						value = operation(
-							Op.FunctionValue,
-							position,
-							graph.callees.push({ kind: "symbol", symbol: target.symbol }) - 1,
-						);
-					} else {
-						const slot = operation(
-							Op.Number,
-							position,
-							graph.constants.push(target.slot) - 1,
-						);
-						body.push(slot);
-						value = operation(
-							Op.Runtime,
-							position,
-							runtime("hostRead"),
-							graph.operands.push(slot) - 1,
-							1,
-						);
-					}
-					body.push(value);
-					fields.push(name, value);
-				}
-				const start = graph.operands.length;
-				for (const field of fields) graph.operands.push(field);
-				const array = operation(Op.Array, position, 0, start, fields.length);
+				const array = requireFields(position);
 				const module = operation(Op.Param, position, 0);
-				body.push(array, module);
+				body.push(module);
 				graph.op[index] = Op.Runtime;
 				graph.a[index] = runtime("requireFunction");
 				graph.b[index] = graph.operands.push(array, module) - 2;
 				graph.c[index] = 2;
+			} else if (
+				graph.op[index] === Op.Runtime &&
+				graph.a[index] === runtime("attachCreatedRequire")
+			) {
+				const require = graph.operands[graph.b[index]!]!;
+				const base = graph.operands[graph.b[index]! + 1]!;
+				const fields = requireFields(position, graph.names[graph.a[base]!]);
+				graph.b[index] = graph.operands.push(require, fields) - 2;
 			} else if (graph.op[index] === Op.CallValue) {
 				const callee = direct.get(graph.a[index]!);
 				if (callee !== undefined) {

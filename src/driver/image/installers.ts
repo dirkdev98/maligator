@@ -87,6 +87,7 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 		name: "process",
 		globals: ["process", ...hostGlobals("process")],
 	},
+	{ name: "node_buffer_global", globals: ["Buffer"], deferredInPortableRunner: true },
 	...[...hostInstallers].map((name) => ({
 		name,
 		globals: hostGlobals(name),

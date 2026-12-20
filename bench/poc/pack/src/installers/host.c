@@ -1,5 +1,6 @@
 #include "../pack_installers.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -7,12 +8,19 @@
 #include "host.h"
 #include "runtime/web_host_timer.h"
 
+static void mal_poc_line_buffer_stdout(void) {
+    // A pipe peer can wait for a console line while the host loop keeps running.
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+}
+
 void mal_poc_install_host(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     (void) slots;
     (void) count;
     (void) launch;
     if (mal_host(vm) != nullptr) return;
+    static pthread_once_t stdout_setup = PTHREAD_ONCE_INIT;
+    if (pthread_once(&stdout_setup, mal_poc_line_buffer_stdout) != 0) abort();
     if (mal_host_attach(vm) == nullptr) {
         fputs("mal_poc: the host event loop could not start\n", stderr);
         exit(2);

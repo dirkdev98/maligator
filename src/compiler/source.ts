@@ -108,6 +108,7 @@ export interface ImportRecord {
 	readonly names: ReadonlyArray<string>;
 	readonly namespace?: true;
 	readonly require?: string;
+	readonly createdRequireBase?: string;
 	readonly dynamic?: true;
 	readonly deferred?: true;
 }
@@ -141,6 +142,7 @@ export interface FamilySummary {
 	readonly initializesImports?: boolean;
 	readonly optionalInitializer?: boolean;
 	readonly requires?: true;
+	readonly createdRequires?: true;
 	/**
 	 * The digest of what the family's code is generated from: the optimized body's
 	 * operations, constants and the names it refers to, and the positions it reports,
@@ -263,6 +265,7 @@ interface ModuleContext {
 	readonly templates: ReadonlyMap<number, ModuleCell>;
 	readonly meta: ModuleCell | undefined;
 	readonly closureFree: WeakSet<ESTree.Node>;
+	readonly createdRequireSites: ReadonlyMap<ESTree.CallExpression, string>;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly reject: (node: ESTree._Node, message: string) => void;
 	readonly lowered: Map<
@@ -682,6 +685,12 @@ export function analyzeModule(
 				candidates.push(declarator as ConstantDeclarator);
 		}
 	}
+	const createdRequireSites = collectCreatedRequires(
+		candidates,
+		statements,
+		scope,
+		imports,
+	);
 	const constantNames = new Set<string>();
 	const isConstantName = (name: string) => constantNames.has(name);
 	for (const declarator of candidates)
@@ -950,7 +959,9 @@ export function analyzeModule(
 		);
 	}
 	const initializesImports =
-		imports.length > 0 || hoistedFunctions.length > 0 || topLevelAwait;
+		imports.some((record) => record.createdRequireBase === undefined) ||
+		hoistedFunctions.length > 0 ||
+		topLevelAwait;
 	if (role === "entry")
 		units.push(
 			loweringUnit(
@@ -1232,6 +1243,7 @@ export function analyzeModule(
 				meta,
 				scope,
 				closureFree,
+				createdRequireSites,
 				reject,
 				lowered: new Map(),
 			};
@@ -1612,6 +1624,7 @@ export function analyzeModule(
 		const reads: Array<FamilySummary["reads"][number]> = [];
 		const closures: Array<string> = [];
 		let importMeta = false;
+		let createdRequires = false;
 		const globals = new Map<string, boolean>();
 		const useGlobal = (name: string, optional: boolean) =>
 			globals.set(name, (globals.get(name) ?? true) && optional);
@@ -1663,6 +1676,8 @@ export function analyzeModule(
 				useGlobal(ir.names[a]!, ir.b[index] === GlobalRead.typeof);
 			} else if (op === Op.SetGlobal) {
 				useGlobal(ir.names[a]!, false);
+			} else if (op === Op.Runtime && RUNTIME[a]?.name === "attachCreatedRequire") {
+				createdRequires = true;
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "importMeta") {
 				importMeta = true;
 				useGlobal("import.meta", false);
@@ -1687,6 +1702,7 @@ export function analyzeModule(
 			name: ir.name,
 			...(importMeta ? { importMeta: true as const } : {}),
 			...(ir.name === COMMONJS_WRAPPER ? { requires: true as const } : {}),
+			...(createdRequires ? { createdRequires: true as const } : {}),
 			symbol: familySymbol(id, role, ir.name),
 			kind: ir.kind,
 			owner,
@@ -1868,6 +1884,85 @@ function effectiveScriptBody(body: ESTree.Program["body"]): ESTree.Program["body
 			statement.type !== "FunctionDeclaration" ||
 			functions.get(statement.id!.name) === statement,
 	);
+}
+
+/** Literal loads use the same deferred edges as a CommonJS wrapper. */
+function collectCreatedRequires(
+	candidates: ReadonlyArray<ConstantDeclarator>,
+	statements: ReadonlyArray<ESTree.Statement | ESTree.ModuleDeclaration>,
+	scope: ReadonlyMap<string, ModuleBinding>,
+	imports: Array<ImportRecord>,
+): ReadonlyMap<ESTree.CallExpression, string> {
+	const sites = new Map<ESTree.CallExpression, string>();
+	const bindings = new Map<string, string>();
+	const createRequire = hostImportSlot("node:module", "createRequire");
+	for (const { id, init } of candidates) {
+		if (
+			init.type !== "CallExpression" ||
+			init.optional ||
+			init.callee.type !== "Identifier"
+		)
+			continue;
+		const binding = scope.get(init.callee.name);
+		if (binding?.kind !== "host" || binding.slot !== createRequire) continue;
+		const [argument] = init.arguments;
+		let base: string;
+		if (argument?.type === "Literal" && typeof argument.value === "string")
+			base = argument.value;
+		else if (
+			argument?.type === "MemberExpression" &&
+			!argument.computed &&
+			argument.object.type === "MetaProperty" &&
+			argument.object.meta.name === "import" &&
+			argument.object.property.name === "meta" &&
+			argument.property.type === "Identifier" &&
+			argument.property.name === "url"
+		)
+			base = "";
+		else continue;
+		bindings.set(id.name, base);
+		sites.set(init, base);
+	}
+	if (bindings.size === 0) return sites;
+	const seen = new Set<string>();
+	walkSyntax(statements, (node) => {
+		if (node.type !== "CallExpression") return;
+		const callee = node.callee;
+		const loader =
+			callee.type === "Identifier"
+				? callee
+				: callee.type === "MemberExpression" &&
+					  !callee.computed &&
+					  callee.property.type === "Identifier" &&
+					  callee.property.name === "resolve"
+					? callee.object
+					: undefined;
+		const request = node.arguments[0];
+		if (
+			loader?.type !== "Identifier" ||
+			request?.type !== "Literal" ||
+			typeof request.value !== "string"
+		)
+			return;
+		const base = bindings.get(loader.name);
+		if (
+			base === undefined ||
+			hostImportSlot(canonicalHostSpecifier(request.value), "default") >= 0
+		)
+			return;
+		const specifier = `\0createRequire:${JSON.stringify([base, request.value])}`;
+		if (seen.has(specifier)) return;
+		seen.add(specifier);
+		imports.push({
+			specifier,
+			line: request.loc?.start.line ?? 0,
+			column: (request.loc?.start.column ?? 0) + 1,
+			names: [],
+			require: request.value,
+			createdRequireBase: base,
+		});
+	});
+	return sites;
 }
 
 function commonJSDeclarations(program: ESTree.Program): {
@@ -5676,7 +5771,14 @@ class FamilyLowering {
 		if (callee.type === "Super") return this.#constructSuper(node, node.arguments);
 		const value = this.#expression(callee);
 		if (node.optional) this.#skipNullish(value, position);
-		return this.#invoke(value, undefined, node.arguments, position, callee);
+		const result = this.#invoke(value, undefined, node.arguments, position, callee);
+		const base = this.#context.createdRequireSites.get(node);
+		return base === undefined
+			? result
+			: this.#runtime("attachCreatedRequire", position, [
+					result,
+					builder.emit(Op.String, position, builder.propertyName(base)),
+				]);
 	}
 
 	/** Calls a function value, with `receiver` as `this`, or undefined without one. */

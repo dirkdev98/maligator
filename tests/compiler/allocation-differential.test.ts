@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
@@ -4559,6 +4560,132 @@ describe.skipIf(!canLink)("Node built-in modules", () => {
 			`,
 				"load.cjs": `module.exports = require("events");`,
 			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test.each(["main.mjs", "main.cjs"])(
+		"provides Buffer without an import in %s",
+		(entry) => {
+			agreeWithNode(
+				`const bytes = Buffer.from("fig", "utf8");
+			console.log(Buffer.isBuffer(bytes), bytes.toString("hex"));`,
+				undefined,
+				[[]],
+				entry,
+			);
+		},
+	);
+
+	test("created require loads and resolves CommonJS and JSON relative to the importing URL", () => {
+		agreeWithNode(
+			{
+				"src/main.mjs": `
+					import Module, { builtinModules, createRequire as makeRequire, isBuiltin } from "node:module";
+					const load = makeRequire(import.meta.url);
+					const other = makeRequire(import.meta.url);
+					console.log(builtinModules.includes("tls"), isBuiltin("node:dns/promises"), isBuiltin("fig"));
+					console.log(load("module") === Module, load.resolve("node:path"));
+					console.log(load.resolve("./fruit.cjs").endsWith("/src/fruit.cjs"));
+					const fruit = load("./fruit.cjs");
+					console.log(fruit.name, fruit === other("./fruit.cjs"), load("./fruit.json").color);
+				`,
+				"src/fruit.cjs": 'module.exports = { name: "fig" };',
+				"src/fruit.json": '{"color":"purple"}',
+			},
+			undefined,
+			[[]],
+			"src/main.mjs",
+		);
+	});
+
+	test("created require shares cached children through its own synthetic parent", () => {
+		agreeWithNode(
+			{
+				"main.mjs": `import { createRequire } from "node:module";
+					const load = createRequire(import.meta.url);
+					const other = createRequire(import.meta.url);
+					const child = load("./child.cjs");
+					load("./child.cjs");
+					const another = other("./another.cjs");
+					other("./child.cjs");
+					console.log(load.main === undefined, "main" in load);
+					console.log(child.parent.filename === import.meta.filename, child.parent.loaded);
+					console.log(child.parent !== another.parent, child.parent.children.length,
+						another.parent.children.length, another.parent.children[1] === child);`,
+				"child.cjs": "module.exports = module;",
+				"another.cjs": "module.exports = module;",
+			},
+			undefined,
+			[[]],
+			"main.mjs",
+		);
+	});
+
+	test("created require from CommonJS points to the entry module", () => {
+		agreeWithNode(
+			`const { createRequire } = require("node:module");
+			const load = createRequire(__filename);
+			console.log(load.main === module, load.main === require.main);`,
+			undefined,
+			[[]],
+			"main.cjs",
+		);
+	});
+
+	test("an edited caller adds a local edge to an existing created require", () => {
+		const space = workspace({ "orchard/fruit.json": '{"name":"fig"}' });
+		const anchor = path.join(path.dirname(space.entry), "orchard", "anchor.cjs");
+		const output = path.join(space.root, "app");
+		for (const request of ["node:path", "./fruit.json"]) {
+			writeFileSync(
+				space.entry,
+				`import { createRequire } from "node:module";
+				const load = createRequire(${JSON.stringify(pathToFileURL(anchor).href)});
+				function caller() {
+					console.log(load.resolve(${JSON.stringify(request)}));
+				}
+				caller();`,
+			);
+			build(space, output, ["--pack", pack]);
+			expect(run(output, [])).toEqual(run(process.execPath, [space.entry]));
+		}
+	});
+
+	test("TLS named exports share the constructor and context factory with CommonJS", () => {
+		agreeWithNode(
+			{
+				"main.js": `import tls, { TLSSocket, createSecureContext } from "node:tls";
+					import loaded from "./load.cjs";
+					console.log(tls === loaded, TLSSocket === loaded.TLSSocket,
+						createSecureContext() instanceof tls.SecureContext);`,
+				"load.cjs": 'module.exports = require("tls");',
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("DNS promise lookup shares exports with node:dns and resolves a numeric address", () => {
+		agreeWithNode(
+			`import dns from "node:dns";
+			import promises, { lookup } from "node:dns/promises";
+			console.log(dns.promises === promises);
+			lookup("127.0.0.1").then(({ address, family }) => console.log(address, family));`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("stream promise pipeline resolves after delivering the input", () => {
+		agreeWithNode(
+			`import stream, { Readable, Writable } from "node:stream";
+			import { pipeline } from "node:stream/promises";
+			console.log(stream.promises.pipeline === pipeline);
+			let text = "";
+			const output = new Writable({ write(chunk, encoding, done) { text += chunk; done(); } });
+			pipeline(Readable.from(["fig", " pear"]), output).then(() => console.log(text));`,
 			undefined,
 			[[]],
 		);
