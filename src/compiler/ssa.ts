@@ -133,8 +133,8 @@ export class SsaBuilder {
 	}
 
 	/** An operation at the start of the entry block, so it dominates every block. */
-	atEntry(op: OpCode, position: number): number {
-		return this.#leading(0, op, position);
+	atEntry(op: OpCode, position: number, a = 0): number {
+		return this.#leading(0, op, position, a);
 	}
 
 	number(value: number, position: number): number {
@@ -245,10 +245,10 @@ export class SsaBuilder {
 	}
 
 	/** An operation placed after the block's phis, valid wherever they are. */
-	#leading(block: number, op: OpCode, position: number): number {
+	#leading(block: number, op: OpCode, position: number, a = 0): number {
 		const graph = this.#graph;
 		graph.op.push(op);
-		graph.a.push(0);
+		graph.a.push(a);
 		graph.b.push(0);
 		graph.c.push(0);
 		graph.position.push(position);

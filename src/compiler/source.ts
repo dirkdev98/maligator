@@ -265,6 +265,7 @@ type Member =
 			readonly object: number;
 			readonly key: number;
 			readonly method?: number;
+			readonly accessor?: true;
 	  }
 	| {
 			readonly kind: "super";
@@ -285,7 +286,7 @@ interface ClassField {
 interface ClassPrivateMethod {
 	readonly key: ClassKey;
 	readonly value: ClassKey;
-	readonly node: ESTree.MethodDefinition;
+	readonly definitions: Array<ESTree.MethodDefinition>;
 }
 
 interface ClassFunction {
@@ -359,7 +360,7 @@ interface Binding {
 	readonly cell: boolean;
 	initialized: boolean;
 	runtimeTdz?: boolean;
-	privateMethod?: boolean;
+	privateKind?: "method" | "accessor";
 }
 
 /**
@@ -1899,6 +1900,7 @@ class FamilyLowering {
 	/** The receiver as a binding the family's arrows capture, declared on first use. */
 	#receiverBinding: Binding | undefined;
 	#targetBinding: Binding | undefined;
+	#calleeBinding: Binding | undefined;
 	#classFunction: ClassFunction | undefined;
 	#staticReceiver: number | undefined;
 	#staticReceiverBinding: Binding | undefined;
@@ -3551,8 +3553,7 @@ class FamilyLowering {
 		);
 	}
 
-	#thisRaw(position: number): number {
-		const binding = this.#capturedReceiver();
+	#thisRaw(position: number, binding = this.#capturedReceiver()): number {
 		const value = this.#rawBinding(binding, position);
 		return binding.cell ? this.#runtime("rawCell", position, [value]) : value;
 	}
@@ -3589,22 +3590,30 @@ class FamilyLowering {
 		if (this.#staticReceiver !== undefined || this.#initializingField)
 			return builder.emit(Op.Undefined, position);
 		if (this.#receiver) return builder.emit(Op.Invocation, position, 0);
-		const outer = this.#lexicalReceiver();
-		if (
-			outer === undefined ||
-			!outer.#receiver ||
-			outer.#initializingField ||
-			outer.#staticReceiver !== undefined
-		)
-			return builder.emit(Op.Undefined, position);
-		return this.#rawBinding(outer.#capturedTarget(), position);
+		for (let outer = this.#outer; outer !== undefined; outer = outer.#outer) {
+			if (outer.#initializingField || outer.#staticReceiverBinding) break;
+			if (outer.#receiver) return this.#rawBinding(outer.#capturedTarget(), position);
+		}
+		return builder.emit(Op.Undefined, position);
 	}
 
 	#capturedTarget(): Binding {
-		if (this.#targetBinding) return this.#targetBinding;
+		return (this.#targetBinding ??= this.#captureInvocation("<new.target>", 0));
+	}
+
+	#invocationCallee(owner: FamilyLowering, position: number): number {
+		return owner === this
+			? this.builder.emit(Op.Invocation, position, 1)
+			: this.#rawBinding(
+					(owner.#calleeBinding ??= owner.#captureInvocation("<callee>", 1)),
+					position,
+				);
+	}
+
+	#captureInvocation(name: string, field: number): Binding {
 		const binding: Binding = {
-			name: "<new.target>",
-			key: "<new.target>",
+			name,
+			key: name,
 			owner: this.name,
 			variable: this.builder.newVariable(),
 			kind: "const",
@@ -3612,8 +3621,10 @@ class FamilyLowering {
 			initialized: true,
 		};
 		this.#ordinals.set(binding.key, this.#ordinals.size);
-		this.builder.writeAtEntry(binding.variable, this.builder.atEntry(Op.Invocation, 0));
-		this.#targetBinding = binding;
+		this.builder.writeAtEntry(
+			binding.variable,
+			this.builder.atEntry(Op.Invocation, 0, field),
+		);
 		return binding;
 	}
 
@@ -3885,18 +3896,20 @@ class FamilyLowering {
 			: shared
 				? this.#identifier(node.argument)
 				: this.#global(node.argument, GlobalRead.strict);
-		// TODO: `x++` applies ToNumeric, which keeps a BigInt; ToNumber throws for one instead.
-		const old = this.builder.emit(Op.ToNumber, position, current);
-		const value = this.builder.emit(
-			node.operator === "++" ? Op.Add : Op.Sub,
-			position,
-			old,
-			this.builder.number(1, position),
-		);
+		const { old, value } = this.#numericUpdate(node.operator, position, current);
 		if (binding) this.#assign(binding, value, position);
 		else if (shared) this.#assignShared(node.argument, shared, value, position);
 		else this.#assignGlobal(node.argument, value, position);
 		return node.prefix ? value : old;
+	}
+
+	#numericUpdate(operator: ESTree.UpdateOperator, position: number, current: number) {
+		const old = this.#runtime("toNumeric", position, [current]);
+		const value = this.#runtime("numericUpdate", position, [
+			old,
+			this.builder.number(operator === "++" ? 1 : -1, position),
+		]);
+		return { old, value };
 	}
 
 	#assignable(node: ESTree.Identifier): Binding | undefined {
@@ -3926,13 +3939,19 @@ class FamilyLowering {
 	}
 
 	/** A method, getter or setter of an object literal: a closure whose `this` is its receiver. */
-	#method(node: ESTree.FunctionExpression, name: string): number {
+	#method(node: ESTree.FunctionExpression, name: string, home?: string): number {
 		if (node.async || node.generator)
 			return this.#reject(
 				node,
 				`unsupported ${node.async ? "async" : "generator"} method`,
 			);
-		return this.#closure(node, `<${name}>`, name, true);
+		return this.#closure(
+			node,
+			`<${name}>`,
+			name,
+			true,
+			home === undefined ? undefined : { home },
+		);
 	}
 
 	/** `label` names the family; `functionName` is the function object's `name`. */
@@ -4008,12 +4027,14 @@ class FamilyLowering {
 		for (const element of node.body.body) {
 			if (
 				(element.type !== "PropertyDefinition" && element.type !== "MethodDefinition") ||
-				element.key?.type !== "PrivateIdentifier" ||
-				(element.type === "MethodDefinition" && element.kind !== "method")
+				element.key?.type !== "PrivateIdentifier"
 			)
 				continue;
 			const binding = `<private ${element.key.name}>`;
-			this.#declare(binding, "const").privateMethod = element.type === "MethodDefinition";
+			if (this.#scopes.at(-1)!.has(binding)) continue;
+			const declared = this.#declare(binding, "const");
+			if (element.type === "MethodDefinition")
+				declared.privateKind = element.kind === "method" ? "method" : "accessor";
 			this.#initialize(
 				binding,
 				this.#runtime("privateName", element.start ?? position, []),
@@ -4027,8 +4048,7 @@ class FamilyLowering {
 		let constructor: ESTree.FunctionExpression | undefined;
 		const methods: Array<{ node: ESTree.MethodDefinition; key: ClassKey }> = [];
 		const fields: Array<ClassField> = [];
-		const privateMethods: Array<ClassPrivateMethod> = [];
-		const staticPrivateMethods: Array<ClassPrivateMethod> = [];
+		const privateElements = new Map<string, ClassPrivateMethod>();
 		const statics: Array<ClassField | ESTree.StaticBlock> = [];
 		for (const element of node.body.body) {
 			if (element.type === "StaticBlock") {
@@ -4041,12 +4061,9 @@ class FamilyLowering {
 			}
 			if (
 				(element.type !== "MethodDefinition" && element.type !== "PropertyDefinition") ||
-				!element.key ||
-				(element.key.type === "PrivateIdentifier" &&
-					element.type === "MethodDefinition" &&
-					element.kind !== "method")
+				!element.key
 			) {
-				this.#reject(element, "unsupported private or accessor class element");
+				this.#reject(element, "unsupported class element");
 				continue;
 			}
 			const key: ClassKey =
@@ -4059,15 +4076,20 @@ class FamilyLowering {
 							methods.length + fields.length + statics.length,
 						);
 			if (element.type === "MethodDefinition" && key.type === "private") {
+				const existing = privateElements.get(key.value);
+				if (existing) {
+					existing.definitions.push(element);
+					continue;
+				}
 				const value: ClassKey = {
 					type: "binding",
 					value: `<class ${index} method ${key.value}>`,
 				};
 				this.#declare(value.value, "const", true);
-				(element.static ? staticPrivateMethods : privateMethods).push({
+				privateElements.set(key.value, {
 					key,
 					value,
-					node: element,
+					definitions: [element],
 				});
 			} else if (element.type === "MethodDefinition")
 				methods.push({ node: element, key });
@@ -4094,7 +4116,9 @@ class FamilyLowering {
 				...(name === undefined ? {} : { name }),
 				constructorKind: parent === undefined ? "base" : "derived",
 				fields,
-				privateMethods,
+				privateMethods: Array.from(privateElements.values()).filter(
+					({ definitions }) => !definitions[0]!.static,
+				),
 				defaultDerived,
 			},
 		);
@@ -4111,25 +4135,32 @@ class FamilyLowering {
 		this.#initialize(home, prototype);
 		const staticBinding = this.#declare(staticHome, "const");
 		this.#initialize(staticHome, ctor);
-		for (const { key, value, node: method } of [
-			...privateMethods,
-			...staticPrivateMethods,
-		]) {
-			if (method.value.async || method.value.generator) {
-				this.#reject(method, "unsupported async or generator private method");
-				continue;
-			}
-			const methodName = `#${(method.key as ESTree.PrivateIdentifier).name}`;
-			const fn = this.#closure(method.value, `<${methodName}>`, methodName, true, {
-				home: method.static ? staticHome : home,
+		for (const { key, value, definitions } of privateElements.values()) {
+			const first = definitions[0]!;
+			const name = `#${(first.key as ESTree.PrivateIdentifier).name}`;
+			const methodHome = first.static ? staticHome : home;
+			const methods = definitions.map((method) => {
+				if (method.value.async || method.value.generator)
+					return this.#reject(method, "unsupported async or generator private method");
+				const methodName = method.kind === "method" ? name : `${method.kind} ${name}`;
+				return this.#closure(method.value, `<${methodName}>`, methodName, true, {
+					home: methodHome,
+				});
 			});
+			const at = first.start ?? position;
+			let fn = methods[0]!;
+			if (first.kind !== "method") {
+				const parts = (["get", "set"] as const).map(
+					(kind) =>
+						methods[definitions.findIndex((definition) => definition.kind === kind)] ??
+						builder.emit(Op.Undefined, at),
+				);
+				parts.push(this.#string(first, name));
+				fn = builder.emit(Op.Array, at, 0, builder.operandList(parts), parts.length);
+			}
 			this.#initialize(value.value, fn);
-			if (method.static)
-				this.#runtime("definePrivate", method.start ?? position, [
-					ctor,
-					this.#readClassKey(key, method),
-					fn,
-				]);
+			if (first.static)
+				this.#runtime("definePrivate", at, [ctor, this.#readClassKey(key, first), fn]);
 		}
 		for (const { node: method, key } of methods) {
 			if (method.value.async || method.value.generator) {
@@ -4211,18 +4242,34 @@ class FamilyLowering {
 		});
 	}
 
-	#initializeInstance(constructor: ClassFunction, receiver: number): void {
+	#initializeInstance(
+		constructor: ClassFunction,
+		receiver: number,
+		owner: FamilyLowering = this,
+	): void {
 		// Instance elements close over the class environment independently of
 		// the constructor's parameters and body declarations.
-		const constructorScopes = this.#scopes.splice(0);
-		for (const method of constructor.privateMethods ?? [])
-			this.#runtime("definePrivate", method.node.start ?? 0, [
-				receiver,
-				this.#readClassKey(method.key, method.node),
-				this.#readClassKey(method.value, method.node),
-			]);
-		this.#fields(constructor.fields ?? [], receiver);
-		this.#scopes.push(...constructorScopes);
+		this.#withoutScopes(owner, () => {
+			for (const { key, value, definitions } of constructor.privateMethods ?? []) {
+				const node = definitions[0]!;
+				this.#runtime("definePrivate", node.start ?? 0, [
+					receiver,
+					this.#readClassKey(key, node),
+					this.#readClassKey(value, node),
+				]);
+			}
+			this.#fields(constructor.fields ?? [], receiver);
+		});
+	}
+
+	#withoutScopes(owner: FamilyLowering, body: () => void): void {
+		const saved = this.#scopes.splice(0);
+		try {
+			if (this === owner) body();
+			else this.#outer!.#withoutScopes(owner, body);
+		} finally {
+			this.#scopes.push(...saved);
+		}
 	}
 
 	#fields(fields: ReadonlyArray<ClassField>, receiver: number): void {
@@ -4246,14 +4293,17 @@ class FamilyLowering {
 	#superHome(node: ESTree._Node): number {
 		const position = node.start ?? 0;
 		if (this.#staticReceiver !== undefined) return this.#staticReceiver;
-		const home = this.#classFunction?.home;
-		if (home !== undefined)
-			return this.#identifier({ type: "Identifier", name: home, start: position });
-		if (this.#classFunction?.constructorKind)
+		const owner = this.#receiver ? this : this.#lexicalReceiver();
+		if (owner && owner.#staticReceiverBinding)
+			return this.#rawBinding(owner.#staticReceiverBinding, position);
+		const home = owner && owner.#classFunction?.home;
+		if (owner && home !== undefined)
+			return this.#readBinding(owner.#outerBinding(home)!, position);
+		if (owner && owner.#classFunction?.constructorKind)
 			return this.builder.emit(
 				Op.GetNamed,
 				position,
-				this.builder.emit(Op.Invocation, position, 1),
+				this.#invocationCallee(owner, position),
 				this.builder.propertyName("prototype"),
 			);
 		return this.#reject(node, "unsupported lexical super property");
@@ -4264,27 +4314,30 @@ class FamilyLowering {
 		args: ReadonlyArray<ESTree.Expression | ESTree.SpreadElement>,
 		forward = false,
 	): number {
-		if (this.#classFunction?.constructorKind !== "derived")
+		const owner = this.#receiver ? this : this.#lexicalReceiver();
+		const constructor = owner && owner.#classFunction;
+		if (!owner || constructor?.constructorKind !== "derived")
 			return this.#reject(node, "unsupported lexical super call");
 		const position = node.start ?? 0;
 		const builder = this.builder;
 		const parent = this.#runtime("getPrototype", position, [
-			builder.emit(Op.Invocation, position, 1),
+			this.#invocationCallee(owner, position),
 		]);
-		const target = builder.emit(Op.Invocation, position, 0);
+		const target = this.#newTarget(position);
 		const values = forward
 			? [builder.emit(Op.Rest, position, 0)]
 			: args.some((arg) => arg.type === "SpreadElement")
 				? [this.#array(args, position, true)]
 				: this.#values(args);
 		const spread = forward || args.some((arg) => arg.type === "SpreadElement");
+		const receiver = owner.#capturedReceiver();
 		const result = this.#runtime(
 			spread ? "superConstructSpread" : "superConstruct",
 			position,
-			[parent, target, this.#thisRaw(position), ...values],
+			[parent, target, this.#thisRaw(position, receiver), ...values],
 		);
-		this.#assign(this.#capturedReceiver(), result);
-		this.#initializeInstance(this.#classFunction, result);
+		this.#assign(receiver, result);
+		this.#initializeInstance(constructor, result, owner);
 		return result;
 	}
 
@@ -4547,9 +4600,10 @@ class FamilyLowering {
 				kind: "private",
 				object,
 				key: this.#privateKey(property),
-				...(binding?.privateMethod
+				...(binding?.privateKind === "method"
 					? { method: this.#string(property, `#${property.name}`) }
 					: {}),
+				...(binding?.privateKind === "accessor" ? { accessor: true } : {}),
 			};
 		}
 		if (node.computed)
@@ -4564,7 +4618,11 @@ class FamilyLowering {
 
 	#get(member: Member, position: number): number {
 		if (member.kind === "private")
-			return this.#runtime("loadPrivate", position, [member.object, member.key]);
+			return this.#runtime(
+				member.accessor ? "privateAccessorGet" : "loadPrivate",
+				position,
+				[member.object, member.key],
+			);
 		if (member.kind === "super")
 			return this.#runtime("superGet", position, [
 				member.object,
@@ -4578,7 +4636,9 @@ class FamilyLowering {
 
 	#set(member: Member, value: number, position: number): void {
 		if (member.kind === "private") {
-			if (member.method === undefined)
+			if (member.accessor)
+				this.#runtime("privateAccessorSet", position, [member.object, member.key, value]);
+			else if (member.method === undefined)
 				this.#runtime("storePrivate", position, [member.object, member.key, value]);
 			else
 				this.#runtime("assignPrivateMethod", position, [
@@ -4644,13 +4704,7 @@ class FamilyLowering {
 		// update where it reads a compound assignment's target.
 		const at = node.prefix && !target.computed ? position : this.#readPosition(target);
 		const member = this.#readModifyWrite(read, at);
-		const old = this.builder.emit(Op.ToNumber, at, this.#get(member, at));
-		const value = this.builder.emit(
-			node.operator === "++" ? Op.Add : Op.Sub,
-			at,
-			old,
-			this.builder.number(1, at),
-		);
+		const { old, value } = this.#numericUpdate(node.operator, at, this.#get(member, at));
 		const write = !node.prefix
 			? this.#token(target.end, node.operator)
 			: target.computed
@@ -4706,16 +4760,30 @@ class FamilyLowering {
 	 * the object before the literal completes.
 	 */
 	#object(node: ESTree.ObjectExpression): number {
+		const needsHome = node.properties.some((property) => {
+			if (
+				property.type !== "Property" ||
+				(!property.method && property.kind !== "get" && property.kind !== "set")
+			)
+				return false;
+			let found = false;
+			walkSyntax(property.value, (expression) => {
+				if (expression.type === "Super") found = true;
+			});
+			return found;
+		});
+		if (needsHome) return this.#dynamicObject(node, `<object home ${node.start ?? 0}>`);
 		if (
 			node.properties.some(
 				(property) =>
-					property.type === "Property" &&
-					(property.computed ||
-						(property.key.type === "Literal" &&
-							(typeof property.key.value === "bigint" ||
-								typeof property.key.value === "number" ||
-								(typeof property.key.value === "string" &&
-									isArrayIndex(property.key.value))))),
+					property.type === "SpreadElement" ||
+					(property.type === "Property" &&
+						(property.computed ||
+							(property.key.type === "Literal" &&
+								(typeof property.key.value === "bigint" ||
+									typeof property.key.value === "number" ||
+									(typeof property.key.value === "string" &&
+										isArrayIndex(property.key.value)))))),
 			)
 		)
 			return this.#dynamicObject(node);
@@ -4777,7 +4845,7 @@ class FamilyLowering {
 		);
 	}
 
-	#dynamicObject(node: ESTree.ObjectExpression): number {
+	#dynamicObject(node: ESTree.ObjectExpression, home?: string): number {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const object = builder.emit(
@@ -4787,12 +4855,21 @@ class FamilyLowering {
 			builder.operandList([]),
 			0,
 		);
+		if (home !== undefined) {
+			this.#scopes.push(new Map());
+			this.#declare(home, "const");
+			this.#initialize(home, object);
+		}
 		for (const property of node.properties) {
+			const at = property.start ?? position;
+			if (property.type === "SpreadElement") {
+				this.#runtime("objectSpread", at, [object, this.#expression(property.argument)]);
+				continue;
+			}
 			if (property.type !== "Property") {
 				this.#reject(property, `unsupported ${property.type} in an object literal`);
 				continue;
 			}
-			const at = property.start ?? position;
 			const name = property.computed ? undefined : this.#propertyName(property.key);
 			const key = property.computed
 				? this.#runtime("key", at, [this.#expression(property.key)])
@@ -4813,6 +4890,7 @@ class FamilyLowering {
 				const method = this.#method(
 					value as ESTree.FunctionExpression,
 					name === undefined ? "" : prefix + name,
+					home,
 				);
 				this.#runtime("literalDefine", at, [
 					object,
@@ -4837,6 +4915,7 @@ class FamilyLowering {
 				]);
 			}
 		}
+		if (home !== undefined) this.#scopes.pop();
 		return object;
 	}
 

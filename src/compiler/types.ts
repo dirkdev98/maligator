@@ -23,7 +23,9 @@ export const Type = {
 export const ANY = 0xff;
 
 /** What each `Runtime` operation produces. */
-const RUNTIME_TYPES: Readonly<Record<RuntimeName, number>> = {
+const RUNTIME_TYPES: Readonly<
+	Record<Exclude<RuntimeName, "toNumeric" | "numericUpdate">, number>
+> = {
 	construct: Type.object,
 	constructSpread: Type.object,
 	callSpread: ANY,
@@ -75,6 +77,9 @@ const RUNTIME_TYPES: Readonly<Record<RuntimeName, number>> = {
 	snapshotCommonJSExport: ANY,
 	evaluateModule: Type.undefined,
 	importModule: Type.object,
+	objectSpread: Type.undefined,
+	privateAccessorGet: ANY,
+	privateAccessorSet: Type.undefined,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */
@@ -689,8 +694,19 @@ function typeOf(
 		case Op.String:
 		case Op.ToString:
 			return Type.string;
-		case Op.Runtime:
-			return RUNTIME_TYPES[RUNTIME[ir.a[index]!]!.name];
+		case Op.Runtime: {
+			const name = RUNTIME[ir.a[index]!]!.name;
+			if (name === "toNumeric") {
+				const input = types[ir.operands[ir.b[index]!]!]!;
+				return (
+					((input & (NOT_NUMERIC_BIGINT | Type.object)) !== 0 ? NUMBER : 0) |
+					((input & (Type.bigint | Type.object)) !== 0 ? Type.bigint : 0)
+				);
+			}
+			if (name === "numericUpdate")
+				return types[ir.operands[ir.b[index]!]!]! & (NUMBER | Type.bigint);
+			return RUNTIME_TYPES[name];
+		}
 		case Op.Neg:
 		case Op.BitNot:
 			return (left & ~NOT_NUMERIC_BIGINT) === 0 ? NUMBER : NUMBER | Type.bigint;

@@ -305,6 +305,11 @@ export const RUNTIME = [
 	{ name: "snapshotCommonJSExport", operands: 2 },
 	{ name: "evaluateModule", operands: 1 },
 	{ name: "importModule", operands: 3 },
+	{ name: "objectSpread", operands: 2 },
+	{ name: "toNumeric", operands: 1 },
+	{ name: "numericUpdate", operands: 2 },
+	{ name: "privateAccessorGet", operands: 2 },
+	{ name: "privateAccessorSet", operands: 3 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

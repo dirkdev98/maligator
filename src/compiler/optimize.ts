@@ -11,6 +11,7 @@ import {
 	MATH_INTRINSICS,
 	mayThrow,
 	Op,
+	RUNTIME,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -147,6 +148,21 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 				else lower(index, CONSTANT, foldUnary(op, value[a]));
 				return;
 			}
+			case Op.Runtime: {
+				const name = RUNTIME[a]!.name;
+				const first = ir.operands[ir.b[index]!]!;
+				if (name === "toNumeric") {
+					if (state[first] === CONSTANT) lower(index, CONSTANT, Number(value[first]));
+					else if (state[first] === BOTTOM) lower(index, BOTTOM);
+				} else if (name === "numericUpdate") {
+					const unit = ir.operands[ir.b[index]! + 1]!;
+					if (state[first] === TOP || state[unit] === TOP) return;
+					if (state[first] === CONSTANT && state[unit] === CONSTANT)
+						lower(index, CONSTANT, Number(value[first]) + Number(value[unit]));
+					else lower(index, BOTTOM);
+				} else lower(index, BOTTOM);
+				return;
+			}
 			case Op.Jump:
 				reach(ir.a[index]!);
 				return;
@@ -236,8 +252,13 @@ function rewrite(
 			case Op.ModuleRead:
 			case Op.ModuleInitialize:
 			case Op.ModuleAssign:
-			case Op.Runtime:
 				return true;
+			case Op.Runtime: {
+				const name = RUNTIME[ir.a[index]!]!.name;
+				return (
+					state[index] !== CONSTANT || (name !== "toNumeric" && name !== "numericUpdate")
+				);
+			}
 			case Op.ConstantRead:
 				return (
 					ir.constantRefs[ir.a[index]!]!.specifier !== null && state[index] !== CONSTANT
@@ -353,11 +374,30 @@ function rewrite(
 		}
 	}
 
-	// ToNumber of a Number is the Number itself, as the update operators leave it.
+	// Number-only updates use the same arithmetic and loop representation as `x += 1`.
 	const types = inferTypes(ir, indexPhis(ir), false);
 	for (let index = 0; index < ir.length; index++) {
-		if (reachable(index) && ir.op[index] === Op.ToNumber && find(index) === index) {
+		const op = graph.op[index];
+		if (
+			(op !== Op.ToNumber && op !== Op.Runtime) ||
+			!reachable(index) ||
+			find(index) !== index
+		)
+			continue;
+		if (op === Op.ToNumber) {
 			if (types[ir.a[index]!] === Type.number) forward[index] = find(ir.a[index]!);
+		} else {
+			const name = RUNTIME[ir.a[index]!]!.name;
+			if (name !== "toNumeric" && name !== "numericUpdate") continue;
+			const input = ir.operands[ir.b[index]!]!;
+			if (types[input] !== Type.number) continue;
+			if (name === "toNumeric") forward[index] = find(input);
+			else {
+				graph.op[index] = Op.Add;
+				graph.a[index] = input;
+				graph.b[index] = ir.operands[ir.b[index]! + 1]!;
+				graph.c[index] = 0;
+			}
 		}
 	}
 
@@ -393,7 +433,9 @@ function rewrite(
 		const op = ir.op[index]!;
 		if (
 			isTerminator(op) ||
-			(hasEffect(index) && (find(index) === index || insertedAfter.has(index)))
+			(hasEffect(index) &&
+				(op !== Op.Runtime || graph.op[index] !== Op.Add) &&
+				(find(index) === index || insertedAfter.has(index)))
 		) {
 			live[index] = 1;
 			work.push(index);
@@ -411,9 +453,7 @@ function rewrite(
 			continue;
 		}
 		if (op === Op.Branch && state[ir.a[index]!] === CONSTANT) continue;
-		// Operations folded to constants read nothing any more.
-		if (op !== ir.op[index]) continue;
-		forEachValueOperand(ir, index, (operand) => markLive(operand));
+		forEachValueOperand(graph, index, (operand) => markLive(operand));
 	}
 
 	const keptPhi = (phi: number) =>

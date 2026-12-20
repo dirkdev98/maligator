@@ -2012,6 +2012,50 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_IMPORT_MODULE:
         return mal_poc_import_module(vm, operands);
+    case MAL_POC_RUNTIME_OBJECT_SPREAD:
+        if (count != 2) abort();
+        if (!mal_value_is_heap_type(operands[0], MAL_HEAP_OBJECT)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid object spread target");
+            return MAL_VALUE_UNDEFINED;
+        }
+        mal_vm_op_merge_data_properties(vm, operands[0], operands[1]);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_TO_NUMERIC:
+        if (count != 1) abort();
+        return mal_vm_unary_op_fast(vm, MAL_UNARY_TO_NUMERIC, operands[0]);
+    case MAL_POC_RUNTIME_NUMERIC_UPDATE:
+        if (count != 2 || !mal_value_is_int32(operands[1])) abort();
+        return mal_vm_unary_op_fast(vm,
+            mal_value_to_i32(operands[1]) == 1 ? MAL_UNARY_INCREMENT : MAL_UNARY_DECREMENT,
+            operands[0]);
+    case MAL_POC_RUNTIME_PRIVATE_ACCESSOR_GET:
+    case MAL_POC_RUNTIME_PRIVATE_ACCESSOR_SET: {
+        bool setter = function == MAL_POC_RUNTIME_PRIVATE_ACCESSOR_SET;
+        if (count != (setter ? 3 : 2)) abort();
+        MalValue record = mal_vm_op_load_private(vm, operands[0], operands[1]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+        MalValue method, name;
+        if (!mal_value_is_array_object(record) ||
+            !mal_array_object_dense_get(mal_value_to_array_object(record), setter ? 1 : 0, &method)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid private accessor");
+            return MAL_VALUE_UNDEFINED;
+        }
+        if (!mal_value_is_undefined(method))
+            return mal_poc_call_method(vm, method, operands[0], setter ? operands + 2 : nullptr, setter ? 1 : 0);
+        if (!mal_array_object_dense_get(mal_value_to_array_object(record), 2, &name) || !mal_value_is_string(name)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid private accessor name");
+            return MAL_VALUE_UNDEFINED;
+        }
+        usize length;
+        byte *text = mal_poc_utf8(vm, name, &length);
+        if (text == nullptr) return MAL_VALUE_UNDEFINED;
+        char message[384];
+        snprintf(message, sizeof message, "'%.*s' was defined without a %s",
+            (int) (length < 300 ? length : 300), (const char *) text, setter ? "setter" : "getter");
+        free(text);
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+        return MAL_VALUE_UNDEFINED;
+    }
     default:
         abort();
     }

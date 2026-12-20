@@ -121,6 +121,183 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 		agreeWithNode(ARGUMENT_MOVES);
 	});
 
+	test("private accessors share one brand and use the original receiver", () => {
+		agreeWithNode(
+			`
+			class Box {
+				#value = 1;
+				get #item() { return this.#value; }
+				set #item(value) { this.#value = value; }
+				static read(box) { return box.#item; }
+				static write(box, value) { box.#item = value; }
+				static has(box) { return #item in box; }
+			}
+			class Child extends Box {}
+			const child = new Child();
+			const unbranded = Object.create(child);
+			Box.write(child, 8);
+			console.log(Box.read(child), Box.has(child), Box.has(unbranded));
+			try { Box.read(unbranded); } catch (error) { console.log(error.name); }
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("static private accessors are installed before static fields and require their own brand", () => {
+		agreeWithNode(
+			`
+			let value = 1;
+			class Base {
+				static initial = this.#item;
+				static set #item(next) { value = next; }
+				static get #item() { return value; }
+				static read() { return this.#item; }
+				static write(next) { this.#item = next; }
+			}
+			class Child extends Base {}
+			Base.write(2);
+			console.log(Base.initial, Base.read());
+			try { Child.read(); } catch (error) { console.log(error.name); }
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("missing private getter and setter throw at access time", () => {
+		agreeWithNode(
+			`
+			class C {
+				get #readonly() { return 1; }
+				set #writeonly(value) { console.log(value); }
+				read() { return this.#writeonly; }
+				write() { this.#readonly = 3; }
+			}
+			const c = new C();
+			try { c.read(); } catch (error) { console.log(error.name, error.message); }
+			try { c.write(); } catch (error) { console.log(error.name, error.message); }
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("nested arrows keep super's home and the original receiver", () => {
+		agreeWithNode(
+			`
+			class Base {
+				get item() { return this.value; }
+				set item(value) { this.value = value; }
+				read() { return this.value * 2; }
+				static label() { return this.name; }
+			}
+			class Child extends Base {
+				arrow() { return () => (value) => { super.item = value; return super.item + super.read(); }; }
+				static labelArrow = () => super.label();
+			}
+			const fn = new Child().arrow()();
+			console.log(fn.call({ value: 100 }, 4), Child.labelArrow());
+			Object.setPrototypeOf(Child.prototype, { item: 1, read() { return this.item; } });
+			console.log(fn(3));
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("an arrow's super call binds the enclosing derived constructor receiver", () => {
+		agreeWithNode(
+			`
+			const field = 12;
+			class Base { constructor(value) { this.value = value; this.target = new.target.name; } }
+			class Child extends Base {
+				field = field;
+				constructor(field) {
+					const read = () => this.value;
+					const create = () => (field) => super(field + 1);
+					try { read(); } catch (error) { console.log(error.name); }
+					const result = create()(field);
+					console.log(result === this, read());
+				}
+			}
+			const child = new Child(3);
+			console.log(child.field, child.target);
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("an object method's arrow uses the method's home after the method is borrowed", () => {
+		agreeWithNode(
+			`
+			const proto = { get item() { return this.value; } };
+			const home = { __proto__: proto, arrow() { return () => super.item; } };
+			const other = { value: 7, arrow: home.arrow };
+			const read = other.arrow();
+			console.log(read());
+			Object.setPrototypeOf(home, { get item() { return this.value * 2; } });
+			console.log(read());
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("BigInt updates coerce once and preserve the postfix value", () => {
+		agreeWithNode(
+			`
+			let conversions = 0;
+			let value = { [Symbol.toPrimitive]() { conversions++; return 9007199254740993n; } };
+			console.log(String(value++), String(value), conversions);
+			console.log(String(--value), typeof value);
+			console.log(String(value *= 2n), String(value >>= 1n));
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("BigInt member updates read and write through accessors in order", () => {
+		agreeWithNode(
+			`
+			let value = 10n;
+			const object = {
+				get item() { console.log('get'); return value; },
+				set item(next) { console.log('set', typeof next); value = next; },
+			};
+			console.log(String(object.item--), String(value));
+			console.log(String(++object.item), String(value));
+			console.log(String(object.item += 8n));
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("object spread reads enumerable own keys in order and defines data properties", () => {
+		agreeWithNode(
+			`
+			const marker = Symbol('marker');
+			const source = {
+				get x() { console.log('get x'); return 3; },
+				get 1() { console.log('get index'); return 4; },
+				[marker]: 5, ['__proto__']: 6,
+			};
+			Object.setPrototypeOf(source, { inherited: 7 });
+			Object.defineProperty(source, 'hidden', { value: 8 });
+			function last() { console.log('last'); return 9; }
+			const copy = { set x(value) { console.log('setter', value); }, ...source,
+				...null, ...'xy', last: last() };
+			console.log(Object.keys(copy).join(','), copy.x, copy[marker], copy['__proto__']);
+			console.log(copy[0], copy[1], copy.inherited, copy.hidden, Object.getPrototypeOf(copy) === Object.prototype);
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
 	test("int32 and double operators, overflow, -0 and Math calls agree", () => {
 		agreeWithNode(NUMBERS);
 	});

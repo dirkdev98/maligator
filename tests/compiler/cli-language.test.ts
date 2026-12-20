@@ -1123,21 +1123,17 @@ console.log(g(Number(process.argv[2])), C)
 		expect(existsSync(space.output)).toBe(false);
 	});
 
-	test("property forms outside the subset fail the build with a diagnostic at each", () => {
+	test("an unsupported __proto__ accessor fails the build with a diagnostic", () => {
 		const space = workspace(
-			program(`const n = Number(process.argv[2])
-const spread = { ...n }
-const accessor = { get __proto__() { return 1 } }
-console.log(spread, accessor)
+			program(`const accessor = { get __proto__() { return 1 } }
+console.log(accessor)
 `),
 		);
 		const built = build(space, pack);
 		expect(built.status).toBe(1);
-		for (const diagnostic of [
-			"main.js:2:18: unsupported SpreadElement in an object literal",
-			"main.js:3:24: unsupported `__proto__` method or accessor",
-		])
-			expect(built.stderr).toContain(diagnostic);
+		expect(built.stderr).toContain(
+			"main.js:1:24: unsupported `__proto__` method or accessor",
+		);
 		expect(existsSync(space.output)).toBe(false);
 	});
 });
