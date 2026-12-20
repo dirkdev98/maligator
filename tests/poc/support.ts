@@ -49,12 +49,6 @@ export const buildsNative = hostTarget !== undefined;
 export const patchesMachO = hostTarget === "aarch64-apple-darwin";
 
 /**
- * Watch sessions with their default, development placement, which patches arm64
- * Mach-O only: watch still picks it for an ELF target, and that session fails.
- */
-export const watchesWithDefaults = hostTarget === "aarch64-apple-darwin";
-
-/**
  * Hosts that link and run arm64 Mach-O. A new test uses `buildsNative`, or a
  * predicate that names why it needs Mach-O.
  */

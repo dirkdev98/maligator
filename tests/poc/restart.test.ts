@@ -17,7 +17,6 @@ import {
 	cleanCopy,
 	damagedLinkInputs,
 	executableDigest,
-	hostTarget,
 	linkCommand,
 	matchesNode,
 	preparedPack,
@@ -192,7 +191,7 @@ describe.skipIf(!buildsNative)("restart reuse", () => {
 		expect(executableDigest(target)).toBe(before);
 	});
 
-	test("a build killed before publishing keeps the previous executable and the next build reclaims its staging", () => {
+	test("a build killed while it holds the destination keeps the previous executable, and the next build reclaims its lock and staging", () => {
 		const target = project();
 		expect(build(target, pack).status).toBe(0);
 		const before = executableDigest(target);
@@ -218,31 +217,21 @@ describe.skipIf(!buildsNative)("restart reuse", () => {
 	});
 });
 
-/**
- * Linux stamps the identity record a build writes with the change time of the product
- * it just published, so by the racy-clean rule the next build hashes the product once
- * before it trusts it.
- */
-const trustsJustPublished = hostTarget === "aarch64-apple-darwin";
-
 describe.skipIf(!buildsNative)("file identities", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
 	}, 30 * 60_000);
 
-	test.skipIf(!trustsJustPublished)(
-		"a restart after running the product trusts it without reading it",
-		() => {
-			const target = project();
-			expect(build(target, pack).status).toBe(0);
-			expect(matchesNode(target)).toBe(true);
-			const { trace } = build(target, pack);
-			expect(trace!.mode).toBe("unchanged");
-			expect(trace!.counters.productBytesHashed).toBe(0);
-			expect(trace!.counters.productBytesTrusted).toBe(statSync(target.output).size);
-		},
-	);
+	test("a restart after running the product trusts it without reading it", () => {
+		const target = project();
+		expect(build(target, pack).status).toBe(0);
+		expect(matchesNode(target)).toBe(true);
+		const { trace } = build(target, pack);
+		expect(trace!.mode).toBe("unchanged");
+		expect(trace!.counters.productBytesHashed).toBe(0);
+		expect(trace!.counters.productBytesTrusted).toBe(statSync(target.output).size);
+	});
 
 	test("a product touched without a byte change is hashed once and trusted after", () => {
 		const target = project();

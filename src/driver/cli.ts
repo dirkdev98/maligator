@@ -46,9 +46,10 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            outside the template's fixed imports; native only
   --placement <mode>       production (build's default) links every change, so the
                            executable is byte-identical to a clean build's; development
-                           (watch's default) links with free text and patches an edit
-                           that only changes code into the previous executable; Mach-O
-                           only
+                           links with free text and patches an edit that only changes
+                           code into the previous executable, Mach-O only; watch
+                           defaults to development for a Mach-O target and to
+                           production for any other
   --trace <file.json>      write the build trace as JSON
   --trace-brief            leave the family list out of the trace; listing reads the
                            record of every reused module
@@ -130,10 +131,11 @@ async function main(): Promise<number> {
 	const persistence = PERSISTENCE.find((mode) => mode === values.persist);
 	const product = PRODUCTS.find((kind) => kind === values.product);
 	const fault = FAULTS.find((name) => name === values.fault);
-	const placement =
+	// Watch leaves the choice to the build, which knows the target once it read the pack.
+	const placement: (typeof PLACEMENTS)[number] | "auto" | undefined =
 		values.placement === undefined
 			? command === "watch"
-				? "development"
+				? "auto"
 				: "production"
 			: PLACEMENTS.find((mode) => mode === values.placement);
 	const allocation = ALLOCATIONS.find((mode) => mode === values.allocation);
@@ -180,12 +182,14 @@ async function main(): Promise<number> {
 		{ formatDiagnostic, isCompileError },
 		pool,
 		{ isStandaloneRejection },
+		{ Superseded },
 	] = await Promise.all([
 		import("./build.ts"),
 		import("./trace.ts"),
 		import("../compiler/diagnostics.ts"),
 		import("./pool.ts"),
 		import("./standalone/writer.ts"),
+		import("./link.ts"),
 	]);
 	const budget = memoryMb === undefined ? {} : { memoryMb };
 	const schedule =
@@ -210,7 +214,7 @@ async function main(): Promise<number> {
 		...(values["trace-transport"] ? { measureTransport: true } : {}),
 		...(perturb === undefined ? {} : { perturb }),
 		...(fault === undefined ? {} : { fault }),
-		...(placement === "development" ? { development: true } : {}),
+		...(placement === "production" ? {} : { placement }),
 		...(allocation === undefined ? {} : { allocation }),
 		...(link === undefined ? {} : { link }),
 	};
@@ -250,7 +254,11 @@ async function main(): Promise<number> {
 	const describe = (error: unknown): Record<string, unknown> =>
 		isCompileError(error)
 			? { ok: false, diagnostics: error.diagnostics }
-			: { ok: false, error: error instanceof Error ? error.message : String(error) };
+			: {
+					ok: false,
+					error: error instanceof Error ? error.message : String(error),
+					...(error instanceof Superseded ? { superseded: true } : {}),
+				};
 
 	if (command === "watch") {
 		const { watch } = await import("./watch.ts");
@@ -312,6 +320,11 @@ async function main(): Promise<number> {
 		// The input is outside what standalone output supports, not a driver failure.
 		if (isStandaloneRejection(error)) {
 			process.stderr.write(`standalone output rejected the build: ${error.message}\n`);
+			return 1;
+		}
+		// A newer build of the destination took over: an outcome, not a driver failure.
+		if (error instanceof Superseded) {
+			process.stderr.write(`${error.message}\n`);
 			return 1;
 		}
 		throw error;

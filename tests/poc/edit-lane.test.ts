@@ -4,12 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { EDIT_CLASSES, editClass } from "../../bench/poc/edit-fuzz/classes.ts";
 import { runLane } from "../../bench/poc/edit-fuzz/lane.ts";
 import type { LaneReport } from "../../bench/poc/edit-fuzz/lane.ts";
-import {
-	preparedPack,
-	removeProjects,
-	scratchRoot,
-	watchesWithDefaults,
-} from "./support.ts";
+import { buildsNative, preparedPack, removeProjects, scratchRoot } from "./support.ts";
 
 afterAll(removeProjects);
 
@@ -17,7 +12,7 @@ function firstDivergence(report: LaneReport): string {
 	return JSON.stringify(report.summary?.firstDivergence ?? null, null, 2);
 }
 
-describe.skipIf(!watchesWithDefaults)("edit lane", () => {
+describe.skipIf(!buildsNative)("edit lane", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

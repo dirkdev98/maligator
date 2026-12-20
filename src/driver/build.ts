@@ -64,6 +64,8 @@ import type { FamilyChange } from "./image/image.ts";
 import { mergeGlobals, selectInstallers } from "./image/installers.ts";
 import type { GlobalUse } from "./image/installers.ts";
 import {
+	confirmUnchanged,
+	DestinationRequest,
 	linkAndPublish,
 	patchAndPublish,
 	PUBLISH_FAULTS,
@@ -152,12 +154,14 @@ export interface BuildOptions {
 	/** Lists every family of the product in the trace, reading records of reused modules. */
 	readonly listFamilies?: boolean;
 	/**
-	 * Development placement, for a watch session: links leave free text before the
-	 * program, and an edit that only changes family code patches the previous
-	 * executable instead of linking. Production builds never accept such a product
-	 * as unchanged, so their output stays byte-identical to a clean link.
+	 * `development`, for a watch session: links leave free text before the program,
+	 * and an edit that only changes family code patches the previous executable
+	 * instead of linking; only an arm64 Mach-O target supports it. `production`, the
+	 * default, never accepts such a product as unchanged, so its output stays
+	 * byte-identical to a clean link. `auto` is development where the target supports
+	 * it and production elsewhere, so a watch session works for every target.
 	 */
-	readonly development?: boolean;
+	readonly placement?: Placement | "auto";
 	/**
 	 * Test-only: `spill-only` encodes native families with every value in its frame
 	 * slot, the reference a differential test compares allocated code with.
@@ -171,7 +175,7 @@ export interface BuildOptions {
 	readonly link?: LinkMode;
 }
 
-/** How the published executable was placed; see `BuildOptions.development`. */
+/** How the published executable was placed; see `BuildOptions.placement`. */
 export type Placement = "production" | "development";
 
 /**
@@ -610,21 +614,26 @@ export async function build(
 	session?: BuildSession,
 ): Promise<BuildOutcome> {
 	trace.mark("buildStart");
+	const output = path.resolve(options.output);
+	// Taken first, so every build of this destination that starts later supersedes this one.
+	const destination = trace.stage(
+		"request-destination",
+		() => new DestinationRequest(trace, output),
+	);
 	const persist = options.persistence;
 	const ownSession = session === undefined;
 	const active = session ?? new BuildSession();
-	const store = new Store(
-		active.storeRoot(options),
-		selectFault(STORE_FAULTS, options.fault),
-	);
-	const durable = persist === "full" ? store : undefined;
-	const scheduler = active.scheduler(options);
 	try {
+		const store = new Store(
+			active.storeRoot(options),
+			selectFault(STORE_FAULTS, options.fault),
+		);
+		const durable = persist === "full" ? store : undefined;
+		const scheduler = active.scheduler(options);
 		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
 		const compiler = trace.stage("identity", compilerIdentity);
 		const product = productOf(options, trace, durable);
 		const entry = path.resolve(options.entry);
-		const output = path.resolve(options.output);
 		const productKey = recordKey(
 			compiler,
 			"product",
@@ -654,27 +663,50 @@ export async function build(
 			entry,
 			output,
 			productKey,
+			destination,
 			previous,
 		});
 		const outcome = await run.execute();
 		if (session && persist === "full") session.commit(productKey, run.committed);
 		return outcome;
 	} finally {
+		withdraw(trace, destination);
 		if (ownSession) await trace.stageAsync("shutdown", () => active.close());
 	}
 }
 
 /**
+ * Ends the request of a build that activated nothing. A request file left behind
+ * only supersedes builds that are older anyway, and the next build of the
+ * destination replaces it, so a failure to remove it is recorded instead of
+ * replacing the build's own outcome.
+ */
+function withdraw(trace: Trace, destination: DestinationRequest): void {
+	try {
+		destination.withdraw(trace);
+	} catch (error) {
+		trace.details.requestNotWithdrawn =
+			error instanceof Error ? error.message : String(error);
+	}
+}
+
+/**
  * What a build produces and what that needs: a native build reads and validates the
- * pack, whose target its families are encoded for; a portable build needs neither.
+ * pack, whose target its families are encoded for and which decides the placement
+ * `auto` resolves to; a portable build needs neither.
  */
 type Product =
 	| {
 			readonly kind: "native";
 			readonly pack: RuntimePack;
 			readonly request: OutputRequest & { readonly kind: "native" };
+			readonly placement: Placement;
 	  }
-	| { readonly kind: "portable"; readonly request: OutputRequest & { kind: "portable" } };
+	| {
+			readonly kind: "portable";
+			readonly request: OutputRequest & { kind: "portable" };
+			readonly placement: "production";
+	  };
 
 /**
  * With a `store`, the pack files a build verified stay trusted while their file
@@ -686,14 +718,15 @@ function productOf(
 	store: Store | undefined,
 ): Product {
 	const kind = options.product ?? "native";
+	const { placement = "production" } = options;
 	if (kind === "portable") {
-		if (options.development)
+		if (placement === "development")
 			throw new Error("development placement applies to native executables only");
 		if (options.allocation !== undefined)
 			throw new Error("register allocation applies to native executables only");
 		if (options.link !== undefined)
 			throw new Error("the link mode applies to native executables only");
-		return { kind, request: { kind } };
+		return { kind, request: { kind }, placement: "production" };
 	}
 	if (options.pack === undefined) throw new Error("a native build needs a runtime pack");
 	const file = options.pack;
@@ -715,14 +748,19 @@ function productOf(
 			`standalone output writes x86_64-unknown-linux-gnu executables, not ${pack.target}`,
 		);
 	if (pack.target === "x86_64-unknown-linux-gnu") {
-		if (options.development)
+		if (placement === "development")
 			throw new Error("development placement patches arm64 Mach-O executables only");
 		if (options.allocation !== undefined)
 			throw new Error(
 				"x86-64 code keeps every value in its frame slot; it takes no allocation mode",
 			);
 		// Baseline x86-64; a pack that pins newer CPU features may enable SSE4.1 later.
-		return { kind, pack, request: { kind, target: { arch: "x86-64", sse41: false } } };
+		return {
+			kind,
+			pack,
+			request: { kind, target: { arch: "x86-64", sse41: false } },
+			placement: "production",
+		};
 	}
 	// The default stays implicit, so asking for it explicitly keys the same families.
 	const { allocation = "linear-scan" } = options;
@@ -732,7 +770,12 @@ function productOf(
 		sdk: pack.sdk.version,
 		...(allocation === "linear-scan" ? {} : { allocation }),
 	};
-	return { kind, pack, request: { kind, target } };
+	return {
+		kind,
+		pack,
+		request: { kind, target },
+		placement: placement === "auto" ? "development" : placement,
+	};
 }
 
 /**
@@ -803,6 +846,7 @@ interface RunContext {
 	readonly entry: string;
 	readonly output: string;
 	readonly productKey: string;
+	readonly destination: DestinationRequest;
 	readonly previous: StoredHead | undefined;
 }
 
@@ -912,10 +956,12 @@ class BuildRun {
 			// one a clean link produces.
 			if (
 				changed.length === 0 &&
-				(this.#c.options.development || previous.product.placement === "production")
+				(this.#c.product.placement === "development" ||
+					previous.product.placement === "production")
 			) {
 				const verified = trace.stage("verify-product", () => this.#verifiedProduct());
 				if (verified) {
+					confirmUnchanged(trace, this.#c.destination, verified.product);
 					const stored = this.#c.previous;
 					// A product whose bytes still match under a new identity, such as after a
 					// `touch`, gets the new one recorded, so the next build need not hash it.
@@ -1979,6 +2025,7 @@ class BuildRun {
 		const resolutions = this.#resolutions ?? this.#observer.resolutions();
 		const publication: Publication = {
 			output: this.#c.output,
+			destination: this.#c.destination,
 			changedInput: () =>
 				trace.stage("recheck-inputs", () =>
 					this.#changedInput(observations, resolutions),
@@ -1995,7 +2042,7 @@ class BuildRun {
 		const product =
 			this.#c.product.kind === "portable"
 				? (this.#keep(publication) ?? (await this.#writeImage(publication)))
-				: ((this.#c.options.development
+				: ((this.#c.product.placement === "development"
 						? await this.#patch(publication)
 						: this.#keep(publication)) ?? (await this.#link(publication)));
 		return this.#finish(
@@ -2100,7 +2147,8 @@ class BuildRun {
 		const installers = this.#installers(
 			modules.map((module) => ({ id: module.id, globals: this.#globals(module) })),
 		);
-		const reserve = options.development ? this.#reserveBytes() : undefined;
+		const development = native.placement === "development";
+		const reserve = development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {
 			path: options.link === "standalone" ? "standalone" : "link",
 			...(reserve === undefined ? {} : { reserve }),
@@ -2117,8 +2165,7 @@ class BuildRun {
 			...(options.link === undefined ? {} : { link: options.link }),
 		});
 		// Modeled now, so the next edit's patch does not pay for it.
-		if (options.development)
-			trace.stage("model-image", () => this.#openImage(product.digest));
+		if (development) trace.stage("model-image", () => this.#openImage(product.digest));
 		return product;
 	}
 
@@ -2682,7 +2729,7 @@ class BuildRun {
 			product: {
 				digest: product.digest,
 				size: product.size,
-				placement: options.development ? "development" : "production",
+				placement: this.#c.product.placement,
 			},
 		};
 		this.#head = head;
@@ -2741,8 +2788,10 @@ class BuildRun {
 
 	/**
 	 * Records the identities a later build trusts instead of hashing. Written after
-	 * every file they describe, so its write time follows each of their identities; see
-	 * `unchangedSince`. They only save that build the hashing, so a store that cannot
+	 * every file they describe, in a later timestamp tick than the newest change among
+	 * them where the store's clock gets there in time, so the next build can trust the
+	 * product it just published; see `unchangedSince` and `Store.putLocal`. They only
+	 * save that build the hashing, so a store that cannot
 	 * take them leaves the published product and its committed head in place and the
 	 * build successful: the identities recorded earlier, if any, vouch for files by
 	 * digest and stay true.
@@ -2763,8 +2812,11 @@ class BuildRun {
 			return;
 		}
 		if (durable === undefined) return;
+		let changed = 0n;
+		for (const identity of [product.identity, ...Object.values(archives)])
+			if (BigInt(identity.ctimeNs) > changed) changed = BigInt(identity.ctimeNs);
 		try {
-			const writtenNs = durable.putLocal("identities", productKey, value);
+			const writtenNs = durable.putLocal("identities", productKey, value, changed);
 			this.committed = { head, identities: { value, writtenNs } };
 		} catch (error) {
 			trace.details.identitiesNotRecorded =

@@ -232,6 +232,11 @@ const TEMPORARY = /^(\d+)\.[0-9a-f]+$/;
  * length of one write.
  */
 const TEMPORARY_GRACE_MS = 10 * 60_000;
+/**
+ * How long `putLocal` waits for the file system clock: twice a Linux scheduler tick
+ * at the lowest common rate, 100 Hz.
+ */
+const TICK_WAIT_MS = 20;
 
 /**
  * Test-only faults of the store's first record write, halfway through its bytes:
@@ -381,9 +386,52 @@ export class Store {
 		return undefined;
 	}
 
-	/** Writes a local record and returns the time it was written, as `getLocal` reports it. */
-	putLocal<T>(kind: string, key: string, value: T): bigint {
+	/**
+	 * Writes a local record and returns the time it was written, as `getLocal` reports
+	 * it. `after` is the newest change time among the file identities the record
+	 * holds. A record written within that timestamp tick cannot vouch for them (see
+	 * `unchangedSince`), which is the norm on Linux, whose file systems stamp writes
+	 * from a clock that advances once per scheduler tick: a file published and
+	 * recorded within one tick gets equal stamps. Such a record is written again once
+	 * the store's file system clock has passed `after`, so the next build can trust
+	 * those files; where the clock does not pass within `TICK_WAIT_MS`, as on file
+	 * systems that stamp whole seconds, the first write stands and that build hashes
+	 * them once instead.
+	 */
+	putLocal<T>(kind: string, key: string, value: T, after?: bigint): bigint {
+		const writtenNs = this.#writeRecord("local", kind, key, value);
+		if (after === undefined || writtenNs > after || !this.#clockPasses(after))
+			return writtenNs;
 		return this.#writeRecord("local", kind, key, value);
+	}
+
+	/**
+	 * Whether a file created in the store within `TICK_WAIT_MS` gets a modification
+	 * time later than `ns`, probing about once a millisecond.
+	 */
+	#clockPasses(ns: bigint): boolean {
+		const temporaries = path.join(this.root, "tmp");
+		const pause = new Int32Array(new SharedArrayBuffer(4));
+		const deadline = performance.now() + TICK_WAIT_MS;
+		for (;;) {
+			// Named like a write's temporary, so `reclaimTemporaries` removes one a killed
+			// build left behind.
+			const probe = path.join(
+				temporaries,
+				`${process.pid}.${randomBytes(6).toString("hex")}`,
+			);
+			const descriptor = openSync(probe, "wx");
+			let stamped: bigint;
+			try {
+				stamped = fstatSync(descriptor, { bigint: true }).mtimeNs;
+			} finally {
+				closeSync(descriptor);
+				rmSync(probe, { force: true });
+			}
+			if (stamped > ns) return true;
+			if (performance.now() >= deadline) return false;
+			Atomics.wait(pause, 0, 0, 1);
+		}
 	}
 
 	#readRecord<T>(

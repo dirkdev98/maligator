@@ -48,6 +48,8 @@ export type PublishFault = (typeof PUBLISH_FAULTS)[number];
 /** How a build hands its product to the destination; see `publish`. */
 export interface Publication {
 	readonly output: string;
+	/** The build's request for `output`, which must still be the latest to publish. */
+	readonly destination: DestinationRequest;
 	/**
 	 * Rereads the build's inputs and returns the first one whose bytes differ from what
 	 * the build read. A build with a changed input is stale and publishes nothing.
@@ -67,6 +69,100 @@ export interface Publication {
 	/** Records the identity the product has at the destination, once it is there. */
 	readonly published: (product: PublishedProduct) => void;
 	readonly fault?: PublishFault;
+}
+
+/**
+ * Orders the builds of one destination, whatever their entry, store or product key.
+ * Each build takes a request when it starts, and only the latest request may activate
+ * a product there, a product the build found already in place included. A build
+ * that a newer one overtook publishes nothing, even when its own inputs are
+ * unchanged, so it never replaces what the newer build published, and a newer build
+ * that fails leaves the last good product in place.
+ *
+ * The request file, `.<name>.request` next to the destination, names the latest
+ * request. It is written and compared only under the destination's lock, so a
+ * build that found its request current finishes its rename before a newer build can
+ * register. Requests compare by equality: a build that activated or failed removes
+ * the file while it still names its own request, so a destination at rest carries
+ * none, and an absent file or a killed build's leftover leaves every older request
+ * superseded just the same.
+ */
+export class DestinationRequest {
+	readonly output: string;
+	readonly #directory: string;
+	readonly #name: string;
+	readonly #file: string;
+	readonly #token = `${process.pid} ${randomBytes(8).toString("hex")}`;
+	#open = true;
+
+	constructor(trace: Trace, output: string) {
+		this.output = output;
+		this.#directory = path.dirname(output);
+		this.#name = path.basename(output);
+		this.#file = path.join(this.#directory, `.${this.#name}.request`);
+		mkdirSync(this.#directory, { recursive: true });
+		this.#locked(trace, () => writeFileSync(this.#file, `${this.#token}\n`));
+	}
+
+	/** Runs `work` under the destination's publication lock. */
+	#locked<T>(trace: Trace, work: () => T): T {
+		const unlock = lockDestination(this.#directory, this.#name, trace);
+		try {
+			return work();
+		} finally {
+			unlock();
+		}
+	}
+
+	/** Under the destination's lock: throws `Superseded` unless this is the latest request. */
+	verify(): void {
+		const latest = this.#latest();
+		if (latest !== this.#token) throw new Superseded(this.output, latest);
+	}
+
+	/**
+	 * Under the destination's lock, once this request activated a product or found it
+	 * in place: ends the request, so the destination carries no request file at rest.
+	 */
+	settle(): void {
+		rmSync(this.#file, { force: true });
+		this.#open = false;
+	}
+
+	/**
+	 * Ends a request that activated nothing, such as a failed build's, removing the
+	 * request file when it still names this request. A newer build's stays.
+	 */
+	withdraw(trace: Trace): void {
+		if (!this.#open) return;
+		this.#locked(trace, () => {
+			if (this.#latest() === this.#token) rmSync(this.#file, { force: true });
+		});
+		this.#open = false;
+	}
+
+	#latest(): string | undefined {
+		try {
+			return readFileSync(this.#file, "utf8").trim();
+		} catch (error) {
+			if (isMissing(error)) return undefined;
+			throw error;
+		}
+	}
+}
+
+/** A build that a newer build of its destination overtook; see `DestinationRequest`. */
+export class Superseded extends Error {
+	constructor(output: string, latest: string | undefined) {
+		// The newer build may have settled and removed its request already, leaving no pid.
+		const pid = Number(latest?.split(" ", 1)[0]);
+		const newer =
+			Number.isInteger(pid) && pid > 0 ? `a newer build (pid ${pid})` : "a newer build";
+		super(
+			`superseded: ${newer} of ${output} started before this one could publish, so this one left it in place`,
+		);
+		this.name = "Superseded";
+	}
 }
 
 /**
@@ -235,6 +331,7 @@ export function republish(
 	return trace.stage("publish", () => {
 		const unlock = lockDestination(directory, path.basename(request.output), trace);
 		try {
+			request.destination.verify();
 			const changed = request.changedInput();
 			if (changed !== undefined) {
 				throw new Error(
@@ -245,9 +342,35 @@ export function republish(
 			if (identity === undefined || !sameIdentity(identity, current.identity))
 				throw new Error(`${request.output} changed during the build; build again`);
 			request.commit(current);
+			request.destination.settle();
 			trace.mark("published");
 			request.published(current);
 			return current;
+		} finally {
+			unlock();
+		}
+	});
+}
+
+/**
+ * Settles a build that found its product at the destination and changed nothing:
+ * like any publication it holds only while the build's request is the latest, and
+ * the destination must still be the file the build verified.
+ */
+export function confirmUnchanged(
+	trace: Trace,
+	destination: DestinationRequest,
+	current: PublishedProduct,
+): void {
+	const { output } = destination;
+	trace.stage("publish", () => {
+		const unlock = lockDestination(path.dirname(output), path.basename(output), trace);
+		try {
+			destination.verify();
+			const identity = identityOf(output);
+			if (identity === undefined || !sameIdentity(identity, current.identity))
+				throw new Error(`${output} changed during the build; build again`);
+			destination.settle();
 		} finally {
 			unlock();
 		}
@@ -263,10 +386,12 @@ export function republish(
  * left behind.
  *
  * Builds publishing to one destination take turns under its lock, which covers the
- * input recheck, the commit, the rename and recording the new identity. A build that
- * produced its executable from inputs that changed since therefore cannot replace a
- * product that a newer build published. A patch also needs the destination to still
- * hold the generation it patched, since the rest of its bytes come from that one.
+ * request and input rechecks, the commit, the rename and recording the new identity.
+ * Only the destination's latest request publishes, so an older build never replaces
+ * what a newer one published, whatever it built; see `DestinationRequest`. The input
+ * recheck keeps a build whose inputs changed since it read them from publishing at
+ * all. A patch also needs the destination to still hold the generation it patched,
+ * since the rest of its bytes come from that one.
  *
  * Records are committed before the rename, so a build that fails to persist them, on
  * a full or failing disk, leaves the previous executable in place: a failed build
@@ -305,6 +430,8 @@ async function publish(
 			if (request.fault === "stop-before-publish") process.kill(process.pid, "SIGSTOP");
 			const unlock = lockDestination(directory, name, trace);
 			try {
+				// First: it alone decides, and it spares a superseded build the input reads.
+				request.destination.verify();
 				const changed = request.changedInput();
 				if (changed !== undefined) {
 					throw new Error(
@@ -321,6 +448,7 @@ async function publish(
 				request.commit({ path: request.output, digest, size: statSync(staged).size });
 				if (request.fault === "kill-before-publish") process.kill(process.pid, "SIGKILL");
 				renameSync(staged, request.output);
+				request.destination.settle();
 				if (request.fault === "kill-after-publish") process.kill(process.pid, "SIGKILL");
 				// Taken at the destination, after the rename that changes it, so the records
 				// vouch for exactly the file a later build finds there.
@@ -531,8 +659,8 @@ function findLinker(trace: Trace): string {
 /**
  * Takes the destination's publication lock, `.<name>.lock`, which holds its owner's
  * pid. It appears atomically with that content, as a hard link to a claim file the
- * build wrote first. A live owner holds it only to recheck, rename and commit, so it
- * is waited for; a dead owner's lock is broken.
+ * build wrote first. A live owner holds it only to register a request, or to
+ * recheck, rename and commit, so it is waited for; a dead owner's lock is broken.
  */
 function lockDestination(directory: string, name: string, trace: Trace): () => void {
 	const lock = path.join(directory, `.${name}.lock`);

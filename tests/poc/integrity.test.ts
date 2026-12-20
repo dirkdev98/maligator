@@ -66,11 +66,23 @@ function flipByte(file: string, at: number): void {
 	writeFileSync(file, bytes);
 }
 
-/** Leftovers of earlier builds next to the executable: staging directories and the publication lock. */
+/** Leftovers of earlier builds next to the executable: staging directories, the publication lock and request. */
 function destinationLitter(target: Project): Array<string> {
 	return readdirSync(path.dirname(target.output)).filter((entry) =>
 		entry.startsWith("."),
 	);
+}
+
+/** What a build started with `startBuild` wrote to its trace before it exited. */
+function traceOf(started: { readonly traceFile: string }): TraceDocument & {
+	readonly superseded?: boolean;
+} {
+	return JSON.parse(readFileSync(started.traceFile, "utf8")) as TraceDocument;
+}
+
+/** A second program, with other code than `project()`'s, published to `target`'s output. */
+function otherEntry(target: Project): Project {
+	return { ...project({ leaves: 32, modules: 4 }), output: target.output };
 }
 
 function isExecutable(file: string): boolean {
@@ -151,23 +163,52 @@ describe.skipIf(!buildsNative)("publication", () => {
 		expect(matchesNode(target)).toBe(true);
 	});
 
-	test("a build whose inputs changed before it published never replaces the newer product", async () => {
+	test("a build whose inputs changed before it published leaves the previous product in place", async () => {
 		const target = project();
 		expect(build(target, pack).status).toBe(0);
+		const before = executableDigest(target);
+		const expected = oracle(target.graph.entry, INPUTS);
 		editSameSize(target, "lib/m03.js");
 		const stale = startBuild(target, pack, ["--fault", "stop-before-publish"]);
 		await stopped(stale.child);
 		editSameSize(target, "lib/m05.js");
-		const newer = build(target, pack);
-		expect(newer.status, newer.stderr).toBe(0);
-		const published = executableDigest(target);
 		stale.child.kill("SIGCONT");
 		expect((await exited(stale.child)).code).toBe(1);
-		const trace = JSON.parse(readFileSync(stale.traceFile, "utf8")) as TraceDocument;
-		expect(trace.error).toContain(path.join(target.graph.root, "lib/m05.js"));
-		expect(executableDigest(target)).toBe(published);
+		expect(traceOf(stale).error).toContain(path.join(target.graph.root, "lib/m05.js"));
+		expect(executableDigest(target)).toBe(before);
+		expect(matchesOracle(target.output, expected).ok).toBe(true);
+		expect(build(target, pack).status).toBe(0);
 		expect(matchesNode(target)).toBe(true);
-		expect(build(target, pack).trace!.mode).toBe("unchanged");
+	});
+
+	test("an older build of another program never replaces what a newer build published", async () => {
+		const older = project();
+		const newer = otherEntry(older);
+		const stale = startBuild(older, pack, ["--fault", "stop-before-publish"]);
+		await stopped(stale.child);
+		const published = build(newer, pack);
+		expect(published.status, published.stderr).toBe(0);
+		const digest = executableDigest(newer);
+		stale.child.kill("SIGCONT");
+		expect((await exited(stale.child)).code).toBe(1);
+		expect(traceOf(stale).superseded).toBe(true);
+		expect(executableDigest(newer)).toBe(digest);
+		expect(matchesNode(newer)).toBe(true);
+	});
+
+	test("an older build of another program never replaces a product a newer build found unchanged", async () => {
+		const older = project();
+		const newer = otherEntry(older);
+		expect(build(newer, pack).status).toBe(0);
+		const digest = executableDigest(newer);
+		const stale = startBuild(older, pack, ["--fault", "stop-before-publish"]);
+		await stopped(stale.child);
+		expect(build(newer, pack).trace!.mode).toBe("unchanged");
+		stale.child.kill("SIGCONT");
+		expect((await exited(stale.child)).code).toBe(1);
+		expect(traceOf(stale).superseded).toBe(true);
+		expect(executableDigest(newer)).toBe(digest);
+		expect(matchesNode(newer)).toBe(true);
 	});
 
 	test("a build cancelled after linking keeps the previous executable runnable", async () => {
@@ -184,17 +225,6 @@ describe.skipIf(!buildsNative)("publication", () => {
 		expect(executableDigest(target)).toBe(before);
 		expect(matchesOracle(target.output, expected).ok).toBe(true);
 		expect(build(target, pack).status).toBe(0);
-		expect(destinationLitter(target)).toEqual([]);
-		expect(matchesNode(target)).toBe(true);
-	});
-
-	test("a publisher killed while it holds the destination does not block the next build", () => {
-		const target = project();
-		expect(build(target, pack).status).toBe(0);
-		editSameSize(target, "lib/m06.js");
-		expect(build(target, pack, ["--fault", "kill-before-publish"]).status).toBeNull();
-		const result = build(target, pack);
-		expect(result.status, result.stderr).toBe(0);
 		expect(destinationLitter(target)).toEqual([]);
 		expect(matchesNode(target)).toBe(true);
 	});
