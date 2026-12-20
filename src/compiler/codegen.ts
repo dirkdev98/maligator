@@ -32,7 +32,9 @@ import {
 	STATIC_CLASS_HIGH,
 	Value,
 	VM_COMPLETION_KIND_OFFSET,
+	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
+	VM_STACK_LIMIT_OFFSET,
 } from "./abi.ts";
 import {
 	addImm,
@@ -125,6 +127,7 @@ import {
 	isBinary,
 	isComparison,
 	MATH_INTRINSICS,
+	mayThrow,
 	Op,
 	indexFamily,
 	successors,
@@ -150,6 +153,12 @@ import { analyzeInt32, Hazard, inferInt32, inferTypes, Type } from "./types.ts";
  * x7 entry_state; the result returns in x0, and a throw is reported through the
  * runtime's pending exception, tested after every helper that can throw. The entry
  * body is `mal_app_main(vm)` and reads only x0.
+ *
+ * A pending exception leaves through the block's `Check` edge into its handler, or
+ * else returns undefined so the caller's own test propagates it. Every entry
+ * compares SP with the VM's entry limit once the frame is allocated: below it, the
+ * runtime throws a stack overflow or services a collection or termination that
+ * waits for the next entry, so compiled code is a safepoint at every entry.
  *
  * Values inferred to be Numbers live unboxed in double registers; every other value
  * keeps the runtime's NaN-boxed word. Registers come from linear scan, with each
@@ -197,6 +206,12 @@ export class CodegenLimit extends Error {
 
 /** `add x17, sp, #imm, lsl 12` reaches 16 MiB; a larger frame is rejected. */
 const MAX_FRAME = 4095 * 4096;
+/**
+ * The runtime keeps 512 KiB of stack below its limit for one frame and the helpers
+ * it calls before the next entry check. A larger frame checks that it fits before
+ * its probes walk down toward the guard page.
+ */
+const UNCHECKED_FRAME = 64 * 1024;
 /** Largest SP-relative offset `ldr`/`str` encode directly. */
 const DIRECT_OFFSET = 4095 * 8;
 const PROBE_STEP = 4096;
@@ -529,6 +544,7 @@ function mayCallAt(
 		case Op.This:
 		case Op.CaptureRead:
 		case Op.Jump:
+		case Op.Check:
 			return false;
 		case Op.Add:
 		case Op.Sub:
@@ -676,6 +692,10 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 	let following = -1;
 	let deferred: Array<() => void> = [];
 	const exits: Array<ExitRequest> = [];
+	/** Where an exception pending after the current block's helper calls goes. */
+	let handler = exceptionExit;
+	/** The operation whose code is being emitted. */
+	let site = 0;
 
 	const frameAccess = (
 		offset: number,
@@ -712,12 +732,23 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 		asm.emit(mov(0, VM));
 		asm.bl(symbol);
 	};
+	/** Leaves for the handler when an exception is pending. Clobbers x16. */
 	const checkException = () => {
+		// Lowering ends a protected block only after operations that may throw, so an
+		// exception it does not expect would skip the handler.
+		if (!mayThrow(ir.op[site]!))
+			throw new Error(`${ir.name}: v${site} tests for an exception it cannot throw`);
 		asm.emit(ldrb(TAG, VM, VM_COMPLETION_KIND_OFFSET), cmpWImm(TAG, COMPLETION_THROW));
-		branchTo(Cond.EQ, exceptionExit);
+		branchTo(Cond.EQ, handler);
 	};
+	/** Emits `code` after the current version's blocks, for the same operation and handler. */
 	const later = (code: () => void) => {
-		deferred.push(code);
+		const at = { handler, site };
+		deferred.push(() => {
+			handler = at.handler;
+			site = at.site;
+			code();
+		});
 	};
 
 	/** Branches to `notInt32` unless x<reg> holds an int32. Clobbers x16. */
@@ -1410,7 +1441,7 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 			if (right !== 3) asm.emit(mov(3, right));
 			asm.movInt32(1, BINARY_CODES[op]!);
 			callHelper(HELPERS.binary);
-			checkException();
+			if (mayThrow(op)) checkException();
 			if (targets) {
 				asm.movConstant(T0, Value.true);
 				asm.emit(cmp(0, T0));
@@ -1886,6 +1917,8 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 		for (let block = nextBlock(-1); block >= 0; block = following) {
 			following = nextBlock(block);
 			asm.bind(blockLabels[block]!);
+			const last = ir.blockStart[block + 1]! - 1;
+			handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
 			for (
 				let index = ir.blockStart[block]!;
 				index < ir.blockStart[block + 1]!;
@@ -2048,6 +2081,7 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
 		const c = ir.c[index]!;
+		site = index;
 		const helperResult = () => {
 			resultBoxed(index, 0);
 			checkException();
@@ -2373,6 +2407,7 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 			case Op.Branch: {
 				const truthy = blockLabels[b]!;
 				const falsy = blockLabels[c]!;
+				site = a;
 				if (body.fused[a] === 1)
 					emitComparison(a, {
 						truthy,
@@ -2382,6 +2417,26 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 				else truthiness(a, truthy, falsy);
 				return;
 			}
+			case Op.Check:
+				if (b !== following) asm.b(blockLabels[b]!);
+				return;
+			case Op.Throw: {
+				const value = readBoxed(a, 1);
+				if (value !== 1) asm.emit(mov(1, value));
+				callHelper(HELPERS.throw);
+				asm.b(exceptionExit);
+				return;
+			}
+			case Op.Exception:
+				callHelper(HELPERS.catch);
+				// A termination stays pending and leaves the function past every handler.
+				asm.emit(
+					ldrb(TAG, VM, VM_COMPLETION_KIND_OFFSET),
+					cmpWImm(TAG, COMPLETION_THROW),
+				);
+				branchTo(Cond.EQ, exceptionExit);
+				resultBoxed(index, 0);
+				return;
 			default:
 				throw new Error(`${ir.name}: no code for operation ${op} at v${index}`);
 		}
@@ -2389,6 +2444,19 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 
 	// Prologue: frame record, then SP lowered in probed steps so no guard page is skipped.
 	asm.emit(stpPre(FP, LR, SP, -16), movSp(FP, SP));
+	if (frameSize > UNCHECKED_FRAME) {
+		// No callee-saved register is in use yet, so overflowing returns through the
+		// frame record alone. 0 as the limit leaves the check to the guard page.
+		const fits = asm.label();
+		asm.emit(ldr(TAG, 0, VM_STACK_LIMIT_OFFSET), addImmHigh(TAG, TAG, frameSize >>> 12));
+		if ((frameSize & 0xfff) !== 0) asm.emit(addImm(TAG, TAG, frameSize & 0xfff));
+		asm.emit(movSp(T0, SP), cmp(T0, TAG));
+		asm.bcond(Cond.HS, fits);
+		asm.bl(HELPERS.stackOverflow);
+		asm.movConstant(0, Value.undefined);
+		asm.emit(movSp(SP, FP), ldpPost(FP, LR, SP, 16), RET);
+		asm.bind(fits);
+	}
 	for (let remaining = frameSize; remaining > 0;) {
 		const step = Math.min(remaining, PROBE_STEP);
 		if (step === PROBE_STEP) asm.emit(subImmHigh(SP, SP, 1));
@@ -2407,12 +2475,24 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 		store(5, envSlot);
 		if (ir.op.includes(Op.This)) store(1, thisSlot);
 	}
+	// Every argument is in the frame, so the entry check's call clobbers nothing live.
+	const entered = asm.label();
+	const enterLimit = asm.label();
+	asm.emit(ldr(TAG, VM, VM_ENTRY_STACK_LIMIT_OFFSET), movSp(T0, SP), cmp(T0, TAG));
+	branchTo(Cond.LO, enterLimit);
+	asm.bind(entered);
 
 	// The doubles version's own exits target the generic one, so it is emitted first.
 	emitVersion(first);
 	if (doubles && exits.some((exit) => exit.target === doubles))
 		emitVersion(doubles, doublesRegion());
 	if (generic && exits.some((exit) => exit.target === generic)) emitVersion(generic);
+
+	asm.bind(enterLimit);
+	callHelper(HELPERS.enter);
+	asm.emit(tstByte(0));
+	branchTo(Cond.EQ, exceptionExit);
+	asm.b(entered);
 
 	// A pending exception returns undefined; the caller's own check propagates it.
 	asm.bind(exceptionExit);

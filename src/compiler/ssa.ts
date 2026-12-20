@@ -1,4 +1,4 @@
-import { compact, emptyGraph, Op } from "./ir.ts";
+import { compact, emptyGraph, isTerminator, mayThrow, Op } from "./ir.ts";
 import type {
 	CalleeRef,
 	ConstantRef,
@@ -16,6 +16,11 @@ import type {
  * read there, and a loop header stays unsealed until its back edges are known.
  * Trivial phis, whose inputs are one value besides themselves, collapse when the
  * family is finished, so a variable that a loop never reassigns needs no join.
+ *
+ * While a handler is set, every operation that may throw ends its block with a
+ * `Check` whose exceptional edge enters the handler, which stays unsealed until the
+ * protected code is complete. A read in the handler then joins the values each
+ * variable held at every operation that may have thrown.
  */
 export class SsaBuilder {
 	readonly #graph: Graph;
@@ -30,6 +35,7 @@ export class SsaBuilder {
 	readonly #nameKeys = new Map<string, number>();
 	#current = 0;
 	#variables = 0;
+	#handler: number | undefined;
 
 	constructor(header: FamilyHeader) {
 		this.#graph = emptyGraph(header);
@@ -49,12 +55,12 @@ export class SsaBuilder {
 	get terminated(): boolean {
 		const body = this.#graph.blocks[this.#current]!;
 		const last = body[body.length - 1];
-		return (
-			last !== undefined &&
-			(this.#graph.op[last] === Op.Return ||
-				this.#graph.op[last] === Op.Jump ||
-				this.#graph.op[last] === Op.Branch)
-		);
+		return last !== undefined && isTerminator(this.#graph.op[last]!);
+	}
+
+	/** Sends exceptions of the operations emitted next to `handler`, or out of the function. */
+	protect(handler: number | undefined): void {
+		this.#handler = handler;
 	}
 
 	newVariable(): number {
@@ -73,6 +79,11 @@ export class SsaBuilder {
 	/** Continues in `block`. Code after a terminator goes to a fresh block without predecessors. */
 	switchTo(block: number): void {
 		this.#current = block;
+	}
+
+	/** Whether any edge enters `block` yet. */
+	entered(block: number): boolean {
+		return this.#graph.edges[block]!.length > 0;
 	}
 
 	/** Declares that every predecessor of `block` is known. */
@@ -94,7 +105,31 @@ export class SsaBuilder {
 		const index = graph.op.length - 1;
 		graph.blocks[this.#current]!.push(index);
 		this.#forward.push(index);
+		if (this.#handler !== undefined && mayThrow(op)) this.#check(position);
 		return index;
+	}
+
+	/** Ends the current block with a `Check` into the handler and continues after it. */
+	#check(position: number): void {
+		// `atEntry` places operations that may throw at the start of the entry block,
+		// which would then precede the one throwing operation a `Check` block allows.
+		if (this.#current === 0)
+			throw new Error(`${this.name}: protected code must start after the entry block`);
+		const graph = this.#graph;
+		const handler = this.#handler!;
+		const next = this.newBlock();
+		graph.op.push(Op.Check);
+		graph.a.push(0);
+		graph.b.push(next);
+		graph.c.push(handler);
+		graph.position.push(position);
+		const index = graph.op.length - 1;
+		graph.blocks[this.#current]!.push(index);
+		this.#forward.push(index);
+		graph.edges[next]!.push({ from: this.#current, slot: 0 });
+		graph.edges[handler]!.push({ from: this.#current, slot: 1 });
+		this.seal(next);
+		this.switchTo(next);
 	}
 
 	/** An operation at the start of the entry block, so it dominates every block. */

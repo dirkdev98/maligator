@@ -556,6 +556,207 @@ console.log(fixed.value)
 		expect(errorOutput(space.output, ["7"])).toContain("TypeError");
 	});
 
+	test("nested try statements send each throw, also one from a catch clause, to the innermost handler around it", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+function inner(x) {
+  try {
+    try { if (x > 0) throw x } catch { throw x + 100 }
+    return 0
+  } catch (e) {
+    if (e > 105) throw e + 1000
+    return e
+  }
+}
+let result = -1
+try { result = inner(n) } catch (e) { result = e }
+console.log(result)
+`),
+			pack,
+		);
+	});
+
+	test("a getter, a conversion and a call that throw inside try run their effects once before the catch clause", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+const counts = { reads: 0, conversions: 0 }
+const source = { get value() { counts.reads = counts.reads + 1; if (n > counts.reads) throw counts.reads; return n } }
+const coerced = { valueOf() { counts.conversions = counts.conversions + 1; throw counts.conversions } }
+let missing
+let total = 0
+try { total = source.value } catch (e) { console.log(e, counts.reads, total) }
+try { total = total + coerced } catch (e) { console.log(e, counts.conversions, total) }
+try { missing.value } catch (e) { console.log(e.constructor.name) }
+try { missing() } catch (e) { console.log(e.constructor.name) }
+console.log(counts.reads, counts.conversions, total)
+`),
+			pack,
+		);
+	});
+
+	test("finally runs after a normal completion, return, break, continue and throw, then resumes it", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+function walk(limit) {
+  let log = 0
+  for (let i = 0; i < 6; i = i + 1) {
+    try {
+      if (i === 1) continue
+      if (i > limit) break
+      if (i === 4) return log
+      log = log * 10 + i
+    } finally {
+      log = log + 1
+      console.log(i, log)
+    }
+  }
+  return -log
+}
+function raise(x) { try { if (x > 2) throw x } finally { console.log(x) } return 0 }
+console.log(walk(n))
+try { console.log(raise(n)) } catch (e) { console.log(e) }
+`),
+			pack,
+		);
+	});
+
+	test("a finally block that returns, throws or breaks replaces the completion it interrupted", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+function overrideReturn(x) { try { return x } finally { if (x > 0) return x + 1 } }
+function overrideThrow(x) { try { throw x } finally { if (x > 0) return x * 2 } }
+function replaceReturn(x) { try { return x } finally { if (x > 5) throw x + 3 } }
+function stopLoop(x) {
+  let i = 0
+  while (i < 10) { try { i = i + 1; if (i > 1) throw i } finally { if (i > x) break } }
+  return i
+}
+console.log(overrideReturn(n))
+try { console.log(overrideThrow(n)) } catch (e) { console.log(e) }
+try { console.log(replaceReturn(n)) } catch (e) { console.log(e) }
+try { console.log(stopLoop(n)) } catch (e) { console.log(e) }
+`),
+			pack,
+		);
+	});
+
+	test("a handler sees each value as it was at the throw, also int32 and double loop values", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+function risky(i) { if (i % 3 === 0) throw i; return i * 2 }
+let sum = 0
+for (let i = 0; i < 10; i = i + 1) { try { sum = sum + risky(i + n) } catch (e) { sum = sum - e } }
+console.log(sum)
+let big = 2147483646 + n
+let steps = 0
+const empty = {}
+for (let i = 0; i < 4; i = i + 1) { try { big = big + 1; steps = steps + 1; empty.missing.value } catch (e) { console.log(big, steps) } }
+let scaled = 0.5
+let rounds = 0
+while (rounds < 3) {
+  try { scaled = scaled * 3; rounds = rounds + 1; if (rounds === 2) throw scaled + n } catch (e) { console.log(e, rounds) } finally { scaled = scaled + 1 }
+}
+console.log(scaled, rounds)
+`),
+			pack,
+		);
+	});
+
+	test("an uncaught throw runs the finally blocks on its way out, then reports it and exits 1", () => {
+		const space = buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+function leave(x) { try { console.log(x); throw x + 1 } finally { console.log(x + 2) } }
+console.log(0)
+leave(n)
+console.log(9)
+`),
+			pack,
+			[["7"]],
+		);
+		expect(errorOutput(space.output, ["7"])).toContain("Uncaught 8");
+	});
+
+	test("unbounded recursion throws a RangeError that a catch clause handles", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+function deep(x) { return deep(x + 1) + 1 }
+try { deep(n) } catch (e) { console.log(e.constructor.name, e.message) }
+console.log(n)
+`),
+			pack,
+			[["7"]],
+		);
+	});
+
+	test("a frame larger than the runtime's stack margin overflows into a RangeError at the stack limit", () => {
+		// Called once the recursion has reached the limit, the table's frame would
+		// otherwise reach past the end of the stack before its entry check.
+		const entries = Array.from({ length: 90_000 }, (_, index) => index).join(",");
+		buildMatchingNode(
+			program(`function table(k) { const values = [${entries}]; return values[k % 7] }
+function descend(k) { try { return descend(k + 1) } catch (e) { return table(k) } }
+let result = -1
+try { result = descend(0) } catch (e) { result = -2 }
+console.log(result >= 0 && result < 7)
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("collections inside a protected getter and its handlers keep the captured owner and the thrown value alive", () => {
+		const space = workspace(
+			program(`function pair(i) { return [i, i + 1] }
+function churn(n) { const junk = []; for (let i = 0; i < n; i++) junk[i] = pair(i); return junk[n - 1][1] }
+function owner(limit) {
+  const kept = [limit, limit + 1]
+  const read = () => kept
+  const source = { get value() { churn(200); throw [read()[1], churn(100)] } }
+  let result = 0
+  try { result = source.value } catch (e) { churn(150); result = e[0] + e[1] } finally { churn(50); result = result + read()[1] }
+  return result + kept[0]
+}
+let total = 0
+for (let round = 0; round < 30; round++) total = total + owner(round)
+console.log(total)
+`),
+		);
+		const built = build(space, pack);
+		expect(built.status, built.stderr).toBe(0);
+		// MAL_GC_AT_EXIT also aborts when the run left the root stacks unbalanced.
+		const stress = {
+			MAL_GC_STRESS: "1",
+			MAL_GC_VERIFY: "1",
+			MAL_GC_AT_EXIT: "1",
+			MAL_GC_STATS: "1",
+		};
+		const stressed = spawnSync(space.output, [], {
+			encoding: "utf8",
+			timeout: RUN_TIMEOUT_MS,
+			env: { ...process.env, ...stress },
+		});
+		expect({
+			stdout: stressed.stdout,
+			status: stressed.status,
+			signal: stressed.signal,
+		}).toEqual(run(process.execPath, [space.entry]));
+		const collections = Number(/collections=(\d+)/.exec(stressed.stderr)?.[1]);
+		// One collection is the exit audit's own.
+		expect(collections).toBeGreaterThan(1);
+	});
+
+	test("a destructuring catch binding fails the build with a diagnostic", () => {
+		const space = workspace(
+			program("try { console.log(1) } catch ({ message }) { console.log(message) }\n"),
+		);
+		const built = build(space, pack);
+		expect(built.status).toBe(1);
+		expect(built.stderr).toContain(
+			"main.js:1:31: unsupported catch binding pattern ObjectPattern",
+		);
+		expect(existsSync(space.output)).toBe(false);
+	});
+
 	test("property forms outside the subset fail the build with a diagnostic at each", () => {
 		const space = workspace(
 			program(`const n = Number(process.argv[2])

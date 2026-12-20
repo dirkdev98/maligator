@@ -6,7 +6,9 @@ import {
 	indexPhis,
 	isBinary,
 	isComparison,
+	isTerminator,
 	MATH_INTRINSICS,
+	mayThrow,
 	Op,
 	toGraph,
 } from "./ir.ts";
@@ -149,6 +151,10 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 				}
 				return;
 			}
+			case Op.Check:
+				reach(ir.b[index]!);
+				reach(ir.c[index]!);
+				return;
 			default:
 				if (isBinary(op)) {
 					const b = ir.b[index]!;
@@ -215,6 +221,9 @@ function rewrite(
 			case Op.CaptureStore:
 			case Op.Destructure:
 			case Op.ProcessArgv:
+				return true;
+			// Taking the exception ends it, even where nothing reads the value.
+			case Op.Exception:
 				return true;
 			// Each may run a getter, setter or conversion, or throw.
 			case Op.Global:
@@ -327,7 +336,7 @@ function rewrite(
 	for (let index = 0; index < ir.length; index++) {
 		if (!reachable(index)) continue;
 		const op = ir.op[index]!;
-		if (op === Op.Return || op === Op.Branch || op === Op.Jump || hasEffect(index)) {
+		if (isTerminator(op) || hasEffect(index)) {
 			live[index] = 1;
 			work.push(index);
 		}
@@ -382,6 +391,18 @@ function rewrite(
 			}
 			const constant = insertedAfter.get(index);
 			if (constant !== undefined && live[constant] === 1) body.push(constant);
+		}
+		// A protected block whose operations can no longer throw has no exceptional
+		// edge; its handler may become unreachable with it.
+		const last = body[body.length - 1]!;
+		if (
+			graph.op[last] === Op.Check &&
+			!body.some((index) => mayThrow(graph.op[index]!))
+		) {
+			graph.op[last] = Op.Jump;
+			graph.a[last] = graph.b[last]!;
+			graph.b[last] = graph.operands.length;
+			graph.c[last] = 0;
 		}
 		graph.blocks[target] = body;
 	}

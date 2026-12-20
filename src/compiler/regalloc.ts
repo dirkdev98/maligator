@@ -504,7 +504,7 @@ function loopWeights(
 	for (let latch = 0; latch < ir.blocks; latch++) {
 		const last = ir.blockStart[latch + 1]! - 1;
 		const op = ir.op[last]!;
-		const targets = op === Op.Jump ? 1 : op === Op.Branch ? 2 : 0;
+		const targets = op === Op.Jump ? 1 : op === Op.Branch || op === Op.Check ? 2 : 0;
 		for (let target = 0; target < targets; target++) {
 			const header =
 				target === 0 ? (op === Op.Jump ? ir.a[last]! : ir.b[last]!) : ir.c[last]!;

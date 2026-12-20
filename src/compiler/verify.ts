@@ -17,6 +17,7 @@ import {
 	isTerminator,
 	LAST_OP,
 	MATH_INTRINSICS,
+	mayThrow,
 	Op,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -38,7 +39,9 @@ export class VerificationError extends Error {
  * Checks the SSA contract `ir.ts` describes: blocks own contiguous operations with
  * phis first and one terminator last, every operand names an earlier definition
  * that dominates its use, jumps pass one argument per phi of their target, branches
- * never target a block with phis, and side-table indices are in range.
+ * and checks never target a block with phis, a checked block throws only at its
+ * last operation that is not a constant, an exception is taken only where
+ * exceptional edges alone lead, and side-table indices are in range.
  */
 export function verifySsa(ir: FamilyIr): void {
 	const fail = (message: string): never => {
@@ -156,6 +159,7 @@ export function verifySsa(ir: FamilyIr): void {
 					fail(`v${index}: ${c} arguments for ${phiCount[a]} phis of block ${a}`);
 				break;
 			case Op.Branch:
+			case Op.Check:
 				if (!inRange(b, ir.blocks) || !inRange(c, ir.blocks) || b === 0 || c === 0)
 					fail(`v${index}: branch targets ${b}, ${c}`);
 				if (phiCount[b]! > 0 || phiCount[c]! > 0)
@@ -173,19 +177,67 @@ export function verifySsa(ir: FamilyIr): void {
 	// IDs so duplicate targets and arbitrary block numbering need no special case.
 	const firstPredecessor = new Uint32Array(ir.blocks);
 	const nextPredecessor = new Uint32Array(ir.blocks * 2 + 1);
+	const twoWay = (op: number) => op === Op.Branch || op === Op.Check;
 	for (let source = ir.blocks - 1; source >= 0; source--) {
 		const last = ir.blockStart[source + 1]! - 1;
 		const op = ir.op[last]!;
 		const edge = source * 2 + 1;
-		if (op === Op.Branch) {
+		if (twoWay(op)) {
 			const target = ir.c[last]!;
 			nextPredecessor[edge + 1] = firstPredecessor[target]!;
 			firstPredecessor[target] = edge + 1;
 		}
-		if (op === Op.Jump || op === Op.Branch) {
+		if (op === Op.Jump || twoWay(op)) {
 			const target = op === Op.Jump ? ir.a[last]! : ir.b[last]!;
 			nextPredecessor[edge] = firstPredecessor[target]!;
 			firstPredecessor[target] = edge;
+		}
+	}
+
+	// A handler reads the block's values as they were when its one throwing operation
+	// ran, so only constants, which code materializes where it reads them, follow it.
+	for (let block = 0; block < ir.blocks; block++) {
+		const end = ir.blockStart[block + 1]! - 1;
+		if (ir.op[end] !== Op.Check) continue;
+		let last = end - 1;
+		while (last >= ir.blockStart[block]! && isConstant(ir.op[last]!)) last--;
+		for (let index = ir.blockStart[block]!; index < last; index++)
+			if (mayThrow(ir.op[index]!))
+				fail(`v${index}: checked block ${block} may throw before its last operation`);
+	}
+	/** Whether edge `edge` leaves a `Check` for its handler. */
+	const exceptional = (edge: number) =>
+		(edge & 1) === 0 && ir.op[ir.blockStart[((edge - 1) >>> 1) + 1]! - 1] === Op.Check;
+	/** Whether a block only jumps, as one carrying an edge into a block with phis does. */
+	const onlyJumps = (block: number) =>
+		ir.blockStart[block + 1]! - ir.blockStart[block]! === 1 &&
+		ir.op[ir.blockStart[block]!] === Op.Jump;
+	for (let block = 0; block < ir.blocks; block++) {
+		const first = ir.blockStart[block]! + phiCount[block]!;
+		for (let index = first; index < ir.blockStart[block + 1]!; index++) {
+			if (ir.op[index] !== Op.Exception) continue;
+			if (index !== first) fail(`v${index}: exception taken after other operations`);
+			let entered = false;
+			for (
+				let edge = firstPredecessor[block]!;
+				edge !== 0;
+				edge = nextPredecessor[edge]!
+			) {
+				entered = true;
+				const from = (edge - 1) >>> 1;
+				let ok = exceptional(edge);
+				if (!ok && onlyJumps(from)) {
+					ok = firstPredecessor[from] !== 0;
+					for (
+						let into = firstPredecessor[from]!;
+						into !== 0;
+						into = nextPredecessor[into]!
+					)
+						if (!exceptional(into)) ok = false;
+				}
+				if (!ok) fail(`v${index}: exception taken where none may be pending`);
+			}
+			if (!entered) fail(`v${index}: exception taken in a block nothing enters`);
 		}
 	}
 
@@ -202,10 +254,7 @@ export function verifySsa(ir: FamilyIr): void {
 		const last = ir.blockStart[current + 1]! - 1;
 		const op = ir.op[last]!;
 		const edge = nextEdge[current]!;
-		if (
-			(edge === 0 && (op === Op.Jump || op === Op.Branch)) ||
-			(edge === 1 && op === Op.Branch)
-		) {
+		if ((edge === 0 && (op === Op.Jump || twoWay(op))) || (edge === 1 && twoWay(op))) {
 			nextEdge[current] = edge + 1;
 			const successor =
 				op === Op.Jump ? ir.a[last]! : edge === 0 ? ir.b[last]! : ir.c[last]!;
@@ -292,6 +341,10 @@ export function verifySsa(ir: FamilyIr): void {
 		const end = ir.blockStart[use + 1]!;
 		for (; index < end; index++) forEachValueOperand(ir, index, checkOperand);
 	}
+}
+
+function isConstant(op: number): boolean {
+	return op === Op.Number || op === Op.Boolean || op === Op.Undefined;
 }
 
 export interface ObjectExpectation {
@@ -471,31 +524,38 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 			fail("definition row carries a function index");
 	}
 
-	// Prologue: frame record, then SP lowered in steps of at most 4 KiB, each probed.
+	// Prologue: frame record, code that runs before any frame exists, such as a check
+	// that a large frame fits, then SP lowered in steps of at most 4 KiB, each probed.
 	if (word(0) !== STP_FRAME || word(4) !== MOV_FP)
 		fail("prologue does not save the frame record");
+	const lowersSp = (instruction: number) =>
+		(instruction & 0xffc003ff) >>> 0 === 0xd14003ff ||
+		(instruction & 0xffc003ff) >>> 0 === 0xd10003ff;
 	let offset = 8;
+	while (offset < size && !lowersSp(word(offset))) offset += 4;
+	verifyInstructions(view, text!.offset, size, 8, offset, 0, fail);
 	let frame = 0;
-	for (;;) {
+	for (; offset < size; offset += 4) {
 		const instruction = word(offset);
 		if ((instruction & 0xffc003ff) >>> 0 === 0xd14003ff)
 			frame += ((instruction >>> 10) & 0xfff) << 12;
 		else if ((instruction & 0xffc003ff) >>> 0 === 0xd10003ff)
 			frame += (instruction >>> 10) & 0xfff;
 		else if (instruction !== PROBE) break;
-		offset += 4;
 	}
 	if (frame !== expected.frameSize)
 		fail(`prologue reserves ${frame} bytes, expected ${expected.frameSize}`);
 	if (frame % 16 !== 0) fail(`frame size ${frame} breaks 16-byte stack alignment`);
-	verifyInstructions(view, text!.offset, size, offset, frame, fail);
+	verifyInstructions(view, text!.offset, size, offset, size, frame, fail);
 }
 
+/** Checks the instructions from byte `start` up to `end` of a function `size` bytes long. */
 function verifyInstructions(
 	view: DataView,
 	textOffset: number,
 	size: number,
-	prologueEnd: number,
+	start: number,
+	end: number,
 	frame: number,
 	fail: (message: string) => never,
 ): void {
@@ -507,8 +567,7 @@ function verifyInstructions(
 			: undefined;
 	const word = (offset: number) => view.getUint32(textOffset + offset, true);
 	let base: number | undefined;
-	const wordCount = size / 4;
-	for (let index = prologueEnd / 4; index < wordCount; index++) {
+	for (let index = start / 4; index < end / 4; index++) {
 		const offset = index * 4;
 		const instruction = code ? code[index]! : word(offset);
 		const rd = instruction & 0x1f;

@@ -56,6 +56,11 @@ static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.
 static_assert(MAL_POC_VM_COMPLETION_KIND_OFFSET == offsetof(MalVm, completion.kind), "mal_poc.h completion kind");
 static_assert(sizeof(((MalVm *) nullptr)->completion.kind) == 1, "mal_poc.h completion kind size");
 static_assert(MAL_POC_COMPLETION_THROW == MAL_COMPLETION_THROW, "mal_poc.h throw completion");
+static_assert(MAL_POC_VM_STACK_LIMIT_OFFSET == offsetof(MalVm, stack_limit), "mal_poc.h stack limit offset");
+static_assert(sizeof(((MalVm *) nullptr)->stack_limit) == 8, "mal_poc.h stack limit size");
+static_assert(
+    MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET == offsetof(MalVm, entry_stack_limit), "mal_poc.h entry stack limit offset");
+static_assert(sizeof(((MalVm *) nullptr)->entry_stack_limit) == 8, "mal_poc.h entry stack limit size");
 static_assert(
     MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.primordial_bindings),
     "mal_poc.h primordial epoch"
@@ -206,6 +211,38 @@ static void mal_poc_check_bitfields(void) {
     }
 }
 
+/*
+ * The runtime's root and frame stacks. Helpers push and pop them around every call
+ * they make, also when an exception unwinds through them, so a run that returns
+ * leaves them as it found them.
+ */
+typedef struct MalPocStackDepths {
+    MalRootSpan *root_span_head;
+    MalRootFrame *root_frame_head;
+    i32 native_frame_count;
+    i32 value_stack_size;
+    i32 frame_count;
+    i32 gc_native_frames;
+} MalPocStackDepths;
+
+static MalPocStackDepths mal_poc_stack_depths(const MalVm *vm) {
+    return (MalPocStackDepths) {
+        .root_span_head = mal_root_span_head,
+        .root_frame_head = vm->root_frame_head,
+        .native_frame_count = vm->native_frame_count,
+        .value_stack_size = vm->value_stack_size,
+        .frame_count = vm->frame_count,
+        .gc_native_frames = vm->gc_native_frames,
+    };
+}
+
+static bool mal_poc_stack_depths_equal(const MalPocStackDepths *before, const MalPocStackDepths *after) {
+    return before->root_span_head == after->root_span_head && before->root_frame_head == after->root_frame_head &&
+        before->native_frame_count == after->native_frame_count &&
+        before->value_stack_size == after->value_stack_size && before->frame_count == after->frame_count &&
+        before->gc_native_frames == after->gc_native_frames;
+}
+
 int main(int argc, char **argv) {
     mal_poc_check_bitfields();
     MalVm vm;
@@ -220,11 +257,18 @@ int main(int argc, char **argv) {
     // Running function 0 as the image entry gives the application the runtime's own
     // uncaught-exception report, microtask drain and entry completion checks.
     MalCallable *callable = mal_vm_create_callable(&vm, 0);
+    MalPocStackDepths before = mal_poc_stack_depths(&vm);
     mal_vm_run(&vm, callable);
     int status = vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
-    // Leak audits (MAL_GC_AT_EXIT) need every reclaimable allocation freed; a normal
-    // exit leaves that to the operating system.
+    // Leak audits (MAL_GC_AT_EXIT) need every reclaimable allocation freed, which is
+    // only sound once the run left the root stacks as it found them; a normal exit
+    // leaves freeing to the operating system.
     if (getenv("MAL_GC_AT_EXIT") != nullptr) {
+        MalPocStackDepths after = mal_poc_stack_depths(&vm);
+        if (!mal_poc_stack_depths_equal(&before, &after)) {
+            fputs("mal_poc: the run left the runtime's root or frame stacks unbalanced\n", stderr);
+            abort();
+        }
         mal_gc_collect(&vm);
         mal_vm_free_callable(callable);
         mal_vm_free(&vm);
@@ -490,4 +534,23 @@ MalValue mal_poc_call_method(
 
 bool mal_poc_exception_pending(MalVm *vm) {
     return vm->completion.kind == MAL_COMPLETION_THROW;
+}
+
+void mal_poc_throw(MalVm *vm, MalValue value) {
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = value};
+}
+
+MalValue mal_poc_catch(MalVm *vm) {
+    if (mal_gc_terminating()) return MAL_VALUE_UNDEFINED;
+    MalValue value = vm->completion.value;
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+    return value;
+}
+
+bool mal_poc_enter(MalVm *vm) {
+    return mal_vm_enter_compiled_limit(vm);
+}
+
+void mal_poc_stack_overflow(MalVm *vm) {
+    mal_vm_throw_stack_overflow(vm);
 }

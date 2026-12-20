@@ -5,8 +5,9 @@ import type { Allocator } from "./scratch.ts";
  * Compact SSA for one function family: a control-flow graph whose blocks own a
  * contiguous range of operations, phis first and one terminator last. Every
  * operation defines the value with its own index. A phi is a block parameter; its
- * incoming values are the arguments of the predecessors' jumps, and a branch never
- * targets a block with phis, so every join is fed by explicit jump arguments.
+ * incoming values are the arguments of the predecessors' jumps, and a branch or a
+ * `Check` never targets a block with phis, so every join is fed by explicit jump
+ * arguments. A thrown exception reaches a handler only through a `Check` edge.
  * Operands live in packed numeric columns; only names and constants use side tables.
  */
 
@@ -107,6 +108,23 @@ export const Op = {
 	 * iteration's copies.
 	 */
 	Captures: 46,
+	/**
+	 * Ends a block of a protected region: continues at block `b` when the block's
+	 * operations completed, or at handler block `c` with the exception still pending.
+	 * The block's last operation that is not a constant is the only one that may
+	 * throw, so the handler sees the values of the block wherever it throws, and the
+	 * handler never reads that operation's own value.
+	 */
+	Check: 47,
+	/** a: thrown value. Leaves the function with the exception pending; no handler of the family covers it. */
+	Throw: 48,
+	/**
+	 * Takes the pending exception: its value is the thrown value, and no exception
+	 * is pending afterwards. The first operation after the phis of a block that only
+	 * exceptional edges enter. An isolate's termination is no JavaScript exception:
+	 * it stays pending and leaves the function instead.
+	 */
+	Exception: 49,
 } as const;
 
 /** The `Math` members a `MathCall` names, and how many arguments each converts. */
@@ -122,7 +140,7 @@ export const MATH_INTRINSICS = [
 ] as const;
 
 /** The highest operation code. */
-export const LAST_OP = Op.Captures;
+export const LAST_OP = Op.Exception;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
 
@@ -194,7 +212,43 @@ export interface FamilyIr extends FamilyHeader {
 }
 
 export function isTerminator(op: number): boolean {
-	return op === Op.Return || op === Op.Jump || op === Op.Branch;
+	return (
+		op === Op.Return ||
+		op === Op.Jump ||
+		op === Op.Branch ||
+		op === Op.Check ||
+		op === Op.Throw
+	);
+}
+
+/**
+ * Whether an operation's code may leave an exception pending: any that calls the
+ * runtime, on its fast or its slow path. Lowering ends the block after each such
+ * operation in a protected region with a `Check`, so this must hold for every
+ * operation whose code tests for a pending exception.
+ */
+export function mayThrow(op: number): boolean {
+	switch (op) {
+		// Strict equality compares without running code or allocating.
+		case Op.StrictEq:
+		case Op.StrictNe:
+			return false;
+		case Op.Param:
+		case Op.Phi:
+		case Op.Number:
+		case Op.Undefined:
+		case Op.Boolean:
+		case Op.Not:
+		case Op.CaptureRead:
+		case Op.CaptureStore:
+		case Op.ConstantRead:
+		case Op.Element:
+		case Op.This:
+		case Op.Exception:
+			return false;
+		default:
+			return !isTerminator(op);
+	}
 }
 
 /** Whether an operation defines a value that other operations may read. */
@@ -232,6 +286,7 @@ const OPERAND_SHAPE = (() => {
 		Op.GetNamed,
 		Op.Return,
 		Op.Branch,
+		Op.Throw,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = B;
@@ -357,7 +412,7 @@ export function indexFamily(ir: FamilyIr, alloc: Allocator = fresh): FamilyIndex
 		blockOf.fill(block, ir.blockStart[block], ir.blockStart[block + 1]);
 		const last = ir.blockStart[block + 1]! - 1;
 		if (op[last] === Op.Jump) predecessorStart[a[last]! + 2]!++;
-		else if (op[last] === Op.Branch) {
+		else if (op[last] === Op.Branch || op[last] === Op.Check) {
 			predecessorStart[b[last]! + 2]!++;
 			predecessorStart[c[last]! + 2]!++;
 		}
@@ -368,7 +423,7 @@ export function indexFamily(ir: FamilyIr, alloc: Allocator = fresh): FamilyIndex
 	for (let block = 0; block < blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
 		if (op[last] === Op.Jump) predecessors[predecessorStart[a[last]! + 1]!++] = block;
-		else if (op[last] === Op.Branch) {
+		else if (op[last] === Op.Branch || op[last] === Op.Check) {
 			predecessors[predecessorStart[b[last]! + 1]!++] = block;
 			predecessors[predecessorStart[c[last]! + 1]!++] = block;
 		}
@@ -408,6 +463,7 @@ export function successors(ir: FamilyIr, block: number): ReadonlyArray<number> {
 		case Op.Jump:
 			return [ir.a[last]!];
 		case Op.Branch:
+		case Op.Check:
 			return [ir.b[last]!, ir.c[last]!];
 		default:
 			return [];
@@ -425,7 +481,7 @@ export function blockOf(ir: FamilyIr): Int32Array {
 /**
  * A mutable family under construction or rewriting. Blocks list their operations in
  * order; `compact` lays them out in reverse postorder, drops unreachable blocks,
- * splits branch edges into blocks with phis and renumbers every reference.
+ * splits branch and `Check` edges into blocks with phis and renumbers every reference.
  */
 export interface Graph extends FamilyHeader {
 	readonly op: Array<number>;
@@ -484,6 +540,7 @@ function graphSuccessors(graph: Graph, block: number): Array<number> {
 		case Op.Jump:
 			return [graph.a[last]!];
 		case Op.Branch:
+		case Op.Check:
 			return [graph.b[last]!, graph.c[last]!];
 		default:
 			return [];
@@ -571,7 +628,7 @@ export function compact(
 				jumpArguments.set(last, args);
 				continue;
 			}
-			// A branch edge: route it through a block that only jumps.
+			// A branch or exceptional edge: route it through a block that only jumps.
 			const edgeBlock = blocks.length;
 			op.push(Op.Jump);
 			a.push(block);
@@ -636,6 +693,9 @@ export function compact(
 				outA = blockIndex[outA]!;
 			} else if (code === Op.Branch) {
 				outA = resolve(outA);
+				outB = blockIndex[outB]!;
+				outC = blockIndex[outC]!;
+			} else if (code === Op.Check) {
 				outB = blockIndex[outB]!;
 				outC = blockIndex[outC]!;
 			} else {
@@ -818,6 +878,9 @@ export function formatIr(ir: FamilyIr): string {
 					break;
 				case Op.Branch:
 					parts.push(`v${ir.a[index]}, b${ir.b[index]}, b${ir.c[index]}`);
+					break;
+				case Op.Check:
+					parts.push(`b${ir.b[index]}, b${ir.c[index]}`);
 					break;
 				case Op.Call:
 					parts.push(

@@ -29,15 +29,15 @@ import { verifySsa } from "./verify.ts";
  * The accepted subset: named relative imports of functions and constants, function
  * declarations, module constants with constant initializers, `const`/`let` locals
  * with assignment and update, `if`, `?:`, `&&`, `||`, `while`, `do`/`while`, `for`,
- * `break`, `continue`, arithmetic and comparison operators, direct calls, calls of
- * function values, arrow functions over the bindings of the function that creates
- * them, array literals, array destructuring in declarations, `Number(x)`,
- * `process.argv[k]` and `console.log`. Properties go through the runtime's object
- * model: object literals with static keys, getters, setters, methods and
- * `__proto__`, `this` in their bodies, reads, writes, compound assignment and
- * updates of `o.name` and `o[key]`, method calls with their receiver, and the
- * global `Math`. Anything else is rejected with a diagnostic naming the construct,
- * never compiled into something else.
+ * `break`, `continue`, `throw`, `try` with `catch`, `finally` or both, arithmetic
+ * and comparison operators, direct calls, calls of function values, arrow functions
+ * over the bindings of the function that creates them, array literals, array
+ * destructuring in declarations, `Number(x)`, `process.argv[k]` and `console.log`.
+ * Properties go through the runtime's object model: object literals with static
+ * keys, getters, setters, methods and `__proto__`, `this` in their bodies, reads,
+ * writes, compound assignment and updates of `o.name` and `o[key]`, method calls
+ * with their receiver, and the global `Math`. Anything else is rejected with a
+ * diagnostic naming the construct, never compiled into something else.
  */
 
 export interface AnalyzeOptions {
@@ -180,6 +180,45 @@ interface LoweringUnit {
 type Member =
 	| { readonly kind: "named"; readonly object: number; readonly name: number }
 	| { readonly kind: "element"; readonly object: number; readonly key: number };
+
+/**
+ * How control reaches a `finally` block, which it resumes once the block completes
+ * normally: a break or continue target `k` has code `jump + k`.
+ */
+const Completion = { normal: 0, return: 1, throw: 2, jump: 3 } as const;
+
+/** A break or continue target, and the protections in force where its loop starts. */
+interface JumpTarget {
+	readonly block: number;
+	readonly depth: number;
+}
+
+/**
+ * A handler of the code a `try` statement protects. Operations that may throw
+ * there enter `landing` through exceptional edges, and it takes the pending
+ * exception; a `throw` statement jumps to `entry` with its value directly.
+ */
+type Protection = CatchProtection | FinallyProtection;
+
+interface CatchProtection {
+	readonly kind: "catch";
+	readonly landing: number;
+	/** The catch clause, entered with the thrown value in variable `thrown`. */
+	readonly entry: number;
+	readonly thrown: number;
+}
+
+interface FinallyProtection {
+	readonly kind: "finally";
+	readonly landing: number;
+	/** The finally block, entered with a `Completion` code and, for a return or throw, its value. */
+	readonly entry: number;
+	readonly completion: number;
+	readonly value: number;
+	/** The codes that enter it. */
+	readonly codes: Set<number>;
+	readonly targets: Array<JumpTarget>;
+}
 
 interface Binding {
 	readonly name: string;
@@ -847,7 +886,10 @@ class FamilyLowering {
 	readonly #loops: Array<{
 		readonly breakTarget: number;
 		readonly continueTarget: number;
+		readonly depth: number;
 	}> = [];
+	/** The `try` statements protecting the code being lowered, innermost last. */
+	readonly #protections: Array<Protection> = [];
 	readonly #ordinals = new Map<string, number>();
 	/** Declarations per source name; a shadowing declaration gets a numbered key. */
 	readonly #declarations = new Map<string, number>();
@@ -1069,9 +1111,15 @@ class FamilyLowering {
 				const value = statement.argument
 					? this.#expression(statement.argument)
 					: builder.emit(Op.Undefined, position);
-				builder.emit(Op.Return, position, value);
+				this.#return(value, position);
 				return;
 			}
+			case "ThrowStatement":
+				this.#throw(this.#expression(statement.argument), position);
+				return;
+			case "TryStatement":
+				this.#try(statement);
+				return;
 			case "VariableDeclaration":
 				this.#declaration(statement);
 				return;
@@ -1203,8 +1251,14 @@ class FamilyLowering {
 					this.#reject(statement, `unsupported ${statement.type} outside a loop`);
 					return;
 				}
-				builder.jump(
-					statement.type === "BreakStatement" ? loop.breakTarget : loop.continueTarget,
+				this.#jumpTo(
+					{
+						block:
+							statement.type === "BreakStatement"
+								? loop.breakTarget
+								: loop.continueTarget,
+						depth: loop.depth,
+					},
 					position,
 				);
 				return;
@@ -1230,9 +1284,198 @@ class FamilyLowering {
 		breakTarget: number,
 		continueTarget: number,
 	): void {
-		this.#loops.push({ breakTarget, continueTarget });
+		this.#loops.push({ breakTarget, continueTarget, depth: this.#protections.length });
 		this.#nested(statement);
 		this.#loops.pop();
+	}
+
+	/**
+	 * `try` with its catch clause, finally block or both. The finally block is
+	 * lowered once: every way into it sets a completion code, and after the block
+	 * completes normally a dispatch on that code resumes the return, throw, break or
+	 * continue it interrupted, from the finally's own position, so further finally
+	 * blocks on the way run in turn. An abrupt finally block never reaches the
+	 * dispatch, so its own completion replaces the one it interrupted.
+	 */
+	#try(node: ESTree.TryStatement): void {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		const { handler, finalizer } = node;
+		const param = handler?.param ?? null;
+		if (param !== null && param.type !== "Identifier") {
+			this.#reject(param, `unsupported catch binding pattern ${param.type}`);
+			return;
+		}
+		const cleanup: FinallyProtection | undefined = finalizer
+			? {
+					kind: "finally",
+					landing: builder.newBlock(),
+					entry: builder.newBlock(),
+					completion: builder.newVariable(),
+					value: builder.newVariable(),
+					codes: new Set(),
+					targets: [],
+				}
+			: undefined;
+		const rescue: CatchProtection | undefined = handler
+			? {
+					kind: "catch",
+					landing: builder.newBlock(),
+					entry: builder.newBlock(),
+					thrown: builder.newVariable(),
+				}
+			: undefined;
+		const after = builder.newBlock();
+		if (cleanup) this.#protections.push(cleanup);
+		if (rescue) this.#protections.push(rescue);
+		// The entry block takes operations placed at the function's start, so protected
+		// code starts a block of its own.
+		const body = builder.newBlock();
+		builder.jump(body, position);
+		builder.seal(body);
+		builder.switchTo(body);
+		builder.protect(this.#protections.at(-1)!.landing);
+		this.#block(node.block.body);
+		this.#leave(cleanup, after, position);
+		if (handler && rescue) {
+			this.#protections.pop();
+			builder.protect(this.#protections.at(-1)?.landing);
+			this.#land(rescue, position);
+			builder.seal(rescue.entry);
+			builder.switchTo(rescue.entry);
+			this.#scopes.push(new Map());
+			if (param !== null) {
+				this.#declare(param.name, "let");
+				this.#initialize(param.name, builder.read(rescue.thrown, position));
+			}
+			this.#block(handler.body.body);
+			this.#scopes.pop();
+			this.#leave(cleanup, after, position);
+		}
+		if (finalizer && cleanup) {
+			this.#protections.pop();
+			builder.protect(this.#protections.at(-1)?.landing);
+			this.#land(cleanup, position);
+			builder.seal(cleanup.entry);
+			builder.switchTo(cleanup.entry);
+			this.#block(finalizer.body);
+			this.#dispatch(cleanup, after, position);
+		}
+		builder.seal(after);
+		builder.switchTo(after);
+	}
+
+	/** Completes a protected block or catch clause normally. */
+	#leave(cleanup: FinallyProtection | undefined, after: number, position: number): void {
+		if (cleanup) this.#complete(cleanup, Completion.normal, undefined, position);
+		else this.builder.jump(after, position);
+	}
+
+	/** Lowers a handler's landing, once every exceptional edge into it exists. */
+	#land(protection: Protection, position: number): void {
+		const builder = this.builder;
+		builder.seal(protection.landing);
+		if (!builder.entered(protection.landing)) return;
+		builder.switchTo(protection.landing);
+		this.#complete(
+			protection,
+			Completion.throw,
+			builder.emit(Op.Exception, position),
+			position,
+		);
+	}
+
+	/** Enters a handler with a completion, from the current block. */
+	#complete(
+		protection: Protection,
+		code: number,
+		value: number | undefined,
+		position: number,
+	): void {
+		const builder = this.builder;
+		if (builder.terminated) return;
+		if (protection.kind === "catch") {
+			if (code !== Completion.throw || value === undefined)
+				throw new Error(`${this.name}: a catch clause entered without an exception`);
+			builder.write(protection.thrown, value);
+		} else {
+			builder.write(protection.completion, builder.number(code, position));
+			if (value !== undefined) builder.write(protection.value, value);
+			protection.codes.add(code);
+		}
+		builder.jump(protection.entry, position);
+	}
+
+	/** After a finally block that completed normally: resumes what entered it. */
+	#dispatch(cleanup: FinallyProtection, after: number, position: number): void {
+		const builder = this.builder;
+		if (builder.terminated) return;
+		const codes = [...cleanup.codes].sort((left, right) => left - right);
+		const normal = codes[0] === Completion.normal;
+		const arms = normal ? codes.slice(1) : codes;
+		const completion = arms.length > 0 ? builder.read(cleanup.completion, position) : -1;
+		arms.forEach((code, at) => {
+			if (!normal && at === arms.length - 1) {
+				this.#resume(cleanup, code, position);
+				return;
+			}
+			const taken = builder.newBlock();
+			const rest = builder.newBlock();
+			const matches = builder.emit(
+				Op.StrictEq,
+				position,
+				completion,
+				builder.number(code, position),
+			);
+			builder.branch(matches, taken, rest, position);
+			builder.seal(taken);
+			builder.switchTo(taken);
+			this.#resume(cleanup, code, position);
+			builder.seal(rest);
+			builder.switchTo(rest);
+		});
+		if (normal) builder.jump(after, position);
+	}
+
+	#resume(cleanup: FinallyProtection, code: number, position: number): void {
+		const builder = this.builder;
+		if (code === Completion.return)
+			this.#return(builder.read(cleanup.value, position), position);
+		else if (code === Completion.throw)
+			this.#throw(builder.read(cleanup.value, position), position);
+		else this.#jumpTo(cleanup.targets[code - Completion.jump]!, position);
+	}
+
+	/** `return value`, through every finally block on the way out. */
+	#return(value: number, position: number): void {
+		for (let at = this.#protections.length - 1; at >= 0; at--) {
+			const protection = this.#protections[at]!;
+			if (protection.kind === "finally") {
+				this.#complete(protection, Completion.return, value, position);
+				return;
+			}
+		}
+		this.builder.emit(Op.Return, position, value);
+	}
+
+	/** `throw value`: to the innermost handler, or out of the function. */
+	#throw(value: number, position: number): void {
+		const protection = this.#protections.at(-1);
+		if (protection) this.#complete(protection, Completion.throw, value, position);
+		else this.builder.emit(Op.Throw, position, value);
+	}
+
+	/** A break or continue, through every finally block between it and its loop. */
+	#jumpTo(target: JumpTarget, position: number): void {
+		for (let at = this.#protections.length - 1; at >= target.depth; at--) {
+			const protection = this.#protections[at]!;
+			if (protection.kind !== "finally") continue;
+			let index = protection.targets.findIndex((entry) => entry.block === target.block);
+			if (index < 0) index = protection.targets.push(target) - 1;
+			this.#complete(protection, Completion.jump + index, undefined, position);
+			return;
+		}
+		this.builder.jump(target.block, position);
 	}
 
 	#declaration(statement: ESTree.VariableDeclaration): void {

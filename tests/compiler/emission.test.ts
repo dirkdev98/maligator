@@ -62,6 +62,16 @@ const debugProgram = (debug: boolean) => ({
 	"config.js": `export const DEBUG = ${debug}\n`,
 });
 
+/** A family whose protected block compares, then calls with the result. */
+function protectedCall() {
+	return compile({
+		"main.js":
+			"function f(g, n) { try { return g(n === 1) } catch (e) { return e } }\nconsole.log(f((x) => x, 1))\n",
+	})
+		.modules.get("main.js")!
+		.family("f");
+}
+
 describe("optimization", () => {
 	test("an owner lays out a capture slot only for bindings its surviving closures read", () => {
 		const layoutOf = (body: string) =>
@@ -91,6 +101,26 @@ describe("verification", () => {
 		const a = Int32Array.from(ir.a);
 		a[add] = add;
 		expect(() => verifySsa({ ...ir, a })).toThrow(/verification failed for f/);
+	});
+
+	test("a protected block that may throw before its last operation is rejected", () => {
+		const ir = protectedCall();
+		// The call's argument comparison becomes one that may run user code and throw.
+		const op = Uint8Array.from(ir.op);
+		op[ir.op.indexOf(Op.StrictEq)] = Op.Lt;
+		expect(() => verifySsa({ ...ir, op })).toThrow(/may throw before its last operation/);
+	});
+
+	test("an exception taken where no operation may have thrown is rejected", () => {
+		const ir = protectedCall();
+		const check = ir.op.indexOf(Op.Check);
+		const op = Uint8Array.from(ir.op);
+		const a = Int32Array.from(ir.a);
+		op[check] = Op.Branch;
+		a[check] = ir.op.indexOf(Op.StrictEq);
+		expect(() => verifySsa({ ...ir, op, a })).toThrow(
+			/exception taken where none may be pending/,
+		);
 	});
 
 	test("an object whose prologue frame differs from its recorded frame size is rejected", () => {

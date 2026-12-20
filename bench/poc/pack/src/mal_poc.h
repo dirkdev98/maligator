@@ -5,8 +5,8 @@
 
 /*
  * The C ABI (AAPCS64) a prebuilt PoC runtime pack offers to application objects,
- * contract v6. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
- * MalEnv stays opaque. Of MalVm, an application reads only the two words below and
+ * contract v7. MalValue is the runtime's NaN-boxed word (runtime/src/value.h) and
+ * MalEnv stays opaque. Of MalVm, an application reads only the words below and
  * otherwise passes on the pointer the pack hands it. Of heap cells it reads only
  * the object, array and inline cache fields below, to take a property access's
  * monomorphic cache hit without a call. src/compiler/abi.ts mirrors every constant
@@ -47,6 +47,18 @@ static inline MalValue mal_poc_int32(int32_t value) {
  */
 #define MAL_POC_VM_COMPLETION_KIND_OFFSET 0
 #define MAL_POC_COMPLETION_THROW 1
+
+/*
+ * offsetof(MalVm, stack_limit) and offsetof(MalVm, entry_stack_limit), uintptr_t
+ * words. Every function compares SP against the entry limit once its frame is
+ * allocated and calls mal_poc_enter when SP is below it; the entry limit rises above
+ * every address while a collection or termination waits for the next entry. A frame
+ * too large for the runtime's stack margin first checks that SP minus the frame
+ * stays above the stack limit, or 0 when the stack's bounds are unknown, and calls
+ * mal_poc_stack_overflow otherwise.
+ */
+#define MAL_POC_VM_STACK_LIMIT_OFFSET 24
+#define MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET 32
 
 /*
  * offsetof(MalVm, semantic_epochs.primordial_bindings): a uint64_t that equals
@@ -226,3 +238,19 @@ MalValue mal_poc_object_new(MalVm *vm, MalPocLiteral *literal, const MalValue *v
 MalValue mal_poc_call_method(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count);
 bool mal_poc_exception_pending(MalVm *vm);
+/** `throw value`. Leaves the exception pending. */
+void mal_poc_throw(MalVm *vm, MalValue value);
+/**
+ * Takes the pending exception for a catch or finally block and returns it. A
+ * termination stays pending and returns undefined: no handler may run once the
+ * isolate is terminating.
+ */
+MalValue mal_poc_catch(MalVm *vm);
+/**
+ * A function entry whose SP is below the entry limit: throws a RangeError when SP is
+ * below the stack limit, otherwise services a pending collection or termination
+ * request. Returns false when an exception is pending afterwards.
+ */
+bool mal_poc_enter(MalVm *vm);
+/** Throws the RangeError of a stack overflow, for a frame that would cross the stack limit. */
+void mal_poc_stack_overflow(MalVm *vm);

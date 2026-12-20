@@ -6,7 +6,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 6;
+export const PACK_ABI_VERSION = 7;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -31,6 +31,10 @@ export const HELPERS = {
 	propertyKey: "_mal_poc_property_key",
 	object: "_mal_poc_object_new",
 	callMethod: "_mal_poc_call_method",
+	throw: "_mal_poc_throw",
+	catch: "_mal_poc_catch",
+	enter: "_mal_poc_enter",
+	stackOverflow: "_mal_poc_stack_overflow",
 } as const;
 
 export const HELPER_SYMBOLS: ReadonlySet<string> = new Set(Object.values(HELPERS));
@@ -82,6 +86,17 @@ export const CAPTURE_SLOTS_OFFSET = 24;
  */
 export const VM_COMPLETION_KIND_OFFSET = 0;
 export const COMPLETION_THROW = 1;
+
+/**
+ * `offsetof(MalVm, stack_limit)`: the lowest address SP may reach once a frame is
+ * allocated, or 0 when the platform's stack bounds are unknown.
+ */
+export const VM_STACK_LIMIT_OFFSET = 24;
+/**
+ * `offsetof(MalVm, entry_stack_limit)`: the stack limit, raised above every address
+ * while the collector or a termination request waits for the next function entry.
+ */
+export const VM_ENTRY_STACK_LIMIT_OFFSET = 32;
 
 /**
  * `offsetof(MalVm, semantic_epochs.primordial_bindings)`, a u64 that holds
