@@ -47,7 +47,14 @@ import {
 
 type Tier = "smoke" | "check" | "full";
 type Policy = "bail" | "complete";
-type Lane = "quality" | "native" | "sanitizer" | "standards" | "compiler" | "rust";
+type Lane =
+	| "quality"
+	| "native"
+	| "sanitizer"
+	| "standards"
+	| "compiler"
+	| "rust"
+	| "driver";
 const lanes: ReadonlyArray<Lane> = [
 	"quality",
 	"native",
@@ -55,6 +62,7 @@ const lanes: ReadonlyArray<Lane> = [
 	"standards",
 	"compiler",
 	"rust",
+	"driver",
 ];
 
 interface Command {
@@ -63,6 +71,8 @@ interface Command {
 	command: string;
 	args: Array<string>;
 	requirements: CommandRequirements;
+	/** The lane, when it is not the one the command's kind implies. */
+	lane?: Lane;
 	env?: NodeJS.ProcessEnv;
 	/** Canonical stage whose selection this shard stage partitions. */
 	parent?: string;
@@ -125,7 +135,7 @@ Focused lanes:
 Options:
   --policy bail|complete  stop at the first failure or finish every stage
   --exclude-quality       omit type-check/lint and report the excluded coverage
-  --lane NAME             run one disjoint lane: quality, native, sanitizer, standards, compiler, rust
+  --lane NAME             run one disjoint lane: quality, native, sanitizer, standards, compiler, rust, driver
   --native-remainder      full tier's native complement only, including macOS leak checks
   --shard INDEX/COUNT     run one duration-balanced part of the selected --lane
   --shard-weights N,...  give each shard a relative share of the lane (default: equal)
@@ -564,6 +574,17 @@ for (const entry of fullOnlyUnit) {
 	if (!allUnit.includes(entry)) throw new Error(`unknown full-only unit test: ${entry}`);
 }
 const fullOnlyUnitSet = new Set(fullOnlyUnit);
+// Patterns rather than paths, so a full-only test added beside the others joins the
+// lane without a second registration.
+const driverPatterns = readManifest("tests/test-suite-unit-driver.txt");
+for (const pattern of driverPatterns) {
+	if (!fullOnlyUnit.some((entry) => path.matchesGlob(entry, pattern)))
+		throw new Error(`driver pattern matches no full-only unit test: ${pattern}`);
+}
+const driverUnit = fullOnlyUnit.filter((entry) =>
+	driverPatterns.some((pattern) => path.matchesGlob(entry, pattern)),
+);
+const driverUnitSet = new Set(driverUnit);
 const regularUnit = allUnit.filter((entry) => !fullOnlyUnitSet.has(entry));
 assertDisjoint("unit smoke/full-only", unitSmoke, fullOnlyUnit);
 for (const entry of unitSmoke) {
@@ -693,8 +714,19 @@ const fullOnlyUnitCommand = npm("full: full-only unit suite", "test:unit:full-on
 	"--run",
 	...vitestPolicy,
 	"--sequence.seed=1",
-	...fullOnlyUnit,
+	...fullOnlyUnit.filter((entry) => !driverUnitSet.has(entry)),
 ]);
+// Driver tests build executables against a prepared runtime pack, so they run as a
+// lane of their own on each host a pack targets.
+const driverCommand: Command = {
+	...npm("full: driver acceptance", "test:unit:full-only", [
+		"--run",
+		...vitestPolicy,
+		"--sequence.seed=1",
+		...driverUnit,
+	]),
+	lane: "driver",
+};
 
 const milestoneScripts = ["scripts/eval-strip-check.ts"];
 assertCompleteSelection(
@@ -751,6 +783,7 @@ const fullCommands: Array<Command> = [
 	node("full: self-hosted CLI", selfHostedScript),
 	...checkMatrixCommands,
 	fullOnlyUnitCommand,
+	driverCommand,
 	node("full: source strip differential", milestoneScripts[0]!),
 	npm("full: Rust runtime unit suite", "test:rust"),
 	...leakCommands,
@@ -798,6 +831,7 @@ function assertUniqueCommands(commands: Array<Command>): void {
 
 assertUniqueCommands([...allSmokeCommands, ...allLaterCommands]);
 function commandLane(command: Command): Lane {
+	if (command.lane !== undefined) return command.lane;
 	if (command.kind === "unit") return "quality";
 	if (command.args.includes("test:sanitize")) return "sanitizer";
 	return command.kind;

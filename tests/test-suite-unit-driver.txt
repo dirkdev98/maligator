@@ -1,0 +1,8 @@
+# Full-only unit tests that build executables with the driver against a prepared
+# runtime pack, as glob patterns over tests/test-suite-unit-full-only.txt. The full
+# tier runs them in its driver lane instead of the full-only stage.
+tests/poc/*.test.ts
+tests/compiler/*.test.ts
+tests/image-*.test.ts
+tests/linux-pack.test.ts
+tests/poc-bench-build-record.test.ts
