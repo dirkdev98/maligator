@@ -1743,7 +1743,7 @@ export function analyzeModule(
 						kind: "state",
 						slot: moduleCells++,
 						hoisted: false,
-						mutable: statement.kind !== "const",
+						mutable: statement.kind === "let",
 						...(binding?.kind === "function" ? { family: binding.family } : {}),
 					});
 				}
@@ -1927,6 +1927,9 @@ export function analyzeModule(
 				useGlobal("import.meta", false);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "jsonModule") {
 				useGlobal("JSON", false);
+			} else if (op === Op.Runtime && RUNTIME[a]?.name === "newDisposeCapability") {
+				// Declarations use the stack's GC hooks even without a constructor read.
+				useGlobal("DisposableStack", false);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "regexpLiteral") {
 				useGlobal("RegExp", false);
 			} else if (op === Op.MathCall) {
@@ -2365,6 +2368,9 @@ function awaitsOutsideFunctions(node: unknown): boolean {
 	switch (syntax.type) {
 		case "AwaitExpression":
 			return true;
+		case "VariableDeclaration":
+			if (syntax.kind === "await using") return true;
+			break;
 		case "ForOfStatement":
 			if (syntax.await) return true;
 			break;
@@ -2502,6 +2508,29 @@ function hasBindingInitializer(param: ESTree.Node): boolean {
 	}
 }
 
+type DeclarationKind = ESTree.VariableDeclaration["kind"];
+
+function lexicalKind(kind: DeclarationKind): "let" | "const" | undefined {
+	if (kind === "var") return undefined;
+	return kind === "let" ? "let" : "const";
+}
+
+function disposalKind(kind: DeclarationKind): "using" | "await using" | undefined {
+	return kind === "using" || kind === "await using" ? kind : undefined;
+}
+
+function scopeDisposal(
+	statements: ReadonlyArray<ESTree.Statement>,
+): DeclarationKind | undefined {
+	let kind: DeclarationKind | undefined;
+	for (const statement of statements) {
+		if (statement.type !== "VariableDeclaration") continue;
+		if (statement.kind === "await using") return statement.kind;
+		if (statement.kind === "using") kind = statement.kind;
+	}
+	return kind;
+}
+
 function lexicalNames(statement: ESTree.Statement): Array<string> {
 	if (statement.type === "ClassDeclaration")
 		return statement.id ? [statement.id.name] : [];
@@ -2622,6 +2651,7 @@ class FamilyLowering {
 	 * async function's body sits inside one more, which rejects its result promise.
 	 */
 	readonly #protections: Array<Protection> = [];
+	#disposeCapability: number | undefined;
 	/** In an async function: its result promise and the handler that rejects it. */
 	#async: { readonly promise: number; readonly rescue: CatchProtection } | undefined;
 	#generator: { readonly async: boolean } | undefined;
@@ -3147,15 +3177,18 @@ class FamilyLowering {
 				continue;
 			}
 			if (statement.type !== "VariableDeclaration") continue;
-			if (statement.kind !== "const" && statement.kind !== "let") continue;
+			const kind = lexicalKind(statement.kind);
+			if (!kind) continue;
 			for (const declarator of statement.declarations)
 				for (const name of boundNames(declarator.id))
 					if (!topLevel || this.#context.scope.get(name)?.kind !== "state")
-						this.#declare(name, statement.kind);
+						this.#declare(name, kind);
 		}
 		if (instantiate) instantiate();
 		else if (!topLevel) this.#blockFunctions(statements);
-		for (const statement of statements) this.#statement(statement);
+		this.#resourceScope(scopeDisposal(statements), statements[0]?.start ?? 0, () => {
+			for (const statement of statements) this.#statement(statement);
+		});
 	}
 
 	#blockFunctions(statements: ReadonlyArray<ESTree.Statement>): void {
@@ -3266,14 +3299,13 @@ class FamilyLowering {
 				this.#scopes.push(new Map());
 				const { init, test, update: step } = statement;
 				const lets: Array<Binding> = [];
-				if (
-					init?.type === "VariableDeclaration" &&
-					(init.kind === "let" || init.kind === "const")
-				) {
+				const kind =
+					init?.type === "VariableDeclaration" ? lexicalKind(init.kind) : undefined;
+				if (init?.type === "VariableDeclaration" && kind) {
 					for (const declarator of init.declarations) {
 						for (const name of boundNames(declarator.id)) {
-							const binding = this.#declare(name, init.kind);
-							if (init.kind === "let") lets.push(binding);
+							const binding = this.#declare(name, kind);
+							if (kind === "let") lets.push(binding);
 						}
 					}
 				}
@@ -3284,29 +3316,35 @@ class FamilyLowering {
 						builder.write(binding.variable, this.#runtime("copyCell", position, [cell]));
 					}
 				};
-				if (init?.type === "VariableDeclaration") this.#declaration(init);
-				else if (init) this.#expression(init);
-				nextIteration();
-				const header = builder.newBlock();
-				const body = builder.newBlock();
-				const update = builder.newBlock();
-				const exit = builder.newBlock();
-				builder.jump(header, position);
-				builder.switchTo(header);
-				if (test) builder.branch(this.#expression(test), body, exit, position);
-				else builder.jump(body, position);
-				builder.seal(body);
-				builder.switchTo(body);
-				this.#loopBody(statement.body, exit, update, labels);
-				builder.jump(update, position);
-				builder.seal(update);
-				builder.switchTo(update);
-				nextIteration();
-				if (step) this.#expression(step);
-				builder.jump(header, position);
-				builder.seal(header);
-				builder.seal(exit);
-				builder.switchTo(exit);
+				this.#resourceScope(
+					init?.type === "VariableDeclaration" ? init.kind : undefined,
+					position,
+					() => {
+						if (init?.type === "VariableDeclaration") this.#declaration(init);
+						else if (init) this.#expression(init);
+						nextIteration();
+						const header = builder.newBlock();
+						const body = builder.newBlock();
+						const update = builder.newBlock();
+						const exit = builder.newBlock();
+						builder.jump(header, position);
+						builder.switchTo(header);
+						if (test) builder.branch(this.#expression(test), body, exit, position);
+						else builder.jump(body, position);
+						builder.seal(body);
+						builder.switchTo(body);
+						this.#loopBody(statement.body, exit, update, labels);
+						builder.jump(update, position);
+						builder.seal(update);
+						builder.switchTo(update);
+						nextIteration();
+						if (step) this.#expression(step);
+						builder.jump(header, position);
+						builder.seal(header);
+						builder.seal(exit);
+						builder.switchTo(exit);
+					},
+				);
 				this.#scopes.pop();
 				return;
 			}
@@ -3390,51 +3428,51 @@ class FamilyLowering {
 		const position = node.start ?? 0;
 		const discriminant = this.#expression(node.discriminant);
 		this.#scopes.push(new Map());
-		for (const { consequent } of node.cases)
-			for (const statement of consequent) {
-				if (
-					statement.type === "VariableDeclaration" &&
-					(statement.kind === "const" || statement.kind === "let")
-				)
-					for (const declarator of statement.declarations)
-						for (const name of boundNames(declarator.id))
-							this.#declare(name, statement.kind, true);
-				else if (statement.type === "ClassDeclaration" && statement.id)
-					this.#declare(statement.id.name, "let", true);
-			}
-		this.#blockFunctions(node.cases.flatMap(({ consequent }) => consequent));
-		const exit = builder.newBlock();
-		const bodies = node.cases.map(() => builder.newBlock());
-		node.cases.forEach((switchCase, index) => {
-			if (switchCase.test === null) return;
-			const at = switchCase.test.start ?? position;
-			const matches = builder.emit(
-				Op.StrictEq,
-				at,
-				discriminant,
-				this.#expression(switchCase.test),
-			);
-			const next = builder.newBlock();
-			builder.branch(matches, bodies[index]!, next, at);
-			builder.seal(next);
-			builder.switchTo(next);
-		});
-		const fallback = node.cases.findIndex((switchCase) => switchCase.test === null);
-		builder.jump(fallback < 0 ? exit : bodies[fallback]!, position);
-		this.#loops.push({
-			break: { block: exit, depth: this.#protections.length },
-			continue: this.#loops.at(-1)?.continue,
-		});
-		node.cases.forEach((switchCase, index) => {
-			builder.seal(bodies[index]!);
-			builder.switchTo(bodies[index]!);
-			for (const statement of switchCase.consequent) this.#statement(statement);
-			builder.jump(bodies[index + 1] ?? exit, position);
+		const statements = node.cases.flatMap(({ consequent }) => consequent);
+		for (const statement of statements) {
+			if (statement.type === "VariableDeclaration") {
+				const kind = lexicalKind(statement.kind);
+				if (!kind) continue;
+				for (const declarator of statement.declarations)
+					for (const name of boundNames(declarator.id)) this.#declare(name, kind, true);
+			} else if (statement.type === "ClassDeclaration" && statement.id)
+				this.#declare(statement.id.name, "let", true);
+		}
+		this.#blockFunctions(statements);
+		this.#resourceScope(scopeDisposal(statements), position, () => {
+			const exit = builder.newBlock();
+			const bodies = node.cases.map(() => builder.newBlock());
+			node.cases.forEach((switchCase, index) => {
+				if (switchCase.test === null) return;
+				const at = switchCase.test.start ?? position;
+				const matches = builder.emit(
+					Op.StrictEq,
+					at,
+					discriminant,
+					this.#expression(switchCase.test),
+				);
+				const next = builder.newBlock();
+				builder.branch(matches, bodies[index]!, next, at);
+				builder.seal(next);
+				builder.switchTo(next);
+			});
+			const fallback = node.cases.findIndex((switchCase) => switchCase.test === null);
+			builder.jump(fallback < 0 ? exit : bodies[fallback]!, position);
+			this.#loops.push({
+				break: { block: exit, depth: this.#protections.length },
+				continue: this.#loops.at(-1)?.continue,
+			});
+			node.cases.forEach((switchCase, index) => {
+				builder.seal(bodies[index]!);
+				builder.switchTo(bodies[index]!);
+				for (const statement of switchCase.consequent) this.#statement(statement);
+				builder.jump(bodies[index + 1] ?? exit, position);
+			});
+			this.#loops.pop();
+			builder.seal(exit);
+			builder.switchTo(exit);
 		});
 		this.#scopes.pop();
-		this.#loops.pop();
-		builder.seal(exit);
-		builder.switchTo(exit);
 	}
 
 	#forIn(node: ESTree.ForInStatement, labels?: ReadonlyArray<string>): void {
@@ -3497,12 +3535,14 @@ class FamilyLowering {
 
 	#bindLoopValue(
 		target: ESTree.Pattern | ESTree.Expression,
-		kind: "const" | "let" | "var" | undefined,
+		kind: DeclarationKind | undefined,
 		value: number,
 		position: number,
 	): void {
-		if (kind === "const" || kind === "let") {
-			for (const name of boundNames(target)) this.#declare(name, kind);
+		const lexical = kind && lexicalKind(kind);
+		if (kind && lexical) {
+			for (const name of boundNames(target)) this.#declare(name, lexical);
+			this.#registerResource(kind, value, position);
 			this.#bind(target, value, { text: ".for", nested: false, at: position });
 			return;
 		}
@@ -3563,20 +3603,12 @@ class FamilyLowering {
 			return;
 		}
 		const { left } = node;
-		let target: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression;
-		let kind: "const" | "let" | "var" | undefined;
-		if (left.type === "VariableDeclaration") {
-			if (left.kind !== "const" && left.kind !== "let" && left.kind !== "var") {
-				this.#reject(left, `unsupported \`${left.kind}\` declaration`);
-				return;
-			}
-			kind = left.kind;
-			target = left.declarations[0]!.id;
-		} else target = left;
+		const kind = left.type === "VariableDeclaration" ? left.kind : undefined;
+		const target = left.type === "VariableDeclaration" ? left.declarations[0]!.id : left;
 		// The iterable is evaluated with the loop's bindings in scope, uninitialized.
 		this.#scopes.push(new Map());
-		if (kind === "const" || kind === "let")
-			for (const name of boundNames(target)) this.#declare(name, kind);
+		const lexical = kind && lexicalKind(kind);
+		if (lexical) for (const name of boundNames(target)) this.#declare(name, lexical);
 		const iterable = this.#expression(node.right);
 		this.#scopes.pop();
 		const at = node.right.start ?? position;
@@ -3614,13 +3646,16 @@ class FamilyLowering {
 		builder.seal(body);
 		builder.switchTo(body);
 		const next = node.await ? this.#iteratorField(result, "value", at) : result;
-		const cleanup = this.#enterIteration();
+		const cleanup = this.#enterFinally();
 		this.#scopes.push(new Map());
-		this.#bindLoopValue(target, kind, next, left.start ?? position);
-		this.#loopBody(node.body, closing, header, labels);
+		const depth = this.#protections.length;
+		this.#resourceScope(kind, position, () => {
+			this.#bindLoopValue(target, kind, next, left.start ?? position);
+			this.#loopBody(node.body, closing, header, labels, depth);
+		});
 		this.#scopes.pop();
 		builder.jump(header, position);
-		this.#leaveIteration();
+		this.#leaveFinally();
 		this.#land(cleanup, position);
 		builder.seal(header);
 		this.#closeOnExit(cleanup, record, position, undefined, node.await);
@@ -3648,8 +3683,8 @@ class FamilyLowering {
 		breakTarget: number,
 		continueTarget: number,
 		labels?: ReadonlyArray<string>,
+		depth = this.#protections.length,
 	): void {
-		const depth = this.#protections.length;
 		const scope = {
 			break: { block: breakTarget, depth },
 			continue: { block: continueTarget, depth },
@@ -3872,15 +3907,114 @@ class FamilyLowering {
 		this.builder.jump(target.block, position);
 	}
 
+	#resourceScope(
+		kind: DeclarationKind | undefined,
+		position: number,
+		body: () => void,
+	): void {
+		const disposal = kind && disposalKind(kind);
+		if (!disposal) {
+			body();
+			return;
+		}
+		const builder = this.builder;
+		const capability = this.#runtime("newDisposeCapability", position, []);
+		const outer = this.#disposeCapability;
+		this.#disposeCapability = capability;
+		const cleanup = this.#enterFinally();
+		const after = builder.newBlock();
+		body();
+		this.#leave(cleanup, after, position);
+		this.#disposeCapability = outer;
+		this.#leaveFinally();
+		this.#land(cleanup, position);
+		builder.seal(cleanup.entry);
+		if (builder.entered(cleanup.entry)) {
+			builder.switchTo(cleanup.entry);
+			const thrown = cleanup.codes.has(Completion.throw);
+			const hasError = thrown
+				? builder.emit(
+						Op.StrictEq,
+						position,
+						builder.read(cleanup.completion, position),
+						builder.number(Completion.throw, position),
+					)
+				: builder.emit(Op.Boolean, position, 0);
+			const error = thrown
+				? builder.read(cleanup.value, position)
+				: builder.emit(Op.Undefined, position);
+			if (disposal === "await using")
+				this.#disposeAsync(capability, hasError, error, position);
+			else this.#runtime("disposeScope", position, [capability, hasError, error]);
+			this.#dispatch(cleanup, after, position);
+		}
+		builder.seal(after);
+		builder.switchTo(after);
+	}
+
+	#registerResource(kind: DeclarationKind, value: number, position: number): void {
+		const disposal = disposalKind(kind);
+		if (!disposal) return;
+		this.#runtime("addDisposableResource", position, [
+			this.#disposeCapability!,
+			value,
+			this.builder.emit(Op.Boolean, position, Number(disposal === "await using")),
+		]);
+	}
+
+	/** The runtime runs until the next required Await, or finishes with the accumulated completion. */
+	#disposeAsync(
+		capability: number,
+		hasError: number,
+		error: number,
+		position: number,
+	): void {
+		const builder = this.builder;
+		const rejected = builder.newVariable();
+		const reason = builder.newVariable();
+		builder.write(rejected, hasError);
+		builder.write(reason, error);
+		const header = builder.newBlock();
+		const pending = builder.newBlock();
+		const done = builder.newBlock();
+		const rescue: CatchProtection = {
+			kind: "catch",
+			landing: builder.newBlock(),
+			entry: builder.newBlock(),
+			thrown: builder.newVariable(),
+		};
+		builder.jump(header, position);
+		builder.switchTo(header);
+		const next = this.#runtime("disposeScopeStep", position, [
+			capability,
+			builder.read(rejected, position),
+			builder.read(reason, position),
+		]);
+		builder.branch(builder.emit(Op.IsEmpty, position, next), done, pending, position);
+		builder.seal(pending);
+		builder.switchTo(pending);
+		this.#protections.push(rescue);
+		builder.protect(rescue.landing);
+		this.#suspend(next, position);
+		this.#leaveFinally();
+		builder.write(rejected, builder.emit(Op.Boolean, position, 0));
+		builder.write(reason, builder.emit(Op.Undefined, position));
+		builder.jump(header, position);
+		this.#land(rescue, position);
+		builder.seal(rescue.entry);
+		builder.switchTo(rescue.entry);
+		builder.write(rejected, builder.emit(Op.Boolean, position, 1));
+		builder.write(reason, builder.read(rescue.thrown, position));
+		builder.jump(header, position);
+		builder.seal(header);
+		builder.seal(done);
+		builder.switchTo(done);
+	}
+
 	#declaration(statement: ESTree.VariableDeclaration): void {
 		const moduleVar = statement.kind === "var" && this.kind === "module";
 		const functionVar = statement.kind === "var" && this.#variables !== undefined;
-		if (
-			statement.kind !== "const" &&
-			statement.kind !== "let" &&
-			!moduleVar &&
-			!functionVar
-		) {
+		if (!lexicalKind(statement.kind) && !moduleVar && !functionVar) {
 			this.#reject(statement, `unsupported \`${statement.kind}\` declaration`);
 			return;
 		}
@@ -3907,6 +4041,7 @@ class FamilyLowering {
 									target.name === DEFAULT_LOCAL ? "default" : target.name,
 								)
 							: this.builder.emit(Op.Undefined, declarator.start ?? 0);
+				this.#registerResource(statement.kind, value, declarator.start ?? 0);
 				if (functionVar) this.#assign(this.#variables!.get(target.name)!, value);
 				else this.#initialize(target.name, value);
 			} else if (init) {
@@ -4138,7 +4273,7 @@ class FamilyLowering {
 		);
 		const done = builder.newVariable();
 		builder.write(done, builder.emit(Op.Boolean, position, 0));
-		const cleanup = this.#enterIteration();
+		const cleanup = this.#enterFinally();
 		const step = (where: number): number => {
 			const result = builder.newVariable();
 			builder.write(result, builder.emit(Op.Undefined, where));
@@ -4220,7 +4355,7 @@ class FamilyLowering {
 					at: where,
 				});
 		}
-		this.#leaveIteration();
+		this.#leaveFinally();
 		const open = builder.newBlock();
 		const after = builder.newBlock();
 		builder.branch(builder.read(done, position), after, open, position);
@@ -4241,10 +4376,9 @@ class FamilyLowering {
 	}
 
 	/**
-	 * Starts code that closes an iterator when it completes abruptly: a protection
-	 * that `return`, `throw` and jumps out of it pass through, like a finally block.
+	 * Starts a protected region whose cleanup runs before control leaves it abruptly.
 	 */
-	#enterIteration(): FinallyProtection {
+	#enterFinally(): FinallyProtection {
 		const builder = this.builder;
 		const cleanup: FinallyProtection = {
 			kind: "finally",
@@ -4267,7 +4401,7 @@ class FamilyLowering {
 	}
 
 	/** Ends the protected code; the normal completion continues outside it. */
-	#leaveIteration(): void {
+	#leaveFinally(): void {
 		this.#protections.pop();
 		this.builder.protect(this.#protections.at(-1)?.landing);
 	}

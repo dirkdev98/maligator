@@ -755,119 +755,106 @@ static void mal_disposable_stack_schedule_async_resume(
         argument);
 }
 
-static void mal_disposable_stack_advance_async(
+typedef enum MalDisposeStepKind {
+    MAL_DISPOSE_DONE,
+    MAL_DISPOSE_AWAIT_VALUE,
+    MAL_DISPOSE_AWAIT_UNDEFINED,
+    MAL_DISPOSE_AWAIT_REJECTION,
+} MalDisposeStepKind;
+
+typedef struct MalDisposeStep {
+    MalDisposeStepKind kind;
+    MalValue value;
+} MalDisposeStep;
+
+/* Consume synchronous work in place. The caller owns the continuation at Await. */
+static MalDisposeStep mal_disposable_stack_step(
     MalVm *vm,
     MalValue stack_value,
     MalDisposableStackObject *stack
 ) {
     while (stack->resource_count > 0) {
-        MalDisposableResource *next =
-            &stack->resources[stack->resource_count - 1];
-        if (next->kind == MAL_DISPOSE_SYNC &&
+        MalDisposableResource resource = stack->resources[stack->resource_count - 1];
+        if (resource.kind == MAL_DISPOSE_SYNC &&
             stack->async_needs_await &&
             !stack->async_has_awaited) {
             stack->async_needs_await = false;
-            mal_disposable_stack_schedule_async_resume(
-                vm,
-                stack_value,
-                stack,
-                false,
-                mal_value_new_undefined());
-            return;
+            return (MalDisposeStep) {MAL_DISPOSE_AWAIT_UNDEFINED, MAL_VALUE_UNDEFINED};
         }
 
-        MalDisposableResource resource = *next;
         stack->resource_count--;
         mal_gc_write_barrier(resource.resource_value);
         mal_gc_write_barrier(resource.dispose_method);
-
         if (mal_value_is_undefined(resource.dispose_method)) {
             stack->async_needs_await = true;
             continue;
         }
 
-        MalValue roots[3] = {
-            stack_value,
-            resource.resource_value,
-            resource.dispose_method,
-        };
+        MalValue roots[3] = {stack_value, resource.resource_value, resource.dispose_method};
         MalRootSpan root_span;
         mal_gc_root(&root_span, roots, countof(roots));
-        vm->completion = (MalCompletion) {
-            .kind = MAL_COMPLETION_NORMAL,
-            .value = mal_value_new_undefined(),
-        };
+        vm->completion = (MalCompletion) {MAL_COMPLETION_NORMAL, MAL_VALUE_UNDEFINED};
         mal_gc_native_rooted_begin(vm);
-        MalCompletion completion = mal_vm_call_value(
-            vm, roots[2], roots[1], nullptr, 0);
+        MalCompletion completion = mal_vm_call_value(vm, roots[2], roots[1], nullptr, 0);
         mal_gc_native_rooted_end(vm);
-
         if (completion.kind == MAL_COMPLETION_THROW) {
-            vm->completion = (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_undefined(),
-            };
+            vm->completion = (MalCompletion) {MAL_COMPLETION_NORMAL, MAL_VALUE_UNDEFINED};
             if (resource.kind == MAL_DISPOSE_ASYNC_FROM_SYNC) {
-                roots[1] = completion.value;
-                mal_disposable_stack_schedule_async_resume(
-                    vm, stack_value, stack, true, roots[1]);
+                stack->async_has_awaited = true;
                 mal_gc_unroot(&root_span);
-                return;
+                return (MalDisposeStep) {MAL_DISPOSE_AWAIT_REJECTION, completion.value};
             }
-            mal_disposable_stack_record_async_error(
-                vm, stack, completion.value);
+            mal_disposable_stack_record_async_error(vm, stack, completion.value);
             mal_gc_unroot(&root_span);
             continue;
         }
-
-        if (resource.kind == MAL_DISPOSE_SYNC) {
-            mal_gc_unroot(&root_span);
-            continue;
-        }
-        if (resource.kind == MAL_DISPOSE_ASYNC_FROM_SYNC) {
-            mal_disposable_stack_schedule_async_resume(
-                vm,
-                stack_value,
-                stack,
-                false,
-                mal_value_new_undefined());
-            mal_gc_unroot(&root_span);
-            return;
-        }
-
-        MalValue promise;
-        if (!mal_promise_resolve_value(vm, completion.value, &promise)) {
-            MalValue error = vm->completion.value;
-            vm->completion = (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_undefined(),
-            };
-            mal_disposable_stack_record_async_error(vm, stack, error);
-            mal_gc_unroot(&root_span);
-            continue;
-        }
-        roots[1] = promise;
-        mal_promise_perform_dispose_resources(
-            vm,
-            roots[1],
-            stack_value,
-            stack->async_result_promise,
-            stack->async_realm_anchor);
         mal_gc_unroot(&root_span);
-        return;
+        if (resource.kind != MAL_DISPOSE_SYNC) {
+            stack->async_has_awaited = true;
+            if (resource.kind == MAL_DISPOSE_ASYNC_FROM_SYNC)
+                return (MalDisposeStep) {MAL_DISPOSE_AWAIT_UNDEFINED, MAL_VALUE_UNDEFINED};
+            return (MalDisposeStep) {MAL_DISPOSE_AWAIT_VALUE, completion.value};
+        }
     }
 
     if (stack->async_needs_await && !stack->async_has_awaited) {
         stack->async_needs_await = false;
-        mal_disposable_stack_schedule_async_resume(
-            vm,
-            stack_value,
-            stack,
-            false,
-            mal_value_new_undefined());
-        return;
+        return (MalDisposeStep) {MAL_DISPOSE_AWAIT_UNDEFINED, MAL_VALUE_UNDEFINED};
     }
-    mal_disposable_stack_finish_async(vm, stack);
+    return (MalDisposeStep) {MAL_DISPOSE_DONE, MAL_VALUE_UNDEFINED};
+}
+
+static void mal_disposable_stack_advance_async(
+    MalVm *vm,
+    MalValue stack_value,
+    MalDisposableStackObject *stack
+) {
+    for (;;) {
+        MalDisposeStep step = mal_disposable_stack_step(vm, stack_value, stack);
+        if (step.kind == MAL_DISPOSE_DONE) {
+            mal_disposable_stack_finish_async(vm, stack);
+            return;
+        }
+        if (step.kind != MAL_DISPOSE_AWAIT_VALUE) {
+            mal_disposable_stack_schedule_async_resume(
+                vm, stack_value, stack, step.kind == MAL_DISPOSE_AWAIT_REJECTION, step.value);
+            return;
+        }
+
+        MalValue roots[2] = {stack_value, step.value};
+        MalRootSpan span;
+        mal_gc_root(&span, roots, countof(roots));
+        if (mal_promise_resolve_value(vm, roots[1], &roots[1])) {
+            mal_promise_perform_dispose_resources(
+                vm, roots[1], stack_value, stack->async_result_promise, stack->async_realm_anchor);
+            mal_gc_unroot(&span);
+            return;
+        }
+        MalValue error = vm->completion.value;
+        vm->completion = (MalCompletion) {MAL_COMPLETION_NORMAL, MAL_VALUE_UNDEFINED};
+        mal_disposable_stack_record_async_error(vm, stack, error);
+        mal_gc_unroot(&span);
+    }
 }
 
 static MalValue mal_disposable_stack_dispose_resources_async(
@@ -909,7 +896,6 @@ void mal_disposable_stack_async_resume(
     }
     MalDisposableStackObject *stack =
         (MalDisposableStackObject *) mal_value_to_heap(stack_value);
-    stack->async_has_awaited = true;
     if (is_reject) {
         mal_disposable_stack_record_async_error(vm, stack, argument);
     }
@@ -991,6 +977,53 @@ static MalValue mal_builtin_async_disposable_stack_dispose_async(
     return result_promise;
 }
 
+MalValue mal_dispose_capability_new(MalVm *vm) {
+    return mal_value_from_object(
+        &mal_disposable_stack_new(
+            vm,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
+            false
+        )->object);
+}
+
+MalValue mal_dispose_capability_add(MalVm *vm, MalValue capability, MalValue value, bool async) {
+    MalDisposableStackObject *stack = mal_disposable_stack_require(vm, capability, false);
+    if (stack == nullptr || !mal_disposable_stack_require_pending(vm, stack))
+        return MAL_VALUE_UNDEFINED;
+    return mal_disposable_stack_add_value(
+        vm, stack, value, async ? MAL_DISPOSE_ASYNC : MAL_DISPOSE_SYNC)
+        ? value : MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_dispose_capability_sync(MalVm *vm, MalValue capability, bool has_error, MalValue error) {
+    MalDisposableStackObject *stack = mal_disposable_stack_require(vm, capability, false);
+    if (stack == nullptr) return MAL_VALUE_UNDEFINED;
+    return mal_disposable_stack_dispose_resources(vm, capability, stack, has_error, error);
+}
+
+MalValue mal_dispose_capability_step(MalVm *vm, MalValue capability, bool has_error, MalValue error) {
+    MalDisposableStackObject *stack = mal_disposable_stack_require(vm, capability, false);
+    if (stack == nullptr) return MAL_VALUE_UNDEFINED;
+    stack->disposed = true;
+    if (has_error) mal_disposable_stack_record_async_error(vm, stack, error);
+    MalDisposeStep step = mal_disposable_stack_step(vm, capability, stack);
+    if (step.kind == MAL_DISPOSE_DONE) {
+        mal_disposable_stack_dispose_resources(
+            vm, capability, stack, stack->async_has_error, stack->async_error);
+        return MAL_VALUE_EMPTY;
+    }
+    if (step.kind != MAL_DISPOSE_AWAIT_REJECTION) return step.value;
+
+    MalValue roots[3] = {step.value, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalValue resolve;
+    mal_promise_new_direct_capability(vm, &roots[1], &resolve, &roots[2]);
+    mal_promise_settle_direct(vm, roots[1], roots[2], true, roots[0]);
+    mal_gc_unroot(&span);
+    return roots[1];
+}
+
 static MalValue mal_builtin_new_dispose_capability(
     MalVm *vm,
     MalValue this_value,
@@ -1004,12 +1037,7 @@ static MalValue mal_builtin_new_dispose_capability(
     (void) arg_count;
     (void) new_target;
     (void) callee;
-    return mal_value_from_object(
-        &mal_disposable_stack_new(
-            vm,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
-            false
-        )->object);
+    return mal_dispose_capability_new(vm);
 }
 
 static MalValue mal_builtin_add_disposable_resource(
@@ -1026,21 +1054,10 @@ static MalValue mal_builtin_add_disposable_resource(
     MalValue stack_value = arg_count >= 1
         ? args[0]
         : mal_value_new_undefined();
-    MalDisposableStackObject *stack =
-        mal_disposable_stack_require(vm, stack_value, false);
-    if (stack == nullptr || !mal_disposable_stack_require_pending(vm, stack)) {
-        return mal_value_new_undefined();
-    }
     MalValue value = arg_count >= 2 ? args[1] : mal_value_new_undefined();
     bool async = arg_count >= 3 && mal_value_is_boolean(args[2]) &&
         mal_value_to_boolean(args[2]);
-    return mal_disposable_stack_add_value(
-               vm,
-               stack,
-               value,
-               async ? MAL_DISPOSE_ASYNC : MAL_DISPOSE_SYNC)
-        ? value
-        : mal_value_new_undefined();
+    return mal_dispose_capability_add(vm, stack_value, value, async);
 }
 
 static MalValue mal_builtin_dispose_resources(

@@ -528,6 +528,10 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_ATTACH_CREATED_REQUIRE,
     /* The deferred namespace of a module, by its id, apart from its ordinary namespace. */
     MAL_POC_RUNTIME_DEFERRED_NAMESPACE,
+    MAL_POC_RUNTIME_NEW_DISPOSE_CAPABILITY,
+    MAL_POC_RUNTIME_ADD_DISPOSABLE_RESOURCE,
+    MAL_POC_RUNTIME_DISPOSE_SCOPE,
+    MAL_POC_RUNTIME_DISPOSE_SCOPE_STEP,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 

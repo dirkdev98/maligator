@@ -16,6 +16,7 @@
 #include "array_object.h"
 #include "async_function.h"
 #include "builtin_array.h"
+#include "builtin_disposable_stack.h"
 #include "builtin_iterator.h"
 #include "builtin_object.h"
 #include "builtin_promise.h"
@@ -3013,6 +3014,18 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 2) abort();
         mal_poc_evaluate_module_graph(vm, operands[0], operands[1]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_NEW_DISPOSE_CAPABILITY:
+        if (count != 0) abort();
+        return mal_dispose_capability_new(vm);
+    case MAL_POC_RUNTIME_ADD_DISPOSABLE_RESOURCE:
+        if (count != 3) abort();
+        return mal_dispose_capability_add(vm, operands[0], operands[1], mal_value_to_boolean(operands[2]));
+    case MAL_POC_RUNTIME_DISPOSE_SCOPE:
+        if (count != 3) abort();
+        return mal_dispose_capability_sync(vm, operands[0], mal_value_to_boolean(operands[1]), operands[2]);
+    case MAL_POC_RUNTIME_DISPOSE_SCOPE_STEP:
+        if (count != 3) abort();
+        return mal_dispose_capability_step(vm, operands[0], mal_value_to_boolean(operands[1]), operands[2]);
     case MAL_POC_RUNTIME_ATTACH_CREATED_REQUIRE:
         return mal_poc_attach_created_require(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_STRING_CODE_UNITS:

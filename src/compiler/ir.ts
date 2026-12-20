@@ -381,6 +381,10 @@ export const RUNTIME = [
 	{ name: "attachCreatedRequire", operands: 2 },
 	/** The deferred namespace of a module, which evaluates it on first property access. */
 	{ name: "deferredNamespace", operands: 1 },
+	{ name: "newDisposeCapability", operands: 0 },
+	{ name: "addDisposableResource", operands: 3 },
+	{ name: "disposeScope", operands: 3 },
+	{ name: "disposeScopeStep", operands: 3 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

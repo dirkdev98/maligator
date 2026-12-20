@@ -33,6 +33,13 @@ typedef struct MalDisposableStackObject {
 
 void mal_builtin_disposable_stack_install(MalVm *vm);
 
+MalValue mal_dispose_capability_new(MalVm *vm);
+MalValue mal_dispose_capability_add(MalVm *vm, MalValue capability, MalValue value, bool async);
+MalValue mal_dispose_capability_sync(MalVm *vm, MalValue capability, bool has_error, MalValue error);
+
+/* Returns the next value to await, or Empty after delivering the final completion. */
+MalValue mal_dispose_capability_step(MalVm *vm, MalValue capability, bool has_error, MalValue error);
+
 void mal_disposable_stack_async_resume(
     MalVm *vm,
     MalValue stack,
