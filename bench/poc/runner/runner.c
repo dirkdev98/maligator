@@ -125,6 +125,11 @@ struct Family {
     int32_t *operands;
     MalValue *numbers;
     Operation *data;
+    /*
+     * The family's object literal records. Object operations point into them, but the
+     * family owns them: optimization can leave a record no operation refers to.
+     */
+    MalPocLiteral **literals;
     /* Elements all its Destructure and Resume operations produce. */
     int32_t elements;
     /* The longest operand list one operation passes on. */
@@ -665,7 +670,7 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
     const char *state_error = lay_out_state(family);
     if (state_error != nullptr) return state_error;
     free(names);
-    free(literals);
+    family->literals = literals;
     *callees_out = callees;
     *closures_out = closures;
     return nullptr;
