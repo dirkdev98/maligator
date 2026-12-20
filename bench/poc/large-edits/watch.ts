@@ -262,6 +262,7 @@ function partsOf(report: WatchMessage, writtenAt: number): Record<Part, number> 
 		"refresh-constants": "facts",
 		emit: "code",
 		buckets: "layout",
+		"verify-archives": "layout",
 		release: "layout",
 		"model-image": "layout",
 		"patch-plan": "layout",

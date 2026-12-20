@@ -89,6 +89,11 @@ const COUNTERS = [
 	"moduleVisits",
 	"modulesReopened",
 	"familyVisits",
+	"nodesCreated",
+	"importEdgesCopied",
+	"linkOrderEntries",
+	"indexRebuilds",
+	"indexUpdates",
 	"programSolves",
 	"solverVisits",
 	"emissions",
@@ -335,6 +340,11 @@ function restartSection(leaves: number) {
 					noUnrelatedBodyLoads: edit.trace!.counters.bodyLoads === 1,
 					oneObjectChanged: edit.trace!.counters.objectsChanged === 1,
 					noFullGraphWalk: (edit.trace!.counters.moduleVisits ?? 0) === 0,
+					noGraphReconstruction:
+						edit.trace!.counters.nodesCreated === 1 &&
+						edit.trace!.counters.importEdgesCopied === 0 &&
+						edit.trace!.counters.linkOrderEntries === 0 &&
+						edit.trace!.counters.indexRebuilds === 0,
 				},
 			},
 			independentClean: independentClean(ws),
