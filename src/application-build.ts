@@ -44,7 +44,7 @@ export interface ApplicationBuildRequest {
 	readonly projectRoot: string;
 	readonly runtimePack: RuntimePackLocator;
 	readonly environment: NodeJS.ProcessEnv;
-	/** Receives progress and, with `--verbose`, the build summary; never stdout. */
+	/** Receives progress and the build summary requested by `--verbose` on stderr. */
 	readonly report: (line: string) => void;
 }
 
@@ -107,6 +107,11 @@ export async function buildApplication(
 		import("./store/store.ts"),
 	]);
 	const startedMs = performance.now();
+	const participants =
+		(command.kind === "build" ? command.compileConcurrency : undefined) ?? 1;
+	const schedule = command.compileAuto
+		? automaticPolicy()
+		: { helpers: participants - 1, coordinatorCompiles: true, spawn: "eager" as const };
 	try {
 		const outcome = await build({
 			entry,
@@ -115,20 +120,14 @@ export async function buildApplication(
 			pack,
 			target,
 			store: compilerStoreDirectory(),
-			schedule:
-				command.kind === "build" && command.compileConcurrency !== undefined
-					? {
-							helpers: command.compileConcurrency - 1,
-							coordinatorCompiles: true,
-							spawn: "eager",
-						}
-					: automaticPolicy(),
-			persistence: "full",
+			schedule,
+			persistence: command.persist ? "full" : "off",
 		});
 		const verbose = command.kind === "build" ? command.internal.verbose : command.verbose;
 		if (verbose)
 			report(
-				`${outcome.mode}: ${outcome.product.path} in ${Math.round(performance.now() - startedMs)} ms`,
+				`${outcome.mode}: ${outcome.product.path} in ${Math.round(performance.now() - startedMs)} ms ` +
+					`(${outcome.trace.workers.length} compiler helpers, ${command.compileAuto ? "automatic" : "fixed"} scheduling)`,
 			);
 		return outcome.product.path;
 	} catch (error) {

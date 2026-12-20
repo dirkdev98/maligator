@@ -60,6 +60,6 @@ The instrumented executable writes its counts when it exits normally, including 
 
 ## Bound worker-image compilation
 
-Production builds overlap the owning compiler with up to two worker-image compilers, bounded by the host CPU budget. `--compile-concurrency 1` selects serial compilation; values `2` or `3` lower the total job limit. Applications without worker roots and cache hits start no helpers. This flag requires `--production`; profiling stays serial.
+The coordinator compiles alone by default. Set `--production --compile-concurrency 2` or `3` for a fixed number of compiler participants, or use `--compile-auto` to start helpers when enough work is queued. Use `--persist` to reuse compiler records across invocations.
 
 Retain source, config, Maligator version, and toolchain identity with your release. Output caching avoids repeated work but does not establish byte-for-byte reproducibility across toolchains. Use [profiling](/guides/profiling) for performance evidence and [CLI build options](/api/cli#build) for exact flags.

@@ -1,7 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { writeGraph } from "../../bench/poc/scaling/graph.ts";
+import {
+	COMPILER_STORE_DIRECTORY,
+	maligatorCacheDirectory,
+} from "../../src/cache-root.ts";
 import { buildsNative, prepareHostPack, removeProjects, scratchRoot } from "./support.ts";
 
 // Preparation compiles the runtime when the artifact cache lacks it.
@@ -27,10 +33,14 @@ function projectWith(files: Readonly<Record<string, string>>): string {
 	return root;
 }
 
-function maligator(root: string, args: ReadonlyArray<string>) {
+function maligator(
+	root: string,
+	args: ReadonlyArray<string>,
+	overrides?: NodeJS.ProcessEnv,
+) {
 	return spawnSync(process.execPath, [cliEntry, ...args], {
 		cwd: root,
-		env: environment,
+		env: { ...environment, ...overrides },
 		encoding: "utf8",
 	});
 }
@@ -51,6 +61,8 @@ function buildOutputs(root: string): Array<string> {
 		.map((entry) => path.join(entry.parentPath, entry.name));
 }
 
+const PARALLEL_GRAPH = { leaves: 2048, modules: 64, terms: 8, variant: "wide" } as const;
+
 const ARGUMENTS = ["one", "two words"];
 
 const PROGRAM = {
@@ -70,9 +82,88 @@ const PROGRAM = {
 afterAll(removeProjects);
 
 describe.skipIf(!buildsNative)("maligator build and run", () => {
+	let pack: string;
 	beforeAll(() => {
-		prepareHostPack({});
+		pack = prepareHostPack({}).packJson;
 	}, PREPARE_TIMEOUT_MS);
+
+	function isolatedCache() {
+		const overrides = {
+			MALIGATOR_CACHE_DIR: scratchRoot(),
+			MALIGATOR_RUNTIME_PACK: pack,
+		};
+		return {
+			overrides,
+			store: path.join(
+				maligatorCacheDirectory(undefined, overrides),
+				COMPILER_STORE_DIRECTORY,
+			),
+		};
+	}
+
+	test(
+		"build uses one participant by default even when helpers could take work",
+		() => {
+			const root = realpathSync(scratchRoot());
+			const { entry } = writeGraph(root, PARALLEL_GRAPH);
+			const result = maligator(
+				root,
+				["build", entry, "--verbose"],
+				isolatedCache().overrides,
+			);
+			expect(result.status, result.stderr).toBe(0);
+			expect(result.stderr).toContain("0 compiler helpers, fixed scheduling");
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"build writes no persistent compiler records by default",
+		() => {
+			const root = projectWith(PROGRAM);
+			const { overrides, store } = isolatedCache();
+			const result = maligator(root, ["build", "main.mjs"], overrides);
+			expect(result.status, result.stderr).toBe(0);
+			const records = existsSync(store)
+				? readdirSync(store, { recursive: true, withFileTypes: true }).filter((entry) =>
+						entry.isFile(),
+					)
+				: [];
+			expect(records).toEqual([]);
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test.skipIf(availableParallelism() < 2)(
+		"run with --compile-auto starts helpers when enough work is queued",
+		() => {
+			const root = realpathSync(scratchRoot());
+			const { entry } = writeGraph(root, PARALLEL_GRAPH);
+			const result = maligator(
+				root,
+				["run", entry, "--verbose", "--compile-auto", "--", "7"],
+				isolatedCache().overrides,
+			);
+			expect(result.status, result.stderr).toBe(0);
+			expect(result.stderr).toMatch(/\b[1-3] compiler helpers, automatic scheduling\b/);
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"build with --persist reuses compiler records across invocations",
+		() => {
+			const root = projectWith(PROGRAM);
+			const { overrides } = isolatedCache();
+			const args = ["build", "main.mjs", "--persist", "--verbose"];
+			const first = maligator(root, args, overrides);
+			expect(first.status, first.stderr).toBe(0);
+			const second = maligator(root, args, overrides);
+			expect(second.status, second.stderr).toBe(0);
+			expect(second.stderr).toMatch(/^unchanged:/m);
+		},
+		BUILD_TIMEOUT_MS,
+	);
 
 	test(
 		"build prints the path of a project executable that behaves like Node",

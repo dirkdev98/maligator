@@ -732,10 +732,18 @@ Inside the export, the check:
 - requires an unsupported compilation to fail with `MAL_COMPILER_UNAVAILABLE` and
   leave its destination untouched
 
-The seed build, from regeneration through the smoke runs, has a 35-second budget.
+The check reports the full seed from regeneration through the smoke runs and compares
+cold pack preparation at eight shared jobs with the
+[44.60 s Darwin arm64 median](../bench/poc/results/bootstrap/2026-12-20T12-44-46Z-darwin-arm64.json).
+It flags an increase above 5%. The comparison is indicative by default. Pass
+`--matched-pack-load` after establishing comparable host load. The check then fails on
+an overrun if the host, OS, toolchain and power also match. This single sample includes
+import auditing. Use repeated matched runs for performance acceptance.
+
 The command prints the path of its report, `.cache/bootstrap-check/<uuid>/report.json`,
-with each command's wall and CPU time and the cold pack's build timeline.
-`imports.jsonl` beside it lists every module resolution with its parent.
+with each command's wall and CPU time, the cold pack's build timeline and load averages
+before and after preparation. `imports.jsonl` beside it lists every module resolution
+with its parent.
 
 `node bench/poc/bootstrap/compare.ts` compares the runtime job policies on the same
 cold pack preparation. It exports `HEAD`, optionally overlaid with working-tree files

@@ -12,7 +12,12 @@ export interface InternalBuildOptions {
 	coreReport?: "phases" | "counters" | "full";
 }
 
-export interface BuildCommand {
+interface ApplicationCompileOptions {
+	compileAuto?: boolean;
+	persist?: boolean;
+}
+
+export interface BuildCommand extends ApplicationCompileOptions {
 	kind: "build";
 	entry?: string;
 	configPath?: string;
@@ -26,7 +31,7 @@ export interface BuildCommand {
 	internal: InternalBuildOptions;
 }
 
-export interface RunCommand {
+export interface RunCommand extends ApplicationCompileOptions {
 	kind: "run";
 	entry?: string;
 	configPath?: string;
@@ -256,6 +261,19 @@ const ffiJson = flag(
 	(command: FfiOptions) => (command.json = true),
 );
 
+const applicationCompileOptions: ReadonlyArray<CliOption<ApplicationCompileOptions>> = [
+	flag(
+		"--compile-auto",
+		"Start compiler helpers when enough work is queued",
+		(command) => {
+			command.compileAuto = true;
+		},
+	),
+	flag("--persist", "Keep compiler records for reuse across builds", (command) => {
+		command.persist = true;
+	}),
+];
+
 const runOptions: ReadonlyArray<CliOption<RunOptions>> = [
 	config,
 	profile,
@@ -423,7 +441,7 @@ const COMMAND_HELP = {
 			value(
 				"--compile-concurrency",
 				"count",
-				"Limit production build jobs to 1 through 3",
+				"Set production build participants to 1 through 3",
 				(command, count) => {
 					const parsed = Number(count);
 					if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 3) {
@@ -433,8 +451,9 @@ const COMMAND_HELP = {
 					}
 					command.compileConcurrency = parsed;
 				},
-				{ default: "up to 3 based on CPU capacity" },
+				{ default: 1 },
 			),
+			...applicationCompileOptions,
 			value(
 				"--artifact",
 				"directory",
@@ -497,10 +516,10 @@ const COMMAND_HELP = {
 			}),
 		],
 	),
-	run: describeCommand<RunOptions>(
+	run: describeCommand<Omit<RunCommand, "kind">>(
 		"run [entry] [options] [-- args...]",
 		"Compile and run an application.",
-		runOptions,
+		[...runOptions, ...applicationCompileOptions],
 	),
 	dev: describeCommand<RunOptions>(
 		"dev [entry] [options] [-- args...]",
@@ -726,6 +745,10 @@ function parseBuild(args: Array<string>): CliCommand {
 		command.entry = argument;
 	}
 
+	if (command.compileAuto && command.compileConcurrency !== undefined)
+		throw new CliUsageError(
+			"build --compile-auto cannot be combined with --compile-concurrency",
+		);
 	if (command.compileConcurrency !== undefined && !command.production)
 		throw new CliUsageError("build --compile-concurrency requires --production");
 	if (command.pgo !== undefined && !command.production)

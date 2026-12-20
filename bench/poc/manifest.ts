@@ -238,12 +238,25 @@ function compilerIdentity(): string {
 	);
 }
 
+/** Captures the host and toolchain without loading the compiler or inspecting Git. */
+export function captureRunEnvironment(): Pick<
+	RunManifest,
+	"toolchain" | "host" | "power"
+> {
+	return {
+		toolchain: { node: process.version, v8: process.versions.v8, ...darwinToolchain() },
+		host: host(),
+		power: power(),
+	};
+}
+
 export function captureRunManifest(
 	experiment: string,
 	extra: Record<string, unknown> = {},
 	options: ManifestOptions = {},
 ): RunManifest {
 	const digest = dirtyDigest();
+	const { toolchain, host, power } = captureRunEnvironment();
 	return {
 		schema: RUN_MANIFEST_SCHEMA,
 		experiment,
@@ -256,13 +269,11 @@ export function captureRunManifest(
 		...(digest === undefined ? {} : { dirtyDigest: digest }),
 		compiler: compilerIdentity(),
 		toolchain: {
-			node: process.version,
-			v8: process.versions.v8,
-			...darwinToolchain(),
+			...toolchain,
 			...(options.pack === undefined ? {} : { pack: packIdentity(options.pack) }),
 		},
-		host: host(),
-		power: power(),
+		host,
+		power,
 		...(process.env.MALIGATOR_CACHE_DIR === undefined
 			? {}
 			: { cacheRoot: process.env.MALIGATOR_CACHE_DIR }),

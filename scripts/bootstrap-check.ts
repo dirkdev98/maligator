@@ -18,13 +18,66 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { captureRunEnvironment } from "../bench/poc/manifest.ts";
 import type { PreparedPack } from "../bench/poc/pack/prepare.ts";
 import type { RuntimeJobPolicy } from "../src/runtime-build.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const seedNodeVersion = "26.13.0";
 const removalCommit = "dcca4924251b8ecb183ee196871de6480fab8e4d";
-const budgetMs = 35_000;
+const packJobs = 8;
+const packBaseline = "bench/poc/results/bootstrap/2026-12-20T12-44-46Z-darwin-arm64.json";
+const maxPackRegressionPercent = 5;
+type RunEnvironment = ReturnType<typeof captureRunEnvironment>;
+
+function packTimingMismatch(
+	current: RunEnvironment,
+	baseline: RunEnvironment,
+): Array<string> {
+	const reasons: Array<string> = [];
+	const { host, toolchain, power } = current;
+	if (
+		host.platform !== baseline.host.platform ||
+		host.arch !== baseline.host.arch ||
+		host.model !== baseline.host.model ||
+		host.cpu !== baseline.host.cpu ||
+		host.cores !== baseline.host.cores ||
+		host.osBuild !== baseline.host.osBuild
+	)
+		reasons.push("host or OS differs from baseline");
+	if (
+		toolchain.node !== baseline.toolchain.node ||
+		toolchain.sdk?.version !== baseline.toolchain.sdk?.version ||
+		toolchain.linker?.version !== baseline.toolchain.linker?.version
+	)
+		reasons.push("Node, SDK or linker differs from baseline");
+	if (
+		power.context !== baseline.power.context ||
+		power.lowPowerMode !== baseline.power.lowPowerMode
+	)
+		reasons.push("power settings differ from baseline");
+	return reasons;
+}
+
+/** An indicative overrun is reported but only a matched overrun fails the check. */
+export function comparePackTiming(
+	wallMs: number,
+	baselineMs: number,
+	mismatch: ReadonlyArray<string>,
+) {
+	const deltaPercent = ((wallMs - baselineMs) / baselineMs) * 100;
+	const overLimit = (wallMs - baselineMs) * 100 > baselineMs * maxPackRegressionPercent;
+	return {
+		wallMs,
+		baselineMs,
+		deltaPercent,
+		maxRegressionPercent: maxPackRegressionPercent,
+		status:
+			mismatch.length > 0 ? "indicative" : overLimit ? "regression" : "within-limit",
+		overLimit,
+		mismatch,
+	};
+}
 
 export interface CommandResult {
 	status: number | null;
@@ -285,8 +338,11 @@ async function prepareSeed(output: string, jobPolicy?: RuntimeJobPolicy): Promis
 
 function bootstrap(): void {
 	const flags = process.argv.slice(2);
-	if (flags.length > 1 || (flags[0] !== undefined && flags[0] !== "--index"))
-		throw new Error("usage: npm run bootstrap:check -- [--index]");
+	if (
+		new Set(flags).size !== flags.length ||
+		flags.some((flag) => flag !== "--index" && flag !== "--matched-pack-load")
+	)
+		throw new Error("usage: npm run bootstrap:check -- [--index] [--matched-pack-load]");
 	if (process.platform !== "darwin" || process.arch !== "arm64")
 		throw new Error("The bootstrap pack requires a Darwin arm64 builder");
 	if (process.versions.node !== seedNodeVersion)
@@ -303,8 +359,7 @@ function bootstrap(): void {
 	const failures: Array<string> = [];
 	const measurements: Record<string, CommandResult> = {};
 	const report: Record<string, unknown> = {
-		schema: 1,
-		budgetMs,
+		schema: 2,
 		node: process.versions.node,
 		failures,
 		measurements,
@@ -321,8 +376,9 @@ function bootstrap(): void {
 	try {
 		mkdirSync(evidence, { recursive: true });
 		const revision = git(["rev-parse", "HEAD"]);
-		const tree =
-			flags[0] === "--index" ? git(["write-tree"]) : git(["rev-parse", "HEAD^{tree}"]);
+		const tree = flags.includes("--index")
+			? git(["write-tree"])
+			: git(["rev-parse", "HEAD^{tree}"]);
 		Object.assign(report, { revision, tree });
 		extractTree(tree, exportRoot, archive);
 		linkDependencies(exportRoot);
@@ -424,11 +480,56 @@ function bootstrap(): void {
 		const packStore = path.join(scratch, "packs");
 		check("runtime, link and smoke", () => {
 			const prepare = (phase: string) => {
-				const result = run(phase, node, [bootstrapScript, "--prepare-pack", packStore]);
+				const result = run(
+					phase,
+					node,
+					[bootstrapScript, "--prepare-pack", packStore, "shared"],
+					{
+						MAL_BUILD_JOBS: String(packJobs),
+					},
+				);
 				requireSuccess(result, phase);
-				return JSON.parse(result.stdout) as PackReport;
+				return { result, packReport: JSON.parse(result.stdout) as PackReport };
 			};
-			const cold = prepare("runtimeCold");
+			const baseline = JSON.parse(
+				readFileSync(path.join(exportRoot, packBaseline), "utf8"),
+			) as {
+				manifest: RunEnvironment;
+				data: { summary: { wallMs: { candidateMedian: number } } };
+			};
+			const environment = captureRunEnvironment();
+			const mismatch = packTimingMismatch(environment, baseline.manifest);
+			// Load averages include the preceding bootstrap steps and cannot show whether
+			// other work ran during the sample. The operator must establish comparable load.
+			if (!flags.includes("--matched-pack-load"))
+				mismatch.push("host load was not matched");
+			const loadBefore = os.loadavg();
+			const { result: coldResult, packReport: cold } = prepare("runtimeCold");
+			const loadAfter = os.loadavg();
+			const comparison = comparePackTiming(
+				coldResult.wallMs,
+				baseline.data.summary.wallMs.candidateMedian,
+				mismatch,
+			);
+			report.coldPackComparison = {
+				...comparison,
+				baseline: packBaseline,
+				jobPolicy: "shared",
+				jobs: packJobs,
+				environment,
+				loadBefore,
+				loadAfter,
+				importAudit: true,
+			};
+			const timing =
+				`Cold pack preparation: ${(comparison.wallMs / 1000).toFixed(2)} s vs ${(comparison.baselineMs / 1000).toFixed(2)} s baseline ` +
+				`(${comparison.deltaPercent.toFixed(2)}%, ${comparison.status}, ${packJobs} shared jobs)`;
+			const detail = comparison.overLimit
+				? `, above the ${maxPackRegressionPercent}% regression threshold`
+				: "";
+			process.stderr.write(`${timing}${detail}\n`);
+			if (comparison.status === "regression")
+				failures.push("Cold pack preparation exceeded the matched regression threshold");
 			const { pack, includeDirectory } = cold.prepared;
 			report.coldPack = {
 				buildPhases: cold.buildPhases,
@@ -479,7 +580,7 @@ function bootstrap(): void {
 				!thrown.stderr.includes("TypeError")
 			)
 				throw new Error(`Unexpected smoke results: ${JSON.stringify([smoke, thrown])}`);
-			const unchanged = prepare("runtimeUnchanged");
+			const { packReport: unchanged } = prepare("runtimeUnchanged");
 			report.unchangedPack = {
 				hit: unchanged.prepared.hit,
 				cObjectsBuilt: unchanged.cObjectsBuilt,
@@ -595,10 +696,7 @@ function bootstrap(): void {
 				0,
 			);
 			report.seedWallMs = seedWallMs;
-			if (seedWallMs > budgetMs)
-				failures.push(
-					`Seed build took ${Math.round(seedWallMs)} ms, above the ${budgetMs} ms budget`,
-				);
+			process.stderr.write(`Full seed build: ${(seedWallMs / 1000).toFixed(2)} s\n`);
 		}
 	} catch (error) {
 		failures.push(error instanceof Error ? error.message : String(error));

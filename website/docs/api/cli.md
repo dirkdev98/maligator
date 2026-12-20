@@ -23,19 +23,23 @@ Reports the compiler, planned Zig download, and packaged Rust archive availabili
 ```shell
 maligator build [entry] [--config path] [--name name]
   [--target rust-triple] [--production] [--compile-concurrency 1..3]
-  [--verbose]
+  [--compile-auto] [--persist] [--verbose]
 ```
 
-Compiles a native executable and prints its path on stdout. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. The executable is `.cache/mal-build/production/<name>` in the project root, or `.cache/mal-build/production/<rust-triple>/<name>` for a target other than the host. A rebuild with unchanged inputs keeps the executable in place.
+Compiles a native executable and prints its path on stdout. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. The executable is `.cache/mal-build/production/<name>` in the project root, or `.cache/mal-build/production/<rust-triple>/<name>` for a target other than the host.
 
 A program outside the subset the compiler supports fails with exit status 1 and one `file:line:column: message` line per diagnostic on stderr, and publishes no executable. Diagnostic paths are relative to the package root.
 
-| Flag                    | Behavior                                                                                                                                         |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--target`              | `aarch64-apple-darwin` or `x86_64-unknown-linux-gnu`; defaults to the host. Linux executables link with `ld.lld` from `PATH`.                    |
-| `--production`          | Accepted for compatibility: every build is a production build.                                                                                   |
-| `--compile-concurrency` | Compile on 1..3 threads; requires `--production`. By default the build adds up to three helper threads once queued work outweighs their startup. |
-| `--verbose`             | Print whether the build reused, relinked or rebuilt the executable.                                                                              |
+| Flag                    | Behavior                                                                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `--target`              | `aarch64-apple-darwin` or `x86_64-unknown-linux-gnu`. Defaults to the host. Linux executables link with `ld.lld` from `PATH`. |
+| `--production`          | Accepted for compatibility. Every build uses production placement.                                                            |
+| `--compile-concurrency` | Use 1..3 compiler participants, including the coordinator. Requires `--production`.                                           |
+| `--compile-auto`        | Start up to three helpers once there is enough queued work and CPU capacity. Mutually exclusive with `--compile-concurrency`. |
+| `--persist`             | Read and write compiler records for reuse across invocations.                                                                 |
+| `--verbose`             | Report the build outcome, driver time, and compiler helpers started.                                                          |
+
+By default the coordinator compiles alone and the compiler uses temporary storage. To time a complete build from process entry through exit, use `/usr/bin/time -p maligator build [entry]`. The verbose driver time starts after runtime-pack lookup and module loading.
 
 Other build options, and build configuration settings that differ from the defaults under `modules` and `engine` or declare `ffi` libraries, are not available with the new compiler yet. The command then stops with a one-line error that names the option and `MAL_COMPILER_UNAVAILABLE`, before it reads the program or writes any output.
 
@@ -44,10 +48,10 @@ Builds link against a runtime pack prepared for the target. The CLI in a source 
 ## run {#run}
 
 ```shell
-maligator run [entry] [--config path] [--verbose] [-- args...]
+maligator run [entry] [--config path] [--compile-auto] [--persist] [--verbose] [-- args...]
 ```
 
-Builds the executable like `build` and runs it in the current directory with the arguments after `--`. `run` propagates the application's exit status or terminating signal and reports unsuccessful exits on stderr. It runs host executables only, on macOS arm64 and Linux x64. A config is optional when you pass the entry explicitly.
+Uses the same compiler defaults as `build` and runs the executable in the current directory with the arguments after `--`. `run` propagates the application's exit status or terminating signal and reports unsuccessful exits on stderr. It runs host executables only, on macOS arm64 and Linux x64. A config is optional when you pass the entry explicitly. External timing of `run` includes application execution.
 
 ## dev {#dev}
 
