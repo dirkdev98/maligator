@@ -3,7 +3,6 @@ tests/cache-reader-prune.test.ts
 tests/toolchain.test.ts
 tests/linux-diagnostic.test.ts
 tests/test-process.test.ts
-tests/cli-run.test.ts
 tests/cli-print.test.ts
 tests/fuzz-cli.test.ts
 tests/wasm-embedding.test.ts
