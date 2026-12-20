@@ -1,7 +1,10 @@
 // Runtime pack preparation binds host imports to the slots this table numbers, so
 // the bootstrap shares the module with the compiler. It must import no other
 // compiler module; the bootstrap import audit holds it to that.
-import { NATIVE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
+import {
+	NATIVE_NODE_MODULES,
+	NODE_PREFIX_ONLY_MODULES,
+} from "../../contracts/runtime/host-modules.ts";
 import { lookupPlatformModule } from "../platform/catalog.ts";
 
 const assertExports = [
@@ -34,7 +37,9 @@ interface NodeHostModule {
 	readonly named: ReadonlyArray<string>;
 	readonly needsHost?: boolean;
 	readonly deferredInPortableRunner?: boolean;
-	readonly intrinsicInstallers?: ReadonlyArray<"map" | "set" | "timers" | "workers">;
+	readonly intrinsicInstallers?: ReadonlyArray<
+		"json" | "map" | "set" | "timers" | "workers"
+	>;
 	readonly webFetch?: boolean;
 	readonly webStreams?: boolean;
 	readonly webURL?: boolean;
@@ -56,8 +61,7 @@ function nativeModule(
 	};
 }
 
-/** Complete native modules. Each installer publishes one CommonJS object and ESM bindings over it. */
-export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
+const nodeModulesBeforeWorkers: ReadonlyArray<NodeHostModule> = [
 	{ specifier: "node:assert", installer: "node_assert", named: assertExports },
 	{
 		specifier: "node:assert/strict",
@@ -279,7 +283,13 @@ export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 	}),
 	nativeModule("node:tty"),
 	nativeModule("node:diagnostics_channel", { needsHost: true }),
-	nativeModule("node:module", { needsHost: true }),
+	// createRequire can install a native module whose specifier is only known at runtime.
+	nativeModule("node:module", {
+		needsHost: true,
+		intrinsicInstallers: ["json", "map", "set"],
+		webFetch: true,
+		webURL: true,
+	}),
 	nativeModule("node:tls", {
 		needsHost: true,
 		intrinsicInstallers: ["set"],
@@ -293,6 +303,42 @@ export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 		webStreams: true,
 	}),
 	nativeModule("node:async_hooks"),
+];
+
+// The internal workers bindings already occupy the slots before these modules.
+const nodeModulesAfterWorkers: ReadonlyArray<NodeHostModule> = [
+	nativeModule("node:cluster"),
+	nativeModule("node:console"),
+	nativeModule("node:constants", {
+		needsHost: true,
+		intrinsicInstallers: ["map", "set"],
+		webFetch: true,
+		webURL: true,
+	}),
+	nativeModule("node:dgram", { needsHost: true }),
+	nativeModule("node:domain"),
+	nativeModule("node:inspector"),
+	nativeModule("node:perf_hooks", { needsHost: true }),
+	nativeModule("node:punycode"),
+	nativeModule("node:readline", { needsHost: true }),
+	nativeModule("node:readline/promises", { needsHost: true }),
+	nativeModule("node:sqlite"),
+	nativeModule("node:stream/consumers", {
+		needsHost: true,
+		intrinsicInstallers: ["json"],
+		webFetch: true,
+	}),
+	nativeModule("node:stream/web", { webStreams: true }),
+	nativeModule("node:sys", { intrinsicInstallers: ["map"] }),
+	nativeModule("node:util/types", { intrinsicInstallers: ["map"] }),
+	nativeModule("node:v8"),
+	nativeModule("node:vm"),
+];
+
+/** Complete native modules. Each installer publishes one CommonJS object and ESM bindings over it. */
+export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
+	...nodeModulesBeforeWorkers,
+	...nodeModulesAfterWorkers,
 ];
 
 export const NODE_HOST_NAMESPACE = "*";
@@ -376,13 +422,16 @@ export const HOST_IMPORTS = [
 		imported,
 		installer: "process",
 	})),
-	...[...NODE_HOST_MODULES, WORKERS_HOST_MODULE].flatMap(
-		({ specifier, installer, named }) =>
-			["default", ...named, NODE_HOST_NAMESPACE].map((imported) => ({
-				specifier,
-				imported,
-				installer,
-			})),
+	...[
+		...nodeModulesBeforeWorkers,
+		WORKERS_HOST_MODULE,
+		...nodeModulesAfterWorkers,
+	].flatMap(({ specifier, installer, named }) =>
+		["default", ...named, NODE_HOST_NAMESPACE].map((imported) => ({
+			specifier,
+			imported,
+			installer,
+		})),
 	),
 	...PLATFORM_HOST_MODULES.flatMap(({ specifier, installer, named }) =>
 		[...named, NODE_HOST_NAMESPACE].map((imported) => ({
@@ -405,7 +454,9 @@ export function hostImportKey(specifier: string, imported: string): string {
 
 const bareNames = new Map<string, string>([
 	["process", "node:process"],
-	...NODE_HOST_MODULES.map(({ specifier }) => [specifier.slice(5), specifier] as const),
+	...NODE_HOST_MODULES.filter(
+		({ specifier }) => !NODE_PREFIX_ONLY_MODULES.has(specifier),
+	).map(({ specifier }) => [specifier.slice(5), specifier] as const),
 ]);
 
 export function canonicalHostSpecifier(specifier: string): string {

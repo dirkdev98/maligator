@@ -37,6 +37,7 @@
 #include "value.h"
 #include "vm_ops.h"
 #include "web_surface.h"
+#include "web_transform_stream.h"
 
 #define STREAM_VISIBLE \
     (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
@@ -13510,7 +13511,7 @@ void mal_host_install_node_stream_web(
         "CountQueuingStrategy", "TextEncoderStream", "TextDecoderStream", "CompressionStream",
         "DecompressionStream",
     };
-    MalObject *streams = mal_web_streams_ensure(vm);
+    MalObject *streams = mal_web_compression_ensure(vm);
     if (streams == nullptr) return;
     MalValue roots[1] = {mal_value_from_object(mal_intrinsic_new_object(vm))};
     MalRootSpan root;

@@ -1506,32 +1506,47 @@ static bool web_streams_build(MalVm *vm, MalObject *exports) {
 
 MAL_WEB_GROUP_DEFINE(streams, MAL_WEB_GROUP_STREAMS, web_streams_build)
 
+static const struct {
+    const char *name;
+    MalNativeFunctionCallback constructor;
+} compression_classes[] = {
+    {"CompressionStream", ts_compression_constructor},
+    {"DecompressionStream", ts_decompression_constructor},
+};
+
+MalObject *mal_web_compression_ensure(MalVm *vm) {
+    MalObject *streams = mal_web_streams_ensure(vm);
+    if (streams == nullptr ||
+        !mal_value_is_undefined(mal_web_group_export(vm, streams, compression_classes[0].name))) {
+        return streams;
+    }
+    MalValue controller = mal_web_group_export(vm, streams, "TransformStreamDefaultController");
+    MalValue roots[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, mal_vm_function_prototype(vm, controller)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    for (usize i = 0; i < countof(compression_classes); i++) {
+        MalObject *prototype = ts_install_class(vm, streams, compression_classes[i].name, 1,
+            compression_classes[i].constructor, roots, roots[2]);
+        ts_define_getter(vm, prototype, "readable", ts_wrapper_readable);
+        ts_define_getter(vm, prototype, "writable", ts_wrapper_writable);
+    }
+    mal_gc_unroot(&root);
+    return streams;
+}
+
 void mal_host_install_web_compression(MalVm *vm, const MalHostInstallSlot *slots,
     i32 count, const MalHostLaunchContext *launch) {
     (void) slots;
     (void) count;
     (void) launch;
-    MalObject *streams = mal_web_streams_ensure(vm);
+    MalObject *streams = mal_web_compression_ensure(vm);
     if (streams == nullptr) return;
     MalObject *global_this = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
-    MalValue controller = mal_web_group_export(vm, streams, "TransformStreamDefaultController");
-    MalValue roots[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, mal_vm_function_prototype(vm, controller)};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    static const struct {
-        const char *name;
-        MalNativeFunctionCallback constructor;
-    } classes[] = {
-        {"CompressionStream", ts_compression_constructor},
-        {"DecompressionStream", ts_decompression_constructor},
-    };
-    for (usize i = 0; i < countof(classes); i++) {
-        MalObject *prototype = ts_install_class(vm, global_this, classes[i].name, 1,
-            classes[i].constructor, roots, roots[2]);
-        ts_define_getter(vm, prototype, "readable", ts_wrapper_readable);
-        ts_define_getter(vm, prototype, "writable", ts_wrapper_writable);
+    for (usize i = 0; i < countof(compression_classes); i++) {
+        const char *name = compression_classes[i].name;
+        mal_intrinsic_define_data(vm, global_this, (const byte *) name,
+            mal_web_group_export(vm, streams, name), MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     }
-    mal_gc_unroot(&root);
 }
 
 /* A deserialized TransformStream: the transferred ends, with no controller. */
