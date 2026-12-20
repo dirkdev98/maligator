@@ -501,10 +501,9 @@ exit status, and native fixture spans for frontend work, C/Rust artifacts, gener
 objects, linking, and execution, including cache hit/miss counts and the 20 slowest
 spans. Vitest forks write process-local JSONL while running, so telemetry does not
 serialize the native suite; reports count the contributing processes explicitly.
-Test verdicts and program output are still always recomputed. Test262 build work and
-materialized runners live under `<shared-cache>/work/test262`; repository `.cache`
-contains reports and retained failure evidence only. Native fixture, WPT, and
-self-hosted gate materializations likewise use process-scoped shared-cache work roots.
+Test verdicts and program output are recomputed. Test262 keeps the pack and its
+runner in the shared cache. Each invocation uses a temporary compiler store shared
+by its workers and removes the store and generated products when it finishes.
 
 Generated-object telemetry records each generated C unit and driver independently:
 source bytes, compile wall and CPU time, peak compiler RSS when the host exposes it,
@@ -545,9 +544,11 @@ dimension-specific strict, sloppy, and combined reports under
 `<shared-cache>/test262-corpora/<revision>` and its parsed metadata in the shared
 artifact store. All Maligator checkouts using that revision share the corpus;
 metadata reuse also requires matching parser code, YAML dependency contents, and
-index format. The index contains source digests and frontmatter, with no test
-results or source-text copies. Workers load and verify only their assigned batches.
-Every selected test still executes on every run. Modified corpus snapshots are
+index format. The index contains source digests and frontmatter. Each worker verifies the input
+digest before compiling its assigned test. The driver compiles the usable strict
+and sloppy Script variants or the Module variant. The Test262 pack runs the harness
+includes as separate scripts and reports the phase and constructor of an uncaught
+exception. For async cases it also checks the harness's `$DONE` output. Modified corpus snapshots are
 rejected, and an existing snapshot is never reset underneath another reader.
 The normal cache lease and pruning rules protect these inputs during execution.
 
@@ -556,8 +557,12 @@ Canonical report commands remove ambient runtime overrides from `MAL_*` and
 dimensions before starting. Resource allocations remain: `MALIGATOR_WORKERS`,
 `MAL_BUILD_JOBS`, `MAL_SANITIZER_WORKERS`, Cargo and other worker-pool limits.
 Explicit toolchain overrides such as `CC`, `CFLAGS`, and `RUSTFLAGS` remain
-supported and are part of native cache identity. Use explicit `--backend` and
-`--mode` arguments when requesting non-default Test262 dimensions.
+supported and are part of native cache identity. Test262's `--backend compiled`
+uses portable images and one shared runner executable. Use `--backend native` to
+diagnose the same selection with per-test machine-code executables. Select
+`--mode gc-stress` to enable GC stress and verification. Code totals count emitted
+families across test and harness code, with operation counts populated for portable
+images.
 
 Plain `npm run test262` and `npm run test262:report` are non-mutating gates. They
 load `scripts/test262.json` from the resolved HEAD commit, so an uncommitted baseline
@@ -1122,7 +1127,6 @@ fixture, answer an exploratory question, or analyze an existing cache:
 
 ```sh
 node scripts/diff-compiled.ts tests/local/constant_fold.js --stress
-node scripts/test262-code-stats.ts --variant both --limit 30
 node scripts/test262-failure-clusters.ts --report <variant-report.json>
 ```
 

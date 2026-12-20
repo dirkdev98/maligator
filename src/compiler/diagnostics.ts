@@ -4,6 +4,7 @@ export interface Diagnostic {
 	readonly line: number;
 	readonly column: number;
 	readonly message: string;
+	readonly earlyError?: { readonly phase: "parse" | "resolution"; readonly name: string };
 }
 
 /** Rejects a compilation. No output may be produced for a module that raised it. */

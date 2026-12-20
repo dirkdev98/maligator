@@ -29,6 +29,11 @@
 #include "vm.h"
 #include "vm_ops.h"
 
+#ifdef MAL_POC_TEST262
+#include "builtin_atomics.h"
+#include "test262_host.h"
+#endif
+
 /*
  * The process entry of every executable linked against the pack. An application
  * that needs its own function table, files or source positions defines
@@ -699,6 +704,26 @@ static usize mal_poc_block_bytes(const MalPocDefinition *row) {
     return (usize) row->site_count * sizeof(MalPocSite) + (usize) row->key_count * sizeof(MalValue);
 }
 
+#ifdef MAL_POC_TEST262
+static _Thread_local bool test262_started;
+
+// The driver runs this after all harness scripts and before the test's first statement.
+static MalValue mal_poc_test262_start(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) this_value;
+    (void) args;
+    (void) arg_count;
+    (void) new_target;
+    (void) callee;
+    MalObject *global = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
+    (void) mal_object_delete_own(global, mal_intrinsic_string_key(vm, "__maligatorTest262Start"));
+    test262_started = true;
+    return MAL_VALUE_UNDEFINED;
+}
+#endif
+
 MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
     if (program_image == nullptr) {
         fputs("mal_poc: an isolate started before the program image was prepared\n", stderr);
@@ -729,6 +754,13 @@ MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
         .script_path = program_image->entry_path,
     };
     mal_vm_run_host_installs(vm, &isolate->host);
+#ifdef MAL_POC_TEST262
+    mal_atomics_set_agent(getenv("MAL_TEST262_CANNOT_BLOCK") == nullptr, nullptr);
+    mal_test262_install(vm);
+    MalObject *global = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
+    mal_intrinsic_define_method_n(vm, global, "__maligatorTest262Start", 0, mal_poc_test262_start);
+    test262_started = false;
+#endif
     // Running function 0 as the image entry gives the application the runtime's own
     // uncaught-exception report, microtask drain and entry completion checks.
     isolate->callable = mal_vm_create_callable(vm, 0);
@@ -766,6 +798,9 @@ int mal_poc_isolate_run(MalPocIsolate *isolate) {
     isolate->ran = true;
     MalVm *vm = &isolate->vm;
     mal_vm_run(vm, isolate->callable);
+#ifdef MAL_POC_TEST262
+    mal_test262_report_completion(vm, test262_started ? "runtime" : "harness");
+#endif
     return mal_poc_after_run(vm, vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0);
 }
 

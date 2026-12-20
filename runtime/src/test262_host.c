@@ -47,8 +47,6 @@ void mal_test262_report_completion(MalVm *vm, const char *phase) {
     mal_gc_unroot(&root_span);
 }
 
-#if MAL_REALMS
-
 static MalValue mal_test262_print(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee
@@ -70,6 +68,7 @@ static MalValue mal_test262_print(
     return mal_value_new_undefined();
 }
 
+#if MAL_REALMS
 static MalValue mal_test262_create_realm(
     MalVm *vm,
     MalValue this_value,
@@ -100,6 +99,8 @@ static MalValue mal_test262_eval_script(
     mal_gc_unroot(&root_span);
     return completion.value;
 }
+
+#endif
 
 static MalValue mal_test262_gc(
     MalVm *vm,
@@ -159,7 +160,8 @@ void mal_test262_set_host_extension(MalTest262HostExtension extension) {
 }
 
 void mal_test262_install(MalVm *vm) {
-    MalObject *global = mal_value_to_object(mal_realm_global(vm->current_realm));
+    MalValue global_value = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    MalObject *global = mal_value_to_object(global_value);
     mal_intrinsic_define_method_n(vm, global, "print", 1, mal_test262_print);
     MalObject *host = mal_intrinsic_new_object(vm);
     MalValue host_value = mal_value_from_object(host);
@@ -167,9 +169,11 @@ void mal_test262_install(MalVm *vm) {
 
     // Publish first so the partially initialized host remains a realm root.
     mal_intrinsic_define_data(vm, global, "$262", host_value, flags);
-    mal_intrinsic_define_data(vm, host, "global", mal_realm_global(vm->current_realm), flags);
+    mal_intrinsic_define_data(vm, host, "global", global_value, flags);
+#if MAL_REALMS
     mal_intrinsic_define_method_n(vm, host, "createRealm", 0, mal_test262_create_realm);
     mal_intrinsic_define_method_n(vm, host, "evalScript", 1, mal_test262_eval_script);
+    #endif
     mal_gc_expect_explicit_collections(vm);
     mal_intrinsic_define_method_n(vm, host, "gc", 0, mal_test262_gc);
     mal_intrinsic_define_method_n(
@@ -181,6 +185,7 @@ void mal_test262_install(MalVm *vm) {
     if (g_test262_host_extension != nullptr) g_test262_host_extension(vm, host);
 }
 
+#if MAL_REALMS
 static void mal_test262_install_realm(MalVm *vm, void *data) {
     (void) data;
     mal_test262_install(vm);
@@ -209,16 +214,6 @@ static MalValue mal_test262_create_realm(
         mal_value_to_object(mal_realm_global(realm)),
         mal_intrinsic_string_key(vm, "$262"));
     return host.present ? host.desc.value : mal_value_new_undefined();
-}
-
-#else
-
-void mal_test262_install(MalVm *vm) {
-    (void) vm;
-}
-
-void mal_test262_set_host_extension(MalTest262HostExtension extension) {
-    (void) extension;
 }
 
 #endif

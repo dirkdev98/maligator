@@ -146,6 +146,8 @@ export interface BuildOptions {
 	readonly entry: string;
 	readonly output: string;
 	readonly conditions?: ReadonlyArray<string>;
+	/** Explicit goals by absolute source path. Other files in this graph use the Module goal. */
+	readonly scriptGoals?: Readonly<Record<string, "sloppy" | "strict">>;
 	/**
 	 * `native` (the default) links an executable against the runtime pack; `portable`
 	 * writes an image for a prebuilt runner and neither reads the pack nor encodes
@@ -673,6 +675,7 @@ export async function build(
 					]
 				: product.kind,
 			...(options.conditions === undefined ? [] : [options.conditions]),
+			...(options.scriptGoals === undefined ? [] : [options.scriptGoals]),
 		);
 		const previous =
 			active.headFor(productKey) ??
@@ -867,6 +870,7 @@ interface Node {
 	readonly path: string;
 	readonly role: ModuleRole;
 	readonly commonJS?: true;
+	readonly script?: "sloppy" | "strict";
 	readonly digest: string;
 	readonly source: Uint8Array;
 	/** From the previous head; undefined for a module this build discovered. */
@@ -1371,8 +1375,10 @@ class BuildRun {
 		prior: HeadModule | undefined,
 		commonJS: boolean | undefined = prior?.commonJS,
 	): Node {
+		const script = this.#c.options.scriptGoals?.[file];
 		const node: Node = {
 			id,
+			...(script === undefined ? {} : { script }),
 			path: file,
 			role,
 			...(commonJS ? { commonJS: true } : {}),
@@ -1428,8 +1434,9 @@ class BuildRun {
 			return;
 		}
 		const commonJS =
-			file.endsWith(".cjs") ||
-			(!alwaysModule(file) && !packageScope(file, this.#observer).module);
+			this.#c.options.scriptGoals === undefined &&
+			(file.endsWith(".cjs") ||
+				(!alwaysModule(file) && !packageScope(file, this.#observer).module));
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
 		const prior =
 			previous?.role === role && (previous.commonJS === true) === commonJS
@@ -1562,6 +1569,7 @@ class BuildRun {
 					job,
 					moduleId: node.id,
 					role: node.role,
+					...(node.script ? { script: node.script } : {}),
 					...(node.commonJS ? { commonJS: true } : {}),
 					digest: node.digest,
 					source: node.source,
@@ -1663,6 +1671,7 @@ class BuildRun {
 						file: node.id,
 						line: record.line,
 						column: record.column,
+						earlyError: { phase: "resolution", name: "SyntaxError" },
 						message:
 							found === "ambiguous"
 								? `${JSON.stringify(record.specifier)} has conflicting star exports for \`${name}\``
@@ -1773,6 +1782,7 @@ class BuildRun {
 					job,
 					moduleId: node.id,
 					role: node.role,
+					...(node.script ? { script: node.script } : {}),
 					...(node.commonJS ? { commonJS: true } : {}),
 					digest: node.digest,
 					source: node.source,
@@ -2097,6 +2107,7 @@ class BuildRun {
 						job: request.job,
 						moduleId: node.id,
 						role: node.role,
+						...(node.script ? { script: node.script } : {}),
 						...(node.commonJS ? { commonJS: true } : {}),
 						digest: node.digest,
 						source: node.source,
@@ -2944,6 +2955,7 @@ class BuildRun {
 			id: node.id,
 			path: node.path,
 			role: node.role,
+			...(node.script ? { script: node.script } : {}),
 			...(node.commonJS ? { commonJS: true } : {}),
 			digest: node.digest,
 			imports: node.outline
@@ -3173,7 +3185,13 @@ function linkedFamilies(
 
 function moduleKey(
 	compiler: string,
-	node: { id: string; role: ModuleRole; digest: string; commonJS?: true },
+	node: {
+		id: string;
+		role: ModuleRole;
+		digest: string;
+		commonJS?: true;
+		script?: string;
+	},
 ): string {
 	return recordKey(
 		compiler,
@@ -3182,6 +3200,7 @@ function moduleKey(
 		node.role,
 		node.digest,
 		...(node.commonJS ? ["commonjs"] : []),
+		...(node.script ? [node.script] : []),
 	);
 }
 

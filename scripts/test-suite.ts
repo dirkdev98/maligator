@@ -656,7 +656,9 @@ const allSmokeCommands: Array<Command> = [
 	node("smoke: Test262 cross-section", "scripts/test262.ts", [
 		"--canonical",
 		"--backend",
-		"wire",
+		"compiled",
+		"--mode",
+		"normal",
 		"--manifest",
 		"tests/test-suite-test262-smoke.txt",
 		"--check",
@@ -686,7 +688,9 @@ const checkMatrixCommands: Array<Command> = [
 	node("check: Test262 regression complement", "scripts/test262.ts", [
 		"--canonical",
 		"--backend",
-		"wire",
+		"compiled",
+		"--mode",
+		"normal",
 		"--manifest",
 		"tests/test-suite-test262-check.txt",
 		"--check",
@@ -748,7 +752,7 @@ const test262FullMatrix: Array<Command> = [
 	node("full: Test262 GC high-risk spine", "scripts/test262.ts", [
 		"--canonical",
 		"--backend",
-		"wire",
+		"compiled",
 		"--mode",
 		"gc-stress",
 		"--manifest",
@@ -761,7 +765,7 @@ const test262FullMatrix: Array<Command> = [
 	node("full: Test262 GC sloppy-risk spine", "scripts/test262.ts", [
 		"--canonical",
 		"--backend",
-		"wire",
+		"compiled",
 		"--mode",
 		"gc-stress",
 		"--manifest",

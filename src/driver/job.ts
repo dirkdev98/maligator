@@ -84,6 +84,7 @@ export class JobHandler {
 					{
 						digest: sha256,
 						previous: request.previous,
+						...(request.script ? { script: request.script } : {}),
 						...(request.commonJS ? { commonJS: true } : {}),
 						...(request.reportShape && onShape ? { onShape } : {}),
 					},

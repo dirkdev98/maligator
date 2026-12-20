@@ -2,6 +2,10 @@
 #include "builtin_members.h"
 #include "pack_installers.h"
 
+#ifdef MAL_POC_TEST262
+#include "language_components.h"
+#endif
+
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,14 +75,50 @@ static const MalBuiltinMemberList *selected_member_lists[MAL_BUILTIN_MEMBER_GROU
  * The image's count is this capacity: the VM skips the null entries after the
  * selected ones, and realm initialization never matches them.
  */
+#ifdef MAL_POC_TEST262
+// The conformance realm exposes the full language surface, without selecting
+// components from the globals a particular test happens to read statically.
+static MalHostInstall selected_installs[] = {
+    {.installer = mal_host_install_intrinsic_bigint},
+    {.installer = mal_host_install_intrinsic_map},
+    {.installer = mal_host_install_intrinsic_set},
+    {.installer = mal_host_install_intrinsic_weak_ref},
+    {.installer = mal_host_install_intrinsic_finalization_registry},
+    {.installer = mal_host_install_intrinsic_disposable_stack},
+    {.installer = mal_host_install_intrinsic_math},
+    {.installer = mal_host_install_intrinsic_json},
+    {.installer = mal_host_install_intrinsic_atomics},
+    {.installer = mal_host_install_intrinsic_proxy},
+    {.installer = mal_host_install_intrinsic_date},
+    {.installer = mal_host_install_temporal},
+    {.installer = mal_host_install_intl},
+    {.installer = mal_host_install_intl_collator},
+    {.installer = mal_host_install_intl_plural_rules},
+    {.installer = mal_host_install_intl_number_format},
+    {.installer = mal_host_install_intl_date_time_format},
+    {.installer = mal_host_install_intl_list_format},
+    {.installer = mal_host_install_intl_display_names},
+    {.installer = mal_host_install_intl_relative_time_format},
+    {.installer = mal_host_install_intl_segmenter},
+    {.installer = mal_host_install_intl_duration_format},
+    {.installer = mal_host_install_regexp},
+    {.installer = mal_host_install_unicode_normalization},
+};
+extern const MalPocInstaller mal_poc_installer_math;
+extern const MalPocInstaller mal_poc_installer_json;
+extern const MalPocInstaller mal_poc_installer_map;
+extern const MalPocInstaller mal_poc_installer_set;
+#else
 enum { MAL_POC_HOST_INSTALL_CAPACITY = 32 };
 static MalHostInstall selected_installs[MAL_POC_HOST_INSTALL_CAPACITY];
+#endif
 
 [[noreturn]] static void mal_poc_reject_installer(i32 row, const char *problem) {
     fprintf(stderr, "mal_poc: installer table row %d %s\n", row, problem);
     abort();
 }
 
+#ifndef MAL_POC_TEST262
 static void mal_poc_select_installs(i32 row, const MalPocInstaller *installer, i32 *count) {
     for (i32 index = 0; index < installer->installer_count; index++) {
         MalHostInstaller install = installer->installers[index];
@@ -91,6 +131,8 @@ static void mal_poc_select_installs(i32 row, const MalPocInstaller *installer, i
         selected_installs[(*count)++] = (MalHostInstall) {.installer = install};
     }
 }
+
+#endif
 
 static void mal_poc_select_members(i32 row, const MalPocInstaller *installer) {
     for (i32 index = 0; index < installer->member_count; index++) {
@@ -105,6 +147,12 @@ static void mal_poc_select_members(i32 row, const MalPocInstaller *installer) {
 }
 
 static void mal_poc_resolve_installer_table(void) {
+#ifdef MAL_POC_TEST262
+    mal_poc_select_members(0, &mal_poc_installer_math);
+    mal_poc_select_members(1, &mal_poc_installer_json);
+    mal_poc_select_members(2, &mal_poc_installer_map);
+    mal_poc_select_members(3, &mal_poc_installer_set);
+#else
     if (mal_poc_installer_count < 0) mal_poc_reject_installer(0, "count is negative");
     i32 count = 0;
     for (i32 row = 0; row < mal_poc_installer_count; row++) {
@@ -118,6 +166,7 @@ static void mal_poc_resolve_installer_table(void) {
         mal_poc_select_installs(row, installer, &count);
         mal_poc_select_members(row, installer);
     }
+#endif
 }
 
 /*
@@ -139,6 +188,6 @@ const MalRuntimeImage mal_runtime_image = {
     .builtin_member_lists = selected_member_lists,
     .conservative_stack_roots = true,
     .initialize_generated_data = mal_poc_select_installers,
-    .host_install_count = MAL_POC_HOST_INSTALL_CAPACITY,
+    .host_install_count = countof(selected_installs),
     .host_installs = selected_installs,
 };

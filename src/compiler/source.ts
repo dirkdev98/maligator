@@ -80,6 +80,7 @@ export interface AnalyzeOptions {
 	readonly digest: (bytes: Uint8Array) => string;
 	readonly profile?: StageProfile;
 	readonly commonJS?: true;
+	readonly script?: "sloppy" | "strict";
 	/**
 	 * Family summaries of an earlier revision of the module. A declaration whose
 	 * identity matches one of theirs takes its summaries from there, and its body is
@@ -235,6 +236,8 @@ type ModuleBinding =
 	  };
 
 interface ModuleContext {
+	readonly script: boolean;
+	readonly strict: boolean;
 	readonly text: string;
 	readonly closureFree: WeakSet<ESTree.Node>;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
@@ -470,7 +473,13 @@ export function analyzeModule(
 		const parseOptions = { loc: true, ranges: true, lexical: true };
 		program = options.commonJS
 			? parseScript(text, { ...parseOptions, globalReturn: true, webcompat: true })
-			: parseModule(text, parseOptions);
+			: options.script
+				? parseScript(text, {
+						...parseOptions,
+						webcompat: true,
+						impliedStrict: options.script === "strict",
+					})
+				: parseModule(text, parseOptions);
 	} catch (error) {
 		if (isParseError(error)) {
 			throw new CompileError([
@@ -478,6 +487,7 @@ export function analyzeModule(
 					file: id,
 					line: error.loc.start.line,
 					column: error.loc.start.column + 1,
+					earlyError: { phase: "parse", name: "SyntaxError" },
 					message: `${options.commonJS ? "unsupported CommonJS module syntax" : "syntax error"}: ${nodeSyntaxMessage(error.description)}`,
 				},
 			]);
@@ -1072,6 +1082,8 @@ export function analyzeModule(
 		if (batch.length === 0) return;
 		const contexts = batch.map((unit) => {
 			const context: ModuleContext = {
+				script: options.script !== undefined,
+				strict: options.script !== "sloppy" || hasStrictDirective(program.body),
 				text,
 				scope,
 				closureFree,
@@ -1911,7 +1923,7 @@ function closureNames(node: unknown, names: Set<string>, inClosure = false): voi
 	}
 }
 
-function hasStrictDirective(statements: ReadonlyArray<ESTree.Statement>): boolean {
+function hasStrictDirective(statements: ReadonlyArray<ESTree.Node>): boolean {
 	for (const statement of statements) {
 		if (statement.type !== "ExpressionStatement" || !("directive" in statement))
 			return false;
@@ -2099,6 +2111,7 @@ class FamilyLowering {
 		this.owner = outer?.name ?? null;
 		this.#outer = outer ?? undefined;
 		this.#receiver = receiver;
+		this.#strict = context.strict;
 		this.builder = new SsaBuilder(header);
 	}
 
@@ -2163,7 +2176,8 @@ class FamilyLowering {
 			closureNames(node.body, this.#capturedNames);
 		}
 		this.#strict =
-			((this.#outer && this.#outer.#strict) ?? this.name !== COMMONJS_WRAPPER) ||
+			((this.#outer && this.#outer.#strict) ??
+				(this.#context.strict && this.name !== COMMONJS_WRAPPER)) ||
 			constructor !== undefined ||
 			(node.body?.type === "BlockStatement" && hasStrictDirective(node.body.body));
 		if (node.type === "FunctionExpression" && node.id) {
@@ -3929,7 +3943,12 @@ class FamilyLowering {
 			return builder.emit(Op.This, position);
 		}
 		const outer = this.#lexicalReceiver();
-		if (outer === undefined) return builder.emit(Op.Undefined, position);
+		if (outer === undefined) {
+			const absent = builder.emit(Op.Undefined, position);
+			return this.#context.script
+				? this.#runtime("sloppyThis", position, [absent])
+				: absent;
+		}
 		const binding = outer.#staticReceiverBinding ?? outer.#capturedReceiver();
 		const value = this.#rawBinding(binding, position);
 		return binding.cell
@@ -4157,6 +4176,19 @@ class FamilyLowering {
 	 * object has the property.
 	 */
 	#assignGlobal(node: ESTree.Identifier, value: number, position: number): void {
+		if (this.#context.script && !this.#strict) {
+			const global = this.#runtime("sloppyThis", position, [
+				this.builder.emit(Op.Undefined, position),
+			]);
+			this.builder.emit(
+				Op.SetNamed,
+				position,
+				global,
+				this.builder.propertyName(node.name),
+				value,
+			);
+			return;
+		}
 		this.builder.emit(
 			Op.SetGlobal,
 			position,

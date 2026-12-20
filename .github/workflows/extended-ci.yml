@@ -113,13 +113,13 @@ jobs:
       - name: Run strict Test262 GC coverage
         if: success() || failure()
         run: >-
-          node scripts/test262.ts --canonical --backend wire --mode gc-stress
+          node scripts/test262.ts --canonical --backend compiled --mode gc-stress
           --manifest tests/test-suite-test262-gc.txt --variant strict --check --policy complete
 
       - name: Run sloppy Test262 GC coverage
         if: success() || failure()
         run: >-
-          node scripts/test262.ts --canonical --backend wire --mode gc-stress
+          node scripts/test262.ts --canonical --backend compiled --mode gc-stress
           --manifest tests/test-suite-test262-gc-sloppy.txt --variant sloppy --check --policy complete
 
       - name: Run focused WPT GC coverage

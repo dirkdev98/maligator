@@ -3,6 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { CompileError } from "../src/compiler/diagnostics.ts";
+import { analyzeModule } from "../src/compiler/source.ts";
+import { sha256 } from "../src/store/store.ts";
 import {
 	parseTest262Policy,
 	test262BatchRegressions,
@@ -42,7 +45,7 @@ describe("Test262 runner policy", () => {
 		["--from-report", "missing.json"],
 		["--canonical", "--update-baseline", "--variant", "strict"],
 		["--canonical", "--update-baseline", "--manifest", "missing.txt"],
-		["--canonical", "--update-baseline", "--backend", "wire"],
+		["--canonical", "--update-baseline", "--backend", "native"],
 		["--canonical", "--update-baseline", "--corpus", "a".repeat(40)],
 	])(
 		"rejects ambiguous or partial baseline updates %j before running tests",
@@ -98,6 +101,24 @@ describe("Test262 runner policy", () => {
 			})?.passed,
 		).toBe(false);
 		expect(test262CompileNegativeVerdict(negative, undefined)?.passed).toBe(false);
+	});
+
+	it("classifies a strict Script parse rejection as a SyntaxError", () => {
+		const compile = () =>
+			analyzeModule("strict.js", "entry", "var static = 1;", {
+				digest: sha256,
+				script: "strict",
+			});
+		expect(compile).toThrow(CompileError);
+		expect(compile).toThrow(
+			expect.objectContaining({
+				diagnostics: [
+					expect.objectContaining({
+						earlyError: { phase: "parse", name: "SyntaxError" },
+					}),
+				],
+			}),
+		);
 	});
 
 	it("uses native constructor evidence for runtime-negative tests", () => {

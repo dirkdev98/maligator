@@ -133,7 +133,6 @@ describe("sanitizer runner", () => {
 			MAL_GC_VERIFY: "1",
 			PATH: "/bin",
 			T262_COMPILE_WORKERS: "4",
-			T262_OBJCACHE: "1",
 		});
 	});
 

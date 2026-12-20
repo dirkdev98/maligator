@@ -47,7 +47,7 @@ jobs:
         uses: ./.github/actions/setup-linux
         with:
           cache-test262: "true"
-          # Restore only: the standards lane prepares the same eval-enabled Test262 runtime.
+          # Restore only: the standards lane prepares the same Test262 pack.
           native-cache: linux-standards
 
       - name: Check the runner environment
@@ -63,7 +63,6 @@ jobs:
       # test exactly as a full run does and the report job can merge the quarters.
       - name: Run the Test262 shard
         env:
-          T262_OBJCACHE: "0"
           CORPUS_REVISION: ${{ inputs.corpus_revision }}
         run: |
           corpus_args=()

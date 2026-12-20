@@ -107,6 +107,8 @@ export interface PreparePackOptions {
 	/** Directory holding one subdirectory per pack identity. */
 	readonly store?: string;
 	readonly sanitizer?: PackSanitizer;
+	/** Test262 needs mutable primordials and a shell completion record. */
+	readonly test262?: boolean;
 	readonly environment?: NodeJS.ProcessEnv;
 	readonly onBuildPhase?: NativeBuildContextOptions["onBuildPhase"];
 	readonly onCommand?: NativeBuildContextOptions["onCommand"];
@@ -611,7 +613,9 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	const context = resolveNativeBuildContext({
 		runtimeDirectory,
 		environment,
-		features: packFeatures,
+		features: options.test262
+			? { ...packFeatures, primordialsLocked: false }
+			: packFeatures,
 		onBuildPhase: options.onBuildPhase,
 		onCommand: options.onCommand,
 		measureCommandResources: options.onCommandResource !== undefined,
@@ -651,6 +655,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		"-std=c2x",
 		...ccExtraFlags(context.plan, environment, "darwin"),
 		...context.features.cDefines,
+		...(options.test262 ? ["-DMAL_POC_TEST262=1"] : []),
 		`-mmacosx-version-min=${minimumOs}`,
 		`-ffile-prefix-map=${repositoryRoot}=.`,
 		...packIncludeArguments,
@@ -958,7 +963,9 @@ export function prepareLinuxPack(
 		environment,
 		toolchain,
 		runtimeObjectCompiler,
-		features: packFeatures,
+		features: options.test262
+			? { ...packFeatures, primordialsLocked: false }
+			: packFeatures,
 		onBuildPhase: options.onBuildPhase,
 		onCommand: options.onCommand,
 		measureCommandResources: options.onCommandResource !== undefined,
@@ -974,6 +981,7 @@ export function prepareLinuxPack(
 		"-std=c2x",
 		...ccExtraFlags(context.plan, environment, "linux"),
 		...context.features.cDefines,
+		...(options.test262 ? ["-DMAL_POC_TEST262=1"] : []),
 		`-ffile-prefix-map=${repositoryRoot}=.`,
 		...packIncludeArguments,
 	];

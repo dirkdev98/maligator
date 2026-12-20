@@ -261,6 +261,28 @@ export function assembleImage(
 	return image;
 }
 
+/** Aggregate the families and operations in an image the driver just published. */
+export function portableImageCode(image: Uint8Array): {
+	functionCount: number;
+	instructionCount: number;
+} {
+	const bytes = new DataView(image.buffer, image.byteOffset, image.byteLength);
+	let offset = 12;
+	const functionCount = bytes.getUint32(offset, true);
+	offset += 4;
+	offset += 4 + bytes.getUint32(offset, true);
+	const installers = bytes.getUint32(offset, true);
+	offset += 4;
+	for (let index = 0; index < installers; index++)
+		offset += 4 + bytes.getUint32(offset, true);
+	let instructionCount = 0;
+	for (let index = 0; index < functionCount; index++) {
+		instructionCount += bytes.getUint32(offset + 16, true);
+		offset += bytes.getUint32(offset, true);
+	}
+	return { functionCount, instructionCount };
+}
+
 const encoder = new TextEncoder();
 
 class Writer {

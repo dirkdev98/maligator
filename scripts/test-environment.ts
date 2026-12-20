@@ -38,9 +38,7 @@ export function cleanTestEnvironment(
 					name === "MAL_TEST_CACHE_MAX_BYTES" ||
 					// Live-service opt-ins describe the host, not the runtime under test.
 					name.startsWith("MAL_POSTGRES_")) &&
-				(!name.startsWith("T262_") ||
-					name === "T262_COMPILE_WORKERS" ||
-					name === "T262_OBJCACHE") &&
+				(!name.startsWith("T262_") || name === "T262_COMPILE_WORKERS") &&
 				name !== "WPT_ROOT" &&
 				!ambientRuntimeVariables.has(name) &&
 				!ambientRuntimePrefixes.some((prefix) => name.startsWith(prefix)),
