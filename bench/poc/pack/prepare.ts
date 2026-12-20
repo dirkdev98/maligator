@@ -17,11 +17,13 @@ import { ccExtraFlags, sanitizerMode } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
+import type { NativeBuildContextOptions } from "../../../src/native-build-context.ts";
 import { RELEASE_MACOS_VERSION } from "../../../src/prebuilt-runtime.ts";
 import { ensureNativeArtifacts, runtimeHeaderHash } from "../../../src/runtime-build.ts";
 import type { NativeArtifacts } from "../../../src/runtime-build.ts";
 import { toolArguments } from "../../../src/toolchain.ts";
 import { repositoryRoot } from "../manifest.ts";
+import { verifyMachObjects } from "./mach-objects.ts";
 
 /**
  * Everything an application link needs from a prepared runtime pack.
@@ -36,6 +38,7 @@ export interface RuntimePack {
 	readonly linkArgs: ReadonlyArray<string>;
 	readonly minimumOs: string;
 	readonly sdk: { readonly version: string; readonly path: string };
+	readonly objectCount: number;
 }
 
 export type PackSanitizer = "none" | "ubsan";
@@ -45,6 +48,9 @@ export interface PreparePackOptions {
 	readonly store?: string;
 	readonly sanitizer?: PackSanitizer;
 	readonly environment?: NodeJS.ProcessEnv;
+	readonly onBuildPhase?: NativeBuildContextOptions["onBuildPhase"];
+	readonly onCommand?: NativeBuildContextOptions["onCommand"];
+	readonly onCommandResource?: NativeBuildContextOptions["onCommandResource"];
 }
 
 export interface PreparedPack {
@@ -61,7 +67,7 @@ export interface PreparedPack {
 	readonly phasesMs: Readonly<Record<string, number>>;
 }
 
-const PACK_SCHEMA = `maligator-poc-runtime-pack-${PACK_ABI_VERSION}`;
+const PACK_SCHEMA = `maligator-poc-runtime-pack-${PACK_ABI_VERSION}-machine-objects`;
 const sourceDirectory = path.join(import.meta.dirname, "src");
 const runtimeDirectory = path.join(repositoryRoot, "runtime");
 // The pack's runtime matches the PoC target: no eval, no realms, locked primordials.
@@ -193,7 +199,11 @@ function packEnvironment(options: PreparePackOptions): NodeJS.ProcessEnv {
 function readHit(packJson: string, identity: string): RuntimePack | undefined {
 	if (!existsSync(packJson)) return undefined;
 	const pack = JSON.parse(readFileSync(packJson, "utf8")) as RuntimePack;
-	if (pack.abiVersion !== PACK_ABI_VERSION || pack.identity !== identity)
+	if (
+		pack.abiVersion !== PACK_ABI_VERSION ||
+		pack.identity !== identity ||
+		!Number.isSafeInteger(pack.objectCount)
+	)
 		return undefined;
 	return pack.linkInputs.every((input) => existsSync(input)) ? pack : undefined;
 }
@@ -220,6 +230,10 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		runtimeDirectory,
 		environment,
 		features: packFeatures,
+		onBuildPhase: options.onBuildPhase,
+		onCommand: options.onCommand,
+		measureCommandResources: options.onCommandResource !== undefined,
+		onCommandResource: options.onCommandResource,
 	});
 	const artifacts = ensureNativeArtifacts(context);
 	phase("runtimeArtifacts");
@@ -354,12 +368,42 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		rmSync(imageObject);
 		phase("compileShim");
 
+		let objectCount =
+			verifyMachObjects(path.join(staging, "objects", "pack_main.o")) +
+			verifyMachObjects(path.join(staging, "lib", "libmal_poc_image.a"));
 		for (const input of inputs) {
-			copyPrivately(
-				input.source,
-				path.join(staging, "lib", input.name),
-				statSync(input.source).size,
-			);
+			const file = path.join(staging, "lib", input.name);
+			let originalObjectCount: number | undefined;
+			if (
+				input.name === "libclang_rt.osx.a" &&
+				run("/usr/bin/lipo", ["-archs", input.source], environment) !== "arm64"
+			) {
+				// Xcode ships a universal archive, while the pack exposes a single target ABI.
+				run(
+					"/usr/bin/lipo",
+					["-thin", "arm64", input.source, "-output", file],
+					environment,
+				);
+			} else if (input.name === "libmal_rust.a") {
+				// Rust ships native compiler-builtins with a redundant embedded bitcode section.
+				// Strip the payload from the exported copy, then verify every member.
+				originalObjectCount = verifyMachObjects(input.source, {
+					allowEmbeddedBitcode: true,
+				});
+				run(
+					"/usr/bin/xcrun",
+					["--no-cache", "strip", "-S", "-o", file, input.source],
+					environment,
+				);
+			} else {
+				copyPrivately(input.source, file, statSync(input.source).size);
+			}
+			if (input.name.endsWith(".a")) {
+				const count = verifyMachObjects(file);
+				if (originalObjectCount !== undefined && count !== originalObjectCount)
+					throw new Error(`${input.name}: stripping changed the archive's object count`);
+				objectCount += count;
+			}
 		}
 		phase("copyInputs");
 
@@ -387,6 +431,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			],
 			minimumOs,
 			sdk,
+			objectCount,
 		};
 		writeFileSync(
 			path.join(staging, "pack.json"),

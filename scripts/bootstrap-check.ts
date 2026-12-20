@@ -1,0 +1,576 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { hash, randomUUID } from "node:crypto";
+import {
+	constants,
+	copyFileSync,
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+import type { PreparedPack } from "../bench/poc/pack/prepare.ts";
+
+const root = path.resolve(import.meta.dirname, "..");
+const seedNodeVersion = "26.13.0";
+const removalCommit = "dcca4924251b8ecb183ee196871de6480fab8e4d";
+const budgetMs = 35_000;
+
+interface CommandResult {
+	status: number | null;
+	stdout: string;
+	stderr: string;
+	wallMs: number;
+	userCpuMs: number;
+	systemCpuMs: number;
+	peakRssBytes: number;
+}
+
+interface PackReport {
+	prepared: PreparedPack;
+	cObjectsBuilt: number;
+	cCompile: Pick<CommandResult, "wallMs" | "userCpuMs" | "systemCpuMs" | "peakRssBytes">;
+	rustBuilds: number;
+	shimObjectsBuilt: number;
+}
+
+function git(args: ReadonlyArray<string>): string {
+	return execFileSync("/usr/bin/git", args, { cwd: root, encoding: "utf8" }).trimEnd();
+}
+
+function extractTree(tree: string, directory: string, archive: string): void {
+	mkdirSync(directory, { recursive: true });
+	execFileSync("/usr/bin/git", ["archive", "--output", archive, tree], { cwd: root });
+	execFileSync("/usr/bin/tar", ["-xf", archive, "-C", directory], {
+		env: { PATH: "/usr/bin:/bin" },
+	});
+}
+
+function provision(exportRoot: string, scratch: string): NodeJS.ProcessEnv {
+	const home = path.join(scratch, "home");
+	const cargo = path.join(scratch, "cargo");
+	const tools = path.join(scratch, "tools");
+	const temporary = path.join(scratch, "tmp");
+	for (const directory of [home, cargo, tools, temporary]) mkdirSync(directory);
+
+	const dependencies = realpathSync(path.join(root, "node_modules"));
+	symlinkSync(dependencies, path.join(exportRoot, "node_modules"), "dir");
+	symlinkSync(process.execPath, path.join(tools, "node"));
+	const npm =
+		process.env.npm_execpath ?? path.join(path.dirname(process.execPath), "npm");
+	symlinkSync(realpathSync(npm), path.join(tools, "npm"));
+	const pin = /^channel = "([^"]+)"$/m.exec(
+		readFileSync(path.join(exportRoot, "runtime/rust/rust-toolchain.toml"), "utf8"),
+	)?.[1];
+	if (pin === undefined) throw new Error("Missing Rust toolchain pin");
+	const rustup = execFileSync("/usr/bin/which", ["rustup"], { encoding: "utf8" }).trim();
+	const rustc = execFileSync(rustup, ["which", "--toolchain", pin, "rustc"], {
+		encoding: "utf8",
+	}).trim();
+	const toolchain = path.resolve(rustc, "../..");
+	const rustupHome = path.join(scratch, "rustup");
+	mkdirSync(path.join(rustupHome, "toolchains"), { recursive: true });
+	symlinkSync(
+		toolchain,
+		path.join(rustupHome, "toolchains", path.basename(toolchain)),
+		"dir",
+	);
+	symlinkSync(realpathSync(rustup), path.join(tools, "rustup"));
+
+	// Cargo writes locks and unpacks sources even offline. Seed dependency inputs only.
+	const registry = path.join(
+		process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
+		"registry",
+	);
+	for (const entry of ["cache", "index"]) {
+		cpSync(path.join(registry, entry), path.join(cargo, "registry", entry), {
+			recursive: true,
+			mode: constants.COPYFILE_FICLONE,
+		});
+	}
+	return {
+		PATH: `${tools}:/usr/bin:/bin:/usr/sbin:/sbin`,
+		HOME: home,
+		TMPDIR: temporary,
+		XDG_CACHE_HOME: path.join(scratch, "xdg-cache"),
+		XDG_CONFIG_HOME: path.join(scratch, "xdg-config"),
+		MALIGATOR_CACHE_DIR: path.join(scratch, "maligator"),
+		MALIGATOR_PREBUILT_RUNTIME_DIR: "",
+		NODE_COMPILE_CACHE: path.join(scratch, "node-cache"),
+		npm_config_cache: path.join(scratch, "npm-cache"),
+		npm_config_offline: "true",
+		CARGO_HOME: cargo,
+		CARGO_NET_OFFLINE: "true",
+		RUSTUP_HOME: rustupHome,
+		ZIG_GLOBAL_CACHE_DIR: path.join(scratch, "zig-global"),
+		ZIG_LOCAL_CACHE_DIR: path.join(scratch, "zig-local"),
+		LC_ALL: "C",
+	};
+}
+
+function timed(
+	cwd: string,
+	env: NodeJS.ProcessEnv,
+	profile: string,
+	tool: string,
+	args: ReadonlyArray<string>,
+): CommandResult {
+	const start = performance.now();
+	const result = spawnSync(
+		"/usr/bin/time",
+		["-lp", "/usr/bin/sandbox-exec", "-p", profile, tool, ...args],
+		{ cwd, env, encoding: "utf8", maxBuffer: 8 * 1024 ** 2 },
+	);
+	if (result.error !== undefined) throw result.error;
+	const time =
+		/^real [\d.]+\nuser ([\d.]+)\nsys ([\d.]+)\n\s*(\d+)\s+maximum resident set size/m.exec(
+			result.stderr,
+		);
+	if (time === null)
+		throw new Error(`Missing resource accounting for ${tool}: ${result.stderr}`);
+	return {
+		status: result.status,
+		stdout: result.stdout,
+		stderr: result.stderr.slice(0, time.index),
+		wallMs: performance.now() - start,
+		userCpuMs: Number(time[1]) * 1000,
+		systemCpuMs: Number(time[2]) * 1000,
+		peakRssBytes: Number(time[3]),
+	};
+}
+
+function requireSuccess(result: CommandResult, phase: string): void {
+	if (result.status !== 0)
+		throw new Error(
+			`${phase} exited ${result.status}\n${result.stderr || result.stdout}`,
+		);
+}
+
+function fallbackGeneratedPaths(directory: string): Array<string> {
+	const declarations = readdirSync(path.join(directory, "src"))
+		.filter((name) => name.endsWith(".d.ts"))
+		.filter((name) =>
+			readFileSync(path.join(directory, "src", name), "utf8").startsWith("// Generated"),
+		)
+		.map((name) => `src/${name}`);
+	return [
+		"runtime/src/generated/bytecode_operations.inc",
+		"runtime/src/generated/known_builtin_errors.inc",
+		...declarations,
+	];
+}
+
+function snapshot(root: string, files: ReadonlyArray<string>): Record<string, string> {
+	return Object.fromEntries(
+		[...files]
+			.sort()
+			.map((file) => [file, hash("sha256", readFileSync(path.join(root, file)), "hex")]),
+	);
+}
+
+async function prepareSeed(output: string): Promise<void> {
+	const { preparePack } = await import("../bench/poc/pack/prepare.ts");
+	let cObjectsBuilt = 0;
+	let rustBuilds = 0;
+	const cCompile = { wallMs: 0, userCpuMs: 0, systemCpuMs: 0, peakRssBytes: 0 };
+	const prepared = preparePack({
+		store: output,
+		onBuildPhase(event) {
+			if (event.phase === "runtime C object compile") {
+				cObjectsBuilt += event.units ?? 0;
+				cCompile.wallMs += event.durationMs;
+			}
+		},
+		onCommand({ tool, args }) {
+			if (path.basename(tool) === "cargo" && args.includes("build")) rustBuilds++;
+		},
+		onCommandResource(event) {
+			if (!event.args.includes("-c")) return;
+			cCompile.userCpuMs += event.userCpuMs;
+			cCompile.systemCpuMs += event.systemCpuMs;
+			cCompile.peakRssBytes = Math.max(cCompile.peakRssBytes, event.peakRssBytes ?? 0);
+		},
+	});
+	const result: PackReport = {
+		prepared,
+		cObjectsBuilt,
+		cCompile,
+		rustBuilds,
+		shimObjectsBuilt: prepared.hit ? 0 : 2,
+	};
+	process.stdout.write(`${JSON.stringify(result)}\n`);
+}
+
+function bootstrap(): void {
+	const flags = process.argv.slice(2);
+	if (flags.length > 1 || (flags[0] !== undefined && flags[0] !== "--index"))
+		throw new Error("usage: npm run bootstrap:check -- [--index]");
+	if (process.platform !== "darwin" || process.arch !== "arm64")
+		throw new Error("The bootstrap pack requires a Darwin arm64 builder");
+	if (process.versions.node !== seedNodeVersion)
+		throw new Error(
+			`Bootstrap requires Node ${seedNodeVersion}, received ${process.versions.node}`,
+		);
+
+	const scratch = mkdtempSync(
+		path.join(realpathSync(os.tmpdir()), "maligator-bootstrap-"),
+	);
+	const exportRoot = path.join(scratch, "tree");
+	const archive = path.join(scratch, "source.tar");
+	const evidence = path.join(root, ".cache", "bootstrap-check", randomUUID());
+	const failures: Array<string> = [];
+	const measurements: Record<string, CommandResult> = {};
+	const report: Record<string, unknown> = {
+		schema: 1,
+		budgetMs,
+		node: process.versions.node,
+		failures,
+		measurements,
+	};
+	const check = (phase: string, run: () => void) => {
+		try {
+			run();
+		} catch (error) {
+			failures.push(
+				`${phase}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	};
+	try {
+		mkdirSync(evidence, { recursive: true });
+		const revision = git(["rev-parse", "HEAD"]);
+		const tree =
+			flags[0] === "--index" ? git(["write-tree"]) : git(["rev-parse", "HEAD^{tree}"]);
+		Object.assign(report, { revision, tree });
+		extractTree(tree, exportRoot, archive);
+		const provisionStarted = performance.now();
+		const env = provision(exportRoot, scratch);
+		report.provisionWallMs = performance.now() - provisionStarted;
+		const importLog = path.join(scratch, "imports.jsonl");
+		const bootstrapScript = "scripts/bootstrap-check.ts";
+		Object.assign(env, {
+			NODE_OPTIONS: `--import=${pathToFileURL(path.join(exportRoot, "scripts/bootstrap-import-audit.ts")).href}`,
+			MAL_BOOTSTRAP_IMPORT_LOG: importLog,
+		});
+		// Apple's archive strip creates an intermediate in /tmp independently of TMPDIR.
+		const sandbox = `(version 1) (allow default) (deny network*) (deny file-write*) (allow file-write* (subpath ${JSON.stringify(scratch)}) (literal "/dev/null") (regex #"^/private/tmp/strip[.]"))`;
+		const run = (
+			phase: string,
+			tool: string,
+			args: ReadonlyArray<string>,
+			extraEnv?: NodeJS.ProcessEnv,
+		) =>
+			(measurements[phase] = timed(
+				exportRoot,
+				{ ...env, ...extraEnv },
+				sandbox,
+				tool,
+				args,
+			));
+		const node = path.join(scratch, "tools", "node");
+		const manifest = JSON.parse(
+			readFileSync(path.join(exportRoot, "package.json"), "utf8"),
+		) as {
+			scripts: Record<string, string>;
+		};
+		const generatorScript = "scripts/generate-all.ts";
+		const command =
+			manifest.scripts["generate:all"] ??
+			(existsSync(path.join(exportRoot, generatorScript))
+				? `node ./${generatorScript}`
+				: undefined);
+		report.regenerationCommand = command ?? "existing bytecode and platform generators";
+		let regenerated = false;
+		check("regeneration", () => {
+			if (command === undefined)
+				failures.push(
+					"Regenerate-all is absent from the source export; trying the existing generators",
+				);
+			const generator =
+				command ??
+				["generate:bytecode-operations", "generate:platform-api"]
+					.map((name) => manifest.scripts[name])
+					.join(" && ");
+			const generated =
+				command === undefined
+					? fallbackGeneratedPaths(exportRoot)
+					: (() => {
+							const list = run("generatorOutputs", "/bin/sh", [
+								"-ec",
+								`${command} --list`,
+							]);
+							requireSuccess(list, "list generator outputs");
+							const files = list.stdout
+								.trim()
+								.split("\n")
+								.map((file) => path.relative(exportRoot, path.resolve(exportRoot, file)));
+							if (
+								files.some(
+									(file) =>
+										file === "" || file === ".." || file.startsWith(`..${path.sep}`),
+								)
+							)
+								throw new Error("Generator listed an output outside the source export");
+							return files;
+						})();
+			const regenerate = (phase: string) => {
+				for (const file of generated) {
+					// The native entry generator can add an include to a handwritten C input.
+					if (!file.endsWith(".c")) rmSync(path.join(exportRoot, file), { force: true });
+				}
+				requireSuccess(run(phase, "/bin/sh", ["-ec", generator]), phase);
+				return snapshot(exportRoot, generated);
+			};
+			const first = regenerate("regenerateCold");
+			const second = regenerate("regenerateAgain");
+			if (JSON.stringify(first) !== JSON.stringify(second))
+				throw new Error("Generated file bytes differ on clean regeneration");
+			report.generated = second;
+			regenerated = true;
+		});
+		if (!regenerated) {
+			// Still exercise the native path when the generator fails. The report
+			// records that this pass used committed generated inputs.
+			rmSync(exportRoot, { recursive: true, force: true });
+			extractTree(tree, exportRoot, archive);
+			symlinkSync(
+				realpathSync(path.join(root, "node_modules")),
+				path.join(exportRoot, "node_modules"),
+				"dir",
+			);
+		}
+		report.runtimeInput = regenerated ? "regenerated" : "committed";
+		check("declarations", () => {
+			const file = path.join(exportRoot, "bootstrap-declarations.mts");
+			const declarations = readdirSync(path.join(exportRoot, "src")).filter((name) =>
+				name.endsWith("-api.d.ts"),
+			);
+			const imports = declarations.map((name) => `import "./src/${name}";`);
+			const modules = declarations.flatMap((name) =>
+				[
+					...readFileSync(path.join(exportRoot, "src", name), "utf8").matchAll(
+						/^declare module "([^"]+)"/gm,
+					),
+				].map((match) => match[1]!),
+			);
+			writeFileSync(
+				file,
+				[
+					...imports,
+					'import type { MaligatorBuildConfig } from "./src/public-api.d.ts";',
+					"export const config: MaligatorBuildConfig = { engine: { eval: false } };",
+					...modules.map(
+						(name, index) =>
+							`export type Module${index} = typeof import(${JSON.stringify(name)});`,
+					),
+					"",
+				].join("\n"),
+			);
+			requireSuccess(
+				run("declarations", node, [
+					"node_modules/typescript/bin/tsc",
+					"--ignoreConfig",
+					"--noEmit",
+					"--strict",
+					"--module",
+					"nodenext",
+					file,
+				]),
+				"standalone declaration consumer",
+			);
+		});
+
+		const packStore = path.join(scratch, "packs");
+		check("runtime, link and smoke", () => {
+			const prepare = (phase: string) => {
+				const result = run(phase, node, [bootstrapScript, "--prepare-pack", packStore]);
+				requireSuccess(result, phase);
+				return JSON.parse(result.stdout) as PackReport;
+			};
+			const cold = prepare("runtimeCold");
+			const { pack, includeDirectory } = cold.prepared;
+			report.coldPack = {
+				cObjectsBuilt: cold.cObjectsBuilt,
+				cCompile: cold.cCompile,
+				rustBuilds: cold.rustBuilds,
+				shimObjectsBuilt: cold.shimObjectsBuilt,
+				objectCount: pack.objectCount,
+				phasesMs: cold.prepared.phasesMs,
+			};
+			const fixture = "bench/poc/pack/test-app/bootstrap.c";
+			const object = path.join(scratch, "bootstrap-smoke.o");
+			const executable = path.join(scratch, "bootstrap-smoke");
+			requireSuccess(
+				run("smokeCompile", "/usr/bin/clang", [
+					"-std=c2x",
+					"-arch",
+					"arm64",
+					`-mmacosx-version-min=${pack.minimumOs}`,
+					"-I",
+					includeDirectory,
+					"-c",
+					fixture,
+					"-o",
+					object,
+				]),
+				"C smoke compile",
+			);
+			requireSuccess(
+				run("link", "/usr/bin/ld", [
+					"-o",
+					executable,
+					object,
+					...pack.linkInputs,
+					...pack.linkArgs,
+				]),
+				"seed link",
+			);
+			const smoke = run("smoke", executable, [], { MAL_GC_AT_EXIT: "1" });
+			requireSuccess(smoke, "allocation and isolate teardown");
+			const thrown = run("smokeException", executable, ["throw"], {
+				MAL_GC_AT_EXIT: "1",
+			});
+			if (
+				smoke.stdout !== "bootstrap allocation ok\n" ||
+				thrown.stdout !== smoke.stdout ||
+				thrown.status !== 1 ||
+				!thrown.stderr.includes("TypeError")
+			)
+				throw new Error(`Unexpected smoke results: ${JSON.stringify([smoke, thrown])}`);
+			const unchanged = prepare("runtimeUnchanged");
+			report.unchangedPack = {
+				hit: unchanged.prepared.hit,
+				cObjectsBuilt: unchanged.cObjectsBuilt,
+				rustBuilds: unchanged.rustBuilds,
+				shimObjectsBuilt: unchanged.shimObjectsBuilt,
+				objectCount: unchanged.prepared.pack.objectCount,
+			};
+			if (
+				!unchanged.prepared.hit ||
+				unchanged.cObjectsBuilt !== 0 ||
+				unchanged.rustBuilds !== 0 ||
+				unchanged.shimObjectsBuilt !== 0 ||
+				unchanged.prepared.pack.identity !== pack.identity
+			)
+				throw new Error("The unchanged runtime pack rebuilt objects");
+			const exportedPack = path.join(evidence, "pack");
+			cpSync(path.dirname(cold.prepared.packJson), exportedPack, {
+				recursive: true,
+			});
+			const retainedPack = {
+				...pack,
+				linkInputs: pack.linkInputs.map((file) =>
+					path.join(
+						exportedPack,
+						path.relative(path.dirname(cold.prepared.packJson), file),
+					),
+				),
+			};
+			writeFileSync(
+				path.join(exportedPack, "pack.json"),
+				`${JSON.stringify(retainedPack, null, 2)}\n`,
+			);
+			report.packManifest = path.join(exportedPack, "pack.json");
+		});
+
+		check("compiler removal", () => {
+			if (git(["ls-tree", removalCommit, "src/compiler"]) !== "")
+				throw new Error(`src/compiler exists at ${removalCommit}`);
+			report.removalCommit = removalCommit;
+		});
+		check("release prebuild imports", () => {
+			requireSuccess(
+				run("prebuildImports", node, [
+					"--input-type=module",
+					"-e",
+					'await import("./scripts/prebuild-runtime.ts")',
+				]),
+				"release prebuild import",
+			);
+		});
+		check("unsupported compilation", () => {
+			const input = path.join(scratch, "unsupported.js");
+			const output = path.join(scratch, "unsupported-artifact");
+			const sentinel = path.join(output, "previous");
+			const previous = "previous destination\n";
+			writeFileSync(input, "console.log(42);\n");
+			const args = ["src/index.ts", "build", input, "--production", "--artifact", output];
+			const missing = run("unsupportedMissing", node, args);
+			if (existsSync(output))
+				throw new Error("Unsupported compilation created the destination");
+			mkdirSync(output);
+			writeFileSync(sentinel, previous);
+			const before = statSync(sentinel, { bigint: true });
+			const existing = run("unsupportedExisting", node, args);
+			const after = statSync(sentinel, { bigint: true });
+			if (
+				readdirSync(output).join("\n") !== "previous" ||
+				readFileSync(sentinel, "utf8") !== previous ||
+				before.ino !== after.ino ||
+				before.mode !== after.mode ||
+				before.mtimeNs !== after.mtimeNs
+			)
+				throw new Error("Unsupported compilation changed an existing destination");
+			if (
+				missing.status !== 1 ||
+				existing.status !== missing.status ||
+				existing.stderr !== missing.stderr ||
+				!/\bMAL_COMPILER_UNAVAILABLE\b/.test(missing.stderr)
+			)
+				throw new Error(
+					`Expected a stable unsupported-compilation error, got ${missing.status}: ${missing.stderr}`,
+				);
+			report.unsupportedCompilation = {
+				code: "MAL_COMPILER_UNAVAILABLE",
+				status: missing.status,
+			};
+		});
+		if (existsSync(importLog))
+			copyFileSync(importLog, path.join(evidence, "imports.jsonl"));
+		const seedPhases = [
+			"regenerateCold",
+			"runtimeCold",
+			"smokeCompile",
+			"link",
+			"smoke",
+			"smokeException",
+		];
+		if (seedPhases.every((phase) => measurements[phase] !== undefined)) {
+			const seedWallMs = seedPhases.reduce(
+				(total, phase) => total + measurements[phase]!.wallMs,
+				0,
+			);
+			report.seedWallMs = seedWallMs;
+			if (seedWallMs > budgetMs)
+				failures.push(
+					`Seed build took ${Math.round(seedWallMs)} ms, above the ${budgetMs} ms budget`,
+				);
+		}
+	} catch (error) {
+		failures.push(error instanceof Error ? error.message : String(error));
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+		const output = path.join(evidence, "report.json");
+		writeFileSync(output, `${JSON.stringify(report, null, 2)}\n`);
+		process.stdout.write(`${output}\n`);
+	}
+	if (failures.length > 0) {
+		for (const failure of failures) process.stderr.write(`${failure}\n`);
+		process.exitCode = 1;
+	}
+}
+
+if (import.meta.main) {
+	const [mode, output] = process.argv.slice(2);
+	if (mode === "--prepare-pack" && output !== undefined) await prepareSeed(output);
+	else bootstrap();
+}
