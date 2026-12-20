@@ -1227,6 +1227,22 @@ try { console.log([...explosive]) } catch (error) { console.log(error.name, erro
 		}).toEqual({ allocated: terminated, spillOnly: terminated, reference: terminated });
 	});
 
+	describe("exception landing", () => {
+		test("preserves a folded local value when a catch conditionally updates it", () => {
+			agreeWithNode(
+				`function g(x) { if (x) throw 1 }
+function f(c) {
+  let acc = 0;
+  try { acc = acc * 31; g(c); } catch (e) { if (c) acc = 2; }
+  return acc;
+}
+console.log(f(0), f(1));`,
+				undefined,
+				[[]],
+			);
+		});
+	});
+
 	describe("integer-indexed views", () => {
 		const indexed = `
 function read(view, key) { return view[key] }

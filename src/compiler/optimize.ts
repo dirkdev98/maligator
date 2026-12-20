@@ -422,12 +422,11 @@ function rewrite(
 		if (executable[target] === 0) continue;
 		const phis = phisOf(target);
 		const body: Array<number> = phis.filter(keptPhi);
+		let first = ir.blockStart[target]! + phis.length;
+		// Taking the pending exception must precede materializing any folded phis.
+		if (ir.op[first] === Op.Exception) body.push(first++);
 		for (const phi of foldedPhis[target]!) if (live[phi] === 1) body.push(phi);
-		for (
-			let index = ir.blockStart[target]! + phis.length;
-			index < ir.blockStart[target + 1]!;
-			index++
-		) {
+		for (let index = first; index < ir.blockStart[target + 1]!; index++) {
 			const op = ir.op[index]!;
 			if (op === Op.Branch && state[ir.a[index]!] === CONSTANT) {
 				graph.op[index] = Op.Jump;
