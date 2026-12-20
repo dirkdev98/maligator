@@ -57,3 +57,4 @@ tests/image-placement.test.ts
 tests/poc/graph-reuse.test.ts
 tests/poc/pack-integrity.test.ts
 tests/poc/resolution.test.ts
+tests/poc/edit-lane.test.ts
