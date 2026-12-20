@@ -1,7 +1,21 @@
 #include "../pack_installers.h"
 #include "language_components.h"
 
-static const MalHostInstaller installers[] = {mal_host_install_intrinsic_json};
+#include "builtin_json.h"
+
+static void install_parser(MalVm *vm, const MalHostInstallSlot *slots, i32 count,
+    const MalHostLaunchContext *launch) {
+    (void) vm;
+    (void) slots;
+    (void) count;
+    (void) launch;
+    mal_poc_set_json_parser(mal_builtin_json_parse_intrinsic);
+}
+
+static const MalHostInstaller installers[] = {
+    mal_host_install_intrinsic_json,
+    install_parser,
+};
 
 #undef MAL_POC_PICK_json
 #define MAL_POC_PICK_json MAL_POC_SELECT_GROUP

@@ -3,6 +3,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	symlinkSync,
@@ -13,6 +14,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
+import { build as buildApplication } from "../../src/driver/build.ts";
 import { canLink, preparedPack } from "../poc/support.ts";
 import { repositoryRoot } from "./program.ts";
 
@@ -2648,6 +2650,190 @@ main()
 `,
 				undefined,
 				[["7"], ["-3"], ["abc"]],
+			);
+		});
+	});
+	describe("global script declarations", () => {
+		test.each(["sloppy", "strict"] as const)(
+			"the last function declaration wins in a %s script",
+			async (goal) => {
+				const source = `
+				${goal === "strict" ? '"use strict";' : ""}
+				console.log(read());
+				function read() { return "first"; }
+				var read;
+				function read() { return "last"; }
+			`;
+				const space = workspace(source, "main.cjs");
+				const entry = realpathSync(space.entry);
+				const options = {
+					entry,
+					store: space.store,
+					scriptGoals: { [entry]: goal },
+					persistence: "off",
+					schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+				} as const;
+				const allocated = path.join(space.root, "allocated");
+				const spilled = path.join(space.root, "spilled");
+				const image = path.join(space.root, "program.image");
+				await buildApplication({ ...options, pack, output: allocated });
+				await buildApplication({
+					...options,
+					pack,
+					output: spilled,
+					allocation: "spill-only",
+				});
+				await buildApplication({ ...options, product: "portable", output: image });
+				const expected = run(process.execPath, [entry]);
+				expect(run(allocated, [])).toEqual(expected);
+				expect(run(spilled, [])).toEqual(expected);
+				expect(run(runnerForImage(runners, readFileSync(image)), [image])).toEqual(
+					expected,
+				);
+			},
+		);
+	});
+
+	describe("labeled control flow", () => {
+		test("continue and break resolve nested labels on the same loop", () => {
+			agreeWithNode(
+				`
+				let n = 0;
+				outer: alias: while (n < 10) {
+					while (true) {
+						n++;
+						if (n < 4) continue alias;
+						break outer;
+					}
+				}
+				console.log(n);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a labeled break exits a block from its nested loop", () => {
+			agreeWithNode(
+				`
+				region: {
+					for (const value of [1, 2]) {
+						console.log(value);
+						break region;
+					}
+					console.log("still in region");
+				}
+				console.log("done");
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a labeled continue runs finally and closes the iterator it leaves", () => {
+			agreeWithNode(
+				`
+				const iterable = {
+					[Symbol.iterator]() {
+						return { next() { return { value: 1, done: false }; },
+							return() { console.log("close"); return {}; } };
+					}
+				};
+				next: for (const step of [1, 2]) {
+					for (const value of iterable) {
+						try { continue next; }
+						finally { console.log("finally", step, value); }
+					}
+				}
+			`,
+				undefined,
+				[[]],
+			);
+		});
+	});
+	describe("assignment references", () => {
+		test("an array rest assignment makes its reference before draining the iterator", () => {
+			agreeWithNode(
+				`
+				const events = [];
+				const target = { set value(array) { events.push("set:" + array.length); } };
+				const key = { toString() { events.push("coerce"); return "value"; } };
+				const iterable = {
+					[Symbol.iterator]() {
+						events.push("iterator");
+						return { next() { events.push("next"); return { done: true }; } };
+					}
+				};
+				const base = () => { events.push("base"); return target; };
+				const property = () => { events.push("property"); return key; };
+				[...base()[property()]] = iterable;
+				console.log(events.join(":"));
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("destructuring can replace a hoisted function binding", () => {
+			agreeWithNode(
+				`
+				function read() { return 1; }
+				const original = read;
+				[read] = [() => 2];
+				console.log(original(), read());
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("assigning before let initialization throws after evaluating the right side", () => {
+			agreeWithNode(
+				`
+				try {
+					late = (console.log("right"), 1);
+					let late;
+				} catch (error) { console.log(error.name, error.message); }
+			`,
+				undefined,
+				[[]],
+			);
+		});
+	});
+
+	describe("CommonJS JSON modules", () => {
+		test("repeated requires return the same parsed value", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./main.cjs";',
+					"main.cjs": `
+					const first = require("./sample.json");
+					const second = require("./sample.json");
+					console.log(first === second, first.name, first.items.length, Object.hasOwn(first, "__proto__"));
+				`,
+					"sample.json": '{"name":"example","items":[1,2],"__proto__":42}',
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("an invalid JSON module throws only when required", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./main.cjs";',
+					"main.cjs": `
+					function load(flag) {
+						if (flag) require("./invalid.json");
+						console.log("ready");
+					}
+					load(false);
+					try { load(true); } catch (error) { console.log(error.name); }
+				`,
+					"invalid.json": '{"value":}',
+				},
+				undefined,
+				[[]],
 			);
 		});
 	});

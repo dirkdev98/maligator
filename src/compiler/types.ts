@@ -99,6 +99,7 @@ const RUNTIME_TYPES: Readonly<
 	asyncStart: Type.object,
 	asyncResolve: Type.undefined,
 	asyncReject: Type.undefined,
+	jsonModule: ANY,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

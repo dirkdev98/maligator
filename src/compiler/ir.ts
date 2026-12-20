@@ -358,6 +358,7 @@ export const RUNTIME = [
 	{ name: "asyncResolve", operands: 2 },
 	/** Rejects an async function's result promise: the promise, then the thrown value. */
 	{ name: "asyncReject", operands: 2 },
+	{ name: "jsonModule", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

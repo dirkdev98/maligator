@@ -457,6 +457,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_ASYNC_RESOLVE,
     /* Rejects an async function's result promise: the promise, then the thrown value. */
     MAL_POC_RUNTIME_ASYNC_REJECT,
+    MAL_POC_RUNTIME_JSON_MODULE,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 

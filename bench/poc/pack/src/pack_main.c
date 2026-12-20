@@ -1632,6 +1632,21 @@ invalid:
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module namespace exports");
 }
 
+static _Atomic(MalPocJsonParser) json_parser;
+
+void mal_poc_set_json_parser(MalPocJsonParser parse) {
+    atomic_store_explicit(&json_parser, parse, memory_order_relaxed);
+}
+
+static MalValue mal_poc_json_module(MalVm *vm, MalValue text) {
+    MalPocJsonParser parse = atomic_load_explicit(&json_parser, memory_order_relaxed);
+    if (parse == nullptr) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The JSON installer is unavailable");
+        return MAL_VALUE_UNDEFINED;
+    }
+    return parse(vm, text);
+}
+
 static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 count) {
     MalValue owner = operands[0];
     bool main = operands[1] == MAL_VALUE_TRUE;
@@ -2195,6 +2210,9 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         mal_vm_freeze_template_object(vm, mal_value_to_array_object(operands[0]),
             mal_value_to_array_object(operands[1]));
         return operands[0];
+    case MAL_POC_RUNTIME_JSON_MODULE:
+        if (count != 1) abort();
+        return mal_poc_json_module(vm, operands[0]);
     case MAL_POC_RUNTIME_IMPORT_META:
         if (count != 2 && count != 6) abort();
         return mal_poc_import_meta(vm, operands, count);

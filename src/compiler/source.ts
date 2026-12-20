@@ -243,6 +243,7 @@ interface ModuleContext {
 	readonly script: boolean;
 	readonly strict: boolean;
 	readonly text: string;
+	readonly json: boolean;
 	readonly entry: boolean;
 	readonly templates: ReadonlyMap<number, ModuleCell>;
 	readonly meta: ModuleCell | undefined;
@@ -317,6 +318,7 @@ interface ClassFunction {
 
 /** What a destructuring pattern binds from. */
 interface PatternSource {
+	readonly assignment?: true;
 	readonly variables?: ReadonlyMap<string, Binding> | undefined;
 	/**
 	 * How V8 names the value in its TypeError for destructuring null or undefined:
@@ -334,6 +336,11 @@ interface PatternSource {
  * normally: a break or continue target `k` has code `jump + k`.
  */
 const Completion = { normal: 0, return: 1, throw: 2, jump: 3 } as const;
+
+interface JumpScope {
+	readonly break: JumpTarget;
+	readonly continue: JumpTarget | undefined;
+}
 
 /** A break or continue target, and the protections in force where its loop starts. */
 interface JumpTarget {
@@ -461,6 +468,7 @@ export function analyzeModule(
 	options: AnalyzeOptions,
 ): AnalyzedModule {
 	const text = isTypeScript(id) ? stripTypes(id, input) : input;
+	const json = options.commonJS === true && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
 	const reject = (node: ESTree._Node, message: string): void => {
 		diagnostics.push({
@@ -476,15 +484,27 @@ export function analyzeModule(
 	try {
 		// `lexical` reports the redeclaration early errors, which Node raises as well.
 		const parseOptions = { loc: true, ranges: true, lexical: true };
-		program = options.commonJS
-			? parseScript(text, { ...parseOptions, globalReturn: true, webcompat: true })
-			: options.script
-				? parseScript(text, {
-						...parseOptions,
-						webcompat: true,
-						impliedStrict: options.script === "strict",
-					})
-				: parseModule(text, parseOptions);
+		if (json)
+			program = {
+				type: "Program",
+				sourceType: "script",
+				body: [],
+				start: 0,
+				end: text.length,
+			};
+		else if (options.commonJS)
+			program = parseScript(text, {
+				...parseOptions,
+				globalReturn: true,
+				webcompat: true,
+			});
+		else if (options.script)
+			program = parseScript(text, {
+				...parseOptions,
+				webcompat: true,
+				impliedStrict: options.script === "strict",
+			});
+		else program = parseModule(text, parseOptions);
 	} catch (error) {
 		if (isParseError(error)) {
 			throw new CompileError([
@@ -504,7 +524,8 @@ export function analyzeModule(
 	const unsupportedSourceBuiltin = (specifier: string, blocker: string) =>
 		`unsupported source built-in ${JSON.stringify(specifier)}: its implementation requires ${blocker}`;
 	const commonJS = options.commonJS ? commonJSDeclarations(program) : undefined;
-	const statements = (commonJS?.statements ?? program.body).map((statement) =>
+	const programBody = options.script ? effectiveScriptBody(program.body) : program.body;
+	const statements = (commonJS?.statements ?? programBody).map((statement) =>
 		statement.type === "ExportDefaultDeclaration"
 			? defaultDeclaration(statement)
 			: statement,
@@ -739,8 +760,16 @@ export function analyzeModule(
 	shareModuleState();
 	for (const { node } of functions) {
 		const name = node.id!.name;
-		if (!writes.has(name)) continue;
-		scope.set(name, { kind: "state", slot: moduleCells++, hoisted: true, mutable: true });
+		const binding = scope.get(name);
+		if (binding?.kind !== "state") {
+			if (!writes.has(name)) continue;
+			scope.set(name, {
+				kind: "state",
+				slot: moduleCells++,
+				hoisted: true,
+				mutable: true,
+			});
+		}
 		hoistedFunctions.push(node);
 	}
 
@@ -1145,6 +1174,7 @@ export function analyzeModule(
 				script: options.script !== undefined,
 				strict: options.script !== "sloppy" || hasStrictDirective(program.body),
 				text,
+				json,
 				entry: role === "entry",
 				templates,
 				meta,
@@ -1588,6 +1618,8 @@ export function analyzeModule(
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "importMeta") {
 				importMeta = true;
 				useGlobal("import.meta", false);
+			} else if (op === Op.Runtime && RUNTIME[a]?.name === "jsonModule") {
+				useGlobal("JSON", false);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "regexpLiteral") {
 				useGlobal("RegExp", false);
 			} else if (op === Op.ConsoleLog) {
@@ -1778,6 +1810,19 @@ function exportName(node: ESTree.Identifier | ESTree.Literal): string {
 	return node.type === "Identifier" ? node.name : String(node.value);
 }
 
+/** Script declaration instantiation chooses the last declaration of each function. */
+function effectiveScriptBody(body: ESTree.Program["body"]): ESTree.Program["body"] {
+	const functions = new Map<string, ESTree.FunctionDeclaration>();
+	for (const statement of body)
+		if (statement.type === "FunctionDeclaration")
+			functions.set(statement.id!.name, statement);
+	return body.filter(
+		(statement) =>
+			statement.type !== "FunctionDeclaration" ||
+			functions.get(statement.id!.name) === statement,
+	);
+}
+
 function commonJSDeclarations(program: ESTree.Program): {
 	statements: Array<ESTree.FunctionDeclaration>;
 	requires: Array<ESTree.StringLiteral>;
@@ -1955,14 +2000,18 @@ function collectNames(
 		containsClosure.found = true;
 	if (writes !== undefined) {
 		const target =
-			type === "AssignmentExpression"
+			type === "AssignmentExpression" ||
+			type === "ForOfStatement" ||
+			type === "ForInStatement"
 				? fields.left
 				: type === "UpdateExpression"
 					? fields.argument
 					: undefined;
 		if (target !== undefined) {
-			const identifier = target as ESTree.Node;
-			if (identifier.type === "Identifier") writes.add(identifier.name);
+			const pattern = target as ESTree.Node;
+			if (pattern.type === "Identifier") writes.add(pattern.name);
+			else if (pattern.type === "ArrayPattern" || pattern.type === "ObjectPattern")
+				for (const name of boundNames(pattern)) writes.add(name);
 		}
 	}
 	for (const key in fields) {
@@ -2154,10 +2203,8 @@ class FamilyLowering {
 	 * The statements `break` and `continue` may leave, innermost last: loops, and
 	 * `switch` statements, which only `break` targets.
 	 */
-	readonly #loops: Array<{
-		readonly break: JumpTarget;
-		readonly continue: JumpTarget | undefined;
-	}> = [];
+	readonly #loops: Array<JumpScope> = [];
+	#labels: Map<string, JumpScope> | undefined;
 	/**
 	 * The `try` statements protecting the code being lowered, innermost last. An
 	 * async function's body sits inside one more, which rejects its result promise.
@@ -2262,6 +2309,16 @@ class FamilyLowering {
 			| ESTree.ArrowFunctionExpression,
 		exported: boolean,
 	): void {
+		if (this.#context.json && this.name === COMMONJS_WRAPPER) {
+			const builder = this.builder;
+			const module = builder.emit(Op.Param, 0, 0);
+			const value = this.#runtime("jsonModule", 0, [
+				this.#string(node, this.#context.text.replace(/^\uFEFF/u, "")),
+			]);
+			builder.emit(Op.SetNamed, 0, module, builder.propertyName("exports"), value);
+			this.#finish(exported);
+			return;
+		}
 		this.#scopes.push(new Map());
 		const constructor = this.#classFunction;
 		if (!this.#context.closureFree.has(node)) {
@@ -2672,7 +2729,7 @@ class FamilyLowering {
 			this.#initialize(name, this.#ordinaryFunction(node, name));
 	}
 
-	#statement(statement: ESTree.Statement): void {
+	#statement(statement: ESTree.Statement, labels?: ReadonlyArray<string>): void {
 		const builder = this.builder;
 		const position = statement.start ?? 0;
 		switch (statement.type) {
@@ -2737,7 +2794,7 @@ class FamilyLowering {
 				builder.branch(this.#expression(statement.test), body, exit, position);
 				builder.seal(body);
 				builder.switchTo(body);
-				this.#loopBody(statement.body, exit, header);
+				this.#loopBody(statement.body, exit, header, labels);
 				builder.jump(header, position);
 				builder.seal(header);
 				builder.seal(exit);
@@ -2750,7 +2807,7 @@ class FamilyLowering {
 				const exit = builder.newBlock();
 				builder.jump(body, position);
 				builder.switchTo(body);
-				this.#loopBody(statement.body, exit, test);
+				this.#loopBody(statement.body, exit, test, labels);
 				builder.jump(test, position);
 				builder.seal(test);
 				builder.switchTo(test);
@@ -2795,7 +2852,7 @@ class FamilyLowering {
 				else builder.jump(body, position);
 				builder.seal(body);
 				builder.switchTo(body);
-				this.#loopBody(statement.body, exit, update);
+				this.#loopBody(statement.body, exit, update, labels);
 				builder.jump(update, position);
 				builder.seal(update);
 				builder.switchTo(update);
@@ -2810,14 +2867,12 @@ class FamilyLowering {
 			}
 			case "BreakStatement":
 			case "ContinueStatement": {
-				if (statement.label) {
-					this.#reject(statement, `unsupported labeled ${statement.type}`);
-					return;
-				}
-				const loop = this.#loops.at(-1);
+				const loop = statement.label
+					? this.#labels?.get(statement.label.name)
+					: this.#loops.at(-1);
 				const target = statement.type === "BreakStatement" ? loop?.break : loop?.continue;
 				if (!target) {
-					this.#reject(statement, `unsupported ${statement.type} outside a loop`);
+					this.#reject(statement, `unsupported ${statement.type} without a target`);
 					return;
 				}
 				this.#jumpTo(target, position);
@@ -2827,18 +2882,14 @@ class FamilyLowering {
 				this.#switch(statement);
 				return;
 			case "ForInStatement":
-				this.#forIn(statement);
+				this.#forIn(statement, labels);
 				return;
 			case "ForOfStatement":
-				this.#forOf(statement);
+				this.#forOf(statement, labels);
 				return;
-			case "LabeledStatement": {
-				let target = statement.body;
-				while (target.type === "LabeledStatement") target = target.body;
-				if (target.type === "FunctionDeclaration") this.#block([target]);
-				else this.#reject(statement, "unsupported statement LabeledStatement");
+			case "LabeledStatement":
+				this.#labeled(statement);
 				return;
-			}
 			case "FunctionDeclaration":
 				if (this.#annexB.has(statement)) {
 					const binding = this.#annexB.get(statement)!;
@@ -2852,6 +2903,40 @@ class FamilyLowering {
 			default:
 				this.#reject(statement, `unsupported statement ${statement.type}`);
 		}
+	}
+
+	#labeled(statement: ESTree.LabeledStatement): void {
+		const labels: Array<string> = [];
+		let body: ESTree.Statement = statement;
+		while (body.type === "LabeledStatement") {
+			labels.push(body.label.name);
+			body = body.body;
+		}
+		switch (body.type) {
+			case "WhileStatement":
+			case "DoWhileStatement":
+			case "ForStatement":
+			case "ForInStatement":
+			case "ForOfStatement":
+				this.#statement(body, labels);
+				return;
+			case "FunctionDeclaration":
+				this.#block([body]);
+				return;
+		}
+		const builder = this.builder;
+		const exit = builder.newBlock();
+		const scopes = (this.#labels ??= new Map());
+		const scope = {
+			break: { block: exit, depth: this.#protections.length },
+			continue: undefined,
+		};
+		for (const label of labels) scopes.set(label, scope);
+		this.#statement(body);
+		for (const label of labels) scopes.delete(label);
+		builder.jump(exit, statement.start ?? 0);
+		builder.seal(exit);
+		builder.switchTo(exit);
 	}
 
 	/** The discriminant is outside the single lexical scope all cases share. */
@@ -2907,7 +2992,7 @@ class FamilyLowering {
 		builder.switchTo(exit);
 	}
 
-	#forIn(node: ESTree.ForInStatement): void {
+	#forIn(node: ESTree.ForInStatement, labels?: ReadonlyArray<string>): void {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const { left } = node;
@@ -2957,7 +3042,7 @@ class FamilyLowering {
 		builder.switchTo(body);
 		this.#scopes.push(new Map());
 		this.#bindLoopValue(target as ESTree.Pattern, kind, key, left.start ?? position);
-		this.#loopBody(node.body, exit, header);
+		this.#loopBody(node.body, exit, header, labels);
 		this.#scopes.pop();
 		builder.jump(header, position);
 		builder.seal(header);
@@ -2966,7 +3051,7 @@ class FamilyLowering {
 	}
 
 	#bindLoopValue(
-		target: ESTree.Pattern,
+		target: ESTree.Pattern | ESTree.Expression,
 		kind: "const" | "let" | "var" | undefined,
 		value: number,
 		position: number,
@@ -2985,11 +3070,19 @@ class FamilyLowering {
 			});
 			return;
 		}
+		this.#assignPatternTarget(target, value, position, kind === "var");
+	}
+
+	#assignPatternTarget(
+		target: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression,
+		value: number,
+		position: number,
+		ownVar = false,
+	): void {
 		if (target.type === "Identifier") {
-			const binding =
-				kind === "var"
-					? this.#variables?.get(target.name)
-					: (this.#lookup(target.name) ?? this.#outerBinding(target.name));
+			const binding = ownVar
+				? this.#variables?.get(target.name)
+				: (this.#lookup(target.name) ?? this.#outerBinding(target.name));
 			const shared = this.#shared(target);
 			if (binding?.kind === "const" && !binding.functionName)
 				this.#runtime("assignConstant", position, []);
@@ -3006,8 +3099,14 @@ class FamilyLowering {
 			} else this.#runtime("assignConstant", position, []);
 		} else if (target.type === "MemberExpression") {
 			const member = this.#member(target);
-			if (member) this.#set(member, value, position);
-		} else this.#reject(target, `unsupported iteration target ${target.type}`);
+			if (member) this.#set(member, value, position, this.#strict);
+		} else
+			this.#bind(target, value, {
+				text: ".for",
+				nested: false,
+				at: position,
+				assignment: true,
+			});
 	}
 
 	/**
@@ -3016,7 +3115,7 @@ class FamilyLowering {
 	 * Leaving the body by `break`, `return` or a throw closes the iterator; a throw
 	 * from the protocol itself does not.
 	 */
-	#forOf(node: ESTree.ForOfStatement): void {
+	#forOf(node: ESTree.ForOfStatement, labels?: ReadonlyArray<string>): void {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		if (node.await) {
@@ -3033,12 +3132,7 @@ class FamilyLowering {
 			}
 			kind = left.kind;
 			target = left.declarations[0]!.id;
-		} else if (left.type === "Identifier" || left.type === "MemberExpression")
-			target = left;
-		else {
-			this.#reject(left, `unsupported for-of target ${left.type}`);
-			return;
-		}
+		} else target = left;
 		// The iterable is evaluated with the loop's bindings in scope, uninitialized.
 		this.#scopes.push(new Map());
 		if (kind === "const" || kind === "let")
@@ -3072,7 +3166,7 @@ class FamilyLowering {
 		const cleanup = this.#enterIteration();
 		this.#scopes.push(new Map());
 		this.#bindLoopValue(target, kind, next, left.start ?? position);
-		this.#loopBody(node.body, closing, header);
+		this.#loopBody(node.body, closing, header, labels);
 		this.#scopes.pop();
 		builder.jump(header, position);
 		this.#leaveIteration();
@@ -3108,13 +3202,18 @@ class FamilyLowering {
 		statement: ESTree.Statement,
 		breakTarget: number,
 		continueTarget: number,
+		labels?: ReadonlyArray<string>,
 	): void {
 		const depth = this.#protections.length;
-		this.#loops.push({
+		const scope = {
 			break: { block: breakTarget, depth },
 			continue: { block: continueTarget, depth },
-		});
+		};
+		this.#loops.push(scope);
+		const scopes = labels && (this.#labels ??= new Map());
+		if (labels && scopes) for (const label of labels) scopes.set(label, scope);
 		this.#nested(statement);
+		if (labels && scopes) for (const label of labels) scopes.delete(label);
 		this.#loops.pop();
 	}
 
@@ -3392,16 +3491,22 @@ class FamilyLowering {
 	): void {
 		switch (target.type) {
 			case "Identifier":
-				if (source.variables) this.#assign(source.variables.get(target.name)!, value);
+				if (source.assignment) this.#assignPatternTarget(target, value, source.at);
+				else if (source.variables)
+					this.#assign(source.variables.get(target.name)!, value);
 				else this.#initialize(target.name, value);
+				return;
+			case "MemberExpression":
+				if (source.assignment) this.#assignPatternTarget(target, value, source.at);
+				else this.#reject(target, `unsupported binding pattern ${target.type}`);
 				return;
 			case "ObjectPattern":
 				this.#objectPattern(target, value, source);
 				return;
 			case "ArrayPattern":
-				if (!source.variables && this.#simpleArrayPattern(target))
+				if (!source.assignment && !source.variables && this.#simpleArrayPattern(target))
 					this.#destructure(target, value, source.at);
-				else this.#arrayPattern(target, value, source.at, source.text, source.variables);
+				else this.#arrayPattern(target, value, source);
 				return;
 			default:
 				this.#reject(target, `unsupported binding pattern ${target.type}`);
@@ -3411,12 +3516,17 @@ class FamilyLowering {
 	/** A default, if any, then the binding of one pattern element. */
 	#bindElement(
 		element: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression,
-		value: number,
-		variables?: ReadonlyMap<string, Binding>,
+		load: () => number,
+		source: PatternSource,
 	): void {
 		const position = element.start ?? 0;
 		const target = element.type === "AssignmentPattern" ? element.left : element;
 		const initializer = element.type === "AssignmentPattern" ? element.right : undefined;
+		const member =
+			source.assignment && target.type === "MemberExpression"
+				? this.#member(target)
+				: undefined;
+		const value = load();
 		const bound = initializer
 			? this.#withDefault(
 					value,
@@ -3425,7 +3535,14 @@ class FamilyLowering {
 					position,
 				)
 			: value;
-		this.#bind(target, bound, { text: undefined, nested: true, at: position, variables });
+		if (member) this.#set(member, bound, position, this.#strict);
+		else
+			this.#bind(target, bound, {
+				...source,
+				text: undefined,
+				nested: true,
+				at: position,
+			});
 	}
 
 	/**
@@ -3466,19 +3583,18 @@ class FamilyLowering {
 		const excluded: Array<number> = [];
 		for (const property of pattern.properties) {
 			if (property.type === "RestElement") {
-				const rest = builder.emit(
-					Op.Runtime,
-					property.start ?? 0,
-					runtime("objectRest"),
-					builder.operandList([value, ...excluded]),
-					excluded.length + 1,
+				this.#bindElement(
+					property.argument,
+					() =>
+						builder.emit(
+							Op.Runtime,
+							property.start ?? 0,
+							runtime("objectRest"),
+							builder.operandList([value, ...excluded]),
+							excluded.length + 1,
+						),
+					source,
 				);
-				this.#bind(property.argument, rest, {
-					...source,
-					text: undefined,
-					nested: true,
-					at: property.start ?? 0,
-				});
 				continue;
 			}
 			const position = property.key.start ?? 0;
@@ -3507,7 +3623,7 @@ class FamilyLowering {
 					excluded.push(text);
 				}
 			}
-			this.#bindElement(property.value, this.#get(member, position), source.variables);
+			this.#bindElement(property.value, () => this.#get(member, position), source);
 		}
 	}
 
@@ -3563,10 +3679,9 @@ class FamilyLowering {
 	#arrayPattern(
 		pattern: ESTree.ArrayPattern,
 		value: number,
-		at: number,
-		name: string | undefined,
-		variables?: ReadonlyMap<string, Binding>,
+		source: PatternSource,
 	): void {
+		const { at, text: name } = source;
 		const builder = this.builder;
 		const position = pattern.start ?? 0;
 		const record = builder.emit(
@@ -3618,9 +3733,14 @@ class FamilyLowering {
 			}
 			const where = element.start ?? position;
 			if (element.type !== "RestElement") {
-				this.#bindElement(element, step(where), variables);
+				this.#bindElement(element, () => step(where), source);
 				continue;
 			}
+			// Rest takes its assignment reference before it drains the iterator.
+			const member =
+				source.assignment && element.argument.type === "MemberExpression"
+					? this.#member(element.argument)
+					: undefined;
 			const rest = builder.emit(Op.Array, where, 0, builder.operandList([]), 0);
 			const header = builder.newBlock();
 			const body = builder.newBlock();
@@ -3646,12 +3766,14 @@ class FamilyLowering {
 			builder.seal(header);
 			builder.seal(exit);
 			builder.switchTo(exit);
-			this.#bind(element.argument, rest, {
-				text: undefined,
-				nested: true,
-				at: where,
-				variables,
-			});
+			if (member) this.#set(member, rest, where, this.#strict);
+			else
+				this.#bind(element.argument, rest, {
+					...source,
+					text: undefined,
+					nested: true,
+					at: where,
+				});
 		}
 		this.#leaveIteration();
 		const open = builder.newBlock();
@@ -3869,6 +3991,10 @@ class FamilyLowering {
 			if (this.#strict) this.#runtime("assignConstant", position, []);
 			return;
 		}
+		if (!binding.cell && !binding.initialized) {
+			this.#runtime("uninitialized", position, [this.#bindingName(binding, position)]);
+			return;
+		}
 		if (binding.cell) {
 			const cell = this.#rawBinding(binding, position);
 			if (binding.name === "this")
@@ -3907,6 +4033,10 @@ class FamilyLowering {
 	}
 
 	#readBinding(binding: Binding, position: number): number {
+		if (!binding.cell && !binding.initialized)
+			return this.#runtime("uninitialized", position, [
+				this.#bindingName(binding, position),
+			]);
 		const value = this.#rawBinding(binding, position);
 		return binding.cell
 			? this.#runtime("readCell", position, [value, this.#bindingName(binding, position)])
@@ -4408,11 +4538,7 @@ class FamilyLowering {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const local = this.#lookup(node.name);
-		if (local) {
-			if (!local.cell && !local.initialized)
-				return this.#runtime("uninitialized", position, [this.#string(node, node.name)]);
-			return this.#readBinding(local, position);
-		}
+		if (local) return this.#readBinding(local, position);
 		if (this.#classFunction?.constructorKind && this.#classFunction.name === node.name)
 			return builder.emit(Op.Invocation, position, 1);
 		const outer = this.#outerBinding(node.name);
@@ -4568,6 +4694,20 @@ class FamilyLowering {
 
 	#assignment(node: ESTree.AssignmentExpression): number {
 		const position = node.start ?? 0;
+		if (
+			node.operator === "=" &&
+			(node.left.type === "ArrayPattern" || node.left.type === "ObjectPattern")
+		) {
+			const value = this.#expression(node.right);
+			const equals = this.#token(node.left.end, "=");
+			this.#bind(node.left, value, {
+				text: renderedValue(node.right),
+				nested: false,
+				at: tokenAt(this.#context.text, equals + 1, "", false),
+				assignment: true,
+			});
+			return value;
+		}
 		const logical = logicalAssignmentOperator(node.operator);
 		if (node.left.type === "MemberExpression")
 			return this.#memberAssignment(node, node.left, logical);
@@ -4716,13 +4856,7 @@ class FamilyLowering {
 			this.#reject(node, `unsupported assignment to constant \`${node.name}\``);
 			return undefined;
 		}
-		if (!binding.cell && !binding.initialized) {
-			this.#reject(
-				node,
-				`unsupported assignment to \`${node.name}\` before its declaration`,
-			);
-			return undefined;
-		}
+
 		return binding;
 	}
 
@@ -5468,8 +5602,14 @@ class FamilyLowering {
 			: this.builder.emit(Op.GetElement, position, member.object, member.key);
 	}
 
-	#set(member: Member, value: number, position: number): void {
-		if (member.kind === "private") {
+	#set(member: Member, value: number, position: number, strict = true): void {
+		if (!strict && (member.kind === "named" || member.kind === "element")) {
+			const key =
+				member.kind === "named"
+					? this.builder.emit(Op.String, position, member.name)
+					: member.key;
+			this.#runtime("storeSloppy", position, [member.object, key, value]);
+		} else if (member.kind === "private") {
 			if (member.accessor)
 				this.#runtime("privateAccessorSet", position, [member.object, member.key, value]);
 			else if (member.method === undefined)
@@ -5520,16 +5660,7 @@ class FamilyLowering {
 			return this.#logical(logical, current, position, () => {
 				const value = this.#expression(node.right);
 				const write = this.#token(target.end, node.operator);
-				if (!this.#strict && (member.kind === "named" || member.kind === "element")) {
-					const key =
-						member.kind === "element"
-							? member.key
-							: this.#string(
-									target.property,
-									(target.property as ESTree.Identifier).name,
-								);
-					this.#runtime("storeSloppy", write, [member.object, key, value]);
-				} else this.#set(member, value, write);
+				this.#set(member, value, write, this.#strict);
 				return value;
 			});
 		}

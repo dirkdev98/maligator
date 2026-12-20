@@ -1408,7 +1408,13 @@ class BuildRun {
 	#visit(
 		id: string,
 		role: ModuleRole,
-		importer?: { id: string; line: number; column: number; specifier: string },
+		importer?: {
+			id: string;
+			line: number;
+			column: number;
+			specifier: string;
+			require?: true;
+		},
 	): void {
 		if (this.#nodes.has(id)) return;
 		this.#c.trace.count("moduleVisits");
@@ -1424,7 +1430,8 @@ class BuildRun {
 			});
 			return;
 		}
-		if (!/\.(?:[cm]?js|m?ts)$/.test(file)) {
+		const json = file.endsWith(".json") && importer?.require === true;
+		if (!json && !/\.(?:[cm]?js|m?ts)$/.test(file)) {
 			this.#diagnostics.push({
 				file: at.id,
 				line: at.line,
@@ -1434,9 +1441,10 @@ class BuildRun {
 			return;
 		}
 		const commonJS =
-			this.#c.options.scriptGoals === undefined &&
-			(file.endsWith(".cjs") ||
-				(!alwaysModule(file) && !packageScope(file, this.#observer).module));
+			json ||
+			(this.#c.options.scriptGoals === undefined &&
+				(file.endsWith(".cjs") ||
+					(!alwaysModule(file) && !packageScope(file, this.#observer).module)));
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
 		const prior =
 			previous?.role === role && (previous.commonJS === true) === commonJS
@@ -1469,6 +1477,7 @@ class BuildRun {
 				line: record.line,
 				column: record.column,
 				specifier: record.specifier,
+				...(record.require === undefined ? {} : { require: true as const }),
 			};
 			const previous = node.prior?.imports[index];
 			const module = discovering

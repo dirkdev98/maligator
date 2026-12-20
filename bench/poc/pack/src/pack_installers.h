@@ -52,6 +52,9 @@ void mal_poc_release(MalVm *vm);
 void mal_poc_install_host(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
 
+typedef MalValue (*MalPocJsonParser)(MalVm *, MalValue);
+void mal_poc_set_json_parser(MalPocJsonParser parse);
+
 /*
  * The row an installer's unit defines, `mal_poc_installer_<name>` for the installer's
  * manifest name: preparation compiles installers/<name>.c with
