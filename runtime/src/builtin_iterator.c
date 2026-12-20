@@ -1214,7 +1214,14 @@ static bool mal_vm_iterator_record_from(
     return true;
 }
 
-bool mal_vm_get_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_out) {
+bool mal_vm_get_iterator_with_error(
+    MalVm *vm, MalValue value, MalIteratorRecord *record_out,
+    MalIteratorTypeError report, MalValue context
+) {
+    if (report != nullptr && mal_value_is_nil(value)) {
+        report(vm, context);
+        return false;
+    }
     // The default method only creates the builtin iterator, so skip its lookup and call.
     MalIteratorKind kind;
     MalValue method = MAL_VALUE_EMPTY;
@@ -1230,7 +1237,15 @@ bool mal_vm_get_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_ou
     } else {
         MAL_PERF_COUNT(iterator_method_cached_lookups);
     }
+    if (report != nullptr && !mal_value_is_callable(method)) {
+        report(vm, context);
+        return false;
+    }
     return mal_vm_get_iterator_from_method(vm, value, method, record_out);
+}
+
+bool mal_vm_get_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_out) {
+    return mal_vm_get_iterator_with_error(vm, value, record_out, nullptr, MAL_VALUE_UNDEFINED);
 }
 
 bool mal_vm_get_iterator_method(MalVm *vm, MalValue value, MalValue *method_out) {

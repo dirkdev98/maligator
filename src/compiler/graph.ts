@@ -13,6 +13,16 @@ export const MODULE_BODY = "<module>";
 
 export const MODULE_INSTANTIATE = "<instantiate>";
 
+/** Fixed native imports exposed by the pack, with one isolate slot per binding. */
+export const HOST_IMPORTS = [
+	{ specifier: "node:fs", imported: "readFileSync", installer: "node_fs_reader" },
+	{ specifier: "node:crypto", imported: "createHash", installer: "node_crypto_digests" },
+] as const;
+
+export function hostImportKey(specifier: string, imported: string): string {
+	return `${specifier}#${imported}`;
+}
+
 export type ModuleRole = "entry" | "dependency";
 
 /**

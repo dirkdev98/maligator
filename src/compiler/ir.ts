@@ -48,7 +48,7 @@ export const Op = {
 	Neg: 26,
 	/** a: operand. `!`, which never runs user code. */
 	Not: 27,
-	/** a: operand. ToNumber, as unary `+` and the update operators apply it. */
+	/** a: operand. b: one for an explicit Number conversion, which accepts BigInt. */
 	ToNumber: 28,
 	/** a: operand. `~`. */
 	BitNot: 29,
@@ -225,25 +225,24 @@ export const MATH_INTRINSICS = [
 
 /**
  * The operations `Runtime` performs, by index, as `MalPocRuntimeFunction` in the
- * pack's `mal_poc.h` numbers them. `operands` is the operand count, -1 for at least
- * one.
+ * pack's `mal_poc.h` numbers them. Negative arities encode a minimum operand count.
  */
 export const RUNTIME = [
-	/** `new callee(...arguments)`: callee, then the arguments. */
-	{ name: "construct", operands: -1 },
-	/** `new callee(...array)`: callee, then an array of the arguments. */
-	{ name: "constructSpread", operands: 2 },
-	/** A call with an argument array: callee, receiver, then the array. */
-	{ name: "callSpread", operands: 3 },
+	/** `new callee(...arguments)`: callee, source spelling, then the arguments. */
+	{ name: "construct", operands: -2 },
+	/** `new callee(...array)`: callee, source spelling, then the argument array. */
+	{ name: "constructSpread", operands: 3 },
+	/** A call with an argument array: callee, receiver, argument array, source spelling. */
+	{ name: "callSpread", operands: 4 },
 	/** Appends each value after the array's last element: the array, then the values. */
 	{ name: "arrayAppend", operands: -1 },
-	/** Appends what iterating a value yields after the array's last element: array, iterable. */
-	{ name: "arraySpread", operands: 2 },
+	/** Appends what iterating a value yields after the array's last element: array, iterable, source spelling or undefined for an argument list. */
+	{ name: "arraySpread", operands: 3 },
 	/**
 	 * GetIterator(iterable, sync): an iterator record, the iterator and its `next`
 	 * method, which only the other iterator operations read.
 	 */
-	{ name: "getIterator", operands: 1 },
+	{ name: "getIterator", operands: 2 },
 	/**
 	 * IteratorStepValue on a record: the next value, or the empty marker `IsEmpty`
 	 * tests for once the iterator is done. The runtime steps a builtin array
@@ -276,7 +275,7 @@ export const RUNTIME = [
 	{ name: "defineGetter", operands: 3 },
 	{ name: "defineSetter", operands: 3 },
 	{ name: "defineField", operands: 3 },
-	{ name: "superConstruct", operands: -1 },
+	{ name: "superConstruct", operands: -3 },
 	{ name: "superConstructSpread", operands: 4 },
 	{ name: "superGet", operands: 3 },
 	{ name: "superSet", operands: 4 },
@@ -296,6 +295,11 @@ export const RUNTIME = [
 	{ name: "initializeCell", operands: 2 },
 	{ name: "assignCell", operands: 3 },
 	{ name: "copyCell", operands: 1 },
+	{ name: "bigintLiteral", operands: 1 },
+	{ name: "literalDefine", operands: 4 },
+	{ name: "literalProto", operands: 2 },
+	{ name: "assignPrivateMethod", operands: 3 },
+	{ name: "hostRead", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

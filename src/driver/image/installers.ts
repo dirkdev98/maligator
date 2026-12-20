@@ -1,3 +1,5 @@
+import { HOST_IMPORTS, hostImportKey } from "../../compiler/graph.ts";
+
 /**
  * The installers a runtime pack carries, each putting one surface of globals on the
  * global object, and how a program's free-global reads select them. A program links
@@ -16,6 +18,7 @@ export interface Installer {
 	readonly name: string;
 	/** The globals it defines, which select it. */
 	readonly globals: ReadonlyArray<string>;
+	readonly importOnly?: boolean;
 }
 
 /**
@@ -45,6 +48,11 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 		],
 	},
 	{ name: "process", globals: ["process"] },
+	...HOST_IMPORTS.map(({ specifier, imported, installer }) => ({
+		name: installer,
+		globals: [hostImportKey(specifier, imported)],
+		importOnly: true,
+	})),
 ];
 
 /**
@@ -52,6 +60,10 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
  * it selects every installer the pack provides, none of them required.
  */
 const GLOBAL_OBJECT = "globalThis";
+
+const importsOnly = new Set(
+	INSTALLERS.filter((installer) => installer.importOnly).map(({ name }) => name),
+);
 
 const installerOf = new Map(
 	INSTALLERS.flatMap((installer) =>
@@ -93,7 +105,8 @@ export function selectInstallers(
 	for (const { id, globals } of modules) {
 		for (const { name, optional } of globals) {
 			if (name === GLOBAL_OBJECT) {
-				for (const installer of provided) selected.add(installer);
+				for (const installer of provided)
+					if (!importsOnly.has(installer)) selected.add(installer);
 				continue;
 			}
 			const installer = installerOf.get(name);

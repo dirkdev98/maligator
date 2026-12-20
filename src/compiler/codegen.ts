@@ -1732,7 +1732,7 @@ function emit(
 		later(() => {
 			asm.bind(slow);
 			asm.emit(mov(1, from));
-			callHelper(HELPERS.toNumber);
+			callHelper(ir.b[index] === 1 ? HELPERS.number : HELPERS.toNumber);
 			checkException();
 			resultBoxed(index, 0);
 			asm.b(done);

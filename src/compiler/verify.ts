@@ -101,6 +101,9 @@ export function verifySsa(ir: FamilyIr): void {
 				if (index >= ir.blockStart[1]!)
 					fail(`v${index}: parameter outside the entry block`);
 				break;
+			case Op.ToNumber:
+				if (b !== 0 && b !== 1) fail(`v${index}: invalid numeric conversion`);
+				break;
 			case Op.Number:
 				if (!inRange(a, ir.constants.length))
 					fail(`v${index}: constant ${a} out of range`);
@@ -130,7 +133,7 @@ export function verifySsa(ir: FamilyIr): void {
 				break;
 			case Op.Runtime: {
 				const operands = RUNTIME[a]?.operands;
-				if (operands === undefined || (operands < 0 ? c < 1 : c !== operands))
+				if (operands === undefined || (operands < 0 ? c < -operands : c !== operands))
 					fail(`v${index}: runtime operation ${a} with ${c} operands`);
 				break;
 			}
@@ -485,19 +488,16 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	// The instructions end where the position table starts, and the table ends the text.
 	const size = field(DefinitionField.positions);
 	const positionCount = field(DefinitionField.positionCount);
-	if (size % 4 !== 0 || size <= 0 || positionCount < 0)
-		fail(`code size ${size} with ${positionCount} positions`);
-	if (text!.size !== size + positionCount * POSITION_ROW_SIZE)
-		fail(
-			`text of ${text!.size} bytes for ${size} of code and ${positionCount} positions`,
-		);
+	verifyArm64Text(
+		view,
+		text!.offset,
+		text!.size,
+		size,
+		positionCount,
+		expected.frameSize,
+		fail,
+	);
 	const word = (offset: number) => view.getUint32(text!.offset + offset, true);
-	for (let row = 0; row < positionCount; row++) {
-		const line = view.getInt32(text!.offset + size + row * POSITION_ROW_SIZE, true);
-		const column = view.getInt32(text!.offset + size + row * POSITION_ROW_SIZE + 4, true);
-		if (line < 0 || line > POSITION_LIMIT || column < 1 || column > POSITION_LIMIT)
-			fail(`position row ${row} is ${line}:${column}`);
-	}
 
 	// Collect page offsets before checking instructions. The matching PAGEOFF12
 	// can appear on either side of its PAGE21 in the relocation table.
@@ -548,6 +548,29 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		rows[0]!.symbol !== expected.symbol
 	)
 		fail("definition row does not point at the family");
+}
+
+/** Checks the embedded source positions, local branches and frame of a family. */
+export function verifyArm64Text(
+	view: DataView,
+	textOffset: number,
+	textSize: number,
+	size: number,
+	positionCount: number,
+	frameSize: number,
+	fail: (message: string) => never,
+): void {
+	if (size % 4 !== 0 || size <= 0 || positionCount < 0)
+		fail(`code size ${size} with ${positionCount} positions`);
+	if (textSize !== size + positionCount * POSITION_ROW_SIZE)
+		fail(`text of ${textSize} bytes for ${size} of code and ${positionCount} positions`);
+	const word = (offset: number) => view.getUint32(textOffset + offset, true);
+	for (let row = 0; row < positionCount; row++) {
+		const line = view.getInt32(textOffset + size + row * POSITION_ROW_SIZE, true);
+		const column = view.getInt32(textOffset + size + row * POSITION_ROW_SIZE + 4, true);
+		if (line < 0 || line > POSITION_LIMIT || column < 1 || column > POSITION_LIMIT)
+			fail(`position row ${row} is ${line}:${column}`);
+	}
 
 	// Prologue: frame record, code that runs before any frame exists, such as a check
 	// that a large frame fits, then SP lowered in steps of at most 4 KiB, each probed.
@@ -558,7 +581,7 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		(instruction & 0xffc003ff) >>> 0 === 0xd10003ff;
 	let offset = 8;
 	while (offset < size && !lowersSp(word(offset))) offset += 4;
-	verifyInstructions(view, text!.offset, size, 8, offset, 0, fail);
+	verifyInstructions(view, textOffset, size, 8, offset, 0, fail);
 	let frame = 0;
 	for (; offset < size; offset += 4) {
 		const instruction = word(offset);
@@ -568,10 +591,10 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 			frame += (instruction >>> 10) & 0xfff;
 		else if (instruction !== PROBE) break;
 	}
-	if (frame !== expected.frameSize)
-		fail(`prologue reserves ${frame} bytes, expected ${expected.frameSize}`);
+	if (frame !== frameSize)
+		fail(`prologue reserves ${frame} bytes, expected ${frameSize}`);
 	if (frame % 16 !== 0) fail(`frame size ${frame} breaks 16-byte stack alignment`);
-	verifyInstructions(view, text!.offset, size, offset, size, frame, fail);
+	verifyInstructions(view, textOffset, size, offset, size, frame, fail);
 }
 
 /**

@@ -106,6 +106,19 @@ const fs = builders()
 console.log(fs[2]()(), fs[1]()(), fs[0]()())
 `,
 	},
+	"runtime literals and case bindings": {
+		"main.js": `function select(value) {
+  switch (value) {
+    case 0:
+      const big = 0xffn
+      return { [String(big)]: value, 2: big }
+    default:
+      return {}
+  }
+}
+console.log(select(0)[2])
+`,
+	},
 	"objects, accessors and arrays": {
 		"main.js": `const n = Number(process.argv[2])
 const base = {

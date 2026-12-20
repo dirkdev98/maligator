@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 16;
+export const PACK_ABI_VERSION = 17;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -16,6 +16,7 @@ export const HELPERS = {
 	negate: "_mal_poc_negate",
 	unary: "_mal_poc_unary",
 	toNumber: "_mal_poc_to_number",
+	number: "_mal_poc_number",
 	toBoolean: "_mal_poc_to_boolean",
 	processArgv: "_mal_poc_process_argv",
 	consoleLog: "_mal_poc_console_log",

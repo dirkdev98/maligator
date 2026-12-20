@@ -851,7 +851,7 @@ export function generateX64(
 		later(() => {
 			asm.bind(slow);
 			loadBoxed(RSI, a);
-			callHelper("toNumber");
+			callHelper(ir.b[value] === 1 ? "number" : "toNumber");
 			helperResult(value);
 			asm.jmp(done);
 		});

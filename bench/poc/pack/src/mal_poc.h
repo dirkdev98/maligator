@@ -5,7 +5,7 @@
 
 /*
  * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
- * v16: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
+ * v17: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
  * variadic, since Darwin arm64 passes variadic arguments on the stack where the
  * other targets use registers. MalValue is the runtime's NaN-boxed word
  * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
@@ -315,6 +315,12 @@ typedef enum MalPocUnaryOp {
  * The operations mal_poc_runtime performs, numbered as the compiler's `RUNTIME`
  * table lists them, each with the operands it reads.
  */
+typedef enum MalPocHostSlot {
+    MAL_POC_HOST_READ_FILE_SYNC,
+    MAL_POC_HOST_CREATE_HASH,
+    MAL_POC_HOST_SLOT_COUNT,
+} MalPocHostSlot;
+
 typedef enum MalPocRuntimeFunction {
     /* `new callee(...arguments)`: the callee, then the arguments. */
     MAL_POC_RUNTIME_CONSTRUCT,
@@ -368,6 +374,11 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_INITIALIZE_CELL,
     MAL_POC_RUNTIME_ASSIGN_CELL,
     MAL_POC_RUNTIME_COPY_CELL,
+    MAL_POC_RUNTIME_BIGINT_LITERAL,
+    MAL_POC_RUNTIME_LITERAL_DEFINE,
+    MAL_POC_RUNTIME_LITERAL_PROTO,
+    MAL_POC_RUNTIME_ASSIGN_PRIVATE_METHOD,
+    MAL_POC_RUNTIME_HOST_READ,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -453,6 +464,7 @@ void mal_poc_isolate_free(MalPocIsolate *isolate);
 /** `process.argv[index]` in Node's layout: index 2 is the first user argument. */
 MalValue mal_poc_process_argv(MalVm *vm, int32_t index);
 /** ToNumber, including ToPrimitive on objects. */
+MalValue mal_poc_number(MalVm *vm, MalValue value);
 MalValue mal_poc_to_number(MalVm *vm, MalValue value);
 /** A binary operator (MalPocBinaryOp) with the complete language semantics. */
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right);

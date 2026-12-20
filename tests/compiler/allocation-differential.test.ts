@@ -433,6 +433,183 @@ console.log(factory()())
 		);
 	});
 
+	test("BigInt literals parse each radix and retain full precision without a global read", () => {
+		agreeWithNode(
+			`
+const mask = 0xff_00n
+function wide() { return (1n << 100n) + mask }
+console.log(String(wide()), String(-0b11n), String(0o763n ** 2n))
+console.log(1n === 1, 1n == 1, 1n < 2, Number(0xffn), Number({ valueOf() { return 16n } }))
+try { console.log(+1n) } catch (error) { console.log(error.name, error.message) }
+try { console.log(1n + 1) } catch (error) { console.log(error.name, error.message) }
+`,
+			{ MAL_GC_STRESS: "1" },
+			[[]],
+		);
+	});
+
+	test("switch case declarations share scope with fallthrough and obey their TDZ", () => {
+		agreeWithNode(
+			`
+function select(k) {
+  switch (k) {
+    case 1:
+      const value = "defined"
+    case 2:
+      return value
+    default:
+      return "other"
+  }
+}
+function discriminate() {
+  const name = "outer"
+  switch (name) {
+    case typeof name:
+      const name = "inner"
+      return name
+  }
+}
+console.log(select(1), select(0))
+try { select(2) } catch (error) { console.log(error.name, error.message) }
+try { discriminate() } catch (error) { console.log(error.name, error.message) }
+`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("computed and numeric object keys are evaluated once in order and define own properties", () => {
+		agreeWithNode(
+			`
+const events = []
+const accessor = { [Symbol.toPrimitive]() { events.push("key"); return "computed" } }
+function value() { events.push("value"); return 8 }
+const symbol = Symbol("method")
+const obj = {
+  [accessor]: value(),
+  8: "eight",
+  "2": "two",
+  [symbol]() { return this.computed },
+  get [3]() { return this.computed * 2 },
+  set [3](next) { this.computed = next },
+  ["__proto__"]: 7
+}
+console.log(events.join(","), Object.keys(obj).join(","), obj[symbol](), obj[3], obj[symbol].name)
+obj[3] = 9
+console.log(obj.computed, obj["__proto__"])
+`,
+			{ MAL_GC_STRESS: "1" },
+			[[]],
+		);
+	});
+
+	test("instance fields read the outer local and parameter at each construction", () => {
+		agreeWithNode(
+			`
+function sample(parameter) {
+  let x = 1
+  class Box { value = x; input = parameter }
+  const first = new Box()
+  x = 2
+  parameter = 7
+  const second = new Box()
+  console.log(first.value, first.input, second.value, second.input)
+}
+sample(5)
+`,
+			{ MAL_GC_STRESS: "1" },
+			[[]],
+		);
+	});
+
+	test("a static block writes the outer binding before code after the class reads it", () => {
+		agreeWithNode(
+			`
+function sample() {
+  let label = "before"
+  class Box { static { label = "after" } }
+  console.log(Box.name, label)
+}
+sample()
+`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a class in a loop keeps the iteration binding used by its fields", () => {
+		agreeWithNode(
+			`
+function sample() {
+  const constructors = []
+  for (let i = 0; i < 3; i++) {
+    class Box { value = i }
+    constructors.push(Box)
+  }
+  console.log(constructors.map((Box) => new Box().value).join(","))
+}
+sample()
+`,
+			{ MAL_GC_STRESS: "1" },
+			[[]],
+		);
+	});
+
+	test("private methods are shared by instances and reject reassignment", () => {
+		agreeWithNode(
+			`
+class Steps {
+  #step(value) { return value + 1 }
+  read() { return this.#step }
+  run() { return this.#step(3) }
+  replace() { this.#step = () => 0 }
+}
+const first = new Steps()
+const second = new Steps()
+console.log(first.read() === second.read(), first.read().name, first.run())
+try { first.replace() } catch (error) { console.log(error.name, error.message) }
+`,
+			{ MAL_GC_STRESS: "1" },
+			[[]],
+		);
+	});
+
+	test("named host imports read a file and digest its bytes without exposing globals", () => {
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-host-imports-"));
+		scratch.push(directory);
+		const input = path.join(directory, "sample.txt");
+		writeFileSync(input, "ficus\n");
+		agreeWithNode(
+			`
+import { readFileSync as read } from "node:fs"
+import { createHash as hash } from "node:crypto"
+const input = read(process.argv[2], "utf8")
+console.log(input.trim(), hash("sha256").update(input).digest("hex"))
+console.log(typeof readFileSync, typeof createHash)
+`,
+			undefined,
+			[[input]],
+		);
+	});
+
+	test("spread, iteration and construction report the source operand and preserve getter throws", () => {
+		agreeWithNode(
+			`
+const value = 4
+try { for (const item of value) console.log(item) } catch (error) { console.log(error.name, error.message) }
+try { console.log([...value]) } catch (error) { console.log(error.name, error.message) }
+try { console.log(Math.max(...value)) } catch (error) { console.log(error.name, error.message) }
+try { value(...[]) } catch (error) { console.log(error.name, error.message) }
+try { new value() } catch (error) { console.log(error.name, error.message) }
+try { new value(...[]) } catch (error) { console.log(error.name, error.message) }
+const explosive = { get [Symbol.iterator]() { throw new RangeError("iterator getter") } }
+try { console.log([...explosive]) } catch (error) { console.log(error.name, error.message) }
+`,
+			undefined,
+			[[]],
+		);
+	});
+
 	test("module bindings that functions read and assign keep one value and their dead zone", () => {
 		agreeWithNode(MODULE_STATE);
 	});

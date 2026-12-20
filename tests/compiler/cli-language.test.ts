@@ -1127,19 +1127,15 @@ console.log(g(Number(process.argv[2])), C)
 		const space = workspace(
 			program(`const n = Number(process.argv[2])
 const spread = { ...n }
-const computed = { [n]: 1 }
-const indexed = { 0: n }
 const accessor = { get __proto__() { return 1 } }
-console.log(spread, computed, indexed, accessor)
+console.log(spread, accessor)
 `),
 		);
 		const built = build(space, pack);
 		expect(built.status).toBe(1);
 		for (const diagnostic of [
 			"main.js:2:18: unsupported SpreadElement in an object literal",
-			"main.js:3:21: unsupported computed property name",
-			"main.js:4:19: unsupported array-index key `0` in an object literal",
-			"main.js:5:24: unsupported `__proto__` method or accessor",
+			"main.js:3:24: unsupported `__proto__` method or accessor",
 		])
 			expect(built.stderr).toContain(diagnostic);
 		expect(existsSync(space.output)).toBe(false);

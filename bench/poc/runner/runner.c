@@ -43,6 +43,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* A runner can execute any image built for this pack. */
+const MalPocInstaller *const mal_poc_installer_rows[] = MAL_RUNNER_INSTALLER_ROWS;
+const int32_t mal_poc_installer_count = MAL_RUNNER_INSTALLER_COUNT;
+
+static const int8_t runtime_arities[] = MAL_RUNNER_RUNTIME_ARITIES;
+static_assert(sizeof runtime_arities == MAL_POC_RUNTIME_FUNCTION_COUNT, "portable runtime arities");
+
 typedef struct Family Family;
 
 /* A family's definition row, which the pack numbers, and the family it runs. */
@@ -281,9 +288,10 @@ static const char *prepare_operation(
         return in_range(a, length) && in_range(b, length) && in_range(c, length)
                    ? nullptr
                    : "an operand is out of range";
+    case MAL_OP_TO_NUMBER:
+        return in_range(a, length) && (b == 0 || b == 1) ? nullptr : "invalid numeric conversion";
     case MAL_OP_NEG:
     case MAL_OP_NOT:
-    case MAL_OP_TO_NUMBER:
     case MAL_OP_BIT_NOT:
     case MAL_OP_TYPE_OF:
     case MAL_OP_RETURN:
@@ -387,8 +395,12 @@ static const char *prepare_operation(
     case MAL_OP_MODULE_ASSIGN:
         return in_range(a, callee_count) && c == (family->op[index] == MAL_OP_MODULE_ASSIGN ? 3 : 2)
                    ? nullptr : "a module binding is out of range";
-    case MAL_OP_RUNTIME:
-        return a >= 0 && a < MAL_POC_RUNTIME_FUNCTION_COUNT ? nullptr : "a runtime operation is unknown";
+    case MAL_OP_RUNTIME: {
+        if (a < 0 || a >= MAL_POC_RUNTIME_FUNCTION_COUNT) return "a runtime operation is unknown";
+        int8_t expected = runtime_arities[a];
+        return (expected < 0 ? c >= -expected : c == expected)
+                   ? nullptr : "a runtime operation has the wrong number of operands";
+    }
     case MAL_OP_JUMP:
         return in_range(a, family->blocks) && phi_count(family, a) == (uint32_t) c
                    ? nullptr
@@ -892,7 +904,7 @@ static __attribute__((noinline)) MalValue execute(
                 runtime = false;
                 break;
             case MAL_OP_TO_NUMBER:
-                result = mal_poc_to_number(vm, values[a]);
+                result = b == 1 ? mal_poc_number(vm, values[a]) : mal_poc_to_number(vm, values[a]);
                 break;
             case MAL_OP_PROCESS_ARGV:
                 result = mal_poc_process_argv(vm, a);

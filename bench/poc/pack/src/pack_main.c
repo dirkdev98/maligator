@@ -1,3 +1,4 @@
+#include "builtin_bigint.h"
 #include "mal_poc.h"
 #include "pack_installers.h"
 
@@ -388,6 +389,8 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
         };
     }
     image_with_definitions = mal_runtime_image;
+    if (mal_runtime_image.global_count != 0) abort();
+    image_with_definitions.global_count = MAL_POC_HOST_SLOT_COUNT;
     image_with_definitions.functions = functions;
     image_with_definitions.function_count = count + 1;
     image_with_definitions.string_constants = strings;
@@ -762,6 +765,14 @@ MalValue mal_poc_process_argv(MalVm *vm, int32_t index) {
         return mal_value_new_undefined();
     }
     return mal_value_from_string(string);
+}
+
+MalValue mal_poc_number(MalVm *vm, MalValue value) {
+    MalValue numeric;
+    if (!mal_vm_to_numeric(vm, value, &numeric)) return MAL_VALUE_UNDEFINED;
+    return mal_value_is_bigint(numeric)
+        ? mal_value_from_f64(mal_bigint_operations()->to_number(mal_value_to_bigint(numeric)))
+        : numeric;
 }
 
 MalValue mal_poc_to_number(MalVm *vm, MalValue value) {
@@ -1163,12 +1174,40 @@ static MalIteratorRecord mal_poc_record_of(MalValue record) {
     return (MalIteratorRecord) {mal_env_slot_load(env, 0), mal_env_slot_load(env, 1)};
 }
 
-static MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable) {
+/* A string's UTF-8 bytes, which the caller frees, or null with a pending throw. */
+static byte *mal_poc_utf8(MalVm *vm, MalValue value, usize *length) {
+    byte *utf8 = mal_string_to_utf8(mal_value_to_string(value), length);
+    if (utf8 == nullptr) mal_vm_throw_allocation_error(vm);
+    return utf8;
+}
+
+static void mal_poc_named_type_error(MalVm *vm, MalValue name, const char *reason) {
+    if (!mal_value_is_string(name)) abort();
+    usize length;
+    byte *bytes = mal_poc_utf8(vm, name, &length);
+    if (bytes == nullptr) return;
+    char message[384];
+    snprintf(message, sizeof message, "%.*s %s",
+        (int) (length < 300 ? length : 300), (const char *) bytes, reason);
+    free(bytes);
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+}
+
+static void mal_poc_not_iterable(MalVm *vm, MalValue name) {
+    if (mal_value_is_undefined(name)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Spread syntax requires ...iterable[Symbol.iterator] to be a function");
+    } else {
+        mal_poc_named_type_error(vm, name, "is not iterable");
+    }
+}
+
+static MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name) {
     MalIteratorRecord record = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, (MalValue *) &record, 2);
     MalValue result = MAL_VALUE_UNDEFINED;
-    if (mal_vm_get_iterator(vm, iterable, &record)) {
+    if (mal_vm_get_iterator_with_error(vm, iterable, &record, mal_poc_not_iterable, name)) {
         MalEnv *env = mal_env_new(vm, nullptr, -1, 2);
         mal_env_slot_store(env, 0, record.iterator);
         mal_env_slot_store(env, 1, record.next_method);
@@ -1202,13 +1241,13 @@ static void mal_poc_iterator_close_quietly(MalVm *vm, MalValue record_value) {
 }
 
 /* Every value `iterable` yields, appended to `array`. */
-static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable) {
+static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, MalValue name) {
     // The array, then the record, then the value in flight stay rooted while the protocol runs code.
     MalValue roots[4] = {array, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, 4);
     MalIteratorRecord *record = (MalIteratorRecord *) &roots[1];
-    if (mal_vm_get_iterator(vm, iterable, record)) {
+    if (mal_vm_get_iterator_with_error(vm, iterable, record, mal_poc_not_iterable, name)) {
         for (;;) {
             bool done = false;
             if (!mal_vm_iterator_step_fast(vm, record, &roots[3], &done) || done) break;
@@ -1219,12 +1258,6 @@ static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable) {
     mal_gc_unroot(&span);
 }
 
-/* A string's UTF-8 bytes, which the caller frees, or null with a pending throw. */
-static byte *mal_poc_utf8(MalVm *vm, MalValue value, usize *length) {
-    byte *utf8 = mal_string_to_utf8(mal_value_to_string(value), length);
-    if (utf8 == nullptr) mal_vm_throw_allocation_error(vm);
-    return utf8;
-}
 
 /*
  * V8's TypeError for destructuring null or undefined, which names the first
@@ -1344,23 +1377,19 @@ static MalValue mal_poc_new_cell(MalVm *vm, MalValue value) {
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
     switch (function) {
     case MAL_POC_RUNTIME_CONSTRUCT:
-        if (count < 1) abort();
-        if (!mal_vm_is_constructor(vm, operands[0])) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a constructor");
-            return MAL_VALUE_UNDEFINED;
-        }
-        return mal_poc_completion_value(mal_vm_construct_value(vm, operands[0], operands + 1, count - 1));
     case MAL_POC_RUNTIME_CONSTRUCT_SPREAD:
-        if (count != 2) abort();
+        if (count < 2 || (function == MAL_POC_RUNTIME_CONSTRUCT_SPREAD && count != 3)) abort();
         if (!mal_vm_is_constructor(vm, operands[0])) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a constructor");
+            mal_poc_named_type_error(vm, operands[1], "is not a constructor");
             return MAL_VALUE_UNDEFINED;
         }
-        return mal_poc_completion_value(mal_vm_op_construct_spread(vm, operands[0], operands[1]));
+        if (function == MAL_POC_RUNTIME_CONSTRUCT_SPREAD)
+            return mal_poc_completion_value(mal_vm_op_construct_spread(vm, operands[0], operands[2]));
+        return mal_poc_completion_value(mal_vm_construct_value(vm, operands[0], operands + 2, count - 2));
     case MAL_POC_RUNTIME_CALL_SPREAD:
-        if (count != 3) abort();
+        if (count != 4) abort();
         if (!mal_value_is_callable(operands[0])) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
+            mal_poc_named_type_error(vm, operands[3], "is not a function");
             return MAL_VALUE_UNDEFINED;
         }
         if (mal_poc_reject_class_call(vm, operands[0])) return MAL_VALUE_UNDEFINED;
@@ -1371,12 +1400,12 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
             mal_poc_append(vm, operands[0], operands[index]);
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_ARRAY_SPREAD:
-        if (count != 2 || !mal_value_is_array_object(operands[0])) abort();
-        mal_poc_array_spread(vm, operands[0], operands[1]);
+        if (count != 3 || !mal_value_is_array_object(operands[0])) abort();
+        mal_poc_array_spread(vm, operands[0], operands[1], operands[2]);
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_GET_ITERATOR:
-        if (count != 1) abort();
-        return mal_poc_get_iterator(vm, operands[0]);
+        if (count != 2) abort();
+        return mal_poc_get_iterator(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_ITERATOR_STEP:
         if (count != 1) abort();
         return mal_poc_iterator_step(vm, operands[0]);
@@ -1533,6 +1562,58 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_COPY_CELL:
         if (count != 1) abort();
         return mal_poc_new_cell(vm, mal_env_slot_load(mal_poc_cell(operands[0]), 0));
+    case MAL_POC_RUNTIME_BIGINT_LITERAL: {
+        if (count != 1 || !mal_value_is_string(operands[0])) abort();
+        MalString *text = mal_value_to_string(operands[0]);
+        bool valid;
+        MalBigInt *value = mal_bigint_operations()->parse(&vm->heap, mal_string_code_units(text),
+            mal_string_length(text), &valid);
+        if (!valid) abort();
+        if (value == nullptr) mal_vm_throw_allocation_error(vm);
+        return mal_value_from_bigint(value);
+    }
+    case MAL_POC_RUNTIME_LITERAL_DEFINE: {
+        if (count != 4 || !mal_value_is_int32(operands[3])) abort();
+        i32 kind = mal_value_to_i32(operands[3]);
+        if (kind < 0 || kind > 3) abort();
+        if (kind != 0)
+            mal_vm_op_set_function_name(vm, operands[2], operands[1], kind == 3 ? 0 : (u8) kind);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            if (kind == 1 || kind == 2)
+                mal_vm_op_define_accessor(vm, operands[0], operands[1], operands[2], true, kind == 2);
+            else
+                mal_vm_op_define_property(vm, operands[0], operands[1], operands[2], true, true, true);
+        }
+        return MAL_VALUE_UNDEFINED;
+    }
+    case MAL_POC_RUNTIME_LITERAL_PROTO:
+        if (count != 2) abort();
+        mal_vm_op_set_prototype(vm, operands[0], operands[1], true);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_ASSIGN_PRIVATE_METHOD: {
+        if (count != 3 || !mal_value_is_string(operands[2])) abort();
+        (void) mal_vm_op_load_private(vm, operands[0], operands[1]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+        usize length;
+        byte *name = mal_poc_utf8(vm, operands[2], &length);
+        if (name == nullptr) return MAL_VALUE_UNDEFINED;
+        char message[384];
+        snprintf(message, sizeof message, "Private method '%.*s' is not writable",
+            (int) (length < 300 ? length : 300), (const char *) name);
+        free(name);
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+        return MAL_VALUE_UNDEFINED;
+    }
+    case MAL_POC_RUNTIME_HOST_READ: {
+        if (count != 1 || !mal_value_is_int32(operands[0])) abort();
+        i32 slot = mal_value_to_i32(operands[0]);
+        if (slot < 0 || slot >= MAL_POC_HOST_SLOT_COUNT) abort();
+        MalValue value = vm->globals[slot];
+        if (mal_value_is_undefined(value))
+            mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
+                "The runtime pack did not install a required host import");
+        return value;
+    }
     default:
         abort();
     }
