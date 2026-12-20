@@ -1,0 +1,1256 @@
+import {
+	BinaryCode,
+	boxNumber,
+	CAPTURE_SLOTS_OFFSET,
+	COMPLETION_THROW,
+	HELPERS,
+	INT32_CLASS,
+	int32Of,
+	LITERAL_ENTRY_SIZE,
+	LITERAL_HEADER_SIZE,
+	LiteralKind,
+	NAME_SIZE,
+	SEMANTIC_EPOCH_INITIAL,
+	SITE_SIZE,
+	SITE_SYMBOL,
+	STATIC_CLASS_HIGH,
+	Value,
+	VM_COMPLETION_KIND_OFFSET,
+	VM_ENTRY_STACK_LIMIT_OFFSET,
+	VM_PRIMORDIAL_EPOCH_OFFSET,
+	VM_STACK_LIMIT_OFFSET,
+} from "../abi.ts";
+import { CodegenLimit } from "../codegen.ts";
+import {
+	definesValue,
+	indexFamily,
+	isComparison,
+	MATH_INTRINSICS,
+	mayThrow,
+	Op,
+} from "../ir.ts";
+import type { FamilyIr } from "../ir.ts";
+import { inferTypes, Type } from "../types.ts";
+import {
+	Assembler,
+	Cc,
+	invert,
+	memory,
+	R8,
+	R9,
+	R11,
+	RAX,
+	RBP,
+	RBX,
+	RCX,
+	RDI,
+	RDX,
+	RSI,
+	RSP,
+	Rounding,
+} from "./assembler.ts";
+import type { Condition, Gpr, Memory, SseOp, X64Relocation, Xmm } from "./assembler.ts";
+import { elfSymbol } from "./elf.ts";
+
+/**
+ * Lowers one family to x86-64 for the runtime's `MalCompiledFunction` under the
+ * System V ABI: rdi vm, rsi this, rdx args, ecx arg_count, r8 new_target, r9 env,
+ * and the callee and entry state on the stack above the return address; the result
+ * returns in rax. A throw is reported through the runtime's pending exception, which
+ * the code tests after every helper that can throw, exactly where the arm64 backend
+ * does, and a pending exception leaves through the block's `Check` edge or returns
+ * undefined.
+ *
+ * This is the spill-everything reference backend: every value lives NaN-boxed in its
+ * own frame slot, so no register is live across a call, every heap reference sits in
+ * the frame where the conservative collector scans it, and the only callee-saved
+ * register in use is rbx, which holds the VM. Arithmetic and comparisons try int32
+ * operands inline, then Numbers in SSE2 registers, then the runtime's generic
+ * helper; property access and calls always use their helpers. With no speculation
+ * there is one version of the body and no exit.
+ */
+
+export interface X64CodegenInputs {
+	/** The ELF symbol each `callees` entry links to. */
+	readonly callee: (index: number) => string;
+	/** The ELF symbol of each `closures` entry's definition row. */
+	readonly definition: (index: number) => string;
+	/** In an owner: the binding held by each capture vector slot. */
+	readonly layout: ReadonlyArray<string>;
+	/** In a closure: the vector slot of each owner binding it reads. */
+	readonly slots: ReadonlyMap<string, number>;
+}
+
+/** CPU features the code may use beyond the x86-64 baseline. */
+export interface X64Features {
+	/** SSE4.1 `roundsd`; without it `Math.floor`, `ceil`, `trunc` and `round` call the builtin. */
+	readonly sse41: boolean;
+}
+
+export interface X64Function {
+	readonly code: Uint8Array;
+	readonly relocations: ReadonlyArray<X64Relocation>;
+	readonly frameSize: number;
+	/** Frame offset of the saved rbx, which the verifier checks every return restores. */
+	readonly savedRbx: number;
+	/** The family's site section, in the layout `layoutSites` describes. */
+	readonly sites: Uint8Array;
+}
+
+/** A displacement reaches 2 GiB; a larger frame is rejected. */
+const MAX_FRAME = 2 ** 31 - 2 ** 20;
+/** As in the arm64 backend: the runtime's stack margin covers a frame this large. */
+const UNCHECKED_FRAME = 64 * 1024;
+/** Probes stay within the smallest guard page of every supported target. */
+const PROBE_STEP = 4096;
+/** Arguments 7 and 8 of `MalCompiledFunction` go on the stack under System V. */
+const STACK_ARGUMENTS = 16;
+
+const VM = RBX;
+/** General scratch for tag tests and constants; no operand is ever loaded into it. */
+const TAG = R11;
+const XMM0 = 0;
+const XMM1 = 1;
+const XMM2 = 2;
+const XMM3 = 3;
+const XMM4 = 4;
+const BOX_XMM = 15;
+
+const BINARY_CODES: Readonly<Record<number, number>> = {
+	[Op.Add]: BinaryCode.add,
+	[Op.Sub]: BinaryCode.sub,
+	[Op.Mul]: BinaryCode.mul,
+	[Op.Div]: BinaryCode.div,
+	[Op.Mod]: BinaryCode.mod,
+	[Op.Lt]: BinaryCode.lt,
+	[Op.Le]: BinaryCode.le,
+	[Op.Gt]: BinaryCode.gt,
+	[Op.Ge]: BinaryCode.ge,
+	[Op.Eq]: BinaryCode.eq,
+	[Op.Ne]: BinaryCode.ne,
+	[Op.StrictEq]: BinaryCode.strictEq,
+	[Op.StrictNe]: BinaryCode.strictNe,
+};
+
+const INT_CONDITIONS: Readonly<Record<number, Condition>> = {
+	[Op.Lt]: Cc.l,
+	[Op.Le]: Cc.le,
+	[Op.Gt]: Cc.g,
+	[Op.Ge]: Cc.ge,
+	[Op.Eq]: Cc.e,
+	[Op.Ne]: Cc.ne,
+	[Op.StrictEq]: Cc.e,
+	[Op.StrictNe]: Cc.ne,
+};
+
+const SSE_ARITHMETIC: Readonly<Record<number, SseOp>> = {
+	[Op.Add]: "addsd",
+	[Op.Sub]: "subsd",
+	[Op.Mul]: "mulsd",
+	[Op.Div]: "divsd",
+};
+
+const helper = (role: keyof typeof HELPERS) => elfSymbol(HELPERS[role]);
+const SITES = elfSymbol(SITE_SYMBOL);
+
+function isConstant(op: number): boolean {
+	return op === Op.Number || op === Op.Boolean || op === Op.Undefined;
+}
+
+/** ToBoolean is inline for Numbers, booleans, undefined and null. */
+function truthinessCalls(type: number): boolean {
+	return (type & ~(Type.boolean | Type.undefined | Type.null | Type.number)) !== 0;
+}
+
+export function generateX64(
+	ir: FamilyIr,
+	inputs: X64CodegenInputs,
+	features: X64Features,
+): X64Function {
+	const index = indexFamily(ir);
+	const { userStart } = index;
+	const types = inferTypes(ir, index, false);
+	const fused = new Uint8Array(ir.length);
+	const located = new Uint8Array(ir.length);
+	for (let value = 0; value < ir.length; value++) {
+		const op = ir.op[value]!;
+		const reads = userStart[value + 1]! - userStart[value]!;
+		if (
+			isComparison(op) &&
+			reads === 1 &&
+			ir.op[value + 1] === Op.Branch &&
+			ir.a[value + 1] === value
+		)
+			fused[value] = 1;
+		located[value] =
+			definesValue(op) &&
+			reads > 0 &&
+			!isConstant(op) &&
+			fused[value] === 0 &&
+			op !== Op.Destructure
+				? 1
+				: 0;
+	}
+
+	// Frame, from RSP up: the stack arguments of a direct call, the argument vector
+	// helpers and calls read, the saved entry registers, two words a `MathCall`
+	// fallback keeps its receiver and method in, destructuring outputs, a staging
+	// area for phi moves, the saved rbx, then one slot per operation.
+	let vectorBytes = 0;
+	let regionBytes = 0;
+	let stagingBytes = 0;
+	let directCall = false;
+	const regions = new Map<number, number>();
+	for (let value = 0; value < ir.length; value++) {
+		const op = ir.op[value]!;
+		const c = ir.c[value]!;
+		if (
+			op === Op.Call ||
+			op === Op.CallValue ||
+			op === Op.ConsoleLog ||
+			op === Op.Array ||
+			op === Op.Object ||
+			op === Op.MathCall
+		)
+			vectorBytes = Math.max(vectorBytes, c * 8);
+		else if (op === Op.CallMethod) vectorBytes = Math.max(vectorBytes, (c - 1) * 8);
+		else if (op === Op.Destructure) {
+			regions.set(value, regionBytes);
+			regionBytes += c * 8;
+		} else if (op === Op.Jump) stagingBytes = Math.max(stagingBytes, c * 8);
+		if (op === Op.Call) directCall = true;
+	}
+	const vectorBase = directCall ? STACK_ARGUMENTS : 0;
+	const argsSlot = vectorBase + vectorBytes;
+	const argcSlot = argsSlot + 8;
+	const envSlot = argsSlot + 16;
+	const thisSlot = argsSlot + 24;
+	const receiverSlot = argsSlot + 32;
+	const methodSlot = argsSlot + 40;
+	const regionBase = argsSlot + 48;
+	const stagingBase = regionBase + regionBytes;
+	const saveBase = stagingBase + stagingBytes;
+	const slotBase = saveBase + 8;
+	const frameSize = Math.ceil((slotBase + 8 * ir.length) / 16) * 16;
+	if (frameSize > MAX_FRAME)
+		throw new CodegenLimit(
+			`unsupported function size: ${ir.length} operations need a ${frameSize}-byte frame (limit ${MAX_FRAME})`,
+			ir.position[0] ?? 0,
+		);
+
+	const sites = layoutSites(ir);
+	const siteOf = (value: number): number => {
+		const offset = sites.offsets.get(value);
+		if (offset === undefined) throw new Error(`${ir.name}: no site for v${value}`);
+		return offset;
+	};
+	const asm = new Assembler();
+	const at = (offset: number): Memory => memory(RSP, offset);
+	const slot = (value: number): Memory => at(slotBase + 8 * value);
+	const exceptionExit = asm.label();
+	let blockLabels: Array<number> = [];
+	let deferred: Array<() => void> = [];
+	let handler = exceptionExit;
+	let site = 0;
+
+	const later = (code: () => void) => {
+		const saved = { handler, site };
+		deferred.push(() => {
+			handler = saved.handler;
+			site = saved.site;
+			code();
+		});
+	};
+	const constantNumber = (value: number): number => {
+		switch (ir.op[value]) {
+			case Op.Number:
+				return ir.constants[ir.a[value]!]!;
+			case Op.Boolean:
+				return ir.a[value] === 1 ? 1 : 0;
+			default:
+				return Number.NaN;
+		}
+	};
+	const constantBoxed = (value: number): bigint => {
+		switch (ir.op[value]) {
+			case Op.Number:
+				return boxNumber(constantNumber(value));
+			case Op.Boolean:
+				return ir.a[value] === 1 ? Value.true : Value.false;
+			default:
+				return Value.undefined;
+		}
+	};
+	const isInt32Constant = (value: number) =>
+		ir.op[value] === Op.Number && int32Of(constantNumber(value)) !== undefined;
+	const mayBeNumber = (value: number) =>
+		isConstant(ir.op[value]!)
+			? ir.op[value] === Op.Number
+			: (types[value]! & Type.number) !== 0;
+	const isNumber = (value: number) =>
+		isConstant(ir.op[value]!) ? ir.op[value] === Op.Number : types[value] === Type.number;
+	const mayBeInt32 = (value: number) =>
+		isConstant(ir.op[value]!) ? isInt32Constant(value) : mayBeNumber(value);
+
+	const loadBoxed = (reg: Gpr, value: number) => {
+		if (isConstant(ir.op[value]!)) asm.movImm(reg, constantBoxed(value));
+		else asm.load(64, reg, slot(value));
+	};
+	const storeResult = (value: number, reg: Gpr) => {
+		if (located[value] === 1) asm.mov(64, slot(value), reg);
+	};
+	const callHelper = (role: keyof typeof HELPERS) => {
+		asm.mov(64, RDI, VM);
+		asm.call(helper(role));
+	};
+	/** Leaves for the handler when an exception is pending. */
+	const checkException = () => {
+		// Lowering ends a protected block only after operations that may throw, so an
+		// exception it does not expect would skip the handler.
+		if (!mayThrow(ir.op[site]!))
+			throw new Error(`${ir.name}: v${site} tests for an exception it cannot throw`);
+		asm.aluImm("cmp", 8, memory(VM, VM_COMPLETION_KIND_OFFSET), COMPLETION_THROW);
+		asm.jcc(Cc.e, handler);
+	};
+	const helperResult = (value: number) => {
+		storeResult(value, RAX);
+		checkException();
+	};
+
+	/** Branches to `notInt32` unless `reg` holds an int32. */
+	const requireInt32 = (reg: Gpr, notInt32: number) => {
+		asm.mov(64, TAG, reg);
+		asm.shift("sar", 64, TAG, 48);
+		asm.aluImm("cmp", 32, TAG, INT32_CLASS);
+		asm.jcc(Cc.ne, notInt32);
+	};
+	/** Branches to `notNumber` unless `reg` holds a Number. */
+	const requireNumber = (reg: Gpr, notNumber: number) => {
+		asm.movImm(TAG, BigInt(STATIC_CLASS_HIGH) << 48n);
+		asm.alu("cmp", 64, reg, TAG);
+		asm.jcc(Cc.ae, notNumber);
+	};
+	/** xmm = the Number boxed in `reg`, an int32 or a double. */
+	const unbox = (xmm: Xmm, reg: Gpr) => {
+		const double = asm.label();
+		const done = asm.label();
+		asm.mov(64, TAG, reg);
+		asm.shift("sar", 64, TAG, 48);
+		asm.aluImm("cmp", 32, TAG, INT32_CLASS);
+		asm.jcc(Cc.ne, double);
+		asm.cvtsi2sd(xmm, 32, reg);
+		asm.jmp(done);
+		asm.bind(double);
+		asm.movqToXmm(xmm, reg);
+		asm.bind(done);
+	};
+	/** xmm = the boxed `value` in `reg` when it is a Number; otherwise branches. */
+	const readNumber = (xmm: Xmm, reg: Gpr, value: number, notNumber: number) => {
+		if (!isNumber(value)) requireNumber(reg, notNumber);
+		unbox(xmm, reg);
+	};
+	/** reg = its low word, an int32, boxed. */
+	const boxInt32 = (reg: Gpr) => {
+		asm.mov(32, reg, reg);
+		asm.movImm(TAG, Value.int32Tag);
+		asm.alu("or", 64, reg, TAG);
+	};
+	/**
+	 * reg = the double in xmm boxed the runtime's canonical way: an int32 when
+	 * integral, in range and not -0, and NaN as the one quiet NaN.
+	 */
+	const box = (reg: Gpr, xmm: Xmm) => {
+		const notInt = asm.label();
+		const isInt = asm.label();
+		const done = asm.label();
+		asm.cvttsd2si(32, TAG, xmm);
+		asm.cvtsi2sd(BOX_XMM, 32, TAG);
+		asm.sse("ucomisd", xmm, BOX_XMM);
+		asm.jcc(Cc.ne, notInt);
+		asm.jcc(Cc.p, notInt);
+		asm.test(32, TAG, TAG);
+		asm.jcc(Cc.ne, isInt);
+		// Zero: -0 keeps its double bits.
+		asm.movqFromXmm(reg, xmm);
+		asm.test(64, reg, reg);
+		asm.jcc(Cc.s, done);
+		asm.bind(isInt);
+		asm.mov(32, reg, TAG);
+		asm.movImm(TAG, Value.int32Tag);
+		asm.alu("or", 64, reg, TAG);
+		asm.jmp(done);
+		asm.bind(notInt);
+		asm.movqFromXmm(reg, xmm);
+		asm.sse("ucomisd", xmm, xmm);
+		asm.jcc(Cc.np, done);
+		asm.movImm(reg, Value.nan);
+		asm.bind(done);
+	};
+	/** xmm = -xmm, by its sign bit. */
+	const negateDouble = (xmm: Xmm) => {
+		asm.movqFromXmm(TAG, xmm);
+		asm.bit("btc", TAG, 63);
+		asm.movqToXmm(xmm, TAG);
+	};
+	const storeArguments = (start: number, count: number) => {
+		for (let entry = 0; entry < count; entry++) {
+			loadBoxed(RAX, ir.operands[start + entry]!);
+			asm.mov(64, at(vectorBase + 8 * entry), RAX);
+		}
+	};
+	const jumpUnless = (label: number, next: number | undefined) => {
+		if (label !== next) asm.jmp(label);
+	};
+
+	/**
+	 * Branches on ToBoolean of a value. Numbers, booleans, undefined and null answer
+	 * inline; anything else asks the pack, which never throws or runs code for it.
+	 */
+	const truthiness = (value: number, truthy: number, falsy: number) => {
+		if (isConstant(ir.op[value]!)) {
+			const number = constantNumber(value);
+			asm.jmp(number !== 0 && !Number.isNaN(number) ? truthy : falsy);
+			return;
+		}
+		const type = types[value]!;
+		loadBoxed(RAX, value);
+		const equals = (constant: bigint, target: number) => {
+			asm.movImm(TAG, constant);
+			asm.alu("cmp", 64, RAX, TAG);
+			asm.jcc(Cc.e, target);
+		};
+		if ((type & Type.boolean) !== 0) {
+			equals(Value.true, truthy);
+			equals(Value.false, falsy);
+		}
+		if ((type & Type.undefined) !== 0) equals(Value.undefined, falsy);
+		if ((type & Type.null) !== 0) equals(Value.null, falsy);
+		if ((type & Type.number) !== 0) {
+			const notInt32 = asm.label();
+			requireInt32(RAX, notInt32);
+			asm.test(32, RAX, RAX);
+			asm.jcc(Cc.e, falsy);
+			asm.jmp(truthy);
+			asm.bind(notInt32);
+			// A double is falsy as ±0 or NaN.
+			const notNumber = asm.label();
+			if (type !== Type.number) requireNumber(RAX, notNumber);
+			asm.movqToXmm(XMM0, RAX);
+			asm.sse("xorpd", XMM1, XMM1);
+			asm.sse("ucomisd", XMM0, XMM1);
+			asm.jcc(Cc.p, falsy);
+			asm.jcc(Cc.e, falsy);
+			asm.jmp(truthy);
+			asm.bind(notNumber);
+		}
+		if (!truthinessCalls(type)) {
+			asm.jmp(truthy);
+			return;
+		}
+		asm.mov(64, RSI, RAX);
+		callHelper("toBoolean");
+		// A C `bool` result is defined in AL only.
+		asm.test(8, RAX, RAX);
+		asm.jcc(Cc.ne, truthy);
+		asm.jmp(falsy);
+	};
+
+	/** The flags of `ucomisd` for one comparison of xmm0 with xmm1, then its branches. */
+	const doubleBranch = (op: number, truthy: number, falsy: number, next?: number) => {
+		switch (op) {
+			case Op.Lt:
+			case Op.Le:
+				// Swapped, so an unordered result (CF set) reads as false.
+				asm.sse("ucomisd", XMM1, XMM0);
+				asm.jcc(op === Op.Lt ? Cc.a : Cc.ae, truthy);
+				break;
+			case Op.Gt:
+			case Op.Ge:
+				asm.sse("ucomisd", XMM0, XMM1);
+				asm.jcc(op === Op.Gt ? Cc.a : Cc.ae, truthy);
+				break;
+			case Op.Eq:
+			case Op.StrictEq:
+				asm.sse("ucomisd", XMM0, XMM1);
+				asm.jcc(Cc.p, falsy);
+				asm.jcc(Cc.e, truthy);
+				break;
+			default:
+				asm.sse("ucomisd", XMM0, XMM1);
+				asm.jcc(Cc.p, truthy);
+				asm.jcc(Cc.ne, truthy);
+		}
+		jumpUnless(falsy, next);
+	};
+
+	/**
+	 * A comparison as a branch. Boxed operands try int32, then Numbers (except for
+	 * loose equality, which the helper decides), then the helper. Only code emitted
+	 * last may fall through to `next`, so the other paths go out of line.
+	 */
+	const compareBranch = (value: number, truthy: number, falsy: number, next?: number) => {
+		const op = ir.op[value]!;
+		const a = ir.a[value]!;
+		const b = ir.b[value]!;
+		const numbers = mayBeNumber(a) && mayBeNumber(b);
+		const general = (tail: number | undefined) => {
+			const slow = asm.label();
+			if (numbers && op !== Op.Eq && op !== Op.Ne) {
+				loadBoxed(RAX, a);
+				loadBoxed(RCX, b);
+				readNumber(XMM0, RAX, a, slow);
+				readNumber(XMM1, RCX, b, slow);
+				doubleBranch(op, truthy, falsy);
+			} else asm.jmp(slow);
+			asm.bind(slow);
+			asm.movImm(RSI, BigInt(BINARY_CODES[op]!));
+			loadBoxed(RDX, a);
+			loadBoxed(RCX, b);
+			callHelper("binary");
+			if (mayThrow(op)) checkException();
+			asm.movImm(TAG, Value.true);
+			asm.alu("cmp", 64, RAX, TAG);
+			asm.jcc(Cc.e, truthy);
+			jumpUnless(falsy, tail);
+		};
+		if (!(numbers && mayBeInt32(a) && mayBeInt32(b))) {
+			general(next);
+			return;
+		}
+		const notInt32 = asm.label();
+		loadBoxed(RAX, a);
+		loadBoxed(RCX, b);
+		if (!isInt32Constant(a)) requireInt32(RAX, notInt32);
+		if (!isInt32Constant(b)) requireInt32(RCX, notInt32);
+		asm.alu("cmp", 32, RAX, RCX);
+		const cond = INT_CONDITIONS[op]!;
+		if (truthy === next) asm.jcc(invert(cond), falsy);
+		else {
+			asm.jcc(cond, truthy);
+			jumpUnless(falsy, next);
+		}
+		later(() => {
+			asm.bind(notInt32);
+			general(undefined);
+		});
+	};
+
+	const booleanFrom = (
+		value: number,
+		branch: (truthy: number, falsy: number) => void,
+	) => {
+		const truthy = asm.label();
+		const falsy = asm.label();
+		const done = asm.label();
+		branch(truthy, falsy);
+		asm.bind(truthy);
+		asm.movImm(RAX, Value.true);
+		asm.jmp(done);
+		asm.bind(falsy);
+		asm.movImm(RAX, Value.false);
+		asm.bind(done);
+		storeResult(value, RAX);
+	};
+
+	/** The out-of-line path every binary operator shares, with the complete language semantics. */
+	const binarySlowPath = (value: number, slow: number, done: number) => {
+		later(() => {
+			asm.bind(slow);
+			asm.movImm(RSI, BigInt(BINARY_CODES[ir.op[value]!]!));
+			loadBoxed(RDX, ir.a[value]!);
+			loadBoxed(RCX, ir.b[value]!);
+			callHelper("binary");
+			helperResult(value);
+			asm.jmp(done);
+		});
+	};
+
+	/** `+`, `-`, `*`, `/` and `%`: int32 with overflow and -0 checks, then doubles, then the helper. */
+	const emitArithmetic = (value: number) => {
+		const op = ir.op[value]!;
+		const a = ir.a[value]!;
+		const b = ir.b[value]!;
+		const slow = asm.label();
+		const done = asm.label();
+		const doublePath = () => {
+			if (op === Op.Mod) {
+				asm.jmp(slow);
+				return;
+			}
+			loadBoxed(RAX, a);
+			loadBoxed(RCX, b);
+			readNumber(XMM0, RAX, a, slow);
+			readNumber(XMM1, RCX, b, slow);
+			asm.sse(SSE_ARITHMETIC[op]!, XMM0, XMM1);
+			box(RAX, XMM0);
+			storeResult(value, RAX);
+		};
+		if (mayBeNumber(a) && mayBeNumber(b)) {
+			if (op !== Op.Div && mayBeInt32(a) && mayBeInt32(b)) {
+				const notInt32 = asm.label();
+				loadBoxed(RAX, a);
+				loadBoxed(RCX, b);
+				if (!isInt32Constant(a)) requireInt32(RAX, notInt32);
+				if (!isInt32Constant(b)) requireInt32(RCX, notInt32);
+				switch (op) {
+					case Op.Add:
+					case Op.Sub:
+						asm.mov(32, RDX, RAX);
+						asm.alu(op === Op.Add ? "add" : "sub", 32, RDX, RCX);
+						asm.jcc(Cc.o, notInt32);
+						break;
+					case Op.Mul: {
+						asm.mov(32, RDX, RAX);
+						asm.imul(32, RDX, RCX);
+						asm.jcc(Cc.o, notInt32);
+						// A zero product with a negative factor is -0, which only a double holds.
+						const nonzero = asm.label();
+						asm.test(32, RDX, RDX);
+						asm.jcc(Cc.ne, nonzero);
+						asm.mov(32, RSI, RAX);
+						asm.alu("or", 32, RSI, RCX);
+						asm.jcc(Cc.s, notInt32);
+						asm.bind(nonzero);
+						break;
+					}
+					default:
+						// A non-negative dividend keeps the result's sign and never meets
+						// INT32_MIN / -1.
+						asm.test(32, RAX, RAX);
+						asm.jcc(Cc.s, notInt32);
+						asm.test(32, RCX, RCX);
+						asm.jcc(Cc.e, notInt32);
+						asm.cdq();
+						asm.unary("idiv", 32, RCX);
+				}
+				boxInt32(RDX);
+				storeResult(value, RDX);
+				asm.bind(done);
+				later(() => {
+					asm.bind(notInt32);
+					doublePath();
+					asm.jmp(done);
+				});
+				binarySlowPath(value, slow, done);
+				return;
+			}
+			doublePath();
+		} else asm.jmp(slow);
+		asm.bind(done);
+		binarySlowPath(value, slow, done);
+	};
+
+	const emitNegate = (value: number) => {
+		const a = ir.a[value]!;
+		const slow = asm.label();
+		const done = asm.label();
+		if (mayBeNumber(a)) {
+			loadBoxed(RAX, a);
+			if (mayBeInt32(a)) {
+				// -0 and -INT32_MIN are doubles.
+				const notInt32 = asm.label();
+				requireInt32(RAX, notInt32);
+				asm.test(32, RAX, RAX);
+				asm.jcc(Cc.e, notInt32);
+				asm.mov(32, RDX, RAX);
+				asm.unary("neg", 32, RDX);
+				asm.jcc(Cc.o, notInt32);
+				boxInt32(RDX);
+				storeResult(value, RDX);
+				asm.jmp(done);
+				asm.bind(notInt32);
+			}
+			readNumber(XMM0, RAX, a, slow);
+			negateDouble(XMM0);
+			box(RAX, XMM0);
+			storeResult(value, RAX);
+		} else asm.jmp(slow);
+		asm.bind(done);
+		later(() => {
+			asm.bind(slow);
+			loadBoxed(RSI, a);
+			callHelper("negate");
+			helperResult(value);
+			asm.jmp(done);
+		});
+	};
+
+	const emitToNumber = (value: number) => {
+		const a = ir.a[value]!;
+		if (isNumber(a)) {
+			if (located[value] === 0) return;
+			loadBoxed(RAX, a);
+			storeResult(value, RAX);
+			return;
+		}
+		loadBoxed(RAX, a);
+		const slow = asm.label();
+		const done = asm.label();
+		requireNumber(RAX, slow);
+		storeResult(value, RAX);
+		asm.bind(done);
+		later(() => {
+			asm.bind(slow);
+			loadBoxed(RSI, a);
+			callHelper("toNumber");
+			helperResult(value);
+			asm.jmp(done);
+		});
+	};
+
+	/**
+	 * `Math.<name>(...)`: while the primordial-binding epoch is the initial one, the
+	 * builtin is computed here on Number arguments. Otherwise, or for another
+	 * argument, the fallback reads `Math` and the member and calls it. Rounding needs
+	 * SSE4.1, so without it those calls always take the fallback.
+	 */
+	const emitMathCall = (value: number) => {
+		const intrinsic = MATH_INTRINSICS[ir.a[value]!]!;
+		const start = ir.b[value]!;
+		const count = ir.c[value]!;
+		const fallback = asm.label();
+		const done = asm.label();
+		const rounding =
+			intrinsic.name === "floor" ||
+			intrinsic.name === "ceil" ||
+			intrinsic.name === "trunc" ||
+			intrinsic.name === "round";
+		if (rounding && !features.sse41) asm.jmp(fallback);
+		else {
+			asm.load(64, TAG, memory(VM, VM_PRIMORDIAL_EPOCH_OFFSET));
+			asm.aluImm("cmp", 64, TAG, SEMANTIC_EPOCH_INITIAL);
+			asm.jcc(Cc.ne, fallback);
+			const argument = (entry: number, xmm: Xmm) => {
+				const operand = ir.operands[start + entry]!;
+				loadBoxed(RAX, operand);
+				readNumber(xmm, RAX, operand, fallback);
+			};
+			const constantDouble = (xmm: Xmm, number: number) => {
+				asm.movImm(RAX, doubleBits(number));
+				asm.movqToXmm(xmm, RAX);
+			};
+			if (intrinsic.arity < 0) {
+				const max = intrinsic.name === "max";
+				if (count === 0) constantDouble(XMM0, max ? -Infinity : Infinity);
+				else {
+					argument(0, XMM0);
+					for (let entry = 1; entry < count; entry++) {
+						argument(entry, XMM1);
+						// MAXSD and MINSD return the second operand for NaN and for equal
+						// zeros, so both cases are decided first.
+						const nan = asm.label();
+						const ordinary = asm.label();
+						const next = asm.label();
+						asm.sse("ucomisd", XMM0, XMM1);
+						asm.jcc(Cc.p, nan);
+						asm.jcc(Cc.ne, ordinary);
+						// Equal: +0 wins a max and -0 a min, by their sign bits.
+						asm.sse(max ? "andpd" : "orpd", XMM0, XMM1);
+						asm.jmp(next);
+						asm.bind(ordinary);
+						asm.sse(max ? "maxsd" : "minsd", XMM0, XMM1);
+						asm.jmp(next);
+						asm.bind(nan);
+						asm.sse("addsd", XMM0, XMM1);
+						asm.bind(next);
+					}
+				}
+			} else {
+				argument(0, XMM0);
+				switch (intrinsic.name) {
+					case "sqrt":
+						asm.sse("sqrtsd", XMM0, XMM0);
+						break;
+					case "abs":
+						asm.movqFromXmm(TAG, XMM0);
+						asm.bit("btr", TAG, 63);
+						asm.movqToXmm(XMM0, TAG);
+						break;
+					case "floor":
+					case "ceil":
+					case "trunc":
+						asm.roundsd(XMM0, XMM0, Rounding[intrinsic.name]);
+						break;
+					default: {
+						// round: floor(x), plus one when x - floor(x) >= 0.5, then a zero
+						// result takes x's sign.
+						const skip = asm.label();
+						const keep = asm.label();
+						asm.roundsd(XMM1, XMM0, Rounding.floor);
+						asm.sse("movapd", XMM2, XMM0);
+						asm.sse("subsd", XMM2, XMM1);
+						constantDouble(XMM3, 0.5);
+						asm.sse("ucomisd", XMM2, XMM3);
+						asm.jcc(Cc.b, skip);
+						constantDouble(XMM3, 1);
+						asm.sse("addsd", XMM1, XMM3);
+						asm.bind(skip);
+						asm.sse("xorpd", XMM4, XMM4);
+						asm.sse("ucomisd", XMM1, XMM4);
+						asm.jcc(Cc.ne, keep);
+						asm.jcc(Cc.p, keep);
+						asm.sse("ucomisd", XMM0, XMM4);
+						asm.jcc(Cc.ae, keep);
+						negateDouble(XMM1);
+						asm.bind(keep);
+						asm.sse("movapd", XMM0, XMM1);
+					}
+				}
+			}
+			box(RAX, XMM0);
+			storeResult(value, RAX);
+		}
+		asm.bind(done);
+		const offset = siteOf(value);
+		later(() => {
+			asm.bind(fallback);
+			storeArguments(start, count);
+			asm.leaSymbol(RSI, SITES, offset);
+			callHelper("global");
+			checkException();
+			asm.mov(64, at(receiverSlot), RAX);
+			asm.mov(64, RSI, RAX);
+			asm.leaSymbol(RDX, SITES, offset + SITE_SIZE);
+			callHelper("getNamed");
+			checkException();
+			asm.mov(64, at(methodSlot), RAX);
+			asm.mov(64, RSI, RAX);
+			asm.load(64, RDX, at(receiverSlot));
+			asm.lea(RCX, at(vectorBase));
+			asm.movImm(R8, BigInt(count));
+			callHelper("callMethod");
+			helperResult(value);
+			asm.jmp(done);
+		});
+	};
+
+	/** Moves a jump's arguments into its target's phis, as if all at once. */
+	const jumpMoves = (jump: number) => {
+		const target = ir.a[jump]!;
+		const moves: Array<{ value: number; phi: number }> = [];
+		for (let entry = 0; entry < ir.c[jump]!; entry++) {
+			const phi = ir.blockStart[target]! + entry;
+			const value = ir.operands[ir.b[jump]! + entry]!;
+			if (located[phi] === 1 && value !== phi) moves.push({ value, phi });
+		}
+		const sources = new Set(moves.map((move) => move.value));
+		if (!moves.some((move) => sources.has(move.phi))) {
+			for (const { value, phi } of moves) {
+				loadBoxed(RAX, value);
+				asm.mov(64, slot(phi), RAX);
+			}
+			return;
+		}
+		// A phi that another move still reads: stage every source first.
+		moves.forEach(({ value }, entry) => {
+			loadBoxed(RAX, value);
+			asm.mov(64, at(stagingBase + 8 * entry), RAX);
+		});
+		moves.forEach(({ phi }, entry) => {
+			asm.load(64, RAX, at(stagingBase + 8 * entry));
+			asm.mov(64, slot(phi), RAX);
+		});
+	};
+
+	const emitOperation = (value: number, next: number | undefined) => {
+		const op = ir.op[value]!;
+		const a = ir.a[value]!;
+		const b = ir.b[value]!;
+		const c = ir.c[value]!;
+		site = value;
+		switch (op) {
+			case Op.Phi:
+			case Op.Number:
+			case Op.Boolean:
+			case Op.Undefined:
+				return;
+			case Op.Param: {
+				if (located[value] === 0) return;
+				const missing = asm.label();
+				asm.movImm(RAX, Value.undefined);
+				asm.aluImm("cmp", 32, at(argcSlot), a);
+				asm.jcc(Cc.le, missing);
+				asm.load(64, RCX, at(argsSlot));
+				asm.load(64, RAX, memory(RCX, 8 * a));
+				asm.bind(missing);
+				storeResult(value, RAX);
+				return;
+			}
+			case Op.Add:
+			case Op.Sub:
+			case Op.Mul:
+			case Op.Div:
+			case Op.Mod:
+				emitArithmetic(value);
+				return;
+			case Op.Lt:
+			case Op.Le:
+			case Op.Gt:
+			case Op.Ge:
+			case Op.Eq:
+			case Op.Ne:
+			case Op.StrictEq:
+			case Op.StrictNe:
+				if (fused[value] === 0)
+					booleanFrom(value, (truthy, falsy) => compareBranch(value, truthy, falsy));
+				return;
+			case Op.Neg:
+				emitNegate(value);
+				return;
+			case Op.Not:
+				// The boolean is the negation, so its branches swap.
+				booleanFrom(value, (truthy, falsy) => truthiness(a, falsy, truthy));
+				return;
+			case Op.ToNumber:
+				emitToNumber(value);
+				return;
+			case Op.MathCall:
+				emitMathCall(value);
+				return;
+			case Op.ProcessArgv:
+				asm.movImm(RSI, BigInt(a));
+				callHelper("processArgv");
+				helperResult(value);
+				return;
+			case Op.ConsoleLog:
+				storeArguments(b, c);
+				asm.lea(RSI, at(vectorBase));
+				asm.movImm(RDX, BigInt(c));
+				callHelper("consoleLog");
+				checkException();
+				return;
+			case Op.Call:
+				storeArguments(b, c);
+				asm.mov(64, RDI, VM);
+				asm.movImm(RSI, Value.undefined);
+				asm.lea(RDX, at(vectorBase));
+				asm.movImm(RCX, BigInt(c));
+				asm.movImm(R8, Value.undefined);
+				asm.movImm(R9, 0n);
+				// The callee and entry state, the seventh and eighth arguments.
+				asm.movImm(RAX, Value.undefined);
+				asm.mov(64, at(0), RAX);
+				asm.storeImm(64, at(8), 0);
+				asm.call(inputs.callee(a));
+				helperResult(value);
+				return;
+			case Op.CallValue:
+				storeArguments(b, c);
+				loadBoxed(RSI, a);
+				asm.lea(RDX, at(vectorBase));
+				asm.movImm(RCX, BigInt(c));
+				callHelper("call");
+				helperResult(value);
+				return;
+			case Op.Captures:
+				if (located[value] === 0) return;
+				// Closures that capture nothing get no vector.
+				if (inputs.layout.length === 0) {
+					asm.storeImm(64, slot(value), 0);
+					return;
+				}
+				asm.movImm(RSI, BigInt(inputs.layout.length));
+				callHelper("captures");
+				helperResult(value);
+				return;
+			case Op.Closure:
+				loadBoxed(RDX, b);
+				asm.leaSymbol(RSI, inputs.definition(a), 0);
+				callHelper("closure");
+				helperResult(value);
+				return;
+			case Op.CaptureRead: {
+				const vector = inputs.slots.get(ir.bindings[a]!);
+				if (vector === undefined)
+					throw new Error(`${ir.name}: no capture slot for ${ir.bindings[a]}`);
+				if (located[value] === 0) return;
+				asm.load(64, RAX, at(envSlot));
+				asm.load(64, RAX, memory(RAX, CAPTURE_SLOTS_OFFSET + 8 * vector));
+				storeResult(value, RAX);
+				return;
+			}
+			case Op.CaptureStore: {
+				// A binding no live closure reads has no slot, and its stores vanish.
+				const vector = inputs.layout.indexOf(ir.bindings[a]!);
+				if (vector < 0) return;
+				loadBoxed(RCX, b);
+				loadBoxed(RSI, c);
+				asm.movImm(RDX, BigInt(vector));
+				callHelper("captureStore");
+				return;
+			}
+			case Op.ConstantRead:
+				throw new Error(
+					`${ir.name}: constant read v${value} reached code generation unresolved`,
+				);
+			case Op.Array:
+				storeArguments(b, c);
+				asm.lea(RSI, at(vectorBase));
+				asm.movImm(RDX, BigInt(c));
+				callHelper("array");
+				helperResult(value);
+				return;
+			case Op.Destructure:
+				loadBoxed(RSI, a);
+				asm.lea(RDX, at(regionBase + regions.get(value)!));
+				asm.movImm(RCX, BigInt(c));
+				callHelper("destructure");
+				checkException();
+				return;
+			case Op.Element:
+				if (located[value] === 0) return;
+				asm.load(64, RAX, at(regionBase + regions.get(a)! + 8 * b));
+				storeResult(value, RAX);
+				return;
+			case Op.This:
+				if (located[value] === 0) return;
+				asm.load(64, RAX, at(thisSlot));
+				storeResult(value, RAX);
+				return;
+			case Op.Global:
+				asm.leaSymbol(RSI, SITES, siteOf(value));
+				callHelper("global");
+				helperResult(value);
+				return;
+			case Op.GetNamed:
+				loadBoxed(RSI, a);
+				asm.leaSymbol(RDX, SITES, siteOf(value));
+				callHelper("getNamed");
+				helperResult(value);
+				return;
+			case Op.SetNamed:
+				loadBoxed(RSI, a);
+				asm.leaSymbol(RDX, SITES, siteOf(value));
+				loadBoxed(RCX, c);
+				callHelper("setNamed");
+				checkException();
+				return;
+			case Op.GetElement:
+				loadBoxed(RSI, a);
+				loadBoxed(RDX, b);
+				callHelper("getElement");
+				helperResult(value);
+				return;
+			case Op.SetElement:
+				loadBoxed(RSI, a);
+				loadBoxed(RDX, b);
+				loadBoxed(RCX, c);
+				callHelper("setElement");
+				checkException();
+				return;
+			case Op.PropertyKey:
+				loadBoxed(RSI, a);
+				loadBoxed(RDX, b);
+				callHelper("propertyKey");
+				helperResult(value);
+				return;
+			case Op.Object:
+				storeArguments(b, c);
+				asm.leaSymbol(RSI, SITES, siteOf(value));
+				asm.lea(RDX, at(vectorBase));
+				asm.movImm(RCX, BigInt(c));
+				callHelper("object");
+				helperResult(value);
+				return;
+			case Op.CallMethod:
+				storeArguments(b + 1, c - 1);
+				loadBoxed(RSI, a);
+				loadBoxed(RDX, ir.operands[b]!);
+				asm.lea(RCX, at(vectorBase));
+				asm.movImm(R8, BigInt(c - 1));
+				callHelper("callMethod");
+				helperResult(value);
+				return;
+			case Op.Return:
+				loadBoxed(RAX, a);
+				epilogue();
+				return;
+			case Op.Jump:
+				jumpMoves(value);
+				jumpUnless(blockLabels[a]!, next);
+				return;
+			case Op.Branch:
+				site = a;
+				if (fused[a] === 1) compareBranch(a, blockLabels[b]!, blockLabels[c]!, next);
+				else truthiness(a, blockLabels[b]!, blockLabels[c]!);
+				return;
+			case Op.Check:
+				jumpUnless(blockLabels[b]!, next);
+				return;
+			case Op.Throw:
+				loadBoxed(RSI, a);
+				callHelper("throw");
+				asm.jmp(exceptionExit);
+				return;
+			case Op.Exception:
+				callHelper("catch");
+				// A termination stays pending and leaves the function past every handler.
+				asm.aluImm("cmp", 8, memory(VM, VM_COMPLETION_KIND_OFFSET), COMPLETION_THROW);
+				asm.jcc(Cc.e, exceptionExit);
+				storeResult(value, RAX);
+				return;
+			default:
+				throw new Error(`${ir.name}: no code for operation ${op} at v${value}`);
+		}
+	};
+
+	function epilogue(): void {
+		asm.load(64, RBX, at(saveBase));
+		asm.leave();
+		asm.ret();
+	}
+
+	// Prologue: frame pointer, then RSP lowered in probed steps so no guard page is skipped.
+	asm.push(RBP);
+	asm.mov(64, RBP, RSP);
+	if (frameSize > UNCHECKED_FRAME) {
+		// Nothing is saved yet, so overflowing returns through the frame pointer alone.
+		// 0 as the limit leaves the check to the guard page.
+		const fits = asm.label();
+		asm.load(64, RAX, memory(RDI, VM_STACK_LIMIT_OFFSET));
+		asm.aluImm("add", 64, RAX, frameSize);
+		asm.alu("cmp", 64, RSP, RAX);
+		asm.jcc(Cc.ae, fits);
+		asm.call(helper("stackOverflow"));
+		asm.movImm(RAX, Value.undefined);
+		asm.leave();
+		asm.ret();
+		asm.bind(fits);
+	}
+	for (let remaining = frameSize; remaining > 0;) {
+		const step = Math.min(remaining, PROBE_STEP);
+		asm.aluImm("sub", 64, RSP, step);
+		remaining -= step;
+		if (frameSize > PROBE_STEP) asm.storeImm(64, at(0), 0);
+	}
+	asm.mov(64, at(saveBase), RBX);
+	asm.mov(64, VM, RDI);
+	if (ir.kind !== "module") {
+		asm.mov(64, at(argsSlot), RDX);
+		asm.mov(64, at(argcSlot), RCX);
+		asm.mov(64, at(envSlot), R9);
+		if (ir.op.includes(Op.This)) asm.mov(64, at(thisSlot), RSI);
+	}
+	// Every argument is in the frame, so the entry check's call clobbers nothing live.
+	const entered = asm.label();
+	const enterLimit = asm.label();
+	asm.load(64, RAX, memory(VM, VM_ENTRY_STACK_LIMIT_OFFSET));
+	asm.alu("cmp", 64, RSP, RAX);
+	asm.jcc(Cc.b, enterLimit);
+	asm.bind(entered);
+
+	blockLabels = Array.from({ length: ir.blocks }, () => asm.label());
+	for (let block = 0; block < ir.blocks; block++) {
+		asm.bind(blockLabels[block]!);
+		const last = ir.blockStart[block + 1]! - 1;
+		handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
+		const next = block + 1 < ir.blocks ? blockLabels[block + 1] : undefined;
+		for (let value = ir.blockStart[block]!; value <= last; value++)
+			emitOperation(value, next);
+	}
+	while (deferred.length > 0) {
+		const pending = deferred;
+		deferred = [];
+		for (const code of pending) code();
+	}
+
+	asm.bind(enterLimit);
+	callHelper("enter");
+	asm.test(8, RAX, RAX);
+	asm.jcc(Cc.e, exceptionExit);
+	asm.jmp(entered);
+
+	// A pending exception returns undefined; the caller's own check propagates it.
+	asm.bind(exceptionExit);
+	asm.movImm(RAX, Value.undefined);
+	epilogue();
+
+	const { code, relocations } = asm.finish();
+	return { code, relocations, frameSize, savedRbx: saveBase, sites: sites.bytes };
+}
+
+function doubleBits(value: number): bigint {
+	const view = new DataView(new ArrayBuffer(8));
+	view.setFloat64(0, value, true);
+	return view.getBigUint64(0, true);
+}
+
+/**
+ * The site section of a family, in the layout of `mal_poc.h`, identical to the
+ * arm64 backend's: one `MalPocSite` per named access, two per `MathCall` for its
+ * fallback's reads of `Math` and the member, one `MalPocLiteral` per object literal,
+ * then each distinct name's UTF-8 bytes once. Name rows point at their bytes by an
+ * offset from themselves, so the section needs no relocations.
+ */
+function layoutSites(ir: FamilyIr): {
+	bytes: Uint8Array;
+	offsets: ReadonlyMap<number, number>;
+} {
+	const offsets = new Map<number, number>();
+	const names: Array<{ row: number; name: string }> = [];
+	let size = 0;
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (op === Op.Global || op === Op.GetNamed || op === Op.SetNamed) {
+			offsets.set(index, size);
+			names.push({
+				row: size,
+				name: ir.names[op === Op.Global ? ir.a[index]! : ir.b[index]!]!,
+			});
+			size += SITE_SIZE;
+		} else if (op === Op.MathCall) {
+			offsets.set(index, size);
+			names.push(
+				{ row: size, name: "Math" },
+				{ row: size + SITE_SIZE, name: MATH_INTRINSICS[ir.a[index]!]!.name },
+			);
+			size += 2 * SITE_SIZE;
+		}
+	}
+	const literals: Array<{ row: number; index: number }> = [];
+	for (let index = 0; index < ir.length; index++) {
+		if (ir.op[index] !== Op.Object) continue;
+		offsets.set(index, size);
+		literals.push({ row: size, index });
+		const literal = ir.literals[ir.a[index]!]!;
+		literal.forEach((property, entry) => {
+			if (property.kind !== "prototype")
+				names.push({
+					row: size + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE,
+					name: property.name,
+				});
+		});
+		size += LITERAL_HEADER_SIZE + literal.length * LITERAL_ENTRY_SIZE;
+	}
+	if (size === 0) return { bytes: new Uint8Array(0), offsets };
+
+	const encoder = new TextEncoder();
+	const pool = new Map<string, { at: number; bytes: Uint8Array }>();
+	let poolSize = size;
+	for (const { name } of names) {
+		if (pool.has(name)) continue;
+		const bytes = encoder.encode(name);
+		pool.set(name, { at: poolSize, bytes });
+		poolSize += bytes.length;
+	}
+	const bytes = new Uint8Array(Math.ceil(poolSize / 8) * 8);
+	const view = new DataView(bytes.buffer);
+	for (const { at, bytes: text } of pool.values()) bytes.set(text, at);
+	for (const { row, name } of names) {
+		const text = pool.get(name)!;
+		view.setInt32(row + 8, text.at - row, true);
+		view.setInt32(row + 12, text.bytes.length, true);
+	}
+	for (const { row, index } of literals) {
+		const literal = ir.literals[ir.a[index]!]!;
+		view.setInt32(row, literal.length, true);
+		literal.forEach((property, entry) => {
+			view.setInt32(
+				row + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE + NAME_SIZE,
+				LiteralKind[property.kind],
+				true,
+			);
+		});
+	}
+	return { bytes, offsets };
+}
