@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { compilePackEntry } from "../bench/poc/pack/prepare.ts";
-import { prepareRunner } from "../bench/poc/runner/prepare.ts";
+import { prepareRunner, runnerForImage } from "../bench/poc/runner/prepare.ts";
 import { locatePack, rejectUnsupportedConfiguration } from "./application-build.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { compilerStoreDirectory } from "./cache-root.ts";
@@ -75,7 +75,10 @@ try {
 		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
 		persistence: "full",
 	});
-	if (product === "portable") process.stdout.write(`${prepareRunner(pack).runner}\n`);
+	if (product === "portable") {
+		const runner = runnerForImage(prepareRunner(pack), readFileSync(output));
+		process.stdout.write(`${runner}\n`);
+	}
 } catch (error) {
 	if (isCompileError(error)) {
 		for (const diagnostic of error.diagnostics) report(formatDiagnostic(diagnostic));

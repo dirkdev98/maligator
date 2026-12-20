@@ -5,11 +5,14 @@
  * calls, so a portable product and a native executable share the handwritten
  * runtime's semantics and differ only in how operations are dispatched.
  *
- * Preparation compiles this file once per pack with `portable_ops.h`, which
+ * Preparation compiles this file with `portable_ops.h`, which
  * bench/poc/runner/prepare.ts generates from the compiler's own tables, and links it
  * with the pack; an application build only writes the image.
  *
  *     <runner> <app.image> [arguments...]
+ *
+ * A runner can defer installers to its full companion. The image's installer table
+ * then determines whether to replace the process before any VM state is initialized.
  *
  * The runner loads the image in the pack's launch hook, before the VM starts, and
  * consumes its path there, so `process.argv` holds only the program's arguments.
@@ -34,6 +37,11 @@
  * native register or slot.
  */
 
+// glibc declares realpath under -std=c2x only for an X/Open feature level.
+#if defined(__linux__) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
+
 #include "mal_poc.h"
 #include "portable_ops.h"
 
@@ -43,12 +51,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef MAL_RUNNER_COMPANION
+#include <errno.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+#endif
+
 /* The pack's table points to the runner's rows for the life of the process.
  * Once the image has loaded, rows it did not select have no callbacks or members. */
 static MalPocInstaller installer_slots[MAL_RUNNER_INSTALLER_COUNT + 1];
 const MalPocInstaller *const mal_poc_installer_rows[] = MAL_RUNNER_IMAGE_INSTALLERS;
-const int32_t mal_poc_installer_count = MAL_RUNNER_INSTALLER_COUNT;
+const int32_t mal_poc_installer_count = MAL_RUNNER_LINKED_INSTALLER_COUNT;
 static const MalPocInstaller *const available_installers[] = MAL_RUNNER_INSTALLER_ROWS;
+static const char *const installer_names[] = MAL_RUNNER_INSTALLER_NAMES;
 
 static const int8_t runtime_arities[] = MAL_RUNNER_RUNTIME_ARITIES;
 static_assert(sizeof runtime_arities == MAL_POC_RUNTIME_FUNCTION_COUNT, "portable runtime arities");
@@ -123,6 +140,7 @@ typedef struct Image {
     MalPocDefinition **rows;
     /* MalPocLaunch.source_root, NUL-terminated. */
     char *source_root;
+    bool needs_companion;
 } Image;
 
 /* Images are little-endian, as every target of the pack is. */
@@ -647,15 +665,14 @@ static const Family *find_family(const Image *image, const uint8_t *symbol, uint
     return nullptr;
 }
 
-static const char *read_installers(Reader *reader) {
+static const char *read_installers(Reader *reader, bool *needs_companion) {
     uint32_t count = read_u32(reader);
     if (reader->error != nullptr) return reader->error;
     if (count > MAL_RUNNER_INSTALLER_COUNT) return "too many installers for this runner";
     for (uint32_t index = 0; index < MAL_RUNNER_INSTALLER_COUNT; index++) {
-        installer_slots[index] = (MalPocInstaller) {
-            .version = available_installers[index]->version,
-            .name = available_installers[index]->name,
-        };
+        const MalPocInstaller *row = available_installers[index];
+        if (row != nullptr)
+            installer_slots[index] = (MalPocInstaller) {.version = row->version, .name = row->name};
     }
     uint32_t candidate = 0;
     for (uint32_t index = 0; index < count; index++) {
@@ -663,11 +680,14 @@ static const char *read_installers(Reader *reader) {
         const uint8_t *name = read_string(reader, &length);
         if (reader->error != nullptr) return reader->error;
         for (; candidate < MAL_RUNNER_INSTALLER_COUNT; candidate++) {
-            const char *provided = available_installers[candidate]->name;
+            const char *provided = installer_names[candidate];
             if (strlen(provided) == length && memcmp(provided, name, length) == 0) break;
         }
         if (candidate == MAL_RUNNER_INSTALLER_COUNT) return "an installer is unavailable, repeated or out of order";
-        installer_slots[candidate] = *available_installers[candidate];
+        if (available_installers[candidate] == nullptr)
+            *needs_companion = true;
+        else
+            installer_slots[candidate] = *available_installers[candidate];
         candidate++;
     }
     return nullptr;
@@ -686,8 +706,8 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
     if (reader.error != nullptr || image->count == 0 || image->count > (size - 16) / 4)
         return "the image holds no families";
     if (memchr(root, '\0', root_length) != nullptr) return "the source root holds a NUL";
-    const char *installer_error = read_installers(&reader);
-    if (installer_error != nullptr) return installer_error;
+    const char *installer_error = read_installers(&reader, &image->needs_companion);
+    if (installer_error != nullptr || image->needs_companion) return installer_error;
     image->source_root = malloc((size_t) root_length + 1);
     if (image->source_root == nullptr) return "out of memory";
     memcpy(image->source_root, root, root_length);
@@ -1145,6 +1165,42 @@ static MalValue closure_entry(
 static Image image;
 static const Family *entry;
 
+#ifdef MAL_RUNNER_COMPANION
+static char *runner_path(void) {
+#if defined(__APPLE__)
+    uint32_t size = 0;
+    (void) _NSGetExecutablePath(nullptr, &size);
+    char *path = malloc(size);
+    if (path == nullptr) return nullptr;
+    char *resolved = _NSGetExecutablePath(path, &size) == 0 ? realpath(path, nullptr) : nullptr;
+    free(path);
+    return resolved;
+#else
+    return realpath("/proc/self/exe", nullptr);
+#endif
+}
+
+[[noreturn]] static void launch_companion(char **argv) {
+    char *path = runner_path();
+    if (path == nullptr) {
+        fputs("maligator runner: cannot locate the full runner beside this executable\n", stderr);
+        exit(2);
+    }
+    // realpath supplies an absolute path even when the runner was invoked through PATH.
+    const size_t directory = (size_t) (strrchr(path, '/') - path) + 1;
+    char *companion = malloc(directory + sizeof MAL_RUNNER_COMPANION);
+    if (companion == nullptr) {
+        fputs("maligator runner: out of memory\n", stderr);
+        exit(2);
+    }
+    memcpy(companion, path, directory);
+    memcpy(companion + directory, MAL_RUNNER_COMPANION, sizeof MAL_RUNNER_COMPANION);
+    execv(companion, argv);
+    fprintf(stderr, "maligator runner: cannot execute %s: %s\n", companion, strerror(errno));
+    exit(2);
+}
+#endif
+
 void mal_poc_launch(MalPocLaunch *launch) {
     if (launch->argc < 2 || launch->argv[1][0] == '\0') {
         fputs("usage: maligator-runner <app.image> [arguments...]\n", stderr);
@@ -1163,6 +1219,9 @@ void mal_poc_launch(MalPocLaunch *launch) {
         exit(2);
     }
     free(bytes);
+#ifdef MAL_RUNNER_COMPANION
+    if (image.needs_companion) launch_companion(launch->argv);
+#endif
     // Closures and function values are called through their row, which names the
     // family; a module body's row only names its frames.
     for (uint32_t index = 0; index < image.count; index++)

@@ -109,7 +109,7 @@ extern const MalPocInstaller mal_poc_installer_json;
 extern const MalPocInstaller mal_poc_installer_map;
 extern const MalPocInstaller mal_poc_installer_set;
 #else
-enum { MAL_POC_HOST_INSTALL_CAPACITY = 32 };
+enum { MAL_POC_HOST_INSTALL_CAPACITY = 48 };
 static MalHostInstall selected_installs[MAL_POC_HOST_INSTALL_CAPACITY];
 #endif
 

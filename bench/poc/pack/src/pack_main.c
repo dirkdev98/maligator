@@ -2082,11 +2082,8 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 1 || !mal_value_is_int32(operands[0])) abort();
         i32 slot = mal_value_to_i32(operands[0]);
         if (slot < 0 || slot >= MAL_POC_TOTAL_HOST_SLOTS) abort();
-        MalValue value = vm->globals[slot];
-        if (mal_value_is_undefined(value))
-            mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
-                "The runtime pack did not install a required host import");
-        return value;
+        // Installer selection enforces availability. Some bindings, such as workerData, export undefined.
+        return vm->globals[slot];
     }
     case MAL_POC_RUNTIME_MODULE_NAMESPACE:
         return mal_poc_namespace(vm, operands[0]);

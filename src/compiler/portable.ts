@@ -54,7 +54,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 21;
+export const PORTABLE_IMAGE_VERSION = 22;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -267,14 +267,8 @@ export function portableImageCode(image: Uint8Array): {
 	instructionCount: number;
 } {
 	const bytes = new DataView(image.buffer, image.byteOffset, image.byteLength);
-	let offset = 12;
-	const functionCount = bytes.getUint32(offset, true);
-	offset += 4;
-	offset += 4 + bytes.getUint32(offset, true);
-	const installers = bytes.getUint32(offset, true);
-	offset += 4;
-	for (let index = 0; index < installers; index++)
-		offset += 4 + bytes.getUint32(offset, true);
+	const { functionCount, recordsOffset } = portableImageHeader(image);
+	let offset = recordsOffset;
 	let instructionCount = 0;
 	for (let index = 0; index < functionCount; index++) {
 		instructionCount += bytes.getUint32(offset + 16, true);
@@ -337,4 +331,36 @@ class Writer {
 		this.#length = needed;
 		return this.#view;
 	}
+}
+
+/** Reads the installer names and the first family offset without decoding any plan. */
+export function portableImageHeader(image: Uint8Array): {
+	functionCount: number;
+	installers: ReadonlyArray<string>;
+	recordsOffset: number;
+} {
+	const bytes = new DataView(image.buffer, image.byteOffset, image.byteLength);
+	const decoder = new TextDecoder();
+	if (decoder.decode(image.subarray(0, IMAGE_MAGIC.length)) !== IMAGE_MAGIC)
+		throw new Error("not a portable image");
+	let offset = IMAGE_MAGIC.length;
+	const word = () => {
+		const value = bytes.getUint32(offset, true);
+		offset += 4;
+		return value;
+	};
+	if (word() !== PORTABLE_IMAGE_VERSION) throw new Error("an image of another version");
+	const functionCount = word();
+	const rootLength = word();
+	offset += rootLength;
+	const count = word();
+	const installers: Array<string> = [];
+	for (let index = 0; index < count; index++) {
+		const length = word();
+		const end = offset + length;
+		if (end > image.byteLength) throw new RangeError("truncated installer table");
+		installers.push(decoder.decode(image.subarray(offset, end)));
+		offset = end;
+	}
+	return { functionCount, installers, recordsOffset: offset };
 }

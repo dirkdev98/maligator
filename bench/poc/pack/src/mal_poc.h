@@ -338,8 +338,6 @@ typedef enum MalPocUnaryOp {
  * table lists them, each with the operands it reads.
  */
 typedef enum MalPocHostSlot {
-    MAL_POC_HOST_READ_FILE_SYNC,
-    MAL_POC_HOST_CREATE_HASH,
     MAL_POC_HOST_PROCESS_DEFAULT,
     MAL_POC_HOST_PROCESS_ARGV,
     MAL_POC_HOST_PROCESS_CWD,

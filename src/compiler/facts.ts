@@ -2,13 +2,14 @@ import type { Diagnostic } from "./diagnostics.ts";
 import {
 	COMMONJS_WRAPPER,
 	familySymbol,
+	HOST_IMPORTS,
 	hostImportSlot,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
 } from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, Op } from "./ir.ts";
-import { canonicalHostSpecifier } from "./node-host.ts";
+import { canonicalHostSpecifier, NODE_HOST_NAMESPACE } from "./node-host.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import type { FamilySummary, ModuleConstant, ModuleOutline } from "./source.ts";
@@ -310,6 +311,16 @@ type ExportScope = Pick<ProgramScope, "exportsOf" | "resolve"> & {
 	readonly cyclic?: ReadonlySet<string>;
 };
 
+function starTarget(
+	scope: ExportScope,
+	module: string,
+	specifier: string,
+): string | undefined {
+	if (specifier.startsWith("node:") && hostImportSlot(specifier, "default") >= 0)
+		return specifier;
+	return scope.resolve(module, specifier);
+}
+
 /** ResolveExport follows aliases and star edges to the binding that owns the export. */
 export function resolveExport(
 	scope: ExportScope,
@@ -322,6 +333,11 @@ export function resolveExport(
 		if (seen.has(exported)) return undefined;
 		seen.add(exported);
 		visited.set(id, seen);
+		if (id.startsWith("node:")) {
+			const slot = hostImportSlot(id, exported);
+			if (slot >= 0 && exported !== NODE_HOST_NAMESPACE)
+				return { module: id, name: exported, interface: { kind: "host", slot } };
+		}
 		const entries = scope.exportsOf(id);
 		const explicit = entries?.find(
 			(entry) => entry.interface.kind !== "star" && entry.name === exported,
@@ -337,6 +353,10 @@ export function resolveExport(
 				? undefined
 				: { module: target, name: "", interface: entry };
 		}
+		if (entry?.kind === "host") {
+			const binding = HOST_IMPORTS[entry.slot]!;
+			return { module: binding.specifier, name: binding.imported, interface: entry };
+		}
 		if (entry !== undefined && entry.kind !== "star" && entry.kind !== "missing")
 			return {
 				module: id,
@@ -347,7 +367,7 @@ export function resolveExport(
 		let found: ExportResolution;
 		for (const { interface: star } of entries ?? []) {
 			if (star.kind !== "star") continue;
-			const target = scope.resolve(id, star.specifier);
+			const target = starTarget(scope, id, star.specifier);
 			if (target === undefined) continue;
 			const next = visit(target, exported);
 			if (next === undefined) continue;
@@ -369,6 +389,7 @@ export function resolveExport(
 interface ReadTarget {
 	readonly kind:
 		| "constant"
+		| "host"
 		| "function"
 		| "state"
 		| "namespace"
@@ -919,6 +940,7 @@ interface NamespaceRead {
 }
 
 type NamespaceBinding =
+	| { readonly kind: "host"; readonly slot: number }
 	| { readonly kind: "constant"; readonly value: EncodedConstant }
 	| { readonly kind: "function"; readonly symbol: string }
 	| { readonly kind: "state"; readonly symbol: string; readonly slot: number }
@@ -947,6 +969,11 @@ export interface FamilyInputs {
 	readonly calls: ReadonlyArray<CallInput>;
 	readonly constants: ReadonlyArray<ConstantInput>;
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
+	readonly hostReads?: ReadonlyArray<{
+		readonly specifier: string;
+		readonly name: string;
+		readonly slot: number;
+	}>;
 	readonly namespaceReads?: ReadonlyArray<NamespaceRead>;
 	readonly namespaces?: ReadonlyArray<NamespaceDefinition>;
 	readonly dynamicImports?: ReadonlyArray<{
@@ -1148,9 +1175,17 @@ export function namespaceInputs(
 		const collect = (id: string) => {
 			if (visited.has(id)) return;
 			visited.add(id);
+			if (id.startsWith("node:"))
+				for (const host of HOST_IMPORTS)
+					if (
+						host.specifier === id &&
+						host.imported !== "default" &&
+						host.imported !== NODE_HOST_NAMESPACE
+					)
+						names.add(host.imported);
 			for (const { name, interface: entry } of scope.exportsOf(id) ?? []) {
 				if (entry.kind === "star") {
-					const target = scope.resolve(id, entry.specifier);
+					const target = starTarget(scope, id, entry.specifier);
 					if (target !== undefined) collect(target);
 				} else if (id === module || name !== "default") names.add(name);
 			}
@@ -1165,7 +1200,7 @@ export function namespaceInputs(
 			if (entry.kind === "namespace") {
 				modules.add(found.module);
 				binding = { kind: "namespace", module: found.module };
-			} else if (entry.kind === "function") {
+			} else if (entry.kind === "function" || entry.kind === "host") {
 				binding = entry;
 			} else {
 				const source = program.outlines.get(found.module)!;
@@ -1246,6 +1281,7 @@ export function resolvedInputs(
 	const constants: Array<ConstantInput> = [];
 	const moduleReads: Array<ModuleReadInput> = [];
 	const namespaceReads: Array<NamespaceRead> = [];
+	const hostReads: Array<NonNullable<FamilyInputs["hostReads"]>[number]> = [];
 	for (const { specifier, name, namespace, dynamic } of summary.reads) {
 		if (dynamic) continue;
 		if (namespace && specifier !== null) {
@@ -1259,6 +1295,8 @@ export function resolvedInputs(
 		const entry = found?.interface;
 		if (specifier !== null && entry?.kind === "function")
 			calls.push({ specifier, imported: name, symbol: entry.symbol });
+		else if (specifier !== null && entry?.kind === "host")
+			hostReads.push({ specifier, name, slot: entry.slot });
 		else if (specifier !== null && entry?.kind === "namespace")
 			namespaceReads.push({ specifier, name, module: found!.module });
 		else if (specifier !== null && entry?.kind === "state") {
@@ -1283,6 +1321,7 @@ export function resolvedInputs(
 		constants,
 		...(moduleReads.length === 0 ? {} : { moduleReads }),
 		...(namespaceReads.length === 0 ? {} : { namespaceReads }),
+		...(hostReads.length === 0 ? {} : { hostReads }),
 	};
 }
 

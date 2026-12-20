@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 import { parentPort, workerData } from "node:worker_threads";
 import { parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
+import { runnerForImage } from "../../bench/poc/runner/prepare.ts";
+import type { PreparedRunner } from "../../bench/poc/runner/prepare.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { portableImageCode } from "../compiler/portable.ts";
 import { VerificationError } from "../compiler/verify.ts";
@@ -30,7 +32,7 @@ export interface Test262RunOptions {
 	directory: string;
 	store: string;
 	pack: string;
-	runner?: string;
+	runner?: PreparedRunner;
 	product: ProductKind;
 	timeoutMs: number;
 }
@@ -200,10 +202,11 @@ async function observe(
 			diagnostic: error.message,
 		};
 	}
+	const image = options.product === "portable" ? readFileSync(output) : undefined;
 	const code = {
 		compiledFiles: 1,
-		...(options.product === "portable"
-			? portableImageCode(readFileSync(output))
+		...(image !== undefined
+			? portableImageCode(image)
 			: { instructionCount: 0, functionCount: trace.families.length }),
 	};
 	const early = test262CompileNegativeVerdict(file, undefined);
@@ -217,19 +220,17 @@ async function observe(
 	const started = performance.now();
 	let stdout: string, stderr: string, exitCode: number;
 	try {
-		({ stdout, stderr } = await execute(
-			options.runner ?? output,
-			options.runner ? [output] : [],
-			{
-				timeout: options.timeoutMs,
-				killSignal: "SIGKILL",
-				maxBuffer: 1024 * 1024,
-				env: {
-					...process.env,
-					MAL_TEST262_CANNOT_BLOCK: test262MainAgentCanBlock(file) ? undefined : "1",
-				},
+		const executable =
+			options.runner && image ? runnerForImage(options.runner, image) : output;
+		({ stdout, stderr } = await execute(executable, image === undefined ? [] : [output], {
+			timeout: options.timeoutMs,
+			killSignal: "SIGKILL",
+			maxBuffer: 1024 * 1024,
+			env: {
+				...process.env,
+				MAL_TEST262_CANNOT_BLOCK: test262MainAgentCanBlock(file) ? undefined : "1",
 			},
-		));
+		}));
 		exitCode = 0;
 	} catch (error) {
 		const failure = error as NodeJS.ErrnoException & {

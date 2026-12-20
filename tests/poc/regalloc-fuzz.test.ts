@@ -28,7 +28,7 @@ describe.skipIf(!canLink)("seeded random programs across allocation modes", () =
 		directory = mkdtempSync(path.join(tmpdir(), "mal-regalloc-fuzz-"));
 		differential = new Differential({
 			pack,
-			runner: prepareRunner(pack).runner,
+			runner: prepareRunner(pack),
 			directory,
 		});
 	}, 30 * 60_000);

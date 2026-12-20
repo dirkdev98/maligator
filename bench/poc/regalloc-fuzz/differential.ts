@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { isCompileError } from "../../../src/compiler/diagnostics.ts";
 import { build, BuildSession } from "../../../src/driver/build.ts";
 import type { BuildOptions } from "../../../src/driver/build.ts";
 import { Trace } from "../../../src/driver/trace.ts";
+import { runnerForImage } from "../runner/prepare.ts";
+import type { PreparedRunner } from "../runner/prepare.ts";
 
 /**
  * Builds one program per allocation mode in-process through the driver and runs
@@ -44,7 +46,7 @@ export interface Verdict {
 
 export interface DifferentialOptions {
 	readonly pack: string;
-	readonly runner: string;
+	readonly runner: PreparedRunner;
 	/** Scratch directory for sources and products; created, and removed by `close`. */
 	readonly directory: string;
 	readonly modes?: ReadonlyArray<Mode>;
@@ -181,7 +183,12 @@ export class Differential {
 							if (product === undefined) return [mode, undefined] as const;
 							const outcome =
 								mode === "portable"
-									? await execute(runner, [product, input], timeoutMs, env)
+									? await execute(
+											runnerForImage(runner, readFileSync(product)),
+											[product, input],
+											timeoutMs,
+											env,
+										)
 									: await execute(product, [input], timeoutMs, env);
 							return [mode, outcome] as const;
 						}),

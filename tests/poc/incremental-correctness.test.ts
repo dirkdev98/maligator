@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
+import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { requireBuild } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import type { ModuleOutline } from "../../src/compiler/compile.ts";
@@ -122,7 +122,7 @@ const [f, g] = pair(2, 7)
 console.log(f(), g(), marker())
 `,
 			});
-			const runner = product === "portable" ? prepareRunner(pack).runner : project.output;
+			const runners = product === "portable" ? prepareRunner(pack) : undefined;
 			const productArgs = product === "portable" ? [project.output] : [];
 			const args =
 				product === "portable"
@@ -131,6 +131,10 @@ console.log(f(), g(), marker())
 			const checkOutput = (expected: string) => {
 				const node = output(process.execPath, [project.graph.entry]);
 				expect(node).toBe(expected);
+				const runner =
+					runners === undefined
+						? project.output
+						: runnerForImage(runners, readFileSync(project.output));
 				expect(output(runner, productArgs)).toBe(node);
 			};
 			const g = "pair.js#pair/g";

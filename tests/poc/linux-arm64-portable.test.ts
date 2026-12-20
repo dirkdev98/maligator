@@ -3,7 +3,7 @@ import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync } from "n
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareLinuxPack } from "../../bench/poc/pack/prepare.ts";
-import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
+import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { maligatorBuildDirectory } from "../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { PACK_MANIFEST_SCHEMA, readPack } from "../../src/driver/pack.ts";
@@ -115,13 +115,14 @@ describe.skipIf(!runnable || !canLinkLinuxPack(target))(
 	() => {
 		let scratch: string;
 		let packJson: string;
-		let runner: string;
+		let runners: ReturnType<typeof prepareRunner>;
 
 		beforeAll(() => {
 			scratch = realpathSync(scratchRoot());
 			packJson = prepareLinuxPack({ target }).packJson;
-			runner = path.join(scratch, "runner");
-			cpSync(prepareRunner(packJson).runner, runner);
+			runners = prepareRunner(packJson);
+			for (const executable of new Set([runners.runner, runners.fullRunner]))
+				cpSync(executable, path.join(scratch, path.basename(executable)));
 		}, 20 * 60_000);
 
 		test.each(fixtures)(
@@ -142,6 +143,7 @@ describe.skipIf(!runnable || !canLinkLinuxPack(target))(
 					path.join(scratch, "store"),
 				]);
 				expect(built.status, built.stderr).toBe(0);
+				const runner = path.basename(runnerForImage(runners, readFileSync(portable)));
 
 				for (const args of inputs) {
 					const expected = run(process.execPath, [source, ...args]);
@@ -150,7 +152,7 @@ describe.skipIf(!runnable || !canLinkLinuxPack(target))(
 						const actual = runIn(
 							scratch,
 							image,
-							"runner",
+							runner,
 							[`/work/${output}`, ...args],
 							[portable, ...args],
 						);

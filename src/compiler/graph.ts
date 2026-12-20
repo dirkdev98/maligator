@@ -37,8 +37,6 @@ const PROCESS_EXPORTS = [
 ] as const;
 
 export const HOST_IMPORTS = [
-	{ specifier: "node:fs", imported: "readFileSync", installer: "node_fs_reader" },
-	{ specifier: "node:crypto", imported: "createHash", installer: "node_crypto_digests" },
 	...PROCESS_EXPORTS.map((imported) => ({
 		specifier: "node:process",
 		imported,
@@ -75,6 +73,7 @@ export type ModuleRole = "entry" | "dependency";
  */
 export type ExportInterface =
 	| { readonly kind: "function"; readonly symbol: string }
+	| { readonly kind: "host"; readonly slot: number }
 	| { readonly kind: "constant"; readonly definitions: string; readonly local?: string }
 	| {
 			readonly kind: "state";

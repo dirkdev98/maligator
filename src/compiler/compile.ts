@@ -157,6 +157,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		inputs.calls.length === 0 &&
 		!inputs.moduleReads?.length &&
 		!inputs.namespaceReads?.length &&
+		!inputs.hostReads?.length &&
 		!inputs.namespaces?.length &&
 		!inputs.dynamicImports?.length &&
 		inputs.importMeta === undefined &&
@@ -233,6 +234,9 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 						entry.name === ref.name &&
 						entry.namespace === ref.namespace,
 				);
+				const host = inputs.hostReads?.find(
+					(entry) => entry.specifier === ref.specifier && entry.name === ref.name,
+				);
 				if (ref.dynamic) {
 					const imported = inputs.dynamicImports!.find(
 						(entry) => entry.specifier === ref.specifier,
@@ -292,6 +296,17 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					graph.a[index] =
 						graph.callees.push({ kind: "symbol", symbol: call.symbol }) - 1;
 					direct.set(index, graph.a[index]);
+				} else if (host !== undefined) {
+					const slot = operation(
+						Op.Number,
+						position,
+						graph.constants.push(host.slot) - 1,
+					);
+					body.push(slot);
+					graph.op[index] = Op.Runtime;
+					graph.a[index] = runtime("hostRead");
+					graph.b[index] = graph.operands.push(slot) - 1;
+					graph.c[index] = 1;
 				} else if (live !== undefined) {
 					const slot = operation(
 						Op.Number,
@@ -377,7 +392,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		const string = (value: string) => append(Op.String, graph.names.push(value) - 1);
 		const number = (value: number) => append(Op.Number, graph.constants.push(value) - 1);
 		const runtimeCall = (
-			name: "moduleNamespace" | "populateNamespace" | "evaluateModule",
+			name: "moduleNamespace" | "populateNamespace" | "evaluateModule" | "hostRead",
 			operands: Array<number>,
 		) =>
 			append(
@@ -401,6 +416,8 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 				let value: number;
 				if (binding.kind === "namespace") value = namespace(binding.module);
 				else if (binding.kind === "function") value = fn(binding.symbol);
+				else if (binding.kind === "host")
+					value = runtimeCall("hostRead", [number(binding.slot)]);
 				else {
 					const constant = decodeConstant(binding.value);
 					if (typeof constant === "string") value = string(constant);

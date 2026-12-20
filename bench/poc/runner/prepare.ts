@@ -14,7 +14,11 @@ import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { Value } from "../../../src/compiler/abi.ts";
 import { ENTRY_SYMBOL } from "../../../src/compiler/graph.ts";
 import { Op, RUNTIME } from "../../../src/compiler/ir.ts";
-import { PORTABLE_IMAGE_VERSION } from "../../../src/compiler/portable.ts";
+import { NODE_HOST_MODULES } from "../../../src/compiler/node-host.ts";
+import {
+	portableImageHeader,
+	PORTABLE_IMAGE_VERSION,
+} from "../../../src/compiler/portable.ts";
 import { INSTALLERS } from "../../../src/driver/image/installers.ts";
 import { readPack } from "../../../src/driver/pack.ts";
 import type { RuntimePack } from "../../../src/driver/pack.ts";
@@ -26,25 +30,40 @@ import { sha256 } from "../../../src/store/store.ts";
 import { pinnedZigDownload } from "../../../src/toolchain-fetch.ts";
 
 const runnerSource = path.join(import.meta.dirname, "runner.c");
+const fullRunnerName = "runner-full";
+
+const deferredInstallers = new Set([
+	"regexp",
+	"url",
+	...NODE_HOST_MODULES.filter((module) => module.deferredInPortableRunner).map(
+		({ installer }) => installer,
+	),
+]);
 
 export interface PreparedRunner {
 	readonly runner: string;
+	/** Executable with every pack installer linked, suitable for distribution as one file. */
+	readonly fullRunner: string;
 	readonly hit: boolean;
 }
 
 /**
- * Prepares the portable image runner for a runtime pack: compiles `runner.c` against
- * the pack's `mal_poc.h` and a header of the compiler's own operation codes, then
- * links it with the pack. Like the pack, it is prepared once and serves every image,
- * so building an image compiles and links nothing. Keyed by the pack, the runner's
- * source, the generated header and the C compiler, under the Maligator cache.
+ * Prepares the pack's portable runners together. Keep the two executables beside
+ * each other for selective startup, or distribute the full runner on its own.
+ * Image builds only write an image. Their installer table decides which runner
+ * starts the VM.
  */
 export function prepareRunner(packJson: string): PreparedRunner {
 	const pack = readPack(packJson);
 	const include = path.join(path.dirname(path.resolve(packJson)), "include");
 	if (!existsSync(path.join(include, "mal_poc.h")))
 		throw new Error(`${packJson}: the pack has no include/mal_poc.h`);
-	const header = operationsHeader(pack.installers);
+	const deferred = new Set(
+		pack.installers.filter((name) => deferredInstallers.has(name)),
+	);
+	const header = operationsHeader(pack.installers, deferred);
+	const fullHeader =
+		deferred.size > 0 ? operationsHeader(pack.installers, new Set()) : undefined;
 	const toolchain = runnerToolchain(pack);
 	const key = sha256(
 		JSON.stringify([
@@ -54,16 +73,20 @@ export function prepareRunner(packJson: string): PreparedRunner {
 			pack.target === "aarch64-apple-darwin" ? [pack.minimumOs, pack.sdk] : [],
 			sha256(readFileSync(runnerSource)),
 			header,
+			fullHeader,
 			toolchain.version,
 		]),
 	);
 	const root = path.join(maligatorCacheDirectory(), "poc-portable-runners");
 	const directory = path.join(root, key);
 	const runner = path.join(directory, "runner");
-	if (existsSync(runner)) return { runner, hit: true };
+	const fullRunner =
+		fullHeader === undefined ? runner : path.join(directory, fullRunnerName);
+	if (existsSync(runner) && existsSync(fullRunner))
+		return { runner, fullRunner, hit: true };
 	mkdirSync(root, { recursive: true });
 	const staging = mkdtempSync(path.join(root, `.${key}.${process.pid}.`));
-	try {
+	function compile(name: string, header: string) {
 		writeFileSync(path.join(staging, "portable_ops.h"), header);
 		const object = path.join(staging, "runner.o");
 		execFileSync(
@@ -87,20 +110,35 @@ export function prepareRunner(packJson: string): PreparedRunner {
 		);
 		execFileSync(
 			toolchain.ld,
-			["-o", path.join(staging, "runner"), object, ...pack.linkInputs, ...pack.linkArgs],
+			["-o", path.join(staging, name), object, ...pack.linkInputs, ...pack.linkArgs],
 			{ stdio: ["ignore", "pipe", "pipe"] },
 		);
 		rmSync(object);
+	}
+	try {
+		if (fullHeader !== undefined) compile(fullRunnerName, fullHeader);
+		compile("runner", header);
 		try {
 			renameSync(staging, directory);
 		} catch (error) {
 			// A concurrent preparation published the same runner first.
-			if (!existsSync(runner)) throw error;
+			if (!existsSync(runner) || !existsSync(fullRunner)) throw error;
 		}
 	} finally {
 		rmSync(staging, { recursive: true, force: true });
 	}
-	return { runner, hit: false };
+	return { runner, fullRunner, hit: false };
+}
+
+/** Selects the executable before launch so an image never pays for loading both runners. */
+export function runnerForImage(
+	runners: Pick<PreparedRunner, "runner" | "fullRunner">,
+	image: Uint8Array,
+): string {
+	const { installers } = portableImageHeader(image);
+	return installers.some((name) => deferredInstallers.has(name))
+		? runners.fullRunner
+		: runners.runner;
 }
 
 /**
@@ -140,7 +178,10 @@ function runnerToolchain(pack: RuntimePack): {
 }
 
 /** The constants `runner.c` shares with the compiler, taken from the compiler's own tables. */
-function operationsHeader(providedInstallers: ReadonlyArray<string>): string {
+function operationsHeader(
+	providedInstallers: ReadonlyArray<string>,
+	deferred: ReadonlySet<string>,
+): string {
 	const lines = [
 		"/* Generated by bench/poc/runner/prepare.ts from the compiler's tables. */",
 		"#pragma once",
@@ -154,14 +195,25 @@ function operationsHeader(providedInstallers: ReadonlyArray<string>): string {
 	const names = INSTALLERS.filter(({ name }) => providedInstallers.includes(name)).map(
 		({ name }) => name,
 	);
-	const installers = names.map((name) => `mal_poc_installer_${name}`);
+	const installers = names.map((name) =>
+		deferred.has(name) ? undefined : `mal_poc_installer_${name}`,
+	);
+	const linkedRows = installers.flatMap((symbol, index) =>
+		symbol === undefined ? [] : [`&installer_slots[${index}]`],
+	);
 	lines.push(
-		...installers.map((symbol) => `extern const MalPocInstaller ${symbol};`),
-		`#define MAL_RUNNER_INSTALLER_ROWS { ${[...installers.map((symbol) => `&${symbol}`), "nullptr"].join(", ")} }`,
+		...installers.flatMap((symbol) =>
+			symbol === undefined ? [] : [`extern const MalPocInstaller ${symbol};`],
+		),
+		`#define MAL_RUNNER_INSTALLER_ROWS { ${[...installers.map((symbol) => (symbol === undefined ? "nullptr" : `&${symbol}`)), "nullptr"].join(", ")} }`,
+		`#define MAL_RUNNER_INSTALLER_NAMES { ${[...names.map((name) => JSON.stringify(name)), "nullptr"].join(", ")} }`,
 		`#define MAL_RUNNER_INSTALLER_COUNT ${installers.length}`,
-		`#define MAL_RUNNER_IMAGE_INSTALLERS { ${[...names.map((_, index) => `&installer_slots[${index}]`), "nullptr"].join(", ")} }`,
+		`#define MAL_RUNNER_IMAGE_INSTALLERS { ${[...linkedRows, "nullptr"].join(", ")} }`,
+		`#define MAL_RUNNER_LINKED_INSTALLER_COUNT ${linkedRows.length}`,
 		`#define MAL_RUNNER_RUNTIME_ARITIES { ${RUNTIME.map(({ operands }) => operands).join(", ")} }`,
 	);
+	if (deferred.size > 0)
+		lines.push(`#define MAL_RUNNER_COMPANION ${JSON.stringify(fullRunnerName)}`);
 	lines.push(
 		`#define MAL_RUNNER_IMAGE_VERSION ${PORTABLE_IMAGE_VERSION}`,
 		`#define MAL_RUNNER_CANONICAL_NAN ((MalValue) 0x${Value.nan.toString(16)}ull)`,
@@ -172,13 +224,16 @@ function operationsHeader(providedInstallers: ReadonlyArray<string>): string {
 }
 
 if (import.meta.main) {
-	const { values } = parseArgs({ options: { pack: { type: "string" } } });
+	const { values } = parseArgs({
+		options: { pack: { type: "string" }, full: { type: "boolean" } },
+	});
 	const pack = values.pack ?? process.env.MALIGATOR_POC_PACK;
 	if (pack === undefined) {
 		process.stderr.write(
-			"usage: node bench/poc/runner/prepare.ts --pack <pack.json> (default: $MALIGATOR_POC_PACK)\n",
+			"usage: node bench/poc/runner/prepare.ts --pack <pack.json> [--full] (default pack: $MALIGATOR_POC_PACK)\n",
 		);
 		process.exit(2);
 	}
-	process.stdout.write(`${prepareRunner(pack).runner}\n`);
+	const prepared = prepareRunner(pack);
+	process.stdout.write(`${values.full ? prepared.fullRunner : prepared.runner}\n`);
 }

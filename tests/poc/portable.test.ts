@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
+import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { buildsNative, preparedPack } from "./support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -174,15 +174,18 @@ function editLeft(space: Workspace) {
 
 describe.skipIf(!buildsNative)("portable two-function image", () => {
 	let pack = "";
-	let runner = "";
+	let runners: ReturnType<typeof prepareRunner>;
 	// The runner links with the runtime pack once; building an image compiles and links nothing.
 	beforeAll(() => {
 		pack = preparedPack();
-		runner = prepareRunner(pack).runner;
+		runners = prepareRunner(pack);
 	}, 30 * 60_000);
 
 	function runImage(space: Workspace, args: ReadonlyArray<string>) {
-		return run(runner, [space.image, ...args]);
+		return run(runnerForImage(runners, readFileSync(space.image)), [
+			space.image,
+			...args,
+		]);
 	}
 
 	test("an image built from an empty store with native output refused runs as Node does", () => {

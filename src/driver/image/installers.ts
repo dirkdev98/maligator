@@ -89,9 +89,9 @@ const installerOf = new Map(
 
 const intrinsicInstallers = new Map<string, ReadonlyArray<string>>(
 	NODE_HOST_MODULES.flatMap((module) =>
-		"intrinsicInstallers" in module
-			? [[module.installer, module.intrinsicInstallers]]
-			: [],
+		module.intrinsicInstallers === undefined
+			? []
+			: [[module.installer, module.intrinsicInstallers]],
 	),
 );
 

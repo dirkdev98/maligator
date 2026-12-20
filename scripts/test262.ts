@@ -445,7 +445,7 @@ const { packJson } =
 		? preparePack(packOptions)
 		: prepareLinuxPack({ ...packOptions, target });
 const product = requestedBackend === "native" ? "native" : "portable";
-const runner = product === "portable" ? prepareRunner(packJson).runner : undefined;
+const runner = product === "portable" ? prepareRunner(packJson) : undefined;
 const corpusRoot = realpathSync(corpus.path);
 const scratch = mkdtempSync(nodePath.join(tmpdir(), "mal-test262-"));
 const workers = workerCount(

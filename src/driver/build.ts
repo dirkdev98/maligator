@@ -3522,7 +3522,10 @@ function changedExports(
 function hasComplexExports(exports: ModuleOutline["exports"]): boolean {
 	return exports.some(
 		({ interface: entry }) =>
-			entry.kind === "reexport" || entry.kind === "star" || entry.kind === "namespace",
+			entry.kind === "reexport" ||
+			entry.kind === "star" ||
+			entry.kind === "namespace" ||
+			entry.kind === "host",
 	);
 }
 

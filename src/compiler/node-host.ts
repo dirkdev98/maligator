@@ -1,3 +1,5 @@
+import { NATIVE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
+
 const assertExports = [
 	"Assert",
 	"AssertionError",
@@ -22,8 +24,36 @@ const assertExports = [
 	"throws",
 ] as const;
 
+interface NodeHostModule {
+	readonly specifier: string;
+	readonly installer: string;
+	readonly named: ReadonlyArray<string>;
+	readonly needsHost?: boolean;
+	readonly deferredInPortableRunner?: boolean;
+	readonly intrinsicInstallers?: ReadonlyArray<"map" | "set" | "timers">;
+	readonly webFetch?: boolean;
+	readonly webStreams?: boolean;
+	readonly webURL?: boolean;
+}
+
+function nativeModule(
+	specifier: string,
+	options: Omit<NodeHostModule, "specifier" | "installer" | "named"> = {},
+): NodeHostModule {
+	const module = NATIVE_NODE_MODULES.find(({ id }) => id === specifier);
+	if (module === undefined)
+		throw new Error(`missing native module contract for ${specifier}`);
+	return {
+		specifier,
+		installer: module.installer.slice("mal_host_install_".length),
+		named: module.named,
+		deferredInPortableRunner: true,
+		...options,
+	};
+}
+
 /** Complete native modules. Each installer publishes one CommonJS object and ESM bindings over it. */
-export const NODE_HOST_MODULES = [
+export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 	{ specifier: "node:assert", installer: "node_assert", named: assertExports },
 	{
 		specifier: "node:assert/strict",
@@ -193,16 +223,57 @@ export const NODE_HOST_MODULES = [
 		needsHost: true,
 		webStreams: true,
 	},
-] as const satisfies ReadonlyArray<{
-	readonly specifier: string;
-	readonly installer: string;
-	readonly named: ReadonlyArray<string>;
-	readonly needsHost?: boolean;
-	readonly intrinsicInstallers?: ReadonlyArray<"map" | "set">;
-	readonly webFetch?: boolean;
-	readonly webStreams?: boolean;
-	readonly webURL?: boolean;
-}>;
+	nativeModule("node:zlib", {
+		needsHost: true,
+		intrinsicInstallers: ["set"],
+		webStreams: true,
+	}),
+	nativeModule("node:https", {
+		needsHost: true,
+		intrinsicInstallers: ["set"],
+		webFetch: true,
+		webURL: true,
+	}),
+	nativeModule("node:crypto", {
+		needsHost: true,
+		intrinsicInstallers: ["map", "set"],
+		webStreams: true,
+	}),
+	nativeModule("node:fs", {
+		needsHost: true,
+		intrinsicInstallers: ["set"],
+		webFetch: true,
+		webURL: true,
+	}),
+	nativeModule("node:fs/promises", {
+		needsHost: true,
+		intrinsicInstallers: ["set"],
+		webFetch: true,
+		webURL: true,
+	}),
+	nativeModule("node:path"),
+	nativeModule("node:path/posix"),
+	nativeModule("node:path/win32"),
+	nativeModule("node:url", { webURL: true }),
+	nativeModule("node:os"),
+	nativeModule("node:string_decoder"),
+	nativeModule("node:child_process", {
+		needsHost: true,
+		intrinsicInstallers: ["set"],
+		webFetch: true,
+		webURL: true,
+	}),
+	nativeModule("node:querystring"),
+	nativeModule("node:timers", { needsHost: true, intrinsicInstallers: ["timers"] }),
+	nativeModule("node:timers/promises", {
+		needsHost: true,
+		intrinsicInstallers: ["timers"],
+	}),
+	nativeModule("node:worker_threads", {
+		needsHost: true,
+		intrinsicInstallers: ["map", "set"],
+	}),
+];
 
 export const NODE_HOST_NAMESPACE = "*";
 
@@ -221,7 +292,7 @@ export function sourceBuiltinBlocker(specifier: string): string | undefined {
 			return "async functions";
 		case "http2":
 		case "node:http2":
-			return "regular expression literals and delete expressions";
+			return "the node:tls and maligator:internal/http2 bindings";
 	}
 	return undefined;
 }

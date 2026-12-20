@@ -492,6 +492,7 @@ const recipeModules = [
 	path.join(repositoryRoot, "src", "driver", "image", "installers.ts"),
 	path.join(repositoryRoot, "src", "compiler", "graph.ts"),
 	path.join(repositoryRoot, "src", "compiler", "node-host.ts"),
+	path.join(repositoryRoot, "contracts", "runtime", "host-modules.ts"),
 ];
 
 function recipeDigests(): Array<[string, string]> {

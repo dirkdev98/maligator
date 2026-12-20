@@ -549,23 +549,37 @@ export function analyzeModule(
 	for (const statement of statements) {
 		if (statement.type === "ImportDeclaration") collectImport(statement);
 		else if (statement.type === "ExportNamedDeclaration" && statement.source) {
-			const specifier = String(statement.source.value);
+			const specifier = canonicalHostSpecifier(String(statement.source.value));
 			const names = statement.specifiers.map((clause) => exportName(clause.local));
-			recordImport(statement, specifier, names);
-			statement.specifiers.forEach((clause, index) =>
+			const host = recordHostExport(statement, specifier, names);
+			if (!host) recordImport(statement, specifier, names);
+			for (const [index, clause] of statement.specifiers.entries()) {
+				const name = names[index]!;
+				const slot = host ? hostImportSlot(specifier, name) : -1;
+				if (host && slot < 0) continue;
 				exports.push({
 					name: exportName(clause.exported),
-					interface: { kind: "reexport", specifier, name: names[index]! },
-				}),
-			);
+					interface: host
+						? { kind: "host", slot }
+						: { kind: "reexport", specifier, name },
+				});
+			}
 		} else if (statement.type === "ExportAllDeclaration") {
-			const specifier = String(statement.source.value);
-			recordImport(statement, specifier, [], statement.exported ? true : undefined);
+			const specifier = canonicalHostSpecifier(String(statement.source.value));
+			const host = recordHostExport(
+				statement,
+				specifier,
+				statement.exported ? [NODE_HOST_NAMESPACE] : [],
+			);
+			if (!host)
+				recordImport(statement, specifier, [], statement.exported ? true : undefined);
+			const slot = hostImportSlot(specifier, NODE_HOST_NAMESPACE);
+			if (host && statement.exported && slot < 0) continue;
 			exports.push(
 				statement.exported
 					? {
 							name: exportName(statement.exported),
-							interface: { kind: "namespace", specifier },
+							interface: host ? { kind: "host", slot } : { kind: "namespace", specifier },
 						}
 					: { name: "", interface: { kind: "star", specifier } },
 			);
@@ -614,7 +628,10 @@ export function analyzeModule(
 				typeof node.source.value !== "string"
 			)
 				return;
-			recordImport(node, node.source.value, [], true, true);
+			if (
+				hostImportSlot(canonicalHostSpecifier(node.source.value), NODE_HOST_NAMESPACE) < 0
+			)
+				recordImport(node, node.source.value, [], true, true);
 		});
 	// Only earlier bindings can supply a same-module constant during initialization.
 	// Forward references stay in the body so evaluation observes their TDZ.
@@ -820,14 +837,9 @@ export function analyzeModule(
 				entry = binding;
 				break;
 			case "host":
-				throw new CompileError([
-					{
-						file: id,
-						line: 1,
-						column: 1,
-						message: `unsupported reexport of host binding \`${local}\``,
-					},
-				]);
+				hostInitializers.add(HOST_IMPORTS[binding.slot]!.specifier);
+				entry = binding;
+				break;
 			case "state":
 				entry = {
 					kind: "state",
@@ -1275,6 +1287,24 @@ export function analyzeModule(
 			});
 		}
 		recordImport(statement, specifier, names, namespace);
+	}
+
+	function recordHostExport(
+		statement: ESTree.ExportNamedDeclaration | ESTree.ExportAllDeclaration,
+		specifier: string,
+		names: ReadonlyArray<string>,
+	): boolean {
+		if (hostImportSlot(specifier, "default") < 0) return false;
+		hostInitializers.add(specifier);
+		if ((statement.attributes?.length ?? 0) > 0)
+			reject(statement, "unsupported import attributes");
+		for (const name of names)
+			if (hostImportSlot(specifier, name) < 0)
+				reject(
+					statement,
+					`unsupported host export ${JSON.stringify(name)} from ${JSON.stringify(specifier)}`,
+				);
+		return true;
 	}
 
 	function recordImport(
@@ -3929,7 +3959,7 @@ class FamilyLowering {
 				return this.#update(node);
 			case "CallExpression":
 				return this.#call(node);
-			case "ImportExpression":
+			case "ImportExpression": {
 				if (
 					node.options ||
 					node.phase ||
@@ -3940,11 +3970,34 @@ class FamilyLowering {
 						node,
 						"dynamic import requires a constant specifier without attributes",
 					);
+				const slot = hostImportSlot(
+					canonicalHostSpecifier(node.source.value),
+					NODE_HOST_NAMESPACE,
+				);
+				if (slot >= 0) {
+					const specifier = this.#string(node, node.source.value);
+					const namespace = this.#runtime("hostRead", position, [
+						builder.number(slot, position),
+					]);
+					const dependencies = builder.emit(
+						Op.Array,
+						position,
+						0,
+						builder.operandList([]),
+						0,
+					);
+					return this.#runtime("importModule", position, [
+						specifier,
+						namespace,
+						dependencies,
+					]);
+				}
 				return builder.emit(
 					Op.ConstantRead,
 					position,
 					builder.constantRef({ specifier: node.source.value, name: "", dynamic: true }),
 				);
+			}
 			case "NewExpression":
 				return this.#new(node);
 			case "ChainExpression":

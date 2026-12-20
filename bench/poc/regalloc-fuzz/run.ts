@@ -86,7 +86,7 @@ async function main(): Promise<number> {
 		return mode;
 	});
 	const pack = resolvePack(values.pack);
-	const { runner } = prepareRunner(pack);
+	const runner = prepareRunner(pack);
 	const directory = path.resolve(
 		values.out ??
 			path.join(

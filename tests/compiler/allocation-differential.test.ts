@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
+import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { canLink, preparedPack } from "../poc/support.ts";
 import { repositoryRoot } from "./program.ts";
@@ -70,11 +70,11 @@ function run(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessE
 }
 
 let pack = "";
-let runner = "";
+let runners: ReturnType<typeof prepareRunner>;
 if (canLink) {
 	beforeAll(() => {
 		pack = preparedPack();
-		runner = prepareRunner(pack).runner;
+		runners = prepareRunner(pack);
 	}, 30 * 60_000);
 }
 
@@ -100,6 +100,7 @@ function agreeWithNode(
 	inputs: ReadonlyArray<ReadonlyArray<string>> = INPUTS,
 ) {
 	const { space, allocated, spillOnly, image } = buildAll(source);
+	const runner = runnerForImage(runners, readFileSync(image));
 	for (const args of inputs) {
 		const node = run(process.execPath, [space.entry, ...args]);
 		expect(
@@ -659,11 +660,11 @@ console.log(process.argv[2]);
 			"entry % #.mjs",
 		);
 		const expected = run(process.execPath, [space.entry]);
-		expect([run(allocated, []), run(spillOnly, []), run(runner, [image])]).toEqual([
-			expected,
-			expected,
-			expected,
-		]);
+		expect([
+			run(allocated, []),
+			run(spillOnly, []),
+			run(runnerForImage(runners, readFileSync(image)), [image]),
+		]).toEqual([expected, expected, expected]);
 	});
 
 	test("dynamic import waits until after the requesting job and returns a live namespace", () => {
@@ -784,11 +785,11 @@ console.log("end");`,
 			"main.cjs",
 		);
 		const expected = run(process.execPath, [space.entry]);
-		expect([run(allocated, []), run(spillOnly, []), run(runner, [image])]).toEqual([
-			expected,
-			expected,
-			expected,
-		]);
+		expect([
+			run(allocated, []),
+			run(spillOnly, []),
+			run(runnerForImage(runners, readFileSync(image)), [image]),
+		]).toEqual([expected, expected, expected]);
 	});
 
 	test("a circular require sees the partial exports object", () => {
@@ -1055,7 +1056,7 @@ console.log(initial)
 		for (const [command, args] of [
 			[allocated, []],
 			[spillOnly, []],
-			[runner, [image]],
+			[runnerForImage(runners, readFileSync(image)), [image]],
 		] as const)
 			expect(outcome(command, [...args])).toEqual(node);
 	});
@@ -1426,7 +1427,11 @@ try { console.log([...explosive]) } catch (error) { console.log(error.name, erro
 		expect({
 			allocated: run(allocated, ["7"], watchdog),
 			spillOnly: run(spillOnly, ["7"], watchdog),
-			reference: run(runner, [image, "7"], watchdog),
+			reference: run(
+				runnerForImage(runners, readFileSync(image)),
+				[image, "7"],
+				watchdog,
+			),
 		}).toEqual({ allocated: terminated, spillOnly: terminated, reference: terminated });
 	});
 
@@ -3023,5 +3028,189 @@ describe.skipIf(!canLink)("Node built-in modules", () => {
 			undefined,
 			[[]],
 		);
+	});
+});
+
+describe.skipIf(!canLink)("Node native host installers", () => {
+	test.each([
+		[
+			"zlib decompresses gzip data",
+			`import { gzipSync, gunzipSync } from "node:zlib";
+			 console.log(gunzipSync(gzipSync("fig and pear")).toString());`,
+		],
+		[
+			"https agents inherit from HTTP agents",
+			`import https, { Agent } from "node:https";
+			 import { Agent as HttpAgent } from "node:http";
+			 console.log(https.globalAgent instanceof Agent, new Agent() instanceof HttpAgent);`,
+		],
+		[
+			"crypto computes a one-shot digest",
+			`import { hash } from "node:crypto";
+			 console.log(hash("sha256", "fig and pear"));`,
+		],
+		[
+			"fs exposes file metadata",
+			`import { statSync } from "node:fs";
+			 console.log(statSync(process.argv[1]).isFile());`,
+		],
+		[
+			"fs/promises resolves a file metadata promise",
+			`import { stat } from "node:fs/promises";
+			 stat(process.argv[1]).then((entry) => console.log(entry.isFile()));`,
+		],
+		[
+			"path normalizes dot segments",
+			`import path from "path";
+			 console.log(path.join("/shop", "fruit", "..", "pears"));`,
+		],
+		[
+			"path/win32 normalizes Windows separators",
+			String.raw`import { normalize } from "node:path/win32";
+			 console.log(normalize("C:\\shop/fruit/../pears"));`,
+		],
+		[
+			"path/posix shares the explicit POSIX object",
+			`import explicit from "node:path/posix";
+			 import { posix } from "node:path";
+			 console.log(explicit === posix);`,
+		],
+		[
+			"url decodes paths escaped by pathToFileURL",
+			`import { fileURLToPath, pathToFileURL } from "node:url";
+			 console.log(fileURLToPath(pathToFileURL("/tmp/fig # pear")));`,
+		],
+		[
+			"os identifies the platform",
+			`import { platform } from "node:os";
+			 console.log(platform());`,
+		],
+		[
+			"string_decoder buffers a split UTF-8 character",
+			`import { Buffer } from "node:buffer";
+			 import { StringDecoder } from "node:string_decoder";
+			 const bytes = Buffer.from("é");
+			 const decoder = new StringDecoder("utf8");
+			 console.log(decoder.write(bytes.subarray(0, 1)), decoder.end(bytes.subarray(1)));`,
+		],
+		[
+			"child_process captures a synchronous child's output",
+			`import { spawnSync } from "node:child_process";
+			 const child = spawnSync("/bin/sh", ["-c", "printf pears"], { encoding: "utf8" });
+			 console.log(child.stdout, child.status);`,
+		],
+		[
+			"querystring preserves repeated parameters",
+			`import { parse } from "node:querystring";
+			 console.log(JSON.stringify(parse("fruit=fig&fruit=pear")));`,
+		],
+		[
+			"timers exports the live global immediate scheduler",
+			`import { setImmediate as schedule } from "node:timers";
+			 schedule(() => console.log(schedule === setImmediate));`,
+		],
+		[
+			"timers/promises resolves the supplied value",
+			`import { setImmediate } from "node:timers/promises";
+			 setImmediate("pear").then((value) => console.log(value));`,
+		],
+		[
+			"worker_threads transfers a message through a port",
+			`import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
+			 const channel = new MessageChannel();
+			 channel.port1.postMessage({ fruit: "pear" });
+			 console.log(receiveMessageOnPort(channel.port2).message.fruit);
+			 channel.port1.close();
+			 channel.port2.close();`,
+		],
+		[
+			"worker_threads exposes undefined worker data on the main thread",
+			`import { workerData } from "node:worker_threads";
+			 console.log(workerData);`,
+		],
+	])("%s", (_behavior, source) => agreeWithNode(source, undefined, [[]]));
+});
+
+describe.skipIf(!canLink)("Node built-in module edges", () => {
+	test("named reexports keep the built-in function binding", () => {
+		agreeWithNode(
+			{
+				"main.js": `import { stat } from "./barrel.js";
+				import { statSync } from "node:fs";
+				console.log(stat === statSync);`,
+				"barrel.js": `export { statSync as stat } from "node:fs";`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("star reexports expose built-in named exports without the default", () => {
+		agreeWithNode(
+			{
+				"main.js": `import * as paths from "./barrel.js";
+				console.log(paths.join("fruit", "pear"), typeof paths.default);`,
+				"barrel.js": `export * from "node:path";`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("namespace reexports share the built-in namespace", () => {
+		agreeWithNode(
+			{
+				"main.js": `import { paths } from "./barrel.js";
+				import * as direct from "node:path";
+				console.log(paths === direct);`,
+				"barrel.js": `export * as paths from "path";`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("dynamic built-in imports fulfill with a reusable namespace", () => {
+		agreeWithNode(
+			`
+			import("node:path").then((first) => {
+				import("path").then((second) => console.log(first === second, first.join("fruit", "pear")));
+			});
+		`,
+			undefined,
+			[[]],
+		);
+	});
+});
+
+describe.skipIf(!canLink)("portable runner handoff", () => {
+	test("an added installer preserves arguments, environment, streams and exit status", () => {
+		const { space, image } = buildAll(`
+			import { readFileSync } from "node:fs";
+			process.stdout.write(process.argv[2] + " " + readFileSync(0, "utf8"));
+			process.stderr.write(process.env.MAL_PORTABLE_HANDOFF_NOTE);
+			process.exitCode = 23;
+		`);
+		const options = {
+			encoding: "utf8" as const,
+			env: { ...process.env, MAL_PORTABLE_HANDOFF_NOTE: "pear" },
+			input: "fig",
+			timeout: RUN_TIMEOUT_MS,
+		};
+		const capture = (command: string, entry: string) => {
+			const { stdout, stderr, status } = spawnSync(command, [entry, "fruit"], options);
+			return { stdout, stderr, status };
+		};
+		expect(capture(runners.runner, image)).toEqual(
+			capture(process.execPath, space.entry),
+		);
+	});
+
+	test("an added installer preserves the program's terminating signal", () => {
+		const { space, image } = buildAll(`
+			import { platform } from "node:os";
+			if (platform() === process.platform) process.kill(process.pid, "SIGKILL");
+		`);
+		expect(run(runners.runner, [image])).toEqual(run(process.execPath, [space.entry]));
 	});
 });
