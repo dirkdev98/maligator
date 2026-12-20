@@ -83,7 +83,7 @@ static const MalFunction functions[] = {
     },
 };
 
-const MalRuntimeImage mal_runtime_image = {
+MalRuntimeImage mal_runtime_image = {
     .function_count = countof(functions),
     .functions = functions,
     .engine_policy = MAL_ENGINE_POLICY_NO_EVAL,

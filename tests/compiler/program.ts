@@ -145,6 +145,7 @@ export class ProgramHarness {
 			[...modules.values()].map(({ outline }) => ({
 				id: outline.id,
 				globals: mergeGlobals(outline.families.map((family) => family.globals)),
+				languageMembers: outline.families.flatMap((family) => family.languageMembers),
 			})),
 			this.#pack.installers,
 			this.#pack.identity,

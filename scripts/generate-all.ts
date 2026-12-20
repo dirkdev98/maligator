@@ -7,6 +7,7 @@ import { emitGeneratedFiles } from "./generate-command.ts";
 import { knownNativeEntryFiles } from "./generate-known-native-entries.ts";
 import { knownOperationFiles } from "./generate-known-operations.ts";
 import { nodeBuiltinModuleFiles } from "./generate-node-builtin-modules.ts";
+import { optionalGlobalFiles } from "./generate-optional-globals.ts";
 import { platformApiFiles } from "./generate-platform-api.ts";
 
 /**
@@ -29,6 +30,7 @@ const generators: ReadonlyArray<
 	["known native entries", knownNativeEntryFiles],
 	["builtin members", builtinMemberFiles],
 	["platform API", platformApiFiles],
+	["optional globals", optionalGlobalFiles],
 ];
 
 const { values: options } = parseArgs({

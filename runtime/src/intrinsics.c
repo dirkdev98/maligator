@@ -1049,13 +1049,16 @@ static void mal_intrinsics_init_global_this(MalVm *vm) {
     mal_intrinsic_define_data(vm, global_this, "Number", vm->intrinsics[MAL_INTRINSIC_NUMBER_CONSTRUCTOR], flags);
     mal_intrinsic_define_data(vm, global_this, "Boolean", vm->intrinsics[MAL_INTRINSIC_BOOLEAN_CONSTRUCTOR], flags);
     mal_intrinsic_define_data(vm, global_this, "Symbol", vm->intrinsics[MAL_INTRINSIC_SYMBOL_CONSTRUCTOR], flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "BigInt", MAL_INTRINSIC_BIGINT_CONSTRUCTOR, flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "Map", MAL_INTRINSIC_MAP_CONSTRUCTOR, flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "Set", MAL_INTRINSIC_SET_CONSTRUCTOR, flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "WeakMap", MAL_INTRINSIC_WEAK_MAP_CONSTRUCTOR, flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "WeakSet", MAL_INTRINSIC_WEAK_SET_CONSTRUCTOR, flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "WeakRef", MAL_INTRINSIC_WEAK_REF_CONSTRUCTOR, flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "FinalizationRegistry", MAL_INTRINSIC_FINALIZATION_REGISTRY_CONSTRUCTOR, flags);
+    // This macro also declares the installer's name for the compiler's generated registry.
+#define MAL_OPTIONAL_GLOBAL(name, intrinsic, installer) \
+    mal_intrinsic_define_optional_global(vm, global_this, #name, intrinsic, flags)
+    MAL_OPTIONAL_GLOBAL(BigInt, MAL_INTRINSIC_BIGINT_CONSTRUCTOR, bigint);
+    MAL_OPTIONAL_GLOBAL(Map, MAL_INTRINSIC_MAP_CONSTRUCTOR, map);
+    MAL_OPTIONAL_GLOBAL(Set, MAL_INTRINSIC_SET_CONSTRUCTOR, set);
+    MAL_OPTIONAL_GLOBAL(WeakMap, MAL_INTRINSIC_WEAK_MAP_CONSTRUCTOR, map);
+    MAL_OPTIONAL_GLOBAL(WeakSet, MAL_INTRINSIC_WEAK_SET_CONSTRUCTOR, set);
+    MAL_OPTIONAL_GLOBAL(WeakRef, MAL_INTRINSIC_WEAK_REF_CONSTRUCTOR, weak_ref);
+    MAL_OPTIONAL_GLOBAL(FinalizationRegistry, MAL_INTRINSIC_FINALIZATION_REGISTRY_CONSTRUCTOR, finalization_registry);
     mal_intrinsic_define_data(vm, global_this, "ArrayBuffer", vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_CONSTRUCTOR], flags);
     mal_intrinsic_define_data(vm, global_this, "SharedArrayBuffer", vm->intrinsics[MAL_INTRINSIC_SHARED_ARRAY_BUFFER_CONSTRUCTOR], flags);
     mal_intrinsic_define_data(vm, global_this, "Int8Array", vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_INT8_CONSTRUCTOR], flags);
@@ -1075,21 +1078,22 @@ static void mal_intrinsics_init_global_this(MalVm *vm) {
     mal_intrinsic_define_data(vm, global_this, "parseFloat", vm->intrinsics[MAL_INTRINSIC_PARSE_FLOAT], flags);
     mal_intrinsic_define_data(vm, global_this, "isNaN", vm->intrinsics[MAL_INTRINSIC_IS_NAN], flags);
     mal_intrinsic_define_data(vm, global_this, "isFinite", vm->intrinsics[MAL_INTRINSIC_IS_FINITE], flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "Math", MAL_INTRINSIC_MATH, flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "JSON", MAL_INTRINSIC_JSON, flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "Atomics", MAL_INTRINSIC_ATOMICS, flags);
+    MAL_OPTIONAL_GLOBAL(Math, MAL_INTRINSIC_MATH, math);
+    MAL_OPTIONAL_GLOBAL(JSON, MAL_INTRINSIC_JSON, json);
+    MAL_OPTIONAL_GLOBAL(Atomics, MAL_INTRINSIC_ATOMICS, atomics);
     mal_intrinsic_define_data(vm, global_this, "Reflect", vm->intrinsics[MAL_INTRINSIC_REFLECT], flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "Proxy", MAL_INTRINSIC_PROXY_CONSTRUCTOR, flags);
+    MAL_OPTIONAL_GLOBAL(Proxy, MAL_INTRINSIC_PROXY_CONSTRUCTOR, proxy);
     mal_intrinsic_define_data(vm, global_this, "console", vm->intrinsics[MAL_INTRINSIC_CONSOLE], flags);
     mal_intrinsic_define_data(vm, global_this, "Promise", vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "Date", MAL_INTRINSIC_DATE_CONSTRUCTOR, flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "Temporal", MAL_INTRINSIC_TEMPORAL, flags);
+    MAL_OPTIONAL_GLOBAL(Date, MAL_INTRINSIC_DATE_CONSTRUCTOR, date);
+    MAL_OPTIONAL_GLOBAL(Temporal, MAL_INTRINSIC_TEMPORAL, temporal);
     mal_intrinsic_define_data(vm, global_this, "RegExp", vm->intrinsics[MAL_INTRINSIC_REGEXP_CONSTRUCTOR], flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "Intl", MAL_INTRINSIC_INTL, flags);
+    MAL_OPTIONAL_GLOBAL(Intl, MAL_INTRINSIC_INTL, intl);
     mal_intrinsic_define_data(vm, global_this, "AggregateError", vm->intrinsics[MAL_INTRINSIC_AGGREGATE_ERROR_CONSTRUCTOR], flags);
     mal_intrinsic_define_data(vm, global_this, "SuppressedError", vm->intrinsics[MAL_INTRINSIC_SUPPRESSED_ERROR_CONSTRUCTOR], flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "DisposableStack", MAL_INTRINSIC_DISPOSABLE_STACK_CONSTRUCTOR, flags);
-    mal_intrinsic_define_optional_global(vm, global_this, "AsyncDisposableStack", MAL_INTRINSIC_ASYNC_DISPOSABLE_STACK_CONSTRUCTOR, flags);
+    MAL_OPTIONAL_GLOBAL(DisposableStack, MAL_INTRINSIC_DISPOSABLE_STACK_CONSTRUCTOR, disposable_stack);
+    MAL_OPTIONAL_GLOBAL(AsyncDisposableStack, MAL_INTRINSIC_ASYNC_DISPOSABLE_STACK_CONSTRUCTOR, disposable_stack);
+#undef MAL_OPTIONAL_GLOBAL
     mal_intrinsic_define_data(vm, global_this, "Iterator", vm->intrinsics[MAL_INTRINSIC_ITERATOR_CONSTRUCTOR], flags);
     mal_intrinsic_define_data(vm, global_this, "AsyncIterator", vm->intrinsics[MAL_INTRINSIC_ASYNC_ITERATOR_CONSTRUCTOR], flags);
 #if MAL_REALMS

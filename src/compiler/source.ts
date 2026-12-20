@@ -37,6 +37,8 @@ import type {
 	PositionTable,
 	RuntimeName,
 } from "./ir.ts";
+import { languageMembers } from "./language-members.ts";
+import type { LanguageMember } from "./language-members.ts";
 import {
 	canonicalHostSpecifier,
 	NODE_HOST_MODULES,
@@ -169,6 +171,7 @@ export interface FamilySummary {
 	 * every use is a `typeof` probe. They select the runtime installers a program links.
 	 */
 	readonly globals: ReadonlyArray<{ readonly name: string; readonly optional: boolean }>;
+	readonly languageMembers: ReadonlyArray<LanguageMember>;
 	/** In a closure: the owner bindings its optimized body still reads. */
 	readonly captures: ReadonlyArray<string>;
 	/**
@@ -1662,6 +1665,7 @@ export function analyzeModule(
 			globals: [...globals]
 				.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
 				.map(([name, optional]) => ({ name, optional })),
+			languageMembers: languageMembers(ir),
 			captures,
 			layout,
 			operations: ir.length,

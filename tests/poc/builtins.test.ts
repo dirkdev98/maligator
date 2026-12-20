@@ -3,6 +3,7 @@ import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { LINUX_PACK_TARGET, prepareLinuxPack } from "../../bench/poc/pack/prepare.ts";
+import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
 import { maligatorCacheDirectory } from "../../src/cache-root.ts";
 import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
 import {
@@ -197,7 +198,130 @@ process.exit(4);
 		);
 	});
 
-	test("globalThis reaches the globals of every installer", () => {
+	test.each(["native", "portable"] as const)(
+		"%s reaches optional language components",
+		(product) => {
+			const target = sourceProject({
+				"main.js": `const obj = { value: 5 };
+const proxy = new Proxy(obj, { get(target, key) { return target.value + 1; } });
+const weak = new WeakRef(obj);
+const registry = new FinalizationRegistry(() => {});
+registry.register(obj, 42, obj);
+const cells = new Int32Array(new SharedArrayBuffer(4));
+const stack = new DisposableStack();
+stack.defer(() => console.log("disposed"));
+const asyncStack = new AsyncDisposableStack();
+asyncStack.defer(() => console.log("disposed async"));
+console.log(typeof Proxy, proxy.value, typeof WeakRef, weak.deref() === obj);
+console.log(typeof FinalizationRegistry, registry.unregister(obj));
+console.log(typeof Atomics, Atomics.add(cells, 0, 7), Atomics.load(cells, 0));
+console.log(typeof DisposableStack, stack.disposed, typeof AsyncDisposableStack, asyncStack.disposed);
+stack.dispose();
+asyncStack.disposeAsync().then(() => console.log(asyncStack.disposed));
+console.log(typeof Temporal, typeof Temporal.Now.instant, Temporal.PlainDate.from("2024-02-29").day);
+console.log(typeof Intl, new Intl.NumberFormat("en-US").format(12345));
+console.log(typeof Intl.Collator, typeof Intl.PluralRules, typeof Intl.DateTimeFormat,
+  typeof Intl.ListFormat, typeof Intl.DisplayNames, typeof Intl.RelativeTimeFormat,
+  typeof Intl.Segmenter, typeof Intl.DurationFormat);
+`,
+			});
+			expectProductMatchesNode(target, product);
+		},
+	);
+
+	function expectProductMatchesNode(target: Project, product: "native" | "portable") {
+		const portable = product === "portable";
+		const built = build(target, pack, portable ? ["--product", "portable"] : []);
+		expect(built.status, built.stderr).toBe(0);
+		const node = run(process.execPath, [target.graph.entry]);
+		expect(node.status, node.stderr).toBe(0);
+		const result = portable
+			? run(prepareRunner(pack).runner, [target.output])
+			: run(target.output, []);
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toBe(node.stdout);
+	}
+
+	test.each(["native", "portable"] as const)(
+		"%s exposes optional language globals alongside host imports",
+		(product) => {
+			const target = sourceProject({
+				"main.js": `import assert from "node:assert";
+import { EventEmitter } from "node:events";
+import { format } from "node:util";
+import { createServer } from "node:net";
+const names = ["Proxy", "WeakRef", "FinalizationRegistry", "Atomics",
+  "DisposableStack", "AsyncDisposableStack", "Temporal", "Intl"];
+const ownNames = Object.getOwnPropertyNames(globalThis);
+assert(names.every((name) => ownNames.includes(name)));
+const event = new EventEmitter();
+event.on("report", () => console.log(format("%s", typeof createServer)));
+event.emit("report");
+`,
+			});
+			expectProductMatchesNode(target, product);
+		},
+	);
+
+	test.each([
+		["Unicode normalization", `console.log("e\\u0301".normalize().length);`],
+		["string match", `console.log("abcb".match("b").index);`],
+		["string search", `console.log("abcb".search("c"));`],
+		["string matchAll", `console.log([...("abcb".matchAll("b"))].length);`],
+		["string split", `console.log("abcb".split("b").join("|"));`],
+		[
+			"a computed member read",
+			`function read(text, member, arg) { return text[member](arg); }
+console.log(read("abcb", "match", "b").index, read("e\\u0301", "normalize", "NFC").length);
+`,
+		],
+		[
+			"a reflected member",
+			`const descriptor = Object.getOwnPropertyDescriptor(String.prototype, "match");
+console.log(descriptor.value.call("abcb", "b").index);
+`,
+		],
+		[
+			"destructuring a computed key",
+			`function method(key) {
+  const { [key]: member } = String.prototype;
+  return member;
+}
+console.log(method("normalize").call("e\\u0301").length);
+`,
+		],
+	])("%s runs like Node", (_, main) => {
+		const target = sourceProject({ "main.js": main });
+		expectProductMatchesNode(target, "native");
+		expectProductMatchesNode(target, "portable");
+	});
+
+	test("a development rebuild installs the engine newly reached by a member read", () => {
+		const target = sourceProject({
+			"main.js": `console.log("a,b".split(",").join("|"));`,
+		});
+		const options = ["--placement", "development"];
+		const initial = build(target, pack, options);
+		expect(initial.status, initial.stderr).toBe(0);
+		writeFileSync(target.graph.entry, `console.log("e\\u0301".normalize().length);`);
+		const rebuilt = build(target, pack, options);
+		expect(rebuilt.status, rebuilt.stderr).toBe(0);
+		const product = run(target.output, []);
+		expect(product.status, product.stderr).toBe(0);
+		expect(product.stdout).toBe(run(process.execPath, [target.graph.entry]).stdout);
+	});
+
+	test("splitting on a string works even when the pack has no RegExp engine", () => {
+		const { product, node } = runBoth(
+			`console.log("a,b,c".split(",").join("|"));`,
+			{},
+			packWithout(pack, "regexp"),
+		);
+		expect(product.status, product.stderr).toBe(0);
+		expect(product.stdout).toBe(node.stdout);
+	});
+
+	test("globalThis reaches the host globals of its installers", () => {
 		expectNodeBehaviour(
 			`const names = [${["JSON", "Map", "WeakSet", "Date", "performance", "TextDecoder", "queueMicrotask", "setTimeout", "process", "BigInt"].map(stringExpression).join(", ")}];
 console.log(globalThis.globalThis === globalThis, names.map((name) => typeof globalThis[name]).join());
@@ -216,17 +340,16 @@ console.log(globalThis.globalThis === globalThis, names.map((name) => typeof glo
 	});
 
 	test("a build that reads a global whose installer the pack lacks fails naming both", () => {
-		const reduced = packWithout(pack, "json");
+		const reduced = packWithout(pack, "proxy");
 		const target = sourceProject({
 			"main.js": `import { encode } from "./encode.js";\nconsole.log(encode(1));\n`,
-			"encode.js":
-				"export function encode(value) {\n\treturn JSON.stringify(value);\n}\n",
+			"encode.js": "export function encode(value) {\n\treturn new Proxy(value, {});\n}\n",
 		});
 		const built = build(target, reduced);
 		expect(built.status).not.toBe(0);
 		expect(built.stderr).toContain(`the runtime pack ${reduced} lacks installers`);
 		expect(built.stderr).toContain(
-			"encode.js reads `JSON`, which needs the `json` installer",
+			"encode.js reads `Proxy`, which needs the `proxy` installer",
 		);
 		expect(existsSync(target.output)).toBe(false);
 	});

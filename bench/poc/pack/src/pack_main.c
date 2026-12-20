@@ -39,14 +39,6 @@
 #endif
 
 /*
- * The process entry of every executable linked against the pack. An application
- * that needs its own function table, files or source positions defines
- * `mal_runtime_image` itself; the linker then leaves the default image's archive
- * member out. Such an image keeps `mal_poc_entry` as function 0.
- */
-extern const MalRuntimeImage mal_runtime_image;
-
-/*
  * Realms move the layouts below: they add a heap type ahead of the Array's, and the
  * VM then keeps its primordial values and global environment in the realm instead
  * of inline ahead of its semantic epochs.
@@ -366,6 +358,10 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
         abort();
     }
     i32 count = linked + launch->definition_count;
+    // The copied image must carry the count resolved from the installer's rows.
+    if (mal_runtime_image.initialize_generated_data != nullptr) {
+        mal_runtime_image.initialize_generated_data();
+    }
     if (count == 0) return &mal_runtime_image;
     if (mal_runtime_image.function_count != 1 || mal_runtime_image.native_function_rows ||
         mal_runtime_image.file_count != 0 || mal_runtime_image.source_position_count != 0) {
@@ -470,6 +466,7 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
         };
     }
     image_with_definitions = mal_runtime_image;
+    image_with_definitions.initialize_generated_data = nullptr;
     if (mal_runtime_image.global_count != 0) abort();
     image_with_definitions.global_count = MAL_POC_TOTAL_HOST_SLOTS + 2;
     image_with_definitions.entry_path = entry_path;

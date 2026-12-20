@@ -33,8 +33,9 @@ const runnerSource = path.join(import.meta.dirname, "runner.c");
 const fullRunnerName = "runner-full";
 
 const deferredInstallers = new Set([
-	"regexp",
-	"url",
+	...INSTALLERS.filter(({ deferredInPortableRunner }) => deferredInPortableRunner).map(
+		({ name }) => name,
+	),
 	...NODE_HOST_MODULES.filter((module) => module.deferredInPortableRunner).map(
 		({ installer }) => installer,
 	),

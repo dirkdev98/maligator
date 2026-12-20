@@ -50,6 +50,7 @@ import {
 	MODULE_INSTANTIATE,
 } from "../compiler/graph.ts";
 import type { ImportResolver, ModuleRole } from "../compiler/graph.ts";
+import type { LanguageMember } from "../compiler/language-members.ts";
 import { canonicalHostSpecifier } from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
@@ -276,6 +277,7 @@ interface HeadModule {
 	readonly reads: ReadonlyArray<string>;
 	/** The free globals its families use, which select the installers a link names. */
 	readonly globals: ReadonlyArray<GlobalUse>;
+	readonly languageMembers: ReadonlyArray<LanguageMember>;
 	/** Its module constants as last solved. */
 	readonly constants: ReadonlyArray<{ readonly name: string } & SolvedConstant>;
 	readonly symbols: ReadonlyArray<string>;
@@ -2348,7 +2350,11 @@ class BuildRun {
 				records.push(...read);
 			}
 			const installers = selectInstallers(
-				modules.map((module) => ({ id: module.id, globals: this.#globals(module) })),
+				modules.map((module) => ({
+					id: module.id,
+					globals: this.#globals(module),
+					languageMembers: this.#languageMembers(module),
+				})),
 				INSTALLERS.map(({ name }) => name),
 				"portable runner",
 			);
@@ -2371,7 +2377,11 @@ class BuildRun {
 			trace.count("linkInputBytes", statSync(input).size);
 		}
 		const installers = this.#installers(
-			modules.map((module) => ({ id: module.id, globals: this.#globals(module) })),
+			modules.map((module) => ({
+				id: module.id,
+				globals: this.#globals(module),
+				languageMembers: this.#languageMembers(module),
+			})),
 		);
 		const development = native.placement === "development";
 		const reserve = development ? this.#reserveBytes() : undefined;
@@ -2485,6 +2495,7 @@ class BuildRun {
 			[...this.#modules()].map((module) => ({
 				id: module.id,
 				globals: this.#globals(module),
+				languageMembers: this.#languageMembers(module),
 			})),
 		);
 		if (!sameList(installers, this.#installers(head.modules)))
@@ -2642,6 +2653,7 @@ class BuildRun {
 		modules: ReadonlyArray<{
 			readonly id: string;
 			readonly globals: ReadonlyArray<GlobalUse>;
+			readonly languageMembers: ReadonlyArray<LanguageMember>;
 		}>,
 	): ReadonlyArray<string> {
 		const { product, options } = this.#c;
@@ -2652,7 +2664,10 @@ class BuildRun {
 		const reached =
 			options.entryObject === undefined
 				? modules
-				: [...modules, { id: "the C entry object", globals: GLOBAL_OBJECT_USE }];
+				: [
+						...modules,
+						{ id: "the C entry object", globals: GLOBAL_OBJECT_USE, languageMembers: [] },
+					];
 		return selectInstallers(reached, product.pack.installers, options.pack!);
 	}
 
@@ -2661,6 +2676,15 @@ class BuildRun {
 		if (module.outline)
 			return mergeGlobals(module.outline.families.map((family) => family.globals));
 		return module.prior!.globals;
+	}
+
+	#languageMembers(module: Linked): ReadonlyArray<LanguageMember> {
+		if (!isNode(module)) return module.languageMembers;
+		if (module.outline)
+			return [
+				...new Set(module.outline.families.flatMap((family) => family.languageMembers)),
+			];
+		return module.prior!.languageMembers;
 	}
 
 	/** This build's nodes in link order. */
@@ -3011,6 +3035,7 @@ class BuildRun {
 					)
 				: node.prior!.reads,
 			globals: this.#globals(node),
+			languageMembers: this.#languageMembers(node),
 			constants: (node.outline?.constants ?? node.prior!.constants).map(({ name }) => ({
 				name,
 				...this.#constants!.get(bindingKey(node.id, name))!,

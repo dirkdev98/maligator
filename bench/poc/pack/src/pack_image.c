@@ -72,8 +72,7 @@ static const MalBuiltinMemberList *selected_member_lists[MAL_BUILTIN_MEMBER_GROU
 
 /*
  * The host installs of the selected rows, in table order and each installer once.
- * The image's count is this capacity: the VM skips the null entries after the
- * selected ones, and realm initialization never matches them.
+ * The capacity bounds resolution, while the image exposes only the filled entries.
  */
 #ifdef MAL_POC_TEST262
 // The conformance realm exposes the full language surface, without selecting
@@ -109,7 +108,7 @@ extern const MalPocInstaller mal_poc_installer_json;
 extern const MalPocInstaller mal_poc_installer_map;
 extern const MalPocInstaller mal_poc_installer_set;
 #else
-enum { MAL_POC_HOST_INSTALL_CAPACITY = 48 };
+enum { MAL_POC_HOST_INSTALL_CAPACITY = 64 };
 static MalHostInstall selected_installs[MAL_POC_HOST_INSTALL_CAPACITY];
 #endif
 
@@ -166,28 +165,28 @@ static void mal_poc_resolve_installer_table(void) {
         mal_poc_select_installs(row, installer, &count);
         mal_poc_select_members(row, installer);
     }
+    mal_runtime_image.host_install_count = count;
 #endif
 }
 
 /*
- * Resolves the link's installer table into the image's host installs and member
- * lists. Every VM calls it while it initializes, before realm initialization selects
- * language components from the host installs, so no row is used before the whole
- * table checked out. The image is the process's, so the first VM resolves it, also
- * when isolates start on several threads at once.
+ * Resolve the process-wide table before any isolate adopts the image. Direct
+ * VM users may enter through the image's initializer on several threads.
  */
 static void mal_poc_select_installers(void) {
     static pthread_once_t selected = PTHREAD_ONCE_INIT;
     if (pthread_once(&selected, mal_poc_resolve_installer_table) != 0) abort();
 }
 
-const MalRuntimeImage mal_runtime_image = {
+MalRuntimeImage mal_runtime_image = {
     .function_count = countof(default_functions),
     .functions = default_functions,
     .engine_policy = MAL_ENGINE_POLICY_NO_EVAL,
     .builtin_member_lists = selected_member_lists,
     .conservative_stack_roots = true,
     .initialize_generated_data = mal_poc_select_installers,
+#ifdef MAL_POC_TEST262
     .host_install_count = countof(selected_installs),
+#endif
     .host_installs = selected_installs,
 };

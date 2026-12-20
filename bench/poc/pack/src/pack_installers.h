@@ -31,6 +31,13 @@ typedef struct MalPocMemberSelection {
     const MalBuiltinMemberList *list;
 } MalPocMemberSelection;
 
+/*
+ * The default process image resolves its host install count before the pack
+ * makes a copy for generated definitions. A C application that supplies its
+ * own image keeps mal_poc_entry as function 0.
+ */
+extern MalRuntimeImage mal_runtime_image;
+
 extern const int32_t mal_poc_installer_count;
 extern const MalPocInstaller *const mal_poc_installer_rows[];
 

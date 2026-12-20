@@ -1,5 +1,8 @@
 import { HOST_IMPORTS, hostImportKey } from "../../compiler/graph.ts";
+import { languageMemberInstallers } from "../../compiler/language-members.ts";
+import type { LanguageMember } from "../../compiler/language-members.ts";
 import { NODE_HOST_MODULES } from "../../compiler/node-host.ts";
+import { OPTIONAL_GLOBAL_INSTALLERS } from "./optional-globals.generated.ts";
 
 function hostGlobals(installer: string): Array<string> {
 	return HOST_IMPORTS.filter((entry) => entry.installer === installer).map(
@@ -10,13 +13,6 @@ function hostGlobals(installer: string): Array<string> {
 const hostInstallers = new Set(HOST_IMPORTS.map(({ installer }) => installer));
 hostInstallers.delete("process");
 
-/**
- * The installers a runtime pack carries, each putting one surface of globals on the
- * global object, and how a program's free-global reads select them. A program links
- * and runs only the installers of the globals it can reach; every other global it
- * names stays absent and reads as a ReferenceError, as an unknown name does in Node.
- */
-
 /** A free global a module reads; `optional` when it only probes it with `typeof`. */
 export interface GlobalUse {
 	readonly name: string;
@@ -26,9 +22,10 @@ export interface GlobalUse {
 export interface Installer {
 	/** The name the pack manifest lists; its row is `mal_poc_installer_<name>`. */
 	readonly name: string;
-	/** The globals it defines, which select it. */
-	readonly globals: ReadonlyArray<string>;
+	/** Globals outside the runtime's optional intrinsic declarations. */
+	readonly globals?: ReadonlyArray<string>;
 	readonly importOnly?: boolean;
+	readonly deferredInPortableRunner?: boolean;
 }
 
 /**
@@ -37,15 +34,23 @@ export interface Installer {
  */
 export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "console", globals: ["console"] },
-	{ name: "math", globals: ["Math"] },
-	{ name: "bigint", globals: ["BigInt", "BigInt64Array", "BigUint64Array"] },
-	{ name: "json", globals: ["JSON"] },
-	{ name: "map", globals: ["Map", "WeakMap"] },
-	{ name: "set", globals: ["Set", "WeakSet"] },
-	{ name: "url", globals: ["URL", "URLSearchParams"] },
-	{ name: "regexp", globals: ["RegExp"] },
+	{ name: "math" },
+	{ name: "bigint", globals: ["BigInt64Array", "BigUint64Array"] },
+	{ name: "json" },
+	{ name: "map" },
+	{ name: "set" },
+	{ name: "weak_ref", deferredInPortableRunner: true },
+	{ name: "finalization_registry", deferredInPortableRunner: true },
+	{ name: "atomics", deferredInPortableRunner: true },
+	{ name: "proxy", deferredInPortableRunner: true },
+	{ name: "disposable_stack", deferredInPortableRunner: true },
+	{ name: "temporal", deferredInPortableRunner: true },
+	{ name: "intl", deferredInPortableRunner: true },
+	{ name: "url", globals: ["URL", "URLSearchParams"], deferredInPortableRunner: true },
+	{ name: "regexp", globals: ["RegExp"], deferredInPortableRunner: true },
+	{ name: "unicode_normalization", deferredInPortableRunner: true },
 	{ name: "import_meta", globals: ["import.meta"], importOnly: true },
-	{ name: "date", globals: ["Date"] },
+	{ name: "date" },
 	{ name: "performance", globals: ["performance"] },
 	{ name: "encoding", globals: ["TextEncoder", "TextDecoder"] },
 	{ name: "microtask", globals: ["queueMicrotask"] },
@@ -86,11 +91,13 @@ const importsOnly = new Set(
 	INSTALLERS.filter((installer) => installer.importOnly).map(({ name }) => name),
 );
 
-const installerOf = new Map(
-	INSTALLERS.flatMap((installer) =>
-		installer.globals.map((global) => [global, installer.name] as const),
+const installerNames = new Set(INSTALLERS.map(({ name }) => name));
+const installerOf = new Map([
+	...INSTALLERS.flatMap(({ globals = [], name }) =>
+		globals.map((global) => [global, name] as const),
 	),
-);
+	...OPTIONAL_GLOBAL_INSTALLERS,
+]);
 
 const intrinsicInstallers = new Map<string, ReadonlyArray<string>>(
 	NODE_HOST_MODULES.flatMap((module) =>
@@ -118,20 +125,33 @@ export function mergeGlobals(
 
 /**
  * The installers a program's modules select from `provided`, the pack's, in table
- * order. A global the program reads without `typeof` needs its installer: when the
- * pack lacks one, the build fails naming the global, a module that reads it, the
- * installer and the pack, before anything is linked. A `typeof` probe selects an
- * installer the pack has and otherwise reads undefined, as feature detection expects.
+ * order. Global and member reads fail the build when the pack lacks a required
+ * installer. A `typeof` probe selects an installer the pack has and otherwise
+ * reads undefined, as feature detection expects.
  */
 export function selectInstallers(
-	modules: Iterable<{ readonly id: string; readonly globals: ReadonlyArray<GlobalUse> }>,
+	modules: Iterable<{
+		readonly id: string;
+		readonly globals: ReadonlyArray<GlobalUse>;
+		readonly languageMembers: ReadonlyArray<LanguageMember>;
+	}>,
 	provided: ReadonlyArray<string>,
 	pack: string,
 ): ReadonlyArray<string> {
-	const available = new Set(provided);
+	const available = new Set(provided.filter((name) => installerNames.has(name)));
 	const selected = new Set<string>();
-	const missing = new Map<string, { global: string; module: string }>();
-	for (const { id, globals } of modules) {
+	const missing = new Map<string, { read: string; module: string }>();
+	function requireInstaller(
+		installer: string,
+		module: string,
+		read: string,
+		optional = false,
+	) {
+		if (available.has(installer)) selected.add(installer);
+		else if (!optional && !missing.has(installer))
+			missing.set(installer, { read, module });
+	}
+	for (const { id, globals, languageMembers } of modules) {
 		for (const { name, optional } of globals) {
 			if (name === GLOBAL_OBJECT) {
 				for (const installer of provided)
@@ -141,17 +161,21 @@ export function selectInstallers(
 			const installer = installerOf.get(name);
 			if (installer === undefined) continue;
 			const needed = [installer, ...(intrinsicInstallers.get(installer) ?? [])];
-			for (const requirement of needed) {
-				if (available.has(requirement)) selected.add(requirement);
-				else if (!optional && !missing.has(requirement))
-					missing.set(requirement, { global: name, module: id });
-			}
+			for (const requirement of needed)
+				requireInstaller(requirement, id, `\`${name}\``, optional);
 		}
+		for (const member of languageMembers)
+			for (const requirement of languageMemberInstallers(member))
+				requireInstaller(
+					requirement,
+					id,
+					member === null ? "a computed property" : `the \`${member}\` member`,
+				);
 	}
 	if (missing.size > 0) {
 		const lines = [...missing].map(
-			([installer, { global, module }]) =>
-				`${module} reads \`${global}\`, which needs the \`${installer}\` installer`,
+			([installer, { read, module }]) =>
+				`${module} reads ${read}, which needs the \`${installer}\` installer`,
 		);
 		throw new Error(
 			`the runtime pack ${pack} lacks installers this program needs; prepare a pack that provides them:\n${lines.join("\n")}`,

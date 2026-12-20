@@ -15,7 +15,6 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { build as buildApplication } from "../../src/driver/build.ts";
-import { INSTALLERS } from "../../src/driver/image/installers.ts";
 import { canLink, preparedPack } from "../poc/support.ts";
 import { repositoryRoot } from "./program.ts";
 
@@ -2051,19 +2050,16 @@ console.log(Owner.read(owner).number, other.read())
 			`);
 		});
 
-		test.skipIf(!INSTALLERS.some(({ globals }) => globals.includes("Proxy")))(
-			"a false Proxy set trap rejects the write and throws only in strict code",
-			() => {
-				agreeWithNodeInStoreModes(`
-					const target = { value: 3 };
-					const object = new Proxy(target, {
-						set(target, key, value) { console.log(key, value); return false; },
-					});
-					try { console.log(object.value = 5); } catch (error) { console.log(error.name); }
-					console.log(target.value);
-				`);
-			},
-		);
+		test("a false Proxy set trap rejects the write and throws only in strict code", () => {
+			agreeWithNodeInStoreModes(`
+				const target = { value: 3 };
+				const object = new Proxy(target, {
+					set(target, key, value) { console.log(key, value); return false; },
+				});
+				try { console.log(object.value = 5); } catch (error) { console.log(error.name); }
+				console.log(target.value);
+			`);
+		});
 	});
 
 	describe("expression operators and array elisions", () => {
