@@ -1,0 +1,217 @@
+import { spawnSync } from "node:child_process";
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
+import { canLink, preparedPack } from "./support.ts";
+
+const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+const cli = path.join(repositoryRoot, "src/driver/cli.ts");
+const fixture = path.join(repositoryRoot, "bench/poc/fixtures/two-function");
+const INPUTS = [["7"], ["0"], ["-1"], ["1.5"], ["2147483647"], ["abc"], []];
+
+interface BuildTrace {
+	readonly mode: string;
+	readonly counters: Record<string, number>;
+	readonly families: ReadonlyArray<{ id: string; action: string }>;
+}
+
+const scratch: Array<string> = [];
+afterAll(() => {
+	for (const directory of scratch) rmSync(directory, { recursive: true, force: true });
+});
+
+function workspace() {
+	const root = mkdtempSync(path.join(tmpdir(), "mal-poc-portable-"));
+	scratch.push(root);
+	const source = path.join(root, "source");
+	cpSync(fixture, source, { recursive: true });
+	mkdirSync(path.join(root, "out"));
+	return {
+		root,
+		source,
+		store: path.join(root, "store"),
+		image: path.join(root, "out", "app.image"),
+		executable: path.join(root, "out", "app"),
+	};
+}
+
+type Workspace = ReturnType<typeof workspace>;
+
+function build(space: Workspace, output: string, args: ReadonlyArray<string>) {
+	const traceFile = path.join(
+		space.root,
+		`trace-${Math.random().toString(36).slice(2)}.json`,
+	);
+	const result = spawnSync(
+		process.execPath,
+		[
+			cli,
+			"build",
+			path.join(space.source, "main.js"),
+			"-o",
+			output,
+			"--store",
+			space.store,
+			"--trace",
+			traceFile,
+			...args,
+		],
+		{ encoding: "utf8" },
+	);
+	return {
+		status: result.status,
+		stderr: result.stderr,
+		trace: existsSync(traceFile)
+			? (JSON.parse(readFileSync(traceFile, "utf8")) as BuildTrace)
+			: undefined,
+	};
+}
+
+/** A portable build that fails if it enters the native encoder, the pack reader or the linker. */
+function buildImage(space: Workspace, args: ReadonlyArray<string> = []) {
+	return build(space, space.image, [
+		"--product",
+		"portable",
+		"--fault",
+		"refuse-native-output",
+		...args,
+	]);
+}
+
+function run(command: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv = {}) {
+	const result = spawnSync(command, args, {
+		encoding: "utf8",
+		env: { ...process.env, ...env },
+	});
+	return { stdout: result.stdout, status: result.status };
+}
+
+function emittedFamilies(trace: BuildTrace | undefined): Array<string> {
+	return (trace?.families ?? [])
+		.filter((family) => family.action === "emitted")
+		.map((family) => family.id);
+}
+
+function editLeft(space: Workspace) {
+	writeFileSync(
+		path.join(space.source, "left.js"),
+		"export function left(n) { return n + 3 }\n",
+	);
+}
+
+describe.skipIf(!canLink)("portable two-function image", () => {
+	let pack = "";
+	let runner = "";
+	// The runner links with the runtime pack once; building an image compiles and links nothing.
+	beforeAll(() => {
+		pack = preparedPack();
+		runner = prepareRunner(pack).runner;
+	}, 30 * 60_000);
+
+	function runImage(space: Workspace, args: ReadonlyArray<string>) {
+		return run(runner, args, { MALIGATOR_IMAGE: space.image });
+	}
+
+	test("an image built from an empty store with native output refused runs as Node does", () => {
+		const space = workspace();
+		const { status, stderr } = buildImage(space, ["--workers", "2"]);
+		expect(status, stderr).toBe(0);
+		for (const args of INPUTS) {
+			expect(runImage(space, args), args.join(" ")).toEqual(
+				run(process.execPath, [path.join(space.source, "main.js"), ...args]),
+			);
+		}
+	});
+
+	test("editing left changes the image's output and re-emits only left", () => {
+		const space = workspace();
+		expect(buildImage(space).status).toBe(0);
+		expect(runImage(space, ["7"]).stdout).toBe("8 14\n");
+		editLeft(space);
+		const { status, stderr, trace } = buildImage(space);
+		expect(status, stderr).toBe(0);
+		expect(emittedFamilies(trace)).toEqual(["left.js#left"]);
+		expect(runImage(space, ["7"]).stdout).toBe("10 14\n");
+	});
+
+	test("a native build succeeds with the portable encoder and image writer refused", () => {
+		const space = workspace();
+		const { status, stderr } = build(space, space.executable, [
+			"--pack",
+			pack,
+			"--fault",
+			"refuse-portable-output",
+		]);
+		expect(status, stderr).toBe(0);
+		expect(run(space.executable, ["7"]).stdout).toBe("8 14\n");
+	});
+
+	test("native and portable builds share a store without reusing each other's families", () => {
+		const space = workspace();
+		const native = ["--pack", pack];
+		expect(build(space, space.executable, native).status).toBe(0);
+		const { status, stderr, trace } = buildImage(space);
+		expect(status, stderr).toBe(0);
+		expect(emittedFamilies(trace)).toHaveLength(trace?.families.length ?? -1);
+		expect(runImage(space, ["7"]).stdout).toBe("8 14\n");
+		expect(build(space, space.executable, native).trace?.mode).toBe("unchanged");
+	});
+
+	test("an unchanged image rebuild does no work and keeps the image", () => {
+		const space = workspace();
+		expect(buildImage(space).status).toBe(0);
+		const before = readFileSync(space.image);
+		const { status, stderr, trace } = buildImage(space);
+		expect(status, stderr).toBe(0);
+		expect(trace?.mode).toBe("unchanged");
+		expect(trace?.counters).toMatchObject({
+			bodyOpens: 0,
+			parses: 0,
+			portableEmissions: 0,
+			jobs: 0,
+			workerLaunches: 0,
+			imageWrites: 0,
+		});
+		expect(readFileSync(space.image).equals(before)).toBe(true);
+	});
+
+	test("a missing image is reassembled from stored records without emitting", () => {
+		const space = workspace();
+		expect(buildImage(space).status).toBe(0);
+		const before = readFileSync(space.image);
+		rmSync(space.image);
+		const { status, stderr, trace } = buildImage(space);
+		expect(status, stderr).toBe(0);
+		expect(trace?.counters).toMatchObject({
+			parses: 0,
+			portableEmissions: 0,
+			jobs: 0,
+			imageWrites: 1,
+		});
+		expect(readFileSync(space.image).equals(before)).toBe(true);
+	});
+});
+
+test("a closure is rejected with its location and produces no image", () => {
+	const space = workspace();
+	writeFileSync(
+		path.join(space.source, "left.js"),
+		"export function left(n) { const add = (m) => m + n; return add(1) }\n",
+	);
+	const { status, stderr } = buildImage(space);
+	expect(status).toBe(1);
+	expect(stderr).toContain(
+		"left.js:1:39: closures are not supported in portable images yet",
+	);
+	expect(existsSync(space.image)).toBe(false);
+});

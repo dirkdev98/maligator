@@ -28,6 +28,7 @@ tests/ffi-probe.test.ts
 tests/poc/pack.test.ts
 tests/poc/pack-runtime-boundary.test.ts
 tests/poc/two-function.test.ts
+tests/poc/portable.test.ts
 tests/compiler/cli-language.test.ts
 tests/poc/restart.test.ts
 tests/poc/integrity.test.ts
