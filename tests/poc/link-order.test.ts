@@ -5,7 +5,7 @@ import { cliBuild, matchesOracle, oracle } from "../../bench/poc/scaling/harness
 import type { CliBuild } from "../../bench/poc/scaling/harness.ts";
 import { sha256 } from "../../src/store/store.ts";
 import {
-	canLink,
+	buildsNative,
 	linkCommand,
 	preparedPack,
 	removeProjects,
@@ -91,7 +91,7 @@ function orderedInputs(run: Run) {
 	};
 }
 
-describe.skipIf(!canLink)("link order", () => {
+describe.skipIf(!buildsNative)("link order", () => {
 	let pack = "";
 	let source = "";
 	let runs: Map<string, Run>;

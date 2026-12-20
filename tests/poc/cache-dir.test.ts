@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { cli } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import {
-	canLink,
+	buildsNative,
 	matchesNode,
 	preparedPack,
 	project,
@@ -59,7 +59,7 @@ function productHeads(root: string): Array<string> {
 	);
 }
 
-describe.skipIf(!canLink)("R11 MALIGATOR_CACHE_DIR", () => {
+describe.skipIf(!buildsNative)("R11 MALIGATOR_CACHE_DIR", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

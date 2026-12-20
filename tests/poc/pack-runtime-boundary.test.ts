@@ -13,6 +13,7 @@ import {
 	runBoundaryCase,
 } from "../../bench/poc/runtime-boundary/boundary.ts";
 import type { BoundaryOracle } from "../../bench/poc/runtime-boundary/boundary.ts";
+import { hostTarget } from "./support.ts";
 
 // Preparation compiles the runtime, sanitized or not, when the artifact cache lacks it.
 const PREPARE_TIMEOUT_MS = 20 * 60_000;
@@ -25,7 +26,13 @@ const matrix = [false, true].flatMap((stress) =>
 	})),
 );
 
-describe.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
+/**
+ * The boundary caller compiles with the pack's fixture arguments and UBSan variant and
+ * links with Apple `ld`; the x86-64 Linux pack carries neither.
+ */
+const buildsBoundaryCaller = hostTarget === "aarch64-apple-darwin";
+
+describe.skipIf(!buildsBoundaryCaller)(
 	"a compiled caller at the runtime boundary",
 	() => {
 		let scratch: string;

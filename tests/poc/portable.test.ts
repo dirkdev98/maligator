@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
-import { canLink, preparedPack } from "./support.ts";
+import { buildsNative, preparedPack } from "./support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
@@ -172,7 +172,7 @@ function editLeft(space: Workspace) {
 	);
 }
 
-describe.skipIf(!canLink)("portable two-function image", () => {
+describe.skipIf(!buildsNative)("portable two-function image", () => {
 	let pack = "";
 	let runner = "";
 	// The runner links with the runtime pack once; building an image compiles and links nothing.
@@ -234,18 +234,6 @@ describe.skipIf(!canLink)("portable two-function image", () => {
 		expect(runImage(space, ["7"]).stdout).toBe("10 14\n");
 	});
 
-	test("a native build succeeds with the portable encoder and image writer refused", () => {
-		const space = workspace();
-		const { status, stderr } = build(space, space.executable, [
-			"--pack",
-			pack,
-			"--fault",
-			"refuse-portable-output",
-		]);
-		expect(status, stderr).toBe(0);
-		expect(run(space.executable, ["7"]).stdout).toBe("8 14\n");
-	});
-
 	test("native and portable builds share a store without reusing each other's families", () => {
 		const space = workspace();
 		const native = ["--pack", pack];
@@ -256,7 +244,10 @@ describe.skipIf(!canLink)("portable two-function image", () => {
 		expect(runImage(space, ["7"]).stdout).toBe("8 14\n");
 		expect(build(space, space.executable, native).trace?.mode).toBe("unchanged");
 	});
+});
 
+// A portable build reads no pack and links nothing, so it needs neither on any host.
+describe("portable image rebuilds", () => {
 	test("an unchanged image rebuild does no work and keeps the image", () => {
 		const space = workspace();
 		expect(buildImage(space).status).toBe(0);
@@ -289,5 +280,24 @@ describe.skipIf(!canLink)("portable two-function image", () => {
 			imageWrites: 1,
 		});
 		expect(readFileSync(space.image).equals(before)).toBe(true);
+	});
+});
+
+describe.skipIf(!buildsNative)("native build beside the portable encoder", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
+
+	test("a native build succeeds with the portable encoder and image writer refused", () => {
+		const space = workspace();
+		const { status, stderr } = build(space, space.executable, [
+			"--pack",
+			pack,
+			"--fault",
+			"refuse-portable-output",
+		]);
+		expect(status, stderr).toBe(0);
+		expect(run(space.executable, ["7"]).stdout).toBe("8 14\n");
 	});
 });

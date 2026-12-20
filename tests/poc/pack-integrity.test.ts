@@ -19,11 +19,16 @@ import {
 	expect,
 	test,
 } from "vitest";
-import { preparePack } from "../../bench/poc/pack/prepare.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { packFile, readPack } from "../../src/driver/pack.ts";
 import { Store } from "../../src/store/store.ts";
-import { build, canLink, removeProjects, sourceProject } from "./support.ts";
+import {
+	build,
+	buildsNative,
+	prepareHostPack,
+	removeProjects,
+	sourceProject,
+} from "./support.ts";
 import type { Project } from "./support.ts";
 
 let scratch: string;
@@ -102,14 +107,14 @@ test("hashes a trusted file again once it is rewritten, and names its damage", (
 	expect(() => readPack(manifest, { store })).toThrow(`${files.startup} is damaged`);
 });
 
-describe.skipIf(!canLink)("a damaged prepared pack", () => {
+describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 	let store: string;
 	let packJson: string;
 	let target: Project;
 
 	beforeAll(() => {
 		store = mkdtempSync(path.join(os.tmpdir(), "mal-pack-integrity-store-"));
-		preparePack({ store });
+		prepareHostPack({ store });
 		target = sourceProject({
 			"main.js": "const n = Number(process.argv[2]);\nconsole.log(n + 1, n * 2);\n",
 		});
@@ -117,7 +122,7 @@ describe.skipIf(!canLink)("a damaged prepared pack", () => {
 
 	// Each test damages the pack, so the next one starts from a sound preparation.
 	beforeEach(() => {
-		packJson = preparePack({ store }).packJson;
+		packJson = prepareHostPack({ store }).packJson;
 	}, 5 * 60_000);
 
 	afterAll(() => {
@@ -152,7 +157,7 @@ describe.skipIf(!canLink)("a damaged prepared pack", () => {
 
 	test("is replaced by the next preparation, which the build then links against", () => {
 		truncateSync(path.join(path.dirname(packJson), "lib", "libmal_poc_image.a"), 0);
-		const prepared = preparePack({ store });
+		const prepared = prepareHostPack({ store });
 		expect({ hit: prepared.hit, packJson: prepared.packJson }).toEqual({
 			hit: false,
 			packJson,

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import {
 	build,
-	canLink,
+	buildsNative,
 	exited,
 	matchesNode,
 	preparedPack,
@@ -30,7 +30,7 @@ function makeOld(files: ReadonlyArray<string>): void {
 	for (const file of files) utimesSync(file, hourAgo, hourAgo);
 }
 
-describe.skipIf(!canLink)("R11 temporaries of killed writers", () => {
+describe.skipIf(!buildsNative)("R11 temporaries of killed writers", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

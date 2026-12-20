@@ -6,7 +6,7 @@ import { editLeaf, leafConstants, moduleFile } from "../../bench/poc/scaling/gra
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	cleanCopy,
 	executableDigest,
 	matchesNode,
@@ -137,7 +137,7 @@ function changedObjects(before: TraceDocument, after: TraceDocument): Array<stri
 		.map((family) => family.id);
 }
 
-describe.skipIf(!canLink)("R10 edit locality on 32 modules", () => {
+describe.skipIf(!buildsNative)("R10 edit locality on 32 modules", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
@@ -240,7 +240,7 @@ describe.skipIf(!canLink)("R10 edit locality on 32 modules", () => {
 	});
 });
 
-describe.skipIf(!canLink)("R10 edit work as the module graph grows", () => {
+describe.skipIf(!buildsNative)("R10 edit work as the module graph grows", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

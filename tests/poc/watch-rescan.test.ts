@@ -3,7 +3,6 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import {
-	canLink,
 	executableDigest,
 	matchesNode,
 	preparedPack,
@@ -11,6 +10,7 @@ import {
 	project,
 	removeProjects,
 	stopped,
+	watchesWithDefaults,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -33,7 +33,7 @@ function continueIfRunning(pid: number): void {
 	}
 }
 
-describe.skipIf(!canLink)("watch without file events", () => {
+describe.skipIf(!watchesWithDefaults)("watch without file events", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

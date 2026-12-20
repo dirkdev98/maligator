@@ -16,7 +16,13 @@ import { ENTRY_SYMBOL } from "../../../src/compiler/graph.ts";
 import { Op } from "../../../src/compiler/ir.ts";
 import { PORTABLE_IMAGE_VERSION } from "../../../src/compiler/portable.ts";
 import { readPack } from "../../../src/driver/pack.ts";
+import type { RuntimePack } from "../../../src/driver/pack.ts";
+import {
+	PREBUILT_RUNTIME_CC_FLAGS,
+	prebuiltRuntimeTarget,
+} from "../../../src/prebuilt-runtime.ts";
 import { sha256 } from "../../../src/store/store.ts";
+import { pinnedZigDownload } from "../../../src/toolchain-fetch.ts";
 
 const runnerSource = path.join(import.meta.dirname, "runner.c");
 
@@ -34,26 +40,20 @@ export interface PreparedRunner {
  */
 export function prepareRunner(packJson: string): PreparedRunner {
 	const pack = readPack(packJson);
-	// The runner is compiled with the host's `cc` for arm64 macOS.
-	if (pack.target !== "aarch64-apple-darwin")
-		throw new Error(
-			`${packJson}: the portable runner needs an aarch64-apple-darwin pack`,
-		);
 	const include = path.join(path.dirname(path.resolve(packJson)), "include");
 	if (!existsSync(path.join(include, "mal_poc.h")))
 		throw new Error(`${packJson}: the pack has no include/mal_poc.h`);
 	const header = operationsHeader();
-	const compiler = execFileSync("cc", ["--version"], { encoding: "utf8" });
+	const toolchain = runnerToolchain(pack);
 	const key = sha256(
 		JSON.stringify([
 			pack.identity,
 			pack.linkInputs,
 			pack.linkArgs,
-			pack.minimumOs,
-			pack.sdk,
+			pack.target === "aarch64-apple-darwin" ? [pack.minimumOs, pack.sdk] : [],
 			sha256(readFileSync(runnerSource)),
 			header,
-			compiler,
+			toolchain.version,
 		]),
 	);
 	const root = path.join(maligatorCacheDirectory(), "poc-portable-runners");
@@ -66,15 +66,13 @@ export function prepareRunner(packJson: string): PreparedRunner {
 		writeFileSync(path.join(staging, "portable_ops.h"), header);
 		const object = path.join(staging, "runner.o");
 		execFileSync(
-			"cc",
+			toolchain.cc,
 			[
+				...toolchain.target,
 				"-std=c2x",
 				"-O2",
 				"-Wall",
 				"-Wextra",
-				"-arch",
-				"arm64",
-				`-mmacosx-version-min=${pack.minimumOs}`,
 				"-I",
 				include,
 				"-I",
@@ -87,7 +85,7 @@ export function prepareRunner(packJson: string): PreparedRunner {
 			{ stdio: ["ignore", "pipe", "pipe"] },
 		);
 		execFileSync(
-			"ld",
+			toolchain.ld,
 			["-o", path.join(staging, "runner"), object, ...pack.linkInputs, ...pack.linkArgs],
 			{ stdio: ["ignore", "pipe", "pipe"] },
 		);
@@ -102,6 +100,42 @@ export function prepareRunner(packJson: string): PreparedRunner {
 		rmSync(staging, { recursive: true, force: true });
 	}
 	return { runner, hit: false };
+}
+
+/**
+ * How the runner compiles and links for the pack's target, as the pack's own objects
+ * did: the host's `cc` and Apple `ld` for arm64 macOS, and for x86-64 Linux the pinned
+ * Zig for the pack's glibc and CPU baseline, with `ld.lld` from PATH. `version` keys
+ * the runner to the compiler.
+ */
+function runnerToolchain(pack: RuntimePack): {
+	cc: string;
+	target: ReadonlyArray<string>;
+	ld: string;
+	version: string;
+} {
+	if (pack.target === "aarch64-apple-darwin")
+		return {
+			cc: "cc",
+			target: ["-arch", "arm64", `-mmacosx-version-min=${pack.minimumOs}`],
+			ld: "ld",
+			version: execFileSync("cc", ["--version"], { encoding: "utf8" }),
+		};
+	const zig =
+		process.env.ZIG ??
+		pinnedZigDownload(process.platform, process.arch, maligatorCacheDirectory())
+			?.executable;
+	if (zig === undefined || !existsSync(zig))
+		throw new Error(
+			`the ${pack.target} runner compiles with Zig; set ZIG to its executable`,
+		);
+	const { zigTarget, zigCpu } = prebuiltRuntimeTarget(pack.target);
+	return {
+		cc: zig,
+		target: ["cc", "-target", zigTarget, zigCpu, ...PREBUILT_RUNTIME_CC_FLAGS],
+		ld: "ld.lld",
+		version: execFileSync(zig, ["version"], { encoding: "utf8" }),
+	};
 }
 
 /** The constants `runner.c` shares with the compiler, taken from the compiler's own tables. */

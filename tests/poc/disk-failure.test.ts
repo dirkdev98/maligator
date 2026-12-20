@@ -6,7 +6,7 @@ import { matchesOracle, oracle } from "../../bench/poc/scaling/harness.ts";
 import { decodeRecord } from "../../src/store/store.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	executableDigest,
 	matchesNode,
 	preparedPack,
@@ -74,7 +74,7 @@ function recoversOnHealthyDisk(target: Project, pack: string): void {
 	expect(build(target, pack).trace!.mode).toBe("unchanged");
 }
 
-describe.skipIf(!canLink)("R11 disk failure", () => {
+describe.skipIf(!buildsNative)("R11 disk failure", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

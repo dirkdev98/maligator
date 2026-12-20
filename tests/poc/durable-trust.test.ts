@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { decodeRecord, sha256 } from "../../src/store/store.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	matchesNode,
 	preparedPack,
 	project,
@@ -28,7 +28,7 @@ function recordedBeforeReboot(store: string): void {
 	}
 }
 
-describe.skipIf(!canLink)("R11 identities across a reboot", () => {
+describe.skipIf(!buildsNative)("R11 identities across a reboot", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
@@ -37,6 +37,9 @@ describe.skipIf(!canLink)("R11 identities across a reboot", () => {
 	test("the first build after a reboot hashes the executable it would have trusted, and the next trusts it again", () => {
 		const target = project();
 		expect(build(target, pack).status).toBe(0);
+		// Linux stamps the first identity record with the product's own change time, so
+		// only the record of the next build vouches for it.
+		build(target, pack);
 		expect(build(target, pack).trace!.counters.productBytesTrusted).toBeGreaterThan(0);
 
 		recordedBeforeReboot(target.store);

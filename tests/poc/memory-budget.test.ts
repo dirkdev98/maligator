@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { canonicalRecords } from "../../bench/poc/scaling/determinism.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	executableDigest,
 	matchesNode,
 	preparedPack,
@@ -23,7 +23,7 @@ function lostToMemory(trace: { details: Record<string, unknown> }): Array<unknow
 	);
 }
 
-describe.skipIf(!canLink)("R08 memory pressure", () => {
+describe.skipIf(!buildsNative)("R08 memory pressure", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

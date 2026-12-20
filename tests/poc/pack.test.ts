@@ -7,6 +7,7 @@ import { compileCApplication, linkWithPack } from "../../bench/poc/pack/link.ts"
 import type { PackLink } from "../../bench/poc/pack/link.ts";
 import { preparePack } from "../../bench/poc/pack/prepare.ts";
 import type { PreparedPack } from "../../bench/poc/pack/prepare.ts";
+import { hostTarget } from "./support.ts";
 
 const pocDirectory = path.resolve(import.meta.dirname, "../../bench/poc");
 const twoFunctionProgram = path.join(pocDirectory, "fixtures/two-function/main.js");
@@ -20,8 +21,9 @@ function nodeOutput(args: ReadonlyArray<string>): string {
 	});
 }
 
-describe.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
-	"runtime pack",
+// A C application compiled against the pack's header and linked with Apple `ld`.
+describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
+	"aarch64-apple-darwin runtime pack",
 	() => {
 		let scratch: string;
 		let store: string;

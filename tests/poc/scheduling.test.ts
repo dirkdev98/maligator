@@ -4,8 +4,9 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { callTargets, canonicalRecords } from "../../bench/poc/scaling/determinism.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	executableDigest,
+	hostTarget,
 	preparedPack,
 	project,
 	removeProjects,
@@ -29,7 +30,6 @@ function outcome(target: Project, pack: string, args: ReadonlyArray<string>) {
 		status,
 		diagnostics: trace!.diagnostics ?? [],
 		records: canonicalRecords(target.store),
-		calls: status === 0 ? callTargets(target.store, trace!, target.output) : undefined,
 		executable: executableDigest(target),
 		rejected: ((trace!.details.rejectedReplies ?? []) as Array<{ reason: string }>).map(
 			(entry) => entry.reason,
@@ -43,17 +43,19 @@ const PERTURBATIONS = [
 	["--perturb", "3", "--workers", "7"],
 ];
 
-describe.skipIf(!canLink)("scheduling", () => {
+/** `callTargets` decodes arm64 Mach-O branches only. */
+const decodesCalls = hostTarget === "aarch64-apple-darwin";
+
+describe.skipIf(!buildsNative)("scheduling", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
 	}, 30 * 60_000);
 
-	test("perturbed job order and worker counts reproduce records, call targets and the executable", () => {
+	test("perturbed job order and worker counts reproduce records and the executable", () => {
 		const target = project({ variant: "cycle" });
 		const reference = outcome(target, pack, ["--workers", "0"]);
 		expect(reference.status).toBe(0);
-		expect(reference.calls!.wrong).toBe(0);
 		for (const [index, args] of PERTURBATIONS.entries()) {
 			const copy = inNewStore(target, String(index));
 			const { rejected: _rejected, ...observed } = outcome(copy, pack, args);
@@ -61,6 +63,18 @@ describe.skipIf(!canLink)("scheduling", () => {
 			expect(observed, args.join(" ")).toEqual(expected);
 		}
 	});
+
+	test.skipIf(!decodesCalls)(
+		"every call between compiled families lands on its callee",
+		() => {
+			const target = project({ variant: "cycle" });
+			const { status, trace } = build(target, pack, ["--workers", "0"]);
+			expect(status).toBe(0);
+			const { calls, wrong } = callTargets(target.store, trace!, target.output);
+			expect(calls).toBeGreaterThan(0);
+			expect(wrong).toBe(0);
+		},
+	);
 
 	test("two rejected modules report the same diagnostics whatever the job order", () => {
 		const target = project();

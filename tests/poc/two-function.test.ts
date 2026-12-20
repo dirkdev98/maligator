@@ -14,11 +14,11 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { readElf } from "../../src/compiler/x64/elf.ts";
+import { buildsNative, preparedPack } from "./support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
 const fixture = path.join(repositoryRoot, "bench/poc/fixtures/two-function");
-const canLink = process.platform === "darwin" && process.arch === "arm64";
 const INPUTS = [["7"], ["0"], ["-1"], ["1.5"], ["2147483647"], ["abc"], []];
 
 interface BuildTrace {
@@ -116,24 +116,10 @@ function emittedFamilies(trace: BuildTrace): Array<string> {
 		.map((family) => family.id);
 }
 
-describe.skipIf(!canLink)("native two-function build", () => {
+describe.skipIf(!buildsNative)("native two-function build", () => {
 	let pack = "";
-	// Preparing the pack compiles the runtime once per checkout; application builds only link.
 	beforeAll(() => {
-		const prepared =
-			process.env.MALIGATOR_POC_PACK ??
-			spawnSync(
-				process.execPath,
-				[path.join(repositoryRoot, "bench/poc/pack/prepare.ts")],
-				{
-					encoding: "utf8",
-				},
-			)
-				.stdout.trim()
-				.split("\n")
-				.at(-1);
-		if (!prepared) throw new Error("runtime pack preparation printed no pack.json");
-		pack = prepared;
+		pack = preparedPack();
 	}, 30 * 60_000);
 
 	test("two helpers emit the functions and the executable prints what Node prints", () => {
@@ -209,11 +195,11 @@ test("unsupported syntax is rejected with its location and produces no executabl
 	const pack = runtimelessPack(space, DARWIN);
 	writeFileSync(
 		path.join(space.source, "left.js"),
-		"export function left(n) { return n ?? 2 }\n",
+		"export function* left(n) { yield n }\n",
 	);
 	const { status, stderr, trace } = build(space, pack);
 	expect(status).toBe(1);
-	expect(stderr).toContain("left.js:1:34: unsupported operator `??`");
+	expect(stderr).toContain("left.js:1:8: unsupported generator function");
 	expect(trace.counters.linkJobs).toBe(0);
 	expect(existsSync(space.output)).toBe(false);
 });

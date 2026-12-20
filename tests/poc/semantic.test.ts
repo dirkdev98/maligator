@@ -8,7 +8,7 @@ import {
 	REDIRECT,
 	slotBlindControl,
 } from "../../bench/poc/restart/semantic.ts";
-import { canLink, preparedPack } from "./support.ts";
+import { buildsNative, hostTarget, preparedPack } from "./support.ts";
 
 const scratch: Array<string> = [];
 afterAll(() => {
@@ -23,7 +23,10 @@ function directory(): string {
 
 const CLOSURE_G = "pair.js#pair/g";
 
-describe.skipIf(!canLink)("edits that travel through program facts", () => {
+/** The program harness behind `slotBlindControl` links with Apple `ld`. */
+const harnessLinks = hostTarget === "aarch64-apple-darwin";
+
+describe.skipIf(!buildsNative)("edits that travel through program facts", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
@@ -44,13 +47,16 @@ describe.skipIf(!canLink)("edits that travel through program facts", () => {
 		expect(restored!.output).toBe(restored!.node);
 	});
 
-	test("keys that leave out closure slots publish a stale closure after a slot move", () => {
-		const control = slotBlindControl(pack);
-		expect(control.slotBlind[1]!.output).not.toBe(control.slotBlind[1]!.node);
-		expect(control.complete.map((step) => step.output)).toEqual(
-			control.complete.map((step) => step.node),
-		);
-	});
+	test.skipIf(!harnessLinks)(
+		"keys that leave out closure slots publish a stale closure after a slot move",
+		() => {
+			const control = slotBlindControl(pack);
+			expect(control.slotBlind[1]!.output).not.toBe(control.slotBlind[1]!.node);
+			expect(control.complete.map((step) => step.output)).toEqual(
+				control.complete.map((step) => step.node),
+			);
+		},
+	);
 
 	test("an imported constant redirected to another definition re-emits only its reader", () => {
 		const steps = buildVersions(REDIRECT, pack, directory());

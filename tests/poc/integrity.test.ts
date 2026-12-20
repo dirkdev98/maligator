@@ -16,7 +16,7 @@ import { matchesOracle, oracle } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	damagedLinkInputs,
 	executableDigest,
 	exited,
@@ -82,7 +82,7 @@ function isExecutable(file: string): boolean {
 	}
 }
 
-describe.skipIf(!canLink)("cache integrity", () => {
+describe.skipIf(!buildsNative)("cache integrity", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
@@ -134,7 +134,7 @@ describe.skipIf(!canLink)("cache integrity", () => {
 	});
 });
 
-describe.skipIf(!canLink)("publication", () => {
+describe.skipIf(!buildsNative)("publication", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

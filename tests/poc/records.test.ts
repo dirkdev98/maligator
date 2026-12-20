@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import {
 	build,
-	canLink,
+	buildsNative,
 	cleanCopy,
 	executableDigest,
 	outputs,
@@ -42,7 +42,7 @@ function expectCleanBuild(target: Project, pack: string): void {
 	expect(executableDigest(target)).toBe(executableDigest(clean));
 }
 
-describe.skipIf(!canLink)("R11 record integrity", () => {
+describe.skipIf(!buildsNative)("R11 record integrity", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

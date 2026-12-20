@@ -6,13 +6,15 @@ import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import type { WatchMessage } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	cleanCopy,
 	executableDigest,
+	hostTarget,
 	matchesNode,
 	preparedPack,
 	project,
 	removeProjects,
+	watchesWithDefaults,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -54,37 +56,49 @@ async function withWatch(
 	}
 }
 
-describe.skipIf(!canLink)("watch", () => {
+/** Link arguments that change the executable's bytes but not what it does. */
+const RELAYOUT =
+	hostTarget === "x86_64-unknown-linux-gnu"
+		? ["--build-id=sha1"]
+		: ["-headerpad", "0x8000"];
+
+describe.skipIf(!buildsNative)("watch", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
 	}, 30 * 60_000);
 
-	test("an edit is rebuilt and published with what Node prints", async () => {
-		const target = project();
-		await withWatch(target, pack, [], async (watcher) => {
-			const after = watcher.messages.length;
-			const file = editFirstLeafOf(target, "lib/m01.js", 77);
-			const report = await watcher.next(sawChange(file), after, 30_000);
-			expect(report?.ok).toBe(true);
-			expect(matchesNode(target)).toBe(true);
-		});
-	});
+	test.skipIf(!watchesWithDefaults)(
+		"an edit is rebuilt and published with what Node prints",
+		async () => {
+			const target = project();
+			await withWatch(target, pack, [], async (watcher) => {
+				const after = watcher.messages.length;
+				const file = editFirstLeafOf(target, "lib/m01.js", 77);
+				const report = await watcher.next(sawChange(file), after, 30_000);
+				expect(report?.ok).toBe(true);
+				expect(matchesNode(target)).toBe(true);
+			});
+		},
+	);
 
-	test("an edit whose file event is dropped is built with the next event", async () => {
-		const target = project();
-		await withWatch(target, pack, [], async (watcher) => {
-			await watcher.command("drop-next-event");
-			const after = watcher.messages.length;
-			editFirstLeafOf(target, "lib/m02.js", 61);
-			expect(
-				await watcher.next((message) => message.type === "dropped", after, 5_000),
-			).toBeDefined();
-			const next = editFirstLeafOf(target, "lib/m03.js", 62);
-			expect((await watcher.next(sawChange(next), after, 30_000))?.ok).toBe(true);
-			expect(matchesNode(target)).toBe(true);
-		});
-	});
+	test.skipIf(!watchesWithDefaults)(
+		"an edit whose file event is dropped is built with the next event",
+		async () => {
+			const target = project();
+			await withWatch(target, pack, [], async (watcher) => {
+				await watcher.command("drop-next-event");
+				const after = watcher.messages.length;
+				editFirstLeafOf(target, "lib/m02.js", 61);
+				expect(
+					await watcher.next((message) => message.type === "dropped", after, 5_000),
+				).toBeDefined();
+				const next = editFirstLeafOf(target, "lib/m03.js", 62);
+				expect((await watcher.next(sawChange(next), after, 30_000))?.ok).toBe(true);
+				expect(matchesNode(target)).toBe(true);
+			});
+		},
+	);
 
 	test("a rebuild after the pack manifest is replaced at the same path links what a clean build with it links", async () => {
 		const target = project();
@@ -99,7 +113,7 @@ describe.skipIf(!canLink)("watch", () => {
 				manifest,
 				JSON.stringify({
 					...parsed,
-					linkArgs: [...parsed.linkArgs, "-headerpad", "0x8000"],
+					linkArgs: [...parsed.linkArgs, ...RELAYOUT],
 				}),
 			);
 			const after = watcher.messages.length;
@@ -113,22 +127,25 @@ describe.skipIf(!canLink)("watch", () => {
 		});
 	});
 
-	test("a reply from the previous generation is rejected during a rebuild", async () => {
-		const target = project();
-		await withWatch(
-			target,
-			pack,
-			["--workers", "2", "--fault", "duplicate-late-reply"],
-			async (watcher) => {
-				const after = watcher.messages.length;
-				const file = editFirstLeafOf(target, "lib/m04.js", 63);
-				const report = await watcher.next(sawChange(file), after, 30_000);
-				expect(report?.ok).toBe(true);
-				expect((report!.rejectedReplies ?? []).map((entry) => entry.reason)).toContain(
-					"stale generation",
-				);
-				expect(matchesNode(target)).toBe(true);
-			},
-		);
-	});
+	test.skipIf(!watchesWithDefaults)(
+		"a reply from the previous generation is rejected during a rebuild",
+		async () => {
+			const target = project();
+			await withWatch(
+				target,
+				pack,
+				["--workers", "2", "--fault", "duplicate-late-reply"],
+				async (watcher) => {
+					const after = watcher.messages.length;
+					const file = editFirstLeafOf(target, "lib/m04.js", 63);
+					const report = await watcher.next(sawChange(file), after, 30_000);
+					expect(report?.ok).toBe(true);
+					expect((report!.rejectedReplies ?? []).map((entry) => entry.reason)).toContain(
+						"stale generation",
+					);
+					expect(matchesNode(target)).toBe(true);
+				},
+			);
+		},
+	);
 });

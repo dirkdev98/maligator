@@ -13,10 +13,10 @@ import { requireBuild, WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import type { WatchMessage } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
-	canLink,
 	cleanCopy,
 	executableDigest,
 	matchesNode,
+	patchesMachO,
 	preparedPack,
 	removeProjects,
 	sourceProject,
@@ -126,7 +126,7 @@ async function withWatch(
 	}
 }
 
-describe.skipIf(!canLink)("watch patches the previous executable", () => {
+describe.skipIf(!patchesMachO)("watch patches the previous executable", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

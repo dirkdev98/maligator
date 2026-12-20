@@ -5,7 +5,7 @@ import { oracle, requireBuild } from "../../bench/poc/scaling/harness.ts";
 import { run } from "../compiler/program.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	cleanCopy,
 	preparedPack,
 	removeProjects,
@@ -22,7 +22,7 @@ export function f() { return ${binding} }
 `;
 }
 
-describe.skipIf(!canLink)("R09 equal-value redirects", () => {
+describe.skipIf(!buildsNative)("R09 equal-value redirects", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

@@ -5,7 +5,7 @@ import { cliBuild } from "../../bench/poc/scaling/harness.ts";
 import type { CliBuild } from "../../bench/poc/scaling/harness.ts";
 import { sha256 } from "../../src/store/store.ts";
 import {
-	canLink,
+	buildsNative,
 	preparedPack,
 	recordFiles,
 	removeProjects,
@@ -105,7 +105,7 @@ function perturbedBuilds(source: string, pack: string): Array<Run> {
 	return runs;
 }
 
-describe.skipIf(!canLink)("R08 program facts under perturbed schedules", () => {
+describe.skipIf(!buildsNative)("R08 program facts under perturbed schedules", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

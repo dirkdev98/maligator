@@ -24,7 +24,12 @@ import {
 } from "../src/driver/image/relocations.ts";
 import { Trace } from "../src/driver/trace.ts";
 import { Store } from "../src/store/store.ts";
-import { canLink, preparedPack, removeProjects, scratchRoot } from "./poc/support.ts";
+import {
+	patchesMachO,
+	preparedPack,
+	removeProjects,
+	scratchRoot,
+} from "./poc/support.ts";
 
 const FIXTURE: FixtureOptions = {
 	modules: 3,
@@ -41,7 +46,7 @@ interface Linked {
 	readonly digest: string;
 }
 
-describe.skipIf(!canLink)("the relocation index of a development image", () => {
+describe.skipIf(!patchesMachO)("the relocation index of a development image", () => {
 	let pack: string;
 	let root: string;
 	let program: CompiledProgram;

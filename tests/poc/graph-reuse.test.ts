@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	cleanCopy,
 	executableDigest,
 	outputs,
@@ -92,7 +92,7 @@ function expectCorrect(target: Project, pack: string): void {
 	expect(executableDigest(target)).toBe(executableDigest(clean));
 }
 
-describe.skipIf(!canLink)("R10 graph reuse under import changes", () => {
+describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

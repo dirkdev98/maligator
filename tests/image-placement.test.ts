@@ -21,7 +21,12 @@ import { findSection, readMetadata } from "../src/driver/image/macho.ts";
 import type { Placement, TextMarker } from "../src/driver/image/placement.ts";
 import { Trace } from "../src/driver/trace.ts";
 import { identityOf } from "../src/store/store.ts";
-import { canLink, preparedPack, removeProjects, scratchRoot } from "./poc/support.ts";
+import {
+	patchesMachO,
+	preparedPack,
+	removeProjects,
+	scratchRoot,
+} from "./poc/support.ts";
 
 const RESERVE = 1 << 20;
 const GROUPED: Placement = { kind: "grouped", groupFamilies: 256, granule: 4096 };
@@ -54,7 +59,7 @@ function textWord(file: string, address: number): number {
 	return bytes.readUInt32LE(text.fileOffset + address - text.address);
 }
 
-describe.skipIf(!canLink)("development placement", () => {
+describe.skipIf(!patchesMachO)("development placement", () => {
 	let pack: string;
 
 	beforeAll(() => {

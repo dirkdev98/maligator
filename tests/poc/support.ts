@@ -13,6 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { prepareLinuxPack, preparePack } from "../../bench/poc/pack/prepare.ts";
+import type { PreparePackOptions } from "../../bench/poc/pack/prepare.ts";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
 import type { GeneratedGraph, GraphOptions } from "../../bench/poc/scaling/graph.ts";
 import {
@@ -23,13 +25,56 @@ import {
 	resolvePack,
 } from "../../bench/poc/scaling/harness.ts";
 import type { CliBuild } from "../../bench/poc/scaling/harness.ts";
+import type { PackTarget } from "../../src/driver/pack.ts";
 import { decodeRecord, sha256 } from "../../src/store/store.ts";
 
-export const canLink = process.platform === "darwin" && process.arch === "arm64";
+/**
+ * The target whose executables this host links and runs: arm64 Mach-O, linked with
+ * Apple `ld`, or x86-64 ELF, linked with `ld.lld` from PATH. Undefined elsewhere.
+ */
+export const hostTarget: PackTarget | undefined =
+	process.platform === "darwin" && process.arch === "arm64"
+		? "aarch64-apple-darwin"
+		: process.platform === "linux" && process.arch === "x64"
+			? "x86_64-unknown-linux-gnu"
+			: undefined;
 
-/** Preparing the pack compiles the runtime once per checkout; builds only link against it. */
+export const buildsNative = hostTarget !== undefined;
+
+/**
+ * Mach-O by design: development placement reserves text in an arm64 Mach-O
+ * executable and patches edited code into it, re-signing it. An ELF build links
+ * every change.
+ */
+export const patchesMachO = hostTarget === "aarch64-apple-darwin";
+
+/**
+ * Watch sessions with their default, development placement, which patches arm64
+ * Mach-O only: watch still picks it for an ELF target, and that session fails.
+ */
+export const watchesWithDefaults = hostTarget === "aarch64-apple-darwin";
+
+/**
+ * Hosts that link and run arm64 Mach-O. A new test uses `buildsNative`, or a
+ * predicate that names why it needs Mach-O.
+ */
+export const canLink = hostTarget === "aarch64-apple-darwin";
+
+/**
+ * The host target's pack: `$MALIGATOR_POC_PACK`, else prepared now. Preparing
+ * compiles the runtime once per checkout; builds only link against it.
+ */
 export function preparedPack(): string {
+	if (hostTarget === "x86_64-unknown-linux-gnu")
+		return process.env.MALIGATOR_POC_PACK ?? prepareLinuxPack().packJson;
 	return resolvePack(undefined);
+}
+
+/** Prepares the host target's pack from the current checkout, or reuses it. */
+export function prepareHostPack(options: PreparePackOptions) {
+	return hostTarget === "x86_64-unknown-linux-gnu"
+		? prepareLinuxPack(options)
+		: preparePack(options);
 }
 
 export interface Project {
@@ -169,7 +214,7 @@ export function executableDigest(target: Project): string | undefined {
 	return existsSync(target.output) ? sha256(readFileSync(target.output)) : undefined;
 }
 
-/** What a build handed to `ld`: the order file and the archives, in command-line order. */
+/** What a build handed to the linker: the symbol order file and the archives, in command-line order. */
 export interface LinkCommand {
 	readonly orderFile: string;
 	readonly archives: ReadonlyArray<string>;
@@ -182,8 +227,12 @@ export function linkCommand(result: CliBuild, store: string): LinkCommand | unde
 	const argv = launches?.find((launch) => launch.purpose === "link")?.argv;
 	if (!argv) return undefined;
 	const segments = path.join(path.resolve(store), "segments") + path.sep;
+	// Apple `ld` and `ld.lld` name the same input differently.
+	const order = argv.findIndex(
+		(argument) => argument === "-order_file" || argument === "--symbol-ordering-file",
+	);
 	return {
-		orderFile: argv[argv.indexOf("-order_file") + 1]!,
+		orderFile: argv[order + 1]!,
 		archives: argv.filter((argument) => argument.startsWith(segments)),
 	};
 }

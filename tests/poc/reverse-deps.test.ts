@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	cleanCopy,
 	executableDigest,
 	outputs,
@@ -109,7 +109,7 @@ function expectCorrect(target: Project, pack: string): void {
 	expect(executableDigest(target)).toBe(executableDigest(clean));
 }
 
-describe.skipIf(!canLink)("R10 reverse dependencies", () => {
+describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

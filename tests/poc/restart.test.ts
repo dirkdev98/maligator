@@ -13,10 +13,11 @@ import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
 import type { LeafLocation } from "../../bench/poc/scaling/graph.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	cleanCopy,
 	damagedLinkInputs,
 	executableDigest,
+	hostTarget,
 	linkCommand,
 	matchesNode,
 	preparedPack,
@@ -103,7 +104,7 @@ function stagingEntries(target: Project): Array<string> {
 	);
 }
 
-describe.skipIf(!canLink)("restart reuse", () => {
+describe.skipIf(!buildsNative)("restart reuse", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
@@ -217,21 +218,31 @@ describe.skipIf(!canLink)("restart reuse", () => {
 	});
 });
 
-describe.skipIf(!canLink)("file identities", () => {
+/**
+ * Linux stamps the identity record a build writes with the change time of the product
+ * it just published, so by the racy-clean rule the next build hashes the product once
+ * before it trusts it.
+ */
+const trustsJustPublished = hostTarget === "aarch64-apple-darwin";
+
+describe.skipIf(!buildsNative)("file identities", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
 	}, 30 * 60_000);
 
-	test("a restart after running the product trusts it without reading it", () => {
-		const target = project();
-		expect(build(target, pack).status).toBe(0);
-		expect(matchesNode(target)).toBe(true);
-		const { trace } = build(target, pack);
-		expect(trace!.mode).toBe("unchanged");
-		expect(trace!.counters.productBytesHashed).toBe(0);
-		expect(trace!.counters.productBytesTrusted).toBe(statSync(target.output).size);
-	});
+	test.skipIf(!trustsJustPublished)(
+		"a restart after running the product trusts it without reading it",
+		() => {
+			const target = project();
+			expect(build(target, pack).status).toBe(0);
+			expect(matchesNode(target)).toBe(true);
+			const { trace } = build(target, pack);
+			expect(trace!.mode).toBe("unchanged");
+			expect(trace!.counters.productBytesHashed).toBe(0);
+			expect(trace!.counters.productBytesTrusted).toBe(statSync(target.output).size);
+		},
+	);
 
 	test("a product touched without a byte change is hashed once and trusted after", () => {
 		const target = project();

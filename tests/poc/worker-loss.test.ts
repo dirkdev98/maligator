@@ -5,12 +5,13 @@ import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
 import { matchesOracle, oracle, WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
 	executableDigest,
 	matchesNode,
 	preparedPack,
 	project,
 	removeProjects,
+	watchesWithDefaults,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -28,7 +29,7 @@ function editFirstLeaf(target: Project, file: string): void {
 	editLeaf(target.graph, leaf, values);
 }
 
-describe.skipIf(!canLink)("R08 worker loss", () => {
+describe.skipIf(!buildsNative)("R08 worker loss", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
@@ -73,27 +74,30 @@ describe.skipIf(!canLink)("R08 worker loss", () => {
 		expect(matchesNode(target)).toBe(true);
 	});
 
-	test("a watch session that lost its only helper builds the next generation on a replacement", async () => {
-		const target = project();
-		const watcher = new WatchProcess({
-			entry: target.graph.entry,
-			output: target.output,
-			store: target.store,
-			pack,
-			args: ["--workers", "1", "--fault", "kill-worker"],
-		});
-		try {
-			const lost = await watcher.build(0, 60_000);
-			expect(lost.ok).toBe(false);
-			expect(String(lost.error)).toMatch(/lost/);
-			const after = watcher.messages.length;
-			await watcher.command("rebuild");
-			const replaced = await watcher.build(after, 60_000);
-			expect(replaced.ok).toBe(true);
-			expect(replaced.counters!.workerLaunches).toBe(1);
-			expect(matchesNode(target)).toBe(true);
-		} finally {
-			await watcher.quit();
-		}
-	});
+	test.skipIf(!watchesWithDefaults)(
+		"a watch session that lost its only helper builds the next generation on a replacement",
+		async () => {
+			const target = project();
+			const watcher = new WatchProcess({
+				entry: target.graph.entry,
+				output: target.output,
+				store: target.store,
+				pack,
+				args: ["--workers", "1", "--fault", "kill-worker"],
+			});
+			try {
+				const lost = await watcher.build(0, 60_000);
+				expect(lost.ok).toBe(false);
+				expect(String(lost.error)).toMatch(/lost/);
+				const after = watcher.messages.length;
+				await watcher.command("rebuild");
+				const replaced = await watcher.build(after, 60_000);
+				expect(replaced.ok).toBe(true);
+				expect(replaced.counters!.workerLaunches).toBe(1);
+				expect(matchesNode(target)).toBe(true);
+			} finally {
+				await watcher.quit();
+			}
+		},
+	);
 });

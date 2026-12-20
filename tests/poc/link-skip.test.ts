@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import {
 	build,
-	canLink,
+	buildsNative,
 	cleanCopy,
 	executableDigest,
 	matchesNode,
@@ -20,7 +20,7 @@ function appendComment(target: Project, file: string): void {
 	appendFileSync(path.join(target.graph.root, file), "// reviewed\n");
 }
 
-describe.skipIf(!canLink)("links that would reproduce the product", () => {
+describe.skipIf(!buildsNative)("links that would reproduce the product", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
