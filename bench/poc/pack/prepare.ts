@@ -21,6 +21,11 @@ import {
 import { ccExtraFlags, sanitizerMode } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
+import { HOST_IMPORTS, hostImportSlot } from "../../../src/compiler/graph.ts";
+import {
+	NODE_HOST_MODULES,
+	NODE_HOST_NAMESPACE,
+} from "../../../src/compiler/node-host.ts";
 import { INSTALLERS } from "../../../src/driver/image/installers.ts";
 import {
 	isLinuxPackTarget,
@@ -383,17 +388,46 @@ function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
 	}
 }
 
+const nativeNodeInstallers = new Map(
+	NODE_HOST_MODULES.map((module) => [module.installer as string, module]),
+);
 const installerSources = [
-	...INSTALLERS.map(({ name }) => ({ name, source: `installers/${name}.c` })),
+	...INSTALLERS.map(({ name }) => ({
+		name,
+		source: nativeNodeInstallers.has(name)
+			? "installers/node_module.c"
+			: `installers/${name}.c`,
+	})),
 	{ name: undefined, source: "installers/host.c" },
 ];
+
+function installerDefines(name: string | undefined): Array<string> {
+	if (name === undefined) return [];
+	const defines = [`-DMAL_POC_INSTALLER=${name}`];
+	const module = nativeNodeInstallers.get(name);
+	if (module === undefined) return defines;
+
+	const names = ["default", ...module.named].sort();
+	const bindings = names.map(
+		(imported) =>
+			`{${JSON.stringify(imported)},${hostImportSlot(module.specifier, imported)}}`,
+	);
+	return [
+		...defines,
+		`-DMAL_POC_NODE_INSTALL=mal_host_install_${name}`,
+		`-DMAL_POC_NODE_BINDINGS={${bindings.join(",")}}`,
+		`-DMAL_POC_NODE_NAMESPACE=${hostImportSlot(module.specifier, NODE_HOST_NAMESPACE)}`,
+		...("needsHost" in module && module.needsHost ? ["-DMAL_POC_NODE_NEEDS_HOST"] : []),
+		...("webFetch" in module && module.webFetch ? ["-DMAL_POC_NODE_WEB_FETCH"] : []),
+	];
+}
 const packSources = [
 	"mal_poc.h",
 	"pack_installers.h",
 	"pack_main.c",
 	"pack_image.c",
 	"pack_default_installers.c",
-	...installerSources.map(({ source }) => source),
+	...new Set(installerSources.map(({ source }) => source)),
 ];
 const packIncludeArguments = ["src", "src/host", "src/runtime", "rust/include"].flatMap(
 	(directory) => ["-I", path.join(runtimeDirectory, directory)],
@@ -421,6 +455,8 @@ const recipeModules = [
 	),
 	path.join(repositoryRoot, "src", "driver", "pack.ts"),
 	path.join(repositoryRoot, "src", "driver", "image", "installers.ts"),
+	path.join(repositoryRoot, "src", "compiler", "graph.ts"),
+	path.join(repositoryRoot, "src", "compiler", "node-host.ts"),
 ];
 
 function recipeDigests(): Array<[string, string]> {
@@ -460,7 +496,9 @@ function compileShim(
 	environment: NodeJS.ProcessEnv,
 ): void {
 	const { ar } = context.toolchain.tools;
-	compile("pack_main.c", path.join(staging, "objects", "pack_main.o"));
+	compile("pack_main.c", path.join(staging, "objects", "pack_main.o"), [
+		`-DMAL_POC_TOTAL_HOST_SLOTS=${HOST_IMPORTS.length}`,
+	]);
 	const archive = (name: string, members: ReadonlyArray<[string, string, string[]?]>) => {
 		const scratch = path.join(staging, `.${name}`);
 		mkdirSync(scratch);
@@ -488,8 +526,8 @@ function compileShim(
 		"libmal_poc_installers.a",
 		installerSources.map(({ name, source }) => [
 			source,
-			`installer_${path.basename(source, ".c")}.o`,
-			name === undefined ? [] : [`-DMAL_POC_INSTALLER=${name}`],
+			`installer_${name ?? "host"}.o`,
+			installerDefines(name),
 		]),
 	);
 }

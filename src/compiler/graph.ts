@@ -5,6 +5,8 @@
  * module outside the root keeps the leading `..` segments that reach it.
  */
 
+import { NODE_HOST_MODULES, NODE_HOST_NAMESPACE } from "./node-host.ts";
+
 /** The symbol the runtime pack calls for the entry module body. */
 export const ENTRY_SYMBOL = "_mal_app_main";
 
@@ -42,7 +44,20 @@ export const HOST_IMPORTS = [
 		imported,
 		installer: "process",
 	})),
+	...NODE_HOST_MODULES.flatMap(({ specifier, installer, named }) =>
+		["default", ...named, NODE_HOST_NAMESPACE].map((imported) => ({
+			specifier,
+			imported,
+			installer,
+		})),
+	),
 ] as const;
+
+export function hostImportSlot(specifier: string, imported: string): number {
+	return HOST_IMPORTS.findIndex(
+		(entry) => entry.specifier === specifier && entry.imported === imported,
+	);
+}
 
 export function hostImportKey(specifier: string, imported: string): string {
 	return `${specifier}#${imported}`;

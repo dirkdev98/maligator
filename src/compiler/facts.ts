@@ -2,12 +2,13 @@ import type { Diagnostic } from "./diagnostics.ts";
 import {
 	COMMONJS_WRAPPER,
 	familySymbol,
-	HOST_IMPORTS,
+	hostImportSlot,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
 } from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, Op } from "./ir.ts";
+import { canonicalHostSpecifier } from "./node-host.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import type { FamilySummary, ModuleConstant, ModuleOutline } from "./source.ts";
@@ -1073,10 +1074,7 @@ export function commonJSInputs(
 	for (const record of outline.imports) {
 		const specifier = record.require;
 		if (specifier === undefined) continue;
-		const builtin = specifier === "process" ? "node:process" : specifier;
-		const slot = HOST_IMPORTS.findIndex(
-			(entry) => entry.specifier === builtin && entry.imported === "default",
-		);
+		const slot = hostImportSlot(canonicalHostSpecifier(specifier), "default");
 		if (slot >= 0) {
 			requires.push({ specifier, kind: "host", slot });
 			continue;

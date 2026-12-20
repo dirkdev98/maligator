@@ -460,7 +460,7 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     }
     image_with_definitions = mal_runtime_image;
     if (mal_runtime_image.global_count != 0) abort();
-    image_with_definitions.global_count = MAL_POC_HOST_SLOT_COUNT + 2;
+    image_with_definitions.global_count = MAL_POC_TOTAL_HOST_SLOTS + 2;
     image_with_definitions.entry_path = entry_path;
     image_with_definitions.cjs_module_count = commonjs_count;
     image_with_definitions.cjs_module_function_indices = commonjs_functions;
@@ -1452,7 +1452,7 @@ static MalValue mal_poc_namespace(MalVm *vm, MalValue id) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module namespace identity");
         return MAL_VALUE_UNDEFINED;
     }
-    MalValue *cache = &vm->globals[MAL_POC_HOST_SLOT_COUNT];
+    MalValue *cache = &vm->globals[MAL_POC_TOTAL_HOST_SLOTS];
     if (mal_value_is_undefined(*cache)) {
         *cache = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
     }
@@ -1630,7 +1630,7 @@ static void mal_poc_evaluate_module(MalVm *vm, MalValue body) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module body");
         return;
     }
-    MalValue *stored = &vm->globals[MAL_POC_HOST_SLOT_COUNT + 1];
+    MalValue *stored = &vm->globals[MAL_POC_TOTAL_HOST_SLOTS + 1];
     if (mal_value_is_undefined(*stored)) {
         *stored = mal_value_from_array_object(mal_intrinsic_new_dense_array(
             vm, 2 * (u32) vm->runtime_image->function_count));
@@ -1966,7 +1966,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_HOST_READ: {
         if (count != 1 || !mal_value_is_int32(operands[0])) abort();
         i32 slot = mal_value_to_i32(operands[0]);
-        if (slot < 0 || slot >= MAL_POC_HOST_SLOT_COUNT) abort();
+        if (slot < 0 || slot >= MAL_POC_TOTAL_HOST_SLOTS) abort();
         MalValue value = vm->globals[slot];
         if (mal_value_is_undefined(value))
             mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,

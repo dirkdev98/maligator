@@ -1,5 +1,14 @@
 import { HOST_IMPORTS, hostImportKey } from "../../compiler/graph.ts";
 
+function hostGlobals(installer: string): Array<string> {
+	return HOST_IMPORTS.filter((entry) => entry.installer === installer).map(
+		({ specifier, imported }) => hostImportKey(specifier, imported),
+	);
+}
+
+const hostInstallers = new Set(HOST_IMPORTS.map(({ installer }) => installer));
+hostInstallers.delete("process");
+
 /**
  * The installers a runtime pack carries, each putting one surface of globals on the
  * global object, and how a program's free-global reads select them. A program links
@@ -49,20 +58,13 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	},
 	{
 		name: "process",
-		globals: [
-			"process",
-			...HOST_IMPORTS.filter((entry) => entry.installer === "process").map(
-				({ specifier, imported }) => hostImportKey(specifier, imported),
-			),
-		],
+		globals: ["process", ...hostGlobals("process")],
 	},
-	...HOST_IMPORTS.filter((entry) => entry.installer !== "process").map(
-		({ specifier, imported, installer }) => ({
-			name: installer,
-			globals: [hostImportKey(specifier, imported)],
-			importOnly: true,
-		}),
-	),
+	...[...hostInstallers].map((name) => ({
+		name,
+		globals: hostGlobals(name),
+		importOnly: true,
+	})),
 ];
 
 /**

@@ -12,6 +12,7 @@ import {
 	familySymbol,
 	HOST_IMPORTS,
 	hostImportKey,
+	hostImportSlot,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
 	resolveSpecifier,
@@ -36,6 +37,12 @@ import type {
 	PositionTable,
 	RuntimeName,
 } from "./ir.ts";
+import {
+	canonicalHostSpecifier,
+	NODE_HOST_MODULES,
+	NODE_HOST_NAMESPACE,
+	sourceBuiltinBlocker,
+} from "./node-host.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
@@ -461,6 +468,8 @@ export function analyzeModule(
 	}
 
 	lap("parse");
+	const unsupportedSourceBuiltin = (specifier: string, blocker: string) =>
+		`unsupported source built-in ${JSON.stringify(specifier)}: its implementation requires ${blocker}`;
 	const commonJS = options.commonJS ? commonJSDeclarations(program) : undefined;
 	const statements = (commonJS?.statements ?? program.body).map((statement) =>
 		statement.type === "ExportDefaultDeclaration"
@@ -470,8 +479,11 @@ export function analyzeModule(
 	const lines = lineStarts(text);
 	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
+	const hostInitializers = new Set<string>();
 	for (const source of commonJS?.requires ?? []) {
 		const request = String(source.value);
+		const blocker = sourceBuiltinBlocker(request);
+		if (blocker !== undefined) reject(source, unsupportedSourceBuiltin(request, blocker));
 		imports.push({
 			specifier: `\0require:${request}`,
 			line: source.loc?.start.line ?? 0,
@@ -762,6 +774,7 @@ export function analyzeModule(
 	const optionalInitializer =
 		role === "dependency" &&
 		body.length > 0 &&
+		hostInitializers.size === 0 &&
 		moduleCells === constants.length &&
 		constants.every((constant) => constant.cell) &&
 		hasPureInitializer();
@@ -779,7 +792,12 @@ export function analyzeModule(
 	// One unit per top-level declaration, its closures included, listed in the order
 	// a complete lowering lists their families: the entry body first, then functions.
 	const units: Array<LoweringUnit> = [];
-	if (role === "entry" || body.length > 0 || moduleCells > 0) {
+	if (
+		role === "entry" ||
+		body.length > 0 ||
+		moduleCells > 0 ||
+		hostInitializers.size > 0
+	) {
 		units.push(
 			loweringUnit(MODULE_BODY, "module", false, body, (context) =>
 				new FamilyLowering(
@@ -1132,22 +1150,22 @@ export function analyzeModule(
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
 		const requested = String(statement.source.value);
-		const specifier = requested === "process" ? "node:process" : requested;
+		const specifier = canonicalHostSpecifier(requested);
 		if (HOST_IMPORTS.some((entry) => entry.specifier === specifier)) {
 			if ((statement.attributes?.length ?? 0) > 0) {
 				reject(statement, "unsupported import attributes");
 				return;
 			}
+			if (NODE_HOST_MODULES.some((module) => module.specifier === specifier))
+				hostInitializers.add(specifier);
 			for (const clause of statement.specifiers) {
 				const name =
 					clause.type === "ImportDefaultSpecifier"
 						? "default"
 						: clause.type === "ImportSpecifier"
 							? exportName(clause.imported)
-							: "";
-				const slot = HOST_IMPORTS.findIndex(
-					(entry) => entry.specifier === specifier && entry.imported === name,
-				);
+							: NODE_HOST_NAMESPACE;
+				const slot = hostImportSlot(specifier, name);
 				if (slot < 0)
 					reject(
 						clause,
@@ -1190,6 +1208,11 @@ export function analyzeModule(
 		namespace?: true,
 		dynamic?: true,
 	): void {
+		const blocker = sourceBuiltinBlocker(specifier);
+		if (blocker !== undefined) {
+			reject(statement.source!, unsupportedSourceBuiltin(specifier, blocker));
+			return;
+		}
 		const relative = specifier.startsWith("./") || specifier.startsWith("../");
 		if (
 			relative
@@ -1403,11 +1426,17 @@ export function analyzeModule(
 		const useGlobal = (name: string, optional: boolean) =>
 			globals.set(name, (globals.get(name) ?? true) && optional);
 		const seen = new Set<string>();
-		if (
-			ir.name === COMMONJS_WRAPPER &&
-			imports.some(({ require }) => require === "process" || require === "node:process")
-		)
-			useGlobal(hostImportKey("node:process", "default"), false);
+		if (ir.name === MODULE_BODY)
+			for (const specifier of hostInitializers)
+				useGlobal(hostImportKey(specifier, "default"), false);
+		if (ir.name === COMMONJS_WRAPPER) {
+			for (const { require } of imports) {
+				if (require === undefined) continue;
+				const specifier = canonicalHostSpecifier(require);
+				if (hostImportSlot(specifier, "default") >= 0)
+					useGlobal(hostImportKey(specifier, "default"), false);
+			}
+		}
 		const first = (key: string) => {
 			if (seen.has(key)) return false;
 			seen.add(key);

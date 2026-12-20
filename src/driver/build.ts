@@ -43,8 +43,14 @@ import {
 	solveProgram,
 } from "../compiler/facts.ts";
 import type { ProgramFacts, ProgramScope, SolvedConstant } from "../compiler/facts.ts";
-import { familySymbol, MODULE_BODY, MODULE_INSTANTIATE } from "../compiler/graph.ts";
+import {
+	familySymbol,
+	hostImportSlot,
+	MODULE_BODY,
+	MODULE_INSTANTIATE,
+} from "../compiler/graph.ts";
 import type { ImportResolver, ModuleRole } from "../compiler/graph.ts";
+import { canonicalHostSpecifier } from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
 import {
@@ -1477,7 +1483,8 @@ class BuildRun {
 		optional?: true,
 	): string | undefined {
 		if (require !== undefined) {
-			if (require === "node:process" || require === "process") return undefined;
+			if (hostImportSlot(canonicalHostSpecifier(require), "default") >= 0)
+				return undefined;
 			try {
 				const file = this.#requiredPackages.resolve(node.path, require, this.#observer);
 				return file === undefined ? undefined : moduleId(this.#rootDirectory, file);

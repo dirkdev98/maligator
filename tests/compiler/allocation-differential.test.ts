@@ -69,49 +69,51 @@ function run(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessE
 	return { stdout: result.stdout, status: result.status, signal: result.signal };
 }
 
-describe.skipIf(!canLink)("allocated registers against spill-only frames", () => {
-	let pack = "";
-	let runner = "";
+let pack = "";
+let runner = "";
+if (canLink) {
 	beforeAll(() => {
 		pack = preparedPack();
 		runner = prepareRunner(pack).runner;
 	}, 30 * 60_000);
+}
 
-	/** Builds the three products from one store, so the modes must not share families. */
-	function buildAll(source: string | Record<string, string>, entry?: string) {
-		const space = workspace(source, entry);
-		return {
-			space,
-			allocated: build(space, path.join(space.root, "allocated"), ["--pack", pack]),
-			spillOnly: build(space, path.join(space.root, "spill-only"), [
-				"--pack",
-				pack,
-				"--allocation",
-				"spill-only",
-			]),
-			image: build(space, path.join(space.root, "app.image"), ["--product", "portable"]),
-		};
+/** Builds the three products from one store, so the modes must not share families. */
+function buildAll(source: string | Record<string, string>, entry?: string) {
+	const space = workspace(source, entry);
+	return {
+		space,
+		allocated: build(space, path.join(space.root, "allocated"), ["--pack", pack]),
+		spillOnly: build(space, path.join(space.root, "spill-only"), [
+			"--pack",
+			pack,
+			"--allocation",
+			"spill-only",
+		]),
+		image: build(space, path.join(space.root, "app.image"), ["--product", "portable"]),
+	};
+}
+
+function agreeWithNode(
+	source: string | Record<string, string>,
+	env?: NodeJS.ProcessEnv,
+	inputs: ReadonlyArray<ReadonlyArray<string>> = INPUTS,
+) {
+	const { space, allocated, spillOnly, image } = buildAll(source);
+	for (const args of inputs) {
+		const node = run(process.execPath, [space.entry, ...args]);
+		expect(
+			{
+				allocated: run(allocated, args, env),
+				spillOnly: run(spillOnly, args, env),
+				reference: run(runner, [image, ...args], env),
+			},
+			args.join(" "),
+		).toEqual({ allocated: node, spillOnly: node, reference: node });
 	}
+}
 
-	function agreeWithNode(
-		source: string | Record<string, string>,
-		env?: NodeJS.ProcessEnv,
-		inputs: ReadonlyArray<ReadonlyArray<string>> = INPUTS,
-	) {
-		const { space, allocated, spillOnly, image } = buildAll(source);
-		for (const args of inputs) {
-			const node = run(process.execPath, [space.entry, ...args]);
-			expect(
-				{
-					allocated: run(allocated, args, env),
-					spillOnly: run(spillOnly, args, env),
-					reference: run(runner, [image, ...args], env),
-				},
-				args.join(" "),
-			).toEqual({ allocated: node, spillOnly: node, reference: node });
-		}
-	}
-
+describe.skipIf(!canLink)("allocated registers against spill-only frames", () => {
 	test("a spill-only build emits other code than the allocated build sharing its store", () => {
 		const { allocated, spillOnly } = buildAll(LOOPS);
 		expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);
@@ -2110,3 +2112,97 @@ console.log(top(defaulted))
 console.log(top(arrow))
 console.log(top(expression))
 `;
+
+describe.skipIf(!canLink)("Node built-in modules", () => {
+	test("assert imports and both require spellings share a callable module with strict assertions", () => {
+		agreeWithNode(
+			{
+				"main.js": `
+				import assert, { AssertionError, strict } from "node:assert";
+				import strictAssert, { deepEqual, equal } from "assert/strict";
+				import * as namespace from "node:assert/strict";
+				import loaded from "./load.cjs";
+				console.log(assert === loaded.assert, strictAssert === loaded.strictAssert);
+				console.log(strict === strictAssert, namespace.default === strictAssert);
+				console.log(namespace.deepEqual === deepEqual, strictAssert.equal === equal);
+				console.log(assert.ok === strictAssert.ok, assert.ok === assert);
+				console.log(equal === assert.strictEqual, strictAssert.equal === strictAssert.strictEqual);
+				assert("nonempty");
+				assert.equal(1, "1");
+				deepEqual({ fruit: ["pear"] }, { fruit: ["pear"] });
+				try {
+					equal(1, "1");
+				} catch (error) {
+					console.log(error instanceof AssertionError, error.code);
+				}
+			`,
+				"load.cjs": `module.exports = {
+				assert: require("assert"),
+				strictAssert: require("node:assert/strict"),
+			};`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+	test("events imports share the EventEmitter constructor and delivery order with require", () => {
+		agreeWithNode(
+			{
+				"main.js": `
+				import Events, { EventEmitter, listenerCount } from "node:events";
+				import loaded from "./load.cjs";
+				console.log(Events === loaded, Events === EventEmitter, loaded.listenerCount === listenerCount);
+				const emitter = new EventEmitter();
+				emitter.once("fruit", (value) => console.log("once", value));
+				emitter.on("fruit", (value) => console.log("each", value));
+				console.log(listenerCount(emitter, "fruit"));
+				emitter.emit("fruit", "pear");
+				emitter.emit("fruit", "fig");
+				console.log(listenerCount(emitter, "fruit"));
+			`,
+				"load.cjs": `module.exports = require("events");`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("buffer imports share the constructor with require and preserve view and encoding behavior", () => {
+		agreeWithNode(
+			{
+				"main.js": `
+				import buffer, { Blob, Buffer, isUtf8 } from "node:buffer";
+				import loaded from "./load.cjs";
+				console.log(buffer === loaded, Buffer === loaded.Buffer, isUtf8 === loaded.isUtf8);
+				const bytes = Buffer.from("café");
+				const alias = bytes.subarray(1, 3);
+				alias[0] = 117;
+				const blob = new Blob([bytes]);
+				console.log(Buffer.isBuffer(alias), isUtf8(bytes), bytes.toString("hex"), blob.size);
+			`,
+				"load.cjs": `module.exports = require("buffer");`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("util imports share helpers with require and preserve inspection and equality", () => {
+		agreeWithNode(
+			{
+				"main.js": `
+				import util, { inspect, isDeepStrictEqual } from "util";
+				import loaded from "./load.cjs";
+				console.log(util === loaded, inspect === loaded.inspect, isDeepStrictEqual === loaded.isDeepStrictEqual);
+				const value = { fruit: ["pear", "fig"] };
+				console.log(inspect(value));
+				console.log(isDeepStrictEqual(value, { fruit: ["pear", "fig"] }));
+				console.log(isDeepStrictEqual(value, { fruit: ["fig", "pear"] }));
+			`,
+				"load.cjs": `module.exports = require("node:util");`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+});

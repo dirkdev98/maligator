@@ -1399,8 +1399,8 @@ static void assert_build_modules(MalVm *vm) {
     for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[0] = assert_function(vm, "ok", 2, assert_ok);
-    roots[1] = assert_function(vm, "strict", 2, assert_ok);
+    roots[0] = assert_function(vm, "assert", 0, assert_ok);
+    roots[1] = assert_function(vm, "strict", 0, assert_ok);
     vm->intrinsics[MAL_INTRINSIC_NODE_ASSERT_MODULE] = roots[0];
     vm->intrinsics[MAL_INTRINSIC_NODE_ASSERT_STRICT_MODULE] = roots[1];
     roots[2] = mal_value_from_object(mal_object_new(&vm->heap,
@@ -1411,10 +1411,25 @@ static void assert_build_modules(MalVm *vm) {
     roots[4] = mal_value_from_object(mal_intrinsic_new_object(vm));
     roots[5] = assert_constructor(vm, "Assert", 1, assert_class_constructor, roots[4]);
     assert_install_methods(vm, mal_value_to_object(roots[4]), false, &roots[7]);
+    assert_install_methods(vm, mal_value_to_object(roots[0]), false, &roots[7]);
+    // The strict module aliases four comparisons to the strict functions on assert.
+    for (usize i = 0; i < countof(assert_methods); i++) {
+        const AssertMethod *method = &assert_methods[i];
+        const AssertMethod *source = method;
+        if (method->callback != method->strict) {
+            for (usize j = 0; j < countof(assert_methods); j++) {
+                if (assert_methods[j].callback == method->strict) {
+                    source = &assert_methods[j];
+                    break;
+                }
+            }
+        }
+        roots[7] = mal_object_get_own(mal_value_to_object(roots[0]), assert_key(vm, source->name)).desc.value;
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]),
+            (const byte *) method->name, roots[7], ASSERT_VISIBLE);
+    }
     for (i32 strict = 0; strict < 2; strict++) {
         MalObject *target = mal_value_to_object(roots[strict]);
-        assert_install_methods(vm, target, strict == 1, &roots[7]);
-        mal_intrinsic_define_data(vm, target, (const byte *) "ok", roots[strict], ASSERT_VISIBLE);
         mal_intrinsic_define_data(vm, target, (const byte *) "AssertionError", roots[3], ASSERT_VISIBLE);
         mal_intrinsic_define_data(vm, target, (const byte *) "Assert", roots[5], ASSERT_VISIBLE);
         mal_intrinsic_define_data(vm, target, (const byte *) "strict", roots[1], ASSERT_VISIBLE);
