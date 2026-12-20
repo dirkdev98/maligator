@@ -688,6 +688,27 @@ console.log(n)
 		);
 	});
 
+	test("an array literal of 260,000 elements that reads an imported constant compiles and prints what Node prints", () => {
+		// Past about 100,000 entries, spreading an operand column into one call's
+		// arguments overflows the compiler's own stack; the constant makes the optimizer
+		// copy the family too.
+		const count = 260_000;
+		const elements = Array.from({ length: count }, (_, index) =>
+			index === 1 ? "K" : String(index % 1000),
+		).join(",");
+		buildMatchingNode(
+			{
+				"main.js": `import { K } from "./k.js"
+const values = [${elements}]
+console.log(values.length, values[1], values[${count - 1}])
+`,
+				"k.js": "export const K = 7\n",
+			},
+			pack,
+			[[]],
+		);
+	});
+
 	test("a frame larger than the runtime's stack margin overflows into a RangeError at the stack limit", () => {
 		// Called once the recursion has reached the limit, the table's frame would
 		// otherwise reach past the end of the stack before its entry check.

@@ -143,8 +143,10 @@ export class SsaBuilder {
 	}
 
 	operandList(values: ReadonlyArray<number>): number {
-		const start = this.#graph.operands.length;
-		this.#graph.operands.push(...values);
+		const operands = this.#graph.operands;
+		const start = operands.length;
+		// Not `push(...values)`: a large literal's elements would overflow the stack as arguments.
+		for (const value of values) operands.push(value);
 		return start;
 	}
 
@@ -300,13 +302,12 @@ export class SsaBuilder {
 				if (this.#collapse(phi) !== phi) changed = true;
 			}
 		}
-		for (let block = 0; block < graph.blocks.length; block++) {
-			const body = graph.blocks[block]!;
-			const kept = body.filter(
-				(index) => graph.op[index] !== Op.Phi || this.#find(index) === index,
-			);
-			body.length = 0;
-			body.push(...kept);
+		for (const body of graph.blocks) {
+			let kept = 0;
+			for (const index of body)
+				if (graph.op[index] !== Op.Phi || this.#find(index) === index)
+					body[kept++] = index;
+			body.length = kept;
 		}
 		for (const [phi, inputs] of graph.phiInputs) {
 			if (this.#find(phi) !== phi) graph.phiInputs.delete(phi);

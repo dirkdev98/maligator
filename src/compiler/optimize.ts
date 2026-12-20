@@ -364,7 +364,7 @@ function rewrite(
 		if (executable[target] === 0) continue;
 		const phis = phisOf(target);
 		const body: Array<number> = phis.filter(keptPhi);
-		body.push(...foldedPhis[target]!.filter((phi) => live[phi] === 1));
+		for (const phi of foldedPhis[target]!) if (live[phi] === 1) body.push(phi);
 		for (
 			let index = ir.blockStart[target]! + phis.length;
 			index < ir.blockStart[target + 1]!;
@@ -378,13 +378,11 @@ function rewrite(
 				graph.c[index] = 0;
 				body.push(index);
 			} else if (op === Op.Jump) {
-				const args: Array<number> = [];
-				phisOf(ir.a[index]!).forEach((phi, position) => {
-					if (keptPhi(phi)) args.push(find(argumentOf(index, position)));
-				});
 				graph.b[index] = graph.operands.length;
-				graph.c[index] = args.length;
-				graph.operands.push(...args);
+				phisOf(ir.a[index]!).forEach((phi, position) => {
+					if (keptPhi(phi)) graph.operands.push(find(argumentOf(index, position)));
+				});
+				graph.c[index] = graph.operands.length - graph.b[index]!;
 				body.push(index);
 			} else if (live[index] === 1) {
 				body.push(index);

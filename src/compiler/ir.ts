@@ -757,20 +757,24 @@ function existingJumpArgument(
 
 /** A graph holding the operations of a compact family, for rewriting passes. */
 export function toGraph(ir: FamilyIr): Graph {
-	const graph = emptyGraph(ir);
-	graph.op.push(...ir.op);
-	graph.a.push(...ir.a);
-	graph.b.push(...ir.b);
-	graph.c.push(...ir.c);
-	graph.position.push(...ir.position);
-	graph.operands.push(...ir.operands);
-	graph.constants.push(...ir.constants);
-	graph.callees.push(...ir.callees);
-	graph.bindings.push(...ir.bindings);
-	graph.closures.push(...ir.closures);
-	graph.constantRefs.push(...ir.constantRefs);
-	graph.names.push(...ir.names);
-	graph.literals.push(...ir.literals);
+	// Copies, not `push(...column)`: a column holds an entry per operation, and spread
+	// arguments overflow the stack once a family has about a hundred thousand.
+	const graph: Graph = {
+		...emptyGraph(ir),
+		op: Array.from(ir.op),
+		a: Array.from(ir.a),
+		b: Array.from(ir.b),
+		c: Array.from(ir.c),
+		position: Array.from(ir.position),
+		operands: Array.from(ir.operands),
+		constants: Array.from(ir.constants),
+		callees: [...ir.callees],
+		bindings: [...ir.bindings],
+		closures: [...ir.closures],
+		constantRefs: [...ir.constantRefs],
+		names: [...ir.names],
+		literals: [...ir.literals],
+	};
 	for (let block = 0; block < ir.blocks; block++) {
 		const body: Array<number> = [];
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++)
@@ -800,7 +804,9 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 	words.push(ir.params, ir.functionLength, ir.length, ir.blocks);
 	for (let index = 0; index < ir.length; index++)
 		words.push(ir.op[index]!, ir.a[index]!, ir.b[index]!, ir.c[index]!);
-	words.push(...ir.blockStart, ir.operands.length, ...ir.operands);
+	for (const start of ir.blockStart) words.push(start);
+	words.push(ir.operands.length);
+	for (const operand of ir.operands) words.push(operand);
 	words.push(ir.constants.length);
 	for (const callee of ir.callees) {
 		if (callee.kind === "import") {
