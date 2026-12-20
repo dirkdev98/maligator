@@ -1,0 +1,312 @@
+import { spawn, spawnSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import {
+	existsSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterAll, expect, test } from "vitest";
+import { cli } from "../../bench/poc/scaling/harness.ts";
+import {
+	inspectMaligatorCache,
+	pruneMaligatorCache,
+} from "../../src/cache-management.ts";
+import type { CachePruneOptions } from "../../src/cache-management.ts";
+import type { Project } from "./support.ts";
+import {
+	recordFiles,
+	recordValue,
+	removeProjects,
+	sourceProject,
+	stopped,
+} from "./support.ts";
+
+afterAll(removeProjects);
+
+const environment: NodeJS.ProcessEnv = {
+	...process.env,
+	MALIGATOR_CACHE_MAINTENANCE: "off",
+};
+const fixture = () =>
+	sourceProject({
+		"main.js":
+			'import { double } from "./left.js";\nimport { square } from "./right.js";\nconsole.log(double(2), square(3));\n',
+		"left.js": "export function double(n) { return n * 2; }\n",
+		"right.js": "export function square(n) { return n * n; }\n",
+	});
+
+interface BuildTrace {
+	counters: { portableEmissions: number };
+	families: ReadonlyArray<{ id: string; action: string }>;
+}
+
+function buildArgs(project: Project, extra: ReadonlyArray<string>): Array<string> {
+	return [
+		cli,
+		"build",
+		project.graph.entry,
+		"-o",
+		project.output,
+		"--product",
+		"portable",
+		"--workers",
+		"2",
+		"--store",
+		project.store,
+		"--trace",
+		path.join(project.root, "trace.json"),
+		...extra,
+	];
+}
+
+function runBuild(
+	project: Project,
+	extra: ReadonlyArray<string> = [],
+	env = environment,
+) {
+	const result = spawnSync(process.execPath, buildArgs(project, extra), {
+		env,
+		encoding: "utf8",
+	});
+	const trace = JSON.parse(
+		readFileSync(path.join(project.root, "trace.json"), "utf8"),
+	) as BuildTrace;
+	return { ...result, trace };
+}
+
+function build(project: Project, extra: ReadonlyArray<string> = []): BuildTrace {
+	const result = runBuild(project, extra);
+	expect(result.status, result.stderr).toBe(0);
+	return result.trace;
+}
+
+function coldImage(project: Project): Buffer {
+	const cold = {
+		...project,
+		store: path.join(project.root, "fresh-store"),
+		output: path.join(project.root, "out", "fresh"),
+	};
+	build(cold);
+	return readFileSync(cold.output);
+}
+
+function prune(project: Project, options: CachePruneOptions = {}) {
+	return pruneMaligatorCache({
+		cacheRoot: project.store,
+		maxBytes: 0,
+		minAgeMs: 0,
+		...options,
+	});
+}
+
+function bucketPath(project: Project, id: string): string {
+	const [head] = recordFiles(project.store, "product");
+	const record = recordValue<{
+		modules: Array<{ id: string; bucket: { archive: string } }>;
+	}>(head!.file);
+	const digest = record.modules.find((module) => module.id === id)!.bucket.archive;
+	return path.join(project.store, "segments", digest.slice(0, 2), digest.slice(2));
+}
+
+const canStop = process.platform !== "win32";
+
+async function withStoppedProcess(
+	child: ChildProcess,
+	check: (result: Promise<[number | null, NodeJS.Signals | null]>) => Promise<void>,
+): Promise<void> {
+	const result = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
+	try {
+		await stopped(child, 15_000);
+		await check(result);
+	} finally {
+		child.kill("SIGKILL");
+		await result;
+	}
+}
+
+function startPausedBuild(project: Project): ChildProcess {
+	return spawn(process.execPath, buildArgs(project, ["--fault", "stop-before-publish"]), {
+		env: environment,
+		stdio: "ignore",
+	});
+}
+
+test("pruning to a size target evicts the least recently used archive and re-emits its producers", () => {
+	const project = fixture();
+	const first = build(project);
+	const archive = bucketPath(project, "left.js");
+	const rightArchive = bucketPath(project, "right.js");
+	const inventory = inspectMaligatorCache(project.store);
+	const victim = inventory.entries.find((entry) => entry.path === archive)!;
+	const now = Date.now() + 10_000;
+	for (const entry of inventory.entries) {
+		const lastUsed = entry.path === archive ? now - 2_000 : now - 1_000;
+		utimesSync(entry.path, new Date(lastUsed), new Date(lastUsed));
+	}
+	const options = { nowMs: now, maxBytes: inventory.totalBytes - victim.bytes };
+	expect(
+		prune(project, { ...options, dryRun: true }).removed.map((entry) => entry.path),
+	).toEqual([archive]);
+	expect(existsSync(archive)).toBe(true);
+	expect(prune(project, options).removed.map((entry) => entry.path)).toEqual([archive]);
+	expect(existsSync(rightArchive)).toBe(true);
+	// A published image is independently reusable. Remove it to require assembly again.
+	rmSync(project.output);
+	const relink = build(project);
+	const producers = first.families
+		.filter((family) => family.id.startsWith("left.js#"))
+		.map((family) => family.id);
+	expect(producers.length).toBeGreaterThan(0);
+	expect(relink.counters.portableEmissions).toBe(producers.length);
+	expect(
+		relink.families
+			.filter((family) => family.action === "emitted")
+			.map((family) => family.id),
+	).toEqual(producers);
+	expect(readFileSync(project.output).equals(coldImage(project))).toBe(true);
+});
+
+test.skipIf(!canStop)(
+	"prune keeps cached inputs and new helper segments used by a stopped build",
+	async () => {
+		const project = fixture();
+		build(project);
+		const previouslyStored = new Set(
+			inspectMaligatorCache(project.store).entries.map((entry) => entry.path),
+		);
+		const reused = bucketPath(project, "right.js");
+		writeFileSync(
+			path.join(project.graph.root, "left.js"),
+			"export function double(n) { return n * 3; }\n",
+		);
+		const child = startPausedBuild(project);
+		await withStoppedProcess(child, async (result) => {
+			const written = inspectMaligatorCache(project.store).entries.filter(
+				(entry) =>
+					entry.family === "compiler-store/segments" && !previouslyStored.has(entry.path),
+			);
+			expect(written.length).toBeGreaterThan(0);
+			prune(project);
+			for (const file of [reused, ...written.map((entry) => entry.path)])
+				expect(existsSync(file), file).toBe(true);
+			child.kill("SIGCONT");
+			expect(await result).toEqual([0, null]);
+		});
+		expect(readFileSync(project.output).equals(coldImage(project))).toBe(true);
+	},
+);
+
+test.skipIf(!canStop)("prune ignores pins after their owner is killed", async () => {
+	const project = fixture();
+	const child = startPausedBuild(project);
+	await withStoppedProcess(child, async (result) => {
+		child.kill("SIGKILL");
+		expect(await result).toEqual([null, "SIGKILL"]);
+	});
+	const result = prune(project);
+	expect(result.removed.some((entry) => entry.family === "compiler-store/segments")).toBe(
+		true,
+	);
+	expect(result.totalBytes).toBe(0);
+});
+
+test.skipIf(!canStop)(
+	"a build and another prune recover after an interrupted eviction",
+	async () => {
+		const project = fixture();
+		build(project);
+		const before = inspectMaligatorCache(project.store).totalBytes;
+		const module = pathToFileURL(
+			path.resolve(import.meta.dirname, "../../src/cache-management.ts"),
+		);
+		const child = spawn(
+			process.execPath,
+			[
+				"--input-type=module",
+				"--eval",
+				`import { pruneMaligatorCache } from ${JSON.stringify(module.href)};
+		pruneMaligatorCache({
+			cacheRoot: process.argv[1], maxBytes: 0, minAgeMs: 0, fault: "stop-after-compiler-removal"
+		});`,
+				project.store,
+			],
+			{ stdio: "ignore" },
+		);
+		await withStoppedProcess(child, async (result) => {
+			child.kill("SIGKILL");
+			expect(await result).toEqual([null, "SIGKILL"]);
+		});
+		const remaining = inspectMaligatorCache(project.store).totalBytes;
+		expect(remaining).toBeGreaterThan(0);
+		expect(remaining).toBeLessThan(before);
+		rmSync(project.output);
+		build(project);
+		expect(readFileSync(project.output).equals(coldImage(project))).toBe(true);
+		expect(prune(project).totalBytes).toBe(0);
+	},
+);
+
+test("ENOSPC identifies the compiler store and preserves the previous image", () => {
+	const project = fixture();
+	build(project);
+	const previous = readFileSync(project.output);
+	writeFileSync(
+		path.join(project.graph.root, "left.js"),
+		"export function double(n) { return n * 3; }\n",
+	);
+	const failed = runBuild(project, ["--fault", "fail-record-write"]);
+	expect(failed.status).toBe(1);
+	expect(failed.stderr).toContain("ENOSPC");
+	expect(failed.stderr).toContain(project.store);
+	expect(readFileSync(project.output).equals(previous)).toBe(true);
+	expect(readdirSync(path.join(project.store, "tmp"))).toEqual([]);
+	build(project);
+	expect(readFileSync(project.output).equals(coldImage(project))).toBe(true);
+});
+
+test("a successful publication trims an explicit store that exceeds the shared budget policy", () => {
+	const project = fixture();
+	const result = runBuild(project, [], {
+		...environment,
+		CI: "false",
+		MALIGATOR_CACHE_MAINTENANCE: "on",
+		MALIGATOR_CACHE_MAX_GB: "0.000000001",
+	});
+	expect(result.status, result.stderr).toBe(0);
+	expect(inspectMaligatorCache(project.store).totalBytes).toBe(0);
+	expect(readFileSync(project.output).equals(coldImage(project))).toBe(true);
+});
+
+test("the existing cache status and prune commands include the default compiler store", () => {
+	const fixtureProject = fixture();
+	const cache = path.join(fixtureProject.root, "cache");
+	const project = { ...fixtureProject, store: path.join(cache, "v1", "compiler-store") };
+	const env = { ...environment, MALIGATOR_CACHE_DIR: cache };
+	const built = runBuild(project, [], env);
+	expect(built.status, built.stderr).toBe(0);
+	const command = (...args: Array<string>) =>
+		spawnSync(
+			process.execPath,
+			[path.resolve(import.meta.dirname, "../../src/index.ts"), "cache", ...args],
+			{ env, encoding: "utf8" },
+		);
+	const status = command("status");
+	expect(status.status, status.stderr).toBe(0);
+	expect(status.stdout).toContain("compiler-store/segments");
+	const pruned = command(
+		"prune",
+		"--max-gb",
+		"0.000000001",
+		"--min-age-days",
+		"0.00000000001",
+	);
+	expect(pruned.status, pruned.stderr).toBe(0);
+	expect(inspectMaligatorCache(path.dirname(project.store)).totalBytes).toBe(0);
+	expect(readFileSync(project.output).equals(coldImage(project))).toBe(true);
+});

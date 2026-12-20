@@ -7,7 +7,7 @@ import {
 import type { AnalyzedModule, FamilyInputs, ModuleShape } from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
-import { sha256, Store } from "../store/store.ts";
+import { sha256, Store, StoreFullError } from "../store/store.ts";
 import type {
 	FamilyOutput,
 	JobReply,
@@ -129,7 +129,10 @@ export class JobHandler {
 			const stored =
 				families.length === 0
 					? undefined
-					: this.#store.putSegment(families.map((family) => family.object));
+					: this.#store.putSegment(
+							families.map((family) => family.object),
+							request.storePin,
+						);
 			if (stored?.written) {
 				stats.segmentWrites++;
 				stats.bytesWritten += stored.size;
@@ -167,7 +170,12 @@ export class JobHandler {
 				ok: false,
 				job: request.job,
 				threadId: this.#threadId,
-				error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+				error:
+					error instanceof StoreFullError
+						? error.message
+						: error instanceof Error
+							? (error.stack ?? error.message)
+							: String(error),
 			};
 		}
 	}

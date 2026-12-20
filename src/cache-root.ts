@@ -109,6 +109,19 @@ export function maligatorCacheDirectory(
 	);
 }
 
+export const COMPILER_STORE_DIRECTORY = "compiler-store";
+
+export function compilerStoreDirectory(): string {
+	return path.join(maligatorCacheDirectory(), COMPILER_STORE_DIRECTORY);
+}
+
+/** An explicit store has its own cache budget. The default shares the user's cache. */
+export function compilerStoreCacheRoot(store: string): string {
+	return path.resolve(store) === compilerStoreDirectory()
+		? maligatorCacheDirectory()
+		: path.resolve(store);
+}
+
 /** Checkout-local scratch and user-visible build materialization. */
 export function maligatorBuildDirectory(projectRoot = process.cwd()): string {
 	return path.resolve(projectRoot, ".cache", "mal-build");

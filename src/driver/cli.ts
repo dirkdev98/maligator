@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { enableCompileCache } from "node:module";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { maligatorCacheDirectory } from "../cache-root.ts";
+import { compilerStoreDirectory } from "../cache-root.ts";
 import { PACK_TARGETS } from "./pack.ts";
 
 // Taken before the driver loads, so the trace separates Node startup from module loading.
@@ -183,6 +183,7 @@ async function main(): Promise<number> {
 		pool,
 		{ isStandaloneRejection },
 		{ Superseded },
+		{ StoreFullError },
 	] = await Promise.all([
 		import("./build.ts"),
 		import("./trace.ts"),
@@ -190,6 +191,7 @@ async function main(): Promise<number> {
 		import("./pool.ts"),
 		import("./standalone/writer.ts"),
 		import("./link.ts"),
+		import("../store/store.ts"),
 	]);
 	const budget = memoryMb === undefined ? {} : { memoryMb };
 	const schedule =
@@ -207,7 +209,7 @@ async function main(): Promise<number> {
 		product,
 		...(product === "native" ? { pack } : {}),
 		...(target === undefined ? {} : { target }),
-		store: values.store ?? path.join(maligatorCacheDirectory(), "compiler-store"),
+		store: values.store ?? compilerStoreDirectory(),
 		schedule,
 		persistence,
 		listFamilies: values.trace !== undefined && !values["trace-brief"],
@@ -323,7 +325,7 @@ async function main(): Promise<number> {
 			return 1;
 		}
 		// A newer build of the destination took over: an outcome, not a driver failure.
-		if (error instanceof Superseded) {
+		if (error instanceof Superseded || error instanceof StoreFullError) {
 			process.stderr.write(`${error.message}\n`);
 			return 1;
 		}

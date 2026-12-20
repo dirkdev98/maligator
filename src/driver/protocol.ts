@@ -70,7 +70,10 @@ export interface EmitRequest {
 	readonly output: OutputRequest;
 }
 
-export type JobRequest = CompileRequest | EmitRequest;
+export type JobRequest = (CompileRequest | EmitRequest) & {
+	/** Pins a job's emitted segment through the build that will consume it. */
+	readonly storePin?: string;
+};
 
 /** A source revision of a module, as residency knows it. */
 export interface ModuleHandle {

@@ -12,11 +12,20 @@ import {
 	writeSync,
 } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { uptime } from "node:os";
 import * as path from "node:path";
+import {
+	beginCompilerStorePins,
+	endCompilerStorePins,
+	maintainCompilerStoreAfterBuild,
+	pinCompilerArtifact,
+} from "../cache-management.ts";
+import { abandonedStoreTemporary } from "./inventory.ts";
+import { bootSession } from "./process.ts";
+
+export { bootSession } from "./process.ts";
 
 /**
- * A private, single-writer content-addressed store. Immutable files are named by
+ * A content-addressed store shared by compiler builds. Immutable files are named by
  * the SHA-256 of their bytes; keyed records are small JSON documents that point at
  * them. Every read of an immutable file is verified against its name, and every
  * record against the digest it carries, so damage is a miss and never compiler or
@@ -181,38 +190,6 @@ export function unchangedSince(
 	);
 }
 
-let boot: string | null | undefined;
-
-/**
- * The boot session this process runs in, or undefined where it cannot be read:
- * Linux's boot id, or on Darwin the kernel's boot time. A clock step can move the
- * Darwin boot time, which only makes the next build hash what it would have trusted.
- */
-export function bootSession(): string | undefined {
-	if (boot === undefined) {
-		if (process.platform === "linux") {
-			try {
-				boot = `linux:${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}`;
-			} catch {
-				boot = null;
-			}
-		} else if (process.platform === "darwin") {
-			// libuv computes the uptime as `time(NULL)` less `kern.boottime` in whole
-			// seconds. Reading it between two clock reads in the same second tells which
-			// second it subtracted from; a read across a boundary is repeated.
-			for (;;) {
-				const before = Math.floor(Date.now() / 1000);
-				const seconds = Math.floor(uptime());
-				if (Math.floor(Date.now() / 1000) === before) {
-					boot = `darwin:${before - seconds}`;
-					break;
-				}
-			}
-		} else boot = null;
-	}
-	return boot ?? undefined;
-}
-
 export interface RecordEnvelope<T> {
 	readonly schema: number;
 	readonly kind: string;
@@ -224,14 +201,6 @@ export interface RecordEnvelope<T> {
 
 const RECORD_SCHEMA = 2;
 const DIGEST = /^[0-9a-f]{64}$/;
-const TEMPORARY = /^(\d+)\.[0-9a-f]+$/;
-/**
- * How old a dead writer's temporary must be before it is removed. The pid in its
- * name names a process only on the host and in the pid namespace that wrote it, and
- * a store can be shared beyond those; a live writer holds a temporary only for the
- * length of one write.
- */
-const TEMPORARY_GRACE_MS = 10 * 60_000;
 /**
  * How long `putLocal` waits for the file system clock: twice a Linux scheduler tick
  * at the lowest common rate, 100 Hz.
@@ -273,18 +242,43 @@ export class Store {
 	};
 	readonly #directories = new Set<string>();
 	#fault: StoreFault | undefined;
+	readonly pins: string | undefined;
+	jobBytesWritten = 0;
 
-	constructor(root: string, options: { readonly fault?: StoreFault } = {}) {
+	constructor(
+		root: string,
+		options: { readonly fault?: StoreFault; readonly pinBuild?: boolean } = {},
+	) {
 		this.root = path.resolve(root);
 		this.#fault = options.fault;
+		if (options.pinBuild) {
+			try {
+				this.pins = beginCompilerStorePins(this.root);
+			} catch (error) {
+				throw storeWriteError(this.root, error);
+			}
+		}
+	}
+
+	/** Releases the generation's pins after its last consumer has finished. */
+	releasePins(): void {
+		if (this.pins !== undefined) endCompilerStorePins(this.root, this.pins);
+	}
+
+	maintainAfterPublication(): void {
+		const { blobBytesWritten, segmentBytesWritten, recordBytesWritten } = this.counters;
+		maintainCompilerStoreAfterBuild(
+			this.root,
+			this.jobBytesWritten + blobBytesWritten + segmentBytesWritten + recordBytesWritten,
+		);
 	}
 
 	blobPath(digest: string): string {
-		return this.#immutablePath("blobs", digest);
+		return this.#pin(this.#immutablePath("blobs", digest));
 	}
 
 	segmentPath(digest: string): string {
-		return this.#immutablePath("segments", digest);
+		return this.#pin(this.#immutablePath("segments", digest));
 	}
 
 	/** Stores bytes under their digest, keeping an existing blob only when it holds them. */
@@ -316,10 +310,10 @@ export class Store {
 	 * whose members are named by their digests, so the linker can take a segment of
 	 * object files directly as an input archive.
 	 */
-	putSegment(payloads: ReadonlyArray<Uint8Array>): StoredSegment {
+	putSegment(payloads: ReadonlyArray<Uint8Array>, pins = this.pins): StoredSegment {
 		const encoded = encodeSegment(payloads);
 		const segment = sha256(encoded.bytes);
-		const file = this.segmentPath(segment);
+		const file = this.#pin(this.#immutablePath("segments", segment), pins);
 		const base = {
 			segment,
 			path: file,
@@ -399,10 +393,14 @@ export class Store {
 	 * them once instead.
 	 */
 	putLocal<T>(kind: string, key: string, value: T, after?: bigint): bigint {
-		const writtenNs = this.#writeRecord("local", kind, key, value);
-		if (after === undefined || writtenNs > after || !this.#clockPasses(after))
-			return writtenNs;
-		return this.#writeRecord("local", kind, key, value);
+		try {
+			const writtenNs = this.#writeRecord("local", kind, key, value);
+			if (after === undefined || writtenNs > after || !this.#clockPasses(after))
+				return writtenNs;
+			return this.#writeRecord("local", kind, key, value);
+		} catch (error) {
+			throw storeWriteError(this.root, error);
+		}
 	}
 
 	/**
@@ -439,7 +437,7 @@ export class Store {
 		kind: string,
 		key: string,
 	): { value: T; boot: string | undefined; writtenNs: bigint } | undefined {
-		const file = this.#recordPath(area, kind, key);
+		const file = this.#pin(this.#recordPath(area, kind, key));
 		let bytes: Buffer;
 		let identity: FileIdentity;
 		try {
@@ -485,13 +483,27 @@ export class Store {
 		const fault = area === "records" ? this.#fault : undefined;
 		if (fault !== undefined) this.#fault = undefined;
 		const { writtenNs } = this.#atomicWrite(
-			this.#recordPath(area, kind, key),
+			this.#pin(this.#recordPath(area, kind, key)),
 			bytes,
 			fault,
 		);
 		this.counters.recordWrites++;
 		this.counters.recordBytesWritten += bytes.length;
 		return writtenNs;
+	}
+
+	readonly #pinnedFiles = new Set<string>();
+
+	#pin(file: string, pins = this.pins): string {
+		if (pins !== undefined && (pins !== this.pins || !this.#pinnedFiles.has(file))) {
+			try {
+				pinCompilerArtifact(this.root, file, pins);
+			} catch (error) {
+				throw storeWriteError(this.root, error);
+			}
+			if (pins === this.pins) this.#pinnedFiles.add(file);
+		}
+		return file;
 	}
 
 	#immutablePath(area: string, digest: string): string {
@@ -548,7 +560,7 @@ export class Store {
 	 * Removes the temporaries of writers that died mid-write and returns how many. A
 	 * temporary is named after its writer's pid. It is removed only when no process
 	 * with that pid runs, which a live writer, stopped or not, always has, and when it
-	 * is older than `TEMPORARY_GRACE_MS`. A reused pid only keeps a dead writer's file
+	 * is old enough for its writer to have finished. A reused pid only keeps a dead writer's file
 	 * longer.
 	 */
 	reclaimTemporaries(nowMs = Date.now()): number {
@@ -562,11 +574,10 @@ export class Store {
 		}
 		let reclaimed = 0;
 		for (const entry of entries) {
-			const pid = Number(TEMPORARY.exec(entry)?.[1]);
-			if (!(pid > 0) || pid === process.pid || isAlive(pid)) continue;
 			const file = path.join(directory, entry);
 			const modifiedMs = lstatSync(file, { throwIfNoEntry: false })?.mtimeMs;
-			if (modifiedMs === undefined || nowMs - modifiedMs < TEMPORARY_GRACE_MS) continue;
+			if (modifiedMs === undefined || !abandonedStoreTemporary(entry, modifiedMs, nowMs))
+				continue;
 			rmSync(file, { force: true });
 			reclaimed++;
 		}
@@ -584,6 +595,18 @@ export class Store {
 		file: string,
 		bytes: Uint8Array,
 		fault?: StoreFault,
+	): { writtenNs: bigint; identity: FileIdentity } {
+		try {
+			return this.#writeTemporary(file, bytes, fault);
+		} catch (error) {
+			throw storeWriteError(this.root, error);
+		}
+	}
+
+	#writeTemporary(
+		file: string,
+		bytes: Uint8Array,
+		fault: StoreFault | undefined,
 	): { writtenNs: bigint; identity: FileIdentity } {
 		const directory = path.dirname(file);
 		const temporaries = path.join(this.root, "tmp");
@@ -605,9 +628,7 @@ export class Store {
 				if (written !== half) continue;
 				if (fault === "stop-in-record-write") process.kill(process.pid, "SIGSTOP");
 				if (fault === "fail-record-write") {
-					const error: NodeJS.ErrnoException = new Error(
-						`ENOSPC: no space left on device, write '${temporary}'`,
-					);
+					const error: NodeJS.ErrnoException = new Error("simulated full disk");
 					error.code = "ENOSPC";
 					throw error;
 				}
@@ -622,6 +643,18 @@ export class Store {
 			closeSync(descriptor);
 		}
 	}
+}
+
+export class StoreFullError extends Error {
+	constructor(root: string, cause: unknown) {
+		super(`ENOSPC: no space left for Maligator's compiler store at '${root}'`, { cause });
+	}
+}
+
+function storeWriteError(root: string, error: unknown): unknown {
+	return (error as NodeJS.ErrnoException | undefined)?.code === "ENOSPC"
+		? new StoreFullError(root, error)
+		: error;
 }
 
 const ARCHIVE_MAGIC = "!<arch>\n";

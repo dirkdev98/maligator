@@ -4,6 +4,7 @@ import { hash, randomUUID } from "node:crypto";
 import {
 	appendFileSync,
 	closeSync,
+	constants,
 	existsSync,
 	fstatSync,
 	lstatSync,
@@ -12,6 +13,7 @@ import {
 	readdirSync,
 	readFileSync,
 	readSync,
+	realpathSync,
 	renameSync,
 	rmdirSync,
 	rmSync,
@@ -25,11 +27,23 @@ import * as path from "node:path";
 import { writeFileAtomically } from "./atomic-file.ts";
 import {
 	assertUsableMaligatorCacheRoot,
+	COMPILER_STORE_DIRECTORY,
+	compilerStoreCacheRoot,
+	MALIGATOR_CACHE_LAYOUT,
 	maligatorCacheBaseDirectory,
 	maligatorCacheDirectory,
 } from "./cache-root.ts";
 import { removeAtProcessEnd, removeBeforeProcessEnd } from "./process-scratch.ts";
 import { processIsAlive } from "./process-state.ts";
+import {
+	abandonedStoreTemporary,
+	COMPILER_AREAS,
+	COMPILER_FAMILY,
+	COMPILER_STORE_MARKER,
+	COMPILER_TEMPORARY,
+	compilerStoreEntries,
+} from "./store/inventory.ts";
+import { bootTag } from "./store/process.ts";
 
 const GIB = 1024 ** 3;
 const MINUTE = 60 * 1000;
@@ -161,6 +175,8 @@ export interface CacheClearResult extends CacheStatus {
 }
 
 export interface CachePruneOptions {
+	/** Test-only interruption after one compiler entry has been unlinked. */
+	fault?: "stop-after-compiler-removal";
 	cacheRoot?: string;
 	/** Size to prune back to; defaults to the budget's target. */
 	maxBytes?: number;
@@ -204,6 +220,15 @@ function cacheRoot(override?: string): string {
 function globalClearLock(root: string): string | undefined {
 	return path.resolve(root) === maligatorCacheDirectory()
 		? path.join(maligatorCacheBaseDirectory(), GLOBAL_CLEAR_LOCK)
+		: undefined;
+}
+
+function compilerStoreClearLock(store: string): string | undefined {
+	const real = realpathSync(store);
+	const version = path.dirname(real);
+	return path.basename(real) === COMPILER_STORE_DIRECTORY &&
+		path.basename(version) === MALIGATOR_CACHE_LAYOUT
+		? path.join(path.dirname(version), GLOBAL_CLEAR_LOCK)
 		: undefined;
 }
 
@@ -393,7 +418,10 @@ function activeCacheCommands(
 }
 
 function managedEntries(root: string): Array<CacheEntry> {
+	if (existsSync(path.join(root, COMPILER_STORE_MARKER)))
+		return compilerStoreEntries(root);
 	return [
+		...compilerStoreEntries(path.join(root, COMPILER_STORE_DIRECTORY)),
 		...CACHE_FAMILIES.flatMap((policy) => familyEntries(root, policy)),
 		...zigEntries(root),
 		...actionEntries(root),
@@ -414,6 +442,7 @@ const MANAGED_ROOTS = new Set([
 	"actions",
 	"blobs",
 	...ACTION_STORES,
+	COMPILER_STORE_DIRECTORY,
 	"zig",
 ]);
 
@@ -674,8 +703,8 @@ function pinDirectory(root: string, key: string, family: string): string {
 	return path.join(root, family, key);
 }
 
-function removalPath(root: string): string {
-	return path.join(root, PRUNE_LOCK, ARTIFACT_REMOVAL);
+function removalPath(owner: string): string {
+	return path.join(owner, ARTIFACT_REMOVAL);
 }
 
 function artifactPinKey(root: string, file: string): string {
@@ -686,7 +715,12 @@ function artifactPinKey(root: string, file: string): string {
 function retiringArtifactKey(root: string): string | undefined {
 	if (!existsSync(path.join(root, PRUNE_LOCK))) return undefined;
 	try {
-		const [pid, retiringKey] = readFileSync(removalPath(root), "utf8").split("\n");
+		const owner = pruneOwner(root);
+		if (owner !== undefined && !ownerIsAlive(path.basename(owner))) return undefined;
+		const [pid, retiringKey] = readFileSync(
+			removalPath(owner ?? path.join(root, PRUNE_LOCK)),
+			"utf8",
+		).split("\n");
 		return processIsAlive(Number(pid)) ? retiringKey : undefined;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -712,15 +746,68 @@ function registerArtifactPins(
 	try {
 		if (clearLock !== undefined && existsSync(clearLock))
 			throw new Error("Maligator cache clear is active");
-		for (;;) {
-			const retiring = retiringArtifactKey(root);
-			if (retiring === undefined || !keys.includes(retiring)) break;
-			Atomics.wait(pinWait, 0, 0, 10);
-		}
+		waitForArtifactRemoval(root, keys);
 	} catch (error) {
 		appendReaderRecords(journal, keys.map((key) => `-${key}\n`).join(""));
 		throw error;
 	}
+}
+
+function waitForArtifactRemoval(root: string, keys: ReadonlyArray<string>): void {
+	for (;;) {
+		const retiring = retiringArtifactKey(root);
+		if (retiring === undefined || !keys.includes(retiring)) return;
+		Atomics.wait(pinWait, 0, 0, 10);
+	}
+}
+
+const COMPILER_PIN_NAME = /^(\d+)-[0-9a-f-]{36}\.([a-z0-9]+)$/;
+
+function readerIsAlive(name: string): boolean {
+	const compiler = COMPILER_PIN_NAME.exec(name);
+	if (compiler !== null && compiler[2] !== bootTag()) return false;
+	const pid = Number(name.split("-", 1)[0]);
+	return pid > 0 && processIsAlive(pid);
+}
+
+/** Opens one journal shared by the coordinator and the helpers of a compiler build. */
+export function beginCompilerStorePins(store: string): string {
+	const name = `${process.pid}-${randomUUID()}.${bootTag()}`;
+	const directory = path.join(store, ARTIFACT_READERS);
+	const file = path.join(directory, name);
+	mkdirSync(store, { recursive: true });
+	const clear = compilerStoreClearLock(store);
+	if (clear !== undefined && existsSync(clear))
+		throw new Error("Maligator cache clear is active");
+	mkdirSync(directory, { recursive: true });
+	const marker = path.join(store, COMPILER_STORE_MARKER);
+	if (!existsSync(marker)) writeFileSync(marker, "");
+	writeFileSync(file, "", { flag: "wx" });
+	if (clear !== undefined && existsSync(clear)) {
+		rmSync(file, { force: true });
+		throw new Error("Maligator cache clear started concurrently");
+	}
+	return name;
+}
+
+export function endCompilerStorePins(store: string, name: string): void {
+	rmSync(path.join(store, ARTIFACT_READERS, name), { force: true });
+}
+
+export function pinCompilerArtifact(store: string, file: string, name: string): void {
+	if (!COMPILER_PIN_NAME.test(name)) throw new Error("invalid compiler store pin");
+	const key = artifactPinKey(store, file);
+	// A failed build can close its journal while a helper is still unwinding.
+	const descriptor = openSync(
+		path.join(store, ARTIFACT_READERS, name),
+		constants.O_WRONLY | constants.O_APPEND,
+	);
+	try {
+		writeFileSync(descriptor, `+${key}\n`);
+	} finally {
+		closeSync(descriptor);
+	}
+	waitForArtifactRemoval(store, [key]);
 }
 
 /**
@@ -944,8 +1031,7 @@ class ArtifactReaders {
 
 	pinned(key: string): boolean {
 		for (const name of pinEntries(this.#directory)) {
-			const pid = Number(name.split("-", 1)[0]);
-			if (!(pid > 0 && processIsAlive(pid))) continue;
+			if (!readerIsAlive(name)) continue;
 			let position = this.#journals.get(name);
 			if (position === undefined) {
 				position = { inode: -1, offset: 0, counts: new Map() };
@@ -964,14 +1050,18 @@ function sweepArtifactPins(root: string): boolean {
 	const readers = path.join(root, ARTIFACT_READERS);
 	for (const name of pinEntries(readers)) {
 		const file = path.join(readers, name);
-		const pid = Number(name.split("-", 1)[0]);
-		if (!(pid > 0 && processIsAlive(pid))) {
+		if (!readerIsAlive(name)) {
 			rmSync(file, { recursive: true, force: true });
 			continue;
 		}
 		const position: JournalPosition = { inode: -1, offset: 0, counts: new Map() };
 		readJournal(file, position);
-		if ([...position.counts.values()].some((count) => count > 0)) live = true;
+		// A compiler build also fences clear before it has encountered its first artifact.
+		if (
+			COMPILER_PIN_NAME.test(name) ||
+			[...position.counts.values()].some((count) => count > 0)
+		)
+			live = true;
 	}
 	const publications = path.join(root, ARTIFACT_PUBLICATIONS);
 	for (const key of pinEntries(publications))
@@ -985,16 +1075,28 @@ function removeCacheArtifact(
 	file: string,
 	dryRun: boolean,
 	readers: ArtifactReaders,
+	owner: string,
+	hasPublicationPins = true,
+	stopAfterUnlink = false,
 ): boolean {
 	const key = artifactPinKey(root, file);
 	const publications = pinDirectory(root, key, ARTIFACT_PUBLICATIONS);
-	if (dryRun) return !readers.pinned(key) && !livePublicationPins(publications, false);
-	const removal = removalPath(root);
+	if (dryRun)
+		return (
+			!readers.pinned(key) &&
+			(!hasPublicationPins || !livePublicationPins(publications, false))
+		);
+	const removal = removalPath(owner);
 	writeFileAtomically(removal, `${process.pid}\n${key}\n`);
 	try {
 		// A completed publication can still be absent from this sweep's inventory.
-		if (readers.pinned(key) || pinEntries(publications).length > 0) return false;
-		rmSync(file, { recursive: true, force: true });
+		if (
+			readers.pinned(key) ||
+			(hasPublicationPins && pinEntries(publications).length > 0)
+		)
+			return false;
+		rmSync(file, { recursive: hasPublicationPins, force: true });
+		if (stopAfterUnlink) process.kill(process.pid, "SIGSTOP");
 		return true;
 	} finally {
 		rmSync(removal, { force: true });
@@ -1003,9 +1105,15 @@ function removeCacheArtifact(
 
 function unmanagedBytes(root: string): number {
 	if (!existsSync(root)) return 0;
+	const compiler = existsSync(path.join(root, COMPILER_STORE_MARKER));
 	// Dot entries are the cache's own leases, locks and usage records.
 	return readdirSync(root)
-		.filter((name) => !name.startsWith(".") && !MANAGED_ROOTS.has(name))
+		.filter(
+			(name) =>
+				!name.startsWith(".") &&
+				!MANAGED_ROOTS.has(name) &&
+				!(compiler && COMPILER_AREAS.includes(name)),
+		)
 		.reduce((total, name) => total + treeSize(path.join(root, name)), 0);
 }
 
@@ -1095,13 +1203,16 @@ export function reserveZigLocalCache(root: string, directory: string | undefined
 			"Unable to reserve the shared Zig cache. Set ZIG_LOCAL_CACHE_DIR to a writable directory outside the Maligator cache.",
 		);
 	}
-	const lock = path.join(root, PRUNE_LOCK, ZIG_LOCAL_PRUNE);
 	try {
 		// Publish the lease first so a prune that starts after this check sees it.
 		const wait = new Int32Array(new SharedArrayBuffer(4));
 		for (;;) {
 			let owner: number;
 			try {
+				const lock = path.join(
+					pruneOwner(root) ?? path.join(root, PRUNE_LOCK),
+					ZIG_LOCAL_PRUNE,
+				);
 				owner = Number(readFileSync(lock, "utf8"));
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
@@ -1122,26 +1233,86 @@ export function reserveZigLocalCache(root: string, directory: string | undefined
 	zigLocalLeases.set(root, lease);
 }
 
+class CacheMaintenanceBusy extends Error {}
+
+const PRUNE_OWNER = /^owner-(\d+)-([a-z0-9]+)-[0-9a-f-]{36}$/;
+
+function ownerIsAlive(name: string): boolean {
+	const owner = PRUNE_OWNER.exec(name);
+	return owner !== null && owner[2] === bootTag() && processIsAlive(Number(owner[1]));
+}
+
+function pruneOwner(root: string): string | undefined {
+	const lock = path.join(root, PRUNE_LOCK);
+	const owner = pinEntries(lock).find((name) => PRUNE_OWNER.test(name));
+	return owner === undefined ? undefined : path.join(lock, owner);
+}
+
+const PRUNE_CLAIM = /^\.prune-(recover-)?(owner-.+)$/;
+
+function interruptedPruneRecovery(root: string): boolean {
+	return pinEntries(root).some((name) => {
+		const claim = PRUNE_CLAIM.exec(name);
+		return claim?.[1] !== undefined && !ownerIsAlive(claim[2]!);
+	});
+}
+
+function releasePruneLock(owner: string): void {
+	const lock = path.dirname(owner);
+	const claim = path.join(path.dirname(lock), `.prune-${path.basename(owner)}`);
+	// Release the owner and its directory together, even if the process is killed
+	// before it can clean up the claim.
+	renameSync(lock, claim);
+	rmSync(claim, { recursive: true, force: true });
+}
+
 function acquirePruneLock(root: string): string {
-	const lockPath = path.join(root, PRUNE_LOCK);
-	const clearLockPath = globalClearLock(root);
-	if (clearLockPath !== undefined && existsSync(clearLockPath)) {
+	const lock = path.join(root, PRUNE_LOCK);
+	const defaultClear = globalClearLock(root);
+	if (defaultClear !== undefined && existsSync(defaultClear))
 		throw new Error("Maligator cache clear is active");
-	}
 	mkdirSync(root, { recursive: true });
+	const clear = defaultClear ?? compilerStoreClearLock(root);
+	if (clear !== undefined && existsSync(clear))
+		throw new Error("Maligator cache clear is active");
+	const previous = pruneOwner(root);
+	const recovering =
+		previous !== undefined
+			? !ownerIsAlive(path.basename(previous))
+			: existsSync(lock) && interruptedPruneRecovery(root);
+	if (existsSync(lock) && !recovering)
+		throw new CacheMaintenanceBusy("Maligator cache maintenance is already active");
+
+	const id = `owner-${process.pid}-${bootTag()}-${randomUUID()}`;
+	const claim = path.join(root, `.prune-${recovering ? "recover-" : ""}${id}`);
+	const owner = path.join(lock, id);
 	try {
-		mkdirSync(lockPath);
+		mkdirSync(path.join(claim, id), { recursive: true });
+		// Its uniquely named child is the only part a second contender can retire.
+		// A recovery claim lets the next sweep take over if this one dies after that unlink.
+		if (previous !== undefined) rmSync(previous, { recursive: true, force: true });
+		renameSync(claim, lock);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-			throw new Error("Maligator cache maintenance is already active");
-		}
+		const code = (error as NodeJS.ErrnoException).code;
+		if (!recovering || pruneOwner(root) !== undefined)
+			rmSync(claim, { recursive: true, force: true });
+		if (code === "ENOTEMPTY" || code === "EEXIST")
+			throw new CacheMaintenanceBusy("Maligator cache maintenance is already active");
 		throw error;
 	}
-	if (clearLockPath !== undefined && existsSync(clearLockPath)) {
-		rmSync(lockPath, { recursive: true, force: true });
-		throw new Error("Maligator cache clear started concurrently");
+	try {
+		if (clear !== undefined && existsSync(clear))
+			throw new Error("Maligator cache clear started concurrently");
+		for (const name of pinEntries(root)) {
+			const pending = PRUNE_CLAIM.exec(name);
+			if (pending !== null && !ownerIsAlive(pending[2]!))
+				rmSync(path.join(root, name), { recursive: true, force: true });
+		}
+		return owner;
+	} catch (error) {
+		releasePruneLock(owner);
+		throw error;
 	}
-	return lockPath;
 }
 
 function actionBlobDigests(file: string): Array<string> {
@@ -1198,10 +1369,12 @@ function scratchOwner(candidate: CacheEntry): number | undefined {
 
 function pruneLocked(
 	root: string,
+	owner: string,
 	before: CacheStatus,
-	options: Required<
-		Pick<CachePruneOptions, "maxBytes" | "minAgeMs" | "protectMs" | "nowMs" | "dryRun">
-	>,
+	options: Pick<CachePruneOptions, "fault"> &
+		Required<
+			Pick<CachePruneOptions, "maxBytes" | "minAgeMs" | "protectMs" | "nowMs" | "dryRun">
+		>,
 ): CachePruneResult {
 	const { maxBytes, minAgeMs, protectMs, nowMs, dryRun } = options;
 	let projectedBytes = before.totalBytes;
@@ -1244,7 +1417,8 @@ function pruneLocked(
 			!staged &&
 			PINNED_FAMILIES.has(path.relative(root, candidate.path).split(path.sep, 1)[0]!)
 		) {
-			if (!removeCacheArtifact(root, candidate.path, dryRun, readers)) return false;
+			if (!removeCacheArtifact(root, candidate.path, dryRun, readers, owner))
+				return false;
 		} else if (!dryRun) rmSync(candidate.path, { recursive: true, force: true });
 		recordRemoval(candidate);
 		return true;
@@ -1315,8 +1489,8 @@ function pruneLocked(
 		.filter((item) => path.dirname(item.path) === zigOutputs && eligible(item))
 		.sort((left, right) => left.lastUsedMs - right.lastUsedMs);
 	if (projectedBytes > maxBytes && zigCandidates.length > 0) {
-		const lock = path.join(root, PRUNE_LOCK, ZIG_LOCAL_PRUNE);
-		const trash = path.join(root, PRUNE_LOCK, "zig-local-trash");
+		const lock = path.join(owner, ZIG_LOCAL_PRUNE);
+		const trash = path.join(owner, "zig-local-trash");
 		if (!dryRun) writeFileAtomically(lock, String(process.pid));
 		try {
 			if (
@@ -1387,6 +1561,71 @@ function pruneLocked(
 		if (RUST_ACTION_FAMILIES.has(familyName)) pruneActionFamily(familyName);
 	}
 
+	const compiler = before.entries.filter((candidate) =>
+		candidate.family.startsWith(COMPILER_FAMILY),
+	);
+	const nestedStore = path.join(root, COMPILER_STORE_DIRECTORY);
+	let nestedOwner: string | undefined;
+	try {
+		if (
+			existsSync(path.join(nestedStore, COMPILER_STORE_MARKER)) ||
+			compiler.some((candidate) => candidate.path.startsWith(nestedStore + path.sep))
+		) {
+			try {
+				nestedOwner = acquirePruneLock(nestedStore);
+			} catch (error) {
+				if (!(error instanceof CacheMaintenanceBusy)) throw error;
+			}
+			if (nestedOwner !== undefined && !dryRun) sweepArtifactPins(nestedStore);
+		}
+		const nestedReaders = new ArtifactReaders(nestedStore);
+		for (const candidate of compiler
+			.filter(
+				(candidate) =>
+					projectedBytes > maxBytes || candidate.family === COMPILER_TEMPORARY,
+			)
+			.sort(
+				(left, right) =>
+					left.lastUsedMs - right.lastUsedMs || left.path.localeCompare(right.path),
+			)) {
+			const nested = candidate.path.startsWith(nestedStore + path.sep);
+			const compilerOwner = nested ? nestedOwner : owner;
+			if (compilerOwner === undefined) continue;
+			if (candidate.family === COMPILER_TEMPORARY) {
+				if (
+					!abandonedStoreTemporary(
+						path.basename(candidate.path),
+						candidate.lastUsedMs,
+						nowMs,
+					)
+				)
+					continue;
+				if (!dryRun) rmSync(candidate.path, { force: true });
+			} else {
+				if (
+					projectedBytes <= maxBytes ||
+					(minAgeMs > 0 && nowMs - candidate.lastUsedMs < minAgeMs)
+				)
+					continue;
+				if (
+					!removeCacheArtifact(
+						nested ? nestedStore : root,
+						candidate.path,
+						dryRun,
+						nested ? nestedReaders : readers,
+						compilerOwner,
+						false,
+						options.fault === "stop-after-compiler-removal",
+					)
+				)
+					continue;
+			}
+			recordRemoval(candidate);
+		}
+	} finally {
+		if (nestedOwner !== undefined) releasePruneLock(nestedOwner);
+	}
+
 	if (!dryRun && removed.some((candidate) => scratchOwner(candidate) === undefined)) {
 		// The smoke marker means its native/runtime prerequisites are warm. Any
 		// real artifact removal invalidates that premise, so the next gate must
@@ -1446,7 +1685,7 @@ export function pruneMaligatorCache(options: CachePruneOptions = {}): CachePrune
 		const prune = () => {
 			const before = inspectMaligatorCache(root);
 			const freeBytes = options.freeBytes ?? volumeFreeBytes(root);
-			result = pruneLocked(root, before, {
+			result = pruneLocked(root, lockPath, before, {
 				maxBytes:
 					options.maxBytes ??
 					cacheBudget(freeBytes + before.totalBytes, options.environment).targetBytes,
@@ -1454,6 +1693,7 @@ export function pruneMaligatorCache(options: CachePruneOptions = {}): CachePrune
 				protectMs: options.protectMs ?? PROTECTION_MS,
 				nowMs,
 				dryRun,
+				...(options.fault === undefined ? {} : { fault: options.fault }),
 			});
 			return { bytes: result.totalBytes, removedBytes: result.removedBytes };
 		};
@@ -1461,7 +1701,7 @@ export function pruneMaligatorCache(options: CachePruneOptions = {}): CachePrune
 		else remeasure(root, nowMs, prune);
 		return result!;
 	} finally {
-		rmSync(lockPath, { recursive: true, force: true });
+		releasePruneLock(lockPath);
 	}
 }
 
@@ -1504,7 +1744,7 @@ export function maintainMaligatorCache(
 			const shortfall = lowDisk ? 2 * DISK_RESERVE_BYTES - freeBytes : 0;
 			// Within budget, pruning to the current size removes only finished processes'
 			// scratch, which leaks whenever a process is killed before its exit cleanup.
-			result.pruned = pruneLocked(root, before, {
+			result.pruned = pruneLocked(root, lockPath, before, {
 				maxBytes:
 					before.totalBytes <= budget.maxBytes && !lowDisk
 						? before.totalBytes
@@ -1521,7 +1761,7 @@ export function maintainMaligatorCache(
 		});
 		return result;
 	} finally {
-		rmSync(lockPath, { recursive: true, force: true });
+		releasePruneLock(lockPath);
 	}
 }
 
@@ -1659,7 +1899,14 @@ export function startCacheMaintenanceIfDue(
 				nowMs - usage.measuredAt >= MAINTENANCE_INTERVAL_MS ||
 				estimate > cacheBudget(freeBytes + estimate, environment).maxBytes;
 		}
-		if (!due || existsSync(path.join(root, PRUNE_LOCK))) return false;
+		if (!due) return false;
+		const owner = pruneOwner(root);
+		if (
+			owner === undefined
+				? existsSync(path.join(root, PRUNE_LOCK)) && !interruptedPruneRecovery(root)
+				: ownerIsAlive(path.basename(owner))
+		)
+			return false;
 		const marker = path.join(root, MAINTENANCE_MARKER);
 		if (existsSync(marker) && nowMs - statSync(marker).mtimeMs < MAINTENANCE_RETRY_MS)
 			return false;
@@ -1669,6 +1916,29 @@ export function startCacheMaintenanceIfDue(
 	} catch {
 		return false;
 	}
+}
+
+/** Accounts for a published build and runs the normal maintenance policy for its store. */
+export function maintainCompilerStoreAfterBuild(
+	store: string,
+	writtenBytes: number,
+): void {
+	const root = compilerStoreCacheRoot(store);
+	if (writtenBytes > 0) recordCacheGrowth(root, writtenBytes);
+	if (root === maligatorCacheDirectory()) {
+		startCacheMaintenanceIfDue(root);
+		return;
+	}
+	if (process.env.MALIGATOR_CACHE_MAINTENANCE === "off" || process.env.CI === "true")
+		return;
+	const estimate = estimateCacheBytes(root);
+	const freeBytes = volumeFreeBytes(root);
+	if (
+		estimate === undefined ||
+		freeBytes < DISK_RESERVE_BYTES ||
+		estimate > cacheBudget(freeBytes + estimate).maxBytes
+	)
+		maintainMaligatorCache({ cacheRoot: root, freeBytes });
 }
 
 /** Delete all layout generations without attempting to interpret their formats. */
@@ -1693,11 +1963,18 @@ export function clearAllMaligatorCaches(cacheBaseOverride?: string): CacheClearR
 		let pinned = false;
 		for (const child of children) {
 			if (!statSync(child).isDirectory()) continue;
-			if (existsSync(path.join(child, PRUNE_LOCK))) {
-				throw new Error("Maligator cache prune is active");
+			const store = path.join(child, COMPILER_STORE_DIRECTORY);
+			for (const root of [child, store]) {
+				const owner = pruneOwner(root);
+				if (
+					owner !== undefined
+						? ownerIsAlive(path.basename(owner))
+						: existsSync(path.join(root, PRUNE_LOCK)) && !interruptedPruneRecovery(root)
+				)
+					throw new Error("Maligator cache prune is active");
+				pinned = sweepArtifactPins(root) || pinned;
 			}
 			active += activeCacheCommands(child, true).length;
-			pinned = sweepArtifactPins(child) || pinned;
 		}
 		if (pinned) throw new Error("Refusing to clear while Maligator artifacts are in use");
 		if (active > 0) {

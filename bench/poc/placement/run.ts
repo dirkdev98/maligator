@@ -151,7 +151,7 @@ try {
 				const opened = PublishedImage.open(output, link.digest, { store: indexStore });
 				computeCpu.push(cpuSince(started));
 				started = process.cpuUsage();
-				indexBytes = opened.persistIndex();
+				indexBytes = opened.persistIndex(indexStore);
 				persistCpu.push(cpuSince(started));
 				started = process.cpuUsage();
 				const loaded = PublishedImage.open(output, link.digest, {

@@ -51,6 +51,7 @@ import {
 	segmentPayload,
 	sha256,
 	Store,
+	StoreFullError,
 	STORE_FAULTS,
 	unchangedSince,
 } from "../store/store.ts";
@@ -626,11 +627,13 @@ export async function build(
 	const persist = options.persistence;
 	const ownSession = session === undefined;
 	const active = session ?? new BuildSession();
+	let store: Store | undefined;
+	let published = false;
 	try {
-		const store = new Store(
-			active.storeRoot(options),
-			selectFault(STORE_FAULTS, options.fault),
-		);
+		store = new Store(active.storeRoot(options), {
+			...selectFault(STORE_FAULTS, options.fault),
+			pinBuild: persist === "full",
+		});
 		const durable = persist === "full" ? store : undefined;
 		const scheduler = active.scheduler(options);
 		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
@@ -671,10 +674,23 @@ export async function build(
 		});
 		const outcome = await run.execute();
 		if (session && persist === "full") session.commit(productKey, run.committed);
+		published = true;
 		return outcome;
 	} finally {
-		withdraw(trace, destination);
-		if (ownSession) await trace.stageAsync("shutdown", () => active.close());
+		try {
+			withdraw(trace, destination);
+			if (ownSession) await trace.stageAsync("shutdown", () => active.close());
+		} finally {
+			store?.releasePins();
+			if (published && persist === "full") {
+				try {
+					store!.maintainAfterPublication();
+				} catch (error) {
+					trace.details.storeMaintenanceError =
+						error instanceof Error ? error.message : String(error);
+				}
+			}
+		}
 	}
 }
 
@@ -1904,14 +1920,17 @@ class BuildRun {
 				shaped = true;
 				onShape(received);
 			});
+		const { store, scheduler } = this.#c;
+		if (store.pins !== undefined) request = { ...request, storePin: store.pins };
 		let result: JobResult;
 		try {
-			result = await this.#c.scheduler.run(request, placement, shape);
+			result = await scheduler.run(request, placement, shape);
 		} catch (error) {
 			if (!(error instanceof LostJob)) throw error;
 			result = await this.#retry(request, placement, shaped ? undefined : shape, error);
 		}
-		const { segment } = result.reply;
+		const { segment, stats } = result.reply;
+		store.jobBytesWritten += stats.bytesWritten;
 		if (segment) this.#written.set(segment.digest, segment.identity);
 		return result;
 	}
@@ -1946,6 +1965,7 @@ class BuildRun {
 						want: Object.keys(request.facts),
 						facts: request.facts,
 						output: request.output,
+						...(request.storePin === undefined ? {} : { storePin: request.storePin }),
 						reportShape: false,
 					};
 		try {
@@ -2218,7 +2238,7 @@ class BuildRun {
 			session.unreservedTextBytes = image.unreservedTextBytes;
 			this.#c.trace.details.relocationIndex = {
 				...image.indexSource,
-				persistedBytes: image.persistIndex(),
+				persistedBytes: image.persistIndex(this.#c.store),
 			};
 			return image;
 		} catch (error) {
@@ -2307,7 +2327,7 @@ class BuildRun {
 			// After publication, so the index a restarted session reads stays off the patch's clock.
 			trace.details.relocationIndex = {
 				...image.indexSource,
-				persistedBytes: image.persistIndex(),
+				persistedBytes: image.persistIndex(this.#c.store),
 			};
 			return product;
 		} catch (error) {
@@ -2820,10 +2840,9 @@ class BuildRun {
 	 * every file they describe, in a later timestamp tick than the newest change among
 	 * them where the store's clock gets there in time, so the next build can trust the
 	 * product it just published; see `unchangedSince` and `Store.putLocal`. They only
-	 * save that build the hashing, so a store that cannot
-	 * take them leaves the published product and its committed head in place and the
-	 * build successful: the identities recorded earlier, if any, vouch for files by
-	 * digest and stay true.
+	 * save that build the hashing. They can be dropped because the committed head
+	 * still vouches for the product by digest. A full store is reported even when
+	 * the product has already been published.
 	 */
 	#recordIdentities(
 		head: ProductHead,
@@ -2848,6 +2867,7 @@ class BuildRun {
 			const writtenNs = durable.putLocal("identities", productKey, value, changed);
 			this.committed = { head, identities: { value, writtenNs } };
 		} catch (error) {
+			if (error instanceof StoreFullError) throw error;
 			trace.details.identitiesNotRecorded =
 				error instanceof Error ? error.message : String(error);
 			this.committed = { head, identities: undefined };

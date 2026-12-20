@@ -112,10 +112,11 @@ describe.skipIf(!buildsNative)("R11 disk failure", () => {
 			args: ["--fault", "fail-record-write"],
 		});
 		expect(error).toContain("ENOSPC");
-		const stored = filesUnder(target.store);
+		expect(error).toContain(target.store);
 		const temporaries = path.join(target.store, "tmp");
-		expect(stored.filter((file) => path.dirname(file) === temporaries)).toEqual([]);
-		const damaged = stored
+		expect(readdirSync(temporaries)).toEqual([]);
+		const damaged = ["records", "local"]
+			.flatMap((area) => filesUnder(path.join(target.store, area)))
 			.filter((file) => file.endsWith(".json"))
 			.filter((file) => decodeRecord(readFileSync(file)) === undefined);
 		expect(damaged).toEqual([]);

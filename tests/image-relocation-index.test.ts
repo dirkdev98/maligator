@@ -178,7 +178,7 @@ describe.skipIf(!patchesMachO)("the relocation index of a development image", ()
 		const store = new Store(path.join(root, "store-reuse"));
 		const first = PublishedImage.open(compact.output, compact.digest, { store });
 		expect(first.indexSource.kind).toBe("computed");
-		expect(first.persistIndex()).toBeGreaterThan(0);
+		expect(first.persistIndex(store)).toBeGreaterThan(0);
 		const second = PublishedImage.open(compact.output, compact.digest, { store });
 		expect(second.indexSource.kind).toBe("loaded");
 		expect(second.references(SYMBOL)).toEqual(first.references(SYMBOL));
@@ -186,7 +186,7 @@ describe.skipIf(!patchesMachO)("the relocation index of a development image", ()
 
 	test("a damaged stored index is detected and decoded again", () => {
 		const store = new Store(path.join(root, "store-damaged"));
-		PublishedImage.open(compact.output, compact.digest, { store }).persistIndex();
+		PublishedImage.open(compact.output, compact.digest, { store }).persistIndex(store);
 		const { blob } = store.getRecord<{ blob: string }>(
 			"relocation-index",
 			compact.digest,
@@ -205,7 +205,7 @@ describe.skipIf(!patchesMachO)("the relocation index of a development image", ()
 
 	test("an index stored for another executable is detected and decoded again", () => {
 		const store = new Store(path.join(root, "store-foreign"));
-		PublishedImage.open(compact.output, compact.digest, { store }).persistIndex();
+		PublishedImage.open(compact.output, compact.digest, { store }).persistIndex(store);
 		store.putRecord(
 			"relocation-index",
 			grouped.digest,
@@ -218,7 +218,7 @@ describe.skipIf(!patchesMachO)("the relocation index of a development image", ()
 
 	test("an index that misstates a family's relocations is caught by the patch and decoded again", () => {
 		const store = new Store(path.join(root, "store-misstated"));
-		PublishedImage.open(compact.output, compact.digest, { store }).persistIndex();
+		PublishedImage.open(compact.output, compact.digest, { store }).persistIndex(store);
 		const loaded = loadIndex(store, compact.digest);
 		if (loaded === undefined || !("index" in loaded)) throw new Error("no stored index");
 		const { index } = loaded;

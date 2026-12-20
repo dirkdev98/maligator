@@ -475,8 +475,8 @@ interface Group {
 
 export interface OpenOptions {
 	/**
-	 * Where `open` looks for the relocation index of the published generation and
-	 * `persistIndex` keeps it. Without one, every open decodes it from the image.
+	 * Where `open` looks for the relocation index of the published generation.
+	 * An open without a store decodes the index from the image.
 	 */
 	readonly store?: Store;
 }
@@ -498,13 +498,12 @@ export class PublishedImage {
 	readonly #groups: ReadonlyArray<Group>;
 	readonly #sites: ImageSection | undefined;
 	readonly #pointerFormat: PointerFormat | undefined;
-	readonly #store: Store | undefined;
 	#trie: Buffer | undefined;
 	#uuid: Buffer;
 	#unwind: UnwindEntries | undefined;
 	#index: RelocationIndex;
-	/** The generation whose index the store holds, when known. */
-	#persisted: string | undefined;
+	/** The last index this model loaded from or saved to a store. */
+	#persisted: { digest: string; root: string } | undefined;
 	#free: FreeSpace;
 	/** How this model came by its relocation index, most recently. */
 	indexSource: IndexSource;
@@ -522,7 +521,6 @@ export class PublishedImage {
 	) {
 		this.path = path;
 		this.#identity = identity;
-		this.#store = options.store;
 		const metadata = readMetadata(source, identity.size);
 		if (typeof metadata === "string") decline(metadata);
 		this.#metadata = metadata;
@@ -586,10 +584,11 @@ export class PublishedImage {
 			end: this.#program.end,
 			read: (address, length) => source(this.#offset(address, length), length),
 		};
-		const loaded = this.#store && loadIndex(this.#store, digest);
-		if (loaded && "index" in loaded && this.#matches(loaded.index, families)) {
+		const store = options.store;
+		const loaded = store === undefined ? undefined : loadIndex(store, digest);
+		if (store && loaded && "index" in loaded && this.#matches(loaded.index, families)) {
 			this.#index = loaded.index;
-			this.#persisted = digest;
+			this.#persisted = { digest, root: store.root };
 			this.indexSource = { kind: "loaded" };
 		} else {
 			this.#index = indexOf(program);
@@ -689,15 +688,15 @@ export class PublishedImage {
 	}
 
 	/**
-	 * Writes the relocation index of the published generation to the store the model
-	 * was opened with, so a restarted session reads it instead of decoding the image.
-	 * Kept off `open` and `commit` so the caller can do it after publishing. Returns
-	 * the bytes written: 0 without a store or when the store already holds it.
+	 * Saves the published generation's relocation index through the current build's
+	 * store. The model stays warm across builds, whose artifact pins are scoped by
+	 * generation. A restarted session can load the saved index from the store.
 	 */
-	persistIndex(): number {
-		if (this.#store === undefined || this.#persisted === this.#digest) return 0;
-		const bytes = persistIndex(this.#store, this.#index);
-		this.#persisted = this.#digest;
+	persistIndex(store: Store): number {
+		if (this.#persisted?.digest === this.#digest && this.#persisted.root === store.root)
+			return 0;
+		const bytes = persistIndex(store, this.#index);
+		this.#persisted = { digest: this.#digest, root: store.root };
 		return bytes;
 	}
 
