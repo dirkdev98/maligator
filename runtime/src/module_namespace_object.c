@@ -365,9 +365,43 @@ done:
     return result;
 }
 
+void mal_module_namespace_configure_deferred_evaluator(
+    MalVm *vm, MalModuleNamespaceObject *ns, MalValue evaluate) {
+    (void) vm;
+    mal_module_namespace_configure_deferred(ns, evaluate, -1, -1, -1, -1);
+    mal_gc_card(&ns->object.header, evaluate);
+}
+
 bool mal_module_namespace_ensure_evaluated(MalVm *vm, MalModuleNamespaceObject *ns) {
     if (!ns->deferred) return true;
+    if (ns->record_slot < 0) {
+        if (!mal_value_is_callable(ns->init_fn)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "Deferred module namespace has no module to evaluate");
+            return false;
+        }
+        return mal_vm_call_value(vm, ns->init_fn, mal_value_new_undefined(), nullptr, 0).kind ==
+            MAL_COMPLETION_NORMAL;
+    }
     mal_module_evaluate(vm, ns->init_fn, ns->status_slot, ns->error_slot,
         ns->record_slot, ns->context_slot, -2);
     return vm->completion.kind == MAL_COMPLETION_NORMAL;
+}
+
+MalModuleRecordState mal_module_record_state(MalValue record) {
+    if (!mal_value_is_array_object(record))
+        return (MalModuleRecordState) {.status = MAL_MODULE_STATUS_LINKED};
+    i32 state = module_number(record, MODULE_STATE);
+    i32 root = module_number(module_field(record, MODULE_ROOT), MODULE_STATE);
+    bool evaluated = state == MODULE_EVALUATED || state == MODULE_ERRORED;
+    return (MalModuleRecordState) {
+        .status = state == MODULE_EVALUATING ? MAL_MODULE_STATUS_EVALUATING
+            : state == MODULE_ASYNC ? MAL_MODULE_STATUS_EVALUATING_ASYNC
+            : evaluated ? MAL_MODULE_STATUS_EVALUATED
+            : MAL_MODULE_STATUS_LINKED,
+        // A record is its own root until its component finishes, as an empty
+        // [[CycleRoot]] leaves IsModuleSCCEvaluated to the module's own status.
+        .scc_evaluated = root == MODULE_EVALUATED || root == MODULE_ERRORED,
+        .failed = state == MODULE_ERRORED,
+    };
 }

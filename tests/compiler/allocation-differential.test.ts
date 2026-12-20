@@ -113,6 +113,7 @@ function agreeWithNode(
 	inputs: ReadonlyArray<ReadonlyArray<string>> = INPUTS,
 	entry?: string,
 	preciseRoots = false,
+	nodeFlags: ReadonlyArray<string> = [],
 ) {
 	const { space, allocated, spillOnly, image } = buildAll(
 		source,
@@ -122,7 +123,7 @@ function agreeWithNode(
 	);
 	const runner = runnerForImage(runners, readFileSync(image));
 	for (const args of inputs) {
-		const node = run(process.execPath, [space.entry, ...args]);
+		const node = run(process.execPath, [...nodeFlags, space.entry, ...args]);
 		expect(
 			{
 				allocated: run(allocated, args, env),
@@ -3921,6 +3922,142 @@ throw new RangeError("dependency failed")
 			}
 		});
 	});
+	describe("import defer", () => {
+		/** Node parses `import defer` only behind V8's flag for the proposal. */
+		const agreeWithDeferringNode = (files: Record<string, string>) =>
+			agreeWithNode(files, undefined, [[]], undefined, false, ["--js-defer-import-eval"]);
+
+		test("a deferred module evaluates once, when an export is first read", () => {
+			agreeWithDeferringNode({
+				"main.js": `import defer * as later from "./later.js"
+console.log("main start")
+console.log(later.value, later.value)
+`,
+				"later.js": `console.log("later evaluates")
+export const value = "ready"
+`,
+			});
+		});
+
+		test("symbol keys and then leave a deferred module unevaluated", () => {
+			agreeWithDeferringNode({
+				"main.js": `import defer * as later from "./later.js"
+console.log(Object.prototype.toString.call(later), later.then, later[Symbol.iterator], "then" in later)
+console.log("main")
+console.log(later.value)
+`,
+				"later.js": `console.log("later evaluates")
+export const value = "ready"
+`,
+			});
+		});
+
+		test("an import defer evaluates the module's top-level-await dependencies before its importer", () => {
+			agreeWithDeferringNode({
+				"main.js": `import defer * as later from "./later.js"
+import "./other.js"
+console.log("main", later.value)
+`,
+				"later.js": `import "./slow.js"
+console.log("later")
+export const value = "later value"
+`,
+				"slow.js": `console.log("slow start")
+await new Promise((resolve) => setTimeout(resolve, 2))
+console.log("slow end")
+`,
+				"other.js": 'console.log("other")\n',
+			});
+		});
+
+		test("a deferred module's evaluation error is rethrown on every read", () => {
+			agreeWithDeferringNode({
+				"main.js": `import defer * as broken from "./broken.js"
+for (let attempt = 0; attempt < 2; attempt++) {
+  try {
+    broken.value
+  } catch (error) {
+    console.log(attempt, error === globalThis.failure, error.message)
+  }
+}
+`,
+				"broken.js": `console.log("broken evaluates")
+globalThis.failure = new Error("broken")
+throw globalThis.failure
+export const value = 1
+`,
+			});
+		});
+
+		test("reading a deferred namespace while a module it imports evaluates throws a TypeError", () => {
+			agreeWithDeferringNode({
+				"main.js": `import "./owner.js"
+import defer * as later from "./later.js"
+console.log("main", later.value)
+`,
+				"owner.js": `import defer * as later from "./later.js"
+export const name = "owner"
+try {
+  later.value
+} catch (error) {
+  console.log("early", error instanceof TypeError)
+}
+`,
+				"later.js": `import { name } from "./owner.js"
+console.log("later evaluates", name)
+export const value = "later"
+`,
+			});
+		});
+
+		test("an eager import of a deferred module evaluates it in place behind its own namespace", () => {
+			agreeWithDeferringNode({
+				"main.js": `import defer * as deferred from "./later.js"
+import "./between.js"
+import * as eager from "./later.js"
+console.log("main", deferred === eager, Object.prototype.toString.call(eager), deferred.value === eager.value)
+`,
+				"between.js": 'console.log("between")\n',
+				"later.js": `console.log("later")
+export const value = "both"
+`,
+			});
+		});
+
+		test("a worker entry evaluates its deferred import on first read", () => {
+			agreeWithDeferringNode({
+				"main.js": `import { Worker } from "node:worker_threads"
+const worker = new Worker(new URL("./child.js", import.meta.url))
+worker.on("message", (message) => console.log(message))
+`,
+				"child.js": `import { parentPort } from "node:worker_threads"
+import defer * as later from "./later.js"
+parentPort.postMessage(\`before \${globalThis.laterEvaluated}\`)
+parentPort.postMessage(\`read \${later.value} \${globalThis.laterEvaluated}\`)
+`,
+				"later.js": `globalThis.laterEvaluated = true
+export const value = "ready"
+`,
+			});
+		});
+	});
+	test.each(["main.mjs", "main.cjs"])(
+		"%s orders its promise jobs and process.nextTick callbacks as Node does",
+		(entry) => {
+			agreeWithNode(
+				{
+					[entry]: `process.nextTick(() => console.log("tick"))
+Promise.resolve().then(() => console.log("promise job"))
+queueMicrotask(() => console.log("queued job"))
+console.log("entry")
+`,
+				},
+				undefined,
+				[[]],
+				entry,
+			);
+		},
+	);
 	describe("global script declarations", () => {
 		test.each(["sloppy", "strict"] as const)(
 			"the last function declaration wins in a %s script",

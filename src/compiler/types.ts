@@ -106,6 +106,7 @@ const RUNTIME_TYPES: Readonly<
 	setMainModule: Type.undefined,
 	evaluateModuleGraph: Type.undefined,
 	attachCreatedRequire: ANY,
+	deferredNamespace: Type.object,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

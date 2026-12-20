@@ -371,14 +371,18 @@ export const RUNTIME = [
 	 */
 	{ name: "setMainModule", operands: 1 },
 	/**
-	 * Evaluates the program's modules in the evaluation order of top-level await,
-	 * one module record each. The first operand holds each module's body, or
-	 * undefined for a module without one, followed by an array of the indices of
-	 * the modules it imports; the entry comes first. The second holds the namespace
-	 * of each module a dynamic import loads, followed by that module's index.
+	 * Evaluates the program's modules through module records, in the evaluation
+	 * order of top-level await and deferred imports. The first operand holds each
+	 * module's body, or undefined for a module without one, followed by an array of
+	 * its module requests in source order: the index of a module it imports, or its
+	 * bitwise complement for an `import defer`. The entry comes first. The second
+	 * holds each namespace a dynamic or deferred import reads, followed by its
+	 * module's index.
 	 */
 	{ name: "evaluateModuleGraph", operands: 2 },
 	{ name: "attachCreatedRequire", operands: 2 },
+	/** The deferred namespace of a module, which evaluates it on first property access. */
+	{ name: "deferredNamespace", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
@@ -420,9 +424,19 @@ export interface ConstantRef {
 	readonly specifier: string | null;
 	readonly name: string;
 	readonly namespace?: true;
+	/** With `namespace`: the deferred namespace an `import defer` binds. */
+	readonly deferred?: true;
 	readonly dynamic?: true;
 	/** Imported binding's local name in a TDZ error. */
 	readonly local?: string;
+}
+
+/** What a constant reference reads, as interning and body digests tell references apart. */
+export function constantRefKind(ref: ConstantRef): number {
+	if (ref.dynamic) return 3;
+	if (ref.deferred) return 4;
+	if (ref.namespace) return 2;
+	return ref.specifier === null ? 0 : 1;
 }
 
 export type FamilyKind = "module" | "function" | "closure";
@@ -456,6 +470,11 @@ export interface FamilyHeader {
 	/** An async function, whose calls return its result promise. */
 	readonly async?: true;
 	readonly generator?: true;
+	/**
+	 * The launcher of an ES module entry, which Node evaluates inside a promise job:
+	 * the jobs its evaluation queues run before any `process.nextTick` callback.
+	 */
+	readonly moduleEntry?: true;
 	/** The source offset a stack overflow at the function's entry check reports. */
 	readonly entry: number;
 }
@@ -849,6 +868,7 @@ export function emptyGraph(header: FamilyHeader): Graph {
 		...(header.classConstructor ? { classConstructor: header.classConstructor } : {}),
 		...(header.async ? { async: true } : {}),
 		...(header.generator ? { generator: true } : {}),
+		...(header.moduleEntry ? { moduleEntry: true } : {}),
 		entry: header.entry,
 		op: [],
 		a: [],
@@ -1092,6 +1112,7 @@ export function compact(
 		...(graph.classConstructor ? { classConstructor: graph.classConstructor } : {}),
 		...(graph.async ? { async: true } : {}),
 		...(graph.generator ? { generator: true } : {}),
+		...(graph.moduleEntry ? { moduleEntry: true } : {}),
 		entry: graph.entry,
 		length,
 		...out,
@@ -1172,7 +1193,7 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 		ir.functionLength,
 		ir.constructible ? 1 : 0,
 		ir.classConstructor === "derived" ? 2 : ir.classConstructor === "base" ? 1 : 0,
-		(ir.async ? 1 : 0) | (ir.generator ? 2 : 0),
+		(ir.async ? 1 : 0) | (ir.generator ? 2 : 0) | (ir.moduleEntry ? 4 : 0),
 		ir.length,
 		ir.blocks,
 	);
@@ -1202,7 +1223,7 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 	words.push(ir.constantRefs.length);
 	for (const ref of ir.constantRefs) {
 		string(ref.specifier ?? "");
-		words.push(ref.dynamic ? 3 : ref.namespace ? 2 : ref.specifier === null ? 0 : 1);
+		words.push(constantRefKind(ref));
 		string(ref.name);
 		string(ref.local ?? "");
 	}

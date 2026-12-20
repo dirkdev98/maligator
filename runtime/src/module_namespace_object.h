@@ -57,6 +57,15 @@ void mal_module_namespace_configure_deferred(
     MalModuleNamespaceObject *ns, MalValue init_fn, i32 status_slot, i32 error_slot,
     i32 record_slot, i32 context_slot);
 
+/*
+ * A deferred namespace whose module graph its host walks: GetModuleExportsList
+ * calls `evaluate` with no arguments, which performs EvaluateModuleSync, the
+ * ReadyForSyncExecution check included, and throws when evaluation is not possible
+ * or fails. The host only knows the graph's requests, so the check is its own.
+ */
+void mal_module_namespace_configure_deferred_evaluator(
+    MalVm *vm, MalModuleNamespaceObject *ns, MalValue evaluate);
+
 bool mal_module_namespace_ensure_evaluated(
     MalVm *vm,
     MalModuleNamespaceObject *ns
@@ -66,3 +75,26 @@ bool mal_module_namespace_ensure_evaluated(
 MalValue mal_module_evaluate(
     MalVm *vm, MalValue init_fn, i32 status_slot, i32 error_slot,
     i32 record_slot, i32 context_slot, i32 parent_slot);
+
+/* A module record's [[Status]], with evaluating-async apart from evaluating. */
+typedef enum MalModuleStatus {
+    MAL_MODULE_STATUS_LINKED,
+    MAL_MODULE_STATUS_EVALUATING,
+    MAL_MODULE_STATUS_EVALUATING_ASYNC,
+    MAL_MODULE_STATUS_EVALUATED,
+} MalModuleStatus;
+
+/* What GatherAsynchronousTransitiveDependencies and ReadyForSyncExecution read of a record. */
+typedef struct MalModuleRecordState {
+    MalModuleStatus status;
+    /* IsModuleSCCEvaluated: the module's strongly connected component finished. */
+    bool scc_evaluated;
+    /* [[EvaluationError]] is set. */
+    bool failed;
+} MalModuleRecordState;
+
+/*
+ * The state of the record `mal_module_evaluate` keeps in a record slot. A slot it
+ * has not filled yet holds a linked module.
+ */
+MalModuleRecordState mal_module_record_state(MalValue record);

@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 52;
+export const PACK_ABI_VERSION = 53;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -353,10 +353,16 @@ export const DefinitionFlag = {
 	workerEntry: 512,
 	poolEntry: 1024,
 	/**
+	 * The entry launcher of an ES module, which Node evaluates inside a promise job:
+	 * the microtasks it queues run before the `process.nextTick` callbacks, where a
+	 * CommonJS entry or a script runs its ticks first.
+	 */
+	moduleEntry: 2048,
+	/**
 	 * Higher bits carry the number of binding cells owned by a module body, or the
 	 * number of module records of a `moduleGraph` launcher, which owns no cells.
 	 */
-	moduleCellShift: 11,
+	moduleCellShift: 12,
 } as const;
 
 /**

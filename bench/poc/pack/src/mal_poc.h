@@ -271,10 +271,16 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_WORKER_ENTRY = 512,
     MAL_POC_DEFINITION_POOL_ENTRY = 1024,
     /*
+     * The entry launcher of an ES module, which Node evaluates inside a promise job:
+     * the microtasks it queues run before the `process.nextTick` callbacks, where a
+     * CommonJS entry or a script runs its ticks first.
+     */
+    MAL_POC_DEFINITION_MODULE_ENTRY = 2048,
+    /*
      * Higher bits carry the number of binding cells owned by a module body, or the
      * number of module records of a MODULE_GRAPH launcher, which owns no cells.
      */
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 11,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 12,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {
@@ -512,12 +518,16 @@ typedef enum MalPocRuntimeFunction {
     /*
      * Evaluates the program's modules through module records, one per module. The
      * first operand holds each module's body, or undefined for a module without one,
-     * followed by an array of the indices of the modules it imports; the entry comes
+     * followed by an array of its requests in source order: the index of a module it
+     * imports, or the complement of the index for an `import defer`; the entry comes
      * first. The second holds the namespace of each module a dynamic import loads,
+     * and the deferred namespace of each module an `import defer` loads, each
      * followed by that module's index.
      */
     MAL_POC_RUNTIME_EVALUATE_MODULE_GRAPH,
     MAL_POC_RUNTIME_ATTACH_CREATED_REQUIRE,
+    /* The deferred namespace of a module, by its id, apart from its ordinary namespace. */
+    MAL_POC_RUNTIME_DEFERRED_NAMESPACE,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 

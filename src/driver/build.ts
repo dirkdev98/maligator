@@ -1634,14 +1634,14 @@ class BuildRun {
 						node,
 						at,
 						record.require,
-						record.deferred,
+						record.dynamicOnly,
 						record.createdRequireBase,
 					)
 				: previous?.specifier === record.specifier
 					? previous.module
 					: undefined;
 			// An invalid specifier fails the build, so its edge leads nowhere.
-			if ((record.require !== undefined || record.deferred) && module === undefined)
+			if ((record.require !== undefined || record.dynamicOnly) && module === undefined)
 				continue;
 			imports.push({ specifier: record.specifier, module: module ?? "" });
 			if (discovering && module !== undefined) this.#visit(module, "dependency", at);

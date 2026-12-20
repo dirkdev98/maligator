@@ -331,6 +331,7 @@ static i32 *commonjs_ids;
 /* The VM globals past the host slots: the pack's own state for one isolate. */
 enum {
     MAL_POC_NAMESPACES_GLOBAL = MAL_POC_TOTAL_HOST_SLOTS,
+    MAL_POC_DEFERRED_NAMESPACES_GLOBAL,
     MAL_POC_EVALUATIONS_GLOBAL,
     MAL_POC_GLOBAL_COUNT,
 };
@@ -338,11 +339,12 @@ enum {
 static void mal_poc_initialize_isolate(MalVm *vm);
 
 /*
- * A program with top-level await evaluates its modules through the runtime's module
- * records, which keep their state in globals after the pack's own: the launcher's
- * module table, the namespaces of the modules dynamic imports load, the records'
- * shared status, error and context cells, the entry's evaluation promise, then the
- * record of each module by its index in the table.
+ * A program with top-level await, workers or `import defer` evaluates its modules
+ * through the runtime's module records, which keep their state in globals after the
+ * pack's own: the launcher's module table, the namespaces of the modules dynamic and
+ * deferred imports load, the records' shared status, error and context cells, the
+ * entry's evaluation promise, then the record of each module by its index in the
+ * table.
  */
 enum {
     MAL_POC_GRAPH_MODULES = MAL_POC_GLOBAL_COUNT,
@@ -469,9 +471,11 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     i32 commonjs_count = 0;
     i64 positions = 0;
     i32 module_records = -1;
+    bool module_entry = false;
     for (i32 index = 1; index <= count; index++) {
         if (definition_rows[index]->flags & MAL_POC_DEFINITION_MODULE_GRAPH)
             module_records = definition_rows[index]->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT;
+        if (definition_rows[index]->flags & MAL_POC_DEFINITION_MODULE_ENTRY) module_entry = true;
         if (definition_rows[index]->name_length > 0) named++;
         if (definition_rows[index]->flags & MAL_POC_DEFINITION_COMMONJS) commonjs_count++;
         positions += definition_rows[index]->position_count;
@@ -569,6 +573,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     mal_runtime_image.global_count =
         module_records >= 0 ? MAL_POC_GRAPH_RECORDS + module_records : MAL_POC_GLOBAL_COUNT;
     mal_runtime_image.entry_path = entry_path;
+    mal_runtime_image.module_entry = module_entry;
     mal_runtime_image.cjs_module_count = commonjs_count;
     mal_runtime_image.cjs_module_function_indices = commonjs_functions;
     mal_runtime_image.conservative_stack_roots = !precise_roots;
@@ -1814,12 +1819,17 @@ static MalValue mal_poc_new_cell(MalVm *vm, MalValue value) {
     return mal_value_from_heap(&cell->header);
 }
 
-static MalValue mal_poc_namespace(MalVm *vm, MalValue id) {
+/*
+ * The namespace of the module `id`, one per module and phase. A deferred namespace
+ * evaluates nothing until the module graph gives it its module's record; reading it
+ * before then throws.
+ */
+static MalValue mal_poc_namespace(MalVm *vm, MalValue id, bool deferred) {
     if (!mal_value_is_string(id)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module namespace identity");
         return MAL_VALUE_UNDEFINED;
     }
-    MalValue *cache = &vm->globals[MAL_POC_NAMESPACES_GLOBAL];
+    MalValue *cache = &vm->globals[deferred ? MAL_POC_DEFERRED_NAMESPACES_GLOBAL : MAL_POC_NAMESPACES_GLOBAL];
     if (mal_value_is_undefined(*cache)) {
         *cache = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
     }
@@ -1830,6 +1840,9 @@ static MalValue mal_poc_namespace(MalVm *vm, MalValue id) {
     if (found.present) return found.desc.value;
     MalValue value = mal_vm_op_create_module_namespace(vm, -1, 0, nullptr, nullptr);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (deferred)
+        mal_module_namespace_configure_deferred_evaluator(
+            vm, mal_value_to_module_namespace_object(value), MAL_VALUE_UNDEFINED);
     MalRootSpan root;
     mal_gc_root(&root, &value, 1);
     bool stored = mal_object_set(map, key, value);
@@ -2198,9 +2211,139 @@ static i32 mal_poc_module_function(MalValue body) {
 static MalValue mal_poc_module_evaluate(MalVm *vm, i32 module, i32 parent);
 
 /*
+ * A module's requests in the launcher's table, in source order: the index of a
+ * module an import evaluates, or its complement for an `import defer`, which
+ * evaluates only the module's asynchronous dependencies until its namespace is read.
+ */
+static i32 mal_poc_request_module(MalValue request) {
+    i32 encoded = mal_value_to_i32(request);
+    return encoded < 0 ? ~encoded : encoded;
+}
+
+static MalArrayObject *mal_poc_module_requests(MalArrayObject *modules, i32 module) {
+    MalValue requests = MAL_VALUE_UNDEFINED;
+    (void) mal_array_object_dense_get(modules, 2 * (u32) module + 1, &requests);
+    return mal_value_to_array_object(requests);
+}
+
+/* [[HasTLA]]: the module's body is the async function its evaluation awaits. */
+static bool mal_poc_module_has_tla(MalVm *vm, MalArrayObject *modules, i32 module) {
+    MalValue body = MAL_VALUE_UNDEFINED;
+    (void) mal_array_object_dense_get(modules, 2 * (u32) module, &body);
+    i32 function = mal_poc_module_function(body);
+    return function > 0 && vm->runtime_image->functions[function].kind == MAL_FUNCTION_KIND_ASYNC;
+}
+
+static MalModuleRecordState mal_poc_record_state(MalVm *vm, i32 module) {
+    return mal_module_record_state(vm->globals[MAL_POC_GRAPH_RECORDS + module]);
+}
+
+/* Scratch for a walk over the module table, one entry per module. */
+typedef struct MalPocModuleWalk {
+    i32 count;
+    u8 *seen;
+    i32 *stack;
+    i32 *cursor;
+} MalPocModuleWalk;
+
+static void mal_poc_walk_start(MalPocModuleWalk *walk, i32 count) {
+    walk->count = count;
+    walk->seen = calloc((usize) count, sizeof *walk->seen);
+    walk->stack = calloc((usize) count, sizeof *walk->stack);
+    walk->cursor = calloc((usize) count, sizeof *walk->cursor);
+    if (walk->seen == nullptr || walk->stack == nullptr || walk->cursor == nullptr) abort();
+}
+
+static void mal_poc_walk_end(MalPocModuleWalk *walk) {
+    free(walk->seen);
+    free(walk->stack);
+    free(walk->cursor);
+}
+
+/*
+ * GatherAsynchronousTransitiveDependencies of `module`, appended to `list` unless
+ * `listed` has them: a depth-first walk over every request that stops at a module
+ * with top-level await or one evaluation has already reached. The walk keeps its
+ * own stack, so a long chain of imports cannot exhaust the native one.
+ */
+static void mal_poc_gather_async(MalVm *vm, MalArrayObject *modules, i32 module, i32 *list,
+    u8 *listed, i32 *length) {
+    MalPocModuleWalk walk;
+    mal_poc_walk_start(&walk, (i32) (modules->length / 2));
+    i32 depth = 0;
+    i32 next = module;
+    for (;;) {
+        if (next >= 0 && !walk.seen[next]) {
+            walk.seen[next] = 1;
+            MalModuleRecordState state = mal_poc_record_state(vm, next);
+            bool tla = mal_poc_module_has_tla(vm, modules, next);
+            if (state.scc_evaluated && (!tla || !state.failed)) {
+                // Evaluated already, and nothing to report to the importer.
+            } else if (state.status != MAL_MODULE_STATUS_LINKED || tla) {
+                if (!listed[next]) {
+                    listed[next] = 1;
+                    list[(*length)++] = next;
+                }
+            } else {
+                walk.stack[depth] = next;
+                walk.cursor[depth++] = 0;
+            }
+        }
+        next = -1;
+        if (depth == 0) break;
+        i32 top = walk.stack[depth - 1];
+        MalArrayObject *requests = mal_poc_module_requests(modules, top);
+        i32 at = walk.cursor[depth - 1]++;
+        if ((u32) at >= requests->length) {
+            depth--;
+            continue;
+        }
+        MalValue request = MAL_VALUE_UNDEFINED;
+        (void) mal_array_object_dense_get(requests, (u32) at, &request);
+        next = mal_poc_request_module(request);
+    }
+    mal_poc_walk_end(&walk);
+}
+
+/*
+ * ReadyForSyncExecution: whether `module` and everything it requests can evaluate
+ * now without waiting, so reading its deferred namespace may evaluate it.
+ */
+static bool mal_poc_ready_for_sync(MalVm *vm, MalArrayObject *modules, i32 module) {
+    MalPocModuleWalk walk;
+    mal_poc_walk_start(&walk, (i32) (modules->length / 2));
+    i32 depth = 0;
+    walk.seen[module] = 1;
+    walk.stack[depth++] = module;
+    bool ready = true;
+    while (ready && depth > 0) {
+        i32 next = walk.stack[--depth];
+        MalModuleRecordState state = mal_poc_record_state(vm, next);
+        if (state.scc_evaluated) continue;
+        if (state.status != MAL_MODULE_STATUS_LINKED || mal_poc_module_has_tla(vm, modules, next)) {
+            ready = false;
+            break;
+        }
+        MalArrayObject *requests = mal_poc_module_requests(modules, next);
+        for (u32 at = 0; at < requests->length; at++) {
+            MalValue request = MAL_VALUE_UNDEFINED;
+            (void) mal_array_object_dense_get(requests, at, &request);
+            i32 required = mal_poc_request_module(request);
+            if (walk.seen[required]) continue;
+            walk.seen[required] = 1;
+            walk.stack[depth++] = required;
+        }
+    }
+    mal_poc_walk_end(&walk);
+    return ready;
+}
+
+/*
  * A module record's initializer: it evaluates the modules the module imports, with
  * the record as their parent, and returns the module's body, undefined for a module
- * without one. Slot 0 holds the module's index in the table.
+ * without one. A deferred import contributes the asynchronous dependencies its
+ * module gathers instead, as InnerModuleEvaluation builds its evaluation list before
+ * it evaluates any of them. Slot 0 holds the module's index in the table.
  */
 static MalValue mal_poc_module_initialize(MalVm *vm, MalValue receiver, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
@@ -2211,28 +2354,45 @@ static MalValue mal_poc_module_initialize(MalVm *vm, MalValue receiver, const Ma
     i32 module = mal_value_to_i32(
         mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
     MalArrayObject *modules = mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_MODULES]);
-    MalValue roots[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
-    (void) mal_array_object_dense_get(modules, 2 * (u32) module, &roots[0]);
-    (void) mal_array_object_dense_get(modules, 2 * (u32) module + 1, &roots[1]);
+    i32 count = (i32) (modules->length / 2);
+    MalValue body = MAL_VALUE_UNDEFINED;
+    (void) mal_array_object_dense_get(modules, 2 * (u32) module, &body);
+    MalArrayObject *requests = mal_poc_module_requests(modules, module);
+    i32 *list = calloc((usize) count, sizeof *list);
+    u8 *listed = calloc((usize) count, sizeof *listed);
+    if (list == nullptr || listed == nullptr) abort();
+    i32 length = 0;
+    for (u32 at = 0; at < requests->length; at++) {
+        MalValue request = MAL_VALUE_UNDEFINED;
+        (void) mal_array_object_dense_get(requests, at, &request);
+        i32 required = mal_poc_request_module(request);
+        if (mal_value_to_i32(request) < 0) {
+            mal_poc_gather_async(vm, modules, required, list, listed, &length);
+        } else if (!listed[required]) {
+            listed[required] = 1;
+            list[length++] = required;
+        }
+    }
+    free(listed);
     MalRootSpan span;
-    mal_gc_root(&span, roots, countof(roots));
+    mal_gc_root(&span, &body, 1);
     // Dependencies run module bodies, which may collect: everything held here is rooted.
     mal_gc_native_rooted_begin(vm);
-    for (u32 index = 0; index < mal_value_to_array_object(roots[1])->length; index++) {
-        MalValue dependency = MAL_VALUE_UNDEFINED;
-        (void) mal_array_object_dense_get(mal_value_to_array_object(roots[1]), index, &dependency);
-        mal_poc_module_evaluate(vm, mal_value_to_i32(dependency), MAL_POC_GRAPH_RECORDS + module);
+    for (i32 index = 0; index < length; index++) {
+        mal_poc_module_evaluate(vm, list[index], MAL_POC_GRAPH_RECORDS + module);
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
     }
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&span);
-    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : roots[0];
+    free(list);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : body;
 }
 
 /*
  * Evaluates the module at `module` in the table as a dependency of the record in
  * global `parent`, or as the root of an evaluation when `parent` is -1, which
- * returns its promise.
+ * returns its promise. With -2 it is EvaluateModuleSync's Evaluate(), which throws
+ * the module's error, or a TypeError when it did not finish.
  */
 static MalValue mal_poc_module_evaluate(MalVm *vm, i32 module, i32 parent) {
     i32 record = MAL_POC_GRAPH_RECORDS + module;
@@ -2252,6 +2412,33 @@ static MalValue mal_poc_module_evaluate(MalVm *vm, i32 module, i32 parent) {
     return result;
 }
 
+/*
+ * EvaluateModuleSync for the deferred namespace of the module in slot 0: reading
+ * one of its exports evaluates the module, unless something it requests is still
+ * evaluating or awaits at top level, which nothing could wait for here.
+ */
+static MalValue mal_poc_evaluate_deferred(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) receiver;
+    (void) args;
+    (void) argc;
+    (void) nt;
+    i32 module = mal_value_to_i32(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+    MalArrayObject *modules = mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_MODULES]);
+    // Every read after the first finds the module evaluated, which skips the walk.
+    if (!mal_poc_record_state(vm, module).scc_evaluated && !mal_poc_ready_for_sync(vm, modules, module)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Deferred module is not ready for sync execution");
+        return MAL_VALUE_UNDEFINED;
+    }
+    // The module bodies may collect: this native call holds nothing across them.
+    mal_gc_native_rooted_begin(vm);
+    (void) mal_poc_module_evaluate(vm, module, -2);
+    mal_gc_native_rooted_end(vm);
+    return MAL_VALUE_UNDEFINED;
+}
+
 static bool mal_poc_module_index(MalValue value, i32 count) {
     return mal_value_is_int32(value) && mal_value_to_i32(value) >= 0 && mal_value_to_i32(value) < count;
 }
@@ -2264,16 +2451,17 @@ static bool mal_poc_module_tables_valid(MalValue modules, MalValue loaded, i32 c
         return false;
     MalArrayObject *table = mal_value_to_array_object(modules);
     for (u32 index = 0; index < table->length; index += 2) {
-        MalValue body, dependencies;
+        MalValue body, requests;
         if (!mal_array_object_dense_get(table, index, &body) ||
-            !mal_array_object_dense_get(table, index + 1, &dependencies) ||
+            !mal_array_object_dense_get(table, index + 1, &requests) ||
             (!mal_value_is_undefined(body) && mal_poc_module_function(body) < 0) ||
-            !mal_value_is_array_object(dependencies))
+            !mal_value_is_array_object(requests))
             return false;
-        MalArrayObject *imports = mal_value_to_array_object(dependencies);
+        MalArrayObject *imports = mal_value_to_array_object(requests);
         for (u32 at = 0; at < imports->length; at++) {
-            MalValue dependency;
-            if (!mal_array_object_dense_get(imports, at, &dependency) || !mal_poc_module_index(dependency, count))
+            MalValue request;
+            if (!mal_array_object_dense_get(imports, at, &request) || !mal_value_is_int32(request) ||
+                !mal_poc_module_index(mal_value_from_i32(mal_poc_request_module(request)), count))
                 return false;
         }
     }
@@ -2314,6 +2502,18 @@ static void mal_poc_evaluate_module_graph(MalVm *vm, MalValue modules, MalValue 
     }
     vm->globals[MAL_POC_GRAPH_MODULES] = modules;
     vm->globals[MAL_POC_GRAPH_LOADED] = loaded;
+    // A worker's VM runs the same launcher, so its deferred namespaces get their
+    // evaluators here too, before the worker's entry record evaluates.
+    MalArrayObject *namespaces = mal_value_to_array_object(loaded);
+    for (u32 index = 0; index < namespaces->length; index += 2) {
+        MalModuleNamespaceObject *ns = mal_value_to_module_namespace_object(namespaces->elements[index]);
+        if (!ns->deferred) continue;
+        MalValue slot = namespaces->elements[index + 1];
+        MalValue evaluate = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, ""), mal_poc_evaluate_deferred, &slot, 1));
+        mal_module_namespace_configure_deferred_evaluator(vm, ns, evaluate);
+    }
     i32 module = 0;
     if (vm->worker_module_function > 0) {
         MalArrayObject *table = mal_value_to_array_object(modules);
@@ -2516,7 +2716,7 @@ MalValue mal_poc_import_worker_module(MalVm *vm, i32 function) {
     mal_gc_root(&root, roots, countof(roots));
     roots[0] = mal_value_from_string(mal_string_from_utf8(&vm->heap,
         (const byte *) mal_poc_row_file(row), (usize) row->file_length));
-    roots[1] = mal_poc_namespace(vm, roots[0]);
+    roots[1] = mal_poc_namespace(vm, roots[0], false);
     roots[2] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
     MalValue result = vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED
         : mal_poc_import_module(vm, roots);
@@ -2767,7 +2967,9 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return vm->globals[slot];
     }
     case MAL_POC_RUNTIME_MODULE_NAMESPACE:
-        return mal_poc_namespace(vm, operands[0]);
+        return mal_poc_namespace(vm, operands[0], false);
+    case MAL_POC_RUNTIME_DEFERRED_NAMESPACE:
+        return mal_poc_namespace(vm, operands[0], true);
     case MAL_POC_RUNTIME_POPULATE_NAMESPACE:
         mal_poc_populate_namespace(vm, operands[0], operands[1]);
         return MAL_VALUE_UNDEFINED;

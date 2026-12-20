@@ -664,7 +664,7 @@ export function solveProgram(
 		[...evaluation.keys()].map((id) => [
 			id,
 			(outlines.get(id)?.imports ?? []).flatMap((record) => {
-				if (record.deferred || record.require !== undefined) return [];
+				if (record.dynamicOnly || record.require !== undefined) return [];
 				const target = resolve(id, record.specifier);
 				return target === undefined ? [] : [target];
 			}),
@@ -873,7 +873,8 @@ export function sameFact(left: ConstantLattice, right: ConstantLattice): boolean
 /**
  * Module evaluation order: a depth-first post-order over imports in source order,
  * starting at the entry, which is what ECMAScript module evaluation does for a graph
- * without top-level await.
+ * without top-level await. An `import defer` evaluates only the modules with
+ * top-level await its module reaches; the module itself follows once read.
  */
 export function evaluationOrder(
 	entry: string,
@@ -888,11 +889,25 @@ export function evaluationOrder(
 		if (order.has(id) || visiting.has(id)) return;
 		visiting.add(id);
 		for (const record of outlines.get(id)?.imports ?? []) {
-			if (staticOnly && (record.deferred || record.require !== undefined)) continue;
+			if (staticOnly && (record.dynamicOnly || record.require !== undefined)) continue;
 			const imported = resolve(id, record.specifier);
-			if (imported !== undefined) visit(imported);
+			if (imported === undefined) continue;
+			if (staticOnly && record.phase === "defer") gather(imported, new Set());
+			else visit(imported);
 		}
 		order.set(id, order.size);
+	};
+	// GatherAsynchronousTransitiveDependencies. A module the walk has ordered or is
+	// visiting already evaluates, so only modules with top-level await are left.
+	const gather = (id: string, seen: Set<string>) => {
+		if (seen.has(id) || order.has(id) || visiting.has(id)) return;
+		seen.add(id);
+		if (outlines.get(id)?.topLevelAwait) return visit(id);
+		for (const record of outlines.get(id)?.imports ?? []) {
+			if (record.dynamicOnly || record.require !== undefined) continue;
+			const imported = resolve(id, record.specifier);
+			if (imported !== undefined) gather(imported, seen);
+		}
 	};
 	visit(entry);
 	if (includeLazyRoots && order.size !== outlines.size)
@@ -927,6 +942,8 @@ interface NamespaceRead {
 	readonly name: string;
 	readonly namespace?: true;
 	readonly module: string;
+	/** The module's deferred namespace, which an `import defer` binds. */
+	readonly deferred?: true;
 }
 
 type NamespaceBinding =
@@ -934,10 +951,12 @@ type NamespaceBinding =
 	| { readonly kind: "constant"; readonly value: EncodedConstant }
 	| { readonly kind: "function"; readonly symbol: string }
 	| { readonly kind: "state"; readonly symbol: string; readonly slot: number }
-	| { readonly kind: "namespace"; readonly module: string };
+	| { readonly kind: "namespace"; readonly module: string; readonly deferred?: true };
 
 export interface NamespaceDefinition {
 	readonly module: string;
+	/** The deferred namespace: the same exports, read after evaluating the module. */
+	readonly deferred?: true;
 	readonly exports: ReadonlyArray<{
 		readonly name: string;
 		readonly binding: NamespaceBinding;
@@ -983,10 +1002,11 @@ export interface FamilyInputs {
 	/** Dependency bodies, in evaluation order before the entry body. */
 	readonly initializers?: ReadonlyArray<string>;
 	/**
-	 * In a program with top-level await or workers: the modules that evaluate through module
-	 * records, the entry first. The launcher hands them to the module evaluation
-	 * order, which resumes importers once their async imports settle, instead of
-	 * calling the bodies itself.
+	 * In a program with top-level await, workers or `import defer`: the modules that
+	 * evaluate through module records, the entry first. The launcher hands them to the
+	 * module evaluation order, which resumes importers once their async imports settle
+	 * and evaluates a deferred module when its namespace is read, instead of calling
+	 * the bodies itself. A worker evaluates its entry's record in its own VM.
 	 */
 	readonly moduleGraph?: ReadonlyArray<ModuleGraphEntry>;
 	/** In an owner: the binding in each capture vector slot. */
@@ -1079,48 +1099,79 @@ export function familyInputs(
 export interface ModuleGraphEntry {
 	/** The module's body, absent when the module runs no code of its own. */
 	readonly symbol?: string;
-	/** The modules its static imports evaluate, by index in the graph, in import order. */
-	readonly dependencies: ReadonlyArray<number>;
+	/**
+	 * Its static module requests in source order, by index in the graph: an imported
+	 * module, or the bitwise complement of one an `import defer` loads.
+	 */
+	readonly requests: ReadonlyArray<number>;
 	/** The id of a module a dynamic import loads, whose namespace finds its record. */
 	readonly namespace?: string;
+	/** The id of a module an `import defer` loads, whose deferred namespace evaluates its record. */
+	readonly deferredNamespace?: string;
 }
 
-/** Whether a module of the program awaits at top level, so that evaluation runs through module records. */
+/** Whether a module of the program awaits at top level. */
 export function usesTopLevelAwait(program: ProgramFacts): boolean {
 	for (const outline of program.outlines.values()) if (outline.topLevelAwait) return true;
 	return false;
 }
 
 /**
- * The module graph of a program with top-level await, the entry first. A module
- * without a body keeps a record too: a cycle that returns to it while it evaluates
- * stops there, so whether its importers wait for its later imports depends on the
- * path that reached it, which no expansion into those imports can know. A module
- * that reaches no code at all is left out, since nothing could observe its record.
+ * Whether the program evaluates through module records: top-level await suspends
+ * importers, a worker starts from its entry's record, and an `import defer`
+ * evaluates its module whenever it is first read.
+ */
+export function usesModuleRecords(program: ProgramFacts): boolean {
+	if (program.workers) return true;
+	for (const outline of program.outlines.values())
+		if (
+			outline.topLevelAwait ||
+			outline.imports.some((record) => record.phase === "defer")
+		)
+			return true;
+	return false;
+}
+
+/**
+ * The module graph of a program that evaluates through module records, the entry
+ * first. A module without a body keeps a record too: a cycle that returns to it
+ * while it evaluates stops there, so whether its importers wait for its later
+ * imports depends on the path that reached it, which no expansion into those
+ * imports can know. A module that reaches no code at all is left out, since nothing
+ * could observe its record, unless a namespace evaluates it.
  */
 export function moduleGraph(
 	program: ProgramFacts,
 	hasBody: (id: string) => boolean,
 ): Array<ModuleGraphEntry> {
-	const imports = new Map<string, Array<string>>();
+	const imports = new Map<string, Array<{ target: string; defer: boolean }>>();
 	const importers = new Map<string, Array<string>>();
 	const loaded = new Set<string>();
+	const deferred = new Set<string>();
 	for (const id of program.evaluation.keys()) {
 		const role = program.outlines.get(id)?.role;
 		if (role === "worker" || role === "entry-worker") loaded.add(id);
-		const targets: Array<string> = [];
+		const requests: Array<{ target: string; defer: boolean }> = [];
 		for (const record of program.outlines.get(id)?.imports ?? []) {
 			const target = program.resolve(id, record.specifier);
 			if (target === undefined || !program.evaluation.has(target)) continue;
+			const defer = record.phase === "defer";
 			if (record.dynamic) loaded.add(target);
-			if (record.deferred || record.require !== undefined || targets.includes(target))
+			if (defer) deferred.add(target);
+			if (
+				record.dynamicOnly ||
+				record.require !== undefined ||
+				requests.some((request) => request.target === target && request.defer === defer)
+			)
 				continue;
-			targets.push(target);
+			requests.push({ target, defer });
+			// An `import defer` still evaluates the module's asynchronous dependencies
+			// with the importer, which needs a record when they reach code.
 			let sources = importers.get(target);
 			if (sources === undefined) importers.set(target, (sources = []));
 			sources.push(id);
 		}
-		imports.set(id, targets);
+		imports.set(id, requests);
 	}
 	const reaching = new Set([...imports.keys()].filter(hasBody));
 	for (const id of reaching)
@@ -1128,7 +1179,8 @@ export function moduleGraph(
 	const modules = [
 		program.entry,
 		...[...imports.keys()].filter(
-			(id) => id !== program.entry && (reaching.has(id) || loaded.has(id)),
+			(id) =>
+				id !== program.entry && (reaching.has(id) || loaded.has(id) || deferred.has(id)),
 		),
 	];
 	const index = new Map(modules.map((id, at) => [id, at]));
@@ -1142,8 +1194,12 @@ export function moduleGraph(
 					),
 				}
 			: {}),
-		dependencies: imports.get(id)!.flatMap((target) => index.get(target) ?? []),
+		requests: imports.get(id)!.flatMap(({ target, defer }) => {
+			const at = index.get(target);
+			return at === undefined ? [] : [defer ? ~at : at];
+		}),
 		...(loaded.has(id) ? { namespace: id } : {}),
+		...(deferred.has(id) ? { deferredNamespace: id } : {}),
 	}));
 }
 
@@ -1151,7 +1207,7 @@ export function evaluationInputs(
 	program: ProgramFacts,
 	hasFamily: (id: string, name: string) => boolean,
 ): Pick<FamilyInputs, "initializers" | "trackedEvaluation" | "moduleGraph"> {
-	if (program.workers || usesTopLevelAwait(program))
+	if (usesModuleRecords(program))
 		return {
 			initializers: moduleInitializers(
 				program.evaluation.keys(),
@@ -1228,10 +1284,9 @@ export function dynamicImportInputs(
 		if (!dynamic || specifier === null) return [];
 		const id = program.resolve(node.id, specifier);
 		if (id === undefined) return [{ specifier, initializers: [] }];
-		// With top-level await, the import evaluates the record that its module's
+		// Through module records, the import evaluates the record that its module's
 		// namespace finds in the launcher's module graph, instead of running bodies.
-		if (program.workers || usesTopLevelAwait(program))
-			return [{ specifier, module: id, initializers: [] }];
+		if (usesModuleRecords(program)) return [{ specifier, module: id, initializers: [] }];
 		const initializers = [
 			...evaluationOrder(id, program.outlines, program.resolve, true).keys(),
 		]
@@ -1242,7 +1297,10 @@ export function dynamicImportInputs(
 	return dynamicImports.length > 0 ? { dynamicImports } : {};
 }
 
-/** Each requested namespace gets one object for its module's unambiguous exports. */
+/**
+ * Each requested namespace gets one object for its module's unambiguous exports,
+ * and each deferred namespace another one.
+ */
 export function namespaceInputs(
 	program: ProgramFacts,
 	factOf: (binding: string) => ConstantFact | undefined,
@@ -1251,19 +1309,24 @@ export function namespaceInputs(
 		exportsOf: (id) => program.outlines.get(id)?.exports,
 		resolve: program.resolve,
 	};
-	const modules = new Set<string>();
+	const requested = new Map<string, { module: string; deferred: boolean }>();
+	const request = (module: string, deferred: boolean) => {
+		const key = `${deferred ? "defer" : "evaluation"}:${module}`;
+		if (!requested.has(key)) requested.set(key, { module, deferred });
+	};
 	for (const outline of program.outlines.values()) {
 		if (outline.role === "worker" || outline.role === "entry-worker")
-			modules.add(outline.id);
+			request(outline.id, false);
 		for (const record of outline.imports) {
 			if (!record.namespace) continue;
 			const module = scope.resolve(outline.id, record.specifier);
-			if (module !== undefined) modules.add(module);
+			if (module !== undefined) request(module, record.phase === "defer");
 		}
 	}
-	if (modules.size === 0) return {};
+	if (requested.size === 0) return {};
 	const namespaces: Array<NamespaceDefinition> = [];
-	for (const module of modules) {
+	// A namespace export adds the namespace it holds, which this loop then visits.
+	for (const { module, deferred } of requested.values()) {
 		const names = new Set<string>();
 		const visited = new Set<string>();
 		const collect = (id: string) => {
@@ -1292,8 +1355,12 @@ export function namespaceInputs(
 			const entry = found.interface;
 			let binding: NamespaceBinding;
 			if (entry.kind === "namespace") {
-				modules.add(found.module);
-				binding = { kind: "namespace", module: found.module };
+				request(found.module, entry.deferred === true);
+				binding = {
+					kind: "namespace",
+					module: found.module,
+					...(entry.deferred ? { deferred: true } : {}),
+				};
 			} else if (entry.kind === "function" || entry.kind === "host") {
 				binding = entry;
 			} else {
@@ -1313,11 +1380,15 @@ export function namespaceInputs(
 			}
 			exports.push({ name, binding });
 		}
-		namespaces.push({ module, exports });
+		namespaces.push({ module, ...(deferred ? { deferred: true } : {}), exports });
 	}
 	return {
 		namespaces: namespaces.sort((a, b) =>
-			a.module < b.module ? -1 : a.module === b.module ? 0 : 1,
+			a.module !== b.module
+				? a.module < b.module
+					? -1
+					: 1
+				: Number(!!a.deferred) - Number(!!b.deferred),
 		),
 	};
 }
@@ -1376,13 +1447,19 @@ export function resolvedInputs(
 	const moduleReads: Array<ModuleReadInput> = [];
 	const namespaceReads: Array<NamespaceRead> = [];
 	const hostReads: Array<NonNullable<FamilyInputs["hostReads"]>[number]> = [];
-	for (const { specifier, name, namespace, dynamic } of summary.reads) {
+	for (const { specifier, name, namespace, deferred, dynamic } of summary.reads) {
 		if (dynamic) continue;
 		if (namespace && specifier !== null) {
 			const module = scope.resolve(outline.id, specifier);
 			if (module === undefined)
 				throw new Error(`${outline.id}: unresolved namespace ${specifier}`);
-			namespaceReads.push({ specifier, name, namespace, module });
+			namespaceReads.push({
+				specifier,
+				name,
+				namespace,
+				module,
+				...(deferred ? { deferred } : {}),
+			});
 			continue;
 		}
 		const found = specifier === null ? undefined : resolutionOf(specifier, name);
@@ -1392,7 +1469,12 @@ export function resolvedInputs(
 		else if (specifier !== null && entry?.kind === "host")
 			hostReads.push({ specifier, name, slot: entry.slot });
 		else if (specifier !== null && entry?.kind === "namespace")
-			namespaceReads.push({ specifier, name, module: found!.module });
+			namespaceReads.push({
+				specifier,
+				name,
+				module: found!.module,
+				...(entry.deferred ? { deferred: true } : {}),
+			});
 		else if (specifier !== null && entry?.kind === "state") {
 			const fact =
 				entry.definitions !== undefined && !scope.cyclic?.has(found!.module)

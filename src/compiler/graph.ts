@@ -49,7 +49,12 @@ export type ExportInterface =
 			readonly definitions?: string;
 	  }
 	| { readonly kind: "reexport"; readonly specifier: string; readonly name: string }
-	| { readonly kind: "namespace"; readonly specifier: string }
+	| {
+			readonly kind: "namespace";
+			readonly specifier: string;
+			/** The deferred namespace of an `import defer` binding the module exports. */
+			readonly deferred?: true;
+	  }
 	| { readonly kind: "star"; readonly specifier: string }
 	| { readonly kind: "missing" };
 

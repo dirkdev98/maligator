@@ -116,7 +116,16 @@ export interface ImportRecord {
 	readonly require?: string;
 	readonly createdRequireBase?: string;
 	readonly dynamic?: true;
-	readonly deferred?: true;
+	/**
+	 * Only dynamic imports request the module: it adds no evaluation edge, and a
+	 * specifier that resolves to nothing rejects the import instead of the build.
+	 */
+	readonly dynamicOnly?: true;
+	/**
+	 * An `import defer` request, apart from any evaluation-phase request of the same
+	 * specifier: it loads and links the module without evaluating it.
+	 */
+	readonly phase?: "defer";
 }
 
 /** A static file URL which may declare a worker entry after import resolution. */
@@ -183,6 +192,8 @@ export interface FamilySummary {
 		readonly specifier: string | null;
 		readonly name: string;
 		readonly namespace?: true;
+		/** With `namespace`: the deferred namespace an `import defer` binds. */
+		readonly deferred?: true;
 		readonly dynamic?: true;
 	}>;
 	/** Closure families this family creates. */
@@ -247,7 +258,7 @@ export interface AnalyzedModule {
 type ModuleBinding =
 	| { readonly kind: "host"; readonly slot: number }
 	| { readonly kind: "import"; readonly specifier: string; readonly imported: string }
-	| { readonly kind: "namespace"; readonly specifier: string }
+	| { readonly kind: "namespace"; readonly specifier: string; readonly deferred?: true }
 	/**
 	 * A function declaration, or a module `const` initialized with a function or
 	 * arrow expression. `early` is false for such a `const` that the entry body may
@@ -366,6 +377,9 @@ interface PatternSource {
 	/** Where an array pattern gets its iterator. */
 	readonly at: number;
 }
+
+/** meriyah's `Features.ImportDefer`, a const enum its declarations do not export. */
+const IMPORT_DEFER_FEATURE = 2;
 
 /**
  * How control reaches a `finally` block, which it resumes once the block completes
@@ -537,7 +551,12 @@ export function analyzeModule(
 				webcompat: true,
 				impliedStrict: options.script === "strict",
 			});
-		else program = parseModule(text, parseOptions);
+		else {
+			// `import defer` sits behind meriyah's internal feature bits: its public
+			// `next` option also enables decorators and `import source`, which Node rejects.
+			const moduleOptions = { ...parseOptions, features: IMPORT_DEFER_FEATURE };
+			program = parseModule(text, moduleOptions);
+		}
 	} catch (error) {
 		if (isParseError(error)) {
 			throw new CompileError([
@@ -1155,6 +1174,7 @@ export function analyzeModule(
 		hostInitializers.has("node:worker_threads") ||
 		workerRequests.length > 0 ||
 		topLevelAwait;
+	const moduleEntry = !options.commonJS && options.script === undefined;
 	if (isEntryRole(role))
 		units.push(
 			loweringUnit(
@@ -1172,11 +1192,12 @@ export function analyzeModule(
 							functionName: "",
 							functionLength: 0,
 							constructible: false,
+							...(moduleEntry ? { moduleEntry: true } : {}),
 							entry: 0,
 						},
 						null,
 					).lowerLauncher(),
-				[initializesImports],
+				[initializesImports, moduleEntry],
 			),
 		);
 	if (hoistedFunctions.length > 0)
@@ -1536,7 +1557,15 @@ export function analyzeModule(
 	function collectImport(statement: ESTree.ImportDeclaration): void {
 		const requested = String(statement.source.value);
 		const specifier = canonicalHostSpecifier(requested);
+		const deferred = statement.phase === "defer";
 		if (HOST_IMPORTS.some((entry) => entry.specifier === specifier)) {
+			if (deferred) {
+				reject(
+					statement,
+					`unsupported \`import defer\` of built-in module ${JSON.stringify(specifier)}`,
+				);
+				return;
+			}
 			if ((statement.attributes?.length ?? 0) > 0) {
 				reject(statement, "unsupported import attributes");
 				return;
@@ -1568,7 +1597,11 @@ export function analyzeModule(
 		for (const clause of statement.specifiers) {
 			if (clause.type === "ImportNamespaceSpecifier") {
 				namespace = true;
-				scope.set(clause.local.name, { kind: "namespace", specifier });
+				scope.set(clause.local.name, {
+					kind: "namespace",
+					specifier,
+					...(deferred ? { deferred } : {}),
+				});
 				continue;
 			}
 			const imported =
@@ -1582,7 +1615,7 @@ export function analyzeModule(
 				imported,
 			});
 		}
-		recordImport(statement, specifier, names, namespace);
+		recordImport(statement, specifier, names, namespace, undefined, deferred);
 	}
 
 	function recordHostExport(
@@ -1613,6 +1646,7 @@ export function analyzeModule(
 		names: ReadonlyArray<string>,
 		namespace?: true,
 		dynamic?: true,
+		deferred = false,
 	): void {
 		const blocker = sourceBuiltinBlocker(specifier);
 		if (blocker !== undefined) {
@@ -1638,7 +1672,10 @@ export function analyzeModule(
 			reject(statement, "unsupported import attributes");
 			return;
 		}
-		const existing = imports.findIndex((record) => record.specifier === specifier);
+		const existing = imports.findIndex(
+			(record) =>
+				record.specifier === specifier && (record.phase === "defer") === deferred,
+		);
 		if (existing === -1) {
 			imports.push({
 				specifier,
@@ -1646,7 +1683,8 @@ export function analyzeModule(
 				column: (statement.loc?.start.column ?? 0) + 1,
 				names,
 				...(namespace ? { namespace } : {}),
-				...(dynamic ? { dynamic, deferred: true } : {}),
+				...(dynamic ? { dynamic, dynamicOnly: true } : {}),
+				...(deferred ? { phase: "defer" as const } : {}),
 			});
 		} else {
 			const record = imports[existing]!;
@@ -1872,12 +1910,13 @@ export function analyzeModule(
 				)
 					consumes.push({ specifier: ref.specifier, imported: ref.name });
 			} else if (op === Op.ConstantRead && first(`read ${a}`)) {
-				const { specifier, name, namespace, dynamic } = ir.constantRefs[a]!;
-				if (first(JSON.stringify([specifier, name, namespace, dynamic])))
+				const { specifier, name, namespace, deferred, dynamic } = ir.constantRefs[a]!;
+				if (first(JSON.stringify([specifier, name, namespace, deferred, dynamic])))
 					reads.push({
 						specifier,
 						name,
 						...(namespace ? { namespace } : {}),
+						...(deferred ? { deferred } : {}),
 						...(dynamic ? { dynamic } : {}),
 					});
 			} else if (op === Op.Closure && first(`closure ${a}`)) {
@@ -4616,6 +4655,8 @@ class FamilyLowering {
 			case "CallExpression":
 				return this.#call(node);
 			case "ImportExpression": {
+				if (node.phase === "defer")
+					return this.#reject(node, "unsupported `import.defer()`");
 				if (
 					node.options ||
 					node.phase ||
@@ -5266,6 +5307,7 @@ class FamilyLowering {
 						specifier: binding.specifier,
 						name: "",
 						namespace: true,
+						...(binding.deferred ? { deferred: true } : {}),
 					}),
 				);
 			case "constant":

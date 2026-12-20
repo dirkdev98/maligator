@@ -19,7 +19,7 @@ import type { FamilyInputs } from "./facts.ts";
 import type { ModuleRole } from "./graph.ts";
 import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
 import { compact, mayThrow, Op, runtime, toGraph } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
+import type { FamilyIr, RuntimeName } from "./ir.ts";
 import { writeObject } from "./macho.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
@@ -307,7 +307,8 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					(entry) =>
 						entry.specifier === ref.specifier &&
 						entry.name === ref.name &&
-						entry.namespace === ref.namespace,
+						entry.namespace === ref.namespace &&
+						(!ref.namespace || entry.deferred === ref.deferred),
 				);
 				const host = inputs.hostReads?.find(
 					(entry) => entry.specifier === ref.specifier && entry.name === ref.name,
@@ -363,7 +364,9 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					);
 					body.push(key);
 					graph.op[index] = Op.Runtime;
-					graph.a[index] = runtime("moduleNamespace");
+					graph.a[index] = runtime(
+						namespace.deferred ? "deferredNamespace" : "moduleNamespace",
+					);
 					graph.b[index] = graph.operands.push(key) - 1;
 					graph.c[index] = 1;
 				} else if (call !== undefined) {
@@ -451,30 +454,29 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 						return item;
 					};
 					const modules = array(
-						inputs.moduleGraph.flatMap(({ symbol, dependencies }) => [
+						inputs.moduleGraph.flatMap(({ symbol, requests }) => [
 							symbol === undefined
 								? value(Op.Undefined)
 								: value(
 										Op.FunctionValue,
 										graph.callees.push({ kind: "symbol", symbol }) - 1,
 									),
-							array(dependencies.map(number)),
+							array(requests.map(number)),
 						]),
 					);
+					const namespaceOf = (id: string, name: RuntimeName) => {
+						const key = value(Op.String, graph.names.push(moduleFile(id)) - 1);
+						return value(Op.Runtime, runtime(name), graph.operands.push(key) - 1, 1);
+					};
 					const loaded = array(
-						inputs.moduleGraph.flatMap(({ namespace }, module) => {
-							if (namespace === undefined) return [];
-							const key = value(Op.String, graph.names.push(moduleFile(namespace)) - 1);
-							return [
-								value(
-									Op.Runtime,
-									runtime("moduleNamespace"),
-									graph.operands.push(key) - 1,
-									1,
-								),
-								number(module),
-							];
-						}),
+						inputs.moduleGraph.flatMap(({ namespace, deferredNamespace }, module) => [
+							...(namespace === undefined
+								? []
+								: [namespaceOf(namespace, "moduleNamespace"), number(module)]),
+							...(deferredNamespace === undefined
+								? []
+								: [namespaceOf(deferredNamespace, "deferredNamespace"), number(module)]),
+						]),
 					);
 					graph.op[index] = Op.Runtime;
 					graph.a[index] = runtime("evaluateModuleGraph");
@@ -502,7 +504,12 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		const string = (value: string) => append(Op.String, graph.names.push(value) - 1);
 		const number = (value: number) => append(Op.Number, graph.constants.push(value) - 1);
 		const runtimeCall = (
-			name: "moduleNamespace" | "populateNamespace" | "evaluateModule" | "hostRead",
+			name:
+				| "moduleNamespace"
+				| "deferredNamespace"
+				| "populateNamespace"
+				| "evaluateModule"
+				| "hostRead",
 			operands: Array<number>,
 		) =>
 			append(
@@ -511,12 +518,14 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 				graph.operands.push(...operands) - operands.length,
 				operands.length,
 			);
-		const namespace = (id: string) =>
-			runtimeCall("moduleNamespace", [string(moduleFile(id))]);
+		const namespace = (id: string, deferred?: true) =>
+			runtimeCall(deferred ? "deferredNamespace" : "moduleNamespace", [
+				string(moduleFile(id)),
+			]);
 		const fn = (symbol: string) =>
 			append(Op.FunctionValue, graph.callees.push({ kind: "symbol", symbol }) - 1);
 		for (const definition of inputs.namespaces ?? []) {
-			const object = namespace(definition.module);
+			const object = namespace(definition.module, definition.deferred);
 			const descriptors: Array<number> = [];
 			for (const { name, binding } of definition.exports) {
 				descriptors.push(string(name));
@@ -525,7 +534,8 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					continue;
 				}
 				let value: number;
-				if (binding.kind === "namespace") value = namespace(binding.module);
+				if (binding.kind === "namespace")
+					value = namespace(binding.module, binding.deferred);
 				else if (binding.kind === "function") value = fn(binding.symbol);
 				else if (binding.kind === "host")
 					value = runtimeCall("hostRead", [number(binding.slot)]);
@@ -784,6 +794,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.async ? DefinitionFlag.async : 0) |
 			(ir.generator ? DefinitionFlag.generator : 0) |
 			(source.moduleRecords !== undefined ? DefinitionFlag.moduleGraph : 0) |
+			(ir.moduleEntry ? DefinitionFlag.moduleEntry : 0) |
 			(source.preciseRoots ? DefinitionFlag.preciseRoots : 0) |
 			(worker ? DefinitionFlag.workerEntry : 0) |
 			(worker && source.role === "pool" ? DefinitionFlag.poolEntry : 0) |

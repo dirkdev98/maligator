@@ -1,0 +1,27 @@
+{
+  "kind": "indicative",
+  "note": "Carried over from the original slice on base 53d2a05af; not re-measured after the rebase onto 98cdfa192. One build per side, five runs each, no warmups; startup is instructions retired from /usr/bin/time -l, median of five. Measured on AC power with other agents' test runs active. Differences are within run-to-run noise.",
+  "base": "53d2a05af",
+  "rebasedOnto": "98cdfa192",
+  "target": "aarch64-apple-darwin",
+  "programs": {
+    "empty": {
+      "source": "",
+      "sizeBytes": { "base": 1632472, "change": 1632488, "delta": 16 },
+      "startupInstructions": {
+        "base": { "median": 19953102, "runs": [22777108, 19917690, 19953102, 20989138, 19951290] },
+        "change": { "median": 19989052, "runs": [22505442, 19945817, 20059963, 19989052, 19964785] },
+        "deltaPercent": 0.18
+      }
+    },
+    "hello": {
+      "source": "console.log(\"hello\");",
+      "sizeBytes": { "base": 1739928, "change": 1739928, "delta": 0 },
+      "startupInstructions": {
+        "base": { "median": 20177477, "runs": [22770211, 20177477, 20035681, 20042383, 20195345] },
+        "change": { "median": 20118406, "runs": [22689255, 20118406, 20272867, 20075522, 20066043] },
+        "deltaPercent": -0.29
+      }
+    }
+  }
+}
