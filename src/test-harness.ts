@@ -149,6 +149,7 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 		options.config ??
 		resolveBuildConfig({
 			engine: {
+				primordials: "mutable",
 				eval: options.evalEnabled,
 				realms: options.realmsEnabled,
 				regexp: options.regexpEnabled,

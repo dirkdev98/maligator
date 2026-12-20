@@ -66,13 +66,14 @@ export function developmentInstallation(moduleDirectory: string): CliInstallatio
 	return {
 		runtimeDirectory: path.resolve(sourceDirectory, "../runtime"),
 		repositoryRoot: path.resolve(sourceDirectory, ".."),
-		async runtimePack(target, onPrepare, sanitizer, environment) {
+		async runtimePack(target, onPrepare, sanitizer, environment, primordials) {
 			const { prepareLinuxPack, preparePack } =
 				await import("../bench/poc/pack/prepare.ts");
 			let compiling = false;
 			const options = {
 				sanitizer,
 				environment,
+				primordials,
 				onCommand() {
 					if (compiling) return;
 					compiling = true;

@@ -737,6 +737,8 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
     const uint8_t *header = read_bytes(&reader, sizeof magic - 1);
     if (header == nullptr || memcmp(header, magic, sizeof magic - 1) != 0) return "not a portable image";
     if (read_u32(&reader) != MAL_RUNNER_IMAGE_VERSION) return "an image of another version";
+    if (read_u32(&reader) != MAL_RUNNER_MUTABLE_PRIMORDIALS)
+        return "the image and runner have different primordials policies";
     image->count = read_u32(&reader);
     uint32_t root_length;
     const uint8_t *root = read_string(&reader, &root_length);

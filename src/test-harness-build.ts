@@ -47,6 +47,7 @@ try {
 			report,
 		},
 		target,
+		config.engine.primordials,
 		true,
 	);
 	let entryObject: Uint8Array | undefined;
@@ -71,6 +72,7 @@ try {
 		output,
 		...(product === "native" ? { pack, target, entryObject } : {}),
 		product,
+		primordials: config.engine.primordials,
 		store: compilerStoreDirectory(),
 		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
 		persistence: "full",

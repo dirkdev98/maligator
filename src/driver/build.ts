@@ -96,7 +96,7 @@ import type {
 	PublishedProduct,
 } from "./link.ts";
 import { readVerifiedPack } from "./pack.ts";
-import type { PackTarget, RuntimePack } from "./pack.ts";
+import type { PackTarget, PrimordialPolicy, RuntimePack } from "./pack.ts";
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
@@ -162,6 +162,8 @@ export interface BuildOptions {
 	readonly product?: ProductKind;
 	/** The runtime pack manifest; only a native build reads it. */
 	readonly pack?: string;
+	/** Native builds default to the pack policy. Portable images default to locked. */
+	readonly primordials?: PrimordialPolicy;
 	/** A fixture entry object linked with the compiled program and runtime pack. */
 	readonly entryObject?: Uint8Array;
 	/**
@@ -664,8 +666,11 @@ export async function build(
 		const durable = persist === "full" ? store : undefined;
 		const scheduler = active.scheduler(options);
 		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
-		const compiler = trace.stage("identity", compilerIdentity);
+		const producer = trace.stage("identity", compilerIdentity);
 		const product = productOf(options, trace, durable);
+		const compiler = product.request.mutablePrimordials
+			? recordKey(producer, "primordials", "mutable")
+			: producer;
 		const entry = path.resolve(options.entry);
 		const productKey = recordKey(
 			compiler,
@@ -781,7 +786,11 @@ function productOf(
 			throw new Error("register allocation applies to native executables only");
 		if (options.link !== undefined)
 			throw new Error("the link mode applies to native executables only");
-		return { kind, request: { kind }, placement: "production" };
+		return {
+			kind,
+			request: { kind, ...primordialOptions(options.primordials) },
+			placement: "production",
+		};
 	}
 	if (options.pack === undefined) throw new Error("a native build needs a runtime pack");
 	const file = options.pack;
@@ -798,6 +807,12 @@ function productOf(
 		throw new Error(
 			`${file} is a runtime pack for ${pack.target}, not ${options.target}`,
 		);
+	const primordials = pack.primordials ?? "locked";
+	if (options.primordials !== undefined && options.primordials !== primordials)
+		throw new Error(
+			`${file} has ${primordials} primordials, expected ${options.primordials}`,
+		);
+	const policy = primordialOptions(primordials);
 	if (pack.target !== "aarch64-apple-darwin" && placement === "development")
 		throw new Error("development placement patches arm64 Mach-O executables only");
 	if (pack.target === "x86_64-unknown-linux-gnu") {
@@ -810,7 +825,7 @@ function productOf(
 			kind,
 			pack,
 			changedPackFile,
-			request: { kind, target: { arch: "x86-64", sse41: false } },
+			request: { kind, ...policy, target: { arch: "x86-64", sse41: false } },
 			placement: "production",
 		};
 	}
@@ -822,7 +837,11 @@ function productOf(
 			kind,
 			pack,
 			changedPackFile,
-			request: { kind, target: { arch: "arm64", format: "elf", ...allocationOption } },
+			request: {
+				kind,
+				...policy,
+				target: { arch: "arm64", format: "elf", ...allocationOption },
+			},
 			placement: "production",
 		};
 	const target: TargetOptions = {
@@ -835,7 +854,7 @@ function productOf(
 		kind,
 		pack,
 		changedPackFile,
-		request: { kind, target },
+		request: { kind, ...policy, target },
 		placement: placement === "auto" ? "development" : placement,
 	};
 }
@@ -864,6 +883,10 @@ function packKey(pack: RuntimePack): ReadonlyArray<unknown> {
 	return pack.target === "aarch64-apple-darwin"
 		? [...common, pack.minimumOs, pack.sdk.version, pack.sdk.path]
 		: common;
+}
+
+function primordialOptions(policy: PrimordialPolicy | undefined) {
+	return policy === "mutable" ? { mutablePrimordials: true as const } : {};
 }
 
 function readHead(store: Store | undefined, key: string): StoredHead | undefined {
@@ -2335,7 +2358,7 @@ class BuildRun {
 	 * order, so the image follows from the same verified buckets a link would read.
 	 */
 	async #writeImage(publication: Publication): Promise<PublishedProduct> {
-		const { trace, options } = this.#c;
+		const { trace, options, product } = this.#c;
 		enterOutput(options, "portable", "image writer");
 		const image = trace.stage("assemble-image", () => {
 			const modules = [...this.#modules()];
@@ -2358,7 +2381,12 @@ class BuildRun {
 				INSTALLERS.map(({ name }) => name),
 				"portable runner",
 			);
-			return assembleImage(records, sourceRoot(this.#rootDirectory), installers);
+			return assembleImage(
+				records,
+				sourceRoot(this.#rootDirectory),
+				installers,
+				product.request.mutablePrimordials === true,
+			);
 		});
 		trace.details.publication = { path: "image" };
 		return await writeAndPublish(trace, publication, image);

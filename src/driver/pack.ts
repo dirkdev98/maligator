@@ -53,6 +53,8 @@ interface PackRecipe {
 	readonly files: ReadonlyArray<PackFile>;
 }
 
+export type PrimordialPolicy = "locked" | "mutable";
+
 export type PackSanitizer = "none" | "ubsan" | "asan";
 
 export function supportsPackSanitizer(
@@ -69,6 +71,7 @@ export function supportsPackSanitizer(
 export interface PackManifest extends PackRecipe {
 	readonly sanitizer?: PackSanitizer;
 	readonly perfStats?: boolean;
+	readonly primordials?: PrimordialPolicy;
 	readonly schema: typeof PACK_MANIFEST_SCHEMA;
 	readonly abiVersion: typeof PACK_ABI_VERSION;
 	readonly target: PackTarget;
@@ -305,6 +308,9 @@ function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackM
 		typeof pack.identity !== "string" ||
 		(pack.sanitizer !== undefined &&
 			!supportsPackSanitizer(pack.target, pack.sanitizer)) ||
+		(pack.primordials !== undefined &&
+			pack.primordials !== "locked" &&
+			pack.primordials !== "mutable") ||
 		(pack.perfStats !== undefined && typeof pack.perfStats !== "boolean") ||
 		!Array.isArray(pack.linkInputs) ||
 		!pack.linkInputs.every(isPackPath) ||

@@ -166,6 +166,7 @@ async function observe(
 				scriptGoals,
 				output,
 				product: options.product,
+				primordials: "mutable",
 				...(options.product === "native"
 					? { pack: options.pack, listFamilies: true }
 					: {}),

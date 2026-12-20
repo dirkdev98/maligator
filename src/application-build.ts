@@ -6,7 +6,7 @@ import { perfStatsEnabled, sanitizerMode } from "./build-flags.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
 import type { BuildCommand, RunCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
-import type { PackSanitizer, PackTarget } from "./driver/pack.ts";
+import type { PackSanitizer, PackTarget, PrimordialPolicy } from "./driver/pack.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
 /** A prepared runtime pack manifest that replaces the one the installation provides. */
@@ -22,6 +22,7 @@ export type RuntimePackLocator = (
 	onPrepare: () => void,
 	sanitizer: PackSanitizer,
 	environment: NodeJS.ProcessEnv,
+	primordials: PrimordialPolicy,
 ) => Promise<string>;
 
 /** A request the driver cannot satisfy: compiler diagnostics, or one explanation. */
@@ -93,7 +94,7 @@ export async function buildApplication(
 		...(target === host ? [] : [target]),
 		name,
 	);
-	const pack = await locatePack(request, target);
+	const pack = await locatePack(request, target, config.engine.primordials);
 
 	const [
 		{ build },
@@ -118,6 +119,7 @@ export async function buildApplication(
 		const outcome = await build({
 			entry,
 			conditions: config.modules.conditions,
+			primordials: config.engine.primordials,
 			output,
 			pack,
 			target,
@@ -169,7 +171,7 @@ function rejectUnsupportedOptions(command: BuildCommand | RunCommand): void {
 
 /**
  * Settings that differ from what every program linked against a runtime pack gets:
- * locked primordials, RegExp allowed, and no eval, realms, Intl, Temporal or C
+ * RegExp allowed, and no eval, realms, Intl, Temporal or C
  * libraries. A program that uses a feature outside that set fails with the compiler's
  * diagnostic instead, so only a setting that asks for another configuration is
  * rejected here, whether or not the program uses it.
@@ -179,8 +181,6 @@ export function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): voi
 		new CompilerUnavailableError(`${setting} in the build configuration`);
 	const { modules, engine } = config;
 	if (Object.keys(modules.aliases).length > 0) throw rejected("modules.aliases");
-	if (engine.primordials !== "locked")
-		throw rejected(`engine.primordials: ${JSON.stringify(engine.primordials)}`);
 	if (engine.eval !== false)
 		throw rejected(`engine.eval: ${JSON.stringify(engine.eval)}`);
 	if (engine.realms) throw rejected("engine.realms: true");
@@ -217,6 +217,7 @@ export async function locatePack(
 		"environment" | "projectRoot" | "runtimePack" | "report"
 	>,
 	target: PackTarget,
+	primordials: PrimordialPolicy = "locked",
 	prepareFixtureVariant = false,
 ): Promise<string> {
 	const { readPackManifest, supportsPackSanitizer } = await import("./driver/pack.ts");
@@ -228,6 +229,9 @@ export async function locatePack(
 		const pack = readPackManifest(manifest);
 		if (pack.target !== target)
 			return `${manifest} is a runtime pack for ${pack.target}, not ${target}`;
+		const packPrimordials = pack.primordials ?? "locked";
+		if (packPrimordials !== primordials)
+			return `${manifest} is a runtime pack with ${packPrimordials} primordials, expected ${primordials}`;
 		const packSanitizer = pack.sanitizer ?? "none";
 		if (packSanitizer !== sanitizer)
 			return `${manifest} is a runtime pack with sanitizer ${packSanitizer}, not ${sanitizer}`;
@@ -260,6 +264,7 @@ export async function locatePack(
 				),
 			sanitizer,
 			environment,
+			primordials,
 		);
 	} catch (error) {
 		throw new ApplicationBuildError(

@@ -47,6 +47,7 @@ import type {
 	LinuxPackManifest,
 	LinuxPackTarget,
 	PackSanitizer,
+	PrimordialPolicy,
 	ResolvedPack,
 } from "../../../src/driver/pack.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
@@ -107,6 +108,7 @@ export interface PreparePackOptions {
 	/** Directory holding one subdirectory per pack identity. */
 	readonly store?: string;
 	readonly sanitizer?: PackSanitizer;
+	readonly primordials?: PrimordialPolicy;
 	/** Test262 needs mutable primordials and a shell completion record. */
 	readonly test262?: boolean;
 	readonly environment?: NodeJS.ProcessEnv;
@@ -251,10 +253,15 @@ function checkDeploymentTarget(
 	}
 }
 
+function packPrimordials(options: PreparePackOptions): PrimordialPolicy {
+	return options.test262 ? "mutable" : (options.primordials ?? "locked");
+}
+
 function packVariant(options: PreparePackOptions, environment: NodeJS.ProcessEnv) {
 	return {
 		sanitizer: options.sanitizer ?? "none",
 		perfStats: perfStatsEnabled(environment),
+		primordials: packPrimordials(options),
 	};
 }
 
@@ -614,9 +621,10 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	const context = resolveNativeBuildContext({
 		runtimeDirectory,
 		environment,
-		features: options.test262
-			? { ...packFeatures, primordialsLocked: false }
-			: packFeatures,
+		features: {
+			...packFeatures,
+			primordialsLocked: packPrimordials(options) === "locked",
+		},
 		onBuildPhase: options.onBuildPhase,
 		onCommand: options.onCommand,
 		measureCommandResources: options.onCommandResource !== undefined,
@@ -964,9 +972,10 @@ export function prepareLinuxPack(
 		environment,
 		toolchain,
 		runtimeObjectCompiler,
-		features: options.test262
-			? { ...packFeatures, primordialsLocked: false }
-			: packFeatures,
+		features: {
+			...packFeatures,
+			primordialsLocked: packPrimordials(options) === "locked",
+		},
 		onBuildPhase: options.onBuildPhase,
 		onCommand: options.onCommand,
 		measureCommandResources: options.onCommandResource !== undefined,
@@ -1156,7 +1165,7 @@ export function compilePackEntry(manifest: string, source: string, output: strin
 	const context = resolveNativeBuildContext({
 		runtimeDirectory,
 		environment,
-		features: packFeatures,
+		features: { ...packFeatures, primordialsLocked: pack.primordials !== "mutable" },
 		toolchain: isLinuxPackTarget(pack.target)
 			? linuxToolchain(pack.target, environment, true).toolchain
 			: requireToolchain({
@@ -1193,6 +1202,7 @@ if (import.meta.main) {
 		options: {
 			store: { type: "string" },
 			sanitizer: { type: "string", default: "none" },
+			primordials: { type: "string", default: "locked" },
 			target: { type: "string", default: "aarch64-apple-darwin" },
 			report: { type: "boolean", default: false },
 		},
@@ -1204,9 +1214,12 @@ if (import.meta.main) {
 	) {
 		throw new Error(`unsupported sanitizer: ${values.sanitizer}`);
 	}
+	if (values.primordials !== "locked" && values.primordials !== "mutable")
+		throw new Error(`unsupported primordials policy: ${values.primordials}`);
 	const options: PreparePackOptions = {
 		...(values.store === undefined ? {} : { store: values.store }),
 		sanitizer: values.sanitizer,
+		primordials: values.primordials,
 	};
 	const target = values.target;
 	if (target !== "aarch64-apple-darwin" && !isLinuxPackTarget(target))

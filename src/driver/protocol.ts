@@ -24,9 +24,10 @@ export type ProductKind = "native" | "portable";
  * a build does no work for the product it was not asked for; the target exists only
  * for machine code.
  */
-export type OutputRequest =
+export type OutputRequest = (
 	| { readonly kind: "native"; readonly target: TargetOptions }
-	| { readonly kind: "portable" };
+	| { readonly kind: "portable" }
+) & { readonly mutablePrimordials?: true };
 
 export interface CompileRequest {
 	readonly type: "compile";

@@ -3,6 +3,7 @@ import { enableCompileCache } from "node:module";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { compilerStoreDirectory } from "../cache-root.ts";
+import type { BuildOptions } from "./build.ts";
 import { PACK_TARGETS } from "./pack.ts";
 
 // Taken before the driver loads, so the trace separates Node startup from module loading.
@@ -24,6 +25,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            reads no pack; build only
   --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_POC_PACK);
                            \`node bench/poc/pack/prepare.ts\` prints one
+  --primordials <policy>   locked or mutable; defaults to the native pack policy or
+                           locked for a portable image
   --target <triple>        aarch64-apple-darwin (Mach-O, linked with Apple ld),
                            aarch64-unknown-linux-gnu or x86_64-unknown-linux-gnu (ELF,
                            linked with ld.lld from PATH);
@@ -103,6 +106,7 @@ async function main(): Promise<number> {
 		options: {
 			output: { type: "string", short: "o" },
 			product: { type: "string", default: "native" },
+			primordials: { type: "string" },
 			pack: { type: "string" },
 			target: { type: "string" },
 			store: { type: "string" },
@@ -131,6 +135,9 @@ async function main(): Promise<number> {
 	const memoryMb = values.memory === undefined ? undefined : Number(values.memory);
 	const persistence = PERSISTENCE.find((mode) => mode === values.persist);
 	const product = PRODUCTS.find((kind) => kind === values.product);
+	const { primordials } = values;
+	if (primordials !== undefined && primordials !== "locked" && primordials !== "mutable")
+		throw new Error(`unsupported primordials policy: ${primordials}`);
 	const fault = FAULTS.find((name) => name === values.fault);
 	// Watch leaves the choice to the build, which knows the target once it read the pack.
 	const placement: (typeof PLACEMENTS)[number] | "auto" | undefined =
@@ -204,10 +211,11 @@ async function main(): Promise<number> {
 					spawn: "eager" as const,
 					...budget,
 				};
-	const options = {
+	const options: BuildOptions = {
 		entry,
 		output: values.output,
 		product,
+		...(primordials === undefined ? {} : { primordials }),
 		...(product === "native" ? { pack } : {}),
 		...(target === undefined ? {} : { target }),
 		store: values.store ?? compilerStoreDirectory(),

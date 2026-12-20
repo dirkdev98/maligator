@@ -81,6 +81,7 @@ export interface AnalyzeOptions {
 	/** Digests a family's canonical bytes; the host owns hashing. */
 	readonly digest: (bytes: Uint8Array) => string;
 	readonly profile?: StageProfile;
+	readonly mutablePrimordials?: boolean;
 	readonly commonJS?: true;
 	readonly script?: "sloppy" | "strict";
 	/**
@@ -243,6 +244,7 @@ type ModuleBinding =
 type ModuleCell = Extract<ModuleBinding, { kind: "state" }>;
 
 interface ModuleContext {
+	readonly mutablePrimordials: boolean;
 	readonly script: boolean;
 	readonly strict: boolean;
 	readonly text: string;
@@ -392,9 +394,8 @@ interface Binding {
 }
 
 /**
- * Globals whose uses lowering turns into dedicated operations, `Number(x)`
- * and `console.log(...)`, which hold only while the program never
- * replaces them, so it may not assign them.
+ * Locked lowering skips the binding read for `Number(x)` and delays the
+ * property reads for `console.log(...)` until after its arguments.
  */
 const LOWERED_GLOBALS = new Set(["Number", "console"]);
 
@@ -1174,6 +1175,7 @@ export function analyzeModule(
 		if (batch.length === 0) return;
 		const contexts = batch.map((unit) => {
 			const context: ModuleContext = {
+				mutablePrimordials: options.mutablePrimordials === true,
 				script: options.script !== undefined,
 				strict: options.script !== "sloppy" || hasStrictDirective(program.body),
 				text,
@@ -4791,7 +4793,7 @@ class FamilyLowering {
 
 	/** Whether a free identifier may be assigned; rejects it otherwise. */
 	#globalAssignable(node: ESTree.Identifier): boolean {
-		if (!LOWERED_GLOBALS.has(node.name)) return true;
+		if (this.#context.mutablePrimordials || !LOWERED_GLOBALS.has(node.name)) return true;
 		this.#reject(
 			node,
 			`unsupported assignment to global \`${node.name}\`, whose uses compile to dedicated operations`,
@@ -5307,7 +5309,11 @@ class FamilyLowering {
 			}
 			if (binding?.kind === "constant")
 				return this.#reject(callee, `unsupported call of constant \`${callee.name}\``);
-			if (binding === undefined && callee.name === "Number") {
+			if (
+				!this.#context.mutablePrimordials &&
+				binding === undefined &&
+				callee.name === "Number"
+			) {
 				const [first] = this.#values(node.arguments);
 				return first === undefined
 					? builder.number(0, position)
@@ -5315,6 +5321,7 @@ class FamilyLowering {
 			}
 		}
 		if (
+			!this.#context.mutablePrimordials &&
 			plain &&
 			callee.type === "MemberExpression" &&
 			!callee.computed &&

@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { build as buildApplication } from "../../src/driver/build.ts";
-import { canLink, preparedPack } from "../poc/support.ts";
+import { canLink, prepareHostPack, preparedPack } from "../poc/support.ts";
 import { repositoryRoot } from "./program.ts";
 
 /**
@@ -81,18 +81,24 @@ if (canLink) {
 }
 
 /** Builds the three products from one store, so the modes must not share families. */
-function buildAll(source: string | Record<string, string>, entry?: string) {
+function buildAll(
+	source: string | Record<string, string>,
+	entry?: string,
+	mutablePack?: string,
+) {
 	const space = workspace(source, entry);
+	const native = ["--pack", mutablePack ?? pack];
+	const portable = ["--product", "portable"];
+	if (mutablePack !== undefined) portable.push("--primordials", "mutable");
 	return {
 		space,
-		allocated: build(space, path.join(space.root, "allocated"), ["--pack", pack]),
+		allocated: build(space, path.join(space.root, "allocated"), native),
 		spillOnly: build(space, path.join(space.root, "spill-only"), [
-			"--pack",
-			pack,
+			...native,
 			"--allocation",
 			"spill-only",
 		]),
-		image: build(space, path.join(space.root, "app.image"), ["--product", "portable"]),
+		image: build(space, path.join(space.root, "app.image"), portable),
 	};
 }
 
@@ -115,6 +121,118 @@ function agreeWithNode(
 		).toEqual({ allocated: node, spillOnly: node, reference: node });
 	}
 }
+
+describe.skipIf(!canLink)("mutable primordials", () => {
+	let mutablePack: string;
+	let mutableRunners: ReturnType<typeof prepareRunner>;
+	beforeAll(() => {
+		mutablePack = prepareHostPack({ primordials: "mutable" }).packJson;
+		mutableRunners = prepareRunner(mutablePack);
+	}, 30 * 60_000);
+
+	test.each([
+		[
+			"observes a rebound global function even when its old result could fold",
+			`
+			const read = () => Number("27") === 27
+			console.log(read())
+			Number = () => "Juniper"
+			console.log(read())
+		`,
+		],
+		[
+			"calls the console method obtained before a mutating argument runs",
+			`
+			const original = console.log
+			function replace() {
+				console.log = function (message) {
+					original(this === console, "patched", message)
+				}
+				return "first"
+			}
+			console.log(replace())
+			console.log("second")
+		`,
+		],
+		[
+			"looks up a replaced Math global even after the numeric kernel ran",
+			`
+			const find = () => Math.max(12, 21)
+			console.log(find())
+			Math = { max() { return this.label }, label: "Juniper" }
+			console.log(find())
+		`,
+		],
+		[
+			"reads a Math member accessor defined after the first call",
+			`
+			const find = () => Math.max(12, 21)
+			console.log(find())
+			let reads = 0
+			Object.defineProperty(Math, "max", {
+				get() {
+					reads++
+					return () => "Juniper"
+				}
+			})
+			console.log(find(), reads)
+		`,
+		],
+		[
+			"throws when a previously resolved Math global is deleted",
+			`
+			const find = () => Math.max(12, 21)
+			console.log(find())
+			delete globalThis.Math
+			try { find() } catch (error) { console.log(error.name) }
+		`,
+		],
+		[
+			"reads a replaced Array prototype method on an existing array",
+			`
+			const items = [9, 12]
+			const render = () => items.join(",")
+			console.log(render())
+			Array.prototype.join = function (separator) { return this[1] + separator + "Juniper" }
+			console.log(render())
+		`,
+		],
+	])("%s", (_name, source) => {
+		const { space, allocated, spillOnly, image } = buildAll(
+			source,
+			undefined,
+			mutablePack,
+		);
+		const runner = runnerForImage(mutableRunners, readFileSync(image));
+		const node = run(process.execPath, [space.entry]);
+		expect(node.status).toBe(0);
+		expect([run(allocated, []), run(spillOnly, []), run(runner, [image])]).toEqual([
+			node,
+			node,
+			node,
+		]);
+	});
+
+	test("keeps locked and mutable products distinct across rebuilds", () => {
+		const space = workspace(`
+			try { globalThis.Number = () => "Juniper" } catch {}
+			console.log(Number("27"))
+		`);
+		const native = path.join(space.root, "app");
+		const image = path.join(space.root, "app.image");
+		for (const [primordials, expected, runtimePack, runtimeRunners] of [
+			["locked", "27\n", pack, runners],
+			["mutable", "Juniper\n", mutablePack, mutableRunners],
+			["locked", "27\n", pack, runners],
+		] as const) {
+			build(space, native, ["--pack", runtimePack]);
+			build(space, image, ["--product", "portable", "--primordials", primordials]);
+			const runner = runnerForImage(runtimeRunners, readFileSync(image));
+			expect(run(native, [])).toEqual({ stdout: expected, status: 0, signal: null });
+			expect(run(runner, [image])).toEqual({ stdout: expected, status: 0, signal: null });
+		}
+	});
+});
 
 function agreeWithNodeInStoreModes(source: string) {
 	agreeWithNode(

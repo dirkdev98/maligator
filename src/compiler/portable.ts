@@ -54,7 +54,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 26;
+export const PORTABLE_IMAGE_VERSION = 29;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -233,16 +233,19 @@ export function portableRecordLength(bytes: Uint8Array): number | undefined {
 
 /**
  * An image of `records`, which a runner validates completely before running any.
- * Its frames name files under `sourceRoot`, as `MalPocLaunch.source_root` describes.
+ * The runner's pack must match the policy used to lower these records.
+ * Frames name files under `sourceRoot`, as `MalPocLaunch.source_root` describes.
  */
 export function assembleImage(
 	records: ReadonlyArray<Uint8Array>,
 	sourceRoot: string,
 	installers: ReadonlyArray<string>,
+	mutablePrimordials: boolean,
 ): Uint8Array {
 	const header = new Writer();
 	header.bytes(encoder.encode(IMAGE_MAGIC));
 	header.u32(PORTABLE_IMAGE_VERSION);
+	header.u32(Number(mutablePrimordials));
 	header.u32(records.length);
 	header.string(sourceRoot);
 	header.u32(installers.length);
@@ -336,6 +339,7 @@ class Writer {
 /** Reads the installer names and the first family offset without decoding any plan. */
 export function portableImageHeader(image: Uint8Array): {
 	functionCount: number;
+	mutablePrimordials: boolean;
 	installers: ReadonlyArray<string>;
 	recordsOffset: number;
 } {
@@ -350,6 +354,8 @@ export function portableImageHeader(image: Uint8Array): {
 		return value;
 	};
 	if (word() !== PORTABLE_IMAGE_VERSION) throw new Error("an image of another version");
+	const policy = word();
+	if (policy !== 0 && policy !== 1) throw new Error("invalid image primordials policy");
 	const functionCount = word();
 	const rootLength = word();
 	offset += rootLength;
@@ -362,5 +368,10 @@ export function portableImageHeader(image: Uint8Array): {
 		installers.push(decoder.decode(image.subarray(offset, end)));
 		offset = end;
 	}
-	return { functionCount, installers, recordsOffset: offset };
+	return {
+		functionCount,
+		mutablePrimordials: policy === 1,
+		installers,
+		recordsOffset: offset,
+	};
 }
