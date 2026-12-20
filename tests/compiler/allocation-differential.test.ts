@@ -2653,6 +2653,59 @@ main()
 			);
 		});
 	});
+	describe("unhandled rejections", () => {
+		function report(command: string, args: ReadonlyArray<string>) {
+			const { status, stdout, stderr } = spawnSync(command, args, {
+				encoding: "utf8",
+				timeout: RUN_TIMEOUT_MS,
+			});
+			return { status, stdout, stderr };
+		}
+
+		function runProducts({ allocated, spillOnly, image }: ReturnType<typeof buildAll>) {
+			return {
+				allocated: report(allocated, []),
+				spillOnly: report(spillOnly, []),
+				reference: report(runnerForImage(runners, readFileSync(image)), [image]),
+			};
+		}
+
+		test("a program that uses a Node module exits as Node does and names the reason", () => {
+			const built = buildAll(`import { EventEmitter } from "node:events"
+const emitter = new EventEmitter()
+emitter.on("ready", (label) => fails(label))
+async function fails(label) {
+  await null
+  throw new TypeError(label + " thrown after await")
+}
+console.log("start")
+emitter.emit("ready", "job")
+`);
+			const node = report(process.execPath, [built.space.entry]);
+			const reason = node.stderr.split("\n").find((line) => /^[A-Z]\w*: /.test(line));
+			expect(reason, node.stderr).toBeDefined();
+			for (const [mode, product] of Object.entries(runProducts(built))) {
+				expect({ status: product.status, stdout: product.stdout }, mode).toEqual({
+					status: node.status,
+					stdout: node.stdout,
+				});
+				expect(product.stderr, mode).toContain(reason);
+			}
+		});
+
+		test("a program that uses no host API reports the rejection and exits with status 0", () => {
+			const built = buildAll(
+				'console.log("start")\nPromise.reject(new Error("unobserved"))\n',
+			);
+			for (const [mode, product] of Object.entries(runProducts(built))) {
+				expect({ status: product.status, stdout: product.stdout }, mode).toEqual({
+					status: 0,
+					stdout: "start\n",
+				});
+				expect(product.stderr, mode).toContain("Uncaught (in promise) Error: unobserved");
+			}
+		});
+	});
 	describe("global script declarations", () => {
 		test.each(["sloppy", "strict"] as const)(
 			"the last function declaration wins in a %s script",

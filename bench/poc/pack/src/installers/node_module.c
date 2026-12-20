@@ -4,6 +4,7 @@
 
 #include "intrinsics.h"
 #include "module_namespace_object.h"
+#include "runtime/personality.h"
 
 extern void MAL_POC_NODE_INSTALL(
     MalVm *, const MalHostInstallSlot *, i32, const MalHostLaunchContext *);
@@ -33,10 +34,15 @@ static void install(MalVm *vm, const MalHostInstallSlot *slots, i32 count,
         mal_module_namespace_object_new(&vm->heap, exports, countof(bindings)));
 }
 
+/*
+ * A Node module builds on the Node personality, which gives the program Node's host
+ * behaviour, such as exit status 1 after an unhandled rejection.
+ */
 static const MalHostInstaller installers[] = {
 #ifdef MAL_POC_NODE_NEEDS_HOST
     mal_poc_install_host,
 #endif
+    mal_host_install_node_web_personality,
     install,
 };
 
