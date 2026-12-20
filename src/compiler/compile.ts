@@ -63,23 +63,32 @@ export interface EmittedFamily {
 }
 
 /**
- * Emits one family from its module's resident SSA and its explicit inputs. Nothing
- * else reaches the bytes: constants are folded in from `inputs`, callee symbols
- * come from `inputs` or from the module's own identity, and the capture layout or
- * slots from `inputs`. The object is verified before it is returned.
+ * A family's verified plan, which every output lowers: its SSA with the program's
+ * constants folded in, its symbol, and the symbol each of its direct calls reaches.
+ * Machine code and the portable image both start here, so neither output can see a
+ * fact the other did not.
  */
-export function emitFamily(
+export interface FamilyPlan {
+	readonly ir: FamilyIr;
+	readonly symbol: string;
+	/** The symbol of each entry of `ir.callees`. */
+	readonly callees: ReadonlyArray<string>;
+}
+
+/**
+ * Plans one family from its module's resident SSA and its explicit inputs. Nothing
+ * else reaches the plan: constants are folded in from `inputs`, and callee symbols
+ * come from `inputs` or from the module's own identity.
+ */
+export function planFamily(
 	module: AnalyzedModule,
 	name: string,
 	inputs: FamilyInputs,
-	target: TargetOptions,
 	profile?: StageProfile,
-): EmittedFamily {
-	const lowered = module.family(name);
+): FamilyPlan {
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
-
-	let ir = lowered;
+	let ir = module.family(name);
 	if (ir.constantRefs.length > 0) {
 		const constants: Array<ConstantValue> = ir.constantRefs.map((ref) => {
 			const input = inputs.constants.find(
@@ -93,9 +102,6 @@ export function emitFamily(
 		verifySsa(ir);
 		lap("verify");
 	}
-
-	const symbol = familySymbol(id, role, name);
-	const references = new Set<string>();
 	const callees = ir.callees.map((callee) => {
 		if (callee.kind === "local") return familySymbol(id, role, callee.family);
 		const input = inputs.calls.find(
@@ -105,6 +111,42 @@ export function emitFamily(
 		if (!input) throw new Error(`${id}#${name}: no input for call of ${callee.imported}`);
 		return input.symbol;
 	});
+	return { ir, symbol: familySymbol(id, role, name), callees };
+}
+
+/** A diagnostic at a source offset of the module. */
+export function sourceDiagnostic(
+	module: AnalyzedModule,
+	position: number,
+	message: string,
+): CompileError {
+	const before = module.text.slice(0, position).split("\n");
+	return new CompileError([
+		{
+			file: module.outline.id,
+			line: before.length,
+			column: before[before.length - 1]!.length + 1,
+			message,
+		},
+	]);
+}
+
+/**
+ * Emits one family as machine code: its plan, with the capture layout or slots from
+ * `inputs`, lowered into a complete Mach-O object, which is verified before it is
+ * returned.
+ */
+export function emitFamily(
+	module: AnalyzedModule,
+	name: string,
+	inputs: FamilyInputs,
+	target: TargetOptions,
+	profile?: StageProfile,
+): EmittedFamily {
+	const { ir, symbol, callees } = planFamily(module, name, inputs, profile);
+	const { id, role } = module.outline;
+	const lap = stageTimer(profile);
+	const references = new Set<string>();
 	const definitions = ir.closures.map((closure) =>
 		definitionSymbol(familySymbol(id, role, closure)),
 	);
@@ -123,17 +165,8 @@ export function emitFamily(
 			slots: new Map(inputs.slots),
 		});
 	} catch (error) {
-		if (error instanceof CodegenLimit) {
-			const before = module.text.slice(0, error.position).split("\n");
-			throw new CompileError([
-				{
-					file: id,
-					line: before.length,
-					column: before[before.length - 1]!.length + 1,
-					message: error.message,
-				},
-			]);
-		}
+		if (error instanceof CodegenLimit)
+			throw sourceDiagnostic(module, error.position, error.message);
 		throw error;
 	}
 	references.delete(symbol);
