@@ -1,0 +1,105 @@
+import { spawnSync } from "node:child_process";
+import { statSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
+import type { ToolExecutable } from "../../../src/toolchain.ts";
+import { toolArguments } from "../../../src/toolchain.ts";
+
+/**
+ * What a compiler driver adds to a glibc executable's link: the startup object, the
+ * C++ runtime, libunwind and compiler-rt archives, the glibc link stubs, and the
+ * flags that select the loader and the executable's form.
+ */
+export interface GlibcLink {
+	readonly startup: ReadonlyArray<string>;
+	readonly archives: ReadonlyArray<string>;
+	/** glibc's link stubs, for `--as-needed`: only those a definition comes from are loaded. */
+	readonly sharedLibraries: ReadonlyArray<string>;
+	readonly flags: ReadonlyArray<string>;
+}
+
+const probeName = "mal_pack_probe";
+// Flags that take the next token as their value and stay part of the link.
+const valueFlags = new Set(["--entry", "-z", "-m", "--dynamic-linker"]);
+const flags =
+	/^(?:-pie|-znow|--eh-frame-hdr|--gc-sections|--build-id=\w+|--image-base=\d+)$/;
+// Diagnostics, LTO code generation, which no pack input uses since bitcode is
+// rejected, and the search path Zig adds for libraries it names by absolute path.
+const ignoredValueFlags = new Set(["-mllvm"]);
+const ignoredFlags = /^(?:--error-limit=\d+|-O\d|-L\/)$/;
+
+/**
+ * Links a probe executable with Zig's driver for `cc`'s target and reads the final
+ * `ld.lld` command it reports. `libraries` are the `-l` flags the runtime links
+ * with. A token the reader does not know stops preparation, since guessing its
+ * meaning could link a subtly different executable than the C driver would.
+ */
+export function glibcLink(
+	cc: ToolExecutable,
+	libraries: ReadonlyArray<string>,
+	environment: NodeJS.ProcessEnv,
+	scratch: string,
+): GlibcLink {
+	const source = path.join(scratch, `${probeName}.c`);
+	const output = path.join(scratch, probeName);
+	writeFileSync(source, "int main(void) { return 0; }\n");
+	const result = spawnSync(
+		cc.path,
+		toolArguments(cc, ["-O2", "-pie", "-v", source, "-o", output, ...libraries]),
+		{ cwd: scratch, env: environment, encoding: "utf8" },
+	);
+	if (result.error !== undefined) throw result.error;
+	if (result.status !== 0)
+		throw new Error(`the glibc link probe failed:\n${result.stderr}`);
+	// Zig reports the commands it runs on stderr.
+	return parseLinkCommand(result.stderr, output);
+}
+
+/** Reads Zig's final `ld.lld` command, the one that wrote `output`. */
+function parseLinkCommand(report: string, output: string): GlibcLink {
+	const command = report
+		.split("\n")
+		.map((line) => line.trim().split(/\s+/))
+		.findLast(
+			(tokens) =>
+				tokens[0] === "ld.lld" &&
+				tokens.some((token, i) => token === "-o" && tokens[i + 1] === output),
+		);
+	if (command === undefined) throw new Error("Zig reported no final ld.lld command");
+	const startup: Array<string> = [];
+	const archives: Array<string> = [];
+	const sharedLibraries: Array<string> = [];
+	const kept: Array<string> = [];
+	let asNeeded = false;
+	for (let index = 1; index < command.length; index++) {
+		const token = command[index]!;
+		if (valueFlags.has(token)) {
+			const value = command[++index];
+			if (value === undefined) throw new Error(`ld.lld ${token} has no value`);
+			kept.push(token, value);
+		} else if (ignoredValueFlags.has(token) || token === "-o") {
+			index++;
+		} else if (flags.test(token)) {
+			kept.push(token);
+		} else if (token === "--as-needed") {
+			asNeeded = true;
+		} else if (ignoredFlags.test(token)) {
+			continue;
+		} else if (path.isAbsolute(token)) {
+			if (!statSync(token, { throwIfNoEntry: false })?.isFile())
+				throw new Error(`Zig's link input ${token} is not a file`);
+			const name = path.basename(token);
+			if (name === `${probeName}.o`) continue;
+			if (/\.so(?:\.\d+)*$/.test(name)) {
+				// Without --as-needed every stub would become a dependency of the executable.
+				if (!asNeeded) throw new Error(`Zig links ${name} without --as-needed`);
+				sharedLibraries.push(token);
+			} else if (name.endsWith(".a")) archives.push(token);
+			else if (name.endsWith(".o")) startup.push(token);
+			else
+				throw new Error(`Zig's link input ${token} is neither an object nor a library`);
+		} else {
+			throw new Error(`Zig's link command has an unknown argument: ${token}`);
+		}
+	}
+	return { startup, archives, sharedLibraries, flags: kept };
+}

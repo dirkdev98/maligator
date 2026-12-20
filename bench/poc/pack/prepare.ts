@@ -12,7 +12,11 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { artifactFileDigest, copyPrivately } from "../../../src/artifact-store.ts";
+import {
+	artifactFileDigest,
+	artifactIdentity,
+	copyPrivately,
+} from "../../../src/artifact-store.ts";
 import { ccExtraFlags, sanitizerMode } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
@@ -22,15 +26,27 @@ import type {
 	NativeBuildContextOptions,
 } from "../../../src/native-build-context.ts";
 import { runNativeCommand, runNativeCommands } from "../../../src/native-command.ts";
-import { RELEASE_MACOS_VERSION } from "../../../src/prebuilt-runtime.ts";
+import {
+	PREBUILT_RUNTIME_CC_FLAGS,
+	prebuiltRuntimeTarget,
+	RELEASE_MACOS_VERSION,
+} from "../../../src/prebuilt-runtime.ts";
 import { ensureNativeArtifacts, runtimeHeaderHash } from "../../../src/runtime-build.ts";
 import type { NativeArtifacts } from "../../../src/runtime-build.ts";
-import { toolArguments } from "../../../src/toolchain.ts";
+import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../../../src/toolchain-fetch.ts";
+import { requireToolchain, toolArguments } from "../../../src/toolchain.ts";
+import type { Toolchain } from "../../../src/toolchain.ts";
 import { repositoryRoot } from "../manifest.ts";
+import {
+	copyWithoutEmbeddedBitcode,
+	verifyElfObjects,
+	verifyElfSharedLibrary,
+} from "./elf-objects.ts";
+import { glibcLink } from "./glibc-link.ts";
 import { archiveMemberSegments, verifyMachObjects } from "./mach-objects.ts";
 
 /**
- * Everything an application link needs from a prepared runtime pack.
+ * A Darwin arm64 pack: everything an application link needs from it.
  * An application links with Apple `ld` as `ld -o <out> <objects> <linkInputs>
  * <linkArgs>`. Inputs are absolute paths inside the content-addressed pack directory;
  * the default image is an archive member, so `-all_load` must not be added.
@@ -46,6 +62,27 @@ export interface RuntimePack {
 	readonly objectCount: number;
 }
 
+export const LINUX_PACK_TARGET = "x86_64-unknown-linux-gnu";
+
+/**
+ * An x86-64 Linux pack, linked with `ld.lld` as `ld.lld -o <out> <objects>
+ * <linkInputs> <linkArgs>`. The link arguments select the loader and end with
+ * glibc's link stubs, which follow `--as-needed` so that only the libraries a
+ * definition comes from become dependencies; they are files in the pack too.
+ */
+export interface LinuxRuntimePack {
+	readonly abiVersion: typeof PACK_ABI_VERSION;
+	readonly target: typeof LINUX_PACK_TARGET;
+	readonly identity: string;
+	readonly linkInputs: ReadonlyArray<string>;
+	readonly linkArgs: ReadonlyArray<string>;
+	/** The oldest glibc the executable loads on, the release whose stubs it links. */
+	readonly glibc: string;
+	/** The `-march` CPU baseline of every object in the pack. */
+	readonly cpu: string;
+	readonly objectCount: number;
+}
+
 export type PackSanitizer = "none" | "ubsan";
 
 export interface PreparePackOptions {
@@ -58,18 +95,23 @@ export interface PreparePackOptions {
 	readonly onCommandResource?: NativeBuildContextOptions["onCommandResource"];
 }
 
-export interface PreparedPack {
+interface PreparedPackOf<Pack> {
 	readonly packJson: string;
-	readonly pack: RuntimePack;
+	readonly pack: Pack;
 	readonly hit: boolean;
 	/** The pack's copy of `mal_poc.h`, for C test applications. */
 	readonly includeDirectory: string;
+	readonly phasesMs: Readonly<Record<string, number>>;
+}
+
+export type PreparedLinuxPack = PreparedPackOf<LinuxRuntimePack>;
+
+export interface PreparedPack extends PreparedPackOf<RuntimePack> {
 	/**
 	 * Flags that compiled the pack's own objects. A C fixture that reaches runtime
 	 * internals compiles with them so its structure layouts match the archives.
 	 */
 	readonly fixtureCompileArguments: ReadonlyArray<string>;
-	readonly phasesMs: Readonly<Record<string, number>>;
 }
 
 const PACK_SCHEMA = `maligator-poc-runtime-pack-${PACK_ABI_VERSION}-machine-objects`;
@@ -189,7 +231,10 @@ function checkDeploymentTarget(
 	}
 }
 
-function packEnvironment(options: PreparePackOptions): NodeJS.ProcessEnv {
+function packEnvironment(
+	options: PreparePackOptions,
+	target: RuntimePack["target"] | LinuxRuntimePack["target"],
+): NodeJS.ProcessEnv {
 	const environment = { ...(options.environment ?? process.env) };
 	const sanitizer = options.sanitizer ?? "none";
 	environment.MAL_UBSAN = sanitizer === "ubsan" ? "1" : "0";
@@ -197,7 +242,8 @@ function packEnvironment(options: PreparePackOptions): NodeJS.ProcessEnv {
 	environment.MAL_TSAN = "0";
 	// R06 targets the oldest supported release, not the host's. Clang, rustc and the
 	// `cc` crate all read this, and it is part of the runtime artifacts' identity.
-	environment.MACOSX_DEPLOYMENT_TARGET = RELEASE_MACOS_VERSION;
+	if (target === "aarch64-apple-darwin")
+		environment.MACOSX_DEPLOYMENT_TARGET = RELEASE_MACOS_VERSION;
 	// Full LTO generates the whole Rust archive in one codegen unit on one core, the
 	// longest step of a cold pack. Thin LTO spreads it over the build jobs. Cargo reads
 	// these release-profile overrides, and they key the archive like any
@@ -270,17 +316,68 @@ function copyStripped(
 	return members.length;
 }
 
-function readHit(packJson: string, identity: string): RuntimePack | undefined {
+function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
+	packJson: string,
+	identity: string,
+	target: Pack["target"],
+): Pack | undefined {
 	if (!existsSync(packJson)) return undefined;
-	const pack = JSON.parse(readFileSync(packJson, "utf8")) as RuntimePack;
+	const pack = JSON.parse(readFileSync(packJson, "utf8")) as Pack;
 	if (
 		pack.abiVersion !== PACK_ABI_VERSION ||
-		pack.target !== "aarch64-apple-darwin" ||
+		pack.target !== target ||
 		pack.identity !== identity ||
 		!Number.isSafeInteger(pack.objectCount)
 	)
 		return undefined;
-	return pack.linkInputs.every((input) => existsSync(input)) ? pack : undefined;
+	const directory = `${path.dirname(packJson)}${path.sep}`;
+	const files = [
+		...pack.linkInputs,
+		...pack.linkArgs.filter((argument) => argument.startsWith(directory)),
+	];
+	return files.every((file) => existsSync(file)) ? pack : undefined;
+}
+
+const packSources = ["mal_poc.h", "pack_main.c", "pack_image.c"];
+const packIncludeArguments = ["src", "src/host", "src/runtime", "rust/include"].flatMap(
+	(directory) => ["-I", path.join(runtimeDirectory, directory)],
+);
+
+function packSourceDigests(): Array<[string, string]> {
+	return packSources.map((name) => [
+		name,
+		sha256(readFileSync(path.join(sourceDirectory, name))),
+	]);
+}
+
+/** Starts a pack directory with the header C applications compile against. */
+function stagePack(store: string, identity: string): string {
+	mkdirSync(store, { recursive: true });
+	const staging = mkdtempSync(path.join(store, `.staging-${identity.slice(0, 12)}-`));
+	for (const subdirectory of ["include", "lib", "objects"])
+		mkdirSync(path.join(staging, subdirectory));
+	writeFileSync(
+		path.join(staging, "include", "mal_poc.h"),
+		readFileSync(path.join(sourceDirectory, "mal_poc.h")),
+	);
+	return staging;
+}
+
+/** Publishes a staged pack under its identity, unless a concurrent preparation did. */
+function publishPack<Pack extends RuntimePack | LinuxRuntimePack>(
+	staging: string,
+	directory: string,
+	pack: Pack,
+): void {
+	writeFileSync(path.join(staging, "pack.json"), `${JSON.stringify(pack, null, "\t")}\n`);
+	try {
+		renameSync(staging, directory);
+	} catch (error) {
+		if (
+			readHit(path.join(directory, "pack.json"), pack.identity, pack.target) === undefined
+		)
+			throw error;
+	}
 }
 
 /**
@@ -299,7 +396,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		phasesMs[name] = now - lap;
 		lap = now;
 	};
-	const environment = packEnvironment(options);
+	const environment = packEnvironment(options, "aarch64-apple-darwin");
 	const sanitizer = sanitizerMode(environment);
 	const context = resolveNativeBuildContext({
 		runtimeDirectory,
@@ -346,20 +443,13 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		...context.features.cDefines,
 		`-mmacosx-version-min=${minimumOs}`,
 		`-ffile-prefix-map=${repositoryRoot}=.`,
-		...["src", "src/host", "src/runtime", "rust/include"].flatMap((directory) => [
-			"-I",
-			path.join(runtimeDirectory, directory),
-		]),
+		...packIncludeArguments,
 	];
-	const sources = ["mal_poc.h", "pack_main.c", "pack_image.c"];
 	const identity = sha256(
 		JSON.stringify({
 			schema: PACK_SCHEMA,
 			target: "aarch64-apple-darwin",
-			sources: sources.map((name) => [
-				name,
-				sha256(readFileSync(path.join(sourceDirectory, name))),
-			]),
+			sources: packSourceDigests(),
 			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 			inputs: inputs.map(({ name, digest }) => [name, digest]),
 			compiler: context.toolchain.ccFingerprint,
@@ -380,7 +470,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	const directory = path.join(store, identity);
 	const packJson = path.join(directory, "pack.json");
 	const includeDirectory = path.join(directory, "include");
-	const hit = readHit(packJson, identity);
+	const hit = readHit<RuntimePack>(packJson, identity, "aarch64-apple-darwin");
 	if (hit !== undefined) {
 		phase("verifyHit");
 		return {
@@ -406,15 +496,8 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	const compileArguments = compileArgumentsFor(minimumOs);
 	phase("deploymentTarget");
 
-	mkdirSync(store, { recursive: true });
-	const staging = mkdtempSync(path.join(store, `.staging-${identity.slice(0, 12)}-`));
+	const staging = stagePack(store, identity);
 	try {
-		for (const subdirectory of ["include", "lib", "objects"])
-			mkdirSync(path.join(staging, subdirectory));
-		writeFileSync(
-			path.join(staging, "include", "mal_poc.h"),
-			readFileSync(path.join(sourceDirectory, "mal_poc.h")),
-		);
 		const compile = (source: string, object: string) =>
 			run(
 				cc.path,
@@ -506,16 +589,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			sdk,
 			objectCount,
 		};
-		writeFileSync(
-			path.join(staging, "pack.json"),
-			`${JSON.stringify(pack, null, "\t")}\n`,
-		);
-		try {
-			renameSync(staging, directory);
-		} catch (error) {
-			// A concurrent preparation of the same identity published first.
-			if (readHit(packJson, identity) === undefined) throw error;
-		}
+		publishPack(staging, directory, pack);
 		phase("publish");
 		return {
 			packJson,
@@ -530,21 +604,287 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	}
 }
 
+/**
+ * The runtime's link flags that remain once its `-l` libraries become pack files.
+ * ld.lld resolves an archive member wherever its archive appears, so the group the
+ * C driver needs for GNU ld adds nothing once inputs and flags are listed apart. A
+ * flag without a known meaning here stops preparation, since a positional one would
+ * lose the inputs it applies to.
+ */
+function linuxRuntimeFlags(flags: ReadonlyArray<string>): Array<string> {
+	const kept = flags.filter(
+		(flag) =>
+			!flag.startsWith("-l") && flag !== "--start-group" && flag !== "--end-group",
+	);
+	const unknown = kept.find((flag) => flag !== "--gc-sections");
+	if (unknown !== undefined)
+		throw new Error(
+			`runtime link flag ${unknown} has no ${LINUX_PACK_TARGET} pack equivalent`,
+		);
+	return kept;
+}
+
+/**
+ * The cross toolchain of the release runtime archives for `target`: Zig's versioned
+ * glibc target and baseline CPU, and Zig's Clang for the already preprocessed units,
+ * since Clang rejects Zig's target syntax.
+ */
+function linuxToolchain(environment: NodeJS.ProcessEnv): {
+	toolchain: Toolchain;
+	runtimeObjectCompiler: Toolchain["tools"]["cc"];
+} {
+	const release = prebuiltRuntimeTarget(LINUX_PACK_TARGET);
+	const base = requireToolchain({
+		target: LINUX_PACK_TARGET,
+		env: environment,
+		rustDir: path.join(runtimeDirectory, "rust"),
+		cacheDirectory: maligatorCacheDirectory(undefined, environment),
+	});
+	if (base.tools.zig?.version !== PINNED_ZIG_VERSION)
+		throw new Error(
+			`the ${LINUX_PACK_TARGET} pack requires Zig ${PINNED_ZIG_VERSION}; set ZIG to its executable`,
+		);
+	const { cc: baseCc, cxx: baseCxx } = base.tools;
+	if (baseCxx === undefined) throw new Error("Zig provides no C++ compiler");
+	const cc = [
+		"cc",
+		"-target",
+		release.zigTarget,
+		release.zigCpu,
+		...PREBUILT_RUNTIME_CC_FLAGS,
+	];
+	const cxx = ["c++", ...cc.slice(1)];
+	const object = [
+		"clang",
+		"-target",
+		release.clangTarget,
+		release.clangCpu,
+		...PREBUILT_RUNTIME_CC_FLAGS,
+	];
+	return {
+		toolchain: {
+			...base,
+			zigTarget: release.zigTarget,
+			tools: {
+				...base.tools,
+				cc: { ...baseCc, args: cc },
+				cxx: { ...baseCxx, args: cxx },
+			},
+			fingerprint: artifactIdentity({ base: base.fingerprint, cc, cxx, object }),
+			ccFingerprint: artifactIdentity({ base: base.ccFingerprint, cc, object }),
+		},
+		runtimeObjectCompiler: { ...baseCc, args: object },
+	};
+}
+
+/**
+ * Prepares the x86-64 Linux pack from the current checkout, or reuses the one whose
+ * identity matches. Every object compiles like the release runtime archives, for the
+ * release's glibc and baseline CPU, on any host the pinned Zig runs on. The startup
+ * object, C++ runtime, compiler-rt and glibc stubs are the ones Zig's driver links,
+ * copied into the pack, so linking needs only `ld.lld`.
+ */
+export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinuxPack {
+	if ((options.sanitizer ?? "none") !== "none")
+		throw new Error(`the ${LINUX_PACK_TARGET} pack has no sanitizer variant`);
+	const phasesMs: Record<string, number> = {};
+	let lap = performance.now();
+	const phase = (name: string) => {
+		const now = performance.now();
+		phasesMs[name] = now - lap;
+		lap = now;
+	};
+	const environment = packEnvironment(options, LINUX_PACK_TARGET);
+	// A Zig on PATH may be another release than the one the runtime archives pin.
+	const pinnedZig = pinnedZigDownload(
+		process.platform,
+		process.arch,
+		maligatorCacheDirectory(undefined, environment),
+	)?.executable;
+	if (!environment.ZIG && pinnedZig !== undefined && existsSync(pinnedZig))
+		environment.ZIG = pinnedZig;
+	const { toolchain, runtimeObjectCompiler } = linuxToolchain(environment);
+	const context = resolveNativeBuildContext({
+		runtimeDirectory,
+		environment,
+		toolchain,
+		runtimeObjectCompiler,
+		features: packFeatures,
+		onBuildPhase: options.onBuildPhase,
+		onCommand: options.onCommand,
+		measureCommandResources: options.onCommandResource !== undefined,
+		onCommandResource: options.onCommandResource,
+	});
+	const artifacts = ensureNativeArtifacts(context);
+	phase("runtimeArtifacts");
+
+	const release = prebuiltRuntimeTarget(LINUX_PACK_TARGET);
+	const glibc = release.abi.replace(/^glibc\./, "");
+	const cpu = release.clangCpu.replace(/^-march=/, "");
+	const runtime = runtimeLinkPlan(artifacts);
+	const runtimeFlags = linuxRuntimeFlags(runtime.flags);
+	const compileArguments = [
+		"-std=c2x",
+		...ccExtraFlags(context.plan, environment, "linux"),
+		...context.features.cDefines,
+		`-ffile-prefix-map=${repositoryRoot}=.`,
+		...packIncludeArguments,
+	];
+	// Zig's driver chooses the glibc link from its version and the runtime's `-l`
+	// flags, both keyed here, so preparation asks it only on a miss.
+	const identity = sha256(
+		JSON.stringify({
+			schema: PACK_SCHEMA,
+			target: LINUX_PACK_TARGET,
+			glibc,
+			cpu,
+			sources: packSourceDigests(),
+			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
+			inputs: runtime.inputs.map(({ name, digest }) => [name, digest]),
+			compiler: toolchain.ccFingerprint,
+			compileArguments: compileArguments.map((argument) =>
+				argument.replaceAll(repositoryRoot, "<repo>"),
+			),
+			runtimeFlags: runtime.flags,
+		}),
+	);
+	phase("identity");
+
+	const store = path.resolve(
+		options.store ??
+			path.join(maligatorCacheDirectory(undefined, environment), "poc-runtime-packs"),
+	);
+	const directory = path.join(store, identity);
+	const packJson = path.join(directory, "pack.json");
+	const includeDirectory = path.join(directory, "include");
+	const hit = readHit<LinuxRuntimePack>(packJson, identity, LINUX_PACK_TARGET);
+	if (hit !== undefined) {
+		phase("verifyHit");
+		return { packJson, pack: hit, hit: true, includeDirectory, phasesMs };
+	}
+
+	const staging = stagePack(store, identity);
+	try {
+		const { cc, ar } = context.toolchain.tools;
+		const compile = (source: string, object: string) =>
+			run(
+				cc.path,
+				toolArguments(cc, [
+					...compileArguments,
+					"-c",
+					path.join(sourceDirectory, source),
+					"-o",
+					object,
+				]),
+				context.environment,
+			);
+		compile("pack_main.c", path.join(staging, "objects", "pack_main.o"));
+		const imageObject = path.join(staging, "pack_image.o");
+		compile("pack_image.c", imageObject);
+		run(
+			ar.path,
+			toolArguments(ar, [
+				"rcs",
+				path.join(staging, "lib", "libmal_poc_image.a"),
+				imageObject,
+			]),
+			context.environment,
+		);
+		rmSync(imageObject);
+		phase("compileShim");
+
+		const probe = path.join(staging, "probe");
+		mkdirSync(probe);
+		const libraries = runtime.flags.filter((flag) => flag.startsWith("-l"));
+		const system = glibcLink(cc, libraries, context.environment, probe);
+		phase("probeLink");
+
+		const objects = path.join(directory, "objects");
+		const lib = path.join(directory, "lib");
+		const copy = (source: string, folder: string, name = path.basename(source)) => ({
+			source,
+			relative: path.join(folder, name),
+		});
+		const copies = [
+			...system.startup.map((source) => copy(source, "objects")),
+			...runtime.inputs.map(({ name, source }) => copy(source, "lib", name)),
+			...system.archives.map((source) => copy(source, "lib")),
+			...system.sharedLibraries.map((source) => copy(source, "lib")),
+		];
+		const relatives = copies.map(({ relative }) => relative);
+		if (new Set(relatives).size !== relatives.length)
+			throw new Error(`pack inputs share a file name: ${relatives.join(", ")}`);
+		let objectCount =
+			verifyElfObjects(path.join(staging, "objects", "pack_main.o")) +
+			verifyElfObjects(path.join(staging, "lib", "libmal_poc_image.a"));
+		for (const { source, relative } of copies) {
+			const file = path.join(staging, relative);
+			if (relative === path.join("lib", "libmal_rust.a"))
+				copyWithoutEmbeddedBitcode(source, file);
+			else copyPrivately(source, file, statSync(source).size);
+			if (system.sharedLibraries.includes(source)) verifyElfSharedLibrary(file);
+			else objectCount += verifyElfObjects(file);
+		}
+		rmSync(probe, { recursive: true });
+		phase("copyInputs");
+
+		const inPack = (sources: ReadonlyArray<string>) =>
+			sources.map((source) => copies.find((copy) => copy.source === source)!.relative);
+		const pack: LinuxRuntimePack = {
+			abiVersion: PACK_ABI_VERSION,
+			target: LINUX_PACK_TARGET,
+			identity,
+			linkInputs: [
+				...inPack(system.startup).map((file) => path.join(directory, file)),
+				path.join(objects, "pack_main.o"),
+				path.join(lib, "libmal_poc_image.a"),
+				...inPack(runtime.inputs.map(({ source }) => source)).map((file) =>
+					path.join(directory, file),
+				),
+				...inPack(system.archives).map((file) => path.join(directory, file)),
+			],
+			linkArgs: [
+				...system.flags,
+				...runtimeFlags.filter((flag) => !system.flags.includes(flag)),
+				"--as-needed",
+				...inPack(system.sharedLibraries).map((file) => path.join(directory, file)),
+			],
+			glibc,
+			cpu,
+			objectCount,
+		};
+		publishPack(staging, directory, pack);
+		phase("publish");
+		return { packJson, pack, hit: false, includeDirectory, phasesMs };
+	} finally {
+		rmSync(staging, { recursive: true, force: true });
+	}
+}
+
 if (import.meta.main) {
 	const { values } = parseArgs({
 		options: {
 			store: { type: "string" },
 			sanitizer: { type: "string", default: "none" },
+			target: { type: "string", default: "aarch64-apple-darwin" },
 			report: { type: "boolean", default: false },
 		},
 	});
 	if (values.sanitizer !== "none" && values.sanitizer !== "ubsan") {
 		throw new Error(`unsupported sanitizer: ${values.sanitizer}`);
 	}
-	const prepared = preparePack({
+	const options: PreparePackOptions = {
 		...(values.store === undefined ? {} : { store: values.store }),
 		sanitizer: values.sanitizer,
-	});
+	};
+	if (values.target !== "aarch64-apple-darwin" && values.target !== LINUX_PACK_TARGET)
+		throw new Error(
+			`unsupported target: ${values.target}; packs target aarch64-apple-darwin or ${LINUX_PACK_TARGET}`,
+		);
+	const prepared =
+		values.target === LINUX_PACK_TARGET
+			? prepareLinuxPack(options)
+			: preparePack(options);
 	if (values.report) {
 		process.stderr.write(
 			`${JSON.stringify({ hit: prepared.hit, phasesMs: prepared.phasesMs })}\n`,

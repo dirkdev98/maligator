@@ -86,6 +86,30 @@ and final link; optional production stripping is applied by `zig cc` during that
 link. Cross-built outputs live under `.cache/mal-build/<mode>/<rust-triple>/`;
 `maligator run` remains a native-host command.
 
+## Runtime packs
+
+The new compiler links an application against a prepared runtime pack: the runtime's
+machine objects and a `pack.json` that lists the link inputs and flags. Prepare one
+and print its `pack.json` with:
+
+```shell
+node bench/poc/pack/prepare.ts                                     # Darwin arm64, on an Apple silicon Mac
+node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu   # x86-64 Linux, from any host Zig runs on
+```
+
+Each pack lives under `<user-cache>/maligator/v1/poc-runtime-packs/<identity>/`, and
+preparation reuses the pack whose identity matches the sources and toolchain.
+
+The Linux pack compiles like the release runtime archives in
+[`src/prebuilt-runtime.ts`](../src/prebuilt-runtime.ts): Zig's versioned glibc target
+and the baseline CPU, which `pack.json` records as `glibc` and `cpu`. It needs the
+pinned Zig, from `ZIG` or the user cache, and Rust's `x86_64-unknown-linux-gnu`
+standard library. Preparation also copies in the startup object, C++ runtime and glibc
+link stubs that Zig's driver would link, so an application links with `ld.lld` alone
+into a PIE for the glibc loader. It rejects archive members that are not x86-64 ELF
+objects or that carry LLVM bitcode, and removes the embedded bitcode sections of
+Rust's prebuilt compiler-builtins objects.
+
 ## Build modes
 
 Development builds use `-O2`, keep symbols, and do not use LTO. They are intended for
