@@ -24,6 +24,7 @@ import { productDigest, sameIdentity } from "./image/image.ts";
 import type { PreparedPatch, PublishedImage } from "./image/image.ts";
 import { DEFAULT_PLACEMENT, planText } from "./image/placement.ts";
 import type { RuntimePack } from "./pack.ts";
+import { StandaloneRejection, writeStandaloneExecutable } from "./standalone/writer.ts";
 import { launch, launchAsync } from "./tools.ts";
 import type { Trace } from "./trace.ts";
 
@@ -62,6 +63,13 @@ export interface Publication {
 	readonly fault?: PublishFault;
 }
 
+/**
+ * How a native build writes its executable: `linker` links with the pack's linker;
+ * `standalone` writes it from a template prepared for the pack, runs no linker and
+ * rejects any input outside the template's fixed imports instead of falling back.
+ */
+export type LinkMode = "linker" | "standalone";
+
 /** What records say about a product: everything but its identity at the destination. */
 export type CommittedProduct = Omit<PublishedProduct, "identity">;
 
@@ -80,6 +88,8 @@ export interface LinkRequest extends Publication {
 	 * program's text laid out by `DEFAULT_PLACEMENT` between markers.
 	 */
 	readonly reserve?: number;
+	/** `linker` when unset. */
+	readonly link?: LinkMode;
 }
 
 export interface PublishedProduct {
@@ -106,6 +116,7 @@ export function linkAndPublish(
 	request: LinkRequest,
 ): Promise<PublishedProduct> {
 	const { pack, store } = request;
+	if (request.link === "standalone") return writeStandalone(trace, request);
 	if (pack.target === "x86_64-unknown-linux-gnu") return linkElf(trace, request);
 	const ld = findLinker(trace);
 	const plan =
@@ -360,6 +371,30 @@ function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> 
 			throw new Error(`ld.lld produced ${request.output} without execute permission`);
 		return sha256(readFileSync(staged));
 	});
+}
+
+/**
+ * Writes the executable without a linker from the pack's prepared template; see
+ * `writeStandaloneExecutable`. The writer runs in the link stage, so traces compare
+ * it with `ld.lld` directly.
+ */
+function writeStandalone(trace: Trace, request: LinkRequest): Promise<PublishedProduct> {
+	if (request.reserve !== undefined)
+		throw new StandaloneRejection("standalone output reserves no text for patching");
+	return publish(trace, request, (staged) =>
+		trace.stage("link", () => {
+			trace.count("linkJobs");
+			const written = writeStandaloneExecutable({
+				pack: request.pack,
+				inputs: request.inputs,
+				order: request.order,
+				sourceRoot: request.sourceRoot,
+			});
+			trace.details.standalone = written.report;
+			writeFileSync(staged, written.bytes, { mode: 0o755 });
+			return sha256(written.bytes);
+		}),
+	);
 }
 
 /**

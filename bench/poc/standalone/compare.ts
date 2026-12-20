@@ -1,0 +1,365 @@
+/**
+ * Compares `build --link standalone` with the ld.lld control on an x86-64 Linux
+ * pack: the loader-facing ELF facts, the link stage's wall and CPU time and, in
+ * Docker containers, output and exit status against Node plus startup time.
+ *
+ *   nice -n 15 node bench/poc/standalone/compare.ts --pack <pack.json> [--runs 5] \
+ *     [--image ubuntu:20.04 --image ubuntu:24.04] [--out <dir>] <entry.js>...
+ *
+ * Needs ld.lld on PATH for the control and the template, and Docker for the
+ * container rows. Every entry reads one number from its first argument, like the
+ * two-function fixture. Timings are indicative; on a host that is not x86-64 the
+ * containers run emulated.
+ */
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { parseArgs } from "node:util";
+import { readPack } from "../../../src/driver/pack.ts";
+import {
+	DynamicTag,
+	RELA_SIZE,
+	SegmentType,
+	content,
+	cString,
+	readDynamic,
+	readElfFile,
+	readRela,
+	relocationName,
+} from "../../../src/driver/standalone/elf.ts";
+import { prepareStandaloneTemplate } from "../../../src/driver/standalone/template.ts";
+import { median, runCommand } from "../controls/command.ts";
+import { captureRunManifest, repositoryRoot } from "../manifest.ts";
+
+const usage = `usage: node bench/poc/standalone/compare.ts --pack <pack.json> [options] <entry.js>...
+
+  --runs <n>         builds per link mode, for the link-stage times (default 5)
+  --image <image>    Docker image to run both executables in; repeatable
+                     (default ubuntu:20.04 and ubuntu:24.04)
+  --startup <n>      runs per startup measurement (default 20)
+  --out <dir>        report directory (default .cache/standalone/compare)`;
+
+const MODES = ["linker", "standalone"] as const;
+type Mode = (typeof MODES)[number];
+const INPUTS: ReadonlyArray<ReadonlyArray<string>> = [
+	["7"],
+	["0"],
+	["-1"],
+	["-0"],
+	["1.5"],
+	["2147483647"],
+	["abc"],
+	[],
+];
+const CLI = path.join(repositoryRoot, "src/driver/cli.ts");
+
+interface ContainerRun {
+	readonly matchesNode: boolean;
+	readonly mismatches: ReadonlyArray<unknown>;
+	readonly startupMs: number;
+}
+
+interface Trace {
+	readonly stages: ReadonlyArray<{
+		name: string;
+		startMs: number;
+		endMs: number;
+		cpuUs: number;
+	}>;
+	readonly launches?: ReadonlyArray<{ purpose: string; argv: Array<string> }>;
+}
+
+/** What the loader sees of an executable. */
+function elfFacts(file: string) {
+	const bytes = readFileSync(file);
+	const elf = readElfFile(bytes);
+	const dynamicSegment = elf.segments.find(
+		(segment) => segment.type === SegmentType.dynamic,
+	)!;
+	const dynamic = readDynamic(
+		bytes.subarray(dynamicSegment.offset, dynamicSegment.offset + dynamicSegment.filesz),
+	);
+	const tag = (wanted: number) => dynamic.find((entry) => entry.tag === wanted)?.value;
+	const sectionAt = (address: number | undefined) =>
+		address === undefined
+			? undefined
+			: elf.sections.find((section) => section.addr === address);
+	const DT_NEEDED = 1;
+	const DT_STRTAB = 5;
+	const DT_FLAGS = 30;
+	const DT_FLAGS_1 = 0x6ffffffb;
+	const strings = sectionAt(tag(DT_STRTAB))!;
+	const relocations: Record<string, number> = {};
+	for (const table of [
+		sectionAt(tag(DynamicTag.rela)),
+		sectionAt(tag(DynamicTag.jmpRel)),
+	])
+		if (table !== undefined)
+			for (const entry of readRela(content(bytes, table)))
+				relocations[relocationName(entry.type)] =
+					(relocations[relocationName(entry.type)] ?? 0) + 1;
+	const interp = elf.segments.find((segment) => segment.type === SegmentType.interp);
+	const permissions = (flags: number) =>
+		`${flags & 4 ? "R" : "-"}${flags & 2 ? "W" : "-"}${flags & 1 ? "X" : "-"}`;
+	return {
+		size: bytes.length,
+		interpreter: interp === undefined ? undefined : cString(bytes, interp.offset),
+		needed: dynamic
+			.filter((entry) => entry.tag === DT_NEEDED)
+			.map((entry) => cString(bytes, strings.offset + entry.value)),
+		flags: tag(DT_FLAGS),
+		flags1: tag(DT_FLAGS_1),
+		textRelocations: tag(DynamicTag.textRel) !== undefined,
+		loads: elf.segments
+			.filter((segment) => segment.type === SegmentType.load)
+			.map((segment) => ({
+				permissions: permissions(segment.flags),
+				filesz: segment.filesz,
+				memsz: segment.memsz,
+			})),
+		segmentTypes: elf.segments.map((segment) => segment.type),
+		relocations,
+		relocationBytes:
+			Object.values(relocations).reduce((sum, count) => sum + count, 0) * RELA_SIZE,
+	};
+}
+
+/** User plus system CPU of `argv` and its children, from the shell's `times`. */
+function childCpuMs(argv: ReadonlyArray<string>): { wallMs: number; cpuMs: number } {
+	const ran = runCommand(
+		"relink",
+		["/bin/sh", "-c", '"$@" >/dev/null && times', "sh", ...argv],
+		{
+			nice: true,
+		},
+	);
+	if (ran.status !== 0) throw new Error(`relinking failed:\n${ran.stderr}`);
+	const children = ran.stdout.trim().split("\n").at(-1)!;
+	const seconds = [...children.matchAll(/(\d+)m([\d.]+)s/g)].map(
+		([, minutes, rest]) => Number(minutes) * 60 + Number(rest),
+	);
+	return { wallMs: ran.wallMs, cpuMs: (seconds[0]! + seconds[1]!) * 1000 };
+}
+
+/** Output and status for every input, and the mean wall time of a run, in a container. */
+function runInContainer(
+	image: string,
+	directory: string,
+	executable: string,
+	startupRuns: number,
+) {
+	const lines = INPUTS.map(
+		(args, index) =>
+			`out=$("$1" ${args.join(" ")} 2>/dev/null); echo "@@ ${index} $?"; printf '%s\\n' "$out"`,
+	);
+	const script = [
+		...lines,
+		"start=$(date +%s%N); i=0",
+		`while [ $i -lt ${startupRuns} ]; do "$1" 7 >/dev/null 2>&1; i=$((i + 1)); done`,
+		`echo "@@ startup $(( ($(date +%s%N) - start) / ${startupRuns} ))"`,
+	].join("\n");
+	writeFileSync(path.join(directory, "run.sh"), `${script}\n`);
+	const ran = spawnSync(
+		"docker",
+		[
+			"run",
+			"--rm",
+			"--platform",
+			"linux/amd64",
+			"-v",
+			`${directory}:/w:ro`,
+			image,
+			"sh",
+			"/w/run.sh",
+			`/w/${executable}`,
+		],
+		{ encoding: "utf8" },
+	);
+	if (ran.status !== 0) throw new Error(`docker run ${image} failed:\n${ran.stderr}`);
+	const results: Array<{ stdout: string; status: number }> = [];
+	let startupMs = Number.NaN;
+	for (const block of ran.stdout.split(/^@@ /m).slice(1)) {
+		const [head = "", ...body] = block.split("\n");
+		const [key, value] = head.split(" ");
+		if (key === "startup") startupMs = Number(value) / 1e6;
+		else
+			results[Number(key)] = {
+				stdout: body.join("\n").replace(/\n+$/, ""),
+				status: Number(value),
+			};
+	}
+	return { results, startupMs };
+}
+
+function main(): number {
+	const { values, positionals } = parseArgs({
+		allowPositionals: true,
+		options: {
+			pack: { type: "string" },
+			runs: { type: "string", default: "5" },
+			image: { type: "string", multiple: true },
+			startup: { type: "string", default: "20" },
+			out: { type: "string" },
+			help: { type: "boolean", short: "h" },
+		},
+	});
+	const runs = Number(values.runs);
+	const startupRuns = Number(values.startup);
+	if (
+		values.help ||
+		values.pack === undefined ||
+		positionals.length === 0 ||
+		!(runs >= 1) ||
+		!(startupRuns >= 1)
+	) {
+		process.stdout.write(`${usage}\n`);
+		return values.help ? 0 : 2;
+	}
+	const packJson = path.resolve(values.pack);
+	const pack = readPack(packJson);
+	const template = prepareStandaloneTemplate(pack);
+	const images = values.image ?? ["ubuntu:20.04", "ubuntu:24.04"];
+	const outDirectory = path.resolve(
+		values.out ?? path.join(repositoryRoot, ".cache/standalone/compare"),
+	);
+	const scratch = mkdtempSync(path.join(os.tmpdir(), "mal-standalone-compare-"));
+	const fixtures = [];
+	try {
+		for (const [index, entry] of positionals.entries()) {
+			const directory = path.join(scratch, String(index));
+			mkdirSync(directory);
+			const store = path.join(directory, "store");
+			const link: Record<Mode, { wallMs: Array<number>; cpuMs: Array<number> }> = {
+				linker: { wallMs: [], cpuMs: [] },
+				standalone: { wallMs: [], cpuMs: [] },
+			};
+			// Interleaved, so drift on a shared machine affects both modes alike. The first
+			// build emits the records both modes then link from.
+			for (let run = 0; run < runs; run++)
+				for (const mode of MODES) {
+					const output = path.join(directory, `${mode}-${run}`);
+					const built = runCommand(
+						`build ${mode}`,
+						[
+							process.execPath,
+							CLI,
+							"build",
+							path.resolve(entry),
+							"-o",
+							output,
+							"--pack",
+							packJson,
+						].concat(["--store", store, "--link", mode, "--trace", `${output}.json`]),
+						{ nice: true },
+					);
+					if (built.status !== 0)
+						throw new Error(`${entry}: the ${mode} build failed:\n${built.stderr}`);
+					const trace = JSON.parse(readFileSync(`${output}.json`, "utf8")) as Trace;
+					const stage = trace.stages.find((candidate) => candidate.name === "link")!;
+					link[mode].wallMs.push(stage.endMs - stage.startMs);
+					let cpuMs = stage.cpuUs / 1000;
+					if (mode === "linker") {
+						// The trace counts the coordinator's CPU; ld.lld's own comes from a rerun.
+						const argv = trace.launches!.find(
+							(launch) => launch.purpose === "link",
+						)!.argv;
+						argv[argv.indexOf("-o") + 1] = path.join(directory, "relink");
+						cpuMs += childCpuMs(argv).cpuMs;
+					}
+					link[mode].cpuMs.push(cpuMs);
+				}
+			const expected = INPUTS.map((args) => {
+				const ran = spawnSync(process.execPath, [entry, ...args], { encoding: "utf8" });
+				return { stdout: ran.stdout.replace(/\n+$/, ""), status: ran.status };
+			});
+			const containers = images.map((image) => {
+				const modes = Object.fromEntries(
+					MODES.map((mode): [Mode, ContainerRun] => {
+						const { results, startupMs } = runInContainer(
+							image,
+							directory,
+							`${mode}-0`,
+							startupRuns,
+						);
+						const mismatches = results.flatMap((result, input) =>
+							result.stdout === expected[input]!.stdout &&
+							result.status === expected[input]!.status
+								? []
+								: [{ input: INPUTS[input], expected: expected[input], got: result }],
+						);
+						return [
+							mode,
+							{ matchesNode: mismatches.length === 0, mismatches, startupMs },
+						];
+					}),
+				) as Record<Mode, ContainerRun>;
+				return { image, modes };
+			});
+			fixtures.push({
+				entry: path.relative(repositoryRoot, path.resolve(entry)),
+				elf: Object.fromEntries(
+					MODES.map((mode) => [mode, elfFacts(path.join(directory, `${mode}-0`))]),
+				),
+				link: Object.fromEntries(
+					MODES.map((mode) => [
+						mode,
+						{
+							...link[mode],
+							medianWallMs: median(link[mode].wallMs),
+							medianCpuMs: median(link[mode].cpuMs),
+						},
+					]),
+				),
+				containers,
+			});
+		}
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+
+	const manifest = captureRunManifest("standalone-compare", {
+		runs,
+		startupRuns,
+		images,
+		pack: { path: packJson, identity: pack.identity, target: pack.target },
+		template: {
+			id: template.record.id,
+			linker: template.record.linker,
+			capacities: template.record.capacities,
+		},
+	});
+	mkdirSync(outDirectory, { recursive: true });
+	const stamp = manifest.startedAt.replaceAll(":", "-").replace(/\.\d+Z$/, "Z");
+	const report = path.join(outDirectory, `${stamp}.json`);
+	writeFileSync(
+		report,
+		`${JSON.stringify({ manifest, data: { fixtures } }, null, "\t")}\n`,
+	);
+	for (const fixture of fixtures) {
+		process.stdout.write(`${fixture.entry}\n`);
+		for (const mode of MODES) {
+			const elf = fixture.elf[mode]!;
+			const timing = fixture.link[mode]!;
+			process.stdout.write(
+				`  ${mode}: ${elf.size} bytes, ${elf.loads.length} loads, ${elf.relocationBytes / RELA_SIZE} dynamic relocations, link ${timing.medianWallMs.toFixed(1)} ms wall / ${timing.medianCpuMs.toFixed(1)} ms CPU\n`,
+			);
+		}
+		for (const container of fixture.containers)
+			for (const mode of MODES) {
+				const result = container.modes[mode];
+				process.stdout.write(
+					`  ${container.image} ${mode}: ${result.matchesNode ? "matches Node" : "DIFFERS from Node"}, startup ${result.startupMs.toFixed(2)} ms\n`,
+				);
+			}
+	}
+	process.stdout.write(`report: ${path.relative(repositoryRoot, report)}\n`);
+	const failed = fixtures.some((fixture) =>
+		fixture.containers.some((container) =>
+			MODES.some((mode) => !container.modes[mode].matchesNode),
+		),
+	);
+	return failed ? 1 : 0;
+}
+
+process.exitCode = main();

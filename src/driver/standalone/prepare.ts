@@ -1,0 +1,56 @@
+import * as path from "node:path";
+import { parseArgs } from "node:util";
+import { readPack } from "../pack.ts";
+import type { Capacities } from "./stub.ts";
+import { prepareStandaloneTemplate } from "./template.ts";
+
+const usage = `usage: node src/driver/standalone/prepare.ts --pack <pack.json> [options]
+
+Derives the prelinked template that \`build --link standalone\` writes executables
+from, with ld.lld from PATH, verifies it and stores it in the Maligator cache. Prints
+the template directory. A template already prepared for the pack is reused.
+
+  --code <MiB>     address space reserved for application code (default 64)
+  --rodata <MiB>   address space for the rebuilt relocations and the source root (default 8)
+  --data <MiB>     address space for definition rows and property sites (default 8)`;
+
+function main(): number {
+	const { values } = parseArgs({
+		options: {
+			pack: { type: "string" },
+			code: { type: "string" },
+			rodata: { type: "string" },
+			data: { type: "string" },
+			help: { type: "boolean", short: "h" },
+		},
+	});
+	if (values.help) {
+		process.stdout.write(`${usage}\n`);
+		return 0;
+	}
+	const capacities: Partial<Record<keyof Capacities, number>> = {};
+	for (const role of ["code", "rodata", "data"] as const) {
+		const value = values[role];
+		if (value === undefined) continue;
+		const mebibytes = Number(value);
+		if (!Number.isInteger(mebibytes) || mebibytes <= 0) {
+			process.stderr.write(`${usage}\n`);
+			return 2;
+		}
+		capacities[role] = mebibytes << 20;
+	}
+	if (values.pack === undefined) {
+		process.stderr.write(`${usage}\n`);
+		return 2;
+	}
+	const prepared = prepareStandaloneTemplate(readPack(path.resolve(values.pack)), {
+		capacities,
+	});
+	process.stderr.write(
+		`${prepared.hit ? "reused" : "prepared"}: ${prepared.record.id}\n`,
+	);
+	process.stdout.write(`${prepared.directory}\n`);
+	return 0;
+}
+
+process.exitCode = main();

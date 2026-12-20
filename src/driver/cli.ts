@@ -39,6 +39,11 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            its jobs run again once (default: half of physical memory)
   --persist <mode>         full (default) keeps records; keys computes and encodes them
                            without writing; off links from scratch and keeps nothing
+  --link <mode>            linker (default) links with the pack's linker; standalone
+                           writes an x86_64-unknown-linux-gnu executable from the
+                           template \`node src/driver/standalone/prepare.ts\` prepared
+                           for the pack, runs no linker, and fails on any input
+                           outside the template's fixed imports; native only
   --placement <mode>       production (build's default) links every change, so the
                            executable is byte-identical to a clean build's; development
                            (watch's default) links with free text and patches an edit
@@ -88,6 +93,7 @@ const PRODUCTS = ["native", "portable"] as const;
 const PERSISTENCE = ["full", "keys", "off"] as const;
 const PLACEMENTS = ["production", "development"] as const;
 const ALLOCATIONS = ["linear-scan", "spill-only"] as const;
+const LINK_MODES = ["linker", "standalone"] as const;
 
 async function main(): Promise<number> {
 	const { values, positionals } = parseArgs({
@@ -107,6 +113,7 @@ async function main(): Promise<number> {
 			"trace-brief": { type: "boolean", default: false },
 			"trace-transport": { type: "boolean", default: false },
 			allocation: { type: "string" },
+			link: { type: "string" },
 			perturb: { type: "string" },
 			fault: { type: "string" },
 			help: { type: "boolean", short: "h" },
@@ -130,6 +137,7 @@ async function main(): Promise<number> {
 				: "production"
 			: PLACEMENTS.find((mode) => mode === values.placement);
 	const allocation = ALLOCATIONS.find((mode) => mode === values.allocation);
+	const link = LINK_MODES.find((mode) => mode === values.link);
 	const target = PACK_TARGETS.find((triple) => triple === values.target);
 	const perturb = values.perturb === undefined ? undefined : Number(values.perturb);
 	if (
@@ -146,7 +154,9 @@ async function main(): Promise<number> {
 			(command === "watch" ||
 				values.placement !== undefined ||
 				values.allocation !== undefined ||
-				values.target !== undefined)) ||
+				values.target !== undefined ||
+				values.link !== undefined)) ||
+		(values.link !== undefined && link === undefined) ||
 		(values.allocation !== undefined && allocation === undefined) ||
 		(values.target !== undefined && target === undefined) ||
 		placement === undefined ||
@@ -164,13 +174,19 @@ async function main(): Promise<number> {
 	}
 
 	const loadStartMs = performance.now();
-	const [{ build, BuildSession }, { Trace }, { formatDiagnostic, isCompileError }, pool] =
-		await Promise.all([
-			import("./build.ts"),
-			import("./trace.ts"),
-			import("../compiler/diagnostics.ts"),
-			import("./pool.ts"),
-		]);
+	const [
+		{ build, BuildSession },
+		{ Trace },
+		{ formatDiagnostic, isCompileError },
+		pool,
+		{ isStandaloneRejection },
+	] = await Promise.all([
+		import("./build.ts"),
+		import("./trace.ts"),
+		import("../compiler/diagnostics.ts"),
+		import("./pool.ts"),
+		import("./standalone/writer.ts"),
+	]);
 	const budget = memoryMb === undefined ? {} : { memoryMb };
 	const schedule =
 		workers === "auto"
@@ -196,6 +212,7 @@ async function main(): Promise<number> {
 		...(fault === undefined ? {} : { fault }),
 		...(placement === "development" ? { development: true } : {}),
 		...(allocation === undefined ? {} : { allocation }),
+		...(link === undefined ? {} : { link }),
 	};
 
 	const traceDocument = (
@@ -290,6 +307,11 @@ async function main(): Promise<number> {
 			for (const diagnostic of error.diagnostics) {
 				process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
 			}
+			return 1;
+		}
+		// The input is outside what standalone output supports, not a driver failure.
+		if (isStandaloneRejection(error)) {
+			process.stderr.write(`standalone output rejected the build: ${error.message}\n`);
 			return 1;
 		}
 		throw error;

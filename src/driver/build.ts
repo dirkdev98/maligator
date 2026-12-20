@@ -70,11 +70,13 @@ import {
 } from "./link.ts";
 import type {
 	CommittedProduct,
+	LinkMode,
 	Publication,
 	PublishFault,
 	PublishedProduct,
 } from "./link.ts";
 import { readPack } from "./pack.ts";
+import { StandaloneRejection } from "./standalone/writer.ts";
 import type { PackTarget, RuntimePack } from "./pack.ts";
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
@@ -158,6 +160,12 @@ export interface BuildOptions {
 	 * slot, the reference a differential test compares allocated code with.
 	 */
 	readonly allocation?: AllocationMode;
+	/**
+	 * `standalone` writes the executable from a template prepared for the pack
+	 * instead of linking it, and fails on any input the template cannot take;
+	 * `linker`, the default, links with the pack's linker. Native only.
+	 */
+	readonly link?: LinkMode;
 }
 
 /** How the published executable was placed; see `BuildOptions.development`. */
@@ -618,7 +626,12 @@ export async function build(
 			entry,
 			output,
 			product.kind === "native"
-				? [packKey(product.pack), product.request.target]
+				? [
+						packKey(product.pack),
+						product.request.target,
+						// The default stays implicit, so linked products keep their keys.
+						...(options.link === "standalone" ? ["standalone"] : []),
+					]
 				: product.kind,
 		);
 		const previous =
@@ -673,6 +686,8 @@ function productOf(
 			throw new Error("development placement applies to native executables only");
 		if (options.allocation !== undefined)
 			throw new Error("register allocation applies to native executables only");
+		if (options.link !== undefined)
+			throw new Error("the link mode applies to native executables only");
 		return { kind, request: { kind } };
 	}
 	if (options.pack === undefined) throw new Error("a native build needs a runtime pack");
@@ -689,6 +704,10 @@ function productOf(
 	if (options.target !== undefined && options.target !== pack.target)
 		throw new Error(
 			`${file} is a runtime pack for ${pack.target}, not ${options.target}`,
+		);
+	if (options.link === "standalone" && pack.target !== "x86_64-unknown-linux-gnu")
+		throw new StandaloneRejection(
+			`standalone output writes x86_64-unknown-linux-gnu executables, not ${pack.target}`,
 		);
 	if (pack.target === "x86_64-unknown-linux-gnu") {
 		if (options.development)
@@ -2067,7 +2086,7 @@ class BuildRun {
 		}
 		const reserve = options.development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {
-			path: "link",
+			path: options.link === "standalone" ? "standalone" : "link",
 			...(reserve === undefined ? {} : { reserve }),
 		};
 		const product = await linkAndPublish(trace, {
@@ -2078,6 +2097,7 @@ class BuildRun {
 			sourceRoot: sourceRoot(this.#rootDirectory),
 			store,
 			...(reserve === undefined ? {} : { reserve }),
+			...(options.link === undefined ? {} : { link: options.link }),
 		});
 		// Modeled now, so the next edit's patch does not pay for it.
 		if (options.development)
