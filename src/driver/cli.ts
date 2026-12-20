@@ -3,6 +3,7 @@ import { enableCompileCache } from "node:module";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { maligatorCacheDirectory } from "../cache-root.ts";
+import { PACK_TARGETS } from "./pack.ts";
 
 // Taken before the driver loads, so the trace separates Node startup from module loading.
 const cliStartMs = performance.now();
@@ -20,6 +21,10 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
                            reads no pack; build only
   --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_POC_PACK);
                            \`node bench/poc/pack/prepare.ts\` prints one
+  --target <triple>        aarch64-apple-darwin (Mach-O, linked with Apple ld) or
+                           x86_64-unknown-linux-gnu (ELF, linked with ld.lld from PATH);
+                           the pack must be prepared for it (default: the pack's target);
+                           native only
   --store <dir>            content-addressed record store (default: compiler-store in the
                            Maligator cache, $MALIGATOR_CACHE_DIR/v1 when set)
   --workers <n|auto>       compiler helper threads; 0 compiles on the coordinator thread;
@@ -34,7 +39,8 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
   --placement <mode>       production (build's default) links every change, so the
                            executable is byte-identical to a clean build's; development
                            (watch's default) links with free text and patches an edit
-                           that only changes code into the previous executable
+                           that only changes code into the previous executable; Mach-O
+                           only
   --trace <file.json>      write the build trace as JSON
   --trace-brief            leave the family list out of the trace; listing reads the
                            record of every reused module
@@ -87,6 +93,7 @@ async function main(): Promise<number> {
 			output: { type: "string", short: "o" },
 			product: { type: "string", default: "native" },
 			pack: { type: "string" },
+			target: { type: "string" },
 			store: { type: "string" },
 			workers: { type: "string", default: "auto" },
 			"coordinator-compiles": { type: "boolean", default: false },
@@ -120,6 +127,7 @@ async function main(): Promise<number> {
 				: "production"
 			: PLACEMENTS.find((mode) => mode === values.placement);
 	const allocation = ALLOCATIONS.find((mode) => mode === values.allocation);
+	const target = PACK_TARGETS.find((triple) => triple === values.target);
 	const perturb = values.perturb === undefined ? undefined : Number(values.perturb);
 	if (
 		(command !== "build" && command !== "watch") ||
@@ -134,8 +142,10 @@ async function main(): Promise<number> {
 		(product === "portable" &&
 			(command === "watch" ||
 				values.placement !== undefined ||
-				values.allocation !== undefined)) ||
+				values.allocation !== undefined ||
+				values.target !== undefined)) ||
 		(values.allocation !== undefined && allocation === undefined) ||
+		(values.target !== undefined && target === undefined) ||
 		placement === undefined ||
 		(values.fault !== undefined && fault === undefined) ||
 		(perturb !== undefined && !Number.isInteger(perturb))
@@ -173,6 +183,7 @@ async function main(): Promise<number> {
 		output: values.output,
 		product,
 		...(product === "native" ? { pack } : {}),
+		...(target === undefined ? {} : { target }),
 		store: values.store ?? path.join(maligatorCacheDirectory(), "compiler-store"),
 		schedule,
 		persistence,

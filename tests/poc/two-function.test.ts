@@ -4,6 +4,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -12,6 +13,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
+import { readElf } from "../../src/compiler/x64/elf.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
@@ -23,6 +25,7 @@ interface BuildTrace {
 	readonly mode: string;
 	readonly counters: Record<string, number>;
 	readonly families: ReadonlyArray<{ id: string; action: string; worker?: number }>;
+	readonly launches: ReadonlyArray<{ argv: ReadonlyArray<string> }>;
 }
 
 const scratch: Array<string> = [];
@@ -48,6 +51,7 @@ function build(
 	space: ReturnType<typeof workspace>,
 	pack: string,
 	extra: ReadonlyArray<string> = [],
+	env: NodeJS.ProcessEnv = process.env,
 ) {
 	const traceFile = path.join(space.root, `trace-${Date.now()}-${Math.random()}.json`);
 	const result = spawnSync(
@@ -66,7 +70,7 @@ function build(
 			traceFile,
 			...extra,
 		],
-		{ encoding: "utf8" },
+		{ encoding: "utf8", env },
 	);
 	return {
 		status: result.status,
@@ -79,6 +83,31 @@ function run(command: string, args: ReadonlyArray<string>) {
 	const result = spawnSync(command, args, { encoding: "utf8" });
 	return { stdout: result.stdout, status: result.status };
 }
+
+/** A pack manifest for `target` that links no runtime: enough to emit and link, not to run. */
+function runtimelessPack(
+	space: ReturnType<typeof workspace>,
+	target: Record<string, unknown>,
+): string {
+	const pack = path.join(space.root, "pack.json");
+	writeFileSync(
+		pack,
+		JSON.stringify({
+			abiVersion: PACK_ABI_VERSION,
+			identity: "no-link-inputs",
+			linkInputs: [],
+			linkArgs: [],
+			...target,
+		}),
+	);
+	return pack;
+}
+
+const DARWIN = {
+	target: "aarch64-apple-darwin",
+	minimumOs: "15.0",
+	sdk: { version: "15.0", path: "/nonexistent" },
+};
 
 function emittedFamilies(trace: BuildTrace): Array<string> {
 	return trace.families
@@ -176,18 +205,7 @@ describe.skipIf(!canLink)("native two-function build", () => {
 
 test("unsupported syntax is rejected with its location and produces no executable", () => {
 	const space = workspace();
-	const pack = path.join(space.root, "pack.json");
-	writeFileSync(
-		pack,
-		JSON.stringify({
-			abiVersion: PACK_ABI_VERSION,
-			identity: "no-link-inputs",
-			linkInputs: [],
-			linkArgs: [],
-			minimumOs: "15.0",
-			sdk: { version: "15.0", path: "/nonexistent" },
-		}),
-	);
+	const pack = runtimelessPack(space, DARWIN);
 	writeFileSync(
 		path.join(space.source, "left.js"),
 		"export function left(n) { return n ** 2 }\n",
@@ -197,4 +215,99 @@ test("unsupported syntax is rejected with its location and produces no executabl
 	expect(stderr).toContain("left.js:1:34: unsupported binary operator `**`");
 	expect(trace.counters.linkJobs).toBe(0);
 	expect(existsSync(space.output)).toBe(false);
+});
+
+test("a pack prepared for another target fails the build before anything is emitted", () => {
+	const space = workspace();
+	const pack = runtimelessPack(space, DARWIN);
+	const { status, stderr, trace } = build(space, pack, [
+		"--target",
+		"x86_64-unknown-linux-gnu",
+	]);
+	expect(status).not.toBe(0);
+	expect(stderr).toContain(
+		`${pack} is a runtime pack for aarch64-apple-darwin, not x86_64-unknown-linux-gnu`,
+	);
+	expect(trace.counters.emissions ?? 0).toBe(0);
+	expect(existsSync(space.output)).toBe(false);
+});
+
+/** A directory holding `ld.lld`: one on PATH, or Homebrew's keg-only LLD. */
+function findLld(): string | undefined {
+	const kegs = ["/opt/homebrew/opt", "/usr/local/opt"].flatMap((root) =>
+		existsSync(root)
+			? readdirSync(root)
+					.filter((name) => /^lld(@\d+)?$/.test(name))
+					.map((name) => path.join(root, name, "bin"))
+			: [],
+	);
+	return [...(process.env.PATH ?? "").split(path.delimiter), ...kegs].find(
+		(directory) => directory !== "" && existsSync(path.join(directory, "ld.lld")),
+	);
+}
+
+const lld = findLld();
+
+describe.skipIf(lld === undefined)("x86_64-unknown-linux-gnu build", () => {
+	const ELF_EXECUTABLE = 2;
+	const EM_X86_64 = 62;
+	const env = {
+		...process.env,
+		PATH: `${lld}${path.delimiter}${process.env.PATH ?? ""}`,
+	};
+	// The entry pulls the families out of their archives; the helpers stay unresolved.
+	const LINUX = {
+		target: "x86_64-unknown-linux-gnu",
+		linkArgs: ["--entry=mal_app_main", "--unresolved-symbols=ignore-all"],
+	};
+	const linuxBuild = (space: ReturnType<typeof workspace>) =>
+		build(
+			space,
+			runtimelessPack(space, LINUX),
+			["--target", "x86_64-unknown-linux-gnu"],
+			env,
+		);
+
+	test("--target emits x86-64 ELF families and links them with ld.lld in symbol order", () => {
+		const space = workspace();
+		const { status, stderr, trace } = linuxBuild(space);
+		expect(status, stderr).toBe(0);
+		expect(trace.counters.emissions).toBe(3);
+		const tools = trace.launches.map((launch) => path.basename(launch.argv[0]!));
+		expect(tools).toEqual(["ld.lld"]);
+		const argv = trace.launches[0]!.argv;
+		const order = readFileSync(argv[argv.indexOf("--symbol-ordering-file") + 1]!, "utf8")
+			.trim()
+			.split("\n");
+		const executable = readElf(readFileSync(space.output));
+		expect(executable.type).toBe(ELF_EXECUTABLE);
+		expect(executable.machine).toBe(EM_X86_64);
+		const address = new Map(
+			executable.symbols.map((symbol) => [symbol.name, symbol.value]),
+		);
+		const placed = order.map((symbol) => address.get(symbol));
+		expect(
+			placed.every((value) => value !== undefined && value > 0),
+			order.join(" "),
+		).toBe(true);
+		expect(placed).toEqual([...placed].sort((left, right) => left! - right!));
+	});
+
+	test("an x86-64 executable is kept while its bytes match and linked again once they differ", () => {
+		const space = workspace();
+		expect(linuxBuild(space).status).toBe(0);
+		const linked = readFileSync(space.output);
+		const kept = linuxBuild(space);
+		expect(kept.status, kept.stderr).toBe(0);
+		expect(kept.trace.mode).toBe("unchanged");
+		expect(kept.trace.counters.linkJobs).toBe(0);
+		const damaged = Buffer.from(linked);
+		damaged[damaged.length - 1] = damaged[damaged.length - 1]! ^ 0xff;
+		writeFileSync(space.output, damaged);
+		const relinked = linuxBuild(space);
+		expect(relinked.status, relinked.stderr).toBe(0);
+		expect(relinked.trace.mode).toBe("relinked");
+		expect(relinked.trace.counters).toMatchObject({ emissions: 0, linkJobs: 1 });
+		expect(readFileSync(space.output).equals(linked)).toBe(true);
+	});
 });

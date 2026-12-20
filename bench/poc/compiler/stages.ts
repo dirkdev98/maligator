@@ -29,7 +29,7 @@ const { values: options } = parseArgs({
 });
 const SAMPLE = Number(options.sample);
 const REPEATS = Number(options.repeats);
-const TARGET = { minimumOs: "15.0", sdk: "15.0" };
+const TARGET = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
 
 const graph = readLegacyGraph(
 	path.join(repositoryRoot, "bench/poc/fixtures/legacy-graph/graph.json"),

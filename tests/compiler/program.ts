@@ -21,7 +21,7 @@ import { CompileError } from "../../src/compiler/diagnostics.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
 import { readPack } from "../../src/driver/pack.ts";
-import type { RuntimePack } from "../../src/driver/pack.ts";
+import type { DarwinPack, RuntimePack } from "../../src/driver/pack.ts";
 
 /**
  * Compiles a program through the portable compiler API alone: analyze every module
@@ -82,19 +82,28 @@ export interface ProgramBuild {
 }
 
 export class ProgramHarness {
-	readonly #pack: RuntimePack;
+	readonly #pack: DarwinPack;
 	readonly #keyOf: KeyFunction;
 	readonly #objects = new Map<string, Uint8Array>();
 	readonly #directory = mkdtempSync(path.join(tmpdir(), "mal-compiler-program-"));
 	#builds = 0;
 
+	/** `pack` must be an arm64 macOS pack, since the harness links with Apple `ld`. */
 	constructor(pack: RuntimePack, keyOf: KeyFunction = completeKey) {
+		if (pack.target !== "aarch64-apple-darwin")
+			throw new Error(
+				`the program harness links aarch64-apple-darwin, not ${pack.target}`,
+			);
 		this.#pack = pack;
 		this.#keyOf = keyOf;
 	}
 
 	get target(): TargetOptions {
-		return { minimumOs: this.#pack.minimumOs, sdk: this.#pack.sdk.version };
+		return {
+			arch: "arm64",
+			minimumOs: this.#pack.minimumOs,
+			sdk: this.#pack.sdk.version,
+		};
 	}
 
 	/** Compiles and links `files` (module id to source) from `entry`. */

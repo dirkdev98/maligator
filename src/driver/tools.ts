@@ -106,7 +106,7 @@ export function launchLogIsToolFree(
 } {
 	const tools = launches.map((entry) => path.basename(entry.argv[0] ?? ""));
 	return {
-		ok: tools.every((tool) => tool === "ld" || tool === "xcrun"),
+		ok: tools.every((tool) => tool === "ld" || tool === "xcrun" || tool === "ld.lld"),
 		tools,
 	};
 }

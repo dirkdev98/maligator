@@ -73,7 +73,7 @@ import type {
 	PublishedProduct,
 } from "./link.ts";
 import { readPack } from "./pack.ts";
-import type { RuntimePack } from "./pack.ts";
+import type { PackTarget, RuntimePack } from "./pack.ts";
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
@@ -128,6 +128,11 @@ export interface BuildOptions {
 	readonly product?: ProductKind;
 	/** The runtime pack manifest; only a native build reads it. */
 	readonly pack?: string;
+	/**
+	 * The target a native build is for, which the pack must be prepared for; the
+	 * pack's own target when unset.
+	 */
+	readonly target?: PackTarget;
 	readonly store: string;
 	readonly schedule: SchedulePolicy;
 	readonly persistence: Persistence;
@@ -482,7 +487,7 @@ export async function build(
 			entry,
 			output,
 			product.kind === "native"
-				? [packKey(product.pack), product.request.target.allocation ?? "linear-scan"]
+				? [packKey(product.pack), product.request.target]
 				: product.kind,
 		);
 		const previous =
@@ -535,9 +540,24 @@ function productOf(options: BuildOptions, trace: Trace): Product {
 	const file = options.pack;
 	enterOutput(options, "native", "runtime pack");
 	const pack = trace.stage("pack", () => readPack(file));
+	if (options.target !== undefined && options.target !== pack.target)
+		throw new Error(
+			`${file} is a runtime pack for ${pack.target}, not ${options.target}`,
+		);
+	if (pack.target === "x86_64-unknown-linux-gnu") {
+		if (options.development)
+			throw new Error("development placement patches arm64 Mach-O executables only");
+		if (options.allocation !== undefined)
+			throw new Error(
+				"x86-64 code keeps every value in its frame slot; it takes no allocation mode",
+			);
+		// Baseline x86-64; a pack that pins newer CPU features may enable SSE4.1 later.
+		return { kind, pack, request: { kind, target: { arch: "x86-64", sse41: false } } };
+	}
 	// The default stays implicit, so asking for it explicitly keys the same families.
 	const { allocation = "linear-scan" } = options;
 	const target: TargetOptions = {
+		arch: "arm64",
 		minimumOs: pack.minimumOs,
 		sdk: pack.sdk.version,
 		...(allocation === "linear-scan" ? {} : { allocation }),
@@ -552,15 +572,16 @@ function productOf(options: BuildOptions, trace: Trace): Product {
  * even when it kept the identity.
  */
 function packKey(pack: RuntimePack): ReadonlyArray<unknown> {
-	return [
+	const common = [
 		pack.abiVersion,
+		pack.target,
 		pack.identity,
 		pack.linkInputs,
 		pack.linkArgs,
-		pack.minimumOs,
-		pack.sdk.version,
-		pack.sdk.path,
 	];
+	return pack.target === "aarch64-apple-darwin"
+		? [...common, pack.minimumOs, pack.sdk.version, pack.sdk.path]
+		: common;
 }
 
 function readHead(store: Store | undefined, key: string): StoredHead | undefined {
@@ -1343,7 +1364,11 @@ class BuildRun {
 			return undefined;
 		}
 		trace.count("productBytesHashed", read.bytes.length);
-		const actual = native ? verifiedDigest(read.bytes) : sha256(read.bytes);
+		const { product } = this.#c;
+		// A Mach-O executable's digest is its signature's, whose page hashes bind its bytes.
+		const signed =
+			product.kind === "native" && product.pack.target === "aarch64-apple-darwin";
+		const actual = signed ? verifiedDigest(read.bytes) : sha256(read.bytes);
 		if (read.bytes.length !== size || actual !== digest) return undefined;
 		return {
 			product: { path: output, digest, size, identity: read.identity },

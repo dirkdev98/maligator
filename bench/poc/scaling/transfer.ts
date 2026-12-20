@@ -26,6 +26,7 @@ export function probeTransfer(graph: GeneratedGraph, pack: string) {
 		sdk: { version: string };
 	};
 	const target: TargetOptions = {
+		arch: "arm64",
 		minimumOs: manifest.minimumOs,
 		sdk: manifest.sdk.version,
 	};

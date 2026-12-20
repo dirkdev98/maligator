@@ -16,7 +16,7 @@ import { readMachO } from "../../src/compiler/macho.ts";
 import { verifyObject, verifySsa } from "../../src/compiler/verify.ts";
 import { analyzeProgram } from "./program.ts";
 
-const TARGET = { minimumOs: "15.0", sdk: "15.0" };
+const TARGET = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
 
 function compile(files: Record<string, string>): {
 	modules: Map<string, AnalyzedModule>;

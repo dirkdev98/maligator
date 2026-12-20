@@ -37,6 +37,7 @@ import { archiveMemberSegments, verifyMachObjects } from "./mach-objects.ts";
  */
 export interface RuntimePack {
 	readonly abiVersion: typeof PACK_ABI_VERSION;
+	readonly target: "aarch64-apple-darwin";
 	readonly identity: string;
 	readonly linkInputs: ReadonlyArray<string>;
 	readonly linkArgs: ReadonlyArray<string>;
@@ -274,6 +275,7 @@ function readHit(packJson: string, identity: string): RuntimePack | undefined {
 	const pack = JSON.parse(readFileSync(packJson, "utf8")) as RuntimePack;
 	if (
 		pack.abiVersion !== PACK_ABI_VERSION ||
+		pack.target !== "aarch64-apple-darwin" ||
 		pack.identity !== identity ||
 		!Number.isSafeInteger(pack.objectCount)
 	)
@@ -353,6 +355,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	const identity = sha256(
 		JSON.stringify({
 			schema: PACK_SCHEMA,
+			target: "aarch64-apple-darwin",
 			sources: sources.map((name) => [
 				name,
 				sha256(readFileSync(path.join(sourceDirectory, name))),
@@ -479,6 +482,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		const libraries = path.join(directory, "lib");
 		const pack: RuntimePack = {
 			abiVersion: PACK_ABI_VERSION,
+			target: "aarch64-apple-darwin",
 			identity,
 			linkInputs: [
 				path.join(directory, "objects", "pack_main.o"),

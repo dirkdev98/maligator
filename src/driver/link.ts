@@ -83,8 +83,9 @@ export interface LinkRequest extends Publication {
 export interface PublishedProduct {
 	readonly path: string;
 	/**
-	 * For an executable, `productDigest`: SHA-256 of the signature, whose page hashes
-	 * bind every other byte; for an image, SHA-256 of its bytes.
+	 * For a Mach-O executable, `productDigest`: SHA-256 of the signature, whose page
+	 * hashes bind every other byte; for an ELF executable or an image, SHA-256 of its
+	 * bytes.
 	 */
 	readonly digest: string;
 	readonly size: number;
@@ -93,16 +94,18 @@ export interface PublishedProduct {
 }
 
 /**
- * Links with Apple `ld`, found by name through `xcrun`, and publishes atomically.
- * `ld` writes into a private directory next to the destination under the final file
- * name, because its ad hoc signature embeds that name.
+ * Links with the pack's linker and publishes atomically: Apple `ld`, found by name
+ * through `xcrun`, for Mach-O, and `ld.lld` from PATH for ELF. The linker writes into
+ * a private directory next to the destination under the final file name, because
+ * `ld`'s ad hoc signature embeds that name.
  */
 export function linkAndPublish(
 	trace: Trace,
 	request: LinkRequest,
 ): Promise<PublishedProduct> {
-	const ld = findLinker(trace);
 	const { pack, store } = request;
+	if (pack.target === "x86_64-unknown-linux-gnu") return linkElf(trace, request);
+	const ld = findLinker(trace);
 	const marker = (symbol: typeof RESERVE_SYMBOL | typeof END_SYMBOL, bytes: number) =>
 		store.putBlob(markerObject(symbol, bytes, pack.minimumOs, pack.sdk.version)).path;
 	const markers =
@@ -305,6 +308,46 @@ async function publish(
 	} finally {
 		rmSync(staging, { recursive: true, force: true });
 	}
+}
+
+/**
+ * Links ELF objects with `ld.lld`. Text reserved for patching is Mach-O only, and the
+ * output carries no signature, so its digest is that of its bytes.
+ */
+function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> {
+	if (request.reserve !== undefined)
+		throw new Error("only an arm64 Mach-O link reserves text for patching");
+	const { pack, store } = request;
+	const orderFile = store.putBlob(
+		new TextEncoder().encode(`${request.order.join("\n")}\n`),
+	);
+	return publish(trace, request, async (staged) => {
+		const result = await trace
+			.stageAsync("link", () => {
+				trace.count("linkJobs");
+				return launchAsync(trace, "link", "ld.lld", [
+					"-o",
+					staged,
+					"--symbol-ordering-file",
+					orderFile.path,
+					...request.inputs,
+					...pack.linkInputs,
+					...pack.linkArgs,
+				]);
+			})
+			.catch((error: unknown) => {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT")
+					throw new Error(`ld.lld is not on PATH; linking for ${pack.target} needs it`);
+				throw error;
+			});
+		if (result.status !== 0)
+			throw new Error(`ld.lld exited with ${result.status}:\n${result.stderr}`);
+		if (result.stderr.trim().length > 0)
+			trace.details.linkerDiagnostics = result.stderr.trim();
+		if (!isExecutable(staged))
+			throw new Error(`ld.lld produced ${request.output} without execute permission`);
+		return sha256(readFileSync(staged));
+	});
 }
 
 let linker: string | undefined;

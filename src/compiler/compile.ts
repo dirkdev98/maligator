@@ -23,6 +23,8 @@ import type { StageProfile } from "./profile.ts";
 import type { AllocationMode } from "./regalloc.ts";
 import type { AnalyzedModule } from "./source.ts";
 import { verifyObject, verifySsa } from "./verify.ts";
+import type { X64Features } from "./x64/codegen.ts";
+import { emitFamilyX64 } from "./x64/compile.ts";
 
 /**
  * The portable compile entry points a worker runs. They take bytes, ids and facts
@@ -44,19 +46,29 @@ export { verifyLinkSet, verifySymbolClosure } from "./verify.ts";
 export type { StageProfile } from "./profile.ts";
 export type { AllocationMode } from "./regalloc.ts";
 
-export interface TargetOptions {
+/** The machine code, calling convention and object format a native family is emitted for. */
+export type TargetOptions = Arm64Target | X64Target;
+
+/** AAPCS64 Mach-O objects for macOS `minimumOs` and later, linked against SDK `sdk`. */
+export interface Arm64Target {
+	readonly arch: "arm64";
 	readonly minimumOs: string;
 	readonly sdk: string;
 	/** How code places values between operations; `linear-scan` unless set. */
 	readonly allocation?: AllocationMode;
 }
 
+/** System V ELF objects for x86-64, with the CPU features beyond the baseline they may use. */
+export interface X64Target extends X64Features {
+	readonly arch: "x86-64";
+}
+
 export interface EmittedFamily {
 	readonly name: string;
 	readonly symbol: string;
-	/** A complete MH_OBJECT holding only this family. */
+	/** A complete relocatable object in the target's format, holding only this family. */
 	readonly object: Uint8Array;
-	/** The unplaced `__text` bytes; relocated fields are still zero. */
+	/** The unplaced text bytes; relocated fields are still zero. */
 	readonly text: Uint8Array;
 	readonly relocations: number;
 	readonly frameSize: number;
@@ -137,8 +149,8 @@ export function sourceDiagnostic(
 
 /**
  * Emits one family as machine code: its plan, with the capture layout or slots from
- * `inputs`, lowered into a complete Mach-O object, which is verified before it is
- * returned.
+ * `inputs`, lowered for `target` into a complete object, which is verified before it
+ * is returned. arm64 is lowered here into Mach-O; x86-64 by `emitFamilyX64` into ELF.
  */
 export function emitFamily(
 	module: AnalyzedModule,
@@ -147,6 +159,8 @@ export function emitFamily(
 	target: TargetOptions,
 	profile?: StageProfile,
 ): EmittedFamily {
+	if (target.arch === "x86-64")
+		return emitFamilyX64(module, name, inputs, target, profile);
 	const { ir, symbol, callees } = planFamily(module, name, inputs, profile);
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);

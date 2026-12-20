@@ -139,6 +139,7 @@ const packManifest = JSON.parse(readFileSync(pack, "utf8")) as {
 const target: TargetOptions = {
 	minimumOs: packManifest.minimumOs,
 	sdk: packManifest.sdk.version,
+	arch: "arm64",
 };
 
 function label(fraction: number): string {

@@ -34,6 +34,11 @@ export interface PreparedRunner {
  */
 export function prepareRunner(packJson: string): PreparedRunner {
 	const pack = readPack(packJson);
+	// The runner is compiled with the host's `cc` for arm64 macOS.
+	if (pack.target !== "aarch64-apple-darwin")
+		throw new Error(
+			`${packJson}: the portable runner needs an aarch64-apple-darwin pack`,
+		);
 	const include = path.join(path.dirname(path.resolve(packJson)), "include");
 	if (!existsSync(path.join(include, "mal_poc.h")))
 		throw new Error(`${packJson}: the pack has no include/mal_poc.h`);
