@@ -538,14 +538,19 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
     const MalPocDefinition *row = &definition->row;
     uint64_t name = row->flags & MAL_POC_DEFINITION_WIDE_NAME ? (uint64_t) row->name_length * 2
                                                               : (uint64_t) row->name_length;
-    uint64_t row_size = sizeof(MalPocDefinition) + padded(name) + padded((uint64_t) (uint32_t) row->file_length);
+    uint64_t aliases = sizeof(MalPocDefinition) + padded(name) + padded((uint64_t) (uint32_t) row->file_length);
+    uint64_t row_size = aliases + padded((uint64_t) (uint32_t) row->worker_alias_bytes);
     if (row->name_length < 0 || row->flags < 0 ||
-        row->file_length < 0 || row->position_count < 0 ||
+        row->file_length < 0 || row->worker_alias_bytes < 0 || row->position_count < 0 ||
+        (!(row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) &&
+            (row->worker_alias_bytes > 0 || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY))) ||
         (uint64_t) row->positions != row_size ||
         row_size + (uint64_t) row->position_count * sizeof(MalPocPosition) != size || row->entry != nullptr ||
         row->function != 0 || row->site_count != 0 || row->key_count != 0 ||
         row->parameter_count != (int32_t) parameters || row->line < 1 || row->column < 0)
         return "a definition row is malformed";
+    if (row->worker_alias_bytes > 0 && bytes[aliases + (uint32_t) row->worker_alias_bytes - 1] != '\0')
+        return "a worker entry alias is unterminated";
     definition->family = family;
     family->definition = definition;
     return nullptr;

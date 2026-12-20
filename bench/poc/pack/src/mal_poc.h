@@ -206,8 +206,9 @@ typedef MalValue (*MalPocEntry)(
  * units under MAL_POC_DEFINITION_WIDE_NAME, zero-padded to a multiple of the row's
  * alignment.
  * The module's file follows the name: `file_length` UTF-8 bytes of its URL path
- * relative to the source root (see MalPocLaunch), padded the same way. Rows
- * therefore differ in size, and the pack walks the section to find them.
+ * relative to the source root (see MalPocLaunch), padded the same way.
+ * Worker entry rows can then carry additional NUL-terminated URLs relative to
+ * the source root, together padded to the row alignment.
  */
 typedef struct MalPocDefinition {
     /* A MalPocEntry. */
@@ -242,6 +243,7 @@ typedef struct MalPocDefinition {
      */
     int32_t site_count;
     int32_t key_count;
+    int32_t worker_alias_bytes;
 } MalPocDefinition;
 
 /*
@@ -266,11 +268,13 @@ typedef enum MalPocDefinitionFlag {
      */
     MAL_POC_DEFINITION_MODULE_GRAPH = 128,
     MAL_POC_DEFINITION_PRECISE_ROOTS = 256,
+    MAL_POC_DEFINITION_WORKER_ENTRY = 512,
+    MAL_POC_DEFINITION_POOL_ENTRY = 1024,
     /*
      * Higher bits carry the number of binding cells owned by a module body, or the
      * number of module records of a MODULE_GRAPH launcher, which owns no cells.
      */
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 9,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 11,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {

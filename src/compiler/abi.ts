@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 48;
+export const PACK_ABI_VERSION = 49;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -297,11 +297,10 @@ export const ELF_DEFINITION_SECTION = "mal_poc_defs";
  * `sizeof(MalPocDefinition)`, the fixed part of a row: the entry pointer, then the
  * `int32_t` fields at `DefinitionField`. The function's `name` follows as Latin-1
  * bytes, or as UTF-16 units when any unit exceeds 0xFF, then the module's file as
- * UTF-8, each padded to `DEFINITION_ALIGNMENT`. Rows differ in size, so the pack
- * walks the section and writes each row's function index into it before the VM
- * starts.
+ * UTF-8 and any worker entry URL aliases, each padded to `DEFINITION_ALIGNMENT`.
+ * The pack walks the variable-size rows to assign their function indices.
  */
-export const DEFINITION_HEADER_SIZE = 56;
+export const DEFINITION_HEADER_SIZE = 64;
 export const DEFINITION_ALIGNMENT = 8;
 export const DefinitionField = {
 	length: 8,
@@ -330,6 +329,7 @@ export const DefinitionField = {
 	siteCount: 48,
 	/** The interned-key words that follow them. */
 	keyCount: 52,
+	workerAliasBytes: 56,
 } as const;
 
 /** `MalPocDefinitionFlag`: what a definition row says about its function besides its fields. */
@@ -350,11 +350,13 @@ export const DefinitionFlag = {
 	 */
 	moduleGraph: 128,
 	preciseRoots: 256,
+	workerEntry: 512,
+	poolEntry: 1024,
 	/**
 	 * Higher bits carry the number of binding cells owned by a module body, or the
 	 * number of module records of a `moduleGraph` launcher, which owns no cells.
 	 */
-	moduleCellShift: 9,
+	moduleCellShift: 11,
 } as const;
 
 /**

@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
 import type {
@@ -23,6 +23,7 @@ import type {
 	ModuleShape,
 	TargetOptions,
 } from "../compiler/compile.ts";
+import { moduleFile } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import {
@@ -45,12 +46,23 @@ import {
 	usesTopLevelAwait,
 } from "../compiler/facts.ts";
 import type { ProgramFacts, ProgramScope, SolvedConstant } from "../compiler/facts.ts";
-import { familySymbol, MODULE_BODY, MODULE_INSTANTIATE } from "../compiler/graph.ts";
+import {
+	familySymbol,
+	isEntryRole,
+	MODULE_BODY,
+	MODULE_INSTANTIATE,
+} from "../compiler/graph.ts";
 import type { ImportResolver, ModuleRole } from "../compiler/graph.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
-import { canonicalHostSpecifier, hostImportSlot } from "../compiler/node-host.ts";
+import {
+	canonicalHostSpecifier,
+	hostImportSlot,
+	INTERNAL_WORKERS_MODULE,
+	WORKERS_MODULE,
+} from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
+import { lookupPlatformModule } from "../platform/catalog.ts";
 import {
 	fileIdentity,
 	identityOf,
@@ -300,6 +312,7 @@ interface ProductHead {
 	readonly complexExports?: boolean;
 	readonly namespaces?: true;
 	readonly commonJS?: true;
+	readonly workers?: true;
 	/** A module awaits at top level, so the entry's launcher reads the whole module graph. */
 	readonly topLevelAwait?: true;
 	readonly cyclicModules?: ReadonlyArray<string>;
@@ -1043,6 +1056,11 @@ class BuildRun {
 	/** The product's modules in link order, once the build published. */
 	#order: ReadonlyArray<Linked> | undefined;
 	#rootDirectory = "";
+	readonly #workerRoles = new Map<string, "worker" | "pool">();
+	readonly #workerAliases = new Map<string, Set<string>>();
+	readonly #workerRequestNodes = new Set<Node>();
+	#nodeWorkers = false;
+	#workerRoleChanged = false;
 	/** Null once the previous product failed verification. */
 	#productCheck: VerifiedProduct | null | undefined;
 	/** The head this build committed, until its identities are recorded. */
@@ -1140,7 +1158,12 @@ class BuildRun {
 		dirty: ReadonlyArray<HeadModule>,
 	): Promise<BuildOutcome> {
 		const { trace } = this.#c;
-		if (previous.namespaces || previous.commonJS || previous.topLevelAwait) {
+		if (
+			previous.workers ||
+			previous.namespaces ||
+			previous.commonJS ||
+			previous.topLevelAwait
+		) {
 			trace.details.rediscoverBecause = previous.commonJS
 				? "CommonJS inputs changed"
 				: previous.namespaces
@@ -1167,6 +1190,8 @@ class BuildRun {
 			await this.#drain();
 		});
 		for (const node of edited) {
+			if (node.outline!.workerRequests || node.outline!.nodeWorkers)
+				return await this.#rediscover();
 			const before = node.prior!.imports;
 			if (node.outline!.topLevelAwait) {
 				trace.details.rediscoverBecause = `${node.id} awaits at top level`;
@@ -1421,7 +1446,11 @@ class BuildRun {
 	/** Visits the graph from the entry, reusing outlines and families by record key. */
 	async #rediscover(): Promise<BuildOutcome> {
 		const { trace } = this.#c;
+		this.#workerRoleChanged = false;
 		this.#nodes.clear();
+		this.#workerAliases.clear();
+		this.#workerRequestNodes.clear();
+		this.#nodeWorkers = false;
 		this.#waiters.clear();
 		this.#constants = undefined;
 		this.#program = undefined;
@@ -1437,9 +1466,12 @@ class BuildRun {
 		this.#rootDirectory = scope.root;
 		const entryId = moduleId(scope.root, entry);
 		await trace.stageAsync("discover", async () => {
-			this.#visit(entryId, "entry");
+			this.#visit(entryId, this.#workerRoles.has(entryId) ? "entry-worker" : "entry");
 			await this.#drain();
 		});
+		// A static import can reach an entry before its declaration is resolved.
+		// Rediscover with the entry roles known so those bodies carry their worker rows.
+		if (this.#workerRoleChanged) return await this.#rediscover();
 		return await this.#publish();
 	}
 
@@ -1493,6 +1525,7 @@ class BuildRun {
 		},
 	): void {
 		if (this.#nodes.has(id)) return;
+		if (role === "dependency") role = this.#workerRoles.get(id) ?? role;
 		this.#c.trace.count("moduleVisits");
 		const file = path.join(this.#rootDirectory, id);
 		const at = importer ?? { id, line: 1, column: 1, specifier: id };
@@ -1534,7 +1567,9 @@ class BuildRun {
 		}
 		// With no earlier revision to compare against, emit eagerly in the compile job;
 		// otherwise compare the outline with that revision's records first.
-		this.#compile(node, { want: prior ? [] : null });
+		this.#compile(node, {
+			want: prior || (role !== "dependency" && role !== "entry") ? [] : null,
+		});
 	}
 
 	/**
@@ -1572,10 +1607,96 @@ class BuildRun {
 				continue;
 			imports.push({ specifier: record.specifier, module: module ?? "" });
 			if (discovering && module !== undefined) this.#visit(module, "dependency", at);
+			if (
+				discovering &&
+				record.specifier === WORKERS_MODULE &&
+				(record.namespace ||
+					record.names.includes("createPool") ||
+					shape.exports.some(
+						({ interface: binding }) =>
+							binding.kind === "star" && binding.specifier === WORKERS_MODULE,
+					))
+			) {
+				const pool = moduleId(
+					this.#rootDirectory,
+					fileURLToPath(new URL("../workers/pool-worker.ts", import.meta.url)),
+				);
+				this.#markWorker(pool, "pool");
+				imports.push({ specifier: "\0worker:pool", module: pool });
+				this.#visit(pool, "dependency");
+			}
 		}
 		node.imports = imports;
 		for (const waiter of this.#waiters.get(node.id) ?? []) this.#resolve(waiter);
 		this.#waiters.delete(node.id);
+	}
+
+	/** Adds entry edges after the modules supplying imported declarations are known. */
+	#discoverWorkers(): boolean {
+		if (this.#workerRequestNodes.size === 0) return false;
+		const count = this.#nodes.size;
+		const workerFactory = hostImportSlot(INTERNAL_WORKERS_MODULE, "createWorkerUrl");
+		const scope = this.#exportScope();
+		for (const node of this.#workerRequestNodes) {
+			for (const request of node.outline!.workerRequests!) {
+				let explicit = request.explicit === true;
+				if (request.factory !== undefined) {
+					const imported = this.#importTarget(node.id, request.factory.specifier);
+					const found =
+						imported === undefined
+							? undefined
+							: resolveExport(scope, imported, request.factory.name);
+					explicit =
+						found !== undefined &&
+						found !== "ambiguous" &&
+						found.interface.kind === "host" &&
+						found.interface.slot === workerFactory;
+					if (!explicit) continue;
+				} else if (!explicit && !this.#nodeWorkers) continue;
+				const specifier = `\0worker:${request.specifier}`;
+				if (node.imports!.some((edge) => edge.specifier === specifier)) continue;
+				let href: URL | undefined;
+				let target: string | undefined;
+				try {
+					href = new URL(request.specifier, pathToFileURL(node.path));
+					target = fileURLToPath(href);
+				} catch (error) {
+					if (!(error instanceof TypeError)) throw error;
+				}
+				const resolved =
+					target === undefined ? undefined : this.#observer.resolve(target);
+				if (resolved?.kind !== "file" || resolved.real === null) {
+					if (explicit)
+						this.#diagnostics.push({
+							file: node.id,
+							line: request.line,
+							column: request.column,
+							message: `cannot find worker entry ${JSON.stringify(request.specifier)}`,
+						});
+					continue;
+				}
+				const module = moduleId(this.#rootDirectory, resolved.real);
+				const alias =
+					moduleFile(moduleId(this.#rootDirectory, target!)) + href!.search + href!.hash;
+				if (alias !== moduleFile(module)) {
+					const aliases = this.#workerAliases.get(module) ?? new Set<string>();
+					aliases.add(alias);
+					this.#workerAliases.set(module, aliases);
+				}
+				node.imports = [...node.imports!, { specifier, module }];
+				this.#markWorker(module, "worker");
+				this.#visit(module, "dependency");
+			}
+		}
+		return this.#nodes.size !== count;
+	}
+
+	#markWorker(id: string, role: "worker" | "pool"): void {
+		if (this.#workerRoles.has(id)) return;
+		this.#workerRoles.set(id, role);
+		const node = this.#nodes.get(id);
+		if (node?.role === "dependency" || node?.role === "entry")
+			this.#workerRoleChanged = true;
 	}
 
 	/**
@@ -1591,6 +1712,12 @@ class BuildRun {
 		optional?: true,
 		createdRequireBase?: string,
 	): string | undefined {
+		if (at.specifier === WORKERS_MODULE) {
+			const builtin = lookupPlatformModule(WORKERS_MODULE);
+			if (builtin?.kind !== "source") throw new Error("missing public workers source");
+			const file = fileURLToPath(new URL(`../${builtin.sourceFile}`, import.meta.url));
+			return moduleId(this.#rootDirectory, file);
+		}
 		if (require !== undefined) {
 			if (hostImportSlot(canonicalHostSpecifier(require), "default") >= 0)
 				return undefined;
@@ -1640,6 +1767,8 @@ class BuildRun {
 
 	#adoptOutline(node: Node, outline: ModuleOutline, shaped = false): void {
 		node.outline = outline;
+		if (outline.workerRequests !== undefined) this.#workerRequestNodes.add(node);
+		this.#nodeWorkers ||= outline.nodeWorkers === true;
 		if (!shaped) this.#adoptShape(node, outline);
 		if (this.#observations === undefined) this.#resolve(node);
 	}
@@ -1999,6 +2128,9 @@ class BuildRun {
 	#needsProgram(node: Node): boolean {
 		const outline = node.outline!;
 		if (
+			outline.role === "worker" ||
+			outline.role === "pool" ||
+			outline.role === "entry-worker" ||
 			outline.commonJS ||
 			outline.constants.length > 0 ||
 			outline.families.some((family) => family.initializesImports)
@@ -2072,8 +2204,16 @@ class BuildRun {
 						(id) => this.#nodes.get(id) ?? this.#baseModule(id),
 					)
 				: {};
+		const aliases =
+			summary.name === MODULE_BODY ? this.#workerAliases.get(node.id) : undefined;
 		if (!summary.initializesImports)
-			return { ...inputs, ...dynamic, ...meta, ...required };
+			return {
+				...inputs,
+				...dynamic,
+				...meta,
+				...required,
+				...(aliases === undefined ? {} : { workerAliases: [...aliases].sort() }),
+			};
 		return {
 			...inputs,
 			...dynamic,
@@ -2109,7 +2249,7 @@ class BuildRun {
 		if (this.#work.size > 0) return;
 		const nodes = [...this.#nodes.values()];
 		const program = solveProgram(
-			nodes.find((node) => node.role === "entry")!.id,
+			nodes.find((node) => isEntryRole(node.role))!.id,
 			new Map(nodes.map((node) => [node.id, node.outline!])),
 			this.#resolver,
 		);
@@ -2266,6 +2406,12 @@ class BuildRun {
 		for (;;) {
 			while (this.#work.size > 0) await Promise.all([...this.#work]);
 			this.#rethrow();
+			if (this.#observations === undefined && this.#constants === undefined) {
+				const discovered = this.#discoverWorkers();
+				this.#rethrow();
+				if (discovered || this.#work.size > 0) continue;
+				if (this.#workerRoleChanged) return;
+			}
 			if (this.#deferred.size === 0) return;
 			this.#resolveDeferred();
 		}
@@ -2688,7 +2834,7 @@ class BuildRun {
 	 */
 	#linkOrder(): ReadonlyArray<Linked> {
 		if (this.#headGraph) return this.#base!.modules;
-		const entry = [...this.#nodes.values()].find((node) => node.role === "entry")!;
+		const entry = [...this.#nodes.values()].find((node) => isEntryRole(node.role))!;
 		const ordered: Array<Node> = [];
 		const visited = new Set([entry.id]);
 		// Iterative, because an import chain can be as long as the program.
@@ -3076,6 +3222,7 @@ class BuildRun {
 		const head: ProductHead = {
 			schema: 7,
 			...(modules.some((module) => module.commonJS) ? { commonJS: true } : {}),
+			...(this.#program?.workers ? { workers: true } : {}),
 			...(this.#program && usesTopLevelAwait(this.#program)
 				? { topLevelAwait: true }
 				: {}),

@@ -1089,6 +1089,11 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				"Fail the current worker after its outcome cannot be published.",
 			),
 			workerExport(
+				"loadPoolTask",
+				"(entry: Workers.WorkerUrl) => Promise<Record<string, unknown>>",
+				"Evaluate the pool's declared task module and return its namespace.",
+			),
+			workerExport(
 				"createWorkerUrl",
 				"(specifier: string, base: string) => { readonly href: string }",
 				"Internal static entry declaration.",

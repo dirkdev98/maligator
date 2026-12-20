@@ -2531,6 +2531,7 @@ typedef struct MalVm {
      * evaluate, which the entry turns into a non-zero exit. Undefined otherwise.
      */
     MalValue entry_async_promise;
+    i32 worker_module_function;
     // Child isolates forward uncaught failures to their parent.
     bool errors_forwarded;
     // Worker threads fail on unhandled rejections regardless of host personality.

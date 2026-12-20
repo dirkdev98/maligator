@@ -670,6 +670,7 @@ export function verifyDefinitionRow(
 	const flags = field(DefinitionField.flags);
 	const wide = flags & DefinitionFlag.wideName ? 1 : 0;
 	const fileLength = field(DefinitionField.fileLength);
+	const aliasBytes = field(DefinitionField.workerAliasBytes);
 	if (nameLength < 0) fail("definition row name");
 	if (
 		flags < 0 ||
@@ -683,12 +684,21 @@ export function verifyDefinitionRow(
 	)
 		fail("definition row flags");
 	if (fileLength < 0) fail("definition row file");
+	if (
+		aliasBytes < 0 ||
+		(aliasBytes > 0 && !(flags & DefinitionFlag.workerEntry)) ||
+		(flags & DefinitionFlag.poolEntry && !(flags & DefinitionFlag.workerEntry))
+	)
+		fail("definition row worker entry");
 	const padded = (bytes: number) =>
 		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
 	const nameBytes = nameLength * (wide + 1);
-	if (size !== DEFINITION_HEADER_SIZE + padded(nameBytes) + padded(fileLength))
+	if (
+		size !==
+		DEFINITION_HEADER_SIZE + padded(nameBytes) + padded(fileLength) + padded(aliasBytes)
+	)
 		fail(
-			`definition row of ${size} bytes for a name of ${nameBytes} and a file of ${fileLength}`,
+			`definition row of ${size} bytes for a name of ${nameBytes} a file of ${fileLength} and aliases of ${aliasBytes}`,
 		);
 	const length = field(DefinitionField.length);
 	const params = field(DefinitionField.parameterCount);

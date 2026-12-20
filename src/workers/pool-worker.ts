@@ -1,4 +1,9 @@
-import { parentPort, workerData, failCurrent } from "maligator:internal/workers";
+import {
+	parentPort,
+	workerData,
+	failCurrent,
+	loadPoolTask,
+} from "maligator:internal/workers";
 import type { MessagePort } from "maligator:internal/workers";
 import type { TaskContext } from "maligator:workers";
 import type { PoolWorkerData, TaskRequest, TaskResponse } from "./runtime.ts";
@@ -8,8 +13,7 @@ import { unwrapTransfer } from "./transfer.ts";
 const data = workerData as PoolWorkerData;
 const control = data.control;
 const port = parentPort as MessagePort<TaskResponse, TaskRequest>;
-// oxlint-disable-next-line import/no-dynamic-require -- Node runs this worker; the pool names the task module.
-const taskModule = (await import(data.entry.href)) as Record<string, unknown>;
+const taskModule = await loadPoolTask(data.entry);
 let active = false;
 let sequence = 0;
 let controller: AbortController | undefined;

@@ -29,6 +29,7 @@ import {
 	HOST_IMPORTS,
 	hostImportSlot,
 	NODE_HOST_MODULES,
+	WORKERS_HOST_MODULE,
 	NODE_HOST_NAMESPACE,
 } from "../../../src/compiler/node-host.ts";
 import { INSTALLERS } from "../../../src/driver/image/installers.ts";
@@ -443,7 +444,8 @@ const installerSources = [
 function installerDefines(name: string | undefined): Array<string> {
 	if (name === undefined) return [];
 	const defines = [`-DMAL_POC_INSTALLER=${name}`];
-	const module = nativeNodeInstallers.get(name);
+	const module =
+		name === "workers" ? WORKERS_HOST_MODULE : nativeNodeInstallers.get(name);
 	if (module === undefined) return defines;
 
 	const names = ["default", ...module.named].sort();

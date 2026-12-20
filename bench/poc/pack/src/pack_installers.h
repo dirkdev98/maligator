@@ -73,6 +73,12 @@ void mal_poc_release(MalVm *vm);
 void mal_poc_install_host(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
 
+/* Worker entry definitions are shared by linked and portable programs. */
+const MalPocDefinition *mal_poc_worker_entry(i32 function);
+const char *mal_poc_worker_aliases(const MalPocDefinition *row);
+char *mal_poc_worker_alias_url(const char *alias);
+MalValue mal_poc_import_worker_module(MalVm *vm, i32 function);
+
 typedef MalValue (*MalPocJsonParser)(MalVm *, MalValue);
 void mal_poc_set_json_parser(MalPocJsonParser parse);
 

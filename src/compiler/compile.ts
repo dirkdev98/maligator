@@ -16,6 +16,7 @@ import { CodegenLimit, generate } from "./codegen.ts";
 import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs } from "./facts.ts";
+import type { ModuleRole } from "./graph.ts";
 import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
 import { compact, mayThrow, Op, runtime, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -327,7 +328,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 						const key = operation(
 							Op.String,
 							position,
-							graph.names.push(imported.module) - 1,
+							graph.names.push(moduleFile(imported.module)) - 1,
 						);
 						module = operation(
 							Op.Runtime,
@@ -358,7 +359,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					const key = operation(
 						Op.String,
 						position,
-						graph.names.push(namespace.module) - 1,
+						graph.names.push(moduleFile(namespace.module)) - 1,
 					);
 					body.push(key);
 					graph.op[index] = Op.Runtime;
@@ -463,7 +464,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					const loaded = array(
 						inputs.moduleGraph.flatMap(({ namespace }, module) => {
 							if (namespace === undefined) return [];
-							const key = value(Op.String, graph.names.push(namespace) - 1);
+							const key = value(Op.String, graph.names.push(moduleFile(namespace)) - 1);
 							return [
 								value(
 									Op.Runtime,
@@ -510,7 +511,8 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 				graph.operands.push(...operands) - operands.length,
 				operands.length,
 			);
-		const namespace = (id: string) => runtimeCall("moduleNamespace", [string(id)]);
+		const namespace = (id: string) =>
+			runtimeCall("moduleNamespace", [string(moduleFile(id))]);
 		const fn = (symbol: string) =>
 			append(Op.FunctionValue, graph.callees.push({ kind: "symbol", symbol }) - 1);
 		for (const definition of inputs.namespaces ?? []) {
@@ -644,6 +646,8 @@ export function emitFamily(
 		positions: machine.codeSize,
 		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
 		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
+		role,
+		workerAliases: inputs.workerAliases,
 		...(target.preciseRoots ? { preciseRoots: true } : {}),
 		siteCount: machine.siteCount,
 		keyCount: machine.keyCount,
@@ -734,6 +738,8 @@ export interface RowSource {
 	 * per module of its graph.
 	 */
 	readonly moduleRecords?: number;
+	readonly role?: ModuleRole;
+	readonly workerAliases?: ReadonlyArray<string> | undefined;
 	readonly preciseRoots?: true;
 	readonly siteCount: number;
 	readonly keyCount: number;
@@ -745,15 +751,25 @@ export interface RowSource {
  */
 export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	const name = ir.functionName;
+	const worker =
+		ir.name === MODULE_BODY &&
+		(source.role === "worker" ||
+			source.role === "entry-worker" ||
+			source.role === "pool");
 	let wide = false;
 	for (let index = 0; index < name.length; index++)
 		if (name.charCodeAt(index) > 0xff) wide = true;
 	const nameBytes = name.length * (wide ? 2 : 1);
-	const file = new TextEncoder().encode(source.file);
+	const encoder = new TextEncoder();
+	const file = encoder.encode(source.file);
+	const aliases = encoder.encode(
+		source.workerAliases?.map((alias) => `${alias}\0`).join("") ?? "",
+	);
 	const padded = (bytes: number) =>
 		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
 	const fileAt = DEFINITION_HEADER_SIZE + padded(nameBytes);
-	const row = new Uint8Array(fileAt + padded(file.length));
+	const aliasesAt = fileAt + padded(file.length);
+	const row = new Uint8Array(aliasesAt + padded(aliases.length));
 	const view = new DataView(row.buffer);
 	view.setInt32(DefinitionField.length, ir.functionLength, true);
 	view.setInt32(DefinitionField.parameterCount, ir.params, true);
@@ -769,6 +785,8 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.generator ? DefinitionFlag.generator : 0) |
 			(source.moduleRecords !== undefined ? DefinitionFlag.moduleGraph : 0) |
 			(source.preciseRoots ? DefinitionFlag.preciseRoots : 0) |
+			(worker ? DefinitionFlag.workerEntry : 0) |
+			(worker && source.role === "pool" ? DefinitionFlag.poolEntry : 0) |
 			((source.moduleRecords ?? source.moduleCells ?? 0) <<
 				DefinitionFlag.moduleCellShift),
 		true,
@@ -776,6 +794,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	view.setInt32(DefinitionField.positionCount, source.positionCount, true);
 	view.setInt32(DefinitionField.positions, source.positions, true);
 	view.setInt32(DefinitionField.fileLength, file.length, true);
+	view.setInt32(DefinitionField.workerAliasBytes, aliases.length, true);
 	view.setInt32(DefinitionField.line, source.origin.line, true);
 	view.setInt32(DefinitionField.column, source.origin.column, true);
 	view.setInt32(DefinitionField.siteCount, source.siteCount, true);
@@ -786,6 +805,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 		else row[DEFINITION_HEADER_SIZE + index] = name.charCodeAt(index);
 	}
 	row.set(file, fileAt);
+	row.set(aliases, aliasesAt);
 	return row;
 }
 

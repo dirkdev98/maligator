@@ -142,7 +142,7 @@ static_assert(
 static_assert(sizeof(((MalVm *) nullptr)->semantic_epochs.primordial_bindings) == 8, "mal_poc.h primordial epoch size");
 static_assert(MAL_POC_SEMANTIC_EPOCH_INITIAL == MAL_SEMANTIC_EPOCH_INITIAL, "mal_poc.h initial epoch");
 static_assert(_Generic((MalPocEntry) nullptr, MalCompiledFunction: true, default: false), "mal_poc.h entry signature");
-static_assert(sizeof(MalPocDefinition) == 56, "mal_poc.h definition row size");
+static_assert(sizeof(MalPocDefinition) == 64, "mal_poc.h definition row size");
 static_assert(_Alignof(MalPocDefinition) == 8, "mal_poc.h definition row alignment");
 static_assert(offsetof(MalPocDefinition, length) == 8, "mal_poc.h definition length");
 static_assert(offsetof(MalPocDefinition, parameter_count) == 12, "mal_poc.h definition parameters");
@@ -253,7 +253,9 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
             !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
         (!(row->flags & (MAL_POC_DEFINITION_ASYNC | MAL_POC_DEFINITION_GENERATOR)) ||
             !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
-        row->file_length >= 0 &&
+        row->file_length >= 0 && row->worker_alias_bytes >= 0 &&
+        (!(row->worker_alias_bytes || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY)) ||
+            (row->flags & MAL_POC_DEFINITION_WORKER_ENTRY)) &&
         row->position_count >= 0 && (row->position_count == 0 || row->positions > 0) && row->line >= 1 &&
         row->column >= 0 && row->site_count >= 0 && row->key_count >= 0;
 }
@@ -275,12 +277,19 @@ static const char *mal_poc_row_file(const MalPocDefinition *row) {
     return (const char *) (row + 1) + mal_poc_padded(mal_poc_name_bytes(row));
 }
 
-/* The row after `row`, past its name and file, or nullptr when the row overruns the section. */
+const char *mal_poc_worker_aliases(const MalPocDefinition *row) {
+    return mal_poc_row_file(row) + mal_poc_padded((usize) row->file_length);
+}
+
+/* The row after `row`, or nullptr when the row overruns the section. */
 static MalPocDefinition *mal_poc_next_definition(MalPocDefinition *row) {
     usize left = (usize) (mal_poc_definitions_end - (byte *) row);
     if (left < sizeof *row || !mal_poc_row_well_formed(row)) return nullptr;
-    usize size = sizeof *row + mal_poc_padded(mal_poc_name_bytes(row)) + mal_poc_padded((usize) row->file_length);
-    return size <= left ? (MalPocDefinition *) ((byte *) row + size) : nullptr;
+    usize size = sizeof *row + mal_poc_padded(mal_poc_name_bytes(row)) + mal_poc_padded((usize) row->file_length)
+        + mal_poc_padded((usize) row->worker_alias_bytes);
+    if (size > left || (row->worker_alias_bytes > 0 &&
+        mal_poc_worker_aliases(row)[row->worker_alias_bytes - 1] != '\0')) return nullptr;
+    return (MalPocDefinition *) ((byte *) row + size);
 }
 
 /* An image string over a row's name, which stays in place for the process. */
@@ -351,11 +360,11 @@ enum {
  * directory, as resolving the file against the root URL would; the root's
  * `file:///` stays.
  */
-static char *mal_poc_file_name(const char *root, const MalPocDefinition *row) {
+static char *worker_source_root;
+
+static char *mal_poc_file_url(const char *root, const char *file, usize file_length) {
     static const char scheme[] = "file:///";
     usize root_length = strlen(root);
-    const char *file = mal_poc_row_file(row);
-    usize file_length = (usize) row->file_length;
     while (file_length >= 3 && memcmp(file, "../", 3) == 0 && root_length > sizeof scheme - 1) {
         usize end = root_length - 1;
         while (end > sizeof scheme - 1 && root[end - 1] != '/') end--;
@@ -369,6 +378,10 @@ static char *mal_poc_file_name(const char *root, const MalPocDefinition *row) {
     memcpy(name + root_length, file, file_length);
     name[root_length + file_length] = '\0';
     return name;
+}
+
+char *mal_poc_worker_alias_url(const char *alias) {
+    return mal_poc_file_url(worker_source_root, alias, strlen(alias));
 }
 
 static char *mal_poc_entry_path(const char *url) {
@@ -502,7 +515,11 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             name = string++;
             mal_poc_name_string(&strings[name], row);
         }
-        char *file = mal_poc_file_name(launch->source_root, row);
+        char *file = mal_poc_file_url(launch->source_root, mal_poc_row_file(row), (usize) row->file_length);
+        if (row->worker_alias_bytes > 0 && worker_source_root == nullptr) {
+            worker_source_root = strdup(launch->source_root);
+            if (worker_source_root == nullptr) abort();
+        }
         if (row == launch->entry_definition || row->entry == (void *) mal_app_main) {
             entry_path = mal_poc_entry_path(file);
         }
@@ -1900,6 +1917,7 @@ static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 cou
     bool main = operands[1] == MAL_VALUE_TRUE;
     if (!mal_value_is_function_object(owner)) abort();
     i32 function = mal_function_object_function_index(mal_value_to_function_object(owner));
+    if (vm->worker_module_function > 0) main = function == vm->worker_module_function;
     i32 file = vm->runtime_image->functions[function].file_index;
     const char *url = vm->runtime_image->files[file];
     char *filename = mal_poc_entry_path(url);
@@ -2296,10 +2314,31 @@ static void mal_poc_evaluate_module_graph(MalVm *vm, MalValue modules, MalValue 
     }
     vm->globals[MAL_POC_GRAPH_MODULES] = modules;
     vm->globals[MAL_POC_GRAPH_LOADED] = loaded;
-    MalValue entry = mal_poc_module_evaluate(vm, 0, -1);
+    i32 module = 0;
+    if (vm->worker_module_function > 0) {
+        MalArrayObject *table = mal_value_to_array_object(modules);
+        module = -1;
+        for (u32 index = 0; index < table->length; index += 2) {
+            MalValue body;
+            (void) mal_array_object_dense_get(table, index, &body);
+            if (mal_poc_module_function(body) == vm->worker_module_function) {
+                module = (i32) (index / 2);
+                break;
+            }
+        }
+        if (module < 0) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Worker entry is missing from the module graph");
+            return;
+        }
+    }
+    MalValue entry = mal_poc_module_evaluate(vm, module, -1);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     // The global roots the promise while the rejection handler allocates.
     vm->globals[MAL_POC_GRAPH_ENTRY] = entry;
+    if (vm->worker_module_function > 0) {
+        vm->entry_async_promise = entry;
+        return;
+    }
     MalValue failed = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, ""), mal_poc_module_graph_failed, nullptr, 0));
@@ -2400,19 +2439,21 @@ static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool re
             free(text);
             mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_MODULE_NOT_FOUND");
         }
-    } else if (mal_poc_module_graph(vm)) {
-        mal_poc_import_through_graph(vm, argument);
-        if (vm->completion.kind != MAL_COMPLETION_THROW || mal_gc_terminating()) return;
-    } else {
-        MalArrayObject *initializers = mal_value_to_array_object(fields[MAL_POC_IMPORT_INITIALIZERS]);
-        for (u32 index = 0; index < initializers->length; index++) {
-            MalValue body;
-            if (!mal_array_object_dense_get(initializers, index, &body)) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid initializer for dynamic import");
-                break;
+    } else if (!mal_value_is_undefined(fields[MAL_POC_IMPORT_INITIALIZERS])) {
+        if (mal_poc_module_graph(vm)) {
+            mal_poc_import_through_graph(vm, argument);
+            if (vm->completion.kind != MAL_COMPLETION_THROW || mal_gc_terminating()) return;
+        } else {
+            MalArrayObject *initializers = mal_value_to_array_object(fields[MAL_POC_IMPORT_INITIALIZERS]);
+            for (u32 index = 0; index < initializers->length; index++) {
+                MalValue body;
+                if (!mal_array_object_dense_get(initializers, index, &body)) {
+                    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid initializer for dynamic import");
+                    break;
+                }
+                mal_poc_evaluate_module(vm, body);
+                if (vm->completion.kind == MAL_COMPLETION_THROW) break;
             }
-            mal_poc_evaluate_module(vm, body);
-            if (vm->completion.kind == MAL_COMPLETION_THROW) break;
         }
     }
     if (mal_gc_terminating()) return;
@@ -2433,7 +2474,8 @@ static void mal_poc_schedule_import(MalVm *vm, void *data, MalValue argument, bo
 }
 
 static MalValue mal_poc_import_module(MalVm *vm, const MalValue *operands) {
-    if (!mal_value_is_string(operands[0]) || !mal_value_is_array_object(operands[2]) ||
+    if (!mal_value_is_string(operands[0]) ||
+        (!mal_value_is_undefined(operands[2]) && !mal_value_is_array_object(operands[2])) ||
         (!mal_value_is_undefined(operands[1]) && !mal_value_is_module_namespace_object(operands[1]))) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid dynamic import metadata");
         return MAL_VALUE_UNDEFINED;
@@ -2455,6 +2497,31 @@ static MalValue mal_poc_import_module(MalVm *vm, const MalValue *operands) {
     }
     mal_gc_unroot(&root);
     return fields[MAL_POC_IMPORT_PROMISE];
+}
+
+const MalPocDefinition *mal_poc_worker_entry(i32 function) {
+    if (function <= 0 || function > definition_row_count) return nullptr;
+    const MalPocDefinition *row = definition_rows[function];
+    return row->flags & MAL_POC_DEFINITION_WORKER_ENTRY ? row : nullptr;
+}
+
+MalValue mal_poc_import_worker_module(MalVm *vm, i32 function) {
+    const MalPocDefinition *row = mal_poc_worker_entry(function);
+    if (row == nullptr || !mal_poc_module_graph(vm)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid worker module");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue roots[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[0] = mal_value_from_string(mal_string_from_utf8(&vm->heap,
+        (const byte *) mal_poc_row_file(row), (usize) row->file_length));
+    roots[1] = mal_poc_namespace(vm, roots[0]);
+    roots[2] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
+    MalValue result = vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED
+        : mal_poc_import_module(vm, roots);
+    mal_gc_unroot(&root);
+    return result;
 }
 
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {

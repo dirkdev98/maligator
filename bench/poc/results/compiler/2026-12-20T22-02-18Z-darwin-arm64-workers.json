@@ -1,0 +1,107 @@
+{
+  "classification": "indicative, concurrent verification load",
+  "case": "start a fresh worker, send one integer, wait for the echoed increment",
+  "host": "Darwin arm64",
+  "sources": {
+    "main.mjs": "import { Worker } from \"node:worker_threads\";\n\nconst started = performance.now();\nconst worker = new Worker(new URL(\"./echo.mjs\", import.meta.url));\nconst exited = new Promise((resolve) => worker.once(\"exit\", resolve));\nconst response = new Promise((resolve, reject) => {\n\tworker.once(\"message\", resolve);\n\tworker.once(\"error\", reject);\n});\nworker.postMessage(41);\nconst value = await response;\nconst milliseconds = performance.now() - started;\nif ((await exited) !== 0 || value !== 42) throw new Error(\"worker round-trip failed\");\nconsole.log(JSON.stringify({ value, milliseconds }));\n",
+    "echo.mjs": "import { parentPort } from \"node:worker_threads\";\nparentPort.once(\"message\", (value) => {\n\tparentPort.postMessage(value + 1);\n\tparentPort.close();\n});\n"
+  },
+  "source_sha256": {
+    "main.mjs": "d8e1b7815a21eb016c5344a6fb7a48bf120e754da4b8d4a35d348fe2a73d160f",
+    "echo.mjs": "ad730605ba574f24d50a1a0bb90675fd4d49a02666893b21fd2aefd53e67b308"
+  },
+  "node": "v26.13.0",
+  "bun": "1.5.0",
+  "pack_abi": 49,
+  "warmup_per_runtime": 1,
+  "order_by_round": [
+    [
+      "Maligator native",
+      "Node",
+      "Bun"
+    ],
+    [
+      "Node",
+      "Bun",
+      "Maligator native"
+    ],
+    [
+      "Bun",
+      "Maligator native",
+      "Node"
+    ],
+    [
+      "Maligator native",
+      "Node",
+      "Bun"
+    ],
+    [
+      "Node",
+      "Bun",
+      "Maligator native"
+    ],
+    [
+      "Bun",
+      "Maligator native",
+      "Node"
+    ],
+    [
+      "Maligator native",
+      "Node",
+      "Bun"
+    ],
+    [
+      "Node",
+      "Bun",
+      "Maligator native"
+    ],
+    [
+      "Bun",
+      "Maligator native",
+      "Node"
+    ]
+  ],
+  "correct_result": 42,
+  "samples_ms": {
+    "Maligator native": [
+      0.44054199999999993,
+      0.7074170000000001,
+      0.64625,
+      0.6305,
+      0.977417,
+      0.6336660000000001,
+      0.6693749999999999,
+      0.729209,
+      0.638792
+    ],
+    "Node": [
+      15.751291,
+      13.095707999999998,
+      13.54925,
+      17.259583999999997,
+      13.76025,
+      16.942958,
+      17.617334,
+      11.735542000000002,
+      11.024957999999998
+    ],
+    "Bun": [
+      13.088999999999999,
+      9.518541000000003,
+      8.208541,
+      14.395,
+      11.609624999999998,
+      12.594375000000001,
+      7.869583,
+      12.335834,
+      11.673666999999998
+    ]
+  },
+  "median_ms": {
+    "Maligator native": 0.64625,
+    "Node": 13.76025,
+    "Bun": 11.673666999999998
+  },
+  "patch_sha256": "312a572d74ff38e7329757ef9a0f5149831e658de485935213c56bafd1fed0ca",
+  "pack_identity": "5d901e989fcbf504bdf4fc9601017c87f512969361d97bc961d089c9a550b589"
+}

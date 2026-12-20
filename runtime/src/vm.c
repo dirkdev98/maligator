@@ -945,6 +945,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->handle_uncaught = nullptr;
     vm->rejection_error = nullptr;
 	vm->entry_async_promise = mal_value_new_undefined();
+	vm->worker_module_function = 0;
     vm->errors_forwarded = false;
     vm->worker_rejections_fatal = false;
     vm->uncaught_reported = false;

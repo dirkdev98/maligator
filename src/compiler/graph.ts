@@ -23,7 +23,11 @@ export const MODULE_INSTANTIATE = "<instantiate>";
 
 export const COMMONJS_WRAPPER = "<commonjs>";
 
-export type ModuleRole = "entry" | "dependency";
+export type ModuleRole = "entry" | "entry-worker" | "dependency" | "worker" | "pool";
+
+export function isEntryRole(role: ModuleRole): boolean {
+	return role === "entry" || role === "entry-worker";
+}
 
 /**
  * What an importer may assume about one export. A caller compiled against an
@@ -94,7 +98,7 @@ function normalizeId(segments: ReadonlyArray<string>): string {
  * never share a symbol, and the result stays safe in an ld order file.
  */
 export function familySymbol(moduleId: string, role: ModuleRole, family: string): string {
-	if (family === ENTRY_LAUNCHER && role === "entry") return ENTRY_SYMBOL;
+	if (family === ENTRY_LAUNCHER && isEntryRole(role)) return ENTRY_SYMBOL;
 	return `_mal$${escapeSymbolPart(moduleId)}$${escapeSymbolPart(family)}`;
 }
 

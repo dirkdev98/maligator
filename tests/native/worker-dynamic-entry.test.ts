@@ -1,8 +1,13 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, expect, it } from "vitest";
-import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import {
+	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
+	HOST_MAIN,
+	runToStdout,
+} from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/worker-dynamic-entry/main.mjs";
@@ -24,3 +29,31 @@ it.each([true, false])(
 	},
 	300_000,
 );
+
+it("delivers a message after dynamically importing the native worker module", () => {
+	const main = path.join(outDir, "main.mjs");
+	writeFileSync(
+		main,
+		`import { Worker } from "node:worker_threads";
+const worker = new Worker(new URL("./child.mjs", import.meta.url));
+const value = await new Promise((resolve, reject) => {
+	worker.once("message", resolve);
+	worker.once("error", reject);
+});
+console.log(value);
+`,
+	);
+	writeFileSync(
+		path.join(outDir, "child.mjs"),
+		`const { parentPort } = await import("node:worker_threads");
+parentPort.postMessage(42);
+`,
+	);
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture: main,
+		name: "worker-dynamic-builtin",
+		outDir,
+	});
+	for (const binary of [pair.compiled, pair.interpreted])
+		expect(runToStdout(binary, { timeoutMs: 30_000 })).toBe("42\n");
+}, 300_000);

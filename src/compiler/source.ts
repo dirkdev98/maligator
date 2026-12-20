@@ -10,6 +10,7 @@ import type { ConstantExpression } from "./facts.ts";
 import {
 	COMMONJS_WRAPPER,
 	ENTRY_LAUNCHER,
+	isEntryRole,
 	familySymbol,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
@@ -45,6 +46,8 @@ import {
 	hostImportKey,
 	hostImportSlot,
 	NODE_HOST_MODULES,
+	INTERNAL_WORKERS_MODULE,
+	WORKERS_MODULE,
 	NODE_HOST_NAMESPACE,
 	sourceBuiltinBlocker,
 } from "./node-host.ts";
@@ -111,6 +114,15 @@ export interface ImportRecord {
 	readonly createdRequireBase?: string;
 	readonly dynamic?: true;
 	readonly deferred?: true;
+}
+
+/** A static file URL which may declare a worker entry after import resolution. */
+export interface WorkerRequest {
+	readonly specifier: string;
+	readonly line: number;
+	readonly column: number;
+	readonly factory?: { readonly specifier: string; readonly name: string };
+	readonly explicit?: true;
 }
 
 /** A module-level `const` with a constant initializer: a fact other families read. */
@@ -202,6 +214,8 @@ export interface ModuleOutline {
 	readonly constants: ReadonlyArray<ModuleConstant>;
 	readonly moduleCells?: number;
 	readonly importMetaSpecifiers?: ReadonlyArray<string>;
+	readonly workerRequests?: ReadonlyArray<WorkerRequest>;
+	readonly nodeWorkers?: true;
 	readonly commonJS?: true;
 	/** The body awaits outside any function, so evaluating it returns a promise. */
 	readonly topLevelAwait?: true;
@@ -553,6 +567,8 @@ export function analyzeModule(
 		const request = String(source.value);
 		const blocker = sourceBuiltinBlocker(request);
 		if (blocker !== undefined) reject(source, unsupportedSourceBuiltin(request, blocker));
+		if (canonicalHostSpecifier(request) === "node:worker_threads")
+			hostInitializers.add("node:worker_threads");
 		imports.push({
 			specifier: `\0require:${request}`,
 			line: source.loc?.start.line ?? 0,
@@ -664,11 +680,181 @@ export function analyzeModule(
 				typeof node.source.value !== "string"
 			)
 				return;
-			if (
-				hostImportSlot(canonicalHostSpecifier(node.source.value), NODE_HOST_NAMESPACE) < 0
-			)
+			const specifier = canonicalHostSpecifier(node.source.value);
+			if (specifier === "node:worker_threads") hostInitializers.add(specifier);
+			if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0)
 				recordImport(node, node.source.value, [], true, true);
 		});
+	const workerRequests: Array<WorkerRequest> = [];
+	if (
+		text.includes("worker_threads") ||
+		(text.includes("import") && text.includes("meta"))
+	) {
+		const aliases = new Map<string, ESTree.Expression>();
+		for (const statement of statements) {
+			const declaration = declarationOf(statement);
+			if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
+				continue;
+			for (const { id, init } of declaration.declarations)
+				if (id.type === "Identifier" && init !== null) aliases.set(id.name, init);
+		}
+		const shadowed = new WeakMap<ESTree.Node, ReadonlySet<string>>();
+		function localBindings(node: ESTree.Node): ReadonlySet<string> {
+			const cached = shadowed.get(node);
+			if (cached !== undefined) return cached;
+			const names = new Set<string>();
+			const add = (pattern: Parameters<typeof boundNames>[0]) => {
+				for (const name of boundNames(pattern)) names.add(name);
+			};
+			const declarations = (body: ReadonlyArray<ESTree.Statement>) => {
+				for (const statement of body) {
+					for (const name of lexicalNames(statement)) names.add(name);
+					if (statement.type === "FunctionDeclaration" && statement.id) add(statement.id);
+				}
+			};
+			switch (node.type) {
+				case "FunctionDeclaration":
+				case "FunctionExpression":
+				case "ArrowFunctionExpression":
+					for (const parameter of node.params) add(parameter);
+					if (node.type !== "ArrowFunctionExpression" && node.id) add(node.id);
+					walkSyntax(
+						node.body,
+						(statement) => {
+							if (statement.type === "VariableDeclaration" && statement.kind === "var")
+								for (const { id } of statement.declarations) add(id);
+						},
+						true,
+					);
+					break;
+				case "BlockStatement":
+				case "StaticBlock":
+					declarations(node.body);
+					break;
+				case "SwitchStatement":
+					for (const branch of node.cases) declarations(branch.consequent);
+					break;
+				case "CatchClause":
+					if (node.param) add(node.param);
+					break;
+				case "ForStatement":
+				case "ForOfStatement":
+				case "ForInStatement": {
+					const binding = node.type === "ForStatement" ? node.init : node.left;
+					if (binding?.type === "VariableDeclaration") declarations([binding]);
+					break;
+				}
+				case "ClassDeclaration":
+				case "ClassExpression":
+					if (node.id) add(node.id);
+					break;
+			}
+			shadowed.set(node, names);
+			return names;
+		}
+		const ancestors: Array<ESTree.Node> = [];
+		const unshadowed = (node: ESTree.Node | undefined): node is ESTree.Identifier =>
+			node?.type === "Identifier" &&
+			!ancestors.some((parent) => localBindings(parent).has(node.name));
+		const alias = (node: ESTree.Node | undefined): ESTree.Node | undefined =>
+			unshadowed(node) ? (aliases.get(node.name) ?? node) : node;
+		const factory = (node: ESTree.Node): WorkerRequest["factory"] => {
+			const callee = alias(node);
+			const receiver = callee?.type === "MemberExpression" ? callee.object : callee;
+			if (!unshadowed(receiver)) return;
+			const binding = scope.get(receiver.name);
+			if (callee?.type !== "MemberExpression" && binding?.kind === "import")
+				return { specifier: binding.specifier, name: binding.imported };
+			if (
+				callee?.type === "MemberExpression" &&
+				binding?.kind === "namespace" &&
+				!callee.computed &&
+				callee.property.type === "Identifier"
+			)
+				return { specifier: binding.specifier, name: callee.property.name };
+		};
+		const request = (
+			source: ESTree.Node | undefined,
+			base: ESTree.Node | undefined,
+			origin?: WorkerRequest["factory"],
+			explicit = false,
+		): void => {
+			const literal = alias(source);
+			const url = alias(base);
+			if (
+				literal?.type !== "Literal" ||
+				typeof literal.value !== "string" ||
+				url?.type !== "MemberExpression" ||
+				url.computed ||
+				url.property.type !== "Identifier" ||
+				url.property.name !== "url" ||
+				url.object.type !== "MetaProperty" ||
+				url.object.meta.name !== "import" ||
+				url.object.property.name !== "meta"
+			)
+				return;
+			if (
+				!explicit &&
+				origin === undefined &&
+				!/\.(?:[cm]?js|m?ts)(?:[?#]|$)/.test(literal.value)
+			)
+				return;
+			workerRequests.push({
+				specifier: literal.value,
+				line: source?.loc?.start.line ?? 1,
+				column: (source?.loc?.start.column ?? 0) + 1,
+				...(origin === undefined ? {} : { factory: origin }),
+				...(explicit ? { explicit: true } : {}),
+			});
+		};
+		walkSyntax(
+			statements,
+			(node) => {
+				if (node.type === "NewExpression" && unshadowed(node.callee)) {
+					const binding = scope.get(node.callee.name);
+					if (
+						(node.callee.name === "URL" && binding === undefined) ||
+						(binding?.kind === "host" &&
+							binding.slot === hostImportSlot("node:url", "URL"))
+					)
+						request(node.arguments[0], node.arguments[1]);
+					return;
+				}
+				if (node.type !== "CallExpression") return;
+				const callee = node.callee;
+				if (
+					callee.type === "MemberExpression" &&
+					!callee.computed &&
+					unshadowed(callee.object) &&
+					callee.object.name === "process" &&
+					scope.get("process") === undefined &&
+					callee.property.type === "Identifier" &&
+					callee.property.name === "getBuiltinModule"
+				) {
+					const argument = node.arguments[0];
+					if (
+						argument?.type === "Literal" &&
+						(argument.value === "node:worker_threads" ||
+							argument.value === "worker_threads")
+					)
+						hostInitializers.add("node:worker_threads");
+					return;
+				}
+				const origin = factory(callee);
+				if (origin !== undefined) request(node.arguments[0], node.arguments[1], origin);
+				else if (unshadowed(callee)) {
+					const binding = scope.get(callee.name);
+					if (
+						binding?.kind === "host" &&
+						binding.slot === hostImportSlot(INTERNAL_WORKERS_MODULE, "createWorkerUrl")
+					)
+						request(node.arguments[0], node.arguments[1], undefined, true);
+				}
+			},
+			false,
+			ancestors,
+		);
+	}
 	// Only earlier bindings can supply a same-module constant during initialization.
 	// Forward references stay in the body so evaluation observes their TDZ.
 	const candidates: Array<ConstantDeclarator> = [];
@@ -930,7 +1116,7 @@ export function analyzeModule(
 	// a complete lowering lists their families: the entry body first, then functions.
 	const units: Array<LoweringUnit> = [];
 	if (
-		role === "entry" ||
+		role !== "dependency" ||
 		body.length > 0 ||
 		moduleCells > 0 ||
 		hostInitializers.size > 0
@@ -952,7 +1138,7 @@ export function analyzeModule(
 					null,
 				).lowerModuleBody(
 					body,
-					commonJS && (role === "entry" ? [] : commonJS.exports),
+					commonJS && (isEntryRole(role) ? [] : commonJS.exports),
 					topLevelAwait,
 				),
 			),
@@ -961,8 +1147,10 @@ export function analyzeModule(
 	const initializesImports =
 		imports.some((record) => record.createdRequireBase === undefined) ||
 		hoistedFunctions.length > 0 ||
+		hostInitializers.has("node:worker_threads") ||
+		workerRequests.length > 0 ||
 		topLevelAwait;
-	if (role === "entry")
+	if (isEntryRole(role))
 		units.push(
 			loweringUnit(
 				ENTRY_LAUNCHER,
@@ -1068,6 +1256,10 @@ export function analyzeModule(
 		constants,
 		moduleCells,
 		...(meta ? { importMetaSpecifiers: [...metaSpecifiers] } : {}),
+		...(workerRequests.length > 0 ? { workerRequests } : {}),
+		...(hostInitializers.has("node:worker_threads")
+			? { nodeWorkers: true as const }
+			: {}),
 		...(options.commonJS ? { commonJS: true as const } : {}),
 		...(topLevelAwait ? { topLevelAwait: true as const } : {}),
 	};
@@ -1238,7 +1430,7 @@ export function analyzeModule(
 				strict: options.script !== "sloppy" || hasStrictDirective(program.body),
 				text,
 				json,
-				entry: role === "entry",
+				entry: isEntryRole(role),
 				templates,
 				meta,
 				scope,
@@ -1343,7 +1535,10 @@ export function analyzeModule(
 				reject(statement, "unsupported import attributes");
 				return;
 			}
-			if (NODE_HOST_MODULES.some((module) => module.specifier === specifier))
+			if (
+				specifier === INTERNAL_WORKERS_MODULE ||
+				NODE_HOST_MODULES.some((module) => module.specifier === specifier)
+			)
 				hostInitializers.add(specifier);
 			for (const clause of statement.specifiers) {
 				const name =
@@ -1420,9 +1615,11 @@ export function analyzeModule(
 		}
 		const relative = specifier.startsWith("./") || specifier.startsWith("../");
 		if (
-			relative
-				? resolveSpecifier(id, specifier) === undefined
-				: !specifier || /^[/.]|:/.test(specifier)
+			specifier === WORKERS_MODULE
+				? false
+				: relative
+					? resolveSpecifier(id, specifier) === undefined
+					: !specifier || /^[/.]|:/.test(specifier)
 		) {
 			reject(
 				statement.source!,
@@ -2091,9 +2288,10 @@ function walkSyntax(
 	node: unknown,
 	visit: (node: ESTree.Node) => void,
 	moduleOnly = false,
+	ancestors?: Array<ESTree.Node>,
 ): void {
 	if (Array.isArray(node)) {
-		for (const child of node) walkSyntax(child, visit, moduleOnly);
+		for (const child of node) walkSyntax(child, visit, moduleOnly, ancestors);
 		return;
 	}
 	if (node === null || typeof node !== "object" || !("type" in node)) return;
@@ -2108,7 +2306,10 @@ function walkSyntax(
 	)
 		return;
 	visit(syntax);
-	for (const child of Object.values(syntax)) walkSyntax(child, visit, moduleOnly);
+	ancestors?.push(syntax);
+	for (const child of Object.values(syntax))
+		walkSyntax(child, visit, moduleOnly, ancestors);
+	ancestors?.pop();
 }
 
 /** Whether a statement awaits outside any function, as top-level await does. */
@@ -4421,17 +4622,10 @@ class FamilyLowering {
 					const namespace = this.#runtime("hostRead", position, [
 						builder.number(slot, position),
 					]);
-					const dependencies = builder.emit(
-						Op.Array,
-						position,
-						0,
-						builder.operandList([]),
-						0,
-					);
 					return this.#runtime("importModule", position, [
 						specifier,
 						namespace,
-						dependencies,
+						builder.emit(Op.Undefined, position),
 					]);
 				}
 				return builder.emit(

@@ -127,6 +127,12 @@ declare module "maligator:internal/workers" {
 	 */
 	export const failCurrent: () => void;
 	/**
+	 * Evaluate the pool's declared task module and return its namespace.
+	 */
+	export const loadPoolTask: (
+		entry: Workers.WorkerUrl,
+	) => Promise<Record<string, unknown>>;
+	/**
 	 * Internal static entry declaration.
 	 */
 	export const createWorkerUrl: (

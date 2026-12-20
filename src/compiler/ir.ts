@@ -332,6 +332,7 @@ export const RUNTIME = [
 	{ name: "requireFunction", operands: 2 },
 	{ name: "snapshotCommonJSExport", operands: 2 },
 	{ name: "evaluateModule", operands: 1 },
+	/** Imports a namespace with its initializer array, or undefined when the host already installed it. */
 	{ name: "importModule", operands: 3 },
 	{ name: "objectSpread", operands: 2 },
 	{ name: "toNumeric", operands: 1 },

@@ -19,6 +19,7 @@ function hostGlobals(installer: string): Array<string> {
 
 const hostInstallers = new Set(HOST_IMPORTS.map(({ installer }) => installer));
 hostInstallers.delete("process");
+hostInstallers.delete("workers");
 
 /** A free global a module reads; `optional` when it only probes it with `typeof`. */
 export interface GlobalUse {
@@ -79,7 +80,9 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "events" },
 	{ name: "basics" },
 	{ name: "message_events" },
+
 	{ name: "streams", deferredInPortableRunner: true },
+	{ name: "stream_transfer", importOnly: true, deferredInPortableRunner: true },
 	{ name: "compression", deferredInPortableRunner: true },
 	{ name: "url_pattern", deferredInPortableRunner: true },
 	{ name: "fetch", requires: ["json"], deferredInPortableRunner: true },
@@ -91,6 +94,17 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 		globals: ["process", ...hostGlobals("process")],
 	},
 	{ name: "node_buffer_global", globals: ["Buffer"], deferredInPortableRunner: true },
+	{
+		name: "workers",
+		globals: [
+			"MessageChannel",
+			"MessagePort",
+			"BroadcastChannel",
+			...hostGlobals("workers"),
+		],
+		requires: ["events", "message_events", "map", "set"],
+		deferredInPortableRunner: true,
+	},
 	...[...hostInstallers].map((name) => ({
 		name,
 		globals: hostGlobals(name),
@@ -194,6 +208,8 @@ export function selectInstallers(
 		if (omitted.has(installer)) return;
 		if (available.has(installer)) {
 			selected.add(installer);
+			for (const requirement of requiredInstallers.get(installer) ?? [])
+				requireInstaller(requirement, module, read, optional);
 			if (installer.startsWith("intl_")) requireInstaller("intl", module, read, optional);
 		} else if (!optional && !missing.has(installer))
 			missing.set(installer, { read, module });
@@ -210,9 +226,7 @@ export function selectInstallers(
 			}
 			const installer = installerOf.get(name);
 			if (installer === undefined) continue;
-			const needed = [installer, ...(requiredInstallers.get(installer) ?? [])];
-			for (const requirement of needed)
-				requireInstaller(requirement, id, `\`${name}\``, optional);
+			requireInstaller(installer, id, `\`${name}\``, optional);
 		}
 		for (const member of languageMembers)
 			for (const requirement of languageMemberInstallers(member))
@@ -222,6 +236,8 @@ export function selectInstallers(
 					member === null ? "a computed property" : `the \`${member}\` member`,
 				);
 	}
+	if (selected.has("streams") && (selected.has("workers") || selected.has("basics")))
+		requireInstaller("stream_transfer", "the application", "transferable streams");
 	if (missing.size > 0) {
 		const lines = [...missing].map(
 			([installer, { read, module }]) =>

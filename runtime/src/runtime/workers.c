@@ -3589,6 +3589,7 @@ static void *worker_thread_main(void *arg) {
     g_self_thread = thread;
     if (vm != nullptr) {
         mal_vm_init(vm, image);
+        vm->worker_module_function = thread->entry->module_function;
         vm->errors_forwarded = true;
         vm->worker_rejections_fatal = thread->application == nullptr;
         if (mal_host_attach(vm) == nullptr) {
@@ -4468,6 +4469,13 @@ static MalValue create_worker_url(MalVm *vm, MalValue receiver, const MalValue *
         return mal_value_new_undefined();
     }
     return url_descriptor_for(vm, g_isolate->domain, entry);
+}
+
+i32 mal_workers_module_function(MalVm *vm, MalValue descriptor) {
+    UrlRecord *url = url_record(descriptor);
+    if (g_isolate == nullptr || g_isolate->vm != vm || url == nullptr ||
+        url->domain != g_isolate->domain) return 0;
+    return url->entry->module_function;
 }
 
 static MalValue capabilities_function(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,

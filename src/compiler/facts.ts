@@ -267,6 +267,7 @@ export interface ProgramFacts {
 	readonly evaluation: ReadonlyMap<string, number>;
 	readonly commonJS: boolean;
 	readonly dynamic: boolean;
+	readonly workers: boolean;
 	readonly cyclic: ReadonlySet<string>;
 	readonly resolve: ImportResolver;
 	readonly constants: FactSolution<ConstantLattice>;
@@ -319,8 +320,7 @@ function starTarget(
 	module: string,
 	specifier: string,
 ): string | undefined {
-	if (specifier.startsWith("node:") && hostImportSlot(specifier, "default") >= 0)
-		return specifier;
+	if (hostImportSlot(specifier, "default") >= 0) return specifier;
 	return scope.resolve(module, specifier);
 }
 
@@ -336,7 +336,7 @@ export function resolveExport(
 		if (seen.has(exported)) return undefined;
 		seen.add(exported);
 		visited.set(id, seen);
-		if (id.startsWith("node:")) {
+		if (hostImportSlot(id, "default") >= 0) {
 			const slot = hostImportSlot(id, exported);
 			if (slot >= 0 && exported !== NODE_HOST_NAMESPACE)
 				return { module: id, name: exported, interface: { kind: "host", slot } };
@@ -651,8 +651,13 @@ export function solveProgram(
 	const evaluation = evaluationOrder(entry, outlines, resolve, true, true);
 	let commonJS = false;
 	let dynamic = false;
+	let workers = false;
 	for (const module of outlines.values()) {
 		commonJS ||= module.commonJS === true;
+		workers ||=
+			module.role === "worker" ||
+			module.role === "entry-worker" ||
+			module.role === "pool";
 		dynamic ||= module.imports.some((record) => record.dynamic);
 	}
 	const edges = new Map(
@@ -735,6 +740,7 @@ export function solveProgram(
 		evaluation,
 		commonJS,
 		dynamic,
+		workers,
 		cyclic,
 		resolve,
 		constants,
@@ -966,6 +972,7 @@ export interface FamilyInputs {
 		readonly initializers: ReadonlyArray<string>;
 	}>;
 	readonly trackedEvaluation?: ReadonlyArray<string>;
+	readonly workerAliases?: ReadonlyArray<string>;
 	readonly importMeta?: ImportMetaResolution;
 	readonly requires?: ReadonlyArray<
 		{ readonly specifier: string; readonly base?: string } & (
@@ -976,7 +983,7 @@ export interface FamilyInputs {
 	/** Dependency bodies, in evaluation order before the entry body. */
 	readonly initializers?: ReadonlyArray<string>;
 	/**
-	 * In a program with top-level await: the modules that evaluate through module
+	 * In a program with top-level await or workers: the modules that evaluate through module
 	 * records, the entry first. The launcher hands them to the module evaluation
 	 * order, which resumes importers once their async imports settle, instead of
 	 * calling the bodies itself.
@@ -1099,6 +1106,8 @@ export function moduleGraph(
 	const importers = new Map<string, Array<string>>();
 	const loaded = new Set<string>();
 	for (const id of program.evaluation.keys()) {
+		const role = program.outlines.get(id)?.role;
+		if (role === "worker" || role === "entry-worker") loaded.add(id);
 		const targets: Array<string> = [];
 		for (const record of program.outlines.get(id)?.imports ?? []) {
 			const target = program.resolve(id, record.specifier);
@@ -1142,7 +1151,7 @@ export function evaluationInputs(
 	program: ProgramFacts,
 	hasFamily: (id: string, name: string) => boolean,
 ): Pick<FamilyInputs, "initializers" | "trackedEvaluation" | "moduleGraph"> {
-	if (usesTopLevelAwait(program))
+	if (program.workers || usesTopLevelAwait(program))
 		return {
 			initializers: moduleInitializers(
 				program.evaluation.keys(),
@@ -1221,7 +1230,8 @@ export function dynamicImportInputs(
 		if (id === undefined) return [{ specifier, initializers: [] }];
 		// With top-level await, the import evaluates the record that its module's
 		// namespace finds in the launcher's module graph, instead of running bodies.
-		if (usesTopLevelAwait(program)) return [{ specifier, module: id, initializers: [] }];
+		if (program.workers || usesTopLevelAwait(program))
+			return [{ specifier, module: id, initializers: [] }];
 		const initializers = [
 			...evaluationOrder(id, program.outlines, program.resolve, true).keys(),
 		]
@@ -1243,6 +1253,8 @@ export function namespaceInputs(
 	};
 	const modules = new Set<string>();
 	for (const outline of program.outlines.values()) {
+		if (outline.role === "worker" || outline.role === "entry-worker")
+			modules.add(outline.id);
 		for (const record of outline.imports) {
 			if (!record.namespace) continue;
 			const module = scope.resolve(outline.id, record.specifier);
@@ -1257,7 +1269,7 @@ export function namespaceInputs(
 		const collect = (id: string) => {
 			if (visited.has(id)) return;
 			visited.add(id);
-			if (id.startsWith("node:"))
+			if (hostImportSlot(id, "default") >= 0)
 				for (const host of HOST_IMPORTS)
 					if (
 						host.specifier === id &&

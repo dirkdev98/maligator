@@ -2,6 +2,7 @@
 // the bootstrap shares the module with the compiler. It must import no other
 // compiler module; the bootstrap import audit holds it to that.
 import { NATIVE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
+import { lookupPlatformModule } from "../platform/catalog.ts";
 
 const assertExports = [
 	"Assert",
@@ -33,7 +34,7 @@ interface NodeHostModule {
 	readonly named: ReadonlyArray<string>;
 	readonly needsHost?: boolean;
 	readonly deferredInPortableRunner?: boolean;
-	readonly intrinsicInstallers?: ReadonlyArray<"map" | "set" | "timers">;
+	readonly intrinsicInstallers?: ReadonlyArray<"map" | "set" | "timers" | "workers">;
 	readonly webFetch?: boolean;
 	readonly webStreams?: boolean;
 	readonly webURL?: boolean;
@@ -274,7 +275,7 @@ export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 	}),
 	nativeModule("node:worker_threads", {
 		needsHost: true,
-		intrinsicInstallers: ["map", "set"],
+		intrinsicInstallers: ["map", "set", "workers"],
 	}),
 	nativeModule("node:tty"),
 	nativeModule("node:diagnostics_channel", { needsHost: true }),
@@ -295,6 +296,17 @@ export const NODE_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 ];
 
 export const NODE_HOST_NAMESPACE = "*";
+
+export const WORKERS_MODULE = "maligator:workers";
+export const INTERNAL_WORKERS_MODULE = "maligator:internal/workers";
+const workerModule = lookupPlatformModule(INTERNAL_WORKERS_MODULE);
+if (workerModule?.kind !== "native") throw new Error("missing native workers contract");
+
+export const WORKERS_HOST_MODULE: NodeHostModule = {
+	specifier: INTERNAL_WORKERS_MODULE,
+	installer: "workers",
+	named: workerModule.exports.map(({ name }) => name),
+};
 
 /** Fixed native imports exposed by the pack, with one isolate slot per binding. */
 const PROCESS_EXPORTS = [
@@ -321,12 +333,13 @@ export const HOST_IMPORTS = [
 		imported,
 		installer: "process",
 	})),
-	...NODE_HOST_MODULES.flatMap(({ specifier, installer, named }) =>
-		["default", ...named, NODE_HOST_NAMESPACE].map((imported) => ({
-			specifier,
-			imported,
-			installer,
-		})),
+	...[...NODE_HOST_MODULES, WORKERS_HOST_MODULE].flatMap(
+		({ specifier, installer, named }) =>
+			["default", ...named, NODE_HOST_NAMESPACE].map((imported) => ({
+				specifier,
+				imported,
+				installer,
+			})),
 	),
 ] as const;
 
