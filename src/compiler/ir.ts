@@ -312,8 +312,14 @@ export const RUNTIME = [
 	{ name: "privateAccessorSet", operands: 3 },
 	{ name: "sloppyThis", operands: 1 },
 	{ name: "argumentsObject", operands: -3 },
-	{ name: "assignFunctionName", operands: 0 },
+	{ name: "assignConstant", operands: 0 },
 	{ name: "bindThis", operands: 2 },
+	{ name: "hasProperty", operands: 2 },
+	{ name: "deleteProperty", operands: 3 },
+	{ name: "deleteSuper", operands: 0 },
+	{ name: "globalObject", operands: 0 },
+	{ name: "storeSloppy", operands: 3 },
+	{ name: "arrayAppendHoles", operands: 2 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

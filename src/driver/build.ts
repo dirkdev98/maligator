@@ -1680,7 +1680,7 @@ class BuildRun {
 			),
 		);
 		const slots: Array<{ state: FamilyState; fresh: boolean } | undefined> = [];
-		const missing: Record<string, FamilyInputs> = {};
+		const missing = Object.create(null) as Record<string, FamilyInputs>;
 		const missingSlots: Array<{ index: number; name: string; key: string }> = [];
 		for (const summary of node.outline.families) {
 			if (this.#omitInitializer(node.outline, summary)) continue;

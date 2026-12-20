@@ -1932,6 +1932,201 @@ console.log(Owner.read(owner).number, other.read())
 			);
 		});
 	});
+	describe("expression operators and array elisions", () => {
+		test("delete removes an own property without reading its getter", () => {
+			agreeWithNode(
+				`
+				const obj = { get key() { console.log("getter"); return 1; } };
+				console.log(delete obj.key, Object.hasOwn(obj, "key"));
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("delete on an optional member skips the key when its base is nullish", () => {
+			agreeWithNode(
+				`
+				const read = () => { console.log("key"); return "value"; };
+				let obj = null;
+				console.log(delete obj?.[read()]);
+				obj = {value: 1};
+				console.log(delete obj?.[read()], Object.hasOwn(obj, "value"));
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("strict delete throws for a non-configurable own property", () => {
+			agreeWithNode(
+				`
+				const object = {};
+				Object.defineProperty(object, "x", { value: 1 });
+				try { delete object.x; } catch (error) { console.log(error.name); }
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("delete of a super reference evaluates the key without coercing it", () => {
+			agreeWithNode(
+				`
+				class Parent {}
+				class Child extends Parent {
+					remove() {
+						const key = () => {
+							console.log("key");
+							return { toString() { console.log("coerce"); return "value"; } };
+						};
+						try { delete super[key()]; } catch (error) { console.log(error.name); }
+					}
+				}
+				new Child().remove();
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("sloppy delete returns false for a non-configurable own property", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./sloppy.cjs";',
+					"sloppy.cjs": `console.log(delete "x".length);`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("sloppy identifier delete distinguishes global properties and local bindings", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./sloppy.cjs";',
+					"sloppy.cjs": `
+					globalThis.exampleDelete = 42;
+					let local = 1;
+					console.log(delete exampleDelete, typeof exampleDelete, delete local, local);
+				`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("void evaluates its operand and produces undefined", () => {
+			agreeWithNode(
+				`
+				const object = { get value() { console.log("read"); return 2; } };
+				console.log(void object.value);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a sequence evaluates operands from left to right and yields the last value", () => {
+			agreeWithNode(
+				`
+				const step = (x) => { console.log(x); return x; };
+				console.log((step(1), step(2), step(3)));
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("in checks inherited properties without calling getters", () => {
+			agreeWithNode(
+				`
+				const parent = { get name() { console.log("getter"); } };
+				const object = Object.create(parent);
+				console.log("name" in object, "missing" in object);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("in checks the right operand before coercing the left operand", () => {
+			agreeWithNode(
+				`
+				const key = { toString() { console.log("coerce"); return "x"; } };
+				const right = () => { console.log("right"); return 1; };
+				try { console.log(key in right()); } catch (error) { console.log(error.name); }
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("logical assignment evaluates the right side only for a matching value", () => {
+			agreeWithNode(
+				`
+				let a = 0, b = 5, c = false, d = null;
+				const right = (x) => { console.log("right", x); return x; };
+				console.log(a &&= right(1), b ||= right(2), c ??= right(3), d ??= right(4));
+				console.log(a ||= right(5), b &&= right(6), c, d);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a logical assignment errors on an immutable binding only when it stores", () => {
+			agreeWithNode(
+				`
+				const filled = 42;
+				const empty = null;
+				console.log(filled ??= 0);
+				try { empty ??= (console.log("right"), 1); } catch (error) { console.log(error.name); }
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("logical assignment retains one member reference and coerces its key for each access", () => {
+			agreeWithNode(
+				`
+				const obj = { get value() { console.log("get"); return null; },
+					set value(x) { console.log("set", x); } };
+				const base = () => { console.log("base"); return obj; };
+				const key = () => {
+					console.log("key");
+					return { toString() { console.log("coerce"); return "value"; } };
+				};
+				console.log(base()[key()] ??= (console.log("right"), 42));
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a declaration named constructor links like other functions", () => {
+			agreeWithNode(
+				`
+				function constructor() { return 42; }
+				console.log(constructor());
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("array holes increase length and remain absent across spread and trailing positions", () => {
+			agreeWithNode(
+				`
+				const items = [, 1, , ...[2], , 3, ,];
+				console.log(items.length, Object.keys(items).join(":"), items[2], items[4]);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+	});
 });
 
 const ARGUMENT_MOVES = `const n = Number(process.argv[2])

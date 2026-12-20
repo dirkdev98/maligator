@@ -2022,13 +2022,42 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_EVALUATE_MODULE:
         mal_poc_evaluate_module(vm, operands[0]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_HAS_PROPERTY:
+        if (count != 2) abort();
+        return mal_vm_in_operator(vm, operands[0], operands[1]);
+    case MAL_POC_RUNTIME_DELETE_PROPERTY:
+        if (count != 3) abort();
+        return mal_vm_op_delete_property(vm, operands[0], operands[1], operands[2] == MAL_VALUE_TRUE);
+    case MAL_POC_RUNTIME_DELETE_SUPER:
+        if (count != 0) abort();
+        mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, "Unsupported reference to 'super'");
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_GLOBAL_OBJECT:
+        if (count != 0) abort();
+        return vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    case MAL_POC_RUNTIME_STORE_SLOPPY:
+        if (count != 3) abort();
+        mal_vm_op_store_property(vm, operands[0], operands[1], operands[2], false);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_ARRAY_APPEND_HOLES: {
+        if (count != 2 || !mal_value_is_array_object(operands[0]) ||
+                !mal_value_is_int32(operands[1]) || mal_value_to_i32(operands[1]) <= 0) abort();
+        MalArrayObject *array = mal_value_to_array_object(operands[0]);
+        u32 holes = (u32) mal_value_to_i32(operands[1]);
+        if (holes > UINT32_MAX - array->length) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid array length");
+            return MAL_VALUE_UNDEFINED;
+        }
+        mal_array_object_set_length(array, array->length + holes);
+        return MAL_VALUE_UNDEFINED;
+    }
     case MAL_POC_RUNTIME_SLOPPY_THIS:
         if (count != 1) abort();
         if (mal_value_is_undefined(operands[0]) || mal_value_is_null(operands[0]))
             return vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
         return mal_value_is_object(operands[0])
             ? operands[0] : mal_builtin_object_box_primitive(vm, operands[0]);
-    case MAL_POC_RUNTIME_ASSIGN_FUNCTION_NAME:
+    case MAL_POC_RUNTIME_ASSIGN_CONSTANT:
         if (count != 0) abort();
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             (const byte *) "Assignment to constant variable.");

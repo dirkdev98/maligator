@@ -118,7 +118,9 @@ export class JobHandler {
 				if (wanted !== null && !wanted.has(family.name)) continue;
 				const inputs = deferAll
 					? undefined
-					: (request.facts[family.name] ??
+					: ((Object.hasOwn(request.facts, family.name)
+							? request.facts[family.name]
+							: undefined) ??
 						(needsProgramFacts(family) ? undefined : localInputs(outline, family)));
 				if (inputs === undefined) {
 					pending.push(family.name);

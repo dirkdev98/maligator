@@ -403,6 +403,22 @@ const COMPOUND: Readonly<Record<string, OpCode>> = Object.fromEntries(
 		.map(([operator, op]) => [`${operator}=`, op]),
 );
 
+type LogicalOperator = ESTree.LogicalExpression["operator"];
+
+function logicalAssignmentOperator(
+	operator: ESTree.AssignmentOperator,
+): LogicalOperator | undefined {
+	switch (operator) {
+		case "&&=":
+			return "&&";
+		case "||=":
+			return "||";
+		case "??=":
+			return "??";
+	}
+	return undefined;
+}
+
 type ConstantDeclarator = ESTree.VariableDeclarator & {
 	readonly id: ESTree.Identifier;
 	readonly init: ESTree.Expression;
@@ -3591,7 +3607,7 @@ class FamilyLowering {
 
 	#assign(binding: Binding, value: number, position = 0): void {
 		if (binding.functionName) {
-			if (this.#strict) this.#runtime("assignFunctionName", position, []);
+			if (this.#strict) this.#runtime("assignConstant", position, []);
 			return;
 		}
 		if (binding.cell) {
@@ -3661,6 +3677,11 @@ class FamilyLowering {
 			case "Identifier":
 				return this.#identifier(node);
 			case "UnaryExpression": {
+				if (node.operator === "delete") return this.#delete(node.argument, position);
+				if (node.operator === "void") {
+					this.#expression(node.argument);
+					return builder.emit(Op.Undefined, position);
+				}
 				const op = UNARY[node.operator];
 				if (op === undefined)
 					return this.#reject(node, `unsupported unary operator \`${node.operator}\``);
@@ -3681,6 +3702,11 @@ class FamilyLowering {
 						key,
 					]);
 				}
+				if (node.operator === "in")
+					return this.#runtime("hasProperty", this.#token(node.left.end, node.operator), [
+						this.#expression(node.left),
+						this.#expression(node.right),
+					]);
 				if (node.operator === "instanceof")
 					return this.#runtime("instanceOf", this.#token(node.left.end, node.operator), [
 						this.#expression(node.left),
@@ -3693,28 +3719,15 @@ class FamilyLowering {
 				const right = this.#expression(node.right);
 				return builder.emit(op, this.#token(node.left.end, node.operator), left, right);
 			}
-			case "LogicalExpression": {
-				const result = builder.newVariable();
-				const left = this.#expression(node.left);
-				builder.write(result, left);
-				const right = builder.newBlock();
-				const join = builder.newBlock();
-				if (node.operator === "&&") builder.branch(left, right, join, position);
-				else if (node.operator === "||") builder.branch(left, join, right, position);
-				else
-					builder.branch(
-						builder.emit(Op.IsNullish, position, left),
-						right,
-						join,
-						position,
-					);
-				builder.seal(right);
-				builder.switchTo(right);
-				builder.write(result, this.#expression(node.right));
-				builder.jump(join, position);
-				builder.seal(join);
-				builder.switchTo(join);
-				return builder.read(result, position);
+			case "LogicalExpression":
+				return this.#logical(node.operator, this.#expression(node.left), position, () =>
+					this.#expression(node.right),
+				);
+			case "SequenceExpression": {
+				let value = this.#expression(node.expressions[0]!);
+				for (let index = 1; index < node.expressions.length; index++)
+					value = this.#expression(node.expressions[index]!);
+				return value;
 			}
 			case "ConditionalExpression": {
 				const result = builder.newVariable();
@@ -3777,14 +3790,8 @@ class FamilyLowering {
 				return this.#reject(node, `unsupported ${node.meta.name}.${node.property.name}`);
 			case "ThisExpression":
 				return this.#this(position);
-			case "ArrayExpression": {
-				const hole = node.elements.indexOf(null);
-				if (hole >= 0) return this.#reject(node, "unsupported array hole");
-				return this.#array(
-					node.elements as Array<ESTree.Expression | ESTree.SpreadElement>,
-					position,
-				);
-			}
+			case "ArrayExpression":
+				return this.#array(node.elements, position);
 			case "ArrowFunctionExpression":
 				return this.#arrow(node, bindingName);
 			case "FunctionExpression":
@@ -3792,6 +3799,69 @@ class FamilyLowering {
 			default:
 				return this.#reject(node, `unsupported expression ${node.type}`);
 		}
+	}
+
+	#logical(
+		operator: LogicalOperator,
+		left: number,
+		position: number,
+		evaluateRight: () => number,
+	): number {
+		const builder = this.builder;
+		const result = builder.newVariable();
+		builder.write(result, left);
+		const right = builder.newBlock();
+		const join = builder.newBlock();
+		if (operator === "&&") builder.branch(left, right, join, position);
+		else if (operator === "||") builder.branch(left, join, right, position);
+		else
+			builder.branch(builder.emit(Op.IsNullish, position, left), right, join, position);
+		builder.seal(right);
+		builder.switchTo(right);
+		builder.write(result, evaluateRight());
+		builder.jump(join, position);
+		builder.seal(join);
+		builder.switchTo(join);
+		return builder.read(result, position);
+	}
+
+	#delete(argument: ESTree.Expression, position: number): number {
+		if (argument.type === "MemberExpression")
+			return this.#deleteMember(argument, position);
+		if (
+			argument.type === "ChainExpression" &&
+			argument.expression.type === "MemberExpression"
+		)
+			return this.#chain(argument, position);
+		if (argument.type === "Identifier") {
+			if (!this.#isGlobal(argument.name))
+				return this.builder.emit(Op.Boolean, position, 0);
+			return this.#runtime("deleteProperty", position, [
+				this.#runtime("globalObject", position, []),
+				this.#string(argument, argument.name),
+				this.builder.emit(Op.Boolean, position, 0),
+			]);
+		}
+		this.#expression(argument);
+		return this.builder.emit(Op.Boolean, position, 1);
+	}
+
+	#deleteMember(node: ESTree.MemberExpression, position: number): number {
+		const { object, property } = node;
+		if (object.type === "Super") {
+			if (node.computed) this.#expression(property);
+			return this.#runtime("deleteSuper", position, []);
+		}
+		const base = this.#expression(object);
+		if (node.optional) this.#skipNullish(base, object.end ?? 0);
+		const key = node.computed
+			? this.#expression(property)
+			: this.#string(property, (property as ESTree.Identifier).name);
+		return this.#runtime("deleteProperty", position, [
+			base,
+			key,
+			this.builder.emit(Op.Boolean, position, Number(this.#strict)),
+		]);
 	}
 
 	/**
@@ -4098,10 +4168,12 @@ class FamilyLowering {
 
 	#assignment(node: ESTree.AssignmentExpression): number {
 		const position = node.start ?? 0;
+		const logical = logicalAssignmentOperator(node.operator);
 		if (node.left.type === "MemberExpression")
-			return this.#memberAssignment(node, node.left);
+			return this.#memberAssignment(node, node.left, logical);
 		if (node.left.type !== "Identifier")
 			return this.#reject(node.left, `unsupported assignment target ${node.left.type}`);
+		if (logical) return this.#logicalAssignment(node.left, node.right, logical, position);
 		const op = node.operator === "=" ? undefined : COMPOUND[node.operator];
 		if (node.operator !== "=" && op === undefined)
 			return this.#reject(node, `unsupported assignment operator \`${node.operator}\``);
@@ -4151,6 +4223,36 @@ class FamilyLowering {
 		}
 		this.#assign(binding, value, position);
 		return value;
+	}
+
+	#logicalAssignment(
+		target: ESTree.Identifier,
+		right: ESTree.Expression,
+		operator: LogicalOperator,
+		position: number,
+	): number {
+		const { name } = target;
+		const binding = this.#lookup(name) ?? this.#outerBinding(name);
+		const shared = this.#shared(target);
+		const global = this.#isGlobal(name);
+		const current = this.#identifier(target);
+		return this.#logical(operator, current, position, () => {
+			const value = this.#expression(right, name);
+			if (binding && (binding.kind !== "const" || binding.functionName))
+				this.#assign(binding, value, position);
+			else if (shared?.mutable) this.#assignShared(target, shared, value, position);
+			else if (!global) this.#runtime("assignConstant", position, []);
+			else if (this.#globalAssignable(target)) {
+				if (this.#strict) this.#assignGlobal(target, value, position);
+				else
+					this.#runtime("storeSloppy", position, [
+						this.#runtime("globalObject", position, []),
+						this.#string(target, name),
+						value,
+					]);
+			}
+			return value;
+		});
 	}
 
 	/** Whether a free identifier may be assigned; rejects it otherwise. */
@@ -4776,14 +4878,18 @@ class FamilyLowering {
 	 * while it is built, so when they are stored is unobservable.
 	 */
 	#array(
-		elements: ReadonlyArray<ESTree.Expression | ESTree.SpreadElement>,
+		elements: ReadonlyArray<ESTree.Expression | ESTree.SpreadElement | null>,
 		position: number,
 		argumentsArray = false,
 	): number {
 		const builder = this.builder;
 		let at = 0;
 		const leading: Array<number> = [];
-		for (; at < elements.length && elements[at]!.type !== "SpreadElement"; at++)
+		for (
+			;
+			at < elements.length && elements[at] && elements[at]!.type !== "SpreadElement";
+			at++
+		)
 			leading.push(this.#expression(elements[at]!));
 		const array = builder.emit(
 			Op.Array,
@@ -4806,6 +4912,16 @@ class FamilyLowering {
 		};
 		for (; at < elements.length; at++) {
 			const element = elements[at]!;
+			if (element === null) {
+				flush();
+				const start = at;
+				while (elements[at + 1] === null) at++;
+				this.#runtime("arrayAppendHoles", position, [
+					array,
+					builder.number(at - start + 1, position),
+				]);
+				continue;
+			}
 			if (element.type !== "SpreadElement") {
 				pending.push(this.#expression(element));
 				continue;
@@ -4863,13 +4979,16 @@ class FamilyLowering {
 	 * An optional chain: every optional link whose base is null or undefined skips
 	 * the rest of the chain, which then evaluates to undefined.
 	 */
-	#chain(node: ESTree.ChainExpression): number {
+	#chain(node: ESTree.ChainExpression, deleteAt?: number): number {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const enclosing = this.#chainExit;
 		const skipped = builder.newBlock();
 		this.#chainExit = skipped;
-		const value = this.#expression(node.expression);
+		const value =
+			deleteAt !== undefined && node.expression.type === "MemberExpression"
+				? this.#deleteMember(node.expression, deleteAt)
+				: this.#expression(node.expression);
 		this.#chainExit = enclosing;
 		const result = builder.newVariable();
 		const join = builder.newBlock();
@@ -4877,7 +4996,12 @@ class FamilyLowering {
 		builder.jump(join, position);
 		builder.seal(skipped);
 		builder.switchTo(skipped);
-		builder.write(result, builder.emit(Op.Undefined, position));
+		builder.write(
+			result,
+			deleteAt === undefined
+				? builder.emit(Op.Undefined, position)
+				: builder.emit(Op.Boolean, position, 1),
+		);
 		builder.jump(join, position);
 		builder.seal(join);
 		builder.switchTo(join);
@@ -4992,8 +5116,31 @@ class FamilyLowering {
 	#memberAssignment(
 		node: ESTree.AssignmentExpression,
 		target: ESTree.MemberExpression,
+		logical: LogicalOperator | undefined,
 	): number {
 		const position = node.start ?? 0;
+		if (logical) {
+			const member = this.#member(target);
+			if (!member) return this.builder.emit(Op.Undefined, position);
+			// A computed reference retains the key value. GetValue and PutValue
+			// each convert it when they use it.
+			const current = this.#get(member, this.#readPosition(target));
+			return this.#logical(logical, current, position, () => {
+				const value = this.#expression(node.right);
+				const write = this.#token(target.end, node.operator);
+				if (!this.#strict && (member.kind === "named" || member.kind === "element")) {
+					const key =
+						member.kind === "element"
+							? member.key
+							: this.#string(
+									target.property,
+									(target.property as ESTree.Identifier).name,
+								);
+					this.#runtime("storeSloppy", write, [member.object, key, value]);
+				} else this.#set(member, value, write);
+				return value;
+			});
+		}
 		let op: OpCode | undefined;
 		if (node.operator !== "=") {
 			op = COMPOUND[node.operator];
