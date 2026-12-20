@@ -202,6 +202,12 @@ const HELPER_QUEUE_US = 2 * INLINE_LIMIT_US;
 const HELPER_MAX_DEPTH = 6;
 /** Measured time from spawning a helper to its first job, used to decide whether one pays off. */
 const HELPER_STARTUP_US = 30_000;
+/**
+ * The delay a perturbed job may start with. It has to exceed the compile-time gap
+ * between sibling modules on a slow host, or the delay never reorders completions
+ * and a perturbed run keeps one order; small jitter did exactly that on CI.
+ */
+const PERTURB_DELAY_MS = 25;
 
 /**
  * Runs jobs on participants: the coordinator (participant 0) and helper threads.
@@ -243,6 +249,11 @@ export class Scheduler {
 			state = (Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x297a2d39) >>> 0;
 			return state / 4294967296;
 		};
+	}
+
+	/** Either no delay or one long enough to let a sibling job finish first. */
+	#perturbDelayMs(): number {
+		return this.#random() < 0.5 ? 0 : PERTURB_DELAY_MS;
 	}
 
 	get generation(): number {
@@ -690,9 +701,7 @@ export class Scheduler {
 			identity: job.identity,
 			request: job.request,
 			postedAt: performance.timeOrigin + performance.now(),
-			...(this.#options.perturb === undefined
-				? {}
-				: { delayMs: Math.floor(this.#random() * 3) }),
+			...(this.#options.perturb === undefined ? {} : { delayMs: this.#perturbDelayMs() }),
 		};
 		if (this.#options.measureTransport) {
 			const { bytes, ms } = codec(envelope);
@@ -771,7 +780,7 @@ export class Scheduler {
 		job.span.dispatchedMs = trace.now();
 		if (this.#options.perturb !== undefined) {
 			const pause = new Int32Array(new SharedArrayBuffer(4));
-			Atomics.wait(pause, 0, 0, Math.floor(this.#random() * 3));
+			Atomics.wait(pause, 0, 0, this.#perturbDelayMs());
 		}
 		const startedAt = performance.timeOrigin + performance.now();
 		const cpu = process.threadCpuUsage();
