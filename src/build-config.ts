@@ -170,7 +170,7 @@ export function loadBuildConfig(
 	return config;
 }
 
-function assertSafeOutputName(name: string, source: string): string {
+export function assertSafeOutputName(name: string, source: string): string {
 	if (
 		name.length === 0 ||
 		name === "." ||

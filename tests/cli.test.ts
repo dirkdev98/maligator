@@ -448,7 +448,7 @@ describe("command shell", () => {
 		expect(result.stderr).toContain("maligator --help");
 	});
 
-	it.each(["build", "run", "dev", "test"])(
+	it.each(["dev", "test"])(
 		"rejects %s with the compiler-unavailable error before touching the project",
 		(command) => {
 			const dir = tmpdir();
@@ -460,7 +460,7 @@ describe("command shell", () => {
 				);
 				expect(result.status).toBe(1);
 				expect(result.stderr).toContain(
-					`maligator ${command} needs the application compiler`,
+					`maligator ${command} is not available with the new compiler yet`,
 				);
 				expect(result.stderr).toContain(COMPILER_UNAVAILABLE);
 				expect(readdirSync(dir)).toEqual(["entry.mjs"]);
@@ -469,6 +469,59 @@ describe("command shell", () => {
 			}
 		},
 	);
+
+	it.each([
+		{
+			option: "build --artifact",
+			args: ["build", "entry.mjs", "--production", "--artifact", "out"],
+		},
+		{
+			option: "engine.realms: true in the build configuration",
+			args: ["build", "entry.mjs"],
+			config: "export default { engine: { realms: true } };\n",
+		},
+	])(
+		"rejects $option, which the new compiler cannot honor, before touching the project",
+		({ option, args, config }) => {
+			const dir = tmpdir();
+			try {
+				writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
+				if (config !== undefined)
+					writeFileSync(path.join(dir, BUILD_CONFIG_NAME), config);
+				const before = readdirSync(dir).sort();
+				const result = invokeCli(args, dir);
+				expect(result.status).toBe(1);
+				expect(result.stdout).toBe("");
+				// Node may add its own warnings around the one-line error.
+				expect(result.stderr.split("\n")).toContain(
+					`error: ${option} is not available with the new compiler yet (${COMPILER_UNAVAILABLE})`,
+				);
+				expect(readdirSync(dir).sort()).toEqual(before);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it("reports a runtime pack that MALIGATOR_RUNTIME_PACK names but that does not exist", () => {
+		const dir = tmpdir();
+		try {
+			writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
+			const missing = path.join(dir, "missing", "pack.json");
+			// An explicit target makes the request the same on every host.
+			const result = invokeCli(
+				["build", "entry.mjs", "--target", "aarch64-apple-darwin"],
+				dir,
+				{ ...process.env, MALIGATOR_RUNTIME_PACK: missing },
+			);
+			expect(result.status).toBe(1);
+			expect(result.stdout).toBe("");
+			expect(result.stderr).toContain(`no runtime pack at ${missing}`);
+			expect(readdirSync(dir)).toEqual(["entry.mjs"]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	it("rejects a configured cache root that is a file instead of reporting an empty cache", () => {
 		const configured = path.join(tmpdir(), "cache-file");

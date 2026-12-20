@@ -22,35 +22,32 @@ Reports the compiler, planned Zig download, and packaged Rust archive availabili
 
 ```shell
 maligator build [entry] [--config path] [--name name]
-  [--production] [--compile-concurrency 1..3]
-  [--artifact directory] [--target rust-triple]
-  [--pgo-generate | --pgo path]
-  [--profile[=compiler]] [--verbose] [--core-report mode]
+  [--target rust-triple] [--production] [--compile-concurrency 1..3]
+  [--verbose]
 ```
 
-Compiles a native executable. Stdout contains the executable path, or the artifact directory when you pass `--artifact`. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. See [toolchain setup](/guides/native-toolchain) for how builds find their compiler and runtime archives.
+Compiles a native executable and prints its path on stdout. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. The executable is `.cache/mal-build/production/<name>` in the project root, or `.cache/mal-build/production/<rust-triple>/<name>` for a target other than the host. A rebuild with unchanged inputs keeps the executable in place.
 
-| Flag                    | Behavior                                                                                                                               |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `--production`          | Enable production optimization and link-time optimization when supported.                                                              |
-| `--compile-concurrency` | Production total job limit, integer 1..3. Default is at most 3, bounded by host CPU capacity. Profiling is serial.                     |
-| `--artifact`            | Write a deployable directory; requires production and an absent or empty destination.                                                  |
-| `--target`              | Select a cross-build target in Rust triple syntax. Uses Zig for C compilation and linking.                                             |
-| `--pgo-generate`        | Instrument a production build to record a clang profile. See [training profiles](/guides/production#optimize-with-a-training-profile). |
-| `--pgo`                 | Compile a production build with a recorded profile file, or a directory of `.profraw`, `.profdata` and `.proftext` files.              |
-| `--core-report`         | `phases`, `counters`, or `full` compiler diagnostics.                                                                                  |
-| `--verbose`             | Print build diagnostics.                                                                                                               |
+A program outside the subset the compiler supports fails with exit status 1 and one `file:line:column: message` line per diagnostic on stderr, and publishes no executable. Diagnostic paths are relative to the package root.
 
-Artifacts include the executable in `bin/`, a manifest, checksums, and license files. Profiling adds `profile.jsonl`. See [Build for production](/guides/production).
+| Flag                    | Behavior                                                                                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--target`              | `aarch64-apple-darwin` or `x86_64-unknown-linux-gnu`; defaults to the host. Linux executables link with `ld.lld` from `PATH`.                    |
+| `--production`          | Accepted for compatibility: every build is a production build.                                                                                   |
+| `--compile-concurrency` | Compile on 1..3 threads; requires `--production`. By default the build adds up to three helper threads once queued work outweighs their startup. |
+| `--verbose`             | Print whether the build reused, relinked or rebuilt the executable.                                                                              |
+
+Other build options, and build configuration settings that differ from the defaults under `modules` and `engine` or declare `ffi` libraries, are not available with the new compiler yet. The command then stops with a one-line error that names the option and `MAL_COMPILER_UNAVAILABLE`, before it reads the program or writes any output.
+
+Builds link against a runtime pack prepared for the target. The CLI in a source checkout prepares it from the checkout's runtime sources and reuses it from the user cache, so only the first build after a runtime change compiles the runtime. `MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; a missing file is an error.
 
 ## run {#run}
 
 ```shell
-maligator run [entry] [--config path] [--profile[=compiler]] [--verbose]
-  [-- args...]
+maligator run [entry] [--config path] [--verbose] [-- args...]
 ```
 
-Compiles a development image and runs it in a fresh VM. The npm platform package supplies a toolchain-free runner for matching configurations without C bindings. `run` forwards arguments after `--` and propagates the application's exit status or terminating signal. It reports unsuccessful exits on stderr. A config is optional when you pass the entry explicitly.
+Builds the executable like `build` and runs it in the current directory with the arguments after `--`. `run` propagates the application's exit status or terminating signal and reports unsuccessful exits on stderr. It runs host executables only, on macOS arm64 and Linux x64. A config is optional when you pass the entry explicitly.
 
 ## dev {#dev}
 
@@ -59,7 +56,7 @@ maligator dev [entry] [--config path] [--status]
   [--profile[=compiler]] [--verbose] [-- args...]
 ```
 
-Watches dependencies and replaces the application after successful rebuilds. A compile error preserves the watcher and last good application. Every replacement has fresh module instances. `--status` streams generations and resource states. Ctrl+C joins active work. See [Develop an application](/guides/development).
+Not available with the new compiler yet: the command stops with `MAL_COMPILER_UNAVAILABLE`. Use `maligator run` after each change.
 
 ## test {#test}
 
@@ -71,29 +68,11 @@ maligator test [path ...] [--config path] [--run name]
   [--verbose]
 ```
 
-Discovers `*.test.{js,mjs,ts,mts}` and `*.spec.{js,mjs,ts,mts}`. Ordinary runs interpret a development image and can use the packaged runner. Selected files share one application isolate by default. Every selected test runs on each invocation. A failing test produces a nonzero exit status.
-
-| Flag                    | Default and behavior                                                                 |
-| ----------------------- | ------------------------------------------------------------------------------------ |
-| `--run`                 | No filter. Match hierarchical suite/test names.                                      |
-| `--shuffle`             | Off. Optional positive integer seed; chosen seed is printed.                         |
-| `--repeat`              | 1. Positive integer; rerun the registered suite without recompiling.                 |
-| `--timeout`             | 5000 ms. Positive integer callback deadline.                                         |
-| `--bail`                | Off. Stop on first failure.                                                          |
-| `--isolate`             | Off. Fresh application per selected file; requires compatible native runtime policy. |
-| `--compile-concurrency` | 1. Positive integer compilation budget.                                              |
-| `--concurrency`         | 1. Positive integer execution budget; greater than 1 requires isolation.             |
-| `--watch`               | Off. Retain images and rerun in fresh applications; cannot combine with profiling.   |
-| `--watch-failed`        | Off. Requires watch; restrict unchanged SIGHUP reruns to failed files.               |
-| `--status`              | Off. Requires watch; stream generation and resource states.                          |
-
-`--verbose` shows compiler diagnostics during profiling. `--isolate` cannot combine with profiling. See [Test an application](/guides/testing) for a complete suite.
+Not available with the new compiler yet: the command stops with `MAL_COMPILER_UNAVAILABLE`, because the compiler cannot import `maligator:test` or run test files.
 
 ## --profile {#profile}
 
-Available on `build`, `run`, `dev`, and `test`. Compiles a separate production-optimized diagnostic image. Plain `--profile` captures sampled CPU, charged allocation, and GC evidence; `--profile=compiler` also records exact compiler counters. Both require the native toolchain and remain serial.
-
-`run`, `dev`, and `test` print source-ranked findings and write captures under `.maligator/profiles`. `MALIGATOR_PROFILE_DIRECTORY` selects the parent directory. `build` writes a metadata sidecar beside the binary. See [Profile an application](/guides/profiling).
+Profiling is not available with the new compiler yet. `build --profile` and `run --profile` stop with `MAL_COMPILER_UNAVAILABLE`.
 
 ## cache {#cache}
 
@@ -191,4 +170,4 @@ the application's tests; builds do not run them automatically.
 
 ## Diagnostic build options {#diagnostic-build-options}
 
-`build --serialize <file>` writes a portable program image for toolchain diagnostics. Serialization rejects reachable embedded assets and configured C libraries. Native builds use the compiled backend by default. `build --no-compiled` selects the interpreted native diagnostic backend. `--render-native-c` and its alias `--print` emit C for inspection. `--dump-core` adds Core diagnostics.
+`build --serialize`, `--no-compiled`, `--render-native-c` (or `--print`), `--dump-core` and `--core-report` belong to the previous compiler. They stop with `MAL_COMPILER_UNAVAILABLE`.

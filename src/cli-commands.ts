@@ -1,5 +1,8 @@
+import { spawnSync } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
+import { ApplicationBuildError, buildApplication } from "./application-build.ts";
+import type { RuntimePackLocator } from "./application-build.ts";
 import { BuildConfigError, loadBuildConfig } from "./build-config.ts";
 import type { BuildConfigTypeStripper } from "./build-config.ts";
 import {
@@ -18,7 +21,7 @@ import { MaligatorCacheRootError } from "./cache-root.ts";
 import { ensurePinnedClangProfiles } from "./clang-profile-pins.ts";
 import { initProject } from "./cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, formatCliHelp, parseCliArgs } from "./cli.ts";
-import type { CacheCommand, FfiCommand } from "./cli.ts";
+import type { BuildCommand, CacheCommand, FfiCommand, RunCommand } from "./cli.ts";
 import { CommandProgress, formatCommandDuration } from "./command-progress.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { checkLibraries, formatFfiCheck } from "./ffi/check.ts";
@@ -45,13 +48,41 @@ export interface CliInstallation {
 	runtimeDirectory: string;
 	/** The source checkout this CLI runs from, which pins Maligator's clang profiles. */
 	repositoryRoot?: string;
+	/**
+	 * The runtime pack `build` and `run` link against, unless `MALIGATOR_RUNTIME_PACK`
+	 * names one. The installation decides, because a checkout prepares packs from its
+	 * runtime sources while an installed CLI ships them beside its own code.
+	 */
+	runtimePack: RuntimePackLocator;
 }
 
+/**
+ * A checkout prepares the pack from its own runtime sources with the driver's pack
+ * preparation, which reuses the pack its recipe and inputs already produced from the
+ * user cache, so only the first build after a runtime change compiles anything.
+ */
 export function developmentInstallation(moduleDirectory: string): CliInstallation {
 	const sourceDirectory = path.resolve(moduleDirectory);
 	return {
 		runtimeDirectory: path.resolve(sourceDirectory, "../runtime"),
 		repositoryRoot: path.resolve(sourceDirectory, ".."),
+		async runtimePack(target, onPrepare) {
+			const { prepareLinuxPack, preparePack } =
+				await import("../bench/poc/pack/prepare.ts");
+			let compiling = false;
+			const options = {
+				onCommand() {
+					if (compiling) return;
+					compiling = true;
+					onPrepare();
+				},
+			};
+			return (
+				target === "aarch64-apple-darwin"
+					? preparePack(options)
+					: prepareLinuxPack(options)
+			).packJson;
+		},
 	};
 }
 
@@ -76,26 +107,40 @@ function writeStderr(message: string): void {
 	process.stderr.write(`${message}\n`);
 }
 
-export function runCli(args: Array<string>, context: CommandContext): void {
+export async function runCli(
+	args: Array<string>,
+	context: CommandContext,
+): Promise<void> {
 	let verbose = false;
 	let cacheLease: ReturnType<typeof createCacheLease> | undefined;
 	let exitCode: number | undefined;
+	let exitSignal: NodeJS.Signals | undefined;
 	try {
 		const command = parseCliArgs(args);
-		// Compiling commands are rejected before they read the project or touch any
-		// output, so a failed request leaves every destination as it was.
+		// Rejected before they read the project or touch any output, so a failed request
+		// leaves every destination as it was.
+		if (command.kind === "dev")
+			throw new CompilerUnavailableError(
+				"maligator dev",
+				"the driver's watch mode does not restart the application, and its protocol takes over stdin and stdout; use 'maligator run'",
+			);
+		if (command.kind === "test")
+			throw new CompilerUnavailableError(
+				"maligator test",
+				"the compiler cannot import maligator:test or run test files",
+			);
 		if (
+			command.kind === "doctor" ||
+			command.kind === "ffi" ||
 			command.kind === "build" ||
-			command.kind === "run" ||
-			command.kind === "dev" ||
-			command.kind === "test"
+			command.kind === "run"
 		) {
-			throw new CompilerUnavailableError(`maligator ${command.kind}`);
-		}
-		if (command.kind === "doctor" || command.kind === "ffi") {
 			cacheLease = createCacheLease(command.kind);
 		}
-		verbose = command.kind === "doctor" && command.verbose;
+		verbose =
+			(command.kind === "doctor" && command.verbose) ||
+			(command.kind === "build" && command.internal.verbose) ||
+			(command.kind === "run" && command.verbose);
 		if (command.kind === "help") {
 			log.info(formatCliHelp(command.command));
 			return;
@@ -138,6 +183,27 @@ export function runCli(args: Array<string>, context: CommandContext): void {
 			runCacheCommand(command);
 			return;
 		}
+		if (command.kind === "build") {
+			log.info(await buildCommand(command, context));
+			return;
+		}
+		if (command.kind === "run") {
+			const executable = await buildCommand(command, context);
+			// The application may run for as long as it likes; the build was the only
+			// part that used the cache.
+			cacheLease?.release();
+			const outcome = spawnSync(executable, command.programArgs, { stdio: "inherit" });
+			if (outcome.error !== undefined) throw outcome.error;
+			if (outcome.signal !== null) {
+				writeStderr(`Exited with signal ${outcome.signal}`);
+				exitSignal = outcome.signal;
+				exitCode = 128 + os.constants.signals[outcome.signal];
+			} else if (outcome.status !== 0) {
+				writeStderr(`Exited with code ${outcome.status}`);
+				exitCode = outcome.status ?? 1;
+			}
+			return;
+		}
 		runFfiCommand(command, context);
 	} catch (error) {
 		if (error instanceof CliUsageError) {
@@ -149,6 +215,11 @@ export function runCli(args: Array<string>, context: CommandContext): void {
 		} else if (error instanceof CommandError) {
 			writeStderr(error.message);
 			exitCode = error.exitCode;
+		} else if (error instanceof ApplicationBuildError) {
+			if (error.diagnostics.length > 0)
+				for (const diagnostic of error.diagnostics) writeStderr(diagnostic);
+			else writeStderr(`error: ${error.message}`);
+			exitCode = 1;
 		} else if (
 			error instanceof MaligatorCacheRootError ||
 			error instanceof CompilerUnavailableError
@@ -166,7 +237,27 @@ export function runCli(args: Array<string>, context: CommandContext): void {
 		}
 	} finally {
 		cacheLease?.release();
+		// The application's terminating signal ends the CLI too; the code is the shell's
+		// convention for it, in case the signal is ignored.
+		if (exitSignal !== undefined) process.kill(process.pid, exitSignal);
 		if (exitCode !== undefined) process.exit(exitCode);
+	}
+}
+
+async function buildCommand(command: BuildCommand | RunCommand, context: CommandContext) {
+	const projectRoot = process.cwd();
+	try {
+		return await buildApplication({
+			command,
+			config: loadBuildConfig(command.configPath, projectRoot, context.stripTypes),
+			projectRoot,
+			runtimePack: context.installation.runtimePack,
+			environment: process.env,
+			report: writeStderr,
+		});
+	} catch (error) {
+		if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
+		throw error;
 	}
 }
 

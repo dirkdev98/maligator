@@ -54,7 +54,7 @@ container. The prepared Docker context is printed at completion. Build the image
 from that context with the matching Docker platform. Container preparation does not
 publish or deploy it.
 
-Building the server needs the application compiler. Without it, `site:build` and
+Building the server is not available with the new compiler yet, so `site:build` and
 `site:container` stop with `MAL_COMPILER_UNAVAILABLE` before they refresh any
 generated site data.
 

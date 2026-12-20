@@ -2,18 +2,20 @@
 export const COMPILER_UNAVAILABLE = "MAL_COMPILER_UNAVAILABLE";
 
 /**
- * Raised by every command, harness and script step that needs to compile JavaScript.
- * This build has no application compiler, so such a request fails here before it reads
- * project sources or writes any output, instead of failing on a missing module.
+ * Raised by every command, option, harness and script step that compiles JavaScript
+ * in a way the new compiler does not support yet. It fails before the request reads
+ * project sources or writes any output, so a rejected request leaves every
+ * destination as it was.
  */
 export class CompilerUnavailableError extends Error {
 	readonly code = COMPILER_UNAVAILABLE;
-	/** The command or step that asked to compile, such as `maligator build`. */
+	/** What asked to compile, such as `maligator test` or `build --artifact`. */
 	readonly request: string;
 
-	constructor(request: string) {
+	/** `reason` says what is missing, when the request alone does not make it clear. */
+	constructor(request: string, reason?: string) {
 		super(
-			`${request} needs the application compiler, which this build of Maligator does not include (${COMPILER_UNAVAILABLE})`,
+			`${request} is not available with the new compiler yet${reason === undefined ? "" : `: ${reason}`} (${COMPILER_UNAVAILABLE})`,
 		);
 		Object.defineProperty(this, "name", {
 			value: "CompilerUnavailableError",

@@ -338,8 +338,8 @@ CI for it. Runs queue instead of cancelling each other. A refresh of an older re
 is rebased onto `main`, and the queued run captures whatever changed since. Captures are
 retained for fourteen days. Linux captures cannot see a change that only the macOS
 runtime installs, such as a platform-specific host constant, so such a change needs a
-`force` dispatch. A capture compiles its inventory program, so without an application
-compiler the capture jobs stop with `MAL_COMPILER_UNAVAILABLE` and the tracked
+`force` dispatch. A capture compiles its inventory program, which the new compiler
+cannot do yet, so the capture jobs stop with `MAL_COMPILER_UNAVAILABLE` and the tracked
 captures under `contracts/primordials/` stay the generators' input.
 [Inventory captures](#inventory-captures) covers the same steps locally.
 
@@ -640,9 +640,9 @@ combined skips remain visible in the total inventory. The site's percentage is
 An ordinary check exits nonzero for regressions from previously passing files;
 known baseline failures can therefore coexist with a successful gate.
 
-Pure runner contracts run in the unit lane. Compiling and running a selection needs
-the application compiler: without it, the runner validates the baseline, corpus and
-selection, then stops with `MAL_COMPILER_UNAVAILABLE` before it writes a report.
+Pure runner contracts run in the unit lane. The runner does not compile with the new
+compiler yet: it validates the baseline, corpus and selection, then stops with
+`MAL_COMPILER_UNAVAILABLE` before it writes a report.
 
 ## Full standards policy
 

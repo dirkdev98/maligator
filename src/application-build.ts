@@ -1,0 +1,243 @@
+import { existsSync } from "node:fs";
+import * as path from "node:path";
+import { DEFAULT_EXPORT_CONDITIONS } from "./build-config-values.ts";
+import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
+import type { ResolvedBuildConfig } from "./build-config.ts";
+import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
+import type { BuildCommand, RunCommand } from "./cli.ts";
+import { CompilerUnavailableError } from "./compiler-unavailable.ts";
+import type { PackTarget } from "./driver/pack.ts";
+import { nativeRustTarget } from "./toolchain.ts";
+
+/** A prepared runtime pack manifest that replaces the one the installation provides. */
+export const RUNTIME_PACK_OVERRIDE = "MALIGATOR_RUNTIME_PACK";
+
+/**
+ * Locates the runtime pack the driver links `target`'s executables against and returns
+ * its manifest, preparing it first when the installation builds packs from source.
+ * `onPrepare` runs once when preparation starts compiling.
+ */
+export type RuntimePackLocator = (
+	target: PackTarget,
+	onPrepare: () => void,
+) => Promise<string>;
+
+/** A request the driver cannot satisfy: compiler diagnostics, or one explanation. */
+export class ApplicationBuildError extends Error {
+	/** Formatted `file:line:column: message` lines, reported instead of the message. */
+	readonly diagnostics: ReadonlyArray<string>;
+
+	constructor(message: string, diagnostics: ReadonlyArray<string> = []) {
+		super(message);
+		Object.defineProperty(this, "name", {
+			value: "ApplicationBuildError",
+			configurable: true,
+		});
+		this.diagnostics = diagnostics;
+	}
+}
+
+export interface ApplicationBuildRequest {
+	readonly command: BuildCommand | RunCommand;
+	readonly config: ResolvedBuildConfig;
+	/** The directory entries, the package name and `.cache/mal-build` resolve from. */
+	readonly projectRoot: string;
+	readonly runtimePack: RuntimePackLocator;
+	readonly environment: NodeJS.ProcessEnv;
+	/** Receives progress and, with `--verbose`, the build summary; never stdout. */
+	readonly report: (line: string) => void;
+}
+
+/**
+ * Builds the application's native executable with the driver and returns its path.
+ * Options the driver cannot honor are rejected before anything reads the program or
+ * touches the output, and the driver's modules load only after that, so a rejected
+ * request never loads the compiler.
+ */
+export async function buildApplication(
+	request: ApplicationBuildRequest,
+): Promise<string> {
+	const { command, config, projectRoot, report } = request;
+	rejectUnsupportedOptions(command);
+	rejectUnsupportedConfiguration(config);
+	const entry = resolveEntry(command, config, projectRoot);
+	const { PACK_TARGETS, requireNativeTarget } = await import("./driver/pack.ts");
+	const supported = (triple: string | undefined): triple is PackTarget =>
+		PACK_TARGETS.some((target) => target === triple);
+	const host = nativeRustTarget(process.platform, process.arch);
+	const requested = command.kind === "build" ? command.target : undefined;
+	if (requested !== undefined && !supported(requested))
+		throw new CompilerUnavailableError(
+			`build --target ${requested}`,
+			`it builds for ${PACK_TARGETS.join(", ")}`,
+		);
+	const target = requested ?? host;
+	if (!supported(target))
+		throw new CompilerUnavailableError(
+			`maligator ${command.kind} on ${process.platform} ${process.arch}`,
+			command.kind === "build"
+				? `pass --target with one of ${PACK_TARGETS.join(", ")}`
+				: `it runs executables on ${PACK_TARGETS.join(", ")}`,
+		);
+	try {
+		requireNativeTarget(target);
+	} catch (error) {
+		throw new ApplicationBuildError((error as Error).message);
+	}
+	const name =
+		command.kind === "build" && command.internal.name !== undefined
+			? assertSafeOutputName(command.internal.name, "build --name")
+			: resolveOutputName(config, projectRoot);
+	// Every build links with production placement, byte-identical to a clean build, so
+	// `build` and `run` of one project share an executable.
+	const output = path.join(
+		maligatorBuildDirectory(projectRoot),
+		"production",
+		...(target === host ? [] : [target]),
+		name,
+	);
+	const pack = await locatePack(request, target);
+
+	const [
+		{ build },
+		{ automaticPolicy },
+		{ formatDiagnostic, isCompileError },
+		{ LinkerUnavailable, Superseded },
+		{ StoreFullError },
+	] = await Promise.all([
+		import("./driver/build.ts"),
+		import("./driver/pool.ts"),
+		import("./compiler/diagnostics.ts"),
+		import("./driver/link.ts"),
+		import("./store/store.ts"),
+	]);
+	const startedMs = performance.now();
+	try {
+		const outcome = await build({
+			entry,
+			output,
+			pack,
+			target,
+			store: compilerStoreDirectory(),
+			schedule:
+				command.kind === "build" && command.compileConcurrency !== undefined
+					? {
+							helpers: command.compileConcurrency - 1,
+							coordinatorCompiles: true,
+							spawn: "eager",
+						}
+					: automaticPolicy(),
+			persistence: "full",
+		});
+		const verbose = command.kind === "build" ? command.internal.verbose : command.verbose;
+		if (verbose)
+			report(
+				`${outcome.mode}: ${outcome.product.path} in ${Math.round(performance.now() - startedMs)} ms`,
+			);
+		return outcome.product.path;
+	} catch (error) {
+		if (isCompileError(error))
+			throw new ApplicationBuildError(
+				error.message,
+				error.diagnostics.map(formatDiagnostic),
+			);
+		// Outcomes the user acts on, reported in one line like the driver's own CLI does.
+		if (
+			error instanceof LinkerUnavailable ||
+			error instanceof Superseded ||
+			error instanceof StoreFullError
+		)
+			throw new ApplicationBuildError(error.message);
+		throw error;
+	}
+}
+
+/** Command-line options whose output the driver has no equivalent for yet. */
+function rejectUnsupportedOptions(command: BuildCommand | RunCommand): void {
+	const rejected = (option: string) =>
+		new CompilerUnavailableError(`${command.kind} ${option}`);
+	if (command.profile)
+		throw rejected(command.profileCompiler === true ? "--profile=compiler" : "--profile");
+	if (command.kind === "run") return;
+	const { internal } = command;
+	if (command.artifactDirectory !== undefined) throw rejected("--artifact");
+	if (command.pgo !== undefined)
+		throw rejected(command.pgo.kind === "generate" ? "--pgo-generate" : "--pgo");
+	if (internal.serializePath !== undefined) throw rejected("--serialize");
+	if (internal.emitC) throw rejected("--render-native-c");
+	if (!internal.compiled) throw rejected("--no-compiled");
+	if (internal.dumpCore) throw rejected("--dump-core");
+	if (internal.coreReport !== undefined) throw rejected("--core-report");
+}
+
+/**
+ * Settings that differ from what every program linked against a runtime pack gets:
+ * locked primordials, RegExp allowed, and no eval, realms, Intl, Temporal or C
+ * libraries. A program that uses a feature outside that set fails with the compiler's
+ * diagnostic instead, so only a setting that asks for another configuration is
+ * rejected here, whether or not the program uses it.
+ */
+function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): void {
+	const rejected = (setting: string) =>
+		new CompilerUnavailableError(`${setting} in the build configuration`);
+	const { modules, engine } = config;
+	if (Object.keys(modules.aliases).length > 0) throw rejected("modules.aliases");
+	if (
+		modules.conditions.length !== DEFAULT_EXPORT_CONDITIONS.length ||
+		modules.conditions.some(
+			(condition, index) => condition !== DEFAULT_EXPORT_CONDITIONS[index],
+		)
+	)
+		throw rejected("modules.conditions");
+	if (engine.primordials !== "locked")
+		throw rejected(`engine.primordials: ${JSON.stringify(engine.primordials)}`);
+	if (engine.eval !== false)
+		throw rejected(`engine.eval: ${JSON.stringify(engine.eval)}`);
+	if (engine.realms) throw rejected("engine.realms: true");
+	if (!engine.regexp) throw rejected("engine.regexp: false");
+	if (engine.temporal) throw rejected("engine.temporal: true");
+	if (engine.intl.enabled) throw rejected("engine.intl.enabled: true");
+	if (Object.keys(config.ffi).length > 0) throw rejected("ffi");
+}
+
+function resolveEntry(
+	command: BuildCommand | RunCommand,
+	config: ResolvedBuildConfig,
+	projectRoot: string,
+): string {
+	const entry = command.entry ?? config.entry;
+	if (entry === undefined)
+		throw new ApplicationBuildError(
+			"no entrypoint was provided and the build config has no 'entry'; pass an entry or run 'maligator init'",
+		);
+	const resolved = path.resolve(projectRoot, entry);
+	if (!existsSync(resolved))
+		throw new ApplicationBuildError(`entrypoint does not exist: ${resolved}`);
+	return resolved;
+}
+
+async function locatePack(
+	{ environment, projectRoot, runtimePack, report }: ApplicationBuildRequest,
+	target: PackTarget,
+): Promise<string> {
+	const override = environment[RUNTIME_PACK_OVERRIDE];
+	if (override !== undefined && override !== "") {
+		const manifest = path.resolve(projectRoot, override);
+		if (!existsSync(manifest))
+			throw new ApplicationBuildError(
+				`no runtime pack at ${manifest}, which ${RUNTIME_PACK_OVERRIDE} names`,
+			);
+		return manifest;
+	}
+	try {
+		return await runtimePack(target, () =>
+			report(
+				`Preparing the ${target} runtime pack; the first build after a runtime change compiles it`,
+			),
+		);
+	} catch (error) {
+		throw new ApplicationBuildError(
+			`cannot prepare the ${target} runtime pack: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+}

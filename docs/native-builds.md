@@ -81,12 +81,11 @@ Synchronous applications can link the smaller `test262_main.c` driver.
 
 ## Cross builds
 
-An explicit `build --target <rust-triple>` cross-builds through Zig. Maligator maps
-the Rust triple to Zig's target syntax and
-uses `zig cc`, `zig c++`, and `zig ar` for the C runtime, Cargo native dependencies,
-and final link; optional production stripping is applied by `zig cc` during that
-link. Cross-built outputs live under `.cache/mal-build/<mode>/<rust-triple>/`;
-`maligator run` remains a native-host command.
+An explicit `build --target <rust-triple>` links against the runtime pack prepared
+for that target. Preparing the x86-64 Linux pack compiles its runtime through Zig;
+linking needs only `ld.lld`. Cross-built executables live under
+`.cache/mal-build/production/<rust-triple>/`; `maligator run` remains a native-host
+command.
 
 ## Runtime packs
 
@@ -110,6 +109,13 @@ including the glibc stubs. Preparation checks them before it reuses a pack and
 replaces a damaged one. The driver checks them before it reuses a build or links,
 and names a missing or damaged file. It rehashes only files whose device, inode,
 size, modification and change times differ from its last check in the current boot.
+
+`maligator build` and `maligator run` take their pack from the CLI's installation
+(`runtimePack` in [`src/cli-commands.ts`](../src/cli-commands.ts)). The CLI in a
+checkout prepares the target's pack this way, so the first build after a runtime
+change compiles the pack and later builds reuse it. `MALIGATOR_RUNTIME_PACK` names a
+prepared `pack.json` instead, such as one a CI step prepared or one shipped beside an
+installed CLI.
 
 The Linux pack compiles like the release runtime archives in
 [`src/prebuilt-runtime.ts`](../src/prebuilt-runtime.ts): Zig's versioned glibc target
@@ -320,8 +326,7 @@ Maligator keeps reusable inputs separate from project outputs:
 <user-cache>/maligator/v1/work/                          disposable compiler/Cargo scratch
 <user-cache>/maligator/v1/zig/local/                     Zig cross-build objects and manifests
 <user-cache>/maligator/v1/zig/global/                    Zig's shared runtime and libraries
-<project>/.cache/mal-build/development/                  generated C and development executables
-<project>/.cache/mal-build/production/                   generated C and production executables
+<project>/.cache/mal-build/production/                   executables `build` and `run` link
 ```
 
 The user cache follows the platform convention (`~/Library/Caches` on macOS,
