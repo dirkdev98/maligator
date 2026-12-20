@@ -19,6 +19,7 @@ import {
 import { elfSymbol } from "../../compiler/x64/elf.ts";
 import { decodeRecord, isMissing, recordKey, sha256 } from "../../store/store.ts";
 import { INSTALLER_ROWS_OFFSET, installerSymbol } from "../image/installers.ts";
+import { requireNativePack } from "../pack.ts";
 import type { RuntimePack } from "../pack.ts";
 import {
 	DynamicTag,
@@ -241,6 +242,7 @@ export function prepareStandaloneTemplate(
 	pack: RuntimePack,
 	options: PrepareTemplateOptions = {},
 ): PreparedTemplate & { readonly hit: boolean } {
+	requireNativePack(pack);
 	const format = pack.target === "x86_64-unknown-linux-gnu" ? "elf" : "macho";
 	if (pack.recipe.linkArgs.some((arg) => typeof arg !== "string" && "directory" in arg))
 		throw new Error(

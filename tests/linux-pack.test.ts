@@ -1,13 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { LINUX_PACK_TARGET, prepareLinuxPack } from "../bench/poc/pack/prepare.ts";
 import type { PreparedLinuxPack } from "../bench/poc/pack/prepare.ts";
-import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { readPack } from "../src/driver/pack.ts";
-import { pinnedZigDownload } from "../src/toolchain-fetch.ts";
+import { canLinkLinuxPack } from "./poc/support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
@@ -15,26 +14,7 @@ const fixture = path.join(repositoryRoot, "bench/poc/fixtures/two-function/main.
 // Preparation cross-compiles the runtime when the artifact cache lacks it.
 const PREPARE_TIMEOUT_MS = 20 * 60_000;
 
-function succeeds(command: string, args: ReadonlyArray<string>, cwd?: string): boolean {
-	return spawnSync(command, args, { cwd, encoding: "utf8" }).status === 0;
-}
-
-// Preparing needs the pinned Zig and Rust's x86-64 Linux standard library; linking
-// needs ld.lld. Running needs an x86-64 Linux host.
-const pinnedZig = pinnedZigDownload(
-	process.platform,
-	process.arch,
-	maligatorCacheDirectory(),
-)?.executable;
-const preparable =
-	(process.env.ZIG !== undefined || (pinnedZig !== undefined && existsSync(pinnedZig))) &&
-	spawnSync("rustup", ["target", "list", "--installed"], {
-		cwd: path.join(repositoryRoot, "runtime/rust"),
-		encoding: "utf8",
-	})
-		.stdout?.split("\n")
-		.includes(LINUX_PACK_TARGET) === true;
-const linkable = preparable && succeeds("ld.lld", ["--version"]);
+const linkable = canLinkLinuxPack(LINUX_PACK_TARGET);
 const runnable = process.platform === "linux" && process.arch === "x64";
 
 interface ElfExecutable {

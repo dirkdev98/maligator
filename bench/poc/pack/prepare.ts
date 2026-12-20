@@ -23,7 +23,10 @@ import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
 import { INSTALLERS } from "../../../src/driver/image/installers.ts";
 import {
+	isLinuxPackTarget,
+	linuxPackBaseline,
 	PACK_MANIFEST_SCHEMA,
+	PACK_TARGETS,
 	packFile,
 	readPack,
 	resolvePack,
@@ -31,6 +34,7 @@ import {
 import type {
 	DarwinPackManifest,
 	LinuxPackManifest,
+	LinuxPackTarget,
 	ResolvedPack,
 } from "../../../src/driver/pack.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
@@ -82,12 +86,7 @@ export const LINUX_PACK_TARGET = "x86_64-unknown-linux-gnu";
 const LINUX_PACK_LINK_FLAGS = ["--strip-debug"];
 const DARWIN_PACK_LINK_FLAGS = ["-S"];
 
-interface PreparedLinuxManifest extends LinuxPackManifest, PreparedPackMetadata {
-	/** The oldest glibc the executable loads on, the release whose stubs it links. */
-	readonly glibc: string;
-	/** The `-march` CPU baseline of every object in the pack. */
-	readonly cpu: string;
-}
+interface PreparedLinuxManifest extends LinuxPackManifest, PreparedPackMetadata {}
 
 export type RuntimePack = ResolvedPack<PreparedDarwinManifest>;
 export type LinuxRuntimePack = ResolvedPack<PreparedLinuxManifest>;
@@ -747,16 +746,17 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
  * flag without a known meaning here stops preparation, since a positional one would
  * lose the inputs it applies to.
  */
-function linuxRuntimeFlags(flags: ReadonlyArray<string>): Array<string> {
+function linuxRuntimeFlags(
+	target: LinuxPackTarget,
+	flags: ReadonlyArray<string>,
+): Array<string> {
 	const kept = flags.filter(
 		(flag) =>
 			!flag.startsWith("-l") && flag !== "--start-group" && flag !== "--end-group",
 	);
 	const unknown = kept.find((flag) => flag !== "--gc-sections");
 	if (unknown !== undefined)
-		throw new Error(
-			`runtime link flag ${unknown} has no ${LINUX_PACK_TARGET} pack equivalent`,
-		);
+		throw new Error(`runtime link flag ${unknown} has no ${target} pack equivalent`);
 	return kept;
 }
 
@@ -765,20 +765,23 @@ function linuxRuntimeFlags(flags: ReadonlyArray<string>): Array<string> {
  * glibc target and baseline CPU, and Zig's Clang for the already preprocessed units,
  * since Clang rejects Zig's target syntax.
  */
-function linuxToolchain(environment: NodeJS.ProcessEnv): {
+function linuxToolchain(
+	target: LinuxPackTarget,
+	environment: NodeJS.ProcessEnv,
+): {
 	toolchain: Toolchain;
 	runtimeObjectCompiler: Toolchain["tools"]["cc"];
 } {
-	const release = prebuiltRuntimeTarget(LINUX_PACK_TARGET);
+	const release = prebuiltRuntimeTarget(target);
 	const base = requireToolchain({
-		target: LINUX_PACK_TARGET,
+		target,
 		env: environment,
 		rustDir: path.join(runtimeDirectory, "rust"),
 		cacheDirectory: maligatorCacheDirectory(undefined, environment),
 	});
 	if (base.tools.zig?.version !== PINNED_ZIG_VERSION)
 		throw new Error(
-			`the ${LINUX_PACK_TARGET} pack requires Zig ${PINNED_ZIG_VERSION}; set ZIG to its executable`,
+			`the ${target} pack requires Zig ${PINNED_ZIG_VERSION}; set ZIG to its executable`,
 		);
 	const { cc: baseCc, cxx: baseCxx } = base.tools;
 	if (baseCxx === undefined) throw new Error("Zig provides no C++ compiler");
@@ -814,15 +817,18 @@ function linuxToolchain(environment: NodeJS.ProcessEnv): {
 }
 
 /**
- * Prepares the x86-64 Linux pack from the current checkout, or reuses the one whose
+ * Prepares the Linux pack from the current checkout, or reuses the one whose
  * identity matches. Every object compiles like the release runtime archives, for the
  * release's glibc and baseline CPU, on any host the pinned Zig runs on. The startup
  * object, C++ runtime, compiler-rt and glibc stubs are the ones Zig's driver links,
  * copied into the pack, so linking needs only `ld.lld`.
  */
-export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinuxPack {
+export function prepareLinuxPack(
+	options: PreparePackOptions & { readonly target?: LinuxPackTarget } = {},
+): PreparedLinuxPack {
+	const { target = LINUX_PACK_TARGET } = options;
 	if ((options.sanitizer ?? "none") !== "none")
-		throw new Error(`the ${LINUX_PACK_TARGET} pack has no sanitizer variant`);
+		throw new Error(`the ${target} pack has no sanitizer variant`);
 	const phasesMs: Record<string, number> = {};
 	let lap = performance.now();
 	const phase = (name: string) => {
@@ -830,7 +836,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 		phasesMs[name] = now - lap;
 		lap = now;
 	};
-	const environment = packEnvironment(options, LINUX_PACK_TARGET);
+	const environment = packEnvironment(options, target);
 	// A Zig on PATH may be another release than the one the runtime archives pin.
 	const pinnedZig = pinnedZigDownload(
 		process.platform,
@@ -839,7 +845,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 	)?.executable;
 	if (!environment.ZIG && pinnedZig !== undefined && existsSync(pinnedZig))
 		environment.ZIG = pinnedZig;
-	const { toolchain, runtimeObjectCompiler } = linuxToolchain(environment);
+	const { toolchain, runtimeObjectCompiler } = linuxToolchain(target, environment);
 	const context = resolveNativeBuildContext({
 		runtimeDirectory,
 		environment,
@@ -854,11 +860,9 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 	const artifacts = ensureNativeArtifacts(context, false, options.jobPolicy);
 	phase("runtimeArtifacts");
 
-	const release = prebuiltRuntimeTarget(LINUX_PACK_TARGET);
-	const glibc = release.abi.replace(/^glibc\./, "");
-	const cpu = release.clangCpu.replace(/^-march=/, "");
+	const { glibc, cpu } = linuxPackBaseline(target);
 	const runtime = runtimeLinkPlan(artifacts);
-	const runtimeFlags = linuxRuntimeFlags(runtime.flags);
+	const runtimeFlags = linuxRuntimeFlags(target, runtime.flags);
 	const compileArguments = [
 		"-std=c2x",
 		...ccExtraFlags(context.plan, environment, "linux"),
@@ -871,7 +875,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 	const identity = sha256(
 		JSON.stringify({
 			schema: PACK_SCHEMA,
-			target: LINUX_PACK_TARGET,
+			target,
 			glibc,
 			cpu,
 			sources: packSourceDigests(),
@@ -895,7 +899,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 	const directory = path.join(store, identity);
 	const packJson = path.join(directory, "pack.json");
 	const includeDirectory = path.join(directory, "include");
-	const hit = readHit<LinuxRuntimePack>(packJson, identity, LINUX_PACK_TARGET);
+	const hit = readHit<LinuxRuntimePack>(packJson, identity, target);
 	if (hit !== undefined) {
 		phase("verifyHit");
 		return { packJson, pack: hit, hit: true, includeDirectory, phasesMs };
@@ -944,16 +948,16 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 		if (new Set(relatives).size !== relatives.length)
 			throw new Error(`pack inputs share a file name: ${relatives.join(", ")}`);
 		let objectCount = shimFiles.reduce(
-			(count, file) => count + verifyElfObjects(path.join(staging, file)),
+			(count, file) => count + verifyElfObjects(path.join(staging, file), target),
 			0,
 		);
 		for (const { source, relative } of copies) {
 			const file = path.join(staging, relative);
 			if (relative === path.join("lib", "libmal_rust.a"))
-				copyWithoutEmbeddedBitcode(source, file);
+				copyWithoutEmbeddedBitcode(source, file, target);
 			else copyPrivately(source, file, statSync(source).size);
-			if (system.sharedLibraries.includes(source)) verifyElfSharedLibrary(file);
-			else objectCount += verifyElfObjects(file);
+			if (system.sharedLibraries.includes(source)) verifyElfSharedLibrary(file, target);
+			else objectCount += verifyElfObjects(file, target);
 		}
 		rmSync(probe, { recursive: true });
 		phase("copyInputs");
@@ -970,7 +974,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 		const pack: PreparedLinuxManifest = {
 			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
-			target: LINUX_PACK_TARGET,
+			target,
 			identity,
 			linkInputs,
 			linkArgs: [
@@ -1019,14 +1023,15 @@ if (import.meta.main) {
 		...(values.store === undefined ? {} : { store: values.store }),
 		sanitizer: values.sanitizer,
 	};
-	if (values.target !== "aarch64-apple-darwin" && values.target !== LINUX_PACK_TARGET)
+	const target = values.target;
+	if (target !== "aarch64-apple-darwin" && !isLinuxPackTarget(target))
 		throw new Error(
-			`unsupported target: ${values.target}; packs target aarch64-apple-darwin or ${LINUX_PACK_TARGET}`,
+			`unsupported target: ${target}; packs target ${PACK_TARGETS.join(" or ")}`,
 		);
 	const prepared =
-		values.target === LINUX_PACK_TARGET
-			? prepareLinuxPack(options)
-			: preparePack(options);
+		target === "aarch64-apple-darwin"
+			? preparePack(options)
+			: prepareLinuxPack({ ...options, target });
 	if (values.report) {
 		process.stderr.write(
 			`${JSON.stringify({ hit: prepared.hit, phasesMs: prepared.phasesMs })}\n`,

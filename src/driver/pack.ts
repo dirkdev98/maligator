@@ -2,12 +2,33 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { PACK_ABI_VERSION } from "../compiler/abi.ts";
+import { prebuiltRuntimeTarget } from "../prebuilt-runtime.ts";
 import { identityOf, readWithIdentity, unchangedSince } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
 
 /** The targets a runtime pack can be prepared for, named by their Rust target triple. */
-export const PACK_TARGETS = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] as const;
+export const LINUX_PACK_TARGETS = [
+	"x86_64-unknown-linux-gnu",
+	"aarch64-unknown-linux-gnu",
+] as const;
+export const PACK_TARGETS = ["aarch64-apple-darwin", ...LINUX_PACK_TARGETS] as const;
 export type PackTarget = (typeof PACK_TARGETS)[number];
+export type LinuxPackTarget = (typeof LINUX_PACK_TARGETS)[number];
+
+export function isLinuxPackTarget(target: unknown): target is LinuxPackTarget {
+	return LINUX_PACK_TARGETS.some((triple) => triple === target);
+}
+
+export function linuxPackBaseline(target: LinuxPackTarget): {
+	glibc: string;
+	cpu: string;
+} {
+	const { abi, clangCpu } = prebuiltRuntimeTarget(target);
+	return {
+		glibc: abi.slice("glibc.".length),
+		cpu: clangCpu.replace(/^-(?:march|mcpu)=/, ""),
+	};
+}
 
 export const PACK_MANIFEST_SCHEMA = 2;
 
@@ -45,8 +66,14 @@ export interface DarwinPackManifest extends PackManifest {
 	readonly sdk: { readonly version: string; readonly path: string };
 }
 
-export interface LinuxPackManifest extends PackManifest {
-	readonly target: "x86_64-unknown-linux-gnu";
+export interface LinuxPackManifest<
+	Target extends LinuxPackTarget = LinuxPackTarget,
+> extends PackManifest {
+	readonly target: Target;
+	/** The oldest glibc the pack links against. */
+	readonly glibc: string;
+	/** The release CPU baseline. */
+	readonly cpu: string;
 }
 
 /** A prepared pack with absolute link operands and its original, pack-relative recipe. */
@@ -61,8 +88,22 @@ export type ResolvedPack<Manifest extends PackManifest> = Omit<
 };
 
 export type DarwinPack = ResolvedPack<DarwinPackManifest>;
-export type LinuxPack = ResolvedPack<LinuxPackManifest>;
-export type RuntimePack = DarwinPack | LinuxPack;
+export type LinuxPack<Target extends LinuxPackTarget = LinuxPackTarget> = ResolvedPack<
+	LinuxPackManifest<Target>
+>;
+export type NativeRuntimePack = DarwinPack | LinuxPack<"x86_64-unknown-linux-gnu">;
+export type RuntimePack = NativeRuntimePack | LinuxPack<"aarch64-unknown-linux-gnu">;
+
+export function requireNativeTarget(target: PackTarget | undefined): void {
+	if (target === "aarch64-unknown-linux-gnu")
+		throw new Error(
+			`native emission for ${target} is not available yet; use --product portable and run the image with the Linux ARM64 runner`,
+		);
+}
+
+export function requireNativePack(pack: RuntimePack): asserts pack is NativeRuntimePack {
+	requireNativeTarget(pack.target);
+}
 
 export type PackCounter = "packFilesVerified" | "packBytesVerified" | "packFilesTrusted";
 
@@ -93,6 +134,13 @@ export function readPack(file: string, trust?: PackTrust): RuntimePack {
 		throw new Error(
 			`${file}: not a runtime pack manifest with schema ${PACK_MANIFEST_SCHEMA} and ABI version ${PACK_ABI_VERSION} for ${PACK_TARGETS.join(" or ")}`,
 		);
+	}
+	if (pack.target !== "aarch64-apple-darwin") {
+		const { glibc, cpu } = linuxPackBaseline(pack.target);
+		if (pack.glibc !== glibc || pack.cpu !== cpu)
+			throw new Error(
+				`${file}: ${pack.target} requires glibc ${glibc} and CPU ${cpu}; manifest has glibc ${pack.glibc} and CPU ${pack.cpu}`,
+			);
 	}
 	verifyPackFiles(file, pack, trust);
 	return resolvePack(file, pack) as RuntimePack;
@@ -207,7 +255,7 @@ function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackM
 		!pack.files.every(isPackFile)
 	)
 		return false;
-	if (pack.target === "x86_64-unknown-linux-gnu") return true;
+	if (isLinuxPackTarget(pack.target)) return true;
 	return (
 		pack.target === "aarch64-apple-darwin" &&
 		typeof pack.minimumOs === "string" &&

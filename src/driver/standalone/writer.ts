@@ -2,6 +2,7 @@ import { ELF_DEFINITION_SECTION } from "../../compiler/abi.ts";
 import { readElf } from "../../compiler/x64/elf.ts";
 import type { ElfImage, ElfSection, ElfSymbol } from "../../compiler/x64/elf.ts";
 import { INSTALLER_ROWS_OFFSET, installerTable } from "../image/installers.ts";
+import { requireNativePack } from "../pack.ts";
 import {
 	LINKER_HINT,
 	StandaloneRejection,
@@ -76,6 +77,7 @@ export function writeStandaloneExecutable(request: StandaloneRequest): {
 	readonly report: StandaloneReport;
 } {
 	const { pack } = request;
+	requireNativePack(pack);
 	if (pack.target === "aarch64-apple-darwin") return writeMachOExecutable(request);
 	const application = readApplication(request.inputs);
 	const layout = layOut(application, request.order, request.installers);

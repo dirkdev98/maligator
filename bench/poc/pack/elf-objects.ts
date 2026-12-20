@@ -1,12 +1,15 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import type { LinuxPackTarget } from "../../../src/driver/pack.ts";
 import { archiveMembers } from "./archive.ts";
 
 const relocatable = 1;
 const sharedObject = 3;
-const x86_64 = 62;
+const machines = { "x86_64-unknown-linux-gnu": 62, "aarch64-unknown-linux-gnu": 183 };
 const headerSize = 64;
 const sectionHeaderSize = 64;
 const symbolSize = 24;
+const relaSize = 24;
+const relSize = 16;
 // Section count and name table index past these live in section 0's header.
 const extendedSectionCount = 0;
 const extendedIndex = 0xffff;
@@ -15,26 +18,31 @@ const SectionType = { symtab: 2, rela: 4, rel: 9, group: 17, symtabShndx: 18 } a
 const SectionFlag = { infoLink: 0x40n, exclude: 0x80000000n } as const;
 const bitcodeSections = new Set([".llvmbc", ".llvmcmd"]);
 
-function describe(bytes: Buffer): string {
+function describe(bytes: Buffer, target: LinuxPackTarget): string {
 	// Raw LLVM bitcode, or bitcode in its wrapper header.
 	const magic = bytes.length >= 4 ? bytes.readUInt32LE(0) : 0;
 	return magic === 0xdec04342 || magic === 0x0b17c0de
 		? "LLVM bitcode, which is unsupported"
-		: "not an x86-64 ELF file";
+		: `not an ELF64 file for ${target}`;
 }
 
-function checkHeader(bytes: Buffer, name: string, type: number): void {
+function checkHeader(
+	bytes: Buffer,
+	name: string,
+	target: LinuxPackTarget,
+	type: number,
+): void {
 	if (
 		bytes.length < headerSize ||
 		bytes.readUInt32BE(0) !== 0x7f454c46 ||
 		bytes[4] !== 2 ||
 		bytes[5] !== 1 ||
-		bytes.readUInt16LE(18) !== x86_64
+		bytes.readUInt16LE(18) !== machines[target]
 	)
-		throw new Error(`${name}: ${describe(bytes)}`);
+		throw new Error(`${name}: ${describe(bytes, target)}`);
 	if (bytes.readUInt16LE(16) !== type)
 		throw new Error(
-			`${name}: expected an x86-64 ELF ${type === relocatable ? "object" : "shared library"}`,
+			`${name}: expected an ELF ${type === relocatable ? "object" : "shared library"} for ${target}`,
 		);
 }
 
@@ -48,12 +56,13 @@ interface Section {
 	readonly info: number;
 }
 
-/** An x86-64 relocatable's section table, after checking its header and bounds. */
+/** An ELF relocatable's section table, after checking its header and bounds. */
 function sectionTable(
 	bytes: Buffer,
 	name: string,
+	target: LinuxPackTarget,
 ): { readonly at: number; readonly names: number; readonly sections: Array<Section> } {
-	checkHeader(bytes, name, relocatable);
+	checkHeader(bytes, name, target, relocatable);
 	const at = Number(bytes.readBigUInt64LE(40));
 	if (
 		bytes.readUInt16LE(58) !== sectionHeaderSize ||
@@ -93,16 +102,17 @@ function sectionTable(
  * The relocatables of an archive in order, each with its section names, or the file
  * itself when it is one object.
  */
-export function elfMemberSections(
+function elfMemberSections(
 	file: string,
+	target: LinuxPackTarget,
 ): Array<{ readonly name: string; readonly sections: ReadonlySet<string> }> {
 	const bytes = readFileSync(file);
 	const sectionNames = (object: Buffer, name: string) =>
-		new Set(sectionTable(object, name).sections.map((section) => section.name));
+		new Set(sectionTable(object, name, target).sections.map((section) => section.name));
 	const members = archiveMembers(bytes, file);
 	if (members === undefined) return [{ name: file, sections: sectionNames(bytes, file) }];
 	if (members.length === 0)
-		throw new Error(`${file}: archive contains no x86-64 objects`);
+		throw new Error(`${file}: archive contains no objects for ${target}`);
 	return members.map(({ name, bytes: member }) => ({
 		name,
 		sections: sectionNames(member, `${file}(${name})`),
@@ -114,8 +124,8 @@ export function elfMemberSections(
  * object count. Embedded bitcode is rejected like bitcode-only members: the pack
  * contract is machine code, and no input may carry a second compilation of itself.
  */
-export function verifyElfObjects(file: string): number {
-	const objects = elfMemberSections(file);
+export function verifyElfObjects(file: string, target: LinuxPackTarget): number {
+	const objects = elfMemberSections(file, target);
 	const embedded = objects.find(({ sections }) =>
 		[...bitcodeSections].some((section) => sections.has(section)),
 	);
@@ -126,20 +136,23 @@ export function verifyElfObjects(file: string): number {
 	return objects.length;
 }
 
-/** Checks a link-time shared library, such as a glibc stub, is x86-64. */
-export function verifyElfSharedLibrary(file: string): void {
-	checkHeader(readFileSync(file), file, sharedObject);
+export function verifyElfSharedLibrary(file: string, target: LinuxPackTarget): void {
+	checkHeader(readFileSync(file), file, target, sharedObject);
 }
 
 /**
  * Removes an object's embedded bitcode sections in place and keeps its size, so an
  * archive holding it stays valid, index included. Its later section headers move
  * down, every index that names one of them follows, and the removed bytes become
- * zeros. LLVM marks these sections SHF_EXCLUDE, which no other section, symbol or
- * group may name; anything else is left to verification to reject.
+ * zeros. LLVM marks these sections SHF_EXCLUDE. ARM64 also emits local mapping
+ * symbols for their bytes, which go away with the sections.
  */
-function removeEmbeddedBitcode(bytes: Buffer, name: string): boolean {
-	const { at, names, sections } = sectionTable(bytes, name);
+function removeEmbeddedBitcode(
+	bytes: Buffer,
+	name: string,
+	target: LinuxPackTarget,
+): boolean {
+	const { at, names, sections } = sectionTable(bytes, name, target);
 	const removed = new Set<number>();
 	for (const [index, section] of sections.entries())
 		if (bitcodeSections.has(section.name) && (section.flags & SectionFlag.exclude) !== 0n)
@@ -170,19 +183,48 @@ function removeEmbeddedBitcode(bytes: Buffer, name: string): boolean {
 			return header;
 		}),
 	);
-	for (const section of sections) {
+	const discardedSymbols = new Map<number, Set<number>>();
+	for (const [table, section] of sections.entries()) {
 		const contents = bytes.subarray(section.offset, section.offset + section.size);
 		if (section.type === SectionType.symtabShndx)
 			throw new Error(`${name}: extended symbol section indices are unsupported`);
 		if (section.type === SectionType.group)
 			for (let word = 4; word < contents.length; word += 4)
 				contents.writeUInt32LE(moved(contents.readUInt32LE(word)), word);
-		if (section.type === SectionType.symtab)
+		if (section.type === SectionType.symtab) {
+			const discarded = new Set<number>();
+			const strings = sections[section.link]!;
 			for (let symbol = 0; symbol < contents.length; symbol += symbolSize) {
 				const index = contents.readUInt16LE(symbol + 6);
+				if (removed.has(index) && target === "aarch64-unknown-linux-gnu") {
+					const start = strings.offset + contents.readUInt32LE(symbol);
+					const end = bytes.indexOf(0, start);
+					const mapping = bytes.toString("latin1", start, end);
+					if (contents[symbol + 4] === 0 && /^\$d(?:\..*)?$/.test(mapping)) {
+						discarded.add(symbol / symbolSize);
+						contents.fill(0, symbol, symbol + symbolSize);
+						continue;
+					}
+				}
 				if (index !== 0 && index < reservedIndices)
 					contents.writeUInt16LE(moved(index), symbol + 6);
 			}
+			if (discarded.size > 0) discardedSymbols.set(table, discarded);
+		}
+	}
+	for (const section of sections) {
+		const discarded = discardedSymbols.get(section.link);
+		if (discarded === undefined) continue;
+		if (section.type === SectionType.group && discarded.has(section.info))
+			throw new Error(`${name}: an ELF group names a discarded mapping symbol`);
+		if (section.type !== SectionType.rel && section.type !== SectionType.rela) continue;
+		const entrySize = section.type === SectionType.rel ? relSize : relaSize;
+		const end = section.offset + section.size;
+		for (let entry = section.offset; entry < end; entry += entrySize) {
+			const symbol = bytes.readUInt32LE(entry + 12);
+			if (discarded.has(symbol))
+				throw new Error(`${name}: an ELF relocation names a discarded mapping symbol`);
+		}
 	}
 	for (const index of removed) {
 		const { offset, size } = sections[index]!;
@@ -203,13 +245,17 @@ function removeEmbeddedBitcode(bytes: Buffer, name: string): boolean {
  * Copies an archive with the embedded bitcode of its members removed, which Rust's
  * prebuilt compiler-builtins objects carry. Returns the number of members changed.
  */
-export function copyWithoutEmbeddedBitcode(source: string, destination: string): number {
+export function copyWithoutEmbeddedBitcode(
+	source: string,
+	destination: string,
+	target: LinuxPackTarget,
+): number {
 	const bytes = readFileSync(source);
 	const members = archiveMembers(bytes, source);
 	if (members === undefined) throw new Error(`${source}: not an archive`);
 	// Members are views into the archive's bytes, so removing in place rewrites it.
 	const changed = members.filter(({ name, bytes: member }) =>
-		removeEmbeddedBitcode(member, `${source}(${name})`),
+		removeEmbeddedBitcode(member, `${source}(${name})`, target),
 	).length;
 	writeFileSync(destination, bytes);
 	return changed;

@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { readElf } from "../../src/compiler/x64/elf.ts";
 import { INSTALLERS } from "../../src/driver/image/installers.ts";
-import { PACK_MANIFEST_SCHEMA } from "../../src/driver/pack.ts";
+import { PACK_MANIFEST_SCHEMA, linuxPackBaseline } from "../../src/driver/pack.ts";
 import { buildsNative, preparedPack } from "./support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -249,6 +249,7 @@ describe.skipIf(lld === undefined)("x86_64-unknown-linux-gnu build", () => {
 	// The entry pulls the families out of their archives; the helpers stay unresolved.
 	const LINUX = {
 		target: "x86_64-unknown-linux-gnu",
+		...linuxPackBaseline("x86_64-unknown-linux-gnu"),
 		linkArgs: ["--entry=mal_app_main", "--unresolved-symbols=ignore-all"],
 	};
 	const linuxBuild = (space: ReturnType<typeof workspace>) =>

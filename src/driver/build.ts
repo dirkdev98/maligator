@@ -83,8 +83,8 @@ import type {
 	PublishFault,
 	PublishedProduct,
 } from "./link.ts";
-import { readPack } from "./pack.ts";
-import type { PackTarget, RuntimePack } from "./pack.ts";
+import { readPack, requireNativePack, requireNativeTarget } from "./pack.ts";
+import type { NativeRuntimePack, PackTarget } from "./pack.ts";
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
@@ -717,7 +717,7 @@ function withdraw(trace: Trace, destination: DestinationRequest): void {
 type Product =
 	| {
 			readonly kind: "native";
-			readonly pack: RuntimePack;
+			readonly pack: NativeRuntimePack;
 			readonly request: OutputRequest & { readonly kind: "native" };
 			readonly placement: Placement;
 	  }
@@ -747,6 +747,7 @@ function productOf(
 			throw new Error("the link mode applies to native executables only");
 		return { kind, request: { kind }, placement: "production" };
 	}
+	requireNativeTarget(options.target);
 	if (options.pack === undefined) throw new Error("a native build needs a runtime pack");
 	const file = options.pack;
 	enterOutput(options, "native", "runtime pack");
@@ -762,6 +763,7 @@ function productOf(
 		throw new Error(
 			`${file} is a runtime pack for ${pack.target}, not ${options.target}`,
 		);
+	requireNativePack(pack);
 	if (pack.target === "x86_64-unknown-linux-gnu") {
 		if (placement === "development")
 			throw new Error("development placement patches arm64 Mach-O executables only");
@@ -798,7 +800,7 @@ function productOf(
  * replacement manifest keeps its identity. Search directories also key their
  * resolved paths because the linker can embed those paths in the executable.
  */
-function packKey(pack: RuntimePack): ReadonlyArray<unknown> {
+function packKey(pack: NativeRuntimePack): ReadonlyArray<unknown> {
 	const { linkInputs, linkArgs, files } = pack.recipe;
 	const searchPaths = linkArgs.flatMap((arg, index) =>
 		typeof arg !== "string" && "directory" in arg ? [pack.linkArgs[index]] : [],

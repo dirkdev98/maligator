@@ -104,7 +104,7 @@ export function prepareRunner(packJson: string): PreparedRunner {
 
 /**
  * How the runner compiles and links for the pack's target, as the pack's own objects
- * did: the host's `cc` and Apple `ld` for arm64 macOS, and for x86-64 Linux the pinned
+ * did: the host's `cc` and Apple `ld` for arm64 macOS, and for Linux the pinned
  * Zig for the pack's glibc and CPU baseline, with `ld.lld` from PATH. `version` keys
  * the runner to the compiler.
  */

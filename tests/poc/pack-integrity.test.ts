@@ -26,8 +26,13 @@ import { Assembler as ArmAssembler, movzW, RET } from "../../src/compiler/arm64.
 import { writeObject } from "../../src/compiler/macho.ts";
 import { Assembler as X64Assembler, RAX } from "../../src/compiler/x64/assembler.ts";
 import { writeElfObject } from "../../src/compiler/x64/elf.ts";
-import { PACK_MANIFEST_SCHEMA, packFile, readPack } from "../../src/driver/pack.ts";
-import type { PackFile, RuntimePack } from "../../src/driver/pack.ts";
+import {
+	PACK_MANIFEST_SCHEMA,
+	packFile,
+	readPack,
+	requireNativePack,
+} from "../../src/driver/pack.ts";
+import type { NativeRuntimePack, PackFile } from "../../src/driver/pack.ts";
 import { Store } from "../../src/store/store.ts";
 import {
 	build,
@@ -69,6 +74,8 @@ function linuxPack() {
 			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
 			target: "x86_64-unknown-linux-gnu",
+			glibc: "2.31",
+			cpu: "x86-64",
 			identity: "0".repeat(64),
 			linkInputs: [relative(files.startup), relative(files.archive)],
 			linkArgs: ["--as-needed", { file: relative(files.stub) }],
@@ -195,7 +202,7 @@ describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 });
 
 /** A strong main replaces the pack's weak entry point on both linkers. */
-function exitMain(pack: RuntimePack, status: number): Uint8Array {
+function exitMain(pack: NativeRuntimePack, status: number): Uint8Array {
 	if (pack.target === "x86_64-unknown-linux-gnu") {
 		const assembly = new X64Assembler();
 		assembly.movImm(RAX, BigInt(status));
@@ -222,6 +229,7 @@ function packWithReplaceableMain(original: string) {
 	cpSync(path.dirname(original), directory, { recursive: true });
 	const manifest = path.join(directory, "pack.json");
 	const pack = readPack(manifest);
+	requireNativePack(pack);
 	const main = "objects/fixture-main.o";
 	writeFileSync(path.join(directory, main), exitMain(pack, 0));
 	rewriteManifest(manifest, (value) => {

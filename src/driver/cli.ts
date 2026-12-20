@@ -168,7 +168,7 @@ async function main(): Promise<number> {
 		process.stderr.write(`${usage}\n`);
 		return 2;
 	}
-	if (product === "native" && !pack) {
+	if (product === "native" && !pack && target !== "aarch64-unknown-linux-gnu") {
 		process.stderr.write(
 			"no runtime pack: pass --pack <pack.json> or set MALIGATOR_POC_PACK\n",
 		);

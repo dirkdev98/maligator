@@ -29,7 +29,8 @@ import {
 	installerTable,
 } from "./image/installers.ts";
 import { DEFAULT_PLACEMENT, planText } from "./image/placement.ts";
-import type { RuntimePack } from "./pack.ts";
+import { requireNativePack } from "./pack.ts";
+import type { NativeRuntimePack } from "./pack.ts";
 import { StandaloneRejection, writeStandaloneExecutable } from "./standalone/writer.ts";
 import { launch, launchAsync } from "./tools.ts";
 import type { Trace } from "./trace.ts";
@@ -189,7 +190,7 @@ export type LinkMode = "linker" | "standalone";
 export type CommittedProduct = Omit<PublishedProduct, "identity">;
 
 export interface LinkRequest extends Publication {
-	readonly pack: RuntimePack;
+	readonly pack: NativeRuntimePack;
 	/** Verified archives, in link order, holding exactly the product's families. */
 	readonly inputs: ReadonlyArray<string>;
 	/** Symbols in their required text order; `ld` places them first, in this order. */
@@ -233,6 +234,7 @@ export function linkAndPublish(
 	request: LinkRequest,
 ): Promise<PublishedProduct> {
 	const { pack, store } = request;
+	requireNativePack(pack);
 	trace.details.installers = request.installers;
 	if (request.link === "standalone") return writeStandalone(trace, request);
 	if (pack.target === "x86_64-unknown-linux-gnu") return linkElf(trace, request);
@@ -574,7 +576,7 @@ export function sourceRoot(directory: string): string {
  * the pack's empty definition. It is the one link input that depends on where the
  * program lives, so family objects stay reusable when the package moves.
  */
-function sourceRootObject(pack: RuntimePack, root: string): Uint8Array {
+function sourceRootObject(pack: NativeRuntimePack, root: string): Uint8Array {
 	const bytes = new TextEncoder().encode(`${root}\0`);
 	if (pack.target === "x86_64-unknown-linux-gnu") {
 		const symbol = elfSymbol(SOURCE_ROOT_SYMBOL);
@@ -605,7 +607,7 @@ function sourceRootObject(pack: RuntimePack, root: string): Uint8Array {
  * keeps the pack's default one out.
  */
 function installerTableObject(
-	pack: RuntimePack,
+	pack: NativeRuntimePack,
 	installers: ReadonlyArray<string>,
 ): Uint8Array {
 	const { bytes, pointers: rows } = installerTable(installers);

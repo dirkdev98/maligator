@@ -25,8 +25,10 @@ import {
 	resolvePack,
 } from "../../bench/poc/scaling/harness.ts";
 import type { CliBuild } from "../../bench/poc/scaling/harness.ts";
-import type { PackTarget } from "../../src/driver/pack.ts";
+import { maligatorCacheDirectory } from "../../src/cache-root.ts";
+import type { LinuxPackTarget, PackTarget } from "../../src/driver/pack.ts";
 import { decodeRecord, sha256 } from "../../src/store/store.ts";
+import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
 
 /**
  * The target whose executables this host links and runs: arm64 Mach-O, linked with
@@ -40,6 +42,25 @@ export const hostTarget: PackTarget | undefined =
 			: undefined;
 
 export const buildsNative = hostTarget !== undefined;
+
+/** Whether the toolchain for cross-preparing a Linux pack and linking with it is installed. */
+export function canLinkLinuxPack(target: LinuxPackTarget): boolean {
+	const zig = pinnedZigDownload(
+		process.platform,
+		process.arch,
+		maligatorCacheDirectory(),
+	)?.executable;
+	return (
+		(process.env.ZIG !== undefined || (zig !== undefined && existsSync(zig))) &&
+		spawnSync("rustup", ["target", "list", "--installed"], {
+			cwd: path.join(import.meta.dirname, "../../runtime/rust"),
+			encoding: "utf8",
+		})
+			.stdout?.split(/\r?\n/)
+			.includes(target) === true &&
+		spawnSync("ld.lld", ["--version"]).status === 0
+	);
+}
 
 /**
  * Mach-O by design: development placement reserves text in an arm64 Mach-O
