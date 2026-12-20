@@ -1,0 +1,163 @@
+name: Prepare a runtime pack
+description: >-
+  Prepare the driver's runtime pack for a target from cached runtime libraries, export
+  its manifest as MALIGATOR_POC_PACK and publish the libraries when they changed. Runs
+  after setup-linux or setup-macos.
+
+inputs:
+  target:
+    description: The pack's target, aarch64-apple-darwin or x86_64-unknown-linux-gnu.
+    required: true
+  sanitizers:
+    description: >-
+      Sanitized variants to prepare as well, separated by spaces, so the cached
+      libraries also cover the packs tests prepare for themselves.
+    required: false
+    default: ""
+
+outputs:
+  pack-json:
+    description: The prepared pack's manifest.
+    value: ${{ steps.prepare.outputs.pack-json }}
+
+runs:
+  using: composite
+  steps:
+    # The runtime libraries are content-addressed like the native cache lines: the key
+    # names the host image and target, and the artifact identities decide what a
+    # restored snapshot still provides.
+    - name: Select the pack cache line
+      id: line
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: echo "prefix=maligator-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET-" >> "$GITHUB_OUTPUT"
+
+    # Zig's global cache holds the glibc stubs, C++ runtime and compiler-rt its driver
+    # builds for the pack's glibc link. Without it each preparation rebuilds them.
+    # toolchain-fetch.ts pins Zig, so a new release starts without the old one;
+    # prebuilt-runtime.ts sets the target and flags of those builds, so a change there
+    # starts from the same Zig's previous builds.
+    - name: Restore the pinned Zig and its library builds
+      id: restore-zig
+      if: inputs.target == 'x86_64-unknown-linux-gnu'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/maligator-cache/v1/zig/releases
+          ${{ runner.temp }}/maligator-cache/v1/zig/global
+        key: maligator-zig-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/toolchain-fetch.ts') }}-${{ hashFiles('src/prebuilt-runtime.ts') }}
+        restore-keys: maligator-zig-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/toolchain-fetch.ts') }}-
+
+    # The pack's runtime compiles with the pinned Zig for the release's glibc, and
+    # executables link with ld.lld from PATH.
+    - name: Provision the x86-64 Linux pack toolchain
+      if: inputs.target == 'x86_64-unknown-linux-gnu'
+      shell: bash
+      run: |
+        zig="$(node --input-type=module -e '
+          import { maligatorCacheDirectory } from "./src/cache-root.ts";
+          import { installPinnedZig, pinnedZigDownload } from "./src/toolchain-fetch.ts";
+          const cache = maligatorCacheDirectory();
+          const download = pinnedZigDownload(process.platform, process.arch, cache);
+          if (download === undefined)
+            throw new Error(`no pinned Zig for ${process.platform} ${process.arch}`);
+          installPinnedZig(download, cache);
+          console.log(download.executable);
+        ')"
+        "$zig" version
+        rustup target add x86_64-unknown-linux-gnu
+        # setup-llvm installs LLVM 23's linker under its versioned name only.
+        lld="$(command -v ld.lld-23)"
+        lld_bin="$RUNNER_TEMP/maligator-lld"
+        mkdir -p "$lld_bin"
+        ln -sfn "$lld" "$lld_bin/ld.lld"
+        echo "$lld_bin" >> "$GITHUB_PATH"
+        "$lld_bin/ld.lld" --version
+
+    - name: Restore the pack's runtime libraries
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # Match the published archive path, which enters the Actions cache version.
+        path: ${{ runner.temp }}/maligator-pack-export
+        key: ${{ steps.line.outputs.prefix }}${{ github.run_id }}
+        restore-keys: ${{ steps.line.outputs.prefix }}
+
+    - name: Import the pack's runtime libraries
+      shell: bash
+      run: |
+        node scripts/ci-native-cache.ts import "$RUNNER_TEMP/maligator-pack-export" --shared
+        rm -rf "$RUNNER_TEMP/maligator-pack-export"
+
+    - name: Prepare the runtime pack
+      id: prepare
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        SANITIZERS: ${{ inputs.sanitizers }}
+      run: |
+        pack_json="$(node bench/poc/pack/prepare.ts --target "$TARGET" --report)"
+        pack_json="${pack_json##*$'\n'}"
+        test -f "$pack_json"
+        for sanitizer in $SANITIZERS; do
+          node bench/poc/pack/prepare.ts --target "$TARGET" --sanitizer "$sanitizer" --report
+        done
+        echo "pack-json=$pack_json" >> "$GITHUB_OUTPUT"
+        echo "MALIGATOR_POC_PACK=$pack_json" >> "$GITHUB_ENV"
+
+    - name: Save the pinned Zig and its library builds
+      if: inputs.target == 'x86_64-unknown-linux-gnu' && steps.restore-zig.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/maligator-cache/v1/zig/releases
+          ${{ runner.temp }}/maligator-cache/v1/zig/global
+        key: ${{ steps.restore-zig.outputs.cache-primary-key }}
+
+    # Every variant the job needs is prepared at this point, so the snapshot keeps only
+    # what preparation read or built and drops libraries of earlier runtime revisions.
+    - name: Export the pack's runtime libraries
+      id: export
+      shell: bash
+      env:
+        MALIGATOR_NATIVE_CACHE_JOB_STATUS: success
+      run: node scripts/ci-native-cache.ts export "$RUNNER_TEMP/maligator-pack-export" --shared
+
+    - name: Save the pack's runtime libraries
+      id: save
+      if: steps.export.outputs.digest != '' && steps.export.outputs.digest != env.MALIGATOR_NATIVE_SHARED_RESTORED
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/maligator-pack-export
+        key: ${{ steps.line.outputs.prefix }}${{ steps.export.outputs.digest }}
+
+    # GitHub evicts the least recently used entries once the repository passes its
+    # allowance, and a superseded snapshot counts as used when it was saved or
+    # restored. Overlapping runs each save one, so remove every older snapshot of the
+    # line once the replacement exists.
+    - name: Drop superseded snapshots
+      if: steps.save.outcome == 'success'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PREFIX: ${{ steps.line.outputs.prefix }}
+        REPLACEMENT: ${{ steps.line.outputs.prefix }}${{ steps.export.outputs.digest }}
+      run: |
+        if ! entries=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" \
+          --key "$PREFIX" --limit 100 --json id,key --jq '.[] | [.id, .key] | @tsv'); then
+          echo "Could not list the snapshots of $PREFIX."
+          exit 0
+        fi
+        # Entry ids grow with creation, unlike timestamps of varying precision.
+        created=$(awk -F '\t' -v key="$REPLACEMENT" '$2 == key { print $1 }' <<< "$entries")
+        if [[ -z "$created" ]]; then
+          echo "Keeping the snapshots of $PREFIX until $REPLACEMENT is published."
+          exit 0
+        fi
+        awk -F '\t' -v prefix="$PREFIX" -v created="$created" '
+          index($2, prefix) == 1 && substr($2, length(prefix) + 1) ~ /^[0-9a-f]+$/ &&
+            length($2) == length(prefix) + 64 && $1 + 0 < created + 0 { print $2 }
+        ' <<< "$entries" | while read -r superseded; do
+          gh cache delete "$superseded" --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" ||
+            echo "Could not remove the superseded snapshot $superseded."
+        done

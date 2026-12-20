@@ -240,9 +240,9 @@ deadline uses the same factors. Outer test and CI job budgets remain separate.
 
 ## GitHub Actions
 
-Pull requests and pushes to `main` run the canonical check tier on Linux x64 and the
-smoke tier on macOS ARM. The macOS gate also verifies isolate ownership after Worker
-joins. The active `main` gate finishes while the newest push waits; newer pushes
+Pull requests and pushes to `main` run the canonical check tier on Linux x64, the
+smoke tier on macOS ARM, and the full tier's [driver lane](#driver-lane) on both. The
+macOS gate also verifies isolate ownership after Worker joins. The active `main` gate finishes while the newest push waits; newer pushes
 replace its pending successor. Pull request updates cancel superseded runs. The
 Linux quality lane runs first. Standards and the native shards start once it
 passes, using each runner's four-worker budget:
@@ -286,9 +286,9 @@ selections, and executed stages match the current canonical plan exactly. A shar
 lane must contribute every shard, each matching the planner's shard selection, and
 their files must partition each canonical stage. Missing, duplicate, failed, or
 incomplete reports fail aggregation.
-`--lane compiler` and `--lane rust` select those full-tier dimensions when authorized;
-selecting a lane absent from a tier fails before execution. Partial smoke selections
-never publish the full smoke cache stamp.
+`--lane compiler`, `--lane rust` and `--lane driver` select those full-tier dimensions
+when authorized; selecting a lane absent from a tier fails before execution. Partial
+smoke selections never publish the full smoke cache stamp.
 
 Use the manual [Linux diagnostic workflow](../.github/workflows/linux-diagnostic.yml)
 for reviewed scratch programs that need the CI toolchain. Package `run.sh` and its
@@ -422,6 +422,48 @@ A run is named after the commit it tested, because a run started after CI record
 and improvement counts. `npm run ci:status -- <sha>` uses both to report a pushed
 commit's push runs, Test262 included, in one view.
 If a required run was cancelled or skipped, the commit's coverage is incomplete.
+
+### Driver lane
+
+The driver lane holds the full-only unit tests that build executables with the driver
+against a prepared runtime pack: the entries of `tests/test-suite-unit-full-only.txt`
+that match a glob pattern in `tests/test-suite-unit-driver.txt`, so a new test under
+`tests/poc/` joins the lane without a second registration. The full tier runs them as
+a stage of their own instead of in the full-only stage. CI runs the lane on each host
+a pack targets, beside the check gate:
+
+```sh
+npm run test:full -- --workers 4 --policy complete --lane driver   # Linux x64
+npm run test:full -- --workers 3 --policy complete --lane driver   # macOS ARM
+```
+
+Before the lane, the local `runtime-pack` action prepares the host's pack with
+`bench/poc/pack/prepare.ts` and exports its manifest as `MALIGATOR_POC_PACK`. On Linux
+it also installs the pinned Zig, Rust's `x86_64-unknown-linux-gnu` target and
+`ld.lld`, which `tests/linux-pack.test.ts` needs to link and run its executables
+instead of skipping them. Most driver tests build Mach-O executables and skip on Linux,
+where the lane exercises the Linux pack and the x86-64 build of the two-function
+fixture. On
+macOS the action also prepares the UBSan pack that the runtime-boundary test builds.
+
+`Linux check` combines the check tier only, so it neither waits for the driver jobs
+nor reads their reports, and their artifacts are named apart from its
+`linux-*-reports` pattern. Each driver job's result stands on its own. Its
+source-bound report is retained for fourteen days as
+`driver-<host>-reports-<run>-<attempt>`.
+
+The driver jobs cache the pack's runtime libraries with `scripts/ci-native-cache.ts`,
+in one line per runner image and target. The action imports the line's newest
+snapshot, prepares, exports the shared stages that preparation read or built, and
+saves a replacement only when its digest changed, on pull requests as well as on
+`main`. It then deletes the older snapshots of the line. The prepared pack itself is
+not cached: its identity covers the digests of those libraries, so preparation
+resolves them either way, and staging a pack from warm libraries takes seconds.
+Unlike the native lines, the Linux job also caches the pinned Zig and Zig's global
+cache, which holds the glibc stubs, C++ runtime and compiler-rt that Zig's driver
+builds for the pack's link. That entry is keyed on `src/toolchain-fetch.ts`, which pins
+Zig, and `src/prebuilt-runtime.ts`, which sets the target and flags of those builds. A
+change to the latter starts from the previous entry of the same Zig release.
 
 ## Worker budgets
 

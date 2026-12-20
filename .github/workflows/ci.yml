@@ -223,3 +223,84 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 7
+
+  # The driver lane belongs to the full tier. Linux check combines the check tier from
+  # the linux-*-reports artifacts and would reject a full-tier report, so these jobs
+  # stay outside it, name their artifacts apart, and each job's status is its verdict.
+  linux-driver:
+    name: Linux driver
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      # The pack cache's save step deletes the snapshot it superseded.
+      actions: write
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Linux
+        uses: ./.github/actions/setup-linux
+
+      - name: Check the runner environment
+        run: npm run env:check -- --json
+
+      - name: Prepare the x86-64 Linux runtime pack
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: x86_64-unknown-linux-gnu
+
+      - name: Run the driver lane
+        run: npm run test:full -- --workers 4 --policy complete --lane driver
+
+      - name: Retain verification reports
+        if: "!cancelled()"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: driver-linux-x64-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .cache/mal-build/test-suite/runs/*/report.json
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 14
+
+  macos-arm-driver:
+    name: macOS ARM driver
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      # The pack cache's save step deletes the snapshot it superseded.
+      actions: write
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up macOS
+        uses: ./.github/actions/setup-macos
+
+      - name: Check the runner environment
+        run: npm run env:check -- --json
+
+      # The runtime-boundary test also prepares a UBSan pack of its own.
+      - name: Prepare the Darwin runtime pack
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: aarch64-apple-darwin
+          sanitizers: ubsan
+
+      - name: Run the driver lane
+        run: npm run test:full -- --workers 3 --policy complete --lane driver
+
+      - name: Retain verification reports
+        if: "!cancelled()"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: driver-macos-arm-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .cache/mal-build/test-suite/runs/*/report.json
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 14
