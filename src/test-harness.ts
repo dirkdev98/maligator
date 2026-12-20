@@ -1,6 +1,11 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { assertSafeOutputName, resolveBuildConfig } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
+import { perfStatsEnabled } from "./build-flags.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type {
 	NativeBuildCommandResourceEvent,
@@ -47,11 +52,7 @@ export const STRESS_ENV: NodeJS.ProcessEnv = {
 	MAL_EVAL_GC_STRESS_INTERVAL: "1000",
 };
 
-/**
- * A native fixture build request. Every build compiles the fixture first, and this
- * build of Maligator has no application compiler, so each request below fails with
- * `CompilerUnavailableError` before it writes anything.
- */
+/** A fixture build request for the product runtime pack and compiler. */
 export interface BuildOptions {
 	/** Path to the JS/TS entry fixture. */
 	fixture: string;
@@ -67,9 +68,9 @@ export interface BuildOptions {
 	mainFile?: string;
 	/** Artifact directory; defaults to process-scoped shared-cache work space. */
 	outDir?: string;
-	/** Include runtime eval / new Function. Defaults to true for internal fixtures. */
+	/** Include runtime eval / new Function. Defaults to the product pack setting. */
 	evalEnabled?: boolean;
-	/** Include the Realm surface. Defaults to true for internal fixtures. */
+	/** Include the Realm surface. Defaults to the product pack setting. */
 	realmsEnabled?: boolean;
 	/** Include the Intl (ICU4X) surface. Defaults to true. */
 	intlEnabled?: boolean;
@@ -77,7 +78,7 @@ export interface BuildOptions {
 	intlFeatures?: Array<MaligatorIntlFeature>;
 	/** Include the RegExp engine. Defaults to true. */
 	regexpEnabled?: boolean;
-	/** Include Temporal and its calendar/time-zone data. Defaults to true internally. */
+	/** Include Temporal and its calendar/time-zone data. Defaults to the product pack setting. */
 	temporalEnabled?: boolean;
 	/** Compile the production profile recorder into this native fixture. */
 	profileEnabled?: boolean;
@@ -119,33 +120,104 @@ export interface BuildNativeBinaryResult {
 	readonly artifacts: NativeArtifacts;
 }
 
-const HARNESS_BUILD = "the native test harness";
+const portableRunners = new Map<string, string>();
 
-/** Compile and link a fixture into a runnable binary. Returns the binary path. */
-export function buildNativeBinary(options: BuildOptions): string {
-	return buildNativeBinaryResult(options).binaryPath;
+function unsupported(feature: string): never {
+	throw new CompilerUnavailableError(`${feature} in the native test harness`);
 }
 
-/** Compile and link a fixture, retaining the context it was linked under. */
-export function buildNativeBinaryResult(_options: BuildOptions): BuildNativeBinaryResult {
-	throw new CompilerUnavailableError(HARNESS_BUILD);
+function fixtureBuild(options: BuildOptions, product: "native" | "portable"): string {
+	if (options.mainFile !== undefined && options.mainFile !== HOST_MAIN)
+		unsupported(`C entry ${options.mainFile}`);
+	if (options.entryGoal !== undefined || options.entryStrict !== undefined)
+		unsupported("explicit entry parse policy");
+	if (options.toolchainBridge) unsupported("toolchain bridge");
+	if (options.nativeStackRoots !== undefined) unsupported("native stack root overrides");
+	if (options.profileEnabled || options.programProfile !== undefined)
+		unsupported("native profiling");
+	if (perfStatsEnabled(options.environment)) unsupported("MAL_PERF_STATS");
+	if (options.cacheDirectory !== undefined)
+		unsupported("native artifact cache overrides");
+	if (
+		options.onNativeBuildPhase !== undefined ||
+		options.onNativeCommandResource !== undefined ||
+		options.measureNativeBuildResources
+	)
+		unsupported("native build resource measurements");
+
+	const config =
+		options.config ??
+		resolveBuildConfig({
+			engine: {
+				eval: options.evalEnabled,
+				realms: options.realmsEnabled,
+				regexp: options.regexpEnabled,
+				temporal: options.temporalEnabled,
+				intl: { enabled: options.intlEnabled, features: options.intlFeatures },
+			},
+		});
+	const base = process.env.MAL_TEST_ARTIFACT_DIRECTORY ?? tmpdir();
+	const outDir = options.outDir ?? mkdtempSync(path.join(base, "mal-native-fixture-"));
+	mkdirSync(outDir, { recursive: true });
+	const output = path.resolve(
+		outDir,
+		assertSafeOutputName(options.name, "native fixture name") +
+			(product === "portable" ? ".image" : ""),
+	);
+	const result = spawnSync(
+		process.execPath,
+		[path.join(import.meta.dirname, "test-harness-build.ts")],
+		{
+			env: { ...process.env, ...options.environment },
+			input: JSON.stringify({ fixture: options.fixture, config, product, output }),
+			encoding: "utf8",
+			timeout: 240_000,
+		},
+	);
+	if (result.error !== undefined) throw result.error;
+	if (result.status !== 0)
+		throw new Error(
+			`${options.fixture}: ${result.stderr.trim() || result.signal || result.status}`,
+		);
+	if (product === "portable") portableRunners.set(output, result.stdout.trim());
+	return output;
+}
+
+/** Compile and link a fixture into a runnable binary. Returns the target path. */
+export function buildNativeBinary(options: BuildOptions): string {
+	return fixtureBuild(options, options.compiled === false ? "portable" : "native");
+}
+
+/** Compile a fixture for callers that may inspect the link's runtime artifacts. */
+export function buildNativeBinaryResult(options: BuildOptions): BuildNativeBinaryResult {
+	return {
+		binaryPath: buildNativeBinary(options),
+		get context(): never {
+			return unsupported("legacy build context inspection");
+		},
+		get artifacts(): never {
+			return unsupported("legacy runtime archive inspection");
+		},
+	};
 }
 
 export interface BackendPairResult {
 	compiled: string;
 	interpreted: string;
-	/** Exact native build context shared by both backends. */
-	context: NativeBuildContext;
+	readonly context: NativeBuildContext;
 }
 
-/**
- * Compile one program, link its native code, and prepare the same program for the
- * runtime's interpreter, so a test runs both backends over one compilation.
- */
+/** Build the entry in both execution formats for a fixture that compares backends. */
 export function buildBackendPairFromOneProgramImage(
-	_options: Omit<BuildOptions, "compiled">,
+	options: Omit<BuildOptions, "compiled">,
 ): BackendPairResult {
-	throw new CompilerUnavailableError(HARNESS_BUILD);
+	return {
+		compiled: fixtureBuild(options, "native"),
+		interpreted: fixtureBuild(options, "portable"),
+		get context(): never {
+			return unsupported("legacy build context inspection");
+		},
+	};
 }
 
 export interface HarnessExecutionInvocation {
@@ -160,7 +232,10 @@ export interface HarnessExecutionInvocation {
 export function resolveHarnessExecutionInvocation(
 	target: string,
 ): HarnessExecutionInvocation {
-	return { executable: target, args: [] };
+	const runner = portableRunners.get(target);
+	return runner === undefined
+		? { executable: target, args: [] }
+		: { executable: runner, args: [target] };
 }
 
 export interface RunOptions {

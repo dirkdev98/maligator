@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
+import { sanitizerMode } from "./build-flags.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
 import type { BuildCommand, RunCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
@@ -172,7 +173,7 @@ function rejectUnsupportedOptions(command: BuildCommand | RunCommand): void {
  * diagnostic instead, so only a setting that asks for another configuration is
  * rejected here, whether or not the program uses it.
  */
-function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): void {
+export function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): void {
 	const rejected = (setting: string) =>
 		new CompilerUnavailableError(`${setting} in the build configuration`);
 	const { modules, engine } = config;
@@ -204,10 +205,24 @@ function resolveEntry(
 	return resolved;
 }
 
-async function locatePack(
-	{ environment, projectRoot, runtimePack, report }: ApplicationBuildRequest,
+export async function locatePack(
+	{
+		environment,
+		projectRoot,
+		runtimePack,
+		report,
+	}: Pick<
+		ApplicationBuildRequest,
+		"environment" | "projectRoot" | "runtimePack" | "report"
+	>,
 	target: PackTarget,
 ): Promise<string> {
+	const sanitizer = sanitizerMode(environment);
+	if (
+		sanitizer !== "none" &&
+		(target !== "aarch64-apple-darwin" || sanitizer !== "ubsan")
+	)
+		throw new CompilerUnavailableError(`${target} runtime pack with ${sanitizer}`);
 	const override = environment[RUNTIME_PACK_OVERRIDE];
 	if (override !== undefined && override !== "") {
 		const manifest = path.resolve(projectRoot, override);
@@ -215,6 +230,15 @@ async function locatePack(
 			throw new ApplicationBuildError(
 				`no runtime pack at ${manifest}, which ${RUNTIME_PACK_OVERRIDE} names`,
 			);
+		if (sanitizer === "ubsan") {
+			const { readPack } = await import("./driver/pack.ts");
+			if (
+				!readPack(manifest).linkInputs.some(
+					(file) => path.basename(file) === "libclang_rt.ubsan_osx_dynamic.dylib",
+				)
+			)
+				throw new ApplicationBuildError(`${manifest} does not carry the UBSan runtime`);
+		}
 		return manifest;
 	}
 	try {

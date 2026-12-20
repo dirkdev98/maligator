@@ -89,7 +89,15 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
+      - name: Prepare the x86-64 Linux runtime pack
+        id: runtime-pack
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: x86_64-unknown-linux-gnu
+
       - name: Run the selected check lane
+        env:
+          MALIGATOR_RUNTIME_PACK: ${{ matrix.lane != 'sanitizer' && steps.runtime-pack.outputs.pack-json || '' }}
         run: >-
           npm run test:check -- --workers 4 --lane ${{ matrix.lane }}
           ${{ matrix.shards && format('--shard {0}/{1}', matrix.shard, matrix.shards) || '' }}
@@ -184,12 +192,22 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
+      - name: Prepare the Darwin runtime pack
+        id: runtime-pack
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: aarch64-apple-darwin
+
       - name: Run smoke tests
+        env:
+          MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
         run: |
           mkdir -p "$CLANG_CRASH_DIAGNOSTICS_DIR"
           npm run test:smoke -- --workers 3
 
       - name: Verify isolate ownership across Worker joins
+        env:
+          MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
         run: npm run test:native -- tests/native/isolate-roots.test.ts --maxWorkers=1
 
       - name: Retain native libraries for later runs

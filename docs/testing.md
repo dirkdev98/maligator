@@ -52,30 +52,13 @@ publishing the clean snapshot. Base-only historical tests and the Test262 harnes
 intact. Select the registered derived commit with the same `--corpus` option; reports and
 caches identify the complete composed tree rather than either upstream parent.
 
-The native harness shares frontend artifacts, generated objects and runtime
-libraries. Local runs also reuse linked fixture binaries across files. In CI each
-file owns its program links and private runner copies through
-`MALIGATOR_LINK_SCRATCH_DIR`, so teardown releases them when the file finishes.
-`buildBackendPairFromOneProgramImage` compiles one optimized image. Its native
-half links a fixture binary and its interpreted half runs as MALW through a
-development runner shared across files with the same configuration. Use that
-helper for ordinary compiled/interpreted parity. Take the Node output a fixture
-must match from `nodeReferenceOutput` in `tests/helpers/node-reference.ts`. A
-synchronous child blocks Vitest's test and hook timeouts, so the helper bounds
-each run and names the fixture when it fails or hangs. Custom C drivers,
-the `$262` test host, exact embedded-interpreter/link behavior, and other native
-boundary tests keep explicit binaries. Script-goal, profiled, and custom-type-stripper
-fixtures retain their explicit frontend behavior.
-
-For native production dispatch, use `buildNativeBinary` with `production: true`
-and the CLI's resolved build config (`resolveBuildConfig({})` for product defaults).
-Use `mainFile: HOST_MAIN` and `toolchainBridge: false` for the product host surface.
-An ordinary fixture uses compiled output and the same full Core optimization as
-a production CLI build. The harness skips build-policy checks so reduced-engine
-fixtures can exercise runtime behavior. Choose runtime inputs to test dynamic
-dispatch. For example, Core can expand a known array literal into positional
-arguments before native spread dispatch. A fallback input at the same site
-checks that the fixture reaches it.
+The native harness builds fixtures through the pack driver. A native output links
+against the pack, and a portable output runs through the pack's portable runner.
+Use `buildBackendPairFromOneProgramImage` for compiled and portable parity and
+`nodeReferenceOutput` in `tests/helpers/node-reference.ts` for the expected output.
+The harness reports unsupported build settings and compiler diagnostics at the
+fixture. Custom C drivers and tests that inspect legacy build artifacts require
+migration to the pack.
 
 Native tests in `tests/test-suite-native-loopback.txt` require permission to bind
 an ephemeral loopback port. The Vitest wrapper probes `127.0.0.1:0` before those
@@ -131,11 +114,12 @@ indices or generated text. Require a counter to be positive when it proves cover
 assert exact counts only when the count itself is the contract, such as a handcrafted
 cache probe sequence. Semantic output checks already verify loop results.
 
-Native global setup prepares the shared eval runtimes before timed hooks, including
-the web-disabled variant only when its fixture is selected. When a selected test runs
-the CLI on the shared cache, it also prepares the shared `maligator run` runtime
-through the CLI itself. Specialized runtimes
-belong in preparation rather than consuming an execution timeout. Native Vitest tests
+Native global setup resolves the new driver's runtime pack before timed hooks. CI
+provides the manifest, and local Vitest runs prepare or reuse a pack for the host.
+A fixture compiles inside its own test or hook so its diagnostics reach that file.
+Darwin UBSan uses an instrumented pack. Linux ASan+UBSan remains unavailable in the
+pack driver.
+Native Vitest tests
 and hooks default to a 20-minute cold-build budget, because which file first builds a
 runtime variant depends on scheduling and sharding. Child execution deadlines stay
 bounded and scale for sanitizer and GC stress; distinguish runtime preparation,
@@ -259,12 +243,9 @@ run their owning dimensions; `standards` includes Test262 and WPT. Each lane rec
 its excluded coverage and cannot stand in for the complete gate. `--shard INDEX/COUNT`
 divides a selected lane's test files by the recorded wall time in
 `tests/test-suite-durations.json`. Add `--shard-weights` with one relative weight
-per shard when a runner becomes available later. Native global setup builds every optional eval
-runtime a shard's files need (perf counters, disabled realms, locked primordials,
-product defaults) before any test starts, and after a runtime or compiler change each
-one takes minutes. The table therefore also records each preparation's wall time, and
-files linked by a shared preparation stay on one shard while their own time fits a
-shard's share, so only that shard pays for it. Stages without test files, such as the
+per shard when a runner becomes available later. CI prepares the target's runtime pack before the Linux lanes and macOS smoke.
+The shard planner also uses historical preparation groups in the timing table
+alongside the file durations. Stages without test files, such as the
 macOS leak audit, stay whole and carry their own recorded duration. Every entry holds
 two durations: a typical one for pushes that find the native compile cache and eval
 runtimes warm, and a rebuild one for pushes whose compiler or runtime change rebuilds
@@ -489,11 +470,9 @@ one test process.
 Native global setup can use the full budget.
 Serial WPT and self-hosted checks can also use the full build
 allocation. Cargo compiles Rust tests before running the Rust test pool.
-Native global setup prepares the shared eval compiler and default harness runtime
-before timed fixture builds. It prepares both the ordinary runtime and the
-`MAL_PERF_STATS=1` variant so a test can enable counters regardless of shard
-composition. If the lane already enables counters, setup prepares the instrumented
-variant once. The smoke lane skips native prewarming.
+The smoke lane skips Vitest's pack preparation and uses the CI-prepared manifest.
+Linux pack preparation installs the pinned Zig and exposes the LLVM linker as
+`ld.lld`. That manifest is also available to the standards lane.
 `MAL_BUILD_JOBS` and `CARGO_BUILD_JOBS` can lower a build pool further; neither can
 raise it above the inherited allocation. Resource controls survive canonical
 environment cleaning without retaining ambient runtime modes.

@@ -1,0 +1,30 @@
+{
+	"before": {
+		"head": "dae9bef6f7460e2452fc09c0ae654e23b93f2f71",
+		"snapshotSha256": "a49f592e1db3690873aca3e38c138369e325c7a25d1a8b716d92e6ac449279ee"
+	},
+	"after": {
+		"head": "dae9bef6f7460e2452fc09c0ae654e23b93f2f71",
+		"snapshotSha256": "a49f592e1db3690873aca3e38c138369e325c7a25d1a8b716d92e6ac449279ee"
+	},
+	"pack": "poc-runtime-packs/1b2fa6638a37b5f6c455f90cc3f84b8d29a4a98438f1f5df17d52f70d9f72c7a/pack.json",
+	"started": "2026-12-20T18:06:04.987Z",
+	"finished": "2026-12-20T18:07:17.898Z",
+	"platform": "darwin",
+	"architecture": "arm64",
+	"node": "v26.13.0",
+	"suiteCount": 1071,
+	"inputCount": 1552,
+	"stableTrackedSource": true,
+	"command": "maligator build --production --compile-concurrency 1, one request per fixture entry and option set the native suites use",
+	"requests": 1552,
+	"outcomes": {
+		"built": 279,
+		"syntax / language": 757,
+		"Node module": 335,
+		"CLI option / build config": 58,
+		"FFI": 99,
+		"workers": 22,
+		"module resolution": 2
+	}
+}

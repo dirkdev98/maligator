@@ -5,6 +5,7 @@ import { ApplicationBuildError, buildApplication } from "./application-build.ts"
 import type { RuntimePackLocator } from "./application-build.ts";
 import { BuildConfigError, loadBuildConfig } from "./build-config.ts";
 import type { BuildConfigTypeStripper } from "./build-config.ts";
+import { sanitizerMode } from "./build-flags.ts";
 import {
 	cacheBudget,
 	clearAllMaligatorCaches,
@@ -79,7 +80,10 @@ export function developmentInstallation(moduleDirectory: string): CliInstallatio
 			};
 			return (
 				target === "aarch64-apple-darwin"
-					? preparePack(options)
+					? preparePack({
+							...options,
+							sanitizer: sanitizerMode() === "ubsan" ? "ubsan" : "none",
+						})
 					: prepareLinuxPack(options)
 			).packJson;
 		},

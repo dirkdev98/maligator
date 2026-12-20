@@ -66,6 +66,8 @@ runs:
           console.log(download.executable);
         ')"
         "$zig" version
+        echo "ZIG=$zig" >> "$GITHUB_ENV"
+        echo "$(dirname "$zig")" >> "$GITHUB_PATH"
         rustup target add x86_64-unknown-linux-gnu
         # setup-llvm installs LLVM 23's linker under its versioned name only.
         lld="$(command -v ld.lld-23)"
