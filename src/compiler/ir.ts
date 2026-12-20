@@ -201,6 +201,10 @@ export const Op = {
 	Restore: 76,
 	/** The value a resumption sends; throws it instead for a throw resumption. */
 	Resumed: 77,
+	/** Same operands as SetNamed. A rejected [[Set]] completes normally. */
+	SetNamedSloppy: 78,
+	/** Same operands as SetElement. A rejected [[Set]] completes normally. */
+	SetElementSloppy: 79,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -302,7 +306,7 @@ export const RUNTIME = [
 	{ name: "superConstruct", operands: -3 },
 	{ name: "superConstructSpread", operands: 4 },
 	{ name: "superGet", operands: 3 },
-	{ name: "superSet", operands: 4 },
+	{ name: "superSet", operands: 5 },
 	{ name: "requireThis", operands: 1 },
 	{ name: "uninitialized", operands: 1 },
 	{ name: "derivedReturn", operands: 2 },
@@ -344,7 +348,6 @@ export const RUNTIME = [
 	{ name: "deleteProperty", operands: 3 },
 	{ name: "deleteSuper", operands: 0 },
 	{ name: "globalObject", operands: 0 },
-	{ name: "storeSloppy", operands: 3 },
 	{ name: "arrayAppendHoles", operands: 2 },
 	{ name: "stringCodeUnits", operands: 1 },
 	{ name: "regexpLiteral", operands: 2 },
@@ -371,7 +374,7 @@ export function runtime(name: RuntimeName): number {
 }
 
 /** The highest operation code. */
-export const LAST_OP = Op.Resumed;
+export const LAST_OP = Op.SetElementSloppy;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
 
@@ -536,7 +539,9 @@ export function definesValue(op: number): boolean {
 		op !== Op.CaptureStore &&
 		op !== Op.SetGlobal &&
 		op !== Op.SetNamed &&
-		op !== Op.SetElement
+		op !== Op.SetNamedSloppy &&
+		op !== Op.SetElement &&
+		op !== Op.SetElementSloppy
 	);
 }
 
@@ -587,10 +592,10 @@ const OPERAND_SHAPE = (() => {
 	shape[Op.Closure] = B;
 	shape[Op.CaptureStore] = B | C;
 	shape[Op.SetGlobal] = C;
-	shape[Op.SetNamed] = A | C;
+	shape[Op.SetNamed] = shape[Op.SetNamedSloppy] = A | C;
 	shape[Op.GetElement] = A | B;
 	shape[Op.PropertyKey] = A | B;
-	shape[Op.SetElement] = A | B | C;
+	shape[Op.SetElement] = shape[Op.SetElementSloppy] = A | B | C;
 	shape[Op.CallValue] = A | LIST;
 	shape[Op.CallMethod] = A | LIST;
 	for (const op of [
@@ -1289,6 +1294,7 @@ export function formatIr(ir: FamilyIr): string {
 					parts.push(`v${ir.a[index]}`, ir.names[ir.b[index]!]!);
 					break;
 				case Op.SetNamed:
+				case Op.SetNamedSloppy:
 					parts.push(`v${ir.a[index]}`, ir.names[ir.b[index]!]!, `v${ir.c[index]}`);
 					break;
 				case Op.Object:

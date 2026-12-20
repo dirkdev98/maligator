@@ -88,7 +88,6 @@ const RUNTIME_TYPES: Readonly<
 	deleteProperty: Type.boolean,
 	deleteSuper: Type.undefined,
 	globalObject: Type.object,
-	storeSloppy: Type.undefined,
 	arrayAppendHoles: Type.undefined,
 	stringCodeUnits: Type.string,
 	regexpLiteral: Type.object,

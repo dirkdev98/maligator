@@ -45,19 +45,13 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 	let siteCount = 0;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		if (
-			op === Op.Global ||
-			op === Op.SetGlobal ||
-			op === Op.GetNamed ||
-			op === Op.SetNamed
-		) {
+		const named = op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy;
+		if (named || op === Op.Global || op === Op.SetGlobal) {
 			offsets.set(index, size);
 			state.set(index, siteCount * SITE_SIZE);
 			names.push({
 				row: size,
-				name: ir.names[
-					op === Op.GetNamed || op === Op.SetNamed ? ir.b[index]! : ir.a[index]!
-				]!,
+				name: ir.names[named ? ir.b[index]! : ir.a[index]!]!,
 			});
 			size += NAME_SIZE;
 			siteCount++;

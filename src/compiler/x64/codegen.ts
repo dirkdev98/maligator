@@ -1316,11 +1316,12 @@ export function generateX64(
 				helperResult(value);
 				return;
 			case Op.SetNamed:
+			case Op.SetNamedSloppy:
 				loadBoxed(RSI, a);
 				asm.leaSymbol(RDX, SITES, siteOf(value));
 				stateAddress(RCX, stateOf(value));
 				loadBoxed(R8, c);
-				callHelper("setNamed");
+				callHelper(op === Op.SetNamed ? "setNamed" : "setNamedSloppy");
 				checkException();
 				return;
 			case Op.GetElement:
@@ -1330,10 +1331,11 @@ export function generateX64(
 				helperResult(value);
 				return;
 			case Op.SetElement:
+			case Op.SetElementSloppy:
 				loadBoxed(RSI, a);
 				loadBoxed(RDX, b);
 				loadBoxed(RCX, c);
-				callHelper("setElement");
+				callHelper(op === Op.SetElement ? "setElement" : "setElementSloppy");
 				checkException();
 				return;
 			case Op.PropertyKey:

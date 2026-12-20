@@ -1154,12 +1154,22 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
     return mal_vm_op_load_property_ic(vm, object, key, cache);
 }
 
-void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value) {
+static inline void mal_poc_store_named(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value, bool strict
+) {
     MalInlineCache *cache = mal_poc_cache(site);
     if (mal_vm_property_try_store_static(vm, object, value, cache)) return;
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return;
-    mal_vm_op_store_property_ic(vm, object, key, value, true, cache);
+    mal_vm_op_store_property_ic(vm, object, key, value, strict, cache);
+}
+
+void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value) {
+    mal_poc_store_named(vm, object, name, site, value, true);
+}
+
+void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value) {
+    mal_poc_store_named(vm, object, name, site, value, false);
 }
 
 MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key) {
@@ -1169,10 +1179,20 @@ MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key) {
     return mal_vm_op_load_property(vm, object, key);
 }
 
-void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+static inline void mal_poc_store_element(
+    MalVm *vm, MalValue object, MalValue key, MalValue value, bool strict
+) {
     MalArrayObject *array = mal_vm_as_array(object);
     if (array != nullptr && mal_vm_array_try_store_value_index(array, key, value)) return;
-    mal_vm_op_store_property(vm, object, key, value, true);
+    mal_vm_op_store_property(vm, object, key, value, strict);
+}
+
+void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    mal_poc_store_element(vm, object, key, value, true);
+}
+
+void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    mal_poc_store_element(vm, object, key, value, false);
 }
 
 MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key) {
@@ -2032,9 +2052,9 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 3) abort();
         return mal_vm_op_load_super_property(vm, operands[0], operands[1], operands[2], nullptr, false);
     case MAL_POC_RUNTIME_SUPER_SET:
-        if (count != 4) abort();
+        if (count != 5) abort();
         mal_vm_op_store_super_property(vm, operands[0],
-            operands[1], operands[3], operands[2], true);
+            operands[1], operands[3], operands[2], operands[4] == MAL_VALUE_TRUE);
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_REQUIRE_THIS:
         if (count != 1) abort();
@@ -2229,10 +2249,6 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_GLOBAL_OBJECT:
         if (count != 0) abort();
         return vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    case MAL_POC_RUNTIME_STORE_SLOPPY:
-        if (count != 3) abort();
-        mal_vm_op_store_property(vm, operands[0], operands[1], operands[2], false);
-        return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_ARRAY_APPEND_HOLES: {
         if (count != 2 || !mal_value_is_array_object(operands[0]) ||
                 !mal_value_is_int32(operands[1]) || mal_value_to_i32(operands[1]) <= 0) abort();

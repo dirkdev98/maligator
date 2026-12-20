@@ -222,6 +222,7 @@ export function verifySsa(ir: FamilyIr): void {
 				break;
 			case Op.GetNamed:
 			case Op.SetNamed:
+			case Op.SetNamedSloppy:
 				if (!inRange(b, ir.names.length)) fail(`v${index}: name ${b} out of range`);
 				break;
 			case Op.Object:

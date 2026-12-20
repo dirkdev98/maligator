@@ -274,8 +274,10 @@ function rewrite(
 			case Op.SetGlobal:
 			case Op.GetNamed:
 			case Op.SetNamed:
+			case Op.SetNamedSloppy:
 			case Op.GetElement:
 			case Op.SetElement:
+			case Op.SetElementSloppy:
 			case Op.PropertyKey:
 				return true;
 			case Op.Neg:

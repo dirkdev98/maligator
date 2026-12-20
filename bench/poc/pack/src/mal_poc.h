@@ -443,7 +443,6 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_DELETE_PROPERTY,
     MAL_POC_RUNTIME_DELETE_SUPER,
     MAL_POC_RUNTIME_GLOBAL_OBJECT,
-    MAL_POC_RUNTIME_STORE_SLOPPY,
     MAL_POC_RUNTIME_ARRAY_APPEND_HOLES,
     MAL_POC_RUNTIME_STRING_CODE_UNITS,
     MAL_POC_RUNTIME_REGEXP_LITERAL,
@@ -619,10 +618,12 @@ void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, Mal
 MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site);
 /** `object.name = value` in strict code, through the site's inline cache. */
 void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
+void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 /** `object[key]`. */
 MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key);
 /** `object[key] = value` in strict code. */
 void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value);
+void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value);
 /**
  * Throws for a null or undefined object, then returns ToPropertyKey(key), so a
  * read-modify-write of `object[key]` converts the key once.

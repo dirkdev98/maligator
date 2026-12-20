@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { build as buildApplication } from "../../src/driver/build.ts";
+import { INSTALLERS } from "../../src/driver/image/installers.ts";
 import { canLink, preparedPack } from "../poc/support.ts";
 import { repositoryRoot } from "./program.ts";
 
@@ -114,6 +115,18 @@ function agreeWithNode(
 			args.join(" "),
 		).toEqual({ allocated: node, spillOnly: node, reference: node });
 	}
+}
+
+function agreeWithNodeInStoreModes(source: string) {
+	agreeWithNode(
+		{
+			"main.js": 'import "./sloppy.cjs"; import "./strict.cjs";',
+			"sloppy.cjs": source,
+			"strict.cjs": `"use strict";\n${source}`,
+		},
+		undefined,
+		[[]],
+	);
 }
 
 describe.skipIf(!canLink)("allocated registers against spill-only frames", () => {
@@ -1939,6 +1952,120 @@ console.log(Owner.read(owner).number, other.read())
 			);
 		});
 	});
+	describe("property store strictness", () => {
+		test("frozen stores preserve assignment results in sloppy code and throw in strict code", () => {
+			agreeWithNodeInStoreModes(`
+				const object = Object.freeze({ value: 3, zero: 0, empty: null });
+				const array = Object.freeze([3]);
+				let index = 0;
+				try { console.log(object.value = 5); } catch (error) { console.log(error.name); }
+				try { console.log(array[index] += 2); } catch (error) { console.log(error.name); }
+				try { console.log(object.value &&= 5); } catch (error) { console.log(error.name); }
+				try { console.log(object.zero ||= 5); } catch (error) { console.log(error.name); }
+				try { console.log(object.empty ??= 5); } catch (error) { console.log(error.name); }
+				try { console.log(++object.value); } catch (error) { console.log(error.name); }
+				try { console.log(array[index]--); } catch (error) { console.log(error.name); }
+				console.log(object.value, object.zero, object.empty, array[index]);
+			`);
+		});
+
+		test("destructuring continues past frozen targets only in sloppy code", () => {
+			agreeWithNodeInStoreModes(`
+				const object = Object.freeze({ value: 3 });
+				let after = 0;
+				try {
+					[object.value, after] = [5, 6];
+					console.log("array", object.value, after);
+				} catch (error) { console.log(error.name, after); }
+				try {
+					({ value: object["value"], after } = { value: 7, after: 8 });
+					console.log("object", object.value, after);
+				} catch (error) { console.log(error.name, after); }
+			`);
+		});
+
+		test("frozen loop targets run the body only in sloppy code", () => {
+			agreeWithNodeInStoreModes(`
+				const object = Object.freeze({ value: 3 });
+				try {
+					for (object.value in { key: 1 }) console.log("in", object.value);
+				} catch (error) { console.log(error.name); }
+				try {
+					for (object.value of [5]) console.log("of", object.value);
+				} catch (error) { console.log(error.name); }
+			`);
+		});
+
+		test("a warmed store observes a transition to a frozen receiver", () => {
+			agreeWithNodeInStoreModes(`
+				const object = { value: 0 };
+				function write(value) { return object.value = value; }
+				for (let i = 1; i <= 8; i++) write(i);
+				Object.freeze(object);
+				try { console.log(write(9)); } catch (error) { console.log(error.name); }
+				console.log(object.value);
+			`);
+		});
+
+		test("failed ordinary and super stores respect strictness on inherited properties", () => {
+			agreeWithNodeInStoreModes(`
+				const prototype = Object.defineProperty({}, "value", { value: 3 });
+				const object = {
+					__proto__: prototype,
+					get item() { return 7; },
+					write(value) { return super.value = value; },
+				};
+				try { console.log(object.value = 5); } catch (error) { console.log(error.name); }
+				try { console.log(object.write(6)); } catch (error) { console.log(error.name); }
+				try { console.log(object.item = 8); } catch (error) { console.log(error.name); }
+				console.log(Object.hasOwn(object, "value"), object.value, object.item);
+			`);
+		});
+
+		test("class definitions are strict within sloppy code", () => {
+			agreeWithNodeInStoreModes(`
+				const object = Object.freeze({ value: 3 });
+				try {
+					class Box { static result = (object.value = 5); }
+					console.log(Box.result);
+				} catch (error) { console.log(error.name); }
+				try {
+					class Box { result = (object.value = 6); }
+					console.log(new Box().result);
+				} catch (error) { console.log(error.name); }
+				try { console.log(object.value = 7); } catch (error) { console.log(error.name); }
+			`);
+		});
+
+		test("a primitive receiver rejects an own property store only in strict code", () => {
+			agreeWithNodeInStoreModes(`
+				try { console.log("s".x = 1); } catch (error) { console.log(error.name); }
+				console.log("s".x);
+			`);
+		});
+
+		test("a setter exception escapes a store in either mode", () => {
+			agreeWithNodeInStoreModes(`
+				const object = { set value(value) { throw value; } };
+				try { object.value = "setter threw"; } catch (error) { console.log(error); }
+			`);
+		});
+
+		test.skipIf(!INSTALLERS.some(({ globals }) => globals.includes("Proxy")))(
+			"a false Proxy set trap rejects the write and throws only in strict code",
+			() => {
+				agreeWithNodeInStoreModes(`
+					const target = { value: 3 };
+					const object = new Proxy(target, {
+						set(target, key, value) { console.log(key, value); return false; },
+					});
+					try { console.log(object.value = 5); } catch (error) { console.log(error.name); }
+					console.log(target.value);
+				`);
+			},
+		);
+	});
+
 	describe("expression operators and array elisions", () => {
 		test("delete removes an own property without reading its getter", () => {
 			agreeWithNode(

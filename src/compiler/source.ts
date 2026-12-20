@@ -2328,7 +2328,6 @@ class FamilyLowering {
 		this.#strict =
 			((this.#outer && this.#outer.#strict) ??
 				(this.#context.strict && this.name !== COMMONJS_WRAPPER)) ||
-			constructor !== undefined ||
 			(node.body?.type === "BlockStatement" && hasStrictDirective(node.body.body));
 		if (node.type === "FunctionExpression" && node.id) {
 			this.#declare(node.id.name, "const").functionName = true;
@@ -3090,16 +3089,11 @@ class FamilyLowering {
 			else if (shared?.mutable) this.#assignShared(target, shared, value, position);
 			else if (this.#isGlobal(target.name)) {
 				if (this.#strict) this.#assignGlobal(target, value, position);
-				else
-					this.#runtime("storeSloppy", position, [
-						this.#runtime("globalObject", position, []),
-						this.#string(target, target.name),
-						value,
-					]);
+				else this.#assignSloppyGlobal(target, value, position);
 			} else this.#runtime("assignConstant", position, []);
 		} else if (target.type === "MemberExpression") {
 			const member = this.#member(target);
-			if (member) this.#set(member, value, position, this.#strict);
+			if (member) this.#set(member, value, position);
 		} else
 			this.#bind(target, value, {
 				text: ".for",
@@ -3535,7 +3529,7 @@ class FamilyLowering {
 					position,
 				)
 			: value;
-		if (member) this.#set(member, bound, position, this.#strict);
+		if (member) this.#set(member, bound, position);
 		else
 			this.#bind(target, bound, {
 				...source,
@@ -3766,7 +3760,7 @@ class FamilyLowering {
 			builder.seal(header);
 			builder.seal(exit);
 			builder.switchTo(exit);
-			if (member) this.#set(member, rest, where, this.#strict);
+			if (member) this.#set(member, rest, where);
 			else
 				this.#bind(element.argument, rest, {
 					...source,
@@ -4441,7 +4435,7 @@ class FamilyLowering {
 		if (this.#receiver) {
 			if (this.#classFunction?.constructorKind === "derived")
 				return this.#runtime("requireThis", position, [this.#thisRaw(position)]);
-			if (this.#receiverBinding && !this.#strict)
+			if (this.#receiverBinding)
 				return this.#readBinding(this.#receiverBinding, position);
 			return builder.emit(Op.This, position);
 		}
@@ -4671,16 +4665,7 @@ class FamilyLowering {
 	 */
 	#assignGlobal(node: ESTree.Identifier, value: number, position: number): void {
 		if (this.#context.script && !this.#strict) {
-			const global = this.#runtime("sloppyThis", position, [
-				this.builder.emit(Op.Undefined, position),
-			]);
-			this.builder.emit(
-				Op.SetNamed,
-				position,
-				global,
-				this.builder.propertyName(node.name),
-				value,
-			);
+			this.#assignSloppyGlobal(node, value, position);
 			return;
 		}
 		this.builder.emit(
@@ -4688,6 +4673,16 @@ class FamilyLowering {
 			position,
 			this.builder.propertyName(node.name),
 			0,
+			value,
+		);
+	}
+
+	#assignSloppyGlobal(node: ESTree.Identifier, value: number, position: number): void {
+		this.builder.emit(
+			Op.SetNamedSloppy,
+			position,
+			this.#runtime("globalObject", position, []),
+			this.builder.propertyName(node.name),
 			value,
 		);
 	}
@@ -4784,12 +4779,7 @@ class FamilyLowering {
 			else if (!global) this.#runtime("assignConstant", position, []);
 			else if (this.#globalAssignable(target)) {
 				if (this.#strict) this.#assignGlobal(target, value, position);
-				else
-					this.#runtime("storeSloppy", position, [
-						this.#runtime("globalObject", position, []),
-						this.#string(target, name),
-						value,
-					]);
+				else this.#assignSloppyGlobal(target, value, position);
 			}
 			return value;
 		});
@@ -4953,6 +4943,9 @@ class FamilyLowering {
 		node: ESTree.ClassDeclaration | ESTree.ClassExpression,
 		inferred?: string,
 	): number {
+		// Classes are strict even when their definition is evaluated by sloppy code.
+		const strict = this.#strict;
+		this.#strict = true;
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const name = node.id?.name;
@@ -5141,6 +5134,7 @@ class FamilyLowering {
 		this.#staticReceiver = previousReceiver;
 		this.#staticReceiverBinding = previousBinding;
 		this.#scopes.pop();
+		this.#strict = strict;
 		return ctor;
 	}
 
@@ -5602,14 +5596,8 @@ class FamilyLowering {
 			: this.builder.emit(Op.GetElement, position, member.object, member.key);
 	}
 
-	#set(member: Member, value: number, position: number, strict = true): void {
-		if (!strict && (member.kind === "named" || member.kind === "element")) {
-			const key =
-				member.kind === "named"
-					? this.builder.emit(Op.String, position, member.name)
-					: member.key;
-			this.#runtime("storeSloppy", position, [member.object, key, value]);
-		} else if (member.kind === "private") {
+	#set(member: Member, value: number, position: number): void {
+		if (member.kind === "private") {
 			if (member.accessor)
 				this.#runtime("privateAccessorSet", position, [member.object, member.key, value]);
 			else if (member.method === undefined)
@@ -5626,10 +5614,24 @@ class FamilyLowering {
 				member.key,
 				member.receiver,
 				value,
+				this.builder.emit(Op.Boolean, position, Number(this.#strict)),
 			]);
 		else if (member.kind === "named")
-			this.builder.emit(Op.SetNamed, position, member.object, member.name, value);
-		else this.builder.emit(Op.SetElement, position, member.object, member.key, value);
+			this.builder.emit(
+				this.#strict ? Op.SetNamed : Op.SetNamedSloppy,
+				position,
+				member.object,
+				member.name,
+				value,
+			);
+		else
+			this.builder.emit(
+				this.#strict ? Op.SetElement : Op.SetElementSloppy,
+				position,
+				member.object,
+				member.key,
+				value,
+			);
 	}
 
 	/**
@@ -5660,7 +5662,7 @@ class FamilyLowering {
 			return this.#logical(logical, current, position, () => {
 				const value = this.#expression(node.right);
 				const write = this.#token(target.end, node.operator);
-				this.#set(member, value, write, this.#strict);
+				this.#set(member, value, write);
 				return value;
 			});
 		}

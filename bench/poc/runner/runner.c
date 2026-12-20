@@ -308,6 +308,7 @@ static const char *prepare_operation(
     case MAL_OP_PROPERTY_KEY:
         return in_range(a, length) && in_range(b, length) ? nullptr : "an operand is out of range";
     case MAL_OP_SET_ELEMENT:
+    case MAL_OP_SET_ELEMENT_SLOPPY:
         return in_range(a, length) && in_range(b, length) && in_range(c, length)
                    ? nullptr
                    : "an operand is out of range";
@@ -352,8 +353,9 @@ static const char *prepare_operation(
         return data->name != nullptr ? nullptr : "out of memory";
     case MAL_OP_GET_NAMED:
     case MAL_OP_SET_NAMED:
+    case MAL_OP_SET_NAMED_SLOPPY:
         if (!in_range(a, length) || !in_range(b, name_count) ||
-            (family->op[index] == MAL_OP_SET_NAMED && !in_range(c, length)))
+            (family->op[index] != MAL_OP_GET_NAMED && !in_range(c, length)))
             return "a property access is out of range";
         data->name = new_name(names[b].bytes, names[b].length);
         return data->name != nullptr ? nullptr : "out of memory";
@@ -459,6 +461,7 @@ static void state_of(const Family *family, int32_t index, int32_t *sites, int32_
     case MAL_OP_SET_GLOBAL:
     case MAL_OP_GET_NAMED:
     case MAL_OP_SET_NAMED:
+    case MAL_OP_SET_NAMED_SLOPPY:
         *sites = 1;
         break;
     case MAL_OP_MATH_CALL:
@@ -1091,11 +1094,17 @@ static __attribute__((noinline)) MalValue execute(
             case MAL_OP_SET_NAMED:
                 mal_poc_set(vm, values[a], data->name, site_at(state, data->state), values[c]);
                 break;
+            case MAL_OP_SET_NAMED_SLOPPY:
+                mal_poc_set_sloppy(vm, values[a], data->name, site_at(state, data->state), values[c]);
+                break;
             case MAL_OP_GET_ELEMENT:
                 result = mal_poc_get_element(vm, values[a], values[b]);
                 break;
             case MAL_OP_SET_ELEMENT:
                 mal_poc_set_element(vm, values[a], values[b], values[c]);
+                break;
+            case MAL_OP_SET_ELEMENT_SLOPPY:
+                mal_poc_set_element_sloppy(vm, values[a], values[b], values[c]);
                 break;
             case MAL_OP_PROPERTY_KEY:
                 result = mal_poc_property_key(vm, values[a], values[b]);

@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 32;
+export const PACK_ABI_VERSION = 33;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -31,8 +31,10 @@ export const HELPERS = {
 	setGlobal: "_mal_poc_set_global",
 	getNamed: "_mal_poc_get",
 	setNamed: "_mal_poc_set",
+	setNamedSloppy: "_mal_poc_set_sloppy",
 	getElement: "_mal_poc_get_element",
 	setElement: "_mal_poc_set_element",
+	setElementSloppy: "_mal_poc_set_element_sloppy",
 	propertyKey: "_mal_poc_property_key",
 	object: "_mal_poc_object_new",
 	callMethod: "_mal_poc_call_method",

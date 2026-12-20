@@ -3128,7 +3128,8 @@ function emit(
 				});
 				return;
 			}
-			case Op.SetNamed: {
+			case Op.SetNamed:
+			case Op.SetNamedSloppy: {
 				const siteOffset = sites.offsets.get(index)!;
 				const stateOffset = sites.state.get(index)!;
 				const object = readBoxed(a, 1);
@@ -3148,7 +3149,7 @@ function emit(
 					asm.emit(mov(4, value));
 					siteAddress(2, siteOffset);
 					stateAddress(3, stateOffset);
-					callHelper(HELPERS.setNamed);
+					callHelper(op === Op.SetNamed ? HELPERS.setNamed : HELPERS.setNamedSloppy);
 					checkException();
 					asm.b(done);
 				});
@@ -3202,7 +3203,8 @@ function emit(
 				});
 				return;
 			}
-			case Op.SetElement: {
+			case Op.SetElement:
+			case Op.SetElementSloppy: {
 				const object = readBoxed(a, 1);
 				const miss = asm.label();
 				const done = asm.label();
@@ -3228,7 +3230,9 @@ function emit(
 					boxedKey(key);
 					const from = readBoxed(c, 3);
 					if (from !== 3) asm.emit(mov(3, from));
-					callHelper(HELPERS.setElement);
+					callHelper(
+						op === Op.SetElement ? HELPERS.setElement : HELPERS.setElementSloppy,
+					);
 					checkException();
 					asm.b(done);
 				});
