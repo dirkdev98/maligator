@@ -1416,3 +1416,15 @@ void mal_poc_launch(MalPocLaunch *launch) {
 MalValue mal_app_main(MalVm *vm) {
     return run(vm, entry, MAL_POC_UNDEFINED, nullptr, nullptr, 0, MAL_POC_UNDEFINED, MAL_POC_UNDEFINED, nullptr);
 }
+
+#ifdef MAL_RUNNER_FIXTURE
+int mal_poc_run_fixture_main(int argc, char **argv);
+
+int main(int argc, char **argv) {
+    MalPocLaunch launch = {.argc = argc, .argv = argv, .source_root = mal_poc_source_root};
+    mal_poc_launch(&launch);
+    // The fixture owns VM startup and may enter through mal_vm_init directly.
+    mal_poc_prepare(&launch);
+    return mal_poc_run_fixture_main(launch.argc, launch.argv);
+}
+#endif

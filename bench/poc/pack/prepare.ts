@@ -1178,7 +1178,12 @@ export function linuxPackCompiler(
 }
 
 /** Compiles a fixture main against the same target and C feature defines as its pack. */
-export function compilePackEntry(manifest: string, source: string, output: string): void {
+export function compilePackEntry(
+	manifest: string,
+	source: string,
+	output: string,
+	extraArguments: readonly string[] = [],
+): void {
 	const pack = readPackManifest(manifest);
 	const environment = packEnvironment(
 		{
@@ -1217,6 +1222,7 @@ export function compilePackEntry(manifest: string, source: string, output: strin
 			...packIncludeArguments,
 			"-I",
 			path.join(path.dirname(manifest), "include"),
+			...extraArguments,
 			"-c",
 			source,
 			"-o",

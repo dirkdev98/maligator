@@ -128,8 +128,6 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 		path.resolve(options.mainFile) === path.resolve(HOST_MAIN)
 			? undefined
 			: options.mainFile;
-	if (mainFile !== undefined && product === "portable")
-		unsupported(`C entry ${mainFile} for a portable image`);
 	if (options.entryGoal !== "script" && options.entryStrict !== undefined)
 		throw new Error(`${options.fixture}: entryStrict applies only to the Script goal`);
 	const scriptGoal =

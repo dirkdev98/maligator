@@ -56,15 +56,21 @@ export interface PreparedRunner {
  * Prepares the pack's portable runners together. Keep the two executables beside
  * each other for selective startup, or distribute the full runner on its own.
  * Image builds only write an image. Their installer table decides which runner
- * starts the VM.
+ * starts the VM. A fixture entry gets a single full runner so every image
+ * launches through the same custom entry.
  */
-export function prepareRunner(packJson: string): PreparedRunner {
+export function prepareRunner(
+	packJson: string,
+	fixtureEntry?: Uint8Array,
+): PreparedRunner {
 	const pack = readPack(packJson);
 	const include = path.join(path.dirname(path.resolve(packJson)), "include");
 	if (!existsSync(path.join(include, "mal_poc.h")))
 		throw new Error(`${packJson}: the pack has no include/mal_poc.h`);
 	const deferred = new Set(
-		pack.installers.filter((name) => deferredInstallers.has(name)),
+		fixtureEntry === undefined
+			? pack.installers.filter((name) => deferredInstallers.has(name))
+			: [],
 	);
 	const mutablePrimordials = pack.primordials === "mutable";
 	const realms = pack.realmsEnabled === true;
@@ -83,6 +89,7 @@ export function prepareRunner(packJson: string): PreparedRunner {
 			header,
 			fullHeader,
 			toolchain.version,
+			...(fixtureEntry === undefined ? [] : [sha256(fixtureEntry)]),
 		]),
 	);
 	const root = path.join(maligatorCacheDirectory(), "poc-portable-runners");
@@ -94,6 +101,7 @@ export function prepareRunner(packJson: string): PreparedRunner {
 		return { runner, fullRunner, ...engine, hit: true };
 	mkdirSync(root, { recursive: true });
 	const staging = mkdtempSync(path.join(root, `.${key}.${process.pid}.`));
+	const entry = path.join(staging, "fixture-entry.o");
 	function compile(name: string, header: string) {
 		writeFileSync(path.join(staging, "portable_ops.h"), header);
 		const object = path.join(staging, "runner.o");
@@ -101,6 +109,7 @@ export function prepareRunner(packJson: string): PreparedRunner {
 			toolchain.cc,
 			[
 				...toolchain.target,
+				...(fixtureEntry === undefined ? [] : ["-DMAL_RUNNER_FIXTURE"]),
 				"-std=c2x",
 				"-O2",
 				"-Wall",
@@ -118,14 +127,23 @@ export function prepareRunner(packJson: string): PreparedRunner {
 		);
 		execFileSync(
 			toolchain.ld,
-			["-o", path.join(staging, name), object, ...pack.linkInputs, ...pack.linkArgs],
+			[
+				"-o",
+				path.join(staging, name),
+				object,
+				...(fixtureEntry === undefined ? [] : [entry]),
+				...pack.linkInputs,
+				...pack.linkArgs,
+			],
 			{ stdio: ["ignore", "pipe", "pipe"] },
 		);
 		rmSync(object);
 	}
 	try {
+		if (fixtureEntry !== undefined) writeFileSync(entry, fixtureEntry);
 		if (fullHeader !== undefined) compile(fullRunnerName, fullHeader);
 		compile("runner", header);
+		if (fixtureEntry !== undefined) rmSync(entry);
 		try {
 			renameSync(staging, directory);
 		} catch (error) {

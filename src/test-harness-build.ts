@@ -59,8 +59,7 @@ try {
 		config.engine,
 		true,
 	);
-	let entryObject: Uint8Array | undefined;
-	if (mainFile !== undefined) {
+	function compileEntry(source: string, fixtureSource?: string): Uint8Array {
 		const scratch = mkdtempSync(
 			path.join(
 				process.env.MAL_TEST_ARTIFACT_DIRECTORY ?? tmpdir(),
@@ -69,12 +68,22 @@ try {
 		);
 		try {
 			const object = path.join(scratch, "main.o");
-			compilePackEntry(pack, path.resolve(projectRoot, mainFile), object);
-			entryObject = readFileSync(object);
+			compilePackEntry(
+				pack,
+				source,
+				object,
+				fixtureSource === undefined
+					? []
+					: [`-DMAL_POC_FIXTURE_SOURCE="${fixtureSource}"`],
+			);
+			return readFileSync(object);
 		} finally {
 			rmSync(scratch, { recursive: true, force: true });
 		}
 	}
+	const source = mainFile === undefined ? undefined : path.resolve(projectRoot, mainFile);
+	const entryObject =
+		product === "native" && source !== undefined ? compileEntry(source) : undefined;
 	const ffi = await prepareNativeFfi(
 		config,
 		projectRoot,
@@ -108,7 +117,17 @@ try {
 		persistence: "full",
 	});
 	if (product === "portable") {
-		const runner = runnerForImage(prepareRunner(pack), readFileSync(output));
+		const fixtureEntry =
+			source === undefined
+				? undefined
+				: compileEntry(
+						path.resolve(import.meta.dirname, "../bench/poc/runner/fixture_entry.c"),
+						source,
+					);
+		const runner = runnerForImage(
+			prepareRunner(pack, fixtureEntry),
+			readFileSync(output),
+		);
 		process.stdout.write(`${runner}\n`);
 	}
 } catch (error) {
