@@ -177,6 +177,8 @@ export type JobReply =
 			readonly job: number;
 			readonly threadId: number;
 			readonly diagnostics?: ReadonlyArray<Diagnostic>;
+			/** A compiler defect, kept apart from other failures so callers can still tell it from infrastructure errors. */
+			readonly verification?: { readonly subject: string; readonly rule: string };
 			readonly error?: string;
 	  };
 

@@ -36,9 +36,14 @@ import { forEachRelocation, readMachO, relocationsOf, RelocationType } from "./m
  * object is produced from code that failed a check.
  */
 export class VerificationError extends Error {
-	constructor(subject: string, message: string) {
-		super(`verification failed for ${subject}: ${message}`);
+	readonly subject: string;
+	readonly rule: string;
+
+	constructor(subject: string, rule: string) {
+		super(`verification failed for ${subject}: ${rule}`);
 		this.name = "VerificationError";
+		this.subject = subject;
+		this.rule = rule;
 	}
 }
 

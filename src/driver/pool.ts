@@ -5,6 +5,7 @@ import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import type { ModuleShape } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
+import { VerificationError } from "../compiler/verify.ts";
 import type { JobHandler } from "./job.ts";
 import type {
 	InitMessage,
@@ -830,9 +831,11 @@ export class Scheduler {
 			job.reject(
 				reply.diagnostics
 					? new CompileError(reply.diagnostics)
-					: new Error(
-							`job ${job.identity.job} for ${span.module} failed on participant ${participant}:\n${reply.error}`,
-						),
+					: reply.verification
+						? new VerificationError(reply.verification.subject, reply.verification.rule)
+						: new Error(
+								`job ${job.identity.job} for ${span.module} failed on participant ${participant}:\n${reply.error}`,
+							),
 			);
 			return;
 		}

@@ -7,6 +7,7 @@ import {
 import type { AnalyzedModule, FamilyInputs, ModuleShape } from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
+import { VerificationError } from "../compiler/verify.ts";
 import { sha256, Store, StoreFullError } from "../store/store.ts";
 import type {
 	FamilyOutput,
@@ -168,6 +169,14 @@ export class JobHandler {
 					job: request.job,
 					threadId: this.#threadId,
 					diagnostics: error.diagnostics,
+				};
+			}
+			if (error instanceof VerificationError) {
+				return {
+					ok: false,
+					job: request.job,
+					threadId: this.#threadId,
+					verification: { subject: error.subject, rule: error.rule },
 				};
 			}
 			return {
