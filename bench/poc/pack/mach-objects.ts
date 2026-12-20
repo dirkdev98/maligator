@@ -1,18 +1,9 @@
 import { readFileSync } from "node:fs";
+import { archiveMembers } from "./archive.ts";
 
-const archiveMagic = "!<arch>\n";
 const arm64CpuType = 0x0100000c;
 const machObject = 1;
 const segment64 = 0x19;
-const symbolTables = new Set([
-	"/",
-	"/SYM64/",
-	"//",
-	"__.SYMDEF",
-	"__.SYMDEF SORTED",
-	"__.SYMDEF_64",
-	"__.SYMDEF_64 SORTED",
-]);
 
 /** An arm64 object's section segment names, after checking its header and commands. */
 function objectSegments(bytes: Buffer, name: string): Set<string> {
@@ -59,40 +50,14 @@ export function archiveMemberSegments(
 	file: string,
 ): Array<{ readonly name: string; readonly segments: ReadonlySet<string> }> {
 	const bytes = readFileSync(file);
-	if (bytes.toString("ascii", 0, 8) !== archiveMagic)
+	const members = archiveMembers(bytes, file);
+	if (members === undefined)
 		return [{ name: file, segments: objectSegments(bytes, file) }];
-	const objects: Array<{ name: string; segments: ReadonlySet<string> }> = [];
-	let offset = 8;
-	while (offset < bytes.length) {
-		const header = bytes.subarray(offset, offset + 60);
-		const length = Number(header.toString("ascii", 48, 58).trim());
-		const end = offset + 60 + length;
-		if (
-			header.toString("ascii", 58, 60) !== "`\n" ||
-			!Number.isSafeInteger(length) ||
-			length <= 0 ||
-			end + (length % 2) > bytes.length
-		)
-			throw new Error(`${file}: invalid archive member`);
-		let start = offset + 60;
-		let name = header.toString("ascii", 0, 16).trim();
-		// BSD ar stores long member names (with NUL padding) in the member body.
-		if (name.startsWith("#1/")) {
-			const nameLength = Number(name.slice(3));
-			if (!Number.isSafeInteger(nameLength) || nameLength <= 0 || nameLength > length)
-				throw new Error(`${file}: invalid archive member name`);
-			name = bytes.toString("utf8", start, start + nameLength).replace(/\0+$/, "");
-			start += nameLength;
-		}
-		if (!symbolTables.has(name))
-			objects.push({
-				name,
-				segments: objectSegments(bytes.subarray(start, end), `${file}(${name})`),
-			});
-		offset = end + (length % 2);
-	}
-	if (objects.length === 0) throw new Error(`${file}: archive contains no arm64 objects`);
-	return objects;
+	if (members.length === 0) throw new Error(`${file}: archive contains no arm64 objects`);
+	return members.map(({ name, bytes: member }) => ({
+		name,
+		segments: objectSegments(member, `${file}(${name})`),
+	}));
 }
 
 /** Verify all linkable members, including the ones the smoke link may dead-strip. */
