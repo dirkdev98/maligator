@@ -203,8 +203,7 @@ describe.skipIf(!buildsNative)("maligator build and run", () => {
 		() => {
 			const root = projectWith({
 				"main.mjs": 'import { first } from "./lib/numbers.mjs";\nconsole.log(first);\n',
-				"lib/numbers.mjs":
-					"export const first = 1;\nfunction* numbers() {\n\tyield first;\n}\n",
+				"lib/numbers.mjs": "export const first = 1;\nusing resource = null;\n",
 			});
 			const result = maligator(root, ["build", "main.mjs"]);
 			expect(result.status).toBe(1);
