@@ -719,6 +719,7 @@ export function analyzeModule(
 	const workerRequests: Array<WorkerRequest> = [];
 	if (
 		text.includes("worker_threads") ||
+		text.includes("getBuiltinModule") ||
 		(text.includes("import") && text.includes("meta"))
 	) {
 		const aliases = new Map<string, ESTree.Expression>();
@@ -789,6 +790,21 @@ export function analyzeModule(
 			!ancestors.some((parent) => localBindings(parent).has(node.name));
 		const alias = (node: ESTree.Node | undefined): ESTree.Node | undefined =>
 			unshadowed(node) ? (aliases.get(node.name) ?? node) : node;
+		// `process`, `globalThis.process`, or a module constant holding either.
+		const processObject = (node: ESTree.Node): boolean => {
+			const target = alias(node);
+			if (unshadowed(target))
+				return target.name === "process" && scope.get("process") === undefined;
+			return (
+				target?.type === "MemberExpression" &&
+				!target.computed &&
+				unshadowed(target.object) &&
+				target.object.name === "globalThis" &&
+				scope.get("globalThis") === undefined &&
+				target.property.type === "Identifier" &&
+				target.property.name === "process"
+			);
+		};
 		const factory = (node: ESTree.Node): WorkerRequest["factory"] => {
 			const callee = alias(node);
 			const receiver = callee?.type === "MemberExpression" ? callee.object : callee;
@@ -901,19 +917,18 @@ export function analyzeModule(
 				if (
 					callee.type === "MemberExpression" &&
 					!callee.computed &&
-					unshadowed(callee.object) &&
-					callee.object.name === "process" &&
-					scope.get("process") === undefined &&
+					processObject(callee.object) &&
 					callee.property.type === "Identifier" &&
 					callee.property.name === "getBuiltinModule"
 				) {
+					// The runtime answers only with modules whose installers the program
+					// links, so a literal request links its module like an import would.
 					const argument = node.arguments[0];
-					if (
-						argument?.type === "Literal" &&
-						(argument.value === "node:worker_threads" ||
-							argument.value === "worker_threads")
-					)
-						hostInitializers.add("node:worker_threads");
+					if (argument?.type === "Literal" && typeof argument.value === "string") {
+						const specifier = canonicalHostSpecifier(argument.value);
+						if (hostImportSlot(specifier, "default") >= 0)
+							hostInitializers.add(specifier);
+					}
 					return;
 				}
 				const origin = factory(callee);
