@@ -52,3 +52,5 @@ tests/poc/memory-budget.test.ts
 tests/poc/durable-trust.test.ts
 tests/poc/temporaries.test.ts
 tests/poc-bench-build-record.test.ts
+tests/image-relocation-index.test.ts
+tests/image-placement.test.ts
