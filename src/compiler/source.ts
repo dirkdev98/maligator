@@ -55,7 +55,7 @@ import { verifySsa } from "./verify.ts";
  * `break`, `continue`, `throw`, `try` with `catch`, `finally` or both, arithmetic,
  * bitwise, shift and comparison operators, `typeof`, direct calls, calls of function
  * values, arrow functions over the bindings of the function that creates them, array
- * literals, array destructuring in declarations, `Number(x)`, `process.argv[k]` and
+ * literals, array destructuring in declarations, `Number(x)` and
  * `console.log`. Free identifiers read and assign the global object's properties.
  * Properties go through the runtime's object model: object literals with static
  * keys, getters, setters, methods and `__proto__`, `this` in their bodies, reads,
@@ -360,11 +360,11 @@ interface Binding {
 }
 
 /**
- * Globals whose uses lowering turns into dedicated operations, `Number(x)`,
- * `console.log(...)` and `process.argv[k]`, which hold only while the program never
+ * Globals whose uses lowering turns into dedicated operations, `Number(x)` and
+ * `console.log(...)`, which hold only while the program never
  * replaces them, so it may not assign them.
  */
-const LOWERED_GLOBALS = new Set(["Number", "process", "console"]);
+const LOWERED_GLOBALS = new Set(["Number", "console"]);
 
 /**
  * Global value properties that are neither writable nor configurable, so reading
@@ -3427,8 +3427,6 @@ class FamilyLowering {
 			case "ChainExpression":
 				return this.#chain(node);
 			case "MemberExpression": {
-				const index = this.#processArgvIndex(node);
-				if (index !== undefined) return builder.emit(Op.ProcessArgv, position, index);
 				const member = this.#member(node);
 				return member
 					? this.#get(member, this.#positionOf(node))
@@ -4288,10 +4286,7 @@ class FamilyLowering {
 		) {
 			return call(Op.ConsoleLog, 0);
 		}
-		if (
-			callee.type === "MemberExpression" &&
-			this.#processArgvIndex(callee) === undefined
-		) {
+		if (callee.type === "MemberExpression") {
 			// The callee is read from its object before the arguments are evaluated, and
 			// the object is the receiver.
 			const member = this.#member(callee);
@@ -4822,29 +4817,6 @@ class FamilyLowering {
 			return undefined;
 		}
 		return name;
-	}
-
-	#processArgvIndex(node: ESTree.MemberExpression): number | undefined {
-		const { object, property } = node;
-		if (!node.computed || node.optional || property.type !== "Literal") return undefined;
-		const index = property.value;
-		if (
-			typeof index !== "number" ||
-			!Number.isInteger(index) ||
-			index < 0 ||
-			index > 0x7fff_ffff
-		)
-			return undefined;
-		const isArgv =
-			object.type === "MemberExpression" &&
-			!object.computed &&
-			!object.optional &&
-			object.object.type === "Identifier" &&
-			object.object.name === "process" &&
-			this.#isGlobal("process") &&
-			object.property.type === "Identifier" &&
-			object.property.name === "argv";
-		return isArgv ? index : undefined;
 	}
 }
 

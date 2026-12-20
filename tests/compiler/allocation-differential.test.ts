@@ -434,6 +434,22 @@ console.log(cwd() === process.cwd(), argv === process.argv);
 		);
 	});
 
+	test("global process.argv reads use the current JavaScript array", () => {
+		agreeWithNode(
+			`
+import { argv } from "node:process";
+argv[2] = "changed";
+console.log(argv[2], process.argv[2]);
+process.argv = ["node", "entry", "replacement"];
+console.log(argv[2], process.argv[2]);
+process.argv.length = 1;
+console.log(process.argv[2]);
+`,
+			undefined,
+			[["original"]],
+		);
+	});
+
 	test("process.argv reports the decoded path of the original script", () => {
 		const { space, allocated, spillOnly, image } = buildAll(
 			'import { argv } from "node:process"; console.log(argv[1]);',
