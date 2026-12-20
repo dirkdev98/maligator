@@ -1,0 +1,4469 @@
+{
+	"manifest": {
+		"experiment": "two-function",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/final-336fc8c0b/tree/bench/poc/two-function/run.ts",
+			"--pairs",
+			"10"
+		],
+		"startedAt": "2026-12-20T09:27:19.781Z",
+		"revision": "336fc8c0b608409045b6ca436a6d98f305b32202",
+		"dirty": [],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [
+				3.95947265625,
+				4.75,
+				5.31005859375
+			]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"packJson": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/pack.json",
+			"packIdentity": "bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39",
+			"packPreparation": {
+				"wallMs": 71747.001458,
+				"report": {
+					"hit": false,
+					"phasesMs": {
+						"runtimeArtifacts": 71322.04433300001,
+						"toolchainQueries": 20.898874999998952,
+						"identity": 32.00220799999079,
+						"deploymentTarget": 108.95050000000629,
+						"compileShim": 160.8947499999922,
+						"copyInputs": 14.9409169999999,
+						"publish": 0.26891700000851415
+					}
+				}
+			},
+			"inputs": [
+				[
+					"7"
+				],
+				[
+					"0"
+				],
+				[
+					"-1"
+				],
+				[
+					"-0"
+				],
+				[
+					"1.5"
+				],
+				[
+					"2147483647"
+				],
+				[
+					"-2147483648"
+				],
+				[
+					"1e308"
+				],
+				[
+					"abc"
+				],
+				[]
+			],
+			"repeats": 1,
+			"pairs": 10,
+			"ld": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld"
+		}
+	},
+	"data": {
+		"ok": true,
+		"checks": [
+			{
+				"name": "#0 node oracle prints 8 14 for 7",
+				"ok": true,
+				"detail": {
+					"args": [
+						"7"
+					],
+					"stdout": "8 14\n",
+					"status": 0
+				}
+			},
+			{
+				"name": "#0 cold: three families emitted",
+				"ok": true,
+				"detail": {
+					"sourceChecks": 4,
+					"sourceChecksTrusted": 0,
+					"sourceBytesRead": 246,
+					"changedFiles": 0,
+					"bodyOpens": 3,
+					"parses": 3,
+					"bodyLoads": 3,
+					"lowerings": 3,
+					"solverVisits": 0,
+					"emissions": 3,
+					"objectsChanged": 3,
+					"workerLaunches": 2,
+					"workersLost": 0,
+					"jobs": 4,
+					"jobsRetried": 0,
+					"rejectedReplies": 0,
+					"moduleVisits": 3,
+					"modulesReopened": 0,
+					"familyVisits": 3,
+					"familyKeys": 3,
+					"linkOrderSteps": 5,
+					"programSolves": 0,
+					"recordReads": 0,
+					"moduleRecordReads": 0,
+					"recordBytesRead": 0,
+					"damagedRecords": 0,
+					"staleLocalRecords": 0,
+					"recordWrites": 5,
+					"segmentReads": 0,
+					"segmentBytesRead": 0,
+					"segmentWrites": 3,
+					"blobReads": 0,
+					"blobWrites": 1,
+					"cachedObjectReads": 0,
+					"cachedObjectBytesRead": 0,
+					"bucketsAssembled": 0,
+					"bucketsReused": 0,
+					"linkInputsVerified": 0,
+					"linkInputBytesVerified": 0,
+					"linkInputsTrusted": 0,
+					"linkInputBytesTrusted": 0,
+					"linkJobs": 1,
+					"patchJobs": 0,
+					"patchBytesWritten": 0,
+					"cloneFallbacks": 0,
+					"linkInputs": 13,
+					"linkInputBytes": 39367840,
+					"toolLaunches": 2,
+					"outputBytes": 1772416,
+					"productBytesHashed": 0,
+					"productBytesTrusted": 0,
+					"inputsRechecked": 4,
+					"inputBytesRechecked": 246,
+					"publishWaits": 0,
+					"bytesHashed": 492,
+					"temporariesReclaimed": 0
+				}
+			},
+			{
+				"name": "#0 cold: left and right emitted on different worker threads",
+				"ok": true,
+				"detail": {
+					"main.js#<module>": 1,
+					"left.js#left": 2,
+					"right.js#right": 1
+				}
+			},
+			{
+				"name": "#0 cold: executable matches Node on every input",
+				"ok": true,
+				"detail": []
+			},
+			{
+				"name": "#0 cold: ad hoc signature verifies",
+				"ok": true
+			},
+			{
+				"name": "#0 cold: main's calls target left and right",
+				"ok": true,
+				"detail": [
+					{
+						"callee": "_mal$right_2ejs$right",
+						"pc": 4294970308,
+						"word": "0x97ffff85",
+						"target": 4294969816,
+						"calleeAddress": 4294969816
+					},
+					{
+						"callee": "_mal$left_2ejs$left",
+						"pc": 4294970240,
+						"word": "0x97ffff50",
+						"target": 4294969536,
+						"calleeAddress": 4294969536
+					}
+				]
+			},
+			{
+				"name": "cold: launch log holds only ld and xcrun",
+				"ok": true,
+				"detail": [
+					"xcrun",
+					"ld"
+				]
+			},
+			{
+				"name": "#0 unchanged: zero body opens, parses, emissions, workers, links and tools",
+				"ok": true,
+				"detail": {
+					"sourceChecks": 4,
+					"sourceChecksTrusted": 0,
+					"sourceBytesRead": 246,
+					"changedFiles": 0,
+					"bodyOpens": 0,
+					"parses": 0,
+					"bodyLoads": 0,
+					"lowerings": 0,
+					"solverVisits": 0,
+					"emissions": 0,
+					"objectsChanged": 0,
+					"workerLaunches": 0,
+					"workersLost": 0,
+					"jobs": 0,
+					"jobsRetried": 0,
+					"rejectedReplies": 0,
+					"moduleVisits": 0,
+					"modulesReopened": 0,
+					"familyVisits": 0,
+					"familyKeys": 0,
+					"linkOrderSteps": 0,
+					"programSolves": 0,
+					"recordReads": 2,
+					"moduleRecordReads": 0,
+					"recordBytesRead": 3881,
+					"damagedRecords": 0,
+					"staleLocalRecords": 0,
+					"recordWrites": 0,
+					"segmentReads": 0,
+					"segmentBytesRead": 0,
+					"segmentWrites": 0,
+					"blobReads": 0,
+					"blobWrites": 0,
+					"cachedObjectReads": 0,
+					"cachedObjectBytesRead": 0,
+					"bucketsAssembled": 0,
+					"bucketsReused": 0,
+					"linkInputsVerified": 0,
+					"linkInputBytesVerified": 0,
+					"linkInputsTrusted": 0,
+					"linkInputBytesTrusted": 0,
+					"linkJobs": 0,
+					"patchJobs": 0,
+					"patchBytesWritten": 0,
+					"cloneFallbacks": 0,
+					"linkInputs": 0,
+					"linkInputBytes": 0,
+					"toolLaunches": 0,
+					"outputBytes": 0,
+					"productBytesHashed": 0,
+					"productBytesTrusted": 1762048,
+					"inputsRechecked": 0,
+					"inputBytesRechecked": 0,
+					"publishWaits": 0,
+					"bytesHashed": 4127,
+					"temporariesReclaimed": 0
+				}
+			},
+			{
+				"name": "#0 unchanged: executable bytes untouched",
+				"ok": true
+			},
+			{
+				"name": "unchanged: launch log holds only ld and xcrun",
+				"ok": true,
+				"detail": []
+			},
+			{
+				"name": "#0 missing executable: reassembled with zero emissions and one link",
+				"ok": true,
+				"detail": {
+					"sourceChecks": 4,
+					"sourceChecksTrusted": 0,
+					"sourceBytesRead": 246,
+					"changedFiles": 0,
+					"bodyOpens": 0,
+					"parses": 0,
+					"bodyLoads": 0,
+					"lowerings": 0,
+					"solverVisits": 0,
+					"emissions": 0,
+					"objectsChanged": 0,
+					"workerLaunches": 0,
+					"workersLost": 0,
+					"jobs": 0,
+					"jobsRetried": 0,
+					"rejectedReplies": 0,
+					"moduleVisits": 0,
+					"modulesReopened": 0,
+					"familyVisits": 0,
+					"familyKeys": 0,
+					"linkOrderSteps": 0,
+					"programSolves": 0,
+					"recordReads": 5,
+					"moduleRecordReads": 3,
+					"recordBytesRead": 7624,
+					"damagedRecords": 0,
+					"staleLocalRecords": 0,
+					"recordWrites": 2,
+					"segmentReads": 0,
+					"segmentBytesRead": 0,
+					"segmentWrites": 0,
+					"blobReads": 0,
+					"blobWrites": 0,
+					"cachedObjectReads": 0,
+					"cachedObjectBytesRead": 0,
+					"bucketsAssembled": 0,
+					"bucketsReused": 3,
+					"linkInputsVerified": 0,
+					"linkInputBytesVerified": 0,
+					"linkInputsTrusted": 3,
+					"linkInputBytesTrusted": 2688,
+					"linkJobs": 1,
+					"patchJobs": 0,
+					"patchBytesWritten": 0,
+					"cloneFallbacks": 0,
+					"linkInputs": 13,
+					"linkInputBytes": 39367840,
+					"toolLaunches": 2,
+					"outputBytes": 1765929,
+					"productBytesHashed": 0,
+					"productBytesTrusted": 0,
+					"inputsRechecked": 4,
+					"inputBytesRechecked": 246,
+					"publishWaits": 0,
+					"bytesHashed": 8116,
+					"temporariesReclaimed": 0
+				}
+			},
+			{
+				"name": "#0 missing executable: reassembled bytes equal the cold executable",
+				"ok": true
+			},
+			{
+				"name": "#0 missing executable: matches Node",
+				"ok": true,
+				"detail": []
+			},
+			{
+				"name": "missing-executable: launch log holds only ld and xcrun",
+				"ok": true,
+				"detail": [
+					"xcrun",
+					"ld"
+				]
+			},
+			{
+				"name": "#0 node oracle prints 10 14 for 7 after the edit",
+				"ok": true
+			},
+			{
+				"name": "#0 edit n + 3: only left emitted, one parse, others reused",
+				"ok": true,
+				"detail": {
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 244,
+						"changedFiles": 1,
+						"bodyOpens": 1,
+						"parses": 1,
+						"bodyLoads": 1,
+						"lowerings": 1,
+						"solverVisits": 0,
+						"emissions": 1,
+						"objectsChanged": 1,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 2,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 0,
+						"modulesReopened": 0,
+						"familyVisits": 1,
+						"familyKeys": 1,
+						"linkOrderSteps": 0,
+						"programSolves": 0,
+						"recordReads": 5,
+						"moduleRecordReads": 3,
+						"recordBytesRead": 7624,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 3,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 1,
+						"blobReads": 0,
+						"blobWrites": 0,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 2,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 2,
+						"linkInputBytesTrusted": 1880,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1767925,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 41,
+						"publishWaits": 0,
+						"bytesHashed": 7909,
+						"temporariesReclaimed": 0
+					},
+					"actions": {
+						"left.js#left": "emitted",
+						"right.js#right": "reused-product",
+						"main.js#<module>": "reused-product"
+					}
+				}
+			},
+			{
+				"name": "#0 edit n + 3: executable matches Node",
+				"ok": true,
+				"detail": []
+			},
+			{
+				"name": "edit-n+3: launch log holds only ld and xcrun",
+				"ok": true,
+				"detail": [
+					"xcrun",
+					"ld"
+				]
+			},
+			{
+				"name": "#0 grow +1: executable matches Node",
+				"ok": true,
+				"detail": []
+			},
+			{
+				"name": "#0 grow +1: only left emitted",
+				"ok": true,
+				"detail": {
+					"sourceChecks": 4,
+					"sourceChecksTrusted": 0,
+					"sourceBytesRead": 269,
+					"changedFiles": 1,
+					"bodyOpens": 2,
+					"parses": 2,
+					"bodyLoads": 2,
+					"lowerings": 2,
+					"solverVisits": 0,
+					"emissions": 1,
+					"objectsChanged": 1,
+					"workerLaunches": 2,
+					"workersLost": 0,
+					"jobs": 3,
+					"jobsRetried": 0,
+					"rejectedReplies": 0,
+					"moduleVisits": 3,
+					"modulesReopened": 0,
+					"familyVisits": 3,
+					"familyKeys": 3,
+					"linkOrderSteps": 6,
+					"programSolves": 0,
+					"recordReads": 6,
+					"moduleRecordReads": 4,
+					"recordBytesRead": 8812,
+					"damagedRecords": 0,
+					"staleLocalRecords": 0,
+					"recordWrites": 3,
+					"segmentReads": 0,
+					"segmentBytesRead": 0,
+					"segmentWrites": 1,
+					"blobReads": 0,
+					"blobWrites": 1,
+					"cachedObjectReads": 0,
+					"cachedObjectBytesRead": 0,
+					"bucketsAssembled": 0,
+					"bucketsReused": 2,
+					"linkInputsVerified": 0,
+					"linkInputBytesVerified": 0,
+					"linkInputsTrusted": 2,
+					"linkInputBytesTrusted": 1880,
+					"linkJobs": 1,
+					"patchJobs": 0,
+					"patchBytesWritten": 0,
+					"cloneFallbacks": 0,
+					"linkInputs": 13,
+					"linkInputBytes": 39368024,
+					"toolLaunches": 2,
+					"outputBytes": 1768254,
+					"productBytesHashed": 0,
+					"productBytesTrusted": 0,
+					"inputsRechecked": 4,
+					"inputBytesRechecked": 66,
+					"publishWaits": 0,
+					"bytesHashed": 9147,
+					"temporariesReclaimed": 0
+				}
+			},
+			{
+				"name": "grow-1: launch log holds only ld and xcrun",
+				"ok": true,
+				"detail": [
+					"xcrun",
+					"ld"
+				]
+			},
+			{
+				"name": "#0 growing left moves right",
+				"ok": true
+			},
+			{
+				"name": "#0 moved right: unplaced object and text bytes identical to the cold build",
+				"ok": true,
+				"detail": {
+					"growthTerms": 1,
+					"right": {
+						"object": {
+							"cold": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0",
+							"moved": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0"
+						},
+						"unplacedTextSha256": {
+							"cold": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc",
+							"moved": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc"
+						},
+						"address": {
+							"before": 4294969816,
+							"after": 4294969536
+						}
+					},
+					"left": {
+						"textSize": {
+							"before": 280,
+							"after": 456
+						}
+					},
+					"mainObject": {
+						"cold": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8",
+						"moved": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8"
+					},
+					"callToRight": {
+						"before": {
+							"callee": "_mal$right_2ejs$right",
+							"pc": 4294970308,
+							"word": "0x97ffff85",
+							"target": 4294969816,
+							"calleeAddress": 4294969816
+						},
+						"after": {
+							"callee": "_mal$right_2ejs$right",
+							"pc": 4294970484,
+							"word": "0x97ffff13",
+							"target": 4294969536,
+							"calleeAddress": 4294969536
+						}
+					}
+				}
+			},
+			{
+				"name": "#0 moved right: its displacement from main's call site changed",
+				"ok": true
+			},
+			{
+				"name": "#0 moved right: main's BL decodes to right's new address",
+				"ok": true,
+				"detail": {
+					"callBefore": {
+						"callee": "_mal$right_2ejs$right",
+						"pc": 4294970308,
+						"word": "0x97ffff85",
+						"target": 4294969816,
+						"calleeAddress": 4294969816
+					},
+					"callAfter": {
+						"callee": "_mal$right_2ejs$right",
+						"pc": 4294970484,
+						"word": "0x97ffff13",
+						"target": 4294969536,
+						"calleeAddress": 4294969536
+					}
+				}
+			},
+			{
+				"name": "#0 moved right: main's unplaced object is unchanged (the linker repaired the call)",
+				"ok": true
+			},
+			{
+				"name": "#0 independent clean build is byte-identical to the incremental product",
+				"ok": true
+			},
+			{
+				"name": "independent-clean: launch log holds only ld and xcrun",
+				"ok": true,
+				"detail": [
+					"xcrun",
+					"ld"
+				]
+			},
+			{
+				"name": "#0 unchanged after edits: zero work",
+				"ok": true,
+				"detail": {
+					"sourceChecks": 4,
+					"sourceChecksTrusted": 0,
+					"sourceBytesRead": 269,
+					"changedFiles": 0,
+					"bodyOpens": 0,
+					"parses": 0,
+					"bodyLoads": 0,
+					"lowerings": 0,
+					"solverVisits": 0,
+					"emissions": 0,
+					"objectsChanged": 0,
+					"workerLaunches": 0,
+					"workersLost": 0,
+					"jobs": 0,
+					"jobsRetried": 0,
+					"rejectedReplies": 0,
+					"moduleVisits": 0,
+					"modulesReopened": 0,
+					"familyVisits": 0,
+					"familyKeys": 0,
+					"linkOrderSteps": 0,
+					"programSolves": 0,
+					"recordReads": 2,
+					"moduleRecordReads": 0,
+					"recordBytesRead": 3913,
+					"damagedRecords": 0,
+					"staleLocalRecords": 0,
+					"recordWrites": 0,
+					"segmentReads": 0,
+					"segmentBytesRead": 0,
+					"segmentWrites": 0,
+					"blobReads": 0,
+					"blobWrites": 0,
+					"cachedObjectReads": 0,
+					"cachedObjectBytesRead": 0,
+					"bucketsAssembled": 0,
+					"bucketsReused": 0,
+					"linkInputsVerified": 0,
+					"linkInputBytesVerified": 0,
+					"linkInputsTrusted": 0,
+					"linkInputBytesTrusted": 0,
+					"linkJobs": 0,
+					"patchJobs": 0,
+					"patchBytesWritten": 0,
+					"cloneFallbacks": 0,
+					"linkInputs": 0,
+					"linkInputBytes": 0,
+					"toolLaunches": 0,
+					"outputBytes": 0,
+					"productBytesHashed": 0,
+					"productBytesTrusted": 1762048,
+					"inputsRechecked": 0,
+					"inputBytesRechecked": 0,
+					"publishWaits": 0,
+					"bytesHashed": 4182,
+					"temporariesReclaimed": 0
+				}
+			},
+			{
+				"name": "unchanged-after-edits: launch log holds only ld and xcrun",
+				"ok": true,
+				"detail": []
+			},
+			{
+				"name": "#0 final executable signature verifies",
+				"ok": true
+			}
+		],
+		"scenarios": [
+			{
+				"builds": [
+					{
+						"label": "cold",
+						"wallMs": 226.03379099999438,
+						"mode": "built",
+						"timings": {
+							"timeOrigin": 1797758840127.782,
+							"cliStart": 37.029083,
+							"loadStart": 37.59125,
+							"buildStart": 52.824416,
+							"records": 115.491708,
+							"published": 200.667125,
+							"exit": 209.812666,
+							"throughRecordsMs": 115.491708,
+							"throughPublicationMs": 200.667125,
+							"buildThroughRecordsMs": 62.667292,
+							"buildThroughPublicationMs": 147.842709
+						},
+						"stages": [
+							{
+								"name": "reclaim-temporaries",
+								"ms": 0.07725000000000648
+							},
+							{
+								"name": "identity",
+								"ms": 4.638584000000002
+							},
+							{
+								"name": "pack",
+								"ms": 0.18862500000000182
+							},
+							{
+								"name": "head",
+								"ms": 0.0941659999999942
+							},
+							{
+								"name": "discover",
+								"ms": 56.05354200000001
+							},
+							{
+								"name": "buckets",
+								"ms": 0.10187499999999261
+							},
+							{
+								"name": "release",
+								"ms": 0.018208000000001334
+							},
+							{
+								"name": "reclaim-staging",
+								"ms": 0.052790999999999144
+							},
+							{
+								"name": "persist-modules",
+								"ms": 0.7698329999999913
+							},
+							{
+								"name": "link",
+								"ms": 76.96266700000001
+							},
+							{
+								"name": "recheck-inputs",
+								"ms": 0.1993750000000034
+							},
+							{
+								"name": "persist",
+								"ms": 0.37033299999998803
+							},
+							{
+								"name": "record-identities",
+								"ms": 0.3615840000000219
+							},
+							{
+								"name": "publish",
+								"ms": 1.6914999999999907
+							},
+							{
+								"name": "shutdown",
+								"ms": 8.477542
+							}
+						],
+						"counters": {
+							"sourceChecks": 4,
+							"sourceChecksTrusted": 0,
+							"sourceBytesRead": 246,
+							"changedFiles": 0,
+							"bodyOpens": 3,
+							"parses": 3,
+							"bodyLoads": 3,
+							"lowerings": 3,
+							"solverVisits": 0,
+							"emissions": 3,
+							"objectsChanged": 3,
+							"workerLaunches": 2,
+							"workersLost": 0,
+							"jobs": 4,
+							"jobsRetried": 0,
+							"rejectedReplies": 0,
+							"moduleVisits": 3,
+							"modulesReopened": 0,
+							"familyVisits": 3,
+							"familyKeys": 3,
+							"linkOrderSteps": 5,
+							"programSolves": 0,
+							"recordReads": 0,
+							"moduleRecordReads": 0,
+							"recordBytesRead": 0,
+							"damagedRecords": 0,
+							"staleLocalRecords": 0,
+							"recordWrites": 5,
+							"segmentReads": 0,
+							"segmentBytesRead": 0,
+							"segmentWrites": 3,
+							"blobReads": 0,
+							"blobWrites": 1,
+							"cachedObjectReads": 0,
+							"cachedObjectBytesRead": 0,
+							"bucketsAssembled": 0,
+							"bucketsReused": 0,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkInputsTrusted": 0,
+							"linkInputBytesTrusted": 0,
+							"linkJobs": 1,
+							"patchJobs": 0,
+							"patchBytesWritten": 0,
+							"cloneFallbacks": 0,
+							"linkInputs": 13,
+							"linkInputBytes": 39367840,
+							"toolLaunches": 2,
+							"outputBytes": 1772416,
+							"productBytesHashed": 0,
+							"productBytesTrusted": 0,
+							"inputsRechecked": 4,
+							"inputBytesRechecked": 246,
+							"publishWaits": 0,
+							"bytesHashed": 492,
+							"temporariesReclaimed": 0
+						},
+						"launches": [
+							{
+								"purpose": "find-linker",
+								"argv": [
+									"/usr/bin/xcrun",
+									"--sdk",
+									"macosx",
+									"--find",
+									"ld"
+								],
+								"startMs": 115.923541,
+								"durationMs": 5.450333999999998,
+								"status": 0
+							},
+							{
+								"purpose": "link",
+								"argv": [
+									"/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+									"-o",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/out/.app.52180.8FXqfK/app",
+									"-order_file",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/6d/03ee289247037d211fec0f9d54eb5ef4ed2dd287932c29d6d07bb916a9879e",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/d2/90477ea04c7ff44a16f87f0bbe8b46b4750742b45a3a53295dea79e12e9a5a",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/c8/de5a38e01ae9c5e824ed64ee9c8f146c628dfe64374701edd9cb2b93de047b",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/objects/pack_main.o",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_poc_image.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_runtime.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_host.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_engine.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_rust.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ring.libring_core_0_17_14_.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ring.libring_core_0_17_14__test.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ada-url.libada.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libclang_rt.osx.a",
+									"-arch",
+									"arm64",
+									"-platform_version",
+									"macos",
+									"15.0",
+									"27.3",
+									"-syslibroot",
+									"/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk",
+									"-lc++",
+									"-dead_strip",
+									"-lSystem"
+								],
+								"startMs": 122.094083,
+								"durationMs": 76.87525000000001,
+								"status": 0
+							}
+						],
+						"workerThreads": [
+							{
+								"index": 1,
+								"threadId": 1,
+								"startMs": 59.620666,
+								"readyMs": 105.092529296875,
+								"reused": false
+							},
+							{
+								"index": 2,
+								"threadId": 2,
+								"startMs": 60.644833,
+								"readyMs": 105.06005859375,
+								"reused": false
+							}
+						],
+						"jobs": [
+							{
+								"job": 1,
+								"type": "compile",
+								"module": "main.js",
+								"generation": 1,
+								"costUs": 34.25,
+								"readyMs": 60.882375,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 61.090125,
+								"startedMs": 105.245849609375,
+								"finishedMs": 109.303955078125,
+								"receivedMs": 109.421125,
+								"cpuUs": 4040,
+								"analyzeMs": 3.909417000000005,
+								"emitMs": 0.0014169999999893435,
+								"postMs": 0.010540999999996359
+							},
+							{
+								"job": 3,
+								"type": "compile",
+								"module": "right.js",
+								"generation": 1,
+								"costUs": 11,
+								"readyMs": 107.600375,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 107.632041,
+								"startedMs": 109.336181640625,
+								"finishedMs": 114.3935546875,
+								"receivedMs": 114.43875,
+								"cpuUs": 5049,
+								"analyzeMs": 0.6846670000000046,
+								"emitMs": 4.3479580000000055,
+								"postMs": 0.007999999999995566
+							},
+							{
+								"job": 4,
+								"type": "emit",
+								"module": "main.js",
+								"generation": 1,
+								"parent": 1,
+								"costUs": 50,
+								"readyMs": 110.039333,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 110.0495,
+								"startedMs": 114.42431640625,
+								"finishedMs": 115.172119140625,
+								"receivedMs": 115.199666,
+								"cpuUs": 742,
+								"analyzeMs": 0,
+								"emitMs": 0.7317500000000052,
+								"postMs": 0.006416000000001532
+							},
+							{
+								"job": 2,
+								"type": "compile",
+								"module": "left.js",
+								"generation": 1,
+								"costUs": 10.75,
+								"readyMs": 107.477708,
+								"participant": 2,
+								"threadId": 2,
+								"dispatchedMs": 107.496833,
+								"startedMs": 107.535400390625,
+								"finishedMs": 115.23291015625,
+								"receivedMs": 115.267125,
+								"cpuUs": 7683,
+								"analyzeMs": 3.4697500000000048,
+								"emitMs": 4.08312500000001,
+								"postMs": 0.014250000000004093
+							}
+						],
+						"families": [
+							{
+								"id": "main.js#<module>",
+								"action": "emitted",
+								"worker": 1,
+								"object": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8",
+								"text": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6",
+								"textSize": 340
+							},
+							{
+								"id": "left.js#left",
+								"action": "emitted",
+								"worker": 2,
+								"object": "8f24d7df56e55e1e0dd6b29cff2446a922d176feb461eb25002f1659f8fbe728",
+								"text": "4c2192fe8f8ed70c55cde7eda2527bf7dc1070f4fc48a696c03aac4b5195231c",
+								"textSize": 280
+							},
+							{
+								"id": "right.js#right",
+								"action": "emitted",
+								"worker": 1,
+								"object": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0",
+								"text": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc",
+								"textSize": 304
+							}
+						],
+						"product": {
+							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/out/app",
+							"digest": "61504f24c3ab46018be78445f22cc71bff9446686305f6de90beb6f24b66f99f",
+							"size": 1762048,
+							"identity": {
+								"dev": "16777232",
+								"ino": "5423504779",
+								"size": 1762048,
+								"mtimeNs": "1797758840323879268",
+								"ctimeNs": "1797758840328463522"
+							}
+						},
+						"details": {
+							"helperHeapLimitMb": 3072,
+							"publication": {
+								"path": "link"
+							},
+							"mode": "built",
+							"storeCounters": {
+								"blobReads": 0,
+								"blobBytesRead": 0,
+								"blobWrites": 1,
+								"blobBytesWritten": 56,
+								"blobHits": 0,
+								"segmentReads": 0,
+								"segmentBytesRead": 0,
+								"segmentWrites": 0,
+								"segmentBytesWritten": 0,
+								"segmentHits": 0,
+								"recordReads": 0,
+								"recordBytesRead": 0,
+								"recordMisses": 4,
+								"recordWrites": 5,
+								"recordBytesWritten": 7624,
+								"bytesCompared": 0,
+								"corrupt": 0,
+								"damagedRecords": 0,
+								"staleLocalRecords": 0,
+								"temporariesReclaimed": 0
+							},
+							"workerTotals": [
+								{
+									"totals": true,
+									"threadId": 1,
+									"jobs": 3,
+									"cpuUs": 9831,
+									"postMs": 0.028500000000008185
+								},
+								{
+									"totals": true,
+									"threadId": 2,
+									"jobs": 1,
+									"cpuUs": 7683,
+									"postMs": 0.012124999999997499
+								}
+							]
+						},
+						"layout": {
+							"textSection": {
+								"address": 4294969536,
+								"size": 1276480
+							},
+							"families": {
+								"main.js#<module>": {
+									"symbol": "_mal_app_main",
+									"address": 4294970120,
+									"textSize": 340,
+									"object": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8",
+									"unplacedTextSha256": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6",
+									"traceText": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6"
+								},
+								"left.js#left": {
+									"symbol": "_mal$left_2ejs$left",
+									"address": 4294969536,
+									"textSize": 280,
+									"object": "8f24d7df56e55e1e0dd6b29cff2446a922d176feb461eb25002f1659f8fbe728",
+									"unplacedTextSha256": "4c2192fe8f8ed70c55cde7eda2527bf7dc1070f4fc48a696c03aac4b5195231c",
+									"traceText": "4c2192fe8f8ed70c55cde7eda2527bf7dc1070f4fc48a696c03aac4b5195231c"
+								},
+								"right.js#right": {
+									"symbol": "_mal$right_2ejs$right",
+									"address": 4294969816,
+									"textSize": 304,
+									"object": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0",
+									"unplacedTextSha256": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc",
+									"traceText": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc"
+								}
+							},
+							"calls": [
+								{
+									"callee": "_mal$right_2ejs$right",
+									"pc": 4294970308,
+									"word": "0x97ffff85",
+									"target": 4294969816,
+									"calleeAddress": 4294969816
+								},
+								{
+									"callee": "_mal$left_2ejs$left",
+									"pc": 4294970240,
+									"word": "0x97ffff50",
+									"target": 4294969536,
+									"calleeAddress": 4294969536
+								}
+							]
+						},
+						"run": {
+							"ok": true,
+							"inputs": 10,
+							"mismatches": []
+						}
+					},
+					{
+						"label": "unchanged",
+						"wallMs": 60.65587500001129,
+						"mode": "unchanged",
+						"timings": {
+							"timeOrigin": 1797758840387.194,
+							"cliStart": 33.616583,
+							"loadStart": 34.200833,
+							"buildStart": 41.196833,
+							"records": 45.48775,
+							"published": 45.499917,
+							"exit": 45.614958,
+							"throughRecordsMs": 45.48775,
+							"throughPublicationMs": 45.499917,
+							"buildThroughRecordsMs": 4.290917,
+							"buildThroughPublicationMs": 4.3030840000000055
+						},
+						"stages": [
+							{
+								"name": "reclaim-temporaries",
+								"ms": 0.10112500000000324
+							},
+							{
+								"name": "identity",
+								"ms": 2.5455419999999975
+							},
+							{
+								"name": "pack",
+								"ms": 0.19816699999999798
+							},
+							{
+								"name": "head",
+								"ms": 0.3289170000000041
+							},
+							{
+								"name": "validate-inputs",
+								"ms": 0.1993750000000034
+							},
+							{
+								"name": "verify-product",
+								"ms": 0.08579199999999787
+							},
+							{
+								"name": "shutdown",
+								"ms": 0.02854200000000162
+							}
+						],
+						"counters": {
+							"sourceChecks": 4,
+							"sourceChecksTrusted": 0,
+							"sourceBytesRead": 246,
+							"changedFiles": 0,
+							"bodyOpens": 0,
+							"parses": 0,
+							"bodyLoads": 0,
+							"lowerings": 0,
+							"solverVisits": 0,
+							"emissions": 0,
+							"objectsChanged": 0,
+							"workerLaunches": 0,
+							"workersLost": 0,
+							"jobs": 0,
+							"jobsRetried": 0,
+							"rejectedReplies": 0,
+							"moduleVisits": 0,
+							"modulesReopened": 0,
+							"familyVisits": 0,
+							"familyKeys": 0,
+							"linkOrderSteps": 0,
+							"programSolves": 0,
+							"recordReads": 2,
+							"moduleRecordReads": 0,
+							"recordBytesRead": 3881,
+							"damagedRecords": 0,
+							"staleLocalRecords": 0,
+							"recordWrites": 0,
+							"segmentReads": 0,
+							"segmentBytesRead": 0,
+							"segmentWrites": 0,
+							"blobReads": 0,
+							"blobWrites": 0,
+							"cachedObjectReads": 0,
+							"cachedObjectBytesRead": 0,
+							"bucketsAssembled": 0,
+							"bucketsReused": 0,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkInputsTrusted": 0,
+							"linkInputBytesTrusted": 0,
+							"linkJobs": 0,
+							"patchJobs": 0,
+							"patchBytesWritten": 0,
+							"cloneFallbacks": 0,
+							"linkInputs": 0,
+							"linkInputBytes": 0,
+							"toolLaunches": 0,
+							"outputBytes": 0,
+							"productBytesHashed": 0,
+							"productBytesTrusted": 1762048,
+							"inputsRechecked": 0,
+							"inputBytesRechecked": 0,
+							"publishWaits": 0,
+							"bytesHashed": 4127,
+							"temporariesReclaimed": 0
+						},
+						"launches": [],
+						"workerThreads": [],
+						"jobs": [],
+						"families": [],
+						"product": {
+							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/out/app",
+							"digest": "61504f24c3ab46018be78445f22cc71bff9446686305f6de90beb6f24b66f99f",
+							"size": 1762048,
+							"identity": {
+								"dev": "16777232",
+								"ino": "5423504779",
+								"size": 1762048,
+								"mtimeNs": "1797758840323879268",
+								"ctimeNs": "1797758840328463522"
+							}
+						},
+						"details": {
+							"helperHeapLimitMb": 3072,
+							"changedInputs": [],
+							"mode": "unchanged",
+							"storeCounters": {
+								"blobReads": 0,
+								"blobBytesRead": 0,
+								"blobWrites": 0,
+								"blobBytesWritten": 0,
+								"blobHits": 0,
+								"segmentReads": 0,
+								"segmentBytesRead": 0,
+								"segmentWrites": 0,
+								"segmentBytesWritten": 0,
+								"segmentHits": 0,
+								"recordReads": 2,
+								"recordBytesRead": 3881,
+								"recordMisses": 0,
+								"recordWrites": 0,
+								"recordBytesWritten": 0,
+								"bytesCompared": 0,
+								"corrupt": 0,
+								"damagedRecords": 0,
+								"staleLocalRecords": 0,
+								"temporariesReclaimed": 0
+							},
+							"workerTotals": []
+						}
+					},
+					{
+						"label": "missing-executable",
+						"wallMs": 112.5447920000006,
+						"mode": "relinked",
+						"timings": {
+							"timeOrigin": 1797758840448.785,
+							"cliStart": 37.25125,
+							"loadStart": 37.836792,
+							"buildStart": 44.050875,
+							"records": 48.61625,
+							"published": 96.158667,
+							"exit": 97.012292,
+							"throughRecordsMs": 48.61625,
+							"throughPublicationMs": 96.158667,
+							"buildThroughRecordsMs": 4.565375000000003,
+							"buildThroughPublicationMs": 52.107791999999996
+						},
+						"stages": [
+							{
+								"name": "reclaim-temporaries",
+								"ms": 0.08695800000000276
+							},
+							{
+								"name": "identity",
+								"ms": 2.463250000000002
+							},
+							{
+								"name": "pack",
+								"ms": 0.16912499999999397
+							},
+							{
+								"name": "head",
+								"ms": 0.3030000000000044
+							},
+							{
+								"name": "validate-inputs",
+								"ms": 0.16337500000000205
+							},
+							{
+								"name": "verify-product",
+								"ms": 0.061166000000000054
+							},
+							{
+								"name": "discover",
+								"ms": 0.03849999999999909
+							},
+							{
+								"name": "refresh-constants",
+								"ms": 0.08483300000000327
+							},
+							{
+								"name": "emit",
+								"ms": 0.032125000000000625
+							},
+							{
+								"name": "buckets",
+								"ms": 0.1681250000000034
+							},
+							{
+								"name": "release",
+								"ms": 0.017625000000002444
+							},
+							{
+								"name": "verify-product",
+								"ms": 0.004833000000004972
+							},
+							{
+								"name": "reclaim-staging",
+								"ms": 0.05333399999999955
+							},
+							{
+								"name": "persist-modules",
+								"ms": 0.057166999999999746
+							},
+							{
+								"name": "link",
+								"ms": 39.45158300000001
+							},
+							{
+								"name": "recheck-inputs",
+								"ms": 0.19341699999999662
+							},
+							{
+								"name": "persist",
+								"ms": 0.4147079999999903
+							},
+							{
+								"name": "record-identities",
+								"ms": 0.2649159999999995
+							},
+							{
+								"name": "publish",
+								"ms": 1.6233330000000024
+							},
+							{
+								"name": "shutdown",
+								"ms": 0.036916000000005056
+							}
+						],
+						"counters": {
+							"sourceChecks": 4,
+							"sourceChecksTrusted": 0,
+							"sourceBytesRead": 246,
+							"changedFiles": 0,
+							"bodyOpens": 0,
+							"parses": 0,
+							"bodyLoads": 0,
+							"lowerings": 0,
+							"solverVisits": 0,
+							"emissions": 0,
+							"objectsChanged": 0,
+							"workerLaunches": 0,
+							"workersLost": 0,
+							"jobs": 0,
+							"jobsRetried": 0,
+							"rejectedReplies": 0,
+							"moduleVisits": 0,
+							"modulesReopened": 0,
+							"familyVisits": 0,
+							"familyKeys": 0,
+							"linkOrderSteps": 0,
+							"programSolves": 0,
+							"recordReads": 5,
+							"moduleRecordReads": 3,
+							"recordBytesRead": 7624,
+							"damagedRecords": 0,
+							"staleLocalRecords": 0,
+							"recordWrites": 2,
+							"segmentReads": 0,
+							"segmentBytesRead": 0,
+							"segmentWrites": 0,
+							"blobReads": 0,
+							"blobWrites": 0,
+							"cachedObjectReads": 0,
+							"cachedObjectBytesRead": 0,
+							"bucketsAssembled": 0,
+							"bucketsReused": 3,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkInputsTrusted": 3,
+							"linkInputBytesTrusted": 2688,
+							"linkJobs": 1,
+							"patchJobs": 0,
+							"patchBytesWritten": 0,
+							"cloneFallbacks": 0,
+							"linkInputs": 13,
+							"linkInputBytes": 39367840,
+							"toolLaunches": 2,
+							"outputBytes": 1765929,
+							"productBytesHashed": 0,
+							"productBytesTrusted": 0,
+							"inputsRechecked": 4,
+							"inputBytesRechecked": 246,
+							"publishWaits": 0,
+							"bytesHashed": 8116,
+							"temporariesReclaimed": 0
+						},
+						"launches": [
+							{
+								"purpose": "find-linker",
+								"argv": [
+									"/usr/bin/xcrun",
+									"--sdk",
+									"macosx",
+									"--find",
+									"ld"
+								],
+								"startMs": 48.971375,
+								"durationMs": 5.639209000000001,
+								"status": 0
+							},
+							{
+								"purpose": "link",
+								"argv": [
+									"/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+									"-o",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/out/.app.52195.ICXm3s/app",
+									"-order_file",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/6d/03ee289247037d211fec0f9d54eb5ef4ed2dd287932c29d6d07bb916a9879e",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/d2/90477ea04c7ff44a16f87f0bbe8b46b4750742b45a3a53295dea79e12e9a5a",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/c8/de5a38e01ae9c5e824ed64ee9c8f146c628dfe64374701edd9cb2b93de047b",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/objects/pack_main.o",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_poc_image.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_runtime.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_host.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_engine.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_rust.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ring.libring_core_0_17_14_.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ring.libring_core_0_17_14__test.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ada-url.libada.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libclang_rt.osx.a",
+									"-arch",
+									"arm64",
+									"-platform_version",
+									"macos",
+									"15.0",
+									"27.3",
+									"-syslibroot",
+									"/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk",
+									"-lc++",
+									"-dead_strip",
+									"-lSystem"
+								],
+								"startMs": 55.030625,
+								"durationMs": 39.366,
+								"status": 0
+							}
+						],
+						"workerThreads": [],
+						"jobs": [],
+						"families": [
+							{
+								"id": "left.js#left",
+								"action": "reused-product",
+								"object": "8f24d7df56e55e1e0dd6b29cff2446a922d176feb461eb25002f1659f8fbe728",
+								"text": "4c2192fe8f8ed70c55cde7eda2527bf7dc1070f4fc48a696c03aac4b5195231c",
+								"textSize": 280
+							},
+							{
+								"id": "right.js#right",
+								"action": "reused-product",
+								"object": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0",
+								"text": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc",
+								"textSize": 304
+							},
+							{
+								"id": "main.js#<module>",
+								"action": "reused-product",
+								"object": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8",
+								"text": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6",
+								"textSize": 340
+							}
+						],
+						"product": {
+							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/out/app",
+							"digest": "61504f24c3ab46018be78445f22cc71bff9446686305f6de90beb6f24b66f99f",
+							"size": 1762048,
+							"identity": {
+								"dev": "16777232",
+								"ino": "5423504872",
+								"size": 1762048,
+								"mtimeNs": "1797758840539629431",
+								"ctimeNs": "1797758840544942191"
+							}
+						},
+						"details": {
+							"helperHeapLimitMb": 3072,
+							"changedInputs": [],
+							"dirtyModules": [],
+							"publication": {
+								"path": "link"
+							},
+							"mode": "relinked",
+							"storeCounters": {
+								"blobReads": 0,
+								"blobBytesRead": 0,
+								"blobWrites": 0,
+								"blobBytesWritten": 0,
+								"blobHits": 1,
+								"segmentReads": 0,
+								"segmentBytesRead": 0,
+								"segmentWrites": 0,
+								"segmentBytesWritten": 0,
+								"segmentHits": 0,
+								"recordReads": 5,
+								"recordBytesRead": 7624,
+								"recordMisses": 0,
+								"recordWrites": 2,
+								"recordBytesWritten": 3881,
+								"bytesCompared": 56,
+								"corrupt": 0,
+								"damagedRecords": 0,
+								"staleLocalRecords": 0,
+								"temporariesReclaimed": 0
+							},
+							"workerTotals": []
+						}
+					},
+					{
+						"label": "edit-n+3",
+						"wallMs": 139.58637499999895,
+						"mode": "built",
+						"timings": {
+							"timeOrigin": 1797758840848.763,
+							"cliStart": 32.109583,
+							"loadStart": 32.693083,
+							"buildStart": 39.659083,
+							"records": 68.438416,
+							"published": 122.366791,
+							"exit": 124.022583,
+							"throughRecordsMs": 68.438416,
+							"throughPublicationMs": 122.366791,
+							"buildThroughRecordsMs": 28.779333,
+							"buildThroughPublicationMs": 82.707708
+						},
+						"stages": [
+							{
+								"name": "reclaim-temporaries",
+								"ms": 0.09754199999999713
+							},
+							{
+								"name": "identity",
+								"ms": 2.4939580000000063
+							},
+							{
+								"name": "pack",
+								"ms": 0.18245900000000148
+							},
+							{
+								"name": "head",
+								"ms": 0.31920800000000327
+							},
+							{
+								"name": "validate-inputs",
+								"ms": 0.16283299999999912
+							},
+							{
+								"name": "discover",
+								"ms": 19.595124999999996
+							},
+							{
+								"name": "refresh-constants",
+								"ms": 0.09612500000000068
+							},
+							{
+								"name": "emit",
+								"ms": 4.5994579999999985
+							},
+							{
+								"name": "buckets",
+								"ms": 0.19316700000000253
+							},
+							{
+								"name": "release",
+								"ms": 0.018625000000000114
+							},
+							{
+								"name": "reclaim-staging",
+								"ms": 0.05129200000000367
+							},
+							{
+								"name": "persist-modules",
+								"ms": 0.4251250000000084
+							},
+							{
+								"name": "link",
+								"ms": 45.86966699999999
+							},
+							{
+								"name": "recheck-inputs",
+								"ms": 0.11612500000001091
+							},
+							{
+								"name": "persist",
+								"ms": 0.36170799999999304
+							},
+							{
+								"name": "record-identities",
+								"ms": 0.26158299999998746
+							},
+							{
+								"name": "publish",
+								"ms": 1.6272909999999996
+							},
+							{
+								"name": "shutdown",
+								"ms": 0.9554159999999996
+							}
+						],
+						"counters": {
+							"sourceChecks": 4,
+							"sourceChecksTrusted": 0,
+							"sourceBytesRead": 244,
+							"changedFiles": 1,
+							"bodyOpens": 1,
+							"parses": 1,
+							"bodyLoads": 1,
+							"lowerings": 1,
+							"solverVisits": 0,
+							"emissions": 1,
+							"objectsChanged": 1,
+							"workerLaunches": 2,
+							"workersLost": 0,
+							"jobs": 2,
+							"jobsRetried": 0,
+							"rejectedReplies": 0,
+							"moduleVisits": 0,
+							"modulesReopened": 0,
+							"familyVisits": 1,
+							"familyKeys": 1,
+							"linkOrderSteps": 0,
+							"programSolves": 0,
+							"recordReads": 5,
+							"moduleRecordReads": 3,
+							"recordBytesRead": 7624,
+							"damagedRecords": 0,
+							"staleLocalRecords": 0,
+							"recordWrites": 3,
+							"segmentReads": 0,
+							"segmentBytesRead": 0,
+							"segmentWrites": 1,
+							"blobReads": 0,
+							"blobWrites": 0,
+							"cachedObjectReads": 0,
+							"cachedObjectBytesRead": 0,
+							"bucketsAssembled": 0,
+							"bucketsReused": 2,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkInputsTrusted": 2,
+							"linkInputBytesTrusted": 1880,
+							"linkJobs": 1,
+							"patchJobs": 0,
+							"patchBytesWritten": 0,
+							"cloneFallbacks": 0,
+							"linkInputs": 13,
+							"linkInputBytes": 39367840,
+							"toolLaunches": 2,
+							"outputBytes": 1767925,
+							"productBytesHashed": 0,
+							"productBytesTrusted": 0,
+							"inputsRechecked": 4,
+							"inputBytesRechecked": 41,
+							"publishWaits": 0,
+							"bytesHashed": 7909,
+							"temporariesReclaimed": 0
+						},
+						"launches": [
+							{
+								"purpose": "find-linker",
+								"argv": [
+									"/usr/bin/xcrun",
+									"--sdk",
+									"macosx",
+									"--find",
+									"ld"
+								],
+								"startMs": 68.834625,
+								"durationMs": 5.620707999999993,
+								"status": 0
+							},
+							{
+								"purpose": "link",
+								"argv": [
+									"/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+									"-o",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/out/.app.52218.l0egKz/app",
+									"-order_file",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/blobs/95/665da997dc0a7f802b0c02ee50751dd73ada7d9cad072342d331b90f3de1ef",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/65/0a8eb1f0110f7a01aa2eefee740bc9850a3226e67cf2a437ea8dac25b975c9",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/d2/90477ea04c7ff44a16f87f0bbe8b46b4750742b45a3a53295dea79e12e9a5a",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/c8/de5a38e01ae9c5e824ed64ee9c8f146c628dfe64374701edd9cb2b93de047b",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/objects/pack_main.o",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_poc_image.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_runtime.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_host.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_engine.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_rust.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ring.libring_core_0_17_14_.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ring.libring_core_0_17_14__test.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ada-url.libada.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libclang_rt.osx.a",
+									"-arch",
+									"arm64",
+									"-platform_version",
+									"macos",
+									"15.0",
+									"27.3",
+									"-syslibroot",
+									"/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk",
+									"-lc++",
+									"-dead_strip",
+									"-lSystem"
+								],
+								"startMs": 74.833458,
+								"durationMs": 45.778125,
+								"status": 0
+							}
+						],
+						"workerThreads": [
+							{
+								"index": 1,
+								"threadId": 1,
+								"startMs": 44.178625,
+								"readyMs": 59.736572265625,
+								"reused": false
+							},
+							{
+								"index": 2,
+								"threadId": 2,
+								"startMs": 45.008625,
+								"readyMs": 59.73046875,
+								"reused": false
+							}
+						],
+						"jobs": [
+							{
+								"job": 1,
+								"type": "compile",
+								"module": "left.js",
+								"generation": 1,
+								"costUs": 10.25,
+								"readyMs": 45.235416,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 45.433916,
+								"startedMs": 59.87841796875,
+								"finishedMs": 63.228515625,
+								"receivedMs": 63.363375,
+								"cpuUs": 3335,
+								"analyzeMs": 3.2285830000000004,
+								"emitMs": 0.001125000000001819,
+								"postMs": 0.017833999999993466
+							},
+							{
+								"job": 2,
+								"type": "emit",
+								"module": "left.js",
+								"generation": 1,
+								"parent": 1,
+								"costUs": 50,
+								"readyMs": 63.870083,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 63.887875,
+								"startedMs": 63.9189453125,
+								"finishedMs": 68.046142578125,
+								"receivedMs": 68.096875,
+								"cpuUs": 4119,
+								"analyzeMs": 0,
+								"emitMs": 4.1037079999999975,
+								"postMs": 0.007332999999995593
+							}
+						],
+						"families": [
+							{
+								"id": "left.js#left",
+								"action": "emitted",
+								"worker": 1,
+								"object": "18886963cbc7b3bb34bcf06830376d05d81056ff7ed464e2864ab70a7ecaf0f6",
+								"text": "acc70d5ab88e38c5cc93710a50612da559b5e8b9b5d493ea9926a3db8364fb21",
+								"textSize": 280
+							},
+							{
+								"id": "right.js#right",
+								"action": "reused-product",
+								"object": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0",
+								"text": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc",
+								"textSize": 304
+							},
+							{
+								"id": "main.js#<module>",
+								"action": "reused-product",
+								"object": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8",
+								"text": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6",
+								"textSize": 340
+							}
+						],
+						"product": {
+							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/out/app",
+							"digest": "aec54a608be6f7abc7225b5f7546afb56250c513b60cb8629c281a2eda21c527",
+							"size": 1762048,
+							"identity": {
+								"dev": "16777232",
+								"ino": "5423504883",
+								"size": 1762048,
+								"mtimeNs": "1797758840966642817",
+								"ctimeNs": "1797758840971035692"
+							}
+						},
+						"details": {
+							"helperHeapLimitMb": 3072,
+							"changedInputs": [
+								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/source/left.js"
+							],
+							"dirtyModules": [
+								"left.js"
+							],
+							"publication": {
+								"path": "link"
+							},
+							"mode": "built",
+							"storeCounters": {
+								"blobReads": 0,
+								"blobBytesRead": 0,
+								"blobWrites": 0,
+								"blobBytesWritten": 0,
+								"blobHits": 1,
+								"segmentReads": 0,
+								"segmentBytesRead": 0,
+								"segmentWrites": 0,
+								"segmentBytesWritten": 0,
+								"segmentHits": 0,
+								"recordReads": 5,
+								"recordBytesRead": 7624,
+								"recordMisses": 1,
+								"recordWrites": 3,
+								"recordBytesWritten": 5069,
+								"bytesCompared": 56,
+								"corrupt": 0,
+								"damagedRecords": 0,
+								"staleLocalRecords": 0,
+								"temporariesReclaimed": 0
+							},
+							"workerTotals": [
+								{
+									"totals": true,
+									"threadId": 1,
+									"jobs": 2,
+									"cpuUs": 7454,
+									"postMs": 0.01824999999999477
+								},
+								{
+									"totals": true,
+									"threadId": 2,
+									"jobs": 0,
+									"cpuUs": 0,
+									"postMs": 0
+								}
+							]
+						},
+						"layout": {
+							"textSection": {
+								"address": 4294969536,
+								"size": 1276480
+							},
+							"families": {
+								"left.js#left": {
+									"symbol": "_mal$left_2ejs$left",
+									"address": 4294969536,
+									"textSize": 280,
+									"object": "18886963cbc7b3bb34bcf06830376d05d81056ff7ed464e2864ab70a7ecaf0f6",
+									"unplacedTextSha256": "acc70d5ab88e38c5cc93710a50612da559b5e8b9b5d493ea9926a3db8364fb21",
+									"traceText": "acc70d5ab88e38c5cc93710a50612da559b5e8b9b5d493ea9926a3db8364fb21"
+								},
+								"right.js#right": {
+									"symbol": "_mal$right_2ejs$right",
+									"address": 4294969816,
+									"textSize": 304,
+									"object": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0",
+									"unplacedTextSha256": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc",
+									"traceText": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc"
+								},
+								"main.js#<module>": {
+									"symbol": "_mal_app_main",
+									"address": 4294970120,
+									"textSize": 340,
+									"object": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8",
+									"unplacedTextSha256": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6",
+									"traceText": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6"
+								}
+							},
+							"calls": [
+								{
+									"callee": "_mal$right_2ejs$right",
+									"pc": 4294970308,
+									"word": "0x97ffff85",
+									"target": 4294969816,
+									"calleeAddress": 4294969816
+								},
+								{
+									"callee": "_mal$left_2ejs$left",
+									"pc": 4294970240,
+									"word": "0x97ffff50",
+									"target": 4294969536,
+									"calleeAddress": 4294969536
+								}
+							]
+						},
+						"run": {
+							"ok": true,
+							"inputs": 10,
+							"mismatches": []
+						},
+						"executableDiffFromCold": {
+							"sameSize": true,
+							"changedBytes": 51,
+							"ranges": [
+								{
+									"start": 1928,
+									"end": 1944,
+									"in": "load commands"
+								},
+								{
+									"start": 2312,
+									"end": 2313,
+									"in": "__TEXT,__text"
+								},
+								{
+									"start": 2390,
+									"end": 2391,
+									"in": "__TEXT,__text"
+								},
+								{
+									"start": 2461,
+									"end": 2462,
+									"in": "__TEXT,__text"
+								},
+								{
+									"start": 1748384,
+									"end": 1748416,
+									"in": "__LINKEDIT"
+								}
+							]
+						}
+					},
+					{
+						"label": "independent-clean",
+						"wallMs": 135.85433299999568,
+						"mode": "built",
+						"timings": {
+							"timeOrigin": 1797758841457.713,
+							"cliStart": 35.393916,
+							"loadStart": 35.997166,
+							"buildStart": 43.100416,
+							"records": 73.551875,
+							"published": 119.018958,
+							"exit": 120.642333,
+							"throughRecordsMs": 73.551875,
+							"throughPublicationMs": 119.018958,
+							"buildThroughRecordsMs": 30.451458999999993,
+							"buildThroughPublicationMs": 75.918542
+						},
+						"stages": [
+							{
+								"name": "reclaim-temporaries",
+								"ms": 0.07370900000000091
+							},
+							{
+								"name": "identity",
+								"ms": 2.575165999999996
+							},
+							{
+								"name": "pack",
+								"ms": 0.2051660000000055
+							},
+							{
+								"name": "head",
+								"ms": 0.0991250000000008
+							},
+							{
+								"name": "discover",
+								"ms": 26.309874999999998
+							},
+							{
+								"name": "buckets",
+								"ms": 0.10462499999999864
+							},
+							{
+								"name": "release",
+								"ms": 0.017707999999998947
+							},
+							{
+								"name": "reclaim-staging",
+								"ms": 0.0526660000000021
+							},
+							{
+								"name": "persist-modules",
+								"ms": 0.7466250000000088
+							},
+							{
+								"name": "link",
+								"ms": 37.29558299999999
+							},
+							{
+								"name": "recheck-inputs",
+								"ms": 0.13854200000000105
+							},
+							{
+								"name": "persist",
+								"ms": 0.3758330000000001
+							},
+							{
+								"name": "record-identities",
+								"ms": 0.3859999999999957
+							},
+							{
+								"name": "publish",
+								"ms": 1.6752079999999978
+							},
+							{
+								"name": "shutdown",
+								"ms": 0.9483749999999986
+							}
+						],
+						"counters": {
+							"sourceChecks": 4,
+							"sourceChecksTrusted": 0,
+							"sourceBytesRead": 269,
+							"changedFiles": 0,
+							"bodyOpens": 3,
+							"parses": 3,
+							"bodyLoads": 3,
+							"lowerings": 3,
+							"solverVisits": 0,
+							"emissions": 3,
+							"objectsChanged": 3,
+							"workerLaunches": 2,
+							"workersLost": 0,
+							"jobs": 4,
+							"jobsRetried": 0,
+							"rejectedReplies": 0,
+							"moduleVisits": 3,
+							"modulesReopened": 0,
+							"familyVisits": 3,
+							"familyKeys": 3,
+							"linkOrderSteps": 6,
+							"programSolves": 0,
+							"recordReads": 0,
+							"moduleRecordReads": 0,
+							"recordBytesRead": 0,
+							"damagedRecords": 0,
+							"staleLocalRecords": 0,
+							"recordWrites": 5,
+							"segmentReads": 0,
+							"segmentBytesRead": 0,
+							"segmentWrites": 3,
+							"blobReads": 0,
+							"blobWrites": 1,
+							"cachedObjectReads": 0,
+							"cachedObjectBytesRead": 0,
+							"bucketsAssembled": 0,
+							"bucketsReused": 0,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkInputsTrusted": 0,
+							"linkInputBytesTrusted": 0,
+							"linkJobs": 1,
+							"patchJobs": 0,
+							"patchBytesWritten": 0,
+							"cloneFallbacks": 0,
+							"linkInputs": 13,
+							"linkInputBytes": 39368024,
+							"toolLaunches": 2,
+							"outputBytes": 1772689,
+							"productBytesHashed": 0,
+							"productBytesTrusted": 0,
+							"inputsRechecked": 4,
+							"inputBytesRechecked": 66,
+							"publishWaits": 0,
+							"bytesHashed": 335,
+							"temporariesReclaimed": 0
+						},
+						"launches": [
+							{
+								"purpose": "find-linker",
+								"argv": [
+									"/usr/bin/xcrun",
+									"--sdk",
+									"macosx",
+									"--find",
+									"ld"
+								],
+								"startMs": 73.978708,
+								"durationMs": 5.4231670000000065,
+								"status": 0
+							},
+							{
+								"purpose": "link",
+								"argv": [
+									"/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+									"-o",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/clean/.app.52255.BkPMst/app",
+									"-order_file",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/clean-store/blobs/e0/02b6d54c4f057c0de7aa84b83dd9e809a3e4af5d70ee2d4cb3acc5ee85d4cf",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/clean-store/segments/d2/90477ea04c7ff44a16f87f0bbe8b46b4750742b45a3a53295dea79e12e9a5a",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/clean-store/segments/4c/cac7cdb22aeb68590222b5acc45cbc1c62e08092da1cb45378ed563ebcb23e",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/clean-store/segments/c8/de5a38e01ae9c5e824ed64ee9c8f146c628dfe64374701edd9cb2b93de047b",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/objects/pack_main.o",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_poc_image.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_runtime.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_host.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_engine.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_rust.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ring.libring_core_0_17_14_.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ring.libring_core_0_17_14__test.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ada-url.libada.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libclang_rt.osx.a",
+									"-arch",
+									"arm64",
+									"-platform_version",
+									"macos",
+									"15.0",
+									"27.3",
+									"-syslibroot",
+									"/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk",
+									"-lc++",
+									"-dead_strip",
+									"-lSystem"
+								],
+								"startMs": 80.140416,
+								"durationMs": 37.212374999999994,
+								"status": 0
+							}
+						],
+						"workerThreads": [
+							{
+								"index": 1,
+								"threadId": 1,
+								"startMs": 47.434833,
+								"readyMs": 62.984130859375,
+								"reused": false
+							},
+							{
+								"index": 2,
+								"threadId": 2,
+								"startMs": 48.293375,
+								"readyMs": 63.01171875,
+								"reused": false
+							}
+						],
+						"jobs": [
+							{
+								"job": 1,
+								"type": "compile",
+								"module": "main.js",
+								"generation": 1,
+								"costUs": 34.25,
+								"readyMs": 48.521166,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 48.725,
+								"startedMs": 63.12939453125,
+								"finishedMs": 67.026123046875,
+								"receivedMs": 67.149666,
+								"cpuUs": 3881,
+								"analyzeMs": 3.7605000000000075,
+								"emitMs": 0.001207999999991216,
+								"postMs": 0.016083000000001846
+							},
+							{
+								"job": 3,
+								"type": "compile",
+								"module": "right.js",
+								"generation": 1,
+								"costUs": 11,
+								"readyMs": 65.336041,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 65.36825,
+								"startedMs": 67.05615234375,
+								"finishedMs": 72.1728515625,
+								"receivedMs": 72.22975,
+								"cpuUs": 5109,
+								"analyzeMs": 0.673957999999999,
+								"emitMs": 4.415207999999993,
+								"postMs": 0.007374999999996135
+							},
+							{
+								"job": 4,
+								"type": "emit",
+								"module": "main.js",
+								"generation": 1,
+								"parent": 1,
+								"costUs": 50,
+								"readyMs": 67.778666,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 67.790916,
+								"startedMs": 72.201904296875,
+								"finishedMs": 72.9384765625,
+								"receivedMs": 72.969666,
+								"cpuUs": 732,
+								"analyzeMs": 0,
+								"emitMs": 0.720917,
+								"postMs": 0.0051250000000067075
+							},
+							{
+								"job": 2,
+								"type": "compile",
+								"module": "left.js",
+								"generation": 1,
+								"costUs": 16.5,
+								"readyMs": 65.208583,
+								"participant": 2,
+								"threadId": 2,
+								"dispatchedMs": 65.227083,
+								"startedMs": 65.266845703125,
+								"finishedMs": 73.266357421875,
+								"receivedMs": 73.308416,
+								"cpuUs": 7985,
+								"analyzeMs": 3.6909160000000014,
+								"emitMs": 4.169624999999996,
+								"postMs": 0.012417000000013445
+							}
+						],
+						"families": [
+							{
+								"id": "main.js#<module>",
+								"action": "emitted",
+								"worker": 1,
+								"object": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8",
+								"text": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6",
+								"textSize": 340
+							},
+							{
+								"id": "left.js#left",
+								"action": "emitted",
+								"worker": 2,
+								"object": "f077b25db09f999598e8559e0a29fae0252c024ee212580e1eafa22ac7f722ad",
+								"text": "591377e005033b1ca91640f7187a971bd479add0dd6741131552dad48ee6bc30",
+								"textSize": 456
+							},
+							{
+								"id": "right.js#right",
+								"action": "emitted",
+								"worker": 1,
+								"object": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0",
+								"text": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc",
+								"textSize": 304
+							}
+						],
+						"product": {
+							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/clean/app",
+							"digest": "a793e03eba43971df0a47f7824d2c3543d1afc1cd34ea984be38c6b0add76f67",
+							"size": 1762048,
+							"identity": {
+								"dev": "16777232",
+								"ino": "5423504925",
+								"size": 1762048,
+								"mtimeNs": "1797758841572691892",
+								"ctimeNs": "1797758841576724166"
+							}
+						},
+						"details": {
+							"helperHeapLimitMb": 3072,
+							"publication": {
+								"path": "link"
+							},
+							"mode": "built",
+							"storeCounters": {
+								"blobReads": 0,
+								"blobBytesRead": 0,
+								"blobWrites": 1,
+								"blobBytesWritten": 56,
+								"blobHits": 0,
+								"segmentReads": 0,
+								"segmentBytesRead": 0,
+								"segmentWrites": 0,
+								"segmentBytesWritten": 0,
+								"segmentHits": 0,
+								"recordReads": 0,
+								"recordBytesRead": 0,
+								"recordMisses": 4,
+								"recordWrites": 5,
+								"recordBytesWritten": 7713,
+								"bytesCompared": 0,
+								"corrupt": 0,
+								"damagedRecords": 0,
+								"staleLocalRecords": 0,
+								"temporariesReclaimed": 0
+							},
+							"workerTotals": [
+								{
+									"totals": true,
+									"threadId": 1,
+									"jobs": 3,
+									"cpuUs": 9722,
+									"postMs": 0.027999999999991587
+								},
+								{
+									"totals": true,
+									"threadId": 2,
+									"jobs": 1,
+									"cpuUs": 7985,
+									"postMs": 0.016708000000008383
+								}
+							]
+						}
+					},
+					{
+						"label": "unchanged-after-edits",
+						"wallMs": 65.24862500000745,
+						"mode": "unchanged",
+						"timings": {
+							"timeOrigin": 1797758841594.663,
+							"cliStart": 37.760958,
+							"loadStart": 38.345583,
+							"buildStart": 45.302542,
+							"records": 49.658625,
+							"published": 49.670958,
+							"exit": 49.787875,
+							"throughRecordsMs": 49.658625,
+							"throughPublicationMs": 49.670958,
+							"buildThroughRecordsMs": 4.356082999999998,
+							"buildThroughPublicationMs": 4.368415999999996
+						},
+						"stages": [
+							{
+								"name": "reclaim-temporaries",
+								"ms": 0.10987499999999528
+							},
+							{
+								"name": "identity",
+								"ms": 2.599125000000001
+							},
+							{
+								"name": "pack",
+								"ms": 0.19370800000000088
+							},
+							{
+								"name": "head",
+								"ms": 0.3269999999999982
+							},
+							{
+								"name": "validate-inputs",
+								"ms": 0.20016600000000295
+							},
+							{
+								"name": "verify-product",
+								"ms": 0.08716700000000088
+							},
+							{
+								"name": "shutdown",
+								"ms": 0.02912500000000051
+							}
+						],
+						"counters": {
+							"sourceChecks": 4,
+							"sourceChecksTrusted": 0,
+							"sourceBytesRead": 269,
+							"changedFiles": 0,
+							"bodyOpens": 0,
+							"parses": 0,
+							"bodyLoads": 0,
+							"lowerings": 0,
+							"solverVisits": 0,
+							"emissions": 0,
+							"objectsChanged": 0,
+							"workerLaunches": 0,
+							"workersLost": 0,
+							"jobs": 0,
+							"jobsRetried": 0,
+							"rejectedReplies": 0,
+							"moduleVisits": 0,
+							"modulesReopened": 0,
+							"familyVisits": 0,
+							"familyKeys": 0,
+							"linkOrderSteps": 0,
+							"programSolves": 0,
+							"recordReads": 2,
+							"moduleRecordReads": 0,
+							"recordBytesRead": 3913,
+							"damagedRecords": 0,
+							"staleLocalRecords": 0,
+							"recordWrites": 0,
+							"segmentReads": 0,
+							"segmentBytesRead": 0,
+							"segmentWrites": 0,
+							"blobReads": 0,
+							"blobWrites": 0,
+							"cachedObjectReads": 0,
+							"cachedObjectBytesRead": 0,
+							"bucketsAssembled": 0,
+							"bucketsReused": 0,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkInputsTrusted": 0,
+							"linkInputBytesTrusted": 0,
+							"linkJobs": 0,
+							"patchJobs": 0,
+							"patchBytesWritten": 0,
+							"cloneFallbacks": 0,
+							"linkInputs": 0,
+							"linkInputBytes": 0,
+							"toolLaunches": 0,
+							"outputBytes": 0,
+							"productBytesHashed": 0,
+							"productBytesTrusted": 1762048,
+							"inputsRechecked": 0,
+							"inputBytesRechecked": 0,
+							"publishWaits": 0,
+							"bytesHashed": 4182,
+							"temporariesReclaimed": 0
+						},
+						"launches": [],
+						"workerThreads": [],
+						"jobs": [],
+						"families": [],
+						"product": {
+							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/out/app",
+							"digest": "a793e03eba43971df0a47f7824d2c3543d1afc1cd34ea984be38c6b0add76f67",
+							"size": 1762048,
+							"identity": {
+								"dev": "16777232",
+								"ino": "5423504899",
+								"size": 1762048,
+								"mtimeNs": "1797758841413054759",
+								"ctimeNs": "1797758841417205685"
+							}
+						},
+						"details": {
+							"helperHeapLimitMb": 3072,
+							"changedInputs": [],
+							"mode": "unchanged",
+							"storeCounters": {
+								"blobReads": 0,
+								"blobBytesRead": 0,
+								"blobWrites": 0,
+								"blobBytesWritten": 0,
+								"blobHits": 0,
+								"segmentReads": 0,
+								"segmentBytesRead": 0,
+								"segmentWrites": 0,
+								"segmentBytesWritten": 0,
+								"segmentHits": 0,
+								"recordReads": 2,
+								"recordBytesRead": 3913,
+								"recordMisses": 0,
+								"recordWrites": 0,
+								"recordBytesWritten": 0,
+								"bytesCompared": 0,
+								"corrupt": 0,
+								"damagedRecords": 0,
+								"staleLocalRecords": 0,
+								"temporariesReclaimed": 0
+							},
+							"workerTotals": []
+						}
+					}
+				],
+				"growth": [
+					{
+						"label": "grow-1",
+						"wallMs": 149.91220800000883,
+						"mode": "built",
+						"timings": {
+							"timeOrigin": 1797758841284.207,
+							"cliStart": 35.992208,
+							"loadStart": 36.576833,
+							"buildStart": 43.76,
+							"records": 79.39075,
+							"published": 133.097583,
+							"exit": 134.510042,
+							"throughRecordsMs": 79.39075,
+							"throughPublicationMs": 133.097583,
+							"buildThroughRecordsMs": 35.63075,
+							"buildThroughPublicationMs": 89.337583
+						},
+						"stages": [
+							{
+								"name": "reclaim-temporaries",
+								"ms": 0.09474999999999767
+							},
+							{
+								"name": "identity",
+								"ms": 2.6589580000000055
+							},
+							{
+								"name": "pack",
+								"ms": 0.18791699999999878
+							},
+							{
+								"name": "head",
+								"ms": 0.33329099999999556
+							},
+							{
+								"name": "validate-inputs",
+								"ms": 0.16345799999999855
+							},
+							{
+								"name": "discover",
+								"ms": 25.214750000000002
+							},
+							{
+								"name": "discover",
+								"ms": 5.564208000000008
+							},
+							{
+								"name": "buckets",
+								"ms": 0.2185000000000059
+							},
+							{
+								"name": "release",
+								"ms": 0.023707999999999174
+							},
+							{
+								"name": "reclaim-staging",
+								"ms": 0.06083300000000236
+							},
+							{
+								"name": "persist-modules",
+								"ms": 0.47324999999999307
+							},
+							{
+								"name": "link",
+								"ms": 44.92079100000001
+							},
+							{
+								"name": "recheck-inputs",
+								"ms": 0.11612500000001091
+							},
+							{
+								"name": "persist",
+								"ms": 0.38691599999998516
+							},
+							{
+								"name": "record-identities",
+								"ms": 0.26470800000001304
+							},
+							{
+								"name": "publish",
+								"ms": 1.6762919999999895
+							},
+							{
+								"name": "shutdown",
+								"ms": 0.8790419999999983
+							}
+						],
+						"counters": {
+							"sourceChecks": 4,
+							"sourceChecksTrusted": 0,
+							"sourceBytesRead": 269,
+							"changedFiles": 1,
+							"bodyOpens": 2,
+							"parses": 2,
+							"bodyLoads": 2,
+							"lowerings": 2,
+							"solverVisits": 0,
+							"emissions": 1,
+							"objectsChanged": 1,
+							"workerLaunches": 2,
+							"workersLost": 0,
+							"jobs": 3,
+							"jobsRetried": 0,
+							"rejectedReplies": 0,
+							"moduleVisits": 3,
+							"modulesReopened": 0,
+							"familyVisits": 3,
+							"familyKeys": 3,
+							"linkOrderSteps": 6,
+							"programSolves": 0,
+							"recordReads": 6,
+							"moduleRecordReads": 4,
+							"recordBytesRead": 8812,
+							"damagedRecords": 0,
+							"staleLocalRecords": 0,
+							"recordWrites": 3,
+							"segmentReads": 0,
+							"segmentBytesRead": 0,
+							"segmentWrites": 1,
+							"blobReads": 0,
+							"blobWrites": 1,
+							"cachedObjectReads": 0,
+							"cachedObjectBytesRead": 0,
+							"bucketsAssembled": 0,
+							"bucketsReused": 2,
+							"linkInputsVerified": 0,
+							"linkInputBytesVerified": 0,
+							"linkInputsTrusted": 2,
+							"linkInputBytesTrusted": 1880,
+							"linkJobs": 1,
+							"patchJobs": 0,
+							"patchBytesWritten": 0,
+							"cloneFallbacks": 0,
+							"linkInputs": 13,
+							"linkInputBytes": 39368024,
+							"toolLaunches": 2,
+							"outputBytes": 1768254,
+							"productBytesHashed": 0,
+							"productBytesTrusted": 0,
+							"inputsRechecked": 4,
+							"inputBytesRechecked": 66,
+							"publishWaits": 0,
+							"bytesHashed": 9147,
+							"temporariesReclaimed": 0
+						},
+						"launches": [
+							{
+								"purpose": "find-linker",
+								"argv": [
+									"/usr/bin/xcrun",
+									"--sdk",
+									"macosx",
+									"--find",
+									"ld"
+								],
+								"startMs": 79.882542,
+								"durationMs": 5.713041000000004,
+								"status": 0
+							},
+							{
+								"purpose": "link",
+								"argv": [
+									"/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+									"-o",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/out/.app.52241.wDMO5t/app",
+									"-order_file",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/blobs/e0/02b6d54c4f057c0de7aa84b83dd9e809a3e4af5d70ee2d4cb3acc5ee85d4cf",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/d2/90477ea04c7ff44a16f87f0bbe8b46b4750742b45a3a53295dea79e12e9a5a",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/4c/cac7cdb22aeb68590222b5acc45cbc1c62e08092da1cb45378ed563ebcb23e",
+									"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/store/segments/c8/de5a38e01ae9c5e824ed64ee9c8f146c628dfe64374701edd9cb2b93de047b",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/objects/pack_main.o",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_poc_image.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_runtime.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_host.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_engine.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libmal_rust.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ring.libring_core_0_17_14_.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ring.libring_core_0_17_14__test.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/native.ada-url.libada.a",
+									"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/lib/libclang_rt.osx.a",
+									"-arch",
+									"arm64",
+									"-platform_version",
+									"macos",
+									"15.0",
+									"27.3",
+									"-syslibroot",
+									"/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk",
+									"-lc++",
+									"-dead_strip",
+									"-lSystem"
+								],
+								"startMs": 86.475542,
+								"durationMs": 44.82062499999999,
+								"status": 0
+							}
+						],
+						"workerThreads": [
+							{
+								"index": 1,
+								"threadId": 1,
+								"startMs": 48.525208,
+								"readyMs": 69.20263671875,
+								"reused": false
+							},
+							{
+								"index": 2,
+								"threadId": 2,
+								"startMs": 49.3705,
+								"readyMs": 68.924560546875,
+								"reused": false
+							}
+						],
+						"jobs": [
+							{
+								"job": 1,
+								"type": "compile",
+								"module": "left.js",
+								"generation": 1,
+								"costUs": 16.5,
+								"readyMs": 49.595958,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 49.794917,
+								"startedMs": 69.346923828125,
+								"finishedMs": 73.190673828125,
+								"receivedMs": 73.310958,
+								"cpuUs": 3829,
+								"analyzeMs": 3.714375000000004,
+								"emitMs": 0.0013749999999959073,
+								"postMs": 0.011791000000002327
+							},
+							{
+								"job": 2,
+								"type": "compile",
+								"module": "left.js",
+								"generation": 1,
+								"costUs": 16.5,
+								"readyMs": 73.870917,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 73.893833,
+								"startedMs": 73.931396484375,
+								"finishedMs": 74.270751953125,
+								"receivedMs": 74.427583,
+								"cpuUs": 335,
+								"analyzeMs": 0.3219580000000093,
+								"emitMs": 0.0010830000000083828,
+								"postMs": 0.018625000000000114
+							},
+							{
+								"job": 3,
+								"type": "emit",
+								"module": "left.js",
+								"generation": 1,
+								"parent": 2,
+								"costUs": 50,
+								"readyMs": 74.483625,
+								"participant": 1,
+								"threadId": 1,
+								"dispatchedMs": 74.491833,
+								"startedMs": 74.51806640625,
+								"finishedMs": 78.9609375,
+								"receivedMs": 79.018042,
+								"cpuUs": 4436,
+								"analyzeMs": 0,
+								"emitMs": 4.420083000000005,
+								"postMs": 0.005834000000007222
+							}
+						],
+						"families": [
+							{
+								"id": "main.js#<module>",
+								"action": "reused-record",
+								"object": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8",
+								"text": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6",
+								"textSize": 340
+							},
+							{
+								"id": "left.js#left",
+								"action": "emitted",
+								"worker": 1,
+								"object": "f077b25db09f999598e8559e0a29fae0252c024ee212580e1eafa22ac7f722ad",
+								"text": "591377e005033b1ca91640f7187a971bd479add0dd6741131552dad48ee6bc30",
+								"textSize": 456
+							},
+							{
+								"id": "right.js#right",
+								"action": "reused-record",
+								"object": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0",
+								"text": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc",
+								"textSize": 304
+							}
+						],
+						"product": {
+							"path": "/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/out/app",
+							"digest": "a793e03eba43971df0a47f7824d2c3543d1afc1cd34ea984be38c6b0add76f67",
+							"size": 1762048,
+							"identity": {
+								"dev": "16777232",
+								"ino": "5423504899",
+								"size": 1762048,
+								"mtimeNs": "1797758841413054759",
+								"ctimeNs": "1797758841417205685"
+							}
+						},
+						"details": {
+							"helperHeapLimitMb": 3072,
+							"changedInputs": [
+								"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/maligator-two-function-9zFfg1/source/left.js"
+							],
+							"dirtyModules": [
+								"left.js"
+							],
+							"rediscoverBecause": "imports of left.js changed",
+							"publication": {
+								"path": "link"
+							},
+							"mode": "built",
+							"storeCounters": {
+								"blobReads": 0,
+								"blobBytesRead": 0,
+								"blobWrites": 1,
+								"blobBytesWritten": 56,
+								"blobHits": 0,
+								"segmentReads": 0,
+								"segmentBytesRead": 0,
+								"segmentWrites": 0,
+								"segmentBytesWritten": 0,
+								"segmentHits": 0,
+								"recordReads": 6,
+								"recordBytesRead": 8812,
+								"recordMisses": 2,
+								"recordWrites": 3,
+								"recordBytesWritten": 5158,
+								"bytesCompared": 0,
+								"corrupt": 0,
+								"damagedRecords": 0,
+								"staleLocalRecords": 0,
+								"temporariesReclaimed": 0
+							},
+							"workerTotals": [
+								{
+									"totals": true,
+									"threadId": 1,
+									"jobs": 3,
+									"cpuUs": 8600,
+									"postMs": 0.028916999999978543
+								},
+								{
+									"totals": true,
+									"threadId": 2,
+									"jobs": 0,
+									"cpuUs": 0,
+									"postMs": 0
+								}
+							]
+						},
+						"layout": {
+							"textSection": {
+								"address": 4294969536,
+								"size": 1276672
+							},
+							"families": {
+								"main.js#<module>": {
+									"symbol": "_mal_app_main",
+									"address": 4294970296,
+									"textSize": 340,
+									"object": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8",
+									"unplacedTextSha256": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6",
+									"traceText": "eba794d5d4882cebd01803b9f609438871fea97757d35246fb712ba97ccea9d6"
+								},
+								"left.js#left": {
+									"symbol": "_mal$left_2ejs$left",
+									"address": 4294969840,
+									"textSize": 456,
+									"object": "f077b25db09f999598e8559e0a29fae0252c024ee212580e1eafa22ac7f722ad",
+									"unplacedTextSha256": "591377e005033b1ca91640f7187a971bd479add0dd6741131552dad48ee6bc30",
+									"traceText": "591377e005033b1ca91640f7187a971bd479add0dd6741131552dad48ee6bc30"
+								},
+								"right.js#right": {
+									"symbol": "_mal$right_2ejs$right",
+									"address": 4294969536,
+									"textSize": 304,
+									"object": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0",
+									"unplacedTextSha256": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc",
+									"traceText": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc"
+								}
+							},
+							"calls": [
+								{
+									"callee": "_mal$right_2ejs$right",
+									"pc": 4294970484,
+									"word": "0x97ffff13",
+									"target": 4294969536,
+									"calleeAddress": 4294969536
+								},
+								{
+									"callee": "_mal$left_2ejs$left",
+									"pc": 4294970416,
+									"word": "0x97ffff70",
+									"target": 4294969840,
+									"calleeAddress": 4294969840
+								}
+							]
+						}
+					}
+				],
+				"proof": {
+					"growthTerms": 1,
+					"right": {
+						"object": {
+							"cold": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0",
+							"moved": "d0bb5587fe51e14e9f5c9e3690e6a24c90ae1475c512976d5968f80420bb54f0"
+						},
+						"unplacedTextSha256": {
+							"cold": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc",
+							"moved": "ed920fdcda0c858735467fbe6bb188ea6ee47f82f0b83b1e9e22404869e37dbc"
+						},
+						"address": {
+							"before": 4294969816,
+							"after": 4294969536
+						}
+					},
+					"left": {
+						"textSize": {
+							"before": 280,
+							"after": 456
+						}
+					},
+					"mainObject": {
+						"cold": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8",
+						"moved": "f93c1543ace70e01537ed8bb632ccdf8100c80ee137897a5c559854118e95de8"
+					},
+					"callToRight": {
+						"before": {
+							"callee": "_mal$right_2ejs$right",
+							"pc": 4294970308,
+							"word": "0x97ffff85",
+							"target": 4294969816,
+							"calleeAddress": 4294969816
+						},
+						"after": {
+							"callee": "_mal$right_2ejs$right",
+							"pc": 4294970484,
+							"word": "0x97ffff13",
+							"target": 4294969536,
+							"calleeAddress": 4294969536
+						}
+					}
+				}
+			}
+		],
+		"coldPairsWorkersMinusInProcess": {
+			"raw": [
+				{
+					"pair": 0,
+					"workers": 2,
+					"wallMs": 138.46104199999536,
+					"timings": {
+						"timeOrigin": 1797758841675.306,
+						"cliStart": 36.903542,
+						"loadStart": 37.48925,
+						"buildStart": 44.296958,
+						"records": 73.994625,
+						"published": 120.843583,
+						"exit": 122.387667,
+						"throughRecordsMs": 73.994625,
+						"throughPublicationMs": 120.843583,
+						"buildThroughRecordsMs": 29.697667000000003,
+						"buildThroughPublicationMs": 76.546625
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 0,
+					"workers": 0,
+					"wallMs": 132.5645419999928,
+					"timings": {
+						"timeOrigin": 1797758841817.495,
+						"cliStart": 32.304875,
+						"loadStart": 32.890334,
+						"buildStart": 39.853167,
+						"records": 61.714709,
+						"published": 116.2645,
+						"exit": 116.941292,
+						"throughRecordsMs": 61.714709,
+						"throughPublicationMs": 116.2645,
+						"buildThroughRecordsMs": 21.861542,
+						"buildThroughPublicationMs": 76.411333
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 0,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 1,
+					"workers": 0,
+					"wallMs": 127.70583299999998,
+					"timings": {
+						"timeOrigin": 1797758841953.702,
+						"cliStart": 31.628375,
+						"loadStart": 32.21625,
+						"buildStart": 39.108292,
+						"records": 57.109917,
+						"published": 111.422084,
+						"exit": 112.119667,
+						"throughRecordsMs": 57.109917,
+						"throughPublicationMs": 111.422084,
+						"buildThroughRecordsMs": 18.001625000000004,
+						"buildThroughPublicationMs": 72.313792
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 0,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 1,
+					"workers": 2,
+					"wallMs": 132.15995800000383,
+					"timings": {
+						"timeOrigin": 1797758842085.299,
+						"cliStart": 32.557791,
+						"loadStart": 33.155166,
+						"buildStart": 40.032166,
+						"records": 69.92775,
+						"published": 114.870125,
+						"exit": 116.423166,
+						"throughRecordsMs": 69.92775,
+						"throughPublicationMs": 114.870125,
+						"buildThroughRecordsMs": 29.895584000000007,
+						"buildThroughPublicationMs": 74.83795900000001
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 2,
+					"workers": 2,
+					"wallMs": 139.5475829999923,
+					"timings": {
+						"timeOrigin": 1797758842221.091,
+						"cliStart": 35.043917,
+						"loadStart": 35.614708,
+						"buildStart": 42.71125,
+						"records": 75.677792,
+						"published": 121.867083,
+						"exit": 123.455792,
+						"throughRecordsMs": 75.677792,
+						"throughPublicationMs": 121.867083,
+						"buildThroughRecordsMs": 32.966542,
+						"buildThroughPublicationMs": 79.155833
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 2,
+					"workers": 0,
+					"wallMs": 124.2129169999971,
+					"timings": {
+						"timeOrigin": 1797758842364.371,
+						"cliStart": 35.287333,
+						"loadStart": 35.871,
+						"buildStart": 42.822625,
+						"records": 61.192041,
+						"published": 108.016458,
+						"exit": 108.698958,
+						"throughRecordsMs": 61.192041,
+						"throughPublicationMs": 108.016458,
+						"buildThroughRecordsMs": 18.369416,
+						"buildThroughPublicationMs": 65.193833
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 0,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 3,
+					"workers": 0,
+					"wallMs": 123.46154200000456,
+					"timings": {
+						"timeOrigin": 1797758842492.157,
+						"cliStart": 35.832792,
+						"loadStart": 36.413458,
+						"buildStart": 43.270792,
+						"records": 61.647125,
+						"published": 107.319042,
+						"exit": 108.001625,
+						"throughRecordsMs": 61.647125,
+						"throughPublicationMs": 107.319042,
+						"buildThroughRecordsMs": 18.376333000000002,
+						"buildThroughPublicationMs": 64.04825
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 0,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 3,
+					"workers": 2,
+					"wallMs": 139.50783299999603,
+					"timings": {
+						"timeOrigin": 1797758842619.236,
+						"cliStart": 31.927958,
+						"loadStart": 32.492833,
+						"buildStart": 39.411875,
+						"records": 69.516833,
+						"published": 122.306583,
+						"exit": 123.863708,
+						"throughRecordsMs": 69.516833,
+						"throughPublicationMs": 122.306583,
+						"buildThroughRecordsMs": 30.104958000000003,
+						"buildThroughPublicationMs": 82.89470800000001
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 4,
+					"workers": 2,
+					"wallMs": 141.05516699999862,
+					"timings": {
+						"timeOrigin": 1797758842762.407,
+						"cliStart": 37.436458,
+						"loadStart": 38.014792,
+						"buildStart": 45.11175,
+						"records": 75.104417,
+						"published": 123.914625,
+						"exit": 125.467083,
+						"throughRecordsMs": 75.104417,
+						"throughPublicationMs": 123.914625,
+						"buildThroughRecordsMs": 29.992666999999997,
+						"buildThroughPublicationMs": 78.802875
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 4,
+					"workers": 0,
+					"wallMs": 128.26554199999373,
+					"timings": {
+						"timeOrigin": 1797758842907.194,
+						"cliStart": 31.408542,
+						"loadStart": 32.000583,
+						"buildStart": 39.091125,
+						"records": 57.39775,
+						"published": 112.095833,
+						"exit": 112.788333,
+						"throughRecordsMs": 57.39775,
+						"throughPublicationMs": 112.095833,
+						"buildThroughRecordsMs": 18.306625000000004,
+						"buildThroughPublicationMs": 73.004708
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 0,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 5,
+					"workers": 0,
+					"wallMs": 127.48187499999767,
+					"timings": {
+						"timeOrigin": 1797758843039.096,
+						"cliStart": 35.341708,
+						"loadStart": 35.92325,
+						"buildStart": 42.974208,
+						"records": 61.226791,
+						"published": 111.101291,
+						"exit": 111.776958,
+						"throughRecordsMs": 61.226791,
+						"throughPublicationMs": 111.101291,
+						"buildThroughRecordsMs": 18.252583,
+						"buildThroughPublicationMs": 68.127083
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 0,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 5,
+					"workers": 2,
+					"wallMs": 139.95558300000266,
+					"timings": {
+						"timeOrigin": 1797758843170.191,
+						"cliStart": 31.913375,
+						"loadStart": 32.495833,
+						"buildStart": 39.444292,
+						"records": 69.552542,
+						"published": 122.70275,
+						"exit": 124.249667,
+						"throughRecordsMs": 69.552542,
+						"throughPublicationMs": 122.70275,
+						"buildThroughRecordsMs": 30.108250000000005,
+						"buildThroughPublicationMs": 83.25845799999999
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 6,
+					"workers": 2,
+					"wallMs": 141.77529200000572,
+					"timings": {
+						"timeOrigin": 1797758843314.25,
+						"cliStart": 31.807334,
+						"loadStart": 32.406917,
+						"buildStart": 39.480542,
+						"records": 69.507334,
+						"published": 124.3455,
+						"exit": 125.851875,
+						"throughRecordsMs": 69.507334,
+						"throughPublicationMs": 124.3455,
+						"buildThroughRecordsMs": 30.026792,
+						"buildThroughPublicationMs": 84.864958
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 6,
+					"workers": 0,
+					"wallMs": 134.87704099999974,
+					"timings": {
+						"timeOrigin": 1797758843459.74,
+						"cliStart": 37.310959,
+						"loadStart": 37.879209,
+						"buildStart": 44.94425,
+						"records": 64.181084,
+						"published": 118.531209,
+						"exit": 119.247459,
+						"throughRecordsMs": 64.181084,
+						"throughPublicationMs": 118.531209,
+						"buildThroughRecordsMs": 19.236834,
+						"buildThroughPublicationMs": 73.58695900000001
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 0,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 7,
+					"workers": 0,
+					"wallMs": 123.95562500000233,
+					"timings": {
+						"timeOrigin": 1797758843598.239,
+						"cliStart": 34.729167,
+						"loadStart": 35.310417,
+						"buildStart": 42.19725,
+						"records": 60.579542,
+						"published": 107.709542,
+						"exit": 108.410125,
+						"throughRecordsMs": 60.579542,
+						"throughPublicationMs": 107.709542,
+						"buildThroughRecordsMs": 18.382292,
+						"buildThroughPublicationMs": 65.512292
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 0,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 7,
+					"workers": 2,
+					"wallMs": 139.0632920000062,
+					"timings": {
+						"timeOrigin": 1797758843725.872,
+						"cliStart": 36.404541,
+						"loadStart": 36.987041,
+						"buildStart": 44.049666,
+						"records": 73.948375,
+						"published": 121.570208,
+						"exit": 123.1,
+						"throughRecordsMs": 73.948375,
+						"throughPublicationMs": 121.570208,
+						"buildThroughRecordsMs": 29.898708999999997,
+						"buildThroughPublicationMs": 77.52054199999999
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 8,
+					"workers": 2,
+					"wallMs": 135.94366699999955,
+					"timings": {
+						"timeOrigin": 1797758843868.598,
+						"cliStart": 34.147625,
+						"loadStart": 34.732042,
+						"buildStart": 41.656208,
+						"records": 71.716667,
+						"published": 118.537458,
+						"exit": 120.155458,
+						"throughRecordsMs": 71.716667,
+						"throughPublicationMs": 118.537458,
+						"buildThroughRecordsMs": 30.060459,
+						"buildThroughPublicationMs": 76.88125
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 8,
+					"workers": 0,
+					"wallMs": 122.93725000000268,
+					"timings": {
+						"timeOrigin": 1797758844008.548,
+						"cliStart": 33.273709,
+						"loadStart": 33.864584,
+						"buildStart": 41.033,
+						"records": 59.940584,
+						"published": 106.609959,
+						"exit": 107.311042,
+						"throughRecordsMs": 59.940584,
+						"throughPublicationMs": 106.609959,
+						"buildThroughRecordsMs": 18.907584,
+						"buildThroughPublicationMs": 65.576959
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 0,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 9,
+					"workers": 0,
+					"wallMs": 178.54608400000143,
+					"timings": {
+						"timeOrigin": 1797758844135.264,
+						"cliStart": 41.027458,
+						"loadStart": 42.261166,
+						"buildStart": 50.400958,
+						"records": 68.77925,
+						"published": 155.60325,
+						"exit": 157.975083,
+						"throughRecordsMs": 68.77925,
+						"throughPublicationMs": 155.60325,
+						"buildThroughRecordsMs": 18.378292000000002,
+						"buildThroughPublicationMs": 105.202292
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 0,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				},
+				{
+					"pair": 9,
+					"workers": 2,
+					"wallMs": 171.1440830000065,
+					"timings": {
+						"timeOrigin": 1797758844327.673,
+						"cliStart": 35.600083,
+						"loadStart": 36.172958,
+						"buildStart": 43.1865,
+						"records": 72.963875,
+						"published": 138.279833,
+						"exit": 139.864541,
+						"throughRecordsMs": 72.963875,
+						"throughPublicationMs": 138.279833,
+						"buildThroughRecordsMs": 29.777375,
+						"buildThroughPublicationMs": 95.093333
+					},
+					"counters": {
+						"sourceChecks": 4,
+						"sourceChecksTrusted": 0,
+						"sourceBytesRead": 246,
+						"changedFiles": 0,
+						"bodyOpens": 3,
+						"parses": 3,
+						"bodyLoads": 3,
+						"lowerings": 3,
+						"solverVisits": 0,
+						"emissions": 3,
+						"objectsChanged": 3,
+						"workerLaunches": 2,
+						"workersLost": 0,
+						"jobs": 4,
+						"jobsRetried": 0,
+						"rejectedReplies": 0,
+						"moduleVisits": 3,
+						"modulesReopened": 0,
+						"familyVisits": 3,
+						"familyKeys": 3,
+						"linkOrderSteps": 5,
+						"programSolves": 0,
+						"recordReads": 0,
+						"moduleRecordReads": 0,
+						"recordBytesRead": 0,
+						"damagedRecords": 0,
+						"staleLocalRecords": 0,
+						"recordWrites": 5,
+						"segmentReads": 0,
+						"segmentBytesRead": 0,
+						"segmentWrites": 3,
+						"blobReads": 0,
+						"blobWrites": 1,
+						"cachedObjectReads": 0,
+						"cachedObjectBytesRead": 0,
+						"bucketsAssembled": 0,
+						"bucketsReused": 0,
+						"linkInputsVerified": 0,
+						"linkInputBytesVerified": 0,
+						"linkInputsTrusted": 0,
+						"linkInputBytesTrusted": 0,
+						"linkJobs": 1,
+						"patchJobs": 0,
+						"patchBytesWritten": 0,
+						"cloneFallbacks": 0,
+						"linkInputs": 13,
+						"linkInputBytes": 39367840,
+						"toolLaunches": 2,
+						"outputBytes": 1772506,
+						"productBytesHashed": 0,
+						"productBytesTrusted": 0,
+						"inputsRechecked": 4,
+						"inputBytesRechecked": 246,
+						"publishWaits": 0,
+						"bytesHashed": 492,
+						"temporariesReclaimed": 0
+					}
+				}
+			],
+			"wall": {
+				"pairs": 10,
+				"medianDelta": 12.63166650000494,
+				"low": 5.676188000004913,
+				"high": 15.107667000003858
+			},
+			"throughRecords": {
+				"pairs": 10,
+				"medianDelta": 12.0279995,
+				"low": 6.826000500000003,
+				"high": 13.651791999999997
+			}
+		}
+	}
+}

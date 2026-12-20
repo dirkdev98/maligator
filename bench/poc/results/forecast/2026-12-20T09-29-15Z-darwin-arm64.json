@@ -1,0 +1,2417 @@
+{
+	"manifest": {
+		"experiment": "forecast",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/.cache/poc/final-336fc8c0b/tree/bench/poc/forecast/run.ts",
+			"--phase",
+			"slots",
+			"--slots",
+			"1,2,3,4,auto,8",
+			"--pairs",
+			"5"
+		],
+		"startedAt": "2026-12-20T09:29:15.932Z",
+		"revision": "336fc8c0b608409045b6ca436a6d98f305b32202",
+		"dirty": [
+			"?? bench/poc/results/scaling/2026-12-20T09-27-24Z-darwin-arm64.json",
+			"?? bench/poc/results/two-function/2026-12-20T09-27-19Z-darwin-arm64.json"
+		],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [
+				2.8310546875,
+				4.03076171875,
+				4.9482421875
+			]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"phase": "slots",
+			"seed": 1,
+			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/bffdf13e960d4fb8c4479d91c4374a4b01fd0aeee91f39b8fe24947fde379b39/pack.json",
+			"target": {
+				"minimumOs": "15.0",
+				"sdk": "27.3"
+			},
+			"inputs": [
+				[
+					"7"
+				],
+				[
+					"-3"
+				],
+				[
+					"123456"
+				]
+			],
+			"slots": [
+				1,
+				4
+			],
+			"slotArguments": {
+				"1": [
+					"--workers",
+					"0"
+				],
+				"4": [
+					"--workers",
+					"3",
+					"--coordinator-compiles"
+				]
+			},
+			"calibration": {
+				"base": [
+					{
+						"operations": 6,
+						"blocks": 1
+					},
+					{
+						"operations": 11,
+						"blocks": 1
+					},
+					{
+						"operations": 16,
+						"blocks": 1
+					},
+					{
+						"operations": 22,
+						"blocks": 1
+					}
+				],
+				"arithmetic": 7,
+				"branch": {
+					"operations": 13,
+					"blocks": 3
+				},
+				"loop": {
+					"operations": 17,
+					"blocks": 4
+				},
+				"guard": {
+					"operations": 5.95,
+					"blocks": 3
+				},
+				"call": 4.05,
+				"capture": 2
+			},
+			"budget": {
+				"recordsMs": 3000,
+				"publicationMs": 4000,
+				"cpuThroughRecordsMs": 9000,
+				"oneSlotRecordsMs": 8000,
+				"speedupAt4": 2.5,
+				"speedupAt4Publication": 2,
+				"cpuRatioAt4": 1.15,
+				"rssOneSlotBytes": 2684354560,
+				"rssFourSlotsBytes": 3758096384,
+				"stages": {
+					"start": {
+						"oneSlotMs": 300,
+						"fourSlotCpuMs": 350
+					},
+					"parse": {
+						"oneSlotMs": 600,
+						"fourSlotCpuMs": 700
+					},
+					"ssa": {
+						"oneSlotMs": 1050,
+						"fourSlotCpuMs": 1150
+					},
+					"facts": {
+						"oneSlotMs": 1150,
+						"fourSlotCpuMs": 1350
+					},
+					"optimize": {
+						"oneSlotMs": 1500,
+						"fourSlotCpuMs": 1650
+					},
+					"plan": {
+						"oneSlotMs": 900,
+						"fourSlotCpuMs": 1000
+					},
+					"emit": {
+						"oneSlotMs": 2000,
+						"fourSlotCpuMs": 2250
+					},
+					"persist": {
+						"oneSlotMs": 500,
+						"fourSlotCpuMs": 550
+					}
+				}
+			},
+			"labels": "Node-hosted synthetic graph samples; one run per configuration under nice -n 15 on a shared machine; indicative"
+		}
+	},
+	"data": {
+		"phase": "slots",
+		"arms": [
+			{
+				"label": "1",
+				"slots": 1,
+				"args": [
+					"--workers",
+					"0"
+				]
+			},
+			{
+				"label": "2",
+				"slots": 2,
+				"args": [
+					"--workers",
+					"1",
+					"--coordinator-compiles"
+				]
+			},
+			{
+				"label": "3",
+				"slots": 3,
+				"args": [
+					"--workers",
+					"2",
+					"--coordinator-compiles"
+				]
+			},
+			{
+				"label": "4",
+				"slots": 4,
+				"args": [
+					"--workers",
+					"3",
+					"--coordinator-compiles"
+				]
+			},
+			{
+				"label": "auto",
+				"slots": 4,
+				"args": [
+					"--workers",
+					"auto"
+				]
+			},
+			{
+				"label": "8",
+				"slots": 8,
+				"args": [
+					"--workers",
+					"7",
+					"--coordinator-compiles"
+				]
+			}
+		],
+		"program": {
+			"sourceSha256": "4d5ce7e0bf776bb0776fe0804fb91173095e5ffb2540120c59ca6bb9fd978eae",
+			"functions": 17112
+		},
+		"summaries": {
+			"1": {
+				"throughRecordsMs": 5080.2,
+				"throughPublicationMs": 5285.2,
+				"cpuBuildToRecordsMs": 8092.2,
+				"jobCpuMs": 4828.3,
+				"coordinatorExclusiveMs": 200.5,
+				"otherThreadsCpuMs": 3019,
+				"idleSlotMsThroughRecords": 206.6,
+				"serialBeforeFirstJobMs": 7.7,
+				"serialAfterLastJobMs": 5,
+				"largestJobMs": 238.1,
+				"criticalChainMs": 482.5,
+				"firstHelperReadyMs": 0,
+				"coordinatorBusyMs": 4873.6,
+				"helperBusyMs": 0,
+				"jobs": 793,
+				"peakRssBytes": 1971994624
+			},
+			"2": {
+				"throughRecordsMs": 2841.7,
+				"throughPublicationMs": 3056.1,
+				"cpuBuildToRecordsMs": 9084.4,
+				"jobCpuMs": 5238.4,
+				"coordinatorExclusiveMs": 257.4,
+				"otherThreadsCpuMs": 3566.4,
+				"idleSlotMsThroughRecords": 379.6,
+				"serialBeforeFirstJobMs": 8.7,
+				"serialAfterLastJobMs": 6,
+				"largestJobMs": 237.2,
+				"criticalChainMs": 429.8,
+				"firstHelperReadyMs": 15.4,
+				"coordinatorBusyMs": 2526.1,
+				"helperBusyMs": 2773.7,
+				"jobs": 793,
+				"peakRssBytes": 1656700928
+			},
+			"3": {
+				"throughRecordsMs": 2276.5,
+				"throughPublicationMs": 2523.5,
+				"cpuBuildToRecordsMs": 11160.9,
+				"jobCpuMs": 6222.9,
+				"coordinatorExclusiveMs": 328.3,
+				"otherThreadsCpuMs": 4601.3,
+				"idleSlotMsThroughRecords": 548.7,
+				"serialBeforeFirstJobMs": 9,
+				"serialAfterLastJobMs": 6.8,
+				"largestJobMs": 323.8,
+				"criticalChainMs": 543.1,
+				"firstHelperReadyMs": 15,
+				"coordinatorBusyMs": 1911.6,
+				"helperBusyMs": 4405.7,
+				"jobs": 793,
+				"peakRssBytes": 1953464320
+			},
+			"4": {
+				"throughRecordsMs": 1962.4,
+				"throughPublicationMs": 2184.8,
+				"cpuBuildToRecordsMs": 12429.2,
+				"jobCpuMs": 6984.7,
+				"coordinatorExclusiveMs": 295,
+				"otherThreadsCpuMs": 5149.5,
+				"idleSlotMsThroughRecords": 767.5,
+				"serialBeforeFirstJobMs": 9.8,
+				"serialAfterLastJobMs": 6.7,
+				"largestJobMs": 367.5,
+				"criticalChainMs": 576.5,
+				"firstHelperReadyMs": 15.2,
+				"coordinatorBusyMs": 1551,
+				"helperBusyMs": 5545.8,
+				"jobs": 793,
+				"peakRssBytes": 2122481664
+			},
+			"8": {
+				"throughRecordsMs": 2360,
+				"throughPublicationMs": 2623.4,
+				"cpuBuildToRecordsMs": 22173.2,
+				"jobCpuMs": 15203.6,
+				"coordinatorExclusiveMs": 480.7,
+				"otherThreadsCpuMs": 6590.5,
+				"idleSlotMsThroughRecords": 1872.1,
+				"serialBeforeFirstJobMs": 11.8,
+				"serialAfterLastJobMs": 7.5,
+				"largestJobMs": 1055.7,
+				"criticalChainMs": 1403,
+				"firstHelperReadyMs": 17.8,
+				"coordinatorBusyMs": 1618.8,
+				"helperBusyMs": 15054.8,
+				"jobs": 793,
+				"peakRssBytes": 2791555072
+			},
+			"auto": {
+				"throughRecordsMs": 2022.8,
+				"throughPublicationMs": 2242.7,
+				"cpuBuildToRecordsMs": 12929.8,
+				"jobCpuMs": 7115.3,
+				"coordinatorExclusiveMs": 336.7,
+				"otherThreadsCpuMs": 5482.1,
+				"idleSlotMsThroughRecords": 884.5,
+				"serialBeforeFirstJobMs": 7.4,
+				"serialAfterLastJobMs": 7.2,
+				"largestJobMs": 429.1,
+				"criticalChainMs": 669,
+				"firstHelperReadyMs": 15.1,
+				"coordinatorBusyMs": 1636.9,
+				"helperBusyMs": 5539.8,
+				"jobs": 793,
+				"peakRssBytes": 2357280768
+			}
+		},
+		"pairedAgainst": "1",
+		"ratios": {
+			"2": {
+				"speedupThroughRecords": 1.82,
+				"speedupThroughPublication": 1.76,
+				"cpuRatio": 1.11
+			},
+			"3": {
+				"speedupThroughRecords": 2.27,
+				"speedupThroughPublication": 2.16,
+				"cpuRatio": 1.38
+			},
+			"4": {
+				"speedupThroughRecords": 2.59,
+				"speedupThroughPublication": 2.43,
+				"cpuRatio": 1.56
+			},
+			"8": {
+				"speedupThroughRecords": 2.13,
+				"speedupThroughPublication": 2.02,
+				"cpuRatio": 2.7
+			},
+			"auto": {
+				"speedupThroughRecords": 2.54,
+				"speedupThroughPublication": 2.38,
+				"cpuRatio": 1.58
+			}
+		},
+		"samples": [
+			{
+				"round": 0,
+				"arm": "1",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 43.825583,
+						"records": 5618.019458,
+						"published": 5928.05325,
+						"exit": 5929.265167
+					},
+					"buildThroughRecordsMs": 5574.193875,
+					"buildThroughPublicationMs": 5884.227667,
+					"participantBusyMs": {
+						"0": 5307.948486328125
+					},
+					"cpuMs": {
+						"startup": 74.23,
+						"throughRecords": 8426.582,
+						"buildToRecords": 8352.352,
+						"jobs": 5083.807,
+						"analyze": 2940.6020890000013,
+						"emit": 2356.0701650000033,
+						"coordinatorOverhead": 234.45600000000013,
+						"otherThreads": 3034.089000000001,
+						"recordsToPublished": 174.49499999999898,
+						"publishedToExit": 1.048000000000684
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07141700000000384,
+						"identity": 2.5739580000000046,
+						"pack": 0.19337500000000318,
+						"head": 0.1027079999999998,
+						"discover": 5565.365375,
+						"buckets": 4.720083000000159,
+						"release": 0.034583000000566244,
+						"reclaim-staging": 0.07087500000034197,
+						"persist-modules": 144.0291669999997,
+						"link": 277.63524999999936,
+						"recheck-inputs": 1.8973749999995562,
+						"persist": 6.499541999999565,
+						"record-identities": 0.8240420000001905,
+						"publish": 10.018165999999837,
+						"shutdown": 0.04879200000050332
+					},
+					"toolLaunchMs": 282.9093750000002,
+					"jobs": 793,
+					"busyThroughRecordsMs": 5307.948486328125,
+					"idleSlotMsThroughRecords": 266.24538867187493,
+					"overlap": 0.9543884356412069,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 482.46728515625
+					},
+					"serialBeforeFirstJobMs": 7.580911140624998,
+					"serialAfterLastJobMs": 4.990161124999759,
+					"largestJobMs": 238.133544921875,
+					"entryJobMs": 5.208251953125,
+					"helperStartupMs": 0,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1943011328
+				}
+			},
+			{
+				"round": 0,
+				"arm": "2",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 44.237584,
+						"records": 2895.5955,
+						"published": 3100.32725,
+						"exit": 3109.634292
+					},
+					"buildThroughRecordsMs": 2851.357916,
+					"buildThroughPublicationMs": 3056.089666,
+					"participantBusyMs": {
+						"0": 2549.40283203125,
+						"1": 2773.681640625
+					},
+					"cpuMs": {
+						"startup": 72.619,
+						"throughRecords": 9179.805,
+						"buildToRecords": 9107.186,
+						"jobs": 5238.404,
+						"analyze": 2992.8745890000027,
+						"emit": 2315.970090999999,
+						"coordinatorOverhead": 257.3779999999997,
+						"otherThreads": 3611.4039999999995,
+						"recordsToPublished": 163.45600000000013,
+						"publishedToExit": 10.368000000000393
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.08016700000000299,
+						"identity": 2.7747910000000005,
+						"pack": 0.18554100000000062,
+						"head": 0.09525000000000006,
+						"discover": 2840.2184159999997,
+						"buckets": 5.723375000000033,
+						"release": 0.030916000000161148,
+						"reclaim-staging": 0.06987500000013824,
+						"persist-modules": 121.44712499999969,
+						"link": 171.39895799999977,
+						"recheck-inputs": 1.901999999999589,
+						"persist": 6.939584000000195,
+						"record-identities": 0.6405000000004293,
+						"publish": 10.330375000000004,
+						"shutdown": 8.357417000000169
+					},
+					"toolLaunchMs": 177.46299999999974,
+					"jobs": 793,
+					"busyThroughRecordsMs": 5323.08447265625,
+					"idleSlotMsThroughRecords": 379.63135934374986,
+					"overlap": 1.8776019409006333,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 429.761474609375
+					},
+					"serialBeforeFirstJobMs": 10.274867171875002,
+					"serialAfterLastJobMs": 6.038859374999902,
+					"largestJobMs": 237.198486328125,
+					"entryJobMs": 5.54541015625,
+					"helperStartupMs": 15.325859359375002,
+					"firstHelperReadyMs": 15.325859359375002,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1625587712
+				}
+			},
+			{
+				"round": 0,
+				"arm": "3",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 43.331584,
+						"records": 2285.773375,
+						"published": 2566.838167,
+						"exit": 2580.5795
+					},
+					"buildThroughRecordsMs": 2242.441791,
+					"buildThroughPublicationMs": 2523.506583,
+					"participantBusyMs": {
+						"0": 1886.554931640625,
+						"1": 2156.38720703125,
+						"2": 2135.663330078125
+					},
+					"cpuMs": {
+						"startup": 72.155,
+						"throughRecords": 11000.298,
+						"buildToRecords": 10928.143,
+						"jobs": 6028.791,
+						"analyze": 3499.3136559999953,
+						"emit": 2660.6013830000093,
+						"coordinatorOverhead": 298.05100000000016,
+						"otherThreads": 4601.3009999999995,
+						"recordsToPublished": 168.18099999999868,
+						"publishedToExit": 24.230000000001382
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.06966700000000259,
+						"identity": 2.5520000000000067,
+						"pack": 0.18395799999999696,
+						"head": 0.09675000000000011,
+						"discover": 2231.688666,
+						"buckets": 6.69012500000008,
+						"release": 0.03524999999990541,
+						"reclaim-staging": 0.07395799999994779,
+						"persist-modules": 141.368833,
+						"link": 242.64245800000026,
+						"recheck-inputs": 1.8970829999998386,
+						"persist": 7.660541000000194,
+						"record-identities": 0.6813750000001164,
+						"publish": 11.101582999999664,
+						"shutdown": 12.716499999999996
+					},
+					"toolLaunchMs": 249.1693339999997,
+					"jobs": 793,
+					"busyThroughRecordsMs": 6178.60546875,
+					"idleSlotMsThroughRecords": 548.7199042500006,
+					"overlap": 2.775110861584213,
+					"criticalChain": {
+						"jobs": 5,
+						"busyMs": 509.86669921875
+					},
+					"serialBeforeFirstJobMs": 8.936238265625,
+					"serialAfterLastJobMs": 7.070005859375215,
+					"largestJobMs": 292.045654296875,
+					"entryJobMs": 5.76318359375,
+					"helperStartupMs": 15.86205271875,
+					"firstHelperReadyMs": 15.056843734375,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1953464320
+				}
+			},
+			{
+				"round": 0,
+				"arm": "4",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 41.904125,
+						"records": 1946.170708,
+						"published": 2226.72925,
+						"exit": 2240.00125
+					},
+					"buildThroughRecordsMs": 1904.266583,
+					"buildThroughPublicationMs": 2184.825125,
+					"participantBusyMs": {
+						"0": 1550.97021484375,
+						"1": 1846.27197265625,
+						"2": 1783.1298828125,
+						"3": 1785.391357421875
+					},
+					"cpuMs": {
+						"startup": 69.777,
+						"throughRecords": 12336.415,
+						"buildToRecords": 12266.638,
+						"jobs": 6851.939,
+						"analyze": 4158.784123999998,
+						"emit": 2784.0185749999973,
+						"coordinatorOverhead": 293.84400000000005,
+						"otherThreads": 5120.8550000000005,
+						"recordsToPublished": 179.1349999999984,
+						"publishedToExit": 32.150000000001455
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.08816599999999397,
+						"identity": 2.5990839999999977,
+						"pack": 0.19241599999999437,
+						"head": 0.09766700000000128,
+						"discover": 1894.4085,
+						"buckets": 5.457667000000129,
+						"release": 0.0361249999998563,
+						"reclaim-staging": 0.06241700000009587,
+						"persist-modules": 172.26245800000015,
+						"link": 242.72620800000027,
+						"recheck-inputs": 1.878041999999823,
+						"persist": 7.184917000000041,
+						"record-identities": 0.6488749999998618,
+						"publish": 10.538749999999709,
+						"shutdown": 12.312708999999813
+					},
+					"toolLaunchMs": 248.87374999999997,
+					"jobs": 793,
+					"busyThroughRecordsMs": 6965.763427734375,
+					"idleSlotMsThroughRecords": 651.3029042656253,
+					"overlap": 3.688066901759369,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 556.928466796875
+					},
+					"serialBeforeFirstJobMs": 9.7882578125,
+					"serialAfterLastJobMs": 5.748100578125104,
+					"largestJobMs": 351.32861328125,
+					"entryJobMs": 5.85107421875,
+					"helperStartupMs": 16.323375,
+					"firstHelperReadyMs": 15.236859390625,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2221932544
+				}
+			},
+			{
+				"round": 0,
+				"arm": "auto",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 44.50525,
+						"records": 2045.841875,
+						"published": 2276.142167,
+						"exit": 2294.681167
+					},
+					"buildThroughRecordsMs": 2001.3366250000001,
+					"buildThroughPublicationMs": 2231.636917,
+					"participantBusyMs": {
+						"0": 1607.30810546875,
+						"1": 1882.688232421875,
+						"2": 1886.579345703125,
+						"3": 1746.91552734375
+					},
+					"cpuMs": {
+						"startup": 73.382,
+						"throughRecords": 12702.058,
+						"buildToRecords": 12628.676000000001,
+						"jobs": 7047.735,
+						"analyze": 4381.647318000003,
+						"emit": 2719.5330449999983,
+						"coordinatorOverhead": 336.712,
+						"otherThreads": 5244.229000000001,
+						"recordsToPublished": 179.1949999999997,
+						"publishedToExit": 44.685999999999694
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07195899999999966,
+						"identity": 2.507707999999994,
+						"pack": 0.19258299999999906,
+						"head": 0.09733399999999648,
+						"discover": 1990.2575000000002,
+						"buckets": 7.029416000000083,
+						"release": 0.03445800000008603,
+						"reclaim-staging": 0.0597090000001117,
+						"persist-modules": 136.04975000000013,
+						"link": 191.9608330000001,
+						"recheck-inputs": 1.878041999999823,
+						"persist": 7.544499999999971,
+						"record-identities": 0.6281670000003032,
+						"publish": 10.921166999999969,
+						"shutdown": 17.5869160000002
+					},
+					"toolLaunchMs": 198.33162500000026,
+					"jobs": 793,
+					"busyThroughRecordsMs": 7123.4912109375,
+					"idleSlotMsThroughRecords": 881.8552890625006,
+					"overlap": 3.5855462443450925,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 704.287353515625
+					},
+					"serialBeforeFirstJobMs": 7.313597656250003,
+					"serialAfterLastJobMs": 7.298906250000073,
+					"largestJobMs": 429.05029296875,
+					"entryJobMs": 5.445068359375,
+					"helperStartupMs": 21.35022459375,
+					"firstHelperReadyMs": 15.05803221875,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2340388864
+				}
+			},
+			{
+				"round": 0,
+				"arm": "8",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 44.512083,
+						"records": 2404.504417,
+						"published": 2667.934917,
+						"exit": 2685.407833
+					},
+					"buildThroughRecordsMs": 2359.992334,
+					"buildThroughPublicationMs": 2623.422834,
+					"participantBusyMs": {
+						"0": 1618.8046875,
+						"1": 2130.96044921875,
+						"2": 2200.68212890625,
+						"3": 2316.17626953125,
+						"4": 2197.658447265625,
+						"5": 2162.577880859375,
+						"6": 2178.45361328125,
+						"7": 2229.142822265625
+					},
+					"cpuMs": {
+						"startup": 73.066,
+						"throughRecords": 22032.596,
+						"buildToRecords": 21959.530000000002,
+						"jobs": 14933.33,
+						"analyze": 10569.215587999981,
+						"emit": 6424.562388000006,
+						"coordinatorOverhead": 489.4449999999997,
+						"otherThreads": 6536.755000000003,
+						"recordsToPublished": 174.80299999999988,
+						"publishedToExit": 72.40499999999884
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07004200000000083,
+						"identity": 2.587874999999997,
+						"pack": 0.20083299999999582,
+						"head": 0.09779199999999832,
+						"discover": 2348.891292,
+						"buckets": 6.929250000000138,
+						"release": 0.0384169999997539,
+						"reclaim-staging": 0.07229099999995015,
+						"persist-modules": 142.3870420000003,
+						"link": 225.37941600000022,
+						"recheck-inputs": 1.882708999999977,
+						"persist": 7.326207999999951,
+						"record-identities": 0.6692910000001575,
+						"publish": 10.75695799999994,
+						"shutdown": 16.43920900000012
+					},
+					"toolLaunchMs": 231.4783339999999,
+					"jobs": 793,
+					"busyThroughRecordsMs": 17034.456298828125,
+					"idleSlotMsThroughRecords": 1845.4823731718752,
+					"overlap": 7.275533033732891,
+					"criticalChain": {
+						"jobs": 5,
+						"busyMs": 1628.01953125
+					},
+					"serialBeforeFirstJobMs": 11.335329109375003,
+					"serialAfterLastJobMs": 7.322532234375103,
+					"largestJobMs": 1157.973876953125,
+					"entryJobMs": 6.072998046875,
+					"helperStartupMs": 22.662472656250003,
+					"firstHelperReadyMs": 17.763924796875003,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2785361920
+				}
+			},
+			{
+				"round": 1,
+				"arm": "2",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 48.344709,
+						"records": 2890.075042,
+						"published": 3123.667917,
+						"exit": 3132.82775
+					},
+					"buildThroughRecordsMs": 2841.730333,
+					"buildThroughPublicationMs": 3075.3232080000002,
+					"participantBusyMs": {
+						"0": 2518.26953125,
+						"1": 2775.062255859375
+					},
+					"cpuMs": {
+						"startup": 76.222,
+						"throughRecords": 9160.598,
+						"buildToRecords": 9084.376,
+						"jobs": 5246.7,
+						"analyze": 2978.523236999995,
+						"emit": 2300.2363899999996,
+						"coordinatorOverhead": 271.3239999999996,
+						"otherThreads": 3566.3520000000008,
+						"recordsToPublished": 159.98899999999958,
+						"publishedToExit": 9.218000000000757
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07920799999999417,
+						"identity": 2.5758749999999964,
+						"pack": 0.19691600000000165,
+						"head": 0.09150000000000347,
+						"discover": 2831.75525,
+						"buckets": 5.653542000000016,
+						"release": 0.035041000000092026,
+						"reclaim-staging": 0.07900000000017826,
+						"persist-modules": 119.7331250000002,
+						"link": 200.096583,
+						"recheck-inputs": 1.8784590000000208,
+						"persist": 6.56741699999975,
+						"record-identities": 0.6608750000000327,
+						"publish": 9.935791999999765,
+						"shutdown": 8.19641700000011
+					},
+					"toolLaunchMs": 206.2215000000001,
+					"jobs": 793,
+					"busyThroughRecordsMs": 5293.331787109375,
+					"idleSlotMsThroughRecords": 390.12887889062495,
+					"overlap": 1.8724959998438542,
+					"criticalChain": {
+						"jobs": 5,
+						"busyMs": 434.907470703125
+					},
+					"serialBeforeFirstJobMs": 8.856707015624998,
+					"serialAfterLastJobMs": 5.988127937499939,
+					"largestJobMs": 238.673828125,
+					"entryJobMs": 5.46630859375,
+					"helperStartupMs": 15.441221671874999,
+					"firstHelperReadyMs": 15.441221671874999,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1853636608
+				}
+			},
+			{
+				"round": 1,
+				"arm": "3",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 43.351,
+						"records": 2319.847042,
+						"published": 2522.6755,
+						"exit": 2534.418333
+					},
+					"buildThroughRecordsMs": 2276.4960419999998,
+					"buildThroughPublicationMs": 2479.3244999999997,
+					"participantBusyMs": {
+						"0": 1911.568359375,
+						"1": 2216.4423828125,
+						"2": 2189.301513671875
+					},
+					"cpuMs": {
+						"startup": 72.12,
+						"throughRecords": 11366.715,
+						"buildToRecords": 11294.595,
+						"jobs": 6222.909,
+						"analyze": 3714.1987910000016,
+						"emit": 2583.494593,
+						"coordinatorOverhead": 328.3149999999998,
+						"otherThreads": 4743.371,
+						"recordsToPublished": 167.1389999999992,
+						"publishedToExit": 20.438000000000102
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.0713750000000033,
+						"identity": 2.6130840000000006,
+						"pack": 0.203125,
+						"head": 0.09941699999999543,
+						"discover": 2266.091416,
+						"buckets": 6.236667000000125,
+						"release": 0.03333299999985684,
+						"reclaim-staging": 0.07658399999991161,
+						"persist-modules": 121.38441599999987,
+						"link": 167.23004200000014,
+						"recheck-inputs": 2.41399999999976,
+						"persist": 6.483750000000327,
+						"record-identities": 0.615624999999909,
+						"publish": 10.35550000000012,
+						"shutdown": 10.801000000000386
+					},
+					"toolLaunchMs": 173.38420799999994,
+					"jobs": 793,
+					"busyThroughRecordsMs": 6317.312255859375,
+					"idleSlotMsThroughRecords": 512.1758701406243,
+					"overlap": 2.794141717781408,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 613.8779296875
+					},
+					"serialBeforeFirstJobMs": 9.012525390625001,
+					"serialAfterLastJobMs": 6.570186531249874,
+					"largestJobMs": 346.2109375,
+					"entryJobMs": 5.810791015625,
+					"helperStartupMs": 15.761428703124999,
+					"firstHelperReadyMs": 14.988237312499997,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1812480000
+				}
+			},
+			{
+				"round": 1,
+				"arm": "4",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 39.429833,
+						"records": 2064.762333,
+						"published": 2291.485416,
+						"exit": 2301.371375
+					},
+					"buildThroughRecordsMs": 2025.3325000000002,
+					"buildThroughPublicationMs": 2252.055583,
+					"participantBusyMs": {
+						"0": 1574.9951171875,
+						"1": 1970.177978515625,
+						"2": 1886.62548828125,
+						"3": 1888.089111328125
+					},
+					"cpuMs": {
+						"startup": 68.223,
+						"throughRecords": 12885.156,
+						"buildToRecords": 12816.933,
+						"jobs": 7218.228,
+						"analyze": 4289.427919000005,
+						"emit": 3008.957528000004,
+						"coordinatorOverhead": 342.422,
+						"otherThreads": 5256.283000000001,
+						"recordsToPublished": 168.33299999999872,
+						"publishedToExit": 21.16899999999987
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.075291,
+						"identity": 2.601792000000003,
+						"pack": 0.19550000000000267,
+						"head": 0.09816599999999909,
+						"discover": 2014.701458,
+						"buckets": 6.467084000000341,
+						"release": 0.03699999999980719,
+						"reclaim-staging": 0.06675000000041109,
+						"persist-modules": 123.6797919999999,
+						"link": 187.94170799999984,
+						"recheck-inputs": 1.8417920000001686,
+						"persist": 6.995290999999725,
+						"record-identities": 0.6283339999999953,
+						"publish": 10.310958999999912,
+						"shutdown": 8.923917000000074
+					},
+					"toolLaunchMs": 194.27737500000012,
+					"jobs": 793,
+					"busyThroughRecordsMs": 7319.8876953125,
+					"idleSlotMsThroughRecords": 781.4423046875008,
+					"overlap": 3.643551867179577,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 576.51123046875
+					},
+					"serialBeforeFirstJobMs": 9.483252937499998,
+					"serialAfterLastJobMs": 6.851444328125126,
+					"largestJobMs": 367.533935546875,
+					"entryJobMs": 6.013916015625,
+					"helperStartupMs": 16.421222656250002,
+					"firstHelperReadyMs": 15.429608406249997,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2042544128
+				}
+			},
+			{
+				"round": 1,
+				"arm": "auto",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 43.1905,
+						"records": 2065.947,
+						"published": 2285.917083,
+						"exit": 2298.007
+					},
+					"buildThroughRecordsMs": 2022.7565000000002,
+					"buildThroughPublicationMs": 2242.7265829999997,
+					"participantBusyMs": {
+						"0": 1636.912841796875,
+						"1": 1841.757568359375,
+						"2": 1907.394287109375,
+						"3": 1790.61376953125
+					},
+					"cpuMs": {
+						"startup": 71.761,
+						"throughRecords": 13001.559,
+						"buildToRecords": 12929.797999999999,
+						"jobs": 7115.29,
+						"analyze": 4313.803406000003,
+						"emit": 2840.096742000001,
+						"coordinatorOverhead": 332.3599999999999,
+						"otherThreads": 5482.147999999999,
+						"recordsToPublished": 165.01900000000023,
+						"publishedToExit": 23.506999999999607
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.06987500000000324,
+						"identity": 2.486542,
+						"pack": 0.18291599999999875,
+						"head": 0.09754099999999966,
+						"discover": 2012.3299170000003,
+						"buckets": 6.445834000000104,
+						"release": 0.03295799999978044,
+						"reclaim-staging": 0.06479099999978644,
+						"persist-modules": 116.02366600000005,
+						"link": 181.13499999999976,
+						"recheck-inputs": 1.8471660000000156,
+						"persist": 7.735290999999961,
+						"record-identities": 0.6722910000003139,
+						"publish": 11.105125000000044,
+						"shutdown": 11.104667000000063
+					},
+					"toolLaunchMs": 187.325875,
+					"jobs": 793,
+					"busyThroughRecordsMs": 7176.678466796875,
+					"idleSlotMsThroughRecords": 914.3475332031257,
+					"overlap": 3.5729987169345674,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 627.641845703125
+					},
+					"serialBeforeFirstJobMs": 7.40764453125,
+					"serialAfterLastJobMs": 6.761941406250116,
+					"largestJobMs": 359.87841796875,
+					"entryJobMs": 5.279052734375,
+					"helperStartupMs": 25.931267593749993,
+					"firstHelperReadyMs": 15.075321296875003,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2357280768
+				}
+			},
+			{
+				"round": 1,
+				"arm": "8",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 45.853833,
+						"records": 2343.823667,
+						"published": 2578.212833,
+						"exit": 2590.748667
+					},
+					"buildThroughRecordsMs": 2297.969834,
+					"buildThroughPublicationMs": 2532.359,
+					"participantBusyMs": {
+						"0": 1633.94482421875,
+						"1": 2115.212890625,
+						"2": 2220.57763671875,
+						"3": 2164.9140625,
+						"4": 2212.69287109375,
+						"5": 2089.14306640625,
+						"6": 2138.134521484375,
+						"7": 2114.09130859375
+					},
+					"cpuMs": {
+						"startup": 73.788,
+						"throughRecords": 22247.036,
+						"buildToRecords": 22173.248,
+						"jobs": 15203.559,
+						"analyze": 10102.473707000005,
+						"emit": 6555.242792999998,
+						"coordinatorOverhead": 447.97500000000014,
+						"otherThreads": 6521.714,
+						"recordsToPublished": 167.04999999999927,
+						"publishedToExit": 53.14500000000044
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.08720799999999684,
+						"identity": 2.581582999999995,
+						"pack": 0.19525000000000148,
+						"head": 0.097332999999999,
+						"discover": 2287.564875,
+						"buckets": 5.8657499999999345,
+						"release": 0.036375000000134605,
+						"reclaim-staging": 0.07404099999985192,
+						"persist-modules": 136.5960839999998,
+						"link": 197.132208,
+						"recheck-inputs": 1.93100000000004,
+						"persist": 6.5204170000001795,
+						"record-identities": 0.6019580000001952,
+						"publish": 9.910792000000129,
+						"shutdown": 11.597000000000207
+					},
+					"toolLaunchMs": 203.38312499999984,
+					"jobs": 793,
+					"busyThroughRecordsMs": 16688.711181640625,
+					"idleSlotMsThroughRecords": 1695.047490359375,
+					"overlap": 7.325113289263538,
+					"criticalChain": {
+						"jobs": 5,
+						"busyMs": 1615.367919921875
+					},
+					"serialBeforeFirstJobMs": 13.488452156249998,
+					"serialAfterLastJobMs": 6.194272468750114,
+					"largestJobMs": 1176.214111328125,
+					"entryJobMs": 7.67431640625,
+					"helperStartupMs": 24.27661425,
+					"firstHelperReadyMs": 17.278690437500003,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2791555072
+				}
+			},
+			{
+				"round": 1,
+				"arm": "1",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 44.344625,
+						"records": 5331.817708,
+						"published": 5549.880042,
+						"exit": 5550.841417
+					},
+					"buildThroughRecordsMs": 5287.473083,
+					"buildThroughPublicationMs": 5505.535417,
+					"participantBusyMs": {
+						"0": 5054.794189453125
+					},
+					"cpuMs": {
+						"startup": 73.128,
+						"throughRecords": 8274.507,
+						"buildToRecords": 8201.378999999999,
+						"jobs": 4980.381,
+						"analyze": 2823.7046719999958,
+						"emit": 2219.158513000003,
+						"coordinatorOverhead": 202.03600000000006,
+						"otherThreads": 3018.9619999999986,
+						"recordsToPublished": 178.4359999999997,
+						"publishedToExit": 0.9570000000003347
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07237500000000097,
+						"identity": 2.6623329999999967,
+						"pack": 0.20366700000000293,
+						"head": 0.09933299999999434,
+						"discover": 5278.3219579999995,
+						"buckets": 4.893332999999984,
+						"release": 0.04645799999980227,
+						"reclaim-staging": 0.06270899999981339,
+						"persist-modules": 137.3150000000005,
+						"link": 182.76108400000066,
+						"recheck-inputs": 2.248083000000406,
+						"persist": 7.976916999999958,
+						"record-identities": 0.6178749999999127,
+						"publish": 11.687667000000147,
+						"shutdown": 0.04270799999994779
+					},
+					"toolLaunchMs": 187.51879199999985,
+					"jobs": 793,
+					"busyThroughRecordsMs": 5054.794189453125,
+					"idleSlotMsThroughRecords": 232.67889354687486,
+					"overlap": 0.9583346158533546,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 473.216552734375
+					},
+					"serialBeforeFirstJobMs": 7.746195312499999,
+					"serialAfterLastJobMs": 5.166096671874584,
+					"largestJobMs": 236.518310546875,
+					"entryJobMs": 5.240234375,
+					"helperStartupMs": 0,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1970454528
+				}
+			},
+			{
+				"round": 2,
+				"arm": "3",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 44.9385,
+						"records": 2451.126167,
+						"published": 2680.840334,
+						"exit": 2693.667459
+					},
+					"buildThroughRecordsMs": 2406.1876669999997,
+					"buildThroughPublicationMs": 2635.901834,
+					"participantBusyMs": {
+						"0": 1961.503662109375,
+						"1": 2335.63720703125,
+						"2": 2338.65625
+					},
+					"cpuMs": {
+						"startup": 79.997,
+						"throughRecords": 11240.865,
+						"buildToRecords": 11160.868,
+						"jobs": 6227.42,
+						"analyze": 3857.751372000001,
+						"emit": 2754.2438370000036,
+						"coordinatorOverhead": 345.2439999999999,
+						"otherThreads": 4588.204000000001,
+						"recordsToPublished": 159.987000000001,
+						"publishedToExit": 22.55999999999949
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07075000000000387,
+						"identity": 2.596499999999999,
+						"pack": 0.19883399999999796,
+						"head": 0.09975000000000023,
+						"discover": 2395.502375,
+						"buckets": 6.524541000000227,
+						"release": 0.03449999999975262,
+						"reclaim-staging": 0.06312499999967258,
+						"persist-modules": 113.64862499999981,
+						"link": 192.81179199999997,
+						"recheck-inputs": 1.914292000000387,
+						"persist": 7.333125000000109,
+						"record-identities": 0.6601660000001175,
+						"publish": 10.773540999999568,
+						"shutdown": 11.84133299999985
+					},
+					"toolLaunchMs": 198.6662080000001,
+					"jobs": 793,
+					"busyThroughRecordsMs": 6635.797119140625,
+					"idleSlotMsThroughRecords": 582.7658818593736,
+					"overlap": 2.7761205966219857,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 583.043701171875
+					},
+					"serialBeforeFirstJobMs": 9.034644531250002,
+					"serialAfterLastJobMs": 6.840034187499896,
+					"largestJobMs": 336.694580078125,
+					"entryJobMs": 5.890380859375,
+					"helperStartupMs": 15.733945312499998,
+					"firstHelperReadyMs": 14.804852531249999,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1960296448
+				}
+			},
+			{
+				"round": 2,
+				"arm": "4",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 44.384625,
+						"records": 2006.759042,
+						"published": 2220.057667,
+						"exit": 2232.9285
+					},
+					"buildThroughRecordsMs": 1962.374417,
+					"buildThroughPublicationMs": 2175.673042,
+					"participantBusyMs": {
+						"0": 1577.6787109375,
+						"1": 1906.455810546875,
+						"2": 1817.95751953125,
+						"3": 1841.91015625
+					},
+					"cpuMs": {
+						"startup": 73.059,
+						"throughRecords": 12576.319,
+						"buildToRecords": 12503.26,
+						"jobs": 7048.525,
+						"analyze": 4272.623454000002,
+						"emit": 2849.7724290000037,
+						"coordinatorOverhead": 294.21299999999997,
+						"otherThreads": 5160.522000000001,
+						"recordsToPublished": 160.27400000000125,
+						"publishedToExit": 29.201999999999316
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.06933300000000031,
+						"identity": 2.603166999999999,
+						"pack": 0.208166999999996,
+						"head": 0.09816699999999656,
+						"discover": 1952.829708,
+						"buckets": 5.402458000000024,
+						"release": 0.03533300000003692,
+						"reclaim-staging": 0.0655420000000504,
+						"persist-modules": 114.51879200000008,
+						"link": 175.07166699999993,
+						"recheck-inputs": 1.7793329999999514,
+						"persist": 6.680083000000195,
+						"record-identities": 0.6402499999999236,
+						"publish": 11.660957999999937,
+						"shutdown": 11.892707999999857
+					},
+					"toolLaunchMs": 181.244375,
+					"jobs": 793,
+					"busyThroughRecordsMs": 7144.002197265625,
+					"idleSlotMsThroughRecords": 705.495470734375,
+					"overlap": 3.6695225116621684,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 587.62451171875
+					},
+					"serialBeforeFirstJobMs": 9.7765078125,
+					"serialAfterLastJobMs": 5.7500087968749085,
+					"largestJobMs": 368.77685546875,
+					"entryJobMs": 5.865966796875,
+					"helperStartupMs": 16.363598640625,
+					"firstHelperReadyMs": 15.321756828124997,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2135916544
+				}
+			},
+			{
+				"round": 2,
+				"arm": "auto",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 43.158417,
+						"records": 2044.321292,
+						"published": 2260.088,
+						"exit": 2274.414292
+					},
+					"buildThroughRecordsMs": 2001.162875,
+					"buildThroughPublicationMs": 2216.929583,
+					"participantBusyMs": {
+						"0": 1616.897705078125,
+						"1": 1887.423583984375,
+						"2": 1841.35400390625,
+						"3": 1774.52197265625
+					},
+					"cpuMs": {
+						"startup": 71.97,
+						"throughRecords": 12706.097,
+						"buildToRecords": 12634.127,
+						"jobs": 7064.632,
+						"analyze": 4387.351926000006,
+						"emit": 2710.973751999999,
+						"coordinatorOverhead": 324.03099999999995,
+						"otherThreads": 5245.464000000001,
+						"recordsToPublished": 157.92599999999948,
+						"publishedToExit": 27.30500000000029
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07162500000000449,
+						"identity": 2.6016250000000056,
+						"pack": 0.21579200000000043,
+						"head": 0.09837499999999721,
+						"discover": 1990.5430000000001,
+						"buckets": 6.477125000000115,
+						"release": 0.0359169999999267,
+						"reclaim-staging": 0.07895800000005693,
+						"persist-modules": 108.78608299999996,
+						"link": 177.57629199999974,
+						"recheck-inputs": 1.8362499999998363,
+						"persist": 8.514957999999751,
+						"record-identities": 0.6576249999998254,
+						"publish": 11.917832999999973,
+						"shutdown": 13.335708000000068
+					},
+					"toolLaunchMs": 183.68912500000033,
+					"jobs": 793,
+					"busyThroughRecordsMs": 7120.197265625,
+					"idleSlotMsThroughRecords": 884.4542343749999,
+					"overlap": 3.584467498583817,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 669.016357421875
+					},
+					"serialBeforeFirstJobMs": 7.63796971875,
+					"serialAfterLastJobMs": 7.121829109375085,
+					"largestJobMs": 429.150146484375,
+					"entryJobMs": 5.25439453125,
+					"helperStartupMs": 18.864581062500008,
+					"firstHelperReadyMs": 14.888729499999997,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2368176128
+				}
+			},
+			{
+				"round": 2,
+				"arm": "8",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 48.563667,
+						"records": 2441.546417,
+						"published": 2681.3225,
+						"exit": 2696.078125
+					},
+					"buildThroughRecordsMs": 2392.98275,
+					"buildThroughPublicationMs": 2632.7588330000003,
+					"participantBusyMs": {
+						"0": 1473.776611328125,
+						"1": 2108.242431640625,
+						"2": 2216.637939453125,
+						"3": 2167.594970703125,
+						"4": 2003.464599609375,
+						"5": 2066.544921875,
+						"6": 1981.684326171875,
+						"7": 2325.80908203125
+					},
+					"cpuMs": {
+						"startup": 76.034,
+						"throughRecords": 21912.062,
+						"buildToRecords": 21836.028000000002,
+						"jobs": 14500.839,
+						"analyze": 10044.869004999993,
+						"emit": 6253.094246000008,
+						"coordinatorOverhead": 473.81500000000005,
+						"otherThreads": 6861.374000000002,
+						"recordsToPublished": 174.1919999999991,
+						"publishedToExit": 60.806000000000495
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.08987499999999926,
+						"identity": 2.6058750000000046,
+						"pack": 0.18195800000000162,
+						"head": 0.09433299999999889,
+						"discover": 2381.145541,
+						"buckets": 7.4905830000002425,
+						"release": 0.045125000000098225,
+						"reclaim-staging": 0.0652500000001055,
+						"persist-modules": 120.2255409999998,
+						"link": 199.93449999999984,
+						"recheck-inputs": 1.8586669999999685,
+						"persist": 6.786665999999968,
+						"record-identities": 0.653374999999869,
+						"publish": 10.152000000000044,
+						"shutdown": 13.766624999999749
+					},
+					"toolLaunchMs": 205.56899999999996,
+					"jobs": 793,
+					"busyThroughRecordsMs": 16343.7548828125,
+					"idleSlotMsThroughRecords": 2800.107117187501,
+					"overlap": 6.887432630622131,
+					"criticalChain": {
+						"jobs": 6,
+						"busyMs": 1403.019287109375
+					},
+					"serialBeforeFirstJobMs": 11.824028312499998,
+					"serialAfterLastJobMs": 8.17654395312502,
+					"largestJobMs": 1055.694091796875,
+					"entryJobMs": 6.20166015625,
+					"helperStartupMs": 23.204845703125002,
+					"firstHelperReadyMs": 18.747331062500002,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2947088384
+				}
+			},
+			{
+				"round": 2,
+				"arm": "1",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 46.527875,
+						"records": 5126.728417,
+						"published": 5331.749042,
+						"exit": 5332.71
+					},
+					"buildThroughRecordsMs": 5080.2005420000005,
+					"buildThroughPublicationMs": 5285.221167000001,
+					"participantBusyMs": {
+						"0": 4873.617919921875
+					},
+					"cpuMs": {
+						"startup": 76.529,
+						"throughRecords": 8168.693,
+						"buildToRecords": 8092.164000000001,
+						"jobs": 4828.308,
+						"analyze": 2790.638789000001,
+						"emit": 2072.6397150000093,
+						"coordinatorOverhead": 200.54299999999967,
+						"otherThreads": 3063.313000000001,
+						"recordsToPublished": 172.8650000000007,
+						"publishedToExit": 0.9579999999987194
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.08337500000000375,
+						"identity": 2.7934160000000006,
+						"pack": 0.20224999999999937,
+						"head": 0.10429099999999636,
+						"discover": 5071.253,
+						"buckets": 4.542707999999948,
+						"release": 0.03291700000045239,
+						"reclaim-staging": 0.06608400000004622,
+						"persist-modules": 139.5489580000003,
+						"link": 173.3592920000001,
+						"recheck-inputs": 1.8377080000000205,
+						"persist": 5.925083000000086,
+						"record-identities": 0.6223330000002534,
+						"publish": 9.185292000000118,
+						"shutdown": 0.03962500000034197
+					},
+					"toolLaunchMs": 179.15670899999986,
+					"jobs": 793,
+					"busyThroughRecordsMs": 4873.617919921875,
+					"idleSlotMsThroughRecords": 206.5826220781255,
+					"overlap": 0.9617750765150338,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 486.969970703125
+					},
+					"serialBeforeFirstJobMs": 8.089312499999998,
+					"serialAfterLastJobMs": 4.795555671875263,
+					"largestJobMs": 248.822021484375,
+					"entryJobMs": 5.38037109375,
+					"helperStartupMs": 0,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1976451072
+				}
+			},
+			{
+				"round": 2,
+				"arm": "2",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 45.605875,
+						"records": 2833.417625,
+						"published": 3043.500875,
+						"exit": 3048.966
+					},
+					"buildThroughRecordsMs": 2787.81175,
+					"buildThroughPublicationMs": 2997.895,
+					"participantBusyMs": {
+						"0": 2519.724365234375,
+						"1": 2721.847900390625
+					},
+					"cpuMs": {
+						"startup": 74.386,
+						"throughRecords": 9026.891,
+						"buildToRecords": 8952.505,
+						"jobs": 5174.567,
+						"analyze": 2962.057840000001,
+						"emit": 2265.1473320000005,
+						"coordinatorOverhead": 244.7159999999999,
+						"otherThreads": 3533.2219999999993,
+						"recordsToPublished": 159.59599999999955,
+						"publishedToExit": 5.53400000000147
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07170899999999847,
+						"identity": 2.5916250000000005,
+						"pack": 0.2119169999999997,
+						"head": 0.09908300000000025,
+						"discover": 2778.05525,
+						"buckets": 5.605250000000069,
+						"release": 0.03079200000001947,
+						"reclaim-staging": 0.07150000000001455,
+						"persist-modules": 116.609375,
+						"link": 176.66495799999984,
+						"recheck-inputs": 1.931999999999789,
+						"persist": 6.9409999999998035,
+						"record-identities": 0.634541999999783,
+						"publish": 10.3112500000002,
+						"shutdown": 4.531000000000404
+					},
+					"toolLaunchMs": 182.67854099999977,
+					"jobs": 793,
+					"busyThroughRecordsMs": 5241.572265625,
+					"idleSlotMsThroughRecords": 334.0512343749997,
+					"overlap": 1.8901175096997422,
+					"criticalChain": {
+						"jobs": 7,
+						"busyMs": 429.65576171875
+					},
+					"serialBeforeFirstJobMs": 8.699544921875003,
+					"serialAfterLastJobMs": 5.965964843750044,
+					"largestJobMs": 235.379150390625,
+					"entryJobMs": 5.463134765625,
+					"helperStartupMs": 15.181360359374999,
+					"firstHelperReadyMs": 15.181360359374999,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1605959680
+				}
+			},
+			{
+				"round": 3,
+				"arm": "4",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 41.020542,
+						"records": 2028.946667,
+						"published": 2294.191084,
+						"exit": 2306.7165
+					},
+					"buildThroughRecordsMs": 1987.926125,
+					"buildThroughPublicationMs": 2253.170542,
+					"participantBusyMs": {
+						"0": 1521.910400390625,
+						"1": 1809.207763671875,
+						"2": 1916.2646484375,
+						"3": 1820.358154296875
+					},
+					"cpuMs": {
+						"startup": 69.635,
+						"throughRecords": 12498.806,
+						"buildToRecords": 12429.171,
+						"jobs": 6984.704,
+						"analyze": 4223.625862999996,
+						"emit": 2823.196670999998,
+						"coordinatorOverhead": 295.0060000000001,
+						"otherThreads": 5149.461,
+						"recordsToPublished": 168.6919999999991,
+						"publishedToExit": 30.16700000000128
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07349999999999568,
+						"identity": 2.502625000000002,
+						"pack": 0.17733400000000188,
+						"head": 0.09287499999999937,
+						"discover": 1977.502583,
+						"buckets": 6.420458999999937,
+						"release": 0.035082999999985987,
+						"reclaim-staging": 0.06649999999990541,
+						"persist-modules": 117.69124999999985,
+						"link": 227.42395899999974,
+						"recheck-inputs": 1.9031660000000556,
+						"persist": 6.947208000000046,
+						"record-identities": 0.6437080000000606,
+						"publish": 10.55158399999982,
+						"shutdown": 11.57445800000005
+					},
+					"toolLaunchMs": 233.56054200000017,
+					"jobs": 793,
+					"busyThroughRecordsMs": 7067.740966796875,
+					"idleSlotMsThroughRecords": 883.9635332031248,
+					"overlap": 3.584237952219681,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 609.16162109375
+					},
+					"serialBeforeFirstJobMs": 9.331020500000001,
+					"serialAfterLastJobMs": 6.700084968749934,
+					"largestJobMs": 395.105712890625,
+					"entryJobMs": 5.825439453125,
+					"helperStartupMs": 16.263419921875,
+					"firstHelperReadyMs": 15.243470703124999,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2122481664
+				}
+			},
+			{
+				"round": 3,
+				"arm": "auto",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 41.634458,
+						"records": 2134.35725,
+						"published": 2344.166,
+						"exit": 2357.634583
+					},
+					"buildThroughRecordsMs": 2092.722792,
+					"buildThroughPublicationMs": 2302.531542,
+					"participantBusyMs": {
+						"0": 1645.27392578125,
+						"1": 1905.316650390625,
+						"2": 1976.492919921875,
+						"3": 1802.135498046875
+					},
+					"cpuMs": {
+						"startup": 70.255,
+						"throughRecords": 13262.563,
+						"buildToRecords": 13192.308,
+						"jobs": 7264.216,
+						"analyze": 4434.375074999998,
+						"emit": 2871.5159429999967,
+						"coordinatorOverhead": 340.1390000000001,
+						"otherThreads": 5587.953,
+						"recordsToPublished": 171.83200000000033,
+						"publishedToExit": 27.572000000000116
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07354099999999875,
+						"identity": 2.573083000000004,
+						"pack": 0.19608300000000156,
+						"head": 0.09466599999999659,
+						"discover": 2081.920292,
+						"buckets": 6.687542000000121,
+						"release": 0.033540999999786436,
+						"reclaim-staging": 0.06420900000011898,
+						"persist-modules": 120.2572909999999,
+						"link": 172.06762500000013,
+						"recheck-inputs": 1.8232910000001539,
+						"persist": 6.942667000000256,
+						"record-identities": 0.6169999999997344,
+						"publish": 10.189792000000125,
+						"shutdown": 12.542707999999948
+					},
+					"toolLaunchMs": 177.50199999999995,
+					"jobs": 793,
+					"busyThroughRecordsMs": 7329.218994140625,
+					"idleSlotMsThroughRecords": 1041.672173859375,
+					"overlap": 3.5269006453231895,
+					"criticalChain": {
+						"jobs": 3,
+						"busyMs": 625.54931640625
+					},
+					"serialBeforeFirstJobMs": 7.313784187499998,
+					"serialAfterLastJobMs": 7.318431640625022,
+					"largestJobMs": 394.226806640625,
+					"entryJobMs": 5.496337890625,
+					"helperStartupMs": 18.29085742187499,
+					"firstHelperReadyMs": 15.011750000000006,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2401320960
+				}
+			},
+			{
+				"round": 3,
+				"arm": "8",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 42.108542,
+						"records": 2347.313333,
+						"published": 2579.931792,
+						"exit": 2599.456583
+					},
+					"buildThroughRecordsMs": 2305.204791,
+					"buildThroughPublicationMs": 2537.82325,
+					"participantBusyMs": {
+						"0": 1567.68310546875,
+						"1": 2088.571044921875,
+						"2": 2090.184326171875,
+						"3": 2233.071533203125,
+						"4": 2234.81689453125,
+						"5": 2035.023193359375,
+						"6": 2151.328369140625,
+						"7": 2168.906982421875
+					},
+					"cpuMs": {
+						"startup": 69.502,
+						"throughRecords": 22922.705,
+						"buildToRecords": 22853.203,
+						"jobs": 15287.427,
+						"analyze": 10174.707009000005,
+						"emit": 6348.662659000001,
+						"coordinatorOverhead": 484.8990000000001,
+						"otherThreads": 7080.877000000001,
+						"recordsToPublished": 167.22499999999854,
+						"publishedToExit": 65.29899999999907
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.08562500000000028,
+						"identity": 2.5958340000000035,
+						"pack": 0.19029199999999946,
+						"head": 0.09420800000000185,
+						"discover": 2294.024708,
+						"buckets": 6.763832999999977,
+						"release": 0.03666699999985212,
+						"reclaim-staging": 0.07083299999976589,
+						"persist-modules": 128.02579100000003,
+						"link": 195.96229200000016,
+						"recheck-inputs": 1.8729170000001432,
+						"persist": 6.722583000000213,
+						"record-identities": 0.6548339999999371,
+						"publish": 10.108291999999892,
+						"shutdown": 18.529249999999593
+					},
+					"toolLaunchMs": 201.83654100000012,
+					"jobs": 793,
+					"busyThroughRecordsMs": 16569.58544921875,
+					"idleSlotMsThroughRecords": 1872.052878781251,
+					"overlap": 7.2469455504907,
+					"criticalChain": {
+						"jobs": 6,
+						"busyMs": 1381.273681640625
+					},
+					"serialBeforeFirstJobMs": 11.24936815625,
+					"serialAfterLastJobMs": 7.532083000000057,
+					"largestJobMs": 970.7431640625,
+					"entryJobMs": 6.084228515625,
+					"helperStartupMs": 29.389079109374997,
+					"firstHelperReadyMs": 17.013390625,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2886729728
+				}
+			},
+			{
+				"round": 3,
+				"arm": "1",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 39.999833,
+						"records": 4957.932625,
+						"published": 5177.779583,
+						"exit": 5178.761167
+					},
+					"buildThroughRecordsMs": 4917.9327920000005,
+					"buildThroughPublicationMs": 5137.77975,
+					"participantBusyMs": {
+						"0": 4734.431396484375
+					},
+					"cpuMs": {
+						"startup": 68.689,
+						"throughRecords": 7862.569,
+						"buildToRecords": 7793.88,
+						"jobs": 4714.522,
+						"analyze": 2678.7855410000016,
+						"emit": 2045.81949099999,
+						"coordinatorOverhead": 176.9399999999996,
+						"otherThreads": 2902.4180000000006,
+						"recordsToPublished": 184.65499999999975,
+						"publishedToExit": 0.9729999999999563
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.06974999999999909,
+						"identity": 2.624709000000003,
+						"pack": 0.21495900000000034,
+						"head": 0.0984589999999983,
+						"discover": 4909.153334,
+						"buckets": 4.573957999999948,
+						"release": 0.03245800000058807,
+						"reclaim-staging": 0.06312500000058208,
+						"persist-modules": 137.2574999999997,
+						"link": 186.55166699999972,
+						"recheck-inputs": 1.8639169999996739,
+						"persist": 6.823250000000371,
+						"record-identities": 0.6543330000004062,
+						"publish": 10.19904200000019,
+						"shutdown": 0.042457999999896856
+					},
+					"toolLaunchMs": 192.55791599999975,
+					"jobs": 793,
+					"busyThroughRecordsMs": 4734.431396484375,
+					"idleSlotMsThroughRecords": 183.50139551562552,
+					"overlap": 0.9651361653444893,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 462.922119140625
+					},
+					"serialBeforeFirstJobMs": 7.646895515624998,
+					"serialAfterLastJobMs": 4.831550781250371,
+					"largestJobMs": 234.510498046875,
+					"entryJobMs": 5.296142578125,
+					"helperStartupMs": 0,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1971994624
+				}
+			},
+			{
+				"round": 3,
+				"arm": "2",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 44.101042,
+						"records": 3212.681667,
+						"published": 3437.577542,
+						"exit": 3447.93125
+					},
+					"buildThroughRecordsMs": 3168.580625,
+					"buildThroughPublicationMs": 3393.4765,
+					"participantBusyMs": {
+						"0": 2791.417236328125,
+						"1": 3076.43017578125
+					},
+					"cpuMs": {
+						"startup": 72.839,
+						"throughRecords": 9493.331,
+						"buildToRecords": 9420.492,
+						"jobs": 5579.386,
+						"analyze": 3358.610773999999,
+						"emit": 2490.23012,
+						"coordinatorOverhead": 277.50999999999976,
+						"otherThreads": 3563.596,
+						"recordsToPublished": 246.42000000000007,
+						"publishedToExit": 11.002000000000407
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07533399999999801,
+						"identity": 2.5522080000000003,
+						"pack": 0.1822920000000039,
+						"head": 0.09504099999999482,
+						"discover": 3158.28,
+						"buckets": 6.228417000000263,
+						"release": 0.046749999999974534,
+						"reclaim-staging": 0.06920799999988958,
+						"persist-modules": 132.37720799999988,
+						"link": 189.18545799999993,
+						"recheck-inputs": 1.8992080000002716,
+						"persist": 7.278833000000304,
+						"record-identities": 0.7144169999996848,
+						"publish": 10.736417000000074,
+						"shutdown": 9.33612499999981
+					},
+					"toolLaunchMs": 194.65154100000018,
+					"jobs": 793,
+					"busyThroughRecordsMs": 5867.847412109375,
+					"idleSlotMsThroughRecords": 469.3138378906251,
+					"overlap": 1.860775354064596,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 497.673828125
+					},
+					"serialBeforeFirstJobMs": 8.567170890625,
+					"serialAfterLastJobMs": 6.571315437499834,
+					"largestJobMs": 299.61279296875,
+					"entryJobMs": 5.55078125,
+					"helperStartupMs": 15.719163078125,
+					"firstHelperReadyMs": 15.719163078125,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1729740800
+				}
+			},
+			{
+				"round": 3,
+				"arm": "3",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 42.654541,
+						"records": 2570.180375,
+						"published": 2812.964708,
+						"exit": 2825.453375
+					},
+					"buildThroughRecordsMs": 2527.525834,
+					"buildThroughPublicationMs": 2770.310167,
+					"participantBusyMs": {
+						"0": 2070.721435546875,
+						"1": 2461.539306640625,
+						"2": 2457.0439453125
+					},
+					"cpuMs": {
+						"startup": 70.345,
+						"throughRecords": 11570.539,
+						"buildToRecords": 11500.194000000001,
+						"jobs": 6446.938,
+						"analyze": 4031.727671999992,
+						"emit": 2934.7085399999987,
+						"coordinatorOverhead": 334.057,
+						"otherThreads": 4719.199000000001,
+						"recordsToPublished": 170.7559999999994,
+						"publishedToExit": 21.935999999999694
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07074999999999676,
+						"identity": 2.4884580000000014,
+						"pack": 0.1784589999999966,
+						"head": 0.09337500000000176,
+						"discover": 2516.550834,
+						"buckets": 6.813583999999992,
+						"release": 0.0437090000000353,
+						"reclaim-staging": 0.07833399999981339,
+						"persist-modules": 118.05316600000015,
+						"link": 204.4854580000001,
+						"recheck-inputs": 1.8840000000000146,
+						"persist": 7.677750000000287,
+						"record-identities": 0.7371659999998883,
+						"publish": 11.17516599999999,
+						"shutdown": 11.441792000000078
+					},
+					"toolLaunchMs": 209.9832919999999,
+					"jobs": 793,
+					"busyThroughRecordsMs": 6989.3046875,
+					"idleSlotMsThroughRecords": 593.2728145000001,
+					"overlap": 2.7830162101732814,
+					"criticalChain": {
+						"jobs": 5,
+						"busyMs": 543.117919921875
+					},
+					"serialBeforeFirstJobMs": 8.985107437499998,
+					"serialAfterLastJobMs": 7.127152343749913,
+					"largestJobMs": 323.836181640625,
+					"entryJobMs": 5.6533203125,
+					"helperStartupMs": 15.86746875,
+					"firstHelperReadyMs": 14.980044921874999,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1809858560
+				}
+			},
+			{
+				"round": 4,
+				"arm": "auto",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 42.007792,
+						"records": 2255.388042,
+						"published": 2482.5025,
+						"exit": 2497.31525
+					},
+					"buildThroughRecordsMs": 2213.38025,
+					"buildThroughPublicationMs": 2440.494708,
+					"participantBusyMs": {
+						"0": 1832.195068359375,
+						"1": 2065.6015625,
+						"2": 2088.91064453125,
+						"3": 1996.876220703125
+					},
+					"cpuMs": {
+						"startup": 71.567,
+						"throughRecords": 14619.227,
+						"buildToRecords": 14547.660000000002,
+						"jobs": 7896.724,
+						"analyze": 4854.258736999996,
+						"emit": 3105.8069159999986,
+						"coordinatorOverhead": 355.11499999999955,
+						"otherThreads": 6295.821000000002,
+						"recordsToPublished": 174.64799999999923,
+						"publishedToExit": 33.36800000000039
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.0801659999999984,
+						"identity": 2.7862500000000026,
+						"pack": 0.1922920000000019,
+						"head": 0.10441699999999798,
+						"discover": 2202.4927909999997,
+						"buckets": 6.545875000000251,
+						"release": 0.04475000000002183,
+						"reclaim-staging": 0.0722089999999298,
+						"persist-modules": 125.5585000000001,
+						"link": 186.9720000000002,
+						"recheck-inputs": 1.8440419999997175,
+						"persist": 8.209707999999864,
+						"record-identities": 0.681250000000091,
+						"publish": 11.577707999999802,
+						"shutdown": 13.811916999999994
+					},
+					"toolLaunchMs": 192.70849999999973,
+					"jobs": 793,
+					"busyThroughRecordsMs": 7983.58349609375,
+					"idleSlotMsThroughRecords": 869.9375039062506,
+					"overlap": 3.631551341671641,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 698.779296875
+					},
+					"serialBeforeFirstJobMs": 7.827657218749998,
+					"serialAfterLastJobMs": 7.157817390625041,
+					"largestJobMs": 451.849365234375,
+					"entryJobMs": 5.94482421875,
+					"helperStartupMs": 21.552653312500013,
+					"firstHelperReadyMs": 15.363949218749994,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2127839232
+				}
+			},
+			{
+				"round": 4,
+				"arm": "8",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 48.722583,
+						"records": 2509.183708,
+						"published": 2756.769292,
+						"exit": 2774.983167
+					},
+					"buildThroughRecordsMs": 2460.461125,
+					"buildThroughPublicationMs": 2708.0467089999997,
+					"participantBusyMs": {
+						"0": 1685.009033203125,
+						"1": 2215.781005859375,
+						"2": 2267.941650390625,
+						"3": 2369.9345703125,
+						"4": 2157.33935546875,
+						"5": 2247.01953125,
+						"6": 2240.347900390625,
+						"7": 2370.1025390625
+					},
+					"cpuMs": {
+						"startup": 77.982,
+						"throughRecords": 22366.584,
+						"buildToRecords": 22288.602,
+						"jobs": 15217.449,
+						"analyze": 11018.950790000017,
+						"emit": 6487.686214999992,
+						"coordinatorOverhead": 480.69299999999976,
+						"otherThreads": 6590.459999999999,
+						"recordsToPublished": 186.01699999999983,
+						"publishedToExit": 75.33100000000195
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.09954199999999958,
+						"identity": 2.717917,
+						"pack": 0.2001249999999999,
+						"head": 0.10366700000000151,
+						"discover": 2448.829917,
+						"buckets": 7.080874999999651,
+						"release": 0.04841699999997218,
+						"reclaim-staging": 0.0702080000000933,
+						"persist-modules": 137.9336659999999,
+						"link": 207.87195800000018,
+						"recheck-inputs": 1.9458749999998872,
+						"persist": 7.324583999999959,
+						"record-identities": 0.883542000000034,
+						"publish": 11.074584000000414,
+						"shutdown": 16.99020900000005
+					},
+					"toolLaunchMs": 213.38900000000012,
+					"jobs": 793,
+					"busyThroughRecordsMs": 17553.4755859375,
+					"idleSlotMsThroughRecords": 2130.2134140624985,
+					"overlap": 7.191616643084383,
+					"criticalChain": {
+						"jobs": 5,
+						"busyMs": 1304.18994140625
+					},
+					"serialBeforeFirstJobMs": 11.850903328125,
+					"serialAfterLastJobMs": 7.785514640625024,
+					"largestJobMs": 962.012939453125,
+					"entryJobMs": 7.112548828125,
+					"helperStartupMs": 24.78782909375,
+					"firstHelperReadyMs": 19.170147453124997,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2781773824
+				}
+			},
+			{
+				"round": 4,
+				"arm": "1",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 47.568542,
+						"records": 4967.0595,
+						"published": 5168.335875,
+						"exit": 5169.282542
+					},
+					"buildThroughRecordsMs": 4919.490958,
+					"buildThroughPublicationMs": 5120.767333,
+					"participantBusyMs": {
+						"0": 4735.839599609375
+					},
+					"cpuMs": {
+						"startup": 77.611,
+						"throughRecords": 7905.071,
+						"buildToRecords": 7827.46,
+						"jobs": 4717.117,
+						"analyze": 2706.5607810000006,
+						"emit": 2019.9105419999976,
+						"coordinatorOverhead": 178.10299999999916,
+						"otherThreads": 2932.2400000000007,
+						"recordsToPublished": 162.46299999999974,
+						"publishedToExit": 0.9420000000000073
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.08570799999999679,
+						"identity": 2.7190420000000017,
+						"pack": 0.20533400000000057,
+						"head": 0.10316599999999454,
+						"discover": 4910.121417,
+						"buckets": 5.034083000000464,
+						"release": 0.03616700000020501,
+						"reclaim-staging": 0.06099999999969441,
+						"persist-modules": 121.32687499999975,
+						"link": 169.10029100000065,
+						"recheck-inputs": 1.8137500000002547,
+						"persist": 5.792417000000569,
+						"record-identities": 0.6259580000005371,
+						"publish": 8.999249999999847,
+						"shutdown": 0.04145799999969313
+					},
+					"toolLaunchMs": 174.4527080000007,
+					"jobs": 793,
+					"busyThroughRecordsMs": 4735.839599609375,
+					"idleSlotMsThroughRecords": 183.65135839062532,
+					"overlap": 0.9652774294458696,
+					"criticalChain": {
+						"jobs": 4,
+						"busyMs": 484.58984375
+					},
+					"serialBeforeFirstJobMs": 7.991028312499999,
+					"serialAfterLastJobMs": 5.304617187500298,
+					"largestJobMs": 244.828125,
+					"entryJobMs": 5.43115234375,
+					"helperStartupMs": 0,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1972944896
+				}
+			},
+			{
+				"round": 4,
+				"arm": "2",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 45.252709,
+						"records": 2837.478917,
+						"published": 3046.338209,
+						"exit": 3053.975834
+					},
+					"buildThroughRecordsMs": 2792.226208,
+					"buildThroughPublicationMs": 3001.0855,
+					"participantBusyMs": {
+						"0": 2526.0546875,
+						"1": 2724.866455078125
+					},
+					"cpuMs": {
+						"startup": 74.043,
+						"throughRecords": 9114.091,
+						"buildToRecords": 9040.048,
+						"jobs": 5192.622,
+						"analyze": 2974.891079999997,
+						"emit": 2261.355030000007,
+						"coordinatorOverhead": 241.6210000000001,
+						"otherThreads": 3605.8050000000003,
+						"recordsToPublished": 160.84699999999975,
+						"publishedToExit": 7.708000000000538
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07241700000000151,
+						"identity": 2.5919170000000022,
+						"pack": 0.20270800000000122,
+						"head": 0.10233399999999904,
+						"discover": 2782.4824160000003,
+						"buckets": 5.578415999999834,
+						"release": 0.031375000000025466,
+						"reclaim-staging": 0.0621249999999236,
+						"persist-modules": 119.27883399999973,
+						"link": 175.69041700000025,
+						"recheck-inputs": 1.8497500000003129,
+						"persist": 6.451458999999886,
+						"record-identities": 0.6513750000003711,
+						"publish": 9.771374999999807,
+						"shutdown": 6.691749999999956
+					},
+					"toolLaunchMs": 181.90141700000004,
+					"jobs": 793,
+					"busyThroughRecordsMs": 5250.921142578125,
+					"idleSlotMsThroughRecords": 333.5312734218751,
+					"overlap": 1.890439573150623,
+					"criticalChain": {
+						"jobs": 5,
+						"busyMs": 425.979248046875
+					},
+					"serialBeforeFirstJobMs": 8.701636703124997,
+					"serialAfterLastJobMs": 5.90543067187491,
+					"largestJobMs": 236.912109375,
+					"entryJobMs": 5.491943359375,
+					"helperStartupMs": 15.635654296875003,
+					"firstHelperReadyMs": 15.635654296875003,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 1656700928
+				}
+			},
+			{
+				"round": 4,
+				"arm": "3",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 39.782333,
+						"records": 2203.478792,
+						"published": 2414.384542,
+						"exit": 2428.436542
+					},
+					"buildThroughRecordsMs": 2163.696459,
+					"buildThroughPublicationMs": 2374.6022089999997,
+					"participantBusyMs": {
+						"0": 1852.001220703125,
+						"1": 2094.6064453125,
+						"2": 2107.705322265625
+					},
+					"cpuMs": {
+						"startup": 68.035,
+						"throughRecords": 10818.535,
+						"buildToRecords": 10750.5,
+						"jobs": 6011.408,
+						"analyze": 3523.3542839999996,
+						"emit": 2512.2106910000007,
+						"coordinatorOverhead": 290.37900000000013,
+						"otherThreads": 4448.713,
+						"recordsToPublished": 158.1939999999995,
+						"publishedToExit": 25.23999999999978
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.07108400000000614,
+						"identity": 2.5628749999999982,
+						"pack": 0.1962090000000032,
+						"head": 0.09962499999999608,
+						"discover": 2153.2685420000003,
+						"buckets": 6.328750000000127,
+						"release": 0.033999999999650754,
+						"reclaim-staging": 0.06637499999987995,
+						"persist-modules": 110.97062499999993,
+						"link": 174.2659160000003,
+						"recheck-inputs": 1.949833000000126,
+						"persist": 7.707750000000033,
+						"record-identities": 0.6449999999999818,
+						"publish": 11.147333999999773,
+						"shutdown": 13.075833999999759
+					},
+					"toolLaunchMs": 180.32983400000012,
+					"jobs": 793,
+					"busyThroughRecordsMs": 6054.31298828125,
+					"idleSlotMsThroughRecords": 436.77638871874933,
+					"overlap": 2.81838093547395,
+					"criticalChain": {
+						"jobs": 6,
+						"busyMs": 467.2021484375
+					},
+					"serialBeforeFirstJobMs": 8.926163093749999,
+					"serialAfterLastJobMs": 6.617463874999885,
+					"largestJobMs": 272.868408203125,
+					"entryJobMs": 5.64794921875,
+					"helperStartupMs": 15.598447265624998,
+					"firstHelperReadyMs": 14.813379890625,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2081734656
+				}
+			},
+			{
+				"round": 4,
+				"arm": "4",
+				"metrics": {
+					"marksMs": {
+						"buildStart": 46.03525,
+						"records": 1997.847,
+						"published": 2204.990417,
+						"exit": 2218.000459
+					},
+					"buildThroughRecordsMs": 1951.81175,
+					"buildThroughPublicationMs": 2158.955167,
+					"participantBusyMs": {
+						"0": 1538.65087890625,
+						"1": 1798.51513671875,
+						"2": 1898.251708984375,
+						"3": 1804.373779296875
+					},
+					"cpuMs": {
+						"startup": 73.815,
+						"throughRecords": 12487.255,
+						"buildToRecords": 12413.439999999999,
+						"jobs": 6963.24,
+						"analyze": 4283.365500999993,
+						"emit": 2734.5637129999977,
+						"coordinatorOverhead": 309.317,
+						"otherThreads": 5140.882999999999,
+						"recordsToPublished": 164.64300000000003,
+						"publishedToExit": 29.012000000000626
+					},
+					"stageMs": {
+						"reclaim-temporaries": 0.08933300000000344,
+						"identity": 2.7075829999999996,
+						"pack": 0.2043340000000029,
+						"head": 0.10412499999999625,
+						"discover": 1940.894834,
+						"buckets": 6.445750000000089,
+						"release": 0.03375000000005457,
+						"reclaim-staging": 0.06758300000001327,
+						"persist-modules": 120.97704200000021,
+						"link": 170.11229200000002,
+						"recheck-inputs": 1.9298329999996895,
+						"persist": 6.920708999999988,
+						"record-identities": 0.6309159999996155,
+						"publish": 10.293582999999671,
+						"shutdown": 12.080790999999863
+					},
+					"toolLaunchMs": 176.38424899999995,
+					"jobs": 793,
+					"busyThroughRecordsMs": 7039.79150390625,
+					"idleSlotMsThroughRecords": 767.4554960937503,
+					"overlap": 3.6383632946944475,
+					"criticalChain": {
+						"jobs": 5,
+						"busyMs": 518.783935546875
+					},
+					"serialBeforeFirstJobMs": 9.848783203125002,
+					"serialAfterLastJobMs": 7.08430468749998,
+					"largestJobMs": 348.4873046875,
+					"entryJobMs": 5.8779296875,
+					"helperStartupMs": 16.173767562499997,
+					"firstHelperReadyMs": 15.124323234374998,
+					"emittedObjectBytes": 0,
+					"emittedTextBytes": 0,
+					"families": 0,
+					"productBytes": 89455744,
+					"traceMaxRssBytes": 2059337728
+				}
+			}
+		]
+	}
+}
