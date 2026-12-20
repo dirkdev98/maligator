@@ -605,7 +605,7 @@ function sourceRootObject(pack: RuntimePack, root: string): Uint8Array {
  * to the rows are what link each installer's archive member, and a table in the link
  * keeps the pack's default one out.
  */
-function installerTableObject(
+export function installerTableObject(
 	pack: RuntimePack,
 	installers: ReadonlyArray<string>,
 ): Uint8Array {

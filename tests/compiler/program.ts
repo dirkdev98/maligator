@@ -20,6 +20,8 @@ import type {
 import { CompileError } from "../../src/compiler/diagnostics.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
+import { mergeGlobals, selectInstallers } from "../../src/driver/image/installers.ts";
+import { installerTableObject } from "../../src/driver/link.ts";
 import { readPack } from "../../src/driver/pack.ts";
 import type { DarwinPack, RuntimePack } from "../../src/driver/pack.ts";
 
@@ -139,6 +141,19 @@ export class ProgramHarness {
 			}
 		}
 		verifyLinkSet(objects);
+		const installers = selectInstallers(
+			[...modules.values()].map(({ outline }) => ({
+				id: outline.id,
+				globals: mergeGlobals(outline.families.map((family) => family.globals)),
+			})),
+			this.#pack.installers,
+			this.#pack.identity,
+		);
+		// The table the driver links, so a C `main` runs the same installers as the product.
+		objects.push({
+			name: "installers",
+			bytes: installerTableObject(this.#pack, installers),
+		});
 		const build = path.join(this.#directory, `build-${++this.#builds}`);
 		const inputs = objects.map((object, index) => {
 			const file = `${build}-${index}.o`;
