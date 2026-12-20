@@ -1067,15 +1067,28 @@ class BuildRun {
 			return await this.#rediscover();
 		}
 		this.#headGraph = true;
+		const reopen = new Set<string>();
+		for (const node of edited) {
+			const names = changedExports(node.prior!.exports, node.exports!);
+			if (names.size === 0) continue;
+			for (const position of own(previous.index.importers, node.id) ?? []) {
+				const importer = previous.modules[position]!;
+				if (
+					importer.imports.some(
+						(use) => use.module === node.id && use.names.some((name) => names.has(name)),
+					)
+				)
+					reopen.add(importer.id);
+			}
+		}
 		const changedFacts = trace.stage("refresh-constants", () =>
-			this.#refreshConstants(previous, edited),
+			this.#refreshConstants(previous, edited, reopen),
 		);
 		if (changedFacts === undefined) return await this.#rediscover();
 		// A failed constant fails the build at the next drain; resolving first also
 		// reports what its importers do wrong, as a clean build would.
 		await trace.stageAsync("emit", async () => {
 			for (const node of edited) this.#resolve(node);
-			const reopen = new Set<string>();
 			for (const node of edited) {
 				for (const name of [MODULE_BODY, MODULE_INSTANTIATE]) {
 					const symbol = familySymbol(node.id, node.role, name);
@@ -1083,18 +1096,6 @@ class BuildRun {
 						node.prior!.symbols.includes(symbol) !== this.#hasFamily(node.outline!, name)
 					)
 						reopen.add(previous.modules.at(-1)!.id);
-				}
-				const names = changedExports(node.prior!.exports, node.exports!);
-				if (names.size === 0) continue;
-				for (const position of own(previous.index.importers, node.id) ?? []) {
-					const importer = previous.modules[position]!;
-					if (
-						importer.imports.some(
-							(use) =>
-								use.module === node.id && use.names.some((name) => names.has(name)),
-						)
-					)
-						reopen.add(importer.id);
 				}
 			}
 			for (const binding of changedFacts) {
@@ -1110,15 +1111,15 @@ class BuildRun {
 
 	/**
 	 * Re-solves the constants an edit can reach, starting from the facts of the
-	 * previous head: the edited modules' constants whose definitions changed and those
-	 * that read a constant the edit changed or removed, then, round by round, the
-	 * constants of other modules that read a constant whose fact changed. Returns the
+	 * previous head: definitions and resolved reads that changed, then, round by round,
+	 * the constants of other modules that read a constant whose fact changed. Returns the
 	 * bindings whose facts changed or that are gone, or undefined when a module it has
 	 * to open has no record, which leaves the work to rediscovery.
 	 */
 	#refreshConstants(
 		previous: ProductHead,
 		edited: ReadonlyArray<Node>,
+		interfaceReaders: ReadonlySet<string>,
 	): Set<string> | undefined {
 		const { trace } = this.#c;
 		const table = this.#constants!;
@@ -1146,7 +1147,6 @@ class BuildRun {
 				touched.add(binding);
 			}
 		}
-		if (touched.size === 0) return changed;
 		const scope: ProgramScope = {
 			evaluation: new RecordMap(previous.index.positions),
 			exportsOf: (id) => this.#exportsOf(id),
@@ -1160,6 +1160,35 @@ class BuildRun {
 					dirty.add(bindingKey(outline.id, constant.name));
 			}
 		}
+		const loadOutline = (id: string) => {
+			const node = this.#node(id);
+			const outline = node.outline ?? this.#moduleRecord(node)?.outline;
+			if (outline === undefined)
+				trace.details.rediscoverBecause = `the record of ${id} is missing`;
+			return outline;
+		};
+		const oldScope = {
+			...scope,
+			exportsOf: (id: string) => headEntry(previous, id)?.exports,
+		};
+		// An export can point at a different binding even when neither binding changed value.
+		for (const id of interfaceReaders) {
+			if (!open.has(id) && this.#baseModule(id)!.constants.length === 0) continue;
+			const outline = open.get(id) ?? loadOutline(id);
+			if (outline === undefined) return undefined;
+			for (const constant of outline.constants) {
+				if (
+					sameList(
+						constantReads(oldScope, outline, constant),
+						constantReads(scope, outline, constant),
+					)
+				)
+					continue;
+				open.set(id, outline);
+				dirty.add(bindingKey(id, constant.name));
+			}
+		}
+		if (touched.size === 0 && dirty.size === 0) return changed;
 		const newlyChanged = [...changed];
 		let diagnostics: ReadonlyArray<Diagnostic> = [];
 		for (;;) {
@@ -1167,11 +1196,8 @@ class BuildRun {
 				for (const reader of own(previous.index.constantReaders, binding) ?? []) {
 					const module = bindingModule(reader);
 					if (!open.has(module)) {
-						const outline = this.#moduleRecord(this.#node(module))?.outline;
-						if (outline === undefined) {
-							trace.details.rediscoverBecause = `the record of ${module} is missing`;
-							return undefined;
-						}
+						const outline = loadOutline(module);
+						if (outline === undefined) return undefined;
 						open.set(module, outline);
 					}
 					// The solver already sees the changed binding's new value, so a reader that
@@ -2956,8 +2982,8 @@ class BuildRun {
 }
 
 /**
- * The record key of one family: its body digest plus every input that shapes its
- * bytes, so an edit to a sibling in the same file leaves the key unchanged.
+ * A sibling edit can preserve the body digest and still change a closure's slots.
+ * The key includes the inputs to emission so the closure uses the current layout.
  */
 function familyRecordKey(
 	compiler: string,

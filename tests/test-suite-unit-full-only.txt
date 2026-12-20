@@ -43,6 +43,7 @@ tests/poc/watch-patch.test.ts
 tests/poc/records.test.ts
 tests/poc/facts-order.test.ts
 tests/poc/reverse-deps.test.ts
+tests/poc/incremental-correctness.test.ts
 tests/poc/worker-loss.test.ts
 tests/poc/disk-failure.test.ts
 tests/poc/cache-dir.test.ts
