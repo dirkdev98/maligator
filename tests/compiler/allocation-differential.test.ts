@@ -3728,6 +3728,70 @@ export const b = "b"
 			);
 		});
 
+		/**
+		 * A worker that imports the barrel back runs while the barrel is still evaluating,
+		 * so it sets the flag before the barrel reaches the module that awaits it. Waiting
+		 * on that module from the worker would never settle.
+		 */
+		const cycleThroughBarrel = (barrel: string) => ({
+			"barrel.js": barrel,
+			"worker.js": `import "./barrel.js"
+globalThis.ready = true
+console.log("worker")
+export const label = "worker"
+`,
+			"gate.js": `await (globalThis.ready ? 0 : new Promise(() => {}))
+console.log("gate open")
+export const gate = "open"
+`,
+		});
+
+		test("a cycle back into a module without a body runs before that module's later imports", () => {
+			agreeWithNode(
+				{
+					"main.js": `import "./barrel.js"
+console.log("main")
+`,
+					...cycleThroughBarrel(`import "./worker.js"
+import "./gate.js"
+`),
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a cycle back into a reexport-only module runs before that module's later reexports", () => {
+			agreeWithNode(
+				{
+					"main.js": `import { label, gate } from "./barrel.js"
+console.log("main", label, gate)
+`,
+					...cycleThroughBarrel(`export * from "./worker.js"
+export * from "./gate.js"
+`),
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a dynamic import of a module without a body keeps its cycle's evaluation order", () => {
+			agreeWithNode(
+				{
+					"main.js": `console.log("main start")
+await import("./barrel.js")
+console.log("main end", globalThis.ready)
+`,
+					...cycleThroughBarrel(`import "./worker.js"
+import "./gate.js"
+`),
+				},
+				undefined,
+				[[]],
+			);
+		});
+
 		test("a dynamic import of an awaiting module resolves once its body finishes and evaluates it once", () => {
 			agreeWithNode(
 				{

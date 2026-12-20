@@ -973,10 +973,10 @@ export interface FamilyInputs {
 	/** Dependency bodies, in evaluation order before the entry body. */
 	readonly initializers?: ReadonlyArray<string>;
 	/**
-	 * In a program with top-level await: every module body, the entry's first, with
-	 * the bodies its static imports evaluate first. The launcher hands it to the
-	 * module evaluation order, which resumes importers once their async imports
-	 * settle, instead of calling the bodies itself.
+	 * In a program with top-level await: the modules that evaluate through module
+	 * records, the entry first. The launcher hands them to the module evaluation
+	 * order, which resumes importers once their async imports settle, instead of
+	 * calling the bodies itself.
 	 */
 	readonly moduleGraph?: ReadonlyArray<ModuleGraphEntry>;
 	/** In an owner: the binding in each capture vector slot. */
@@ -1065,10 +1065,14 @@ export function familyInputs(
 	};
 }
 
-/** A module body and the bodies it waits for, by symbol. */
+/** A module that evaluates through its own module record. */
 export interface ModuleGraphEntry {
-	readonly symbol: string;
-	readonly dependencies: ReadonlyArray<string>;
+	/** The module's body, absent when the module runs no code of its own. */
+	readonly symbol?: string;
+	/** The modules its static imports evaluate, by index in the graph, in import order. */
+	readonly dependencies: ReadonlyArray<number>;
+	/** The id of a module a dynamic import loads, whose namespace finds its record. */
+	readonly namespace?: string;
 }
 
 /** Whether a module of the program awaits at top level, so that evaluation runs through module records. */
@@ -1077,46 +1081,57 @@ export function usesTopLevelAwait(program: ProgramFacts): boolean {
 	return false;
 }
 
-function bodySymbol(program: ProgramFacts, id: string): string {
-	return familySymbol(id, id === program.entry ? "entry" : "dependency", MODULE_BODY);
-}
-
 /**
- * The bodies a module's static imports evaluate, in import order. A module without
- * a body runs no code, so it stands for the bodies its own imports evaluate.
+ * The module graph of a program with top-level await, the entry first. A module
+ * without a body keeps a record too: a cycle that returns to it while it evaluates
+ * stops there, so whether its importers wait for its later imports depends on the
+ * path that reached it, which no expansion into those imports can know. A module
+ * that reaches no code at all is left out, since nothing could observe its record.
  */
-function awaitedBodies(
-	program: ProgramFacts,
-	id: string,
-	hasBody: (id: string) => boolean,
-): Array<string> {
-	const bodies = new Set<string>();
-	const visited = new Set([id]);
-	const visit = (importer: string) => {
-		for (const record of program.outlines.get(importer)?.imports ?? []) {
-			if (record.deferred || record.require !== undefined) continue;
-			const target = program.resolve(importer, record.specifier);
-			if (target === undefined || visited.has(target)) continue;
-			if (hasBody(target)) bodies.add(bodySymbol(program, target));
-			else {
-				visited.add(target);
-				visit(target);
-			}
-		}
-	};
-	visit(id);
-	return [...bodies];
-}
-
-/** Every module body of a program with top-level await, the entry's first, with the bodies each waits for. */
 export function moduleGraph(
 	program: ProgramFacts,
 	hasBody: (id: string) => boolean,
 ): Array<ModuleGraphEntry> {
-	const others = [...program.evaluation.keys()].filter((id) => id !== program.entry);
-	return [program.entry, ...others].filter(hasBody).map((id) => ({
-		symbol: bodySymbol(program, id),
-		dependencies: awaitedBodies(program, id, hasBody),
+	const imports = new Map<string, Array<string>>();
+	const importers = new Map<string, Array<string>>();
+	const loaded = new Set<string>();
+	for (const id of program.evaluation.keys()) {
+		const targets: Array<string> = [];
+		for (const record of program.outlines.get(id)?.imports ?? []) {
+			const target = program.resolve(id, record.specifier);
+			if (target === undefined || !program.evaluation.has(target)) continue;
+			if (record.dynamic) loaded.add(target);
+			if (record.deferred || record.require !== undefined || targets.includes(target))
+				continue;
+			targets.push(target);
+			let sources = importers.get(target);
+			if (sources === undefined) importers.set(target, (sources = []));
+			sources.push(id);
+		}
+		imports.set(id, targets);
+	}
+	const reaching = new Set([...imports.keys()].filter(hasBody));
+	for (const id of reaching)
+		for (const importer of importers.get(id) ?? []) reaching.add(importer);
+	const modules = [
+		program.entry,
+		...[...imports.keys()].filter(
+			(id) => id !== program.entry && (reaching.has(id) || loaded.has(id)),
+		),
+	];
+	const index = new Map(modules.map((id, at) => [id, at]));
+	return modules.map((id) => ({
+		...(hasBody(id)
+			? {
+					symbol: familySymbol(
+						id,
+						id === program.entry ? "entry" : "dependency",
+						MODULE_BODY,
+					),
+				}
+			: {}),
+		dependencies: imports.get(id)!.flatMap((target) => index.get(target) ?? []),
+		...(loaded.has(id) ? { namespace: id } : {}),
 	}));
 }
 
@@ -1201,18 +1216,9 @@ export function dynamicImportInputs(
 		if (!dynamic || specifier === null) return [];
 		const id = program.resolve(node.id, specifier);
 		if (id === undefined) return [{ specifier, initializers: [] }];
-		// With top-level await, the import waits for these bodies' evaluation instead
-		// of running them in order.
-		if (usesTopLevelAwait(program))
-			return [
-				{
-					specifier,
-					module: id,
-					initializers: hasBody(id)
-						? [bodySymbol(program, id)]
-						: awaitedBodies(program, id, hasBody),
-				},
-			];
+		// With top-level await, the import evaluates the record that its module's
+		// namespace finds in the launcher's module graph, instead of running bodies.
+		if (usesTopLevelAwait(program)) return [{ specifier, module: id, initializers: [] }];
 		const initializers = [
 			...evaluationOrder(id, program.outlines, program.resolve, true).keys(),
 		]

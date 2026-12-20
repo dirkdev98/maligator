@@ -807,6 +807,7 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
                 const Text *symbol = &callees[index][family->a[op]];
                 const Family *module = find_family(image, symbol->bytes, symbol->length);
                 if (module == nullptr || module->kind != FAMILY_MODULE ||
+                    (module->definition->row.flags & MAL_POC_DEFINITION_MODULE_GRAPH) ||
                     (module->definition->row.flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) == 0)
                     return "a module binding names no state in the image";
                 family->data[op].definition = &module->definition->row;

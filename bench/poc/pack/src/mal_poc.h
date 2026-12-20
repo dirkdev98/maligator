@@ -262,10 +262,14 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_GENERATOR = 64,
     /*
      * The entry launcher of a program that evaluates its modules through module
-     * records, which take one global slot per definition.
+     * records, which take one global slot per module of its graph.
      */
     MAL_POC_DEFINITION_MODULE_GRAPH = 128,
     MAL_POC_DEFINITION_PRECISE_ROOTS = 256,
+    /*
+     * Higher bits carry the number of binding cells owned by a module body, or the
+     * number of module records of a MODULE_GRAPH launcher, which owns no cells.
+     */
     MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 9,
 } MalPocDefinitionFlag;
 
@@ -502,8 +506,11 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_MISSING_ITERATOR_THROW,
     MAL_POC_RUNTIME_SET_MAIN_MODULE,
     /*
-     * Evaluates the program's modules through module records: an array of module
-     * bodies, the entry's first, each followed by an array of the bodies it waits for.
+     * Evaluates the program's modules through module records, one per module. The
+     * first operand holds each module's body, or undefined for a module without one,
+     * followed by an array of the indices of the modules it imports; the entry comes
+     * first. The second holds the namespace of each module a dynamic import loads,
+     * followed by that module's index.
      */
     MAL_POC_RUNTIME_EVALUATE_MODULE_GRAPH,
     MAL_POC_RUNTIME_ATTACH_CREATED_REQUIRE,

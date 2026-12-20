@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 46;
+export const PACK_ABI_VERSION = 47;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -329,11 +329,14 @@ export const DefinitionFlag = {
 	generator: 64,
 	/**
 	 * The entry launcher of a program that evaluates its modules through module
-	 * records, which take one global slot per definition.
+	 * records, which take one global slot per module of its graph.
 	 */
 	moduleGraph: 128,
-	/** Higher bits carry the number of binding cells owned by a module body. */
 	preciseRoots: 256,
+	/**
+	 * Higher bits carry the number of binding cells owned by a module body, or the
+	 * number of module records of a `moduleGraph` launcher, which owns no cells.
+	 */
 	moduleCellShift: 9,
 } as const;
 

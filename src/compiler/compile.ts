@@ -427,37 +427,56 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 			} else if (inputs.moduleGraph !== undefined && graph.op[index] === Op.Call) {
 				const callee = graph.callees[graph.a[index]!]!;
 				if (callee.kind === "local" && callee.family === MODULE_BODY) {
-					const functionValues = new Map<string, number>();
-					const fn = (symbol: string) => {
-						let value = functionValues.get(symbol);
-						if (value === undefined) {
-							value = operation(
-								Op.FunctionValue,
-								position,
-								graph.callees.push({ kind: "symbol", symbol }) - 1,
-							);
-							functionValues.set(symbol, value);
-							body.push(value);
-						}
-						return value;
+					const value = (op: number, a = 0, b = 0, c = 0) => {
+						const item = operation(op, position, a, b, c);
+						body.push(item);
+						return item;
 					};
 					const array = (values: ReadonlyArray<number>) => {
 						const start = graph.operands.length;
-						for (const value of values) graph.operands.push(value);
-						const value = operation(Op.Array, position, 0, start, values.length);
-						body.push(value);
-						return value;
+						for (const item of values) graph.operands.push(item);
+						return value(Op.Array, 0, start, values.length);
 					};
-					const table = array(
-						inputs.moduleGraph.flatMap(({ symbol, dependencies }) => {
-							const module = fn(symbol);
-							return [module, array(dependencies.map(fn))];
+					const numbers = new Map<number, number>();
+					const number = (constant: number) => {
+						let item = numbers.get(constant);
+						if (item === undefined)
+							numbers.set(
+								constant,
+								(item = value(Op.Number, graph.constants.push(constant) - 1)),
+							);
+						return item;
+					};
+					const modules = array(
+						inputs.moduleGraph.flatMap(({ symbol, dependencies }) => [
+							symbol === undefined
+								? value(Op.Undefined)
+								: value(
+										Op.FunctionValue,
+										graph.callees.push({ kind: "symbol", symbol }) - 1,
+									),
+							array(dependencies.map(number)),
+						]),
+					);
+					const loaded = array(
+						inputs.moduleGraph.flatMap(({ namespace }, module) => {
+							if (namespace === undefined) return [];
+							const key = value(Op.String, graph.names.push(namespace) - 1);
+							return [
+								value(
+									Op.Runtime,
+									runtime("moduleNamespace"),
+									graph.operands.push(key) - 1,
+									1,
+								),
+								number(module),
+							];
 						}),
 					);
 					graph.op[index] = Op.Runtime;
 					graph.a[index] = runtime("evaluateModuleGraph");
-					graph.b[index] = graph.operands.push(table) - 1;
-					graph.c[index] = 1;
+					graph.b[index] = graph.operands.push(modules, loaded) - 2;
+					graph.c[index] = 2;
 				}
 			}
 			body.push(index);
@@ -621,7 +640,7 @@ export function emitFamily(
 		positionCount: machine.positionCount,
 		positions: machine.codeSize,
 		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
-		moduleGraph: inputs.moduleGraph !== undefined,
+		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
 		...(target.preciseRoots ? { preciseRoots: true } : {}),
 		siteCount: machine.siteCount,
 		keyCount: machine.keyCount,
@@ -705,13 +724,13 @@ export interface RowSource {
 	readonly positionCount: number;
 	/** Where the position table starts, in bytes from the entry or, at launch, the row. */
 	readonly positions: number;
-	/**
-	 * The family's state block in each isolate, as its code addresses it; zero for a
-	 * portable record, whose runner lays out its own.
-	 */
+	/** The binding cells a module body owns. */
 	readonly moduleCells?: number;
-	/** The family is a launcher that evaluates the program through its module graph. */
-	readonly moduleGraph?: boolean;
+	/**
+	 * In a launcher that evaluates the program through module records: how many, one
+	 * per module of its graph.
+	 */
+	readonly moduleRecords?: number;
 	readonly preciseRoots?: true;
 	readonly siteCount: number;
 	readonly keyCount: number;
@@ -745,9 +764,10 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.name === COMMONJS_WRAPPER ? DefinitionFlag.commonJS : 0) |
 			(ir.async ? DefinitionFlag.async : 0) |
 			(ir.generator ? DefinitionFlag.generator : 0) |
-			(source.moduleGraph ? DefinitionFlag.moduleGraph : 0) |
+			(source.moduleRecords !== undefined ? DefinitionFlag.moduleGraph : 0) |
 			(source.preciseRoots ? DefinitionFlag.preciseRoots : 0) |
-			((source.moduleCells ?? 0) << DefinitionFlag.moduleCellShift),
+			((source.moduleRecords ?? source.moduleCells ?? 0) <<
+				DefinitionFlag.moduleCellShift),
 		true,
 	);
 	view.setInt32(DefinitionField.positionCount, source.positionCount, true);

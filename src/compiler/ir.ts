@@ -370,11 +370,13 @@ export const RUNTIME = [
 	 */
 	{ name: "setMainModule", operands: 1 },
 	/**
-	 * Evaluates the program's modules in the evaluation order of top-level await: an
-	 * array of module bodies, the entry's first, each followed by an array of the
-	 * bodies it waits for.
+	 * Evaluates the program's modules in the evaluation order of top-level await,
+	 * one module record each. The first operand holds each module's body, or
+	 * undefined for a module without one, followed by an array of the indices of
+	 * the modules it imports; the entry comes first. The second holds the namespace
+	 * of each module a dynamic import loads, followed by that module's index.
 	 */
-	{ name: "evaluateModuleGraph", operands: 1 },
+	{ name: "evaluateModuleGraph", operands: 2 },
 	{ name: "attachCreatedRequire", operands: 2 },
 ] as const;
 

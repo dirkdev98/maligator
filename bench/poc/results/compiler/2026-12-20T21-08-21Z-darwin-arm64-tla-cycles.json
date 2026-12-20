@@ -1,0 +1,1211 @@
+{
+ "base": "4dfe04586002afdfa2a23710dd2a0f90b832b54f",
+ "candidate": "base + changes.patch",
+ "machine": "arm64 macOS, AC power, shared with other sessions (load 4-10); /usr/bin/time -l, real has 10 ms resolution",
+ "status": "indicative",
+ "rounds": 16,
+ "power": "Now drawing from 'AC Power'",
+ "node": "v26.13.0",
+ "bun": "1.5.0",
+ "programs": {
+  "empty": "empty ES module",
+  "hello": "console.log(\"hello\")",
+  "graph50": "entry + 5 import-only barrels + 44 leaves; every fifth leaf awaits Promise.resolve(); every third leaf imports its predecessor; output compared with Node each run"
+ },
+ "textSectionBytes": {
+  "empty": {
+   "base": 1178760,
+   "candidate": 1178888
+  },
+  "hello": {
+   "base": 1278408,
+   "candidate": 1278536
+  },
+  "graph50": {
+   "base": 6883968,
+   "candidate": 6884544
+  }
+ },
+ "summary": {
+  "empty": {
+   "fileBytes": {
+    "base": 1631888,
+    "candidate": 1631888
+   },
+   "medians": {
+    "base": {
+     "instructions": 19752410.5,
+     "maxRss": 3211264,
+     "peakFootprint": 1851776,
+     "real": 0
+    },
+    "candidate": {
+     "instructions": 19866579.5,
+     "maxRss": 3178496,
+     "peakFootprint": 1851776,
+     "real": 0
+    }
+   },
+   "pairedInstructionDelta": {
+    "median": 10023.5,
+    "min": -856693,
+    "max": 1557234
+   }
+  },
+  "hello": {
+   "fileBytes": {
+    "base": 1739344,
+    "candidate": 1739344
+   },
+   "medians": {
+    "base": {
+     "instructions": 20194912,
+     "maxRss": 3244032,
+     "peakFootprint": 1868160,
+     "real": 0.01
+    },
+    "candidate": {
+     "instructions": 19897230,
+     "maxRss": 3244032,
+     "peakFootprint": 1868160,
+     "real": 0.01
+    }
+   },
+   "pairedInstructionDelta": {
+    "median": 24998,
+    "min": -1831196,
+    "max": 519644
+   }
+  },
+  "graph50": {
+   "fileBytes": {
+    "base": 21175248,
+    "candidate": 21191760
+   },
+   "medians": {
+    "base": {
+     "instructions": 32945607.5,
+     "maxRss": 5652480,
+     "peakFootprint": 2867608,
+     "real": 0.01
+    },
+    "candidate": {
+     "instructions": 32921812,
+     "maxRss": 5603328,
+     "peakFootprint": 2875800,
+     "real": 0.01
+    },
+    "node": {
+     "instructions": 384625573,
+     "maxRss": 57491456,
+     "peakFootprint": 16279820,
+     "real": 0.05
+    },
+    "bun": {
+     "instructions": 132715746.5,
+     "maxRss": 16695296,
+     "peakFootprint": 9667016,
+     "real": 0.04
+    }
+   },
+   "pairedInstructionDelta": {
+    "median": -81264,
+    "min": -2716204,
+    "max": 1628021
+   }
+  }
+ },
+ "samples": {
+  "empty": [
+   {
+    "round": 0,
+    "variant": "base",
+    "real": 0,
+    "instructions": 23874531,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 0,
+    "variant": "candidate",
+    "real": 0.02,
+    "instructions": 23118100,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 1,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 20180925,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 1,
+    "variant": "base",
+    "real": 0,
+    "instructions": 19658556,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 2,
+    "variant": "base",
+    "real": 0,
+    "instructions": 19623042,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 2,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19694549,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 3,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19633628,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 3,
+    "variant": "base",
+    "real": 0,
+    "instructions": 19750466,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 4,
+    "variant": "base",
+    "real": 0,
+    "instructions": 19643744,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 4,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19752487,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 5,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19807142,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 5,
+    "variant": "base",
+    "real": 0,
+    "instructions": 19651698,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 6,
+    "variant": "base",
+    "real": 0,
+    "instructions": 20636584,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 6,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 20641509,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 7,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19717354,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 7,
+    "variant": "base",
+    "real": 0,
+    "instructions": 20022764,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 8,
+    "variant": "base",
+    "real": 0,
+    "instructions": 20782710,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 8,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19926017,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 9,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19769794,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 9,
+    "variant": "base",
+    "real": 0,
+    "instructions": 19651689,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 10,
+    "variant": "base",
+    "real": 0,
+    "instructions": 19613918,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 10,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 21171152,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 11,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 21012848,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 11,
+    "variant": "base",
+    "real": 0,
+    "instructions": 19754355,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 12,
+    "variant": "base",
+    "real": 0,
+    "instructions": 20658671,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 12,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 20019925,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 13,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 20128894,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 13,
+    "variant": "base",
+    "real": 0,
+    "instructions": 20416151,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 14,
+    "variant": "base",
+    "real": 0,
+    "instructions": 19755007,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 14,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19669102,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 15,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19722224,
+    "maxRss": 3178496,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 15,
+    "variant": "base",
+    "real": 0,
+    "instructions": 19707102,
+    "maxRss": 3211264,
+    "peakFootprint": 1851776
+   }
+  ],
+  "hello": [
+   {
+    "round": 0,
+    "variant": "base",
+    "real": 0.02,
+    "instructions": 22673245,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 0,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 22696942,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 1,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 21721512,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 1,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 21201868,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 2,
+    "variant": "base",
+    "real": 0.03,
+    "instructions": 19891644,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 2,
+    "variant": "candidate",
+    "real": 0.02,
+    "instructions": 20271489,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 3,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 20509503,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 3,
+    "variant": "base",
+    "real": 0,
+    "instructions": 20641275,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 4,
+    "variant": "base",
+    "real": 0.05,
+    "instructions": 19792776,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 4,
+    "variant": "candidate",
+    "real": 0.02,
+    "instructions": 19819075,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 5,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 19783184,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 5,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 19769311,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 6,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 19755908,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 6,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19975385,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 7,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19778327,
+    "maxRss": 3227648,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 7,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 20122519,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 8,
+    "variant": "base",
+    "real": 0.05,
+    "instructions": 21370786,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 8,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 19806948,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 9,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 19793955,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 9,
+    "variant": "base",
+    "real": 0.02,
+    "instructions": 19745836,
+    "maxRss": 3227648,
+    "peakFootprint": 1851776
+   },
+   {
+    "round": 10,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 19740110,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 10,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19800558,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 11,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 20771017,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 11,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 20267305,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 12,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 20738146,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 12,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 21049192,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 13,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 20512910,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 13,
+    "variant": "base",
+    "real": 0.02,
+    "instructions": 21512081,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 14,
+    "variant": "base",
+    "real": 0.02,
+    "instructions": 19947458,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 14,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 19776916,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 15,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 19756923,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   },
+   {
+    "round": 15,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 21588119,
+    "maxRss": 3244032,
+    "peakFootprint": 1868160
+   }
+  ],
+  "graph50": [
+   {
+    "round": 0,
+    "variant": "base",
+    "real": 0,
+    "instructions": 38858277,
+    "maxRss": 5652480,
+    "peakFootprint": 2867608
+   },
+   {
+    "round": 0,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 38857600,
+    "maxRss": 5586944,
+    "peakFootprint": 2867608
+   },
+   {
+    "round": 0,
+    "variant": "node",
+    "real": 0.05,
+    "instructions": 385232678,
+    "maxRss": 57507840,
+    "peakFootprint": 16288000
+   },
+   {
+    "round": 0,
+    "variant": "bun",
+    "real": 0.08,
+    "instructions": 177955973,
+    "maxRss": 16695296,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 1,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 32793953,
+    "maxRss": 5603328,
+    "peakFootprint": 2883992
+   },
+   {
+    "round": 1,
+    "variant": "base",
+    "real": 0.02,
+    "instructions": 32955804,
+    "maxRss": 5619712,
+    "peakFootprint": 2834840
+   },
+   {
+    "round": 1,
+    "variant": "node",
+    "real": 0.07,
+    "instructions": 379282897,
+    "maxRss": 57393152,
+    "peakFootprint": 16238920
+   },
+   {
+    "round": 1,
+    "variant": "bun",
+    "real": 0.06,
+    "instructions": 128882919,
+    "maxRss": 13926400,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 2,
+    "variant": "base",
+    "real": 0.04,
+    "instructions": 32935411,
+    "maxRss": 5668864,
+    "peakFootprint": 2883992
+   },
+   {
+    "round": 2,
+    "variant": "candidate",
+    "real": 0.09,
+    "instructions": 32536973,
+    "maxRss": 5570560,
+    "peakFootprint": 2851224
+   },
+   {
+    "round": 2,
+    "variant": "node",
+    "real": 0.05,
+    "instructions": 386735825,
+    "maxRss": 57638912,
+    "peakFootprint": 16468296
+   },
+   {
+    "round": 2,
+    "variant": "bun",
+    "real": 0.05,
+    "instructions": 133647592,
+    "maxRss": 16596992,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 3,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 33628294,
+    "maxRss": 5619712,
+    "peakFootprint": 2900376
+   },
+   {
+    "round": 3,
+    "variant": "base",
+    "real": 0,
+    "instructions": 33473648,
+    "maxRss": 5619712,
+    "peakFootprint": 2834840
+   },
+   {
+    "round": 3,
+    "variant": "node",
+    "real": 0.06,
+    "instructions": 375273839,
+    "maxRss": 57311232,
+    "peakFootprint": 16124208
+   },
+   {
+    "round": 3,
+    "variant": "bun",
+    "real": 0.06,
+    "instructions": 131832898,
+    "maxRss": 18808832,
+    "peakFootprint": 11322016
+   },
+   {
+    "round": 4,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 32158572,
+    "maxRss": 5652480,
+    "peakFootprint": 2867608
+   },
+   {
+    "round": 4,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 33224797,
+    "maxRss": 5570560,
+    "peakFootprint": 2851224
+   },
+   {
+    "round": 4,
+    "variant": "node",
+    "real": 0.05,
+    "instructions": 377021768,
+    "maxRss": 57475072,
+    "peakFootprint": 16271640
+   },
+   {
+    "round": 4,
+    "variant": "bun",
+    "real": 0.02,
+    "instructions": 140290230,
+    "maxRss": 16777216,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 5,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 33455771,
+    "maxRss": 5603328,
+    "peakFootprint": 2883992
+   },
+   {
+    "round": 5,
+    "variant": "base",
+    "real": 0,
+    "instructions": 32644515,
+    "maxRss": 5652480,
+    "peakFootprint": 2867608
+   },
+   {
+    "round": 5,
+    "variant": "node",
+    "real": 0.05,
+    "instructions": 379982022,
+    "maxRss": 57425920,
+    "peakFootprint": 16238896
+   },
+   {
+    "round": 5,
+    "variant": "bun",
+    "real": 0.08,
+    "instructions": 132820615,
+    "maxRss": 16695296,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 6,
+    "variant": "base",
+    "real": 0.02,
+    "instructions": 34408022,
+    "maxRss": 5636096,
+    "peakFootprint": 2851224
+   },
+   {
+    "round": 6,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 34022021,
+    "maxRss": 5603328,
+    "peakFootprint": 2867584
+   },
+   {
+    "round": 6,
+    "variant": "node",
+    "real": 0.05,
+    "instructions": 377092240,
+    "maxRss": 57196544,
+    "peakFootprint": 15993112
+   },
+   {
+    "round": 6,
+    "variant": "bun",
+    "real": 0.03,
+    "instructions": 132610878,
+    "maxRss": 17170432,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 7,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 32263771,
+    "maxRss": 5537792,
+    "peakFootprint": 2818456
+   },
+   {
+    "round": 7,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 34979975,
+    "maxRss": 5685248,
+    "peakFootprint": 2900376
+   },
+   {
+    "round": 7,
+    "variant": "node",
+    "real": 0.04,
+    "instructions": 388356800,
+    "maxRss": 57540608,
+    "peakFootprint": 16320768
+   },
+   {
+    "round": 7,
+    "variant": "bun",
+    "real": 0.03,
+    "instructions": 131668224,
+    "maxRss": 14024704,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 8,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 32618348,
+    "maxRss": 5636096,
+    "peakFootprint": 2851224
+   },
+   {
+    "round": 8,
+    "variant": "candidate",
+    "real": 0.03,
+    "instructions": 34246369,
+    "maxRss": 5619712,
+    "peakFootprint": 2900376
+   },
+   {
+    "round": 8,
+    "variant": "node",
+    "real": 0.05,
+    "instructions": 384680691,
+    "maxRss": 57917440,
+    "peakFootprint": 16681192
+   },
+   {
+    "round": 8,
+    "variant": "bun",
+    "real": 0.04,
+    "instructions": 129867389,
+    "maxRss": 14876672,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 9,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 32418633,
+    "maxRss": 5586944,
+    "peakFootprint": 2867608
+   },
+   {
+    "round": 9,
+    "variant": "base",
+    "real": 0,
+    "instructions": 33831291,
+    "maxRss": 5685248,
+    "peakFootprint": 2900376
+   },
+   {
+    "round": 9,
+    "variant": "node",
+    "real": 0.05,
+    "instructions": 393941795,
+    "maxRss": 57376768,
+    "peakFootprint": 16156928
+   },
+   {
+    "round": 9,
+    "variant": "bun",
+    "real": 0.03,
+    "instructions": 135445017,
+    "maxRss": 18677760,
+    "peakFootprint": 11223736
+   },
+   {
+    "round": 10,
+    "variant": "base",
+    "real": 0.03,
+    "instructions": 34238107,
+    "maxRss": 5636096,
+    "peakFootprint": 2851224
+   },
+   {
+    "round": 10,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 32583013,
+    "maxRss": 5619712,
+    "peakFootprint": 2900376
+   },
+   {
+    "round": 10,
+    "variant": "node",
+    "real": 0.08,
+    "instructions": 391096888,
+    "maxRss": 57851904,
+    "peakFootprint": 16681264
+   },
+   {
+    "round": 10,
+    "variant": "bun",
+    "real": 0.02,
+    "instructions": 131616823,
+    "maxRss": 14041088,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 11,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 32688061,
+    "maxRss": 5603328,
+    "peakFootprint": 2883992
+   },
+   {
+    "round": 11,
+    "variant": "base",
+    "real": 0.03,
+    "instructions": 33508144,
+    "maxRss": 5652480,
+    "peakFootprint": 2867608
+   },
+   {
+    "round": 11,
+    "variant": "node",
+    "real": 0.05,
+    "instructions": 380287211,
+    "maxRss": 57393152,
+    "peakFootprint": 16238920
+   },
+   {
+    "round": 11,
+    "variant": "bun",
+    "real": 0.05,
+    "instructions": 131004668,
+    "maxRss": 16596992,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 12,
+    "variant": "base",
+    "real": 0.02,
+    "instructions": 32310936,
+    "maxRss": 5652480,
+    "peakFootprint": 2867608
+   },
+   {
+    "round": 12,
+    "variant": "candidate",
+    "real": 0.02,
+    "instructions": 32344945,
+    "maxRss": 5586944,
+    "peakFootprint": 2867608
+   },
+   {
+    "round": 12,
+    "variant": "node",
+    "real": 0.05,
+    "instructions": 387468020,
+    "maxRss": 57606144,
+    "peakFootprint": 16451936
+   },
+   {
+    "round": 12,
+    "variant": "bun",
+    "real": 0.02,
+    "instructions": 130292094,
+    "maxRss": 16072704,
+    "peakFootprint": 9667016
+   },
+   {
+    "round": 13,
+    "variant": "candidate",
+    "real": 0.01,
+    "instructions": 33049671,
+    "maxRss": 5586944,
+    "peakFootprint": 2867608
+   },
+   {
+    "round": 13,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 32774027,
+    "maxRss": 5636096,
+    "peakFootprint": 2851224
+   },
+   {
+    "round": 13,
+    "variant": "node",
+    "real": 0.07,
+    "instructions": 385836933,
+    "maxRss": 57769984,
+    "peakFootprint": 16582960
+   },
+   {
+    "round": 13,
+    "variant": "bun",
+    "real": 0.05,
+    "instructions": 134562992,
+    "maxRss": 17661952,
+    "peakFootprint": 10175136
+   },
+   {
+    "round": 14,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 32870120,
+    "maxRss": 5636096,
+    "peakFootprint": 2851224
+   },
+   {
+    "round": 14,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 32571730,
+    "maxRss": 5603328,
+    "peakFootprint": 2883992
+   },
+   {
+    "round": 14,
+    "variant": "node",
+    "real": 0.05,
+    "instructions": 378493440,
+    "maxRss": 57606144,
+    "peakFootprint": 16435504
+   },
+   {
+    "round": 14,
+    "variant": "bun",
+    "real": 0.03,
+    "instructions": 133089299,
+    "maxRss": 17842176,
+    "peakFootprint": 10371768
+   },
+   {
+    "round": 15,
+    "variant": "candidate",
+    "real": 0,
+    "instructions": 33151452,
+    "maxRss": 5603328,
+    "peakFootprint": 2883992
+   },
+   {
+    "round": 15,
+    "variant": "base",
+    "real": 0.01,
+    "instructions": 32382525,
+    "maxRss": 5652480,
+    "peakFootprint": 2867608
+   },
+   {
+    "round": 15,
+    "variant": "node",
+    "real": 0.06,
+    "instructions": 384570455,
+    "maxRss": 57212928,
+    "peakFootprint": 16025880
+   },
+   {
+    "round": 15,
+    "variant": "bun",
+    "real": 0.04,
+    "instructions": 136035672,
+    "maxRss": 17301504,
+    "peakFootprint": 9863816
+   }
+  ]
+ },
+ "locality": {
+  "before": {
+   "app": "6\nlazy\n",
+   "status": 0,
+   "node": "6\nlazy\n"
+  },
+  "after": {
+   "app": "14\nlazy\n",
+   "status": 0,
+   "node": "14\nlazy\n"
+  },
+  "changed": [
+   "worker.js#helper"
+  ],
+  "emissions": 1,
+  "objectsChanged": 1,
+  "rediscoverBecause": "module namespace inputs changed"
+ },
+ "checks": [
+  {
+   "command": "npm run test:unit:full-only -- tests/compiler/allocation-differential.test.ts -t \"without a body|reexport-only module\" (base sources, new tests only)",
+   "exit": 1,
+   "result": "3 failed: compiled products exit 13 with no output"
+  },
+  {
+   "command": "npm run test:unit:full-only -- tests/compiler/allocation-differential.test.ts -t \"top-level await\"",
+   "exit": 0,
+   "result": "15 passed"
+  },
+  {
+   "command": "npx tsc -p . --noEmit",
+   "exit": 0
+  },
+  {
+   "command": "npx oxlint <changed .ts files>",
+   "exit": 0
+  },
+  {
+   "command": "npx oxfmt --check <changed files>",
+   "exit": 0
+  },
+  {
+   "command": "npm run test:unit -- tests/compiler",
+   "exit": 0,
+   "result": "6 files, 30 tests passed"
+  },
+  {
+   "command": "npm run test:unit:full-only -- tests/compiler/allocation-differential.test.ts tests/compiler/cli-language.test.ts tests/poc/portable.test.ts tests/poc/two-function.test.ts",
+   "exit": 0,
+   "result": "4 files, 340 tests passed"
+  },
+  {
+   "command": "npm run test:native -- tests/native/virtual-state.test.ts tests/native/module-evaluator-cells.test.ts tests/native/development-runner.test.ts",
+   "exit": 0,
+   "result": "3 files, 5 tests passed"
+  },
+  {
+   "command": "git apply --check changes.patch (fresh git archive of base)",
+   "exit": 0
+  }
+ ]
+}

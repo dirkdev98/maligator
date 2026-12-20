@@ -250,6 +250,14 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
         row->column >= 0 && row->site_count >= 0 && row->key_count >= 0;
 }
 
+/*
+ * The binding cells a row owns. A MODULE_GRAPH launcher owns none: its high bits
+ * count the program's module records instead.
+ */
+static i32 mal_poc_module_cells(const MalPocDefinition *row) {
+    return row->flags & MAL_POC_DEFINITION_MODULE_GRAPH ? 0 : row->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT;
+}
+
 static usize mal_poc_name_bytes(const MalPocDefinition *row) {
     return (usize) row->name_length * (row->flags & MAL_POC_DEFINITION_WIDE_NAME ? sizeof(c16) : sizeof(u8));
 }
@@ -314,17 +322,17 @@ static void mal_poc_initialize_isolate(MalVm *vm);
 
 /*
  * A program with top-level await evaluates its modules through the runtime's module
- * records, which keep their state in globals after the pack's own: each body's
- * dependencies by function index, the records' shared status, error and context
- * cells, the record of a dynamic import, the entry's evaluation promise, then the
- * record of each module body by function index.
+ * records, which keep their state in globals after the pack's own: the launcher's
+ * module table, the namespaces of the modules dynamic imports load, the records'
+ * shared status, error and context cells, the entry's evaluation promise, then the
+ * record of each module by its index in the table.
  */
 enum {
-    MAL_POC_GRAPH_DEPENDENCIES = MAL_POC_GLOBAL_COUNT,
+    MAL_POC_GRAPH_MODULES = MAL_POC_GLOBAL_COUNT,
+    MAL_POC_GRAPH_LOADED,
     MAL_POC_GRAPH_STATUS,
     MAL_POC_GRAPH_ERROR,
     MAL_POC_GRAPH_CONTEXT,
-    MAL_POC_GRAPH_IMPORT,
     MAL_POC_GRAPH_ENTRY,
     MAL_POC_GRAPH_RECORDS,
 };
@@ -439,9 +447,10 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     i32 named = 0;
     i32 commonjs_count = 0;
     i64 positions = 0;
-    bool module_graph = false;
+    i32 module_records = -1;
     for (i32 index = 1; index <= count; index++) {
-        if (definition_rows[index]->flags & MAL_POC_DEFINITION_MODULE_GRAPH) module_graph = true;
+        if (definition_rows[index]->flags & MAL_POC_DEFINITION_MODULE_GRAPH)
+            module_records = definition_rows[index]->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT;
         if (definition_rows[index]->name_length > 0) named++;
         if (definition_rows[index]->flags & MAL_POC_DEFINITION_COMMONJS) commonjs_count++;
         positions += definition_rows[index]->position_count;
@@ -532,7 +541,8 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
         };
     }
     if (mal_runtime_image.global_count != 0) abort();
-    mal_runtime_image.global_count = module_graph ? MAL_POC_GRAPH_RECORDS + count + 1 : MAL_POC_GLOBAL_COUNT;
+    mal_runtime_image.global_count =
+        module_records >= 0 ? MAL_POC_GRAPH_RECORDS + module_records : MAL_POC_GLOBAL_COUNT;
     mal_runtime_image.entry_path = entry_path;
     mal_runtime_image.cjs_module_count = commonjs_count;
     mal_runtime_image.cjs_module_function_indices = commonjs_functions;
@@ -834,7 +844,7 @@ static void mal_poc_initialize_isolate(MalVm *vm) {
     if (state->function_values == nullptr) abort();
     usize cell_count = 0;
     for (i32 function = 1; function <= definition_row_count; function++)
-        cell_count += (usize) (definition_rows[function]->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT);
+        cell_count += (usize) mal_poc_module_cells(definition_rows[function]);
     if (cell_count > INT32_MAX) abort();
     if (cell_count > 0) {
         state->module_cells = calloc(functions, sizeof *state->module_cells);
@@ -842,7 +852,7 @@ static void mal_poc_initialize_isolate(MalVm *vm) {
         if (state->module_cells == nullptr || state->cells == nullptr) abort();
         MalValue *cell = state->cells;
         for (i32 function = 1; function <= definition_row_count; function++) {
-            i32 count = definition_rows[function]->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT;
+            i32 count = mal_poc_module_cells(definition_rows[function]);
             if (count > 0) state->module_cells[function] = cell;
             for (i32 slot = 0; slot < count; slot++) *cell++ = MAL_VALUE_EMPTY;
         }
@@ -1706,7 +1716,7 @@ MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const Ma
     i32 slot = mal_value_to_i32(operands[0]);
     bool var = slot < 0;
     if (var) slot = ~slot;
-    if (slot >= (row->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT)) abort();
+    if (slot >= mal_poc_module_cells(row)) abort();
     MalValue *cell = &mal_poc_state_of(vm)->module_cells[row->function][slot];
     switch (operation) {
     case MAL_POC_MODULE_READ:
@@ -1841,7 +1851,7 @@ static void mal_poc_populate_namespace(MalVm *vm, MalValue object, MalValue desc
         i32 encoded = mal_value_to_i32(fields[2]);
         i32 slot = encoded < 0 ? ~encoded : encoded;
         if (function < 1 || function > definition_row_count ||
-            slot >= (definition_rows[function]->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT)) {
+            slot >= mal_poc_module_cells(definition_rows[function])) {
             free(exports);
             goto invalid;
         }
@@ -2145,7 +2155,7 @@ static void mal_poc_evaluate_module(MalVm *vm, MalValue body) {
 
 static bool mal_poc_module_graph(MalVm *vm) {
     return vm->runtime_image->global_count > MAL_POC_GRAPH_RECORDS &&
-        mal_value_is_array_object(vm->globals[MAL_POC_GRAPH_DEPENDENCIES]);
+        mal_value_is_array_object(vm->globals[MAL_POC_GRAPH_MODULES]);
 }
 
 static i32 mal_poc_module_function(MalValue body) {
@@ -2154,12 +2164,12 @@ static i32 mal_poc_module_function(MalValue body) {
     return function >= 1 && function <= definition_row_count ? function : -1;
 }
 
-static MalValue mal_poc_module_evaluate(MalVm *vm, MalValue body, i32 parent);
+static MalValue mal_poc_module_evaluate(MalVm *vm, i32 module, i32 parent);
 
 /*
- * A module record's initializer: it evaluates the bodies the module waits for, with
- * the record as their parent, and returns the module's body. Slot 0 holds the body,
- * or, for a dynamic import, the bodies the import waits for.
+ * A module record's initializer: it evaluates the modules the module imports, with
+ * the record as their parent, and returns the module's body, undefined for a module
+ * without one. Slot 0 holds the module's index in the table.
  */
 static MalValue mal_poc_module_initialize(MalVm *vm, MalValue receiver, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
@@ -2167,27 +2177,12 @@ static MalValue mal_poc_module_initialize(MalVm *vm, MalValue receiver, const Ma
     (void) args;
     (void) argc;
     (void) nt;
-    MalValue roots[2] = {
-        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0),
-        MAL_VALUE_UNDEFINED,
-    };
-    i32 record = MAL_POC_GRAPH_IMPORT;
-    if (mal_value_is_array_object(roots[0])) {
-        roots[1] = roots[0];
-        roots[0] = MAL_VALUE_UNDEFINED;
-    } else {
-        i32 function = mal_poc_module_function(roots[0]);
-        if (function < 0 || !mal_array_object_dense_get(
-                mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_DEPENDENCIES]), (u32) function, &roots[1])) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module graph");
-            return MAL_VALUE_UNDEFINED;
-        }
-        record = MAL_POC_GRAPH_RECORDS + function;
-    }
-    if (!mal_value_is_array_object(roots[1])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module graph");
-        return MAL_VALUE_UNDEFINED;
-    }
+    i32 module = mal_value_to_i32(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+    MalArrayObject *modules = mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_MODULES]);
+    MalValue roots[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    (void) mal_array_object_dense_get(modules, 2 * (u32) module, &roots[0]);
+    (void) mal_array_object_dense_get(modules, 2 * (u32) module + 1, &roots[1]);
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
     // Dependencies run module bodies, which may collect: everything held here is rooted.
@@ -2195,7 +2190,7 @@ static MalValue mal_poc_module_initialize(MalVm *vm, MalValue receiver, const Ma
     for (u32 index = 0; index < mal_value_to_array_object(roots[1])->length; index++) {
         MalValue dependency = MAL_VALUE_UNDEFINED;
         (void) mal_array_object_dense_get(mal_value_to_array_object(roots[1]), index, &dependency);
-        mal_poc_module_evaluate(vm, dependency, record);
+        mal_poc_module_evaluate(vm, mal_value_to_i32(dependency), MAL_POC_GRAPH_RECORDS + module);
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
     }
     mal_gc_native_rooted_end(vm);
@@ -2203,36 +2198,63 @@ static MalValue mal_poc_module_initialize(MalVm *vm, MalValue receiver, const Ma
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : roots[0];
 }
 
-static MalValue mal_poc_module_initializer(MalVm *vm, MalValue target) {
-    MalRootSpan root;
-    mal_gc_root(&root, &target, 1);
-    MalValue initializer = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, ""), mal_poc_module_initialize, &target, 1));
-    mal_gc_unroot(&root);
-    return initializer;
-}
-
 /*
- * Evaluates the module of `body` as a dependency of the record in global `parent`,
- * or as the root of an evaluation when `parent` is -1, which returns its promise.
+ * Evaluates the module at `module` in the table as a dependency of the record in
+ * global `parent`, or as the root of an evaluation when `parent` is -1, which
+ * returns its promise.
  */
-static MalValue mal_poc_module_evaluate(MalVm *vm, MalValue body, i32 parent) {
-    i32 function = mal_poc_module_function(body);
-    if (function < 0) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module body");
-        return MAL_VALUE_UNDEFINED;
-    }
-    i32 record = MAL_POC_GRAPH_RECORDS + function;
+static MalValue mal_poc_module_evaluate(MalVm *vm, i32 module, i32 parent) {
+    i32 record = MAL_POC_GRAPH_RECORDS + module;
     // Only a new record runs its initializer.
-    MalValue initializer = mal_value_is_array_object(vm->globals[record])
-        ? MAL_VALUE_UNDEFINED : mal_poc_module_initializer(vm, body);
+    MalValue initializer = MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_array_object(vm->globals[record])) {
+        MalValue index = mal_value_from_i32(module);
+        initializer = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, ""), mal_poc_module_initialize, &index, 1));
+    }
     MalRootSpan root;
     mal_gc_root(&root, &initializer, 1);
     MalValue result = mal_module_evaluate(vm, initializer, MAL_POC_GRAPH_STATUS, MAL_POC_GRAPH_ERROR,
         record, MAL_POC_GRAPH_CONTEXT, parent);
     mal_gc_unroot(&root);
     return result;
+}
+
+static bool mal_poc_module_index(MalValue value, i32 count) {
+    return mal_value_is_int32(value) && mal_value_to_i32(value) >= 0 && mal_value_to_i32(value) < count;
+}
+
+/* Whether the launcher's tables describe the `count` modules the image has records for. */
+static bool mal_poc_module_tables_valid(MalValue modules, MalValue loaded, i32 count) {
+    if (count < 1 || !mal_value_is_array_object(modules) || !mal_value_is_array_object(loaded) ||
+        mal_value_to_array_object(modules)->length != 2 * (u32) count ||
+        mal_value_to_array_object(loaded)->length % 2 != 0)
+        return false;
+    MalArrayObject *table = mal_value_to_array_object(modules);
+    for (u32 index = 0; index < table->length; index += 2) {
+        MalValue body, dependencies;
+        if (!mal_array_object_dense_get(table, index, &body) ||
+            !mal_array_object_dense_get(table, index + 1, &dependencies) ||
+            (!mal_value_is_undefined(body) && mal_poc_module_function(body) < 0) ||
+            !mal_value_is_array_object(dependencies))
+            return false;
+        MalArrayObject *imports = mal_value_to_array_object(dependencies);
+        for (u32 at = 0; at < imports->length; at++) {
+            MalValue dependency;
+            if (!mal_array_object_dense_get(imports, at, &dependency) || !mal_poc_module_index(dependency, count))
+                return false;
+        }
+    }
+    MalArrayObject *namespaces = mal_value_to_array_object(loaded);
+    for (u32 index = 0; index < namespaces->length; index += 2) {
+        MalValue namespace, module;
+        if (!mal_array_object_dense_get(namespaces, index, &namespace) ||
+            !mal_array_object_dense_get(namespaces, index + 1, &module) ||
+            !mal_value_is_module_namespace_object(namespace) || !mal_poc_module_index(module, count))
+            return false;
+    }
+    return true;
 }
 
 static void mal_poc_rethrow(MalVm *vm, void *data, MalValue argument, bool rejected) {
@@ -2254,43 +2276,25 @@ static MalValue mal_poc_module_graph_failed(MalVm *vm, MalValue receiver, const 
     return MAL_VALUE_UNDEFINED;
 }
 
-static void mal_poc_evaluate_module_graph(MalVm *vm, MalValue table) {
-    MalArrayObject *entries = mal_value_is_array_object(table) ? mal_value_to_array_object(table) : nullptr;
-    if (vm->runtime_image->global_count <= MAL_POC_GRAPH_RECORDS || entries == nullptr ||
-        entries->length == 0 || entries->length % 2 != 0) {
+static void mal_poc_evaluate_module_graph(MalVm *vm, MalValue modules, MalValue loaded) {
+    if (!mal_poc_module_tables_valid(modules, loaded, vm->runtime_image->global_count - MAL_POC_GRAPH_RECORDS)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module graph");
         return;
     }
-    MalValue roots[3] = {
-        table,
-        mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, (u32) vm->runtime_image->function_count)),
-        MAL_VALUE_UNDEFINED,
-    };
-    MalRootSpan span;
-    mal_gc_root(&span, roots, countof(roots));
-    for (u32 index = 0; index < entries->length; index += 2) {
-        MalValue body, dependencies;
-        if (!mal_array_object_dense_get(entries, index, &body) ||
-            !mal_array_object_dense_get(entries, index + 1, &dependencies) ||
-            mal_poc_module_function(body) < 0 || !mal_value_is_array_object(dependencies)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module graph");
-            goto done;
-        }
-        mal_array_object_store(mal_value_to_array_object(roots[1]),
-            mal_key_index((u32) mal_poc_module_function(body)), dependencies);
-    }
-    vm->globals[MAL_POC_GRAPH_DEPENDENCIES] = roots[1];
-    MalValue entry;
-    (void) mal_array_object_dense_get(entries, 0, &entry);
-    roots[2] = mal_poc_module_evaluate(vm, entry, -1);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-    vm->globals[MAL_POC_GRAPH_ENTRY] = roots[2];
-    roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+    vm->globals[MAL_POC_GRAPH_MODULES] = modules;
+    vm->globals[MAL_POC_GRAPH_LOADED] = loaded;
+    MalValue entry = mal_poc_module_evaluate(vm, 0, -1);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+    // The global roots the promise while the rejection handler allocates.
+    vm->globals[MAL_POC_GRAPH_ENTRY] = entry;
+    MalValue failed = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, ""), mal_poc_module_graph_failed, nullptr, 0));
-    mal_promise_perform_then(vm, roots[2], MAL_VALUE_UNDEFINED, roots[1], MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
-done:
-    mal_gc_unroot(&span);
+    MalRootSpan root;
+    mal_gc_root(&root, &failed, 1);
+    mal_promise_perform_then(vm, vm->globals[MAL_POC_GRAPH_ENTRY], MAL_VALUE_UNDEFINED, failed,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    mal_gc_unroot(&root);
 }
 
 __attribute__((visibility("hidden"))) int mal_poc_module_graph_status(MalVm *vm, int status) {
@@ -2336,19 +2340,25 @@ static MalValue mal_poc_import_evaluated(MalVm *vm, MalValue receiver, const Mal
 
 /*
  * A dynamic import in a program with top-level await settles once its module and
- * what that imports have evaluated, top-level awaits included. The import's own
- * record waits for the bodies the job lists, so it shares their records.
+ * what that imports have evaluated, top-level awaits included. It evaluates the
+ * record of the module whose namespace the job carries as a root, as Evaluate()
+ * does, so an evaluated module settles it with the promise of its cycle's root.
  */
 static void mal_poc_import_through_graph(MalVm *vm, MalValue job) {
     MalValue roots[4] = {job, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
-    roots[1] = mal_poc_module_initializer(vm,
-        mal_value_to_array_object(job)->elements[MAL_POC_IMPORT_INITIALIZERS]);
-    vm->globals[MAL_POC_GRAPH_IMPORT] = MAL_VALUE_UNDEFINED;
-    roots[1] = mal_module_evaluate(vm, roots[1], MAL_POC_GRAPH_STATUS, MAL_POC_GRAPH_ERROR,
-        MAL_POC_GRAPH_IMPORT, MAL_POC_GRAPH_CONTEXT, -1);
-    vm->globals[MAL_POC_GRAPH_IMPORT] = MAL_VALUE_UNDEFINED;
+    MalValue namespace = mal_value_to_array_object(job)->elements[MAL_POC_IMPORT_NAMESPACE];
+    MalArrayObject *loaded = mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_LOADED]);
+    i32 module = -1;
+    for (u32 index = 0; module < 0 && index < loaded->length; index += 2) {
+        MalValue candidate, at;
+        if (mal_array_object_dense_get(loaded, index, &candidate) && candidate == namespace &&
+            mal_array_object_dense_get(loaded, index + 1, &at))
+            module = mal_value_to_i32(at);
+    }
+    if (module < 0) mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module graph");
+    else roots[1] = mal_poc_module_evaluate(vm, module, -1);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         for (i32 failed = 0; failed < 2; failed++) {
             MalValue slots[2] = {roots[0], mal_value_new_boolean(failed != 0)};
@@ -2718,8 +2728,8 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         mal_poc_evaluate_module(vm, operands[0]);
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_EVALUATE_MODULE_GRAPH:
-        if (count != 1) abort();
-        mal_poc_evaluate_module_graph(vm, operands[0]);
+        if (count != 2) abort();
+        mal_poc_evaluate_module_graph(vm, operands[0], operands[1]);
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_ATTACH_CREATED_REQUIRE:
         return mal_poc_attach_created_require(vm, operands[0], operands[1]);
