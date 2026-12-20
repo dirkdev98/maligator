@@ -36,8 +36,8 @@
 #include "vm.h"
 #include "vm_ops.h"
 
-#ifdef MAL_POC_TEST262
 #include "builtin_atomics.h"
+#ifdef MAL_POC_TEST262
 #include "test262_host.h"
 #endif
 
@@ -932,6 +932,9 @@ MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
     MalObject *global = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
     mal_intrinsic_define_method_n(vm, global, "__maligatorTest262Start", 0, mal_poc_test262_start);
     test262_started = false;
+#else
+    // As in Node, the main thread may block in Atomics.wait. Workers set up their own agent.
+    mal_atomics_set_agent(true, nullptr);
 #endif
     // Running function 0 as the image entry gives the application the runtime's own
     // uncaught-exception report, microtask drain and entry completion checks.
