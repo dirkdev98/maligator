@@ -26,6 +26,7 @@ import {
 	OBJECT_SHAPE_OFFSET,
 	OBJECT_STORAGE_MASK,
 	SEMANTIC_EPOCH_INITIAL,
+	NAME_SIZE,
 	SITE_CACHE_OFFSET,
 	SITE_SIZE,
 	UNPOSITIONED_HELPERS,
@@ -34,6 +35,7 @@ import {
 	STATIC_CLASS_HIGH,
 	STRING_CLASS,
 	Value,
+	VM_COMPILED_STATE_OFFSET,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
@@ -222,11 +224,14 @@ export interface MachineFunction {
 	readonly relocations: ReadonlyArray<Relocation>;
 	readonly frameSize: number;
 	/**
-	 * The family's site section, addressed through `SITE_SYMBOL`: property sites and
-	 * object literal rows, all zero until the runtime fills their caches, then the
-	 * names they refer to. Empty when the family accesses no property.
+	 * The family's site section, addressed through `SITE_SYMBOL`: its names and object
+	 * literal rows, which nothing writes at run time. Empty when the family names
+	 * nothing.
 	 */
 	readonly sites: Uint8Array;
+	/** The `MalPocSite` rows and interned-key words of its state block in each isolate. */
+	readonly siteCount: number;
+	readonly keyCount: number;
 }
 
 export class CodegenLimit extends Error {
@@ -776,10 +781,14 @@ function emit(
 		scratch,
 	);
 
+	const sites = layoutSites(ir);
+	const stateful = sites.siteCount + sites.keyCount > 0;
+
 	// Frame, from SP up: outgoing arguments, the saved entry registers, two words a
-	// `MathCall` fallback keeps its receiver and method in, destructuring outputs, the
-	// callee-saved registers, the caller-saved ones a loop poll keeps, one slot per
-	// operation, then the frame record right below the frame pointer.
+	// `MathCall` fallback keeps its receiver and method in, the isolate's state block
+	// of the family when it has one, destructuring outputs, the callee-saved
+	// registers, the caller-saved ones a loop poll keeps, one slot per operation, then
+	// the frame record right below the frame pointer.
 	let outgoing = 0;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
@@ -807,7 +816,8 @@ function emit(
 	const thisSlot = argsSlot + 24;
 	const receiverSlot = argsSlot + 32;
 	const methodSlot = argsSlot + 40;
-	const regionBase = argsSlot + 48;
+	const stateSlot = argsSlot + 48;
+	const regionBase = stateSlot + (stateful ? 8 : 0);
 	const savedGeneral = [VM, ...allocation.savedGeneral];
 	const savedDouble = allocation.savedDouble;
 	// A loop that calls nothing never reaches a function entry, so each loop header
@@ -857,7 +867,6 @@ function emit(
 			);
 	}
 
-	const sites = layoutSites(ir);
 	const asm = new Assembler();
 	const exceptionExit = asm.label();
 	let current = first;
@@ -894,6 +903,12 @@ function emit(
 	/** x<reg> = the address of a row in the site section. */
 	const siteAddress = (reg: Register, offset: number) => {
 		asm.address(reg, SITE_SYMBOL);
+		if (offset >>> 12 > 0) asm.emit(addImmHigh(reg, reg, offset >>> 12));
+		if ((offset & 0xfff) > 0) asm.emit(addImm(reg, reg, offset & 0xfff));
+	};
+	/** x<reg> = the address of a site or key in the running isolate's state block. */
+	const stateAddress = (reg: Register, offset: number) => {
+		load(reg, stateSlot);
 		if (offset >>> 12 > 0) asm.emit(addImmHigh(reg, reg, offset >>> 12));
 		if ((offset & 0xfff) > 0) asm.emit(addImm(reg, reg, offset & 0xfff));
 	};
@@ -1952,16 +1967,19 @@ function emit(
 		resultDouble(index, result);
 		asm.bind(done);
 		const offset = sites.offsets.get(index)!;
+		const state = sites.state.get(index)!;
 		const speculative = current.mathNumbers;
 		later(() => {
 			asm.bind(fallback);
 			storeArguments(start, count);
 			siteAddress(1, offset);
+			stateAddress(2, state);
 			callHelper(HELPERS.global);
 			checkException();
 			store(0, receiverSlot);
 			asm.emit(mov(1, 0));
-			siteAddress(2, offset + SITE_SIZE);
+			siteAddress(2, offset + NAME_SIZE);
+			stateAddress(3, state + SITE_SIZE);
 			callHelper(HELPERS.getNamed);
 			checkException();
 			store(0, methodSlot);
@@ -2430,16 +2448,16 @@ function emit(
 	 */
 	const namedField = (
 		object: Register,
-		siteOffset: number,
+		stateOffset: number,
 		miss: number,
 		store: boolean,
 	) => {
 		requireCell(CELL, object, HeapType.object, miss);
-		// The site section's base reaches every cache field of the early sites directly.
-		let at = siteOffset + SITE_CACHE_OFFSET;
-		if (at + CACHE_MODE_OFFSET <= 0xfff) asm.address(ROW, SITE_SYMBOL);
+		// The state block's base reaches every cache field of the early sites directly.
+		let at = stateOffset + SITE_CACHE_OFFSET;
+		if (at + CACHE_MODE_OFFSET <= 0xfff) load(ROW, stateSlot);
 		else {
-			siteAddress(ROW, at);
+			stateAddress(ROW, at);
 			at = 0;
 		}
 		asm.emit(ldrb(TAG, ROW, at + CACHE_MODE_OFFSET), cmpWImm(TAG, CACHE_MODE_SHAPE));
@@ -2707,17 +2725,25 @@ function emit(
 			}
 			case Op.String: {
 				const offset = sites.offsets.get(index)!;
+				const key = sites.state.get(index)!;
 				const slow = asm.label();
 				const done = asm.label();
 				const to = defGeneral(index);
-				siteAddress(T1, offset);
-				asm.emit(ldr(to, T1, 0), cmpImm(to, 0));
+				if (key <= DIRECT_OFFSET) {
+					load(T1, stateSlot);
+					asm.emit(ldr(to, T1, key));
+				} else {
+					stateAddress(T1, key);
+					asm.emit(ldr(to, T1, 0));
+				}
+				asm.emit(cmpImm(to, 0));
 				branchTo(Cond.EQ, slow);
 				commitGeneral(index, to);
 				asm.bind(done);
 				later(() => {
 					asm.bind(slow);
 					siteAddress(1, offset);
+					stateAddress(2, key);
 					callHelper(HELPERS.string);
 					resultBoxed(index, 0);
 					asm.b(done);
@@ -2798,23 +2824,26 @@ function emit(
 				return;
 			case Op.Global:
 				siteAddress(1, sites.offsets.get(index)!);
+				stateAddress(2, sites.state.get(index)!);
 				callHelper(b === GlobalRead.typeof ? HELPERS.globalTypeof : HELPERS.global);
 				helperResult();
 				return;
 			case Op.SetGlobal: {
-				const value = readBoxed(c, 2);
-				if (value !== 2) asm.emit(mov(2, value));
+				const value = readBoxed(c, 3);
+				if (value !== 3) asm.emit(mov(3, value));
 				siteAddress(1, sites.offsets.get(index)!);
+				stateAddress(2, sites.state.get(index)!);
 				callHelper(HELPERS.setGlobal);
 				checkException();
 				return;
 			}
 			case Op.GetNamed: {
 				const siteOffset = sites.offsets.get(index)!;
+				const stateOffset = sites.state.get(index)!;
 				const object = readBoxed(a, 1);
 				const miss = asm.label();
 				const done = asm.label();
-				namedField(object, siteOffset, miss, false);
+				namedField(object, stateOffset, miss, false);
 				const to = defGeneral(index);
 				asm.emit(ldr(to, CELL, OBJECT_COMPACT_FIELDS_OFFSET));
 				commitGeneral(index, to);
@@ -2823,6 +2852,7 @@ function emit(
 					asm.bind(miss);
 					if (object !== 1) asm.emit(mov(1, object));
 					siteAddress(2, siteOffset);
+					stateAddress(3, stateOffset);
 					callHelper(HELPERS.getNamed);
 					helperResult();
 					asm.b(done);
@@ -2831,11 +2861,12 @@ function emit(
 			}
 			case Op.SetNamed: {
 				const siteOffset = sites.offsets.get(index)!;
+				const stateOffset = sites.state.get(index)!;
 				const object = readBoxed(a, 1);
 				const value = readBoxed(c, 3);
 				const miss = asm.label();
 				const done = asm.label();
-				namedField(object, siteOffset, miss, true);
+				namedField(object, stateOffset, miss, true);
 				asm.emit(ldr(WORD, CELL, OBJECT_COMPACT_FIELDS_OFFSET));
 				loadHeapLow();
 				requireNotHeap(WORD, miss);
@@ -2845,8 +2876,9 @@ function emit(
 				later(() => {
 					asm.bind(miss);
 					if (object !== 1) asm.emit(mov(1, object));
-					if (value !== 3) asm.emit(mov(3, value));
+					asm.emit(mov(4, value));
 					siteAddress(2, siteOffset);
+					stateAddress(3, stateOffset);
 					callHelper(HELPERS.setNamed);
 					checkException();
 					asm.b(done);
@@ -2924,8 +2956,9 @@ function emit(
 			case Op.Object:
 				storeArguments(b, c);
 				siteAddress(1, sites.offsets.get(index)!);
-				asm.emit(movSp(2, SP));
-				asm.movInt32(3, c);
+				stateAddress(2, sites.state.get(index)!);
+				asm.emit(movSp(3, SP));
+				asm.movInt32(4, c);
 				callHelper(HELPERS.object);
 				helperResult();
 				return;
@@ -3018,6 +3051,10 @@ function emit(
 	asm.emit(stp(TAG, FP, FP, FrameRecord.descriptor));
 	asm.address(TAG, inputs.row);
 	asm.emit(ldrW(TAG, TAG, DefinitionField.function));
+	if (stateful) {
+		asm.emit(ldr(T0, 0, VM_COMPILED_STATE_OFFSET), ldrIndexed(T0, T0, TAG));
+		store(T0, stateSlot);
+	}
 	const entryRow = positionRow(inputs.positions, ir.entry) + 1;
 	if (entryRow === 0) asm.emit(stpW(TAG, ZR, FP, FrameRecord.function));
 	else {
@@ -3071,6 +3108,8 @@ function emit(
 		relocations,
 		frameSize,
 		sites: sites.bytes,
+		siteCount: sites.siteCount,
+		keyCount: sites.keyCount,
 	};
 
 	function epilogue(): void {

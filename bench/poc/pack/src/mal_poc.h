@@ -5,7 +5,7 @@
 
 /*
  * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
- * v12: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
+ * v13: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
  * variadic, since Darwin arm64 passes variadic arguments on the stack where the
  * other targets use registers. MalValue is the runtime's NaN-boxed word
  * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
@@ -23,6 +23,13 @@
  * scans native stacks conservatively, so a live heap value must sit in a
  * callee-saved register or in the caller's own stack frame across every helper
  * call, never only in static or malloc'ed memory.
+ *
+ * An application's static data is immutable once linked and shared by every isolate
+ * of the process: the pack writes only each definition row's function index, once,
+ * before the first isolate starts. Everything that changes at run time, such as
+ * interned names and inline caches, lives in state each isolate owns (see
+ * MAL_POC_VM_COMPILED_STATE_OFFSET), since an isolate's heap values and shapes mean
+ * nothing to another.
  */
 typedef uint64_t MalValue;
 typedef struct MalVm MalVm;
@@ -71,12 +78,22 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET 32
 
 /*
+ * offsetof(MalVm, compiled_state): the isolate's array of definition state blocks,
+ * indexed by the function index the pack wrote into each definition row. A row's
+ * block holds its MalPocDefinition `site_count` sites, then `key_count` key words,
+ * every byte zero when the isolate starts; a row without either has a null block.
+ * The pack fills the array before the isolate runs any code and frees it with the
+ * VM, so a function loads its block from the VM it runs on, once per entry.
+ */
+#define MAL_POC_VM_COMPILED_STATE_OFFSET 80
+
+/*
  * offsetof(MalVm, semantic_epochs.primordial_bindings): a uint64_t that equals
  * MAL_POC_SEMANTIC_EPOCH_INITIAL while every global primordial binding such as
  * `Math` and every builtin it protects, such as `Math.sqrt`, is the realm's own.
  * It never returns to that value once broken.
  */
-#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110600
+#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110608
 #define MAL_POC_SEMANTIC_EPOCH_INITIAL 1
 
 /*
@@ -104,7 +121,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * The runtime's inline cache inside a MalPocSite: a row in MAL_POC_CACHE_MODE_SHAPE
  * holds a receiver shape and the field index of the property's own data slot.
  */
-#define MAL_POC_SITE_CACHE_OFFSET 16
+#define MAL_POC_SITE_CACHE_OFFSET 8
 #define MAL_POC_CACHE_SHAPE_OFFSET 0
 #define MAL_POC_CACHE_SLOT_OFFSET 56
 #define MAL_POC_CACHE_MODE_OFFSET 67
@@ -159,6 +176,14 @@ typedef struct MalPocDefinition {
      */
     int32_t line;
     int32_t column;
+    /*
+     * The function's state block in each isolate (see
+     * MAL_POC_VM_COMPILED_STATE_OFFSET): `site_count` MalPocSite rows, then
+     * `key_count` words, each the interned string of one name the function uses,
+     * zero before the isolate first interns it.
+     */
+    int32_t site_count;
+    int32_t key_count;
 } MalPocDefinition;
 
 /*
@@ -209,24 +234,23 @@ typedef struct MalPocFrame {
 } MalPocFrame;
 
 /*
- * A name the application refers to. `key` holds the interned string once the pack
- * first uses the name and is zero before; the name's UTF-8 bytes sit `offset` bytes
- * from the row, in the same section, so a row needs no relocation. An interned name
- * is a permanent root of the VM, so the row may keep it in static memory.
+ * A name the application refers to: `length` UTF-8 bytes `offset` bytes from the
+ * row, in the same section, so a row needs no relocation. Rows and bytes are
+ * immutable; what an isolate interns from a name lives in that isolate's state.
  */
 typedef struct MalPocName {
-    MalValue key;
     int32_t offset;
     int32_t length;
 } MalPocName;
 
 /*
- * One named property access or global read, with the runtime's inline cache for
- * it. Rows are zero-initialized writable data in the application's object, shared
- * by every VM of the process; the pack runs exactly one.
+ * One named property access or global read in one isolate: the name's interned
+ * string, zero until the isolate first uses the name, and the runtime's inline cache
+ * for the access. The string is an atom and the cached shapes are immortal, both for
+ * the life of the isolate's VM, so a site needs no root.
  */
 typedef struct MalPocSite {
-    MalPocName name;
+    MalValue key;
     uint64_t cache[9];
 } MalPocSite;
 
@@ -245,7 +269,10 @@ typedef struct MalPocLiteralEntry {
     int32_t reserved;
 } MalPocLiteralEntry;
 
-/* The definitions of one object literal, applied in order, one per value. */
+/*
+ * The definitions of one object literal, applied in order, one per value. The
+ * interned names of its entries live in the isolate's key words, one per entry.
+ */
 typedef struct MalPocLiteral {
     int32_t count;
     int32_t reserved;
@@ -363,6 +390,45 @@ extern const char mal_poc_source_root[];
  */
 void mal_poc_launch(MalPocLaunch *launch);
 
+/*
+ * One isolate of the program: a VM with its own state of every definition, its own
+ * function objects and its own module bindings, which only the thread that started
+ * it may use. The pack's `main` runs one. An application that defines `main` itself,
+ * which replaces the pack's, may run several, each on a thread of its own that it
+ * brackets as runtime/src/isolate.h describes. Isolates share the image and nothing
+ * mutable.
+ */
+typedef struct MalPocIsolate MalPocIsolate;
+
+/*
+ * Builds the image every isolate of the process runs from `launch`: the linked
+ * definition rows, then the launch's, numbered from 1. Call it once, before the
+ * first isolate starts; the pack's `main` calls it after `mal_poc_launch`.
+ */
+void mal_poc_prepare(const MalPocLaunch *launch);
+
+/*
+ * Starts an isolate on the calling thread with `process.argv` taken from `argc` and
+ * `argv` as MalPocLaunch describes, and runs the link's host installs. Its main
+ * module has not run yet.
+ */
+MalPocIsolate *mal_poc_isolate_new(int argc, char **argv);
+
+MalVm *mal_poc_isolate_vm(MalPocIsolate *isolate);
+
+/*
+ * Runs the program's main module in the isolate, once: the module body, its
+ * microtasks, then the host's turn after it. Returns the exit status the run asks
+ * for, 1 after an uncaught exception, which it reports on stderr.
+ */
+int mal_poc_isolate_run(MalPocIsolate *isolate);
+
+/*
+ * Tears the isolate down on its thread and frees its VM and state. The caller first
+ * releases every root it registered on the thread after the isolate started.
+ */
+void mal_poc_isolate_free(MalPocIsolate *isolate);
+
 /** `process.argv[index]` in Node's layout: index 2 is the first user argument. */
 MalValue mal_poc_process_argv(MalVm *vm, int32_t index);
 /** ToNumber, including ToPrimitive on objects. */
@@ -403,20 +469,24 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count);
  * done afterwards is closed.
  */
 void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t count);
-/** The global variable `site` names; a missing one throws a ReferenceError. */
-MalValue mal_poc_global(MalVm *vm, MalPocSite *site);
-/** The global variable `site` names, or undefined when it is missing, as `typeof` reads it. */
-MalValue mal_poc_global_typeof(MalVm *vm, MalPocSite *site);
+/*
+ * A site argument below is the calling isolate's state of the access whose name is
+ * `name`, never another isolate's.
+ */
+/** The global variable `name`; a missing one throws a ReferenceError. */
+MalValue mal_poc_global(MalVm *vm, const MalPocName *name, MalPocSite *site);
+/** The global variable `name`, or undefined when it is missing, as `typeof` reads it. */
+MalValue mal_poc_global_typeof(MalVm *vm, const MalPocName *name, MalPocSite *site);
 /**
- * Assigns the global variable `site` names in strict code: a ReferenceError when the
+ * Assigns the global variable `name` in strict code: a ReferenceError when the
  * global object lacks it at the store, as V8 checks it, and a TypeError when it is
  * read-only.
  */
-void mal_poc_set_global(MalVm *vm, MalPocSite *site, MalValue value);
-/** `object.name`, the site's name, through the site's inline cache. */
-MalValue mal_poc_get(MalVm *vm, MalValue object, MalPocSite *site);
+void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value);
+/** `object.name`, through the site's inline cache. */
+MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site);
 /** `object.name = value` in strict code, through the site's inline cache. */
-void mal_poc_set(MalVm *vm, MalValue object, MalPocSite *site, MalValue value);
+void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 /** `object[key]`. */
 MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key);
 /** `object[key] = value` in strict code. */
@@ -426,8 +496,12 @@ void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue valu
  * read-modify-write of `object[key]` converts the key once.
  */
 MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key);
-/** A new object with `literal`'s definitions applied in order, entry i to values[i]. */
-MalValue mal_poc_object_new(MalVm *vm, MalPocLiteral *literal, const MalValue *values, int32_t count);
+/**
+ * A new object with `literal`'s definitions applied in order, entry i to values[i],
+ * interning entry i's name into the calling isolate's keys[i] on first use.
+ */
+MalValue mal_poc_object_new(
+    MalVm *vm, const MalPocLiteral *literal, MalValue *keys, const MalValue *values, int32_t count);
 /** `callee(...args)` with `receiver` as `this`. */
 MalValue mal_poc_call_method(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count);
@@ -449,26 +523,28 @@ bool mal_poc_enter(MalVm *vm);
 /** Throws the RangeError of a stack overflow, for a frame that would cross the stack limit. */
 void mal_poc_stack_overflow(MalVm *vm);
 /*
- * The interned string a name row holds, interned and cached in the row on first use.
- * Never throws: interning fails only when memory is exhausted, which aborts.
+ * The interned string of `name`, which the calling isolate caches in `key` once it
+ * interned it. Never throws: interning fails only when memory is exhausted, which
+ * aborts.
  */
-MalValue mal_poc_string(MalVm *vm, MalPocName *name);
+MalValue mal_poc_string(MalVm *vm, const MalPocName *name, MalValue *key);
 /* ToString, as a template literal applies it to a substitution. */
 MalValue mal_poc_to_string(MalVm *vm, MalValue value);
 /* Performs a MalPocRuntimeFunction on `count` operands. */
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 /*
- * The one function object of a declared function, created on first use. Never
- * throws: creating it fails only when memory is exhausted, which aborts.
+ * The calling isolate's one function object of a declared function, created on
+ * first use. Never throws: creating it fails only when memory is exhausted, which
+ * aborts.
  */
 MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition);
 
 /*
- * Terminates the running program, like `worker.terminate()` ends a worker: the next
- * function entry or loop header leaves a throw completion that no catch and no
- * finally block takes, every frame unwinds, and the process exits with `status` and
- * reports nothing. Thread-safe; any thread may call it once the VM runs, and the
- * first request's status wins.
+ * Terminates the program the pack's `main` runs, like `worker.terminate()` ends a
+ * worker: the next function entry or loop header leaves a throw completion that no
+ * catch and no finally block takes, every frame unwinds, and the process exits with
+ * `status` and reports nothing. Thread-safe; any thread may call it once the
+ * isolate runs, and the first request's status wins.
  *
  * When the environment sets MAL_POC_WATCHDOG_MS to a positive count of milliseconds,
  * the pack requests termination with status 1, a terminated worker's exit code,

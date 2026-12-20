@@ -106,8 +106,15 @@ export class ProgramHarness {
 		};
 	}
 
-	/** Compiles and links `files` (module id to source) from `entry`. */
-	build(files: ReadonlyMap<string, string>, entry: string): ProgramBuild {
+	/**
+	 * Compiles and links `files` (module id to source) from `entry`, with `extraObjects`
+	 * linked ahead of the pack, such as a C `main` that replaces the pack's.
+	 */
+	build(
+		files: ReadonlyMap<string, string>,
+		entry: string,
+		extraObjects: ReadonlyArray<string> = [],
+	): ProgramBuild {
 		const modules = analyzeProgram(files, entry);
 		const program = solveProgram(
 			entry,
@@ -144,7 +151,14 @@ export class ProgramHarness {
 		}).stdout.trim();
 		const linked = spawnSync(
 			ld,
-			["-o", executable, ...inputs, ...this.#pack.linkInputs, ...this.#pack.linkArgs],
+			[
+				"-o",
+				executable,
+				...inputs,
+				...extraObjects,
+				...this.#pack.linkInputs,
+				...this.#pack.linkArgs,
+			],
 			{ encoding: "utf8" },
 		);
 		if (linked.status !== 0) throw new Error(`ld failed:\n${linked.stderr}`);

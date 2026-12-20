@@ -78,6 +78,8 @@ export function emitFamilyX64(
 		origin: module.origin(name),
 		positionCount: machine.positionCount,
 		positions: machine.codeSize,
+		siteCount: machine.siteCount,
+		keyCount: machine.keyCount,
 	});
 	const sites = machine.sites.length > 0;
 	const written = writeElfObject({

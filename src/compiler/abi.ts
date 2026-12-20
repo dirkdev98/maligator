@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 12;
+export const PACK_ABI_VERSION = 13;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -125,12 +125,21 @@ export const VM_STACK_LIMIT_OFFSET = 24;
 export const VM_ENTRY_STACK_LIMIT_OFFSET = 32;
 
 /**
+ * `offsetof(MalVm, compiled_state)`: the isolate's array of definition state blocks,
+ * indexed by the function index the pack writes into each definition row. A
+ * family's block holds its `MalPocSite` rows, then its interned-key words, all zero
+ * when the isolate starts. Everything compiled code changes at run time lives
+ * there, so isolates that run one image never see each other's atoms and shapes.
+ */
+export const VM_COMPILED_STATE_OFFSET = 80;
+
+/**
  * `offsetof(MalVm, semantic_epochs.primordial_bindings)`, a u64 that holds
  * `MAL_SEMANTIC_EPOCH_INITIAL` until the first write to a global primordial binding
  * or one of the builtins it protects, and never returns to it. While it does,
  * reading `Math` and its members runs no code and yields the realm's own builtins.
  */
-export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_600;
+export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_608;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
 /**
@@ -151,7 +160,7 @@ export const OBJECT_SHAPE_OFFSET = 8;
 /** A compact object's first field, after the object and its prototype word. */
 export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
 /** The `MalInlineCache` inside a `MalPocSite`, and the fields of a monomorphic row. */
-export const SITE_CACHE_OFFSET = 16;
+export const SITE_CACHE_OFFSET = 8;
 export const CACHE_SHAPE_OFFSET = 0;
 /** A byte: the field index of a monomorphic own-slot row. */
 export const CACHE_SLOT_OFFSET = 56;
@@ -187,7 +196,7 @@ export const ELF_DEFINITION_SECTION = "mal_poc_defs";
  * walks the section and writes each row's function index into it before the VM
  * starts.
  */
-export const DEFINITION_HEADER_SIZE = 48;
+export const DEFINITION_HEADER_SIZE = 56;
 export const DEFINITION_ALIGNMENT = 8;
 export const DefinitionField = {
 	length: 8,
@@ -212,6 +221,10 @@ export const DefinitionField = {
 	 */
 	line: 40,
 	column: 44,
+	/** The `MalPocSite` rows of the family's state block in each isolate. */
+	siteCount: 48,
+	/** The interned-key words that follow them. */
+	keyCount: 52,
 } as const;
 
 /** `MalPocDefinitionFlag`: what a definition row says about its function besides its fields. */
@@ -303,26 +316,29 @@ export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
 export const SOURCE_ROOT_SYMBOL = "_mal_poc_source_root";
 
 /**
- * A family's property sites and object literal rows live in its own writable data
- * section, which code addresses through one local symbol at the section's start.
- * Every object may define the same local name: the linker never resolves it across
- * objects.
+ * A family's names and object literal rows live in its own data section, which code
+ * addresses through one local symbol at the section's start. Every object may define
+ * the same local name: the linker never resolves it across objects. Nothing writes
+ * the section once it is linked; what changes at run time lives in each isolate's
+ * state block (see `VM_COMPILED_STATE_OFFSET`).
  */
 export const SITE_SEGMENT = "__DATA";
 export const SITE_SECTION = "__data";
 export const SITE_SYMBOL = "_mal_poc_sites";
 
-/**
- * `MalPocName`: an interned name's cache word, then the self-relative offset and
- * length of its UTF-8 bytes in the same section.
- */
-export const NAME_SIZE = 16;
-/** `MalPocSite`: a name and the runtime's inline cache for one access site. */
-export const SITE_SIZE = 88;
+/** `MalPocName`: the self-relative offset and length of its UTF-8 bytes in the same section. */
+export const NAME_SIZE = 8;
 /** `MalPocLiteral`'s header: the entry count and padding. */
 export const LITERAL_HEADER_SIZE = 8;
 /** `MalPocLiteralEntry`: a name, then the definition kind and padding. */
-export const LITERAL_ENTRY_SIZE = 24;
+export const LITERAL_ENTRY_SIZE = 16;
+/**
+ * `MalPocSite`, one access site's state in an isolate: the name's interned string,
+ * then the runtime's inline cache.
+ */
+export const SITE_SIZE = 80;
+/** An interned-key word of a state block. */
+export const KEY_SIZE = 8;
 
 /** `MalPocLiteralKind`: how an object literal entry defines its value. */
 export const LiteralKind = {

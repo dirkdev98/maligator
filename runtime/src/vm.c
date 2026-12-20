@@ -588,6 +588,7 @@ static uptr mal_vm_compute_stack_top(void) {
 
 /** Phase 1: establish allocation-safe engine state before adopting a program. */
 static void mal_vm_init_engine_state(MalVm *vm) {
+    vm->compiled_state = nullptr;
     vm->literal_cache_count = 0;
     vm->literal_cache_cursor = 0;
     vm->data_view_accessor_hint = 0;

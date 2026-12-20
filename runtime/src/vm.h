@@ -2164,6 +2164,13 @@ typedef struct MalVm {
     struct MalRootFrame *root_frame_head;
     /** Interpreted-frame entry counter; see MalVmFrame.enter_seq. */
     u64 frame_seq;
+    /**
+     * The isolate's state of code an embedder compiled ahead of time, such as its
+     * property caches, which the embedder that initialized the VM owns and frees.
+     * The runtime never reads it. Generated code finds its state through the VM on
+     * every function entry, so the word stays within a load's immediate offset.
+     */
+    void *compiled_state;
 
 #if !MAL_REALMS
     /**

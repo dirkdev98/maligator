@@ -215,6 +215,8 @@ const objects = families.map((ir) => {
 				origin: { line: 1, column: 0 },
 				positionCount: 0,
 				positions: machine.codeSize,
+				siteCount: machine.siteCount,
+				keyCount: machine.keyCount,
 			}),
 			relocations: [{ offset: 0, symbol, kind: "pointer64" }],
 		},

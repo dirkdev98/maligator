@@ -10,6 +10,7 @@ import {
 	HELPERS,
 	INT32_CLASS,
 	int32Of,
+	NAME_SIZE,
 	SEMANTIC_EPOCH_INITIAL,
 	SITE_SIZE,
 	SITE_SYMBOL,
@@ -18,6 +19,7 @@ import {
 	UnaryCode,
 	UNPOSITIONED_HELPERS,
 	Value,
+	VM_COMPILED_STATE_OFFSET,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
@@ -111,6 +113,9 @@ export interface X64Function {
 	readonly savedRbx: number;
 	/** The family's site section, in the layout `layoutSites` describes. */
 	readonly sites: Uint8Array;
+	/** The `MalPocSite` rows and interned-key words of its state block in each isolate. */
+	readonly siteCount: number;
+	readonly keyCount: number;
 }
 
 /** A displacement reaches 2 GiB; a larger frame is rejected. */
@@ -219,11 +224,15 @@ export function generateX64(
 				: 0;
 	}
 
+	const sites = layoutSites(ir);
+	const stateful = sites.siteCount + sites.keyCount > 0;
+
 	// Frame, from RSP up: the stack arguments of a direct call, the argument vector
 	// helpers and calls read, the saved entry registers, two words a `MathCall`
-	// fallback keeps its receiver and method in, destructuring outputs, a staging
-	// area for phi moves, the saved rbx, one slot per operation, then the frame record
-	// right below the frame pointer.
+	// fallback keeps its receiver and method in, the isolate's state block of the
+	// family when it has one, destructuring outputs, a staging area for phi moves, the
+	// saved rbx, one slot per operation, then the frame record right below the frame
+	// pointer.
 	let vectorBytes = 0;
 	let regionBytes = 0;
 	let stagingBytes = 0;
@@ -256,7 +265,8 @@ export function generateX64(
 	const thisSlot = argsSlot + 24;
 	const receiverSlot = argsSlot + 32;
 	const methodSlot = argsSlot + 40;
-	const regionBase = argsSlot + 48;
+	const stateSlot = argsSlot + 48;
+	const regionBase = stateSlot + (stateful ? 8 : 0);
 	const stagingBase = regionBase + regionBytes;
 	const saveBase = stagingBase + stagingBytes;
 	const slotBase = saveBase + 8;
@@ -267,10 +277,14 @@ export function generateX64(
 			ir.position[0] ?? 0,
 		);
 
-	const sites = layoutSites(ir);
 	const siteOf = (value: number): number => {
 		const offset = sites.offsets.get(value);
 		if (offset === undefined) throw new Error(`${ir.name}: no site for v${value}`);
+		return offset;
+	};
+	const stateOf = (value: number): number => {
+		const offset = sites.state.get(value);
+		if (offset === undefined) throw new Error(`${ir.name}: no state for v${value}`);
 		return offset;
 	};
 	const asm = new Assembler();
@@ -333,6 +347,11 @@ export function generateX64(
 		if (located[value] === 1) asm.mov(64, slot(value), reg);
 	};
 	const record = (field: number): Memory => memory(RBP, field);
+	/** `reg` = the address of a site or key in the running isolate's state block. */
+	const stateAddress = (reg: Gpr, offset: number) => {
+		asm.load(64, reg, at(stateSlot));
+		if (offset > 0) asm.lea(reg, memory(reg, offset));
+	};
 	/** Names the current operation's position in the frame record, for a stack trace captured during the call that follows. */
 	const storePosition = () => {
 		const entry = positionRow(inputs.positions, ir.position[site]!) + 1;
@@ -934,15 +953,18 @@ export function generateX64(
 		}
 		asm.bind(done);
 		const offset = siteOf(value);
+		const state = stateOf(value);
 		later(() => {
 			asm.bind(fallback);
 			storeArguments(start, count);
 			asm.leaSymbol(RSI, SITES, offset);
+			stateAddress(RDX, state);
 			callHelper("global");
 			checkException();
 			asm.mov(64, at(receiverSlot), RAX);
 			asm.mov(64, RSI, RAX);
-			asm.leaSymbol(RDX, SITES, offset + SITE_SIZE);
+			asm.leaSymbol(RDX, SITES, offset + NAME_SIZE);
+			stateAddress(RCX, state + SITE_SIZE);
 			callHelper("getNamed");
 			checkException();
 			asm.mov(64, at(methodSlot), RAX);
@@ -1168,10 +1190,11 @@ export function generateX64(
 			case Op.String: {
 				if (located[value] === 0) return;
 				const done = asm.label();
-				asm.leaSymbol(RSI, SITES, siteOf(value));
-				asm.load(64, RAX, memory(RSI, 0));
+				stateAddress(RDX, stateOf(value));
+				asm.load(64, RAX, memory(RDX, 0));
 				asm.test(64, RAX, RAX);
 				asm.jcc(Cc.ne, done);
+				asm.leaSymbol(RSI, SITES, siteOf(value));
 				callHelper("string");
 				asm.bind(done);
 				storeResult(value, RAX);
@@ -1245,25 +1268,29 @@ export function generateX64(
 				return;
 			case Op.Global:
 				asm.leaSymbol(RSI, SITES, siteOf(value));
+				stateAddress(RDX, stateOf(value));
 				callHelper(b === GlobalRead.typeof ? "globalTypeof" : "global");
 				helperResult(value);
 				return;
 			case Op.SetGlobal:
 				asm.leaSymbol(RSI, SITES, siteOf(value));
-				loadBoxed(RDX, c);
+				stateAddress(RDX, stateOf(value));
+				loadBoxed(RCX, c);
 				callHelper("setGlobal");
 				checkException();
 				return;
 			case Op.GetNamed:
 				loadBoxed(RSI, a);
 				asm.leaSymbol(RDX, SITES, siteOf(value));
+				stateAddress(RCX, stateOf(value));
 				callHelper("getNamed");
 				helperResult(value);
 				return;
 			case Op.SetNamed:
 				loadBoxed(RSI, a);
 				asm.leaSymbol(RDX, SITES, siteOf(value));
-				loadBoxed(RCX, c);
+				stateAddress(RCX, stateOf(value));
+				loadBoxed(R8, c);
 				callHelper("setNamed");
 				checkException();
 				return;
@@ -1289,8 +1316,9 @@ export function generateX64(
 			case Op.Object:
 				storeArguments(b, c);
 				asm.leaSymbol(RSI, SITES, siteOf(value));
-				asm.lea(RDX, at(vectorBase));
-				asm.movImm(RCX, BigInt(c));
+				stateAddress(RDX, stateOf(value));
+				asm.lea(RCX, at(vectorBase));
+				asm.movImm(R8, BigInt(c));
 				callHelper("object");
 				helperResult(value);
 				return;
@@ -1375,6 +1403,12 @@ export function generateX64(
 	asm.leaSymbol(RAX, inputs.row, 0);
 	asm.load(32, RAX, memory(RAX, DefinitionField.function));
 	asm.mov(32, record(FrameRecord.function), RAX);
+	if (stateful) {
+		// rcx still holds the argument count, which the frame takes below.
+		asm.load(64, R11, memory(VM, VM_COMPILED_STATE_OFFSET));
+		asm.load(64, R11, memory(R11, 0, RAX, 8));
+		asm.mov(64, at(stateSlot), R11);
+	}
 	asm.storeImm(
 		32,
 		record(FrameRecord.position),
@@ -1461,6 +1495,8 @@ export function generateX64(
 		frameSize,
 		savedRbx: saveBase,
 		sites: sites.bytes,
+		siteCount: sites.siteCount,
+		keyCount: sites.keyCount,
 	};
 }
 

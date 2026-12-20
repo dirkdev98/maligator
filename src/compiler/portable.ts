@@ -43,7 +43,8 @@ import type { AnalyzedModule } from "./source.ts";
  * `CaptureStore` the slot it writes, or -1 when no closure reads the binding and the
  * store does nothing. Every capture vector a family creates has `capture slots`
  * slots, and none when that is zero. A family's `definition` is its
- * `MalPocDefinition` row, entry zero, followed by its position table, which
+ * `MalPocDefinition` row, entry zero and no state block, since the runner lays out
+ * the state its isolates keep itself, followed by its position table, which
  * `positions` locates from the row's start; `position` holds one more than the
  * table row each operation reports, or zero. The source root is
  * `MalPocLaunch.source_root`.
@@ -52,7 +53,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 5;
+export const PORTABLE_IMAGE_VERSION = 6;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -169,6 +170,8 @@ export function emitPortableFamily(
 		origin: module.origin(name),
 		positionCount: positions.offsets.length,
 		positions: 0,
+		siteCount: 0,
+		keyCount: 0,
 	});
 	// The table follows the row, which has no code of its own once a runner loads it.
 	new DataView(definition.buffer).setInt32(

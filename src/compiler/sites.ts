@@ -1,4 +1,5 @@
 import {
+	KEY_SIZE,
 	LITERAL_ENTRY_SIZE,
 	LITERAL_HEADER_SIZE,
 	LiteralKind,
@@ -8,21 +9,40 @@ import {
 import { MATH_INTRINSICS, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 
+/** A family's names and literals, and where its state lives in each isolate's block. */
+export interface SiteLayout {
+	/**
+	 * The family's site section, in the layout of `mal_poc.h`: one `MalPocName` per
+	 * named access, two per `MathCall` for its fallback's reads of `Math` and the
+	 * member, one `MalPocLiteral` per object literal, one `MalPocName` per distinct
+	 * string, then each distinct name's UTF-8 bytes once. A name row points at its
+	 * bytes by an offset from itself, so the section needs no relocations, and nothing
+	 * writes it at run time.
+	 */
+	readonly bytes: Uint8Array;
+	/** The section offset of the first row of each operation that has one. */
+	readonly offsets: ReadonlyMap<number, number>;
+	/**
+	 * The state block offset of each such operation's first site or key: the sites,
+	 * in operation order, then the keys of object literal entries and strings.
+	 */
+	readonly state: ReadonlyMap<number, number>;
+	/** The `MalPocSite` rows and interned-key words of the family's state block. */
+	readonly siteCount: number;
+	readonly keyCount: number;
+}
+
 /**
- * The site section of a family, in the layout of `mal_poc.h`: one `MalPocSite` per
- * named access, two per `MathCall` for its fallback's reads of `Math` and the member,
- * one `MalPocLiteral` per object literal, one `MalPocName` per string, then each
- * distinct name's UTF-8 bytes once. Every cache word starts zero; a name row points
- * at its bytes by an offset from itself, so the section needs no relocations.
- * `offsets` maps each operation that has a row to the offset of its first.
+ * Lays out a family's immutable site section and its per-isolate state block side by
+ * side, so the code addresses a name through the section and its interned key and
+ * inline cache through the block of the isolate it runs in.
  */
-export function layoutSites(ir: FamilyIr): {
-	bytes: Uint8Array;
-	offsets: ReadonlyMap<number, number>;
-} {
+export function layoutSites(ir: FamilyIr): SiteLayout {
 	const offsets = new Map<number, number>();
+	const state = new Map<number, number>();
 	const names: Array<{ row: number; name: string }> = [];
 	let size = 0;
+	let siteCount = 0;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		if (
@@ -32,26 +52,33 @@ export function layoutSites(ir: FamilyIr): {
 			op === Op.SetNamed
 		) {
 			offsets.set(index, size);
+			state.set(index, siteCount * SITE_SIZE);
 			names.push({
 				row: size,
 				name: ir.names[
 					op === Op.GetNamed || op === Op.SetNamed ? ir.b[index]! : ir.a[index]!
 				]!,
 			});
-			size += SITE_SIZE;
+			size += NAME_SIZE;
+			siteCount++;
 		} else if (op === Op.MathCall) {
 			offsets.set(index, size);
+			state.set(index, siteCount * SITE_SIZE);
 			names.push(
 				{ row: size, name: "Math" },
-				{ row: size + SITE_SIZE, name: MATH_INTRINSICS[ir.a[index]!]!.name },
+				{ row: size + NAME_SIZE, name: MATH_INTRINSICS[ir.a[index]!]!.name },
 			);
-			size += 2 * SITE_SIZE;
+			size += 2 * NAME_SIZE;
+			siteCount += 2;
 		}
 	}
+	const keyBase = siteCount * SITE_SIZE;
+	let keyCount = 0;
 	const literals: Array<{ row: number; index: number }> = [];
 	for (let index = 0; index < ir.length; index++) {
 		if (ir.op[index] !== Op.Object) continue;
 		offsets.set(index, size);
+		state.set(index, keyBase + keyCount * KEY_SIZE);
 		literals.push({ row: size, index });
 		const literal = ir.literals[ir.a[index]!]!;
 		literal.forEach((property, entry) => {
@@ -62,23 +89,27 @@ export function layoutSites(ir: FamilyIr): {
 				});
 		});
 		size += LITERAL_HEADER_SIZE + literal.length * LITERAL_ENTRY_SIZE;
+		keyCount += literal.length;
 	}
-	// One row per distinct string: the row caches the interned string, which every
-	// operation producing that text may share.
-	const strings = new Map<string, number>();
+	// One row and key per distinct string: the key caches the interned string, which
+	// every operation producing that text may share.
+	const strings = new Map<string, { row: number; key: number }>();
 	for (let index = 0; index < ir.length; index++) {
 		if (ir.op[index] !== Op.String) continue;
 		const text = ir.names[ir.a[index]!]!;
-		let row = strings.get(text);
-		if (row === undefined) {
-			row = size;
-			strings.set(text, row);
-			names.push({ row, name: text });
+		let string = strings.get(text);
+		if (string === undefined) {
+			string = { row: size, key: keyBase + keyCount * KEY_SIZE };
+			strings.set(text, string);
+			names.push({ row: size, name: text });
 			size += NAME_SIZE;
+			keyCount++;
 		}
-		offsets.set(index, row);
+		offsets.set(index, string.row);
+		state.set(index, string.key);
 	}
-	if (size === 0) return { bytes: new Uint8Array(0), offsets };
+	if (size === 0)
+		return { bytes: new Uint8Array(0), offsets, state, siteCount, keyCount };
 
 	const encoder = new TextEncoder();
 	const pool = new Map<string, { at: number; bytes: Uint8Array }>();
@@ -94,8 +125,8 @@ export function layoutSites(ir: FamilyIr): {
 	for (const { at, bytes: text } of pool.values()) bytes.set(text, at);
 	for (const { row, name } of names) {
 		const text = pool.get(name)!;
-		view.setInt32(row + 8, text.at - row, true);
-		view.setInt32(row + 12, text.bytes.length, true);
+		view.setInt32(row, text.at - row, true);
+		view.setInt32(row + 4, text.bytes.length, true);
 	}
 	for (const { row, index } of literals) {
 		const literal = ir.literals[ir.a[index]!]!;
@@ -108,5 +139,5 @@ export function layoutSites(ir: FamilyIr): {
 			);
 		});
 	}
-	return { bytes, offsets };
+	return { bytes, offsets, state, siteCount, keyCount };
 }

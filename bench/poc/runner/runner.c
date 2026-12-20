@@ -20,6 +20,11 @@
  * frames: each run of a family keeps a frame record naming its row's function and
  * the position of the operation in progress, as compiled code does.
  *
+ * Like compiled code, the runner keeps nothing an isolate changes in the image: an
+ * operation holds its immutable name or literal and an offset into its family's
+ * state block, which the pack allocates per isolate from the counts the runner
+ * writes into the family's row and which `run` finds through the VM.
+ *
  * The whole image is validated before any of it runs: every index a plan holds
  * stays inside its family, every call and closure resolves to a family of the right
  * kind, every capture slot a closure reads exists in the vectors it is created over,
@@ -50,10 +55,16 @@ typedef struct Definition {
 /* What an operation needs besides its columns, resolved when the image loads. */
 typedef struct Operation {
     /* Global, GetNamed and SetNamed; the member of Math for MathCall; String's name. */
-    MalPocSite *site;
+    MalPocName *name;
     /* MathCall: the global `Math`. */
-    MalPocSite *math;
+    MalPocName *math;
     MalPocLiteral *literal;
+    /*
+     * The byte offset of the operation's state in its family's block: a site for a
+     * named access, followed by the member's site for MathCall; the key words of a
+     * literal's entries or a string's name.
+     */
+    int32_t state;
     /* Call: resolved once every family of the image is read. */
     const Family *callee;
     /* Closure and FunctionValue: the family's row, resolved like a callee. */
@@ -168,20 +179,19 @@ static MalValue box_number(double value) {
 }
 
 /*
- * A site or literal row's name: its UTF-8 bytes follow the rows in the same
+ * A name or literal row's name: its UTF-8 bytes follow the rows in the same
  * allocation, `offset` bytes from the name row, as the pack requires.
  */
 static void place_name(MalPocName *row, const uint8_t *bytes, uint32_t length, uint8_t *at) {
     memcpy(at, bytes, length);
-    row->key = 0;
     row->offset = (int32_t) (at - (uint8_t *) row);
     row->length = (int32_t) length;
 }
 
-static MalPocSite *new_site(const uint8_t *name, uint32_t length) {
-    MalPocSite *site = calloc(1, sizeof(MalPocSite) + length);
-    if (site != nullptr) place_name(&site->name, name, length, (uint8_t *) (site + 1));
-    return site;
+static MalPocName *new_name(const uint8_t *bytes, uint32_t length) {
+    MalPocName *name = calloc(1, sizeof(MalPocName) + length);
+    if (name != nullptr) place_name(name, bytes, length, (uint8_t *) (name + 1));
+    return name;
 }
 
 typedef struct Text {
@@ -284,8 +294,8 @@ static const char *prepare_operation(
         return in_range(a, length) ? nullptr : "an operand is out of range";
     case MAL_OP_STRING:
         if (!in_range(a, name_count)) return "a string is out of range";
-        data->site = new_site(names[a].bytes, names[a].length);
-        return data->site != nullptr ? nullptr : "out of memory";
+        data->name = new_name(names[a].bytes, names[a].length);
+        return data->name != nullptr ? nullptr : "out of memory";
     case MAL_OP_REST:
         return a >= 0 && family->kind != FAMILY_MODULE ? nullptr : "a rest parameter is out of range";
     case MAL_OP_FUNCTION_VALUE:
@@ -307,15 +317,15 @@ static const char *prepare_operation(
         if (!in_range(a, name_count)) return "a name is out of range";
         if (family->op[index] == MAL_OP_GLOBAL ? b != 0 && b != 1 : !in_range(c, length))
             return "a global access is out of range";
-        data->site = new_site(names[a].bytes, names[a].length);
-        return data->site != nullptr ? nullptr : "out of memory";
+        data->name = new_name(names[a].bytes, names[a].length);
+        return data->name != nullptr ? nullptr : "out of memory";
     case MAL_OP_GET_NAMED:
     case MAL_OP_SET_NAMED:
         if (!in_range(a, length) || !in_range(b, name_count) ||
             (family->op[index] == MAL_OP_SET_NAMED && !in_range(c, length)))
             return "a property access is out of range";
-        data->site = new_site(names[b].bytes, names[b].length);
-        return data->site != nullptr ? nullptr : "out of memory";
+        data->name = new_name(names[b].bytes, names[b].length);
+        return data->name != nullptr ? nullptr : "out of memory";
     case MAL_OP_CALL:
     case MAL_OP_CONSOLE_LOG:
     case MAL_OP_ARRAY:
@@ -360,9 +370,9 @@ static const char *prepare_operation(
         return nullptr;
     case MAL_OP_MATH_CALL:
         if (!in_range(a, name_count)) return "a Math member is out of range";
-        data->site = new_site(names[a].bytes, names[a].length);
-        data->math = new_site(math->bytes, math->length);
-        return data->site != nullptr && data->math != nullptr ? nullptr : "out of memory";
+        data->name = new_name(names[a].bytes, names[a].length);
+        data->math = new_name(math->bytes, math->length);
+        return data->name != nullptr && data->math != nullptr ? nullptr : "out of memory";
     case MAL_OP_CALL_VALUE:
         return in_range(a, length) ? nullptr : "a callee is out of range";
     case MAL_OP_CALL_METHOD:
@@ -376,6 +386,65 @@ static const char *prepare_operation(
     default:
         return nullptr;
     }
+}
+
+/* The sites and key words an operation keeps in its family's state block. */
+static void state_of(const Family *family, int32_t index, int32_t *sites, int32_t *keys) {
+    *sites = 0;
+    *keys = 0;
+    switch (family->op[index]) {
+    case MAL_OP_GLOBAL:
+    case MAL_OP_SET_GLOBAL:
+    case MAL_OP_GET_NAMED:
+    case MAL_OP_SET_NAMED:
+        *sites = 1;
+        break;
+    case MAL_OP_MATH_CALL:
+        *sites = 2;
+        break;
+    case MAL_OP_OBJECT:
+        *keys = family->data[index].literal->count;
+        break;
+    case MAL_OP_STRING:
+        *keys = 1;
+        break;
+    default:
+        break;
+    }
+}
+
+/*
+ * Gives every operation its state offset, sites first and key words after them as
+ * the pack lays out a block, and records the block's counts in the family's row.
+ */
+static const char *lay_out_state(Family *family) {
+    int64_t site_count = 0;
+    int64_t key_count = 0;
+    for (uint32_t index = 0; index < family->length; index++) {
+        int32_t sites;
+        int32_t keys;
+        state_of(family, (int32_t) index, &sites, &keys);
+        site_count += sites;
+        key_count += keys;
+    }
+    if ((site_count * (int64_t) sizeof(MalPocSite) + key_count * (int64_t) sizeof(MalValue)) > INT32_MAX)
+        return "a family keeps more state than a row describes";
+    int32_t site = 0;
+    int32_t key = 0;
+    for (uint32_t index = 0; index < family->length; index++) {
+        int32_t sites;
+        int32_t keys;
+        state_of(family, (int32_t) index, &sites, &keys);
+        if (sites > 0) family->data[index].state = site * (int32_t) sizeof(MalPocSite);
+        if (keys > 0)
+            family->data[index].state =
+                (int32_t) site_count * (int32_t) sizeof(MalPocSite) + key * (int32_t) sizeof(MalValue);
+        site += sites;
+        key += keys;
+    }
+    family->definition->row.site_count = (int32_t) site_count;
+    family->definition->row.key_count = (int32_t) key_count;
+    return nullptr;
 }
 
 static uint64_t padded(uint64_t bytes) {
@@ -399,7 +468,8 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
         row->file_length < 0 || row->position_count < 0 ||
         (uint64_t) row->positions != row_size ||
         row_size + (uint64_t) row->position_count * sizeof(MalPocPosition) != size || row->entry != nullptr ||
-        row->function != 0 || row->parameter_count != (int32_t) parameters || row->line < 1 || row->column < 0)
+        row->function != 0 || row->site_count != 0 || row->key_count != 0 ||
+        row->parameter_count != (int32_t) parameters || row->line < 1 || row->column < 0)
         return "a definition row is malformed";
     definition->family = family;
     family->definition = definition;
@@ -519,6 +589,8 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
         if (family->position[index] < 0 || family->position[index] > family->definition->row.position_count)
             return "an operation reports a position its table lacks";
     }
+    const char *state_error = lay_out_state(family);
+    if (state_error != nullptr) return state_error;
     free(names);
     free(literals);
     *callees_out = callees;
@@ -677,6 +749,10 @@ static MalEnv *vector_of(MalValue value) {
     return (MalEnv *) (uintptr_t) value;
 }
 
+static MalPocSite *site_at(uint8_t *state, int32_t offset) {
+    return (MalPocSite *) (state + offset);
+}
+
 static MalValue execute(
     MalVm *vm, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
     volatile MalPocFrame *record);
@@ -722,6 +798,8 @@ static __attribute__((noinline)) MalValue execute(
     MalValue elements[family->elements > 0 ? family->elements : 1];
     MalValue list[family->widest > 0 ? family->widest : 1];
     for (uint32_t index = 0; index < family->length; index++) values[index] = MAL_POC_UNDEFINED;
+    void *const *blocks = (void *const *) vm_word(vm, MAL_POC_VM_COMPILED_STATE_OFFSET);
+    uint8_t *state = blocks[family->definition->row.function];
 
     int32_t block = 0;
     for (;;) {
@@ -823,7 +901,7 @@ static __attribute__((noinline)) MalValue execute(
                 break;
             case MAL_OP_OBJECT:
                 gather(list, values, family->operands, b, c);
-                result = mal_poc_object_new(vm, data->literal, list, c);
+                result = mal_poc_object_new(vm, data->literal, (MalValue *) (state + data->state), list, c);
                 break;
             case MAL_OP_DESTRUCTURE:
                 mal_poc_destructure(vm, values[a], &elements[data->element], c);
@@ -859,7 +937,7 @@ static __attribute__((noinline)) MalValue execute(
                 runtime = false;
                 break;
             case MAL_OP_STRING:
-                result = mal_poc_string(vm, &data->site->name);
+                result = mal_poc_string(vm, data->name, (MalValue *) (state + data->state));
                 runtime = false;
                 break;
             case MAL_OP_TO_STRING:
@@ -885,16 +963,17 @@ static __attribute__((noinline)) MalValue execute(
                 runtime = false;
                 break;
             case MAL_OP_GLOBAL:
-                result = b == 1 ? mal_poc_global_typeof(vm, data->site) : mal_poc_global(vm, data->site);
+                result = b == 1 ? mal_poc_global_typeof(vm, data->name, site_at(state, data->state))
+                                : mal_poc_global(vm, data->name, site_at(state, data->state));
                 break;
             case MAL_OP_SET_GLOBAL:
-                mal_poc_set_global(vm, data->site, values[c]);
+                mal_poc_set_global(vm, data->name, site_at(state, data->state), values[c]);
                 break;
             case MAL_OP_GET_NAMED:
-                result = mal_poc_get(vm, values[a], data->site);
+                result = mal_poc_get(vm, values[a], data->name, site_at(state, data->state));
                 break;
             case MAL_OP_SET_NAMED:
-                mal_poc_set(vm, values[a], data->site, values[c]);
+                mal_poc_set(vm, values[a], data->name, site_at(state, data->state), values[c]);
                 break;
             case MAL_OP_GET_ELEMENT:
                 result = mal_poc_get_element(vm, values[a], values[b]);
@@ -909,9 +988,9 @@ static __attribute__((noinline)) MalValue execute(
                 // Native code computes the builtin directly while the primordials are
                 // intact; reading `Math` and its member is unobservable then, so the
                 // generic path is the same program.
-                MalValue math = mal_poc_global(vm, data->math);
+                MalValue math = mal_poc_global(vm, data->math, site_at(state, data->state));
                 if (!exception_pending(vm)) {
-                    MalValue member = mal_poc_get(vm, math, data->site);
+                    MalValue member = mal_poc_get(vm, math, data->name, site_at(state, data->state) + 1);
                     gather(list, values, family->operands, b, c);
                     if (!exception_pending(vm)) result = mal_poc_call_method(vm, member, math, list, c);
                 }

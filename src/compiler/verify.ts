@@ -599,6 +599,8 @@ export function verifyDefinitionRow(
 	if (length < 0 || params < 0 || length > params) fail("definition row counts");
 	if (field(DefinitionField.function) !== 0)
 		fail("definition row carries a function index");
+	if (field(DefinitionField.siteCount) < 0 || field(DefinitionField.keyCount) < 0)
+		fail("definition row state counts");
 	if (field(DefinitionField.line) < 1 || field(DefinitionField.column) < 0)
 		fail("definition row origin");
 }

@@ -2,6 +2,7 @@
 #include "builtin_members.h"
 #include "pack_installers.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -104,16 +105,7 @@ static void mal_poc_select_members(i32 row, const MalPocInstaller *installer) {
     }
 }
 
-/*
- * Resolves the link's installer table into the image's host installs and member
- * lists. The VM calls it while it initializes, before realm initialization selects
- * language components from the host installs, so no row is used before the whole
- * table checked out.
- */
-static void mal_poc_select_installers(void) {
-    static bool selected;
-    if (selected) return;
-    selected = true;
+static void mal_poc_resolve_installer_table(void) {
     if (mal_poc_installer_count < 0) mal_poc_reject_installer(0, "count is negative");
     i32 count = 0;
     for (i32 row = 0; row < mal_poc_installer_count; row++) {
@@ -127,6 +119,18 @@ static void mal_poc_select_installers(void) {
         mal_poc_select_installs(row, installer, &count);
         mal_poc_select_members(row, installer);
     }
+}
+
+/*
+ * Resolves the link's installer table into the image's host installs and member
+ * lists. Every VM calls it while it initializes, before realm initialization selects
+ * language components from the host installs, so no row is used before the whole
+ * table checked out. The image is the process's, so the first VM resolves it, also
+ * when isolates start on several threads at once.
+ */
+static void mal_poc_select_installers(void) {
+    static pthread_once_t selected = PTHREAD_ONCE_INIT;
+    if (pthread_once(&selected, mal_poc_resolve_installer_table) != 0) abort();
 }
 
 const MalRuntimeImage mal_runtime_image = {

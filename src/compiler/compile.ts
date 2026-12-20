@@ -261,6 +261,8 @@ export function emitFamily(
 				origin: module.origin(name),
 				positionCount: machine.positionCount,
 				positions: machine.codeSize,
+				siteCount: machine.siteCount,
+				keyCount: machine.keyCount,
 			}),
 			relocations: [{ offset: 0, symbol, kind: "pointer64" as const }],
 		},
@@ -317,6 +319,12 @@ export interface RowSource {
 	readonly positionCount: number;
 	/** Where the position table starts, in bytes from the entry or, at launch, the row. */
 	readonly positions: number;
+	/**
+	 * The family's state block in each isolate, as its code addresses it; zero for a
+	 * portable record, whose runner lays out its own.
+	 */
+	readonly siteCount: number;
+	readonly keyCount: number;
 }
 
 /**
@@ -349,6 +357,8 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	view.setInt32(DefinitionField.fileLength, file.length, true);
 	view.setInt32(DefinitionField.line, source.origin.line, true);
 	view.setInt32(DefinitionField.column, source.origin.column, true);
+	view.setInt32(DefinitionField.siteCount, source.siteCount, true);
+	view.setInt32(DefinitionField.keyCount, source.keyCount, true);
 	for (let index = 0; index < name.length; index++) {
 		if (wide)
 			view.setUint16(DEFINITION_HEADER_SIZE + 2 * index, name.charCodeAt(index), true);

@@ -73,13 +73,15 @@ static_assert(
     MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET == offsetof(MalVm, entry_stack_limit), "mal_poc.h entry stack limit offset");
 static_assert(sizeof(((MalVm *) nullptr)->entry_stack_limit) == 8, "mal_poc.h entry stack limit size");
 static_assert(
+    MAL_POC_VM_COMPILED_STATE_OFFSET == offsetof(MalVm, compiled_state), "mal_poc.h compiled state offset");
+static_assert(
     MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.primordial_bindings),
     "mal_poc.h primordial epoch"
 );
 static_assert(sizeof(((MalVm *) nullptr)->semantic_epochs.primordial_bindings) == 8, "mal_poc.h primordial epoch size");
 static_assert(MAL_POC_SEMANTIC_EPOCH_INITIAL == MAL_SEMANTIC_EPOCH_INITIAL, "mal_poc.h initial epoch");
 static_assert(_Generic((MalPocEntry) nullptr, MalCompiledFunction: true, default: false), "mal_poc.h entry signature");
-static_assert(sizeof(MalPocDefinition) == 48, "mal_poc.h definition row size");
+static_assert(sizeof(MalPocDefinition) == 56, "mal_poc.h definition row size");
 static_assert(_Alignof(MalPocDefinition) == 8, "mal_poc.h definition row alignment");
 static_assert(offsetof(MalPocDefinition, length) == 8, "mal_poc.h definition length");
 static_assert(offsetof(MalPocDefinition, parameter_count) == 12, "mal_poc.h definition parameters");
@@ -91,6 +93,8 @@ static_assert(offsetof(MalPocDefinition, positions) == 32, "mal_poc.h definition
 static_assert(offsetof(MalPocDefinition, file_length) == 36, "mal_poc.h definition file length");
 static_assert(offsetof(MalPocDefinition, line) == 40, "mal_poc.h definition line");
 static_assert(offsetof(MalPocDefinition, column) == 44, "mal_poc.h definition column");
+static_assert(offsetof(MalPocDefinition, site_count) == 48, "mal_poc.h definition site count");
+static_assert(offsetof(MalPocDefinition, key_count) == 52, "mal_poc.h definition key count");
 static_assert(sizeof(MalPocPosition) == 8, "mal_poc.h position row size");
 #if !MAL_NATIVE_FRAME_WALK
 #error "compiled frames name themselves through frame records, which this target's stack walk does not read"
@@ -112,12 +116,12 @@ static_assert(offsetof(MalPocFrame, frame) == offsetof(MalNativeFrame, frame), "
 static_assert(offsetof(MalPocFrame, function) == offsetof(MalNativeFrame, function_index), "mal_poc.h record function");
 static_assert(
     offsetof(MalPocFrame, position) == offsetof(MalNativeFrame, position_entry), "mal_poc.h record position");
-static_assert(sizeof(MalPocName) == 16, "mal_poc.h name row size");
+static_assert(sizeof(MalPocName) == 8, "mal_poc.h name row size");
 static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache), "mal_poc.h site cache size");
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
-static_assert(sizeof(MalPocSite) == 88, "mal_poc.h site row size");
+static_assert(sizeof(MalPocSite) == 80, "mal_poc.h site size");
 static_assert(sizeof(MalPocLiteral) == 8, "mal_poc.h literal header size");
-static_assert(sizeof(MalPocLiteralEntry) == 24, "mal_poc.h literal entry size");
+static_assert(sizeof(MalPocLiteralEntry) == 16, "mal_poc.h literal entry size");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 
 /*
@@ -172,7 +176,7 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
         (row->flags & ~(MAL_POC_DEFINITION_WIDE_NAME | MAL_POC_DEFINITION_CONSTRUCTOR)) == 0 &&
         row->file_length >= 0 &&
         row->position_count >= 0 && (row->position_count == 0 || row->positions > 0) && row->line >= 1 &&
-        row->column >= 0;
+        row->column >= 0 && row->site_count >= 0 && row->key_count >= 0;
 }
 
 static usize mal_poc_name_bytes(const MalPocDefinition *row) {
@@ -227,14 +231,6 @@ __attribute__((weak, visibility("hidden"))) void mal_poc_release(MalVm *vm) {
 /* Every definition row by its function index, from 1; index 0 is the entry. */
 static MalPocDefinition **definition_rows;
 static i32 definition_row_count;
-
-/*
- * Values the program keeps for its whole run, whoever else references them: each
- * declared function's one object by function index, zero until first used, and an
- * array of every module state vector. main roots both while the program runs.
- */
-static MalValue *function_values;
-static MalValue kept_values = MAL_VALUE_UNDEFINED;
 
 /*
  * The image the VM runs: the linked image's functions, then one row per definition,
@@ -559,53 +555,186 @@ static bool mal_poc_stack_depths_equal(const MalPocStackDepths *before, const Ma
         before->gc_native_frames == after->gc_native_frames;
 }
 
-int main(int argc, char **argv) {
+/*
+ * The module bindings of one module its functions share, keyed by the module's
+ * interned key, so comparing keys compares pointers. A module's vector is created on
+ * an isolate's first access with every slot uninitialized and lives as long as the
+ * isolate.
+ */
+typedef struct MalPocModuleState {
+    MalValue key;
+    MalEnv *env;
+} MalPocModuleState;
+
+/*
+ * Everything the pack keeps for one isolate besides its VM. The VM's compiled_state
+ * points at `blocks`, which generated code indexes by function index, so the record
+ * is found from the VM alone and `blocks` comes last.
+ */
+struct MalPocIsolate {
+    MalVm vm;
+    /* What `process.argv` reports. */
+    MalHostLaunchContext host;
+    /* Function 0, the image entry, which runs the main module. */
+    MalCallable *callable;
+    bool ran;
+    /*
+     * Values the isolate keeps for its whole life, whoever else references them:
+     * each declared function's one object by function index, zero until first used,
+     * and an array of every module state vector. Both stay rooted until teardown.
+     */
+    MalValue *function_values;
+    MalValue kept_values;
+    MalRootSpan function_span;
+    MalRootSpan kept_span;
+    MalPocModuleState *module_states;
+    i32 module_state_count;
+    /* Every definition's state block, in one allocation. */
+    byte *storage;
+    void *blocks[];
+};
+
+/* The image every isolate of the process runs, once mal_poc_prepare built it. */
+static const MalRuntimeImage *program_image;
+
+void mal_poc_prepare(const MalPocLaunch *launch) {
+    if (program_image != nullptr) {
+        fputs("mal_poc: the program image is prepared once per process\n", stderr);
+        abort();
+    }
+    program_image = mal_poc_image(launch);
+}
+
+/* The pack's record of the isolate `vm` belongs to. */
+static MalPocIsolate *mal_poc_isolate_of(MalVm *vm) {
+    if (vm->compiled_state == nullptr) {
+        fputs("mal_poc: a helper ran on a VM no isolate of the pack owns\n", stderr);
+        abort();
+    }
+    return (MalPocIsolate *) ((byte *) vm->compiled_state - offsetof(MalPocIsolate, blocks));
+}
+
+/*
+ * A teardown step of the VM: an inline cache that resolved through a prototype is
+ * registered in the thread's prototype dependency table, which outlives the VM, so
+ * every site's cache leaves it before the blocks are freed. The VM runs its cleanups
+ * after the last code that could fill a cache.
+ */
+static void mal_poc_isolate_cleanup(MalVm *vm) {
+    MalPocIsolate *isolate = mal_poc_isolate_of(vm);
+    for (i32 function = 1; function <= definition_row_count; function++) {
+        MalPocSite *sites = isolate->blocks[function];
+        for (i32 site = 0; site < definition_rows[function]->site_count; site++)
+            mal_object_unregister_prototype_cache(sites[site].cache);
+    }
+}
+
+/* The bytes of a definition's state block in each isolate. */
+static usize mal_poc_block_bytes(const MalPocDefinition *row) {
+    return (usize) row->site_count * sizeof(MalPocSite) + (usize) row->key_count * sizeof(MalValue);
+}
+
+MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
+    if (program_image == nullptr) {
+        fputs("mal_poc: an isolate started before the program image was prepared\n", stderr);
+        abort();
+    }
+    usize functions = (usize) definition_row_count + 1;
+    MalPocIsolate *isolate = calloc(1, sizeof *isolate + functions * sizeof(void *));
+    if (isolate == nullptr) abort();
+    usize bytes = 0;
+    for (i32 function = 1; function <= definition_row_count; function++)
+        bytes += mal_poc_block_bytes(definition_rows[function]);
+    isolate->storage = bytes > 0 ? calloc(1, bytes) : nullptr;
+    if (bytes > 0 && isolate->storage == nullptr) abort();
+    byte *block = isolate->storage;
+    for (i32 function = 1; function <= definition_row_count; function++) {
+        usize block_bytes = mal_poc_block_bytes(definition_rows[function]);
+        isolate->blocks[function] = block_bytes > 0 ? block : nullptr;
+        block += block_bytes;
+    }
+
+    MalVm *vm = &isolate->vm;
+    mal_vm_init(vm, program_image);
+    vm->compiled_state = isolate->blocks;
+    if (!mal_vm_register_runtime_cleanup(vm, mal_poc_isolate_cleanup)) abort();
+    isolate->host = (MalHostLaunchContext) {
+        .argc = argc,
+        .argv = argv,
+        .script_path = program_image->entry_path,
+    };
+    mal_vm_run_host_installs(vm, &isolate->host);
+    // Running function 0 as the image entry gives the application the runtime's own
+    // uncaught-exception report, microtask drain and entry completion checks.
+    isolate->callable = mal_vm_create_callable(vm, 0);
+    isolate->function_values = calloc(functions, sizeof *isolate->function_values);
+    if (isolate->function_values == nullptr) abort();
+    mal_gc_root(&isolate->function_span, isolate->function_values, (i32) functions);
+    isolate->kept_values = MAL_VALUE_UNDEFINED;
+    mal_gc_root(&isolate->kept_span, &isolate->kept_values, 1);
+    isolate->kept_values = mal_poc_array_new(vm, nullptr, 0);
+    return isolate;
+}
+
+MalVm *mal_poc_isolate_vm(MalPocIsolate *isolate) {
+    return &isolate->vm;
+}
+
+int mal_poc_isolate_run(MalPocIsolate *isolate) {
+    if (isolate->ran) {
+        fputs("mal_poc: an isolate runs its main module once\n", stderr);
+        abort();
+    }
+    isolate->ran = true;
+    MalVm *vm = &isolate->vm;
+    mal_vm_run(vm, isolate->callable);
+    return mal_poc_after_run(vm, vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0);
+}
+
+void mal_poc_isolate_free(MalPocIsolate *isolate) {
+    MalVm *vm = &isolate->vm;
+    mal_gc_unroot(&isolate->kept_span);
+    mal_gc_unroot(&isolate->function_span);
+    mal_gc_collect(vm);
+    mal_vm_free_callable(isolate->callable);
+    mal_poc_release(vm);
+    mal_vm_free(vm);
+    free(isolate->module_states);
+    free(isolate->function_values);
+    free(isolate->storage);
+    free(isolate);
+}
+
+/*
+ * The process entry of an application linked against the pack, which runs one
+ * isolate. Weak, so an application that runs isolates of its own defines `main`
+ * instead and starts them through the same functions.
+ */
+__attribute__((weak)) int main(int argc, char **argv) {
     mal_poc_check_bitfields();
     MalPocLaunch launch = {.argc = argc, .argv = argv, .source_root = mal_poc_source_root};
     mal_poc_launch(&launch);
-    MalVm vm;
-    const MalRuntimeImage *image = mal_poc_image(&launch);
-    mal_vm_init(&vm, image);
+    mal_poc_prepare(&launch);
+    MalPocIsolate *isolate = mal_poc_isolate_new(launch.argc, launch.argv);
+    MalVm *vm = mal_poc_isolate_vm(isolate);
     termination_target = mal_gc_current_termination_target();
     termination_poll = mal_gc_current_poll_target();
-    MalHostLaunchContext host = {
-        .argc = launch.argc,
-        .argv = launch.argv,
-        .script_path = image->entry_path,
-    };
-    mal_vm_run_host_installs(&vm, &host);
-    // Running function 0 as the image entry gives the application the runtime's own
-    // uncaught-exception report, microtask drain and entry completion checks.
-    MalCallable *callable = mal_vm_create_callable(&vm, 0);
-    function_values = calloc((usize) definition_row_count + 1, sizeof *function_values);
-    if (function_values == nullptr) abort();
-    MalRootSpan function_span;
-    mal_gc_root(&function_span, function_values, definition_row_count + 1);
-    MalRootSpan kept_span;
-    mal_gc_root(&kept_span, &kept_values, 1);
-    kept_values = mal_poc_array_new(&vm, nullptr, 0);
-    MalPocStackDepths before = mal_poc_stack_depths(&vm);
+    MalPocStackDepths before = mal_poc_stack_depths(vm);
     MalPocWatchdog watchdog;
     bool watched = mal_poc_watchdog_start(&watchdog);
-    mal_vm_run(&vm, callable);
-    int status = mal_poc_after_run(&vm, vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0);
+    int status = mal_poc_isolate_run(isolate);
     if (watched) mal_poc_watchdog_stop(&watchdog);
     if (atomic_load(&termination_requested)) status = atomic_load(&termination_status);
     // Leak audits (MAL_GC_AT_EXIT) need every reclaimable allocation freed, which is
     // only sound once the run left the root stacks as it found them; a normal exit
     // leaves freeing to the operating system.
     if (getenv("MAL_GC_AT_EXIT") != nullptr) {
-        MalPocStackDepths after = mal_poc_stack_depths(&vm);
+        MalPocStackDepths after = mal_poc_stack_depths(vm);
         if (!mal_poc_stack_depths_equal(&before, &after)) {
             fputs("mal_poc: the run left the runtime's root or frame stacks unbalanced\n", stderr);
             abort();
         }
-        mal_gc_unroot(&kept_span);
-        mal_gc_unroot(&function_span);
-        mal_gc_collect(&vm);
-        mal_vm_free_callable(callable);
-        mal_poc_release(&vm);
-        mal_vm_free(&vm);
+        mal_poc_isolate_free(isolate);
     }
     return status;
 }
@@ -776,17 +905,20 @@ void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t co
     mal_gc_unroot(&span);
 }
 
-/** The interned name of a row, or 0 with a pending throw. */
-static MalValue mal_poc_name_key(MalVm *vm, MalPocName *name) {
-    if (name->key != 0) return name->key;
+/**
+ * The interned string of `name`, which the calling isolate caches in `*key`, or 0
+ * with a pending throw.
+ */
+static MalValue mal_poc_name_key(MalVm *vm, const MalPocName *name, MalValue *key) {
+    if (*key != 0) return *key;
     MalString *string = mal_string_from_utf8(
         &vm->heap, (const byte *) name + name->offset, (usize) name->length);
     if (string == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return 0;
     }
-    name->key = mal_value_from_string(mal_property_atomize_string(vm, string));
-    return name->key;
+    *key = mal_value_from_string(mal_property_atomize_string(vm, string));
+    return *key;
 }
 
 static MalInlineCache *mal_poc_cache(MalPocSite *site) {
@@ -794,75 +926,75 @@ static MalInlineCache *mal_poc_cache(MalPocSite *site) {
 }
 
 /*
- * Whether the global object has the property `site` names, its key in `*key`.
- * False with an exception pending when the name could not be interned or the
- * lookup threw, and false with none when the property is missing.
+ * Whether the global object has the property `name`, its key in `*key`. False with
+ * an exception pending when the name could not be interned or the lookup threw, and
+ * false with none when the property is missing.
  */
-static bool mal_poc_global_has(MalVm *vm, MalPocSite *site, MalValue *key) {
-    *key = mal_poc_name_key(vm, &site->name);
+static bool mal_poc_global_has(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue *key) {
+    *key = mal_poc_name_key(vm, name, &site->key);
     if (*key == 0) return false;
     return mal_vm_has_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS],
         (MalKey) {.kind = MAL_KEY_STRING, .value = *key});
 }
 
-static void mal_poc_throw_not_defined(MalVm *vm, MalPocSite *site) {
+static void mal_poc_throw_not_defined(MalVm *vm, const MalPocName *name) {
     char message[256];
-    snprintf(message, sizeof message, "%.*s is not defined", (int) site->name.length,
-        (const char *) &site->name + site->name.offset);
+    snprintf(message, sizeof message, "%.*s is not defined", (int) name->length,
+        (const char *) name + name->offset);
     mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
 }
 
-MalValue mal_poc_global(MalVm *vm, MalPocSite *site) {
+MalValue mal_poc_global(MalVm *vm, const MalPocName *name, MalPocSite *site) {
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue out;
     if (mal_vm_property_try_load_static(vm, global, cache, &out)) return out;
     MalValue key;
     // Only a missing binding throws; one whose value is undefined reads as undefined.
-    if (!mal_poc_global_has(vm, site, &key)) {
-        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, site);
+    if (!mal_poc_global_has(vm, name, site, &key)) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, name);
         return MAL_VALUE_UNDEFINED;
     }
     return mal_vm_op_load_property_ic(vm, global, key, cache);
 }
 
-MalValue mal_poc_global_typeof(MalVm *vm, MalPocSite *site) {
+MalValue mal_poc_global_typeof(MalVm *vm, const MalPocName *name, MalPocSite *site) {
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue out;
     if (mal_vm_property_try_load_static(vm, global, cache, &out)) return out;
     MalValue key;
-    if (!mal_poc_global_has(vm, site, &key)) return MAL_VALUE_UNDEFINED;
+    if (!mal_poc_global_has(vm, name, site, &key)) return MAL_VALUE_UNDEFINED;
     return mal_vm_op_load_property_ic(vm, global, key, cache);
 }
 
-void mal_poc_set_global(MalVm *vm, MalPocSite *site, MalValue value) {
+void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value) {
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     MalInlineCache *cache = mal_poc_cache(site);
     // A cache hit is an own writable data property, which exists.
     if (mal_vm_property_try_store_static(vm, global, value, cache)) return;
     MalValue key;
     // A strict assignment never creates a global: the binding must exist at the store.
-    if (!mal_poc_global_has(vm, site, &key)) {
-        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, site);
+    if (!mal_poc_global_has(vm, name, site, &key)) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, name);
         return;
     }
     mal_vm_op_store_property_ic(vm, global, key, value, true, cache);
 }
 
-MalValue mal_poc_get(MalVm *vm, MalValue object, MalPocSite *site) {
+MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue out;
     if (mal_vm_property_try_load_static(vm, object, cache, &out)) return out;
-    MalValue key = mal_poc_name_key(vm, &site->name);
+    MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return MAL_VALUE_UNDEFINED;
     return mal_vm_op_load_property_ic(vm, object, key, cache);
 }
 
-void mal_poc_set(MalVm *vm, MalValue object, MalPocSite *site, MalValue value) {
+void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value) {
     MalInlineCache *cache = mal_poc_cache(site);
     if (mal_vm_property_try_store_static(vm, object, value, cache)) return;
-    MalValue key = mal_poc_name_key(vm, &site->name);
+    MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return;
     mal_vm_op_store_property_ic(vm, object, key, value, true, cache);
 }
@@ -884,7 +1016,8 @@ MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key) {
     return mal_vm_op_to_property_key(vm, object, key);
 }
 
-MalValue mal_poc_object_new(MalVm *vm, MalPocLiteral *literal, const MalValue *values, int32_t count) {
+MalValue mal_poc_object_new(
+    MalVm *vm, const MalPocLiteral *literal, MalValue *keys, const MalValue *values, int32_t count) {
     if (count != literal->count) abort();
     // A field for every entry keeps the object's fields compact, the layout property
     // hits in generated code read directly; growing an empty object externalizes them.
@@ -899,12 +1032,12 @@ MalValue mal_poc_object_new(MalVm *vm, MalPocLiteral *literal, const MalValue *v
     MalRootSpan span;
     mal_gc_root(&span, &object, 1);
     for (int32_t index = 0; index < count && vm->completion.kind != MAL_COMPLETION_THROW; index++) {
-        MalPocLiteralEntry *entry = &literal->entries[index];
+        const MalPocLiteralEntry *entry = &literal->entries[index];
         if (entry->kind == MAL_POC_LITERAL_PROTOTYPE) {
             mal_vm_op_set_prototype(vm, object, values[index], true);
             continue;
         }
-        MalValue key = mal_poc_name_key(vm, &entry->name);
+        MalValue key = mal_poc_name_key(vm, &entry->name, &keys[index]);
         if (key == 0) break;
         if (entry->kind == MAL_POC_LITERAL_DATA) {
             mal_vm_op_define_property(vm, object, key, values[index], true, true, true);
@@ -957,10 +1090,10 @@ static void mal_poc_require_memory(MalVm *vm, const char *what) {
     abort();
 }
 
-MalValue mal_poc_string(MalVm *vm, MalPocName *name) {
-    MalValue key = mal_poc_name_key(vm, name);
-    if (key == 0) mal_poc_require_memory(vm, "interning a string");
-    return key;
+MalValue mal_poc_string(MalVm *vm, const MalPocName *name, MalValue *key) {
+    MalValue interned = mal_poc_name_key(vm, name, key);
+    if (interned == 0) mal_poc_require_memory(vm, "interning a string");
+    return interned;
 }
 
 MalValue mal_poc_to_string(MalVm *vm, MalValue value) {
@@ -973,12 +1106,13 @@ MalValue mal_poc_to_string(MalVm *vm, MalValue value) {
 MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition) {
     i32 function = definition->function;
     if (function < 1 || function > definition_row_count || definition_rows[function] != definition) abort();
-    if (function_values[function] == 0) {
+    MalValue *values = mal_poc_isolate_of(vm)->function_values;
+    if (values[function] == 0) {
         MalValue created = mal_vm_op_create_function(vm, function, nullptr);
         mal_poc_require_memory(vm, "creating a function object");
-        function_values[function] = created;
+        values[function] = created;
     }
-    return function_values[function];
+    return values[function];
 }
 
 /* Defines `value` after the last element of an array the compiler created, as an array literal does. */
@@ -1111,20 +1245,11 @@ static int32_t mal_poc_constant_int(MalValue value) {
     abort();
 }
 
-/*
- * The mutable top-level bindings of each module its functions share, keyed by the
- * module's interned key, so comparing keys compares pointers. A module's vector
- * is created on first access with every slot uninitialized and lives until exit.
- */
-static struct {
-    MalValue key;
-    MalEnv *env;
-} *module_states;
-static int32_t module_state_count;
-
+/* The calling isolate's bindings of the module whose interned key is `key`. */
 static MalEnv *mal_poc_module_env(MalVm *vm, MalValue key, MalValue count_value) {
-    for (int32_t index = 0; index < module_state_count; index++)
-        if (module_states[index].key == key) return module_states[index].env;
+    MalPocIsolate *isolate = mal_poc_isolate_of(vm);
+    for (int32_t index = 0; index < isolate->module_state_count; index++)
+        if (isolate->module_states[index].key == key) return isolate->module_states[index].env;
     int32_t count = mal_poc_constant_int(count_value);
     if (!mal_value_is_string(key) || count < 1) abort();
     MalEnv *env = mal_env_new(vm, nullptr, -1, count);
@@ -1133,13 +1258,14 @@ static MalEnv *mal_poc_module_env(MalVm *vm, MalValue key, MalValue count_value)
     MalValue boxed = mal_value_from_heap(&env->header);
     MalRootSpan span;
     mal_gc_root(&span, &boxed, 1);
-    mal_poc_append(vm, kept_values, boxed);
+    mal_poc_append(vm, isolate->kept_values, boxed);
     mal_gc_unroot(&span);
     mal_poc_require_memory(vm, "keeping module state");
-    void *grown = realloc(module_states, sizeof *module_states * (usize) (module_state_count + 1));
+    MalPocModuleState *grown = realloc(
+        isolate->module_states, sizeof *grown * (usize) (isolate->module_state_count + 1));
     if (grown == nullptr) abort();
-    module_states = grown;
-    module_states[module_state_count++] = (typeof(*module_states)) {key, env};
+    isolate->module_states = grown;
+    isolate->module_states[isolate->module_state_count++] = (MalPocModuleState) {key, env};
     return env;
 }
 
