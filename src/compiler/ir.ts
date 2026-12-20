@@ -364,6 +364,11 @@ export const RUNTIME = [
 	{ name: "iteratorInvoke", operands: 4 },
 	{ name: "iteratorResult", operands: 1 },
 	{ name: "missingIteratorThrow", operands: 0 },
+	/**
+	 * Makes a CommonJS entry's `module` the main module, before its body runs:
+	 * `process.mainModule`, and `require.main` for every `require` created afterwards.
+	 */
+	{ name: "setMainModule", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

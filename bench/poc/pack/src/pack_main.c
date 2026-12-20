@@ -270,6 +270,15 @@ static MalPocDefinition **definition_rows;
 static i32 definition_row_count;
 static i32 *commonjs_ids;
 
+/* The VM globals past the host slots: the pack's own state for one isolate. */
+enum {
+    MAL_POC_NAMESPACES_GLOBAL = MAL_POC_TOTAL_HOST_SLOTS,
+    MAL_POC_EVALUATIONS_GLOBAL,
+    /* A CommonJS entry's `module`, undefined under an ES module entry. */
+    MAL_POC_MAIN_MODULE_GLOBAL,
+    MAL_POC_GLOBAL_COUNT,
+};
+
 /*
  * The image the VM runs: the linked image's functions, then one row per definition,
  * the linked ones before those the launch added, and its strings, then one per
@@ -474,7 +483,7 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     image_with_definitions = mal_runtime_image;
     image_with_definitions.initialize_generated_data = nullptr;
     if (mal_runtime_image.global_count != 0) abort();
-    image_with_definitions.global_count = MAL_POC_TOTAL_HOST_SLOTS + 2;
+    image_with_definitions.global_count = MAL_POC_GLOBAL_COUNT;
     image_with_definitions.entry_path = entry_path;
     image_with_definitions.cjs_module_count = commonjs_count;
     image_with_definitions.cjs_module_function_indices = commonjs_functions;
@@ -1625,7 +1634,7 @@ static MalValue mal_poc_namespace(MalVm *vm, MalValue id) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module namespace identity");
         return MAL_VALUE_UNDEFINED;
     }
-    MalValue *cache = &vm->globals[MAL_POC_TOTAL_HOST_SLOTS];
+    MalValue *cache = &vm->globals[MAL_POC_NAMESPACES_GLOBAL];
     if (mal_value_is_undefined(*cache)) {
         *cache = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
     }
@@ -1847,10 +1856,10 @@ static MalValue mal_poc_require_function(MalVm *vm, MalValue fields) {
         return MAL_VALUE_UNDEFINED;
     }
     MalArrayObject *array = mal_value_to_array_object(fields);
-    MalValue map = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+    // The module table, then the function over it.
+    MalValue values[2] = {mal_value_from_object(mal_object_new(&vm->heap, nullptr)), MAL_VALUE_UNDEFINED};
     MalRootSpan root;
-    mal_gc_root(&root, &map, 1);
-    MalValue require = MAL_VALUE_UNDEFINED;
+    mal_gc_root(&root, values, countof(values));
     for (u32 index = 0; index < array->length; index += 2) {
         MalValue name, target;
         if (!mal_array_object_dense_get(array, index, &name) || !mal_value_is_string(name) ||
@@ -1860,17 +1869,33 @@ static MalValue mal_poc_require_function(MalVm *vm, MalValue fields) {
         }
         MalKey key;
         if (!mal_vm_value_to_property_key(vm, name, &key)) goto end;
-        if (!mal_object_set(mal_value_to_object(map), key, target)) {
+        if (!mal_object_set(mal_value_to_object(values[0]), key, target)) {
             mal_vm_throw_allocation_error(vm);
             goto end;
         }
     }
-    require = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+    values[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, "require"), 1, mal_poc_require_callback, &map, 1));
+        mal_intrinsic_ascii(vm, "require"), 1, mal_poc_require_callback, &values[0], 1));
+    // Node's makeRequireFunction: each `require` copies the main module when it is created.
+    mal_intrinsic_define_data(vm, mal_value_to_object(values[1]), "main", vm->globals[MAL_POC_MAIN_MODULE_GLOBAL],
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
 end:
     mal_gc_unroot(&root);
-    return require;
+    return values[1];
+}
+
+/*
+ * Node's Module._load for the main module: process.mainModule and the main module
+ * of every later `require` are set before the entry's body runs, so a dependency
+ * the entry requires during startup already sees it.
+ */
+static void mal_poc_set_main_module(MalVm *vm, MalValue module) {
+    vm->globals[MAL_POC_MAIN_MODULE_GLOBAL] = module;
+    MalValue process = vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE];
+    if (mal_value_is_object(process))
+        mal_intrinsic_define_data(vm, mal_value_to_object(process), "mainModule", module,
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
 }
 
 enum { MAL_POC_EVAL_RUNNING = 1, MAL_POC_EVAL_FINISHED, MAL_POC_EVAL_FAILED };
@@ -1885,7 +1910,7 @@ static void mal_poc_evaluate_module(MalVm *vm, MalValue body) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module body");
         return;
     }
-    MalValue *stored = &vm->globals[MAL_POC_TOTAL_HOST_SLOTS + 1];
+    MalValue *stored = &vm->globals[MAL_POC_EVALUATIONS_GLOBAL];
     if (mal_value_is_undefined(*stored)) {
         *stored = mal_value_from_array_object(mal_intrinsic_new_dense_array(
             vm, 2 * (u32) vm->runtime_image->function_count));
@@ -2234,6 +2259,10 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return mal_poc_require_commonjs(vm, operands[0]);
     case MAL_POC_RUNTIME_REQUIRE_FUNCTION:
         return mal_poc_require_function(vm, operands[0]);
+    case MAL_POC_RUNTIME_SET_MAIN_MODULE:
+        if (count != 1) abort();
+        mal_poc_set_main_module(vm, operands[0]);
+        return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_SNAPSHOT_COMMON_JS_EXPORT: {
         MalValue exports = operands[0];
         if (mal_value_is_nil(exports)) {

@@ -103,6 +103,7 @@ const RUNTIME_TYPES: Readonly<
 	iteratorResult: Type.object,
 	missingIteratorThrow: Type.undefined,
 	jsonModule: ANY,
+	setMainModule: Type.undefined,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

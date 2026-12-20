@@ -2365,6 +2365,9 @@ class FamilyLowering {
 			this.#receiverBinding = this.#lookup("<receiver>");
 		}
 		if ("generator" in node && node.generator) this.#generator = { async: node.async };
+		// Before the parameters, whose `require` reads the main module when it is created.
+		if (this.name === COMMONJS_WRAPPER && this.#context.entry)
+			this.#runtime("setMainModule", 0, [this.builder.emit(Op.Param, 0, 0)]);
 		this.#parameters(node);
 		if (this.#generator) {
 			const position = node.body?.start ?? 0;

@@ -106,8 +106,9 @@ function agreeWithNode(
 	source: string | Record<string, string>,
 	env?: NodeJS.ProcessEnv,
 	inputs: ReadonlyArray<ReadonlyArray<string>> = INPUTS,
+	entry?: string,
 ) {
-	const { space, allocated, spillOnly, image } = buildAll(source);
+	const { space, allocated, spillOnly, image } = buildAll(source, entry);
 	const runner = runnerForImage(runners, readFileSync(image));
 	for (const args of inputs) {
 		const node = run(process.execPath, [space.entry, ...args]);
@@ -1038,6 +1039,47 @@ console.log("end");`,
 					'module.exports = require("sample") + require("./extra");',
 				"node_modules/sample/answer.cjs": "module.exports = 40;",
 				"node_modules/sample/extra.js": "module.exports = 2;",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a CommonJS CLI guarded by require.main runs when executed directly", () => {
+		agreeWithNode(
+			{
+				"tides.cjs": `function main() { console.log("high tide at", process.argv[2] ?? "noon"); }
+module.exports = main;
+if (require.main === module) main();`,
+			},
+			undefined,
+			[["06:40"], []],
+			"tides.cjs",
+		);
+	});
+
+	test("a CommonJS entry and the module it requires both see the entry as main", () => {
+		agreeWithNode(
+			{
+				"main.cjs": `const harbour = require("./harbour.cjs");
+console.log(typeof require.main, require.main === module, process.mainModule === module);
+console.log(harbour.mainDuringLoad === module, harbour.mainLater() === module, harbour.isMain);`,
+				"harbour.cjs": `exports.mainDuringLoad = require.main;
+exports.mainLater = () => require.main;
+exports.isMain = require.main === module;`,
+			},
+			undefined,
+			[[]],
+			"main.cjs",
+		);
+	});
+
+	test("CommonJS reached from an ES module entry has no main module", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import buoy from "./buoy.cjs"; console.log(buoy, typeof process.mainModule);',
+				"buoy.cjs": "module.exports = [typeof require.main, require.main === module];",
 			},
 			undefined,
 			[[]],
