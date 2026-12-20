@@ -2,11 +2,11 @@ import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
-import { sanitizerMode } from "./build-flags.ts";
+import { perfStatsEnabled, sanitizerMode } from "./build-flags.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
 import type { BuildCommand, RunCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
-import type { PackTarget } from "./driver/pack.ts";
+import type { PackSanitizer, PackTarget } from "./driver/pack.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
 /** A prepared runtime pack manifest that replaces the one the installation provides. */
@@ -20,6 +20,8 @@ export const RUNTIME_PACK_OVERRIDE = "MALIGATOR_RUNTIME_PACK";
 export type RuntimePackLocator = (
 	target: PackTarget,
 	onPrepare: () => void,
+	sanitizer: PackSanitizer,
+	environment: NodeJS.ProcessEnv,
 ) => Promise<string>;
 
 /** A request the driver cannot satisfy: compiler diagnostics, or one explanation. */
@@ -215,40 +217,53 @@ export async function locatePack(
 		"environment" | "projectRoot" | "runtimePack" | "report"
 	>,
 	target: PackTarget,
+	prepareFixtureVariant = false,
 ): Promise<string> {
+	const { readPackManifest, supportsPackSanitizer } = await import("./driver/pack.ts");
 	const sanitizer = sanitizerMode(environment);
-	if (
-		sanitizer !== "none" &&
-		(target !== "aarch64-apple-darwin" || sanitizer !== "ubsan")
-	)
+	if (!supportsPackSanitizer(target, sanitizer))
 		throw new CompilerUnavailableError(`${target} runtime pack with ${sanitizer}`);
+	const perfStats = perfStatsEnabled(environment);
+	const matchesVariant = (manifest: string): boolean => {
+		const pack = readPackManifest(manifest);
+		return (
+			pack.target === target &&
+			(pack.sanitizer ?? "none") === sanitizer &&
+			(pack.perfStats ?? false) === perfStats
+		);
+	};
+	const mismatch = (manifest: string) =>
+		new ApplicationBuildError(
+			`${manifest} is not a ${target} runtime pack with ${sanitizer} and performance counters ${perfStats ? "enabled" : "disabled"}`,
+		);
 	const override = environment[RUNTIME_PACK_OVERRIDE];
-	if (override !== undefined && override !== "") {
+	if (override) {
 		const manifest = path.resolve(projectRoot, override);
 		if (!existsSync(manifest))
 			throw new ApplicationBuildError(
 				`no runtime pack at ${manifest}, which ${RUNTIME_PACK_OVERRIDE} names`,
 			);
-		if (sanitizer === "ubsan") {
-			const { readPack } = await import("./driver/pack.ts");
-			if (
-				!readPack(manifest).linkInputs.some(
-					(file) => path.basename(file) === "libclang_rt.ubsan_osx_dynamic.dylib",
-				)
-			)
-				throw new ApplicationBuildError(`${manifest} does not carry the UBSan runtime`);
-		}
-		return manifest;
+		if (matchesVariant(manifest)) return manifest;
+		// Native setup prewarms one variant for the project. Individual fixtures
+		// can opt into a different compile-time configuration.
+		if (!prepareFixtureVariant) throw mismatch(manifest);
 	}
+	let manifest: string;
 	try {
-		return await runtimePack(target, () =>
-			report(
-				`Preparing the ${target} runtime pack; the first build after a runtime change compiles it`,
-			),
+		manifest = await runtimePack(
+			target,
+			() =>
+				report(
+					`Preparing the ${target} runtime pack; the first build after a runtime change compiles it`,
+				),
+			sanitizer,
+			environment,
 		);
 	} catch (error) {
 		throw new ApplicationBuildError(
 			`cannot prepare the ${target} runtime pack: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	}
+	if (!matchesVariant(manifest)) throw mismatch(manifest);
+	return manifest;
 }

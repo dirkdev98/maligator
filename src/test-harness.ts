@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { assertSafeOutputName, resolveBuildConfig } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
-import { perfStatsEnabled } from "./build-flags.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type {
 	NativeBuildCommandResourceEvent,
@@ -88,10 +87,7 @@ export interface BuildOptions {
 	programProfile?: ProgramProfileRequest;
 	/** Include the toolchain bridge exposed to the internal test drivers. */
 	toolchainBridge?: boolean;
-	/**
-	 * Native root mode. Fixtures that check shadow-frame publication build with
-	 * precise roots and opt out of conservative stack scanning.
-	 */
+	/** Requested root policy. The pack compiler's native frames require conservative scanning. */
 	nativeStackRoots?: "precise" | "conservative";
 	/**
 	 * A fully resolved build config to build under. It wins over the flat engine
@@ -127,15 +123,19 @@ function unsupported(feature: string): never {
 }
 
 function fixtureBuild(options: BuildOptions, product: "native" | "portable"): string {
-	if (options.mainFile !== undefined && options.mainFile !== HOST_MAIN)
-		unsupported(`C entry ${options.mainFile}`);
+	const mainFile =
+		options.mainFile === undefined ||
+		path.resolve(options.mainFile) === path.resolve(HOST_MAIN)
+			? undefined
+			: options.mainFile;
+	if (mainFile !== undefined && product === "portable")
+		unsupported(`C entry ${mainFile} for a portable image`);
 	if (options.entryGoal !== undefined || options.entryStrict !== undefined)
 		unsupported("explicit entry parse policy");
 	if (options.toolchainBridge) unsupported("toolchain bridge");
-	if (options.nativeStackRoots !== undefined) unsupported("native stack root overrides");
+	if (options.nativeStackRoots === "precise") unsupported("precise native stack roots");
 	if (options.profileEnabled || options.programProfile !== undefined)
 		unsupported("native profiling");
-	if (perfStatsEnabled(options.environment)) unsupported("MAL_PERF_STATS");
 	if (options.cacheDirectory !== undefined)
 		unsupported("native artifact cache overrides");
 	if (
@@ -169,7 +169,13 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 		[path.join(import.meta.dirname, "test-harness-build.ts")],
 		{
 			env: { ...process.env, ...options.environment },
-			input: JSON.stringify({ fixture: options.fixture, config, product, output }),
+			input: JSON.stringify({
+				fixture: options.fixture,
+				config,
+				product,
+				output,
+				mainFile,
+			}),
 			encoding: "utf8",
 			timeout: 240_000,
 		},

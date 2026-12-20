@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { compilePackEntry } from "../bench/poc/pack/prepare.ts";
 import { prepareRunner } from "../bench/poc/runner/prepare.ts";
 import { locatePack, rejectUnsupportedConfiguration } from "./application-build.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
@@ -16,6 +18,7 @@ interface FixtureBuild {
 	config: ResolvedBuildConfig;
 	product: "native" | "portable";
 	output: string;
+	mainFile?: string;
 }
 
 function report(line: string): void {
@@ -25,7 +28,7 @@ function report(line: string): void {
 // The native tests expose a synchronous harness. Isolate the asynchronous driver so
 // the parent never has to synchronize with its own compiler or linker callbacks.
 try {
-	const { fixture, config, product, output } = JSON.parse(
+	const { fixture, config, product, output, mainFile } = JSON.parse(
 		readFileSync(0, "utf8"),
 	) as FixtureBuild;
 	rejectUnsupportedConfiguration(config);
@@ -44,12 +47,29 @@ try {
 			report,
 		},
 		target,
+		true,
 	);
+	let entryObject: Uint8Array | undefined;
+	if (mainFile !== undefined) {
+		const scratch = mkdtempSync(
+			path.join(
+				process.env.MAL_TEST_ARTIFACT_DIRECTORY ?? tmpdir(),
+				"mal-fixture-entry-",
+			),
+		);
+		try {
+			const object = path.join(scratch, "main.o");
+			compilePackEntry(pack, path.resolve(projectRoot, mainFile), object);
+			entryObject = readFileSync(object);
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
+	}
 	await build({
 		entry: path.resolve(projectRoot, fixture),
 		conditions: config.modules.conditions,
 		output,
-		...(product === "native" ? { pack, target } : {}),
+		...(product === "native" ? { pack, target, entryObject } : {}),
 		product,
 		store: compilerStoreDirectory(),
 		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },

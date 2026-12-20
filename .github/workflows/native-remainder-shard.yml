@@ -73,6 +73,15 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
+      - name: Prepare the runtime pack
+        id: runtime-pack
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: ${{ runner.os == 'Linux' && 'x86_64-unknown-linux-gnu' || 'aarch64-apple-darwin' }}
+          sanitizer: >-
+            ${{ inputs.lane == 'sanitizer' && (runner.os == 'Linux' && 'asan' || 'ubsan') || 'none' }}
+          cache: ${{ github.event_name != 'schedule' && 'true' || 'false' }}
+
       - name: Identify selected integration prerequisites
         id: prerequisites
         shell: bash
@@ -132,6 +141,8 @@ jobs:
 
       # A cold macOS sanitizer shard gives its single test process every build job.
       - name: Run the remaining native dimension
+        env:
+          MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
         shell: bash
         run: |
           weights=()

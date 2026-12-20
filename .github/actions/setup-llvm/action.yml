@@ -7,7 +7,7 @@ runs:
     - name: Select LLVM 23
       shell: bash
       run: |
-        if ! command -v clang-23 >/dev/null || ! command -v clang++-23 >/dev/null || ! command -v llvm-ar-23 >/dev/null || ! command -v ld.lld-23 >/dev/null; then
+        if ! command -v clang-23 >/dev/null || ! command -v clang++-23 >/dev/null || ! command -v llvm-ar-23 >/dev/null || ! command -v ld.lld-23 >/dev/null || ! dpkg-query -s libclang-rt-23-dev >/dev/null 2>&1; then
           curl --fail --location --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key --output "$RUNNER_TEMP/apt.llvm.org.asc"
           sudo install -m 644 "$RUNNER_TEMP/apt.llvm.org.asc" /usr/share/keyrings/apt.llvm.org.asc
           # Refresh only the Ubuntu archive and the LLVM repository. The hosted image also
@@ -20,7 +20,7 @@ runs:
           fi
           echo 'deb [signed-by=/usr/share/keyrings/apt.llvm.org.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main' > "$sources/llvm-23.list"
           sudo apt-get update -o Dir::Etc::SourceParts="$sources" -o APT::Get::List-Cleanup=false
-          sudo apt-get install --yes -o Dir::Etc::SourceParts="$sources" clang-23 llvm-23 lld-23
+          sudo apt-get install --yes -o Dir::Etc::SourceParts="$sources" clang-23 llvm-23 lld-23 libclang-rt-23-dev
         fi
         echo "CC=clang-23" >> "$GITHUB_ENV"
         echo "CXX=clang++-23" >> "$GITHUB_ENV"

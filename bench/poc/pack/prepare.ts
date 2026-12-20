@@ -18,7 +18,11 @@ import {
 	artifactIdentity,
 	copyPrivately,
 } from "../../../src/artifact-store.ts";
-import { ccExtraFlags, sanitizerMode } from "../../../src/build-flags.ts";
+import {
+	ccExtraFlags,
+	perfStatsEnabled,
+	sanitizerMode,
+} from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
 import { HOST_IMPORTS, hostImportSlot } from "../../../src/compiler/graph.ts";
@@ -34,12 +38,15 @@ import {
 	PACK_TARGETS,
 	packFile,
 	readPack,
+	readPackManifest,
 	resolvePack,
 } from "../../../src/driver/pack.ts";
+export type { PackSanitizer } from "../../../src/driver/pack.ts";
 import type {
 	DarwinPackManifest,
 	LinuxPackManifest,
 	LinuxPackTarget,
+	PackSanitizer,
 	ResolvedPack,
 } from "../../../src/driver/pack.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
@@ -96,8 +103,6 @@ interface PreparedLinuxManifest extends LinuxPackManifest, PreparedPackMetadata 
 export type RuntimePack = ResolvedPack<PreparedDarwinManifest>;
 export type LinuxRuntimePack = ResolvedPack<PreparedLinuxManifest>;
 
-export type PackSanitizer = "none" | "ubsan";
-
 export interface PreparePackOptions {
 	/** Directory holding one subdirectory per pack identity. */
 	readonly store?: string;
@@ -132,11 +137,9 @@ export interface PreparedPack extends PreparedPackOf<RuntimePack> {
 const PACK_SCHEMA = `maligator-poc-runtime-pack-${PACK_ABI_VERSION}-machine-objects-${PACK_MANIFEST_SCHEMA}`;
 const sourceDirectory = path.join(import.meta.dirname, "src");
 const runtimeDirectory = path.join(repositoryRoot, "runtime");
-// The pack's runtime matches the PoC target: no eval, no realms, locked primordials.
 const packFeatures = {
 	evalEnabled: false,
 	realmsEnabled: false,
-	primordialsLocked: true,
 };
 
 function sha256(value: string | Uint8Array): string {
@@ -246,6 +249,32 @@ function checkDeploymentTarget(
 	}
 }
 
+function packVariant(options: PreparePackOptions, environment: NodeJS.ProcessEnv) {
+	return {
+		sanitizer: options.sanitizer ?? "none",
+		perfStats: perfStatsEnabled(environment),
+	};
+}
+
+function linuxAsanArchive(environment: NodeJS.ProcessEnv): PackInput {
+	for (const name of ["libclang_rt.asan-x86_64.a", "libclang_rt.asan.a"]) {
+		const directory = environment.MALIGATOR_LINUX_ASAN_RUNTIME_DIR;
+		const source =
+			directory === undefined
+				? run(
+						environment.CC ?? "clang",
+						["--target=x86_64-unknown-linux-gnu", `-print-file-name=${name}`],
+						environment,
+					)
+				: path.resolve(directory, name);
+		if (path.isAbsolute(source) && existsSync(source))
+			return { name, source, digest: artifactFileDigest(source) };
+	}
+	throw new Error(
+		"Linux ASan needs Clang's x86-64 compiler-rt archive; install it or set MALIGATOR_LINUX_ASAN_RUNTIME_DIR",
+	);
+}
+
 function packEnvironment(
 	options: PreparePackOptions,
 	target: RuntimePack["target"] | LinuxRuntimePack["target"],
@@ -253,7 +282,7 @@ function packEnvironment(
 	const environment = { ...(options.environment ?? process.env) };
 	const sanitizer = options.sanitizer ?? "none";
 	environment.MAL_UBSAN = sanitizer === "ubsan" ? "1" : "0";
-	environment.MAL_ASAN = "0";
+	environment.MAL_ASAN = sanitizer === "asan" ? "1" : "0";
 	environment.MAL_TSAN = "0";
 	// R06 targets the oldest supported release, not the host's. Clang, rustc and the
 	// `cc` crate all read this, and it is part of the runtime artifacts' identity.
@@ -577,6 +606,8 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	};
 	const environment = packEnvironment(options, "aarch64-apple-darwin");
 	const sanitizer = sanitizerMode(environment);
+	if (sanitizer !== "none" && sanitizer !== "ubsan")
+		throw new Error(`the Darwin pack has no ${sanitizer} variant`);
 	const context = resolveNativeBuildContext({
 		runtimeDirectory,
 		environment,
@@ -744,6 +775,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			abiVersion: PACK_ABI_VERSION,
 			target: "aarch64-apple-darwin",
 			identity,
+			...packVariant(options, environment),
 			linkInputs,
 			linkArgs: [
 				"-arch",
@@ -810,16 +842,27 @@ function linuxRuntimeFlags(
 function linuxToolchain(
 	target: LinuxPackTarget,
 	environment: NodeJS.ProcessEnv,
+	preparedRuntime = false,
 ): {
 	toolchain: Toolchain;
 	runtimeObjectCompiler: Toolchain["tools"]["cc"];
+	linkCompiler: Toolchain["tools"]["cc"];
 } {
+	// A Zig on PATH may be another release than the one the runtime archives pin.
+	const pinnedZig = pinnedZigDownload(
+		process.platform,
+		process.arch,
+		maligatorCacheDirectory(undefined, environment),
+	)?.executable;
+	if (!environment.ZIG && pinnedZig !== undefined && existsSync(pinnedZig))
+		environment.ZIG = pinnedZig;
 	const release = prebuiltRuntimeTarget(target);
 	const base = requireToolchain({
 		target,
 		env: environment,
 		rustDir: path.join(runtimeDirectory, "rust"),
 		cacheDirectory: maligatorCacheDirectory(undefined, environment),
+		prebuiltRustTarget: preparedRuntime ? target : undefined,
 	});
 	if (base.tools.zig?.version !== PINNED_ZIG_VERSION)
 		throw new Error(
@@ -835,6 +878,19 @@ function linuxToolchain(
 		...PREBUILT_RUNTIME_CC_FLAGS,
 	];
 	const cxx = ["c++", ...cc.slice(1)];
+	// Zig's cc driver handles UBSan but drops the address sanitizer from
+	// -fsanitize=address,undefined. Forward ASan directly to Clang's frontend,
+	// including for preprocessing so __has_feature(address_sanitizer) agrees.
+	const instrumentedCc =
+		sanitizerMode(environment) === "asan"
+			? [
+					...cc,
+					"-Xclang",
+					"-fsanitize=address",
+					"-Xclang",
+					"-fsanitize-address-use-after-return=never",
+				]
+			: cc;
 	const object = [
 		"clang",
 		"-target",
@@ -848,13 +904,23 @@ function linuxToolchain(
 			zigTarget: release.zigTarget,
 			tools: {
 				...base.tools,
-				cc: { ...baseCc, args: cc },
+				cc: { ...baseCc, args: instrumentedCc },
 				cxx: { ...baseCxx, args: cxx },
 			},
-			fingerprint: artifactIdentity({ base: base.fingerprint, cc, cxx, object }),
-			ccFingerprint: artifactIdentity({ base: base.ccFingerprint, cc, object }),
+			fingerprint: artifactIdentity({
+				base: base.fingerprint,
+				cc: instrumentedCc,
+				cxx,
+				object,
+			}),
+			ccFingerprint: artifactIdentity({
+				base: base.ccFingerprint,
+				cc: instrumentedCc,
+				object,
+			}),
 		},
 		runtimeObjectCompiler: { ...baseCc, args: object },
+		linkCompiler: { ...baseCc, args: cc },
 	};
 }
 
@@ -869,8 +935,9 @@ export function prepareLinuxPack(
 	options: PreparePackOptions & { readonly target?: LinuxPackTarget } = {},
 ): PreparedLinuxPack {
 	const { target = LINUX_PACK_TARGET } = options;
-	if ((options.sanitizer ?? "none") !== "none")
-		throw new Error(`the ${target} pack has no sanitizer variant`);
+	const sanitizer = options.sanitizer ?? "none";
+	if (sanitizer !== "none" && (target !== LINUX_PACK_TARGET || sanitizer !== "asan"))
+		throw new Error(`the ${target} pack has no ${sanitizer} variant`);
 	const phasesMs: Record<string, number> = {};
 	let lap = performance.now();
 	const phase = (name: string) => {
@@ -879,15 +946,13 @@ export function prepareLinuxPack(
 		lap = now;
 	};
 	const environment = packEnvironment(options, target);
-	// A Zig on PATH may be another release than the one the runtime archives pin.
-	const pinnedZig = pinnedZigDownload(
-		process.platform,
-		process.arch,
-		maligatorCacheDirectory(undefined, environment),
-	)?.executable;
-	if (!environment.ZIG && pinnedZig !== undefined && existsSync(pinnedZig))
-		environment.ZIG = pinnedZig;
-	const { toolchain, runtimeObjectCompiler } = linuxToolchain(target, environment);
+
+	const { toolchain, runtimeObjectCompiler, linkCompiler } = linuxToolchain(
+		target,
+		environment,
+	);
+	const asan = sanitizer === "asan" ? linuxAsanArchive(environment) : undefined;
+	const packFlags = asan === undefined ? LINUX_PACK_LINK_FLAGS : [];
 	const context = resolveNativeBuildContext({
 		runtimeDirectory,
 		environment,
@@ -929,7 +994,8 @@ export function prepareLinuxPack(
 				argument.replaceAll(repositoryRoot, "<repo>"),
 			),
 			runtimeFlags: runtime.flags,
-			packFlags: LINUX_PACK_LINK_FLAGS,
+			packFlags,
+			sanitizerRuntime: asan?.digest,
 		}),
 	);
 	phase("identity");
@@ -973,7 +1039,7 @@ export function prepareLinuxPack(
 		const probe = path.join(staging, "probe");
 		mkdirSync(probe);
 		const libraries = runtime.flags.filter((flag) => flag.startsWith("-l"));
-		const system = glibcLink(cc, libraries, context.environment, probe);
+		const system = glibcLink(linkCompiler, libraries, context.environment, probe);
 		phase("probeLink");
 
 		const copy = (source: string, folder: string, name = path.basename(source)) => ({
@@ -1013,16 +1079,33 @@ export function prepareLinuxPack(
 			...inPack(system.archives),
 		];
 		const stubs = inPack(system.sharedLibraries);
+		const sanitizerInputs = asan === undefined ? [] : [path.join("lib", asan.name)];
+		if (asan !== undefined) {
+			const file = path.join(staging, sanitizerInputs[0]!);
+			copyPrivately(asan.source, file, statSync(asan.source).size);
+			objectCount += verifyElfObjects(file, target);
+		}
 		const pack: PreparedLinuxManifest = {
 			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
 			target,
 			identity,
+			...packVariant(options, environment),
 			linkInputs,
 			linkArgs: [
-				...LINUX_PACK_LINK_FLAGS,
+				...packFlags,
 				...system.flags,
 				...runtimeFlags.filter((flag) => !system.flags.includes(flag)),
+				// Keep ASan's interceptors and init sections even if the program itself
+				// has no instrumented instructions. Compiler-rt also carries UBSan.
+				...(asan === undefined
+					? []
+					: [
+							"--export-dynamic",
+							"--whole-archive",
+							{ file: sanitizerInputs[0]! },
+							"--no-whole-archive",
+						]),
 				"--as-needed",
 				...stubs.map((file) => ({ file })),
 			],
@@ -1030,7 +1113,9 @@ export function prepareLinuxPack(
 			cpu,
 			installers: INSTALLERS.map(({ name }) => name),
 			objectCount,
-			files: [...linkInputs, ...stubs].map((file) => packFile(staging, file)),
+			files: [...linkInputs, ...sanitizerInputs, ...stubs].map((file) =>
+				packFile(staging, file),
+			),
 			inputDigests: Object.fromEntries(
 				runtime.inputs.map(({ name, digest }) => [name, digest]),
 			),
@@ -1049,6 +1134,51 @@ export function prepareLinuxPack(
 	}
 }
 
+/** Compiles a fixture main against the same target and C feature defines as its pack. */
+export function compilePackEntry(manifest: string, source: string, output: string): void {
+	const pack = readPackManifest(manifest);
+	const environment = packEnvironment(
+		{
+			sanitizer: pack.sanitizer,
+			environment: { ...process.env, MAL_PERF_STATS: pack.perfStats ? "1" : "0" },
+		},
+		pack.target,
+	);
+	const context = resolveNativeBuildContext({
+		runtimeDirectory,
+		environment,
+		features: packFeatures,
+		toolchain: isLinuxPackTarget(pack.target)
+			? linuxToolchain(pack.target, environment, true).toolchain
+			: requireToolchain({
+					env: environment,
+					cacheDirectory: maligatorCacheDirectory(undefined, environment),
+					prebuiltRustTarget: pack.target,
+				}),
+	});
+	const { cc } = context.toolchain.tools;
+	run(
+		cc.path,
+		toolArguments(cc, [
+			"-std=c2x",
+			...ccExtraFlags(
+				context.plan,
+				context.environment,
+				context.toolchain.platform ?? process.platform,
+			),
+			...context.features.cDefines,
+			...packIncludeArguments,
+			"-I",
+			path.join(path.dirname(manifest), "include"),
+			"-c",
+			source,
+			"-o",
+			output,
+		]),
+		context.environment,
+	);
+}
+
 if (import.meta.main) {
 	const { values } = parseArgs({
 		options: {
@@ -1058,7 +1188,11 @@ if (import.meta.main) {
 			report: { type: "boolean", default: false },
 		},
 	});
-	if (values.sanitizer !== "none" && values.sanitizer !== "ubsan") {
+	if (
+		values.sanitizer !== "none" &&
+		values.sanitizer !== "ubsan" &&
+		values.sanitizer !== "asan"
+	) {
 		throw new Error(`unsupported sanitizer: ${values.sanitizer}`);
 	}
 	const options: PreparePackOptions = {

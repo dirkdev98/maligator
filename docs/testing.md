@@ -57,8 +57,9 @@ against the pack, and a portable output runs through the pack's portable runner.
 Use `buildBackendPairFromOneProgramImage` for compiled and portable parity and
 `nodeReferenceOutput` in `tests/helpers/node-reference.ts` for the expected output.
 The harness reports unsupported build settings and compiler diagnostics at the
-fixture. Custom C drivers and tests that inspect legacy build artifacts require
-migration to the pack.
+fixture. A native fixture can supply a C entry point through `mainFile`. It links
+against the pack and can use the runtime's C interfaces. Tests that inspect legacy
+build artifacts still require migration.
 
 Native tests in `tests/test-suite-native-loopback.txt` require permission to bind
 an ephemeral loopback port. The Vitest wrapper probes `127.0.0.1:0` before those
@@ -117,8 +118,10 @@ cache probe sequence. Semantic output checks already verify loop results.
 Native global setup resolves the new driver's runtime pack before timed hooks. CI
 provides the manifest, and local Vitest runs prepare or reuse a pack for the host.
 A fixture compiles inside its own test or hook so its diagnostics reach that file.
-Darwin UBSan uses an instrumented pack. Linux ASan+UBSan remains unavailable in the
-pack driver.
+Darwin arm64 uses a UBSan pack and Linux x86-64 uses an ASan+UBSan pack. The packs
+instrument runtime C. Both native and portable programs execute against that runtime.
+Fixtures that opt into compile-time performance counters use their own pack variant.
+Generated native code relies on conservative stack scanning.
 Native Vitest tests
 and hooks default to a 20-minute cold-build budget, because which file first builds a
 runtime variant depends on scheduling and sharding. Child execution deadlines stay
@@ -196,7 +199,7 @@ Native coverage is also deliberately non-Cartesian. The explicit
 `tests/test-suite-native-sanitizer.txt` manifest owns files with elevated C/Rust UB
 risk: allocator and GC lifetime, suspended or re-entrant work, untrusted byte and
 buffer boundaries, interpreter memory access, and native FFI services. Those files
-run under UBSan on macOS and ASan+UBSan elsewhere. Sanitizer runs enable
+run under UBSan on Darwin arm64 and ASan+UBSan on Linux x86-64. Sanitizer runs enable
 `MAL_GC_AT_EXIT=1` so VM teardown is exercised and leak detection checks allocations
 that survive cleanup. Every other authored native test runs once in the ordinary
 native dimension. The standalone sanitizer runner defaults to at most two Vitest

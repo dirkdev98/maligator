@@ -1,4 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { locatePack } from "../src/application-build.ts";
+import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
+import { linuxPackBaseline, PACK_MANIFEST_SCHEMA } from "../src/driver/pack.ts";
 import { nativeRustTarget } from "../src/toolchain.ts";
 import { setup } from "./native/setup.ts";
 
@@ -10,7 +16,9 @@ vi.mock("../bench/poc/pack/prepare.ts", () => ({
 	preparePack: ({ sanitizer }: { sanitizer: string }) => ({
 		packJson: `/prepared/darwin-${sanitizer}/pack.json`,
 	}),
-	prepareLinuxPack: () => ({ packJson: "/prepared/linux/pack.json" }),
+	prepareLinuxPack: ({ sanitizer }: { sanitizer: string }) => ({
+		packJson: `/prepared/linux-${sanitizer}/pack.json`,
+	}),
 }));
 
 describe("native runtime pack preparation", () => {
@@ -56,11 +64,52 @@ describe("native runtime pack preparation", () => {
 		expect(process.env.MALIGATOR_RUNTIME_PACK).toBe("/prepared/darwin-ubsan/pack.json");
 	});
 
-	it("leaves an unsupported sanitizer to the fixture build", () => {
+	it("uses the instrumented Linux pack for ASan even when an ordinary CI pack is available", () => {
 		vi.mocked(nativeRustTarget).mockReturnValue("x86_64-unknown-linux-gnu");
 		vi.stubEnv("MAL_ASAN", "1");
 		vi.stubEnv("MALIGATOR_POC_PACK", "/ci/ordinary/pack.json");
 		setup();
+		expect(process.env.MALIGATOR_RUNTIME_PACK).toBe("/prepared/linux-asan/pack.json");
+	});
+
+	it("leaves an unsupported sanitizer to the fixture build", () => {
+		vi.stubEnv("MAL_TSAN", "1");
+		setup();
 		expect(process.env.MALIGATOR_RUNTIME_PACK).toBeUndefined();
 	});
+});
+
+it("rejects a plain pack override for a sanitized application build", async () => {
+	const target = "x86_64-unknown-linux-gnu";
+	const projectRoot = mkdtempSync(path.join(tmpdir(), "mal-pack-override-"));
+	try {
+		const manifest = path.join(projectRoot, "pack.json");
+		writeFileSync(
+			manifest,
+			JSON.stringify({
+				schema: PACK_MANIFEST_SCHEMA,
+				abiVersion: PACK_ABI_VERSION,
+				target,
+				identity: "plain",
+				...linuxPackBaseline(target),
+				installers: [],
+				linkInputs: [],
+				linkArgs: [],
+				files: [],
+			}),
+		);
+		await expect(
+			locatePack(
+				{
+					environment: { MAL_ASAN: "1", MALIGATOR_RUNTIME_PACK: manifest },
+					projectRoot,
+					runtimePack: () => Promise.resolve(manifest),
+					report() {},
+				},
+				target,
+			),
+		).rejects.toThrow("runtime pack with asan");
+	} finally {
+		rmSync(projectRoot, { recursive: true, force: true });
+	}
 });

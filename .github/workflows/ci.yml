@@ -94,10 +94,11 @@ jobs:
         uses: ./.github/actions/runtime-pack
         with:
           target: x86_64-unknown-linux-gnu
+          sanitizer: ${{ matrix.lane == 'sanitizer' && 'asan' || 'none' }}
 
       - name: Run the selected check lane
         env:
-          MALIGATOR_RUNTIME_PACK: ${{ matrix.lane != 'sanitizer' && steps.runtime-pack.outputs.pack-json || '' }}
+          MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
         run: >-
           npm run test:check -- --workers 4 --lane ${{ matrix.lane }}
           ${{ matrix.shards && format('--shard {0}/{1}', matrix.shard, matrix.shards) || '' }}

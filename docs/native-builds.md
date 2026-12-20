@@ -98,7 +98,14 @@ and print its `pack.json` with:
 node bench/poc/pack/prepare.ts                                     # Darwin arm64, on an Apple silicon Mac
 node bench/poc/pack/prepare.ts --target aarch64-unknown-linux-gnu   # arm64 Linux
 node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu    # x86-64 Linux
+node bench/poc/pack/prepare.ts --sanitizer ubsan                   # Darwin UBSan
+node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu --sanitizer asan
 ```
+
+The x86-64 Linux sanitizer pack compiles runtime C with Zig and links Clang's
+compiler-rt ASan+UBSan runtime statically. Install the x86-64 Linux compiler-rt
+archives alongside Clang. When preparing the pack on macOS, set
+`MALIGATOR_LINUX_ASAN_RUNTIME_DIR` to the Linux compiler-rt library directory.
 
 Each pack lives under `<user-cache>/maligator/v1/poc-runtime-packs/<identity>/`, and
 preparation reuses the pack whose identity matches the sources and toolchain. The

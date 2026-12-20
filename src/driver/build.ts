@@ -154,6 +154,8 @@ export interface BuildOptions {
 	readonly product?: ProductKind;
 	/** The runtime pack manifest; only a native build reads it. */
 	readonly pack?: string;
+	/** A fixture entry object linked with the compiled program and runtime pack. */
+	readonly entryObject?: Uint8Array;
 	/**
 	 * The target a native build is for, which the pack must be prepared for; the
 	 * pack's own target when unset.
@@ -667,6 +669,7 @@ export async function build(
 						product.request.target,
 						// The default stays implicit, so linked products keep their keys.
 						...(options.link === "standalone" ? ["standalone"] : []),
+						...(options.entryObject === undefined ? [] : [sha256(options.entryObject)]),
 					]
 				: product.kind,
 			...(options.conditions === undefined ? [] : [options.conditions]),
@@ -756,6 +759,11 @@ function productOf(
 ): Product {
 	const kind = options.product ?? "native";
 	const { placement = "production" } = options;
+	if (
+		options.entryObject !== undefined &&
+		(kind !== "native" || placement !== "production" || options.link === "standalone")
+	)
+		throw new Error("a fixture entry object requires a native production link");
 	if (kind === "portable") {
 		if (placement === "development")
 			throw new Error("development placement applies to native executables only");
@@ -2321,6 +2329,8 @@ class BuildRun {
 		enterOutput(options, "native", "linker");
 		const modules = [...this.#modules()];
 		const inputs = modules.map((node) => store.segmentPath(node.bucket!.archive));
+		if (options.entryObject !== undefined)
+			inputs.push(store.putBlob(options.entryObject).path);
 		for (const input of [...inputs, ...native.pack.linkInputs]) {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);

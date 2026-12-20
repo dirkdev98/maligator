@@ -8,6 +8,14 @@ inputs:
   target:
     description: The pack's target, aarch64-apple-darwin or x86_64-unknown-linux-gnu.
     required: true
+  cache:
+    description: Restore and publish the pack preparation caches.
+    required: false
+    default: "true"
+  sanitizer:
+    description: Instrumentation for the pack the job uses.
+    required: false
+    default: none
   sanitizers:
     description: >-
       Sanitized variants to prepare as well, separated by spaces, so the cached
@@ -31,7 +39,10 @@ runs:
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
-      run: echo "prefix=maligator-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET-" >> "$GITHUB_OUTPUT"
+        SANITIZER: ${{ inputs.sanitizer }}
+      run: |
+        if [[ "$SANITIZER" != none ]]; then TARGET="$TARGET-$SANITIZER"; fi
+        echo "prefix=maligator-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET-" >> "$GITHUB_OUTPUT"
 
     # Zig's global cache holds the glibc stubs, C++ runtime and compiler-rt its driver
     # builds for the pack's glibc link. Without it each preparation rebuilds them.
@@ -40,7 +51,7 @@ runs:
     # starts from the same Zig's previous builds.
     - name: Restore the pinned Zig and its library builds
       id: restore-zig
-      if: inputs.target == 'x86_64-unknown-linux-gnu'
+      if: inputs.cache == 'true' && inputs.target == 'x86_64-unknown-linux-gnu'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -78,6 +89,7 @@ runs:
         "$lld_bin/ld.lld" --version
 
     - name: Restore the pack's runtime libraries
+      if: inputs.cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         # Match the published archive path, which enters the Actions cache version.
@@ -86,6 +98,7 @@ runs:
         restore-keys: ${{ steps.line.outputs.prefix }}
 
     - name: Import the pack's runtime libraries
+      if: inputs.cache == 'true'
       shell: bash
       run: |
         node scripts/ci-native-cache.ts import "$RUNNER_TEMP/maligator-pack-export" --shared
@@ -96,9 +109,10 @@ runs:
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
+        SANITIZER: ${{ inputs.sanitizer }}
         SANITIZERS: ${{ inputs.sanitizers }}
       run: |
-        pack_json="$(node bench/poc/pack/prepare.ts --target "$TARGET" --report)"
+        pack_json="$(node bench/poc/pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
         pack_json="${pack_json##*$'\n'}"
         test -f "$pack_json"
         for sanitizer in $SANITIZERS; do
@@ -108,7 +122,7 @@ runs:
         echo "MALIGATOR_POC_PACK=$pack_json" >> "$GITHUB_ENV"
 
     - name: Save the pinned Zig and its library builds
-      if: inputs.target == 'x86_64-unknown-linux-gnu' && steps.restore-zig.outputs.cache-hit != 'true'
+      if: inputs.cache == 'true' && inputs.target == 'x86_64-unknown-linux-gnu' && steps.restore-zig.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -119,6 +133,7 @@ runs:
     # Every variant the job needs is prepared at this point, so the snapshot keeps only
     # what preparation read or built and drops libraries of earlier runtime revisions.
     - name: Export the pack's runtime libraries
+      if: inputs.cache == 'true'
       id: export
       shell: bash
       env:

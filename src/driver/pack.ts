@@ -53,7 +53,22 @@ interface PackRecipe {
 	readonly files: ReadonlyArray<PackFile>;
 }
 
+export type PackSanitizer = "none" | "ubsan" | "asan";
+
+export function supportsPackSanitizer(
+	target: unknown,
+	sanitizer: string,
+): sanitizer is PackSanitizer {
+	return (
+		sanitizer === "none" ||
+		(target === "aarch64-apple-darwin" && sanitizer === "ubsan") ||
+		(target === "x86_64-unknown-linux-gnu" && sanitizer === "asan")
+	);
+}
+
 export interface PackManifest extends PackRecipe {
+	readonly sanitizer?: PackSanitizer;
+	readonly perfStats?: boolean;
 	readonly schema: typeof PACK_MANIFEST_SCHEMA;
 	readonly abiVersion: typeof PACK_ABI_VERSION;
 	readonly target: PackTarget;
@@ -135,19 +150,7 @@ export function readVerifiedPack(
 ): { pack: RuntimePack; changedFile: () => string | undefined } {
 	const file = path.resolve(manifest);
 	const { bytes, identity } = readWithIdentity(file);
-	const pack: unknown = JSON.parse(bytes.toString("utf8"));
-	if (!isRuntimePack(pack)) {
-		throw new Error(
-			`${file}: not a runtime pack manifest with schema ${PACK_MANIFEST_SCHEMA} and ABI version ${PACK_ABI_VERSION} for ${PACK_TARGETS.join(" or ")}`,
-		);
-	}
-	if (pack.target !== "aarch64-apple-darwin") {
-		const { glibc, cpu } = linuxPackBaseline(pack.target);
-		if (pack.glibc !== glibc || pack.cpu !== cpu)
-			throw new Error(
-				`${file}: ${pack.target} requires glibc ${glibc} and CPU ${cpu}; manifest has glibc ${pack.glibc} and CPU ${pack.cpu}`,
-			);
-	}
+	const pack = parsePackManifest(file, bytes.toString("utf8"));
 	const verified = verifyPackFiles(file, pack, trust);
 	return {
 		pack: resolvePack(file, pack) as RuntimePack,
@@ -168,6 +171,31 @@ function packIdentity(file: string): FileIdentity | undefined {
 function matchesPackIdentity(file: string, known: FileIdentity): boolean {
 	const current = packIdentity(file);
 	return current !== undefined && sameIdentity(current, known);
+}
+
+/** Reads the target and variant before the driver verifies the pack's link inputs. */
+export function readPackManifest(file: string): DarwinPackManifest | LinuxPackManifest {
+	return parsePackManifest(file, readFileSync(file, "utf8"));
+}
+
+function parsePackManifest(
+	file: string,
+	text: string,
+): DarwinPackManifest | LinuxPackManifest {
+	const pack: unknown = JSON.parse(text);
+	if (!isRuntimePack(pack)) {
+		throw new Error(
+			`${file}: not a runtime pack manifest with schema ${PACK_MANIFEST_SCHEMA} and ABI version ${PACK_ABI_VERSION} for ${PACK_TARGETS.join(" or ")}`,
+		);
+	}
+	if (pack.target !== "aarch64-apple-darwin") {
+		const { glibc, cpu } = linuxPackBaseline(pack.target);
+		if (pack.glibc !== glibc || pack.cpu !== cpu)
+			throw new Error(
+				`${file}: ${pack.target} requires glibc ${glibc} and CPU ${cpu}; manifest has glibc ${pack.glibc} and CPU ${pack.cpu}`,
+			);
+	}
+	return pack;
 }
 
 /**
@@ -275,6 +303,9 @@ function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackM
 		pack.schema !== PACK_MANIFEST_SCHEMA ||
 		pack.abiVersion !== PACK_ABI_VERSION ||
 		typeof pack.identity !== "string" ||
+		(pack.sanitizer !== undefined &&
+			!supportsPackSanitizer(pack.target, pack.sanitizer)) ||
+		(pack.perfStats !== undefined && typeof pack.perfStats !== "boolean") ||
 		!Array.isArray(pack.linkInputs) ||
 		!pack.linkInputs.every(isPackPath) ||
 		!Array.isArray(pack.linkArgs) ||

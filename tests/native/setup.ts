@@ -3,7 +3,7 @@ import { prepareLinuxPack, preparePack } from "../../bench/poc/pack/prepare.ts";
 import { RUNTIME_PACK_OVERRIDE } from "../../src/application-build.ts";
 import { sanitizerMode } from "../../src/build-flags.ts";
 import { CommandProgress } from "../../src/command-progress.ts";
-import { isLinuxPackTarget } from "../../src/driver/pack.ts";
+import { isLinuxPackTarget, supportsPackSanitizer } from "../../src/driver/pack.ts";
 import { nativeRustTarget } from "../../src/toolchain.ts";
 
 export function setup(_project?: TestProject): void {
@@ -13,12 +13,7 @@ export function setup(_project?: TestProject): void {
 	const target = nativeRustTarget(process.platform, process.arch);
 	const sanitizer = sanitizerMode();
 	if (target !== "aarch64-apple-darwin" && !isLinuxPackTarget(target)) return;
-	// Leave an unavailable sanitizer configuration to each fixture's build request.
-	if (
-		sanitizer !== "none" &&
-		(target !== "aarch64-apple-darwin" || sanitizer !== "ubsan")
-	)
-		return;
+	if (!supportsPackSanitizer(target, sanitizer)) return;
 
 	const prepared = sanitizer === "none" ? process.env.MALIGATOR_POC_PACK : undefined;
 	if (prepared) {
@@ -44,7 +39,7 @@ export function setup(_project?: TestProject): void {
 		const { packJson } =
 			target === "aarch64-apple-darwin"
 				? preparePack({ environment, sanitizer })
-				: prepareLinuxPack({ environment, target });
+				: prepareLinuxPack({ environment, target, sanitizer });
 		process.env[RUNTIME_PACK_OVERRIDE] = packJson;
 		progress.stagePassed(1, 1, label);
 		progress.complete();
