@@ -50,7 +50,12 @@ function writeDiamond(): string {
 	return source;
 }
 
-/** Builds on two helpers with seeded completion delays, each in a fresh store, until both completion orders were seen. */
+/**
+ * Builds on the coordinator alone, each in a fresh store, with a seeded job order until
+ * both completion orders were seen. Without helpers the seed alone decides which import
+ * compiles first; seeded delays on helpers left that to the machine's timing, and a
+ * loaded or slow machine could show one order for every seed.
+ */
 function buildBothOrders(source: string, pack: string): Map<string, Run> {
 	const runs = new Map<string, Run>();
 	for (let seed = 1; seed <= 24 && runs.size < 2; seed++) {
@@ -64,7 +69,7 @@ function buildBothOrders(source: string, pack: string): Map<string, Run> {
 			store,
 			pack,
 			traceFile: path.join(root, "trace.json"),
-			args: ["--workers", "2", "--perturb", String(seed)],
+			args: ["--workers", "0", "--perturb", String(seed)],
 		});
 		expect(result.status, result.stderr).toBe(0);
 		const settled = result

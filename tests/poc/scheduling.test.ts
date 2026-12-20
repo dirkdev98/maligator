@@ -68,10 +68,7 @@ describe.skipIf(!canLink)("scheduling", () => {
 			const file = path.join(target.graph.root, module);
 			writeFileSync(
 				file,
-				readFileSync(file, "utf8").replace(
-					/\n\treturn (t\d+);\n/,
-					"\n\treturn $1 ** 2;\n",
-				),
+				readFileSync(file, "utf8").replace(/\n\treturn (t\d+);\n/, "\n\treturn $1 +;\n"),
 			);
 		}
 		const reference = outcome(target, pack, ["--workers", "0"]);
