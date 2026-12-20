@@ -24,12 +24,6 @@ function inputsOf(program: ProgramFacts, moduleId: string, family: string) {
 	);
 }
 
-function messages(files: Record<string, string>): Array<string> {
-	return solve(files).diagnostics.map(
-		(diagnostic) => `${diagnostic.file}:${diagnostic.line}: ${diagnostic.message}`,
-	);
-}
-
 const LOOP_MAIN = `import { STEP } from "./base.js"
 let k = 10
 while (k > 0) { k = k - STEP }
@@ -86,26 +80,5 @@ describe("program facts", () => {
 		expect(() =>
 			solve({ "main.js": "const A = B + 1\nconst B = 2\nconsole.log(A)\n" }),
 		).toThrow("main.js:1:11: unsupported read of `B` before its declaration");
-	});
-
-	test("a constant cycle across modules is reported at the read that evaluates first", () => {
-		expect(
-			messages({
-				"main.js": `import { A } from "./a.js"\nconsole.log(A)\n`,
-				"a.js": `import { B } from "./b.js"\nexport const A = B + 1\n`,
-				"b.js": `import { A } from "./a.js"\nexport const B = A + 1\n`,
-			}),
-		).toEqual(['b.js:2: `B` reads `A` from "./a.js" before it is initialized']);
-	});
-
-	test("an imported function used as a constant value is rejected at the constant", () => {
-		expect(
-			messages({
-				"main.js": `import { f } from "./lib.js"\nconst g = f\nconsole.log(g)\n`,
-				"lib.js": "export function f() { return 1 }\n",
-			}),
-		).toContain(
-			'main.js:2: unsupported read of function `f` from "./lib.js" as a constant',
-		);
 	});
 });

@@ -71,6 +71,16 @@ export function collatz(x) {
 }
 `,
 	},
+	"live module cells reached through a reexport": {
+		"main.js": `import { current, replace } from "./public.js"
+replace()
+console.log(current)
+`,
+		"public.js": `export * from "./state.js"`,
+		"state.js": `export let current = 6
+export function replace() { current += 2 }
+`,
+	},
 	"objects, accessors and arrays": {
 		"main.js": `const n = Number(process.argv[2])
 const base = {

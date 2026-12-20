@@ -231,8 +231,15 @@ function rewrite(
 			case Op.CaptureStore:
 			case Op.Destructure:
 			case Op.ProcessArgv:
+			case Op.ModuleRead:
+			case Op.ModuleInitialize:
+			case Op.ModuleAssign:
 			case Op.Runtime:
 				return true;
+			case Op.ConstantRead:
+				return (
+					ir.constantRefs[ir.a[index]!]!.specifier !== null && state[index] !== CONSTANT
+				);
 			// Taking the exception ends it, even where nothing reads the value.
 			case Op.Exception:
 				return true;
@@ -469,7 +476,7 @@ function primitiveValues(
 			op === Op.ToString ||
 			op === Op.ProcessArgv ||
 			op === Op.ConsoleLog ||
-			op === Op.ConstantRead
+			(op === Op.ConstantRead && ir.constantRefs[ir.a[index]!]!.specifier === null)
 				? 1
 				: 0;
 	}

@@ -27,18 +27,20 @@ import type { Diagnostic } from "../compiler/diagnostics.ts";
 import {
 	bindingKey,
 	bindingModule,
-	constantInputs,
 	constantReads,
 	familyDiagnostics,
-	localInputs,
+	moduleInitializers,
+	omitInitializer,
+	resolveExport,
+	resolvedInputs,
 	refreshConstants,
 	sameDefinition,
 	sameFact,
 	solveProgram,
-	splitReads,
 } from "../compiler/facts.ts";
-import type { ProgramScope, SolvedConstant } from "../compiler/facts.ts";
-import type { ExportInterface, ImportResolver, ModuleRole } from "../compiler/graph.ts";
+import type { ProgramFacts, ProgramScope, SolvedConstant } from "../compiler/facts.ts";
+import { familySymbol, MODULE_BODY, MODULE_INSTANTIATE } from "../compiler/graph.ts";
+import type { ImportResolver, ModuleRole } from "../compiler/graph.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
 import {
@@ -266,6 +268,8 @@ interface HeadModule {
  */
 interface ProductHead {
 	readonly schema: 7;
+	readonly complexExports?: boolean;
+	readonly cyclicModules?: ReadonlyArray<string>;
 	/** The real directory of the entry's package scope, which module ids are relative to. */
 	readonly root: string;
 	readonly entry: string;
@@ -901,6 +905,8 @@ class BuildRun {
 	 * only for the modules its edit reaches.
 	 */
 	#base: ProductHead | undefined;
+	#program: ProgramFacts | undefined;
+	#cyclic = new Set<string>();
 	/**
 	 * Set once an incremental build confirmed that no module's imports changed: the
 	 * graph is then the previous head's, whose modules are in link order already.
@@ -1006,6 +1012,7 @@ class BuildRun {
 		this.#observations = observations;
 		this.#resolutions = previous.resolutions;
 		this.#base = previous;
+		this.#cyclic = new Set(previous.cyclicModules);
 		this.#constants = new Constants(previous);
 		const edited: Array<Node> = [];
 		for (const prior of dirty) {
@@ -1033,6 +1040,14 @@ class BuildRun {
 				return await this.#rediscover();
 			}
 		}
+		if (
+			(previous.complexExports ||
+				edited.some((node) => hasComplexExports(node.exports!))) &&
+			edited.some((node) => changedExports(node.prior!.exports, node.exports!).size > 0)
+		) {
+			trace.details.rediscoverBecause = "reexport resolution changed";
+			return await this.#rediscover();
+		}
 		this.#headGraph = true;
 		const changedFacts = trace.stage("refresh-constants", () =>
 			this.#refreshConstants(previous, edited),
@@ -1044,6 +1059,13 @@ class BuildRun {
 			for (const node of edited) this.#resolve(node);
 			const reopen = new Set<string>();
 			for (const node of edited) {
+				for (const name of [MODULE_BODY, MODULE_INSTANTIATE]) {
+					const symbol = familySymbol(node.id, node.role, name);
+					if (
+						node.prior!.symbols.includes(symbol) !== this.#hasFamily(node.outline!, name)
+					)
+						reopen.add(previous.modules.at(-1)!.id);
+				}
 				const names = changedExports(node.prior!.exports, node.exports!);
 				if (names.size === 0) continue;
 				for (const position of own(previous.index.importers, node.id) ?? []) {
@@ -1159,6 +1181,17 @@ class BuildRun {
 			}
 			dirty = new Set();
 		}
+		for (const outline of open.values()) {
+			const previous = this.#baseModule(outline.id)!;
+			const body = outline.families.find((family) => family.name === MODULE_BODY);
+			if (
+				body?.optionalInitializer &&
+				previous.symbols.includes(body.symbol) !== this.#hasFamily(outline, MODULE_BODY)
+			) {
+				trace.details.rediscoverBecause = `evaluation of ${outline.id} changed`;
+				return undefined;
+			}
+		}
 		this.#diagnostics.push(...diagnostics);
 		return changed;
 	}
@@ -1218,6 +1251,8 @@ class BuildRun {
 		this.#nodes.clear();
 		this.#waiters.clear();
 		this.#constants = undefined;
+		this.#program = undefined;
+		this.#cyclic = new Set();
 		this.#deferred.clear();
 		this.#observations = undefined;
 		this.#resolutions = undefined;
@@ -1284,18 +1319,7 @@ class BuildRun {
 		role: ModuleRole,
 		importer?: { id: string; line: number; column: number; specifier: string },
 	): void {
-		const existing = this.#nodes.get(id);
-		if (existing) {
-			if (existing.role !== role && importer) {
-				this.#diagnostics.push({
-					file: importer.id,
-					line: importer.line,
-					column: importer.column,
-					message: `unsupported import of the entry module ${JSON.stringify(importer.specifier)}`,
-				});
-			}
-			return;
-		}
+		if (this.#nodes.has(id)) return;
 		this.#c.trace.count("moduleVisits");
 		const file = path.join(this.#rootDirectory, id);
 		const at = importer ?? { id, line: 1, column: 1, specifier: id };
@@ -1504,12 +1528,16 @@ class BuildRun {
 		for (const record of node.outline.imports) {
 			const imported = this.#importTarget(node.id, record.specifier)!;
 			for (const name of record.names) {
-				if (this.#interfaceOf(imported, name).kind === "missing") {
+				const found = resolveExport(this.#exportScope(), imported, name);
+				if (!found || found === "ambiguous") {
 					diagnostics.push({
 						file: node.id,
 						line: record.line,
 						column: record.column,
-						message: `${JSON.stringify(record.specifier)} has no export \`${name}\``,
+						message:
+							found === "ambiguous"
+								? `${JSON.stringify(record.specifier)} has conflicting star exports for \`${name}\``
+								: `${JSON.stringify(record.specifier)} has no export \`${name}\``,
 					});
 				}
 			}
@@ -1524,8 +1552,6 @@ class BuildRun {
 			this.#diagnostics.push(...diagnostics);
 			return;
 		}
-		// A failed constant has no value to emit with; its own diagnostic fails the build.
-		if (this.#readsFailedConstant(node)) return;
 		const record = this.#moduleRecord(node);
 		const known = new Map(
 			[...(this.#priorRecord(node)?.families ?? []), ...(record?.families ?? [])].map(
@@ -1536,6 +1562,7 @@ class BuildRun {
 		const missing: Record<string, FamilyInputs> = {};
 		const missingSlots: Array<{ index: number; name: string; key: string }> = [];
 		for (const summary of node.outline.families) {
+			if (this.#omitInitializer(node.outline, summary)) continue;
 			trace.count("familyVisits");
 			const inputs = this.#familyInputs(node, summary);
 			const key =
@@ -1727,85 +1754,70 @@ class BuildRun {
 		return republish(trace, publication, verified.product);
 	}
 
-	#readsFailedConstant(node: Node): boolean {
-		return node.outline!.families.some((summary) =>
-			this.#constantReads(node, summary).some((read) => {
-				const target =
-					read.specifier === null
-						? node.id
-						: this.#importTarget(node.id, read.specifier)!;
-				return this.#constants?.get(bindingKey(target, read.name))?.fact.kind !== "value";
-			}),
-		);
+	#exportScope() {
+		return {
+			exportsOf: (id: string) => this.#exportsOf(id),
+			resolve: this.#resolver,
+			cyclic: this.#cyclic,
+		};
 	}
 
-	#interfaceOf(moduleId: string, name: string): ExportInterface {
-		return (
-			this.#exportsOf(moduleId)?.find((entry) => entry.name === name)?.interface ?? {
-				kind: "missing",
-			}
-		);
-	}
-
-	/**
-	 * Whether the module's resolution waits for the program's facts: it defines
-	 * constants, whose initialization only the program can check, reads one, or
-	 * calls an import that is not a function, which the program diagnoses.
-	 */
 	#needsProgram(node: Node): boolean {
 		const outline = node.outline!;
-		return (
+		if (
 			outline.constants.length > 0 ||
-			outline.families.some(
-				(summary) =>
-					this.#constantReads(node, summary).length > 0 ||
-					summary.consumes.some(
-						(consumed) =>
-							this.#interfaceOf(
-								this.#importTarget(node.id, consumed.specifier)!,
-								consumed.imported,
-							).kind !== "function",
-					),
-			)
+			outline.families.some((family) => family.initializesImports)
+		)
+			return true;
+		for (const { module } of node.imports!)
+			if (hasComplexExports(this.#exportsOf(module) ?? [])) return true;
+		const scope = this.#exportScope();
+		return outline.families.some((summary) =>
+			summary.reads.some(({ specifier, name }) => {
+				if (specifier === null) return true;
+				const id = this.#importTarget(node.id, specifier);
+				const found = id === undefined ? undefined : resolveExport(scope, id, name);
+				if (!found || found === "ambiguous") return true;
+				const entry = found.interface;
+				return (
+					entry.kind === "constant" ||
+					(entry.kind === "state" && entry.definitions !== undefined)
+				);
+			}),
 		);
 	}
 
-	/** The reads of a family that take a constant's value, not an imported function. */
-	#constantReads(node: Node, summary: FamilySummary): FamilySummary["reads"] {
-		return splitReads(summary, (specifier, name) =>
-			this.#interfaceOf(this.#importTarget(node.id, specifier)!, name),
-		).constants;
+	#omitInitializer(outline: ModuleOutline, summary: FamilySummary): boolean {
+		return omitInitializer(
+			outline,
+			summary,
+			this.#cyclic.has(outline.id),
+			(binding) => this.#constants?.get(binding)?.fact,
+		);
 	}
 
-	/**
-	 * Everything outside a family's body that shapes its bytes. Calls need only the
-	 * callee's interface; constant values come from the program's facts.
-	 */
+	#hasFamily(outline: ModuleOutline, name: string): boolean {
+		const family = outline.families.find((entry) => entry.name === name);
+		return family !== undefined && !this.#omitInitializer(outline, family);
+	}
+
 	#familyInputs(node: Node, summary: FamilySummary): FamilyInputs {
-		const outline = node.outline!;
-		const interfaceOf = (specifier: string, name: string) =>
-			this.#interfaceOf(this.#importTarget(node.id, specifier)!, name);
-		const { functions, constants: reads } = splitReads(summary, interfaceOf);
-		return {
-			...localInputs(outline, summary),
-			calls: [...summary.consumes, ...functions].map((consumed) => {
-				const callee = interfaceOf(consumed.specifier, consumed.imported);
-				if (callee.kind !== "function")
-					throw new Error(
-						`${node.id}#${summary.name} calls ${consumed.imported}, not a function`,
-					);
-				return { ...consumed, symbol: callee.symbol };
-			}),
-			constants:
-				reads.length === 0
-					? []
-					: constantInputs(
-							node.id,
-							{ ...summary, reads },
-							(binding) => this.#constants!.get(binding)?.fact,
-							this.#resolver,
-						),
-		};
+		const inputs = resolvedInputs(
+			this.#exportScope(),
+			node.outline!,
+			summary,
+			(binding) => this.#constants?.get(binding)?.fact,
+		);
+		if (!summary.initializesImports) return inputs;
+		const order =
+			this.#program?.evaluation.keys() ?? this.#base!.modules.map((module) => module.id);
+		const initializers = moduleInitializers(order, node.id, (id, name) => {
+			const current = this.#nodes.get(id)?.outline;
+			if (current) return this.#hasFamily(current, name);
+			const prior = this.#baseModule(id)!;
+			return prior.symbols.includes(familySymbol(id, prior.role, name));
+		});
+		return { ...inputs, initializers };
 	}
 
 	/**
@@ -1827,6 +1839,8 @@ class BuildRun {
 			new Map(nodes.map((node) => [node.id, node.outline!])),
 			this.#resolver,
 		);
+		this.#program = program;
+		this.#cyclic = new Set(program.cyclic);
 		this.#c.trace.count("programSolves");
 		this.#c.trace.count("solverVisits", program.visits);
 		this.#diagnostics.push(...program.diagnostics);
@@ -2724,6 +2738,11 @@ class BuildRun {
 		}
 		const head: ProductHead = {
 			schema: 7,
+			...(this.#base?.complexExports ||
+			[...this.#nodes.values()].some((node) => hasComplexExports(node.exports!))
+				? { complexExports: true }
+				: {}),
+			...(this.#cyclic.size > 0 ? { cyclicModules: [...this.#cyclic] } : {}),
 			root: this.#rootDirectory,
 			entry: this.#c.entry,
 			observations,
@@ -2754,7 +2773,13 @@ class BuildRun {
 					}))
 				: node.prior!.imports,
 			exports: node.exports ?? node.prior!.exports,
-			reads: node.outline ? familyReads(node.outline, this.#resolver) : node.prior!.reads,
+			reads: node.outline
+				? familyReads(
+						node.outline,
+						this.#exportScope(),
+						(family) => !this.#omitInitializer(node.outline!, family),
+					)
+				: node.prior!.reads,
 			globals: this.#globals(node),
 			constants: (node.outline?.constants ?? node.prior!.constants).map(({ name }) => ({
 				name,
@@ -3253,10 +3278,12 @@ function changedExports(
 	before: ModuleOutline["exports"],
 	after: ModuleOutline["exports"],
 ): Set<string> {
-	const shape = (entry: ModuleOutline["exports"][number]) =>
-		entry.interface.kind === "function"
-			? `function ${entry.interface.symbol}`
-			: entry.interface.kind;
+	const shape = ({ interface: entry }: ModuleOutline["exports"][number]) =>
+		entry.kind === "constant"
+			? JSON.stringify([entry.kind, entry.local])
+			: entry.kind === "state"
+				? JSON.stringify([entry.kind, entry.symbol, entry.slot, entry.local])
+				: JSON.stringify(entry);
 	const previous = new Map(before.map((entry) => [entry.name, shape(entry)]));
 	const names = new Set<string>();
 	for (const entry of after) {
@@ -3267,14 +3294,30 @@ function changedExports(
 	return names;
 }
 
-/** Bindings of the module constants a module's families read. */
-function familyReads(outline: ModuleOutline, resolve: ImportResolver): Array<string> {
+function hasComplexExports(exports: ModuleOutline["exports"]): boolean {
+	return exports.some(
+		({ interface: entry }) => entry.kind === "reexport" || entry.kind === "star",
+	);
+}
+
+/** Storage bindings whose immutable facts can specialize an emitted family. */
+function familyReads(
+	outline: ModuleOutline,
+	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
+	emitted: (family: FamilySummary) => boolean,
+): Array<string> {
 	const reads = new Set<string>();
 	for (const family of outline.families) {
-		for (const read of family.reads) {
-			const target =
-				read.specifier === null ? outline.id : resolve(outline.id, read.specifier);
-			if (target !== undefined) reads.add(bindingKey(target, read.name));
+		if (!emitted(family)) continue;
+		for (const { specifier, name } of family.reads) {
+			if (specifier === null) {
+				reads.add(bindingKey(outline.id, name));
+				continue;
+			}
+			const target = scope.resolve(outline.id, specifier);
+			const found = target === undefined ? undefined : resolveExport(scope, target, name);
+			if (found && found !== "ambiguous" && found.interface.kind !== "function")
+				reads.add(bindingKey(found.module, found.name));
 		}
 	}
 	return [...reads].sort();

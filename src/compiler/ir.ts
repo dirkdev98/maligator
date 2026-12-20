@@ -169,6 +169,12 @@ export const Op = {
 	Null: 66,
 	/** a: operand. Whether it is null or undefined, as `?.` and `??` test. */
 	IsNullish: 67,
+	/** a: module body callee; operands: signed slot and binding name. */
+	ModuleRead: 68,
+	/** a: module body callee; operands: signed slot and value. */
+	ModuleInitialize: 69,
+	/** a: module body callee; operands: signed slot, binding name and value. */
+	ModuleAssign: 70,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -261,16 +267,6 @@ export const RUNTIME = [
 	 * the names the pattern listed before the rest, which it leaves out.
 	 */
 	{ name: "objectRest", operands: -1 },
-	/**
-	 * A module's top-level binding that its functions share: the module's key, the
-	 * binding's slot and the module's slot count, then its name, which the
-	 * ReferenceError for a read before its initialization names.
-	 */
-	{ name: "moduleRead", operands: 4 },
-	/** Initializes a module binding: key, slot, count, then the value. */
-	{ name: "moduleInitialize", operands: 4 },
-	/** Assigns an initialized module binding: key, slot, count, name, then the value. */
-	{ name: "moduleAssign", operands: 5 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
@@ -281,7 +277,7 @@ export function runtime(name: RuntimeName): number {
 }
 
 /** The highest operation code. */
-export const LAST_OP = Op.IsNullish;
+export const LAST_OP = Op.ModuleAssign;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
 
@@ -292,12 +288,15 @@ export const OP_NAMES: Readonly<Record<number, string>> = Object.fromEntries(
 /** A direct call target: an import binding resolved through facts, or a family of the same module. */
 export type CalleeRef =
 	| { readonly kind: "import"; readonly specifier: string; readonly imported: string }
-	| { readonly kind: "local"; readonly family: string };
+	| { readonly kind: "local"; readonly family: string }
+	| { readonly kind: "symbol"; readonly symbol: string };
 
 /** A module constant: an import binding, or a constant of the same module when `specifier` is null. */
 export interface ConstantRef {
 	readonly specifier: string | null;
 	readonly name: string;
+	/** Imported binding's local name in a TDZ error. */
+	readonly local?: string;
 }
 
 export type FamilyKind = "module" | "function" | "closure";
@@ -412,7 +411,6 @@ export function mayThrow(op: number): boolean {
 		case Op.TypeOf:
 		case Op.CaptureRead:
 		case Op.CaptureStore:
-		case Op.ConstantRead:
 		case Op.Element:
 		case Op.This:
 		case Op.Exception:
@@ -436,6 +434,10 @@ export function definesValue(op: number): boolean {
 		op !== Op.SetNamed &&
 		op !== Op.SetElement
 	);
+}
+
+export function isModuleBinding(op: number): boolean {
+	return op === Op.ModuleRead || op === Op.ModuleInitialize || op === Op.ModuleAssign;
 }
 
 export function isBinary(op: number): boolean {
@@ -493,6 +495,9 @@ const OPERAND_SHAPE = (() => {
 		Op.Jump,
 		Op.MathCall,
 		Op.Runtime,
+		Op.ModuleRead,
+		Op.ModuleInitialize,
+		Op.ModuleAssign,
 	])
 		shape[op] = LIST;
 	return shape;
@@ -650,7 +655,8 @@ export function hasOperandList(op: number): boolean {
 		op === Op.Object ||
 		op === Op.Jump ||
 		op === Op.MathCall ||
-		op === Op.Runtime
+		op === Op.Runtime ||
+		isModuleBinding(op)
 	);
 }
 
@@ -918,7 +924,7 @@ export function compact(
 					}
 				});
 				if (isList || hasOperandList(code)) outB = listStart;
-				if (code === Op.Call || code === Op.FunctionValue) {
+				if (code === Op.Call || code === Op.FunctionValue || isModuleBinding(code)) {
 					let entry = calleeIndex.get(outA);
 					if (entry === undefined) {
 						entry = callees.push(graph.callees[outA]!) - 1;
@@ -1043,9 +1049,12 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 			string("import");
 			string(callee.specifier);
 			string(callee.imported);
-		} else {
+		} else if (callee.kind === "local") {
 			string("local");
 			string(callee.family);
+		} else {
+			string("symbol");
+			string(callee.symbol);
 		}
 	}
 	words.push(ir.bindings.length);
@@ -1057,6 +1066,7 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 		string(ref.specifier ?? "");
 		words.push(ref.specifier === null ? 0 : 1);
 		string(ref.name);
+		string(ref.local ?? "");
 	}
 	words.push(ir.names.length);
 	for (const name of ir.names) string(name);
@@ -1130,6 +1140,9 @@ export function formatIr(ir: FamilyIr): string {
 				case Op.Check:
 					parts.push(`b${ir.b[index]}, b${ir.c[index]}`);
 					break;
+				case Op.ModuleRead:
+				case Op.ModuleInitialize:
+				case Op.ModuleAssign:
 				case Op.Call:
 					parts.push(
 						`${JSON.stringify(ir.callees[ir.a[index]!])}(${operandsOf(ir.b[index]!, ir.c[index]!)})`,

@@ -33,6 +33,7 @@ import {
 	isComparison,
 	MATH_INTRINSICS,
 	mayThrow,
+	isModuleBinding,
 	Op,
 	positionRow,
 	successors,
@@ -248,7 +249,8 @@ export function generateX64(
 			op === Op.Array ||
 			op === Op.Object ||
 			op === Op.MathCall ||
-			op === Op.Runtime
+			op === Op.Runtime ||
+			isModuleBinding(op)
 		)
 			vectorBytes = Math.max(vectorBytes, c * 8);
 		else if (op === Op.CallMethod) vectorBytes = Math.max(vectorBytes, (c - 1) * 8);
@@ -1238,6 +1240,16 @@ export function generateX64(
 					asm.jcc(Cc.be, truthy);
 					asm.jmp(falsy);
 				});
+				return;
+			case Op.ModuleRead:
+			case Op.ModuleInitialize:
+			case Op.ModuleAssign:
+				storeArguments(b, c);
+				asm.leaSymbol(RSI, inputs.calleeRow(a), 0);
+				asm.lea(RDX, at(vectorBase));
+				asm.movImm(RCX, BigInt(op - Op.ModuleRead));
+				callHelper("moduleBinding");
+				helperResult(value);
 				return;
 			case Op.Runtime:
 				storeArguments(b, c);

@@ -334,6 +334,9 @@ static const char *prepare_operation(
     case MAL_OP_CALL_VALUE:
     case MAL_OP_CALL_METHOD:
     case MAL_OP_JUMP:
+    case MAL_OP_MODULE_READ:
+    case MAL_OP_MODULE_INITIALIZE:
+    case MAL_OP_MODULE_ASSIGN:
     case MAL_OP_RUNTIME:
         if (!list_in_range(family, b, c, operands)) return "an operand list is out of range";
         if (c > family->widest) family->widest = c;
@@ -377,6 +380,11 @@ static const char *prepare_operation(
         return in_range(a, length) ? nullptr : "a callee is out of range";
     case MAL_OP_CALL_METHOD:
         return in_range(a, length) && c >= 1 ? nullptr : "a method call has no receiver";
+    case MAL_OP_MODULE_READ:
+    case MAL_OP_MODULE_INITIALIZE:
+    case MAL_OP_MODULE_ASSIGN:
+        return in_range(a, callee_count) && c == (family->op[index] == MAL_OP_MODULE_ASSIGN ? 3 : 2)
+                   ? nullptr : "a module binding is out of range";
     case MAL_OP_RUNTIME:
         return a >= 0 && a < MAL_POC_RUNTIME_FUNCTION_COUNT ? nullptr : "a runtime operation is unknown";
     case MAL_OP_JUMP:
@@ -464,7 +472,7 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
     uint64_t name = row->flags & MAL_POC_DEFINITION_WIDE_NAME ? (uint64_t) row->name_length * 2
                                                               : (uint64_t) row->name_length;
     uint64_t row_size = sizeof(MalPocDefinition) + padded(name) + padded((uint64_t) (uint32_t) row->file_length);
-    if (row->name_length < 0 || (row->flags & ~(MAL_POC_DEFINITION_WIDE_NAME | MAL_POC_DEFINITION_CONSTRUCTOR)) != 0 ||
+    if (row->name_length < 0 || row->flags < 0 ||
         row->file_length < 0 || row->position_count < 0 ||
         (uint64_t) row->positions != row_size ||
         row_size + (uint64_t) row->position_count * sizeof(MalPocPosition) != size || row->entry != nullptr ||
@@ -672,6 +680,13 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
                 if (callee == nullptr || callee->kind == FAMILY_CLOSURE)
                     return "a call reaches no function of the image";
                 family->data[op].callee = callee;
+            } else if (family->op[op] >= MAL_OP_MODULE_READ && family->op[op] <= MAL_OP_MODULE_ASSIGN) {
+                const Text *symbol = &callees[index][family->a[op]];
+                const Family *module = find_family(image, symbol->bytes, symbol->length);
+                if (module == nullptr || module->kind != FAMILY_MODULE ||
+                    (module->definition->row.flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) == 0)
+                    return "a module binding names no state in the image";
+                family->data[op].definition = &module->definition->row;
             } else if (family->op[op] == MAL_OP_FUNCTION_VALUE) {
                 const Text *symbol = &callees[index][family->a[op]];
                 const Family *function = find_family(image, symbol->bytes, symbol->length);
@@ -950,6 +965,12 @@ static __attribute__((noinline)) MalValue execute(
             case MAL_OP_IS_NULLISH:
                 result = values[a] == MAL_POC_NULL || values[a] == MAL_POC_UNDEFINED ? MAL_POC_TRUE : MAL_POC_FALSE;
                 runtime = false;
+                break;
+            case MAL_OP_MODULE_READ:
+            case MAL_OP_MODULE_INITIALIZE:
+            case MAL_OP_MODULE_ASSIGN:
+                gather(list, values, family->operands, b, c);
+                result = mal_poc_module_binding(vm, data->definition, list, family->op[index] - MAL_OP_MODULE_READ);
                 break;
             case MAL_OP_RUNTIME:
                 gather(list, values, family->operands, b, c);

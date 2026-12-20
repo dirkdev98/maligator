@@ -147,6 +147,7 @@ import {
 	isComparison,
 	MATH_INTRINSICS,
 	mayThrow,
+	isModuleBinding,
 	Op,
 	indexFamily,
 	positionRow,
@@ -801,7 +802,8 @@ function emit(
 			op === Op.Array ||
 			op === Op.Object ||
 			op === Op.MathCall ||
-			op === Op.Runtime
+			op === Op.Runtime ||
+			isModuleBinding(op)
 		)
 			outgoing = Math.max(outgoing, ir.c[index]! * 8);
 		else if (op === Op.CallMethod) outgoing = Math.max(outgoing, (ir.c[index]! - 1) * 8);
@@ -2794,6 +2796,16 @@ function emit(
 				commitGeneral(index, to);
 				return;
 			}
+			case Op.ModuleRead:
+			case Op.ModuleInitialize:
+			case Op.ModuleAssign:
+				storeArguments(b, c);
+				asm.address(1, inputs.calleeRow(a));
+				asm.emit(movSp(2, SP));
+				asm.movInt32(3, op - Op.ModuleRead);
+				callHelper(HELPERS.moduleBinding);
+				helperResult();
+				return;
 			case Op.Runtime:
 				storeArguments(b, c);
 				asm.movInt32(1, a);

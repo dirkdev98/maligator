@@ -7,7 +7,12 @@ import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
-import { familySymbol, MODULE_BODY, resolveSpecifier } from "./graph.ts";
+import {
+	familySymbol,
+	MODULE_BODY,
+	MODULE_INSTANTIATE,
+	resolveSpecifier,
+} from "./graph.ts";
 import type { ExportInterface, ModuleRole } from "./graph.ts";
 import {
 	BINARY_OPERATORS,
@@ -97,6 +102,7 @@ export interface ModuleConstant {
 	 * declared after the body's first statement that is not a declaration.
 	 */
 	readonly early: boolean;
+	readonly cell?: boolean;
 	readonly expression: ConstantExpression;
 }
 
@@ -108,6 +114,8 @@ export interface FamilySummary {
 	readonly owner: string | null;
 	readonly exported: boolean;
 	readonly params: number;
+	readonly initializesImports?: boolean;
+	readonly optionalInitializer?: boolean;
 	/**
 	 * The digest of what the family's code is generated from: the optimized body's
 	 * operations, constants and the names it refers to, and the positions it reports,
@@ -161,6 +169,7 @@ export interface ModuleOutline {
 		readonly interface: ExportInterface;
 	}>;
 	readonly constants: ReadonlyArray<ModuleConstant>;
+	readonly moduleCells?: number;
 	readonly families: ReadonlyArray<FamilySummary>;
 }
 
@@ -193,18 +202,11 @@ type ModuleBinding =
 	| { readonly kind: "function"; readonly family: string; readonly early: boolean }
 	| { readonly kind: "constant"; readonly early: boolean }
 	| { readonly kind: "module-lexical" }
-	/**
-	 * A top-level `let` or `const` of the entry that a function or closure mentions,
-	 * unless it is a constant or function every function may read: every family
-	 * reads and assigns it in the module's shared state, at `slot` of `count`, which
-	 * is uninitialized until its declaration runs. `family` is the function family
-	 * a function `const` holds.
-	 */
+	/** A binding that can be observed through more than one module or family. */
 	| {
 			readonly kind: "state";
-			readonly module: string;
 			readonly slot: number;
-			readonly count: number;
+			readonly hoisted: boolean;
 			readonly mutable: boolean;
 			readonly family?: string;
 	  };
@@ -401,12 +403,41 @@ export function analyzeModule(
 	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
 	const functions: Array<{ node: ESTree.FunctionDeclaration; exported: boolean }> = [];
+	const hoistedFunctions: Array<ESTree.FunctionDeclaration> = [];
 	const functionDeclarators: Array<{ node: FunctionDeclarator; exported: boolean }> = [];
 	const constantDeclarators: Array<{ node: ConstantDeclarator; exported: boolean }> = [];
 	const body: Array<ESTree.Statement> = [];
+	const exportedLocals = new Map<string, string>();
+	const exports: Array<ModuleOutline["exports"][number]> = [];
+	let moduleCells = 0;
 
 	for (const statement of program.body) {
 		if (statement.type === "ImportDeclaration") collectImport(statement);
+		else if (statement.type === "ExportNamedDeclaration" && statement.source) {
+			const specifier = String(statement.source.value);
+			const names = statement.specifiers.map((clause) => exportName(clause.local));
+			recordImport(statement, specifier, names);
+			statement.specifiers.forEach((clause, index) =>
+				exports.push({
+					name: exportName(clause.exported),
+					interface: { kind: "reexport", specifier, name: names[index]! },
+				}),
+			);
+		} else if (statement.type === "ExportAllDeclaration" && !statement.exported) {
+			const specifier = String(statement.source.value);
+			recordImport(statement, specifier, []);
+			exports.push({ name: "", interface: { kind: "star", specifier } });
+		}
+		if (statement.type === "ExportNamedDeclaration" && !statement.source) {
+			for (const clause of statement.specifiers)
+				exportedLocals.set(exportName(clause.exported), exportName(clause.local));
+			const declaration = statement.declaration;
+			if (declaration?.type === "FunctionDeclaration" && declaration.id)
+				exportedLocals.set(declaration.id.name, declaration.id.name);
+			if (declaration?.type === "VariableDeclaration")
+				for (const declarator of declaration.declarations)
+					for (const name of boundNames(declarator.id)) exportedLocals.set(name, name);
+		}
 		const declaration = declarationOf(statement);
 		if (declaration?.type === "FunctionDeclaration" && declaration.id) {
 			scope.set(declaration.id.name, {
@@ -455,16 +486,16 @@ export function analyzeModule(
 				isConstantDeclarator(declarator) || isFunctionDeclarator(statement, declarator),
 		);
 	const firstEffect =
-		role === "entry"
-			? (program.body.find((statement) => {
-					const declaration = declarationOf(statement);
-					return (
-						statement.type !== "ImportDeclaration" &&
-						declaration?.type !== "FunctionDeclaration" &&
-						!isStaticDeclaration(declaration)
-					);
-				})?.start ?? Number.POSITIVE_INFINITY)
-			: Number.POSITIVE_INFINITY;
+		program.body.find((statement) => {
+			const declaration = declarationOf(statement);
+			return (
+				statement.type !== "ImportDeclaration" &&
+				statement.type !== "ExportAllDeclaration" &&
+				declaration !== null &&
+				declaration.type !== "FunctionDeclaration" &&
+				!isStaticDeclaration(declaration)
+			);
+		})?.start ?? Number.POSITIVE_INFINITY;
 	for (const declarator of candidates) {
 		if (constantNames.has(declarator.id.name)) {
 			scope.set(declarator.id.name, {
@@ -493,19 +524,12 @@ export function analyzeModule(
 				break;
 			case "ExportNamedDeclaration": {
 				const declaration = statement.declaration;
-				if (statement.source === null && declaration?.type === "FunctionDeclaration") {
+				if (declaration?.type === "FunctionDeclaration")
 					collectFunction(declaration, true);
-				} else if (
-					statement.source === null &&
-					declaration?.type === "VariableDeclaration"
-				) {
+				else if (declaration?.type === "VariableDeclaration")
 					collectDeclaration(declaration, true);
-				} else {
-					reject(
-						statement,
-						"unsupported export form: only `export function` and `export const` declarations",
-					);
-				}
+				else if (declaration !== null)
+					reject(declaration, `unsupported exported ${declaration.type}`);
 				break;
 			}
 			case "FunctionDeclaration":
@@ -515,33 +539,33 @@ export function analyzeModule(
 				collectDeclaration(statement, false);
 				break;
 			case "ExportDefaultDeclaration":
-			case "ExportAllDeclaration":
 				reject(statement, `unsupported ${statement.type}`);
 				break;
+			case "ExportAllDeclaration":
+				if (statement.exported) reject(statement, "unsupported namespace reexport");
+				break;
 			default:
-				if (role === "dependency") {
-					reject(
-						statement,
-						`unsupported top-level ${statement.type} in a dependency module: only imports, function declarations and constants`,
-					);
-				} else body.push(statement);
+				body.push(statement);
 		}
 	}
 	if (diagnostics.length > 0) throw new CompileError(diagnostics);
-	if (role === "entry") shareModuleState();
-
-	const exports: Array<{ name: string; interface: ExportInterface }> = [];
-	for (const name of [
-		...functions.filter(({ exported }) => exported).map(({ node }) => node.id!.name),
-		...functionDeclarators
-			.filter(({ exported }) => exported)
-			.map(({ node }) => node.id.name),
-	]) {
-		exports.push({
-			name,
-			interface: { kind: "function", symbol: familySymbol(id, role, name) },
-		});
+	const namesOf = new Map<ESTree.Node, Set<string>>();
+	const writes = new Set<string>();
+	for (const statement of program.body) {
+		const declaration = declarationOf(statement);
+		if (declaration === null || statement.type === "ImportDeclaration") continue;
+		const names = new Set<string>();
+		collectNames(declaration, names, writes);
+		namesOf.set(declaration, names);
 	}
+	shareModuleState();
+	for (const { node } of functions) {
+		const name = node.id!.name;
+		if (!writes.has(name)) continue;
+		scope.set(name, { kind: "state", slot: moduleCells++, hoisted: true, mutable: true });
+		hoistedFunctions.push(node);
+	}
+
 	const constants: Array<ModuleConstant> = constantDeclarators.map(
 		({ node, exported }, ordinal) => ({
 			name: node.id.name,
@@ -550,31 +574,77 @@ export function analyzeModule(
 			column: (node.loc?.start.column ?? 0) + 1,
 			ordinal,
 			early: (node.start ?? 0) < firstEffect,
+			...(scope.get(node.id.name)?.kind === "state" ? { cell: true } : {}),
 			expression: constantExpression(node.init, isConstantName)!,
 		}),
 	);
-	if (constants.some((constant) => constant.exported)) {
-		// Positions only place diagnostics, so moving a declaration keeps importers valid.
-		const definitions = options.digest(
-			new TextEncoder().encode(
-				JSON.stringify(
-					constants.map(({ line: _line, column: _column, ...definition }) => definition),
+	const definitions = constants.some((constant) =>
+		[...exportedLocals.values()].includes(constant.name),
+	)
+		? options.digest(
+				new TextEncoder().encode(
+					JSON.stringify(
+						constants.map(
+							({ line: _line, column: _column, ...definition }) => definition,
+						),
+					),
 				),
-			),
-		);
-		for (const constant of constants) {
-			if (constant.exported)
-				exports.push({
-					name: constant.name,
-					interface: { kind: "constant", definitions },
-				});
+			)
+		: "";
+	for (const [exported, local] of exportedLocals) {
+		const binding = scope.get(local);
+		let entry: ExportInterface;
+		switch (binding?.kind) {
+			case "function":
+				entry = { kind: "function", symbol: familySymbol(id, role, binding.family) };
+				break;
+			case "constant":
+				entry = { kind: "constant", definitions, local };
+				break;
+			case "import":
+				entry = {
+					kind: "reexport",
+					specifier: binding.specifier,
+					name: binding.imported,
+				};
+				break;
+			case "state":
+				entry = {
+					kind: "state",
+					symbol: familySymbol(id, role, MODULE_BODY),
+					slot: binding.hoisted ? ~binding.slot : binding.slot,
+					local,
+					...(constantNames.has(local) ? { definitions } : {}),
+				};
+				break;
+			default:
+				throw new Error(`${id}: export ${exported} has no binding for ${local}`);
 		}
+		exports.push({ name: exported, interface: entry });
+	}
+	// The driver may omit a body when every initialization has an immutable fact
+	// and no function in the module reads any of its cells.
+	const optionalInitializer =
+		role === "dependency" &&
+		body.length > 0 &&
+		moduleCells === constants.length &&
+		constants.every((constant) => constant.cell) &&
+		hasPureInitializer();
+
+	function hasPureInitializer(): boolean {
+		if (!body.every(isStaticDeclaration)) return false;
+		const state = new Set(constants.map((constant) => constant.name));
+		return (
+			functions.every(
+				({ node }) => ![...namesOf.get(node)!].some((name) => state.has(name)),
+			) && functionDeclarators.length === 0
+		);
 	}
 
 	// One unit per top-level declaration, its closures included, listed in the order
 	// a complete lowering lists their families: the entry body first, then functions.
 	const units: Array<LoweringUnit> = [];
-	if (role === "entry") {
+	if (role === "entry" || body.length > 0 || moduleCells > 0) {
 		units.push(
 			loweringUnit(MODULE_BODY, "module", false, body, (context) =>
 				new FamilyLowering(
@@ -593,6 +663,24 @@ export function analyzeModule(
 			),
 		);
 	}
+	if (hoistedFunctions.length > 0)
+		units.push(
+			loweringUnit(MODULE_INSTANTIATE, "module", false, hoistedFunctions, (context) =>
+				new FamilyLowering(
+					context,
+					{
+						name: MODULE_INSTANTIATE,
+						kind: "module",
+						params: 0,
+						functionName: "",
+						functionLength: 0,
+						constructible: false,
+						entry: hoistedFunctions[0]!.start ?? 0,
+					},
+					null,
+				).lowerInstantiation(hoistedFunctions),
+			),
+		);
 	for (const { node, exported } of functions) {
 		const name = node.id!.name;
 		units.push(
@@ -640,7 +728,7 @@ export function analyzeModule(
 		);
 	}
 	lap("identify");
-	options.onShape?.({ id, role, imports, exports, constants });
+	options.onShape?.({ id, role, imports, exports, constants, moduleCells });
 
 	// Origins are where this revision places the declarations, never reused.
 	const previous = new Map<string, Array<LoweredSummary>>();
@@ -669,6 +757,7 @@ export function analyzeModule(
 			imports,
 			exports,
 			constants,
+			moduleCells,
 			families: units.flatMap((unit) =>
 				unit.summaries!.map((summary) => ({ ...summary, origin: unit.origin })),
 			),
@@ -719,7 +808,9 @@ export function analyzeModule(
 		const slices = nodes.map((node) => {
 			if (node.start === undefined || node.end === undefined)
 				throw new Error(`${id}: ${node.type} has no source range`);
-			collectNames(node, names);
+			const scanned = namesOf.get(node);
+			if (scanned) for (const bound of scanned) names.add(bound);
+			else collectNames(node, names);
 			return text.slice(node.start, node.end);
 		});
 		const bindings = [...names].sort().map((bound) => [bound, scope.get(bound) ?? null]);
@@ -730,7 +821,17 @@ export function analyzeModule(
 		const layout = nodes.slice(1).map((node) => relativePosition(origin, node.start!));
 		const identity = options.digest(
 			encoder.encode(
-				JSON.stringify([id, role, kind, name, exported, slices, layout, bindings]),
+				JSON.stringify([
+					id,
+					role,
+					kind,
+					name,
+					exported,
+					slices,
+					layout,
+					bindings,
+					...(kind === "module" ? [moduleCells] : []),
+				]),
 			),
 		);
 		return {
@@ -870,17 +971,6 @@ export function analyzeModule(
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
 		const specifier = String(statement.source.value);
-		if (resolveSpecifier(id, specifier) === undefined) {
-			reject(
-				statement.source,
-				`unsupported import specifier ${JSON.stringify(specifier)}: only relative .js, .mjs, .ts or .mts paths`,
-			);
-			return;
-		}
-		if ((statement.attributes?.length ?? 0) > 0) {
-			reject(statement, "unsupported import attributes");
-			return;
-		}
 		const names: Array<string> = [];
 		for (const clause of statement.specifiers) {
 			if (clause.type !== "ImportSpecifier" || clause.imported.type !== "Identifier") {
@@ -893,6 +983,28 @@ export function analyzeModule(
 				specifier,
 				imported: clause.imported.name,
 			});
+		}
+		recordImport(statement, specifier, names);
+	}
+
+	function recordImport(
+		statement:
+			| ESTree.ImportDeclaration
+			| ESTree.ExportNamedDeclaration
+			| ESTree.ExportAllDeclaration,
+		specifier: string,
+		names: ReadonlyArray<string>,
+	): void {
+		if (resolveSpecifier(id, specifier) === undefined) {
+			reject(
+				statement.source!,
+				`unsupported import specifier ${JSON.stringify(specifier)}: only relative .js, .mjs, .ts or .mts paths`,
+			);
+			return;
+		}
+		if ((statement.attributes?.length ?? 0) > 0) {
+			reject(statement, "unsupported import attributes");
+			return;
 		}
 		const existing = imports.findIndex((record) => record.specifier === specifier);
 		if (existing === -1) {
@@ -908,20 +1020,31 @@ export function analyzeModule(
 		}
 	}
 
-	/**
-	 * Moves the entry's top-level `let` and `const` bindings that a function or
-	 * closure mentions to the module's shared state, so every family sees one
-	 * binding, assignments and its temporal dead zone included. Mentioning a name
-	 * is enough, which may share a binding that only a shadowing name matches.
-	 */
 	function shareModuleState(): void {
-		const mentioned = new Set<string>();
-		for (const { node } of functions) collectNames(node, mentioned);
+		const mentioned = new Set(exportedLocals.values());
+		for (const { node } of functions)
+			for (const name of namesOf.get(node)!) mentioned.add(name);
 		for (const { node } of functionDeclarators) collectNames(node.init, mentioned);
 		closureNames(body, mentioned);
-		const shared: Array<{ name: string; mutable: boolean; family?: string }> = [];
 		for (const statement of body) {
-			if (statement.type !== "VariableDeclaration") continue;
+			walkSyntax(
+				statement,
+				(node) => {
+					if (node.type !== "VariableDeclaration" || node.kind !== "var") return;
+					for (const declarator of node.declarations)
+						for (const name of boundNames(declarator.id)) {
+							if (scope.get(name)?.kind !== "state")
+								scope.set(name, {
+									kind: "state",
+									slot: moduleCells++,
+									hoisted: true,
+									mutable: true,
+								});
+						}
+				},
+				true,
+			);
+			if (statement.type !== "VariableDeclaration" || statement.kind === "var") continue;
 			for (const declarator of statement.declarations) {
 				for (const name of boundNames(declarator.id)) {
 					const binding = scope.get(name);
@@ -929,25 +1052,20 @@ export function analyzeModule(
 						binding?.kind === "module-lexical" ||
 						((binding?.kind === "constant" || binding?.kind === "function") &&
 							!binding.early);
-					if (!late || !mentioned.has(name)) continue;
-					shared.push({
-						name,
+					const optionalFact =
+						imports.length > 0 &&
+						(binding?.kind === "constant" || binding?.kind === "function");
+					if (!optionalFact && (!late || !mentioned.has(name))) continue;
+					scope.set(name, {
+						kind: "state",
+						slot: moduleCells++,
+						hoisted: false,
 						mutable: statement.kind !== "const",
-						family: binding.kind === "function" ? binding.family : undefined,
+						...(binding?.kind === "function" ? { family: binding.family } : {}),
 					});
 				}
 			}
 		}
-		shared.forEach(({ name, mutable, family }, slot) =>
-			scope.set(name, {
-				kind: "state",
-				module: id,
-				slot,
-				count: shared.length,
-				mutable,
-				...(family === undefined ? {} : { family }),
-			}),
-		);
 	}
 
 	function collectFunction(node: ESTree.FunctionDeclaration, exported: boolean): void {
@@ -970,14 +1088,12 @@ export function analyzeModule(
 					constantDeclarators.push({ node: declarator as ConstantDeclarator, exported });
 			}
 			// The entry body still evaluates them, so its own reads stay local.
-			if (role === "entry") body.push(declaration);
-			return;
-		}
-		if (exported || role === "dependency") {
-			reject(
-				declaration,
-				`unsupported ${exported ? "exported " : ""}module-level \`${declaration.kind}\`: only \`const\` bindings with constant or function initializers`,
-			);
+			if (
+				role === "entry" ||
+				imports.length > 0 ||
+				(declaration.start ?? 0) >= firstEffect
+			)
+				body.push(declaration);
 			return;
 		}
 		body.push(declaration);
@@ -1013,10 +1129,7 @@ export function analyzeModule(
 				const binding = scope.get(node.name);
 				if (binding?.kind === "import")
 					return { kind: "read", specifier: binding.specifier, name: binding.imported };
-				if (
-					(binding?.kind === "module-lexical" || binding?.kind === "constant") &&
-					isConstant(node.name)
-				)
+				if (isConstant(node.name))
 					return { kind: "read", specifier: null, name: node.name };
 				if (binding === undefined && Object.hasOwn(IMMUTABLE_GLOBALS, node.name))
 					return { kind: "literal", value: encodeConstant(IMMUTABLE_GLOBALS[node.name]) };
@@ -1084,8 +1197,13 @@ export function analyzeModule(
 				const callee = ir.callees[a]!;
 				if (callee.kind === "import" && first(`call ${a}`))
 					consumes.push({ specifier: callee.specifier, imported: callee.imported });
+			} else if (op === Op.CallValue && ir.op[a] === Op.ConstantRead) {
+				const ref = ir.constantRefs[ir.a[a]!]!;
+				if (ref.specifier !== null && first(`call-read ${ir.a[a]}`))
+					consumes.push({ specifier: ref.specifier, imported: ref.name });
 			} else if (op === Op.ConstantRead && first(`read ${a}`)) {
-				reads.push(ir.constantRefs[a]!);
+				const { specifier, name } = ir.constantRefs[a]!;
+				if (first(JSON.stringify([specifier, name]))) reads.push({ specifier, name });
 			} else if (op === Op.Closure && first(`closure ${a}`)) {
 				closures.push(ir.closures[a]!);
 			} else if (op === Op.Global) {
@@ -1105,7 +1223,17 @@ export function analyzeModule(
 			owner,
 			exported,
 			params: ir.params,
-			body: options.digest(codeInputs(ir, positions)),
+			...(ir.name === MODULE_BODY && optionalInitializer
+				? { optionalInitializer: true }
+				: {}),
+			...(ir.name === MODULE_BODY &&
+			role === "entry" &&
+			(imports.length > 0 || hoistedFunctions.length > 0)
+				? { initializesImports: true }
+				: {}),
+			body: options.digest(
+				codeInputs(ir, positions, ir.kind === "module" ? moduleCells : 0),
+			),
 			declaration,
 			consumes,
 			reads,
@@ -1125,12 +1253,17 @@ export function analyzeModule(
  * A family's canonical body followed by its position table and the row each
  * operation that may throw reports, which together decide its code.
  */
-function codeInputs(ir: FamilyIr, table: PositionTable): Uint8Array {
+function codeInputs(ir: FamilyIr, table: PositionTable, moduleCells: number): Uint8Array {
 	const canonical = canonicalBytes(ir);
 	const reported: Array<number> = [positionRow(table, ir.entry)];
 	for (let index = 0; index < ir.length; index++)
 		if (mayThrow(ir.op[index]!)) reported.push(positionRow(table, ir.position[index]!));
-	const words = Int32Array.from([table.rows.length, ...table.rows, ...reported]);
+	const words = Int32Array.from([
+		moduleCells,
+		table.rows.length,
+		...table.rows,
+		...reported,
+	]);
 	const bytes = new Uint8Array(canonical.length + words.byteLength);
 	bytes.set(canonical);
 	bytes.set(new Uint8Array(words.buffer), canonical.length);
@@ -1252,6 +1385,10 @@ function locate(starts: Int32Array, offset: number): SourceOrigin {
 	return { line: low + 1, column: offset - starts[low]! };
 }
 
+function exportName(node: ESTree.Identifier | ESTree.Literal): string {
+	return node.type === "Identifier" ? node.name : String(node.value);
+}
+
 function declarationOf(
 	statement: ESTree.Statement | ESTree.ModuleDeclaration,
 ): ESTree.Node | null {
@@ -1260,20 +1397,56 @@ function declarationOf(
 
 const encoder = new TextEncoder();
 
-/** Adds the name of every identifier in a syntax tree, whatever role it plays there. */
-function collectNames(node: unknown, names: Set<string>): void {
+function walkSyntax(
+	node: unknown,
+	visit: (node: ESTree.Node) => void,
+	moduleOnly = false,
+): void {
 	if (Array.isArray(node)) {
-		for (const child of node) collectNames(child, names);
+		for (const child of node) walkSyntax(child, visit, moduleOnly);
+		return;
+	}
+	if (node === null || typeof node !== "object" || !("type" in node)) return;
+	const syntax = node as ESTree.Node;
+	if (
+		moduleOnly &&
+		(syntax.type === "FunctionDeclaration" ||
+			syntax.type === "FunctionExpression" ||
+			syntax.type === "ArrowFunctionExpression" ||
+			syntax.type === "ClassDeclaration" ||
+			syntax.type === "ClassExpression")
+	)
+		return;
+	visit(syntax);
+	for (const child of Object.values(syntax)) walkSyntax(child, visit, moduleOnly);
+}
+
+/** Adds the name of every identifier in a syntax tree, whatever role it plays there. */
+function collectNames(node: unknown, names: Set<string>, writes?: Set<string>): void {
+	if (Array.isArray(node)) {
+		for (const child of node) collectNames(child, names, writes);
 		return;
 	}
 	if (node === null || typeof node !== "object") return;
 	const fields = node as Record<string, unknown>;
 	if (fields.type === "Identifier" && typeof fields.name === "string")
 		names.add(fields.name);
+	else if (writes !== undefined) {
+		const target =
+			fields.type === "AssignmentExpression"
+				? fields.left
+				: fields.type === "UpdateExpression"
+					? fields.argument
+					: undefined;
+		if (target !== undefined) {
+			const identifier = target as ESTree.Node;
+			if (identifier.type === "Identifier") writes.add(identifier.name);
+		}
+	}
 	for (const key in fields) {
 		if (key === "loc") continue;
 		const value = fields[key];
-		if (value !== null && typeof value === "object") collectNames(value, names);
+		if (value !== null && typeof value === "object") collectNames(value, names, writes);
 	}
 }
 
@@ -1531,6 +1704,19 @@ class FamilyLowering {
 		this.#scopes.push(new Map());
 		this.#statements(statements);
 		this.#scopes.pop();
+	}
+
+	lowerInstantiation(functions: ReadonlyArray<ESTree.FunctionDeclaration>): void {
+		for (const declaration of functions) {
+			const name = declaration.id!.name;
+			const value = this.builder.emit(
+				Op.FunctionValue,
+				declaration.start ?? 0,
+				this.builder.callee({ kind: "local", family: name }),
+			);
+			this.#initialize(name, value);
+		}
+		this.#finish(false);
 	}
 
 	#statements(statements: ReadonlyArray<ESTree.Statement>): void {
@@ -2095,12 +2281,14 @@ class FamilyLowering {
 	}
 
 	#declaration(statement: ESTree.VariableDeclaration): void {
-		if (statement.kind !== "const" && statement.kind !== "let") {
+		const moduleVar = statement.kind === "var" && this.kind === "module";
+		if (statement.kind !== "const" && statement.kind !== "let" && !moduleVar) {
 			this.#reject(statement, `unsupported \`${statement.kind}\` declaration`);
 			return;
 		}
 		for (const declarator of statement.declarations) {
 			const { id: target, init } = declarator;
+			if (moduleVar && init === null) continue;
 			if (target.type === "Identifier") {
 				const module =
 					this.kind === "module" ? this.#context.scope.get(target.name) : undefined;
@@ -2590,7 +2778,7 @@ class FamilyLowering {
 		const binding = this.#lookup(name);
 		const shared = this.#context.scope.get(name);
 		if (!binding && shared?.kind === "state") {
-			this.#stateOperation("moduleInitialize", shared, 0, [value]);
+			this.#stateOperation(Op.ModuleInitialize, shared, 0, [value]);
 			return;
 		}
 		if (!binding) throw new Error(`${this.name}: \`${name}\` was not declared`);
@@ -2860,7 +3048,11 @@ class FamilyLowering {
 				return builder.emit(
 					Op.ConstantRead,
 					position,
-					builder.constantRef({ specifier: binding.specifier, name: binding.imported }),
+					builder.constantRef({
+						specifier: binding.specifier,
+						name: binding.imported,
+						local: node.name,
+					}),
 				);
 			case "constant":
 				if (!binding.early) return this.#rejectLate(node);
@@ -2870,7 +3062,7 @@ class FamilyLowering {
 					builder.constantRef({ specifier: null, name: node.name }),
 				);
 			case "state":
-				return this.#stateOperation("moduleRead", binding, position, [
+				return this.#stateOperation(Op.ModuleRead, binding, position, [
 					this.#string(node, node.name),
 				]);
 			case "module-lexical":
@@ -2890,24 +3082,21 @@ class FamilyLowering {
 		}
 	}
 
-	/** A `Runtime` operation on a shared module binding, after its key, slot and count. */
 	#stateOperation(
-		name: "moduleRead" | "moduleInitialize" | "moduleAssign",
+		op: typeof Op.ModuleRead | typeof Op.ModuleInitialize | typeof Op.ModuleAssign,
 		binding: Extract<ModuleBinding, { kind: "state" }>,
 		position: number,
 		rest: ReadonlyArray<number>,
 	): number {
 		const builder = this.builder;
 		const operands = [
-			builder.emit(Op.String, position, builder.propertyName(binding.module)),
-			builder.number(binding.slot, position),
-			builder.number(binding.count, position),
+			builder.number(binding.hoisted ? ~binding.slot : binding.slot, position),
 			...rest,
 		];
 		return builder.emit(
-			Op.Runtime,
+			op,
 			position,
-			runtime(name),
+			builder.callee({ kind: "local", family: MODULE_BODY }),
 			builder.operandList(operands),
 			operands.length,
 		);
@@ -2929,7 +3118,7 @@ class FamilyLowering {
 		value: number,
 		position: number,
 	): void {
-		this.#stateOperation("moduleAssign", binding, position, [
+		this.#stateOperation(Op.ModuleAssign, binding, position, [
 			this.#string(node, node.name),
 			value,
 		]);
@@ -3196,16 +3385,6 @@ class FamilyLowering {
 			!this.#outerBinding(callee.name)
 		) {
 			const binding = this.#context.scope.get(callee.name);
-			if (binding?.kind === "import") {
-				return call(
-					Op.Call,
-					builder.callee({
-						kind: "import",
-						specifier: binding.specifier,
-						imported: binding.imported,
-					}),
-				);
-			}
 			if (binding?.kind === "function") {
 				if (!binding.early) return this.#rejectLate(callee);
 				return call(Op.Call, builder.callee({ kind: "local", family: binding.family }));

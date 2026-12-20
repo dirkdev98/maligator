@@ -152,7 +152,11 @@ export class SsaBuilder {
 
 	callee(ref: CalleeRef): number {
 		const key =
-			ref.kind === "import" ? `i\0${ref.specifier}\0${ref.imported}` : `l\0${ref.family}`;
+			ref.kind === "import"
+				? `i\0${ref.specifier}\0${ref.imported}`
+				: ref.kind === "local"
+					? `l\0${ref.family}`
+					: `s\0${ref.symbol}`;
 		return intern(this.#calleeKeys, this.#graph.callees, key, ref);
 	}
 
@@ -164,7 +168,7 @@ export class SsaBuilder {
 		return intern(
 			this.#constantKeys,
 			this.#graph.constantRefs,
-			`${ref.specifier ?? ""}\0${ref.specifier === null ? 0 : 1}\0${ref.name}`,
+			`${ref.specifier ?? ""}\0${ref.specifier === null ? 0 : 1}\0${ref.name}\0${ref.local ?? ""}`,
 			ref,
 		);
 	}

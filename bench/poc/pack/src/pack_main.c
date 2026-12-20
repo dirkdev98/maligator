@@ -173,7 +173,9 @@ static usize mal_poc_padded(usize bytes) {
 
 static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
     return row->name_length >= 0 &&
-        (row->flags & ~(MAL_POC_DEFINITION_WIDE_NAME | MAL_POC_DEFINITION_CONSTRUCTOR)) == 0 &&
+        row->flags >= 0 &&
+        (!(row->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) ||
+            !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
         row->file_length >= 0 &&
         row->position_count >= 0 && (row->position_count == 0 || row->positions > 0) && row->line >= 1 &&
         row->column >= 0 && row->site_count >= 0 && row->key_count >= 0;
@@ -556,17 +558,6 @@ static bool mal_poc_stack_depths_equal(const MalPocStackDepths *before, const Ma
 }
 
 /*
- * The module bindings of one module its functions share, keyed by the module's
- * interned key, so comparing keys compares pointers. A module's vector is created on
- * an isolate's first access with every slot uninitialized and lives as long as the
- * isolate.
- */
-typedef struct MalPocModuleState {
-    MalValue key;
-    MalEnv *env;
-} MalPocModuleState;
-
-/*
  * Everything the pack keeps for one isolate besides its VM. The VM's compiled_state
  * points at `blocks`, which generated code indexes by function index, so the record
  * is found from the VM alone and `blocks` comes last.
@@ -578,17 +569,12 @@ struct MalPocIsolate {
     /* Function 0, the image entry, which runs the main module. */
     MalCallable *callable;
     bool ran;
-    /*
-     * Values the isolate keeps for its whole life, whoever else references them:
-     * each declared function's one object by function index, zero until first used,
-     * and an array of every module state vector. Both stay rooted until teardown.
-     */
     MalValue *function_values;
-    MalValue kept_values;
     MalRootSpan function_span;
-    MalRootSpan kept_span;
-    MalPocModuleState *module_states;
-    i32 module_state_count;
+    /* Module cells are GC roots and are addressed through the owner's definition index. */
+    MalValue **module_cells;
+    MalValue *cells;
+    MalRootSpan cell_span;
     /* Every definition's state block, in one allocation. */
     byte *storage;
     void *blocks[];
@@ -670,9 +656,22 @@ MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
     isolate->function_values = calloc(functions, sizeof *isolate->function_values);
     if (isolate->function_values == nullptr) abort();
     mal_gc_root(&isolate->function_span, isolate->function_values, (i32) functions);
-    isolate->kept_values = MAL_VALUE_UNDEFINED;
-    mal_gc_root(&isolate->kept_span, &isolate->kept_values, 1);
-    isolate->kept_values = mal_poc_array_new(vm, nullptr, 0);
+    usize cell_count = 0;
+    for (i32 function = 1; function <= definition_row_count; function++)
+        cell_count += (usize) (definition_rows[function]->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT);
+    if (cell_count > INT32_MAX) abort();
+    if (cell_count > 0) {
+        isolate->module_cells = calloc(functions, sizeof *isolate->module_cells);
+        isolate->cells = malloc(cell_count * sizeof *isolate->cells);
+        if (isolate->module_cells == nullptr || isolate->cells == nullptr) abort();
+        MalValue *cell = isolate->cells;
+        for (i32 function = 1; function <= definition_row_count; function++) {
+            i32 count = definition_rows[function]->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT;
+            if (count > 0) isolate->module_cells[function] = cell;
+            for (i32 slot = 0; slot < count; slot++) *cell++ = MAL_VALUE_EMPTY;
+        }
+        mal_gc_root(&isolate->cell_span, isolate->cells, (i32) cell_count);
+    }
     return isolate;
 }
 
@@ -693,13 +692,14 @@ int mal_poc_isolate_run(MalPocIsolate *isolate) {
 
 void mal_poc_isolate_free(MalPocIsolate *isolate) {
     MalVm *vm = &isolate->vm;
-    mal_gc_unroot(&isolate->kept_span);
+    if (isolate->cells != nullptr) mal_gc_unroot(&isolate->cell_span);
     mal_gc_unroot(&isolate->function_span);
     mal_gc_collect(vm);
     mal_vm_free_callable(isolate->callable);
     mal_poc_release(vm);
     mal_vm_free(vm);
-    free(isolate->module_states);
+    free(isolate->module_cells);
+    free(isolate->cells);
     free(isolate->function_values);
     free(isolate->storage);
     free(isolate);
@@ -1239,40 +1239,30 @@ static void mal_poc_throw_uninitialized(MalVm *vm, MalValue name) {
     mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
 }
 
-/* A non-negative int32 the compiler placed as a constant operand. */
-static int32_t mal_poc_constant_int(MalValue value) {
-    if (mal_value_is_int32(value) && mal_value_to_i32(value) >= 0) return mal_value_to_i32(value);
-    abort();
-}
-
-/* The calling isolate's bindings of the module whose interned key is `key`. */
-static MalEnv *mal_poc_module_env(MalVm *vm, MalValue key, MalValue count_value) {
+MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const MalValue *operands, int32_t operation) {
+    if (!mal_value_is_int32(operands[0])) abort();
+    i32 slot = mal_value_to_i32(operands[0]);
+    bool var = slot < 0;
+    if (var) slot = ~slot;
+    if (slot >= (row->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT)) abort();
     MalPocIsolate *isolate = mal_poc_isolate_of(vm);
-    for (int32_t index = 0; index < isolate->module_state_count; index++)
-        if (isolate->module_states[index].key == key) return isolate->module_states[index].env;
-    int32_t count = mal_poc_constant_int(count_value);
-    if (!mal_value_is_string(key) || count < 1) abort();
-    MalEnv *env = mal_env_new(vm, nullptr, -1, count);
-    mal_poc_require_memory(vm, "creating module state");
-    for (int32_t slot = 0; slot < count; slot++) mal_env_slot_store(env, slot, MAL_VALUE_EMPTY);
-    MalValue boxed = mal_value_from_heap(&env->header);
-    MalRootSpan span;
-    mal_gc_root(&span, &boxed, 1);
-    mal_poc_append(vm, isolate->kept_values, boxed);
-    mal_gc_unroot(&span);
-    mal_poc_require_memory(vm, "keeping module state");
-    MalPocModuleState *grown = realloc(
-        isolate->module_states, sizeof *grown * (usize) (isolate->module_state_count + 1));
-    if (grown == nullptr) abort();
-    isolate->module_states = grown;
-    isolate->module_states[isolate->module_state_count++] = (MalPocModuleState) {key, env};
-    return env;
-}
-
-static int32_t mal_poc_slot(MalValue value, MalEnv *env) {
-    int32_t slot = mal_poc_constant_int(value);
-    if (slot >= env->slot_count) abort();
-    return slot;
+    MalValue *cell = &isolate->module_cells[row->function][slot];
+    switch (operation) {
+    case MAL_POC_MODULE_READ:
+        if (*cell != MAL_VALUE_EMPTY) return *cell;
+        if (!var) mal_poc_throw_uninitialized(vm, operands[1]);
+        break;
+    case MAL_POC_MODULE_INITIALIZE:
+        *cell = operands[1];
+        break;
+    case MAL_POC_MODULE_ASSIGN:
+        if (*cell == MAL_VALUE_EMPTY && !var) mal_poc_throw_uninitialized(vm, operands[1]);
+        else *cell = operands[2];
+        break;
+    default:
+        abort();
+    }
+    return MAL_VALUE_UNDEFINED;
 }
 
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
@@ -1333,33 +1323,6 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_OBJECT_REST:
         if (count < 1) abort();
         return mal_vm_op_copy_data_properties(vm, operands[0], operands + 1, count - 1, 0, 0);
-    case MAL_POC_RUNTIME_MODULE_READ: {
-        if (count != 4) abort();
-        MalEnv *env = mal_poc_module_env(vm, operands[0], operands[2]);
-        MalValue value = mal_env_slot_load(env, mal_poc_slot(operands[1], env));
-        if (value == MAL_VALUE_EMPTY) {
-            mal_poc_throw_uninitialized(vm, operands[3]);
-            return MAL_VALUE_UNDEFINED;
-        }
-        return value;
-    }
-    case MAL_POC_RUNTIME_MODULE_INITIALIZE: {
-        if (count != 4) abort();
-        MalEnv *env = mal_poc_module_env(vm, operands[0], operands[2]);
-        mal_env_slot_store(env, mal_poc_slot(operands[1], env), operands[3]);
-        return MAL_VALUE_UNDEFINED;
-    }
-    case MAL_POC_RUNTIME_MODULE_ASSIGN: {
-        if (count != 5) abort();
-        MalEnv *env = mal_poc_module_env(vm, operands[0], operands[2]);
-        int32_t slot = mal_poc_slot(operands[1], env);
-        if (mal_env_slot_load(env, slot) == MAL_VALUE_EMPTY) {
-            mal_poc_throw_uninitialized(vm, operands[3]);
-            return MAL_VALUE_UNDEFINED;
-        }
-        mal_env_slot_store(env, slot, operands[4]);
-        return MAL_VALUE_UNDEFINED;
-    }
     default:
         abort();
     }

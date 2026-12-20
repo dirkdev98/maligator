@@ -5,7 +5,7 @@
 
 /*
  * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
- * v13: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
+ * v14: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
  * variadic, since Darwin arm64 passes variadic arguments on the stack where the
  * other targets use registers. MalValue is the runtime's NaN-boxed word
  * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
@@ -196,6 +196,7 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_WIDE_NAME = 1,
     /* The function is a constructor with a `prototype` object, as a declaration is. */
     MAL_POC_DEFINITION_CONSTRUCTOR = 2,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 2,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {
@@ -338,15 +339,6 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_REQUIRE_DESTRUCTURABLE,
     /* A rest property's object: the source, then the names the pattern read before it. */
     MAL_POC_RUNTIME_OBJECT_REST,
-    /*
-     * A module binding's value: the module's key, the slot, the module's slot count
-     * and the binding's name. Throws a ReferenceError before its initialization.
-     */
-    MAL_POC_RUNTIME_MODULE_READ,
-    /* Initializes a module binding: key, slot, count, value. */
-    MAL_POC_RUNTIME_MODULE_INITIALIZE,
-    /* Assigns an initialized module binding: key, slot, count, name, value. */
-    MAL_POC_RUNTIME_MODULE_ASSIGN,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -531,6 +523,14 @@ MalValue mal_poc_string(MalVm *vm, const MalPocName *name, MalValue *key);
 /* ToString, as a template literal applies it to a substitution. */
 MalValue mal_poc_to_string(MalVm *vm, MalValue value);
 /* Performs a MalPocRuntimeFunction on `count` operands. */
+typedef enum MalPocModuleOperation {
+    MAL_POC_MODULE_READ,
+    MAL_POC_MODULE_INITIALIZE,
+    MAL_POC_MODULE_ASSIGN,
+} MalPocModuleOperation;
+
+/* The slot is one's complement for a var binding, which starts as undefined. */
+MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const MalValue *operands, int32_t operation);
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 /*
  * The calling isolate's one function object of a declared function, created on

@@ -15,7 +15,7 @@ import { CodegenLimit, generate } from "./codegen.ts";
 import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs } from "./facts.ts";
-import { familySymbol } from "./graph.ts";
+import { familySymbol, MODULE_BODY } from "./graph.ts";
 import { compact, Op, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { writeObject } from "./macho.ts";
@@ -112,7 +112,7 @@ export function planFamily(
 ): FamilyPlan {
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
-	let ir = functionValues(module.family(name), inputs);
+	let ir = linkInputs(module.family(name), inputs);
 	if (ir.constantRefs.length > 0) {
 		const constants: Array<ConstantValue> = ir.constantRefs.map((ref) => {
 			const input = inputs.constants.find(
@@ -128,6 +128,7 @@ export function planFamily(
 	}
 	const callees = ir.callees.map((callee) => {
 		if (callee.kind === "local") return familySymbol(id, role, callee.family);
+		if (callee.kind === "symbol") return callee.symbol;
 		const input = inputs.calls.find(
 			(entry) =>
 				entry.specifier === callee.specifier && entry.imported === callee.imported,
@@ -138,35 +139,77 @@ export function planFamily(
 	return { ir, symbol: familySymbol(id, role, name), callees };
 }
 
-/**
- * The family with each read of an imported function, which lowering could not tell
- * from a constant, reading that function's object instead. `inputs.calls` lists
- * exactly the imported functions the family calls or reads.
- */
-function functionValues(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
-	const isFunction = (index: number) => {
-		if (ir.op[index] !== Op.ConstantRead) return false;
-		const ref = ir.constantRefs[ir.a[index]!]!;
-		return inputs.calls.some(
-			(call) => call.specifier === ref.specifier && call.imported === ref.name,
-		);
-	};
-	let found = false;
-	for (let index = 0; index < ir.length && !found; index++) found = isFunction(index);
-	if (!found) return ir;
+/** Resolves reads and inserts the dependency bodies ahead of the entry's own evaluation. */
+function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
+	if (
+		inputs.calls.length === 0 &&
+		!inputs.moduleReads?.length &&
+		!inputs.initializers?.length
+	)
+		return ir;
 	const graph = toGraph(ir);
-	for (let index = 0; index < ir.length; index++) {
-		if (!isFunction(index)) continue;
-		const ref = ir.constantRefs[ir.a[index]!]!;
-		graph.op[index] = Op.FunctionValue;
-		graph.a[index] =
-			graph.callees.push({
-				kind: "import",
-				specifier: ref.specifier!,
-				imported: ref.name,
-			}) - 1;
+	const operation = (op: number, position: number, a: number, b = 0, c = 0) => {
+		const index = graph.op.push(op) - 1;
+		graph.a.push(a);
+		graph.b.push(b);
+		graph.c.push(c);
+		graph.position.push(position);
+		return index;
+	};
+	const direct = new Map<number, number>();
+	for (let block = 0; block < graph.blocks.length; block++) {
+		const body: Array<number> = [];
+		for (const index of graph.blocks[block]!) {
+			const position = graph.position[index]!;
+			if (graph.op[index] === Op.ConstantRead) {
+				const ref = graph.constantRefs[graph.a[index]!]!;
+				const call = inputs.calls.find(
+					(entry) => entry.specifier === ref.specifier && entry.imported === ref.name,
+				);
+				const live = inputs.moduleReads?.find(
+					(entry) => entry.specifier === ref.specifier && entry.name === ref.name,
+				);
+				if (call !== undefined) {
+					graph.op[index] = Op.FunctionValue;
+					graph.a[index] =
+						graph.callees.push({ kind: "symbol", symbol: call.symbol }) - 1;
+					direct.set(index, graph.a[index]);
+				} else if (live !== undefined) {
+					const slot = operation(
+						Op.Number,
+						position,
+						graph.constants.push(live.slot) - 1,
+					);
+					const name = operation(
+						Op.String,
+						position,
+						graph.names.push(ref.local ?? ref.name) - 1,
+					);
+					body.push(slot, name);
+					graph.op[index] = Op.ModuleRead;
+					graph.a[index] =
+						graph.callees.push({ kind: "symbol", symbol: live.symbol }) - 1;
+					graph.b[index] = graph.operands.push(slot, name) - 2;
+					graph.c[index] = 2;
+				}
+			} else if (graph.op[index] === Op.CallValue) {
+				const callee = direct.get(graph.a[index]!);
+				if (callee !== undefined) {
+					graph.op[index] = Op.Call;
+					graph.a[index] = callee;
+				}
+			}
+			body.push(index);
+		}
+		graph.blocks[block] = body;
 	}
-	return compact(graph);
+	if (inputs.initializers?.length) {
+		const prefix = inputs.initializers.map((symbol) =>
+			operation(Op.Call, ir.entry, graph.callees.push({ kind: "symbol", symbol }) - 1),
+		);
+		graph.blocks[0] = [...prefix, ...graph.blocks[0]!];
+	}
+	return optimize(compact(graph));
 }
 
 /** A diagnostic at a source offset of the module. */
@@ -261,6 +304,7 @@ export function emitFamily(
 				origin: module.origin(name),
 				positionCount: machine.positionCount,
 				positions: machine.codeSize,
+				moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
 				siteCount: machine.siteCount,
 				keyCount: machine.keyCount,
 			}),
@@ -323,6 +367,7 @@ export interface RowSource {
 	 * The family's state block in each isolate, as its code addresses it; zero for a
 	 * portable record, whose runner lays out its own.
 	 */
+	readonly moduleCells?: number;
 	readonly siteCount: number;
 	readonly keyCount: number;
 }
@@ -349,7 +394,8 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	view.setInt32(
 		DefinitionField.flags,
 		(wide ? DefinitionFlag.wideName : 0) |
-			(ir.constructible ? DefinitionFlag.constructor : 0),
+			(ir.constructible ? DefinitionFlag.constructor : 0) |
+			((source.moduleCells ?? 0) << DefinitionFlag.moduleCellShift),
 		true,
 	);
 	view.setInt32(DefinitionField.positionCount, source.positionCount, true);

@@ -112,6 +112,12 @@ export function verifySsa(ir: FamilyIr): void {
 			case Op.FunctionValue:
 				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				break;
+			case Op.ModuleRead:
+			case Op.ModuleInitialize:
+			case Op.ModuleAssign:
+				if (!inRange(a, ir.callees.length) || c !== (op === Op.ModuleAssign ? 3 : 2))
+					fail(`v${index}: invalid module state operation`);
+				break;
 			case Op.String:
 				if (!inRange(a, ir.names.length)) fail(`v${index}: name ${a} out of range`);
 				break;
@@ -584,7 +590,10 @@ export function verifyDefinitionRow(
 	const wide = flags & DefinitionFlag.wideName ? 1 : 0;
 	const fileLength = field(DefinitionField.fileLength);
 	if (nameLength < 0) fail("definition row name");
-	if ((flags & ~(DefinitionFlag.wideName | DefinitionFlag.constructor)) !== 0)
+	if (
+		flags < 0 ||
+		(flags >>> DefinitionFlag.moduleCellShift > 0 && flags & DefinitionFlag.constructor)
+	)
 		fail("definition row flags");
 	if (fileLength < 0) fail("definition row file");
 	const padded = (bytes: number) =>

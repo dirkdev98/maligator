@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 13;
+export const PACK_ABI_VERSION = 14;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -43,6 +43,7 @@ export const HELPERS = {
 	string: "_mal_poc_string",
 	toString: "_mal_poc_to_string",
 	runtime: "_mal_poc_runtime",
+	moduleBinding: "_mal_poc_module_binding",
 	functionValue: "_mal_poc_function_value",
 } as const;
 
@@ -233,6 +234,8 @@ export const DefinitionFlag = {
 	wideName: 1,
 	/** The function is a constructor and gets a `prototype` object, as a declaration does. */
 	constructor: 2,
+	/** Higher bits carry the number of binding cells owned by a module body. */
+	moduleCellShift: 2,
 } as const;
 
 /**

@@ -11,6 +11,8 @@ export const ENTRY_SYMBOL = "_mal_app_main";
 /** The family name of a module's top-level body. Not a valid identifier, so it never collides. */
 export const MODULE_BODY = "<module>";
 
+export const MODULE_INSTANTIATE = "<instantiate>";
+
 export type ModuleRole = "entry" | "dependency";
 
 /**
@@ -23,7 +25,16 @@ export type ModuleRole = "entry" | "dependency";
  */
 export type ExportInterface =
 	| { readonly kind: "function"; readonly symbol: string }
-	| { readonly kind: "constant"; readonly definitions: string }
+	| { readonly kind: "constant"; readonly definitions: string; readonly local?: string }
+	| {
+			readonly kind: "state";
+			readonly symbol: string;
+			readonly slot: number;
+			readonly local: string;
+			readonly definitions?: string;
+	  }
+	| { readonly kind: "reexport"; readonly specifier: string; readonly name: string }
+	| { readonly kind: "star"; readonly specifier: string }
 	| { readonly kind: "missing" };
 
 /**
@@ -71,10 +82,7 @@ function normalizeId(segments: ReadonlyArray<string>): string {
  * never share a symbol, and the result stays safe in an ld order file.
  */
 export function familySymbol(moduleId: string, role: ModuleRole, family: string): string {
-	if (family === MODULE_BODY) {
-		if (role === "entry") return ENTRY_SYMBOL;
-		throw new Error(`a dependency module body has no symbol: ${moduleId}`);
-	}
+	if (family === MODULE_BODY && role === "entry") return ENTRY_SYMBOL;
 	return `_mal$${escapeSymbolPart(moduleId)}$${escapeSymbolPart(family)}`;
 }
 

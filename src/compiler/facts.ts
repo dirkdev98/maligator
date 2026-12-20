@@ -1,5 +1,5 @@
 import type { Diagnostic } from "./diagnostics.ts";
-import { MODULE_BODY } from "./graph.ts";
+import { familySymbol, MODULE_BODY, MODULE_INSTANTIATE } from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, Op } from "./ir.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
@@ -180,7 +180,7 @@ export function refreshFacts<V>(
 
 /** Strongly connected components (Tarjan, iterative), keyed by member. */
 function components<V>(
-	graph: FactGraph<V>,
+	graph: Pick<FactGraph<V>, "dependencies" | "nodes">,
 	order: ReadonlyArray<string>,
 ): Map<string, ReadonlyArray<string>> {
 	const index = new Map<string, number>();
@@ -254,6 +254,7 @@ export interface ProgramFacts {
 	readonly outlines: ReadonlyMap<string, ModuleOutline>;
 	/** Module evaluation order: dependencies before importers, the entry last. */
 	readonly evaluation: ReadonlyMap<string, number>;
+	readonly cyclic: ReadonlySet<string>;
 	readonly resolve: ImportResolver;
 	readonly constants: FactSolution<ConstantLattice>;
 	/** The module constants each constant's initializer reads, by binding. */
@@ -290,31 +291,97 @@ export interface SolvedConstant {
 	readonly dependencies: ReadonlyArray<string>;
 }
 
-/** Where a read inside a module lands: a constant binding, a function or nothing. */
+type ResolvedExport = Exclude<ExportInterface, { kind: "reexport" | "star" | "missing" }>;
+type ExportResolution =
+	| { readonly module: string; readonly name: string; readonly interface: ResolvedExport }
+	| "ambiguous"
+	| undefined;
+
+type ExportScope = Pick<ProgramScope, "exportsOf" | "resolve"> & {
+	readonly cyclic?: ReadonlySet<string>;
+};
+
+/** ResolveExport follows aliases and star edges to the binding that owns the export. */
+export function resolveExport(
+	scope: ExportScope,
+	module: string,
+	name: string,
+): ExportResolution {
+	const visited = new Map<string, Set<string>>();
+	const visit = (id: string, exported: string): ExportResolution => {
+		const seen = visited.get(id) ?? new Set<string>();
+		if (seen.has(exported)) return undefined;
+		seen.add(exported);
+		visited.set(id, seen);
+		const entries = scope.exportsOf(id);
+		const explicit = entries?.find(
+			(entry) => entry.interface.kind !== "star" && entry.name === exported,
+		);
+		const entry = explicit?.interface;
+		if (entry?.kind === "reexport") {
+			const target = scope.resolve(id, entry.specifier);
+			return target === undefined ? undefined : visit(target, entry.name);
+		}
+		if (entry !== undefined && entry.kind !== "star" && entry.kind !== "missing")
+			return {
+				module: id,
+				name: entry.kind === "function" ? entry.symbol : (entry.local ?? exported),
+				interface: entry,
+			};
+		if (exported === "default") return undefined;
+		let found: ExportResolution;
+		for (const { interface: star } of entries ?? []) {
+			if (star.kind !== "star") continue;
+			const target = scope.resolve(id, star.specifier);
+			if (target === undefined) continue;
+			const next = visit(target, exported);
+			if (next === undefined) continue;
+			if (next === "ambiguous") return next;
+			if (
+				found &&
+				found !== "ambiguous" &&
+				(found.module !== next.module || found.name !== next.name)
+			)
+				return "ambiguous";
+			found = next;
+		}
+		return found;
+	};
+	return visit(module, name);
+}
+
+/** Where a read inside a module lands, after resolving reexports. */
 interface ReadTarget {
-	readonly kind: "constant" | "function" | "missing";
+	readonly kind: "constant" | "function" | "state" | "missing" | "ambiguous";
 	readonly key: string;
-	/** The module the read resolves to, when its specifier resolves. */
 	readonly module: string | undefined;
 }
 
 function readTarget(
-	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
+	scope: ExportScope,
 	module: ModuleOutline,
 	specifier: string | null,
 	name: string,
 ): ReadTarget {
 	if (specifier === null)
 		return { kind: "constant", key: bindingKey(module.id, name), module: module.id };
-	const targetId = scope.resolve(module.id, specifier);
-	const key = bindingKey(targetId ?? "", name);
-	const exports = targetId === undefined ? undefined : scope.exportsOf(targetId);
-	const exported = exports?.find((entry) => entry.name === name);
-	if (!exported) return { kind: "missing", key, module: targetId };
+	const target = scope.resolve(module.id, specifier);
+	const resolution =
+		target === undefined ? undefined : resolveExport(scope, target, name);
+	if (resolution === undefined || resolution === "ambiguous")
+		return {
+			kind: resolution ?? "missing",
+			key: bindingKey(target ?? "", name),
+			module: target,
+		};
 	return {
-		kind: exported.interface.kind === "function" ? "function" : "constant",
-		key,
-		module: targetId,
+		kind:
+			resolution.interface.kind === "state" &&
+			resolution.interface.definitions !== undefined
+				? "constant"
+				: resolution.interface.kind,
+		key: bindingKey(resolution.module, resolution.name),
+		module: resolution.module,
 	};
 }
 
@@ -426,11 +493,11 @@ function constantProblem(
 							expression.specifier === null
 								? ""
 								: ` from ${JSON.stringify(expression.specifier)}`;
-						if (resolved.kind === "missing")
+						if (resolved.kind === "missing" || resolved.kind === "ambiguous")
 							return fail(
 								`${JSON.stringify(expression.specifier)} has no export \`${expression.name}\``,
 							);
-						if (resolved.kind === "function")
+						if (resolved.kind !== "constant")
 							return fail(
 								`unsupported read of function \`${expression.name}\`${shown} as a constant`,
 							);
@@ -510,7 +577,7 @@ function constantProblem(
 				// guards that argument.
 				throw new Error(`constant ${node} did not resolve`);
 			}
-			if (fact.kind === "error" && fact.origin === node) {
+			if (fact.kind === "error" && fact.origin === node && !constant.cell) {
 				diagnostics.push({
 					file: module.id,
 					line: constant.line,
@@ -537,6 +604,20 @@ export function solveProgram(
 	previous?: ProgramFacts,
 ): ProgramFacts {
 	const evaluation = evaluationOrder(entry, outlines, resolve);
+	const edges = new Map(
+		[...evaluation.keys()].map((id) => [
+			id,
+			(outlines.get(id)?.imports ?? []).flatMap((record) => {
+				const target = resolve(id, record.specifier);
+				return target === undefined ? [] : [target];
+			}),
+		]),
+	);
+	const nodes = [...evaluation.keys()];
+	const groups = components({ nodes, dependencies: (id) => edges.get(id) ?? [] }, nodes);
+	const cyclic = new Set(
+		nodes.filter((id) => groups.get(id)!.length > 1 || edges.get(id)!.includes(id)),
+	);
 	const scope: ProgramScope = {
 		evaluation,
 		exportsOf: (id) => outlines.get(id)?.exports,
@@ -579,12 +660,16 @@ export function solveProgram(
 	for (const module of outlines.values()) {
 		for (const record of module.imports) {
 			for (const name of record.names) {
-				if (readTarget(scope, module, record.specifier, name).kind === "missing") {
+				const { kind } = readTarget(scope, module, record.specifier, name);
+				if (kind === "missing" || kind === "ambiguous") {
 					diagnostics.push({
 						file: module.id,
 						line: record.line,
 						column: record.column,
-						message: `${JSON.stringify(record.specifier)} has no export \`${name}\``,
+						message:
+							kind === "ambiguous"
+								? `${JSON.stringify(record.specifier)} has conflicting star exports for \`${name}\``
+								: `${JSON.stringify(record.specifier)} has no export \`${name}\``,
 					});
 				}
 			}
@@ -596,6 +681,7 @@ export function solveProgram(
 		entry,
 		outlines,
 		evaluation,
+		cyclic,
 		resolve,
 		constants,
 		dependencies: problem.dependencies,
@@ -665,7 +751,15 @@ export function familyDiagnostics(
 	const found: Array<Diagnostic> = [];
 	for (const consumed of family.consumes) {
 		const resolved = readTarget(scope, module, consumed.specifier, consumed.imported);
-		if (resolved.kind === "constant") {
+		const target = scope.resolve(module.id, consumed.specifier);
+		const exported =
+			target === undefined ? undefined : resolveExport(scope, target, consumed.imported);
+		if (
+			resolved.kind === "constant" &&
+			exported &&
+			exported !== "ambiguous" &&
+			exported.interface.kind === "constant"
+		) {
 			found.push({
 				...at(consumed.specifier),
 				message: `unsupported call of constant \`${consumed.imported}\` from ${JSON.stringify(consumed.specifier)}`,
@@ -775,6 +869,13 @@ export interface ConstantInput {
 	readonly origin: string;
 }
 
+export interface ModuleReadInput {
+	readonly specifier: string;
+	readonly name: string;
+	readonly symbol: string;
+	readonly slot: number;
+}
+
 /**
  * Every input that shapes a family's bytes besides its own body, module identity
  * and target. Emission reads nothing else, so a record key over these is complete.
@@ -782,6 +883,9 @@ export interface ConstantInput {
 export interface FamilyInputs {
 	readonly calls: ReadonlyArray<CallInput>;
 	readonly constants: ReadonlyArray<ConstantInput>;
+	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
+	/** Dependency bodies, in evaluation order before the entry body. */
+	readonly initializers?: ReadonlyArray<string>;
 	/** In an owner: the binding in each capture vector slot. */
 	readonly layout: ReadonlyArray<string>;
 	/** In a closure: the slot of each owner binding it reads. */
@@ -790,7 +894,12 @@ export interface FamilyInputs {
 
 /** Whether a family's inputs need the program's facts, or follow from its own module. */
 export function needsProgramFacts(summary: FamilySummary): boolean {
-	return summary.consumes.length > 0 || summary.reads.length > 0;
+	return (
+		summary.initializesImports === true ||
+		summary.optionalInitializer === true ||
+		summary.consumes.length > 0 ||
+		summary.reads.length > 0
+	);
 }
 
 /** The inputs that follow from a family's own module: its capture layout and slots. */
@@ -822,32 +931,115 @@ export function familyInputs(
 	outline: ModuleOutline,
 	summary: FamilySummary,
 ): FamilyInputs {
-	const local = localInputs(outline, summary);
-	const interfaceOf = (specifier: string, name: string) => {
-		const id = program.resolve(outline.id, specifier);
-		const callee = id === undefined ? undefined : program.outlines.get(id);
-		if (!callee) throw new Error(`${outline.id} imports unknown module ${specifier}`);
-		return callee.exports.find((entry) => entry.name === name)?.interface;
+	const scope: ExportScope = {
+		exportsOf: (id) => program.outlines.get(id)?.exports,
+		resolve: program.resolve,
+		cyclic: program.cyclic,
 	};
-	const { functions, constants: reads } = splitReads(summary, interfaceOf);
-	const calls = [...summary.consumes, ...functions].map((consumed) => {
-		const exported = interfaceOf(consumed.specifier, consumed.imported);
-		if (exported?.kind !== "function")
-			throw new Error(
-				`${outline.id}#${summary.name} calls ${consumed.imported}, not a function`,
-			);
-		return { ...consumed, symbol: exported.symbol };
+	const inputs = resolvedInputs(scope, outline, summary, (binding) => {
+		const fact = program.constants.values.get(binding);
+		return fact?.kind === "unknown" ? undefined : fact;
 	});
-	const constants = constantInputs(
-		outline.id,
-		{ ...summary, reads },
-		(binding) => {
-			const fact = program.constants.values.get(binding);
-			return fact?.kind === "unknown" ? undefined : fact;
-		},
-		program.resolve,
+	if (!summary.initializesImports) return inputs;
+	return {
+		...inputs,
+		initializers: moduleInitializers(
+			program.evaluation.keys(),
+			program.entry,
+			(id, name) => {
+				const module = program.outlines.get(id);
+				const family = module?.families.find((entry) => entry.name === name);
+				return (
+					family !== undefined &&
+					!omitInitializer(module!, family, program.cyclic.has(id), (binding) => {
+						const fact = program.constants.values.get(binding);
+						return fact?.kind === "unknown" ? undefined : fact;
+					})
+				);
+			},
+		),
+	};
+}
+
+/** Static constants can keep their folded representation when no cycle exposes their storage. */
+export function omitInitializer(
+	outline: ModuleOutline,
+	family: FamilySummary,
+	cyclic: boolean,
+	factOf: (binding: string) => ConstantFact | undefined,
+): boolean {
+	return (
+		family.optionalInitializer === true &&
+		!cyclic &&
+		outline.constants.every(
+			(constant) => factOf(bindingKey(outline.id, constant.name))?.kind === "value",
+		)
 	);
-	return { ...local, calls, constants };
+}
+
+export function moduleInitializers(
+	order: Iterable<string>,
+	entry: string,
+	hasFamily: (id: string, family: string) => boolean,
+): Array<string> {
+	const instantiation: Array<string> = [];
+	const evaluation: Array<string> = [];
+	for (const id of order) {
+		const role = id === entry ? "entry" : "dependency";
+		if (hasFamily(id, MODULE_INSTANTIATE))
+			instantiation.push(familySymbol(id, role, MODULE_INSTANTIATE));
+		if (role === "dependency" && hasFamily(id, MODULE_BODY))
+			evaluation.push(familySymbol(id, role, MODULE_BODY));
+	}
+	return [...instantiation, ...evaluation];
+}
+
+export function resolvedInputs(
+	scope: ExportScope,
+	outline: ModuleOutline,
+	summary: FamilySummary,
+	factOf: (binding: string) => ConstantFact | undefined,
+): FamilyInputs {
+	const local = localInputs(outline, summary);
+	const resolutionOf = (specifier: string, name: string) => {
+		const id = scope.resolve(outline.id, specifier);
+		const found = id === undefined ? undefined : resolveExport(scope, id, name);
+		if (!found || found === "ambiguous")
+			throw new Error(
+				`${outline.id}#${summary.name}: unresolved import ${name} from ${specifier}`,
+			);
+		return found;
+	};
+	const calls: Array<CallInput> = [];
+	const constants: Array<ConstantInput> = [];
+	const moduleReads: Array<ModuleReadInput> = [];
+	for (const { specifier, name } of summary.reads) {
+		const found = specifier === null ? undefined : resolutionOf(specifier, name);
+		const entry = found?.interface;
+		if (specifier !== null && entry?.kind === "function")
+			calls.push({ specifier, imported: name, symbol: entry.symbol });
+		else if (specifier !== null && entry?.kind === "state") {
+			const fact =
+				entry.definitions !== undefined && !scope.cyclic?.has(found!.module)
+					? factOf(bindingKey(found!.module, found!.name))
+					: undefined;
+			if (fact?.kind === "value")
+				constants.push({ specifier, name, value: fact.value, origin: fact.origin });
+			else moduleReads.push({ specifier, name, symbol: entry.symbol, slot: entry.slot });
+		} else {
+			const fact = factOf(bindingKey(found?.module ?? outline.id, found?.name ?? name));
+			if (fact?.kind !== "value")
+				throw new Error(`${outline.id}#${summary.name} reads ${name} without a value`);
+			constants.push({ specifier, name, value: fact.value, origin: fact.origin });
+		}
+	}
+
+	return {
+		...local,
+		calls,
+		constants,
+		...(moduleReads.length === 0 ? {} : { moduleReads }),
+	};
 }
 
 /**

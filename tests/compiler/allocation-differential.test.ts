@@ -24,13 +24,15 @@ afterAll(() => {
 	for (const directory of scratch) rmSync(directory, { recursive: true, force: true });
 });
 
-function workspace(source: string) {
+function workspace(source: string | Record<string, string>) {
 	const root = mkdtempSync(path.join(tmpdir(), "mal-allocation-"));
 	scratch.push(root);
 	mkdirSync(path.join(root, "source"));
 	const entry = path.join(root, "source", "main.js");
 	writeFileSync(path.join(root, "source", "package.json"), '{ "type": "module" }\n');
-	writeFileSync(entry, source);
+	const files = typeof source === "string" ? { "main.js": source } : source;
+	for (const [name, text] of Object.entries(files))
+		writeFileSync(path.join(root, "source", name), text);
 	return { root, entry, store: path.join(root, "store") };
 }
 
@@ -64,7 +66,7 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 	}, 30 * 60_000);
 
 	/** Builds the three products from one store, so the modes must not share families. */
-	function buildAll(source: string) {
+	function buildAll(source: string | Record<string, string>) {
 		const space = workspace(source);
 		return {
 			space,
@@ -79,9 +81,13 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 		};
 	}
 
-	function agreeWithNode(source: string, env?: NodeJS.ProcessEnv) {
+	function agreeWithNode(
+		source: string | Record<string, string>,
+		env?: NodeJS.ProcessEnv,
+		inputs: ReadonlyArray<ReadonlyArray<string>> = INPUTS,
+	) {
 		const { space, allocated, spillOnly, image } = buildAll(source);
-		for (const args of INPUTS) {
+		for (const args of inputs) {
 			const node = run(process.execPath, [space.entry, ...args]);
 			expect(
 				{
@@ -145,6 +151,119 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 
 	test("object and array patterns with defaults and rest, and rest parameters, agree", () => {
 		agreeWithNode(PATTERNS);
+	});
+
+	test("named and star reexports observe later writes to a dependency's bindings", () => {
+		agreeWithNode(
+			{
+				"main.js": `import { current, previous, update } from "./public.js"
+console.log(current, previous)
+update()
+console.log(current, previous)
+`,
+				"public.js": `export { count as current } from "./counter.js"
+export * from "./counter.js"
+`,
+				"counter.js": `let count = 2
+var previous
+export { count, previous }
+export function update() { previous = count; count++ }
+`,
+			},
+			{ MAL_GC_STRESS: "1" },
+			[[]],
+		);
+	});
+
+	test("ESM cycles evaluate dependencies once and expose hoisted functions and var before the entry body", () => {
+		agreeWithNode(
+			{
+				"main.js": `import "./left.js"
+import "./right.js"
+export var status = "ready"
+export function identify() { return "entry" }
+console.log("entry", status)
+`,
+				"left.js": `import "./right.js"
+console.log("left")
+`,
+				"right.js": `import { identify, status } from "./main.js"
+import "./left.js"
+console.log("right", identify(), status)
+`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a cycle can call a reassigned function binding before its owner evaluates", () => {
+		agreeWithNode(
+			{
+				"main.js": `import "./observer.js"
+export function identify() { return "original" }
+export function update() { identify = () => "replacement" }
+console.log(identify())
+`,
+				"observer.js": `import { identify, replace } from "./relay.js"
+const value = identify
+console.log(value())
+replace()
+`,
+				"relay.js": `import { identify as current, update } from "./main.js"
+export { current as identify, update as replace }
+`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a discarded import read inside a handler preserves a cross-module TDZ", () => {
+		agreeWithNode(
+			{
+				"main.js": `import "./cycle.js"
+let original = 7
+export { original as renamed }
+console.log("live", original)
+`,
+				"cycle.js": `import { renamed as local } from "./main.js"
+try { local } catch (error) { console.log(error.name, error.message) }
+`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("an uncaught read of a constant in a cycle fails before the entry executes", () => {
+		const { space, allocated, spillOnly, image } = buildAll({
+			"main.js": `import "./second.js"
+export const initial = 1
+console.log("entry")
+`,
+			"second.js": `import { initial } from "./main.js"
+console.log("dependency")
+console.log(initial)
+`,
+		});
+		const outcome = (command: string, args: Array<string>) => {
+			const run = spawnSync(command, args, { encoding: "utf8", timeout: RUN_TIMEOUT_MS });
+			return {
+				stdout: run.stdout,
+				status: run.status,
+				error: /^(?:Uncaught )?(ReferenceError: .*?)\r?$/m.exec(run.stderr)?.[1],
+			};
+		};
+		const node = outcome(process.execPath, [space.entry]);
+		expect(node.status).toBe(1);
+		expect(node.error).toContain("before initialization");
+		for (const [command, args] of [
+			[allocated, []],
+			[spillOnly, []],
+			[runner, [image]],
+		] as const)
+			expect(outcome(command, [...args])).toEqual(node);
 	});
 
 	test("module bindings that functions read and assign keep one value and their dead zone", () => {

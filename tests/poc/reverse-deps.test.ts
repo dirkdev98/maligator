@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -204,42 +205,82 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 		expectCorrect(target, pack);
 	});
 
-	test.each([
-		{
-			edit: "a read constant becomes a function",
-			file: "base.js",
-			from: "export const K = 2\n",
-			to: "export function K(x) {\n\treturn x\n}\n",
-		},
-		{
-			edit: "a read constant is removed",
-			file: "base.js",
-			from: "export const K = 2\n",
-			to: "",
-		},
-		{
-			edit: "a read constant moves after its reader",
-			file: "mid.js",
-			from: "export const M = K + 1\n",
-			to: "const J = 0\nexport const M = J + 1\nconst P = 1\n",
-			then: { from: "const J = 0\n", to: "const P0 = 0\n", after: "const P = 1\n" },
-		},
-	])("an edit where $edit is diagnosed as a clean build diagnoses it", (edit) => {
+	test("a constant edited behind reexports invalidates only its reader", () => {
+		const target = sourceProject({
+			"base.js": "const privateValue = 2\nexport { privateValue as base }\n",
+			"named.js": 'export { base as value } from "./base.js"\n',
+			"public.js": 'export * from "./named.js"\n',
+			"main.js": 'import { value } from "./public.js"\nconsole.log(value)\n',
+		});
+		traced(target, pack);
+		rewrite(target, "base.js", "privateValue = 2", "privateValue = 5");
+		expect(work(traced(target, pack))).toMatchObject({
+			emitted: ["main.js#<module>"],
+			modulesReopened: 1,
+			moduleVisits: 0,
+			nodesCreated: 2,
+			indexRebuilds: 0,
+			rediscoverBecause: null,
+		});
+		expectCorrect(target, pack);
+	});
+
+	test("a constant changing to a function takes the same coercion path after a restart", () => {
 		const target = chain();
-		if (edit.then) {
-			rewrite(target, edit.file, edit.from, edit.to);
-			traced(target, pack);
-			// `M` keeps its text and position while `J` moves from before it to after it.
-			rewrite(target, edit.file, edit.then.from, edit.then.to);
-			rewrite(target, edit.file, edit.then.after, `${edit.then.after}const J = 0\n`);
-		} else {
-			traced(target, pack);
-			rewrite(target, edit.file, edit.from, edit.to);
-		}
+		traced(target, pack);
+		rewrite(
+			target,
+			"base.js",
+			"export const K = 2\n",
+			"export function K(x) {\n\treturn x\n}\n",
+		);
+		traced(target, pack);
+		expectCorrect(target, pack);
+	});
+
+	test("removing a named export is diagnosed on a restart and on a clean build", () => {
+		const target = chain();
+		traced(target, pack);
+		rewrite(target, "base.js", "export const K = 2\n", "");
 		const incremental = build(target, pack);
 		const clean = build(cleanCopy(target), pack);
 		expect(clean.status).toBe(1);
+		expect(clean.trace!.diagnostics).toContainEqual(
+			expect.objectContaining({
+				file: "mid.js",
+				message: '"./base.js" has no export `K`',
+			}),
+		);
 		expect(incremental.status).toBe(1);
 		expect(incremental.trace!.diagnostics).toEqual(clean.trace!.diagnostics);
+	});
+
+	test("a constant moved after its reader throws at runtime after a restart and a clean build", () => {
+		const target = chain();
+		rewrite(
+			target,
+			"mid.js",
+			"export const M = K + 1\n",
+			"const J = 0\nexport const M = J + 1\nconst P = 1\n",
+		);
+		traced(target, pack);
+		rewrite(target, "mid.js", "const J = 0\n", "const P0 = 0\n");
+		rewrite(target, "mid.js", "const P = 1\n", "const P = 1\nconst J = 0\n");
+		traced(target, pack);
+		const clean = cleanCopy(target);
+		traced(clean, pack);
+		const outcome = (command: string, args: ReadonlyArray<string>) => {
+			const run = spawnSync(command, args, { encoding: "utf8", timeout: 10_000 });
+			return {
+				output: run.stdout,
+				status: run.status,
+				error: /^(?:Uncaught )?(ReferenceError: .*?)\r?$/m.exec(run.stderr)?.[1],
+			};
+		};
+		const node = outcome(process.execPath, [target.graph.entry, "7"]);
+		expect(node.status).toBe(1);
+		expect(node.error).toContain("Cannot access 'J' before initialization");
+		for (const product of [target, clean])
+			expect(outcome(product.output, ["7"])).toEqual(node);
 	});
 });

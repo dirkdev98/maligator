@@ -36,9 +36,6 @@ const RUNTIME_TYPES: Readonly<Record<RuntimeName, number>> = {
 	iteratorCloseQuietly: Type.undefined,
 	requireDestructurable: Type.undefined,
 	objectRest: Type.object,
-	moduleRead: ANY,
-	moduleInitialize: Type.undefined,
-	moduleAssign: Type.undefined,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */
@@ -639,6 +636,8 @@ function typeOf(
 			return Type.boolean;
 		case Op.Undefined:
 		case Op.ConsoleLog:
+		case Op.ModuleInitialize:
+		case Op.ModuleAssign:
 			return Type.undefined;
 		case Op.Null:
 			return Type.null;

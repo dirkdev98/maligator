@@ -7,6 +7,7 @@ import {
 import { CodegenLimit } from "../codegen.ts";
 import { definitionRow, moduleFile, planFamily, sourceDiagnostic } from "../compile.ts";
 import type { EmittedFamily, FamilyInputs, StageProfile } from "../compile.ts";
+import { MODULE_BODY } from "../graph.ts";
 import { familySymbol } from "../graph.ts";
 import { stageTimer } from "../profile.ts";
 import type { AnalyzedModule } from "../source.ts";
@@ -78,6 +79,7 @@ export function emitFamilyX64(
 		origin: module.origin(name),
 		positionCount: machine.positionCount,
 		positions: machine.codeSize,
+		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
 		siteCount: machine.siteCount,
 		keyCount: machine.keyCount,
 	});
