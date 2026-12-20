@@ -582,6 +582,38 @@ function mayCallAt(
 	}
 }
 
+/**
+ * Whether code generation may leave out an operation whose value nothing reads:
+ * in `plan`, it runs no JavaScript, cannot throw and writes nothing but its result.
+ * Every other operation runs for its conversions, calls and throws even when its
+ * value is dead, and only its result goes unstored. The list is closed on purpose,
+ * so an operation added later runs until someone proves it pure.
+ */
+function elidable(ir: FamilyIr, index: number, plan: Plan): boolean {
+	switch (ir.op[index]) {
+		// Reads of the frame and the environment. A capture vector nothing stores into
+		// or passes on is an allocation nobody can see.
+		case Op.Param:
+		case Op.This:
+		case Op.Element:
+		case Op.CaptureRead:
+		case Op.Captures:
+			return true;
+		// A speculated int32 operation reads int32 operands, and its exits only
+		// change how the result is held.
+		case Op.Add:
+		case Op.Sub:
+		case Op.Mul:
+		case Op.Mod:
+		case Op.Neg:
+			return plan.int32[index] === 1;
+		case Op.ToNumber:
+			return plan.int32[index] === 1 || plan.types[ir.a[index]!] === Type.number;
+		default:
+			return false;
+	}
+}
+
 /** ToBoolean is inline for Numbers, booleans, undefined and null. */
 function truthinessCalls(type: number): boolean {
 	return (
@@ -1169,7 +1201,6 @@ function emit(
 
 	/** `+`, `-`, `*`, `%` and negation of int32 values, kept int32 or exiting. */
 	const emitInt32Arithmetic = (index: number) => {
-		if (locationOf(index) === NO_LOCATION) return;
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
@@ -1522,7 +1553,6 @@ function emit(
 
 	const emitToNumber = (index: number) => {
 		const a = ir.a[index]!;
-		if (locationOf(index) === NO_LOCATION) return;
 		if (current.rep[index] === INT32) {
 			commitGeneral(index, readInt(a, T0));
 			return;
@@ -2103,6 +2133,7 @@ function emit(
 		const b = ir.b[index]!;
 		const c = ir.c[index]!;
 		site = index;
+		if (locationOf(index) === NO_LOCATION && elidable(ir, index, current)) return;
 		const helperResult = () => {
 			resultBoxed(index, 0);
 			checkException();
@@ -2114,7 +2145,6 @@ function emit(
 			case Op.Undefined:
 				return;
 			case Op.Param: {
-				if (locationOf(index) === NO_LOCATION) return;
 				const missing = asm.label();
 				const to = defGeneral(index);
 				load(T1, argsSlot);
@@ -2204,7 +2234,6 @@ function emit(
 				return;
 			}
 			case Op.Captures:
-				if (locationOf(index) === NO_LOCATION) return;
 				// Closures that capture nothing get no vector.
 				if (inputs.layout.length === 0) {
 					commitGeneral(index, ZR);
@@ -2226,7 +2255,6 @@ function emit(
 				const vector = inputs.slots.get(ir.bindings[a]!);
 				if (vector === undefined)
 					throw new Error(`${ir.name}: no capture slot for ${ir.bindings[a]}`);
-				if (locationOf(index) === NO_LOCATION) return;
 				const to = defGeneral(index);
 				load(T1, envSlot);
 				asm.emit(ldr(to, T1, CAPTURE_SLOTS_OFFSET + vector * 8));
@@ -2266,14 +2294,12 @@ function emit(
 				return;
 			}
 			case Op.Element: {
-				if (locationOf(index) === NO_LOCATION) return;
 				const to = defGeneral(index);
 				load(to, regionBase + regions.get(a)! + b * 8);
 				commitGeneral(index, to);
 				return;
 			}
 			case Op.This: {
-				if (locationOf(index) === NO_LOCATION) return;
 				const to = defGeneral(index);
 				load(to, thisSlot);
 				commitGeneral(index, to);

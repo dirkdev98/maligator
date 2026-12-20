@@ -335,6 +335,23 @@ console.log(total, text - n, boxed * n, -text, +boxed, true + n, false * text, t
 		);
 	});
 
+	test("a conversion whose result nothing reads still calls valueOf and throws what it throws", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2]);
+const counts = { conversions: 0 };
+const logged = { valueOf() { counts.conversions = counts.conversions + 1; console.log(7); return n } };
++logged;
+console.log(2);
+const throwing = { valueOf() { throw n } };
+try { +throwing; console.log(0) } catch (e) { console.log(e) }
+function discard(x) { +x; return 0 }
+for (let k = 0; k < 2; k = k + 1) +logged;
+console.log(discard(logged), discard(n), counts.conversions);
+`),
+			pack,
+		);
+	});
+
 	test("property reads and writes keep Node's results when shape, storage, prototype role or value kind changes", () => {
 		buildMatchingNode(
 			program(`const n = Number(process.argv[2])
