@@ -32,11 +32,19 @@ typedef struct MalPocMemberSelection {
 } MalPocMemberSelection;
 
 /*
- * The default process image resolves its host install count before the pack
- * makes a copy for generated definitions. A C application that supplies its
- * own image keeps mal_poc_entry as function 0.
+ * The image every VM of the process runs, which the pack extends in place with the
+ * program's definitions. A C application that supplies its own image keeps
+ * mal_poc_entry as function 0.
  */
 extern MalRuntimeImage mal_runtime_image;
+
+/*
+ * Prepares the program image as mal_poc_prepare does, with an empty launch unless
+ * mal_poc_prepare ran first; later calls change nothing. The default image's
+ * initializer calls it, so a VM a C entry starts from the image itself runs the
+ * whole program.
+ */
+void mal_poc_prepare_image(void);
 
 extern const int32_t mal_poc_installer_count;
 extern const MalPocInstaller *const mal_poc_installer_rows[];

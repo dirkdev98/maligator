@@ -1407,6 +1407,14 @@ typedef struct MalRuntimeImage {
 
     /** Populate split generated tables before their first use. */
     void (*initialize_generated_data)(void);
+    /**
+     * Gives a VM that adopted the image the state its compiled code keeps per
+     * isolate (MalVm.compiled_state), as the last step of mal_vm_init, and registers
+     * that state's teardown with the VM. Every VM made from the image gets it,
+     * whoever creates the VM, so the image's code may rely on it from its first
+     * instruction.
+     */
+    void (*initialize_isolate)(MalVm *vm);
 
     /**
      * Immortal string constants baked into the program image (static storage,
@@ -2167,9 +2175,10 @@ typedef struct MalVm {
     u64 frame_seq;
     /**
      * The isolate's state of code an embedder compiled ahead of time, such as its
-     * property caches, which the embedder that initialized the VM owns and frees.
-     * The runtime never reads it. Generated code finds its state through the VM on
-     * every function entry, so the word stays within a load's immediate offset.
+     * property caches, which the image's `initialize_isolate` attaches and whose
+     * teardown it registers. The runtime never reads it. Generated code finds its
+     * state through the VM on every function entry, so the word stays within a
+     * load's immediate offset.
      */
     void *compiled_state;
 

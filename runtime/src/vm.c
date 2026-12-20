@@ -1057,6 +1057,7 @@ void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
 	mal_vm_init_language_state(vm, program);
 	// The first image of a relocatable program links nothing in; it only publishes.
 	mal_vm_publish_module_exports(vm, program, nullptr, 0);
+	if (program->initialize_isolate != nullptr) program->initialize_isolate(vm);
 }
 
 MalValue mal_vm_cjs_require(MalVm *vm, i32 id) {

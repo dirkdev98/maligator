@@ -288,17 +288,28 @@ export function runtimeProfileMode(
  * Sanitizer flags per mode; appear on BOTH compile and link (the link pulls in
  * the sanitizer runtimes). Reports are fatal so a diagnostic cannot leave the
  * sanitizer gate green. `-fno-omit-frame-pointer` keeps reports readable.
+ *
+ * UBSan's `function` check reads a type signature from the 8 bytes before every
+ * indirect callee. The runtime calls generated machine code, which has none,
+ * through C function pointers, and the bytes before an entry that starts its
+ * segment need not be mapped, so the check faults on a correct call.
  */
 const SANITIZER_FLAGS: Record<SanitizerMode, Array<string>> = {
 	none: [],
 	asan: [
 		"-fsanitize=address,undefined",
+		"-fno-sanitize=function",
 		"-fno-sanitize-recover=all",
 		"-fno-omit-frame-pointer",
 		// Fake stack frames would hide locals from conservative roots and frame records.
 		"-fsanitize-address-use-after-return=never",
 	],
-	ubsan: ["-fsanitize=undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"],
+	ubsan: [
+		"-fsanitize=undefined",
+		"-fno-sanitize=function",
+		"-fno-sanitize-recover=all",
+		"-fno-omit-frame-pointer",
+	],
 	tsan: ["-fsanitize=thread", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"],
 };
 

@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 43;
+export const PACK_ABI_VERSION = 44;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -155,7 +155,7 @@ export const VM_COMPILED_STATE_OFFSET = 80;
  * or one of the builtins it protects, and never returns to it. While it does,
  * reading `Math` and its members runs no code and yields the realm's own builtins.
  */
-export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_608;
+export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_616;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
 /**
@@ -197,7 +197,7 @@ export const CACHE_POLY_COUNT_OFFSET = 66;
 export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_WATCHED_VALUE = 15;
-export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_560;
+export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_568;
 export const CACHE_MODE_SHAPE = 0;
 /** `MalArrayObject`'s dense elements, the u32 count of leading dense slots, and flags. */
 export const ARRAY_ELEMENTS_OFFSET = 24;
@@ -207,10 +207,10 @@ export const ARRAY_FLAGS_OFFSET = 44;
 export const ARRAY_WRITABLE_FLAG = 1 << 4;
 
 /** State read by dense array mutation guards. */
-export const VM_ARRAY_PROTOTYPE_OFFSET = 56_056;
-export const VM_ARRAY_PUSH_OFFSET = 56_072;
-export const VM_ARRAY_POP_OFFSET = 58_824;
-export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_544;
+export const VM_ARRAY_PROTOTYPE_OFFSET = 56_064;
+export const VM_ARRAY_PUSH_OFFSET = 56_080;
+export const VM_ARRAY_POP_OFFSET = 58_832;
+export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_552;
 export const OBJECT_PROTOTYPE_OFFSET = 16;
 export const ARRAY_LENGTH_OFFSET = 32;
 export const ARRAY_CAPACITY_OFFSET = 36;

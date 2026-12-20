@@ -171,12 +171,14 @@ static void mal_poc_resolve_installer_table(void) {
 }
 
 /*
- * Resolve the process-wide table before any isolate adopts the image. Direct
- * VM users may enter through the image's initializer on several threads.
+ * Resolve the process-wide table and the program's definitions before any VM adopts
+ * the image, which copies it. Direct VM users may enter through the image's
+ * initializer on several threads.
  */
-static void mal_poc_select_installers(void) {
+static void mal_poc_initialize_image(void) {
     static pthread_once_t selected = PTHREAD_ONCE_INIT;
     if (pthread_once(&selected, mal_poc_resolve_installer_table) != 0) abort();
+    mal_poc_prepare_image();
 }
 
 MalRuntimeImage mal_runtime_image = {
@@ -185,7 +187,7 @@ MalRuntimeImage mal_runtime_image = {
     .engine_policy = MAL_ENGINE_POLICY_NO_EVAL,
     .builtin_member_lists = selected_member_lists,
     .conservative_stack_roots = true,
-    .initialize_generated_data = mal_poc_select_installers,
+    .initialize_generated_data = mal_poc_initialize_image,
 #ifdef MAL_POC_TEST262
     .host_install_count = countof(selected_installs),
 #endif

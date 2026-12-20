@@ -94,7 +94,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * `Math` and every builtin it protects, such as `Math.sqrt`, is the realm's own.
  * It never returns to that value once broken.
  */
-#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110608
+#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110616
 #define MAL_POC_SEMANTIC_EPOCH_INITIAL 1
 
 /*
@@ -121,10 +121,10 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_FLAGS_OFFSET 44
 #define MAL_POC_ARRAY_WRITABLE_FLAG (1u << 4)
 
-#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56056
-#define MAL_POC_VM_ARRAY_PUSH_OFFSET 56072
-#define MAL_POC_VM_ARRAY_POP_OFFSET 58824
-#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110544
+#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56064
+#define MAL_POC_VM_ARRAY_PUSH_OFFSET 56080
+#define MAL_POC_VM_ARRAY_POP_OFFSET 58832
+#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110552
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
 #define MAL_POC_ARRAY_LENGTH_OFFSET 32
 #define MAL_POC_ARRAY_CAPACITY_OFFSET 36
@@ -171,7 +171,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_RECEIVER_TYPE_OFFSET 68
 #define MAL_POC_CACHE_MODE_INHERITED_VALUE 1
 #define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
-#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110560
+#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110568
 #define MAL_POC_CACHE_MODE_SHAPE 0
 
 /*
@@ -572,13 +572,21 @@ typedef struct MalPocInstaller {
  * which replaces the pack's, may run several, each on a thread of its own that it
  * brackets as runtime/src/isolate.h describes. Isolates share the image and nothing
  * mutable.
+ *
+ * The state comes with the image, not with this record: every VM that mal_vm_init
+ * starts from `mal_runtime_image` gets it and mal_vm_free releases it. A C entry may
+ * therefore also start VMs through the runtime's own API, which leaves out what
+ * mal_poc_isolate_new adds: `process.argv`, the link's host installs and the entry
+ * callable.
  */
 typedef struct MalPocIsolate MalPocIsolate;
 
 /*
- * Builds the image every isolate of the process runs from `launch`: the linked
- * definition rows, then the launch's, numbered from 1. Call it once, before the
- * first isolate starts; the pack's `main` calls it after `mal_poc_launch`.
+ * Builds the image every VM of the process runs from `launch`: the linked definition
+ * rows, then the launch's, numbered from 1. Call it at most once, before the first VM
+ * starts; the pack's `main` calls it after `mal_poc_launch`. Without it, the first VM
+ * prepares the image from an empty launch, with no added rows and
+ * `mal_poc_source_root` as the source root.
  */
 void mal_poc_prepare(const MalPocLaunch *launch);
 
