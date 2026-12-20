@@ -13,7 +13,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
-import { identityOf, isAlive, isMissing } from "../store/store.ts";
+import { identityOf, isAlive, isMissing, sha256 } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
 import {
 	END_SYMBOL,
@@ -82,7 +82,10 @@ export interface LinkRequest extends Publication {
 
 export interface PublishedProduct {
 	readonly path: string;
-	/** `productDigest`: SHA-256 of the signature, whose page hashes bind every other byte. */
+	/**
+	 * For an executable, `productDigest`: SHA-256 of the signature, whose page hashes
+	 * bind every other byte; for an image, SHA-256 of its bytes.
+	 */
 	readonly digest: string;
 	readonly size: number;
 	/** Taken at the destination after the rename that published it. */
@@ -135,6 +138,25 @@ export function linkAndPublish(
 			throw new Error(`ld produced ${request.output} without execute permission`);
 		return productDigest(staged);
 	});
+}
+
+/**
+ * Publishes a product the build assembled itself, such as a portable image, under
+ * the same lock, recheck and atomic rename as a linked executable. Its digest is the
+ * SHA-256 of its bytes.
+ */
+export function writeAndPublish(
+	trace: Trace,
+	request: Publication,
+	bytes: Uint8Array,
+): Promise<PublishedProduct> {
+	return publish(trace, request, (staged) =>
+		trace.stage("write-image", () => {
+			trace.count("imageWrites");
+			writeFileSync(staged, bytes);
+			return sha256(bytes);
+		}),
+	);
 }
 
 /**
@@ -200,7 +222,7 @@ export function republish(
 /**
  * Has `produce` write the product into a private directory next to the destination
  * and return its digest, prepares the records meanwhile, then publishes it. The rename replaces the previous
- * executable in one step, so a failed, cancelled or killed build leaves the last good
+ * product in one step, so a failed, cancelled or killed build leaves the last good
  * one intact, and a running previous generation keeps its inode. The staging
  * directory carries the builder's pid, so a later build can remove what a killed one
  * left behind.

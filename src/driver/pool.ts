@@ -12,6 +12,7 @@ import type {
 	JobReply,
 	JobRequest,
 	ModuleHandle,
+	ProductKind,
 	ReadyMessage,
 	ReleaseMessage,
 	ReplyEnvelope,
@@ -78,6 +79,8 @@ export interface SchedulerOptions {
 	 * left to retry what it loses.
 	 */
 	readonly fault?: SchedulerFault;
+	/** Test-only: the output whose encoder throws on every participant; see `JobHandler`. */
+	readonly refuse?: ProductKind;
 	/** Measures exact structured-clone sizes of every message; costs CPU, so off in timed runs. */
 	readonly measureTransport?: boolean;
 }
@@ -615,6 +618,7 @@ export class Scheduler {
 					this.#spawned === 0)
 					? { fault }
 					: {}),
+				...(this.#options.refuse === undefined ? {} : { refuse: this.#options.refuse }),
 			},
 		};
 		this.#spawned++;
@@ -759,7 +763,7 @@ export class Scheduler {
 		const trace = this.#requireTrace();
 		if (!this.#handler) {
 			const { JobHandler } = await import("./job.ts");
-			this.#handler = new JobHandler(this.#options.storeRoot, 0);
+			this.#handler = new JobHandler(this.#options.storeRoot, 0, this.#options.refuse);
 		}
 		job.participant = 0;
 		job.span.participant = 0;
@@ -828,6 +832,7 @@ export class Scheduler {
 		trace.count("bodyLoads", reply.stats.bodyLoads);
 		trace.count("lowerings", reply.stats.lowerings);
 		trace.count("emissions", reply.stats.emissions);
+		trace.count("portableEmissions", reply.stats.portableEmissions);
 		trace.count("segmentWrites", reply.stats.segmentWrites);
 		trace.count("outputBytes", reply.stats.bytesWritten);
 		if (job.request.type === "compile") {

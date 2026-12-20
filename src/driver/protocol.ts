@@ -11,10 +11,22 @@ import type { FileIdentity } from "../store/store.ts";
 
 /**
  * Messages between the coordinator and the participant that owns a module's
- * families. A request carries source bytes and facts; a reply carries only the
- * outline, summaries and store handles of emitted records, never lowered bodies or
- * code.
+ * families. A request carries source bytes, facts and the output it is for; a reply
+ * carries only the outline, summaries and store handles of emitted records, never
+ * lowered bodies or code.
  */
+
+/** What a build produces: an executable linked against a runtime pack, or a portable image. */
+export type ProductKind = "native" | "portable";
+
+/**
+ * The output a job emits families for. A job enters only that output's encoder, so
+ * a build does no work for the product it was not asked for; the target exists only
+ * for machine code.
+ */
+export type OutputRequest =
+	| { readonly kind: "native"; readonly target: TargetOptions }
+	| { readonly kind: "portable" };
 
 export interface CompileRequest {
 	readonly type: "compile";
@@ -37,7 +49,7 @@ export interface CompileRequest {
 	readonly want: ReadonlyArray<string> | null;
 	/** Inputs per family, when the coordinator already resolved them. */
 	readonly facts: Readonly<Record<string, FamilyInputs>>;
-	readonly target: TargetOptions;
+	readonly output: OutputRequest;
 	/**
 	 * Post the module's shape as soon as it is parsed, before lowering, so the
 	 * coordinator discovers its imports and serves its importers while this job runs.
@@ -55,7 +67,7 @@ export interface EmitRequest {
 	readonly moduleId: string;
 	readonly digest: string;
 	readonly facts: Readonly<Record<string, FamilyInputs>>;
-	readonly target: TargetOptions;
+	readonly output: OutputRequest;
 }
 
 export type JobRequest = CompileRequest | EmitRequest;
@@ -76,34 +88,49 @@ export interface ReleaseMessage {
 }
 
 /**
- * A helper's first message: the store its jobs write to and the test-only fault it
+ * A helper's first message: the store its jobs write to and the test-only faults it
  * injects. Separate from the worker's startup, so helpers can load the compiler
  * before the build knows its store.
  */
 export interface InitMessage {
-	readonly init: { readonly storeRoot: string; readonly fault?: string };
+	readonly init: {
+		readonly storeRoot: string;
+		readonly fault?: string;
+		/** Test-only: the output whose encoder throws when a job enters it. */
+		readonly refuse?: ProductKind;
+	};
 }
 
-/** The output handle of one emitted family. */
-export interface FamilyOutput {
+/** The output handle of one emitted family, whatever its output. */
+interface EmittedArtifact {
 	readonly name: string;
 	readonly symbol: string;
-	/** SHA-256 of the complete MH_OBJECT. */
+	/** SHA-256 of the family's artifact: an MH_OBJECT, or a portable record. */
 	readonly object: string;
 	readonly objectSize: number;
-	/** The store segment holding the object, and the object's offset inside it. */
+	/** The store segment holding the artifact, and the artifact's offset inside it. */
 	readonly segment: string;
 	readonly offset: number;
-	/** Digest of the unplaced `__text` bytes, before the linker applies relocations. */
-	readonly text: string;
-	readonly textSize: number;
-	readonly relocations: number;
-	/** Symbols the object defines, and those it references besides the pack's helpers. */
+	/** Symbols the artifact defines, and those it references besides the pack's helpers. */
 	readonly defines: ReadonlyArray<string>;
 	readonly references: ReadonlyArray<string>;
 	/** Thread that emitted the family; trace-only, never part of a record. */
 	readonly worker: number;
 }
+
+export interface NativeFamilyOutput extends EmittedArtifact {
+	readonly kind: "native";
+	/** Digest of the unplaced `__text` bytes, before the linker applies relocations. */
+	readonly text: string;
+	readonly textSize: number;
+	readonly relocations: number;
+}
+
+export interface PortableFamilyOutput extends EmittedArtifact {
+	readonly kind: "portable";
+}
+
+export type FamilyOutput = NativeFamilyOutput | PortableFamilyOutput;
 
 export interface JobStats {
 	/** Module sources opened and parsed. */
@@ -113,7 +140,9 @@ export interface JobStats {
 	bodyLoads: number;
 	/** Families lowered to SSA. */
 	lowerings: number;
+	/** Families lowered to machine code, and families encoded as portable records. */
 	emissions: number;
+	portableEmissions: number;
 	segmentWrites: number;
 	bytesWritten: number;
 	analyzeMs: number;

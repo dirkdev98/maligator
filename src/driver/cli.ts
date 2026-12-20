@@ -13,6 +13,10 @@ enableCompileCache();
 const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
        node src/driver/cli.ts watch <entry.js> -o <exe> [options]
 
+  --product <kind>         native (default) links an executable against the runtime
+                           pack; portable writes an image that a prebuilt runner
+                           executes (\`node bench/poc/runner/prepare.ts\` prints one), and
+                           reads no pack; build only
   --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_POC_PACK);
                            \`node bench/poc/pack/prepare.ts\` prints one
   --store <dir>            content-addressed record store (default: compiler-store in the
@@ -43,8 +47,10 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
                            fail-record-write (the first record write fails halfway with
                            ENOSPC), stop-in-record-write (SIGSTOP halfway through the first
                            record write), stop-before-publish (SIGSTOP once linked, to
-                           race or cancel the build), kill-before-publish or
-                           kill-after-publish
+                           race or cancel the build), kill-before-publish,
+                           kill-after-publish, refuse-native-output or
+                           refuse-portable-output (that output's encoder, pack reader,
+                           linker or image writer throws when entered)
 
 watch keeps workers warm, rebuilds after a change to any observed input, and prints
 one JSON report per generation on stdout, or a \`settled\` line for a file event that
@@ -62,7 +68,10 @@ const FAULTS = [
 	"stop-before-publish",
 	"kill-before-publish",
 	"kill-after-publish",
+	"refuse-native-output",
+	"refuse-portable-output",
 ] as const;
+const PRODUCTS = ["native", "portable"] as const;
 const PERSISTENCE = ["full", "keys", "off"] as const;
 const PLACEMENTS = ["production", "development"] as const;
 
@@ -71,6 +80,7 @@ async function main(): Promise<number> {
 		allowPositionals: true,
 		options: {
 			output: { type: "string", short: "o" },
+			product: { type: "string", default: "native" },
 			pack: { type: "string" },
 			store: { type: "string" },
 			workers: { type: "string", default: "auto" },
@@ -95,6 +105,7 @@ async function main(): Promise<number> {
 	const workers = values.workers === "auto" ? "auto" : Number(values.workers);
 	const memoryMb = values.memory === undefined ? undefined : Number(values.memory);
 	const persistence = PERSISTENCE.find((mode) => mode === values.persist);
+	const product = PRODUCTS.find((kind) => kind === values.product);
 	const fault = FAULTS.find((name) => name === values.fault);
 	const placement =
 		values.placement === undefined
@@ -112,6 +123,8 @@ async function main(): Promise<number> {
 		(values["coordinator-compiles"] && workers === "auto") ||
 		(memoryMb !== undefined && (!Number.isInteger(memoryMb) || memoryMb <= 0)) ||
 		persistence === undefined ||
+		product === undefined ||
+		(product === "portable" && (command === "watch" || values.placement !== undefined)) ||
 		placement === undefined ||
 		(values.fault !== undefined && fault === undefined) ||
 		(perturb !== undefined && !Number.isInteger(perturb))
@@ -119,7 +132,7 @@ async function main(): Promise<number> {
 		process.stderr.write(`${usage}\n`);
 		return 2;
 	}
-	if (!pack) {
+	if (product === "native" && !pack) {
 		process.stderr.write(
 			"no runtime pack: pass --pack <pack.json> or set MALIGATOR_POC_PACK\n",
 		);
@@ -147,7 +160,8 @@ async function main(): Promise<number> {
 	const options = {
 		entry,
 		output: values.output,
-		pack,
+		product,
+		...(product === "native" ? { pack } : {}),
 		store: values.store ?? path.join(maligatorCacheDirectory(), "compiler-store"),
 		schedule,
 		persistence,
@@ -236,8 +250,12 @@ async function main(): Promise<number> {
 		const outcome = await build(options, trace);
 		writeTrace({ ok: true, mode: outcome.mode, product: outcome.product });
 		const { counters } = trace;
+		const work =
+			product === "portable"
+				? `${counters.portableEmissions} emitted, ${counters.imageWrites} written`
+				: `${counters.emissions} emitted, ${counters.linkJobs} linked`;
 		process.stderr.write(
-			`${outcome.mode}: ${outcome.product.path} (${counters.emissions} emitted, ${counters.linkJobs} linked) in ${Math.round(performance.now())} ms\n`,
+			`${outcome.mode}: ${outcome.product.path} (${work}) in ${Math.round(performance.now())} ms\n`,
 		);
 		return 0;
 	} catch (error) {

@@ -376,7 +376,10 @@ function traceMetrics(trace: TraceDocument, slots: number) {
 			(sum, family) => sum + family.objectSize,
 			0,
 		),
-		emittedTextBytes: trace.families.reduce((sum, family) => sum + family.textSize, 0),
+		emittedTextBytes: trace.families.reduce(
+			(sum, family) => sum + (family.textSize ?? 0),
+			0,
+		),
 		families: trace.families.length,
 		productBytes: trace.product?.size,
 		traceMaxRssBytes: trace.resources.maxRSS * 1024,

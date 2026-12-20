@@ -60,7 +60,7 @@ export function probeTransfer(graph: GeneratedGraph, pack: string) {
 				previous: [],
 				want: null,
 				facts: {},
-				target,
+				output: { kind: "native", target },
 				reportShape: false,
 			};
 			const started = performance.now();

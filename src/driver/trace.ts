@@ -21,6 +21,7 @@ export interface ToolLaunch {
 
 export interface FamilyTrace {
 	readonly id: string;
+	readonly kind: "native" | "portable";
 	readonly symbol: string;
 	/** `emitted` in this build, or reused from the previous product or a store record. */
 	readonly action: "emitted" | "reused-product" | "reused-record";
@@ -31,8 +32,9 @@ export interface FamilyTrace {
 	readonly segment: string;
 	readonly offset: number;
 	readonly objectSize: number;
-	readonly text: string;
-	readonly textSize: number;
+	/** Native families only. */
+	readonly text?: string;
+	readonly textSize?: number;
 }
 
 export interface WorkerLaunch {
@@ -84,8 +86,10 @@ export interface JobSpan {
  * Work counters of one build. An edit is judged by them separately: `sourceChecks`
  * observations checked and `changedFiles` that differed; `bodyOpens` modules parsed,
  * `bodyLoads` declarations lowered and `lowerings` families lowered; `solverVisits`
- * fact evaluations; `emissions` and `objectsChanged` against the previous product;
- * `cachedObjectReads` stored objects read back to assemble link inputs;
+ * fact evaluations; `emissions` families lowered to machine code,
+ * `portableEmissions` families encoded as portable records, and `objectsChanged`
+ * against the previous product; `cachedObjectReads` stored objects read back to
+ * assemble link inputs;
  * `bytesHashed` by the coordinator; `damagedRecords` records that failed their
  * digest and were recomputed, `staleLocalRecords` identities recorded in another boot
  * session and so not trusted; `moduleRecordReads` counts the module records among
@@ -95,7 +99,8 @@ export interface JobSpan {
  * `productBytesHashed`, and `inputsRechecked` right before publication), what the
  * build trusted from unchanged file identities instead of hashing (`linkInputsTrusted`,
  * `productBytesTrusted`, `sourceChecksTrusted`) and what `ld` reads (`linkInputs`) stay
- * separate. A watch build publishes either through `ld` (`linkJobs`) or by patching
+ * separate. A portable image is written from the module buckets (`imageWrites`), an
+ * executable through `ld` (`linkJobs`) or, in a watch build, by patching
  * the previous executable (`patchJobs`, `patchBytesWritten`); `cloneFallbacks` counts
  * patches that had to copy the previous executable because the file system cannot
  * clone it. `workersLost` counts helpers that exited during the build, including
@@ -114,6 +119,7 @@ export const COUNTERS = [
 	"lowerings",
 	"solverVisits",
 	"emissions",
+	"portableEmissions",
 	"objectsChanged",
 	"workerLaunches",
 	"workersLost",
@@ -146,6 +152,7 @@ export const COUNTERS = [
 	"linkInputsTrusted",
 	"linkInputBytesTrusted",
 	"linkJobs",
+	"imageWrites",
 	"patchJobs",
 	"patchBytesWritten",
 	"cloneFallbacks",

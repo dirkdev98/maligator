@@ -30,7 +30,7 @@ port.on(
 		message: InitMessage | RequestEnvelope | ReleaseMessage | { readonly close: true },
 	) => {
 		if ("init" in message) {
-			handler = new JobHandler(message.init.storeRoot, threadId);
+			handler = new JobHandler(message.init.storeRoot, threadId, message.init.refuse);
 			fault = message.init.fault;
 			return;
 		}

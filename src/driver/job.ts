@@ -4,13 +4,9 @@ import {
 	localInputs,
 	needsProgramFacts,
 } from "../compiler/compile.ts";
-import type {
-	AnalyzedModule,
-	FamilyInputs,
-	ModuleShape,
-	TargetOptions,
-} from "../compiler/compile.ts";
+import type { AnalyzedModule, FamilyInputs, ModuleShape } from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
+import { emitPortableFamily } from "../compiler/portable.ts";
 import { sha256, Store } from "../store/store.ts";
 import type {
 	FamilyOutput,
@@ -18,9 +14,15 @@ import type {
 	JobRequest,
 	JobStats,
 	ModuleHandle,
+	OutputRequest,
+	ProductKind,
 } from "./protocol.ts";
 
-type UnplacedOutput = Omit<FamilyOutput, "segment" | "offset">;
+type UnplacedOutput = FamilyOutput extends infer Output
+	? Output extends unknown
+		? Omit<Output, "segment" | "offset">
+		: never
+	: never;
 
 /**
  * Runs compile jobs for the modules a worker owns. The analyzed module, with its
@@ -32,11 +34,17 @@ type UnplacedOutput = Omit<FamilyOutput, "segment" | "offset">;
 export class JobHandler {
 	readonly #store: Store;
 	readonly #threadId: number;
+	readonly #refuse: ProductKind | undefined;
 	readonly #resident = new Map<string, AnalyzedModule>();
 
-	constructor(storeRoot: string, threadId: number) {
+	/**
+	 * `refuse` is test-only: entering that output's encoder throws, so a build for the
+	 * other output proves it did no work for this one.
+	 */
+	constructor(storeRoot: string, threadId: number, refuse?: ProductKind) {
 		this.#store = new Store(storeRoot);
 		this.#threadId = threadId;
+		this.#refuse = refuse;
 	}
 
 	/** Runs one job; `onShape` receives a compile job's shape when the request asks for it. */
@@ -47,6 +55,7 @@ export class JobHandler {
 			bodyLoads: 0,
 			lowerings: 0,
 			emissions: 0,
+			portableEmissions: 0,
 			segmentWrites: 0,
 			bytesWritten: 0,
 			analyzeMs: 0,
@@ -114,7 +123,7 @@ export class JobHandler {
 					pending.push(family.name);
 					continue;
 				}
-				families.push(this.#emit(module, family.name, inputs, request.target, stats));
+				families.push(this.#emit(module, family.name, inputs, request.output, stats));
 			}
 			// One segment per job: a file per object costs more than emitting it.
 			const stored =
@@ -172,13 +181,33 @@ export class JobHandler {
 		module: AnalyzedModule,
 		name: string,
 		inputs: FamilyInputs,
-		target: TargetOptions,
+		output: OutputRequest,
 		stats: JobStats,
 	): { output: UnplacedOutput; object: Uint8Array } {
-		const family = emitFamily(module, name, inputs, target);
+		if (this.#refuse === output.kind)
+			throw new Error(`test fault: the ${output.kind} encoder was entered for ${name}`);
+		if (output.kind === "portable") {
+			const family = emitPortableFamily(module, name, inputs);
+			stats.portableEmissions++;
+			return {
+				output: {
+					kind: "portable",
+					name,
+					symbol: family.symbol,
+					object: sha256(family.record),
+					objectSize: family.record.length,
+					defines: family.defines,
+					references: family.references,
+					worker: this.#threadId,
+				},
+				object: family.record,
+			};
+		}
+		const family = emitFamily(module, name, inputs, output.target);
 		stats.emissions++;
 		return {
 			output: {
+				kind: "native",
 				name,
 				symbol: family.symbol,
 				object: sha256(family.object),

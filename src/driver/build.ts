@@ -36,6 +36,7 @@ import {
 import type { ProgramScope, SolvedConstant } from "../compiler/facts.ts";
 import { resolveSpecifier } from "../compiler/graph.ts";
 import type { ExportInterface, ModuleRole } from "../compiler/graph.ts";
+import { assembleImage } from "../compiler/portable.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
 import {
 	fileIdentity,
@@ -57,7 +58,13 @@ import {
 	verifiedDigest,
 } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
-import { linkAndPublish, patchAndPublish, PUBLISH_FAULTS, republish } from "./link.ts";
+import {
+	linkAndPublish,
+	patchAndPublish,
+	PUBLISH_FAULTS,
+	republish,
+	writeAndPublish,
+} from "./link.ts";
 import type {
 	CommittedProduct,
 	Publication,
@@ -68,7 +75,8 @@ import { readPack } from "./pack.ts";
 import type { RuntimePack } from "./pack.ts";
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
-import type { FamilyOutput, JobRequest } from "./protocol.ts";
+import { bucketRecords } from "./portable.ts";
+import type { FamilyOutput, JobRequest, OutputRequest, ProductKind } from "./protocol.ts";
 import { Trace } from "./trace.ts";
 
 /**
@@ -78,7 +86,26 @@ import { Trace } from "./trace.ts";
  */
 export type Persistence = "full" | "keys" | "off";
 
-export type BuildFault = SchedulerFault | PublishFault | StoreFault;
+/**
+ * Test-only: the encoder and the publication step of one output throw when a build
+ * enters them, so a build of the other output proves it did no work for this one.
+ */
+export const OUTPUT_FAULTS = ["refuse-native-output", "refuse-portable-output"] as const;
+export type OutputFault = (typeof OUTPUT_FAULTS)[number];
+
+export type BuildFault = SchedulerFault | PublishFault | StoreFault | OutputFault;
+
+function refusedOutput(fault: BuildFault | undefined): ProductKind | undefined {
+	if (fault === "refuse-native-output") return "native";
+	if (fault === "refuse-portable-output") return "portable";
+	return undefined;
+}
+
+/** Throws the output fault when the build enters `kind`'s work. */
+function enterOutput(options: BuildOptions, kind: ProductKind, work: string): void {
+	if (refusedOutput(options.fault) === kind)
+		throw new Error(`test fault: the build entered the ${work}`);
+}
 
 /** The fault of `faults` the build was asked for, as an option of the layer that injects it. */
 function selectFault<T extends BuildFault>(
@@ -92,7 +119,14 @@ function selectFault<T extends BuildFault>(
 export interface BuildOptions {
 	readonly entry: string;
 	readonly output: string;
-	readonly pack: string;
+	/**
+	 * `native` (the default) links an executable against the runtime pack; `portable`
+	 * writes an image for a prebuilt runner and neither reads the pack nor encodes
+	 * machine code.
+	 */
+	readonly product?: ProductKind;
+	/** The runtime pack manifest; only a native build reads it. */
+	readonly pack?: string;
 	readonly store: string;
 	readonly schedule: SchedulePolicy;
 	readonly persistence: Persistence;
@@ -134,7 +168,11 @@ interface Observation {
 }
 
 /** A family as records keep it: no thread, no timing. */
-type FamilyRecord = Omit<FamilyOutput, "worker" | "name">;
+type FamilyRecord = FamilyOutput extends infer Output
+	? Output extends unknown
+		? Omit<Output, "worker" | "name">
+		: never
+	: never;
 
 interface FamilyState {
 	readonly name: string;
@@ -397,6 +435,9 @@ export class BuildSession {
 			policy: options.schedule,
 			...(options.perturb === undefined ? {} : { perturb: options.perturb }),
 			...selectFault(SCHEDULER_FAULTS, options.fault),
+			...(refusedOutput(options.fault) === undefined
+				? {}
+				: { refuse: refusedOutput(options.fault)! }),
 			...(options.measureTransport ? { measureTransport: true } : {}),
 		});
 		return this.#scheduler;
@@ -426,11 +467,16 @@ export async function build(
 	try {
 		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
 		const compiler = trace.stage("identity", compilerIdentity);
-		const pack = trace.stage("pack", () => readPack(options.pack));
-		const target: TargetOptions = { minimumOs: pack.minimumOs, sdk: pack.sdk.version };
+		const product = productOf(options, trace);
 		const entry = path.resolve(options.entry);
 		const output = path.resolve(options.output);
-		const productKey = recordKey(compiler, "product", entry, output, packKey(pack));
+		const productKey = recordKey(
+			compiler,
+			"product",
+			entry,
+			output,
+			product.kind === "native" ? packKey(product.pack) : product.kind,
+		);
 		const previous =
 			active.headFor(productKey) ??
 			trace.stage("head", () => readHead(durable, productKey));
@@ -442,8 +488,7 @@ export async function build(
 			durable,
 			scheduler,
 			compiler,
-			target,
-			pack,
+			product,
 			entry,
 			output,
 			productKey,
@@ -455,6 +500,33 @@ export async function build(
 	} finally {
 		if (ownSession) await trace.stageAsync("shutdown", () => active.close());
 	}
+}
+
+/**
+ * What a build produces and what that needs: a native build reads and validates the
+ * pack, whose target its families are encoded for; a portable build needs neither.
+ */
+type Product =
+	| {
+			readonly kind: "native";
+			readonly pack: RuntimePack;
+			readonly request: OutputRequest & { readonly kind: "native" };
+	  }
+	| { readonly kind: "portable"; readonly request: OutputRequest & { kind: "portable" } };
+
+function productOf(options: BuildOptions, trace: Trace): Product {
+	const kind = options.product ?? "native";
+	if (kind === "portable") {
+		if (options.development)
+			throw new Error("development placement applies to native executables only");
+		return { kind, request: { kind } };
+	}
+	if (options.pack === undefined) throw new Error("a native build needs a runtime pack");
+	const file = options.pack;
+	enterOutput(options, "native", "runtime pack");
+	const pack = trace.stage("pack", () => readPack(file));
+	const target: TargetOptions = { minimumOs: pack.minimumOs, sdk: pack.sdk.version };
+	return { kind, pack, request: { kind, target } };
 }
 
 /**
@@ -518,8 +590,7 @@ interface RunContext {
 	readonly durable: Store | undefined;
 	readonly scheduler: Scheduler;
 	readonly compiler: string;
-	readonly target: TargetOptions;
-	readonly pack: RuntimePack;
+	readonly product: Product;
 	readonly entry: string;
 	readonly output: string;
 	readonly productKey: string;
@@ -999,7 +1070,7 @@ class BuildRun {
 					previous: this.#previousSummaries(node),
 					want: request.want,
 					facts: request.facts ?? {},
-					target: this.#c.target,
+					output: this.#c.product.request,
 					reportShape: node.outline === undefined,
 				},
 				{
@@ -1079,7 +1150,8 @@ class BuildRun {
 			return;
 		}
 		node.resolving = true;
-		const { trace, compiler, target, options } = this.#c;
+		const { trace, compiler, options } = this.#c;
+		const output = this.#c.product.request;
 		const diagnostics: Array<Diagnostic> = [];
 		for (const record of node.outline.imports) {
 			const imported = resolveSpecifier(node.id, record.specifier)!;
@@ -1118,7 +1190,7 @@ class BuildRun {
 			const key =
 				options.persistence === "off"
 					? ""
-					: familyRecordKey(compiler, node, summary, inputs, target);
+					: familyRecordKey(compiler, node, summary, inputs, output);
 			if (options.persistence !== "off") trace.count("familyKeys");
 			const fresh = node.emitted.get(summary.name);
 			if (fresh) {
@@ -1173,7 +1245,7 @@ class BuildRun {
 						moduleId: node.id,
 						digest: node.digest,
 						facts: missing,
-						target,
+						output,
 					},
 					{
 						owner: node.owner,
@@ -1199,7 +1271,7 @@ class BuildRun {
 					previous: this.#previousSummaries(node),
 					want: names,
 					facts: missing,
-					target,
+					output,
 					reportShape: false,
 				},
 				{ costUs: estimateCompileUs(node.source.length) },
@@ -1224,9 +1296,10 @@ class BuildRun {
 
 	#checkProduct(): VerifiedProduct | undefined {
 		const { trace, output } = this.#c;
+		const native = this.#c.product.kind === "native";
 		const stored = this.#c.previous!;
 		const { digest, size } = stored.head.product;
-		if (!isExecutableFile(output)) return undefined;
+		if (native ? !isExecutableFile(output) : !isRegularFile(output)) return undefined;
 		const recorded = stored.identities;
 		if (
 			recorded?.value.product.digest === digest &&
@@ -1254,8 +1327,8 @@ class BuildRun {
 			return undefined;
 		}
 		trace.count("productBytesHashed", read.bytes.length);
-		if (read.bytes.length !== size || verifiedDigest(read.bytes) !== digest)
-			return undefined;
+		const actual = native ? verifiedDigest(read.bytes) : sha256(read.bytes);
+		if (read.bytes.length !== size || actual !== digest) return undefined;
 		return {
 			product: { path: output, digest, size, identity: read.identity },
 			hashed: true,
@@ -1491,7 +1564,7 @@ class BuildRun {
 						previous: this.#previousSummaries(node),
 						want: Object.keys(request.facts),
 						facts: request.facts,
-						target: request.target,
+						output: request.output,
 						reportShape: false,
 					};
 		try {
@@ -1607,25 +1680,58 @@ class BuildRun {
 			...selectFault(PUBLISH_FAULTS, this.#c.options.fault),
 		};
 		const product =
-			(this.#c.options.development
-				? await this.#patch(modules, publication)
-				: this.#keep(modules, publication)) ?? (await this.#link(modules, publication));
+			this.#c.product.kind === "portable"
+				? (this.#keep(modules, publication) ??
+					(await this.#writeImage(modules, publication)))
+				: ((this.#c.options.development
+						? await this.#patch(modules, publication)
+						: this.#keep(modules, publication)) ??
+					(await this.#link(modules, publication)));
 		return this.#finish(
 			modules.some((node) => node.compileJob !== undefined || node.changed) ||
-				trace.counters.emissions > 0
+				trace.counters.emissions + trace.counters.portableEmissions > 0
 				? "built"
 				: "relinked",
 			product,
 		);
 	}
 
+	/**
+	 * Writes the portable image: every family record from the module buckets, in link
+	 * order, so the image follows from the same verified buckets a link would read.
+	 */
+	async #writeImage(
+		modules: ReadonlyArray<Node>,
+		publication: Publication,
+	): Promise<PublishedProduct> {
+		const { trace, options } = this.#c;
+		enterOutput(options, "portable", "image writer");
+		const image = trace.stage("assemble-image", () => {
+			const records: Array<Uint8Array> = [];
+			for (const node of modules) {
+				const archive = this.#segment(node.bucket!.archive);
+				const read = archive && bucketRecords(archive.bytes, this.#symbols(node).length);
+				if (read === undefined)
+					throw new Error(
+						`the bucket of ${node.id} failed verification while the image was assembled; build again`,
+					);
+				records.push(...read);
+			}
+			return assembleImage(records);
+		});
+		trace.details.publication = { path: "image" };
+		return await writeAndPublish(trace, publication, image);
+	}
+
 	async #link(
 		modules: ReadonlyArray<Node>,
 		publication: Publication,
 	): Promise<PublishedProduct> {
-		const { trace, store, options } = this.#c;
+		const { trace, store, options, product: native } = this.#c;
+		if (native.kind !== "native") throw new Error("a portable build links nothing");
+		enterOutput(options, "native", "linker");
 		const inputs = modules.map((node) => store.segmentPath(node.bucket!.archive));
-		for (const input of [...inputs, ...this.#c.pack.linkInputs]) {
+		for (const input of [...inputs, ...native.pack.linkInputs]) {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
 		}
@@ -1636,7 +1742,7 @@ class BuildRun {
 		};
 		const product = await linkAndPublish(trace, {
 			...publication,
-			pack: this.#c.pack,
+			pack: native.pack,
 			inputs,
 			order: modules.flatMap((node) => this.#symbols(node)),
 			store,
@@ -1661,7 +1767,9 @@ class BuildRun {
 			for (const node of modules) {
 				if (node.families === undefined)
 					text += statSync(this.#c.store.segmentPath(node.bucket!.archive)).size;
-				else for (const family of node.families) text += family.state.output.textSize;
+				else
+					for (const { state } of node.families)
+						text += state.output.kind === "native" ? state.output.textSize : 0;
 			}
 		}
 		const room = Math.floor((TEXT_LIMIT - text) / RESERVE_GRANULE) * RESERVE_GRANULE;
@@ -1692,7 +1800,8 @@ class BuildRun {
 		modules: ReadonlyArray<Node>,
 		publication: Publication,
 	): Promise<PublishedProduct | undefined> {
-		const { trace, session, previous, output } = this.#c;
+		const { trace, session, previous, output, options } = this.#c;
+		enterOutput(options, "native", "executable patcher");
 		const decline = (reason: string) => {
 			trace.details.patchDeclined = reason;
 			return undefined;
@@ -2211,17 +2320,20 @@ class BuildRun {
 			}> = node.families ?? this.#currentFamilies(node, "reused-product");
 			for (const family of families) {
 				const output = node.emitted.get(family.state.name);
+				const record = family.state.output;
 				trace.families.push({
 					id: `${node.id}#${family.state.name}`,
-					symbol: family.state.output.symbol,
+					kind: record.kind,
+					symbol: record.symbol,
 					action: family.fresh ? "emitted" : (family.action ?? "reused-record"),
 					...(family.fresh && output ? { worker: output.worker } : {}),
-					object: family.state.output.object,
-					segment: family.state.output.segment,
-					offset: family.state.output.offset,
-					objectSize: family.state.output.objectSize,
-					text: family.state.output.text,
-					textSize: family.state.output.textSize,
+					object: record.object,
+					segment: record.segment,
+					offset: record.offset,
+					objectSize: record.objectSize,
+					...(record.kind === "native"
+						? { text: record.text, textSize: record.textSize }
+						: {}),
 				});
 			}
 		}
@@ -2248,7 +2360,7 @@ function familyRecordKey(
 	node: { id: string; role: ModuleRole },
 	summary: FamilySummary,
 	inputs: FamilyInputs,
-	target: TargetOptions,
+	output: OutputRequest,
 ): string {
 	return recordKey(
 		compiler,
@@ -2258,7 +2370,7 @@ function familyRecordKey(
 		summary.name,
 		summary.body,
 		inputs,
-		target,
+		output,
 	);
 }
 
@@ -2412,6 +2524,11 @@ function isExecutableFile(file: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+/** `isExecutableFile` for an image, which a runner reads rather than the system executes. */
+function isRegularFile(file: string): boolean {
+	return lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 /**
