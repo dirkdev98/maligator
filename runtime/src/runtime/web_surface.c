@@ -1,6 +1,7 @@
 #include "web_surface.h"
 
-#include "array_object.h"
+#include <string.h>
+
 #include "gc.h"
 #include "intrinsics.h"
 #include "object.h"
@@ -23,31 +24,30 @@ MalObject *mal_web_group_ensure(MalVm *vm, MalWebGroup group, MalWebGroupBuild b
     return exports;
 }
 
-void mal_web_group_publish(MalVm *vm, MalWebGroup group, MalWebGroupBuild build) {
+static const struct {
+    const char *row;
+    const char *name;
+} web_globals[] = {
+#define MAL_WEB_GLOBAL_ENTRY(row, name) {#row, #name},
+    MAL_WEB_GLOBALS(MAL_WEB_GLOBAL_ENTRY)
+#undef MAL_WEB_GLOBAL_ENTRY
+};
+
+void mal_web_group_publish(MalVm *vm, MalWebGroup group, MalWebGroupBuild build, const char *row) {
     if ((vm->web_groups_published & (1u << group)) != 0) return;
     MalObject *exports = mal_web_group_ensure(vm, group, build);
     if (exports == nullptr) return;
     vm->web_groups_published |= (u16) (1u << group);
-    MalValue keys = mal_value_new_undefined();
-    MalRootSpan root;
-    mal_gc_root(&root, &keys, 1);
-    if (mal_vm_own_property_keys(vm, mal_value_from_object(exports), &keys)) {
-        MalObject *global = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
-        MalArrayObject *list = mal_value_to_array_object(keys);
-        for (u32 index = 0; index < mal_array_object_length(list); index++) {
-            MalValue value;
-            MalKey key;
-            bool present = false;
-            MalPropertyDesc desc;
-            // Native methods materialize lazily, so read through [[GetOwnProperty]].
-            if (!mal_array_object_dense_get(list, index, &value)
-                || !mal_vm_to_property_key(vm, value, &key)
-                || !mal_vm_get_own_property(vm, mal_value_from_object(exports), key, &present, &desc))
-                break;
-            if (present) (void) mal_object_define_own(global, key, &desc);
-        }
+    MalObject *global = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
+    for (usize index = 0; index < countof(web_globals); index++) {
+        if (strcmp(web_globals[index].row, row) != 0) continue;
+        MalKey key = mal_intrinsic_string_key(vm, (const byte *) web_globals[index].name);
+        bool present = false;
+        MalPropertyDesc desc;
+        // Native methods materialize lazily, so read through [[GetOwnProperty]].
+        if (!mal_vm_get_own_property(vm, mal_value_from_object(exports), key, &present, &desc)) return;
+        if (present) (void) mal_object_define_own(global, key, &desc);
     }
-    mal_gc_unroot(&root);
 }
 
 MalValue mal_web_group_export(MalVm *vm, const MalObject *exports, const char *name) {

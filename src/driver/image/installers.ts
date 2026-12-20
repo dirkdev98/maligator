@@ -3,7 +3,10 @@ import { HOST_IMPORTS, hostImportKey } from "../../compiler/graph.ts";
 import { languageMemberInstallers } from "../../compiler/language-members.ts";
 import type { LanguageMember } from "../../compiler/language-members.ts";
 import { NODE_HOST_MODULES } from "../../compiler/node-host.ts";
-import { OPTIONAL_GLOBAL_INSTALLERS } from "./optional-globals.generated.ts";
+import {
+	OPTIONAL_GLOBAL_INSTALLERS,
+	WEB_GLOBAL_INSTALLERS,
+} from "./optional-globals.generated.ts";
 
 function hostGlobals(installer: string): Array<string> {
 	return HOST_IMPORTS.filter((entry) => entry.installer === installer).map(
@@ -23,8 +26,13 @@ export interface GlobalUse {
 export interface Installer {
 	/** The name the pack manifest lists; its row is `mal_poc_installer_<name>`. */
 	readonly name: string;
-	/** Globals outside the runtime's optional intrinsic declarations. */
+	/**
+	 * Globals the runtime does not declare for this row. They take precedence over
+	 * the declarations, so a row can define one global of a larger runtime group.
+	 */
 	readonly globals?: ReadonlyArray<string>;
+	/** Rows whose language components this row's installers use. */
+	readonly requires?: ReadonlyArray<string>;
 	readonly importOnly?: boolean;
 	readonly deferredInPortableRunner?: boolean;
 }
@@ -51,20 +59,30 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 		name: cargo.replaceAll("-", "_"),
 		deferredInPortableRunner: true,
 	})),
-	{ name: "url", globals: ["URL", "URLSearchParams"], deferredInPortableRunner: true },
+	{ name: "url", deferredInPortableRunner: true },
 	{ name: "regexp", globals: ["RegExp"], deferredInPortableRunner: true },
 	{ name: "regexp_disabled", importOnly: true },
 	{ name: "unicode_normalization", deferredInPortableRunner: true },
 	{ name: "import_meta", globals: ["import.meta"], importOnly: true },
 	{ name: "date" },
-	{ name: "performance", globals: ["performance"] },
-	{ name: "encoding", globals: ["TextEncoder", "TextDecoder"] },
+	{ name: "performance" },
+	{ name: "encoding" },
 	{ name: "microtask", globals: ["queueMicrotask"] },
 	{
 		name: "timers",
 		globals: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
 	},
 	{ name: "immediates", globals: ["setImmediate", "clearImmediate"] },
+	{ name: "events" },
+	{ name: "basics" },
+	{ name: "message_events" },
+	{ name: "streams", deferredInPortableRunner: true },
+	{ name: "compression", deferredInPortableRunner: true },
+	{ name: "url_pattern", deferredInPortableRunner: true },
+	{ name: "fetch", requires: ["json"], deferredInPortableRunner: true },
+	{ name: "fetch_client", requires: ["json"], deferredInPortableRunner: true },
+	{ name: "websocket", deferredInPortableRunner: true },
+	{ name: "crypto", requires: ["map", "set"], deferredInPortableRunner: true },
 	{
 		name: "process",
 		globals: ["process", ...hostGlobals("process")],
@@ -93,19 +111,23 @@ const importsOnly = new Set(
 
 const installerNames = new Set(INSTALLERS.map(({ name }) => name));
 const installerOf = new Map([
+	...OPTIONAL_GLOBAL_INSTALLERS,
+	...WEB_GLOBAL_INSTALLERS,
 	...INSTALLERS.flatMap(({ globals = [], name }) =>
 		globals.map((global) => [global, name] as const),
 	),
-	...OPTIONAL_GLOBAL_INSTALLERS,
 ]);
 
-const intrinsicInstallers = new Map<string, ReadonlyArray<string>>(
-	NODE_HOST_MODULES.flatMap((module) =>
+const requiredInstallers = new Map<string, ReadonlyArray<string>>([
+	...INSTALLERS.flatMap(({ name, requires }) =>
+		requires === undefined ? [] : [[name, requires] as const],
+	),
+	...NODE_HOST_MODULES.flatMap((module) =>
 		module.intrinsicInstallers === undefined
 			? []
-			: [[module.installer, module.intrinsicInstallers]],
+			: [[module.installer, module.intrinsicInstallers] as const],
 	),
-);
+]);
 
 /**
  * The globals of several families or modules as one sorted list: a name is optional
@@ -184,7 +206,7 @@ export function selectInstallers(
 			}
 			const installer = installerOf.get(name);
 			if (installer === undefined) continue;
-			const needed = [installer, ...(intrinsicInstallers.get(installer) ?? [])];
+			const needed = [installer, ...(requiredInstallers.get(installer) ?? [])];
 			for (const requirement of needed)
 				requireInstaller(requirement, id, `\`${name}\``, optional);
 		}

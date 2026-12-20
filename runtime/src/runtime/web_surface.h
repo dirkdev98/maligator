@@ -15,6 +15,67 @@
  * installer live in the group's own file, so linking one group links only the
  * groups it depends on.
  */
+
+/*
+ * Every Web global the runtime defines, with the compiler's installer row that
+ * defines it. The compiler generates its global-to-row registry from this list
+ * (scripts/generate-optional-globals.ts), so a program that names one of these
+ * globals either links its row or fails to build, and a name missing here is an
+ * undeclared variable to the compiler. A group's row shares the group's name, and
+ * installing the group publishes exactly the names listed for it, so an export
+ * left out of this list never becomes a global. Rows outside the groups define
+ * their globals themselves.
+ */
+#define MAL_WEB_GLOBALS(GLOBAL)                                                           \
+    GLOBAL(events, Event)                                                                 \
+    GLOBAL(events, CustomEvent)                                                           \
+    GLOBAL(events, EventTarget)                                                           \
+    GLOBAL(events, DOMException)                                                          \
+    GLOBAL(events, AbortSignal)                                                           \
+    GLOBAL(events, AbortController)                                                       \
+    GLOBAL(encoding, TextEncoder)                                                         \
+    GLOBAL(encoding, TextDecoder)                                                         \
+    GLOBAL(streams, ReadableStream)                                                       \
+    GLOBAL(streams, ReadableStreamDefaultReader)                                          \
+    GLOBAL(streams, ReadableStreamBYOBReader)                                             \
+    GLOBAL(streams, ReadableStreamBYOBRequest)                                            \
+    GLOBAL(streams, ReadableStreamDefaultController)                                      \
+    GLOBAL(streams, ReadableByteStreamController)                                         \
+    GLOBAL(streams, WritableStream)                                                       \
+    GLOBAL(streams, WritableStreamDefaultWriter)                                          \
+    GLOBAL(streams, WritableStreamDefaultController)                                      \
+    GLOBAL(streams, TransformStream)                                                      \
+    GLOBAL(streams, TransformStreamDefaultController)                                     \
+    GLOBAL(streams, ByteLengthQueuingStrategy)                                            \
+    GLOBAL(streams, CountQueuingStrategy)                                                 \
+    GLOBAL(streams, TextEncoderStream)                                                    \
+    GLOBAL(streams, TextDecoderStream)                                                    \
+    GLOBAL(compression, CompressionStream)                                                \
+    GLOBAL(compression, DecompressionStream)                                              \
+    GLOBAL(url, URL)                                                                      \
+    GLOBAL(url, URLSearchParams)                                                          \
+    GLOBAL(url_pattern, URLPattern)                                                       \
+    GLOBAL(fetch, Headers)                                                                \
+    GLOBAL(fetch, Request)                                                                \
+    GLOBAL(fetch, Response)                                                               \
+    GLOBAL(fetch, Blob)                                                                   \
+    GLOBAL(fetch, File)                                                                   \
+    GLOBAL(fetch, FormData)                                                               \
+    GLOBAL(fetch_client, fetch)                                                           \
+    GLOBAL(basics, atob)                                                                  \
+    GLOBAL(basics, btoa)                                                                  \
+    GLOBAL(basics, queueMicrotask)                                                        \
+    GLOBAL(basics, structuredClone)                                                       \
+    GLOBAL(basics, navigator)                                                             \
+    GLOBAL(performance, performance)                                                      \
+    GLOBAL(crypto, crypto)                                                                \
+    GLOBAL(crypto, Crypto)                                                                \
+    GLOBAL(crypto, CryptoKey)                                                             \
+    GLOBAL(crypto, SubtleCrypto)                                                          \
+    GLOBAL(message_events, MessageEvent)                                                  \
+    GLOBAL(message_events, CloseEvent)                                                    \
+    GLOBAL(message_events, ErrorEvent)                                                    \
+    GLOBAL(websocket, WebSocket)
 typedef enum MalWebGroup {
     MAL_WEB_GROUP_EVENTS,
     MAL_WEB_GROUP_ENCODING,
@@ -38,8 +99,8 @@ typedef bool (*MalWebGroupBuild)(MalVm *vm, MalObject *exports);
 /* The group's exports object, built on first use; null after throwing. */
 MalObject *mal_web_group_ensure(MalVm *vm, MalWebGroup group, MalWebGroupBuild build);
 
-/* Define the group's globals on the global object once per isolate. */
-void mal_web_group_publish(MalVm *vm, MalWebGroup group, MalWebGroupBuild build);
+/* Define the globals MAL_WEB_GLOBALS lists for the group's row once per isolate. */
+void mal_web_group_publish(MalVm *vm, MalWebGroup group, MalWebGroupBuild build, const char *row);
 
 /* An own data property of a group's exports, or undefined. */
 MalValue mal_web_group_export(MalVm *vm, const MalObject *exports, const char *name);
@@ -53,7 +114,7 @@ MalValue mal_web_group_export(MalVm *vm, const MalObject *exports, const char *n
         (void) slots;                                                                     \
         (void) count;                                                                     \
         (void) launch;                                                                    \
-        mal_web_group_publish(vm, group, build);                                          \
+        mal_web_group_publish(vm, group, build, #name);                                   \
     }
 
 #define MAL_WEB_GROUP_DECLARE(name)                                                       \

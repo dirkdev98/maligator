@@ -1401,13 +1401,23 @@ void mal_web_websocket_install(MalVm *vm, MalObject *module) {
             MAL_PROPERTY_ENUMERABLE);
         mal_intrinsic_define_data(vm, prototype, (const byte *) states[i], mal_value_from_i32((i32) i), MAL_PROPERTY_ENUMERABLE);
     }
-    mal_intrinsic_define_data(vm, module, (const byte *) "WebSocket", roots[1],
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    if (module != nullptr) {
+        mal_intrinsic_define_data(vm, module, (const byte *) "WebSocket", roots[1],
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    }
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     if (mal_value_is_object(global)) {
         mal_intrinsic_define_data(vm, mal_value_to_object(global), (const byte *) "WebSocket", roots[1],
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     }
-    mal_web_node_events_export(vm, module);
+    if (module != nullptr) mal_web_node_events_export(vm, module);
     mal_gc_unroot(&root);
+}
+
+void mal_host_install_web_websocket(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
+    (void) slots;
+    (void) count;
+    (void) launch;
+    mal_web_websocket_install(vm, nullptr);
 }

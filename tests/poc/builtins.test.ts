@@ -353,6 +353,20 @@ console.log(globalThis.globalThis === globalThis, names.map((name) => typeof glo
 		);
 		expect(existsSync(target.output)).toBe(false);
 	});
+
+	test("a build that reads a Web global whose row the pack lacks fails naming both", () => {
+		const reduced = packWithout(pack, "fetch");
+		const target = sourceProject({
+			"main.js": `console.log(new Request(${stringExpression("http://example.test/")}).url);\n`,
+		});
+		const built = build(target, reduced);
+		expect(built.status).not.toBe(0);
+		expect(built.stderr).toContain(`the runtime pack ${reduced} lacks installers`);
+		expect(built.stderr).toContain(
+			"main.js reads `Request`, which needs the `fetch` installer",
+		);
+		expect(existsSync(target.output)).toBe(false);
+	});
 });
 
 // Preparing needs the pinned Zig and Rust's x86-64 Linux standard library; linking

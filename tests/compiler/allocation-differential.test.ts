@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -15,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { build as buildApplication } from "../../src/driver/build.ts";
+import { WEB_GLOBAL_INSTALLERS } from "../../src/driver/image/optional-globals.generated.ts";
 import { canLink, prepareHostPack, preparedPack } from "../poc/support.ts";
 import { repositoryRoot } from "./program.ts";
 
@@ -3516,6 +3518,10 @@ ${failsAfterAwait}emitter.emit("ready", "job")
 		test.each([
 			["no host API", 'Promise.reject(new Error("unobserved"))'],
 			["only web timers", 'setTimeout(() => Promise.reject(new Error("unobserved")), 0)'],
+			[
+				"only Web APIs",
+				'new AbortController()\nnew Response("x").text().then(() => Promise.reject(new Error("unobserved")))',
+			],
 		])(
 			"a program that uses %s reports the rejection and exits with status 0",
 			(_use, rejection) => {
@@ -4814,6 +4820,157 @@ describe.skipIf(!canLink)("Node built-in module edges", () => {
 			undefined,
 			[[]],
 		);
+	});
+});
+
+describe.skipIf(!canLink)("Web platform globals", () => {
+	test.each([
+		[
+			"Request, Response and Headers bodies clone and read as text",
+			`const request = new Request("http://example.test/basket", {
+  method: "POST",
+  body: "fig and pear",
+  headers: { "x-fruit": "fig" },
+})
+const copy = request.clone()
+const headers = new Headers({ "content-type": "text/plain" })
+headers.append("x-crate", "pear")
+const response = new Response("quince", { status: 201, headers })
+Promise.all([request.text(), copy.text(), response.clone().text(), Response.json({ fruit: "fig" }).json()]).then(
+  ([original, cloned, text, json]) =>
+    console.log(request.method, request.url, request.headers.get("x-fruit"), original, cloned,
+      request.bodyUsed, copy.bodyUsed, response.status, [...response.headers].join(";"), text, json.fruit),
+)
+`,
+		],
+		[
+			"Blob, File and FormData keep their parts",
+			`const blob = new Blob(["fig", " and ", "pear"], { type: "text/plain" })
+const file = new File(["quince"], "quince.txt", { type: "text/plain", lastModified: 7 })
+const form = new FormData()
+form.append("fruit", "fig")
+form.append("fruit", "pear")
+form.set("basket", file)
+blob.slice(4, 7).text().then((slice) =>
+  console.log(blob.size, blob.type, slice, file.name, file.size, file.lastModified, file instanceof Blob,
+    form.getAll("fruit").join(), form.get("basket").name, [...form.keys()].join()),
+)
+`,
+		],
+		[
+			"atob, btoa and structuredClone round-trip values",
+			`const encoded = btoa("fig and pear")
+const source = { fruit: ["fig", "pear"], count: 3, nested: { ripe: true } }
+source.self = source
+const copy = structuredClone(source)
+console.log(encoded, atob(encoded), copy !== source, copy.self === copy, copy.fruit.join(), copy.nested.ripe)
+try {
+  structuredClone(() => 1)
+} catch (error) {
+  console.log(error.name)
+}
+`,
+		],
+		[
+			"Event, EventTarget and AbortController dispatch and abort",
+			`const target = new EventTarget()
+const seen = []
+target.addEventListener("ripe", (event) => seen.push(event.type + ":" + event.detail), { once: true })
+target.dispatchEvent(new CustomEvent("ripe", { detail: "fig" }))
+target.dispatchEvent(new CustomEvent("ripe", { detail: "pear" }))
+const controller = new AbortController()
+controller.signal.addEventListener("abort", () => seen.push("aborted:" + controller.signal.reason))
+controller.abort("enough")
+const event = new Event("fall", { cancelable: true })
+event.preventDefault()
+console.log(seen.join(), controller.signal.aborted, event.defaultPrevented, new DOMException("late", "AbortError").name)
+const timed = AbortSignal.timeout(5)
+timed.addEventListener("abort", () => console.log("timeout", timed.reason.name))
+`,
+		],
+		[
+			"a Response body reads as a ReadableStream the program never names",
+			`const body = new Response("fig and pear").body
+const reader = body.getReader()
+const decoder = new TextDecoder()
+const chunks = []
+function pump() {
+  return reader.read().then(({ value, done }) => {
+    if (done) return console.log(chunks.join(""), body.constructor.name, body.locked)
+    chunks.push(decoder.decode(value, { stream: true }))
+    return pump()
+  })
+}
+pump()
+`,
+		],
+		[
+			"CompressionStream and DecompressionStream round-trip gzip",
+			`const text = "fig and pear ".repeat(20)
+const compressed = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))
+new Response(compressed).arrayBuffer().then((bytes) => {
+  const restored = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))
+  return new Response(restored).text().then((back) => console.log(back === text, bytes.byteLength < text.length))
+})
+`,
+		],
+		[
+			"URLPattern matches and captures path groups",
+			`const pattern = new URLPattern({ pathname: "/fruit/:name" })
+console.log(pattern.test("http://example.test/fruit/fig"), pattern.exec("http://example.test/fruit/pear").pathname.groups.name, pattern.pathname)
+`,
+		],
+		[
+			"crypto fills random values and digests through crypto.subtle",
+			`const bytes = crypto.getRandomValues(new Uint8Array(12))
+crypto.subtle.digest("SHA-256", new TextEncoder().encode("fig and pear")).then((digest) =>
+  console.log(bytes.length, typeof crypto.subtle, crypto instanceof Crypto, crypto.randomUUID().length,
+    Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")),
+)
+`,
+		],
+	])("%s", (_behavior, source) => agreeWithNode(source, undefined, [[]]));
+
+	test("every Web global the runtime declares has Node's type", () => {
+		const names = [...WEB_GLOBAL_INSTALLERS.keys()];
+		agreeWithNode(
+			`console.log([${names.map((name) => `typeof ${name}`).join(", ")}].join())\n`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("fetch sends a request to a loopback server and reads its response", async () => {
+		const server = spawn(
+			process.execPath,
+			[
+				"--input-type=module",
+				"--eval",
+				`import { createServer } from "node:http";
+const server = createServer((request, response) => {
+  let body = "";
+  request.on("data", (chunk) => (body += chunk));
+  request.on("end", () => {
+    response.setHeader("content-type", "text/plain");
+    response.end(request.method + " " + request.url + " " + body);
+  });
+});
+server.listen(0, "127.0.0.1", () => console.log(server.address().port));`,
+			],
+			{ stdio: ["ignore", "pipe", "inherit"] },
+		);
+		try {
+			const [port] = (await once(server.stdout, "data")) as [Buffer];
+			agreeWithNode(
+				`fetch("http://127.0.0.1:" + process.argv[2] + "/basket?fruit=fig", { method: "POST", body: "pear" })
+  .then((response) => response.text().then((text) => console.log(response.status, response.headers.get("content-type"), text)))
+`,
+				undefined,
+				[[port.toString().trim()]],
+			);
+		} finally {
+			server.kill();
+		}
 	});
 });
 
