@@ -6097,6 +6097,13 @@ static inline MalValue mal_vm_op_derived_construct_return(MalValue value, MalVal
     return mal_value_is_undefined(value) ? this_value : value;
 }
 
+// The SSA compiler retains boxed with objects as lexical values and resolves
+// each reference before performing GetBindingValue or SetMutableBinding.
+MalValue mal_vm_with_object(MalVm *vm, MalValue value);
+bool mal_vm_with_has_binding(MalVm *vm, MalValue object, MalValue name);
+MalValue mal_vm_with_get_binding(MalVm *vm, MalValue object, MalValue name, bool strict);
+void mal_vm_with_set_binding(MalVm *vm, MalValue object, MalValue name, MalValue value, bool strict);
+
 /**
  * `with` statement support, shared by the interpreter op and the native backend.
  * Active objects are represented by per-activation object-environment nodes in

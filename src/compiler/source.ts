@@ -432,6 +432,13 @@ interface FinallyProtection {
 	readonly targets: Array<JumpTarget>;
 }
 
+interface WithReference {
+	readonly base: number;
+	readonly name: number;
+}
+
+const WITH_OBJECT = "<with object>";
+
 interface Binding {
 	functionName?: boolean;
 	readonly name: string;
@@ -2687,6 +2694,7 @@ function annexBFunctions(
 			case "WhileStatement":
 			case "DoWhileStatement":
 			case "LabeledStatement":
+			case "WithStatement":
 				visit(statement.body, blocked);
 				break;
 		}
@@ -2754,6 +2762,7 @@ class FamilyLowering {
 	#arrows = 0;
 	readonly #capturedNames = new Set<string>();
 	#strict = true;
+	#withDepth: number;
 	#variables: ReadonlyMap<string, Binding> | undefined;
 	readonly #annexB = new Map<ESTree.FunctionDeclaration, Binding>();
 
@@ -2770,6 +2779,7 @@ class FamilyLowering {
 		this.#outer = outer ?? undefined;
 		this.#receiver = receiver;
 		this.#strict = context.strict;
+		this.#withDepth = outer === null ? 0 : outer.#withDepth;
 		this.builder = new SsaBuilder(header);
 	}
 
@@ -3308,6 +3318,19 @@ class FamilyLowering {
 			case "ThrowStatement":
 				this.#throw(this.#expression(statement.argument), position);
 				return;
+			case "WithStatement": {
+				const object = this.#runtime("withObject", position, [
+					this.#expression(statement.object),
+				]);
+				this.#scopes.push(new Map());
+				this.#declare(WITH_OBJECT, "const", false);
+				this.#initialize(WITH_OBJECT, object);
+				this.#withDepth++;
+				this.#nested(statement.body);
+				this.#withDepth--;
+				this.#scopes.pop();
+				return;
+			}
 			case "TryStatement":
 				this.#try(statement);
 				return;
@@ -3621,6 +3644,10 @@ class FamilyLowering {
 			this.#bind(target, value, { text: ".for", nested: false, at: position });
 			return;
 		}
+		if (kind === "var" && this.#withDepth > 0) {
+			this.#assignPatternTarget(target, value, position);
+			return;
+		}
 		if (kind === "var" && target.type !== "Identifier") {
 			this.#bind(target, value, {
 				text: ".for",
@@ -3640,6 +3667,11 @@ class FamilyLowering {
 		ownVar = false,
 	): void {
 		if (target.type === "Identifier") {
+			const reference = this.#resolveWith(target);
+			if (reference) {
+				this.#writeIdentifier(target, value, position, reference);
+				return;
+			}
 			const binding = ownVar
 				? this.#variables?.get(target.name)
 				: (this.#lookup(target.name) ?? this.#outerBinding(target.name));
@@ -3748,7 +3780,10 @@ class FamilyLowering {
 	#nested(statement: ESTree.Statement): void {
 		if (statement.type === "BlockStatement") this.#block(statement.body);
 		else if (statement.type === "FunctionDeclaration") this.#block([statement]);
-		else if (statement.type === "VariableDeclaration")
+		else if (
+			statement.type === "VariableDeclaration" &&
+			(statement.kind !== "var" || this.#withDepth === 0)
+		)
 			this.#reject(statement, "unsupported lexical declaration as a single statement");
 		else this.#statement(statement);
 	}
@@ -4093,10 +4128,17 @@ class FamilyLowering {
 			this.#reject(statement, `unsupported \`${statement.kind}\` declaration`);
 			return;
 		}
+		const dynamicVar = (moduleVar || functionVar) && this.#withDepth > 0;
 		for (const declarator of statement.declarations) {
 			const { id: target, init } = declarator;
 			if ((moduleVar || functionVar) && init === null) continue;
 			if (target.type === "Identifier") {
+				if (dynamicVar) {
+					const reference = this.#resolveWith(target);
+					const value = this.#expression(init!, target.name);
+					this.#writeIdentifier(target, value, declarator.start ?? 0, reference);
+					continue;
+				}
 				const module =
 					this.kind === "module" ? this.#context.scope.get(target.name) : undefined;
 				const family =
@@ -4127,7 +4169,11 @@ class FamilyLowering {
 					text: renderedValue(init),
 					nested: false,
 					at: tokenAt(this.#context.text, equals + 1, "", false),
-					...(functionVar ? { variables: this.#variables } : {}),
+					...(dynamicVar
+						? { assignment: true }
+						: functionVar
+							? { variables: this.#variables }
+							: {}),
 				});
 			} else {
 				this.#reject(
@@ -4181,6 +4227,10 @@ class FamilyLowering {
 			source.assignment && target.type === "MemberExpression"
 				? this.#member(target)
 				: undefined;
+		const reference =
+			source.assignment && target.type === "Identifier"
+				? this.#resolveWith(target)
+				: undefined;
 		const value = load();
 		const bound = initializer
 			? this.#withDefault(
@@ -4191,6 +4241,8 @@ class FamilyLowering {
 				)
 			: value;
 		if (member) this.#set(member, bound, position);
+		else if (target.type === "Identifier" && reference)
+			this.#writeIdentifier(target, bound, position, reference);
 		else
 			this.#bind(target, bound, {
 				...source,
@@ -4396,6 +4448,10 @@ class FamilyLowering {
 				source.assignment && element.argument.type === "MemberExpression"
 					? this.#member(element.argument)
 					: undefined;
+			const reference =
+				source.assignment && element.argument.type === "Identifier"
+					? this.#resolveWith(element.argument)
+					: undefined;
 			const rest = builder.emit(Op.Array, where, 0, builder.operandList([]), 0);
 			const header = builder.newBlock();
 			const body = builder.newBlock();
@@ -4422,6 +4478,8 @@ class FamilyLowering {
 			builder.seal(exit);
 			builder.switchTo(exit);
 			if (member) this.#set(member, rest, where);
+			else if (element.argument.type === "Identifier" && reference)
+				this.#writeIdentifier(element.argument, rest, where, reference);
 			else
 				this.#bind(element.argument, rest, {
 					...source,
@@ -4660,6 +4718,11 @@ class FamilyLowering {
 			case "UnaryExpression":
 				return node.argument.type === "Literal";
 			case "Identifier": {
+				if (this.#withDepth > 0) {
+					const objects: Array<Binding> = [];
+					this.#collectWithBindings(node.name, objects);
+					if (objects.length > 0) return false;
+				}
 				const binding = this.#context.scope.get(node.name);
 				return (
 					node.name === "undefined" ||
@@ -4792,7 +4855,7 @@ class FamilyLowering {
 					op === Op.TypeOf &&
 					node.argument.type === "Identifier" &&
 					this.#isGlobal(node.argument.name)
-						? this.#global(node.argument, GlobalRead.typeof)
+						? this.#identifier(node.argument, GlobalRead.typeof)
 						: this.#expression(node.argument);
 				return builder.emit(op, position, operand);
 			}
@@ -5209,16 +5272,30 @@ class FamilyLowering {
 			);
 		}
 		if (argument.type === "Identifier") {
-			if (!this.#isGlobal(argument.name))
-				return this.builder.emit(Op.Boolean, position, 0);
-			return this.#runtime("deleteProperty", position, [
-				this.#runtime("globalObject", position, []),
-				this.#string(argument, argument.name),
-				this.builder.emit(Op.Boolean, position, 0),
-			]);
+			const reference = this.#resolveWith(argument);
+			return this.#withBranch(
+				reference,
+				position,
+				({ base, name }) =>
+					this.#runtime("deleteProperty", position, [
+						base,
+						name,
+						this.builder.emit(Op.Boolean, position, 0),
+					]),
+				() => this.#deleteIdentifier(argument, position),
+			);
 		}
 		this.#expression(argument);
 		return this.builder.emit(Op.Boolean, position, 1);
+	}
+
+	#deleteIdentifier(argument: ESTree.Identifier, position: number): number {
+		if (!this.#isGlobal(argument.name)) return this.builder.emit(Op.Boolean, position, 0);
+		return this.#runtime("deleteProperty", position, [
+			this.#runtime("globalObject", position, []),
+			this.#string(argument, argument.name),
+			this.builder.emit(Op.Boolean, position, 0),
+		]);
 	}
 
 	#deleteMember(node: ESTree.MemberExpression, position: number): number {
@@ -5317,6 +5394,10 @@ class FamilyLowering {
 				return this.#get(member, this.#positionOf(target));
 			});
 			receiver = builder.read(object, position);
+		} else if (tag.type === "Identifier") {
+			const reference = this.#resolveWith(tag);
+			receiver = reference?.base;
+			callee = this.#readIdentifier(tag, reference);
 		} else callee = this.#expression(tag);
 		const template = this.#cachedSite(
 			this.#context.templates.get(position)!,
@@ -5470,7 +5551,115 @@ class FamilyLowering {
 		return binding;
 	}
 
-	#identifier(node: ESTree.Identifier): number {
+	#collectWithBindings(name: string, bindings: Array<Binding>): void {
+		if (this.#withDepth === 0) return;
+		for (let index = this.#scopes.length - 1; index >= 0; index--) {
+			const scope = this.#scopes[index]!;
+			if (scope.has(name)) return;
+			const object = scope.get(WITH_OBJECT);
+			if (object) bindings.push(object);
+		}
+		if (this.#classFunction?.constructorKind && this.#classFunction.name === name) return;
+		if (this.#outer) this.#outer.#collectWithBindings(name, bindings);
+	}
+
+	// Save the winning object before evaluating the rest of the expression. Its
+	// properties and unscopables can change before the eventual read or write.
+	#resolveWith(node: ESTree.Identifier): WithReference | undefined {
+		if (this.#withDepth === 0) return undefined;
+		const bindings: Array<Binding> = [];
+		this.#collectWithBindings(node.name, bindings);
+		if (bindings.length === 0) return undefined;
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		const name = this.#string(node, node.name);
+		const base = builder.newVariable();
+		const join = builder.newBlock();
+		for (const binding of bindings) {
+			const object = this.#rawBinding(binding, position);
+			const found = this.#runtime("withHasBinding", position, [object, name]);
+			builder.write(base, object);
+			const next = builder.newBlock();
+			builder.branch(found, join, next, position);
+			builder.seal(next);
+			builder.switchTo(next);
+		}
+		builder.write(base, builder.emit(Op.Undefined, position));
+		builder.jump(join, position);
+		builder.seal(join);
+		builder.switchTo(join);
+		return { base: builder.read(base, position), name };
+	}
+
+	#withBranch(
+		reference: WithReference | undefined,
+		position: number,
+		hit: (binding: WithReference) => number,
+		miss: () => number,
+	): number;
+	#withBranch(
+		reference: WithReference | undefined,
+		position: number,
+		hit: (binding: WithReference) => void,
+		miss: () => void,
+	): void;
+	#withBranch(
+		reference: WithReference | undefined,
+		position: number,
+		hit: (binding: WithReference) => number | void,
+		miss: () => number | void,
+	): number | void {
+		if (!reference) return miss();
+		const builder = this.builder;
+		const found = builder.newBlock();
+		const fallback = builder.newBlock();
+		const join = builder.newBlock();
+		builder.branch(
+			builder.emit(Op.IsNullish, position, reference.base),
+			fallback,
+			found,
+			position,
+		);
+		builder.seal(found);
+		builder.seal(fallback);
+		builder.switchTo(found);
+		const bound = hit(reference);
+		const result = bound === undefined ? undefined : builder.newVariable();
+		if (result !== undefined) builder.write(result, bound!);
+		builder.jump(join, position);
+		builder.switchTo(fallback);
+		const outer = miss();
+		if (result !== undefined) builder.write(result, outer!);
+		builder.jump(join, position);
+		builder.seal(join);
+		builder.switchTo(join);
+		if (result !== undefined) return builder.read(result, position);
+	}
+
+	#identifier(node: ESTree.Identifier, mode: number = GlobalRead.strict): number {
+		return this.#readIdentifier(node, this.#resolveWith(node), mode);
+	}
+
+	#readIdentifier(
+		node: ESTree.Identifier,
+		reference: WithReference | undefined,
+		mode: number = GlobalRead.strict,
+	): number {
+		const position = node.start ?? 0;
+		return this.#withBranch(
+			reference,
+			position,
+			({ base, name }) =>
+				this.#runtime("withGetBinding", position, [
+					base,
+					name,
+					this.builder.emit(Op.Boolean, position, Number(this.#strict)),
+				]),
+			() => this.#staticIdentifier(node, mode),
+		);
+	}
+
+	#staticIdentifier(node: ESTree.Identifier, mode: number): number {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const local = this.#lookup(node.name);
@@ -5532,7 +5721,7 @@ class FamilyLowering {
 					builder.callee({ kind: "local", family: binding.family }),
 				);
 			default:
-				return this.#global(node, GlobalRead.strict);
+				return this.#global(node, mode);
 		}
 	}
 
@@ -5651,7 +5840,9 @@ class FamilyLowering {
 			return this.#memberAssignment(node, node.left, logical);
 		if (node.left.type !== "Identifier")
 			return this.#reject(node.left, `unsupported assignment target ${node.left.type}`);
-		if (logical) return this.#logicalAssignment(node.left, node.right, logical, position);
+		const reference = this.#resolveWith(node.left);
+		if (logical)
+			return this.#logicalAssignment(node.left, node.right, logical, position, reference);
 		const op = node.operator === "=" ? undefined : COMPOUND[node.operator];
 		if (node.operator !== "=" && op === undefined)
 			return this.#reject(node, `unsupported assignment operator \`${node.operator}\``);
@@ -5661,10 +5852,10 @@ class FamilyLowering {
 				: this.builder.emit(
 						op,
 						position,
-						this.#identifier(node.left),
+						this.#readIdentifier(node.left, reference),
 						this.#expression(node.right),
 					);
-		this.#assignIdentifier(node.left, value, position);
+		this.#writeIdentifier(node.left, value, position, reference);
 		return value;
 	}
 
@@ -5673,13 +5864,35 @@ class FamilyLowering {
 		right: ESTree.Expression,
 		operator: LogicalOperator,
 		position: number,
+		reference: WithReference | undefined,
 	): number {
-		const current = this.#identifier(target);
+		const current = this.#readIdentifier(target, reference);
 		return this.#logical(operator, current, position, () => {
 			const value = this.#expression(right, target.name);
-			this.#assignIdentifier(target, value, position);
+			this.#writeIdentifier(target, value, position, reference);
 			return value;
 		});
+	}
+
+	#writeIdentifier(
+		node: ESTree.Identifier,
+		value: number,
+		position: number,
+		reference: WithReference | undefined,
+	): void {
+		this.#withBranch(
+			reference,
+			position,
+			({ base, name }) => {
+				this.#runtime("withSetBinding", position, [
+					base,
+					name,
+					value,
+					this.builder.emit(Op.Boolean, position, Number(this.#strict)),
+				]);
+			},
+			() => this.#assignIdentifier(node, value, position),
+		);
 	}
 
 	#assignIdentifier(node: ESTree.Identifier, value: number, position: number): void {
@@ -5693,7 +5906,7 @@ class FamilyLowering {
 		else if (module.kind === "state") {
 			if (module.mutable) this.#assignShared(node, module, value, position);
 			else {
-				this.#identifier(node);
+				this.#staticIdentifier(node, GlobalRead.strict);
 				this.#runtime("assignConstant", position, []);
 			}
 		} else if (
@@ -5716,9 +5929,10 @@ class FamilyLowering {
 				node.argument,
 				`unsupported update target ${node.argument.type}`,
 			);
-		const current = this.#identifier(node.argument);
+		const reference = this.#resolveWith(node.argument);
+		const current = this.#readIdentifier(node.argument, reference);
 		const { old, value } = this.#numericUpdate(node.operator, position, current);
-		this.#assignIdentifier(node.argument, value, position);
+		this.#writeIdentifier(node.argument, value, position, reference);
 		return node.prefix ? value : old;
 	}
 
@@ -6158,6 +6372,13 @@ class FamilyLowering {
 		const builder = this.builder;
 		const position = this.#positionOf(node);
 		const { callee } = node;
+		const reference =
+			callee.type === "Identifier" ? this.#resolveWith(callee) : undefined;
+		if (reference && callee.type === "Identifier") {
+			const value = this.#readIdentifier(callee, reference);
+			if (node.optional) this.#skipNullish(value, position);
+			return this.#invoke(value, reference.base, node.arguments, position, callee);
+		}
 		const spread = node.arguments.some((argument) => argument.type === "SpreadElement");
 		const plain = !node.optional && !spread;
 		const call = (op: OpCode, a: number) => {

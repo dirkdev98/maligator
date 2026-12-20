@@ -3061,6 +3061,19 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_DISPOSE_SCOPE_STEP:
         if (count != 3) abort();
         return mal_dispose_capability_step(vm, operands[0], mal_value_to_boolean(operands[1]), operands[2]);
+    case MAL_POC_RUNTIME_WITH_OBJECT:
+        if (count != 1) abort();
+        return mal_vm_with_object(vm, operands[0]);
+    case MAL_POC_RUNTIME_WITH_HAS_BINDING:
+        if (count != 2) abort();
+        return mal_value_new_boolean(mal_vm_with_has_binding(vm, operands[0], operands[1]));
+    case MAL_POC_RUNTIME_WITH_GET_BINDING:
+        if (count != 3) abort();
+        return mal_vm_with_get_binding(vm, operands[0], operands[1], operands[2] == MAL_VALUE_TRUE);
+    case MAL_POC_RUNTIME_WITH_SET_BINDING:
+        if (count != 4) abort();
+        mal_vm_with_set_binding(vm, operands[0], operands[1], operands[2], operands[3] == MAL_VALUE_TRUE);
+        return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_ATTACH_CREATED_REQUIRE:
         return mal_poc_attach_created_require(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_STRING_CODE_UNITS:

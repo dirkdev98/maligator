@@ -387,6 +387,10 @@ export const RUNTIME = [
 	{ name: "disposeScopeStep", operands: 3 },
 	{ name: "assetHandle", operands: 1 },
 	{ name: "importRegisteredModule", operands: 1 },
+	{ name: "withObject", operands: 1 },
+	{ name: "withHasBinding", operands: 2 },
+	{ name: "withGetBinding", operands: 3 },
+	{ name: "withSetBinding", operands: 4 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

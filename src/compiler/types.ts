@@ -113,6 +113,10 @@ const RUNTIME_TYPES: Readonly<
 	disposeScope: Type.undefined,
 	disposeScopeStep: ANY,
 	assetHandle: Type.object,
+	withObject: Type.object,
+	withHasBinding: Type.boolean,
+	withGetBinding: ANY,
+	withSetBinding: Type.undefined,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

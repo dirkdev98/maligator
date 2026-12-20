@@ -62,6 +62,13 @@ describe("with environment entry and abrupt lookup", () => {
 	it("rejects null and undefined before entering the body", () => {
 		for (const output of outputs) expect(output.nil).toEqual(expected.nil);
 	});
+	it("writes to the destructuring reference resolved before its default runs", () => {
+		for (const output of outputs)
+			expect(output.destructuring).toEqual([
+				["outer", "object"],
+				["outer", "array"],
+			]);
+	});
 	it.each(
 		["has", "unscopables", "blockedName"].flatMap((kind) =>
 			["write", "update", "loop", "call", "read"].map(

@@ -2076,13 +2076,13 @@ void mal_op_create_template_object(MalCallable *callable, const MalInstruction *
 
 // HasBinding filters HasProperty through @@unscopables. A failed probe must
 // finish before another environment or a binding's data can be consulted.
-static bool mal_vm_with_has_binding(MalVm *vm, const MalEnv *env, MalValue object, MalKey key) {
+static bool mal_vm_object_env_has_binding(MalVm *vm, MalValue object, MalKey key, bool with_environment) {
     if (!mal_value_is_object(object)) {
         return false;
     }
     bool present = mal_vm_has_property(vm, object, key);
     if (vm->completion.kind == MAL_COMPLETION_THROW || !present) return false;
-    if (mal_value_to_i32(env->slots[MAL_ENV_RECORD_KIND]) != MAL_RECORD_WITH) return true;
+    if (!with_environment) return true;
 
     MalKey unscopables_key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_UNSCOPABLES);
     MalValue unscopables = mal_value_new_undefined();
@@ -2097,6 +2097,59 @@ static bool mal_vm_with_has_binding(MalVm *vm, const MalEnv *env, MalValue objec
     return true;
 }
 
+static void mal_vm_throw_undeclared_name(MalVm *vm, MalValue name);
+
+MalValue mal_vm_with_object(MalVm *vm, MalValue value) {
+    if (mal_value_is_nil(value)) {
+        mal_vm_throw_error(
+            vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot convert undefined or null to object"
+        );
+        return MAL_VALUE_UNDEFINED;
+    }
+    return mal_value_is_object(value) ? value : mal_builtin_object_box_primitive(vm, value);
+}
+
+bool mal_vm_with_has_binding(MalVm *vm, MalValue object, MalValue name) {
+    MalKey key;
+    return mal_vm_value_to_property_key(vm, name, &key) &&
+        mal_vm_object_env_has_binding(vm, object, key, true);
+}
+
+static MalValue mal_vm_object_env_get_binding(
+    MalVm *vm, MalValue object, MalValue name, MalKey key, bool strict
+) {
+    // A proxy or an unscopables getter can remove the binding after HasBinding.
+    if (!mal_vm_has_property(vm, object, key)) {
+        if (strict && vm->completion.kind != MAL_COMPLETION_THROW) {
+            mal_vm_throw_undeclared_name(vm, name);
+        }
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue value;
+    return mal_vm_get_property(vm, object, key, &value) ? value : MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_vm_with_get_binding(MalVm *vm, MalValue object, MalValue name, bool strict) {
+    MalKey key;
+    return mal_vm_value_to_property_key(vm, name, &key)
+        ? mal_vm_object_env_get_binding(vm, object, name, key, strict) : MAL_VALUE_UNDEFINED;
+}
+
+void mal_vm_with_set_binding(MalVm *vm, MalValue object, MalValue name, MalValue value, bool strict) {
+    MalKey key;
+    if (!mal_vm_value_to_property_key(vm, name, &key)) return;
+    bool present = mal_vm_has_property(vm, object, key);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+    if (!present && strict) {
+        mal_vm_throw_undeclared_name(vm, name);
+        return;
+    }
+    if (!mal_vm_set_property(vm, object, key, value, object) && strict &&
+            vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
+    }
+}
+
 // Shared by the interpreter op and the native backend: WithBaseObject. Returns a
 // new `with` object environment record linked onto `parent` (the caller assigns it
 // to its `env`), or null with a pending TypeError if the with-expression is null or
@@ -2104,15 +2157,8 @@ static bool mal_vm_with_has_binding(MalVm *vm, const MalEnv *env, MalValue objec
 // stack) means a closure created in the body captures it via its creation_env.
 MalEnv *mal_vm_op_with_enter(MalVm *vm, MalEnv *parent, MalValue object,
     i32 function_index, i32 scope_index, i32 record_kind) {
-    if (mal_value_is_nil(object)) {
-        mal_vm_throw_error(
-            vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot convert undefined or null to object"
-        );
-        return nullptr;
-    }
-    if (mal_value_is_object(object)) return mal_env_new_with_object(vm, parent, object, function_index, scope_index, record_kind);
-    // One wrapper owns per-entry writes and is shared by captured with references.
-    MalValue boxed = mal_builtin_object_box_primitive(vm, object);
+    MalValue boxed = mal_vm_with_object(vm, object);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return nullptr;
     MalRootSpan span;
     mal_gc_root(&span, &boxed, 1);
     MalEnv *env = mal_env_new_with_object(vm, parent, boxed, function_index, scope_index, record_kind);
@@ -2174,22 +2220,10 @@ MalValue mal_vm_op_with_get(MalVm *vm, MalEnv *env, i32 name_string_index, bool 
                 MalValue value;
                 return mal_vm_desc_read(vm, own.desc, object, &value) ? value : mal_value_new_empty();
             }
-            bool found = mal_vm_with_has_binding(vm, e, object, key);
+            bool found = mal_vm_object_env_has_binding(vm, object, key,
+                mal_value_to_i32(e->slots[MAL_ENV_RECORD_KIND]) == MAL_RECORD_WITH);
             if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_empty();
-            if (found) {
-                // GetBindingValue probes HasProperty again; a binding that has
-                // vanished since reads as undefined in sloppy code and throws in
-                // strict code.
-                MalValue value = mal_value_new_undefined();
-                if (mal_vm_has_property(vm, object, key)) {
-                    if (!mal_vm_get_property(vm, object, key, &value)) {
-                        value = mal_value_new_undefined();
-                    }
-                } else if (strict && vm->completion.kind != MAL_COMPLETION_THROW) {
-                    mal_vm_op_load_undeclared(vm, name_string_index);
-                }
-                return value;
-            }
+            if (found) return mal_vm_object_env_get_binding(vm, object, name, key, strict);
         }
     }
     // Miss: the EMPTY sentinel tells the caller to use the static binding.
@@ -2216,7 +2250,8 @@ MalValue mal_vm_op_with_resolve_base(MalVm *vm, MalEnv *env, i32 name_string_ind
                 continue;
             }
             MalValue object = e->slots[0];
-            bool found = mal_vm_with_has_binding(vm, e, object, key);
+            bool found = mal_vm_object_env_has_binding(vm, object, key,
+                mal_value_to_i32(e->slots[MAL_ENV_RECORD_KIND]) == MAL_RECORD_WITH);
             if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_empty();
             if (found) {
                 *record_kind = e->slots[MAL_ENV_RECORD_KIND];
@@ -2247,7 +2282,8 @@ bool mal_vm_op_with_set(
                 continue;
             }
             MalValue object = e->slots[0];
-            bool found = mal_vm_with_has_binding(vm, e, object, key);
+            bool found = mal_vm_object_env_has_binding(vm, object, key,
+                mal_value_to_i32(e->slots[MAL_ENV_RECORD_KIND]) == MAL_RECORD_WITH);
             if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
             if (found) {
                 if (!mal_vm_set_property(vm, object, key, value, object)) {
@@ -11095,15 +11131,17 @@ void mal_op_delete_property(MalCallable *callable, const MalInstruction *instruc
     );
 }
 
-void mal_vm_op_load_undeclared(MalVm *vm, i32 name_string_index) {
-    MalString *constant = mal_vm_string_constant(vm, name_string_index);
-    MalValue name = mal_value_from_string(constant);
+static void mal_vm_throw_undeclared_name(MalVm *vm, MalValue name) {
     MalValue message = mal_vm_add(
         vm, name, mal_value_from_string(mal_intrinsic_ascii(vm, " is not defined")));
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return;
     }
     mal_vm_throw_error_value(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, message);
+}
+
+void mal_vm_op_load_undeclared(MalVm *vm, i32 name_string_index) {
+    mal_vm_throw_undeclared_name(vm, mal_value_from_string(mal_vm_string_constant(vm, name_string_index)));
 }
 
 void mal_op_load_undeclared(MalCallable *callable, const MalInstruction *instruction) {

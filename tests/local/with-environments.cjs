@@ -91,6 +91,18 @@ function abrupt(kind, operation) {
 	}
 	return [sameThrow, data.target, outer.target];
 }
+function destructuring() {
+	let target = "outer";
+	const scope = { target: "inner" };
+	with (scope) {
+		({ target = (delete scope.target, "object") } = {});
+	}
+	const object = [target, scope.target];
+	with (scope) {
+		[target = (delete scope.target, "array")] = [];
+	}
+	return [object, [target, scope.target]];
+}
 const output = {};
 for (const [name, value, prototype] of [
 	["string", "abc", String.prototype],
@@ -102,6 +114,7 @@ for (const [name, value, prototype] of [
 ])
 	output[name] = observe(() => box(value, prototype));
 output.nil = [nil(null), nil(undefined)];
+output.destructuring = destructuring();
 output.stringProperties = observe(() => {
 	with ("abc") return [length, charAt(1), slice(1)];
 });
