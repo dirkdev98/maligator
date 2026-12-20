@@ -56,6 +56,11 @@ export interface DifferentialOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+/**
+ * A stressed run collects at every safepoint, and compiled code reaches one at every
+ * allocation and call, so it does far more work than an ordinary run of the input.
+ */
+const STRESS_TIMEOUT_FACTOR = 6;
 
 function execute(
 	command: string,
@@ -177,6 +182,7 @@ export class Differential {
 					const env = stressed
 						? { ...process.env, MAL_GC_STRESS: String(gcStress) }
 						: undefined;
+					const limit = stressed ? timeoutMs * STRESS_TIMEOUT_FACTOR : timeoutMs;
 					const outcomes = await Promise.all(
 						this.#modes.map(async (mode) => {
 							const product = products[mode];
@@ -186,10 +192,10 @@ export class Differential {
 									? await execute(
 											runnerForImage(runner, readFileSync(product)),
 											[product, input],
-											timeoutMs,
+											limit,
 											env,
 										)
-									: await execute(product, [input], timeoutMs, env);
+									: await execute(product, [input], limit, env);
 							return [mode, outcome] as const;
 						}),
 					);

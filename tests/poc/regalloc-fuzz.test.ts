@@ -45,6 +45,7 @@ describe.skipIf(!canLink)("seeded random programs across allocation modes", () =
 			expect(verdict.invalid).toBe(false);
 			expect(verdict.signature, JSON.stringify(verdict, null, "\t")).toEqual([]);
 		},
+		120_000,
 	);
 });
 
