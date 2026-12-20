@@ -1097,6 +1097,17 @@ void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, Mal
 MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue out;
+    if (mal_vm_watched_own_value_try_load_static(vm, object, cache, &out)) return out;
+    // The site owns one name, and the generated caller publishes its roots before this helper.
+    // A held getter row can call immediately without converting the key or probing the stub.
+    MalValue getter;
+    if (cache->mode == MAL_IC_MODE_INHERITED_GETTER &&
+        mal_vm_inherited_accessor_row_holds(object, cache->key, cache, &getter) &&
+        mal_value_is_function_object(getter)) {
+        MAL_PERF_COUNT(ic_load_inherited_getter_hits);
+        MalCompletion completion = mal_vm_call_value(vm, getter, object, nullptr, 0);
+        return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
+    }
     if (mal_vm_property_try_load_static(vm, object, cache, &out)) return out;
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return MAL_VALUE_UNDEFINED;

@@ -1446,6 +1446,65 @@ console.log(f(0), f(1));`,
 		});
 	});
 
+	test("a warmed named read follows own shadowing and inherited getter replacement", () => {
+		agreeWithNode(
+			`
+function read(receiver) { return receiver.value.number; }
+class Box {
+  #data = { number: 2 };
+  get value() { return this.#data; }
+}
+const box = new Box();
+console.log(read(box), read(box));
+Object.defineProperty(box, "value", { value: { number: 3 }, configurable: true });
+console.log(read(box));
+const other = new Box();
+console.log(read(other));
+Object.defineProperty(Box.prototype, "value", {
+  get() { return { number: this === other ? 4 : -1 }; }
+});
+console.log(read(other), read(other));
+`,
+			{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+			[[]],
+		);
+	});
+
+	test("a warmed inherited getter still propagates its exception", () => {
+		agreeWithNode(
+			`
+function read(box) { return box.value; }
+class Box {
+  fail = false;
+  get value() {
+    if (this.fail) throw new RangeError("getter failed");
+    return 7;
+  }
+}
+const box = new Box();
+console.log(read(box), read(box));
+box.fail = true;
+try { read(box); } catch (error) { console.log(error.name, error.message); }
+`,
+			{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+			[[]],
+		);
+	});
+
+	test("a named method read switches receivers after warming on a builtin", () => {
+		agreeWithNode(
+			`
+function read(receiver) { return receiver.isInteger; }
+const original = Number.isInteger;
+console.log(read(Number) === original, read(Number) === original);
+const other = { isInteger: (value) => value === 1.5 };
+console.log(read(other)(1.5), read(Number)(1.5));
+`,
+			undefined,
+			[[]],
+		);
+	});
+
 	describe("integer-indexed views", () => {
 		const indexed = `
 function read(view, key) { return view[key] }
