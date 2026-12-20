@@ -395,6 +395,8 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 		DefinitionField.flags,
 		(wide ? DefinitionFlag.wideName : 0) |
 			(ir.constructible ? DefinitionFlag.constructor : 0) |
+			(ir.classConstructor ? DefinitionFlag.classConstructor : 0) |
+			(ir.classConstructor === "derived" ? DefinitionFlag.derivedConstructor : 0) |
 			((source.moduleCells ?? 0) << DefinitionFlag.moduleCellShift),
 		true,
 	);

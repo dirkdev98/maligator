@@ -116,6 +116,7 @@ export function emitFamilyX64(
 		references: new Set([...references, symbol]),
 		frameSize: machine.frameSize,
 		savedRbx: machine.savedRbx,
+		incomingCallee: machine.incomingCallee,
 	});
 	lap("verify");
 	return {

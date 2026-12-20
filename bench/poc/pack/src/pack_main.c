@@ -383,6 +383,8 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
             .position_count = row->position_count,
             .strict = true,
             .has_prototype = (row->flags & MAL_POC_DEFINITION_CONSTRUCTOR) != 0,
+            .is_class_constructor = (row->flags & MAL_POC_DEFINITION_CLASS) != 0,
+            .is_derived_constructor = (row->flags & MAL_POC_DEFINITION_DERIVED) != 0,
         };
     }
     image_with_definitions = mal_runtime_image;
@@ -843,11 +845,36 @@ void mal_poc_console_log(MalVm *vm, const MalValue *args, int32_t count) {
     mal_gc_unroot(&span);
 }
 
+static bool mal_poc_reject_class_call(MalVm *vm, MalValue callee) {
+    const MalPocDefinition *definition = mal_poc_callee_definition(vm, callee);
+    if (definition == nullptr || !(definition->flags & MAL_POC_DEFINITION_CLASS)) return false;
+    if (definition->name_length == 0) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Class constructors cannot be invoked without 'new'");
+        return true;
+    }
+    MalString name;
+    mal_poc_name_string(&name, definition);
+    usize length;
+    byte *text = mal_string_to_utf8(&name, &length);
+    if (text == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return true;
+    }
+    char message[384];
+    snprintf(message, sizeof message, "Class constructor %.*s cannot be invoked without 'new'",
+        (int) (length < 300 ? length : 300), (const char *) text);
+    free(text);
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+    return true;
+}
+
 MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t count) {
     if (!mal_value_is_callable(callee)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
         return MAL_VALUE_UNDEFINED;
     }
+    if (mal_poc_reject_class_call(vm, callee)) return MAL_VALUE_UNDEFINED;
     MalCompletion completion = mal_vm_call_value(vm, callee, MAL_VALUE_UNDEFINED, args, count);
     return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
 }
@@ -1056,6 +1083,7 @@ MalValue mal_poc_call_method(
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
         return MAL_VALUE_UNDEFINED;
     }
+    if (mal_poc_reject_class_call(vm, callee)) return MAL_VALUE_UNDEFINED;
     MalCompletion completion = mal_vm_call_value(vm, callee, receiver, args, count);
     return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
 }
@@ -1265,6 +1293,33 @@ MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const Ma
     return MAL_VALUE_UNDEFINED;
 }
 
+static MalValue mal_poc_require_this(MalVm *vm, MalValue receiver) {
+    if (mal_value_is_empty(receiver))
+        mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
+            "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+    return receiver;
+}
+
+static void mal_poc_bad_class_heritage(MalVm *vm, MalValue value, bool prototype) {
+    const char *description = "#<Object>";
+    byte *bytes = nullptr;
+    if (mal_value_is_array_object(value)) description = "[object Array]";
+    else if (!mal_value_is_object(value)) {
+        MalString *string = mal_ops_to_string(&vm->heap, value);
+        if (string != nullptr) {
+            usize length;
+            bytes = mal_string_to_utf8(string, &length);
+            if (bytes != nullptr) description = (const char *) bytes;
+        }
+    }
+    char message[384];
+    snprintf(message, sizeof message, prototype
+        ? "Class extends value does not have valid prototype property %.300s"
+        : "Class extends value %.300s is not a constructor or null", description);
+    free(bytes);
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+}
+
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
     switch (function) {
     case MAL_POC_RUNTIME_CONSTRUCT:
@@ -1287,6 +1342,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
             return MAL_VALUE_UNDEFINED;
         }
+        if (mal_poc_reject_class_call(vm, operands[0])) return MAL_VALUE_UNDEFINED;
         return mal_poc_completion_value(mal_vm_op_call_spread(vm, operands[0], operands[1], operands[2]));
     case MAL_POC_RUNTIME_ARRAY_APPEND:
         if (count < 1 || !mal_value_is_array_object(operands[0])) abort();
@@ -1323,6 +1379,111 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_OBJECT_REST:
         if (count < 1) abort();
         return mal_vm_op_copy_data_properties(vm, operands[0], operands + 1, count - 1, 0, 0);
+    case MAL_POC_RUNTIME_INSTANCE_OF:
+        if (count != 2) abort();
+        return mal_vm_binary_op(vm, MAL_BIN_INSTANCEOF, operands[0], operands[1]);
+    case MAL_POC_RUNTIME_CLASS_HERITAGE: {
+        if (count != 1) abort();
+        MalValue parent = operands[0];
+        if (mal_value_is_null(parent)) return parent;
+        if (!mal_vm_is_constructor(vm, parent)) {
+            mal_poc_bad_class_heritage(vm, parent, false);
+            return MAL_VALUE_UNDEFINED;
+        }
+        MalValue prototype;
+        if (!mal_vm_get_property(vm, parent,
+                mal_intrinsic_string_key(vm, (const byte *) "prototype"), &prototype))
+            return MAL_VALUE_UNDEFINED;
+        if (!mal_value_is_object(prototype) && !mal_value_is_null(prototype)) {
+            mal_poc_bad_class_heritage(vm, prototype, true);
+            return MAL_VALUE_UNDEFINED;
+        }
+        return prototype;
+    }
+    case MAL_POC_RUNTIME_CLASS_LINK: {
+        if (count != 4) abort();
+        MalValue parent = operands[2];
+        if (!mal_value_is_null(parent))
+            mal_vm_op_set_prototype(vm, operands[0], parent, false);
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_vm_op_set_prototype(vm, operands[1], operands[3], false);
+        return MAL_VALUE_UNDEFINED;
+    }
+    case MAL_POC_RUNTIME_DEFINE_METHOD:
+    case MAL_POC_RUNTIME_DEFINE_FIELD:
+        if (count != 3) abort();
+        if (function == MAL_POC_RUNTIME_DEFINE_METHOD)
+            mal_vm_op_set_function_name(vm, operands[2], operands[1], 0);
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_vm_op_define_property(vm, operands[0], operands[1], operands[2],
+                function == MAL_POC_RUNTIME_DEFINE_FIELD, true, true);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_DEFINE_GETTER:
+    case MAL_POC_RUNTIME_DEFINE_SETTER:
+        if (count != 3) abort();
+        mal_vm_op_set_function_name(vm, operands[2], operands[1],
+            function == MAL_POC_RUNTIME_DEFINE_SETTER ? 2 : 1);
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_vm_op_define_accessor(vm, operands[0], operands[1], operands[2], false,
+                function == MAL_POC_RUNTIME_DEFINE_SETTER);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_SUPER_CONSTRUCT:
+    case MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD: {
+        if (count < 3 || (function == MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD && count != 4)) abort();
+        MalValue parent = operands[0];
+        MalValue receiver;
+        if (function == MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD)
+            mal_vm_op_construct_super(vm, parent, operands[3], operands[1], operands[2], &receiver);
+        else
+            mal_vm_op_construct_super_arguments(vm, parent, operands + 3, count - 3,
+                operands[1], operands[2], &receiver);
+        return receiver;
+    }
+    case MAL_POC_RUNTIME_SUPER_GET:
+        if (count != 3) abort();
+        return mal_vm_op_load_super_property(vm, operands[0], operands[1], operands[2], nullptr, false);
+    case MAL_POC_RUNTIME_SUPER_SET:
+        if (count != 4) abort();
+        mal_vm_op_store_super_property(vm, operands[0],
+            operands[1], operands[3], operands[2], true);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_REQUIRE_THIS:
+        if (count != 1) abort();
+        return mal_poc_require_this(vm, operands[0]);
+    case MAL_POC_RUNTIME_UNINITIALIZED:
+        if (count != 1) abort();
+        mal_poc_throw_uninitialized(vm, operands[0]);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_DERIVED_RETURN:
+        if (count != 2) abort();
+        if (mal_value_is_undefined(operands[0])) return mal_poc_require_this(vm, operands[1]);
+        if (!mal_value_is_object(operands[0]))
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "Derived constructors may only return object or undefined");
+        return operands[0];
+    case MAL_POC_RUNTIME_KEY:
+        if (count != 1) abort();
+        return mal_vm_op_to_property_key(vm, MAL_VALUE_TRUE, operands[0]);
+    case MAL_POC_RUNTIME_GET_PROTOTYPE:
+        if (count != 1) abort();
+        return mal_vm_op_load_prototype(operands[0]);
+    case MAL_POC_RUNTIME_PRIVATE_NAME:
+        if (count != 0) abort();
+        return mal_vm_op_create_private_name(vm);
+    case MAL_POC_RUNTIME_DEFINE_PRIVATE:
+        if (count != 3) abort();
+        mal_vm_op_define_private(vm, operands[0], operands[1], operands[2]);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_LOAD_PRIVATE:
+        if (count != 2) abort();
+        return mal_vm_op_load_private(vm, operands[0], operands[1]);
+    case MAL_POC_RUNTIME_STORE_PRIVATE:
+        if (count != 3) abort();
+        mal_vm_op_store_private(vm, operands[0], operands[1], operands[2]);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_HAS_PRIVATE:
+        if (count != 2) abort();
+        return mal_vm_op_has_private(vm, operands[0], operands[1]);
     default:
         abort();
     }

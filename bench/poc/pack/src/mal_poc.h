@@ -5,7 +5,7 @@
 
 /*
  * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
- * v14: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
+ * v15: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
  * variadic, since Darwin arm64 passes variadic arguments on the stack where the
  * other targets use registers. MalValue is the runtime's NaN-boxed word
  * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
@@ -196,7 +196,9 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_WIDE_NAME = 1,
     /* The function is a constructor with a `prototype` object, as a declaration is. */
     MAL_POC_DEFINITION_CONSTRUCTOR = 2,
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 2,
+    MAL_POC_DEFINITION_CLASS = 4,
+    MAL_POC_DEFINITION_DERIVED = 8,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 4,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {
@@ -339,6 +341,27 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_REQUIRE_DESTRUCTURABLE,
     /* A rest property's object: the source, then the names the pattern read before it. */
     MAL_POC_RUNTIME_OBJECT_REST,
+    MAL_POC_RUNTIME_INSTANCE_OF,
+    MAL_POC_RUNTIME_CLASS_HERITAGE,
+    MAL_POC_RUNTIME_CLASS_LINK,
+    MAL_POC_RUNTIME_DEFINE_METHOD,
+    MAL_POC_RUNTIME_DEFINE_GETTER,
+    MAL_POC_RUNTIME_DEFINE_SETTER,
+    MAL_POC_RUNTIME_DEFINE_FIELD,
+    MAL_POC_RUNTIME_SUPER_CONSTRUCT,
+    MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD,
+    MAL_POC_RUNTIME_SUPER_GET,
+    MAL_POC_RUNTIME_SUPER_SET,
+    MAL_POC_RUNTIME_REQUIRE_THIS,
+    MAL_POC_RUNTIME_UNINITIALIZED,
+    MAL_POC_RUNTIME_DERIVED_RETURN,
+    MAL_POC_RUNTIME_KEY,
+    MAL_POC_RUNTIME_GET_PROTOTYPE,
+    MAL_POC_RUNTIME_PRIVATE_NAME,
+    MAL_POC_RUNTIME_DEFINE_PRIVATE,
+    MAL_POC_RUNTIME_LOAD_PRIVATE,
+    MAL_POC_RUNTIME_STORE_PRIVATE,
+    MAL_POC_RUNTIME_HAS_PRIVATE,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 

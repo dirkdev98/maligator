@@ -632,6 +632,7 @@ function mayCallAt(
 		case Op.Param:
 		case Op.Element:
 		case Op.This:
+		case Op.Invocation:
 		case Op.CaptureRead:
 		case Op.Jump:
 		case Op.Check:
@@ -679,6 +680,7 @@ function elidable(ir: FamilyIr, index: number, plan: Plan): boolean {
 		// or passes on is an allocation nobody can see.
 		case Op.Param:
 		case Op.This:
+		case Op.Invocation:
 		case Op.Element:
 		case Op.CaptureRead:
 		case Op.Captures:
@@ -819,7 +821,9 @@ function emit(
 	const receiverSlot = argsSlot + 32;
 	const methodSlot = argsSlot + 40;
 	const stateSlot = argsSlot + 48;
-	const regionBase = stateSlot + (stateful ? 8 : 0);
+	const invocationSlot = stateSlot + (stateful ? 8 : 0);
+	const invocation = ir.op.includes(Op.Invocation);
+	const regionBase = invocationSlot + (invocation ? 16 : 0);
 	const savedGeneral = [VM, ...allocation.savedGeneral];
 	const savedDouble = allocation.savedDouble;
 	// A loop that calls nothing never reaches a function entry, so each loop header
@@ -2719,6 +2723,12 @@ function emit(
 				commitGeneral(index, to);
 				return;
 			}
+			case Op.Invocation: {
+				const to = defGeneral(index);
+				load(to, invocationSlot + a * 8);
+				commitGeneral(index, to);
+				return;
+			}
 			case Op.This: {
 				const to = defGeneral(index);
 				load(to, thisSlot);
@@ -3083,6 +3093,10 @@ function emit(
 		store(3, argcSlot);
 		store(5, envSlot);
 		if (ir.op.includes(Op.This)) store(1, thisSlot);
+		if (invocation) {
+			store(4, invocationSlot);
+			store(6, invocationSlot + 8);
+		}
 	}
 	// Every argument is in the frame, so the entry check's call clobbers nothing live.
 	const entered = asm.label();

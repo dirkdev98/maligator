@@ -121,6 +121,10 @@ export function verifySsa(ir: FamilyIr): void {
 			case Op.String:
 				if (!inRange(a, ir.names.length)) fail(`v${index}: name ${a} out of range`);
 				break;
+			case Op.Invocation:
+				if (ir.kind === "module" || (a !== 0 && a !== 1))
+					fail(`v${index}: invalid invocation binding`);
+				break;
 			case Op.Rest:
 				if (ir.kind === "module" || a < 0) fail(`v${index}: rest parameter ${a}`);
 				break;
@@ -592,7 +596,11 @@ export function verifyDefinitionRow(
 	if (nameLength < 0) fail("definition row name");
 	if (
 		flags < 0 ||
-		(flags >>> DefinitionFlag.moduleCellShift > 0 && flags & DefinitionFlag.constructor)
+		(flags >>> DefinitionFlag.moduleCellShift > 0 &&
+			flags & DefinitionFlag.constructor) ||
+		(flags & DefinitionFlag.classConstructor && !(flags & DefinitionFlag.constructor)) ||
+		(flags & DefinitionFlag.derivedConstructor &&
+			!(flags & DefinitionFlag.classConstructor))
 	)
 		fail("definition row flags");
 	if (fileLength < 0) fail("definition row file");

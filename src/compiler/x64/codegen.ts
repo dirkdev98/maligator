@@ -112,6 +112,7 @@ export interface X64Function {
 	readonly frameSize: number;
 	/** Frame offset of the saved rbx, which the verifier checks every return restores. */
 	readonly savedRbx: number;
+	readonly incomingCallee: boolean;
 	/** The family's site section, in the layout `layoutSites` describes. */
 	readonly sites: Uint8Array;
 	/** The `MalPocSite` rows and interned-key words of its state block in each isolate. */
@@ -268,7 +269,12 @@ export function generateX64(
 	const receiverSlot = argsSlot + 32;
 	const methodSlot = argsSlot + 40;
 	const stateSlot = argsSlot + 48;
-	const regionBase = stateSlot + (stateful ? 8 : 0);
+	const invocationSlot = stateSlot + (stateful ? 8 : 0);
+	const newTarget = ir.op.some((op, index) => op === Op.Invocation && ir.a[index] === 0);
+	const incomingCallee = ir.op.some(
+		(op, index) => op === Op.Invocation && ir.a[index] === 1,
+	);
+	const regionBase = invocationSlot + (incomingCallee ? 16 : newTarget ? 8 : 0);
 	const stagingBase = regionBase + regionBytes;
 	const saveBase = stagingBase + stagingBytes;
 	const slotBase = saveBase + 8;
@@ -1184,6 +1190,11 @@ export function generateX64(
 				asm.load(64, RAX, at(regionBase + regions.get(a)! + 8 * b));
 				storeResult(value, RAX);
 				return;
+			case Op.Invocation:
+				if (located[value] === 0) return;
+				asm.load(64, RAX, at(invocationSlot + a * 8));
+				storeResult(value, RAX);
+				return;
 			case Op.This:
 				if (located[value] === 0) return;
 				asm.load(64, RAX, at(thisSlot));
@@ -1431,6 +1442,11 @@ export function generateX64(
 		asm.mov(64, at(argcSlot), RCX);
 		asm.mov(64, at(envSlot), R9);
 		if (ir.op.includes(Op.This)) asm.mov(64, at(thisSlot), RSI);
+		if (newTarget) asm.mov(64, at(invocationSlot), R8);
+		if (incomingCallee) {
+			asm.load(64, RAX, memory(RBP, 16));
+			asm.mov(64, at(invocationSlot + 8), RAX);
+		}
 	}
 	// Every argument is in the frame, so the entry check's call clobbers nothing live.
 	const entered = asm.label();
@@ -1506,6 +1522,7 @@ export function generateX64(
 		relocations,
 		frameSize,
 		savedRbx: saveBase,
+		incomingCallee,
 		sites: sites.bytes,
 		siteCount: sites.siteCount,
 		keyCount: sites.keyCount,

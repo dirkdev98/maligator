@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 14;
+export const PACK_ABI_VERSION = 15;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -235,7 +235,9 @@ export const DefinitionFlag = {
 	/** The function is a constructor and gets a `prototype` object, as a declaration does. */
 	constructor: 2,
 	/** Higher bits carry the number of binding cells owned by a module body. */
-	moduleCellShift: 2,
+	moduleCellShift: 4,
+	classConstructor: 4,
+	derivedConstructor: 8,
 } as const;
 
 /**

@@ -31,6 +31,8 @@ export interface X64ObjectExpectation {
 	readonly frameSize: number;
 	/** Frame offset of the saved rbx. */
 	readonly savedRbx: number;
+	/** Whether the entry takes its seventh System V argument from the caller stack. */
+	readonly incomingCallee: boolean;
 }
 
 const ELF_HELPERS: ReadonlySet<string> = new Set(
@@ -322,6 +324,7 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 		instruction.reg === RBX &&
 		instruction.memory?.base === RSP &&
 		instruction.memory.disp === expected.savedRbx;
+	let calleeLoads = 0;
 	for (let entry = 2; entry < instructions.length; entry++) {
 		const { at, instruction } = instructions[entry]!;
 		const inPrologue = entry < body + 2;
@@ -351,13 +354,24 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 			continue;
 		}
 		const base = instruction.memory?.base;
-		// Code addresses only its frame record through the frame pointer, which keeps
-		// the saved frame pointer and return address above it out of reach.
+		// RBP addresses the frame record and the incoming seventh argument. The
+		// saved frame pointer and return address between them stay inaccessible.
 		if (base === RBP) {
 			const disp = instruction.memory!.disp;
 			const store =
 				instruction.opcode === Opcode.movStore || instruction.opcode === Opcode.movImm32;
-			if (!store || disp < FrameRecord.descriptor || disp + (instruction.w ? 8 : 4) > 0)
+			const callee =
+				expected.incomingCallee &&
+				disp === 16 &&
+				instruction.opcode === Opcode.movLoad &&
+				instruction.w &&
+				instruction.reg === RAX;
+			if (callee) calleeLoads++;
+			else if (
+				!store ||
+				disp < FrameRecord.descriptor ||
+				disp + (instruction.w ? 8 : 4) > 0
+			)
 				fail(`frame pointer access at ${at} outside the frame record`);
 		}
 		if (!inPrologue && base === RSP) {
@@ -381,4 +395,5 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 		)
 			fail(`rbx restored at ${at} outside an epilogue`);
 	}
+	if (calleeLoads !== Number(expected.incomingCallee)) fail("incoming callee load");
 }

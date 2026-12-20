@@ -175,6 +175,8 @@ export const Op = {
 	ModuleInitialize: 69,
 	/** a: module body callee; operands: signed slot, binding name and value. */
 	ModuleAssign: 70,
+	/** a: zero for new.target, one for the currently executing function. */
+	Invocation: 71,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -267,6 +269,27 @@ export const RUNTIME = [
 	 * the names the pattern listed before the rest, which it leaves out.
 	 */
 	{ name: "objectRest", operands: -1 },
+	{ name: "instanceOf", operands: 2 },
+	{ name: "classHeritage", operands: 1 },
+	{ name: "classLink", operands: 4 },
+	{ name: "defineMethod", operands: 3 },
+	{ name: "defineGetter", operands: 3 },
+	{ name: "defineSetter", operands: 3 },
+	{ name: "defineField", operands: 3 },
+	{ name: "superConstruct", operands: -1 },
+	{ name: "superConstructSpread", operands: 4 },
+	{ name: "superGet", operands: 3 },
+	{ name: "superSet", operands: 4 },
+	{ name: "requireThis", operands: 1 },
+	{ name: "uninitialized", operands: 1 },
+	{ name: "derivedReturn", operands: 2 },
+	{ name: "key", operands: 1 },
+	{ name: "getPrototype", operands: 1 },
+	{ name: "privateName", operands: 0 },
+	{ name: "definePrivate", operands: 3 },
+	{ name: "loadPrivate", operands: 2 },
+	{ name: "storePrivate", operands: 3 },
+	{ name: "hasPrivate", operands: 2 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
@@ -277,7 +300,7 @@ export function runtime(name: RuntimeName): number {
 }
 
 /** The highest operation code. */
-export const LAST_OP = Op.ModuleAssign;
+export const LAST_OP = Op.Invocation;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
 
@@ -326,6 +349,7 @@ export interface FamilyHeader {
 	readonly functionLength: number;
 	/** Whether `new` may call the function object: a function declaration's may, an arrow's may not. */
 	readonly constructible: boolean;
+	readonly classConstructor?: "base" | "derived";
 	/** The source offset a stack overflow at the function's entry check reports. */
 	readonly entry: number;
 }
@@ -413,6 +437,7 @@ export function mayThrow(op: number): boolean {
 		case Op.CaptureStore:
 		case Op.Element:
 		case Op.This:
+		case Op.Invocation:
 		case Op.Exception:
 		case Op.String:
 		case Op.FunctionValue:
@@ -716,6 +741,7 @@ export function emptyGraph(header: FamilyHeader): Graph {
 		functionName: header.functionName,
 		functionLength: header.functionLength,
 		constructible: header.constructible,
+		...(header.classConstructor ? { classConstructor: header.classConstructor } : {}),
 		entry: header.entry,
 		op: [],
 		a: [],
@@ -956,6 +982,7 @@ export function compact(
 		functionName: graph.functionName,
 		functionLength: graph.functionLength,
 		constructible: graph.constructible,
+		...(graph.classConstructor ? { classConstructor: graph.classConstructor } : {}),
 		entry: graph.entry,
 		length,
 		...out,
@@ -1035,6 +1062,7 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 		ir.params,
 		ir.functionLength,
 		ir.constructible ? 1 : 0,
+		ir.classConstructor === "derived" ? 2 : ir.classConstructor === "base" ? 1 : 0,
 		ir.length,
 		ir.blocks,
 	);

@@ -266,6 +266,115 @@ console.log(initial)
 			expect(outcome(command, [...args])).toEqual(node);
 	});
 
+	test("class methods, accessors and fields use the derived receiver and new.target", () => {
+		agreeWithNode(
+			{
+				"base.js": `export class Base {
+  static label = "base"
+  n = 1
+  constructor(value) { this.n += value; this.target = new.target.name }
+  get doubled() { return this.n * 2 }
+  set doubled(value) { this.n = value / 2 }
+  describe() { return this.target + ":" + this.doubled }
+  static describe() { return this.label }
+}
+`,
+				"main.js": `import { Base } from "./base.js"
+let order = ""
+function key() { order += "key "; return "extra" }
+class Child extends Base {
+  static label = order + "child";
+  [key()] = this.n + 3
+  constructor(value) { super(value); super.doubled = this.doubled + 4 }
+  describe() { return super.describe() + ":" + this.extra }
+  static describe() { return super.describe() + "!" }
+}
+class Grandchild extends Child {}
+const result = new Grandchild(5)
+console.log(result.describe(), Child.describe())
+console.log(result instanceof Grandchild, result instanceof Child, result instanceof Base, Base instanceof Child)
+console.log(Object.keys(result).join(","), Object.keys(Child.prototype).join(","), new Base(2).target)
+`,
+			},
+			{ MAL_GC_STRESS: "1" },
+			[[]],
+		);
+	});
+
+	test("instanceof invokes a custom hook and preserves the invalid operand error", () => {
+		agreeWithNode(
+			`
+class Checker { static [Symbol.hasInstance](value) { return value === 4 } }
+class Point {}
+console.log(new Point() instanceof Point, 4 instanceof Checker, 3 instanceof Checker)
+try { console.log(0 instanceof 7) } catch (error) { console.log(error.name, error.message) }
+`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("private fields keep distinct brands, including on derived instances", () => {
+		agreeWithNode(
+			`
+const outer = 8
+class Base {
+  #n = outer
+  constructor(outer) { this.#n += outer }
+  update() { return ++this.#n }
+  static owns(value) { return #n in value }
+}
+class Child extends Base {
+  #n = outer * 2
+  constructor(outer) { super(outer) }
+  read() { return this.#n }
+  static owns(value) { return #n in value }
+}
+const base = new Base(2)
+const child = new Child(3)
+console.log(base.update(), child.update(), child.read())
+console.log(Base.owns(base), Base.owns(child), Child.owns(base), Child.owns(child))
+`,
+			{ MAL_GC_STRESS: "1" },
+			[[]],
+		);
+	});
+
+	test("class constructor and derived receiver errors match Node", () => {
+		agreeWithNode(
+			`
+class Base {}
+class Missing extends Base { constructor() {} }
+class Early extends Base { constructor() { console.log(this); super() } }
+class Twice extends Base { constructor() { super(); super() } }
+class Primitive extends Base { constructor() { return 7 } }
+try { Base() } catch (error) { console.log(error.name, error.message) }
+try { new Missing() } catch (error) { console.log(error.name, error.message) }
+try { new Early() } catch (error) { console.log(error.name, error.message) }
+try { new Twice() } catch (error) { console.log(error.name, error.message) }
+try { new Primitive() } catch (error) { console.log(error.name, error.message) }
+try { class Invalid extends 7 {} } catch (error) { console.log(error.name, error.message) }
+function Parent() {}
+Parent.prototype = 0
+try { class Invalid extends Parent {} } catch (error) { console.log(error.name, error.message) }
+`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("new.target is lexical for an arrow and undefined on an ordinary call", () => {
+		agreeWithNode(
+			`
+function Sample() { const target = () => new.target; console.log(target()?.name) }
+Sample()
+new Sample()
+`,
+			undefined,
+			[[]],
+		);
+	});
+
 	test("module bindings that functions read and assign keep one value and their dead zone", () => {
 		agreeWithNode(MODULE_STATE);
 	});

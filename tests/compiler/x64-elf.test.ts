@@ -81,6 +81,19 @@ console.log(current)
 export function replace() { current += 2 }
 `,
 	},
+	"derived classes with new.target and private fields": {
+		"main.js": `class Base {
+  #size = 2
+  constructor() { this.kind = new.target.name }
+  measure() { return this.#size }
+}
+class Child extends Base {
+  measure() { return super.measure() + 1 }
+}
+const child = new Child()
+console.log(child.kind, child.measure(), child instanceof Base)
+`,
+	},
 	"objects, accessors and arrays": {
 		"main.js": `const n = Number(process.argv[2])
 const base = {
