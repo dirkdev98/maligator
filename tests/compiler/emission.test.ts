@@ -56,7 +56,7 @@ function undefinedSymbols(object: Uint8Array): Array<string> {
 }
 
 const pair = (body: string) => ({
-	"main.js": `import { pair } from "./pair.js"\nconst [f, g] = pair(2, 7)\nconsole.log(f(), g())\n`,
+	"main.js": `import { pair } from "./pair.js"\nconst [f, g] = pair(2, 7)\nexport const total = f() + g()\n`,
 	"pair.js": `export function pair(a, c) {\n  const f = () => ${body}\n  const g = () => c * 10\n  return [f, g]\n}\n`,
 });
 
@@ -89,8 +89,8 @@ describe("optimization", () => {
 	test("an imported constant that guards a branch removes the branch's code", () => {
 		const helpersOf = (debug: boolean) =>
 			undefinedSymbols(compile(debugProgram(debug)).emit("lib.js", "step").object);
-		expect(helpersOf(true)).toContain("_mal_poc_console_log");
-		expect(helpersOf(false)).not.toContain("_mal_poc_console_log");
+		expect(helpersOf(true)).toContain("_mal_poc_call_method");
+		expect(helpersOf(false)).not.toContain("_mal_poc_call_method");
 	});
 });
 
@@ -118,7 +118,9 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 		const add = ir.op.indexOf(Op.Add);
 		const a = Int32Array.from(ir.a);
 		a[add] = add;
-		expect(() => verifySsa({ ...ir, a })).toThrow(/verification failed for f/);
+		expect(() => verifySsa({ ...ir, a })).toThrow(
+			`v${add}: operand v${add} does not dominate its use`,
+		);
 	});
 
 	test("a protected block that may throw before its last operation is rejected", () => {
@@ -170,7 +172,7 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 				references: new Set(),
 				frameSize: family.frameSize,
 			}),
-		).toThrow(/verification failed/);
+		).toThrow(`unresolvable reference to ${callee}`);
 	});
 
 	test("a relocation aimed past the last instruction is rejected", () => {

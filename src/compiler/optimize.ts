@@ -121,7 +121,6 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 				lower(index, CONSTANT, a === 1);
 				return;
 			case Op.Undefined:
-			case Op.ConsoleLog:
 				lower(index, CONSTANT, undefined);
 				return;
 			case Op.String:
@@ -246,7 +245,6 @@ function rewrite(
 			case Op.Call:
 			case Op.CallValue:
 			case Op.CallMethod:
-			case Op.ConsoleLog:
 			case Op.CaptureStore:
 			case Op.Destructure:
 			case Op.ModuleRead:
@@ -540,7 +538,6 @@ function primitiveValues(
 			op === Op.ToNumber ||
 			op === Op.String ||
 			op === Op.ToString ||
-			op === Op.ConsoleLog ||
 			(op === Op.ConstantRead && ir.constantRefs[ir.a[index]!]!.specifier === null)
 				? 1
 				: 0;

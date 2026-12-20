@@ -266,7 +266,6 @@ export function generateX64(
 		if (
 			op === Op.Call ||
 			op === Op.CallValue ||
-			op === Op.ConsoleLog ||
 			op === Op.Array ||
 			op === Op.Object ||
 			op === Op.MathCall ||
@@ -1223,13 +1222,6 @@ export function generateX64(
 				return;
 			case Op.MathCall:
 				emitMathCall(value);
-				return;
-			case Op.ConsoleLog:
-				storeArguments(b, c);
-				asm.lea(RSI, at(vectorBase));
-				asm.movImm(RDX, BigInt(c));
-				callHelper("consoleLog");
-				checkException();
 				return;
 			case Op.Call: {
 				storeArguments(b, c);

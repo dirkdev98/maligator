@@ -872,7 +872,6 @@ function emit(
 		if (
 			op === Op.Call ||
 			op === Op.CallValue ||
-			op === Op.ConsoleLog ||
 			op === Op.Array ||
 			op === Op.Object ||
 			op === Op.MathCall ||
@@ -3195,13 +3194,6 @@ function emit(
 				return;
 			case Op.MathCall:
 				emitMathCall(index);
-				return;
-			case Op.ConsoleLog:
-				storeArguments(b, c);
-				asm.emit(movSp(1, SP));
-				asm.movInt32(2, c);
-				callHelper(HELPERS.consoleLog);
-				checkException();
 				return;
 			case Op.Call: {
 				storeArguments(b, c);

@@ -717,7 +717,6 @@ function typeOf(
 		case Op.StrictNe:
 			return Type.boolean;
 		case Op.Undefined:
-		case Op.ConsoleLog:
 		case Op.ModuleInitialize:
 		case Op.ModuleAssign:
 			return Type.undefined;

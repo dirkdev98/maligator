@@ -439,11 +439,6 @@ interface Binding {
 }
 
 /**
- * Locked lowering skips the binding read for `Number(x)` and delays the
- * property reads for `console.log(...)` until after its arguments.
- */
-
-/**
  * Global value properties that are neither writable nor configurable, so reading
  * one always yields its initial value.
  */
@@ -1934,8 +1929,6 @@ export function analyzeModule(
 				useGlobal("JSON", false);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "regexpLiteral") {
 				useGlobal("RegExp", false);
-			} else if (op === Op.ConsoleLog) {
-				useGlobal("console", false);
 			} else if (op === Op.MathCall) {
 				useGlobal("Math", false);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "bigintLiteral") {
@@ -5998,20 +5991,6 @@ class FamilyLowering {
 					? builder.number(0, position)
 					: builder.emit(Op.ToNumber, position, first, 1);
 			}
-		}
-		if (
-			!this.#context.mutablePrimordials &&
-			plain &&
-			callee.type === "MemberExpression" &&
-			!callee.computed &&
-			!callee.optional &&
-			callee.object.type === "Identifier" &&
-			callee.object.name === "console" &&
-			this.#isGlobal("console") &&
-			callee.property.type === "Identifier" &&
-			callee.property.name === "log"
-		) {
-			return call(Op.ConsoleLog, 0);
 		}
 		if (callee.type === "MemberExpression") {
 			// The callee is read from its object before the arguments are evaluated, and

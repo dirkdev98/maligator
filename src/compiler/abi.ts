@@ -20,7 +20,6 @@ export const HELPERS = {
 	toNumber: "_mal_poc_to_number",
 	number: "_mal_poc_number",
 	toBoolean: "_mal_poc_to_boolean",
-	consoleLog: "_mal_poc_console_log",
 	exceptionPending: "_mal_poc_exception_pending",
 	call: "_mal_poc_call",
 	closure: "_mal_poc_closure_new",

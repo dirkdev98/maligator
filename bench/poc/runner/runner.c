@@ -367,7 +367,6 @@ static const char *prepare_operation(
         data->name = new_name(names[b].bytes, names[b].length);
         return data->name != nullptr ? nullptr : "out of memory";
     case MAL_OP_CALL:
-    case MAL_OP_CONSOLE_LOG:
     case MAL_OP_ARRAY:
     case MAL_OP_OBJECT:
     case MAL_OP_MATH_CALL:
@@ -1101,10 +1100,6 @@ static __attribute__((noinline)) MalValue execute(
             case MAL_OP_CALL_METHOD:
                 gather(list, values, family->operands, b, c);
                 result = mal_poc_call_method(vm, values[a], list[0], list + 1, c - 1);
-                break;
-            case MAL_OP_CONSOLE_LOG:
-                gather(list, values, family->operands, b, c);
-                mal_poc_console_log(vm, list, c);
                 break;
             case MAL_OP_ARRAY:
                 gather(list, values, family->operands, b, c);

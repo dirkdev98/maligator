@@ -58,8 +58,6 @@ export const Op = {
 	Call: 32,
 	/** a: callee value, b: first entry in `operands`, c: argument count. */
 	CallValue: 33,
-	/** b: first entry in `operands`, c: argument count. Its value is undefined. */
-	ConsoleLog: 34,
 	/** a: index into `closures`, b: a `Captures` vector. A new closure over that vector. */
 	Closure: 35,
 	/** a: index into `bindings`. A closure's read of an owner binding. */
@@ -648,7 +646,6 @@ const OPERAND_SHAPE = (() => {
 	shape[Op.CallMethod] = A | LIST;
 	for (const op of [
 		Op.Call,
-		Op.ConsoleLog,
 		Op.Array,
 		Op.Object,
 		Op.Jump,
