@@ -1,20 +1,22 @@
 #include "vm.h"
 #include "builtin_members.h"
-#include "language_components.h"
-#include "runtime/personality.h"
+#include "pack_installers.h"
+
+#include <stdio.h>
+#include <stdlib.h>
 
 /*
  * The smallest image the VM starts from: one native entry row that calls the
- * application, no constants, globals, files or source positions, the `console.log`
- * host install with Node's value formatting, and the Math and BigInt components.
- * Compiled code reads free identifiers from the global object, so these installs
- * and the core's globals are the names a program finds there; BigInt is the only
- * way to make a BigInt until the compiler lowers its literals. Compiled code reaches
- * every builtin the core installs through prototypes and `constructor`, so the image
- * selects the member lists of those builtins in full, as Node has them. Components
- * no installer adds (JSON, the collections, Date, Proxy), timers, `process` and the
- * Node personality stay out, and so do their members. The pack builds the runtime
- * without eval, and the policy says so.
+ * application, no constants, globals, files or source positions, and the installers
+ * of the link's installer table (pack_installers.h). Compiled code reads free
+ * identifiers from the global object, so the core's globals and those installers'
+ * are the names a program finds there; a program's table lists the installers of the
+ * names it can reach, and an application without one gets the pack's default table
+ * (pack_default_installers.c). Compiled code reaches every builtin the core
+ * installs through prototypes and `constructor`, so the image selects the member
+ * lists of those builtins in full, as Node has them; an installer's row selects the
+ * member lists of its own builtins. The pack builds the runtime without eval, and the
+ * policy says so.
  *
  * Generated code keeps values in native registers and frames, so collections scan
  * native stacks conservatively, as the previous compiler's native images did.
@@ -35,25 +37,21 @@ static const MalFunction default_functions[] = {
     },
 };
 
-static const MalHostInstall default_host_installs[] = {
-    {.installer = mal_host_install_node_console_hooks},
-    {.installer = mal_host_install_intrinsic_math},
-    {.installer = mal_host_install_intrinsic_bigint},
-};
-
 /*
- * Every member family names its selection here, so a new family fails this build
- * instead of silently going missing from the image.
+ * Every member family names its place here, so a new family fails this build instead
+ * of silently going missing from the image: in the image, selected by an installer's
+ * row (pack_installers.h lists those), or left out with the components that use it.
  */
-#define MAL_POC_SELECTED(group) [MAL_BUILTIN_MEMBER_##group] = &mal_builtin_member_list_##group,
+#define MAL_POC_IN_IMAGE(group) [MAL_BUILTIN_MEMBER_##group] = &mal_builtin_member_list_##group,
+#define MAL_POC_BY_ROW(group)
 #define MAL_POC_OMITTED(group)
-#define MAL_POC_FAMILY_base MAL_POC_SELECTED
-#define MAL_POC_FAMILY_iterator MAL_POC_SELECTED
-#define MAL_POC_FAMILY_regexp MAL_POC_SELECTED
-#define MAL_POC_FAMILY_math MAL_POC_SELECTED
-#define MAL_POC_FAMILY_json MAL_POC_OMITTED
-#define MAL_POC_FAMILY_map MAL_POC_OMITTED
-#define MAL_POC_FAMILY_set MAL_POC_OMITTED
+#define MAL_POC_FAMILY_base MAL_POC_IN_IMAGE
+#define MAL_POC_FAMILY_iterator MAL_POC_IN_IMAGE
+#define MAL_POC_FAMILY_regexp MAL_POC_IN_IMAGE
+#define MAL_POC_FAMILY_math MAL_POC_BY_ROW
+#define MAL_POC_FAMILY_json MAL_POC_BY_ROW
+#define MAL_POC_FAMILY_map MAL_POC_BY_ROW
+#define MAL_POC_FAMILY_set MAL_POC_BY_ROW
 #define MAL_POC_FAMILY_url MAL_POC_OMITTED
 #define MAL_POC_FAMILY_fetch MAL_POC_OMITTED
 #define MAL_POC_FAMILY_fetch_blob MAL_POC_OMITTED
@@ -62,18 +60,82 @@ static const MalHostInstall default_host_installs[] = {
 #define MAL_POC_FAMILY_fetch_request MAL_POC_OMITTED
 #define MAL_POC_FAMILY_streams MAL_POC_OMITTED
 
-static const MalBuiltinMemberList *const default_member_lists[MAL_BUILTIN_MEMBER_GROUP_COUNT] = {
+static const MalBuiltinMemberList *selected_member_lists[MAL_BUILTIN_MEMBER_GROUP_COUNT] = {
 #define MAL_BUILTIN_MEMBER_GROUP(group, family) MAL_POC_FAMILY_##family(group)
 #include "builtin_member_groups.h"
 #undef MAL_BUILTIN_MEMBER_GROUP
 };
 
+/*
+ * The host installs of the selected rows, in table order and each installer once.
+ * The image's count is this capacity: the VM skips the null entries after the
+ * selected ones, and realm initialization never matches them.
+ */
+enum { MAL_POC_HOST_INSTALL_CAPACITY = 32 };
+static MalHostInstall selected_installs[MAL_POC_HOST_INSTALL_CAPACITY];
+
+[[noreturn]] static void mal_poc_reject_installer(i32 row, const char *problem) {
+    fprintf(stderr, "mal_poc: installer table row %d %s\n", row, problem);
+    abort();
+}
+
+static void mal_poc_select_installs(i32 row, const MalPocInstaller *installer, i32 *count) {
+    for (i32 index = 0; index < installer->installer_count; index++) {
+        MalHostInstaller install = installer->installers[index];
+        if (install == nullptr) mal_poc_reject_installer(row, "names a missing installer");
+        i32 at = 0;
+        while (at < *count && selected_installs[at].installer != install) at++;
+        if (at < *count) continue;
+        if (*count == MAL_POC_HOST_INSTALL_CAPACITY)
+            mal_poc_reject_installer(row, "exceeds the image's host install capacity");
+        selected_installs[(*count)++] = (MalHostInstall) {.installer = install};
+    }
+}
+
+static void mal_poc_select_members(i32 row, const MalPocInstaller *installer) {
+    for (i32 index = 0; index < installer->member_count; index++) {
+        MalPocMemberSelection selection = installer->members[index];
+        if (selection.group < 0 || selection.group >= MAL_BUILTIN_MEMBER_GROUP_COUNT || selection.list == nullptr)
+            mal_poc_reject_installer(row, "selects a member list this image lacks");
+        const MalBuiltinMemberList *selected = selected_member_lists[selection.group];
+        if (selected != nullptr && selected != selection.list)
+            mal_poc_reject_installer(row, "replaces a member list the image selects");
+        selected_member_lists[selection.group] = selection.list;
+    }
+}
+
+/*
+ * Resolves the link's installer table into the image's host installs and member
+ * lists. The VM calls it while it initializes, before realm initialization selects
+ * language components from the host installs, so no row is used before the whole
+ * table checked out.
+ */
+static void mal_poc_select_installers(void) {
+    static bool selected;
+    if (selected) return;
+    selected = true;
+    if (mal_poc_installer_count < 0) mal_poc_reject_installer(0, "count is negative");
+    i32 count = 0;
+    for (i32 row = 0; row < mal_poc_installer_count; row++) {
+        const MalPocInstaller *installer = mal_poc_installer_rows[row];
+        if (installer == nullptr || installer->version != MAL_POC_INSTALLER_VERSION || installer->name == nullptr ||
+            installer->installer_count < 0 || installer->member_count < 0)
+            mal_poc_reject_installer(row, "is not an installer row of this pack");
+        for (i32 earlier = 0; earlier < row; earlier++) {
+            if (mal_poc_installer_rows[earlier] == installer) mal_poc_reject_installer(row, "repeats an earlier row");
+        }
+        mal_poc_select_installs(row, installer, &count);
+        mal_poc_select_members(row, installer);
+    }
+}
+
 const MalRuntimeImage mal_runtime_image = {
     .function_count = countof(default_functions),
     .functions = default_functions,
     .engine_policy = MAL_ENGINE_POLICY_NO_EVAL,
-    .builtin_member_lists = default_member_lists,
+    .builtin_member_lists = selected_member_lists,
     .conservative_stack_roots = true,
-    .host_install_count = countof(default_host_installs),
-    .host_installs = default_host_installs,
+    .initialize_generated_data = mal_poc_select_installers,
+    .host_install_count = MAL_POC_HOST_INSTALL_CAPACITY,
+    .host_installs = selected_installs,
 };

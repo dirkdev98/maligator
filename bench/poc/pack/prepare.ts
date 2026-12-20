@@ -21,6 +21,7 @@ import {
 import { ccExtraFlags, sanitizerMode } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
+import { INSTALLERS } from "../../../src/driver/image/installers.ts";
 import { packFile, verifyPackFiles } from "../../../src/driver/pack.ts";
 import type { PackFile } from "../../../src/driver/pack.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
@@ -40,6 +41,7 @@ import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../../../src/toolchain-fe
 import { requireToolchain, toolArguments } from "../../../src/toolchain.ts";
 import type { Toolchain } from "../../../src/toolchain.ts";
 import { repositoryRoot } from "../manifest.ts";
+import { archiveMembers } from "./archive.ts";
 import {
 	copyWithoutEmbeddedBitcode,
 	verifyElfObjects,
@@ -66,6 +68,8 @@ export interface RuntimePack {
 	readonly linkArgs: ReadonlyArray<string>;
 	readonly minimumOs: string;
 	readonly sdk: { readonly version: string; readonly path: string };
+	/** Every installer `libmal_poc_installers.a` carries a row for, by name. */
+	readonly installers: ReadonlyArray<string>;
 	readonly objectCount: number;
 	readonly files: ReadonlyArray<PackFile>;
 	/** The SHA-256 of each runtime input the identity covers, before the pack copied it. */
@@ -76,10 +80,12 @@ export const LINUX_PACK_TARGET = "x86_64-unknown-linux-gnu";
 
 /**
  * Link flags of the pack itself. The runtime archives carry DWARF that would make
- * up most of an executable's bytes; a Mach-O executable carries none either, since
- * Apple's ld leaves debug information in the objects.
+ * up most of an ELF executable's bytes. Apple's ld leaves DWARF in the objects, but
+ * records a debug map naming every function of an object that has it, which the Rust
+ * members `copyStripped` cannot strip would grow; `-S` leaves that map out.
  */
 const LINUX_PACK_LINK_FLAGS = ["--strip-debug"];
+const DARWIN_PACK_LINK_FLAGS = ["-S"];
 
 /**
  * An x86-64 Linux pack, linked with `ld.lld` as `ld.lld -o <out> <objects>
@@ -97,6 +103,8 @@ export interface LinuxRuntimePack {
 	readonly glibc: string;
 	/** The `-march` CPU baseline of every object in the pack. */
 	readonly cpu: string;
+	/** Every installer `libmal_poc_installers.a` carries a row for, by name. */
+	readonly installers: ReadonlyArray<string>;
 	readonly objectCount: number;
 	readonly files: ReadonlyArray<PackFile>;
 	/** The SHA-256 of each runtime input the identity covers, before the pack copied it. */
@@ -283,6 +291,13 @@ function packEnvironment(
  * versions of `strip -S` drop it. `strip` relinks every object it rewrites, so the
  * members go through it in parallel batches and the others keep their bytes. Returns
  * the archive's object count.
+ *
+ * That relink drops the `.llvm.<hash>` suffix ThinLTO gives a promoted local, in its
+ * definition and in every reference to it, while the archive's symbol table names
+ * the definition with its suffix. A member that defines or references such a symbol
+ * therefore keeps its debug information: stripping only one side of a reference
+ * leaves it unresolved, and stripping every side merges distinct promoted copies
+ * into duplicate definitions.
  */
 function copyStripped(
 	context: NativeBuildContext,
@@ -296,14 +311,20 @@ function copyStripped(
 	// `ar` extracts and replaces members by name.
 	if (new Set(members.map(({ name }) => name)).size !== members.length)
 		throw new Error(`${source}: archive member names are not unique`);
+	const promoted = new Set(
+		(archiveMembers(readFileSync(source), source) ?? [])
+			.filter(({ bytes }) => /\.llvm\.\d+\0/.test(bytes.toString("latin1")))
+			.map(({ name }) => name),
+	);
 	const stripped = members
-		.filter(({ segments }) => segments.has("__LLVM") || segments.has("__DWARF"))
+		.filter(({ name, segments }) => segments.has("__DWARF") && !promoted.has(name))
 		.map(({ name }) => name);
 	const bitcode = members
 		.filter(({ segments }) => segments.has("__LLVM"))
 		.map(({ name }) => name);
+	const rewritten = [...new Set([...stripped, ...bitcode])];
 	copyPrivately(source, destination, statSync(source).size);
-	if (stripped.length === 0) return members.length;
+	if (rewritten.length === 0) return members.length;
 	mkdirSync(scratch);
 	try {
 		// Without member dates, the archive's bytes depend only on its contents.
@@ -315,7 +336,7 @@ function copyStripped(
 		runNativeCommand(
 			context,
 			ar.path,
-			toolArguments(ar, ["x", source, ...stripped]),
+			toolArguments(ar, ["x", source, ...rewritten]),
 			options,
 		);
 		for (const name of bitcode) {
@@ -338,7 +359,7 @@ function copyStripped(
 		runNativeCommand(
 			context,
 			ar.path,
-			toolArguments(ar, ["rs", destination, ...stripped]),
+			toolArguments(ar, ["rs", destination, ...rewritten]),
 			options,
 		);
 	} finally {
@@ -395,7 +416,18 @@ function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
 	}
 }
 
-const packSources = ["mal_poc.h", "pack_main.c", "pack_image.c"];
+const installerSources = [
+	...INSTALLERS.map(({ name }) => ({ name, source: `installers/${name}.c` })),
+	{ name: undefined, source: "installers/host.c" },
+];
+const packSources = [
+	"mal_poc.h",
+	"pack_installers.h",
+	"pack_main.c",
+	"pack_image.c",
+	"pack_default_installers.c",
+	...installerSources.map(({ source }) => source),
+];
 const packIncludeArguments = ["src", "src/host", "src/runtime", "rust/include"].flatMap(
 	(directory) => ["-I", path.join(runtimeDirectory, directory)],
 );
@@ -432,25 +464,61 @@ function stagePack(store: string, identity: string): string {
 }
 
 /**
- * Moves the default image object into the staged pack's `libmal_poc_image.a`. Apple's
- * ar records a member's date, user and group unless `ZERO_AR_DATE` is set, and its
- * mode always, so both are fixed: equal sources give equal pack bytes.
+ * Compiles the pack's own C into two archives of the staged pack, whose members a link
+ * loads only for the symbols it still needs. `libmal_poc_image.a` holds the default
+ * image and the default installer table, which an application that defines its own
+ * image or table never loads. `libmal_poc_installers.a` holds one member per installer
+ * row, so a table pulls in exactly the rows it names and the runtime code they reach.
+ *
+ * Apple's ar records a member's date, user and group unless `ZERO_AR_DATE` is set,
+ * and its mode always, so both are fixed: equal sources give equal pack bytes.
  */
-function archiveImageObject(
+function compileShim(
 	context: NativeBuildContext,
-	object: string,
+	compile: (source: string, object: string, defines?: ReadonlyArray<string>) => void,
 	staging: string,
 	environment: NodeJS.ProcessEnv,
 ): void {
 	const { ar } = context.toolchain.tools;
-	chmodSync(object, 0o644);
-	run(
-		ar.path,
-		toolArguments(ar, ["rcs", path.join(staging, "lib", "libmal_poc_image.a"), object]),
-		{ ...environment, ZERO_AR_DATE: "1" },
+	compile("pack_main.c", path.join(staging, "objects", "pack_main.o"));
+	const archive = (name: string, members: ReadonlyArray<[string, string, string[]?]>) => {
+		const scratch = path.join(staging, `.${name}`);
+		mkdirSync(scratch);
+		const objects = members.map(([source, member, defines]) => {
+			const object = path.join(scratch, member);
+			compile(source, object, defines);
+			chmodSync(object, 0o644);
+			return object;
+		});
+		run(
+			ar.path,
+			toolArguments(ar, ["rcs", path.join(staging, "lib", name), ...objects]),
+			{
+				...environment,
+				ZERO_AR_DATE: "1",
+			},
+		);
+		rmSync(scratch, { recursive: true });
+	};
+	archive("libmal_poc_image.a", [
+		["pack_image.c", "pack_image.o"],
+		["pack_default_installers.c", "pack_default_installers.o"],
+	]);
+	archive(
+		"libmal_poc_installers.a",
+		installerSources.map(({ name, source }) => [
+			source,
+			`installer_${path.basename(source, ".c")}.o`,
+			name === undefined ? [] : [`-DMAL_POC_INSTALLER=${name}`],
+		]),
 	);
-	rmSync(object);
 }
+
+const shimFiles = [
+	path.join("objects", "pack_main.o"),
+	path.join("lib", "libmal_poc_image.a"),
+	path.join("lib", "libmal_poc_installers.a"),
+];
 
 /** Publishes a staged pack under its identity, unless a concurrent preparation did. */
 function publishPack<Pack extends RuntimePack | LinuxRuntimePack>(
@@ -546,6 +614,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				argument.replaceAll(repositoryRoot, "<repo>"),
 			),
 			runtimeFlags: runtime.flags,
+			packFlags: DARWIN_PACK_LINK_FLAGS,
 			sanitizer,
 			sdk,
 		}),
@@ -587,11 +656,16 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 
 	const staging = stagePack(store, identity);
 	try {
-		const compile = (source: string, object: string) =>
+		const compile = (
+			source: string,
+			object: string,
+			defines: ReadonlyArray<string> = [],
+		) =>
 			run(
 				cc.path,
 				toolArguments(cc, [
 					...compileArguments,
+					...defines,
 					"-c",
 					path.join(sourceDirectory, source),
 					"-o",
@@ -599,16 +673,13 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				]),
 				environment,
 			);
-		compile("pack_main.c", path.join(staging, "objects", "pack_main.o"));
-		// An application that defines its own `mal_runtime_image` never loads this member.
-		const imageObject = path.join(staging, "pack_image.o");
-		compile("pack_image.c", imageObject);
-		archiveImageObject(context, imageObject, staging, environment);
+		compileShim(context, compile, staging, environment);
 		phase("compileShim");
 
-		let objectCount =
-			verifyMachObjects(path.join(staging, "objects", "pack_main.o")) +
-			verifyMachObjects(path.join(staging, "lib", "libmal_poc_image.a"));
+		let objectCount = shimFiles.reduce(
+			(count, file) => count + verifyMachObjects(path.join(staging, file)),
+			0,
+		);
 		for (const input of inputs) {
 			const file = path.join(staging, "lib", input.name);
 			let originalObjectCount: number | undefined;
@@ -643,8 +714,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 
 		const libraries = path.join(directory, "lib");
 		const linkInputs = [
-			path.join(directory, "objects", "pack_main.o"),
-			path.join(libraries, "libmal_poc_image.a"),
+			...shimFiles.map((file) => path.join(directory, file)),
 			...inputs.map(({ name }) => path.join(libraries, name)),
 		];
 		const pack: RuntimePack = {
@@ -662,11 +732,13 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				"-syslibroot",
 				sdk.path,
 				...runtime.flags,
+				...DARWIN_PACK_LINK_FLAGS,
 				...(sanitizer === "ubsan" ? ["-rpath", libraries] : []),
 				"-lSystem",
 			],
 			minimumOs,
 			sdk,
+			installers: INSTALLERS.map(({ name }) => name),
 			objectCount,
 			files: stagedFiles(staging, directory, linkInputs),
 			inputDigests: Object.fromEntries(inputs.map(({ name, digest }) => [name, digest])),
@@ -849,11 +921,16 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 	const staging = stagePack(store, identity);
 	try {
 		const { cc } = context.toolchain.tools;
-		const compile = (source: string, object: string) =>
+		const compile = (
+			source: string,
+			object: string,
+			defines: ReadonlyArray<string> = [],
+		) =>
 			run(
 				cc.path,
 				toolArguments(cc, [
 					...compileArguments,
+					...defines,
 					"-c",
 					path.join(sourceDirectory, source),
 					"-o",
@@ -861,10 +938,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 				]),
 				context.environment,
 			);
-		compile("pack_main.c", path.join(staging, "objects", "pack_main.o"));
-		const imageObject = path.join(staging, "pack_image.o");
-		compile("pack_image.c", imageObject);
-		archiveImageObject(context, imageObject, staging, context.environment);
+		compileShim(context, compile, staging, context.environment);
 		phase("compileShim");
 
 		const probe = path.join(staging, "probe");
@@ -873,8 +947,6 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 		const system = glibcLink(cc, libraries, context.environment, probe);
 		phase("probeLink");
 
-		const objects = path.join(directory, "objects");
-		const lib = path.join(directory, "lib");
 		const copy = (source: string, folder: string, name = path.basename(source)) => ({
 			source,
 			relative: path.join(folder, name),
@@ -888,9 +960,10 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 		const relatives = copies.map(({ relative }) => relative);
 		if (new Set(relatives).size !== relatives.length)
 			throw new Error(`pack inputs share a file name: ${relatives.join(", ")}`);
-		let objectCount =
-			verifyElfObjects(path.join(staging, "objects", "pack_main.o")) +
-			verifyElfObjects(path.join(staging, "lib", "libmal_poc_image.a"));
+		let objectCount = shimFiles.reduce(
+			(count, file) => count + verifyElfObjects(path.join(staging, file)),
+			0,
+		);
 		for (const { source, relative } of copies) {
 			const file = path.join(staging, relative);
 			if (relative === path.join("lib", "libmal_rust.a"))
@@ -906,8 +979,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 			sources.map((source) => copies.find((copy) => copy.source === source)!.relative);
 		const linkInputs = [
 			...inPack(system.startup).map((file) => path.join(directory, file)),
-			path.join(objects, "pack_main.o"),
-			path.join(lib, "libmal_poc_image.a"),
+			...shimFiles.map((file) => path.join(directory, file)),
 			...inPack(runtime.inputs.map(({ source }) => source)).map((file) =>
 				path.join(directory, file),
 			),
@@ -930,6 +1002,7 @@ export function prepareLinuxPack(options: PreparePackOptions = {}): PreparedLinu
 			],
 			glibc,
 			cpu,
+			installers: INSTALLERS.map(({ name }) => name),
 			objectCount,
 			files: stagedFiles(staging, directory, [...linkInputs, ...stubs]),
 			inputDigests: Object.fromEntries(

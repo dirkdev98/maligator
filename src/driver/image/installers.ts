@@ -1,0 +1,121 @@
+/**
+ * The installers a runtime pack carries, each putting one surface of globals on the
+ * global object, and how a program's free-global reads select them. A program links
+ * and runs only the installers of the globals it can reach; every other global it
+ * names stays absent and reads as a ReferenceError, as an unknown name does in Node.
+ */
+
+/** A free global a module reads; `optional` when it only probes it with `typeof`. */
+export interface GlobalUse {
+	readonly name: string;
+	readonly optional: boolean;
+}
+
+export interface Installer {
+	/** The name the pack manifest lists; its row is `mal_poc_installer_<name>`. */
+	readonly name: string;
+	/** The globals it defines, which select it. */
+	readonly globals: ReadonlyArray<string>;
+}
+
+/**
+ * Every installer, in the order a program's table lists them, which is the order
+ * their host installers run in. The pack compiles `installers/<name>.c` for each.
+ */
+export const INSTALLERS: ReadonlyArray<Installer> = [
+	{ name: "console", globals: ["console"] },
+	{ name: "math", globals: ["Math"] },
+	{ name: "bigint", globals: ["BigInt", "BigInt64Array", "BigUint64Array"] },
+	{ name: "json", globals: ["JSON"] },
+	{ name: "map", globals: ["Map", "WeakMap"] },
+	{ name: "set", globals: ["Set", "WeakSet"] },
+	{ name: "date", globals: ["Date"] },
+	{ name: "performance", globals: ["performance"] },
+	{ name: "encoding", globals: ["TextEncoder", "TextDecoder"] },
+	{ name: "microtask", globals: ["queueMicrotask"] },
+	{
+		name: "timers",
+		globals: [
+			"setTimeout",
+			"clearTimeout",
+			"setInterval",
+			"clearInterval",
+			"setImmediate",
+			"clearImmediate",
+		],
+	},
+	{ name: "process", globals: ["process"] },
+];
+
+/**
+ * A program that reads the global object itself can reach any global through it, so
+ * it selects every installer the pack provides, none of them required.
+ */
+const GLOBAL_OBJECT = "globalThis";
+
+const installerOf = new Map(
+	INSTALLERS.flatMap((installer) =>
+		installer.globals.map((global) => [global, installer.name] as const),
+	),
+);
+
+/**
+ * The globals of several families or modules as one sorted list: a name is optional
+ * only where every use of it is.
+ */
+export function mergeGlobals(
+	lists: Iterable<ReadonlyArray<GlobalUse>>,
+): ReadonlyArray<GlobalUse> {
+	const merged = new Map<string, boolean>();
+	for (const list of lists)
+		for (const { name, optional } of list)
+			merged.set(name, (merged.get(name) ?? true) && optional);
+	return [...merged]
+		.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+		.map(([name, optional]) => ({ name, optional }));
+}
+
+/**
+ * The installers a program's modules select from `provided`, the pack's, in table
+ * order. A global the program reads without `typeof` needs its installer: when the
+ * pack lacks one, the build fails naming the global, a module that reads it, the
+ * installer and the pack, before anything is linked. A `typeof` probe selects an
+ * installer the pack has and otherwise reads undefined, as feature detection expects.
+ */
+export function selectInstallers(
+	modules: Iterable<{ readonly id: string; readonly globals: ReadonlyArray<GlobalUse> }>,
+	provided: ReadonlyArray<string>,
+	pack: string,
+): ReadonlyArray<string> {
+	const available = new Set(provided);
+	const selected = new Set<string>();
+	const missing = new Map<string, { global: string; module: string }>();
+	for (const { id, globals } of modules) {
+		for (const { name, optional } of globals) {
+			if (name === GLOBAL_OBJECT) {
+				for (const installer of provided) selected.add(installer);
+				continue;
+			}
+			const installer = installerOf.get(name);
+			if (installer === undefined) continue;
+			if (available.has(installer)) selected.add(installer);
+			else if (!optional && !missing.has(installer))
+				missing.set(installer, { global: name, module: id });
+		}
+	}
+	if (missing.size > 0) {
+		const lines = [...missing].map(
+			([installer, { global, module }]) =>
+				`${module} reads \`${global}\`, which needs the \`${installer}\` installer`,
+		);
+		throw new Error(
+			`the runtime pack ${pack} lacks installers this program needs; prepare a pack that provides them:\n${lines.join("\n")}`,
+		);
+	}
+	return INSTALLERS.map(({ name }) => name).filter((name) => selected.has(name));
+}
+
+/** The symbol of an installer's row, in Mach-O form, as `elfSymbol` expects it. */
+export function installerSymbol(name: string): string {
+	return `_mal_poc_installer_${name}`;
+}
