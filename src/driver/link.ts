@@ -22,6 +22,12 @@ import { identityOf, isAlive, isMissing, sha256 } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
 import { productDigest, sameIdentity } from "./image/image.ts";
 import type { PreparedPatch, PublishedImage } from "./image/image.ts";
+import {
+	INSTALLER_COUNT_SYMBOL,
+	INSTALLER_ROWS_OFFSET,
+	INSTALLER_ROWS_SYMBOL,
+	installerTable,
+} from "./image/installers.ts";
 import { DEFAULT_PLACEMENT, planText } from "./image/placement.ts";
 import type { RuntimePack } from "./pack.ts";
 import { StandaloneRejection, writeStandaloneExecutable } from "./standalone/writer.ts";
@@ -81,6 +87,8 @@ export interface LinkRequest extends Publication {
 	readonly order: ReadonlyArray<string>;
 	/** What the program's stack traces name files relative to; see `sourceRoot`. */
 	readonly sourceRoot: string;
+	/** The pack installers the program runs, in table order; see `installerTableObject`. */
+	readonly installers: ReadonlyArray<string>;
 	readonly store: Store;
 	/**
 	 * Links for patching: bytes of zero-filled text to place before the program, which
@@ -116,6 +124,7 @@ export function linkAndPublish(
 	request: LinkRequest,
 ): Promise<PublishedProduct> {
 	const { pack, store } = request;
+	trace.details.installers = request.installers;
 	if (request.link === "standalone") return writeStandalone(trace, request);
 	if (pack.target === "x86_64-unknown-linux-gnu") return linkElf(trace, request);
 	const ld = findLinker(trace);
@@ -136,6 +145,7 @@ export function linkAndPublish(
 	const order = plan?.order ?? request.order;
 	const orderFile = store.putBlob(new TextEncoder().encode(`${order.join("\n")}\n`));
 	const root = store.putBlob(sourceRootObject(pack, request.sourceRoot)).path;
+	const installers = store.putBlob(installerTableObject(pack, request.installers)).path;
 	return publish(trace, request, async (staged) => {
 		const result = await trace.stageAsync("link", () => {
 			trace.count("linkJobs");
@@ -146,6 +156,7 @@ export function linkAndPublish(
 				orderFile.path,
 				...request.inputs,
 				root,
+				installers,
 				...markers,
 				...pack.linkInputs,
 				...pack.linkArgs,
@@ -343,6 +354,7 @@ function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> 
 		new TextEncoder().encode(`${request.order.join("\n")}\n`),
 	);
 	const root = store.putBlob(sourceRootObject(pack, request.sourceRoot)).path;
+	const installers = store.putBlob(installerTableObject(pack, request.installers)).path;
 	return publish(trace, request, async (staged) => {
 		const result = await trace
 			.stageAsync("link", () => {
@@ -354,6 +366,7 @@ function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> 
 					orderFile.path,
 					...request.inputs,
 					root,
+					installers,
 					...pack.linkInputs,
 					...pack.linkArgs,
 				]);
@@ -389,6 +402,7 @@ function writeStandalone(trace: Trace, request: LinkRequest): Promise<PublishedP
 				inputs: request.inputs,
 				order: request.order,
 				sourceRoot: request.sourceRoot,
+				installers: request.installers,
 			});
 			trace.details.standalone = written.report;
 			writeFileSync(staged, written.bytes, { mode: 0o755 });
@@ -432,6 +446,67 @@ function sourceRootObject(pack: RuntimePack, root: string): Uint8Array {
 		},
 		data: { segment: "__TEXT", name: "__const", bytes, relocations: [] },
 		symbols: [{ name: SOURCE_ROOT_SYMBOL, section: "data", offset: 0 }],
+		minimumOs: pack.minimumOs,
+		sdk: pack.sdk.version,
+	}).bytes;
+}
+
+/**
+ * An object defining the program's installer table, `mal_poc_installer_count` and
+ * `mal_poc_installer_rows` (pack_installers.h); see `installerTable`. Its references
+ * to the rows are what link each installer's archive member, and a table in the link
+ * keeps the pack's default one out.
+ */
+function installerTableObject(
+	pack: RuntimePack,
+	installers: ReadonlyArray<string>,
+): Uint8Array {
+	const { bytes, pointers: rows } = installerTable(installers);
+	if (pack.target === "x86_64-unknown-linux-gnu") {
+		return writeElfObject({
+			text: { bytes: new Uint8Array(0), relocations: [] },
+			data: {
+				name: "mal_poc_installers",
+				bytes,
+				relocations: rows.map(({ offset, symbol }) => ({
+					offset,
+					symbol: elfSymbol(symbol),
+					kind: "abs64" as const,
+					addend: 0,
+				})),
+			},
+			symbols: [
+				{ name: elfSymbol(INSTALLER_COUNT_SYMBOL), section: "data", offset: 0, size: 4 },
+				{
+					name: elfSymbol(INSTALLER_ROWS_SYMBOL),
+					section: "data",
+					offset: INSTALLER_ROWS_OFFSET,
+					size: bytes.length - INSTALLER_ROWS_OFFSET,
+				},
+			],
+		}).bytes;
+	}
+	return writeObject({
+		text: {
+			segment: "__TEXT",
+			name: "__text",
+			bytes: new Uint8Array(0),
+			relocations: [],
+		},
+		data: {
+			segment: "__DATA",
+			name: "__const",
+			bytes,
+			relocations: rows.map(({ offset, symbol }) => ({
+				offset,
+				symbol,
+				kind: "pointer64" as const,
+			})),
+		},
+		symbols: [
+			{ name: INSTALLER_COUNT_SYMBOL, section: "data", offset: 0 },
+			{ name: INSTALLER_ROWS_SYMBOL, section: "data", offset: INSTALLER_ROWS_OFFSET },
+		],
 		minimumOs: pack.minimumOs,
 		sdk: pack.sdk.version,
 	}).bytes;

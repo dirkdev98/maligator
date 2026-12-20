@@ -59,3 +59,4 @@ tests/poc/pack-integrity.test.ts
 tests/poc/resolution.test.ts
 tests/poc/edit-lane.test.ts
 tests/poc/standalone-elf.test.ts
+tests/poc/builtins.test.ts

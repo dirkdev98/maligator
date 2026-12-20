@@ -135,6 +135,11 @@ export interface FamilySummary {
 	}>;
 	/** Closure families this family creates. */
 	readonly closures: ReadonlyArray<string>;
+	/**
+	 * The free globals its optimized body reads or assigns, by name; `optional` when
+	 * every use is a `typeof` probe. They select the runtime installers a program links.
+	 */
+	readonly globals: ReadonlyArray<{ readonly name: string; readonly optional: boolean }>;
 	/** In a closure: the owner bindings its optimized body still reads. */
 	readonly captures: ReadonlyArray<string>;
 	/**
@@ -1063,6 +1068,9 @@ export function analyzeModule(
 		const consumes: Array<{ specifier: string; imported: string }> = [];
 		const reads: Array<{ specifier: string | null; name: string }> = [];
 		const closures: Array<string> = [];
+		const globals = new Map<string, boolean>();
+		const useGlobal = (name: string, optional: boolean) =>
+			globals.set(name, (globals.get(name) ?? true) && optional);
 		const seen = new Set<string>();
 		const first = (key: string) => {
 			if (seen.has(key)) return false;
@@ -1080,6 +1088,14 @@ export function analyzeModule(
 				reads.push(ir.constantRefs[a]!);
 			} else if (op === Op.Closure && first(`closure ${a}`)) {
 				closures.push(ir.closures[a]!);
+			} else if (op === Op.Global) {
+				useGlobal(ir.names[a]!, ir.b[index] === GlobalRead.typeof);
+			} else if (op === Op.SetGlobal) {
+				useGlobal(ir.names[a]!, false);
+			} else if (op === Op.ConsoleLog) {
+				useGlobal("console", false);
+			} else if (op === Op.MathCall) {
+				useGlobal("Math", false);
 			}
 		}
 		return {
@@ -1094,6 +1110,9 @@ export function analyzeModule(
 			consumes,
 			reads,
 			closures,
+			globals: [...globals]
+				.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+				.map(([name, optional]) => ({ name, optional })),
 			captures,
 			layout,
 			operations: ir.length,

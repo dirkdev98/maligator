@@ -68,6 +68,7 @@ interface Trace {
 		cpuUs: number;
 	}>;
 	readonly launches?: ReadonlyArray<{ purpose: string; argv: Array<string> }>;
+	readonly details: { readonly installers: ReadonlyArray<string> };
 }
 
 /** What the loader sees of an executable. */
@@ -218,7 +219,6 @@ function main(): number {
 	}
 	const packJson = path.resolve(values.pack);
 	const pack = readPack(packJson);
-	const template = prepareStandaloneTemplate(pack);
 	const images = values.image ?? ["ubuntu:20.04", "ubuntu:24.04"];
 	const outDirectory = path.resolve(
 		values.out ?? path.join(repositoryRoot, ".cache/standalone/compare"),
@@ -234,8 +234,10 @@ function main(): number {
 				linker: { wallMs: [], cpuMs: [] },
 				standalone: { wallMs: [], cpuMs: [] },
 			};
+			let template: ReturnType<typeof prepareStandaloneTemplate> | undefined;
 			// Interleaved, so drift on a shared machine affects both modes alike. The first
-			// build emits the records both modes then link from.
+			// build emits the records both modes then link from, and names the installers
+			// the template has to link.
 			for (let run = 0; run < runs; run++)
 				for (const mode of MODES) {
 					const output = path.join(directory, `${mode}-${run}`);
@@ -256,6 +258,9 @@ function main(): number {
 					if (built.status !== 0)
 						throw new Error(`${entry}: the ${mode} build failed:\n${built.stderr}`);
 					const trace = JSON.parse(readFileSync(`${output}.json`, "utf8")) as Trace;
+					template ??= prepareStandaloneTemplate(pack, {
+						installers: trace.details.installers,
+					});
 					const stage = trace.stages.find((candidate) => candidate.name === "link")!;
 					link[mode].wallMs.push(stage.endMs - stage.startMs);
 					let cpuMs = stage.cpuUs / 1000;
@@ -298,6 +303,12 @@ function main(): number {
 			});
 			fixtures.push({
 				entry: path.relative(repositoryRoot, path.resolve(entry)),
+				template: {
+					id: template!.record.id,
+					linker: template!.record.linker,
+					capacities: template!.record.capacities,
+					installers: Object.keys(template!.record.installers),
+				},
 				elf: Object.fromEntries(
 					MODES.map((mode) => [mode, elfFacts(path.join(directory, `${mode}-0`))]),
 				),
@@ -323,11 +334,6 @@ function main(): number {
 		startupRuns,
 		images,
 		pack: { path: packJson, identity: pack.identity, target: pack.target },
-		template: {
-			id: template.record.id,
-			linker: template.record.linker,
-			capacities: template.record.capacities,
-		},
 	});
 	mkdirSync(outDirectory, { recursive: true });
 	const stamp = manifest.startedAt.replaceAll(":", "-").replace(/\.\d+Z$/, "Z");

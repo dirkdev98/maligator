@@ -14,6 +14,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { readElf } from "../../src/compiler/x64/elf.ts";
+import { INSTALLERS } from "../../src/driver/image/installers.ts";
 import { buildsNative, preparedPack } from "./support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -97,6 +98,7 @@ function runtimelessPack(
 			identity: "no-link-inputs",
 			linkInputs: [],
 			linkArgs: [],
+			installers: INSTALLERS.map(({ name }) => name),
 			files: [],
 			...target,
 		}),

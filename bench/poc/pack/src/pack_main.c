@@ -1,4 +1,5 @@
 #include "mal_poc.h"
+#include "pack_installers.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -207,6 +208,20 @@ static void mal_poc_name_string(MalString *string, const MalPocDefinition *row) 
  */
 __attribute__((weak, visibility("hidden"))) void mal_poc_launch(MalPocLaunch *launch) {
     (void) launch;
+}
+
+/*
+ * The pack's own turn after the main module, for programs without timers or
+ * `process`: nothing more runs. Weak and hidden, so the host installer's member
+ * replaces it without an export.
+ */
+__attribute__((weak, visibility("hidden"))) int mal_poc_after_run(MalVm *vm, int status) {
+    (void) vm;
+    return status;
+}
+
+__attribute__((weak, visibility("hidden"))) void mal_poc_release(MalVm *vm) {
+    (void) vm;
 }
 
 /* Every definition row by its function index, from 1; index 0 is the entry. */
@@ -573,9 +588,9 @@ int main(int argc, char **argv) {
     MalPocWatchdog watchdog;
     bool watched = mal_poc_watchdog_start(&watchdog);
     mal_vm_run(&vm, callable);
+    int status = mal_poc_after_run(&vm, vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0);
     if (watched) mal_poc_watchdog_stop(&watchdog);
-    int status = atomic_load(&termination_requested) ? atomic_load(&termination_status)
-        : vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
+    if (atomic_load(&termination_requested)) status = atomic_load(&termination_status);
     // Leak audits (MAL_GC_AT_EXIT) need every reclaimable allocation freed, which is
     // only sound once the run left the root stacks as it found them; a normal exit
     // leaves freeing to the operating system.
@@ -589,6 +604,7 @@ int main(int argc, char **argv) {
         mal_gc_unroot(&function_span);
         mal_gc_collect(&vm);
         mal_vm_free_callable(callable);
+        mal_poc_release(&vm);
         mal_vm_free(&vm);
     }
     return status;

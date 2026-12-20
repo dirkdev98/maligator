@@ -10,14 +10,19 @@ Derives the prelinked template that \`build --link standalone\` writes executabl
 from, with ld.lld from PATH, verifies it and stores it in the Maligator cache. Prints
 the template directory. A template already prepared for the pack is reused.
 
-  --code <MiB>     address space reserved for application code (default 64)
-  --rodata <MiB>   address space for the rebuilt relocations and the source root (default 8)
-  --data <MiB>     address space for definition rows and property sites (default 8)`;
+  --installers <a,b>  the installers a program written from it selects, exactly, in any
+                      order; empty for none (default: every installer the pack carries)
+  --code <MiB>        address space reserved for application code (default 64)
+  --rodata <MiB>      address space for the rebuilt relocations and the source root
+                      (default 8)
+  --data <MiB>        address space for definition rows, property sites and the
+                      installer table (default 8)`;
 
 function main(): number {
 	const { values } = parseArgs({
 		options: {
 			pack: { type: "string" },
+			installers: { type: "string" },
 			code: { type: "string" },
 			rodata: { type: "string" },
 			data: { type: "string" },
@@ -45,6 +50,9 @@ function main(): number {
 	}
 	const prepared = prepareStandaloneTemplate(readPack(path.resolve(values.pack)), {
 		capacities,
+		...(values.installers === undefined
+			? {}
+			: { installers: values.installers.split(",").filter((name) => name !== "") }),
 	});
 	process.stderr.write(
 		`${prepared.hit ? "reused" : "prepared"}: ${prepared.record.id}\n`,

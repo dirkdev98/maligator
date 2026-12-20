@@ -4,6 +4,7 @@ import { ELF_DEFINITION_SECTION } from "../../compiler/abi.ts";
 import { readElf } from "../../compiler/x64/elf.ts";
 import type { ElfImage, ElfSection, ElfSymbol } from "../../compiler/x64/elf.ts";
 import { sha256 } from "../../store/store.ts";
+import { INSTALLER_ROWS_OFFSET, installerTable } from "../image/installers.ts";
 import type { RuntimePack } from "../pack.ts";
 import {
 	DYNAMIC_SIZE,
@@ -71,12 +72,15 @@ export interface StandaloneRequest {
 	readonly order: ReadonlyArray<string>;
 	/** What the program's stack traces name files relative to; see `sourceRoot`. */
 	readonly sourceRoot: string;
+	/** The installers the program's table names, in table order; see `selectInstallers`. */
+	readonly installers: ReadonlyArray<string>;
 	/** Where prepared templates live; `standaloneTemplateRoot()` by default. */
 	readonly templates?: string;
 }
 
 export interface StandaloneReport {
 	readonly template: string;
+	readonly installers: ReadonlyArray<string>;
 	readonly codeBytes: number;
 	readonly dataBytes: number;
 	readonly rodataBytes: number;
@@ -101,7 +105,7 @@ export function writeStandaloneExecutable(request: StandaloneRequest): {
 			`standalone output writes x86_64-unknown-linux-gnu executables, not ${pack.target}`,
 		);
 	const application = readApplication(request.inputs);
-	const layout = layOut(application, request.order);
+	const layout = layOut(application, request.order, request.installers);
 	const root = new TextEncoder().encode(`${request.sourceRoot}\0`);
 	const template = selectTemplate(
 		preparedTemplates(pack, request.templates ?? standaloneTemplateRoot()),
@@ -117,10 +121,11 @@ export function writeStandaloneExecutable(request: StandaloneRequest): {
 		bytes,
 		report: {
 			template: template.record.id,
+			installers: layout.installers,
 			codeBytes,
 			dataBytes,
-			rodataBytes: RELA_SIZE * application.relocationCount + root.length,
-			relocations: application.relocationCount,
+			rodataBytes: RELA_SIZE * layout.relocationCount + root.length,
+			relocations: layout.relocationCount,
 			objects: application.objects.length,
 		},
 	};
@@ -431,12 +436,16 @@ function selectTemplate(
 	rootBytes: number,
 	packIdentity: string,
 ): LoadedTemplate {
-	if (templates.length === 0)
+	const wanted = layout.installers.toSorted().join(",");
+	const matching = templates.filter(
+		({ record }) => Object.keys(record.installers).toSorted().join(",") === wanted,
+	);
+	if (matching.length === 0)
 		throw new StandaloneRejection(
-			`no standalone template is prepared for runtime pack ${packIdentity}; prepare one with \`node src/driver/standalone/prepare.ts --pack <pack.json>\``,
+			`no standalone template of runtime pack ${packIdentity} links exactly the installers this program selects (${layout.installers.join(", ") || "none"}); prepare one with \`node src/driver/standalone/prepare.ts --pack <pack.json> --installers ${layout.installers.join(",") || '""'}\``,
 		);
 	let reason = "";
-	for (const template of templates) {
+	for (const template of matching) {
 		const { record } = template;
 		const missing = [...application.imports].find(
 			([name]) => record.imports[name] === undefined,
@@ -447,7 +456,7 @@ function selectTemplate(
 		}
 		const rodata =
 			alignUp(
-				record.relocations.end + RELA_SIZE * application.relocationCount,
+				record.relocations.end + RELA_SIZE * layout.relocationCount,
 				REGION_ALIGNMENT.rodata,
 			) +
 			rootBytes -
@@ -472,11 +481,22 @@ function selectTemplate(
 interface Layout {
 	/** Code in text order, trap-padded between objects. */
 	readonly code: Uint8Array;
-	/** Every object's rows, then every object's sites. */
+	/** Every object's rows, then every object's sites, then the installer table. */
 	readonly data: Uint8Array;
 	/** Where each object's content sections start, relative to their region. */
 	readonly offsets: ReadonlyMap<ApplicationObject, ReadonlyMap<ContentRole, number>>;
 	readonly rowsSize: number;
+	/** The installers the table names, in table order. */
+	readonly installers: ReadonlyArray<string>;
+	/** Where the installer table starts, relative to the data region. */
+	readonly table: number;
+	/** The table's row pointers, relative to the data region, with the rows they name. */
+	readonly tableRows: ReadonlyArray<{
+		readonly offset: number;
+		readonly installer: string;
+	}>;
+	/** Load-time relocations the application adds: its absolute references and table rows. */
+	readonly relocationCount: number;
 }
 
 /**
@@ -485,7 +505,11 @@ interface Layout {
  * Offsets stay valid at any region address, since no section needs more alignment
  * than its region has.
  */
-function layOut(application: Application, order: ReadonlyArray<string>): Layout {
+function layOut(
+	application: Application,
+	order: ReadonlyArray<string>,
+	installers: ReadonlyArray<string>,
+): Layout {
 	const priority = new Map(order.map((symbol, index) => [symbol, index]));
 	const rank = (object: ApplicationObject) => {
 		const code = object.sections.get("code")!;
@@ -527,9 +551,24 @@ function layOut(application: Application, order: ReadonlyArray<string>): Layout 
 	const code = new Uint8Array(text.size).fill(0xcc);
 	for (const { at, bytes } of text.placed) code.set(bytes, at);
 	const definitions = pieces(application.objects, ["rows", "sites"]);
-	const data = new Uint8Array(definitions.size);
+	const table = installerTable(installers);
+	const tableAt = alignUp(definitions.size, 8);
+	const data = new Uint8Array(tableAt + table.bytes.length);
 	for (const { at, bytes } of definitions.placed) data.set(bytes, at);
-	return { code, data, offsets, rowsSize: definitions.rowsSize };
+	data.set(table.bytes, tableAt);
+	return {
+		code,
+		data,
+		offsets,
+		rowsSize: definitions.rowsSize,
+		installers,
+		table: tableAt,
+		tableRows: table.pointers.map(({ offset }, index) => ({
+			offset: tableAt + offset,
+			installer: installers[index]!,
+		})),
+		relocationCount: application.relocationCount + installers.length,
+	};
 }
 
 function writeExecutable(
@@ -585,7 +624,7 @@ function writeExecutable(
 		return record.imports[symbol.name]!;
 	};
 
-	const relocationCount = application.relocationCount;
+	const { relocationCount } = layout;
 	const relaSize = relaDyn.size + RELA_SIZE * relocationCount;
 	const pltAddress = relaDyn.addr + relaSize;
 	const rootAddress = alignUp(pltAddress + (relaPlt?.size ?? 0), REGION_ALIGNMENT.rodata);
@@ -598,6 +637,8 @@ function writeExecutable(
 		sourceRoot: rootAddress,
 		definitionsStart: regions.data.address,
 		definitionsStop: regions.data.address + layout.rowsSize,
+		installerCount: regions.data.address + layout.table,
+		installerRows: regions.data.address + layout.table + INSTALLER_ROWS_OFFSET,
 	};
 
 	const rel32 = (value: number, where: string) => {
@@ -631,6 +672,13 @@ function writeExecutable(
 				(role === "code" ? codeData : dataData).setInt32(local, value, true);
 			}
 		}
+	for (const row of layout.tableRows)
+		appRelocations.push({
+			offset: regions.data.address + row.offset,
+			type: Relocation.relative,
+			symbol: 0,
+			addend: record.installers[row.installer]!,
+		});
 
 	// The template's relative relocations lead, so DT_RELACOUNT still counts a prefix.
 	const templateEntries = readRela(content(source, relaDyn));
@@ -705,7 +753,14 @@ function writeExecutable(
 	};
 
 	// Non-allocated sections follow the loadable content, then the section headers.
-	const symbols = rebuildSymbols(template, application, values, root.length, resolve);
+	const symbols = rebuildSymbols(
+		template,
+		application,
+		layout,
+		values,
+		root.length,
+		resolve,
+	);
 	const trailing: Array<{
 		readonly index: number;
 		readonly bytes: Uint8Array;
@@ -848,6 +903,7 @@ function writeExecutable(
 function rebuildSymbols(
 	template: LoadedTemplate,
 	application: Application,
+	layout: Layout,
 	values: Readonly<Record<ApplicationSymbol, number>>,
 	rootLength: number,
 	resolve: (object: ApplicationObject, symbol: ElfSymbol) => number,
@@ -925,6 +981,16 @@ function rebuildSymbols(
 		definitionsStop: {
 			value: values.definitionsStop,
 			size: 0,
+			section: record.regions.data.section,
+		},
+		installerCount: {
+			value: values.installerCount,
+			size: 4,
+			section: record.regions.data.section,
+		},
+		installerRows: {
+			value: values.installerRows,
+			size: layout.data.length - layout.table - INSTALLER_ROWS_OFFSET,
 			section: record.regions.data.section,
 		},
 	};

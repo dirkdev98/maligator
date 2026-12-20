@@ -2,6 +2,11 @@ import { ELF_DEFINITION_SECTION, SOURCE_ROOT_SYMBOL } from "../../compiler/abi.t
 import { ENTRY_SYMBOL } from "../../compiler/graph.ts";
 import { elfSymbol } from "../../compiler/x64/elf.ts";
 import {
+	INSTALLER_COUNT_SYMBOL,
+	INSTALLER_ROWS_OFFSET,
+	INSTALLER_ROWS_SYMBOL,
+} from "../image/installers.ts";
+import {
 	EM_X86_64,
 	ElfType,
 	SECTION_HEADER_SIZE,
@@ -37,6 +42,8 @@ export const APPLICATION_SYMBOLS = {
 	sourceRoot: elfSymbol(SOURCE_ROOT_SYMBOL),
 	definitionsStart: `__start_${ELF_DEFINITION_SECTION}`,
 	definitionsStop: `__stop_${ELF_DEFINITION_SECTION}`,
+	installerCount: elfSymbol(INSTALLER_COUNT_SYMBOL),
+	installerRows: elfSymbol(INSTALLER_ROWS_SYMBOL),
 } as const;
 export type ApplicationSymbol = keyof typeof APPLICATION_SYMBOLS;
 export const APPLICATION_ROLES = Object.keys(
@@ -50,8 +57,9 @@ export type Capacities = Readonly<Record<RegionRole, number>>;
  * The object a template is linked from in place of an application: one NOBITS
  * section per region, so the linker reserves address space with the right
  * permissions but no file bytes, and an empty definition section, so it defines
- * the bounds the runtime walks. It defines the entry and the source root at the
- * start of their regions; the writer moves every reference to them.
+ * the bounds the runtime walks. It defines the entry, the source root and the
+ * installer table at the start of their regions, which keeps the pack's default
+ * table out; the writer moves every reference to them.
  *
  * Every section carries SHF_GNU_RETAIN, since nothing the runtime references keeps
  * the data region alive under `--gc-sections`.
@@ -95,8 +103,25 @@ export function templateStub(capacities: Capacities): Uint8Array {
 
 	const strings = new StringTable();
 	const symbols = [
-		{ name: ENTRY, type: SymbolType.function, section: 1 },
-		{ name: APPLICATION_SYMBOLS.sourceRoot, type: SymbolType.object, section: 2 },
+		{ name: ENTRY, type: SymbolType.function, section: 1, value: 0 },
+		{
+			name: APPLICATION_SYMBOLS.sourceRoot,
+			type: SymbolType.object,
+			section: 2,
+			value: 0,
+		},
+		{
+			name: APPLICATION_SYMBOLS.installerCount,
+			type: SymbolType.object,
+			section: 3,
+			value: 0,
+		},
+		{
+			name: APPLICATION_SYMBOLS.installerRows,
+			type: SymbolType.object,
+			section: 3,
+			value: INSTALLER_ROWS_OFFSET,
+		},
 	];
 	const symtab = new Uint8Array(SYMBOL_SIZE * (1 + symbols.length));
 	symbols.forEach((symbol, index) =>
@@ -106,7 +131,7 @@ export function templateStub(capacities: Capacities): Uint8Array {
 			type: symbol.type,
 			other: 0,
 			section: symbol.section,
-			value: 0,
+			value: symbol.value,
 			size: 0,
 		}),
 	);

@@ -61,6 +61,8 @@ import {
 	verifiedDigest,
 } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
+import { mergeGlobals, selectInstallers } from "./image/installers.ts";
+import type { GlobalUse } from "./image/installers.ts";
 import {
 	linkAndPublish,
 	patchAndPublish,
@@ -243,6 +245,8 @@ interface HeadModule {
 	readonly exports: ModuleOutline["exports"];
 	/** Bindings of the module constants its families read. */
 	readonly reads: ReadonlyArray<string>;
+	/** The free globals its families use, which select the installers a link names. */
+	readonly globals: ReadonlyArray<GlobalUse>;
 	/** Its module constants as last solved. */
 	readonly constants: ReadonlyArray<{ readonly name: string } & SolvedConstant>;
 	readonly symbols: ReadonlyArray<string>;
@@ -258,7 +262,7 @@ interface HeadModule {
  * reopen only the modules that consume what changed.
  */
 interface ProductHead {
-	readonly schema: 6;
+	readonly schema: 7;
 	/** The real directory of the entry's package scope, which module ids are relative to. */
 	readonly root: string;
 	readonly entry: string;
@@ -744,6 +748,7 @@ function packKey(pack: RuntimePack): ReadonlyArray<unknown> {
 		pack.identity,
 		pack.linkInputs,
 		pack.linkArgs,
+		pack.installers,
 	];
 	return pack.target === "aarch64-apple-darwin"
 		? [...common, pack.minimumOs, pack.sdk.version, pack.sdk.path]
@@ -752,7 +757,7 @@ function packKey(pack: RuntimePack): ReadonlyArray<unknown> {
 
 function readHead(store: Store | undefined, key: string): StoredHead | undefined {
 	const head = store?.getRecord<ProductHead>("product", key);
-	if (head?.schema !== 6) return undefined;
+	if (head?.schema !== 7) return undefined;
 	return { head, identities: store!.getLocal<Identities>("identities", key) };
 }
 
@@ -2092,6 +2097,9 @@ class BuildRun {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
 		}
+		const installers = this.#installers(
+			modules.map((module) => ({ id: module.id, globals: this.#globals(module) })),
+		);
 		const reserve = options.development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {
 			path: options.link === "standalone" ? "standalone" : "link",
@@ -2101,6 +2109,7 @@ class BuildRun {
 			...publication,
 			pack: native.pack,
 			inputs,
+			installers,
 			order: modules.flatMap((node) => this.#symbols(node)),
 			sourceRoot: sourceRoot(this.#rootDirectory),
 			store,
@@ -2198,6 +2207,15 @@ class BuildRun {
 				order.some((module, index) => module.id !== head.modules[index]!.id))
 		)
 			return decline("the module graph changed");
+		// A patch keeps the executable's installer table, so it may not change.
+		const installers = this.#installers(
+			[...this.#modules()].map((module) => ({
+				id: module.id,
+				globals: this.#globals(module),
+			})),
+		);
+		if (!sameList(installers, this.#installers(head.modules)))
+			return decline("the installers the program selects changed");
 		const changes = this.#familyChanges();
 		if (typeof changes === "string") return decline(changes);
 		if (changes.length === 0) {
@@ -2344,6 +2362,26 @@ class BuildRun {
 		if (module.families)
 			return module.families.map((family) => family.state.output.symbol);
 		return module.prior!.symbols;
+	}
+
+	/** The installers `modules` select from the native build's pack, in table order. */
+	#installers(
+		modules: ReadonlyArray<{
+			readonly id: string;
+			readonly globals: ReadonlyArray<GlobalUse>;
+		}>,
+	): ReadonlyArray<string> {
+		const { product, options } = this.#c;
+		if (product.kind !== "native")
+			throw new Error("a portable build links no installers");
+		return selectInstallers(modules, product.pack.installers, options.pack!);
+	}
+
+	#globals(module: Linked): ReadonlyArray<GlobalUse> {
+		if (!isNode(module)) return module.globals;
+		if (module.outline)
+			return mergeGlobals(module.outline.families.map((family) => family.globals));
+		return module.prior!.globals;
 	}
 
 	/** This build's nodes in link order. */
@@ -2634,7 +2672,7 @@ class BuildRun {
 			index = graphIndex(modules);
 		}
 		const head: ProductHead = {
-			schema: 6,
+			schema: 7,
 			root: this.#rootDirectory,
 			entry: this.#c.entry,
 			observations,
@@ -2666,6 +2704,7 @@ class BuildRun {
 				: node.prior!.imports,
 			exports: node.exports ?? node.prior!.exports,
 			reads: node.outline ? familyReads(node.outline, this.#resolver) : node.prior!.reads,
+			globals: this.#globals(node),
 			constants: (node.outline?.constants ?? node.prior!.constants).map(({ name }) => ({
 				name,
 				...this.#constants!.get(bindingKey(node.id, name))!,

@@ -32,6 +32,11 @@ interface PackManifest {
 	readonly linkInputs: ReadonlyArray<string>;
 	readonly linkArgs: ReadonlyArray<string>;
 	/**
+	 * The installers the pack carries a row for, by name. A program's table names the
+	 * ones its globals select, and a build that needs one the pack lacks fails.
+	 */
+	readonly installers: ReadonlyArray<string>;
+	/**
 	 * Every link input, and every file of the pack that `linkArgs` names. A manifest
 	 * derived elsewhere from a prepared one keeps verifying the files its link reads.
 	 */
@@ -161,6 +166,7 @@ function isRuntimePack(value: unknown): value is RuntimePack {
 		typeof pack.identity !== "string" ||
 		!isStringArray(pack.linkInputs) ||
 		!isStringArray(pack.linkArgs) ||
+		!isStringArray(pack.installers) ||
 		!Array.isArray(pack.files) ||
 		!pack.files.every(isPackFile)
 	)

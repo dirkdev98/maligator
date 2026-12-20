@@ -62,6 +62,7 @@ function linuxPack() {
 			identity: "0".repeat(64),
 			linkInputs: [files.startup, files.archive],
 			linkArgs: ["--as-needed", files.stub],
+			installers: [],
 			files: Object.values(files).map((file) => packFile(file)),
 		}),
 	);

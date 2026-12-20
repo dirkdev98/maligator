@@ -18,6 +18,7 @@ import {
 } from "../../compiler/abi.ts";
 import { elfSymbol } from "../../compiler/x64/elf.ts";
 import { decodeRecord, isMissing, recordKey, sha256 } from "../../store/store.ts";
+import { INSTALLER_ROWS_OFFSET, installerSymbol } from "../image/installers.ts";
 import type { RuntimePack } from "../pack.ts";
 import {
 	DynamicTag,
@@ -79,10 +80,16 @@ import type { ApplicationSymbol, Capacities, RegionRole } from "./stub.ts";
  * writer can point them at the application without a linker. Those places come
  * from the relocations `--emit-relocs` keeps; the stored template then drops what
  * that option added, so its symbol table matches a plain link's.
+ *
+ * A template links the rows of exactly one set of installers, and only a program
+ * that selects that set is written from it. A superset is not equivalent: an
+ * installer's archive member can replace runtime definitions, as the host
+ * installer replaces `mal_poc_after_run` with Node's event loop, so a program
+ * written from a larger template would run what its linked control does not.
  */
 
 /** Changes whenever the template layout or record changes meaning. */
-export const STANDALONE_WRITER_VERSION = 1;
+export const STANDALONE_WRITER_VERSION = 2;
 const TEMPLATE_RECORD_SCHEMA = 1;
 const TEMPLATE_KIND = "standalone-template";
 
@@ -145,6 +152,8 @@ export interface TemplateRecord {
 	readonly elf: { readonly size: number; readonly sha256: string };
 	/** The fixed imports: every runtime symbol an application may reference, by address. */
 	readonly imports: Readonly<Record<string, number>>;
+	/** The installers whose rows the template links, by name, with each row's address. */
+	readonly installers: Readonly<Record<string, number>>;
 	readonly regions: Readonly<Record<RegionRole, Region>>;
 	readonly relocations: {
 		readonly section: number;
@@ -194,6 +203,12 @@ export interface PrepareTemplateOptions {
 	readonly capacities?: Partial<Capacities>;
 	/** The fixed imports the template exports; `fixedImports()` by default. */
 	readonly imports?: ReadonlyArray<string>;
+	/**
+	 * The installers a program written from the template selects, exactly; every
+	 * installer the pack carries by default, the selection of a program that reads
+	 * `globalThis`.
+	 */
+	readonly installers?: ReadonlyArray<string>;
 	readonly root?: string;
 	/** The `ld.lld` to run; found on PATH by default. */
 	readonly linker?: string;
@@ -217,8 +232,9 @@ export function prepareStandaloneTemplate(
 		if (!Number.isSafeInteger(capacity) || capacity <= 0 || capacity > MAXIMUM_CAPACITY)
 			throw new Error(`the ${role} capacity must be between 1 byte and 256 MiB`);
 	const imports = [...new Set(options.imports ?? fixedImports())].sort();
+	const installers = installerSet(pack, options.installers ?? pack.installers);
 	const key = packKey(pack);
-	const id = recordKey(STANDALONE_WRITER_VERSION, key, capacities, imports);
+	const id = recordKey(STANDALONE_WRITER_VERSION, key, capacities, imports, installers);
 	const root = options.root ?? standaloneTemplateRoot(options.environment);
 	const directory = path.join(root, pack.identity, id);
 	const existing = readTemplateRecord(directory);
@@ -249,6 +265,8 @@ export function prepareStandaloneTemplate(
 					...pack.linkArgs,
 					// Each import is a root of `--gc-sections`, so the runtime keeps every helper.
 					...imports.flatMap((name) => ["-u", name]),
+					// Links each installer's member, as a program's table referencing its row does.
+					...installers.flatMap((name) => ["-u", elfSymbol(installerSymbol(name))]),
 				],
 				{ encoding: "utf8", env: environment },
 			);
@@ -269,7 +287,7 @@ export function prepareStandaloneTemplate(
 			encoding: "utf8",
 			env: environment,
 		});
-		const { elf, record: derived } = deriveTemplate(raw, capacities, imports);
+		const { elf, record: derived } = deriveTemplate(raw, capacities, imports, installers);
 		const record: TemplateRecord = {
 			writer: STANDALONE_WRITER_VERSION,
 			id,
@@ -297,6 +315,22 @@ export function prepareStandaloneTemplate(
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
 	}
+}
+
+/**
+ * `requested` in the pack's table order, once each names an installer the pack
+ * carries.
+ */
+export function installerSet(
+	pack: RuntimePack,
+	requested: ReadonlyArray<string>,
+): Array<string> {
+	const unknown = requested.find((name) => !pack.installers.includes(name));
+	if (unknown !== undefined)
+		throw new Error(
+			`runtime pack ${pack.identity} has no installer named ${unknown}; it carries ${pack.installers.join(", ")}`,
+		);
+	return pack.installers.filter((name) => requested.includes(name));
 }
 
 /** Every intact template prepared for `pack` under `root`, smallest first. */
@@ -398,6 +432,7 @@ export function deriveTemplate(
 	raw: Uint8Array,
 	capacities: Capacities,
 	imports: ReadonlyArray<string>,
+	installers: ReadonlyArray<string>,
 ): { readonly elf: Uint8Array; readonly record: DerivedRecord } {
 	const fail = (message: string): never => {
 		throw new Error(`the prelinked template ${message}`);
@@ -597,8 +632,7 @@ export function deriveTemplate(
 
 	// Symbols: the fixed imports and the application symbols the writer redefines.
 	const own = symbolTable(raw, file, fail);
-	const importAddresses: Record<string, number> = {};
-	for (const name of imports) {
+	const runtimeAddress = (name: string) => {
 		const symbol = own.definition(name);
 		const section = sections[symbol.section];
 		if (
@@ -607,8 +641,14 @@ export function deriveTemplate(
 			insideRegion(symbol.value) !== undefined
 		)
 			fail(`defines its import ${name} outside the runtime`);
-		importAddresses[name] = symbol.value;
-	}
+		return symbol.value;
+	};
+	const importAddresses = Object.fromEntries(
+		imports.map((name) => [name, runtimeAddress(name)]),
+	);
+	const installerRows = Object.fromEntries(
+		installers.map((name) => [name, runtimeAddress(elfSymbol(installerSymbol(name)))]),
+	);
 	const symbols = Object.fromEntries(
 		APPLICATION_ROLES.map((role) => [
 			role,
@@ -621,7 +661,9 @@ export function deriveTemplate(
 		symbolOf("entry").value !== regions.code.address ||
 		symbolOf("sourceRoot").value !== regions.rodata.address ||
 		symbolOf("definitionsStart").section !== anchor ||
-		symbolOf("definitionsStop").section !== anchor
+		symbolOf("definitionsStop").section !== anchor ||
+		symbolOf("installerCount").value !== regions.data.address ||
+		symbolOf("installerRows").value !== regions.data.address + INSTALLER_ROWS_OFFSET
 	)
 		fail("does not define the application symbols where its stub placed them");
 
@@ -710,6 +752,7 @@ export function deriveTemplate(
 		elf: trimmed.bytes,
 		record: {
 			imports: importAddresses,
+			installers: installerRows,
 			regions: {
 				code: remapped("code"),
 				rodata: remapped("rodata"),

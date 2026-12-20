@@ -119,3 +119,29 @@ export function selectInstallers(
 export function installerSymbol(name: string): string {
 	return `_mal_poc_installer_${name}`;
 }
+
+/** The symbols of a program's installer table (pack_installers.h), in Mach-O form. */
+export const INSTALLER_COUNT_SYMBOL = "_mal_poc_installer_count";
+export const INSTALLER_ROWS_SYMBOL = "_mal_poc_installer_rows";
+/** Where a table's rows start, after the count. */
+export const INSTALLER_ROWS_OFFSET = 8;
+
+/**
+ * A program's installer table: the row count, then a pointer to the pack's row of
+ * each installer, which `pointers` leaves for the link to fill. A null follows the
+ * rows, so the rows symbol stays inside its section when the table is empty.
+ */
+export function installerTable(installers: ReadonlyArray<string>): {
+	readonly bytes: Uint8Array;
+	readonly pointers: ReadonlyArray<{ readonly offset: number; readonly symbol: string }>;
+} {
+	const bytes = new Uint8Array(INSTALLER_ROWS_OFFSET + 8 * (installers.length + 1));
+	new DataView(bytes.buffer).setInt32(0, installers.length, true);
+	return {
+		bytes,
+		pointers: installers.map((name, index) => ({
+			offset: INSTALLER_ROWS_OFFSET + 8 * index,
+			symbol: installerSymbol(name),
+		})),
+	};
+}

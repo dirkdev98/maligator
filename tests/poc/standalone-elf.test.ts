@@ -59,6 +59,7 @@ interface Trace {
 		readonly purpose: string;
 		readonly argv: Array<string>;
 	}>;
+	readonly details: { readonly installers: ReadonlyArray<string> };
 }
 
 /** What the glibc loader sees of an executable. */
@@ -162,6 +163,8 @@ describe.skipIf(!linkable)(`standalone ${LINUX_PACK_TARGET} executables`, () => 
 	let standalone: string;
 	let standaloneTrace: Trace;
 	let linkerArgv: Array<string>;
+	/** The installers the fixture selects, as the control linked them. */
+	let installers: ReadonlyArray<string>;
 
 	const build = (output: string, link: string, environment: NodeJS.ProcessEnv) =>
 		spawnSync(
@@ -171,12 +174,16 @@ describe.skipIf(!linkable)(`standalone ${LINUX_PACK_TARGET} executables`, () => 
 				.concat(["--trace", `${output}.json`]),
 			{ encoding: "utf8", env: { ...process.env, ...environment } },
 		);
-	/** A cache holding only a template prepared with `options`, for one build. */
+	/**
+	 * A cache holding only a template prepared with `options`, for one build; it links
+	 * the fixture's installers unless `options` names others.
+	 */
 	const cacheWithTemplate = (
 		options: Parameters<typeof prepareStandaloneTemplate>[1],
 	) => {
 		const directory = mkdtempSync(path.join(scratch, "cache-"));
 		prepareStandaloneTemplate(pack, {
+			installers,
 			...options,
 			root: standaloneTemplateRoot({ MALIGATOR_CACHE_DIR: directory }),
 		});
@@ -199,6 +206,7 @@ describe.skipIf(!linkable)(`standalone ${LINUX_PACK_TARGET} executables`, () => 
 				],
 				order: [],
 				sourceRoot: "file:///app/",
+				installers,
 				templates: standaloneTemplateRoot({ MALIGATOR_CACHE_DIR: cacheDirectory }),
 			});
 	};
@@ -213,15 +221,15 @@ describe.skipIf(!linkable)(`standalone ${LINUX_PACK_TARGET} executables`, () => 
 		scratch = mkdtempSync(path.join(os.tmpdir(), "mal-standalone-elf-test-"));
 		packJson = prepareLinuxPack().packJson;
 		pack = readPack(packJson);
-		cacheDirectory = cacheWithTemplate({});
 		control = path.join(scratch, "control");
 		standalone = path.join(scratch, "standalone");
-		const linked = build(control, "linker", { MALIGATOR_CACHE_DIR: cacheDirectory });
+		const linked = build(control, "linker", {});
 		if (linked.status !== 0)
 			throw new Error(`the control build failed:\n${linked.stderr}`);
-		linkerArgv = (
-			JSON.parse(readFileSync(`${control}.json`, "utf8")) as Trace
-		).launches.find((launch) => launch.purpose === "link")!.argv;
+		const controlTrace = JSON.parse(readFileSync(`${control}.json`, "utf8")) as Trace;
+		linkerArgv = controlTrace.launches.find((launch) => launch.purpose === "link")!.argv;
+		installers = controlTrace.details.installers;
+		cacheDirectory = cacheWithTemplate({});
 		const written = build(standalone, "standalone", {
 			MALIGATOR_CACHE_DIR: cacheDirectory,
 		});
@@ -264,6 +272,21 @@ describe.skipIf(!linkable)(`standalone ${LINUX_PACK_TARGET} executables`, () => 
 		});
 		expect(result.stderr).toMatch(
 			/^standalone output rejected the build: the application needs \d+ bytes in the code region, more than the 64 bytes the largest prepared template reserves\n$/,
+		);
+	});
+
+	it("rejects a program whose installers no prepared template links exactly and publishes nothing", () => {
+		const fewer = installers.slice(1);
+		const output = path.join(scratch, "other-installers");
+		const result = build(output, "standalone", {
+			MALIGATOR_CACHE_DIR: cacheWithTemplate({ installers: fewer }),
+		});
+		expect({ status: result.status, published: existsSync(output) }).toEqual({
+			status: 1,
+			published: false,
+		});
+		expect(result.stderr).toBe(
+			`standalone output rejected the build: no standalone template of runtime pack ${pack.identity} links exactly the installers this program selects (${installers.join(", ")}); prepare one with \`node src/driver/standalone/prepare.ts --pack <pack.json> --installers ${installers.join(",")}\`\n`,
 		);
 	});
 
