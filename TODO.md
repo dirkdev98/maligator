@@ -881,13 +881,6 @@ Runtime eval may remove source closure without invalidating authority closure.
       for diagnostics and readers that need them. Storing both fields cut frozen
       self-compile instructions by 0.2%, below the 0.7% landing threshold.
 
-- [ ] Measure build headroom against the 600 s hook budget for
-      `tests/native/native-root-planner.test.ts` on the Linux CI shard.
-      On macOS, compact module literal emission cut
-      the largest generated unit from 3.84 MiB to 2.71 MiB and its share of Clang
-      CPU from 3.32% to 2.08%. If the shard still runs near the budget, attribute
-      the remaining time across the generated-object build before splitting units.
-
 ## Iteration and loop regions
 
 An existing iterator cursor is not, by itself, permission to delete its language

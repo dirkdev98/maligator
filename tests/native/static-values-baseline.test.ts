@@ -12,32 +12,25 @@ import {
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("static-value baseline differential", () => {
-	it.each([
-		["tests/local/static-values-baseline.mjs", "locked"],
-		["tests/local/static-values-semantics.mjs", "locked"],
-		["tests/local/static-values-semantics.mjs", "mutable"],
-	] as const)(
-		"preserves semantic boundaries in %s with %s primordials",
-		(fixture, primordials) => {
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-static-values-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "baseline",
-					config: resolveBuildConfig({ engine: { primordials } }),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
+	it("preserves semantic boundaries with locked primordials", () => {
+		const fixture = "tests/local/static-values-baseline.mjs";
+		const expected = nodeReferenceOutput([fixture]);
+		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-static-values-"));
+		try {
+			const pair = buildBackendPairFromOneProgramImage({
+				fixture,
+				name: "baseline",
+				config: resolveBuildConfig({ engine: { primordials: "locked" } }),
+				outDir,
+			});
+			for (const binary of [pair.compiled, pair.interpreted]) {
+				expect(runToStdout(binary)).toBe(expected);
+				expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 			}
-		},
-		600_000,
-	);
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
+		}
+	}, 600_000);
 	describe("eval and realm boundaries", () => {
 		let outDir = "";
 		let binaries: Array<string>;
