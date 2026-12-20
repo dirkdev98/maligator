@@ -302,6 +302,9 @@ export const RUNTIME = [
 	{ name: "hostRead", operands: 1 },
 	{ name: "moduleNamespace", operands: 1 },
 	{ name: "populateNamespace", operands: 2 },
+	{ name: "requireCommonJS", operands: 1 },
+	{ name: "requireFunction", operands: 1 },
+	{ name: "snapshotCommonJSExport", operands: 2 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

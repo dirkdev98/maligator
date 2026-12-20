@@ -1060,6 +1060,10 @@ void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
 }
 
 MalValue mal_vm_cjs_require(MalVm *vm, i32 id) {
+    return mal_vm_cjs_require_wrapper(vm, id, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+}
+
+MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValue filename, MalValue dirname) {
     if (vm->cjs_module_bases_vary) {
         i32 caller_function_index = mal_vm_innermost_function(vm);
         if (caller_function_index >= 0) id += vm->function_cjs_module_bases[caller_function_index];
@@ -1083,36 +1087,33 @@ MalValue mal_vm_cjs_require(MalVm *vm, i32 id) {
 
     // module = { exports: {} }. Cache it before running the wrapper so a circular
     // require sees the partial exports object rather than re-entering.
-    MalObject *exports_object = mal_intrinsic_new_object(vm);
-    MalValue exports_value = mal_value_from_object(exports_object);
-    MalObject *module_object = mal_intrinsic_new_object(vm);
-    MalValue module_value = mal_value_from_object(module_object);
-    mal_object_set(module_object, exports_key, exports_value);
-    slot->module_object = module_value;
-    slot->loaded = true;
-
     // Run the wrapper: (module, exports, require, __filename, __dirname), this = exports.
-    // __filename/__dirname are undefined until module paths are baked.
     MalValue args[5] = {
-        module_value,
-        exports_value,
+        MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED,
         vm->intrinsics[MAL_INTRINSIC_CJS_REQUIRE],
-        mal_value_new_undefined(),
-        mal_value_new_undefined(),
+        filename,
+        dirname,
     };
-    i32 function_index = vm->runtime_image->cjs_module_function_indices[id];
-    const MalFunction *function = &vm->runtime_image->functions[function_index];
     MalRootSpan args_span;
     mal_gc_root(&args_span, args, countof(args));
+    args[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    args[0] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    mal_object_set(mal_value_to_object(args[0]), exports_key, args[1]);
+    slot->module_object = args[0];
+    slot->loaded = true;
+
+    i32 function_index = vm->runtime_image->cjs_module_function_indices[id];
+    const MalFunction *function = &vm->runtime_image->functions[function_index];
     if (function->compiled != nullptr) {
         mal_vm_ensure_function_caches(vm, function_index);
         function->compiled(
-            vm, exports_value, args, 5, mal_value_new_undefined(), nullptr,
-            mal_value_new_undefined(), nullptr
+            vm, args[1], args, 5, mal_value_new_undefined(), nullptr,
+            wrapper, nullptr
         );
     } else {
         mal_vm_interpret_function(
-            vm, function_index, mal_value_new_undefined(), exports_value, args, 5,
+            vm, function_index, mal_value_new_undefined(), args[1], args, 5,
             mal_value_new_undefined(), nullptr
         );
     }

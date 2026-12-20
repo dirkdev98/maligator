@@ -447,6 +447,144 @@ console.log(cwd() === process.cwd(), argv === process.argv);
 		]);
 	});
 
+	test("a conditional require runs its dependency on first use and caches it", () => {
+		const { space, allocated, spillOnly, image } = buildAll(
+			{
+				"main.cjs":
+					'console.log("entry"); if (false) require("./unused.cjs"); console.log(require("./used.cjs"), require("./used.cjs"));',
+				"unused.cjs": 'console.log("unused");',
+				"used.cjs": 'console.log("loaded"); module.exports = 42;',
+			},
+			"main.cjs",
+		);
+		const expected = run(process.execPath, [space.entry]);
+		expect([run(allocated, []), run(spillOnly, []), run(runner, [image])]).toEqual([
+			expected,
+			expected,
+			expected,
+		]);
+	});
+
+	test("a circular require sees the partial exports object", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import first from "./first.cjs"; console.log(first.finished, first.saw);',
+				"first.cjs":
+					'exports.ready = "early"; const next = require("./second.cjs"); exports.saw = next.saw; exports.finished = true;',
+				"second.cjs":
+					'const first = require("./first.cjs"); exports.saw = first.ready + ":" + String(first.finished);',
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("ESM snapshots statically detected named CommonJS exports", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import value, { count, bump, "module.exports" as alias } from "./counter.cjs"; bump(); console.log(count, value.count, alias === value);',
+				"counter.cjs": "exports.count = 1; exports.bump = () => { exports.count++; };",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("CommonJS functions close over the wrapper's hoisted variables", () => {
+		agreeWithNode(
+			{
+				"main.js": 'import count from "./counter.cjs"; console.log(count());',
+				"counter.cjs":
+					"module.exports = read; var count = 42; function read() { return count; }",
+			},
+			{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+			[[]],
+		);
+	});
+
+	test("a previously absent optional require loads the new module on watch and restart", async () => {
+		const space = workspace(
+			{
+				"main.cjs":
+					'try { console.log(require("./optional.cjs")); } catch (error) { console.log(error.code); }',
+			},
+			"main.cjs",
+		);
+		const output = path.join(space.root, "app");
+		const watched = path.join(space.root, "watched");
+		const watcher = new WatchProcess({
+			entry: space.entry,
+			store: path.join(space.root, "watch-store"),
+			output: watched,
+			pack,
+		});
+		async function check(after: number) {
+			expect(
+				await watcher.next(
+					(value) => value.type === "build" && value.ok === true,
+					after,
+					15_000,
+				),
+			).toBeDefined();
+			const expected = run(process.execPath, [space.entry]);
+			expect(expected.status).toBe(0);
+			const restarted = build(space, output, ["--pack", pack]);
+			const clean = build(
+				{ ...space, store: mkdtempSync(path.join(space.root, "clean-")) },
+				path.join(space.root, "clean"),
+				["--pack", pack],
+			);
+			expect([run(watched, []), run(restarted, []), run(clean, [])]).toEqual([
+				expected,
+				expected,
+				expected,
+			]);
+		}
+		try {
+			await check(0);
+			const after = watcher.messages.length;
+			writeFileSync(
+				path.join(path.dirname(space.entry), "optional.cjs"),
+				"module.exports = 42;",
+			);
+			await check(after);
+		} finally {
+			await watcher.quit();
+		}
+	}, 120_000);
+
+	test("a failed CommonJS module is evaluated afresh by the next require", () => {
+		agreeWithNode(
+			{
+				"main.js": 'import run from "./loader.cjs"; run();',
+				"loader.cjs": `module.exports = () => {
+  for (let i = 0; i < 2; i++) try { require("./fails.cjs"); } catch (error) { console.log(error.message); }
+};`,
+				"fails.cjs": 'console.log("ran"); throw new Error("failed");',
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a CommonJS package applies the require condition and extension lookup", () => {
+		agreeWithNode(
+			{
+				"main.js": 'import value from "sample"; console.log(value);',
+				"node_modules/sample/package.json":
+					'{"type":"commonjs","exports":{"import":"./entry.cjs","require":"./answer.cjs"}}',
+				"node_modules/sample/entry.cjs":
+					'module.exports = require("sample") + require("./extra");',
+				"node_modules/sample/answer.cjs": "module.exports = 40;",
+				"node_modules/sample/extra.js": "module.exports = 2;",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
 	test("values reaching catch and finally handlers through exception edges agree", () => {
 		agreeWithNode(EXCEPTIONS);
 	});

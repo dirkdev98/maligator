@@ -3895,6 +3895,7 @@ MalCompletion mal_vm_construct_direct_with_target(
  * A throw out of the wrapper is left in vm->completion and undefined returned.
  */
 MalValue mal_vm_cjs_require(MalVm *vm, i32 id);
+MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValue filename, MalValue dirname);
 
 /**
  * The `this` a callee sees after sloppy-mode substitution (undefined/null this in

@@ -45,10 +45,15 @@ export class PackageResolutionError extends Error {}
 /** Resolves the static ESM package graph through the build's input observer. */
 export class Packages {
 	readonly #conditions: ReadonlySet<string>;
+	readonly #mode: "import" | "require";
 	readonly #manifests = new Map<string, PackageManifest | null>();
 
-	constructor(conditions: ReadonlyArray<string> = DEFAULT_EXPORT_CONDITIONS) {
-		this.#conditions = new Set(["import", ...conditions]);
+	constructor(
+		conditions: ReadonlyArray<string> = DEFAULT_EXPORT_CONDITIONS,
+		mode: "import" | "require" = "import",
+	) {
+		this.#mode = mode;
+		this.#conditions = new Set([mode, ...conditions]);
 	}
 
 	resolve(
@@ -56,6 +61,8 @@ export class Packages {
 		specifier: string,
 		inputs: PackageInputs,
 	): string | undefined {
+		if (this.#mode === "require" && /^(?:\.{1,2}(?:\/|$)|\/)/.test(specifier))
+			return this.#legacy(path.resolve(path.dirname(importer), specifier), inputs);
 		if (specifier.startsWith("#")) {
 			const scope = this.#scope(importer, inputs);
 			const root = scope?.root;
@@ -105,11 +112,12 @@ export class Packages {
 						manifest.exports !== null
 					)
 						return this.#export(root, manifest.exports, subpath, inputs);
-					if (subpath !== ".")
-						return this.#file(
-							importCandidate(path.join(root, "package.json"), subpath),
-							inputs,
-						);
+					if (subpath !== ".") {
+						const file = importCandidate(path.join(root, "package.json"), subpath);
+						return this.#mode === "require" && file !== undefined
+							? this.#legacy(file, inputs)
+							: this.#file(file, inputs);
+					}
 					const main =
 						typeof manifest?.main === "string" ? path.resolve(root, manifest.main) : null;
 					if (main !== null) {
@@ -269,6 +277,36 @@ export class Packages {
 			throw new PackageResolutionError("invalid package target path");
 		const resolved = inputs.resolve(file);
 		return resolved.kind === "file" ? resolved.real! : undefined;
+	}
+
+	#legacy(file: string, inputs: PackageInputs): string | undefined {
+		for (const suffix of ["", ".js", ".json", ".node"]) {
+			const target = this.#file(file + suffix, inputs);
+			if (target !== undefined) return target;
+		}
+		if (inputs.resolve(file).kind !== "directory") return undefined;
+		const manifest = this.#manifest(file, inputs);
+		const main =
+			typeof manifest?.main === "string" ? path.resolve(file, manifest.main) : null;
+		if (main !== null) {
+			for (const suffix of [
+				"",
+				".js",
+				".json",
+				".node",
+				"/index.js",
+				"/index.json",
+				"/index.node",
+			]) {
+				const target = this.#file(main + suffix, inputs);
+				if (target !== undefined) return target;
+			}
+		}
+		for (const name of ["index.js", "index.json", "index.node"]) {
+			const target = this.#file(path.join(file, name), inputs);
+			if (target !== undefined) return target;
+		}
+		return undefined;
 	}
 }
 

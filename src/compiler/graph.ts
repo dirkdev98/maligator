@@ -13,6 +13,8 @@ export const MODULE_BODY = "<module>";
 
 export const MODULE_INSTANTIATE = "<instantiate>";
 
+export const COMMONJS_WRAPPER = "<commonjs>";
+
 /** Fixed native imports exposed by the pack, with one isolate slot per binding. */
 const PROCESS_EXPORTS = [
 	"default",
@@ -94,7 +96,7 @@ export function resolveSpecifier(
 	specifier: string,
 ): string | undefined {
 	if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
-	if (!/\.m?[jt]s$/.test(specifier)) return undefined;
+	if (!/\.(?:[cm]?js|m?ts)$/.test(specifier)) return undefined;
 	const base = importerId.split("/").slice(0, -1);
 	return normalizeId([...base, ...specifier.split("/")]);
 }

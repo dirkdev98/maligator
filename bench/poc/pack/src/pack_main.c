@@ -14,10 +14,12 @@
 
 #include "array_object.h"
 #include "builtin_iterator.h"
+#include "builtin_object.h"
 #include "gc.h"
 #include "hex.h"
 #include "intrinsics.h"
 #include "module_namespace_object.h"
+#include "runtime/node_module.h"
 #include "typed_array_object.h"
 #include "utf8.h"
 #include "value_ops.h"
@@ -259,6 +261,7 @@ __attribute__((weak, visibility("hidden"))) void mal_poc_release(MalVm *vm) {
 /* Every definition row by its function index, from 1; index 0 is the entry. */
 static MalPocDefinition **definition_rows;
 static i32 definition_row_count;
+static i32 *commonjs_ids;
 
 /*
  * The image the VM runs: the linked image's functions, then one row per definition,
@@ -365,12 +368,20 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     for (i32 index = 0; index < launch->definition_count; index++)
         definition_rows[++definition_row_count] = launch->definitions[index];
     i32 named = 0;
+    i32 commonjs_count = 0;
     i64 positions = 0;
     for (i32 index = 1; index <= count; index++) {
         if (definition_rows[index]->name_length > 0) named++;
+        if (definition_rows[index]->flags & MAL_POC_DEFINITION_COMMONJS) commonjs_count++;
         positions += definition_rows[index]->position_count;
     }
     if (positions > INT32_MAX) abort();
+    i32 *commonjs_functions = nullptr;
+    if (commonjs_count > 0) {
+        commonjs_ids = calloc((usize) count + 1, sizeof *commonjs_ids);
+        commonjs_functions = calloc((usize) commonjs_count, sizeof *commonjs_functions);
+        if (commonjs_ids == nullptr || commonjs_functions == nullptr) abort();
+    }
 
     MalFunction *functions = calloc((usize) count + 1, sizeof(MalFunction));
     // A file per distinct row file at most, and one per row bounds that.
@@ -390,9 +401,14 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     i32 file_count = 0;
     i32 position = 0;
     const char *entry_path = mal_runtime_image.entry_path;
+    i32 commonjs = 0;
     for (i32 index = 1; index <= count; index++) {
         MalPocDefinition *row = definition_rows[index];
         row->function = index;
+        if (row->flags & MAL_POC_DEFINITION_COMMONJS) {
+            commonjs_ids[index] = commonjs;
+            commonjs_functions[commonjs++] = index;
+        }
         i32 name = -1;
         if (row->name_length > 0) {
             name = string++;
@@ -444,6 +460,8 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     if (mal_runtime_image.global_count != 0) abort();
     image_with_definitions.global_count = MAL_POC_HOST_SLOT_COUNT + 1;
     image_with_definitions.entry_path = entry_path;
+    image_with_definitions.cjs_module_count = commonjs_count;
+    image_with_definitions.cjs_module_function_indices = commonjs_functions;
     image_with_definitions.functions = functions;
     image_with_definitions.function_count = count + 1;
     image_with_definitions.string_constants = strings;
@@ -1510,6 +1528,94 @@ invalid:
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module namespace exports");
 }
 
+static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper) {
+    i32 function = mal_value_is_function_object(wrapper)
+        ? mal_function_object_function_index(mal_value_to_function_object(wrapper)) : -1;
+    if (function < 1 || function > definition_row_count ||
+        !(definition_rows[function]->flags & MAL_POC_DEFINITION_COMMONJS)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid CommonJS wrapper");
+        return MAL_VALUE_UNDEFINED;
+    }
+    i32 id = commonjs_ids[function];
+    if (vm->cjs_registry[id].loaded)
+        return mal_vm_cjs_require_wrapper(vm, id, wrapper, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    i32 file = vm->runtime_image->functions[function].file_index;
+    char *filename = mal_poc_entry_path(vm->runtime_image->files[file]);
+    MalValue paths[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, paths, countof(paths));
+    if (filename != nullptr) {
+        paths[0] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, strlen(filename)));
+        const char *last = strrchr(filename, '/');
+        if (last != nullptr) {
+            usize size = last == filename ? 1 : (usize) (last - filename);
+            paths[1] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, size));
+        }
+        free(filename);
+    }
+    MalValue result = mal_vm_cjs_require_wrapper(vm, id, wrapper, paths[0], paths[1]);
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static MalValue mal_poc_require_callback(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) receiver;
+    (void) nt;
+    if (argc < 1 || !mal_value_is_string(args[0])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "require expects a module specifier");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue edges = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalKey key;
+    if (!mal_vm_value_to_property_key(vm, args[0], &key)) return MAL_VALUE_UNDEFINED;
+    MalPropertyLookup found = mal_object_get_own(mal_value_to_object(edges), key);
+    if (found.present) {
+        if (mal_value_is_function_object(found.desc.value)) return mal_poc_require_commonjs(vm, found.desc.value);
+        return found.desc.value;
+    }
+    usize length = 0;
+    char *specifier = (char *) mal_poc_utf8(vm, args[0], &length);
+    if (specifier == nullptr) return MAL_VALUE_UNDEFINED;
+    char message[384];
+    snprintf(message, sizeof message, "Cannot find module '%.*s'", (int) (length < 340 ? length : 340), specifier);
+    free(specifier);
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "MODULE_NOT_FOUND");
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue mal_poc_require_function(MalVm *vm, MalValue fields) {
+    if (!mal_value_is_array_object(fields)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid require module table");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalArrayObject *array = mal_value_to_array_object(fields);
+    MalValue map = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+    MalRootSpan root;
+    mal_gc_root(&root, &map, 1);
+    MalValue require = MAL_VALUE_UNDEFINED;
+    for (u32 index = 0; index < array->length; index += 2) {
+        MalValue name, target;
+        if (!mal_array_object_dense_get(array, index, &name) || !mal_value_is_string(name) ||
+            !mal_array_object_dense_get(array, index + 1, &target)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid require module table");
+            goto end;
+        }
+        MalKey key;
+        if (!mal_vm_value_to_property_key(vm, name, &key)) goto end;
+        if (!mal_object_set(mal_value_to_object(map), key, target)) {
+            mal_vm_throw_allocation_error(vm);
+            goto end;
+        }
+    }
+    require = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, "require"), 1, mal_poc_require_callback, &map, 1));
+end:
+    mal_gc_unroot(&root);
+    return require;
+}
+
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
     switch (function) {
     case MAL_POC_RUNTIME_CONSTRUCT:
@@ -1755,6 +1861,35 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_POPULATE_NAMESPACE:
         mal_poc_populate_namespace(vm, operands[0], operands[1]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_REQUIRE_COMMON_JS:
+        return mal_poc_require_commonjs(vm, operands[0]);
+    case MAL_POC_RUNTIME_REQUIRE_FUNCTION:
+        return mal_poc_require_function(vm, operands[0]);
+    case MAL_POC_RUNTIME_SNAPSHOT_COMMON_JS_EXPORT: {
+        MalValue exports = operands[0];
+        if (mal_value_is_nil(exports)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot convert undefined or null to object");
+            return MAL_VALUE_UNDEFINED;
+        }
+        if (!mal_value_is_object(exports)) {
+            exports = mal_builtin_object_box_primitive(vm, exports);
+            if (mal_value_is_undefined(exports)) return MAL_VALUE_UNDEFINED;
+        }
+        MalRootSpan root;
+        mal_gc_root(&root, &exports, 1);
+        MalValue value = MAL_VALUE_UNDEFINED;
+        MalKey key;
+        bool present;
+        MalPropertyDesc property;
+        if (mal_vm_value_to_property_key(vm, operands[1], &key) &&
+            mal_vm_get_own_property(vm, exports, key, &present, &property) && present &&
+            !mal_vm_get_property(vm, exports, key, &value)) {
+            value = MAL_VALUE_UNDEFINED;
+            if (vm->completion.kind == MAL_COMPLETION_THROW) (void) mal_poc_catch(vm);
+        }
+        mal_gc_unroot(&root);
+        return value;
+    }
     default:
         abort();
     }

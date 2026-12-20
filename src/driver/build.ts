@@ -27,7 +27,9 @@ import type { Diagnostic } from "../compiler/diagnostics.ts";
 import {
 	bindingKey,
 	bindingModule,
+	commonJSInputs,
 	constantReads,
+	evaluationOrder,
 	familyDiagnostics,
 	moduleInitializers,
 	namespaceInputs,
@@ -253,6 +255,7 @@ interface HeadModule {
 	readonly id: string;
 	readonly path: string;
 	readonly role: ModuleRole;
+	readonly commonJS?: true;
 	readonly digest: string;
 	/** In source order, so that link order follows them. */
 	readonly imports: ReadonlyArray<ImportUse>;
@@ -279,6 +282,7 @@ interface ProductHead {
 	readonly schema: 7;
 	readonly complexExports?: boolean;
 	readonly namespaces?: true;
+	readonly commonJS?: true;
 	readonly cyclicModules?: ReadonlyArray<string>;
 	/** The real directory of the entry's package scope, which module ids are relative to. */
 	readonly root: string;
@@ -847,6 +851,7 @@ interface Node {
 	readonly id: string;
 	readonly path: string;
 	readonly role: ModuleRole;
+	readonly commonJS?: true;
 	readonly digest: string;
 	readonly source: Uint8Array;
 	/** From the previous head; undefined for a module this build discovered. */
@@ -904,6 +909,7 @@ class BuildRun {
 	readonly #failures: Array<unknown> = [];
 	readonly #diagnostics: Array<Diagnostic> = [];
 	readonly #packages: Packages;
+	readonly #requiredPackages: Packages;
 	/** Segments read and verified by this build, with their identity before the read. */
 	readonly #segments = new Map<
 		string,
@@ -959,6 +965,7 @@ class BuildRun {
 	constructor(context: RunContext) {
 		this.#c = context;
 		this.#packages = new Packages(context.options.conditions);
+		this.#requiredPackages = new Packages(context.options.conditions, "require");
 		this.#observer = new Observer(
 			context.trace,
 			context.session.inputs,
@@ -1044,8 +1051,10 @@ class BuildRun {
 		dirty: ReadonlyArray<HeadModule>,
 	): Promise<BuildOutcome> {
 		const { trace } = this.#c;
-		if (previous.namespaces) {
-			trace.details.rediscoverBecause = "module namespace inputs changed";
+		if (previous.namespaces || previous.commonJS) {
+			trace.details.rediscoverBecause = previous.commonJS
+				? "CommonJS inputs changed"
+				: "module namespace inputs changed";
 			return await this.#rediscover();
 		}
 		this.#rootDirectory = previous.root;
@@ -1330,16 +1339,6 @@ class BuildRun {
 		const scope = packageScope(entry, this.#observer);
 		this.#rootDirectory = scope.root;
 		const entryId = moduleId(scope.root, entry);
-		if (!alwaysModule(entry) && !scope.module) {
-			throw new CompileError([
-				{
-					file: entryId,
-					line: 1,
-					column: 1,
-					message: `unsupported CommonJS entry: no package.json declares "type": "module"`,
-				},
-			]);
-		}
 		await trace.stageAsync("discover", async () => {
 			this.#visit(entryId, "entry");
 			await this.#drain();
@@ -1353,11 +1352,13 @@ class BuildRun {
 		role: ModuleRole,
 		observed: { bytes: Uint8Array | null; digest: string | null },
 		prior: HeadModule | undefined,
+		commonJS: boolean | undefined = prior?.commonJS,
 	): Node {
 		const node: Node = {
 			id,
 			path: file,
 			role,
+			...(commonJS ? { commonJS: true } : {}),
 			digest: observed.digest!,
 			source: observed.bytes!,
 			prior,
@@ -1400,7 +1401,7 @@ class BuildRun {
 			});
 			return;
 		}
-		if (!/\.m?[jt]s$/.test(file)) {
+		if (!/\.(?:[cm]?js|m?ts)$/.test(file)) {
 			this.#diagnostics.push({
 				file: at.id,
 				line: at.line,
@@ -1409,18 +1410,15 @@ class BuildRun {
 			});
 			return;
 		}
-		if (!alwaysModule(file) && !packageScope(file, this.#observer).module) {
-			this.#diagnostics.push({
-				file: at.id,
-				line: at.line,
-				column: at.column,
-				message: `unsupported CommonJS module ${JSON.stringify(id)}: its package.json does not declare "type": "module"`,
-			});
-			return;
-		}
+		const commonJS =
+			file.endsWith(".cjs") ||
+			(!alwaysModule(file) && !packageScope(file, this.#observer).module);
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
-		const prior = previous?.role === role ? previous : undefined;
-		const node = this.#createNode(id, file, role, observed, prior);
+		const prior =
+			previous?.role === role && (previous.commonJS === true) === commonJS
+				? previous
+				: undefined;
+		const node = this.#createNode(id, file, role, observed, prior, commonJS);
 		const record = this.#moduleRecord(node);
 		if (record) {
 			this.#adoptOutline(node, record.outline);
@@ -1450,11 +1448,12 @@ class BuildRun {
 			};
 			const previous = node.prior?.imports[index];
 			const module = discovering
-				? this.#locate(node, at)
+				? this.#locate(node, at, record.require)
 				: previous?.specifier === record.specifier
 					? previous.module
 					: undefined;
 			// An invalid specifier fails the build, so its edge leads nowhere.
+			if (record.require && module === undefined) continue;
 			imports.push({ specifier: record.specifier, module: module ?? "" });
 			if (discovering && module !== undefined) this.#visit(module, "dependency", at);
 		}
@@ -1472,7 +1471,22 @@ class BuildRun {
 	#locate(
 		node: Node,
 		at: { id: string; line: number; column: number; specifier: string },
+		require?: true,
 	): string | undefined {
+		if (require) {
+			if (at.specifier === "node:process" || at.specifier === "process") return undefined;
+			try {
+				const file = this.#requiredPackages.resolve(
+					node.path,
+					at.specifier,
+					this.#observer,
+				);
+				return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
+			} catch (error) {
+				if (!(error instanceof PackageResolutionError)) throw error;
+				return undefined;
+			}
+		}
 		if (!at.specifier.startsWith("./") && !at.specifier.startsWith("../")) {
 			let message = `cannot find module ${JSON.stringify(at.specifier)}`;
 			try {
@@ -1524,6 +1538,7 @@ class BuildRun {
 					job,
 					moduleId: node.id,
 					role: node.role,
+					...(node.commonJS ? { commonJS: true } : {}),
 					digest: node.digest,
 					source: node.source,
 					previous: this.#previousSummaries(node),
@@ -1734,6 +1749,7 @@ class BuildRun {
 					job,
 					moduleId: node.id,
 					role: node.role,
+					...(node.commonJS ? { commonJS: true } : {}),
 					digest: node.digest,
 					source: node.source,
 					previous: this.#previousSummaries(node),
@@ -1855,6 +1871,7 @@ class BuildRun {
 	#needsProgram(node: Node): boolean {
 		const outline = node.outline!;
 		if (
+			outline.commonJS ||
 			outline.constants.length > 0 ||
 			outline.families.some((family) => family.initializesImports)
 		)
@@ -1899,9 +1916,15 @@ class BuildRun {
 			summary,
 			(binding) => this.#constants?.get(binding)?.fact,
 		);
+		if (summary.requires)
+			return { ...inputs, ...commonJSInputs(this.#program!, node.outline!) };
 		if (!summary.initializesImports) return inputs;
 		const order =
-			this.#program?.evaluation.keys() ?? this.#base!.modules.map((module) => module.id);
+			this.#program &&
+			[...this.#program.outlines.values()].some((module) => module.commonJS)
+				? evaluationOrder(node.id, this.#program.outlines, this.#resolver, true).keys()
+				: (this.#program?.evaluation.keys() ??
+					this.#base!.modules.map((module) => module.id));
 		const initializers = moduleInitializers(order, node.id, (id, name) => {
 			const current = this.#nodes.get(id)?.outline;
 			if (current) return this.#hasFamily(current, name);
@@ -1970,6 +1993,7 @@ class BuildRun {
 			node.priorRecord = this.#readModuleRecord({
 				id: node.id,
 				role: node.role,
+				...(node.commonJS ? { commonJS: true } : {}),
 				digest: node.prior.digest,
 			});
 		}
@@ -1979,6 +2003,7 @@ class BuildRun {
 	#readModuleRecord(module: {
 		id: string;
 		role: ModuleRole;
+		commonJS?: true;
 		digest: string;
 	}): ModuleRecord | undefined {
 		const record = this.#c.durable?.getRecord<ModuleRecord>(
@@ -2040,6 +2065,7 @@ class BuildRun {
 						job: request.job,
 						moduleId: node.id,
 						role: node.role,
+						...(node.commonJS ? { commonJS: true } : {}),
 						digest: node.digest,
 						source: node.source,
 						previous: this.#previousSummaries(node),
@@ -2839,6 +2865,7 @@ class BuildRun {
 		}
 		const head: ProductHead = {
 			schema: 7,
+			...(modules.some((module) => module.commonJS) ? { commonJS: true } : {}),
 			...(this.#program &&
 			[...this.#program.outlines.values()].some((outline) =>
 				outline.imports.some((entry) => entry.namespace),
@@ -2871,13 +2898,21 @@ class BuildRun {
 			id: node.id,
 			path: node.path,
 			role: node.role,
+			...(node.commonJS ? { commonJS: true } : {}),
 			digest: node.digest,
 			imports: node.outline
-				? node.outline.imports.map((record) => ({
-						specifier: record.specifier,
-						module: this.#importTarget(node.id, record.specifier)!,
-						names: record.names,
-					}))
+				? node.outline.imports.flatMap((record): Array<ImportUse> => {
+						const target = this.#importTarget(node.id, record.specifier);
+						return target === undefined
+							? []
+							: [
+									{
+										specifier: record.specifier,
+										module: target,
+										names: record.names,
+									},
+								];
+					})
 				: node.prior!.imports,
 			exports: node.exports ?? node.prior!.exports,
 			reads: node.outline
@@ -3092,9 +3127,16 @@ function linkedFamilies(
 
 function moduleKey(
 	compiler: string,
-	node: { id: string; role: ModuleRole; digest: string },
+	node: { id: string; role: ModuleRole; digest: string; commonJS?: true },
 ): string {
-	return recordKey(compiler, "module", node.id, node.role, node.digest);
+	return recordKey(
+		compiler,
+		"module",
+		node.id,
+		node.role,
+		node.digest,
+		...(node.commonJS ? ["commonjs"] : []),
+	);
 }
 
 /** The digest of a bucket's members: each object, with the origin a link stamps into it. */

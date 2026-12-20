@@ -1,5 +1,11 @@
 import type { Diagnostic } from "./diagnostics.ts";
-import { familySymbol, MODULE_BODY, MODULE_INSTANTIATE } from "./graph.ts";
+import {
+	COMMONJS_WRAPPER,
+	familySymbol,
+	HOST_IMPORTS,
+	MODULE_BODY,
+	MODULE_INSTANTIATE,
+} from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, Op } from "./ir.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
@@ -850,6 +856,7 @@ export function evaluationOrder(
 	entry: string,
 	outlines: ReadonlyMap<string, ModuleOutline>,
 	resolve: ImportResolver,
+	staticOnly = false,
 ): Map<string, number> {
 	const order = new Map<string, number>();
 	const visiting = new Set<string>();
@@ -857,6 +864,7 @@ export function evaluationOrder(
 		if (order.has(id) || visiting.has(id)) return;
 		visiting.add(id);
 		for (const record of outlines.get(id)?.imports ?? []) {
+			if (staticOnly && record.require) continue;
 			const imported = resolve(id, record.specifier);
 			if (imported !== undefined) visit(imported);
 		}
@@ -919,6 +927,12 @@ export interface FamilyInputs {
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
 	readonly namespaceReads?: ReadonlyArray<NamespaceRead>;
 	readonly namespaces?: ReadonlyArray<NamespaceDefinition>;
+	readonly requires?: ReadonlyArray<
+		{ readonly specifier: string } & (
+			| { readonly kind: "commonjs"; readonly symbol: string }
+			| { readonly kind: "host"; readonly slot: number }
+		)
+	>;
 	/** Dependency bodies, in evaluation order before the entry body. */
 	readonly initializers?: ReadonlyArray<string>;
 	/** In an owner: the binding in each capture vector slot. */
@@ -932,6 +946,7 @@ export function needsProgramFacts(summary: FamilySummary): boolean {
 	return (
 		summary.initializesImports === true ||
 		summary.optionalInitializer === true ||
+		summary.requires === true ||
 		summary.consumes.length > 0 ||
 		summary.reads.length > 0
 	);
@@ -975,6 +990,7 @@ export function familyInputs(
 		const fact = program.constants.values.get(binding);
 		return fact?.kind === "unknown" ? undefined : fact;
 	});
+	if (summary.requires) return { ...inputs, ...commonJSInputs(program, outline) };
 	if (!summary.initializesImports) return inputs;
 	return {
 		...inputs,
@@ -998,6 +1014,34 @@ export function familyInputs(
 			},
 		),
 	};
+}
+
+export function commonJSInputs(
+	program: ProgramFacts,
+	outline: ModuleOutline,
+): Pick<FamilyInputs, "requires"> {
+	const requires: Array<NonNullable<FamilyInputs["requires"]>[number]> = [];
+	for (const record of outline.imports) {
+		if (!record.require) continue;
+		const { specifier } = record;
+		const builtin = specifier === "process" ? "node:process" : specifier;
+		const slot = HOST_IMPORTS.findIndex(
+			(entry) => entry.specifier === builtin && entry.imported === "default",
+		);
+		if (slot >= 0) {
+			requires.push({ specifier, kind: "host", slot });
+			continue;
+		}
+		const id = program.resolve(outline.id, specifier);
+		const target = id === undefined ? undefined : program.outlines.get(id);
+		if (target?.commonJS)
+			requires.push({
+				specifier,
+				kind: "commonjs",
+				symbol: familySymbol(target.id, target.role, COMMONJS_WRAPPER),
+			});
+	}
+	return { requires };
 }
 
 /** Each requested namespace gets one object for its module's unambiguous exports. */

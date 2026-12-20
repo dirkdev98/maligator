@@ -5,7 +5,7 @@
 
 /*
  * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
- * v19: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
+ * v20: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
  * variadic, since Darwin arm64 passes variadic arguments on the stack where the
  * other targets use registers. MalValue is the runtime's NaN-boxed word
  * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
@@ -218,7 +218,8 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_CONSTRUCTOR = 2,
     MAL_POC_DEFINITION_CLASS = 4,
     MAL_POC_DEFINITION_DERIVED = 8,
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 4,
+    MAL_POC_DEFINITION_COMMONJS = 16,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 5,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {
@@ -416,6 +417,9 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_HOST_READ,
     MAL_POC_RUNTIME_MODULE_NAMESPACE,
     MAL_POC_RUNTIME_POPULATE_NAMESPACE,
+    MAL_POC_RUNTIME_REQUIRE_COMMON_JS,
+    MAL_POC_RUNTIME_REQUIRE_FUNCTION,
+    MAL_POC_RUNTIME_SNAPSHOT_COMMON_JS_EXPORT,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 

@@ -33,6 +33,7 @@ export interface CompileRequest {
 	readonly job: number;
 	readonly moduleId: string;
 	readonly role: ModuleRole;
+	readonly commonJS?: true;
 	readonly digest: string;
 	readonly source: Uint8Array;
 	/**

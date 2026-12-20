@@ -1,5 +1,5 @@
 import { stripTypeScriptTypes } from "node:module";
-import { isParseError, parseModule } from "meriyah";
+import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
 import { POSITION_LIMIT } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
@@ -8,6 +8,7 @@ import type { Diagnostic } from "./diagnostics.ts";
 import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import {
+	COMMONJS_WRAPPER,
 	familySymbol,
 	HOST_IMPORTS,
 	hostImportKey,
@@ -71,6 +72,7 @@ export interface AnalyzeOptions {
 	/** Digests a family's canonical bytes; the host owns hashing. */
 	readonly digest: (bytes: Uint8Array) => string;
 	readonly profile?: StageProfile;
+	readonly commonJS?: true;
 	/**
 	 * Family summaries of an earlier revision of the module. A declaration whose
 	 * identity matches one of theirs takes its summaries from there, and its body is
@@ -91,6 +93,7 @@ export interface ImportRecord {
 	readonly column: number;
 	readonly names: ReadonlyArray<string>;
 	readonly namespace?: true;
+	readonly require?: true;
 }
 
 /** A module-level `const` with a constant initializer: a fact other families read. */
@@ -121,6 +124,7 @@ export interface FamilySummary {
 	readonly params: number;
 	readonly initializesImports?: boolean;
 	readonly optionalInitializer?: boolean;
+	readonly requires?: true;
 	/**
 	 * The digest of what the family's code is generated from: the optimized body's
 	 * operations, constants and the names it refers to, and the positions it reports,
@@ -176,6 +180,7 @@ export interface ModuleOutline {
 	}>;
 	readonly constants: ReadonlyArray<ModuleConstant>;
 	readonly moduleCells?: number;
+	readonly commonJS?: true;
 	readonly families: ReadonlyArray<FamilySummary>;
 }
 
@@ -433,7 +438,10 @@ export function analyzeModule(
 	let program: ESTree.Program;
 	try {
 		// `lexical` reports the redeclaration early errors, which Node raises as well.
-		program = parseModule(text, { loc: true, ranges: true, lexical: true });
+		const parseOptions = { loc: true, ranges: true, lexical: true };
+		program = options.commonJS
+			? parseScript(text, { ...parseOptions, globalReturn: true })
+			: parseModule(text, parseOptions);
 	} catch (error) {
 		if (isParseError(error)) {
 			throw new CompileError([
@@ -441,7 +449,7 @@ export function analyzeModule(
 					file: id,
 					line: error.loc.start.line,
 					column: error.loc.start.column + 1,
-					message: `syntax error: ${nodeSyntaxMessage(error.description)}`,
+					message: `${options.commonJS ? "unsupported CommonJS module syntax" : "syntax error"}: ${nodeSyntaxMessage(error.description)}`,
 				},
 			]);
 		}
@@ -449,7 +457,8 @@ export function analyzeModule(
 	}
 
 	lap("parse");
-	const statements = program.body.map((statement) =>
+	const commonJS = options.commonJS ? commonJSDeclarations(program) : undefined;
+	const statements = (commonJS?.statements ?? program.body).map((statement) =>
 		statement.type === "ExportDefaultDeclaration"
 			? defaultDeclaration(statement)
 			: statement,
@@ -457,6 +466,15 @@ export function analyzeModule(
 	const lines = lineStarts(text);
 	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
+	for (const source of commonJS?.requires ?? []) {
+		imports.push({
+			specifier: String(source.value),
+			line: source.loc?.start.line ?? 0,
+			column: (source.loc?.start.column ?? 0) + 1,
+			names: [],
+			require: true,
+		});
+	}
 	const functions: Array<{ node: ESTree.FunctionDeclaration; exported: boolean }> = [];
 	const hoistedFunctions: Array<ESTree.FunctionDeclaration> = [];
 	const functionDeclarators: Array<{ node: FunctionDeclarator; exported: boolean }> = [];
@@ -465,6 +483,17 @@ export function analyzeModule(
 	const exportedLocals = new Map<string, string>();
 	const exports: Array<ModuleOutline["exports"][number]> = [];
 	let moduleCells = 0;
+	for (const name of commonJS?.exports ?? []) {
+		exports.push({
+			name,
+			interface: {
+				kind: "state",
+				symbol: familySymbol(id, role, MODULE_BODY),
+				slot: moduleCells++,
+				local: name,
+			},
+		});
+	}
 
 	for (const statement of statements) {
 		if (statement.type === "ImportDeclaration") collectImport(statement);
@@ -747,7 +776,7 @@ export function analyzeModule(
 						entry: body[0]?.start ?? 0,
 					},
 					null,
-				).lowerModuleBody(body),
+				).lowerModuleBody(body, commonJS && (role === "entry" ? [] : commonJS.exports)),
 			),
 		);
 	}
@@ -779,10 +808,11 @@ export function analyzeModule(
 						name,
 						kind: "function",
 						params: node.params.length,
-						functionName: name === DEFAULT_LOCAL ? "default" : name,
+						functionName:
+							name === DEFAULT_LOCAL ? "default" : name === COMMONJS_WRAPPER ? "" : name,
 						functionLength: expectedArgumentCount(node.params),
-						constructible: true,
-						entry: entryPosition(text, node),
+						constructible: name !== COMMONJS_WRAPPER,
+						entry: node.id?.name === COMMONJS_WRAPPER ? 0 : entryPosition(text, node),
 					},
 					null,
 					true,
@@ -821,7 +851,16 @@ export function analyzeModule(
 		);
 	}
 	lap("identify");
-	options.onShape?.({ id, role, imports, exports, constants, moduleCells });
+	const shape = {
+		id,
+		role,
+		imports,
+		exports,
+		constants,
+		moduleCells,
+		...(options.commonJS ? { commonJS: true as const } : {}),
+	};
+	options.onShape?.(shape);
 
 	// Origins are where this revision places the declarations, never reused.
 	const previous = new Map<string, Array<LoweredSummary>>();
@@ -845,12 +884,7 @@ export function analyzeModule(
 
 	return {
 		outline: {
-			id,
-			role,
-			imports,
-			exports,
-			constants,
-			moduleCells,
+			...shape,
 			families: units.flatMap((unit) =>
 				unit.summaries!.map((summary) => ({ ...summary, origin: unit.origin })),
 			),
@@ -923,7 +957,9 @@ export function analyzeModule(
 					slices,
 					layout,
 					bindings,
-					...(kind === "module" ? [moduleCells] : []),
+					...(kind === "module"
+						? [moduleCells, ...(commonJS ? [commonJS.exports] : [])]
+						: []),
 				]),
 			),
 		);
@@ -1345,6 +1381,13 @@ export function analyzeModule(
 		const useGlobal = (name: string, optional: boolean) =>
 			globals.set(name, (globals.get(name) ?? true) && optional);
 		const seen = new Set<string>();
+		if (
+			ir.name === COMMONJS_WRAPPER &&
+			imports.some(
+				({ specifier }) => specifier === "process" || specifier === "node:process",
+			)
+		)
+			useGlobal(hostImportKey("node:process", "default"), false);
 		const first = (key: string) => {
 			if (seen.has(key)) return false;
 			seen.add(key);
@@ -1386,6 +1429,7 @@ export function analyzeModule(
 		}
 		return {
 			name: ir.name,
+			...(ir.name === COMMONJS_WRAPPER ? { requires: true as const } : {}),
 			symbol: familySymbol(id, role, ir.name),
 			kind: ir.kind,
 			owner,
@@ -1555,6 +1599,65 @@ function locate(starts: Int32Array, offset: number): SourceOrigin {
 
 function exportName(node: ESTree.Identifier | ESTree.Literal): string {
 	return node.type === "Identifier" ? node.name : String(node.value);
+}
+
+function commonJSDeclarations(program: ESTree.Program): {
+	statements: Array<ESTree.FunctionDeclaration>;
+	requires: Array<ESTree.StringLiteral>;
+	exports: Array<string>;
+} {
+	const exported = new Set(["default", "module.exports"]);
+	const requires = new Map<string, ESTree.StringLiteral>();
+	walkSyntax(program, (node) => {
+		if (
+			node.type === "CallExpression" &&
+			node.callee.type === "Identifier" &&
+			node.callee.name === "require"
+		) {
+			const name = node.arguments[0];
+			if (name?.type === "Literal" && typeof name.value === "string")
+				requires.set(name.value, name);
+		}
+		if (node.type !== "AssignmentExpression" || node.left.type !== "MemberExpression")
+			return;
+		const { object, property, computed } = node.left;
+		const fromExports = object.type === "Identifier" && object.name === "exports";
+		const fromModule =
+			object.type === "MemberExpression" &&
+			object.object.type === "Identifier" &&
+			object.object.name === "module" &&
+			!object.computed &&
+			object.property.type === "Identifier" &&
+			object.property.name === "exports";
+		if (!fromExports && !fromModule) return;
+		if (!computed && property.type === "Identifier") exported.add(property.name);
+		if (computed && property.type === "Literal" && typeof property.value === "string")
+			exported.add(property.value);
+	});
+	const identifier = (name: string): ESTree.Identifier => ({
+		type: "Identifier",
+		name,
+		start: 0,
+		end: 0,
+	});
+	return {
+		statements: [
+			{
+				type: "FunctionDeclaration",
+				id: identifier(COMMONJS_WRAPPER),
+				params: ["module", "exports", "require", "__filename", "__dirname"].map(
+					identifier,
+				),
+				start: 0,
+				end: program.end ?? 0,
+				generator: false,
+				async: false,
+				body: { type: "BlockStatement", body: program.body as Array<ESTree.Statement> },
+			},
+		],
+		requires: [...requires.values()],
+		exports: [...exported],
+	};
 }
 
 function defaultDeclaration(
@@ -1743,6 +1846,7 @@ class FamilyLowering {
 	readonly #context: ModuleContext;
 	readonly #outer: FamilyLowering | undefined;
 	readonly #scopes: Array<Map<string, Binding>> = [];
+	#commonJSVariables: ReadonlyMap<string, Binding> | undefined;
 	/**
 	 * The statements `break` and `continue` may leave, innermost last: loops, and
 	 * `switch` statements, which only `break` targets.
@@ -1797,8 +1901,40 @@ class FamilyLowering {
 		return ordinal;
 	}
 
-	lowerModuleBody(statements: ReadonlyArray<ESTree.Statement>): void {
+	lowerModuleBody(
+		statements: ReadonlyArray<ESTree.Statement>,
+		commonJSExports?: ReadonlyArray<string>,
+	): void {
 		this.#scopes.push(new Map());
+		if (commonJSExports) {
+			const builder = this.builder;
+			const wrapper = builder.emit(
+				Op.FunctionValue,
+				0,
+				builder.callee({ kind: "local", family: COMMONJS_WRAPPER }),
+			);
+			const value = this.#runtime("requireCommonJS", 0, [wrapper]);
+			for (const [slot, name] of commonJSExports.entries()) {
+				const result =
+					name === "default" || name === "module.exports"
+						? value
+						: this.#runtime("snapshotCommonJSExport", 0, [
+								value,
+								builder.emit(Op.String, 0, builder.propertyName(name)),
+							]);
+				this.#stateOperation(
+					Op.ModuleInitialize,
+					{
+						kind: "state",
+						slot,
+						hoisted: false,
+						mutable: false,
+					},
+					0,
+					[result],
+				);
+			}
+		}
 		for (const statement of statements)
 			if (!this.#context.closureFree.has(statement))
 				closureNames(statement, this.#capturedNames);
@@ -1819,6 +1955,11 @@ class FamilyLowering {
 			closureNames(node.params, this.#capturedNames);
 			closureNames(node.body, this.#capturedNames);
 		}
+		if (this.name === COMMONJS_WRAPPER && node.body?.type === "BlockStatement") {
+			for (const statement of node.body.body)
+				if (statement.type === "FunctionDeclaration")
+					closureNames(statement, this.#capturedNames, true);
+		}
 		if (!this.owner && node.type === "FunctionExpression" && node.id) {
 			this.#declare(node.id.name, "const");
 			this.#initialize(
@@ -1837,6 +1978,11 @@ class FamilyLowering {
 		this.#parameters(node.params);
 		if (constructor?.defaultDerived) this.#constructSuper(node, [], true);
 		if (node.body?.type === "BlockStatement") {
+			if (this.name === COMMONJS_WRAPPER) {
+				this.#lowerCommonJSBody(node.body.body);
+				this.#finish(exported);
+				return;
+			}
 			this.#scopes.push(new Map());
 			this.#statements(node.body.body);
 		} else if (node.body) {
@@ -1844,6 +1990,50 @@ class FamilyLowering {
 			this.builder.emit(Op.Return, node.body.start ?? 0, value);
 		}
 		this.#finish(exported);
+	}
+
+	#lowerCommonJSBody(statements: ReadonlyArray<ESTree.Statement>): void {
+		const variables = this.#scopes.at(-1)!;
+		const declare = (name: string) => {
+			if (variables.has(name)) return;
+			this.#declare(name, "let");
+			this.#initialize(name, this.builder.emit(Op.Undefined, 0));
+		};
+		walkSyntax(
+			statements,
+			(node) => {
+				if (node.type === "VariableDeclaration" && node.kind === "var")
+					for (const declaration of node.declarations)
+						for (const name of boundNames(declaration.id)) declare(name);
+			},
+			true,
+		);
+		const functions = statements.filter((node) => node.type === "FunctionDeclaration");
+		for (const node of functions) declare(node.id!.name);
+		this.#commonJSVariables = variables;
+		this.#scopes.push(new Map());
+		// These closures may capture a body lexical binding before it is initialized.
+		this.#statements(
+			statements.filter((node) => node.type !== "FunctionDeclaration"),
+			() => {
+				for (const node of functions) {
+					const name = node.id!.name;
+					if (node.async || node.generator) {
+						this.#reject(node, "unsupported CommonJS async or generator function");
+						continue;
+					}
+					const fn = this.#closure(
+						{ ...node, type: "FunctionExpression" },
+						name,
+						name,
+						true,
+						undefined,
+						true,
+					);
+					this.#assign(variables.get(name)!, fn);
+				}
+			},
+		);
 	}
 
 	#reject(node: ESTree._Node, message: string): number {
@@ -2001,7 +2191,10 @@ class FamilyLowering {
 		this.#finish(false);
 	}
 
-	#statements(statements: ReadonlyArray<ESTree.Statement>): void {
+	#statements(
+		statements: ReadonlyArray<ESTree.Statement>,
+		instantiate?: () => void,
+	): void {
 		// Lexical declarations are in scope, but uninitialized, from the start of their
 		// block; the module's shared bindings live in its state instead.
 		const topLevel = this.kind === "module" && this.#scopes.length === 1;
@@ -2018,6 +2211,7 @@ class FamilyLowering {
 					if (!topLevel || this.#context.scope.get(name)?.kind !== "state")
 						this.#declare(name, statement.kind);
 		}
+		instantiate?.();
 		for (const statement of statements) this.#statement(statement);
 	}
 
@@ -2556,13 +2750,19 @@ class FamilyLowering {
 
 	#declaration(statement: ESTree.VariableDeclaration): void {
 		const moduleVar = statement.kind === "var" && this.kind === "module";
-		if (statement.kind !== "const" && statement.kind !== "let" && !moduleVar) {
+		const commonJSVar = statement.kind === "var" && this.#commonJSVariables !== undefined;
+		if (
+			statement.kind !== "const" &&
+			statement.kind !== "let" &&
+			!moduleVar &&
+			!commonJSVar
+		) {
 			this.#reject(statement, `unsupported \`${statement.kind}\` declaration`);
 			return;
 		}
 		for (const declarator of statement.declarations) {
 			const { id: target, init } = declarator;
-			if (moduleVar && init === null) continue;
+			if ((moduleVar || commonJSVar) && init === null) continue;
 			if (target.type === "Identifier") {
 				const module =
 					this.kind === "module" ? this.#context.scope.get(target.name) : undefined;
@@ -2583,7 +2783,8 @@ class FamilyLowering {
 									target.name === DEFAULT_LOCAL ? "default" : target.name,
 								)
 							: this.builder.emit(Op.Undefined, declarator.start ?? 0);
-				this.#initialize(target.name, value);
+				if (commonJSVar) this.#assign(this.#commonJSVariables!.get(target.name)!, value);
+				else this.#initialize(target.name, value);
 			} else if (init) {
 				const value = this.#expression(init);
 				// V8 iterates at the token after `=`, a parenthesis included.
@@ -3698,6 +3899,7 @@ class FamilyLowering {
 		functionName: string,
 		receiver: boolean,
 		classFunction?: ClassFunction,
+		constructible = classFunction?.constructorKind !== undefined,
 	): number {
 		const base = `${this.name}/${label}`;
 		let name = base;
@@ -3712,7 +3914,7 @@ class FamilyLowering {
 				params: node.params.length,
 				functionName,
 				functionLength: expectedArgumentCount(node.params),
-				constructible: classFunction?.constructorKind !== undefined,
+				constructible,
 				...(classFunction?.constructorKind
 					? { classConstructor: classFunction.constructorKind }
 					: {}),

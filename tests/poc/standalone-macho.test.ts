@@ -210,8 +210,13 @@ describe.skipIf(!canLink)("standalone aarch64-apple-darwin executables", () => {
 		expect(Buffer.from(signed).equals(bytes.subarray(signatureAt))).toBe(true);
 	});
 
-	it("leaves dyld the same libraries and imports as the ld control", () => {
-		expect(loaderView(standalone)).toEqual(loaderView(control));
+	it("binds the ld control's libraries and every symbol the control imports", () => {
+		const standaloneView = loaderView(standalone);
+		const controlView = loaderView(control);
+		expect(standaloneView.dependents).toEqual(controlView.dependents);
+		// The template keeps every runtime helper alive, so it may also bind libc
+		// symbols that only helpers this program never calls need.
+		expect(standaloneView.imports).toEqual(expect.arrayContaining(controlView.imports));
 	});
 
 	it.each(INPUTS.map((args) => ({ args })))(

@@ -16,7 +16,7 @@ import { CodegenLimit, generate } from "./codegen.ts";
 import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs } from "./facts.ts";
-import { familySymbol, MODULE_BODY } from "./graph.ts";
+import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
 import { compact, Op, runtime, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { writeObject } from "./macho.ts";
@@ -158,6 +158,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		!inputs.moduleReads?.length &&
 		!inputs.namespaceReads?.length &&
 		!inputs.namespaces?.length &&
+		inputs.requires === undefined &&
 		!inputs.initializers?.length
 	)
 		return ir;
@@ -223,6 +224,48 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					graph.b[index] = graph.operands.push(slot, name) - 2;
 					graph.c[index] = 2;
 				}
+			} else if (
+				graph.op[index] === Op.Param &&
+				graph.a[index] === 2 &&
+				inputs.requires !== undefined
+			) {
+				const fields: Array<number> = [];
+				for (const { specifier, ...target } of inputs.requires) {
+					const name = operation(Op.String, position, graph.names.push(specifier) - 1);
+					body.push(name);
+					let value: number;
+					if (target.kind === "commonjs") {
+						value = operation(
+							Op.FunctionValue,
+							position,
+							graph.callees.push({ kind: "symbol", symbol: target.symbol }) - 1,
+						);
+					} else {
+						const slot = operation(
+							Op.Number,
+							position,
+							graph.constants.push(target.slot) - 1,
+						);
+						body.push(slot);
+						value = operation(
+							Op.Runtime,
+							position,
+							runtime("hostRead"),
+							graph.operands.push(slot) - 1,
+							1,
+						);
+					}
+					body.push(value);
+					fields.push(name, value);
+				}
+				const start = graph.operands.length;
+				for (const field of fields) graph.operands.push(field);
+				const array = operation(Op.Array, position, 0, start, fields.length);
+				body.push(array);
+				graph.op[index] = Op.Runtime;
+				graph.a[index] = runtime("requireFunction");
+				graph.b[index] = graph.operands.push(array) - 1;
+				graph.c[index] = 1;
 			} else if (graph.op[index] === Op.CallValue) {
 				const callee = direct.get(graph.a[index]!);
 				if (callee !== undefined) {
@@ -495,6 +538,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.constructible ? DefinitionFlag.constructor : 0) |
 			(ir.classConstructor ? DefinitionFlag.classConstructor : 0) |
 			(ir.classConstructor === "derived" ? DefinitionFlag.derivedConstructor : 0) |
+			(ir.name === COMMONJS_WRAPPER ? DefinitionFlag.commonJS : 0) |
 			((source.moduleCells ?? 0) << DefinitionFlag.moduleCellShift),
 		true,
 	);

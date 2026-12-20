@@ -70,6 +70,9 @@ const RUNTIME_TYPES: Readonly<Record<RuntimeName, number>> = {
 	hostRead: ANY,
 	moduleNamespace: Type.object,
 	populateNamespace: Type.undefined,
+	requireCommonJS: ANY,
+	requireFunction: Type.object,
+	snapshotCommonJSExport: ANY,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */
