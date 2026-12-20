@@ -1,0 +1,962 @@
+{
+	"manifest": {
+		"schema": 2,
+		"experiment": "placement",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/4946bee2-e09d-4b3a-8e0a-24c505a60298/scratchpad/clone/bench/poc/placement/run.ts",
+			"--pack",
+			"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/f72f432fb8023ad77ff516ea30e188d99be6faf5fbaf6ca9e54304cb30407ea7/pack.json"
+		],
+		"startedAt": "2026-12-20T12:22:08.891Z",
+		"revision": "6e263c593ba3e188c1cfb363385aece275fa0441",
+		"dirty": [
+			" M src/driver/image/image.ts",
+			" M tests/test-suite-unit-full-only.txt",
+			"?? bench/poc/placement/",
+			"?? src/driver/image/placement.ts",
+			"?? src/driver/image/relocations.ts",
+			"?? src/driver/image/unwind.ts",
+			"?? tests/image-placement.test.ts",
+			"?? tests/image-relocation-index.test.ts"
+		],
+		"dirtyDigest": "1030de42e1d72bb3546194b6080b8bcc9a76bb2cb8a5657d77c42d0d68b39d94",
+		"compiler": "0539f9ae447c2cff4550d147fc389e8a89e71f503f6a1689231ff43ad744ea1a",
+		"toolchain": {
+			"node": "v26.13.0",
+			"v8": "14.6.202.34-node.40",
+			"sdk": {
+				"version": "27.3",
+				"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+			},
+			"linker": {
+				"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+				"version": "@(#)PROGRAM:ld PROJECT:ld-27200"
+			},
+			"pack": {
+				"path": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/f72f432fb8023ad77ff516ea30e188d99be6faf5fbaf6ca9e54304cb30407ea7/pack.json",
+				"sha256": "af5a346cbfa4a8cda6987ad7d77d935d766a50dedee61f21277d06e8b36ced5e",
+				"identity": "f72f432fb8023ad77ff516ea30e188d99be6faf5fbaf6ca9e54304cb30407ea7",
+				"abiVersion": 8,
+				"minimumOs": "15.0",
+				"sdkVersion": "27.3"
+			}
+		},
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"osVersion": "27.2.1",
+			"osBuild": "26B131",
+			"model": "Mac15,6",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"efficiencyCores": 6,
+			"memoryBytes": 19327352832,
+			"load": [
+				3.451171875,
+				3.3955078125,
+				3.19921875
+			]
+		},
+		"power": {
+			"context": "ac",
+			"batteryPercent": 100,
+			"batteryState": "charged",
+			"lowPowerMode": false
+		},
+		"extra": {
+			"fixture": {
+				"modules": 24,
+				"leaves": 40,
+				"shape": {
+					"heavy": 3,
+					"light": 2,
+					"seed": 0
+				}
+			},
+			"families": 1129,
+			"reserveBytes": 4194304,
+			"farFillerBytes": 136314880,
+			"repeats": 7,
+			"relinkRepeats": 3,
+			"target": {
+				"symbol": "_mal$lib_2fm12_2ejs$f20",
+				"textBytes": 1192,
+				"groupSlackBytes": 1076
+			},
+			"placements": {
+				"compact": {
+					"kind": "compact"
+				},
+				"grouped": {
+					"kind": "grouped",
+					"groupFamilies": 256,
+					"granule": 4096
+				}
+			}
+		}
+	},
+	"data": {
+		"index": [
+			{
+				"image": "compact",
+				"imageBytes": 7477056,
+				"linkCpuMs": 167,
+				"families": 1129,
+				"sites": 8495,
+				"indexBytes": 198992,
+				"openDecodingIndexCpuMs": 10.97,
+				"persistCpuMs": 1.91,
+				"openWithStoredIndexCpuMs": 4.32,
+				"loaded": "loaded"
+			},
+			{
+				"image": "grouped",
+				"imageBytes": 7493872,
+				"linkCpuMs": 155,
+				"families": 1129,
+				"sites": 8495,
+				"indexBytes": 198992,
+				"openDecodingIndexCpuMs": 5.88,
+				"persistCpuMs": 1.02,
+				"openWithStoredIndexCpuMs": 1.83,
+				"loaded": "loaded"
+			},
+			{
+				"image": "compact-far",
+				"imageBytes": 144856960,
+				"linkCpuMs": 372,
+				"families": 1129,
+				"sites": 8495,
+				"indexBytes": 199024,
+				"openDecodingIndexCpuMs": 133.71,
+				"persistCpuMs": 1.53,
+				"openWithStoredIndexCpuMs": 1.94,
+				"loaded": "loaded"
+			},
+			{
+				"image": "grouped-far",
+				"imageBytes": 144873808,
+				"linkCpuMs": 370,
+				"families": 1129,
+				"sites": 8495,
+				"indexBytes": 199024,
+				"openDecodingIndexCpuMs": 134.63,
+				"persistCpuMs": 1.27,
+				"openWithStoredIndexCpuMs": 2.03,
+				"loaded": "loaded"
+			}
+		],
+		"edits": [
+			{
+				"edit": "equal size",
+				"placement": "compact",
+				"growthBytes": 0,
+				"outcome": "in-place",
+				"moved": 0,
+				"shifted": 0,
+				"bytesWritten": 8256,
+				"pages": 2,
+				"sitesRewritten": 6,
+				"incomingFixups": 0,
+				"outgoingFixups": 6,
+				"rows": 0,
+				"symbolsRewritten": 0,
+				"cpuMs": 1.96,
+				"prepareCpuMs": 0.18,
+				"writeCpuMs": 0.78,
+				"cloneCpuMs": 1,
+				"wallMs": 1.89,
+				"samples": {
+					"prepareCpuMs": [
+						0.322,
+						0.163,
+						0.205,
+						0.145,
+						0.182,
+						0.105,
+						0.197
+					],
+					"writeCpuMs": [
+						0.829,
+						0.922,
+						0.964,
+						0.782,
+						0.593,
+						0.538,
+						0.571
+					]
+				},
+				"freshRebuild": {
+					"match": "placement",
+					"sizes": [
+						7477056,
+						7477056
+					],
+					"differingBytes": {
+						"uuid": 16,
+						"signature": 32
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "equal size",
+				"placement": "grouped",
+				"growthBytes": 0,
+				"groupSlackBytes": 1076,
+				"outcome": "in-place",
+				"moved": 0,
+				"shifted": 0,
+				"bytesWritten": 8256,
+				"pages": 2,
+				"sitesRewritten": 6,
+				"incomingFixups": 0,
+				"outgoingFixups": 6,
+				"rows": 0,
+				"symbolsRewritten": 0,
+				"cpuMs": 1.7,
+				"prepareCpuMs": 0.09,
+				"writeCpuMs": 0.62,
+				"cloneCpuMs": 1,
+				"wallMs": 1.73,
+				"samples": {
+					"prepareCpuMs": [
+						0.124,
+						0.116,
+						0.096,
+						0.087,
+						0.084,
+						0.084,
+						0.08
+					],
+					"writeCpuMs": [
+						0.794,
+						0.677,
+						0.657,
+						0.604,
+						0.593,
+						0.595,
+						0.617
+					]
+				},
+				"freshRebuild": {
+					"match": "placement",
+					"sizes": [
+						7493872,
+						7493872
+					],
+					"differingBytes": {
+						"uuid": 16,
+						"signature": 32
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "+32 B",
+				"placement": "compact",
+				"growthBytes": 32,
+				"outcome": "moved",
+				"moved": 1,
+				"shifted": 0,
+				"bytesWritten": 24768,
+				"pages": 6,
+				"sitesRewritten": 7,
+				"incomingFixups": 1,
+				"outgoingFixups": 6,
+				"rows": 0,
+				"symbolsRewritten": 1,
+				"cpuMs": 2.29,
+				"prepareCpuMs": 0.24,
+				"writeCpuMs": 1.05,
+				"cloneCpuMs": 1,
+				"wallMs": 2.65,
+				"samples": {
+					"prepareCpuMs": [
+						0.329,
+						0.168,
+						0.15,
+						0.267,
+						0.193,
+						0.26,
+						0.239
+					],
+					"writeCpuMs": [
+						1.048,
+						0.981,
+						0.921,
+						1.101,
+						1.108,
+						0.962,
+						1.261
+					]
+				},
+				"freshRebuild": {
+					"match": "differs",
+					"sizes": [
+						7477056,
+						7477056
+					],
+					"differingBytes": {
+						"uuid": 16,
+						"text": 654774,
+						"data": 13,
+						"exports": 680,
+						"function-starts": 2,
+						"symbols": 623,
+						"signature": 6314
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "+32 B",
+				"placement": "grouped",
+				"growthBytes": 32,
+				"groupSlackBytes": 1076,
+				"outcome": "shifted",
+				"moved": 0,
+				"shifted": 120,
+				"bytesWritten": 194016,
+				"pages": 47,
+				"sitesRewritten": 931,
+				"incomingFixups": 7,
+				"outgoingFixups": 921,
+				"rows": 3,
+				"symbolsRewritten": 120,
+				"cpuMs": 4.72,
+				"prepareCpuMs": 1.66,
+				"writeCpuMs": 2.06,
+				"cloneCpuMs": 1,
+				"wallMs": 4.52,
+				"samples": {
+					"prepareCpuMs": [
+						1.956,
+						1.685,
+						3.595,
+						1.036,
+						1.661,
+						1.034,
+						1.061
+					],
+					"writeCpuMs": [
+						2.461,
+						1.315,
+						3.22,
+						1.532,
+						1.519,
+						2.062,
+						2.342
+					]
+				},
+				"freshRebuild": {
+					"match": "placement",
+					"sizes": [
+						7493872,
+						7493872
+					],
+					"differingBytes": {
+						"uuid": 16,
+						"function-starts": 3,
+						"signature": 64
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "+256 B",
+				"placement": "compact",
+				"growthBytes": 268,
+				"outcome": "moved",
+				"moved": 1,
+				"shifted": 0,
+				"bytesWritten": 24768,
+				"pages": 6,
+				"sitesRewritten": 8,
+				"incomingFixups": 1,
+				"outgoingFixups": 7,
+				"rows": 0,
+				"symbolsRewritten": 1,
+				"cpuMs": 1.95,
+				"prepareCpuMs": 0.12,
+				"writeCpuMs": 0.83,
+				"cloneCpuMs": 1,
+				"wallMs": 2.17,
+				"samples": {
+					"prepareCpuMs": [
+						0.119,
+						0.122,
+						0.11,
+						0.119,
+						0.237,
+						0.146,
+						0.124
+					],
+					"writeCpuMs": [
+						0.83,
+						0.94,
+						0.782,
+						0.765,
+						0.92,
+						0.878,
+						0.773
+					]
+				},
+				"freshRebuild": {
+					"match": "differs",
+					"sizes": [
+						7477056,
+						7477056
+					],
+					"differingBytes": {
+						"load-commands": 16,
+						"uuid": 16,
+						"text": 1963797,
+						"data": 876,
+						"exports": 2148,
+						"function-starts": 4,
+						"symbols": 4173,
+						"signature": 23566
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "+256 B",
+				"placement": "grouped",
+				"growthBytes": 268,
+				"groupSlackBytes": 1076,
+				"outcome": "shifted",
+				"moved": 0,
+				"shifted": 120,
+				"bytesWritten": 194016,
+				"pages": 47,
+				"sitesRewritten": 932,
+				"incomingFixups": 7,
+				"outgoingFixups": 922,
+				"rows": 3,
+				"symbolsRewritten": 120,
+				"cpuMs": 3.66,
+				"prepareCpuMs": 1.4,
+				"writeCpuMs": 1.26,
+				"cloneCpuMs": 1,
+				"wallMs": 4.06,
+				"samples": {
+					"prepareCpuMs": [
+						1.398,
+						1.362,
+						1.862,
+						1.201,
+						1.63,
+						1.484,
+						1.149
+					],
+					"writeCpuMs": [
+						1.37,
+						1.244,
+						2.628,
+						1.196,
+						1.262,
+						1.26,
+						1.207
+					]
+				},
+				"freshRebuild": {
+					"match": "placement",
+					"sizes": [
+						7493872,
+						7493872
+					],
+					"differingBytes": {
+						"uuid": 16,
+						"function-starts": 4,
+						"signature": 63
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "+4 KiB",
+				"placement": "compact",
+				"growthBytes": 4208,
+				"outcome": "moved",
+				"moved": 1,
+				"shifted": 0,
+				"bytesWritten": 28896,
+				"pages": 7,
+				"sitesRewritten": 25,
+				"incomingFixups": 1,
+				"outgoingFixups": 24,
+				"rows": 0,
+				"symbolsRewritten": 1,
+				"cpuMs": 2.19,
+				"prepareCpuMs": 0.14,
+				"writeCpuMs": 1.05,
+				"cloneCpuMs": 1,
+				"wallMs": 2.41,
+				"samples": {
+					"prepareCpuMs": [
+						0.165,
+						0.126,
+						0.141,
+						0.118,
+						0.208,
+						0.166,
+						0.139
+					],
+					"writeCpuMs": [
+						1.052,
+						0.938,
+						0.93,
+						1.15,
+						1.053,
+						1.092,
+						0.929
+					]
+				},
+				"freshRebuild": {
+					"match": "differs",
+					"sizes": [
+						7477056,
+						7477056
+					],
+					"differingBytes": {
+						"load-commands": 34,
+						"uuid": 16,
+						"text": 2010454,
+						"data": 1802,
+						"exports": 3505,
+						"function-starts": 4,
+						"symbols": 7517,
+						"signature": 23627
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "+4 KiB",
+				"placement": "grouped",
+				"growthBytes": 4208,
+				"groupSlackBytes": 1076,
+				"outcome": "moved",
+				"moved": 1,
+				"shifted": 0,
+				"bytesWritten": 28896,
+				"pages": 7,
+				"sitesRewritten": 25,
+				"incomingFixups": 1,
+				"outgoingFixups": 24,
+				"rows": 0,
+				"symbolsRewritten": 1,
+				"cpuMs": 2.18,
+				"prepareCpuMs": 0.19,
+				"writeCpuMs": 0.99,
+				"cloneCpuMs": 1,
+				"wallMs": 2.4,
+				"samples": {
+					"prepareCpuMs": [
+						0.847,
+						1.474,
+						0.174,
+						0.183,
+						0.188,
+						0.165,
+						0.225
+					],
+					"writeCpuMs": [
+						1.023,
+						2.092,
+						0.901,
+						0.872,
+						0.861,
+						0.989,
+						1.394
+					]
+				},
+				"freshRebuild": {
+					"match": "differs",
+					"sizes": [
+						7493872,
+						7493872
+					],
+					"differingBytes": {
+						"load-commands": 16,
+						"uuid": 16,
+						"text": 2006798,
+						"data": 969,
+						"exports": 2111,
+						"function-starts": 4,
+						"symbols": 3985,
+						"signature": 23677
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "shrink",
+				"placement": "compact",
+				"growthBytes": -444,
+				"outcome": "in-place",
+				"moved": 0,
+				"shifted": 0,
+				"bytesWritten": 8256,
+				"pages": 2,
+				"sitesRewritten": 4,
+				"incomingFixups": 0,
+				"outgoingFixups": 4,
+				"rows": 0,
+				"symbolsRewritten": 0,
+				"cpuMs": 1.81,
+				"prepareCpuMs": 0.08,
+				"writeCpuMs": 0.73,
+				"cloneCpuMs": 1,
+				"wallMs": 1.88,
+				"samples": {
+					"prepareCpuMs": [
+						1.337,
+						0.105,
+						0.084,
+						0.086,
+						0.079,
+						0.082,
+						0.072
+					],
+					"writeCpuMs": [
+						2.211,
+						0.757,
+						0.804,
+						0.726,
+						0.698,
+						0.707,
+						0.695
+					]
+				},
+				"freshRebuild": {
+					"match": "differs",
+					"sizes": [
+						7477056,
+						7477056
+					],
+					"differingBytes": {
+						"load-commands": 32,
+						"uuid": 16,
+						"text": 1976260,
+						"data": 1726,
+						"exports": 3190,
+						"function-starts": 3,
+						"symbols": 7236,
+						"signature": 23530
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "shrink",
+				"placement": "grouped",
+				"growthBytes": -444,
+				"groupSlackBytes": 1076,
+				"outcome": "shifted",
+				"moved": 0,
+				"shifted": 120,
+				"bytesWritten": 194016,
+				"pages": 47,
+				"sitesRewritten": 929,
+				"incomingFixups": 7,
+				"outgoingFixups": 919,
+				"rows": 3,
+				"symbolsRewritten": 120,
+				"cpuMs": 3.48,
+				"prepareCpuMs": 1.14,
+				"writeCpuMs": 1.34,
+				"cloneCpuMs": 1,
+				"wallMs": 4.04,
+				"samples": {
+					"prepareCpuMs": [
+						1.414,
+						1.139,
+						1.323,
+						1.237,
+						1.119,
+						1.138,
+						1.129
+					],
+					"writeCpuMs": [
+						1.5,
+						1.286,
+						1.344,
+						2.104,
+						1.28,
+						1.414,
+						1.267
+					]
+				},
+				"freshRebuild": {
+					"match": "placement",
+					"sizes": [
+						7493872,
+						7493872
+					],
+					"differingBytes": {
+						"uuid": 16,
+						"function-starts": 4,
+						"signature": 64
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "overflow",
+				"placement": "compact",
+				"growthBytes": 1108,
+				"outcome": "moved",
+				"moved": 1,
+				"shifted": 0,
+				"bytesWritten": 28896,
+				"pages": 7,
+				"sitesRewritten": 12,
+				"incomingFixups": 1,
+				"outgoingFixups": 11,
+				"rows": 0,
+				"symbolsRewritten": 1,
+				"cpuMs": 1.67,
+				"prepareCpuMs": 0.11,
+				"writeCpuMs": 0.56,
+				"cloneCpuMs": 1,
+				"wallMs": 1.85,
+				"samples": {
+					"prepareCpuMs": [
+						0.153,
+						0.124,
+						0.112,
+						0.108,
+						0.105,
+						0.103,
+						0.105
+					],
+					"writeCpuMs": [
+						0.675,
+						0.605,
+						0.657,
+						0.542,
+						0.562,
+						0.531,
+						0.539
+					]
+				},
+				"freshRebuild": {
+					"match": "differs",
+					"sizes": [
+						7477056,
+						7477056
+					],
+					"differingBytes": {
+						"load-commands": 32,
+						"uuid": 16,
+						"text": 1993921,
+						"data": 1730,
+						"exports": 3259,
+						"function-starts": 4,
+						"symbols": 7297,
+						"signature": 23592
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "overflow",
+				"placement": "grouped",
+				"growthBytes": 1108,
+				"groupSlackBytes": 1076,
+				"outcome": "moved",
+				"moved": 1,
+				"shifted": 0,
+				"bytesWritten": 24768,
+				"pages": 6,
+				"sitesRewritten": 12,
+				"incomingFixups": 1,
+				"outgoingFixups": 11,
+				"rows": 0,
+				"symbolsRewritten": 1,
+				"cpuMs": 1.9,
+				"prepareCpuMs": 0.17,
+				"writeCpuMs": 0.73,
+				"cloneCpuMs": 1,
+				"wallMs": 2.2,
+				"samples": {
+					"prepareCpuMs": [
+						0.191,
+						0.164,
+						0.155,
+						0.15,
+						0.165,
+						0.193,
+						0.168
+					],
+					"writeCpuMs": [
+						0.733,
+						0.67,
+						0.641,
+						0.672,
+						1.148,
+						0.918,
+						1.042
+					]
+				},
+				"freshRebuild": {
+					"match": "differs",
+					"sizes": [
+						7493872,
+						7493872
+					],
+					"differingBytes": {
+						"load-commands": 16,
+						"uuid": 16,
+						"text": 2004063,
+						"data": 969,
+						"exports": 2087,
+						"function-starts": 4,
+						"symbols": 3980,
+						"signature": 23644
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "far overflow",
+				"placement": "compact",
+				"growthBytes": 1108,
+				"outcome": "relink",
+				"declined": "no free text within branch reach of every call to and from _mal$lib_2fm12_2ejs$f20",
+				"bytesWritten": 144856960,
+				"cpuMs": 498.38,
+				"linkCpuMs": 362,
+				"modelCpuMs": 136.38,
+				"freshRebuild": {
+					"match": "identical",
+					"sizes": [
+						144856960,
+						144856960
+					],
+					"differingBytes": {}
+				},
+				"matchesNode": true
+			},
+			{
+				"edit": "far overflow",
+				"placement": "grouped",
+				"growthBytes": 1108,
+				"groupSlackBytes": 1076,
+				"outcome": "moved",
+				"moved": 1,
+				"shifted": 0,
+				"bytesWritten": 24768,
+				"pages": 6,
+				"sitesRewritten": 12,
+				"incomingFixups": 1,
+				"outgoingFixups": 11,
+				"rows": 0,
+				"symbolsRewritten": 1,
+				"cpuMs": 3.49,
+				"prepareCpuMs": 0.65,
+				"writeCpuMs": 1.85,
+				"cloneCpuMs": 1,
+				"wallMs": 19.82,
+				"samples": {
+					"prepareCpuMs": [
+						0.824,
+						0.598,
+						0.638,
+						0.645,
+						0.67,
+						0.635,
+						0.844
+					],
+					"writeCpuMs": [
+						3.928,
+						1.735,
+						1.778,
+						1.847,
+						1.848,
+						1.871,
+						2.048
+					]
+				},
+				"freshRebuild": {
+					"match": "differs",
+					"sizes": [
+						144873808,
+						144873808
+					],
+					"differingBytes": {
+						"load-commands": 16,
+						"uuid": 16,
+						"text": 2006442,
+						"data": 940,
+						"exports": 2101,
+						"function-starts": 4,
+						"symbols": 3947,
+						"signature": 23669
+					}
+				},
+				"matchesNode": true,
+				"signatureValid": true
+			},
+			{
+				"edit": "far +4 KiB",
+				"placement": "compact",
+				"growthBytes": 4208,
+				"outcome": "relink",
+				"declined": "no free text within branch reach of every call to and from _mal$lib_2fm12_2ejs$f20",
+				"bytesWritten": 144856960,
+				"cpuMs": 512.3,
+				"linkCpuMs": 376,
+				"modelCpuMs": 136.3,
+				"freshRebuild": {
+					"match": "identical",
+					"sizes": [
+						144856960,
+						144856960
+					],
+					"differingBytes": {}
+				},
+				"matchesNode": true
+			},
+			{
+				"edit": "far +4 KiB",
+				"placement": "grouped",
+				"growthBytes": 4208,
+				"groupSlackBytes": 1076,
+				"outcome": "relink",
+				"declined": "no free text within branch reach of every call to and from _mal$lib_2fm12_2ejs$f20",
+				"bytesWritten": 144873808,
+				"cpuMs": 514.54,
+				"linkCpuMs": 379,
+				"modelCpuMs": 135.54,
+				"freshRebuild": {
+					"match": "identical",
+					"sizes": [
+						144873808,
+						144873808
+					],
+					"differingBytes": {}
+				},
+				"matchesNode": true
+			}
+		]
+	}
+}
