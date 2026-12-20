@@ -1,0 +1,282 @@
+import { spawnSync } from "node:child_process";
+import {
+	closeSync,
+	openSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+	writeSync,
+} from "node:fs";
+import * as path from "node:path";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { requireBuild, WatchProcess } from "../../bench/poc/scaling/harness.ts";
+import type { WatchMessage } from "../../bench/poc/scaling/harness.ts";
+import {
+	build,
+	canLink,
+	cleanCopy,
+	executableDigest,
+	matchesNode,
+	preparedPack,
+	removeProjects,
+	sourceProject,
+} from "./support.ts";
+import type { Project } from "./support.ts";
+
+afterAll(removeProjects);
+
+const INPUTS = [["7"], ["-3"], ["0"]];
+const STEP_SYMBOL = "_mal$lib_2ejs$step";
+
+/** `step` with `statements` extra lines of work, so its code grows with the count. */
+function lib(statements = 0, added = false): string {
+	const work = Array.from(
+		{ length: statements },
+		(_, index) => `\tn = (n * 3 + ${index + 2}) % 1000003;\n`,
+	).join("");
+	return `function step(n) {\n${work}\treturn n + 1000;\n}
+function twice(n) { return n * 2; }
+${added ? "function added(n) { return n - 1; }\n" : ""}export function probe(n) { return step(n) + twice(n) + step(n + 1)${added ? " + added(n)" : ""}; }
+`;
+}
+
+function program(): Project {
+	return sourceProject({
+		"main.js": `import { probe } from "./lib.js";
+import { pair } from "./pair.js";
+const n = Number(process.argv[2]);
+const [first, second] = pair(n, 3);
+console.log(probe(n), first(), second());
+`,
+		"lib.js": lib(),
+		"pair.js": `export function pair(a, c) {
+	const f = () => a + c + 1;
+	const g = () => c * 10;
+	return [f, g];
+}
+`,
+	});
+}
+
+interface Publication {
+	readonly path: "link" | "patch" | "kept";
+	readonly moved?: ReadonlyArray<string>;
+	readonly incomingFixups?: number;
+}
+
+/** Rewrites a source file and returns the build that published it. */
+async function save(
+	watcher: WatchProcess,
+	target: Project,
+	file: string,
+	text: string,
+): Promise<WatchMessage & { publication: Publication }> {
+	const absolute = path.join(target.graph.root, file);
+	const after = watcher.messages.length;
+	writeFileSync(absolute, text);
+	const report = await watcher.next(
+		(message) =>
+			message.type === "build" &&
+			((message.changedInputs as Array<string> | undefined) ?? []).includes(absolute),
+		after,
+		60_000,
+	);
+	expect(report?.ok, JSON.stringify(report)).toBe(true);
+	return report as WatchMessage & { publication: Publication };
+}
+
+function isValidlySigned(target: Project): boolean {
+	return spawnSync("codesign", ["-v", target.output]).status === 0;
+}
+
+/** Whether the executable prints what a clean production build of the same sources prints. */
+function behavesLikeCleanBuild(target: Project, pack: string): boolean {
+	const clean = cleanCopy(target);
+	requireBuild("clean build", build(clean, pack));
+	const run = (output: string) =>
+		INPUTS.map((args) => {
+			// A damaged image can loop forever instead of crashing.
+			const result = spawnSync(output, args, { encoding: "utf8", timeout: 10_000 });
+			return { status: result.status, stdout: result.stdout };
+		});
+	return JSON.stringify(run(target.output)) === JSON.stringify(run(clean.output));
+}
+
+async function withWatch(
+	target: Project,
+	pack: string,
+	use: (watcher: WatchProcess) => Promise<void>,
+): Promise<void> {
+	const watcher = new WatchProcess({
+		entry: target.graph.entry,
+		output: target.output,
+		store: target.store,
+		pack,
+	});
+	try {
+		const initial = await watcher.build(0, 60_000);
+		expect(initial.ok).toBe(true);
+		expect((initial.publication as Publication).path).toBe("link");
+		await use(watcher);
+	} finally {
+		await watcher.quit();
+	}
+}
+
+describe.skipIf(!canLink)("watch patches the previous executable", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
+
+	test("an equal-size edit is patched and runs like a clean build", async () => {
+		const target = program();
+		await withWatch(target, pack, async (watcher) => {
+			const report = await save(watcher, target, "lib.js", lib().replace("1000", "2000"));
+			expect(report.publication.path).toBe("patch");
+			expect(report.counters?.linkJobs).toBe(0);
+			expect(isValidlySigned(target)).toBe(true);
+			expect(matchesNode(target)).toBe(true);
+			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
+		});
+	});
+
+	test("a function that outgrows its place moves and its callers follow it", async () => {
+		const target = program();
+		await withWatch(target, pack, async (watcher) => {
+			const grown = await save(watcher, target, "lib.js", lib(24));
+			expect(grown.publication.path).toBe("patch");
+			expect(grown.publication.moved).toContain(STEP_SYMBOL);
+			expect(grown.publication.incomingFixups).toBeGreaterThan(0);
+			expect(isValidlySigned(target)).toBe(true);
+			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
+
+			// Grows again where it moved to, then shrinks back into its new place.
+			for (const statements of [40, 3]) {
+				const report = await save(watcher, target, "lib.js", lib(statements));
+				expect(report.publication.path).toBe("patch");
+				expect(isValidlySigned(target)).toBe(true);
+				expect(matchesNode(target)).toBe(true);
+			}
+			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
+		});
+	});
+
+	test("a closure edit that moves a sibling family keeps both callable", async () => {
+		const target = program();
+		await withWatch(target, pack, async (watcher) => {
+			const report = await save(
+				watcher,
+				target,
+				"pair.js",
+				`export function pair(a, c) {
+	const f = () => (a * 7 + c * 5 + 11) % 1000003 + (a - c) * 3;
+	const g = () => c * 10;
+	return [f, g];
+}
+`,
+			);
+			expect(report.publication.path).toBe("patch");
+			expect(isValidlySigned(target)).toBe(true);
+			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
+		});
+	});
+
+	test("an edit that shrinks the entry body leaves the runtime code after it intact", async () => {
+		const target = program();
+		await withWatch(target, pack, async (watcher) => {
+			const report = await save(
+				watcher,
+				target,
+				"main.js",
+				`import { probe } from "./lib.js";
+import { pair } from "./pair.js";
+const n = Number(process.argv[2]);
+const [first] = pair(n, 3);
+console.log(probe(n), first());
+`,
+			);
+			expect(report.publication.path).toBe("patch");
+			expect(isValidlySigned(target)).toBe(true);
+			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
+		});
+	});
+
+	test("an edit that adds a function links instead and reports why", async () => {
+		const target = program();
+		await withWatch(target, pack, async (watcher) => {
+			const added = await save(watcher, target, "lib.js", lib(0, true));
+			expect(added.publication.path).toBe("link");
+			expect(added.patchDeclined).toMatch(/families of .*lib\.js changed/);
+			expect(matchesNode(target)).toBe(true);
+
+			// The relinked executable is patched again.
+			const next = await save(
+				watcher,
+				target,
+				"lib.js",
+				lib(0, true).replace("1000", "3000"),
+			);
+			expect(next.publication.path).toBe("patch");
+			expect(isValidlySigned(target)).toBe(true);
+			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
+		});
+	});
+
+	test("a damaged executable is relinked, not patched", async () => {
+		const target = program();
+		await withWatch(target, pack, async (watcher) => {
+			const fd = openSync(target.output, "r+");
+			try {
+				writeSync(
+					fd,
+					Buffer.alloc(64, 0xff),
+					0,
+					64,
+					Math.floor(statSync(target.output).size / 2),
+				);
+			} finally {
+				closeSync(fd);
+			}
+			const report = await save(watcher, target, "lib.js", lib().replace("1000", "4000"));
+			expect(report.publication.path).toBe("link");
+			expect(report.patchDeclined).toBeDefined();
+			expect(isValidlySigned(target)).toBe(true);
+			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
+		});
+	});
+
+	test("a touch that changes no bytes settles without a build", async () => {
+		const target = program();
+		await withWatch(target, pack, async (watcher) => {
+			const file = path.join(target.graph.root, "lib.js");
+			const after = watcher.messages.length;
+			const stat = statSync(file);
+			utimesSync(file, stat.atime, new Date(stat.mtimeMs + 1000));
+			const settled = await watcher.next(
+				(message) =>
+					message.type === "settled" && !!message.trigger?.events.includes(file),
+				after,
+				10_000,
+			);
+			expect(settled).toBeDefined();
+			expect(
+				watcher.messages.slice(after).some((message) => message.type === "build"),
+			).toBe(false);
+		});
+	});
+
+	test("a production build after a patched watch session is byte-identical to a clean build", async () => {
+		const target = program();
+		await withWatch(target, pack, async (watcher) => {
+			expect((await save(watcher, target, "lib.js", lib(24))).publication.path).toBe(
+				"patch",
+			);
+		});
+		const production = requireBuild("production build", build(target, pack));
+		expect(production.mode).not.toBe("unchanged");
+		const clean = cleanCopy(target);
+		requireBuild("clean build", build(clean, pack));
+		expect(executableDigest(target)).toBe(executableDigest(clean));
+	});
+});

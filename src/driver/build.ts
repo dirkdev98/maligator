@@ -1,8 +1,11 @@
 import {
 	accessSync,
+	closeSync,
 	constants,
+	fstatSync,
 	lstatSync,
 	mkdtempSync,
+	openSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -14,6 +17,7 @@ import type {
 	FamilyInputs,
 	FamilySummary,
 	ModuleOutline,
+	ModuleShape,
 	TargetOptions,
 } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
@@ -32,6 +36,7 @@ import type { ProgramScope, SolvedConstant } from "../compiler/facts.ts";
 import { resolveSpecifier } from "../compiler/graph.ts";
 import type { ExportInterface, ModuleRole } from "../compiler/graph.ts";
 import {
+	fileIdentity,
 	identityOf,
 	readWithIdentity,
 	recordKey,
@@ -42,8 +47,15 @@ import {
 } from "../store/store.ts";
 import type { FileIdentity } from "../store/store.ts";
 import { compilerIdentity } from "./identity.ts";
-import { linkAndPublish } from "./link.ts";
-import type { PublishFault, PublishedProduct } from "./link.ts";
+import {
+	PatchDeclined,
+	PublishedImage,
+	sameIdentity,
+	verifiedDigest,
+} from "./image/image.ts";
+import type { FamilyChange } from "./image/image.ts";
+import { linkAndPublish, patchAndPublish, republish } from "./link.ts";
+import type { Publication, PublishFault, PublishedProduct } from "./link.ts";
 import { readPack } from "./pack.ts";
 import type { RuntimePack } from "./pack.ts";
 import { Scheduler } from "./pool.ts";
@@ -73,7 +85,17 @@ export interface BuildOptions {
 	readonly measureTransport?: boolean;
 	/** Lists every family of the product in the trace, reading records of reused modules. */
 	readonly listFamilies?: boolean;
+	/**
+	 * Development placement, for a watch session: links leave free text before the
+	 * program, and an edit that only changes family code patches the previous
+	 * executable instead of linking. Production builds never accept such a product
+	 * as unchanged, so their output stays byte-identical to a clean link.
+	 */
+	readonly development?: boolean;
 }
+
+/** How the published executable was placed; see `BuildOptions.development`. */
+export type Placement = "production" | "development";
 
 /**
  * `unchanged`: inputs and executable verified, nothing else ran. `relinked`: inputs
@@ -152,13 +174,17 @@ interface HeadModule {
  * reopen only the modules that consume what changed.
  */
 interface ProductHead {
-	readonly schema: 3;
+	readonly schema: 4;
 	readonly root: string;
 	readonly entry: string;
 	readonly observations: ReadonlyArray<Observation>;
 	/** In link order. */
 	readonly modules: ReadonlyArray<HeadModule>;
-	readonly product: { readonly digest: string; readonly size: number };
+	readonly product: {
+		readonly digest: string;
+		readonly size: number;
+		readonly placement: Placement;
+	};
 }
 
 /**
@@ -182,26 +208,64 @@ interface StoredHead {
 		| undefined;
 }
 
-/** Reads each input at most once per build and remembers which ones the product depends on. */
+/**
+ * What a resident session last read of an input: its identity, taken before the
+ * read, and the bytes and digest the read returned; null bytes record a checked
+ * absence or a non-file.
+ */
+interface InputState {
+	readonly identity: FileIdentity | undefined;
+	readonly bytes: Uint8Array | null;
+	readonly digest: string | null;
+	/** Wall-clock time of the read, less `TIMESTAMP_MARGIN_NS`; see `unchangedInput`. */
+	readonly takenNs: bigint;
+}
+
+/**
+ * Reads each input at most once per build and remembers which ones the product
+ * depends on. An input a resident session read before is trusted without reading
+ * it while its identity is unchanged, by the rule `unchangedSince` documents.
+ */
 class Observer {
 	readonly #trace: Trace;
+	readonly #inputs: Map<string, InputState>;
 	readonly #seen = new Map<string, { bytes: Uint8Array | null; digest: string | null }>();
 	readonly #used = new Set<string>();
 
-	constructor(trace: Trace) {
+	constructor(trace: Trace, inputs: Map<string, InputState>) {
 		this.#trace = trace;
+		this.#inputs = inputs;
 	}
 
 	/** Validates an observation without making it part of the new product. */
 	peek(file: string): { bytes: Uint8Array | null; digest: string | null } {
 		let seen = this.#seen.get(file);
 		if (seen) return seen;
-		const bytes = readInput(file);
-		this.#trace.count("sourceChecks");
-		this.#trace.count("sourceBytesRead", bytes?.length ?? 0);
-		seen = { bytes, digest: bytes === null ? null : sha256(bytes) };
+		const known = this.#inputs.get(file);
+		if (known && unchangedInput(file, known)) {
+			this.#trace.count("sourceChecksTrusted");
+			seen = known;
+		} else seen = this.#readInput(file);
 		this.#seen.set(file, seen);
 		return seen;
+	}
+
+	/** Whether `file` still holds `digest`, reading it only when its identity changed. */
+	holds(file: string, digest: string | null): boolean {
+		const known = this.#inputs.get(file);
+		if (known && known.digest === digest && unchangedInput(file, known)) return true;
+		const state = readInputState(file);
+		this.#inputs.set(file, state);
+		this.#trace.count("inputBytesRechecked", state.bytes?.length ?? 0);
+		return state.digest === digest;
+	}
+
+	#readInput(file: string): InputState {
+		const state = readInputState(file);
+		this.#inputs.set(file, state);
+		this.#trace.count("sourceChecks");
+		this.#trace.count("sourceBytesRead", state.bytes?.length ?? 0);
+		return state;
 	}
 
 	read(file: string): { bytes: Uint8Array | null; digest: string | null } {
@@ -217,17 +281,38 @@ class Observer {
 }
 
 /**
- * State a resident watch session keeps between builds: warm workers and the head
- * of the last published product, so a rebuild neither restarts threads nor rereads
- * the head. Every build still validates all inputs from their bytes. Without
- * persistence the session owns a scratch store that exists only to hand objects to
- * ld; workers keep writing to the root they started with, so it lives as long as
- * they do.
+ * State a resident watch session keeps between builds: warm workers, the head of
+ * the last published product, so a rebuild neither restarts threads nor rereads the
+ * head, what it last read of each input, and a model of the published executable
+ * that the next edit patches. Every build still validates every input, from its
+ * bytes or from an identity unchanged since they were read. Without persistence the
+ * session owns a scratch store that exists only to hand objects to ld; workers keep
+ * writing to the root they started with, so it lives as long as they do.
  */
 export class BuildSession {
 	stored: StoredHead | undefined;
+	readonly inputs = new Map<string, InputState>();
+	image: PublishedImage | undefined;
+	/** Text the last development link needed besides its reserve, to size the next one. */
+	unreservedTextBytes: number | undefined;
 	#scheduler: Scheduler | undefined;
 	#scratch: string | undefined;
+
+	/**
+	 * Whether `file` holds the bytes the committed product was built from, so a
+	 * notification for it cannot change the product. Read again unless its identity is
+	 * unchanged since this session last read it.
+	 */
+	holdsCommitted(file: string): boolean {
+		const committed = this.stored?.head.observations.find((entry) => entry.path === file);
+		if (committed === undefined) return false;
+		let known = this.inputs.get(file);
+		if (known === undefined || !unchangedInput(file, known)) {
+			known = readInputState(file);
+			this.inputs.set(file, known);
+		}
+		return known.digest === committed.digest;
+	}
 
 	storeRoot(options: BuildOptions): string {
 		if (options.persistence === "full") return options.store;
@@ -275,6 +360,7 @@ export async function build(
 			session?.stored ?? trace.stage("head", () => readHead(durable, productKey));
 		const run = new BuildRun({
 			options,
+			session: active,
 			trace,
 			store,
 			durable,
@@ -297,7 +383,7 @@ export async function build(
 
 function readHead(store: Store | undefined, key: string): StoredHead | undefined {
 	const head = store?.getRecord<ProductHead>("product", key);
-	if (head?.schema !== 3) return undefined;
+	if (head?.schema !== 4) return undefined;
 	return { head, identities: store!.getLocal<Identities>("identities", key) };
 }
 
@@ -332,6 +418,7 @@ interface Node {
 
 interface RunContext {
 	readonly options: BuildOptions;
+	readonly session: BuildSession;
 	readonly trace: Trace;
 	readonly store: Store;
 	readonly durable: Store | undefined;
@@ -387,7 +474,7 @@ class BuildRun {
 
 	constructor(context: RunContext) {
 		this.#c = context;
-		this.#observer = new Observer(context.trace);
+		this.#observer = new Observer(context.trace, context.session.inputs);
 	}
 
 	async execute(): Promise<BuildOutcome> {
@@ -402,7 +489,12 @@ class BuildRun {
 			);
 			trace.details.changedInputs = changed.map((entry) => entry.path);
 			trace.count("changedFiles", changed.length);
-			if (changed.length === 0) {
+			// A production build relinks a development product, so its output stays the
+			// one a clean link produces.
+			if (
+				changed.length === 0 &&
+				(this.#c.options.development || previous.product.placement === "production")
+			) {
 				const product = trace.stage("verify-product", () => this.#verifyProduct());
 				if (product) {
 					trace.mark("records");
@@ -739,14 +831,17 @@ class BuildRun {
 		this.#compile(node, { want: prior ? [] : null });
 	}
 
-	#adoptOutline(node: Node, outline: ModuleOutline): void {
-		node.outline = outline;
-		node.exports = outline.exports;
-		node.imports = outline.imports.map((record) =>
+	/**
+	 * What importers need of a module and where discovery goes next. A compile job
+	 * reports it once the module is parsed, so neither waits for its lowering.
+	 */
+	#adoptShape(node: Node, shape: ModuleShape): void {
+		node.exports = shape.exports;
+		node.imports = shape.imports.map((record) =>
 			resolveSpecifier(node.id, record.specifier)!,
 		);
 		if (this.#observations === undefined) {
-			for (const record of outline.imports) {
+			for (const record of shape.imports) {
 				this.#visit(resolveSpecifier(node.id, record.specifier)!, "dependency", {
 					id: node.id,
 					line: record.line,
@@ -754,10 +849,15 @@ class BuildRun {
 					specifier: record.specifier,
 				});
 			}
-			this.#resolve(node);
 		}
 		for (const waiter of this.#waiters.get(node.id) ?? []) this.#resolve(waiter);
 		this.#waiters.delete(node.id);
+	}
+
+	#adoptOutline(node: Node, outline: ModuleOutline, shaped = false): void {
+		node.outline = outline;
+		if (!shaped) this.#adoptShape(node, outline);
+		if (this.#observations === undefined) this.#resolve(node);
 	}
 
 	#compile(
@@ -771,6 +871,7 @@ class BuildRun {
 	): void {
 		const job = this.#c.scheduler.nextJob();
 		node.compileJob = job;
+		let shaped = false;
 		this.#track(
 			this.#run(
 				{
@@ -784,17 +885,27 @@ class BuildRun {
 					want: request.want,
 					facts: request.facts ?? {},
 					target: this.#c.target,
+					reportShape: node.outline === undefined,
 				},
 				{
 					costUs: estimateCompileUs(node.source.length),
 					...(parent === undefined ? {} : { parent }),
+				},
+				(shape) => {
+					shaped = true;
+					// Runs inside a message handler or an inline job, outside the job's promise.
+					try {
+						this.#adoptShape(node, shape);
+					} catch (error) {
+						this.#failures.push(error);
+					}
 				},
 			).then((result) => {
 				node.owner = result.participant;
 				for (const family of result.reply.emitted) node.emitted.set(family.name, family);
 				if (node.outline === undefined) {
 					node.changed = true;
-					this.#adoptOutline(node, result.reply.outline!);
+					this.#adoptOutline(node, result.reply.outline!, shaped);
 				}
 				request.afterOutline?.();
 			}),
@@ -925,6 +1036,12 @@ class BuildRun {
 			}
 			node.families = slots.map((slot) => slot!);
 			if (missingSlots.length > 0 || !record) node.changed = true;
+			// Every family is decided, so the parse and lowered bodies can go; a later
+			// recovery that needs them again analyzes the module anew.
+			if (node.owner !== undefined) {
+				this.#c.scheduler.release(node.owner, { moduleId: node.id, digest: node.digest });
+				node.owner = undefined;
+			}
 		};
 		if (missingSlots.length === 0) {
 			complete([]);
@@ -968,6 +1085,7 @@ class BuildRun {
 					want: names,
 					facts: missing,
 					target,
+					reportShape: false,
 				},
 				{ costUs: estimateCompileUs(node.source.length) },
 			).then((result) => {
@@ -1008,7 +1126,10 @@ class BuildRun {
 			return undefined;
 		}
 		trace.count("productBytesHashed", read.bytes.length);
-		if (read.bytes.length !== product.size || sha256(read.bytes) !== product.digest)
+		if (
+			read.bytes.length !== product.size ||
+			verifiedDigest(read.bytes) !== product.digest
+		)
 			return undefined;
 		if (durable) {
 			const value: Identities = {
@@ -1163,8 +1284,9 @@ class BuildRun {
 	async #run(
 		request: JobRequest,
 		placement: Parameters<Scheduler["run"]>[1],
+		onShape?: (shape: ModuleShape) => void,
 	): Promise<JobResult> {
-		const result = await this.#c.scheduler.run(request, placement);
+		const result = await this.#c.scheduler.run(request, placement, onShape);
 		const { segment } = result.reply;
 		if (segment) this.#written.set(segment.digest, segment.identity);
 		return result;
@@ -1217,7 +1339,7 @@ class BuildRun {
 
 	/** Assembles buckets, links, publishes, and only then commits records and the head. */
 	async #publish(): Promise<BuildOutcome> {
-		const { trace, store, scheduler } = this.#c;
+		const { trace, scheduler } = this.#c;
 		for (const node of this.#nodes.values()) {
 			if (node.families === undefined && node.bucket === undefined) {
 				throw new Error(`${node.id} has neither families nor a bucket`);
@@ -1237,7 +1359,7 @@ class BuildRun {
 				);
 		}
 		trace.mark("records");
-		await trace.stageAsync("release", () => scheduler.releaseAll());
+		trace.stage("release", () => scheduler.releaseAll());
 		const modules = this.#linkOrder();
 		// Nothing links, publishes or persists unless every reference resolves.
 		verifySymbolClosure(
@@ -1250,26 +1372,20 @@ class BuildRun {
 			),
 			modules.flatMap((node) => (node.families ? [] : node.prior!.symbols)),
 		);
-		const inputs = modules.map((node) => store.segmentPath(node.bucket!.archive));
-		for (const input of [...inputs, ...this.#c.pack.linkInputs]) {
-			trace.count("linkInputs");
-			trace.count("linkInputBytes", statSync(input).size);
-		}
 		this.#countChangedObjects();
 		const observations = this.#observations ?? this.#observer.observations();
-		const { fault } = this.#c.options;
-		const product = linkAndPublish(trace, {
-			pack: this.#c.pack,
-			inputs,
-			order: modules.flatMap((node) => this.#symbols(node)),
+		const { fault, development } = this.#c.options;
+		const publication: Publication = {
 			output: this.#c.output,
-			store,
 			changedInput: () =>
 				trace.stage("recheck-inputs", () => this.#changedInput(observations)),
 			commit: (published) =>
 				trace.stage("persist", () => this.#persist(modules, observations, published)),
 			...(fault === undefined || fault === "duplicate-late-reply" ? {} : { fault }),
-		});
+		};
+		const product =
+			(development ? this.#patch(modules, publication) : undefined) ??
+			this.#link(modules, publication);
 		return this.#finish(
 			modules.some((node) => node.compileJob !== undefined || node.changed) ||
 				trace.counters.emissions > 0
@@ -1277,6 +1393,180 @@ class BuildRun {
 				: "relinked",
 			product,
 		);
+	}
+
+	#link(modules: ReadonlyArray<Node>, publication: Publication): PublishedProduct {
+		const { trace, store, options } = this.#c;
+		const inputs = modules.map((node) => store.segmentPath(node.bucket!.archive));
+		for (const input of [...inputs, ...this.#c.pack.linkInputs]) {
+			trace.count("linkInputs");
+			trace.count("linkInputBytes", statSync(input).size);
+		}
+		const reserve = options.development ? this.#reserveBytes(modules) : undefined;
+		trace.details.publication = {
+			path: "link",
+			...(reserve === undefined ? {} : { reserve }),
+		};
+		const product = linkAndPublish(trace, {
+			...publication,
+			pack: this.#c.pack,
+			inputs,
+			order: modules.flatMap((node) => this.#symbols(node)),
+			store,
+			...(reserve === undefined ? {} : { reserve }),
+		});
+		// Modeled now, so the next edit's patch does not pay for it.
+		if (options.development)
+			trace.stage("model-image", () => this.#openImage(product.digest));
+		return product;
+	}
+
+	/**
+	 * Free text for a development link: up to `RESERVE_BYTES`, as long as all text stays
+	 * within `TEXT_LIMIT`, so every BL reaches its target without a veneer and a patch
+	 * can place code anywhere in it.
+	 */
+	#reserveBytes(modules: ReadonlyArray<Node>): number {
+		let text = this.#c.session.unreservedTextBytes;
+		if (text === undefined) {
+			// Archives hold more than their text, so this errs toward less reserve.
+			text = PACK_TEXT_ALLOWANCE;
+			for (const node of modules) {
+				if (node.families === undefined)
+					text += statSync(this.#c.store.segmentPath(node.bucket!.archive)).size;
+				else for (const family of node.families) text += family.state.output.textSize;
+			}
+		}
+		const room = Math.floor((TEXT_LIMIT - text) / RESERVE_GRANULE) * RESERVE_GRANULE;
+		const bytes = Math.min(RESERVE_BYTES, room);
+		return bytes >= RESERVE_GRANULE ? bytes : 0;
+	}
+
+	#openImage(digest: string): PublishedImage | string {
+		const { session, output } = this.#c;
+		session.image = undefined;
+		try {
+			const image = PublishedImage.open(output, digest);
+			session.image = image;
+			session.unreservedTextBytes = image.unreservedTextBytes;
+			return image;
+		} catch (error) {
+			if (error instanceof PatchDeclined) return error.message;
+			throw error;
+		}
+	}
+
+	/**
+	 * Publishes by patching the previous executable when this build changed only the
+	 * code of families it already holds. Returns undefined, with the reason in the
+	 * trace, when the build has to link instead.
+	 */
+	#patch(
+		modules: ReadonlyArray<Node>,
+		publication: Publication,
+	): PublishedProduct | undefined {
+		const { trace, session, previous, output } = this.#c;
+		const decline = (reason: string) => {
+			trace.details.patchDeclined = reason;
+			return undefined;
+		};
+		if (previous === undefined) return decline("no previous product");
+		const { head, identities } = previous;
+		const current = identityOf(output);
+		let image = session.image;
+		if (
+			image?.path !== output ||
+			image.digest !== head.product.digest ||
+			current === undefined ||
+			!sameIdentity(current, image.identity)
+		) {
+			// Only a file whose identity vouches for the recorded product is modeled;
+			// hashing it would cost more than the link a patch saves.
+			const recorded = identities?.value.product;
+			if (
+				recorded?.digest !== head.product.digest ||
+				!unchangedSince(current, recorded.identity, identities!.writtenNs)
+			)
+				return decline("the executable is not verified as the recorded product");
+			const opened = trace.stage("model-image", () =>
+				this.#openImage(head.product.digest),
+			);
+			if (typeof opened === "string") return decline(opened);
+			if (!sameIdentity(opened.identity, recorded.identity))
+				return decline("the executable changed while it was modeled");
+			image = opened;
+		}
+		if (
+			modules.length !== head.modules.length ||
+			modules.some((node, index) => node.id !== head.modules[index]!.id)
+		)
+			return decline("the module graph changed");
+		const changes = this.#familyChanges(modules);
+		if (typeof changes === "string") return decline(changes);
+		if (changes.length === 0) {
+			trace.details.publication = { path: "kept" };
+			return republish(trace, publication, {
+				path: output,
+				digest: image.digest,
+				size: image.identity.size,
+				identity: image.identity,
+			});
+		}
+		const prepared = trace.stage("patch-plan", () => {
+			try {
+				return image.prepare({ changes, callers: callersOf(head) });
+			} catch (error) {
+				if (error instanceof PatchDeclined) return error.message;
+				throw error;
+			}
+		});
+		if (typeof prepared === "string") return decline(prepared);
+		trace.details.publication = { path: "patch", ...prepared.stats };
+		try {
+			return patchAndPublish(trace, publication, image, prepared);
+		} catch (error) {
+			if (error instanceof PatchDeclined) return decline(error.message);
+			throw error;
+		}
+	}
+
+	/**
+	 * The families whose object differs from the one the published product holds, with
+	 * both objects, or the reason that is not a code-only change.
+	 */
+	#familyChanges(modules: ReadonlyArray<Node>): Array<FamilyChange> | string {
+		const changes: Array<FamilyChange> = [];
+		for (const node of modules) {
+			if (node.families === undefined) continue;
+			const prior = node.prior;
+			if (prior === undefined) return `${node.id} is new`;
+			if (!sameList(this.#symbols(node), prior.symbols))
+				return `the families of ${node.id} changed`;
+			const record =
+				prior.digest === node.digest ? this.#moduleRecord(node) : this.#priorRecord(node);
+			const published = new Map(
+				((record && linkedFamilies(record, prior)) ?? []).map((family) => [
+					family.output.symbol,
+					family.output,
+				]),
+			);
+			for (const { state } of node.families) {
+				const before = published.get(state.output.symbol);
+				if (before === undefined)
+					return `no record of ${state.output.symbol} as published`;
+				if (before.object === state.output.object) continue;
+				const previousObject = this.#member(before);
+				const nextObject = this.#member(state.output);
+				if (previousObject === undefined || nextObject === undefined)
+					return `the objects of ${state.output.symbol} failed verification`;
+				changes.push({
+					symbol: state.output.symbol,
+					previous: previousObject,
+					next: nextObject,
+				});
+			}
+		}
+		return changes;
 	}
 
 	/**
@@ -1313,12 +1603,9 @@ class BuildRun {
 
 	/** The first observed input whose bytes on disk differ from what this build read. */
 	#changedInput(observations: ReadonlyArray<Observation>): string | undefined {
-		const { trace } = this.#c;
 		for (const observation of observations) {
-			const bytes = readInput(observation.path);
-			trace.count("inputsRechecked");
-			trace.count("inputBytesRechecked", bytes?.length ?? 0);
-			if ((bytes === null ? null : sha256(bytes)) !== observation.digest)
+			this.#c.trace.count("inputsRechecked");
+			if (!this.#observer.holds(observation.path, observation.digest))
 				return observation.path;
 		}
 		return undefined;
@@ -1543,7 +1830,7 @@ class BuildRun {
 			records.push({ kind: "module", key: moduleKey(compiler, node), value: record });
 		}
 		const head: ProductHead = {
-			schema: 3,
+			schema: 4,
 			root: this.#rootDirectory,
 			entry: this.#c.entry,
 			observations,
@@ -1567,7 +1854,11 @@ class BuildRun {
 				symbols: this.#symbols(node),
 				bucket: node.bucket!,
 			})),
-			product: { digest: product.digest, size: product.size },
+			product: {
+				digest: product.digest,
+				size: product.size,
+				placement: options.development ? "development" : "production",
+			},
 		};
 		records.push({ kind: "product", key: productKey, value: head });
 		const archives: Record<string, FileIdentity> = {};
@@ -1775,6 +2066,42 @@ function sameList(left: ReadonlyArray<string>, right: ReadonlyArray<string>): bo
 	);
 }
 
+/**
+ * For a family symbol, the symbols whose code may reference it directly: those of its
+ * own module and of the modules importing it, since no module re-exports.
+ */
+function callersOf(head: ProductHead): (symbol: string) => Array<string> {
+	const owners = new Map<string, HeadModule>();
+	const importers = new Map<string, Array<HeadModule>>();
+	for (const module of head.modules) {
+		for (const symbol of module.symbols) owners.set(symbol, module);
+		for (const use of module.imports) {
+			const list = importers.get(use.module);
+			if (list) list.push(module);
+			else importers.set(use.module, [module]);
+		}
+	}
+	return (symbol) => {
+		const owner = owners.get(symbol);
+		if (owner === undefined) throw new Error(`${symbol} is in no module of the product`);
+		return [owner, ...(importers.get(owner.id) ?? [])].flatMap(
+			(module) => module.symbols,
+		);
+	};
+}
+
+/**
+ * Text a development link may fill, its reserve included: below the 128 MiB reach of
+ * a BL, so no veneer is needed, with room for the estimate to fall short.
+ */
+const TEXT_LIMIT = 120 * 2 ** 20;
+/** Free text a development link asks for, so growth across many edits patches. */
+const RESERVE_BYTES = 4 * 2 ** 20;
+/** Less free text than this would not last enough edits to be worth reserving. */
+const RESERVE_GRANULE = 256 * 2 ** 10;
+/** The runtime pack's text, until a development link has measured the program's. */
+const PACK_TEXT_ALLOWANCE = 4 * 2 ** 20;
+
 /** Compile cost model, measured on the generated graphs: about 0.25 us per source byte. */
 function estimateCompileUs(sourceBytes: number): number {
 	return sourceBytes / 4;
@@ -1799,15 +2126,56 @@ function isExecutableFile(file: string): boolean {
 	}
 }
 
-/** The bytes of an input, or null when nothing readable is at that path. */
-function readInput(file: string): Uint8Array | null {
+/**
+ * How much earlier than the read an input's recorded change time must lie before
+ * its identity is trusted, so a write in the same timestamp tick as the one before
+ * the read is never mistaken for no write. It covers file systems that stamp whole
+ * seconds; an input edited within it is simply read again.
+ */
+const TIMESTAMP_MARGIN_NS = 1_000_000_000n;
+
+/** An input's bytes, or null when nothing readable is at that path, with its identity before the read. */
+function readInputState(file: string): InputState {
+	const takenNs = BigInt(Date.now()) * 1_000_000n - TIMESTAMP_MARGIN_NS;
+	let fd: number;
 	try {
-		return readFileSync(file);
+		fd = openSync(file, "r");
 	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code !== "ENOENT" && code !== "EISDIR" && code !== "ENOTDIR") throw error;
-		return null;
+		if (!isAbsent(error)) throw error;
+		return { identity: undefined, bytes: null, digest: null, takenNs };
 	}
+	try {
+		const stat = fstatSync(fd, { bigint: true });
+		if (!stat.isFile())
+			return { identity: fileIdentity(stat), bytes: null, digest: null, takenNs };
+		const bytes = readFileSync(fd);
+		return { identity: fileIdentity(stat), bytes, digest: sha256(bytes), takenNs };
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/**
+ * Whether an input still holds what `known` read: still absent, or the same file
+ * with the same identity, by `unchangedSince`. Symbolic links are followed, so a
+ * link retargeted to another file changes the identity too.
+ */
+function unchangedInput(file: string, known: InputState): boolean {
+	let current: FileIdentity | undefined;
+	try {
+		const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+		current = stat && fileIdentity(stat);
+	} catch (error) {
+		if (!isAbsent(error)) throw error;
+	}
+	if (current === undefined || known.identity === undefined)
+		return current === known.identity;
+	return unchangedSince(current, known.identity, known.takenNs);
+}
+
+function isAbsent(error: unknown): boolean {
+	const code = (error as NodeJS.ErrnoException).code;
+	return code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR";
 }
 
 /**

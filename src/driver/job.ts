@@ -4,10 +4,21 @@ import {
 	localInputs,
 	needsProgramFacts,
 } from "../compiler/compile.ts";
-import type { AnalyzedModule, FamilyInputs, TargetOptions } from "../compiler/compile.ts";
+import type {
+	AnalyzedModule,
+	FamilyInputs,
+	ModuleShape,
+	TargetOptions,
+} from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { sha256, Store } from "../store/store.ts";
-import type { FamilyOutput, JobReply, JobRequest, JobStats } from "./protocol.ts";
+import type {
+	FamilyOutput,
+	JobReply,
+	JobRequest,
+	JobStats,
+	ModuleHandle,
+} from "./protocol.ts";
 
 type UnplacedOutput = Omit<FamilyOutput, "segment" | "offset">;
 
@@ -28,7 +39,8 @@ export class JobHandler {
 		this.#threadId = threadId;
 	}
 
-	handle(request: JobRequest): JobReply {
+	/** Runs one job; `onShape` receives a compile job's shape when the request asks for it. */
+	handle(request: JobRequest, onShape?: (shape: ModuleShape) => void): JobReply {
 		const stats: JobStats = {
 			bodyOpens: 0,
 			parses: 0,
@@ -41,18 +53,6 @@ export class JobHandler {
 			emitMs: 0,
 		};
 		try {
-			if (request.type === "release") {
-				for (const { moduleId, digest } of request.modules)
-					this.#resident.delete(`${moduleId}@${digest}`);
-				return {
-					ok: true,
-					job: request.job,
-					threadId: this.#threadId,
-					emitted: [],
-					pending: [],
-					stats,
-				};
-			}
 			const key = `${request.moduleId}@${request.digest}`;
 			let module = this.#resident.get(key);
 			// A resident module lowers declarations on demand, so emit jobs lower too.
@@ -72,7 +72,11 @@ export class JobHandler {
 					request.moduleId,
 					request.role,
 					new TextDecoder().decode(request.source),
-					{ digest: sha256, previous: request.previous },
+					{
+						digest: sha256,
+						previous: request.previous,
+						...(request.reportShape && onShape ? { onShape } : {}),
+					},
 				);
 				stats.parses++;
 				stats.analyzeMs = performance.now() - started;
@@ -81,6 +85,17 @@ export class JobHandler {
 				throw new Error(`${key} is not resident on thread ${this.#threadId}`);
 			}
 
+			const outline = module.outline;
+			// A family that reads no other module's facts needs nothing from the
+			// coordinator. Emitting only those now would split the module's objects over
+			// two segments that the coordinator then reads back and joins into its link
+			// input after the last job; deferring them keeps every module in one segment.
+			const deferAll =
+				request.type === "compile" &&
+				request.want === null &&
+				outline.families.some(
+					(family) => !(family.name in request.facts) && needsProgramFacts(family),
+				);
 			const wanted =
 				request.type === "compile" && request.want !== null
 					? new Set(request.want)
@@ -88,13 +103,13 @@ export class JobHandler {
 			const families: Array<{ output: UnplacedOutput; object: Uint8Array }> = [];
 			const pending: Array<string> = [];
 			const started = performance.now();
-			for (const family of module.outline.families) {
+			for (const family of outline.families) {
 				if (request.type === "emit" && !(family.name in request.facts)) continue;
 				if (wanted !== null && !wanted.has(family.name)) continue;
-				// A family that reads no other module's facts needs nothing from the coordinator.
-				const inputs =
-					request.facts[family.name] ??
-					(needsProgramFacts(family) ? undefined : localInputs(module.outline, family));
+				const inputs = deferAll
+					? undefined
+					: (request.facts[family.name] ??
+						(needsProgramFacts(family) ? undefined : localInputs(outline, family)));
 				if (inputs === undefined) {
 					pending.push(family.name);
 					continue;
@@ -146,6 +161,11 @@ export class JobHandler {
 				error: error instanceof Error ? (error.stack ?? error.message) : String(error),
 			};
 		}
+	}
+
+	release(modules: ReadonlyArray<ModuleHandle>): void {
+		for (const { moduleId, digest } of modules)
+			this.#resident.delete(`${moduleId}@${digest}`);
 	}
 
 	#emit(

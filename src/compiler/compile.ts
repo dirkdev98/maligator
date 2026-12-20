@@ -32,6 +32,7 @@ export type {
 	FamilySummary,
 	ModuleConstant,
 	ModuleOutline,
+	ModuleShape,
 } from "./source.ts";
 export { familyInputs, localInputs, needsProgramFacts, solveProgram } from "./facts.ts";
 export type { FamilyInputs, ProgramFacts } from "./facts.ts";

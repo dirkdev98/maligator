@@ -583,12 +583,19 @@ async function watchSection(leaves: number) {
 				const latencies: Array<number> = [];
 				const eventDelays: Array<number> = [];
 				const builds: Array<number> = [];
+				const publications: Record<string, number> = {};
+				const fallbackReasons: Record<string, number> = {};
 				let mismatches = 0;
 				for (let index = 0; index < watchEdits; index++) {
 					const after = watcher.messages.length;
 					const writtenAt = epochNow();
 					const file = edit(index);
 					const report = await waitForChange(watcher, after, file);
+					const publication = (report.publication as { path: string } | undefined)?.path;
+					if (publication)
+						publications[publication] = (publications[publication] ?? 0) + 1;
+					const declined = report.patchDeclined as string | undefined;
+					if (declined) fallbackReasons[declined] = (fallbackReasons[declined] ?? 0) + 1;
 					latencies.push(report.publishedAt! - writtenAt);
 					eventDelays.push(report.trigger!.firstEventAt - writtenAt);
 					builds.push(report.publishedAt! - report.trigger!.firstEventAt);
@@ -602,6 +609,8 @@ async function watchSection(leaves: number) {
 					maxMs: round(Math.max(...latencies)),
 					eventDelayMedianMs: round(median(eventDelays)),
 					buildMedianMs: round(median(builds)),
+					publications,
+					fallbackReasons,
 					mismatches,
 					withinBudget:
 						median(latencies) <= BUDGETS.watchMedianMs &&

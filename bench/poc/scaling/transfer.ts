@@ -61,16 +61,13 @@ export function probeTransfer(graph: GeneratedGraph, pack: string) {
 				want: null,
 				facts: {},
 				target,
+				reportShape: false,
 			};
 			const started = performance.now();
 			const reply = handler.handle(request);
 			totals.jobMs += performance.now() - started;
 			if (!reply.ok) throw new Error(`${file}: ${JSON.stringify(reply)}`);
-			handler.handle({
-				type: "release",
-				job: ++job,
-				modules: [{ moduleId: file, digest: request.digest }],
-			});
+			handler.release([{ moduleId: file, digest: request.digest }]);
 			const body = analyzeModule(file, role, source.toString("utf8"), { digest: sha256 });
 			const objects = reply.emitted.map((output) => {
 				const segment = store.readSegment(output.segment);

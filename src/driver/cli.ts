@@ -21,6 +21,10 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
   --coordinator-compiles   with --workers <n>, the coordinator also runs jobs while it waits
   --persist <mode>         full (default) keeps records; keys computes and encodes them
                            without writing; off links from scratch and keeps nothing
+  --placement <mode>       production (build's default) links every change, so the
+                           executable is byte-identical to a clean build's; development
+                           (watch's default) links with free text and patches an edit
+                           that only changes code into the previous executable
   --trace <file.json>      write the build trace as JSON
   --trace-brief            leave families of reused modules out of the trace
   --trace-transport        measure exact message sizes; costs CPU, so not for timed runs
@@ -32,7 +36,8 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
                            kill-after-publish
 
 watch keeps workers warm, rebuilds after a change to any observed input, and prints
-one JSON report per generation on stdout. It reads commands from stdin: \`rebuild\`,
+one JSON report per generation on stdout, or a \`settled\` line for a file event that
+changed no input's bytes. It reads commands from stdin: \`rebuild\`,
 \`drop-next-event\` (ignore the next file event, to test recovery) and \`quit\`.`;
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -43,6 +48,7 @@ const FAULTS = [
 	"kill-after-publish",
 ] as const;
 const PERSISTENCE = ["full", "keys", "off"] as const;
+const PLACEMENTS = ["production", "development"] as const;
 
 async function main(): Promise<number> {
 	const { values, positionals } = parseArgs({
@@ -54,6 +60,7 @@ async function main(): Promise<number> {
 			workers: { type: "string", default: "auto" },
 			"coordinator-compiles": { type: "boolean", default: false },
 			persist: { type: "string", default: "full" },
+			placement: { type: "string" },
 			trace: { type: "string" },
 			"trace-brief": { type: "boolean", default: false },
 			"trace-transport": { type: "boolean", default: false },
@@ -71,6 +78,12 @@ async function main(): Promise<number> {
 	const workers = values.workers === "auto" ? "auto" : Number(values.workers);
 	const persistence = PERSISTENCE.find((mode) => mode === values.persist);
 	const fault = FAULTS.find((name) => name === values.fault);
+	const placement =
+		values.placement === undefined
+			? command === "watch"
+				? "development"
+				: "production"
+			: PLACEMENTS.find((mode) => mode === values.placement);
 	const perturb = values.perturb === undefined ? undefined : Number(values.perturb);
 	if (
 		(command !== "build" && command !== "watch") ||
@@ -80,6 +93,7 @@ async function main(): Promise<number> {
 		(workers !== "auto" && (!Number.isInteger(workers) || workers < 0)) ||
 		(values["coordinator-compiles"] && workers === "auto") ||
 		persistence === undefined ||
+		placement === undefined ||
 		(values.fault !== undefined && fault === undefined) ||
 		(perturb !== undefined && !Number.isInteger(perturb))
 	) {
@@ -94,12 +108,14 @@ async function main(): Promise<number> {
 	}
 
 	const loadStartMs = performance.now();
-	const [{ build, BuildSession }, { Trace }, { formatDiagnostic, isCompileError }, pool] =
+	const pool = await import("./pool.ts");
+	// Requested helpers load the compiler while this thread does, instead of after it.
+	if (workers !== "auto") pool.prestartHelpers(workers);
+	const [{ build, BuildSession }, { Trace }, { formatDiagnostic, isCompileError }] =
 		await Promise.all([
 			import("./build.ts"),
 			import("./trace.ts"),
 			import("../compiler/diagnostics.ts"),
-			import("./pool.ts"),
 		]);
 	const options = {
 		entry,
@@ -119,6 +135,7 @@ async function main(): Promise<number> {
 		...(values["trace-transport"] ? { measureTransport: true } : {}),
 		...(perturb === undefined ? {} : { perturb }),
 		...(fault === undefined ? {} : { fault }),
+		...(placement === "development" ? { development: true } : {}),
 	};
 
 	const traceDocument = (
@@ -176,6 +193,8 @@ async function main(): Promise<number> {
 						stages: document.stages,
 						changedInputs: trace.details.changedInputs,
 						rejectedReplies: trace.details.rejectedReplies,
+						publication: trace.details.publication,
+						patchDeclined: trace.details.patchDeclined,
 					})}\n`,
 				);
 				if (values.trace) writeDocument(values.trace, document);

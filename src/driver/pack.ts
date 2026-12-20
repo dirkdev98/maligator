@@ -1,12 +1,14 @@
 import { readFileSync, statSync } from "node:fs";
+import { PACK_ABI_VERSION } from "../compiler/abi.ts";
 
 /**
- * A prepared runtime pack, contract v3. Preparation compiles the pack's C once; an
- * application build only links against it: `ld -o <out> <objects> <linkInputs>
- * <linkArgs>`. The identity is the pack's content digest and keys every product.
+ * A prepared runtime pack for the compiler's `PACK_ABI_VERSION`. Preparation compiles
+ * the pack's C once; an application build only links against it: `ld -o <out>
+ * <objects> <linkInputs> <linkArgs>`. The identity is the pack's content digest and
+ * keys every product.
  */
 export interface RuntimePack {
-	readonly abiVersion: 3;
+	readonly abiVersion: typeof PACK_ABI_VERSION;
 	readonly identity: string;
 	readonly linkInputs: ReadonlyArray<string>;
 	readonly linkArgs: ReadonlyArray<string>;
@@ -17,7 +19,9 @@ export interface RuntimePack {
 export function readPack(file: string): RuntimePack {
 	const pack: unknown = JSON.parse(readFileSync(file, "utf8"));
 	if (!isRuntimePack(pack)) {
-		throw new Error(`${file}: not a runtime pack manifest with ABI version 3`);
+		throw new Error(
+			`${file}: not a runtime pack manifest with ABI version ${PACK_ABI_VERSION}`,
+		);
 	}
 	for (const input of pack.linkInputs) {
 		if (!statSync(input, { throwIfNoEntry: false })?.isFile()) {
@@ -32,7 +36,7 @@ function isRuntimePack(value: unknown): value is RuntimePack {
 	return (
 		typeof pack === "object" &&
 		pack !== null &&
-		pack.abiVersion === 3 &&
+		pack.abiVersion === PACK_ABI_VERSION &&
 		typeof pack.identity === "string" &&
 		isStringArray(pack.linkInputs) &&
 		isStringArray(pack.linkArgs) &&

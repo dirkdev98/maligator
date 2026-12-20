@@ -1,53 +1,76 @@
-import { parentPort, threadId, workerData } from "node:worker_threads";
+import { parentPort, threadId } from "node:worker_threads";
 import { JobHandler } from "./job.ts";
 import type {
+	InitMessage,
 	ReadyMessage,
+	ReleaseMessage,
 	ReplyEnvelope,
 	RequestEnvelope,
+	ShapeEnvelope,
 	WorkerTotals,
 } from "./protocol.ts";
 
-const { storeRoot, fault } = workerData as { storeRoot: string; fault?: string };
-const handler = new JobHandler(storeRoot, threadId);
 const port = parentPort!;
 const clock = () => performance.timeOrigin + performance.now();
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const totals = { jobs: 0, cpuUs: 0, postMs: 0 };
-// `duplicate-late-reply` re-posts this worker's previous reply after each new one, the
-// way a retried or replayed message would arrive; the coordinator must discard it.
+let handler: JobHandler | undefined;
+let fault: string | undefined;
+// `duplicate-late-reply` re-posts this worker's previous reply and shape after each new
+// reply, the way a retried or replayed message would arrive; the coordinator must
+// discard them.
 let held: ReplyEnvelope | undefined;
+let heldShape: ShapeEnvelope | undefined;
 
-port.on("message", (message: RequestEnvelope | { readonly close: true }) => {
-	if ("close" in message) {
-		const report: WorkerTotals = { totals: true, threadId, ...totals };
-		port.postMessage(report);
-		return;
-	}
-	const { identity, request, delayMs } = message;
-	if (delayMs !== undefined && delayMs > 0) Atomics.wait(pause, 0, 0, delayMs);
-	const startedAt = clock();
-	const cpu = process.threadCpuUsage();
-	const reply = handler.handle(request);
-	const used = process.threadCpuUsage(cpu);
-	const envelope: ReplyEnvelope = {
-		identity,
-		reply,
-		startedAt,
-		finishedAt: clock(),
-		cpuUs: used.user + used.system,
-	};
-	const posting = performance.now();
-	port.postMessage(envelope);
-	totals.jobs++;
-	totals.cpuUs += envelope.cpuUs;
-	totals.postMs += performance.now() - posting;
-	if (fault === "duplicate-late-reply") {
-		if (held === undefined) held = envelope;
-		else if (held !== envelope) {
-			port.postMessage(held);
-			held = envelope;
+port.on(
+	"message",
+	(
+		message: InitMessage | RequestEnvelope | ReleaseMessage | { readonly close: true },
+	) => {
+		if ("init" in message) {
+			handler = new JobHandler(message.init.storeRoot, threadId);
+			fault = message.init.fault;
+			return;
 		}
-	}
-});
+		if ("close" in message) {
+			const report: WorkerTotals = { totals: true, threadId, ...totals };
+			port.postMessage(report);
+			return;
+		}
+		if (!handler) throw new Error(`worker ${threadId} received work before init`);
+		if ("release" in message) {
+			handler.release(message.release);
+			return;
+		}
+		const { identity, request, delayMs } = message;
+		if (delayMs !== undefined && delayMs > 0) Atomics.wait(pause, 0, 0, delayMs);
+		const startedAt = clock();
+		const cpu = process.threadCpuUsage();
+		let shaped: ShapeEnvelope | undefined;
+		const reply = handler.handle(request, (shape) => {
+			shaped = { identity, shape };
+			port.postMessage(shaped);
+		});
+		const used = process.threadCpuUsage(cpu);
+		const envelope: ReplyEnvelope = {
+			identity,
+			reply,
+			startedAt,
+			finishedAt: clock(),
+			cpuUs: used.user + used.system,
+		};
+		const posting = performance.now();
+		port.postMessage(envelope);
+		totals.jobs++;
+		totals.cpuUs += envelope.cpuUs;
+		totals.postMs += performance.now() - posting;
+		if (fault === "duplicate-late-reply") {
+			if (held) port.postMessage(held);
+			if (heldShape) port.postMessage(heldShape);
+			held = envelope;
+			heldShape = shaped ?? heldShape;
+		}
+	},
+);
 const ready: ReadyMessage = { ready: true, threadId, at: clock() };
 port.postMessage(ready);

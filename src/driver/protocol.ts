@@ -2,6 +2,7 @@ import type {
 	FamilyInputs,
 	FamilySummary,
 	ModuleOutline,
+	ModuleShape,
 	TargetOptions,
 } from "../compiler/compile.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
@@ -28,13 +29,20 @@ export interface CompileRequest {
 	 */
 	readonly previous: ReadonlyArray<FamilySummary>;
 	/**
-	 * Families to emit; null emits every family whose facts are available, and an
-	 * empty list only returns the outline and keeps the module resident.
+	 * Families to emit. Null emits every family when none of them needs facts from
+	 * other modules, and none otherwise, so that the one emit job that follows writes
+	 * the module's complete link input. An empty list only returns the outline and
+	 * keeps the module resident.
 	 */
 	readonly want: ReadonlyArray<string> | null;
 	/** Inputs per family, when the coordinator already resolved them. */
 	readonly facts: Readonly<Record<string, FamilyInputs>>;
 	readonly target: TargetOptions;
+	/**
+	 * Post the module's shape as soon as it is parsed, before lowering, so the
+	 * coordinator discovers its imports and serves its importers while this job runs.
+	 */
+	readonly reportShape: boolean;
 }
 
 /**
@@ -50,14 +58,31 @@ export interface EmitRequest {
 	readonly target: TargetOptions;
 }
 
-/** Drops resident modules; the coordinator releases every module it compiled once a build ends. */
-export interface ReleaseRequest {
-	readonly type: "release";
-	readonly job: number;
-	readonly modules: ReadonlyArray<{ readonly moduleId: string; readonly digest: string }>;
+export type JobRequest = CompileRequest | EmitRequest;
+
+/** A source revision of a module, as residency knows it. */
+export interface ModuleHandle {
+	readonly moduleId: string;
+	readonly digest: string;
 }
 
-export type JobRequest = CompileRequest | EmitRequest | ReleaseRequest;
+/**
+ * Drops resident modules. Not a job: it has no reply, and a helper handles it after
+ * every job posted before it. The coordinator releases a module once its families
+ * are decided, and whatever is left when a build ends.
+ */
+export interface ReleaseMessage {
+	readonly release: ReadonlyArray<ModuleHandle>;
+}
+
+/**
+ * A helper's first message: the store its jobs write to and the test-only fault it
+ * injects. Separate from the worker's startup, so helpers can load the compiler
+ * before the build knows its store.
+ */
+export interface InitMessage {
+	readonly init: { readonly storeRoot: string; readonly fault?: string };
+}
 
 /** The output handle of one emitted family. */
 export interface FamilyOutput {
@@ -136,6 +161,12 @@ export interface RequestEnvelope {
 	readonly postedAt: number;
 	/** Test-only delay before the worker starts the job, to perturb completion order. */
 	readonly delayMs?: number;
+}
+
+/** A compile job's shape, posted ahead of its reply when the request asks for it. */
+export interface ShapeEnvelope {
+	readonly identity: JobIdentity;
+	readonly shape: ModuleShape;
 }
 
 export interface ReplyEnvelope {

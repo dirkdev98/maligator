@@ -88,7 +88,7 @@ describe.skipIf(!canLink)("scheduling", () => {
 		}
 	});
 
-	test("a duplicated late reply is rejected and does not change the executable", () => {
+	test("duplicated late replies and shapes are rejected and do not change the executable", () => {
 		const target = project();
 		const reference = outcome(target, pack, ["--workers", "0"]);
 		const copy = inNewStore(target, "faulted");
@@ -99,7 +99,9 @@ describe.skipIf(!canLink)("scheduling", () => {
 			"duplicate-late-reply",
 		]);
 		expect(faulted.rejected.length).toBeGreaterThan(0);
-		expect(new Set(faulted.rejected)).toEqual(new Set(["no outstanding job"]));
+		expect(new Set(faulted.rejected)).toEqual(
+			new Set(["no outstanding job", "shape: no outstanding job"]),
+		);
 		expect(faulted.executable).toBe(reference.executable);
 		expect(faulted.records).toBe(reference.records);
 	});

@@ -59,13 +59,18 @@ import type { Calibration, SynthesizedProgram } from "./synthesize.ts";
  * own result before the full sample is synthesized or built; then the full sample
  * runs once and the second result compares both.
  *
- *   node bench/poc/forecast/run.ts [--phase all|project|verify|pairs] [--seed 1]
- *     [--projection <result.json>] [--pairs 10] [--pack <pack.json>] [--dry-run]
+ *   node bench/poc/forecast/run.ts [--phase all|project|verify|pairs|slots] [--seed 1]
+ *     [--projection <result.json>] [--pairs 10] [--slots 1,4] [--pack <pack.json>]
+ *     [--dry-run]
  *
  * `--dry-run` runs the projection phase and prints it instead of writing a result.
  * `--phase pairs` alternates timed cold builds of the full sample at one and four
  * slots, ABBA, for `--pairs` rounds, and reports paired medians with a bootstrap 95%
  * interval: the comparison for a quiet machine.
+ * `--phase slots` runs traced cold builds of the full sample at each of `--slots`, in
+ * rotating order for `--pairs` rounds, and reports where the time went per slot
+ * count: through records and publication, CPU, the coordinator's exclusive time,
+ * idle slot time, the serial tail and each participant's busy time.
  *
  * Every timed build is a fresh CLI process on a fresh store, without `--trace`, under
  * `/usr/bin/time -l` and `nice -n 15`; a separate traced build of the same
@@ -81,12 +86,19 @@ const { values } = parseArgs({
 		seed: { type: "string", default: "1" },
 		projection: { type: "string" },
 		pairs: { type: "string", default: "10" },
+		slots: { type: "string", default: "1,4" },
 		pack: { type: "string" },
 		"dry-run": { type: "boolean", default: false },
 	},
 });
 const PHASE = values.phase;
-if (PHASE !== "all" && PHASE !== "project" && PHASE !== "verify" && PHASE !== "pairs")
+if (
+	PHASE !== "all" &&
+	PHASE !== "project" &&
+	PHASE !== "verify" &&
+	PHASE !== "pairs" &&
+	PHASE !== "slots"
+)
 	throw new Error(`unknown phase ${PHASE}`);
 const SEED = Number(values.seed);
 const SAMPLES = [0.01, 0.1] as const;
@@ -208,7 +220,11 @@ function timedBuild(
 }
 
 /** The same build with `--trace`, for stages, job spans and the dependency chain only. */
-function tracedBuild(program: SynthesizedProgram, slots: number): TraceDocument {
+function tracedBuild(
+	program: SynthesizedProgram,
+	slots: number,
+	args: ReadonlyArray<string> = slotArgs(slots),
+): TraceDocument {
 	const directory = path.join(path.dirname(program.root), `traced-${slots}`);
 	rmSync(directory, { recursive: true, force: true });
 	const traceFile = path.join(directory, "trace.json");
@@ -229,7 +245,7 @@ function tracedBuild(program: SynthesizedProgram, slots: number): TraceDocument 
 			path.join(directory, "store"),
 			"--trace",
 			traceFile,
-			...slotArgs(slots),
+			...args,
 		],
 		{ encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
 	);
@@ -305,6 +321,10 @@ function traceMetrics(trace: TraceDocument, slots: number) {
 		stageMs[stage.name] = (stageMs[stage.name] ?? 0) + stage.endMs - stage.startMs;
 	const entryJob = jobs.find((job) => job.module === "main.js" && job.type === "compile");
 	const launched = trace.workerThreads.filter((worker) => !worker.reused);
+	const participantBusyMs: Record<number, number> = {};
+	for (const job of jobs)
+		participantBusyMs[job.participant!] =
+			(participantBusyMs[job.participant!] ?? 0) + window(job);
 	return {
 		marksMs: {
 			buildStart: t.buildStart!,
@@ -313,6 +333,9 @@ function traceMetrics(trace: TraceDocument, slots: number) {
 			exit: t.exit!,
 		},
 		buildThroughRecordsMs: t.records! - t.buildStart!,
+		buildThroughPublicationMs: t.published! - t.buildStart!,
+		/** Job time per participant within build start to records; 0 is the coordinator. */
+		participantBusyMs,
 		cpuMs: {
 			startup: cpuMs(trace.cpu.buildStart),
 			throughRecords: cpuMs(trace.cpu.records),
@@ -341,6 +364,14 @@ function traceMetrics(trace: TraceDocument, slots: number) {
 			0,
 			...launched.map((worker) => (worker.readyMs ?? worker.startMs) - worker.startMs),
 		),
+		firstHelperReadyMs:
+			launched.length === 0
+				? undefined
+				: Math.min(
+						...launched.map(
+							(worker) => (worker.readyMs ?? Number.POSITIVE_INFINITY) - worker.startMs,
+						),
+					),
 		emittedObjectBytes: trace.families.reduce(
 			(sum, family) => sum + family.objectSize,
 			0,
@@ -947,6 +978,125 @@ if (PHASE === "pairs") {
 		wallFourMinusOne: pairedSummary(wall(1), wall(4)),
 		cpuFourMinusOne: pairedSummary(cpu(1), cpu(4)),
 		speedups: wall(1).map((value, index) => value / wall(4)[index]!),
+	});
+	rmSync(directory, { recursive: true, force: true });
+	process.exit(0);
+}
+
+if (PHASE === "slots") {
+	const rounds = Number(values.pairs);
+	const arms = values.slots
+		.split(",")
+		.map((entry) =>
+			entry === "auto"
+				? { label: "auto", slots: 4, args: ["--workers", "auto"] }
+				: { label: entry, slots: Number(entry), args: slotArgs(Number(entry)) },
+		);
+	const slotsManifest = manifest("slots", calibration);
+	const directory = path.join(scratch, "slots");
+	rmSync(directory, { recursive: true, force: true });
+	const sample = drawSample(graph, 1, SEED);
+	const program = synthesize(graph, sample, path.join(directory, "program"), {
+		calibration,
+		inputs: INPUTS.length,
+	});
+	const expected = oracle(program.entry, INPUTS);
+	const samples: Array<{ round: number; arm: string; metrics: Metrics }> = [];
+	for (let index = 0; index < rounds; index++) {
+		for (let offset = 0; offset < arms.length; offset++) {
+			const arm = arms[(index + offset) % arms.length]!;
+			const trace = tracedBuild(program, arm.slots, [...arm.args, "--trace-brief"]);
+			const output = path.join(directory, `traced-${arm.slots}`, "out", "app");
+			if (!matchesOracle(output, expected).ok)
+				throw new Error(
+					`round ${index}: executable of arm ${arm.label} differs from Node`,
+				);
+			const metrics = traceMetrics(trace, arm.slots);
+			samples.push({ round: index, arm: arm.label, metrics });
+			process.stderr.write(
+				`round ${index} arm ${arm.label}: records ${round(metrics.buildThroughRecordsMs)} ms, published ${round(metrics.buildThroughPublicationMs)} ms, CPU ${round(metrics.cpuMs.buildToRecords)} ms, busy ${JSON.stringify(Object.fromEntries(Object.entries(metrics.participantBusyMs).map(([key, value]) => [key, round(value)])))}\n`,
+			);
+		}
+	}
+	const series = (arm: string, pick: (metrics: Metrics) => number) =>
+		samples
+			.filter((entry) => entry.arm === arm)
+			.sort((left, right) => left.round - right.round)
+			.map((entry) => pick(entry.metrics));
+	const median = (list: ReadonlyArray<number>) => {
+		const sorted = [...list].sort((left, right) => left - right);
+		const middle = sorted.length >> 1;
+		return sorted.length % 2 === 1
+			? sorted[middle]!
+			: (sorted[middle - 1]! + sorted[middle]!) / 2;
+	};
+	const summary = (arm: string) => {
+		const pick = (select: (metrics: Metrics) => number) =>
+			round(median(series(arm, select)));
+		return {
+			throughRecordsMs: pick((m) => m.buildThroughRecordsMs),
+			throughPublicationMs: pick((m) => m.buildThroughPublicationMs),
+			cpuBuildToRecordsMs: pick((m) => m.cpuMs.buildToRecords),
+			jobCpuMs: pick((m) => m.cpuMs.jobs),
+			coordinatorExclusiveMs: pick((m) => m.cpuMs.coordinatorOverhead),
+			otherThreadsCpuMs: pick((m) => m.cpuMs.otherThreads),
+			idleSlotMsThroughRecords: pick((m) => m.idleSlotMsThroughRecords),
+			serialBeforeFirstJobMs: pick((m) => m.serialBeforeFirstJobMs),
+			serialAfterLastJobMs: pick((m) => m.serialAfterLastJobMs),
+			largestJobMs: pick((m) => m.largestJobMs),
+			criticalChainMs: pick((m) => m.criticalChain.busyMs),
+			firstHelperReadyMs: pick((m) => m.firstHelperReadyMs ?? 0),
+			coordinatorBusyMs: pick((m) => m.participantBusyMs[0] ?? 0),
+			helperBusyMs: pick((m) =>
+				Object.entries(m.participantBusyMs)
+					.filter(([participant]) => participant !== "0")
+					.reduce((total, [, busy]) => total + busy, 0),
+			),
+			jobs: pick((m) => m.jobs),
+			peakRssBytes: pick((m) => m.traceMaxRssBytes),
+		};
+	};
+	const reference = arms[0]!.label;
+	const ratios = Object.fromEntries(
+		arms.slice(1).map((arm) => {
+			const ratio = (pick: (metrics: Metrics) => number, invert: boolean) => {
+				const base = series(reference, pick);
+				const other = series(arm.label, pick);
+				return round(
+					median(
+						base.map((value, index) =>
+							invert ? value / other[index]! : other[index]! / value,
+						),
+					),
+					2,
+				);
+			};
+			return [
+				arm.label,
+				{
+					speedupThroughRecords: ratio((m) => m.buildThroughRecordsMs, true),
+					speedupThroughPublication: ratio((m) => m.buildThroughPublicationMs, true),
+					cpuRatio: ratio((m) => m.cpuMs.buildToRecords, false),
+				},
+			];
+		}),
+	);
+	const summaries = Object.fromEntries(
+		arms.map((arm) => [arm.label, summary(arm.label)]),
+	);
+	process.stderr.write(`${JSON.stringify({ summaries, ratios }, null, 1)}\n`);
+	writeResult(slotsManifest, {
+		phase: "slots",
+		arms,
+		program: { sourceSha256: program.sourceSha256, functions: sample.functions.length },
+		summaries,
+		pairedAgainst: reference,
+		ratios,
+		samples: samples.map(({ round: index, arm, metrics }) => ({
+			round: index,
+			arm,
+			metrics: { ...metrics, counters: undefined },
+		})),
 	});
 	rmSync(directory, { recursive: true, force: true });
 	process.exit(0);

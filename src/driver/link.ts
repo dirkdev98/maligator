@@ -12,8 +12,16 @@ import {
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
-import { isMissing, readWithIdentity, sha256 } from "../store/store.ts";
+import { identityOf, isMissing } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
+import {
+	END_SYMBOL,
+	markerObject,
+	productDigest,
+	RESERVE_SYMBOL,
+	sameIdentity,
+} from "./image/image.ts";
+import type { PreparedPatch, PublishedImage } from "./image/image.ts";
 import type { RuntimePack } from "./pack.ts";
 import { launch } from "./tools.ts";
 import type { Trace } from "./trace.ts";
@@ -27,14 +35,9 @@ export type PublishFault =
 	| "kill-before-publish"
 	| "kill-after-publish";
 
-export interface LinkRequest {
-	readonly pack: RuntimePack;
-	/** Verified archives, in link order, holding exactly the product's families. */
-	readonly inputs: ReadonlyArray<string>;
-	/** Symbols in their required text order; `ld` places them first, in this order. */
-	readonly order: ReadonlyArray<string>;
+/** How a build hands its product to the destination; see `publish`. */
+export interface Publication {
 	readonly output: string;
-	readonly store: Store;
 	/**
 	 * Rereads the build's inputs and returns the first one whose bytes differ from what
 	 * the build read. A build with a changed input is stale and publishes nothing.
@@ -45,40 +48,47 @@ export interface LinkRequest {
 	readonly fault?: PublishFault;
 }
 
+export interface LinkRequest extends Publication {
+	readonly pack: RuntimePack;
+	/** Verified archives, in link order, holding exactly the product's families. */
+	readonly inputs: ReadonlyArray<string>;
+	/** Symbols in their required text order; `ld` places them first, in this order. */
+	readonly order: ReadonlyArray<string>;
+	readonly store: Store;
+	/**
+	 * Links for patching: bytes of zero-filled text to place before the program, which
+	 * a watch session patches growing code into instead of linking again, and the
+	 * markers that bound the program's text.
+	 */
+	readonly reserve?: number;
+}
+
 export interface PublishedProduct {
 	readonly path: string;
+	/** `productDigest`: SHA-256 of the signature, whose page hashes bind every other byte. */
 	readonly digest: string;
 	readonly size: number;
-	/** Taken at the destination before its bytes were hashed. */
+	/** Taken at the destination after the rename that published it. */
 	readonly identity: FileIdentity;
 }
 
 /**
  * Links with Apple `ld`, found by name through `xcrun`, and publishes atomically.
  * `ld` writes into a private directory next to the destination under the final file
- * name, because its ad hoc signature embeds that name; the rename then replaces the
- * previous executable in one step, so a failed, cancelled or killed build leaves the
- * last good one intact. The staging directory carries the builder's pid, so a later
- * build can remove what a killed one left behind.
- *
- * Builds publishing to one destination take turns under its lock, which covers the
- * input recheck, the rename and the commit. A build that linked from inputs that
- * changed since therefore cannot replace a product that a newer build published,
- * and records always describe the executable they sit next to.
+ * name, because its ad hoc signature embeds that name.
  */
 export function linkAndPublish(trace: Trace, request: LinkRequest): PublishedProduct {
 	const ld = findLinker(trace);
-	const orderFile = request.store.putBlob(
-		new TextEncoder().encode(`${request.order.join("\n")}\n`),
-	);
-
-	const directory = path.dirname(request.output);
-	const name = path.basename(request.output);
-	mkdirSync(directory, { recursive: true });
-	trace.stage("reclaim-staging", () => reclaimStaging(directory, name));
-	const staging = mkdtempSync(path.join(directory, `.${name}.${process.pid}.`));
-	try {
-		const staged = path.join(staging, name);
+	const { pack, store } = request;
+	const marker = (symbol: typeof RESERVE_SYMBOL | typeof END_SYMBOL, bytes: number) =>
+		store.putBlob(markerObject(symbol, bytes, pack.minimumOs, pack.sdk.version)).path;
+	const markers =
+		request.reserve === undefined
+			? undefined
+			: { reserve: marker(RESERVE_SYMBOL, request.reserve), end: marker(END_SYMBOL, 0) };
+	const order = markers ? [RESERVE_SYMBOL, ...request.order, END_SYMBOL] : request.order;
+	const orderFile = store.putBlob(new TextEncoder().encode(`${order.join("\n")}\n`));
+	return publish(trace, request, (staged) => {
 		const result = trace.stage("link", () => {
 			trace.count("linkJobs");
 			return launch(trace, "link", ld, [
@@ -87,8 +97,11 @@ export function linkAndPublish(trace: Trace, request: LinkRequest): PublishedPro
 				"-order_file",
 				orderFile.path,
 				...request.inputs,
-				...request.pack.linkInputs,
-				...request.pack.linkArgs,
+				...(markers
+					? [markers.reserve, "-u", RESERVE_SYMBOL, markers.end, "-u", END_SYMBOL]
+					: []),
+				...pack.linkInputs,
+				...pack.linkArgs,
 			]);
 		});
 		if (result.status !== 0) {
@@ -98,9 +111,104 @@ export function linkAndPublish(trace: Trace, request: LinkRequest): PublishedPro
 		}
 		if (result.stderr.trim().length > 0)
 			trace.details.linkerDiagnostics = result.stderr.trim();
+		if (!isExecutable(staged))
+			throw new Error(`ld produced ${request.output} without execute permission`);
+		return productDigest(staged);
+	});
+}
+
+/**
+ * Publishes the next generation of a watch session's executable by patching a clone
+ * of the previous one, then adopts it into the model once it is in place. It only
+ * replaces the generation it was patched from. Throws `PatchDeclined` when that
+ * changed before the clone, so the caller can link instead.
+ */
+export function patchAndPublish(
+	trace: Trace,
+	publication: Publication,
+	image: PublishedImage,
+	prepared: PreparedPatch,
+): PublishedProduct {
+	const previous = image.identity;
+	return publish(
+		trace,
+		publication,
+		(staged) =>
+			trace.stage("patch", () => {
+				trace.count("patchJobs");
+				image.write(trace, prepared, staged);
+				return prepared.digest;
+			}),
+		{ previous, adopt: (identity) => image.commit(prepared, identity) },
+	);
+}
+
+/**
+ * Records that the executable already at the destination, `current`, is the product
+ * of the build's inputs, when the build changed no code. Its identity must still be
+ * the one the caller verified.
+ */
+export function republish(
+	trace: Trace,
+	request: Publication,
+	current: PublishedProduct,
+): PublishedProduct {
+	const directory = path.dirname(request.output);
+	return trace.stage("publish", () => {
+		const unlock = lockDestination(directory, path.basename(request.output), trace);
+		try {
+			const changed = request.changedInput();
+			if (changed !== undefined) {
+				throw new Error(
+					`${changed} changed during the build; build again to publish the change`,
+				);
+			}
+			const identity = identityOf(request.output);
+			if (identity === undefined || !sameIdentity(identity, current.identity))
+				throw new Error(`${request.output} changed during the build; build again`);
+			trace.mark("published");
+			request.commit(current);
+			return current;
+		} finally {
+			unlock();
+		}
+	});
+}
+
+/**
+ * Has `produce` write the product into a private directory next to the destination
+ * and return its digest, then publishes it. The rename replaces the previous
+ * executable in one step, so a failed, cancelled or killed build leaves the last good
+ * one intact, and a running previous generation keeps its inode. The staging
+ * directory carries the builder's pid, so a later build can remove what a killed one
+ * left behind.
+ *
+ * Builds publishing to one destination take turns under its lock, which covers the
+ * input recheck, the rename and the commit. A build that produced its executable from
+ * inputs that changed since therefore cannot replace a product that a newer build
+ * published, and records always describe the executable they sit next to. A patch
+ * also needs the destination to still hold the generation it patched, since the rest
+ * of its bytes come from that one.
+ */
+function publish(
+	trace: Trace,
+	request: Publication,
+	produce: (staged: string) => string,
+	patch?: {
+		/** The generation the patch applies to, which must still be at the destination. */
+		readonly previous: FileIdentity;
+		readonly adopt: (identity: FileIdentity) => void;
+	},
+): PublishedProduct {
+	const directory = path.dirname(request.output);
+	const name = path.basename(request.output);
+	mkdirSync(directory, { recursive: true });
+	trace.stage("reclaim-staging", () => reclaimStaging(directory, name));
+	const staging = mkdtempSync(path.join(directory, `.${name}.${process.pid}.`));
+	try {
+		const staged = path.join(staging, name);
+		const digest = produce(staged);
 		return trace.stage("publish", () => {
-			if (!isExecutable(staged))
-				throw new Error(`ld produced ${request.output} without execute permission`);
 			if (request.fault === "stop-before-publish") process.kill(process.pid, "SIGSTOP");
 			const unlock = lockDestination(directory, name, trace);
 			try {
@@ -110,21 +218,25 @@ export function linkAndPublish(trace: Trace, request: LinkRequest): PublishedPro
 						`${changed} changed during the build; ${request.output} was not replaced, build again to publish the change`,
 					);
 				}
+				if (patch) {
+					const current = identityOf(request.output);
+					if (current === undefined || !sameIdentity(current, patch.previous))
+						throw new Error(
+							`${request.output} changed during the build; it was not replaced, build again`,
+						);
+				}
 				if (request.fault === "kill-before-publish") process.kill(process.pid, "SIGKILL");
 				renameSync(staged, request.output);
 				if (request.fault === "kill-after-publish") process.kill(process.pid, "SIGKILL");
-				// Hashed at the destination, after the rename that changes its identity, so
-				// the records vouch for exactly the file a later build finds there.
-				const { bytes, identity } = readWithIdentity(request.output);
-				trace.count("productBytesHashed", bytes.length);
-				trace.count("outputBytes", bytes.length);
+				// Taken at the destination, after the rename that changes it, so the records
+				// vouch for exactly the file a later build finds there.
+				const identity = identityOf(request.output);
+				if (identity === undefined)
+					throw new Error(`${request.output} disappeared as it was published`);
+				patch?.adopt(identity);
+				trace.count("outputBytes", identity.size);
 				trace.mark("published");
-				const product = {
-					path: request.output,
-					digest: sha256(bytes),
-					size: bytes.length,
-					identity,
-				};
+				const product = { path: request.output, digest, size: identity.size, identity };
 				request.commit(product);
 				return product;
 			} finally {

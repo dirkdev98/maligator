@@ -91,10 +91,15 @@ export interface JobSpan {
  * `modulesReopened`, `familyVisits`), integrity verification (`linkInputsVerified`,
  * `productBytesHashed`, and `inputsRechecked` right before publication), what the
  * build trusted from unchanged file identities instead of hashing (`linkInputsTrusted`,
- * `productBytesTrusted`) and what `ld` reads (`linkInputs`) stay separate.
+ * `productBytesTrusted`, `sourceChecksTrusted`) and what `ld` reads (`linkInputs`) stay
+ * separate. A watch build publishes either through `ld` (`linkJobs`) or by patching
+ * the previous executable (`patchJobs`, `patchBytesWritten`); `cloneFallbacks` counts
+ * patches that had to copy the previous executable because the file system cannot
+ * clone it.
  */
 export const COUNTERS = [
 	"sourceChecks",
+	"sourceChecksTrusted",
 	"sourceBytesRead",
 	"changedFiles",
 	"bodyOpens",
@@ -130,6 +135,9 @@ export const COUNTERS = [
 	"linkInputsTrusted",
 	"linkInputBytesTrusted",
 	"linkJobs",
+	"patchJobs",
+	"patchBytesWritten",
+	"cloneFallbacks",
 	"linkInputs",
 	"linkInputBytes",
 	"toolLaunches",

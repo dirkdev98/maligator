@@ -491,8 +491,8 @@ try {
 writeResult(manifest, { thresholds: THRESHOLDS, results, tiny, determinism });
 
 /**
- * The two-function fixture with the automatic policy against one slot: a program
- * too small to share must not pay for the machinery that shares work.
+ * The two-function fixture with the automatic policy and two slots against one: a
+ * program too small to share must not pay for the machinery that shares work.
  */
 function tinyProgram() {
 	const directory = path.join(scratch, "tiny");
@@ -507,7 +507,7 @@ function tinyProgram() {
 		graph: { root: source, entry, files: [], leaves: [], sourceBytes: 0 },
 		expected: oracle(entry, [["7"], ["abc"]]),
 	};
-	const tinyArms = armList.filter((arm) => arm.label === "1" || arm.label === "auto");
+	const tinyArms = armList.filter((arm) => ["1", "2", "auto"].includes(arm.label));
 	const rounds = Math.max(5, repeats);
 	const samples: Array<Sample> = [];
 	for (let roundIndex = 0; roundIndex < rounds; roundIndex++) {
@@ -528,7 +528,7 @@ function tinyProgram() {
 	);
 	const result = { summaries, verdicts: verdicts(summaries, {}), samples };
 	process.stdout.write(
-		`tiny two-function: 1 slot ${summaries["1"]?.recordsFromBuildMs} ms, auto ${summaries.auto?.recordsFromBuildMs} ms through records (${JSON.stringify(result.verdicts.autoAddedMs)})\n`,
+		`tiny two-function, through records from build start (process start): ${tinyArms.map((arm) => `${arm.label} ${summaries[arm.label]?.recordsFromBuildMs} (${summaries[arm.label]?.recordsMs}) ms`).join(", ")}; auto added ${JSON.stringify(result.verdicts.autoAddedMs)}\n`,
 	);
 	return result;
 }

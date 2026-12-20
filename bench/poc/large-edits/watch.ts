@@ -19,6 +19,7 @@ import {
 	round,
 	WatchProcess,
 } from "../scaling/harness.ts";
+import type { WatchMessage } from "../scaling/harness.ts";
 import {
 	captureModule,
 	captureSource,
@@ -46,14 +47,29 @@ interface EditClass {
 	readonly medianBudgetMs: number;
 	readonly edit: (program: Program, index: number) => Edit;
 }
+/** B3's allowance per part of the clock, in milliseconds. */
+const ALLOWANCES = {
+	delivery: 5,
+	discovery: 5,
+	facts: 10,
+	code: 5,
+	layout: 5,
+	writing: 20,
+} as const;
+type Part = keyof typeof ALLOWANCES | "other";
+
 interface WatchSample {
 	readonly generation: number | undefined;
 	readonly mode: string | undefined;
+	/** `patch`, `link` or `kept` for a build; `settled` when no build ran. */
+	readonly publication: string;
 	readonly latencyMs: number;
 	readonly deliveryMs: number;
 	readonly buildMs: number;
+	readonly parts: Record<Part, number>;
 	readonly linkJobs: number;
 	readonly fallback: boolean;
+	readonly fallbackReason: string | undefined;
 	readonly lowerings: number | undefined;
 	readonly emissions: number | undefined;
 	readonly moduleVisits: number | undefined;
@@ -129,16 +145,26 @@ async function editAndWait(watcher: WatchProcess, edit: Edit): Promise<WatchSamp
 	apply(edit);
 	const writtenAt = epochNow();
 	const changed = edit.text !== undefined;
+	// A build or settle can also answer a late duplicate of the previous edit's event,
+	// which makes its trigger start before this write; it answers this edit when it
+	// started after the write began.
+	const startedAfterWrite = (message: WatchMessage) =>
+		message.type === "settled"
+			? (message.settledAt as number) >= beforeWrite
+			: (message.timings as { timeOrigin: number; buildStart: number }).buildStart +
+					(message.timings as { timeOrigin: number }).timeOrigin >=
+				beforeWrite;
 	const report = await watcher.next(
 		(message) => {
 			const trigger = message.trigger;
 			if (
-				message.type !== "build" ||
+				(message.type !== "build" && message.type !== "settled") ||
 				trigger?.reason !== "event" ||
-				trigger.firstEventAt < beforeWrite ||
-				!trigger.events.includes(edit.file)
+				!trigger.events.includes(edit.file) ||
+				!startedAfterWrite(message)
 			)
 				return false;
+			if (message.type === "settled") return !changed;
 			if (!message.ok) return true;
 			return changed
 				? (message.changedInputs as ReadonlyArray<string> | undefined)?.includes(
@@ -149,6 +175,29 @@ async function editAndWait(watcher: WatchProcess, edit: Edit): Promise<WatchSamp
 		cursor,
 		eventTimeoutMs,
 	);
+	if (report?.type === "settled") {
+		const settledAt = report.settledAt as number;
+		const deliveryMs = Math.max(0, report.trigger!.firstEventAt - writtenAt);
+		return {
+			generation: report.generation,
+			mode: undefined,
+			publication: "settled",
+			latencyMs: settledAt - writtenAt,
+			deliveryMs,
+			buildMs: settledAt - report.trigger!.firstEventAt,
+			parts: {
+				...zeroParts(),
+				delivery: deliveryMs,
+				other: settledAt - report.trigger!.firstEventAt,
+			},
+			linkJobs: 0,
+			fallback: false,
+			fallbackReason: undefined,
+			lowerings: undefined,
+			emissions: undefined,
+			moduleVisits: undefined,
+		};
+	}
 	if (!report?.ok || !report.trigger || report.publishedAt === undefined) {
 		const recent = watcher.messages.slice(cursor).slice(-2);
 		throw new Error(
@@ -158,18 +207,81 @@ async function editAndWait(watcher: WatchProcess, edit: Edit): Promise<WatchSamp
 	const linkJobs = report.counters?.linkJobs;
 	if (linkJobs === undefined) throw new Error("watch omitted the linkJobs counter");
 	accessSync(output, constants.X_OK);
+	const publication = report.publication as { path: string } | undefined;
 	return {
 		generation: report.generation,
 		mode: report.mode,
+		publication: publication?.path ?? "unchanged",
 		latencyMs: report.publishedAt - writtenAt,
-		deliveryMs: report.trigger.firstEventAt - writtenAt,
-		buildMs: report.publishedAt - report.trigger.firstEventAt,
+		deliveryMs: Math.max(0, report.trigger.firstEventAt - writtenAt),
+		buildMs: report.publishedAt - Math.max(report.trigger.firstEventAt, writtenAt),
+		parts: partsOf(report, writtenAt),
 		linkJobs,
 		fallback: linkJobs > 0,
+		fallbackReason: report.patchDeclined as string | undefined,
 		lowerings: report.counters?.lowerings,
 		emissions: report.counters?.emissions,
 		moduleVisits: report.counters?.moduleVisits,
 	};
+}
+
+function zeroParts(): Record<Part, number> {
+	return {
+		delivery: 0,
+		discovery: 0,
+		facts: 0,
+		code: 0,
+		layout: 0,
+		writing: 0,
+		other: 0,
+	};
+}
+
+/**
+ * Splits the clock into B3's parts by build stage. Writing ends at the published
+ * mark, so the records persisted after it stay off the clock; whatever no stage
+ * covers, such as waiting for the event loop, counts as other. A trigger that began
+ * with a late event from before the write counts no delivery time.
+ */
+function partsOf(report: WatchMessage, writtenAt: number): Record<Part, number> {
+	const timings = report.timings as { timeOrigin: number; published: number };
+	const stages = (report.stages ?? []) as ReadonlyArray<{
+		name: string;
+		startMs: number;
+		endMs: number;
+	}>;
+	const parts = zeroParts();
+	const partOf: Record<string, Part> = {
+		identity: "discovery",
+		pack: "discovery",
+		head: "discovery",
+		"validate-inputs": "discovery",
+		"verify-product": "discovery",
+		discover: "discovery",
+		"refresh-constants": "facts",
+		emit: "code",
+		buckets: "layout",
+		release: "layout",
+		"model-image": "layout",
+		"patch-plan": "layout",
+		"reclaim-staging": "writing",
+		link: "writing",
+		patch: "writing",
+	};
+	for (const stage of stages) {
+		const part = partOf[stage.name];
+		if (part) parts[part] += stage.endMs - stage.startMs;
+		else if (stage.name === "publish")
+			parts.writing += Math.max(
+				0,
+				Math.min(stage.endMs, timings.published) - stage.startMs,
+			);
+	}
+	parts.delivery = Math.max(0, report.trigger!.firstEventAt - writtenAt);
+	const total = report.publishedAt! - writtenAt;
+	const covered = Object.values(parts).reduce((sum, value) => sum + value, 0);
+	parts.other = Math.max(0, total - covered);
+	return parts;
 }
 
 function diagnostic(program: Program) {
@@ -265,6 +377,25 @@ const summary = results.map(({ scenario, warmup, samples, diagnostics }) => {
 	const p95Ms = percentile(latencies, 0.95);
 	const fullRelinks = samples.filter(({ fallback }) => fallback).length;
 	const mismatches = checks.filter(({ ok }) => !ok).length;
+	const count = (values: ReadonlyArray<string | undefined>) => {
+		const counts: Record<string, number> = {};
+		for (const value of values)
+			if (value !== undefined) counts[value] = (counts[value] ?? 0) + 1;
+		return counts;
+	};
+	const parts = Object.fromEntries(
+		(Object.keys(zeroParts()) as Array<Part>).map((part) => {
+			const values = samples.map((sample) => sample.parts[part]);
+			return [
+				part,
+				{
+					medianMs: round(median(values)),
+					p95Ms: round(percentile(values, 0.95)),
+					allowanceMs: part === "other" ? null : ALLOWANCES[part],
+				},
+			];
+		}),
+	);
 	return {
 		class: scenario.name,
 		edits: samples.length,
@@ -279,6 +410,9 @@ const summary = results.map(({ scenario, warmup, samples, diagnostics }) => {
 			p95Ms <= targetP95Ms,
 		fallbackRate: samples.length ? fullRelinks / samples.length : null,
 		fullRelinks,
+		fallbackReasons: count(samples.map(({ fallbackReason }) => fallbackReason)),
+		publications: count(samples.map(({ publication }) => publication)),
+		parts,
 		oracleChecks: checks.length,
 		mismatches,
 		diagnostics,
@@ -292,14 +426,19 @@ writeResult(manifest, {
 	sourceStable: compilerSha256 === endingSha256,
 	endingSha256,
 	clock:
-		"Return from atomic rename or utimes to the CLI's publishedAt mark. Executability and oracle checks are outside the clock.",
+		"Return from atomic rename or utimes to the CLI's publishedAt mark, or to its settledAt mark for a notification that needed no build. Executability and oracle checks are outside the clock.",
 	fallback:
-		"The CLI recorded a full link. Every full rebuild also uses this linker path.",
+		"The CLI linked with ld instead of patching the previous executable; fallbackReasons counts the reasons it gave.",
+	allowances: ALLOWANCES,
 	initial,
 	classes: summary,
 	firstFailingCase:
 		failure ?? summary.find((row) => !row.withinBudget || row.mismatches > 0)?.class,
 	failure,
 });
+for (const row of summary)
+	console.log(
+		`${row.class}: median ${row.medianMs} ms, p95 ${row.p95Ms} ms, max ${row.maxMs} ms, fallback ${row.fallbackRate}, ${JSON.stringify(row.publications)}`,
+	);
 if (failure) console.error(failure);
 if (failure || summary.some(({ mismatches }) => mismatches > 0)) process.exitCode = 1;

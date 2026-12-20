@@ -3,15 +3,20 @@ import { getCompileCacheDir } from "node:module";
 import { availableParallelism } from "node:os";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
+import type { ModuleShape } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { JobHandler } from "./job.ts";
 import type {
+	InitMessage,
 	JobIdentity,
 	JobReply,
 	JobRequest,
+	ModuleHandle,
 	ReadyMessage,
+	ReleaseMessage,
 	ReplyEnvelope,
 	RequestEnvelope,
+	ShapeEnvelope,
 	WorkerTotals,
 } from "./protocol.ts";
 import type { JobSpan, Trace, WorkerLaunch } from "./trace.ts";
@@ -71,6 +76,8 @@ interface PendingJob {
 	readonly span: MutableSpan;
 	readonly resolve: (result: JobResult) => void;
 	readonly reject: (error: unknown) => void;
+	/** Receives a compile job's shape ahead of its reply, at most once. */
+	onShape: ((shape: ModuleShape) => void) | undefined;
 	participant?: number;
 }
 
@@ -81,14 +88,31 @@ interface Helper {
 	readonly worker: Worker;
 	readonly launch: WorkerLaunch;
 	ready: boolean;
-	inFlight: number;
+	exited: boolean;
+	/** Estimated costs of the jobs posted and not yet answered, oldest (running) first. */
+	readonly inFlight: Array<number>;
+	/** When the first job in `inFlight` started, as far as the coordinator can tell. */
+	runningSince: number;
 	readonly pinned: Array<PendingJob>;
 	totals: WorkerTotals | undefined;
 	closed: (() => void) | undefined;
 }
 
-/** Jobs a helper may hold at once: one running and one queued, so it never idles on a round trip. */
-const HELPER_DEPTH = 2;
+/**
+ * The largest estimated job the coordinator runs inline while some helper has less
+ * queued. The coordinator answers helpers and discovers modules only between jobs,
+ * so a long inline job leaves every helper that runs dry meanwhile without work; on
+ * large builds that idled helpers for most of the build while the coordinator
+ * compiled.
+ */
+const INLINE_LIMIT_US = 8_000;
+/**
+ * Estimated work a helper keeps queued behind its running job, so that it does not
+ * run dry while the coordinator is inside an inline job or handling other replies.
+ */
+const HELPER_QUEUE_US = 2 * INLINE_LIMIT_US;
+/** Jobs posted to one helper at most: queued work is committed to that helper. */
+const HELPER_MAX_DEPTH = 6;
 /** Measured time from spawning a helper to its first job, used to decide whether one pays off. */
 const HELPER_STARTUP_US = 30_000;
 
@@ -96,9 +120,10 @@ const HELPER_STARTUP_US = 30_000;
  * Runs jobs on participants: the coordinator (participant 0) and helper threads.
  * A module belongs to the participant that ran its compile job, and every later job
  * for it goes back there, because the owner keeps its lowered families resident
- * until the build releases them. Unowned jobs go longest first to the first free
- * participant, the coordinator before the helpers. Replies are accepted through a
- * ledger keyed by job identity.
+ * until the build releases them. Unowned jobs go longest first to helpers; the
+ * coordinator, when free, takes the oldest one it can finish before any helper runs
+ * out of posted work. Replies and early shapes are accepted through a ledger keyed
+ * by job identity.
  */
 export class Scheduler {
 	readonly session = randomBytes(8).toString("hex");
@@ -107,10 +132,11 @@ export class Scheduler {
 	readonly #queue: Array<PendingJob> = [];
 	readonly #coordinatorNext: Array<PendingJob> = [];
 	readonly #outstanding = new Map<number, PendingJob>();
-	readonly #owned = new Map<number, Array<{ moduleId: string; digest: string }>>();
+	readonly #owned = new Map<number, Map<string, ModuleHandle>>();
 	#handler: JobHandler | undefined;
 	#coordinatorScheduled = false;
 	#coordinatorRunning = false;
+	#closing = false;
 	#trace: Trace | undefined;
 	#generation = 0;
 	#nextJob = 0;
@@ -137,13 +163,21 @@ export class Scheduler {
 			if (!helper.ready) continue;
 			trace.workers.push({ ...helper.launch, reused: true });
 		}
+		// Helpers load the compiler while the coordinator validates and discovers.
+		if (this.#options.policy.spawn === "eager")
+			this.#spawnUpTo(this.#options.policy.helpers);
 	}
 
 	nextJob(): number {
 		return ++this.#nextJob;
 	}
 
-	run(request: JobRequest, placement: JobPlacement): Promise<JobResult> {
+	/** `onShape` receives the module's shape before the reply when the compile request asks for it. */
+	run(
+		request: JobRequest,
+		placement: JobPlacement,
+		onShape?: (shape: ModuleShape) => void,
+	): Promise<JobResult> {
 		const trace = this.#requireTrace();
 		const identity: JobIdentity = {
 			session: this.session,
@@ -158,10 +192,11 @@ export class Scheduler {
 				placement,
 				resolve,
 				reject,
+				onShape,
 				span: {
 					job: request.job,
 					type: request.type,
-					module: request.type === "release" ? "" : request.moduleId,
+					module: request.moduleId,
 					generation: this.#generation,
 					parent: placement.parent,
 					costUs: placement.costUs,
@@ -190,24 +225,33 @@ export class Scheduler {
 		});
 	}
 
-	/** Releases every module compiled in this generation from its owner's residency. */
-	async releaseAll(): Promise<void> {
-		const releases = [...this.#owned].map(([participant, modules]) =>
-			this.run(
-				{ type: "release", job: this.nextJob(), modules },
-				{ owner: participant, costUs: 0 },
-			),
-		);
+	/**
+	 * Drops a module from its owner's residency once the build needs nothing more of
+	 * it there. A helper handles messages in order, so jobs posted before the release
+	 * still find the module.
+	 */
+	release(participant: number, module: ModuleHandle): void {
+		const owned = this.#owned.get(participant);
+		if (!owned?.delete(moduleKey(module))) return;
+		this.#sendRelease(participant, { release: [module] });
+	}
+
+	/** Releases every module this generation compiled that is still resident. */
+	releaseAll(): void {
+		for (const [participant, owned] of this.#owned) {
+			if (owned.size > 0)
+				this.#sendRelease(participant, { release: [...owned.values()] });
+		}
 		this.#owned.clear();
-		await Promise.all(releases);
 	}
 
 	async close(): Promise<void> {
+		this.#closing = true;
 		await Promise.all(
 			this.#helpers.map(
 				(helper) =>
 					new Promise<void>((resolve) => {
-						if (!helper.ready) {
+						if (!helper.ready || helper.exited) {
 							resolve();
 							return;
 						}
@@ -228,45 +272,64 @@ export class Scheduler {
 		return this.#trace;
 	}
 
+	#sendRelease(participant: number, message: ReleaseMessage): void {
+		if (participant === 0) {
+			this.#handler?.release(message.release);
+			return;
+		}
+		const helper = this.#helpers[participant - 1]!;
+		if (!helper.exited) helper.worker.postMessage(message);
+	}
+
+	/** Whether helpers exist that will take work: then the coordinator keeps its jobs short. */
+	#helpersAvailable(): boolean {
+		return this.#helpers.some((helper) => !helper.exited);
+	}
+
 	#pump(): void {
+		if (this.#closing) return;
 		const policy = this.#options.policy;
-		// Helpers start with the first job, so a build that needs no work launches none.
 		if (policy.spawn === "eager") this.#spawnUpTo(policy.helpers);
 		else this.#spawnOnDemand();
 		const coordinatorFree = !this.#coordinatorScheduled && !this.#coordinatorRunning;
 		// The coordinator's isolate is the warmest and its jobs skip the round trip, so
-		// when it is free it takes the next unowned job before the helpers do. Modules an
-		// import chain reveals one at a time then stay on it, instead of each link paying
-		// for a message and a cold helper isolate.
-		if (policy.coordinatorCompiles && coordinatorFree) {
-			const job = this.#takeUnowned();
+		// when it is free it takes the next unowned job it can afford before the helpers
+		// do. Modules an import chain reveals one at a time then stay on it, instead of
+		// each link paying for a message and a cold helper isolate.
+		if (coordinatorFree && this.#coordinatorNext.length === 0) {
+			const job = this.#takeForCoordinator();
 			if (job) this.#coordinatorNext.push(job);
 		}
-		// Breadth first: every idle helper starts a job before any helper queues a second,
-		// and a queued second job must not take work that a helper still starting up, or
-		// the coordinator on its next turn, would run sooner.
-		let claimed = policy.coordinatorCompiles ? 1 : 0;
-		for (const helper of this.#helpers) if (!helper.ready) claimed++;
-		for (let depth = 1; depth <= HELPER_DEPTH; depth++) {
+		const inlineLimit = this.#inlineLimit();
+		// Breadth first: every idle helper starts a job before any helper queues more,
+		// and queued work must not take what a helper still starting up, or the
+		// coordinator on its next turn, would run sooner.
+		let claimed = policy.coordinatorCompiles && this.#hasUnowned(inlineLimit) ? 1 : 0;
+		for (const helper of this.#helpers) if (!helper.ready && !helper.exited) claimed++;
+		for (let round = 0; ; round++) {
+			let posted = false;
 			for (const helper of this.#helpers) {
-				if (!helper.ready || helper.inFlight >= depth) continue;
+				if (!helper.ready || !wantsWork(helper, round)) continue;
 				const job =
 					helper.pinned.shift() ??
-					(depth === 1 || this.#queue.length > claimed ? this.#takeUnowned() : undefined);
-				if (job) this.#post(helper, job);
+					(round === 0 || this.#queue.length > claimed
+						? this.#takeUnowned(Number.POSITIVE_INFINITY, "longest")
+						: undefined);
+				if (!job) continue;
+				this.#postJob(helper, job);
+				posted = true;
 			}
+			if (!posted) break;
 		}
 		const coordinatorHasWork =
 			this.#coordinatorNext.length > 0 ||
-			(this.#queue.length > 0 && policy.coordinatorCompiles);
+			(policy.coordinatorCompiles && this.#hasUnowned(inlineLimit));
 		if (coordinatorHasWork && coordinatorFree) {
 			this.#coordinatorScheduled = true;
 			// One job per turn, so replies from helpers are handled between inline jobs.
 			setImmediate(() => {
 				this.#coordinatorScheduled = false;
-				const job =
-					this.#coordinatorNext.shift() ??
-					(policy.coordinatorCompiles ? this.#takeUnowned() : undefined);
+				const job = this.#coordinatorNext.shift() ?? this.#takeForCoordinator();
 				if (!job) {
 					this.#pump();
 					return;
@@ -285,21 +348,65 @@ export class Scheduler {
 		}
 	}
 
-	#takeUnowned(): PendingJob | undefined {
-		if (this.#queue.length === 0) return undefined;
-		let index = 0;
+	/** An unowned job for the coordinator: any while it works alone, else one it can afford. */
+	#takeForCoordinator(): PendingJob | undefined {
+		if (!this.#options.policy.coordinatorCompiles) return undefined;
+		return this.#helpersAvailable()
+			? this.#takeUnowned(this.#inlineLimit(), "oldest")
+			: this.#takeUnowned(Number.POSITIVE_INFINITY, "longest");
+	}
+
+	/**
+	 * The longest job the coordinator may start inline: the estimated work every ready
+	 * helper still has posted, so none runs dry before the coordinator can answer it,
+	 * and at least `INLINE_LIMIT_US`.
+	 */
+	#inlineLimit(): number {
+		if (!this.#helpersAvailable()) return Number.POSITIVE_INFINITY;
+		const now = performance.now();
+		let limit = Number.POSITIVE_INFINITY;
+		for (const helper of this.#helpers) {
+			if (!helper.ready) continue;
+			let backlog = 0;
+			for (const cost of helper.inFlight) backlog += cost;
+			if (helper.inFlight.length > 0) backlog -= (now - helper.runningSince) * 1000;
+			limit = Math.min(limit, backlog);
+		}
+		return limit === Number.POSITIVE_INFINITY
+			? INLINE_LIMIT_US
+			: Math.max(INLINE_LIMIT_US, limit);
+	}
+
+	#hasUnowned(limitUs: number): boolean {
+		return this.#queue.some((job) => job.placement.costUs <= limitUs);
+	}
+
+	/**
+	 * The next unowned job no costlier than `limitUs`, or a random one when perturbed.
+	 * Helpers take the longest, so a large module does not start last and stretch the
+	 * build. The coordinator, limited to jobs it can afford, takes the oldest: every
+	 * compile job reveals imports, and a small module that keeps losing to newer ones
+	 * hides whatever lies behind it until the end of the build.
+	 */
+	#takeUnowned(limitUs: number, order: "longest" | "oldest"): PendingJob | undefined {
+		let index = -1;
 		if (this.#options.perturb !== undefined) {
-			index = Math.floor(this.#random() * this.#queue.length);
+			const eligible: Array<number> = [];
+			for (let candidate = 0; candidate < this.#queue.length; candidate++) {
+				if (this.#queue[candidate]!.placement.costUs <= limitUs) eligible.push(candidate);
+			}
+			if (eligible.length > 0)
+				index = eligible[Math.floor(this.#random() * eligible.length)]!;
+		} else if (order === "oldest") {
+			index = this.#queue.findIndex((job) => job.placement.costUs <= limitUs);
 		} else {
-			// Longest first keeps a large module from starting last and stretching the build.
-			for (let candidate = 1; candidate < this.#queue.length; candidate++) {
-				if (
-					this.#queue[candidate]!.placement.costUs > this.#queue[index]!.placement.costUs
-				)
+			for (let candidate = 0; candidate < this.#queue.length; candidate++) {
+				const cost = this.#queue[candidate]!.placement.costUs;
+				if (cost <= limitUs && (index < 0 || cost > this.#queue[index]!.placement.costUs))
 					index = candidate;
 			}
 		}
-		return this.#queue.splice(index, 1)[0];
+		return index < 0 ? undefined : this.#queue.splice(index, 1)[0];
 	}
 
 	#spawnOnDemand(): void {
@@ -329,21 +436,13 @@ export class Scheduler {
 	#spawn(): void {
 		const trace = this.#requireTrace();
 		const index = this.#helpers.length + 1;
-		const startMs = trace.now();
-		const cacheDirectory = getCompileCacheDir();
-		const worker = new Worker(new URL("./worker.ts", import.meta.url), {
-			workerData: { storeRoot: this.#options.storeRoot, fault: this.#options.fault },
-			// A worker is a fresh isolate that parses and compiles the whole compiler again.
-			// Node enables the bytecode cache for a worker only from its environment at
-			// startup, which also covers the worker's own entry module.
-			env: cacheDirectory
-				? { ...process.env, NODE_COMPILE_CACHE: cacheDirectory }
-				: process.env,
-		});
+		const early = prestarted.shift();
+		const worker = early?.worker ?? startWorker();
+		worker.ref();
 		const launch: WorkerLaunch = {
 			index,
 			threadId: worker.threadId,
-			startMs,
+			startMs: early?.startMs ?? trace.now(),
 			readyMs: undefined,
 			reused: false,
 		};
@@ -354,43 +453,69 @@ export class Scheduler {
 			worker,
 			launch,
 			ready: false,
-			inFlight: 0,
+			exited: false,
+			inFlight: [],
+			runningSince: 0,
 			pinned: [],
 			totals: undefined,
 			closed: undefined,
 		};
 		this.#helpers.push(helper);
-		worker.on("message", (message: ReplyEnvelope | ReadyMessage | WorkerTotals) => {
-			if ("ready" in message) {
-				helper.ready = true;
-				launch.readyMs = toTraceMs(message.at);
-				this.#pump();
-			} else if ("totals" in message) {
-				helper.totals = message;
-				helper.closed?.();
-			} else {
-				this.#receive(helper, message);
-			}
-		});
+		const init: InitMessage = {
+			init: {
+				storeRoot: this.#options.storeRoot,
+				...(this.#options.fault ? { fault: this.#options.fault } : {}),
+			},
+		};
+		worker.postMessage(init);
+		const becameReady = (at: number) => {
+			helper.ready = true;
+			launch.readyMs = toTraceMs(at);
+			this.#pump();
+		};
+		if (early) {
+			worker.off("message", early.listener);
+			if (early.readyAt !== undefined) queueMicrotask(() => becameReady(early.readyAt!));
+		}
+		worker.on(
+			"message",
+			(message: ReplyEnvelope | ShapeEnvelope | ReadyMessage | WorkerTotals) => {
+				if ("ready" in message) becameReady(message.at);
+				else if ("totals" in message) {
+					helper.totals = message;
+					helper.closed?.();
+				} else if ("shape" in message) {
+					this.#receiveShape(helper, message);
+				} else {
+					this.#receive(helper, message);
+				}
+			},
+		);
 		const fail = (error: Error) => {
 			for (const job of [...this.#outstanding.values()]) {
 				if (job.participant !== index && job.placement.owner !== index) continue;
 				this.#outstanding.delete(job.identity.job);
 				job.reject(error);
 			}
+			helper.pinned.length = 0;
+			helper.inFlight.length = 0;
 		};
 		worker.on("error", fail);
 		worker.on("exit", (code) => {
 			helper.ready = false;
+			helper.exited = true;
 			helper.closed?.();
 			fail(new Error(`worker ${index} exited with ${code}`));
+			// Unowned work no longer has these hands; the coordinator may now run it whole.
+			if (this.#trace) this.#pump();
 		});
 	}
 
-	#post(helper: Helper, job: PendingJob): void {
+	#postJob(helper: Helper, job: PendingJob): void {
 		const trace = this.#requireTrace();
 		job.participant = helper.index;
-		helper.inFlight++;
+		if (helper.inFlight.length === 0) helper.runningSince = performance.now();
+		helper.inFlight.push(job.placement.costUs);
 		const envelope: RequestEnvelope = {
 			identity: job.identity,
 			request: job.request,
@@ -412,8 +537,8 @@ export class Scheduler {
 		job.span.threadId = helper.worker.threadId;
 	}
 
-	#receive(helper: Helper, envelope: ReplyEnvelope): void {
-		const trace = this.#requireTrace();
+	/** A shape passes the same checks as a reply; only the first one per job is used. */
+	#receiveShape(helper: Helper, envelope: ShapeEnvelope): void {
 		const job = this.#outstanding.get(envelope.identity.job);
 		const reason = rejection(
 			this.session,
@@ -423,12 +548,38 @@ export class Scheduler {
 			helper.index,
 		);
 		if (reason) {
-			trace.count("rejectedReplies");
-			const rejected = (trace.details.rejectedReplies ??= []) as Array<unknown>;
-			rejected.push({ ...envelope.identity, from: helper.index, reason });
+			this.#reject(envelope.identity, helper.index, `shape: ${reason}`);
 			return;
 		}
-		helper.inFlight--;
+		const onShape = job!.onShape;
+		job!.onShape = undefined;
+		onShape?.(envelope.shape);
+	}
+
+	#reject(identity: JobIdentity, from: number, reason: string): void {
+		const trace = this.#requireTrace();
+		trace.count("rejectedReplies");
+		const rejected = (trace.details.rejectedReplies ??= []) as Array<unknown>;
+		rejected.push({ ...identity, from, reason });
+	}
+
+	#receive(helper: Helper, envelope: ReplyEnvelope): void {
+		const job = this.#outstanding.get(envelope.identity.job);
+		const reason = rejection(
+			this.session,
+			this.#generation,
+			job,
+			envelope.identity,
+			helper.index,
+		);
+		if (reason) {
+			this.#reject(envelope.identity, helper.index, reason);
+			return;
+		}
+		// A helper answers its jobs in the order they were posted, and starts the next
+		// one as it finishes this one.
+		helper.inFlight.shift();
+		helper.runningSince = toTraceMs(envelope.finishedAt);
 		if (this.#options.measureTransport) {
 			const { bytes, ms } = codec(envelope);
 			job!.span.replyBytes = bytes;
@@ -456,7 +607,9 @@ export class Scheduler {
 		const cpu = process.threadCpuUsage();
 		let reply: JobReply;
 		try {
-			reply = this.#handler.handle(job.request);
+			const onShape = job.onShape;
+			job.onShape = undefined;
+			reply = this.#handler.handle(job.request, onShape);
 		} finally {
 			// Free before the reply settles: the build reacts to it in a microtask and may
 			// queue the next link of a chain, which should stay on this warm isolate.
@@ -508,12 +661,31 @@ export class Scheduler {
 		trace.count("segmentWrites", reply.stats.segmentWrites);
 		trace.count("outputBytes", reply.stats.bytesWritten);
 		if (job.request.type === "compile") {
-			const owned = this.#owned.get(participant) ?? [];
-			owned.push({ moduleId: job.request.moduleId, digest: job.request.digest });
-			this.#owned.set(participant, owned);
+			const module = { moduleId: job.request.moduleId, digest: job.request.digest };
+			let owned = this.#owned.get(participant);
+			if (!owned) this.#owned.set(participant, (owned = new Map<string, ModuleHandle>()));
+			owned.set(moduleKey(module), module);
 		}
 		job.resolve({ reply, participant });
 	}
+}
+
+/**
+ * Whether a helper takes another job in this dispatch round: round 0 fills idle
+ * helpers; later rounds top up queues that hold less than `HELPER_QUEUE_US` of
+ * estimated work behind the running job.
+ */
+function wantsWork(helper: Helper, round: number): boolean {
+	const depth = helper.inFlight.length;
+	if (round === 0) return depth === 0;
+	if (depth >= HELPER_MAX_DEPTH) return false;
+	let queued = 0;
+	for (let index = 1; index < depth; index++) queued += helper.inFlight[index]!;
+	return depth < 2 || queued < HELPER_QUEUE_US;
+}
+
+function moduleKey(module: ModuleHandle): string {
+	return `${module.moduleId}@${module.digest}`;
 }
 
 function rejection(
@@ -541,4 +713,49 @@ function codec(message: unknown): { bytes: number; ms: number } {
 /** Converts an epoch timestamp from any thread to the trace's clock. */
 function toTraceMs(epochMs: number): number {
 	return epochMs - performance.timeOrigin;
+}
+
+function startWorker(): Worker {
+	const cacheDirectory = getCompileCacheDir();
+	return new Worker(new URL("./worker.ts", import.meta.url), {
+		// A worker is a fresh isolate that parses and compiles the whole compiler again.
+		// Node enables the bytecode cache for a worker only from its environment at
+		// startup, which also covers the worker's own entry module.
+		env: cacheDirectory
+			? { ...process.env, NODE_COMPILE_CACHE: cacheDirectory }
+			: process.env,
+	});
+}
+
+interface Prestarted {
+	readonly worker: Worker;
+	readonly startMs: number;
+	readonly listener: (message: unknown) => void;
+	readyAt: number | undefined;
+}
+
+const prestarted: Array<Prestarted> = [];
+
+/**
+ * Starts helper threads before the driver and compiler load, so a build that is
+ * known to use them finds them ready instead of waiting for their startup. The next
+ * scheduler adopts them in place of starting its own; until then they do not keep
+ * the process alive.
+ */
+export function prestartHelpers(count: number): void {
+	while (prestarted.length < count) {
+		const worker = startWorker();
+		worker.unref();
+		const entry: Prestarted = {
+			worker,
+			startMs: performance.now(),
+			readyAt: undefined,
+			listener: (message: unknown) => {
+				if ((message as Partial<ReadyMessage>).ready)
+					entry.readyAt = (message as ReadyMessage).at;
+			},
+		};
+		worker.on("message", entry.listener);
+		prestarted.push(entry);
+	}
 }

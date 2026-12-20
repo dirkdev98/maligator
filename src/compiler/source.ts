@@ -44,6 +44,12 @@ export interface AnalyzeOptions {
 	 * lowered only when one of its families is emitted.
 	 */
 	readonly previous?: ReadonlyArray<FamilySummary>;
+	/**
+	 * Called once the module is parsed and its imports, exports and constants are
+	 * known, before any declaration is lowered, so a host can act on them while the
+	 * bulk of the work runs.
+	 */
+	readonly onShape?: (shape: ModuleShape) => void;
 }
 
 export interface ImportRecord {
@@ -124,6 +130,9 @@ export interface ModuleOutline {
 	readonly constants: ReadonlyArray<ModuleConstant>;
 	readonly families: ReadonlyArray<FamilySummary>;
 }
+
+/** What a module offers and needs, known before its declarations are lowered. */
+export type ModuleShape = Omit<ModuleOutline, "families">;
 
 export interface AnalyzedModule {
 	readonly outline: ModuleOutline;
@@ -419,6 +428,7 @@ export function analyzeModule(
 		);
 	}
 	lap("identify");
+	options.onShape?.({ id, role, imports, exports, constants });
 
 	const previous = new Map<string, Array<FamilySummary>>();
 	for (const summary of options.previous ?? []) {

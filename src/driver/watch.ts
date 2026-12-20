@@ -1,4 +1,4 @@
-import { watch as watchFiles } from "node:fs";
+import { statSync, watch as watchFiles } from "node:fs";
 import type { FSWatcher } from "node:fs";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
@@ -25,12 +25,21 @@ interface Trigger {
 
 const epoch = () => performance.timeOrigin + performance.now();
 
+/** Inputs watched one by one at most; the recursive watcher still covers the rest. */
+const FILE_WATCH_LIMIT = 4096;
+
 /**
  * A resident build session. File events only decide when to rebuild: every build
- * validates all observed inputs from their bytes, so a lost, late or spurious event
- * can delay a rebuild but never make it publish stale output. Events that arrive
- * while a build runs coalesce into the next one, and builds never overlap, so a
- * newer generation is always published after an older one.
+ * validates all observed inputs, so a lost, late or spurious event can delay a
+ * rebuild but never make it publish stale output. Events that arrive while a build
+ * runs coalesce into the next one, and builds never overlap, so a newer generation is
+ * always published after an older one. Events whose files all still hold what the
+ * published product was built from settle without a build.
+ *
+ * A recursive FSEvents watcher sees every file under the package root, new ones
+ * included, but delivers tens of milliseconds late and coalesces. Each observed input
+ * also gets its own kqueue watcher, which delivers within a millisecond, so most
+ * edits are seen twice and the later notification settles.
  */
 export async function watch(context: WatchContext): Promise<number> {
 	const { options, session } = context;
@@ -43,6 +52,11 @@ export async function watch(context: WatchContext): Promise<number> {
 	let generation = 0;
 	let watcher: FSWatcher | undefined;
 	let watchedRoot: string | undefined;
+	/** With the inode each watcher holds, or a newer one. */
+	const fileWatchers = new Map<
+		string,
+		{ readonly watcher: FSWatcher; readonly inode: string }
+	>();
 	let quit: ((code: number) => void) | undefined;
 	const done = new Promise<number>((resolve) => {
 		quit = resolve;
@@ -69,6 +83,80 @@ export async function watch(context: WatchContext): Promise<number> {
 		if (!running) setImmediate(start);
 	};
 
+	const notify = (file: string, at: number) => {
+		if (!relevant(file)) return;
+		if (dropNext) {
+			dropNext = false;
+			print({ type: "dropped", file });
+			return;
+		}
+		request({ reason: "event", firstEventAt: at, events: [file] });
+	};
+
+	const unwatchFile = (file: string) => {
+		fileWatchers.get(file)?.watcher.close();
+		fileWatchers.delete(file);
+	};
+
+	const watchFile = (file: string) => {
+		let watcher: FSWatcher;
+		let inode: string;
+		try {
+			// Taken before the watcher opens the file: a file replaced in between leaves
+			// the recorded inode older than the watched one, which `followInputs` replaces
+			// needlessly, but never the other way around, which it would miss.
+			inode = String(statSync(file).ino);
+			watcher = watchFiles(file, (event) => {
+				const at = epoch();
+				if (event === "rename") {
+					// Saved by renaming another file over it, or removed: the watcher
+					// holds the old inode, so watch the path again.
+					unwatchFile(file);
+					watchFile(file);
+				}
+				notify(file, at);
+			});
+		} catch {
+			// Gone again, or out of descriptors: the recursive watcher still sees it.
+			return;
+		}
+		watcher.on("error", () => unwatchFile(file));
+		fileWatchers.set(file, { watcher, inode });
+	};
+
+	/**
+	 * Watches each input the committed product read, and only those. kqueue only
+	 * registers a watcher on the next turn of the event loop, so a file replaced before
+	 * then leaves it on an inode no write reaches again: a watcher whose inode the build
+	 * did not read is replaced.
+	 */
+	const followInputs = () => {
+		const inputs = new Set(
+			(session.stored?.head.observations ?? [])
+				.filter((entry) => entry.digest !== null)
+				.slice(0, FILE_WATCH_LIMIT)
+				.map((entry) => entry.path),
+		);
+		for (const file of fileWatchers.keys()) if (!inputs.has(file)) unwatchFile(file);
+		for (const file of inputs) {
+			const watched = fileWatchers.get(file);
+			const read = session.inputs.get(file)?.identity?.ino;
+			if (watched !== undefined && (read === undefined || watched.inode === read))
+				continue;
+			unwatchFile(file);
+			watchFile(file);
+		}
+	};
+
+	const settles = (file: string) => {
+		try {
+			return session.holdsCommitted(file);
+		} catch {
+			// Unreadable now: the build reports why.
+			return false;
+		}
+	};
+
 	/** Watches `root` unless it already is; reports whether a new watcher started. */
 	const follow = (root: string): boolean => {
 		if (watchedRoot === root) return false;
@@ -76,15 +164,7 @@ export async function watch(context: WatchContext): Promise<number> {
 		watchedRoot = root;
 		watcher = watchFiles(root, { recursive: true }, (_event, name) => {
 			const at = epoch();
-			if (name === null) return;
-			const file = path.join(root, name.toString());
-			if (!relevant(file)) return;
-			if (dropNext) {
-				dropNext = false;
-				print({ type: "dropped", file });
-				return;
-			}
-			request({ reason: "event", firstEventAt: at, events: [file] });
+			if (name !== null) notify(path.join(root, name.toString()), at);
 		});
 		print({ type: "watching", root });
 		return true;
@@ -92,8 +172,14 @@ export async function watch(context: WatchContext): Promise<number> {
 
 	const start = () => {
 		if (running || !pending) return;
+		if (pending.reason === "event" && pending.events.every(settles)) {
+			print({ type: "settled", generation, trigger: pending, settledAt: epoch() });
+			pending = undefined;
+			return;
+		}
 		running = rebuild(pending).finally(() => {
 			running = undefined;
+			followInputs();
 			// The package root a build found can lie above the watched directory. Edits
 			// there before its watcher started produced no event, so validate once more.
 			if (follow(session.stored?.head.root ?? entryDirectory))
@@ -149,6 +235,7 @@ export async function watch(context: WatchContext): Promise<number> {
 	const code = await done;
 	commands.close();
 	watcher?.close();
+	for (const file of [...fileWatchers.keys()]) unwatchFile(file);
 	await running;
 	await session.close();
 	return code;

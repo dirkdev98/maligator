@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
@@ -173,7 +174,7 @@ test("unsupported syntax is rejected with its location and produces no executabl
 	writeFileSync(
 		pack,
 		JSON.stringify({
-			abiVersion: 3,
+			abiVersion: PACK_ABI_VERSION,
 			identity: "no-link-inputs",
 			linkInputs: [],
 			linkArgs: [],

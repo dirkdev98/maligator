@@ -1,0 +1,245 @@
+{
+	"manifest": {
+		"experiment": "restart",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/Users/dirk/.t3/worktrees/maligator/feat-new-compiler-8cb78b0455588c74/bench/poc/restart/run.ts",
+			"--sections",
+			"watch",
+			"--pack",
+			"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json"
+		],
+		"startedAt": "2026-12-20T01:34:08.846Z",
+		"revision": "a145c56ad1d41790bbdb0095b424b243d9414960",
+		"dirty": [
+			"M bench/poc/forecast/run.ts",
+			" M bench/poc/large-edits/watch.ts",
+			" M bench/poc/pack/src/mal_poc.h",
+			" M bench/poc/pack/src/pack_main.c",
+			" M bench/poc/restart/run.ts",
+			" M bench/poc/scaling/run.ts",
+			" M bench/poc/scaling/transfer.ts",
+			" M src/compiler/abi.ts",
+			" M src/compiler/arm64.ts",
+			" M src/compiler/codegen.ts",
+			" M src/compiler/compile.ts",
+			" M src/compiler/ir.ts",
+			" M src/compiler/optimize.ts",
+			" M src/compiler/source.ts",
+			" M src/compiler/verify.ts",
+			" M src/driver/build.ts",
+			" M src/driver/cli.ts",
+			" M src/driver/job.ts",
+			" M src/driver/link.ts",
+			" M src/driver/pack.ts",
+			" M src/driver/pool.ts",
+			" M src/driver/protocol.ts",
+			" M src/driver/trace.ts",
+			" M src/driver/watch.ts",
+			" M src/driver/worker.ts",
+			" M tests/poc/scheduling.test.ts",
+			" M tests/poc/two-function.test.ts",
+			" M tests/test-suite-unit-full-only.txt",
+			"?? bench/poc/results/forecast/2026-12-20T00-09-44Z-darwin-arm64.json",
+			"?? bench/poc/results/forecast/2026-12-20T00-41-11Z-darwin-arm64.json",
+			"?? bench/poc/results/large-edits/2026-12-20T00-38-22Z-darwin-arm64.json",
+			"?? bench/poc/results/large-edits/2026-12-20T00-53-12Z-darwin-arm64.json",
+			"?? bench/poc/results/scaling/2026-12-20T00-05-40Z-darwin-arm64.json",
+			"?? bench/poc/results/scaling/2026-12-20T00-43-04Z-darwin-arm64.json",
+			"?? src/compiler/regalloc.ts",
+			"?? src/compiler/types.ts",
+			"?? src/driver/image/",
+			"?? tests/poc/watch-patch.test.ts"
+		],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [
+				2.1171875,
+				2.36279296875,
+				2.48779296875
+			]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/a5c5d267785fd6c1f5aca633983a53423af9aab68583b43d449aff23d1b4075d/pack.json",
+			"sizes": "256,1024,4096",
+			"sequenceSize": "4096",
+			"terms": 4,
+			"modules": 32,
+			"repeats": 3,
+			"edits": 5,
+			"watchEdits": 20,
+			"sections": [
+				"watch"
+			],
+			"budgets": {
+				"unchangedMs": 100,
+				"missingProductMs": 400,
+				"privateEditMs": 500,
+				"coldPlusFiveEditsMs": 7000,
+				"watchMedianMs": 50,
+				"watchP95Ms": 100,
+				"coldPersistenceExtra": 0.03,
+				"replayShare": 0.25
+			}
+		}
+	},
+	"data": {
+		"budgets": {
+			"unchangedMs": 100,
+			"missingProductMs": 400,
+			"privateEditMs": 500,
+			"coldPlusFiveEditsMs": 7000,
+			"watchMedianMs": 50,
+			"watchP95Ms": 100,
+			"coldPersistenceExtra": 0.03,
+			"replayShare": 0.25
+		},
+		"watch": {
+			"same-size leaf": {
+				"edits": 20,
+				"medianMs": 10.7,
+				"p95Ms": 16.6,
+				"maxMs": 28.5,
+				"eventDelayMedianMs": 0.2,
+				"buildMedianMs": 9.9,
+				"publications": {
+					"patch": 20
+				},
+				"fallbackReasons": {},
+				"mismatches": 0,
+				"withinBudget": true,
+				"samples": [
+					28.5,
+					11.2,
+					10.9,
+					10.1,
+					9.5,
+					16.6,
+					12.3,
+					9.8,
+					10.6,
+					8.1,
+					15.3,
+					13,
+					9.9,
+					12.3,
+					9.7,
+					13.6,
+					10.7,
+					10.4,
+					9.5,
+					8.2
+				]
+			},
+			"growing leaf": {
+				"edits": 20,
+				"medianMs": 11.7,
+				"p95Ms": 16.9,
+				"maxMs": 18.7,
+				"eventDelayMedianMs": 0.2,
+				"buildMedianMs": 11.3,
+				"publications": {
+					"patch": 20
+				},
+				"fallbackReasons": {},
+				"mismatches": 0,
+				"withinBudget": true,
+				"samples": [
+					16.4,
+					12.6,
+					11.1,
+					12.8,
+					10.9,
+					18.7,
+					14,
+					11.7,
+					11.7,
+					9.7,
+					16.2,
+					16.9,
+					10.4,
+					9.9,
+					11,
+					16.3,
+					12,
+					10.6,
+					10,
+					9.7
+				]
+			},
+			"entry": {
+				"edits": 20,
+				"medianMs": 7.3,
+				"p95Ms": 11,
+				"maxMs": 14.1,
+				"eventDelayMedianMs": 0.1,
+				"buildMedianMs": 7.1,
+				"publications": {
+					"patch": 20
+				},
+				"fallbackReasons": {},
+				"mismatches": 0,
+				"withinBudget": true,
+				"samples": [
+					14.1,
+					8.8,
+					7.3,
+					7,
+					6.4,
+					8.8,
+					7.1,
+					5.8,
+					5.8,
+					7.6,
+					11,
+					7.9,
+					8.1,
+					8.6,
+					5.6,
+					9.7,
+					7.1,
+					7.3,
+					6.7,
+					5.8
+				]
+			},
+			"lostEvent": {
+				"dropped": true,
+				"rebuiltByALaterEventOfTheSameWrite": true,
+				"changedInputs": [
+					"/var/folders/p6/7vc1n23d0pj990zfrd84666r0000gn/T/mal-poc-restart-DwCCK5/watch-4096/graph/lib/m10.js"
+				],
+				"checks": {
+					"bothEditsInOneBuild": true,
+					"matchesNode": true
+				}
+			},
+			"lateReplyFromPreviousGeneration": {
+				"rejected": [
+					"stale generation",
+					"shape: stale generation"
+				],
+				"checks": {
+					"staleGenerationRejected": true,
+					"matchesNode": true
+				}
+			}
+		}
+	}
+}
