@@ -2725,6 +2725,41 @@ MalValue mal_poc_import_worker_module(MalVm *vm, i32 function) {
     return result;
 }
 
+static _Atomic(MalPocWorkerModuleResolver) worker_module_resolver;
+
+void mal_poc_set_worker_module_resolver(MalPocWorkerModuleResolver resolve) {
+    atomic_store_explicit(&worker_module_resolver, resolve, memory_order_relaxed);
+}
+
+static MalValue mal_poc_import_registered_module(MalVm *vm, MalValue specifier) {
+    MalString *name;
+    if (!mal_vm_to_string(vm, specifier, &name)) {
+        if (mal_gc_terminating()) return MAL_VALUE_UNDEFINED;
+        MalValue roots[2] = {mal_poc_catch(vm), MAL_VALUE_UNDEFINED};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        MalValue resolve, reject;
+        mal_promise_new_direct_capability(vm, &roots[1], &resolve, &reject);
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_promise_settle_direct(vm, roots[1], vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], true, roots[0]);
+        mal_gc_unroot(&root);
+        return roots[1];
+    }
+    MalValue operands[3] = {mal_value_from_string(name), MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalPocWorkerModuleResolver resolve = atomic_load_explicit(&worker_module_resolver, memory_order_relaxed);
+    if (resolve != nullptr) {
+        usize length;
+        byte *text = mal_poc_utf8(vm, operands[0], &length);
+        if (text == nullptr) return MAL_VALUE_UNDEFINED;
+        text[length] = '\0';
+        i32 function = memchr(text, '\0', length) == nullptr
+            ? resolve(vm, &mal_runtime_image, (const char *) text) : 0;
+        free(text);
+        if (function > 0) return mal_poc_import_worker_module(vm, function);
+    }
+    return mal_poc_import_module(vm, operands);
+}
+
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
     mal_poc_stress_effect(vm);
     switch (function) {
@@ -3141,6 +3176,9 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         mal_gc_unroot(&span);
         return mal_value_from_object(&object->object);
     }
+    case MAL_POC_RUNTIME_IMPORT_REGISTERED_MODULE:
+        if (count != 1) abort();
+        return mal_poc_import_registered_module(vm, operands[0]);
     case MAL_POC_RUNTIME_IMPORT_MODULE:
         return mal_poc_import_module(vm, operands);
     case MAL_POC_RUNTIME_OBJECT_SPREAD:

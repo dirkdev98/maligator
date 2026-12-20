@@ -73,6 +73,7 @@ static void install(MalVm *vm, const MalHostInstallSlot *slots, i32 count,
         if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_throw_allocation_error(vm);
         return;
     }
+    mal_poc_set_worker_module_resolver(mal_workers_resolve_module);
     static const MalHostInstallSlot bindings[] = MAL_POC_NODE_BINDINGS;
     mal_host_install_maligator_internal_workers(vm, bindings, countof(bindings), launch);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;

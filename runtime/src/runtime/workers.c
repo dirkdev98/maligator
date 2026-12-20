@@ -4478,6 +4478,14 @@ i32 mal_workers_module_function(MalVm *vm, MalValue descriptor) {
     return url->entry->module_function;
 }
 
+i32 mal_workers_resolve_module(MalVm *vm, const MalRuntimeImage *image, const char *specifier) {
+    if (g_isolate == nullptr || g_isolate->vm != vm || g_isolate->domain == nullptr) return 0;
+    char *href = specifier[0] == '/' ? file_url_from_path(specifier) : file_url_resolve(specifier, nullptr);
+    const MalWorkerEntry *entry = domain_lookup(g_isolate->domain, href);
+    free(href);
+    return entry != nullptr && entry->image == image ? entry->module_function : 0;
+}
+
 static MalValue capabilities_function(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target; (void) callee;

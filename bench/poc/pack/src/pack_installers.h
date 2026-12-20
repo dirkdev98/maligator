@@ -79,6 +79,8 @@ const char *mal_poc_worker_aliases(const MalPocDefinition *row);
 char *mal_poc_worker_alias_url(const char *alias);
 MalValue mal_poc_import_worker_module(MalVm *vm, i32 function);
 
+typedef i32 (*MalPocWorkerModuleResolver)(MalVm *, const MalRuntimeImage *, const char *);
+void mal_poc_set_worker_module_resolver(MalPocWorkerModuleResolver resolve);
 typedef MalValue (*MalPocJsonParser)(MalVm *, MalValue);
 void mal_poc_set_json_parser(MalPocJsonParser parse);
 

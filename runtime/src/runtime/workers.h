@@ -80,6 +80,7 @@ bool mal_workers_is_worker(void);
 
 /* Body index of a declared entry in the VM's compiled image, or zero. */
 i32 mal_workers_module_function(MalVm *vm, MalValue descriptor);
+i32 mal_workers_resolve_module(MalVm *vm, const MalRuntimeImage *image, const char *specifier);
 /* Worker thread id of the calling isolate (0 on the main isolate). */
 u32 mal_workers_thread_id(void);
 

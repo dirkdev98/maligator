@@ -1150,7 +1150,7 @@ export function moduleGraph(
 	const deferred = new Set<string>();
 	for (const id of program.evaluation.keys()) {
 		const role = program.outlines.get(id)?.role;
-		if (role === "worker" || role === "entry-worker") loaded.add(id);
+		if (role === "worker" || role === "entry-worker" || role === "pool") loaded.add(id);
 		const requests: Array<{ target: string; defer: boolean }> = [];
 		for (const record of program.outlines.get(id)?.imports ?? []) {
 			const target = program.resolve(id, record.specifier);
@@ -1315,7 +1315,11 @@ export function namespaceInputs(
 		if (!requested.has(key)) requested.set(key, { module, deferred });
 	};
 	for (const outline of program.outlines.values()) {
-		if (outline.role === "worker" || outline.role === "entry-worker")
+		if (
+			outline.role === "worker" ||
+			outline.role === "entry-worker" ||
+			outline.role === "pool"
+		)
 			request(outline.id, false);
 		for (const record of outline.imports) {
 			if (!record.namespace) continue;

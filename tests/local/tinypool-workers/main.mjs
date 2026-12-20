@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { createWorkerUrl } from "maligator:workers";
 import Tinypool from "tinypool";
 
@@ -5,6 +6,17 @@ function check(value, message) {
 	if (!value) throw new Error(message);
 }
 const filename = createWorkerUrl("./jobs.mjs", import.meta.url).href;
+const taskPath = fileURLToPath(filename);
+check(
+	(await import(filename)) === (await import(taskPath)),
+	"worker module namespace identity",
+);
+const invalidPath = taskPath + "\0extra";
+const importError = await import(invalidPath).catch((caught) => caught);
+check(importError.code === "ERR_MODULE_NOT_FOUND", "unregistered worker module import");
+const coercionError = await import(Symbol()).catch((caught) => caught);
+check(coercionError instanceof TypeError, "worker module specifier coercion rejection");
+
 const pool = new Tinypool({ filename, minThreads: 2, maxThreads: 2, maxQueue: 8 });
 const shared = new SharedArrayBuffer(4);
 try {

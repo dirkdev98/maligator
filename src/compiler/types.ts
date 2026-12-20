@@ -77,6 +77,7 @@ const RUNTIME_TYPES: Readonly<
 	snapshotCommonJSExport: ANY,
 	evaluateModule: Type.undefined,
 	importModule: Type.object,
+	importRegisteredModule: Type.object,
 	objectSpread: Type.undefined,
 	privateAccessorGet: ANY,
 	privateAccessorSet: Type.undefined,

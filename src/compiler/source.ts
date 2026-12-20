@@ -140,6 +140,7 @@ export interface WorkerRequest {
 	readonly column: number;
 	readonly factory?: { readonly specifier: string; readonly name: string };
 	readonly explicit?: true;
+	readonly appendToImportMetaUrl?: true;
 }
 
 /** A module-level `const` with a constant initializer: a fact other families read. */
@@ -803,24 +804,51 @@ export function analyzeModule(
 			)
 				return { specifier: binding.specifier, name: callee.property.name };
 		};
+		const importMetaUrl = (node: ESTree.Node | undefined): boolean => {
+			const url = alias(node);
+			return (
+				url?.type === "MemberExpression" &&
+				!url.computed &&
+				url.property.type === "Identifier" &&
+				url.property.name === "url" &&
+				url.object.type === "MetaProperty" &&
+				url.object.meta.name === "import" &&
+				url.object.property.name === "meta"
+			);
+		};
+		const hostBinding = (node: ESTree.Node, specifier: string, name: string): boolean => {
+			if (unshadowed(node)) {
+				const binding = scope.get(node.name);
+				return (
+					binding?.kind === "host" && binding.slot === hostImportSlot(specifier, name)
+				);
+			}
+			if (
+				node.type !== "MemberExpression" ||
+				node.computed ||
+				!unshadowed(node.object) ||
+				node.property.type !== "Identifier" ||
+				node.property.name !== name
+			)
+				return false;
+			const binding = scope.get(node.object.name);
+			return (
+				binding?.kind === "host" &&
+				binding.slot === hostImportSlot(specifier, NODE_HOST_NAMESPACE)
+			);
+		};
 		const request = (
 			source: ESTree.Node | undefined,
 			base: ESTree.Node | undefined,
 			origin?: WorkerRequest["factory"],
 			explicit = false,
+			appendToImportMetaUrl = false,
 		): void => {
 			const literal = alias(source);
-			const url = alias(base);
 			if (
 				literal?.type !== "Literal" ||
 				typeof literal.value !== "string" ||
-				url?.type !== "MemberExpression" ||
-				url.computed ||
-				url.property.type !== "Identifier" ||
-				url.property.name !== "url" ||
-				url.object.type !== "MetaProperty" ||
-				url.object.meta.name !== "import" ||
-				url.object.property.name !== "meta"
+				!importMetaUrl(base)
 			)
 				return;
 			if (
@@ -835,19 +863,37 @@ export function analyzeModule(
 				column: (source?.loc?.start.column ?? 0) + 1,
 				...(origin === undefined ? {} : { factory: origin }),
 				...(explicit ? { explicit: true } : {}),
+				...(appendToImportMetaUrl ? { appendToImportMetaUrl: true } : {}),
 			});
 		};
 		walkSyntax(
 			statements,
 			(node) => {
-				if (node.type === "NewExpression" && unshadowed(node.callee)) {
-					const binding = scope.get(node.callee.name);
+				if (node.type === "NewExpression") {
+					const callee = node.callee;
 					if (
-						(node.callee.name === "URL" && binding === undefined) ||
-						(binding?.kind === "host" &&
-							binding.slot === hostImportSlot("node:url", "URL"))
+						(unshadowed(callee) && callee.name === "URL" && !scope.has("URL")) ||
+						hostBinding(callee, "node:url", "URL")
 					)
 						request(node.arguments[0], node.arguments[1]);
+					else if (hostBinding(callee, "node:worker_threads", "Worker")) {
+						const path = node.arguments[0];
+						if (
+							path?.type === "CallExpression" &&
+							path.arguments.length === 1 &&
+							hostBinding(path.callee, "node:url", "fileURLToPath")
+						) {
+							const url = path.arguments[0];
+							if (
+								url?.type === "BinaryExpression" &&
+								url.operator === "+" &&
+								url.right.type === "Literal" &&
+								typeof url.right.value === "string" &&
+								url.right.value.startsWith("/")
+							)
+								request(url.right, url.left, undefined, true, true);
+						}
+					}
 					return;
 				}
 				if (node.type !== "CallExpression") return;
@@ -4798,16 +4844,12 @@ class FamilyLowering {
 			case "ImportExpression": {
 				if (node.phase === "defer")
 					return this.#reject(node, "unsupported `import.defer()`");
-				if (
-					node.options ||
-					node.phase ||
-					node.source.type !== "Literal" ||
-					typeof node.source.value !== "string"
-				)
-					return this.#reject(
-						node,
-						"dynamic import requires a constant specifier without attributes",
-					);
+				if (node.options || node.phase)
+					return this.#reject(node, "unsupported dynamic import attributes or phase");
+				if (node.source.type !== "Literal" || typeof node.source.value !== "string")
+					return this.#runtime("importRegisteredModule", position, [
+						this.#expression(node.source),
+					]);
 				const slot = hostImportSlot(
 					canonicalHostSpecifier(node.source.value),
 					NODE_HOST_NAMESPACE,
