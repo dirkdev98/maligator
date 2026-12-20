@@ -117,7 +117,11 @@ export interface JobSpan {
  * session and so not trusted; `moduleRecordReads` counts the module records among
  * `recordReads`. Dependency traversal (`moduleVisits`, `modulesReopened`,
  * `familyVisits`, and `linkOrderSteps` taken to order the modules for linking),
- * integrity verification (`linkInputsVerified`,
+ * dependency structure the build constructs rather than reuses from the previous
+ * head (`nodesCreated` build nodes, `importEdgesCopied` from the head into them,
+ * `linkOrderEntries` written to a new link order, `indexRebuilds` of a graph-wide
+ * index and `indexUpdates` of one list of a persisted index), integrity
+ * verification (`linkInputsVerified`,
  * `productBytesHashed`, and `inputsRechecked` right before publication), what the
  * build trusted from unchanged file identities instead of hashing (`linkInputsTrusted`,
  * `productBytesTrusted`, `sourceChecksTrusted`) and what `ld` reads (`linkInputs`) stay
@@ -153,6 +157,11 @@ export const COUNTERS = [
 	"familyVisits",
 	"familyKeys",
 	"linkOrderSteps",
+	"nodesCreated",
+	"importEdgesCopied",
+	"linkOrderEntries",
+	"indexRebuilds",
+	"indexUpdates",
 	"programSolves",
 	"recordReads",
 	"moduleRecordReads",

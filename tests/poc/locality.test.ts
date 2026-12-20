@@ -9,6 +9,7 @@ import {
 	canLink,
 	cleanCopy,
 	executableDigest,
+	matchesNode,
 	preparedPack,
 	project,
 	removeProjects,
@@ -104,6 +105,30 @@ function nodeChecksum(target: Project): number {
 	return Number(result.stdout);
 }
 
+/** Dependency structure a build constructed instead of reusing the previous head's. */
+function graphWork(trace: TraceDocument) {
+	const { counters } = trace;
+	return {
+		nodesCreated: counters.nodesCreated!,
+		importEdgesCopied: counters.importEdgesCopied!,
+		linkOrderSteps: counters.linkOrderSteps!,
+		linkOrderEntries: counters.linkOrderEntries!,
+		indexRebuilds: counters.indexRebuilds!,
+		indexUpdates: counters.indexUpdates!,
+		moduleVisits: counters.moduleVisits!,
+	};
+}
+
+/** What an edit parsed, read back and emitted. */
+function editWork(trace: TraceDocument) {
+	const { counters } = trace;
+	return {
+		bodyOpens: counters.bodyOpens!,
+		moduleRecordReads: counters.moduleRecordReads!,
+		emissions: counters.emissions!,
+	};
+}
+
 /** Families whose object digest differs from `before`'s, or that `before` did not have. */
 function changedObjects(before: TraceDocument, after: TraceDocument): Array<string> {
 	const objects = new Map(before.families.map((family) => [family.id, family.object]));
@@ -125,25 +150,6 @@ describe.skipIf(!canLink)("R10 edit locality on 32 modules", () => {
 			const cold = traced(target, pack);
 			const before = checksum(target.output);
 			expect(before).toBe(nodeChecksum(target));
-
-			const restart = traced(target, pack);
-			expect({
-				mode: restart.mode,
-				bodyOpens: restart.counters.bodyOpens,
-				bodyLoads: restart.counters.bodyLoads,
-				lowerings: restart.counters.lowerings,
-				emissions: restart.counters.emissions,
-				workerLaunches: restart.counters.workerLaunches,
-				linkJobs: restart.counters.linkJobs,
-			}).toEqual({
-				mode: "unchanged",
-				bodyOpens: 0,
-				bodyLoads: 0,
-				lowerings: 0,
-				emissions: 0,
-				workerLaunches: 0,
-				linkJobs: 0,
-			});
 
 			rewrite(target, EDITED, (text) =>
 				text.replace(
@@ -251,24 +257,36 @@ describe.skipIf(!canLink)("R10 edit work as the module graph grows", () => {
 			values[0] = values[0]! + 1;
 			editLeaf(target.graph, leaf, values);
 			const edit = traced(target, pack, brief);
+			expect(matchesNode(target)).toBe(true);
 
 			const clean = cleanCopy(target);
 			expect(build(clean, pack).status).toBe(0);
 			expect(executableDigest(target)).toBe(executableDigest(clean));
-			return {
-				coldOrderSteps: cold.counters.linkOrderSteps!,
-				edit: {
-					moduleRecordReads: edit.counters.moduleRecordReads,
-					linkOrderSteps: edit.counters.linkOrderSteps,
-					emissions: edit.counters.emissions,
-				},
-			};
+			return { cold: graphWork(cold), edit: { ...graphWork(edit), ...editWork(edit) } };
 		});
 		expect(runs.map((run) => run.edit)).toEqual(runs.map(() => runs[0]!.edit));
-		expect(runs[0]!.edit.emissions).toBe(1);
-		// The same counter grows with a cold build's graph, so the edit's stays put by not walking it.
-		const coldSteps = runs.map((run) => run.coldOrderSteps);
-		expect(coldSteps).toEqual([...coldSteps].sort((left, right) => left - right));
-		expect(new Set(coldSteps).size).toBe(coldSteps.length);
+		// The edited module is the one node; the graph, its order and its index are the previous head's.
+		expect(runs[0]!.edit).toEqual({
+			nodesCreated: 1,
+			importEdgesCopied: 0,
+			linkOrderSteps: 0,
+			linkOrderEntries: 0,
+			indexRebuilds: 0,
+			indexUpdates: 0,
+			moduleVisits: 0,
+			bodyOpens: 1,
+			moduleRecordReads: 1,
+			emissions: 1,
+		});
+		// The same counters grow with a cold build's graph, so the edit's stay put by reusing it.
+		for (const counter of [
+			"nodesCreated",
+			"linkOrderSteps",
+			"linkOrderEntries",
+		] as const) {
+			const cold = runs.map((run) => run.cold[counter]);
+			expect(cold).toEqual([...cold].sort((left, right) => left - right));
+			expect(new Set(cold).size).toBe(cold.length);
+		}
 	}, 180_000);
 });

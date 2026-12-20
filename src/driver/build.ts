@@ -240,17 +240,36 @@ interface HeadModule {
  * reopen only the modules that consume what changed.
  */
 interface ProductHead {
-	readonly schema: 4;
+	readonly schema: 5;
 	readonly root: string;
 	readonly entry: string;
 	readonly observations: ReadonlyArray<Observation>;
-	/** In link order. */
+	/** In link order, which is JavaScript evaluation order. */
 	readonly modules: ReadonlyArray<HeadModule>;
+	readonly index: HeadIndex;
 	readonly product: {
 		readonly digest: string;
 		readonly size: number;
 		readonly placement: Placement;
 	};
+}
+
+/**
+ * Lookups into `ProductHead.modules`, persisted with them. An edit that keeps the
+ * import graph shares them with the previous head and replaces only the lists its
+ * modules changed, so a build never walks the graph to find a module or its
+ * consumers. Lists are sorted, so a head does not depend on the order an edit
+ * reached its modules in.
+ */
+interface HeadIndex {
+	/** Position in `modules`, by module id. */
+	readonly positions: Readonly<Record<string, number>>;
+	/** Positions of the modules importing a module, by module id. */
+	readonly importers: Readonly<Record<string, ReadonlyArray<number>>>;
+	/** Positions of the modules whose families read a constant, by binding. */
+	readonly readers: Readonly<Record<string, ReadonlyArray<number>>>;
+	/** Bindings of the constants whose initializers read a constant, by binding. */
+	readonly constantReaders: Readonly<Record<string, ReadonlyArray<string>>>;
 }
 
 /**
@@ -586,7 +605,7 @@ function packKey(pack: RuntimePack): ReadonlyArray<unknown> {
 
 function readHead(store: Store | undefined, key: string): StoredHead | undefined {
 	const head = store?.getRecord<ProductHead>("product", key);
-	if (head?.schema !== 4) return undefined;
+	if (head?.schema !== 5) return undefined;
 	return { head, identities: store!.getLocal<Identities>("identities", key) };
 }
 
@@ -661,21 +680,27 @@ class BuildRun {
 	/** Objects whose stored bytes failed verification: no record may supply them again. */
 	readonly #unreadable = new Set<string>();
 	/**
-	 * Every module constant's fact, by binding, once known: from the previous head,
+	 * Every module constant's fact, by binding, once known: the previous head's,
 	 * updated where an edit reaches, or from one solve of the whole program, which a
 	 * cold build runs only when some module defines or reads constants.
 	 */
-	#constants: Map<string, SolvedConstant> | undefined;
+	#constants: Constants | undefined;
 	/** Modules whose resolution waits for the program's facts. */
 	readonly #deferred = new Set<Node>();
-	/** Reverse edges of the previous head, built when an edit changes an interface or a fact. */
-	#consumers: Consumers | undefined;
-	#observations: Array<Observation> | undefined;
+	#observations: ReadonlyArray<Observation> | undefined;
+	/**
+	 * The previous head while an incremental build reuses its graph: a module this
+	 * build has no node for is that head's entry, unchanged, so the build creates nodes
+	 * only for the modules its edit reaches.
+	 */
+	#base: ProductHead | undefined;
 	/**
 	 * Set once an incremental build confirmed that no module's imports changed: the
 	 * graph is then the previous head's, whose modules are in link order already.
 	 */
 	#headGraph = false;
+	/** The product's modules in link order, once the build published. */
+	#order: ReadonlyArray<Linked> | undefined;
 	#rootDirectory = "";
 	/** Null once the previous product failed verification. */
 	#productCheck: VerifiedProduct | null | undefined;
@@ -693,11 +718,16 @@ class BuildRun {
 		const previous = this.#c.previous?.head;
 		this.#c.scheduler.begin(trace);
 		if (previous) {
-			const changed = trace.stage("validate-inputs", () =>
-				previous.observations.filter(
-					(entry) => this.#observer.peek(entry.path).digest !== entry.digest,
-				),
-			);
+			const { observations, changed } = trace.stage("validate-inputs", () => {
+				const changed: Array<Observation> = [];
+				const observations = previous.observations.map((entry) => {
+					const { digest } = this.#observer.peek(entry.path);
+					if (digest === entry.digest) return entry;
+					changed.push(entry);
+					return { path: entry.path, digest };
+				});
+				return { observations, changed };
+			});
 			trace.details.changedInputs = changed.map((entry) => entry.path);
 			trace.count("changedFiles", changed.length);
 			// A production build relinks a development product, so its output stays the
@@ -723,17 +753,11 @@ class BuildRun {
 					return this.#finish("unchanged", verified.product);
 				}
 			}
-			const modulePaths = new Map(
-				previous.modules.map((module) => [module.path, module]),
-			);
-			if (changed.every((entry) => modulePaths.has(entry.path))) {
-				return await this.#incremental(
-					previous,
-					changed.map((entry) => modulePaths.get(entry.path)!.id),
-				);
-			}
+			const dirty = changed.map((entry) => moduleAt(previous, entry.path));
+			if (dirty.every((module) => module !== undefined))
+				return await this.#incremental(previous, observations, dirty);
 			trace.details.rediscoverBecause = changed
-				.filter((entry) => !modulePaths.has(entry.path))
+				.filter((_, index) => dirty[index] === undefined)
 				.map((entry) => entry.path);
 		}
 		return await this.#rediscover();
@@ -742,46 +766,38 @@ class BuildRun {
 	/**
 	 * Only module sources changed: start from the previous graph, analyze just the
 	 * changed modules, and reopen an unchanged module only when it imports a name
-	 * whose interface changed or reads a constant whose fact changed. A changed import
-	 * list falls back to rediscovery, which rebuilds the edges.
+	 * whose interface changed or reads a constant whose fact changed. Every other
+	 * module stays the previous head's entry, found through the head's index, so the
+	 * build neither copies the graph nor walks it. A changed import list falls back
+	 * to rediscovery, which rebuilds the edges.
 	 */
 	async #incremental(
 		previous: ProductHead,
-		dirty: ReadonlyArray<string>,
+		observations: ReadonlyArray<Observation>,
+		dirty: ReadonlyArray<HeadModule>,
 	): Promise<BuildOutcome> {
 		const { trace } = this.#c;
 		this.#rootDirectory = previous.root;
-		this.#observations = previous.observations.map((entry) => ({
-			path: entry.path,
-			digest: this.#observer.peek(entry.path).digest,
-		}));
-		const constants = new Map<string, SolvedConstant>();
-		for (const prior of previous.modules) {
+		this.#observations = observations;
+		this.#base = previous;
+		this.#constants = new Constants(previous);
+		const edited: Array<Node> = [];
+		for (const prior of dirty) {
 			const observed = this.#observer.peek(prior.path);
 			if (observed.bytes === null || observed.digest === null)
 				return await this.#rediscover();
-			const node = this.#createNode(prior.id, prior.path, prior.role, observed, prior);
-			for (const { name, ...solved } of prior.constants)
-				constants.set(bindingKey(prior.id, name), solved);
-			if (!dirty.includes(prior.id)) {
-				node.exports = prior.exports;
-				node.imports = prior.imports.map((use) => use.module);
-				node.bucket = prior.bucket;
-			}
+			edited.push(this.#createNode(prior.id, prior.path, prior.role, observed, prior));
 		}
-		this.#constants = constants;
-		trace.details.dirtyModules = [...dirty];
+		trace.details.dirtyModules = edited.map((node) => node.id);
 		await trace.stageAsync("discover", async () => {
-			for (const id of dirty) this.#compile(this.#nodes.get(id)!, { want: [] });
+			for (const node of edited) this.#compile(node, { want: [] });
 			await this.#drain();
 		});
-		const edited = dirty.map((id) => this.#nodes.get(id)!);
 		for (const node of edited) {
+			const before = node.prior!.imports;
 			if (
-				!sameList(
-					node.imports!,
-					node.prior!.imports.map((use) => use.module),
-				)
+				node.imports!.length !== before.length ||
+				node.imports!.some((id, index) => id !== before[index]!.module)
 			) {
 				trace.details.rediscoverBecause = `imports of ${node.id} changed`;
 				return await this.#rediscover();
@@ -789,27 +805,34 @@ class BuildRun {
 		}
 		this.#headGraph = true;
 		const changedFacts = trace.stage("refresh-constants", () =>
-			this.#refreshConstants(edited),
+			this.#refreshConstants(previous, edited),
 		);
 		if (changedFacts === undefined) return await this.#rediscover();
 		// A failed constant fails the build at the next drain; resolving first also
 		// reports what its importers do wrong, as a clean build would.
 		await trace.stageAsync("emit", async () => {
 			for (const node of edited) this.#resolve(node);
-			const reopen = new Set<Node>();
+			const reopen = new Set<string>();
 			for (const node of edited) {
 				const names = changedExports(node.prior!.exports, node.exports!);
 				if (names.size === 0) continue;
-				for (const importer of this.#reverse().importers.get(node.id) ?? []) {
-					if (importer.names.some((name) => names.has(name))) reopen.add(importer.node);
+				for (const position of own(previous.index.importers, node.id) ?? []) {
+					const importer = previous.modules[position]!;
+					if (
+						importer.imports.some(
+							(use) =>
+								use.module === node.id && use.names.some((name) => names.has(name)),
+						)
+					)
+						reopen.add(importer.id);
 				}
 			}
 			for (const binding of changedFacts) {
-				for (const reader of this.#reverse().readers.get(binding) ?? [])
-					reopen.add(reader);
+				for (const position of own(previous.index.readers, binding) ?? [])
+					reopen.add(previous.modules[position]!.id);
 			}
-			for (const node of edited) reopen.delete(node);
-			for (const node of reopen) this.#reopen(node);
+			for (const node of edited) reopen.delete(node.id);
+			for (const id of reopen) this.#reopen(this.#node(id));
 			await this.#drain();
 		});
 		return await this.#publish();
@@ -823,8 +846,11 @@ class BuildRun {
 	 * bindings whose facts changed or that are gone, or undefined when a module it has
 	 * to open has no record, which leaves the work to rediscovery.
 	 */
-	#refreshConstants(edited: ReadonlyArray<Node>): Set<string> | undefined {
-		const { trace, previous } = this.#c;
+	#refreshConstants(
+		previous: ProductHead,
+		edited: ReadonlyArray<Node>,
+	): Set<string> | undefined {
+		const { trace } = this.#c;
 		const table = this.#constants!;
 		const open = new Map<string, ModuleOutline>();
 		const touched = new Set<string>();
@@ -851,12 +877,9 @@ class BuildRun {
 			}
 		}
 		if (touched.size === 0) return changed;
-		const evaluation = new Map(
-			previous!.head.modules.map((module, index) => [module.id, index]),
-		);
 		const scope: ProgramScope = {
-			evaluation,
-			exportsOf: (id) => this.#nodes.get(id)?.exports,
+			evaluation: new RecordMap(previous.index.positions),
+			exportsOf: (id) => this.#exportsOf(id),
 		};
 		// A read's position check and kind follow the definition it reads, not only its
 		// value, so whatever reads a changed or removed definition is solved again.
@@ -870,10 +893,10 @@ class BuildRun {
 		let diagnostics: ReadonlyArray<Diagnostic> = [];
 		for (;;) {
 			for (const binding of newlyChanged) {
-				for (const reader of this.#reverse().constantReaders.get(binding) ?? []) {
+				for (const reader of own(previous.index.constantReaders, binding) ?? []) {
 					const module = bindingModule(reader);
 					if (open.has(module)) continue;
-					const outline = this.#moduleRecord(this.#nodes.get(module)!)?.outline;
+					const outline = this.#moduleRecord(this.#node(module))?.outline;
 					if (outline === undefined) {
 						trace.details.rediscoverBecause = `the record of ${module} is missing`;
 						return undefined;
@@ -906,35 +929,40 @@ class BuildRun {
 		return changed;
 	}
 
-	/** Who consumes what in the previous head: importers by imported module, readers by constant. */
-	#reverse(): Consumers {
-		if (this.#consumers) return this.#consumers;
-		const consumers: Consumers = {
-			importers: new Map(),
-			readers: new Map(),
-			constantReaders: new Map(),
-		};
-		const add = <K, V>(map: Map<K, Array<V>>, key: K, value: V) => {
-			const list = map.get(key);
-			if (list) list.push(value);
-			else map.set(key, [value]);
-		};
-		for (const module of this.#c.previous!.head.modules) {
-			const node = this.#nodes.get(module.id)!;
-			for (const use of module.imports)
-				add(consumers.importers, use.module, { node, names: use.names });
-			for (const binding of module.reads) add(consumers.readers, binding, node);
-			for (const constant of module.constants) {
-				for (const dependency of constant.dependencies)
-					add(
-						consumers.constantReaders,
-						dependency,
-						bindingKey(module.id, constant.name),
-					);
-			}
-		}
-		this.#consumers = consumers;
-		return consumers;
+	/** The previous head's entry for a module that has no node in this build. */
+	#baseModule(id: string): HeadModule | undefined {
+		return this.#base && headEntry(this.#base, id);
+	}
+
+	#exportsOf(id: string): ModuleOutline["exports"] | undefined {
+		const node = this.#nodes.get(id);
+		return node ? node.exports : this.#baseModule(id)?.exports;
+	}
+
+	/** A module's node, created from the previous head's entry when the build first reaches it. */
+	#node(id: string): Node {
+		const existing = this.#nodes.get(id);
+		if (existing) return existing;
+		const prior = this.#baseModule(id);
+		if (prior === undefined)
+			throw new Error(`${id} is in neither this build nor its head`);
+		const node = this.#createNode(
+			prior.id,
+			prior.path,
+			prior.role,
+			this.#observer.peek(prior.path),
+			prior,
+		);
+		node.exports = prior.exports;
+		node.imports = prior.imports.map((use) => use.module);
+		this.#c.trace.count("importEdgesCopied", prior.imports.length);
+		node.bucket = prior.bucket;
+		return node;
+	}
+
+	/** A module of the link order as this build left it: its node, or else the head's entry. */
+	#linked(module: Linked): Linked {
+		return this.#nodes.get(module.id) ?? module;
 	}
 
 	/** Visits the graph from the entry, reusing outlines and families by record key. */
@@ -943,9 +971,9 @@ class BuildRun {
 		this.#nodes.clear();
 		this.#waiters.clear();
 		this.#constants = undefined;
-		this.#consumers = undefined;
 		this.#deferred.clear();
 		this.#observations = undefined;
+		this.#base = undefined;
 		this.#headGraph = false;
 		const entry = this.#c.entry;
 		const scope = packageScope(entry, this.#observer);
@@ -997,6 +1025,7 @@ class BuildRun {
 			resolving: false,
 			changed: false,
 		};
+		this.#c.trace.count("nodesCreated");
 		this.#nodes.set(id, node);
 		return node;
 	}
@@ -1040,9 +1069,8 @@ class BuildRun {
 			});
 			return;
 		}
-		const prior = this.#c.previous?.head.modules.find(
-			(module) => module.id === id && module.role === role,
-		);
+		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
+		const prior = previous?.role === role ? previous : undefined;
 		const node = this.#createNode(id, file, role, observed, prior);
 		const record = this.#moduleRecord(node);
 		if (record) {
@@ -1174,7 +1202,10 @@ class BuildRun {
 		if (node.resolving || node.outline === undefined) return;
 		for (const imported of node.imports!) {
 			const target = this.#nodes.get(imported);
-			if (target === undefined) return;
+			if (target === undefined) {
+				if (this.#baseModule(imported)) continue;
+				return;
+			}
 			if (target.exports === undefined) {
 				const waiting = this.#waiters.get(imported) ?? new Set();
 				waiting.add(node);
@@ -1203,7 +1234,7 @@ class BuildRun {
 				}
 			}
 		}
-		const scope = { exportsOf: (id: string) => this.#nodes.get(id)?.exports };
+		const scope = { exportsOf: (id: string) => this.#exportsOf(id) };
 		for (const summary of node.outline.families)
 			diagnostics.push(...familyDiagnostics(scope, node.outline, summary));
 		if (diagnostics.length > 0) {
@@ -1386,23 +1417,25 @@ class BuildRun {
 	 * for an unchanged build, and the archives stay as verified as for any link: a later
 	 * link checks them again. Returns undefined when the build has to link.
 	 */
-	#keep(
-		modules: ReadonlyArray<Node>,
-		publication: Publication,
-	): PublishedProduct | undefined {
+	#keep(publication: Publication): PublishedProduct | undefined {
 		const { trace, previous } = this.#c;
 		const head = previous?.head;
+		if (head?.product.placement !== "production") return undefined;
+		const differs = (module: Linked, linked: HeadModule | undefined) =>
+			module.id !== linked?.id ||
+			module.bucket!.archive !== linked.bucket.archive ||
+			!sameList(this.#symbols(module), linked.symbols);
+		const order = this.#order!;
+		// On the head's own graph only the modules this build touched can differ.
 		if (
-			head?.product.placement !== "production" ||
-			modules.length !== head.modules.length ||
-			modules.some((node, index) => {
-				const linked = head.modules[index]!;
-				return (
-					node.id !== linked.id ||
-					node.bucket!.archive !== linked.bucket.archive ||
-					!sameList(this.#symbols(node), linked.symbols)
-				);
-			})
+			this.#headGraph
+				? [...this.#nodes.values()].some((node) =>
+						differs(node, headEntry(head, node.id)),
+					)
+				: order.length !== head.modules.length ||
+					order.some((module, index) =>
+						differs(this.#linked(module), head.modules[index]),
+					)
 		)
 			return undefined;
 		const verified = trace.stage("verify-product", () => this.#verifiedProduct());
@@ -1423,8 +1456,7 @@ class BuildRun {
 
 	#interfaceOf(moduleId: string, name: string): ExportInterface {
 		return (
-			this.#nodes.get(moduleId)?.exports?.find((entry) => entry.name === name)
-				?.interface ?? {
+			this.#exportsOf(moduleId)?.find((entry) => entry.name === name)?.interface ?? {
 				kind: "missing",
 			}
 		);
@@ -1505,7 +1537,7 @@ class BuildRun {
 		this.#c.trace.count("solverVisits", program.visits);
 		this.#diagnostics.push(...program.diagnostics);
 		this.#rethrow();
-		const constants = new Map<string, SolvedConstant>();
+		const constants = new Constants(undefined);
 		for (const [binding, fact] of program.constants.values) {
 			// A solve free of diagnostics leaves no constant unknown.
 			if (fact.kind === "unknown") throw new Error(`constant ${binding} did not resolve`);
@@ -1680,14 +1712,14 @@ class BuildRun {
 				throw new Error(`${node.id} has neither families nor a bucket`);
 			}
 		}
-		let lost = trace.stage("buckets", () => this.#assembleBuckets());
+		let lost = this.#verifyBuckets();
 		if (lost.length > 0) {
 			// A bucket archive or member segment failed verification: re-emit those families.
 			await trace.stageAsync("recover", async () => {
 				for (const node of lost) this.#recover(node);
 				await this.#drain();
 			});
-			lost = trace.stage("buckets", () => this.#assembleBuckets());
+			lost = this.#verifyBuckets();
 			if (lost.length > 0)
 				throw new Error(
 					`stored objects of ${lost.map((node) => node.id).join(", ")} failed verification again after they were emitted anew; nothing was linked`,
@@ -1695,42 +1727,32 @@ class BuildRun {
 		}
 		trace.mark("records");
 		trace.stage("release", () => scheduler.releaseAll());
-		const modules = this.#linkOrder();
+		this.#order = this.#linkOrder();
 		// Nothing links, publishes or persists unless every reference resolves.
-		verifySymbolClosure(
-			modules.flatMap((node) =>
-				(node.families ?? []).map((family) => ({
-					name: `${node.id}#${family.state.name}`,
-					defines: family.state.output.defines,
-					references: family.state.output.references,
-				})),
-			),
-			modules.flatMap((node) => (node.families ? [] : node.prior!.symbols)),
-		);
+		trace.stage("symbol-check", () => this.#checkSymbols());
 		this.#countChangedObjects();
 		const observations = this.#observations ?? this.#observer.observations();
 		const publication: Publication = {
 			output: this.#c.output,
 			changedInput: () =>
 				trace.stage("recheck-inputs", () => this.#changedInput(observations)),
-			prepare: () => trace.stage("persist-modules", () => this.#persistModules(modules)),
+			prepare: () => trace.stage("persist-modules", () => this.#persistModules()),
 			commit: (product) =>
-				trace.stage("persist", () => this.#persistHead(modules, observations, product)),
+				trace.stage("persist", () => this.#persistHead(observations, product)),
 			published: (product) =>
-				trace.stage("record-identities", () => this.#published(modules, product)),
+				trace.stage("record-identities", () => this.#published(product)),
 			...selectFault(PUBLISH_FAULTS, this.#c.options.fault),
 		};
 		const product =
 			this.#c.product.kind === "portable"
-				? (this.#keep(modules, publication) ??
-					(await this.#writeImage(modules, publication)))
+				? (this.#keep(publication) ?? (await this.#writeImage(publication)))
 				: ((this.#c.options.development
-						? await this.#patch(modules, publication)
-						: this.#keep(modules, publication)) ??
-					(await this.#link(modules, publication)));
+						? await this.#patch(publication)
+						: this.#keep(publication)) ?? (await this.#link(publication)));
 		return this.#finish(
-			modules.some((node) => node.compileJob !== undefined || node.changed) ||
-				trace.counters.emissions + trace.counters.portableEmissions > 0
+			[...this.#nodes.values()].some(
+				(node) => node.compileJob !== undefined || node.changed,
+			) || trace.counters.emissions + trace.counters.portableEmissions > 0
 				? "built"
 				: "relinked",
 			product,
@@ -1738,18 +1760,70 @@ class BuildRun {
 	}
 
 	/**
+	 * Gives every module a verified bucket and returns the modules whose bytes failed
+	 * verification. Modules an incremental build never touched keep the previous
+	 * head's buckets, whose archives are verified as for any link.
+	 */
+	#verifyBuckets(): Array<Node> {
+		const { trace } = this.#c;
+		const lost = trace.stage("buckets", () => this.#assembleBuckets());
+		const base = this.#base;
+		if (base === undefined) return lost;
+		trace.stage("verify-archives", () => {
+			for (const module of base.modules) {
+				if (this.#nodes.has(module.id)) continue;
+				if (this.#verifyArchive(module.bucket.archive)) {
+					trace.count("bucketsReused");
+					continue;
+				}
+				const node = this.#node(module.id);
+				node.bucket = undefined;
+				lost.push(node);
+			}
+		});
+		return lost;
+	}
+
+	/** The product's modules in link order, each as this build left it. */
+	*#modules(): Generator<Linked> {
+		for (const module of this.#order!) yield this.#linked(module);
+	}
+
+	/**
+	 * Checks that every reference of the families this build resolved finds exactly
+	 * one definition in the product. Modules it did not resolve were checked when they
+	 * were; their symbols only count as defined.
+	 */
+	#checkSymbols(): void {
+		const families: Array<{
+			name: string;
+			defines: ReadonlyArray<string>;
+			references: ReadonlyArray<string>;
+		}> = [];
+		const external: Array<string> = [];
+		for (const module of this.#modules()) {
+			if (isNode(module) && module.families) {
+				for (const family of module.families)
+					families.push({
+						name: `${module.id}#${family.state.name}`,
+						defines: family.state.output.defines,
+						references: family.state.output.references,
+					});
+			} else for (const symbol of this.#symbols(module)) external.push(symbol);
+		}
+		verifySymbolClosure(families, external);
+	}
+
+	/**
 	 * Writes the portable image: every family record from the module buckets, in link
 	 * order, so the image follows from the same verified buckets a link would read.
 	 */
-	async #writeImage(
-		modules: ReadonlyArray<Node>,
-		publication: Publication,
-	): Promise<PublishedProduct> {
+	async #writeImage(publication: Publication): Promise<PublishedProduct> {
 		const { trace, options } = this.#c;
 		enterOutput(options, "portable", "image writer");
 		const image = trace.stage("assemble-image", () => {
 			const records: Array<Uint8Array> = [];
-			for (const node of modules) {
+			for (const node of this.#modules()) {
 				const archive = this.#segment(node.bucket!.archive);
 				const read = archive && bucketRecords(archive.bytes, this.#symbols(node).length);
 				if (read === undefined)
@@ -1764,19 +1838,17 @@ class BuildRun {
 		return await writeAndPublish(trace, publication, image);
 	}
 
-	async #link(
-		modules: ReadonlyArray<Node>,
-		publication: Publication,
-	): Promise<PublishedProduct> {
+	async #link(publication: Publication): Promise<PublishedProduct> {
 		const { trace, store, options, product: native } = this.#c;
 		if (native.kind !== "native") throw new Error("a portable build links nothing");
 		enterOutput(options, "native", "linker");
+		const modules = [...this.#modules()];
 		const inputs = modules.map((node) => store.segmentPath(node.bucket!.archive));
 		for (const input of [...inputs, ...native.pack.linkInputs]) {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
 		}
-		const reserve = options.development ? this.#reserveBytes(modules) : undefined;
+		const reserve = options.development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {
 			path: "link",
 			...(reserve === undefined ? {} : { reserve }),
@@ -1800,17 +1872,16 @@ class BuildRun {
 	 * within `TEXT_LIMIT`, so every BL reaches its target without a veneer and a patch
 	 * can place code anywhere in it.
 	 */
-	#reserveBytes(modules: ReadonlyArray<Node>): number {
+	#reserveBytes(): number {
 		let text = this.#c.session.unreservedTextBytes;
 		if (text === undefined) {
 			// Archives hold more than their text, so this errs toward less reserve.
 			text = PACK_TEXT_ALLOWANCE;
-			for (const node of modules) {
-				if (node.families === undefined)
-					text += statSync(this.#c.store.segmentPath(node.bucket!.archive)).size;
-				else
-					for (const { state } of node.families)
+			for (const module of this.#modules()) {
+				if (isNode(module) && module.families)
+					for (const { state } of module.families)
 						text += state.output.kind === "native" ? state.output.textSize : 0;
+				else text += statSync(this.#c.store.segmentPath(module.bucket!.archive)).size;
 			}
 		}
 		const room = Math.floor((TEXT_LIMIT - text) / RESERVE_GRANULE) * RESERVE_GRANULE;
@@ -1841,10 +1912,7 @@ class BuildRun {
 	 * code of families it already holds. Returns undefined, with the reason in the
 	 * trace, when the build has to link instead.
 	 */
-	async #patch(
-		modules: ReadonlyArray<Node>,
-		publication: Publication,
-	): Promise<PublishedProduct | undefined> {
+	async #patch(publication: Publication): Promise<PublishedProduct | undefined> {
 		const { trace, session, previous, output, options } = this.#c;
 		enterOutput(options, "native", "executable patcher");
 		const decline = (reason: string) => {
@@ -1877,12 +1945,14 @@ class BuildRun {
 				return decline("the executable changed while it was modeled");
 			image = opened;
 		}
+		const order = this.#order!;
 		if (
-			modules.length !== head.modules.length ||
-			modules.some((node, index) => node.id !== head.modules[index]!.id)
+			!this.#headGraph &&
+			(order.length !== head.modules.length ||
+				order.some((module, index) => module.id !== head.modules[index]!.id))
 		)
 			return decline("the module graph changed");
-		const changes = this.#familyChanges(modules);
+		const changes = this.#familyChanges();
 		if (typeof changes === "string") return decline(changes);
 		if (changes.length === 0) {
 			trace.details.publication = { path: "kept" };
@@ -1921,9 +1991,9 @@ class BuildRun {
 	 * The families whose object differs from the one the published product holds, with
 	 * both objects, or the reason that is not a code-only change.
 	 */
-	#familyChanges(modules: ReadonlyArray<Node>): Array<FamilyChange> | string {
+	#familyChanges(): Array<FamilyChange> | string {
 		const changes: Array<FamilyChange> = [];
-		for (const node of modules) {
+		for (const node of this.#touched()) {
 			if (node.families === undefined) continue;
 			const prior = node.prior;
 			if (prior === undefined) return `${node.id} is new`;
@@ -1961,12 +2031,11 @@ class BuildRun {
 	 * after the modules it imports, in the order its source imports them. Discovery
 	 * follows whichever compile reply arrives first, so linking in discovery order
 	 * would make the executable depend on the schedule. The order depends on the
-	 * import edges alone, so on the previous head's graph it is the head's order and
-	 * an edit walks nothing.
+	 * import edges alone, so on the previous head's graph it is the head's order, used
+	 * as it is: an edit neither walks nor copies it.
 	 */
-	#linkOrder(): Array<Node> {
-		if (this.#headGraph)
-			return this.#c.previous!.head.modules.map((module) => this.#nodes.get(module.id)!);
+	#linkOrder(): ReadonlyArray<Linked> {
+		if (this.#headGraph) return this.#base!.modules;
 		const entry = [...this.#nodes.values()].find((node) => node.role === "entry")!;
 		const ordered: Array<Node> = [];
 		const visited = new Set([entry.id]);
@@ -1978,6 +2047,7 @@ class BuildRun {
 			const imports = top.node.imports!;
 			if (top.next === imports.length) {
 				ordered.push(top.node);
+				this.#c.trace.count("linkOrderEntries");
 				stack.pop();
 				continue;
 			}
@@ -2003,9 +2073,20 @@ class BuildRun {
 		return undefined;
 	}
 
-	#symbols(node: Node): Array<string> {
-		if (node.families) return node.families.map((family) => family.state.output.symbol);
-		return [...node.prior!.symbols];
+	#symbols(module: Linked): ReadonlyArray<string> {
+		if (!isNode(module)) return module.symbols;
+		if (module.families)
+			return module.families.map((family) => family.state.output.symbol);
+		return module.prior!.symbols;
+	}
+
+	/** This build's nodes in link order. */
+	#touched(): Array<Node> {
+		if (!this.#headGraph) return [...this.#modules()].filter(isNode);
+		const { positions } = this.#base!.index;
+		return [...this.#nodes.values()].sort(
+			(left, right) => positions[left.id]! - positions[right.id]!,
+		);
 	}
 
 	/** Counts families whose object differs from the one the previous product linked under their symbol. */
@@ -2204,11 +2285,11 @@ class BuildRun {
 	 * one source revision and none about the product, so they may be written before
 	 * the build knows whether it publishes; only the head must wait for that.
 	 */
-	#persistModules(modules: ReadonlyArray<Node>): void {
+	#persistModules(): void {
 		const { options, compiler } = this.#c;
 		if (options.persistence === "off") return;
 		const records: Array<{ kind: string; key: string; value: unknown }> = [];
-		for (const node of modules) {
+		for (const node of this.#nodes.values()) {
 			if (!node.changed || !node.outline || !node.families) continue;
 			const current = node.families.map((family) => family.state);
 			const keys = new Set(current.map((family) => family.key));
@@ -2225,39 +2306,47 @@ class BuildRun {
 		this.#writeRecords(records);
 	}
 
-	/** Writes the head of a product about to be published. */
+	/**
+	 * Writes the head of a product about to be published. A build on the previous
+	 * head's graph writes new entries for its nodes only and updates the index lists
+	 * they change; any other build indexes the graph it discovered.
+	 */
 	#persistHead(
-		modules: ReadonlyArray<Node>,
 		observations: ReadonlyArray<Observation>,
 		product: CommittedProduct,
 	): void {
-		const { options, productKey } = this.#c;
+		const { options, productKey, trace } = this.#c;
 		if (options.persistence === "off") return;
+		const entries = new Map<string, HeadModule>();
+		for (const node of this.#nodes.values()) entries.set(node.id, this.#headEntry(node));
+		const modules = this.#order!.map((module) => {
+			const entry = entries.get(module.id);
+			if (entry) return entry;
+			if (isNode(module)) throw new Error(`${module.id} has no head entry`);
+			return module;
+		});
+		let index: HeadIndex;
+		if (this.#headGraph) {
+			const base = this.#base!;
+			index = updatedIndex(
+				base.index,
+				[...entries.values()].map((after) => ({
+					before: headEntry(base, after.id)!,
+					after,
+				})),
+				trace,
+			);
+		} else {
+			trace.count("indexRebuilds");
+			index = graphIndex(modules);
+		}
 		const head: ProductHead = {
-			schema: 4,
+			schema: 5,
 			root: this.#rootDirectory,
 			entry: this.#c.entry,
 			observations,
-			modules: modules.map((node) => ({
-				id: node.id,
-				path: node.path,
-				role: node.role,
-				digest: node.digest,
-				imports: node.outline
-					? node.outline.imports.map((record) => ({
-							module: resolveSpecifier(node.id, record.specifier)!,
-							names: record.names,
-						}))
-					: node.prior!.imports,
-				exports: node.exports ?? node.prior!.exports,
-				reads: node.outline ? familyReads(node.outline) : node.prior!.reads,
-				constants: (node.outline?.constants ?? node.prior!.constants).map(({ name }) => ({
-					name,
-					...this.#constants!.get(bindingKey(node.id, name))!,
-				})),
-				symbols: this.#symbols(node),
-				bucket: node.bucket!,
-			})),
+			modules,
+			index,
 			product: {
 				digest: product.digest,
 				size: product.size,
@@ -2266,6 +2355,29 @@ class BuildRun {
 		};
 		this.#head = head;
 		this.#writeRecords([{ kind: "product", key: productKey, value: head }]);
+	}
+
+	#headEntry(node: Node): HeadModule {
+		return {
+			id: node.id,
+			path: node.path,
+			role: node.role,
+			digest: node.digest,
+			imports: node.outline
+				? node.outline.imports.map((record) => ({
+						module: resolveSpecifier(node.id, record.specifier)!,
+						names: record.names,
+					}))
+				: node.prior!.imports,
+			exports: node.exports ?? node.prior!.exports,
+			reads: node.outline ? familyReads(node.outline) : node.prior!.reads,
+			constants: (node.outline?.constants ?? node.prior!.constants).map(({ name }) => ({
+				name,
+				...this.#constants!.get(bindingKey(node.id, name))!,
+			})),
+			symbols: this.#symbols(node),
+			bucket: node.bucket!,
+		};
 	}
 
 	#writeRecords(records: ReadonlyArray<{ kind: string; key: string; value: unknown }>) {
@@ -2282,13 +2394,13 @@ class BuildRun {
 	}
 
 	/** Records the identities of the product now at the destination and of its archives. */
-	#published(modules: ReadonlyArray<Node>, product: PublishedProduct): void {
+	#published(product: PublishedProduct): void {
 		const head = this.#head;
 		if (head === undefined) return;
 		const archives: Record<string, FileIdentity> = {};
-		for (const node of modules) {
-			const identity = this.#archiveIdentities.get(node.bucket!.archive);
-			if (identity) archives[node.bucket!.archive] = identity;
+		for (const module of this.#modules()) {
+			const identity = this.#archiveIdentities.get(module.bucket!.archive);
+			if (identity) archives[module.bucket!.archive] = identity;
 		}
 		this.#recordIdentities(head, product, archives);
 	}
@@ -2363,17 +2475,21 @@ class BuildRun {
 	/** Lists every family of the product in the trace, reading the records of reused modules. */
 	#listFamilies(): void {
 		const { trace } = this.#c;
-		for (const node of this.#nodes.values()) {
+		// A build that published nothing new has no order and lists nothing.
+		if (this.#order === undefined) return;
+		for (const module of this.#modules()) {
 			const families: ReadonlyArray<{
 				state: FamilyState;
 				fresh: boolean;
 				action?: "reused-product" | "reused-record";
-			}> = node.families ?? this.#currentFamilies(node, "reused-product");
+			}> = isNode(module)
+				? (module.families ?? this.#currentFamilies(module.prior!, "reused-product"))
+				: this.#currentFamilies(module, "reused-product");
 			for (const family of families) {
-				const output = node.emitted.get(family.state.name);
+				const output = isNode(module) ? module.emitted.get(family.state.name) : undefined;
 				const record = family.state.output;
 				trace.families.push({
-					id: `${node.id}#${family.state.name}`,
+					id: `${module.id}#${family.state.name}`,
 					kind: record.kind,
 					symbol: record.symbol,
 					action: family.fresh ? "emitted" : (family.action ?? "reused-record"),
@@ -2392,12 +2508,11 @@ class BuildRun {
 
 	/** The families of a module carried over from the previous head, read back from its record. */
 	#currentFamilies(
-		node: Node,
+		prior: HeadModule,
 		action: "reused-product" | "reused-record",
 	): Array<{ state: FamilyState; fresh: boolean; action: typeof action }> {
-		const prior = node.prior;
-		const record = this.#readModuleRecord(node);
-		const current = prior && record && linkedFamilies(record, prior);
+		const record = this.#readModuleRecord(prior);
+		const current = record && linkedFamilies(record, prior);
 		return (current ?? []).map((state) => ({ state, fresh: false, action }));
 	}
 }
@@ -2462,14 +2577,227 @@ function toRecord(output: FamilyOutput): FamilyRecord {
 	return record;
 }
 
-/** Previous-head edges from a module or constant to what consumes it. */
-interface Consumers {
-	/** By imported module: each importer and the names it imports from it. */
-	readonly importers: Map<string, Array<{ node: Node; names: ReadonlyArray<string> }>>;
-	/** By constant binding: modules whose families read it. */
-	readonly readers: Map<string, Array<Node>>;
-	/** By constant binding: constants whose initializers read it. */
-	readonly constantReaders: Map<string, Array<string>>;
+/** A module of the link order: this build's node, or the previous head's entry for one it never touched. */
+type Linked = Node | HeadModule;
+
+function isNode(module: Linked): module is Node {
+	return "source" in module;
+}
+
+function own<V>(record: Readonly<Record<string, V>>, key: string): V | undefined {
+	return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function headEntry(head: ProductHead, id: string): HeadModule | undefined {
+	const position = own(head.index.positions, id);
+	return position === undefined ? undefined : head.modules[position];
+}
+
+/** The module of a head whose source is `file`, if any. */
+function moduleAt(head: ProductHead, file: string): HeadModule | undefined {
+	const module = headEntry(
+		head,
+		path.relative(head.root, file).split(path.sep).join("/"),
+	);
+	return module?.path === file ? module : undefined;
+}
+
+/**
+ * Every module constant's fact, by binding: the facts this build solved or removed,
+ * over the previous head's, so an edit copies none of the program's facts.
+ */
+class Constants {
+	readonly #base: ProductHead | undefined;
+	/** Undefined for a constant this build removed. */
+	readonly #solved = new Map<string, SolvedConstant | undefined>();
+
+	constructor(base: ProductHead | undefined) {
+		this.#base = base;
+	}
+
+	get(binding: string): SolvedConstant | undefined {
+		if (this.#solved.has(binding)) return this.#solved.get(binding);
+		if (this.#base === undefined) return undefined;
+		const module = bindingModule(binding);
+		const name = binding.slice(module.length + 1);
+		const found = headEntry(this.#base, module)?.constants.find(
+			(constant) => constant.name === name,
+		);
+		return found && { fact: found.fact, dependencies: found.dependencies };
+	}
+
+	set(binding: string, solved: SolvedConstant): void {
+		this.#solved.set(binding, solved);
+	}
+
+	delete(binding: string): void {
+		this.#solved.set(binding, undefined);
+	}
+}
+
+/**
+ * A read-only map over a persisted record, so a lookup costs no copy of it. Iteration,
+ * which no lookup needs, copies the record when asked.
+ */
+class RecordMap<V> implements ReadonlyMap<string, V> {
+	readonly #record: Readonly<Record<string, V>>;
+
+	constructor(record: Readonly<Record<string, V>>) {
+		this.#record = record;
+	}
+
+	get size(): number {
+		return Object.keys(this.#record).length;
+	}
+
+	get(key: string): V | undefined {
+		return own(this.#record, key);
+	}
+
+	has(key: string): boolean {
+		return Object.hasOwn(this.#record, key);
+	}
+
+	forEach(
+		callback: (value: V, key: string, map: ReadonlyMap<string, V>) => void,
+		thisArg?: unknown,
+	): void {
+		for (const [key, value] of Object.entries(this.#record))
+			callback.call(thisArg, value, key, this);
+	}
+
+	entries() {
+		return this.#copy().entries();
+	}
+
+	keys() {
+		return this.#copy().keys();
+	}
+
+	values() {
+		return this.#copy().values();
+	}
+
+	[Symbol.iterator]() {
+		return this.#copy()[Symbol.iterator]();
+	}
+
+	#copy(): Map<string, V> {
+		return new Map(Object.entries(this.#record));
+	}
+}
+
+/**
+ * Indexes the modules of a graph, given in link order. Keys are module ids, which end
+ * in `.js` or `.mjs`, and bindings, which hold a `#`, so none names an inherited
+ * property; reads still go through `own`.
+ */
+function graphIndex(modules: ReadonlyArray<HeadModule>): HeadIndex {
+	const positions: Record<string, number> = {};
+	const importers: Record<string, Array<number>> = {};
+	const readers: Record<string, Array<number>> = {};
+	const constantReaders: Record<string, Array<string>> = {};
+	modules.forEach((module, position) => {
+		positions[module.id] = position;
+		for (const use of module.imports) {
+			const list = (importers[use.module] ??= []);
+			// A module that imports another twice is one importer.
+			if (list.at(-1) !== position) list.push(position);
+		}
+		for (const binding of module.reads) (readers[binding] ??= []).push(position);
+		for (const [dependency, reader] of constantEdges(module))
+			(constantReaders[dependency] ??= []).push(reader);
+	});
+	for (const list of Object.values(constantReaders)) list.sort();
+	return { positions, importers, readers, constantReaders };
+}
+
+/**
+ * The index after `replaced` changed their entries without changing their positions
+ * or imports: the lists of the reads and constant dependencies that differ are
+ * replaced, and every other list, like the positions and importers, is shared.
+ */
+function updatedIndex(
+	index: HeadIndex,
+	replaced: ReadonlyArray<{ readonly before: HeadModule; readonly after: HeadModule }>,
+	trace: Trace,
+): HeadIndex {
+	const readers = new Map<string, Array<number>>();
+	const constantReaders = new Map<string, Array<string>>();
+	for (const { before, after } of replaced) {
+		const position = index.positions[after.id]!;
+		const reads = (module: HeadModule) =>
+			module.reads.map((binding): [string, number] => [binding, position]);
+		editLists(index.readers, readers, reads(before), reads(after));
+		editLists(
+			index.constantReaders,
+			constantReaders,
+			constantEdges(before),
+			constantEdges(after),
+		);
+	}
+	trace.count("indexUpdates", readers.size + constantReaders.size);
+	return {
+		positions: index.positions,
+		importers: index.importers,
+		readers: withLists(index.readers, readers, (left, right) => left - right),
+		constantReaders: withLists(index.constantReaders, constantReaders),
+	};
+}
+
+/** For each constant of a module, the constants its initializer reads, as (read, reader) pairs. */
+function constantEdges(module: HeadModule): Array<[string, string]> {
+	return module.constants.flatMap((constant) =>
+		constant.dependencies.map((dependency): [string, string] => [
+			dependency,
+			bindingKey(module.id, constant.name),
+		]),
+	);
+}
+
+/**
+ * Copies into `edited` the lists of `lists` that the change from the edges `before` to
+ * the edges `after` touches, and applies the change to them.
+ */
+function editLists<T extends string | number>(
+	lists: Readonly<Record<string, ReadonlyArray<T>>>,
+	edited: Map<string, Array<T>>,
+	before: ReadonlyArray<readonly [string, T]>,
+	after: ReadonlyArray<readonly [string, T]>,
+): void {
+	const edge = ([key, value]: readonly [string, T]) => `${key}\n${value}`;
+	const had = new Set(before.map(edge));
+	const has = new Set(after.map(edge));
+	const list = (key: string) => {
+		let found = edited.get(key);
+		if (found === undefined) {
+			found = [...(own(lists, key) ?? [])];
+			edited.set(key, found);
+		}
+		return found;
+	};
+	for (const entry of before) {
+		if (has.has(edge(entry))) continue;
+		const from = list(entry[0]);
+		const at = from.indexOf(entry[1]);
+		if (at !== -1) from.splice(at, 1);
+	}
+	for (const entry of after) if (!had.has(edge(entry))) list(entry[0]).push(entry[1]);
+}
+
+/** `lists` with the `edited` lists in place, sorted; the same object when none was edited. */
+function withLists<T>(
+	lists: Readonly<Record<string, ReadonlyArray<T>>>,
+	edited: ReadonlyMap<string, Array<T>>,
+	compare?: (left: T, right: T) => number,
+): Readonly<Record<string, ReadonlyArray<T>>> {
+	if (edited.size === 0) return lists;
+	const merged: Record<string, ReadonlyArray<T>> = { ...lists };
+	for (const [key, list] of edited) {
+		if (list.length === 0) delete merged[key];
+		else merged[key] = list.sort(compare);
+	}
+	return merged;
 }
 
 /**

@@ -80,7 +80,11 @@ function traced(target: Project, pack: string): TraceDocument {
 	return result.trace;
 }
 
-/** What an edit reconsidered beyond the edited module, and which families it emitted. */
+/**
+ * What an edit reconsidered beyond the edited module, which families it emitted, and
+ * the nodes it made for the modules it reached, whose consumers the previous head's
+ * index names without a rebuild.
+ */
 function work(trace: TraceDocument) {
 	const { counters } = trace;
 	return {
@@ -91,6 +95,8 @@ function work(trace: TraceDocument) {
 		moduleVisits: counters.moduleVisits,
 		familyVisits: counters.familyVisits,
 		solverVisits: counters.solverVisits,
+		nodesCreated: counters.nodesCreated,
+		indexRebuilds: counters.indexRebuilds,
 		rediscoverBecause: trace.details.rediscoverBecause ?? null,
 	};
 }
@@ -119,6 +125,8 @@ describe.skipIf(!canLink)("R10 reverse dependencies", () => {
 			moduleVisits: 0,
 			familyVisits: 2,
 			solverVisits: 1,
+			nodesCreated: 2,
+			indexRebuilds: 0,
 			rediscoverBecause: null,
 		});
 		expectCorrect(target, pack);
@@ -139,6 +147,8 @@ describe.skipIf(!canLink)("R10 reverse dependencies", () => {
 			moduleVisits: 0,
 			familyVisits: 1,
 			solverVisits: 0,
+			nodesCreated: 1,
+			indexRebuilds: 0,
 			rediscoverBecause: null,
 		});
 		expectCorrect(target, pack);
@@ -154,6 +164,8 @@ describe.skipIf(!canLink)("R10 reverse dependencies", () => {
 			moduleVisits: 0,
 			familyVisits: 1,
 			solverVisits: 2,
+			nodesCreated: 3,
+			indexRebuilds: 0,
 			rediscoverBecause: null,
 		});
 		expectCorrect(target, pack);
@@ -169,6 +181,8 @@ describe.skipIf(!canLink)("R10 reverse dependencies", () => {
 			moduleVisits: 0,
 			familyVisits: 0,
 			solverVisits: 1,
+			nodesCreated: 1,
+			indexRebuilds: 0,
 			rediscoverBecause: null,
 		});
 		expectCorrect(target, pack);
