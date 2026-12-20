@@ -9,6 +9,7 @@ import {
 	assertResultPass,
 	buildNativeBinary,
 	HOST_MAIN,
+	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
@@ -92,10 +93,11 @@ async function run(
 	const address = server.address();
 	if (address === null || typeof address === "string") throw new Error("missing port");
 	try {
+		const invocation = resolveHarnessExecutionInvocation(binary);
 		return await new Promise<string>((yes, no) => {
 			execFile(
-				binary,
-				args,
+				invocation.executable,
+				[...invocation.args, ...args],
 				{
 					encoding: "utf8",
 					timeout: 10000,
