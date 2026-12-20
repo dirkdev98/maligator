@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { writeObject } from "../compiler/macho.ts";
-import { elfSymbol, writeElfObject } from "../compiler/x64/elf.ts";
+import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/x64/elf.ts";
 import { identityOf, isAlive, isMissing, sha256 } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
 import { productDigest, sameIdentity } from "./image/image.ts";
@@ -29,8 +29,7 @@ import {
 	installerTable,
 } from "./image/installers.ts";
 import { DEFAULT_PLACEMENT, planText } from "./image/placement.ts";
-import { requireNativePack } from "./pack.ts";
-import type { NativeRuntimePack } from "./pack.ts";
+import type { RuntimePack } from "./pack.ts";
 import { StandaloneRejection, writeStandaloneExecutable } from "./standalone/writer.ts";
 import { launch, launchAsync } from "./tools.ts";
 import type { Trace } from "./trace.ts";
@@ -190,7 +189,7 @@ export type LinkMode = "linker" | "standalone";
 export type CommittedProduct = Omit<PublishedProduct, "identity">;
 
 export interface LinkRequest extends Publication {
-	readonly pack: NativeRuntimePack;
+	readonly pack: RuntimePack;
 	/** Verified archives, in link order, holding exactly the product's families. */
 	readonly inputs: ReadonlyArray<string>;
 	/** Symbols in their required text order; `ld` places them first, in this order. */
@@ -234,10 +233,9 @@ export function linkAndPublish(
 	request: LinkRequest,
 ): Promise<PublishedProduct> {
 	const { pack, store } = request;
-	requireNativePack(pack);
 	trace.details.installers = request.installers;
 	if (request.link === "standalone") return writeStandalone(trace, request);
-	if (pack.target === "x86_64-unknown-linux-gnu") return linkElf(trace, request);
+	if (pack.target !== "aarch64-apple-darwin") return linkElf(trace, request);
 	const ld = findLinker(trace);
 	const plan =
 		request.reserve === undefined
@@ -576,11 +574,12 @@ export function sourceRoot(directory: string): string {
  * the pack's empty definition. It is the one link input that depends on where the
  * program lives, so family objects stay reusable when the package moves.
  */
-function sourceRootObject(pack: NativeRuntimePack, root: string): Uint8Array {
+function sourceRootObject(pack: RuntimePack, root: string): Uint8Array {
 	const bytes = new TextEncoder().encode(`${root}\0`);
-	if (pack.target === "x86_64-unknown-linux-gnu") {
+	if (pack.target !== "aarch64-apple-darwin") {
 		const symbol = elfSymbol(SOURCE_ROOT_SYMBOL);
 		return writeElfObject({
+			...(pack.target === "aarch64-unknown-linux-gnu" ? { machine: EM_AARCH64 } : {}),
 			text: { bytes: new Uint8Array(0), relocations: [] },
 			data: { name: "mal_poc_source_root", bytes, relocations: [] },
 			symbols: [{ name: symbol, section: "data", offset: 0, size: bytes.length }],
@@ -607,33 +606,41 @@ function sourceRootObject(pack: NativeRuntimePack, root: string): Uint8Array {
  * keeps the pack's default one out.
  */
 function installerTableObject(
-	pack: NativeRuntimePack,
+	pack: RuntimePack,
 	installers: ReadonlyArray<string>,
 ): Uint8Array {
 	const { bytes, pointers: rows } = installerTable(installers);
-	if (pack.target === "x86_64-unknown-linux-gnu") {
-		return writeElfObject({
+	if (pack.target !== "aarch64-apple-darwin") {
+		const spec = {
 			text: { bytes: new Uint8Array(0), relocations: [] },
-			data: {
-				name: "mal_poc_installers",
-				bytes,
-				relocations: rows.map(({ offset, symbol }) => ({
-					offset,
-					symbol: elfSymbol(symbol),
-					kind: "abs64" as const,
-					addend: 0,
-				})),
-			},
 			symbols: [
-				{ name: elfSymbol(INSTALLER_COUNT_SYMBOL), section: "data", offset: 0, size: 4 },
+				{
+					name: elfSymbol(INSTALLER_COUNT_SYMBOL),
+					section: "data" as const,
+					offset: 0,
+					size: 4,
+				},
 				{
 					name: elfSymbol(INSTALLER_ROWS_SYMBOL),
-					section: "data",
+					section: "data" as const,
 					offset: INSTALLER_ROWS_OFFSET,
 					size: bytes.length - INSTALLER_ROWS_OFFSET,
 				},
 			],
-		}).bytes;
+		};
+		const data = <Kind extends "abs64" | "pointer64">(kind: Kind) => ({
+			name: "mal_poc_installers",
+			bytes,
+			relocations: rows.map(({ offset, symbol }) => ({
+				offset,
+				symbol: elfSymbol(symbol),
+				kind,
+				addend: 0,
+			})),
+		});
+		return pack.target === "aarch64-unknown-linux-gnu"
+			? writeElfObject({ ...spec, machine: EM_AARCH64, data: data("pointer64") }).bytes
+			: writeElfObject({ ...spec, data: data("abs64") }).bytes;
 	}
 	return writeObject({
 		text: {

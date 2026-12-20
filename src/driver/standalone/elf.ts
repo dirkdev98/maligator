@@ -1,3 +1,8 @@
+import { EM_AARCH64, EM_X86_64 } from "../../compiler/x64/elf.ts";
+import type { LinuxPackTarget } from "../pack.ts";
+
+export { EM_AARCH64, EM_X86_64 };
+
 /**
  * ELF64 little-endian structures the standalone writer reads from a prelinked
  * template and writes into the executable: program and section headers, the
@@ -13,7 +18,15 @@ export const RELA_SIZE = 24;
 export const DYNAMIC_SIZE = 16;
 
 export const ElfType = { relocatable: 1, executable: 2, shared: 3 } as const;
-export const EM_X86_64 = 62;
+export type ElfMachine = typeof EM_X86_64 | typeof EM_AARCH64;
+
+export function elfMachine(target: LinuxPackTarget): ElfMachine {
+	return target === "aarch64-unknown-linux-gnu" ? EM_AARCH64 : EM_X86_64;
+}
+
+export function elfMachineName(machine: ElfMachine): string {
+	return machine === EM_AARCH64 ? "AArch64" : "x86-64";
+}
 
 export const SegmentType = {
 	load: 1,

@@ -61,7 +61,7 @@ export async function buildApplication(
 	rejectUnsupportedOptions(command);
 	rejectUnsupportedConfiguration(config);
 	const entry = resolveEntry(command, config, projectRoot);
-	const { PACK_TARGETS, requireNativeTarget } = await import("./driver/pack.ts");
+	const { PACK_TARGETS } = await import("./driver/pack.ts");
 	const supported = (triple: string | undefined): triple is PackTarget =>
 		PACK_TARGETS.some((target) => target === triple);
 	const host = nativeRustTarget(process.platform, process.arch);
@@ -79,11 +79,6 @@ export async function buildApplication(
 				? `pass --target with one of ${PACK_TARGETS.join(", ")}`
 				: `it runs executables on ${PACK_TARGETS.join(", ")}`,
 		);
-	try {
-		requireNativeTarget(target);
-	} catch (error) {
-		throw new ApplicationBuildError((error as Error).message);
-	}
 	const name =
 		command.kind === "build" && command.internal.name !== undefined
 			? assertSafeOutputName(command.internal.name, "build --name")

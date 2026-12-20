@@ -7,7 +7,6 @@ import {
 	INSTALLER_ROWS_SYMBOL,
 } from "../image/installers.ts";
 import {
-	EM_X86_64,
 	ElfType,
 	SECTION_HEADER_SIZE,
 	SYMBOL_SIZE,
@@ -21,6 +20,7 @@ import {
 	writeSectionTableLocation,
 	writeSymbol,
 } from "./elf.ts";
+import type { ElfMachine } from "./elf.ts";
 
 /** Where the writer places what the application brings, in the template's address space. */
 export const REGION_NAMES = {
@@ -64,7 +64,7 @@ export type Capacities = Readonly<Record<RegionRole, number>>;
  * Every section carries SHF_GNU_RETAIN, since nothing the runtime references keeps
  * the data region alive under `--gc-sections`.
  */
-export function templateStub(capacities: Capacities): Uint8Array {
+export function templateStub(capacities: Capacities, machine: ElfMachine): Uint8Array {
 	const sections = [
 		{
 			name: REGION_NAMES.code,
@@ -154,7 +154,7 @@ export function templateStub(capacities: Capacities): Uint8Array {
 	const data = view(bytes);
 	bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
 	data.setUint16(16, ElfType.relocatable, true);
-	data.setUint16(18, EM_X86_64, true);
+	data.setUint16(18, machine, true);
 	data.setUint32(20, 1, true);
 	data.setUint16(52, 64, true);
 	writeSectionTableLocation(data, headerOffset, count, shstrtabIndex);

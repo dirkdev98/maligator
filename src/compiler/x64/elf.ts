@@ -1,14 +1,16 @@
+import type { Relocation as Arm64Relocation } from "../arm64.ts";
 import type { X64Relocation } from "./assembler.ts";
 
 /**
- * A minimal ELF64 x86-64 relocatable writer for one family per object, and a reader
+ * A minimal ELF64 relocatable writer for one family per object, and a reader
  * for the objects it is checked against. Like the Mach-O writer, one family per
  * object keeps each machine record independently reusable: the linker reapplies
  * every relocation, so an edit replaces only the edited family's object.
  */
 
 const ET_REL = 1;
-const EM_X86_64 = 62;
+export const EM_X86_64 = 62;
+export const EM_AARCH64 = 183;
 export const SectionType = {
 	null: 0,
 	progbits: 1,
@@ -35,17 +37,29 @@ const RELOCATION_TYPES: Readonly<Record<X64Relocation["kind"], number>> = {
 	plt32: RelocationType.plt32,
 };
 
-export interface ElfSectionSpec {
+export const Arm64RelocationType = {
+	pointer64: 257,
+	page21: 275,
+	pageoff12: 277,
+	jump26: 282,
+	branch26: 283,
+} as const;
+
+const OBJECT_RELOCATIONS = { ...RELOCATION_TYPES, ...Arm64RelocationType };
+
+type ObjectRelocation = X64Relocation | (Arm64Relocation & { readonly addend: number });
+
+export interface ElfSectionSpec<Relocation extends ObjectRelocation = X64Relocation> {
 	readonly bytes: Uint8Array;
-	readonly relocations: ReadonlyArray<X64Relocation>;
+	readonly relocations: ReadonlyArray<Relocation>;
 }
 
-export interface ElfObjectSpec {
-	readonly text: ElfSectionSpec;
+export interface ElfObjectSpec<Relocation extends ObjectRelocation = X64Relocation> {
+	readonly text: ElfSectionSpec<Relocation>;
 	/** Rows the runtime pack walks between `__start_<name>` and `__stop_<name>`. */
-	readonly data?: ElfSectionSpec & { readonly name: string };
+	readonly data?: ElfSectionSpec<Relocation> & { readonly name: string };
 	/** A writable section only the object's own code addresses. */
-	readonly sites?: ElfSectionSpec;
+	readonly sites?: ElfSectionSpec<Relocation>;
 	/** Defined symbols; external unless `local`. */
 	readonly symbols: ReadonlyArray<{
 		readonly name: string;
@@ -113,7 +127,13 @@ interface PlannedSection {
 	readonly entrySize?: number;
 }
 
-export function writeElfObject(spec: ElfObjectSpec): WrittenElf {
+type Arm64ObjectSpec = ElfObjectSpec<Arm64Relocation & { readonly addend: number }> & {
+	readonly machine: typeof EM_AARCH64;
+};
+
+export function writeElfObject(
+	spec: (ElfObjectSpec & { readonly machine?: typeof EM_X86_64 }) | Arm64ObjectSpec,
+): WrittenElf {
 	const roles = (["text", "data", "sites"] as const).filter((role) => spec[role]);
 	const names = { text: ".text", data: spec.data?.name ?? "", sites: ".data" };
 	const flags = {
@@ -169,8 +189,12 @@ export function writeElfObject(spec: ElfObjectSpec): WrittenElf {
 		symbols.setBigUint64(at + 16, BigInt(size), true);
 		symbolIndex.set(name, symbolCount++);
 	};
-	const typeOf = (section: "text" | "data" | "sites") =>
-		section === "text" ? SymbolType.function : SymbolType.object;
+	const typeOf = (symbol: ElfObjectSpec["symbols"][number]) =>
+		spec.machine === EM_AARCH64 && symbol.local === true && symbol.name.startsWith("$")
+			? SymbolType.none
+			: symbol.section === "text"
+				? SymbolType.function
+				: SymbolType.object;
 	for (const symbol of [...locals, ...globals]) {
 		const section = contentIndex.get(symbol.section);
 		if (section === undefined)
@@ -178,7 +202,7 @@ export function writeElfObject(spec: ElfObjectSpec): WrittenElf {
 		addSymbol(
 			symbol.name,
 			symbol.local === true ? SymbolBinding.local : SymbolBinding.global,
-			typeOf(symbol.section),
+			typeOf(symbol),
 			section,
 			symbol.offset,
 			symbol.size,
@@ -204,7 +228,7 @@ export function writeElfObject(spec: ElfObjectSpec): WrittenElf {
 			view.setBigUint64(24 * index, BigInt(relocation.offset), true);
 			view.setBigUint64(
 				24 * index + 8,
-				(BigInt(symbol) << 32n) | BigInt(RELOCATION_TYPES[relocation.kind]),
+				(BigInt(symbol) << 32n) | BigInt(OBJECT_RELOCATIONS[relocation.kind]),
 				true,
 			);
 			view.setBigInt64(24 * index + 16, BigInt(relocation.addend), true);
@@ -272,7 +296,7 @@ export function writeElfObject(spec: ElfObjectSpec): WrittenElf {
 	const view = new DataView(bytes.buffer);
 	bytes.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
 	view.setUint16(16, ET_REL, true);
-	view.setUint16(18, EM_X86_64, true);
+	view.setUint16(18, spec.machine ?? EM_X86_64, true);
 	view.setUint32(20, 1, true);
 	view.setBigUint64(40, BigInt(headerOffset), true);
 	view.setUint16(52, 64, true);

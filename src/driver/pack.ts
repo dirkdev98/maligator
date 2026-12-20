@@ -91,19 +91,10 @@ export type DarwinPack = ResolvedPack<DarwinPackManifest>;
 export type LinuxPack<Target extends LinuxPackTarget = LinuxPackTarget> = ResolvedPack<
 	LinuxPackManifest<Target>
 >;
-export type NativeRuntimePack = DarwinPack | LinuxPack<"x86_64-unknown-linux-gnu">;
-export type RuntimePack = NativeRuntimePack | LinuxPack<"aarch64-unknown-linux-gnu">;
-
-export function requireNativeTarget(target: PackTarget | undefined): void {
-	if (target === "aarch64-unknown-linux-gnu")
-		throw new Error(
-			`native emission for ${target} is not available yet; use --product portable and run the image with the Linux ARM64 runner`,
-		);
-}
-
-export function requireNativePack(pack: RuntimePack): asserts pack is NativeRuntimePack {
-	requireNativeTarget(pack.target);
-}
+export type RuntimePack =
+	| DarwinPack
+	| LinuxPack<"x86_64-unknown-linux-gnu">
+	| LinuxPack<"aarch64-unknown-linux-gnu">;
 
 export type PackCounter = "packFilesVerified" | "packBytesVerified" | "packFilesTrusted";
 

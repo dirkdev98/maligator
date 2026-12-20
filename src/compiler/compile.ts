@@ -11,6 +11,7 @@ import {
 	SITE_SYMBOL,
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
+import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
 import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
@@ -28,6 +29,7 @@ import type { AnalyzedModule } from "./source.ts";
 import { verifyObject, verifySsa } from "./verify.ts";
 import type { X64Features } from "./x64/codegen.ts";
 import { emitFamilyX64 } from "./x64/compile.ts";
+import { elfSymbol } from "./x64/elf.ts";
 
 /**
  * The portable compile entry points a worker runs. They take bytes, ids and facts
@@ -50,14 +52,24 @@ export type { StageProfile } from "./profile.ts";
 export type { AllocationMode } from "./regalloc.ts";
 
 /** The machine code, calling convention and object format a native family is emitted for. */
-export type TargetOptions = Arm64Target | X64Target;
+export type TargetOptions = Arm64Target | Arm64ElfTarget | X64Target;
 
 /** AAPCS64 Mach-O objects for macOS `minimumOs` and later, linked against SDK `sdk`. */
 export interface Arm64Target {
 	readonly arch: "arm64";
+	readonly format?: "macho";
+	/** Emit only the baseline Armv8-A instruction set. */
+	readonly baseline?: boolean;
 	readonly minimumOs: string;
 	readonly sdk: string;
 	/** How code places values between operations; `linear-scan` unless set. */
+	readonly allocation?: AllocationMode;
+}
+
+/** Baseline AAPCS64 ELF objects for the Linux arm64 runtime pack. */
+export interface Arm64ElfTarget {
+	readonly arch: "arm64";
+	readonly format: "elf";
 	readonly allocation?: AllocationMode;
 }
 
@@ -232,7 +244,7 @@ export function sourceDiagnostic(
 /**
  * Emits one family as machine code: its plan, with the capture layout or slots from
  * `inputs`, lowered for `target` into a complete object, which is verified before it
- * is returned. arm64 is lowered here into Mach-O; x86-64 by `emitFamilyX64` into ELF.
+ * is returned.
  */
 export function emitFamily(
 	module: AnalyzedModule,
@@ -275,7 +287,10 @@ export function emitFamily(
 				layout: inputs.layout,
 				slots: new Map(inputs.slots),
 			},
-			target.allocation ? { allocation: target.allocation } : {},
+			{
+				...(target.allocation ? { allocation: target.allocation } : {}),
+				baseline: target.format === "elf" || target.baseline === true,
+			},
 		);
 	} catch (error) {
 		if (error instanceof CodegenLimit)
@@ -289,59 +304,73 @@ export function emitFamily(
 	// Every family carries its definition row, which the pack turns into a runtime
 	// function before the program starts, to create its closures and name its frames.
 	const sites = machine.sites.length > 0;
-	const written = writeObject({
-		text: {
-			segment: "__TEXT",
-			name: "__text",
-			bytes: machine.code,
-			relocations: machine.relocations,
-		},
-		data: {
-			segment: DEFINITION_SEGMENT,
-			name: DEFINITION_SECTION,
-			bytes: definitionRow(ir, {
-				file: moduleFile(id),
-				origin: module.origin(name),
-				positionCount: machine.positionCount,
-				positions: machine.codeSize,
-				moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
-				siteCount: machine.siteCount,
-				keyCount: machine.keyCount,
-			}),
-			relocations: [{ offset: 0, symbol, kind: "pointer64" as const }],
-		},
-		...(sites
+	const row = definitionRow(ir, {
+		file: moduleFile(id),
+		origin: module.origin(name),
+		positionCount: machine.positionCount,
+		positions: machine.codeSize,
+		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
+		siteCount: machine.siteCount,
+		keyCount: machine.keyCount,
+	});
+	const names =
+		target.format === "elf"
 			? {
-					sites: {
-						segment: SITE_SEGMENT,
-						name: SITE_SECTION,
-						bytes: machine.sites,
-						relocations: [],
-					},
+					symbol: elfSymbol(symbol),
+					definition: elfSymbol(definition),
+					references: new Set([...references].map(elfSymbol)),
 				}
-			: {}),
-		symbols: [
-			{ name: symbol, section: "text", offset: 0 },
-			{ name: definition, section: "data", offset: 0 },
-			...(sites
-				? [{ name: SITE_SYMBOL, section: "sites" as const, offset: 0, local: true }]
-				: []),
-		],
-		minimumOs: target.minimumOs,
-		sdk: target.sdk,
-	});
+			: { symbol, definition, references };
+	const written =
+		target.format === "elf"
+			? writeArm64FamilyObject(machine, row, names)
+			: writeObject({
+					text: {
+						segment: "__TEXT",
+						name: "__text",
+						bytes: machine.code,
+						relocations: machine.relocations,
+					},
+					data: {
+						segment: DEFINITION_SEGMENT,
+						name: DEFINITION_SECTION,
+						bytes: row,
+						relocations: [{ offset: 0, symbol, kind: "pointer64" }],
+					},
+					...(sites
+						? {
+								sites: {
+									segment: SITE_SEGMENT,
+									name: SITE_SECTION,
+									bytes: machine.sites,
+									relocations: [],
+								},
+							}
+						: {}),
+					symbols: [
+						{ name: symbol, section: "text", offset: 0 },
+						{ name: definition, section: "data", offset: 0 },
+						...(sites
+							? [{ name: SITE_SYMBOL, section: "sites" as const, offset: 0, local: true }]
+							: []),
+					],
+					minimumOs: target.minimumOs,
+					sdk: target.sdk,
+				});
 	lap("object");
-	verifyObject(written.bytes, {
-		symbol,
-		definition,
-		...(sites ? { sites: machine.sites.length } : {}),
-		references: new Set([...references, symbol]),
-		frameSize: machine.frameSize,
-	});
+	if (target.format === "elf") verifyArm64ElfObject(written.bytes, names, machine);
+	else
+		verifyObject(written.bytes, {
+			symbol,
+			definition,
+			...(sites ? { sites: machine.sites.length } : {}),
+			references: new Set([...references, symbol]),
+			frameSize: machine.frameSize,
+		});
 	lap("verify");
 	return {
 		name,
-		symbol,
+		symbol: names.symbol,
 		object: written.bytes,
 		text: written.bytes.subarray(
 			written.textOffset,
@@ -350,8 +379,8 @@ export function emitFamily(
 		origin: written.dataOffset! + DefinitionField.line,
 		relocations: machine.relocations.length + 1,
 		frameSize: machine.frameSize,
-		defines: [symbol, definition],
-		references: [...references].sort(),
+		defines: [names.symbol, names.definition],
+		references: [...names.references].sort(),
 	};
 }
 

@@ -2,7 +2,6 @@ import { ELF_DEFINITION_SECTION } from "../../compiler/abi.ts";
 import { readElf } from "../../compiler/x64/elf.ts";
 import type { ElfImage, ElfSection, ElfSymbol } from "../../compiler/x64/elf.ts";
 import { INSTALLER_ROWS_OFFSET, installerTable } from "../image/installers.ts";
-import { requireNativePack } from "../pack.ts";
 import {
 	LINKER_HINT,
 	StandaloneRejection,
@@ -11,11 +10,12 @@ import {
 	readArchive,
 } from "./application.ts";
 import type { StandaloneReport, StandaloneRequest } from "./application.ts";
+import { Arm64Rela, arm64RelocationName, relocateArm64 } from "./arm64-elf.ts";
 import {
 	DYNAMIC_SIZE,
 	DynamicTag,
 	PROGRAM_HEADER_SIZE,
-	EM_X86_64,
+	EM_AARCH64,
 	ElfType,
 	RELA_SIZE,
 	Relocation,
@@ -31,6 +31,8 @@ import {
 	congruentOffset,
 	content,
 	cString,
+	elfMachine,
+	elfMachineName,
 	readDynamic,
 	readElfFile,
 	readRela,
@@ -45,6 +47,7 @@ import {
 } from "./elf.ts";
 import type {
 	ElfFile,
+	ElfMachine,
 	ProgramHeader,
 	RelaEntry,
 	SectionHeader,
@@ -67,7 +70,7 @@ export type { StandaloneReport, StandaloneRequest } from "./application.ts";
 
 /**
  * Writes the executable of an application from a prepared template of its pack,
- * without a linker: an x86-64 Linux ELF executable here, an arm64 Mach-O one in
+ * without a linker: a Linux ELF executable here, an arm64 Mach-O one in
  * `writeMachOExecutable`. Only objects the compiler emits are accepted: code,
  * definition rows and property sites, referencing each other and the template's
  * fixed imports. Anything else is rejected with the reason.
@@ -77,10 +80,10 @@ export function writeStandaloneExecutable(request: StandaloneRequest): {
 	readonly report: StandaloneReport;
 } {
 	const { pack } = request;
-	requireNativePack(pack);
 	if (pack.target === "aarch64-apple-darwin") return writeMachOExecutable(request);
-	const application = readApplication(request.inputs);
-	const layout = layOut(application, request.order, request.installers);
+	const machine = elfMachine(pack.target);
+	const application = readApplication(request.inputs, machine);
+	const layout = layOut(application, request.order, request.installers, machine);
 	const root = new TextEncoder().encode(`${request.sourceRoot}\0`);
 	const template = selectTemplate(
 		preparedTemplates(pack, request.templates ?? standaloneTemplateRoot()),
@@ -88,6 +91,7 @@ export function writeStandaloneExecutable(request: StandaloneRequest): {
 		layout,
 		root.length,
 		pack.identity,
+		machine,
 	);
 	const codeBytes = layout.code.length;
 	const dataBytes = layout.data.length;
@@ -135,6 +139,17 @@ const RELOCATIONS: Readonly<Record<ContentRole, ReadonlySet<number>>> = {
 	sites: new Set([Relocation.abs64]),
 };
 
+const ARM64_RELOCATIONS: Readonly<Record<ContentRole, ReadonlySet<number>>> = {
+	code: new Set([
+		Arm64Rela.branch26,
+		Arm64Rela.jump26,
+		Arm64Rela.page21,
+		Arm64Rela.pageoff12,
+	]),
+	rows: new Set([Arm64Rela.pointer64]),
+	sites: new Set([Arm64Rela.pointer64]),
+};
+
 const REGION_OF: Readonly<Record<ContentRole, "code" | "data">> = {
 	code: "code",
 	rows: "data",
@@ -160,9 +175,12 @@ interface Application {
 	readonly relocationCount: number;
 }
 
-function readApplication(inputs: ReadonlyArray<string>): Application {
+function readApplication(
+	inputs: ReadonlyArray<string>,
+	machine: ElfMachine,
+): Application {
 	const members = inputs.flatMap((input) =>
-		readArchive(input, elfPayloadEnd).map(readObject),
+		readArchive(input, elfPayloadEnd).map((member) => readObject(member, machine)),
 	);
 	const { objects, definitions, imports } = extract(members, ENTRY);
 	let relocationCount = 0;
@@ -195,10 +213,10 @@ function elfPayloadEnd(padded: Uint8Array, label: string): number {
 	return end;
 }
 
-function readObject(member: {
-	readonly label: string;
-	readonly bytes: Uint8Array;
-}): ApplicationObject {
+function readObject(
+	member: { readonly label: string; readonly bytes: Uint8Array },
+	machine: ElfMachine,
+): ApplicationObject {
 	let { label } = member;
 	const reject = (message: string): never => {
 		throw new StandaloneRejection(`${label}: ${message}`);
@@ -209,8 +227,12 @@ function readObject(member: {
 	} catch (error) {
 		return reject(`${(error as Error).message}; ${LINKER_HINT}`);
 	}
-	if (elf.type !== ElfType.relocatable || elf.machine !== EM_X86_64)
-		reject(`not an x86-64 relocatable object; ${LINKER_HINT}`);
+	if (elf.type !== ElfType.relocatable || elf.machine !== machine)
+		reject(`not a relocatable ${elfMachineName(machine)} object; ${LINKER_HINT}`);
+	const arm64 = machine === EM_AARCH64;
+	const abs64 = arm64 ? Arm64Rela.pointer64 : Relocation.abs64;
+	const allowed = arm64 ? ARM64_RELOCATIONS : RELOCATIONS;
+	const nameOf = arm64 ? arm64RelocationName : relocationName;
 	const sections = new Map<ContentRole, ElfSection>();
 	const roles = new Map<number, ContentRole>();
 	for (const section of elf.sections) {
@@ -287,10 +309,10 @@ function readObject(member: {
 	});
 	for (const [role, section] of sections)
 		for (const relocation of elf.relocations(section.index)) {
-			const width = relocation.type === Relocation.abs64 ? 8 : 4;
-			if (!RELOCATIONS[role].has(relocation.type))
+			const width = relocation.type === abs64 ? 8 : 4;
+			if (!allowed[role].has(relocation.type))
 				reject(
-					`relocation ${relocationName(relocation.type)} at ${section.name}+0x${relocation.offset.toString(16)} against ${relocation.symbol.name || "a section"} is not one the standalone writer applies; ${LINKER_HINT}`,
+					`relocation ${nameOf(relocation.type)} at ${section.name}+0x${relocation.offset.toString(16)} against ${relocation.symbol.name || "a section"} is not one the standalone writer applies; ${LINKER_HINT}`,
 				);
 			if (relocation.offset < 0 || relocation.offset + width > section.size)
 				reject(
@@ -330,6 +352,7 @@ function selectTemplate(
 	layout: Layout,
 	rootBytes: number,
 	packIdentity: string,
+	machine: ElfMachine,
 ): LoadedTemplate {
 	const wanted = layout.installers.toSorted().join(",");
 	const matching = templates.filter(
@@ -371,7 +394,12 @@ function selectTemplate(
 			continue;
 		}
 		const { bytes } = loadTemplate(template);
-		return { record, bytes, file: readElfFile(bytes) };
+		const file = readElfFile(bytes);
+		if (file.machine !== machine)
+			throw new StandaloneRejection(
+				`the runtime template is not for ${elfMachineName(machine)}`,
+			);
+		return { record, bytes, file };
 	}
 	throw new StandaloneRejection(reason);
 }
@@ -407,6 +435,7 @@ function layOut(
 	application: Application,
 	order: ReadonlyArray<string>,
 	installers: ReadonlyArray<string>,
+	machine: ElfMachine,
 ): Layout {
 	const codeOrdered = codeOrder(
 		application.objects.filter((object) => object.sections.has("code")),
@@ -444,8 +473,13 @@ function layOut(
 		return { placed, size, rowsSize };
 	};
 	const text = pieces(codeOrdered, ["code"]);
-	const code = new Uint8Array(text.size).fill(0xcc);
-	for (const { at, bytes } of text.placed) code.set(bytes, at);
+	const code = new Uint8Array(text.size);
+	let codeEnd = 0;
+	for (const { at, bytes } of text.placed) {
+		padText(code, codeEnd, at, machine === EM_AARCH64);
+		code.set(bytes, at);
+		codeEnd = at + bytes.length;
+	}
 	const definitions = pieces(application.objects, ["rows", "sites"]);
 	const table = installerTable(installers);
 	const tableAt = alignUp(definitions.size, 8);
@@ -465,6 +499,15 @@ function layOut(
 		})),
 		relocationCount: application.relocationCount + installers.length,
 	};
+}
+
+function padText(bytes: Uint8Array, from: number, to: number, arm64: boolean): void {
+	if (!arm64) {
+		bytes.fill(0xcc, from, to);
+		return;
+	}
+	const data = view(bytes);
+	for (let at = to - 4; at >= from; at -= 4) data.setUint32(at, 0xd4200000, true);
 }
 
 function writeExecutable(
@@ -542,6 +585,9 @@ function writeExecutable(
 			throw new StandaloneRejection(`${where} does not reach its target within 2 GiB`);
 		return value;
 	};
+	const arm64 = file.machine === EM_AARCH64;
+	const abs64 = arm64 ? Arm64Rela.pointer64 : Relocation.abs64;
+	const relative = arm64 ? Arm64Rela.relative : Relocation.relative;
 	const appRelocations: Array<RelaEntry> = [];
 	const codeData = view(layout.code);
 	const dataData = view(layout.data);
@@ -551,27 +597,37 @@ function writeExecutable(
 			for (const relocation of object.elf.relocations(section.index)) {
 				const at = base + relocation.offset;
 				const target = resolve(object, relocation.symbol) + relocation.addend;
-				if (relocation.type === Relocation.abs64) {
+				if (relocation.type === abs64) {
 					appRelocations.push({
 						offset: at,
-						type: Relocation.relative,
+						type: relative,
 						symbol: 0,
 						addend: target,
 					});
 					continue;
 				}
 				const local = at - regions[REGION_OF[role]].address;
-				const value = rel32(
-					target - at,
-					`${object.label}: ${section.name}+0x${relocation.offset.toString(16)}`,
-				);
-				(role === "code" ? codeData : dataData).setInt32(local, value, true);
+				const where = `${object.label}: ${section.name}+0x${relocation.offset.toString(16)}`;
+				const words = role === "code" ? codeData : dataData;
+				if (arm64)
+					words.setUint32(
+						local,
+						relocateArm64(
+							words.getUint32(local, true),
+							at,
+							target,
+							relocation.type,
+							where,
+						),
+						true,
+					);
+				else words.setInt32(local, rel32(target - at, where), true);
 			}
 		}
 	for (const row of layout.tableRows)
 		appRelocations.push({
 			offset: regions.data.address + row.offset,
-			type: Relocation.relative,
+			type: relative,
 			symbol: 0,
 			addend: record.installers[row.installer]!,
 		});
@@ -696,19 +752,23 @@ function writeExecutable(
 	const codeFileStart = fileOffset(codeSegment.vaddr) + codeSegment.filesz;
 	if (layout.code.length > 0) {
 		// Trap padding between the template's last code and the region, as a linker pads text.
-		out.fill(0xcc, codeFileStart, fileOffset(regions.code.address));
+		padText(out, codeFileStart, fileOffset(regions.code.address), arm64);
 		out.set(layout.code, fileOffset(regions.code.address));
 	}
 	if (layout.data.length > 0) out.set(layout.data, fileOffset(regions.data.address));
-	for (const site of record.sites)
-		if (site.kind === "rel32") {
-			const value = values[site.symbol] + site.addend - site.at;
-			data.setInt32(
-				fileOffset(site.at),
-				rel32(value, `the runtime's reference to ${APPLICATION_SYMBOLS[site.symbol]}`),
+	for (const site of record.sites) {
+		if (site.kind === "dynamic") continue;
+		const target = values[site.symbol] + site.addend;
+		const local = fileOffset(site.at);
+		const where = `the runtime's reference to ${APPLICATION_SYMBOLS[site.symbol]}`;
+		if (site.kind === "arm64")
+			data.setUint32(
+				local,
+				relocateArm64(data.getUint32(local, true), site.at, target, site.type, where),
 				true,
 			);
-		}
+		else data.setInt32(local, rel32(target - site.at, where), true);
+	}
 
 	file.segments.forEach((segment, index) => {
 		const header =

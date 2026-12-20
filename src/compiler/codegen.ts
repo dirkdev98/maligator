@@ -213,6 +213,8 @@ export interface CodegenInputs {
 }
 
 export interface CodegenOptions {
+	/** Use the baseline Armv8-A instruction set, including for Number-to-int32 conversion. */
+	readonly baseline?: boolean;
 	/** `linear-scan` unless set. */
 	readonly allocation?: AllocationMode;
 }
@@ -739,11 +741,11 @@ export function generate(
 ): MachineFunction {
 	const mode = options.allocation ?? "linear-scan";
 	try {
-		return emit(ir, inputs, mode, false);
+		return emit(ir, inputs, mode, false, options.baseline === true);
 	} catch (error) {
 		// Conditional branches reach 1 MiB; a body beyond that takes the far forms.
 		if (error instanceof RangeError && error.message.includes("displacement"))
-			return emit(ir, inputs, mode, true);
+			return emit(ir, inputs, mode, true, options.baseline === true);
 		throw error;
 	}
 }
@@ -774,6 +776,7 @@ function emit(
 	inputs: CodegenInputs,
 	mode: AllocationMode,
 	far: boolean,
+	baseline: boolean,
 ): MachineFunction {
 	scratch.reset();
 	const body = analyzeBody(ir, scratch);
@@ -1739,10 +1742,23 @@ function emit(
 		});
 	};
 
+	const doubleToInt32 = (temp: Register, from: FRegister) => {
+		if (!baseline) {
+			asm.emit(fjcvtzs(temp, from));
+			return;
+		}
+		// Reducing modulo 2^32 before FCVTZS keeps the truncated result in range.
+		// Power-of-two scaling and cancellation preserve the finite remainder.
+		// An infinity subtracts itself, leaving a NaN that FCVTZS maps to zero.
+		materializeDouble(D0, 2 ** -32);
+		asm.emit(fmul(D1, from, D0), frintz(D1, D1));
+		materializeDouble(D0, 2 ** 32);
+		asm.emit(fmul(D1, D1, D0), fsub(D1, from, D1), fcvtzsX(temp, D1));
+	};
+
 	/**
 	 * w<temp> = ToInt32 of a constant, a speculated int32 or a value that may be a
-	 * Number; anything else branches to `slow`. FJCVTZS is exactly ToInt32 for every
-	 * double, so a Number converts without a call.
+	 * Number; anything else branches to `slow`.
 	 */
 	const toInt32 = (value: number, temp: Register, slow: number): Register => {
 		if (isConstant(ir.op[value]!)) {
@@ -1751,7 +1767,7 @@ function emit(
 		}
 		if (current.rep[value] === INT32) return readInt(value, temp);
 		if (current.rep[value] === DOUBLE) {
-			asm.emit(fjcvtzs(temp, readDouble(value, D3, temp)));
+			doubleToInt32(temp, readDouble(value, D3, temp));
 			return temp;
 		}
 		const boxed = readBoxed(value, temp);
@@ -1764,7 +1780,7 @@ function emit(
 			asm.bind(notInt32);
 			if (!isNumber(value)) requireNumber(boxed, slow);
 			unbox(D3, boxed);
-			asm.emit(fjcvtzs(temp, D3));
+			doubleToInt32(temp, D3);
 			asm.b(done);
 		});
 		return temp;

@@ -19,10 +19,16 @@ import {
 import { elfSymbol } from "../../compiler/x64/elf.ts";
 import { decodeRecord, isMissing, recordKey, sha256 } from "../../store/store.ts";
 import { INSTALLER_ROWS_OFFSET, installerSymbol } from "../image/installers.ts";
-import { requireNativePack } from "../pack.ts";
-import type { RuntimePack } from "../pack.ts";
+import type { LinuxPack, RuntimePack } from "../pack.ts";
+import {
+	Arm64Rela,
+	arm64GotPart,
+	arm64RelocationName,
+	relocateArm64,
+} from "./arm64-elf.ts";
 import {
 	DynamicTag,
+	EM_AARCH64,
 	EM_X86_64,
 	ElfType,
 	RELA_SIZE,
@@ -39,6 +45,8 @@ import {
 	alignUp,
 	content,
 	cString,
+	elfMachine,
+	elfMachineName,
 	readDynamic,
 	readElfFile,
 	readRela,
@@ -51,6 +59,7 @@ import {
 } from "./elf.ts";
 import type {
 	ElfFile,
+	ElfMachine,
 	ProgramHeader,
 	RelaEntry,
 	SectionHeader,
@@ -132,9 +141,8 @@ export interface Region {
 /**
  * A place in the template that refers to a symbol the application provides:
  * `rel32`, a PC-relative displacement at `at` with `addend`, which the writer
- * rewrites; `dynamic`, a `R_X86_64_RELATIVE` entry of `.rela.dyn`, such as a GOT
- * slot the linker could not relax, whose addend becomes the symbol's address plus
- * `delta`.
+ * rewrites; `arm64`, an A64 instruction the writer rewrites; `dynamic`, a relative
+ * entry of `.rela.dyn` whose addend becomes the symbol's address plus `delta`.
  */
 export type TemplateSite =
 	| {
@@ -142,6 +150,13 @@ export type TemplateSite =
 			readonly symbol: ApplicationSymbol;
 			readonly at: number;
 			readonly addend: number;
+	  }
+	| {
+			readonly kind: "arm64";
+			readonly symbol: ApplicationSymbol;
+			readonly at: number;
+			readonly addend: number;
+			readonly type: number;
 	  }
 	| {
 			readonly kind: "dynamic";
@@ -242,8 +257,7 @@ export function prepareStandaloneTemplate(
 	pack: RuntimePack,
 	options: PrepareTemplateOptions = {},
 ): PreparedTemplate & { readonly hit: boolean } {
-	requireNativePack(pack);
-	const format = pack.target === "x86_64-unknown-linux-gnu" ? "elf" : "macho";
+	const format = pack.target === "aarch64-apple-darwin" ? "macho" : "elf";
 	if (pack.recipe.linkArgs.some((arg) => typeof arg !== "string" && "directory" in arg))
 		throw new Error(
 			"a standalone template cannot embed an absolute search path into its pack",
@@ -285,7 +299,7 @@ export function prepareStandaloneTemplate(
 		};
 		let bytes: Uint8Array;
 		let record: TemplateRecord;
-		if (pack.target === "x86_64-unknown-linux-gnu") {
+		if (pack.target !== "aarch64-apple-darwin") {
 			const linked = linkElfTemplate(pack, capacities, imports, installers, scratch, {
 				linker: options.linker ?? "ld.lld",
 				environment,
@@ -335,7 +349,7 @@ export function prepareStandaloneTemplate(
 
 /** Links an ELF template in `scratch` with `--emit-relocs` and derives its record. */
 function linkElfTemplate(
-	pack: RuntimePack,
+	pack: LinuxPack,
 	capacities: Capacities,
 	imports: ReadonlyArray<string>,
 	installers: ReadonlyArray<string>,
@@ -344,7 +358,8 @@ function linkElfTemplate(
 ) {
 	const { linker, environment } = options;
 	const stub = path.join(scratch, "stub.o");
-	writeFileSync(stub, templateStub(capacities));
+	const machine = elfMachine(pack.target);
+	writeFileSync(stub, templateStub(capacities, machine));
 	const output = path.join(scratch, "template");
 	const linked = spawnSync(
 		linker,
@@ -353,6 +368,8 @@ function linkElfTemplate(
 			output,
 			// Keeps the runtime's relocations, which locate its references to the application.
 			"--emit-relocs",
+			// AArch64 relaxations can change the instruction under a retained relocation.
+			...(machine === EM_AARCH64 ? ["--no-relax"] : []),
 			stub,
 			...pack.linkInputs,
 			...pack.linkArgs,
@@ -377,7 +394,7 @@ function linkElfTemplate(
 		env: environment,
 	});
 	return {
-		...deriveTemplate(readFileSync(output), capacities, imports, installers),
+		...deriveTemplate(readFileSync(output), capacities, imports, installers, machine),
 		linker: version.stdout.trim().split("\n")[0] ?? linker,
 	};
 }
@@ -500,13 +517,16 @@ export function deriveTemplate(
 	capacities: Capacities,
 	imports: ReadonlyArray<string>,
 	installers: ReadonlyArray<string>,
+	machine: ElfMachine = EM_X86_64,
 ): { readonly elf: Uint8Array; readonly record: DerivedRecord } {
 	const fail = (message: string): never => {
 		throw new Error(`the prelinked template ${message}`);
 	};
 	const file = readElfFile(raw);
-	if (file.type !== ElfType.shared || file.machine !== EM_X86_64)
-		fail("is not an x86-64 position-independent executable");
+	if (file.type !== ElfType.shared || file.machine !== machine)
+		fail(`is not a position-independent ${elfMachineName(machine)} executable`);
+	const arm64 = machine === EM_AARCH64;
+	const dynamicTypes = arm64 ? Arm64Rela : Relocation;
 	const { sections, segments } = file;
 	const optionalSection = (name: string): number | undefined => {
 		const found = sections.flatMap((section, index) =>
@@ -692,8 +712,8 @@ export function deriveTemplate(
 	const entries = readRela(content(raw, relaDyn));
 	if (
 		relative === undefined ||
-		entries.slice(0, relative).some((entry) => entry.type !== Relocation.relative) ||
-		entries[relative]?.type === Relocation.relative
+		entries.slice(0, relative).some((entry) => entry.type !== dynamicTypes.relative) ||
+		entries[relative]?.type === dynamicTypes.relative
 	)
 		fail("does not lead .rela.dyn with exactly DT_RELACOUNT relative relocations");
 
@@ -754,13 +774,26 @@ export function deriveTemplate(
 	const dynamicEntry = (slot: number, addend: number) => {
 		const index = entries.findIndex((entry) => entry.offset === slot);
 		const entry = entries[index];
-		if (entry?.type !== Relocation.relative || entry.addend !== addend) return undefined;
+		if (entry?.type !== dynamicTypes.relative || entry.addend !== addend)
+			return undefined;
 		if (rawData.getBigUint64(fileOffset(slot), true) !== 0n)
 			fail(`applies its dynamic relocation at 0x${slot.toString(16)} in place`);
 		return index;
 	};
 	const sites: Array<TemplateSite> = [];
-	const recorded = new Set<number>();
+	const recorded = new Map<number, Extract<TemplateSite, { kind: "dynamic" }>>();
+	const recordDynamic = (site: Extract<TemplateSite, { kind: "dynamic" }>) => {
+		const previous = recorded.get(site.entry);
+		// Several loads can share a GOT slot if they continue to address the same bytes.
+		if (previous === undefined) {
+			recorded.set(site.entry, site);
+			sites.push(site);
+		} else if (previous.symbol !== site.symbol || previous.delta !== site.delta)
+			fail(
+				`shares the relative relocation for ${APPLICATION_SYMBOLS[site.symbol]} with another application symbol`,
+			);
+	};
+	const got = new Map<ApplicationSymbol, Map<number, Array<RelaEntry>>>();
 	for (const table of sections) {
 		if (table.type !== SectionType.rela || allocated(table)) continue;
 		const target = sections[table.info];
@@ -779,34 +812,79 @@ export function deriveTemplate(
 					fail(`refers to its ${role} region at 0x${at.toString(16)}`);
 				continue;
 			}
-			const site = classifySite(name, relocation, symbol.value, {
-				displacement: () => rawData.getInt32(fileOffset(at), true),
-				dynamicEntry,
-				fail,
-			});
-			// Several loads can share one GOT slot, which the writer updates once.
-			if (site.kind === "dynamic") {
-				if (recorded.has(site.entry)) continue;
-				recorded.add(site.entry);
+			if (
+				arm64 &&
+				(relocation.type === Arm64Rela.gotPage || relocation.type === Arm64Rela.gotLoad)
+			) {
+				const part = arm64GotPart(
+					rawData.getUint32(fileOffset(at), true),
+					at,
+					relocation.type,
+				);
+				const target = symbol.value + relocation.addend;
+				const targets = got.get(name) ?? new Map<number, Array<RelaEntry>>();
+				const slots = targets.get(target) ?? entries;
+				targets.set(
+					target,
+					slots.filter(
+						(entry) =>
+							entry.type === Arm64Rela.relative &&
+							entry.addend === target &&
+							(relocation.type === Arm64Rela.gotPage
+								? entry.offset - (entry.offset % 4096) === part
+								: entry.offset % 4096 === part),
+					),
+				);
+				got.set(name, targets);
+				continue;
 			}
-			sites.push(site);
+			const site = arm64
+				? classifyArm64Site(name, relocation, symbol.value, {
+						word: () => rawData.getUint32(fileOffset(at), true),
+						dynamicEntry,
+						fail,
+					})
+				: classifySite(name, relocation, symbol.value, {
+						displacement: () => rawData.getInt32(fileOffset(at), true),
+						dynamicEntry,
+						fail,
+					});
+			if (site.kind === "dynamic") recordDynamic(site);
+			else sites.push(site);
 		}
 	}
+	// The empty definition table's bounds initially have the same address. Both
+	// halves of each GOT reference identify which slot belongs to which bound.
+	for (const [symbol, targets] of got)
+		for (const [target, slots] of targets) {
+			const slot = slots.length === 1 ? slots[0] : undefined;
+			const entry = slot && dynamicEntry(slot.offset, target);
+			if (entry === undefined)
+				return fail(
+					`does not resolve ${APPLICATION_SYMBOLS[symbol]} to a unique GOT slot`,
+				);
+			recordDynamic({
+				kind: "dynamic",
+				symbol,
+				entry,
+				delta: target - symbolOf(symbol).value,
+			});
+		}
 	if (!sites.some((site) => site.symbol === "entry"))
 		fail(
 			`never refers to ${APPLICATION_SYMBOLS.entry}, so it cannot start an application`,
 		);
-	const checkDynamic = (list: ReadonlyArray<RelaEntry>, recordedEntries?: Set<number>) =>
+	const checkDynamic = (list: ReadonlyArray<RelaEntry>, allowAppReferences = false) =>
 		list.forEach((entry, index) => {
 			if (insideRegion(entry.offset) !== undefined)
 				fail(`relocates its region at 0x${entry.offset.toString(16)} at load time`);
 			const pointsIn =
-				(entry.type === Relocation.relative || entry.type === Relocation.irelative) &&
+				(entry.type === dynamicTypes.relative || entry.type === dynamicTypes.irelative) &&
 				insideRegion(entry.addend) !== undefined;
-			if (pointsIn && !recordedEntries?.has(index))
+			if (pointsIn && !(allowAppReferences && recorded.has(index)))
 				fail(`points into its region from 0x${entry.offset.toString(16)} at load time`);
 		});
-	checkDynamic(entries, recorded);
+	checkDynamic(entries, true);
 	if (relaPlt !== undefined) checkDynamic(readRela(content(raw, relaPlt)));
 	checkUnwind(raw, sections, regions.code, fail);
 
@@ -909,6 +987,35 @@ function classifySite(
 		default:
 			return access.fail(`refers with ${where}, which the writer cannot rewrite`);
 	}
+}
+
+function classifyArm64Site(
+	symbol: ApplicationSymbol,
+	relocation: RelaEntry,
+	value: number,
+	access: {
+		readonly word: () => number;
+		readonly dynamicEntry: (slot: number, addend: number) => number | undefined;
+		readonly fail: (message: string) => never;
+	},
+): TemplateSite {
+	const { offset: at, type, addend } = relocation;
+	const target = value + addend;
+	const where = `${arm64RelocationName(type)} to ${APPLICATION_SYMBOLS[symbol]} at 0x${at.toString(16)}`;
+	if (type === Arm64Rela.pointer64) {
+		const entry = access.dynamicEntry(at, target);
+		if (entry === undefined)
+			return access.fail(`has no relative relocation for ${where}`);
+		return { kind: "dynamic", symbol, entry, delta: addend };
+	}
+	const word = access.word();
+	try {
+		if (relocateArm64(word, at, target, type, where) === word)
+			return { kind: "arm64", symbol, at, addend, type };
+	} catch (error) {
+		return access.fail(`has an unsupported reference: ${(error as Error).message}`);
+	}
+	return access.fail(`does not hold the resolved ${where}`);
 }
 
 /**

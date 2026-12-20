@@ -82,8 +82,8 @@ Synchronous applications can link the smaller `test262_main.c` driver.
 ## Cross builds
 
 An explicit `build --target <rust-triple>` links against the runtime pack prepared
-for that target. Preparing the x86-64 Linux pack compiles its runtime through Zig;
-linking needs only `ld.lld`. Cross-built executables live under
+for that target. The arm64 and x86-64 Linux packs build the runtime with Zig.
+Linking against a prepared Linux pack needs `ld.lld`. Cross-built executables live under
 `.cache/mal-build/production/<rust-triple>/`; `maligator run` remains a native-host
 command.
 
@@ -95,7 +95,8 @@ and print its `pack.json` with:
 
 ```shell
 node bench/poc/pack/prepare.ts                                     # Darwin arm64, on an Apple silicon Mac
-node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu   # x86-64 Linux, from any host Zig runs on
+node bench/poc/pack/prepare.ts --target aarch64-unknown-linux-gnu   # arm64 Linux
+node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu    # x86-64 Linux
 ```
 
 Each pack lives under `<user-cache>/maligator/v1/poc-runtime-packs/<identity>/`, and
@@ -120,12 +121,17 @@ installed CLI.
 The Linux pack compiles like the release runtime archives in
 [`src/prebuilt-runtime.ts`](../src/prebuilt-runtime.ts): Zig's versioned glibc target
 and the baseline CPU, which `pack.json` records as `glibc` and `cpu`. It needs the
-pinned Zig, from `ZIG` or the user cache, and Rust's `x86_64-unknown-linux-gnu`
-standard library. Preparation also copies in the startup object, C++ runtime and glibc
-link stubs that Zig's driver would link, so an application links with `ld.lld` alone
-into a PIE for the glibc loader. It rejects archive members that are not x86-64 ELF
-objects or that carry LLVM bitcode, and removes the embedded bitcode sections of
-Rust's prebuilt compiler-builtins objects.
+pinned Zig, from `ZIG` or the user cache, and the Rust standard library for the
+target. Preparation copies the startup object, C++ runtime and glibc link stubs
+that Zig would link, so `ld.lld` can link a PIE for the glibc loader. Pack archives
+must contain ELF objects for the target. Preparation removes the bitcode sections
+from Rust's prebuilt compiler-builtins objects and rejects other LLVM bitcode.
+
+The driver can also write a Linux PIE directly with `--link standalone`. First
+prepare a template with `node src/driver/standalone/prepare.ts --pack <pack.json>`.
+Pass `--installers` to match the application's installer set when it uses a subset
+of the pack. The writer rejects imports outside the template's fixed exports and
+reports any arm64 call that exceeds the branch instruction's range.
 
 ## Build modes
 

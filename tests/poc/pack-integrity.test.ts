@@ -25,14 +25,9 @@ import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { Assembler as ArmAssembler, movzW, RET } from "../../src/compiler/arm64.ts";
 import { writeObject } from "../../src/compiler/macho.ts";
 import { Assembler as X64Assembler, RAX } from "../../src/compiler/x64/assembler.ts";
-import { writeElfObject } from "../../src/compiler/x64/elf.ts";
-import {
-	PACK_MANIFEST_SCHEMA,
-	packFile,
-	readPack,
-	requireNativePack,
-} from "../../src/driver/pack.ts";
-import type { NativeRuntimePack, PackFile } from "../../src/driver/pack.ts";
+import { EM_AARCH64, writeElfObject } from "../../src/compiler/x64/elf.ts";
+import { PACK_MANIFEST_SCHEMA, packFile, readPack } from "../../src/driver/pack.ts";
+import type { PackFile, RuntimePack } from "../../src/driver/pack.ts";
 import { Store } from "../../src/store/store.ts";
 import {
 	build,
@@ -202,7 +197,7 @@ describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 });
 
 /** A strong main replaces the pack's weak entry point on both linkers. */
-function exitMain(pack: NativeRuntimePack, status: number): Uint8Array {
+function exitMain(pack: RuntimePack, status: number): Uint8Array {
 	if (pack.target === "x86_64-unknown-linux-gnu") {
 		const assembly = new X64Assembler();
 		assembly.movImm(RAX, BigInt(status));
@@ -216,6 +211,12 @@ function exitMain(pack: NativeRuntimePack, status: number): Uint8Array {
 	const assembly = new ArmAssembler();
 	assembly.emit(movzW(0, status), RET);
 	const { code, relocations } = assembly.finish();
+	if (pack.target === "aarch64-unknown-linux-gnu")
+		return writeElfObject({
+			machine: EM_AARCH64,
+			text: { bytes: code, relocations: [] },
+			symbols: [{ name: "main", section: "text", offset: 0, size: code.length }],
+		}).bytes;
 	return writeObject({
 		text: { segment: "__TEXT", name: "__text", bytes: code, relocations },
 		symbols: [{ name: "_main", section: "text", offset: 0 }],
@@ -229,7 +230,6 @@ function packWithReplaceableMain(original: string) {
 	cpSync(path.dirname(original), directory, { recursive: true });
 	const manifest = path.join(directory, "pack.json");
 	const pack = readPack(manifest);
-	requireNativePack(pack);
 	const main = "objects/fixture-main.o";
 	writeFileSync(path.join(directory, main), exitMain(pack, 0));
 	rewriteManifest(manifest, (value) => {

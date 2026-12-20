@@ -24,8 +24,9 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            reads no pack; build only
   --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_POC_PACK);
                            \`node bench/poc/pack/prepare.ts\` prints one
-  --target <triple>        aarch64-apple-darwin (Mach-O, linked with Apple ld) or
-                           x86_64-unknown-linux-gnu (ELF, linked with ld.lld from PATH);
+  --target <triple>        aarch64-apple-darwin (Mach-O, linked with Apple ld),
+                           aarch64-unknown-linux-gnu or x86_64-unknown-linux-gnu (ELF,
+                           linked with ld.lld from PATH);
                            the pack must be prepared for it (default: the pack's target);
                            native only
   --store <dir>            content-addressed record store (default: compiler-store in the
