@@ -652,16 +652,21 @@ function buildRuntimeArchives(
 
 /**
  * The build jobs of a Cargo build and of the runtime C compile running beside it.
- * Cargo's crate graph keeps about two jobs busy, so it takes half of the budget,
- * rounded up, and never more than its own job limit.
+ * A cold Cargo build is the longer of the two and keeps every job busy, and its
+ * final crate's code generation can use them all once the C compile, bounded by
+ * its largest unit, has finished. Cargo's job count is fixed when it starts, so it
+ * takes the whole budget, up to its own limit, and the C compile half of it: the
+ * two oversubscribe the budget while both run instead of idling C's share later.
  */
 function overlappedBuildJobs(
 	environment: NodeJS.ProcessEnv,
 ): { rust: number; c: number } | undefined {
 	const jobs = nativeBuildJobs(environment);
 	if (jobs < 2) return undefined;
-	const rust = Math.min(Math.ceil(jobs / 2), cargoBuildJobs(environment));
-	return { rust, c: jobs - rust };
+	return {
+		rust: Math.min(jobs, cargoBuildJobs(environment)),
+		c: Math.floor(jobs / 2),
+	};
 }
 
 /** Builds the runtime archives once; a concurrent build of the same key reuses them. */
@@ -700,7 +705,7 @@ function publishRuntimeArchives(
 /**
  * Ensure the C and Rust runtime artifacts selected by one resolved context. A cold
  * runtime starts Cargo in the background first, so that it runs beside the runtime
- * C compile on its share of the build jobs.
+ * C compile.
  */
 export function ensureNativeArtifacts(
 	context: NativeBuildContext,
