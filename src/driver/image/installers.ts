@@ -77,6 +77,11 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
  */
 const GLOBAL_OBJECT = "globalThis";
 
+/** A use of the global object itself, which selects every installer. */
+export const GLOBAL_OBJECT_USE: ReadonlyArray<GlobalUse> = [
+	{ name: GLOBAL_OBJECT, optional: true },
+];
+
 const importsOnly = new Set(
 	INSTALLERS.filter((installer) => installer.importOnly).map(({ name }) => name),
 );

@@ -70,7 +70,12 @@ import type { FileIdentity, StoreFault } from "../store/store.ts";
 import { compilerIdentity } from "./identity.ts";
 import { PatchDeclined, PublishedImage, verifiedDigest } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
-import { INSTALLERS, mergeGlobals, selectInstallers } from "./image/installers.ts";
+import {
+	GLOBAL_OBJECT_USE,
+	INSTALLERS,
+	mergeGlobals,
+	selectInstallers,
+} from "./image/installers.ts";
 import type { GlobalUse } from "./image/installers.ts";
 import {
 	confirmUnchanged,
@@ -2642,7 +2647,13 @@ class BuildRun {
 		const { product, options } = this.#c;
 		if (product.kind !== "native")
 			throw new Error("a portable build links no installers");
-		return selectInstallers(modules, product.pack.installers, options.pack!);
+		// A C entry object can call any runtime API, so like a program that reads the
+		// global object it reaches every installer the pack provides.
+		const reached =
+			options.entryObject === undefined
+				? modules
+				: [...modules, { id: "the C entry object", globals: GLOBAL_OBJECT_USE }];
+		return selectInstallers(reached, product.pack.installers, options.pack!);
 	}
 
 	#globals(module: Linked): ReadonlyArray<GlobalUse> {
