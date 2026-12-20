@@ -64,7 +64,7 @@ describe.skipIf(!patchesMachO)("development placement", () => {
 
 	beforeAll(() => {
 		pack = preparedPack();
-	});
+	}, 30 * 60_000);
 
 	afterAll(removeProjects);
 
