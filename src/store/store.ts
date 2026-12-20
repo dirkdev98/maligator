@@ -178,6 +178,13 @@ export interface RecordEnvelope<T> {
 const RECORD_SCHEMA = 2;
 const DIGEST = /^[0-9a-f]{64}$/;
 
+/**
+ * Test-only: `fail-record-write` makes the store's first record write fail halfway
+ * through its bytes with ENOSPC, the way a full disk ends a write.
+ */
+export const STORE_FAULTS = ["fail-record-write"] as const;
+export type StoreFault = (typeof STORE_FAULTS)[number];
+
 export class Store {
 	readonly root: string;
 	readonly counters: StoreCounters = {
@@ -201,9 +208,11 @@ export class Store {
 		damagedRecords: 0,
 	};
 	readonly #directories = new Set<string>();
+	#fault: StoreFault | undefined;
 
-	constructor(root: string) {
+	constructor(root: string, options: { readonly fault?: StoreFault } = {}) {
 		this.root = path.resolve(root);
+		this.#fault = options.fault;
 	}
 
 	blobPath(digest: string): string {
@@ -348,7 +357,13 @@ export class Store {
 		const envelope: RecordEnvelope<T> = { schema: RECORD_SCHEMA, kind, key, value };
 		const json = JSON.stringify(envelope);
 		const bytes = new TextEncoder().encode(`${sha256(json)}\n${json}`);
-		const { writtenNs } = this.#atomicWrite(this.#recordPath(area, kind, key), bytes);
+		const failMidway = area === "records" && this.#fault === "fail-record-write";
+		if (failMidway) this.#fault = undefined;
+		const { writtenNs } = this.#atomicWrite(
+			this.#recordPath(area, kind, key),
+			bytes,
+			failMidway,
+		);
 		this.counters.recordWrites++;
 		this.counters.recordBytesWritten += bytes.length;
 		return writtenNs;
@@ -412,6 +427,7 @@ export class Store {
 	#atomicWrite(
 		file: string,
 		bytes: Uint8Array,
+		failMidway = false,
 	): { writtenNs: bigint; identity: FileIdentity } {
 		const directory = path.dirname(file);
 		if (!this.#directories.has(directory)) {
@@ -421,8 +437,16 @@ export class Store {
 		const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
 		const descriptor = openSync(temporary, "wx");
 		try {
-			for (let written = 0; written < bytes.length;)
-				written += writeSync(descriptor, bytes, written, bytes.length - written);
+			const end = failMidway ? bytes.length >> 1 : bytes.length;
+			for (let written = 0; written < end;)
+				written += writeSync(descriptor, bytes, written, end - written);
+			if (failMidway) {
+				const error: NodeJS.ErrnoException = new Error(
+					`ENOSPC: no space left on device, write '${temporary}'`,
+				);
+				error.code = "ENOSPC";
+				throw error;
+			}
 			renameSync(temporary, file);
 			const stat = fstatSync(descriptor, { bigint: true });
 			return { writtenNs: stat.mtimeNs, identity: fileIdentity(stat) };

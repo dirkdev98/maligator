@@ -149,6 +149,8 @@ describe.skipIf(!canLink)("cache integrity", () => {
 		// A blank line shifts every source position in the module but none of its code.
 		const file = path.join(target.graph.root, "lib/m01.js");
 		writeFileSync(file, `\n${readFileSync(file, "utf8")}`);
+		// Without it the unchanged link inputs would keep the executable and nothing links.
+		rmSync(target.output);
 		const result = build(target, pack);
 		expect(result.status, result.stderr).toBe(0);
 		expect(damagedLinkInputs(linkCommand(result, target.store)!)).toEqual([]);

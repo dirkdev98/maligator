@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { enableCompileCache } from "node:module";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { maligatorCacheDirectory } from "../cache-root.ts";
 
 // Taken before the driver loads, so the trace separates Node startup from module loading.
 const cliStartMs = performance.now();
@@ -14,7 +15,8 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
 
   --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_POC_PACK);
                            \`node bench/poc/pack/prepare.ts\` prints one
-  --store <dir>            content-addressed record store (default: .cache/poc/two-function/store)
+  --store <dir>            content-addressed record store (default: compiler-store in the
+                           Maligator cache, $MALIGATOR_CACHE_DIR/v1 when set)
   --workers <n|auto>       compiler helper threads; 0 compiles on the coordinator thread;
                            auto (default) compiles on the coordinator and starts up to three
                            helpers once queued work outweighs their startup
@@ -31,18 +33,23 @@ const usage = `usage: node src/driver/cli.ts build <entry.js> -o <exe> [options]
 
   testing only:
   --perturb <seed>         shuffle job order and delay completions; output must not change
-  --fault <name>           duplicate-late-reply, stop-before-publish (SIGSTOP once linked,
-                           to race or cancel the build), kill-before-publish or
+  --fault <name>           duplicate-late-reply, kill-worker (the first helper exits in its
+                           second job), fail-record-write (the first record write fails
+                           halfway with ENOSPC), stop-before-publish (SIGSTOP once
+                           linked, to race or cancel the build), kill-before-publish or
                            kill-after-publish
 
 watch keeps workers warm, rebuilds after a change to any observed input, and prints
 one JSON report per generation on stdout, or a \`settled\` line for a file event that
-changed no input's bytes. It reads commands from stdin: \`rebuild\`,
-\`drop-next-event\` (ignore the next file event, to test recovery) and \`quit\`.`;
+changed no input's bytes. While idle it rechecks the observed inputs every second, so
+an edit whose file events were lost is still built. It reads commands from stdin:
+\`rebuild\`, \`drop-next-event\` (ignore the next file event), \`drop-events\` (ignore
+every file event from now on; both test recovery) and \`quit\`.`;
 
-const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const FAULTS = [
 	"duplicate-late-reply",
+	"kill-worker",
+	"fail-record-write",
 	"stop-before-publish",
 	"kill-before-publish",
 	"kill-after-publish",
@@ -121,7 +128,7 @@ async function main(): Promise<number> {
 		entry,
 		output: values.output,
 		pack,
-		store: values.store ?? path.join(repositoryRoot, ".cache/poc/two-function/store"),
+		store: values.store ?? path.join(maligatorCacheDirectory(), "compiler-store"),
 		schedule:
 			workers === "auto"
 				? pool.automaticPolicy()

@@ -276,8 +276,10 @@ Maligator keeps reusable inputs separate from project outputs:
 ```text
 <user-cache>/maligator/v1/artifact-store-v3/actions/     producer/action result manifests
 <user-cache>/maligator/v1/artifact-store-v3/blobs/sha256/ immutable content-addressed outputs
+<user-cache>/maligator/v1/compiler-store/                the new compiler's records, objects and product heads
 <user-cache>/maligator/v1/frontend-v3/                  serialized VM and compiler images
 <user-cache>/maligator/v1/linked-images-v3/             references to linked frontend and test images
+<user-cache>/maligator/v1/poc-runtime-packs/             runtime packs prepared for the new compiler
 <user-cache>/maligator/v1/thinlto/                       the linker's ThinLTO code generation cache
 <user-cache>/maligator/v1/toolchains/                    tool identity and capability probes
 <user-cache>/maligator/v1/work/                          disposable compiler/Cargo scratch

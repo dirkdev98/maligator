@@ -9,6 +9,7 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
@@ -30,10 +31,12 @@ import type { Trace } from "./trace.ts";
  * Test-only: stop the build once it linked, so a test can resume, race or cancel it,
  * or kill it right before or right after the executable is replaced.
  */
-export type PublishFault =
-	| "stop-before-publish"
-	| "kill-before-publish"
-	| "kill-after-publish";
+export const PUBLISH_FAULTS = [
+	"stop-before-publish",
+	"kill-before-publish",
+	"kill-after-publish",
+] as const;
+export type PublishFault = (typeof PUBLISH_FAULTS)[number];
 
 /** How a build hands its product to the destination; see `publish`. */
 export interface Publication {
@@ -43,10 +46,18 @@ export interface Publication {
 	 * the build read. A build with a changed input is stale and publishes nothing.
 	 */
 	readonly changedInput: () => string | undefined;
-	/** Persists the records that describe the published product. */
-	readonly commit: (product: PublishedProduct) => void;
+	/**
+	 * Persists the records that describe the product, before it replaces the
+	 * destination. A failure here, such as a full disk, publishes nothing.
+	 */
+	readonly commit: (product: CommittedProduct) => void;
+	/** Records the identity the product has at the destination, once it is there. */
+	readonly published: (product: PublishedProduct) => void;
 	readonly fault?: PublishFault;
 }
+
+/** What records say about a product: everything but its identity at the destination. */
+export type CommittedProduct = Omit<PublishedProduct, "identity">;
 
 export interface LinkRequest extends Publication {
 	readonly pack: RuntimePack;
@@ -145,8 +156,8 @@ export function patchAndPublish(
 
 /**
  * Records that the executable already at the destination, `current`, is the product
- * of the build's inputs, when the build changed no code. Its identity must still be
- * the one the caller verified.
+ * of the build's inputs, when linking them would reproduce it. Its identity must
+ * still be the one the caller verified.
  */
 export function republish(
 	trace: Trace,
@@ -166,8 +177,9 @@ export function republish(
 			const identity = identityOf(request.output);
 			if (identity === undefined || !sameIdentity(identity, current.identity))
 				throw new Error(`${request.output} changed during the build; build again`);
-			trace.mark("published");
 			request.commit(current);
+			trace.mark("published");
+			request.published(current);
 			return current;
 		} finally {
 			unlock();
@@ -184,11 +196,17 @@ export function republish(
  * left behind.
  *
  * Builds publishing to one destination take turns under its lock, which covers the
- * input recheck, the rename and the commit. A build that produced its executable from
- * inputs that changed since therefore cannot replace a product that a newer build
- * published, and records always describe the executable they sit next to. A patch
- * also needs the destination to still hold the generation it patched, since the rest
- * of its bytes come from that one.
+ * input recheck, the commit, the rename and recording the new identity. A build that
+ * produced its executable from inputs that changed since therefore cannot replace a
+ * product that a newer build published. A patch also needs the destination to still
+ * hold the generation it patched, since the rest of its bytes come from that one.
+ *
+ * Records are committed before the rename, so a build that fails to persist them, on
+ * a full or failing disk, leaves the previous executable in place: a failed build
+ * never replaces it. A build that dies between the two leaves records for a product
+ * the destination does not hold, which the next build finds when it verifies the
+ * product and relinks. Only the identity, which exists once the file is in place, is
+ * recorded after the rename.
  */
 function publish(
 	trace: Trace,
@@ -225,6 +243,7 @@ function publish(
 							`${request.output} changed during the build; it was not replaced, build again`,
 						);
 				}
+				request.commit({ path: request.output, digest, size: statSync(staged).size });
 				if (request.fault === "kill-before-publish") process.kill(process.pid, "SIGKILL");
 				renameSync(staged, request.output);
 				if (request.fault === "kill-after-publish") process.kill(process.pid, "SIGKILL");
@@ -237,7 +256,7 @@ function publish(
 				trace.count("outputBytes", identity.size);
 				trace.mark("published");
 				const product = { path: request.output, digest, size: identity.size, identity };
-				request.commit(product);
+				request.published(product);
 				return product;
 			} finally {
 				unlock();

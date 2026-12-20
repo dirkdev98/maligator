@@ -95,7 +95,8 @@ export interface JobSpan {
  * separate. A watch build publishes either through `ld` (`linkJobs`) or by patching
  * the previous executable (`patchJobs`, `patchBytesWritten`); `cloneFallbacks` counts
  * patches that had to copy the previous executable because the file system cannot
- * clone it.
+ * clone it. `workersLost` counts helpers that exited during the build and
+ * `jobsRetried` the jobs lost with them that ran again.
  */
 export const COUNTERS = [
 	"sourceChecks",
@@ -110,7 +111,9 @@ export const COUNTERS = [
 	"emissions",
 	"objectsChanged",
 	"workerLaunches",
+	"workersLost",
 	"jobs",
+	"jobsRetried",
 	"rejectedReplies",
 	"moduleVisits",
 	"modulesReopened",

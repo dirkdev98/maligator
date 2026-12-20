@@ -159,7 +159,8 @@ async function editAndWait(watcher: WatchProcess, edit: Edit): Promise<WatchSamp
 			const trigger = message.trigger;
 			if (
 				(message.type !== "build" && message.type !== "settled") ||
-				trigger?.reason !== "event" ||
+				// An idle rescan can notice the write before its event arrives.
+				(trigger?.reason !== "event" && trigger?.reason !== "rescan") ||
 				!trigger.events.includes(edit.file) ||
 				!startedAfterWrite(message)
 			)

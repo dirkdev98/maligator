@@ -17,7 +17,7 @@ export interface WatchContext {
 }
 
 interface Trigger {
-	readonly reason: "start" | "event" | "command" | "watch";
+	readonly reason: "start" | "event" | "command" | "watch" | "rescan";
 	/** Epoch milliseconds of the first event this build answers. */
 	readonly firstEventAt: number;
 	readonly events: Array<string>;
@@ -27,6 +27,16 @@ const epoch = () => performance.timeOrigin + performance.now();
 
 /** Inputs watched one by one at most; the recursive watcher still covers the rest. */
 const FILE_WATCH_LIMIT = 4096;
+
+/**
+ * How long a session stays quiet, with no file event and no build, before it
+ * rechecks its inputs itself, and how often it does so while quiet. File events are
+ * only hints, and FSEvents and kqueue can both drop one; without the rescan an edit
+ * whose events were lost stays unbuilt until some later event. Waiting for quiet
+ * leaves edits that are being notified to their events. When nothing changed a
+ * rescan costs one `stat` per input.
+ */
+const RESCAN_MS = 1000;
 
 /**
  * A resident build session. File events only decide when to rebuild: every build
@@ -39,7 +49,9 @@ const FILE_WATCH_LIMIT = 4096;
  * A recursive FSEvents watcher sees every file under the package root, new ones
  * included, but delivers tens of milliseconds late and coalesces. Each observed input
  * also gets its own kqueue watcher, which delivers within a millisecond, so most
- * edits are seen twice and the later notification settles.
+ * edits are seen twice and the later notification settles. Once quiet for
+ * `RESCAN_MS`, the session also rechecks every input it read, so a lost event delays
+ * a rebuild by about that long.
  */
 export async function watch(context: WatchContext): Promise<number> {
 	const { options, session } = context;
@@ -49,6 +61,7 @@ export async function watch(context: WatchContext): Promise<number> {
 	let pending: Trigger | undefined;
 	let running: Promise<void> | undefined;
 	let dropNext = false;
+	let dropAll = false;
 	let generation = 0;
 	let watcher: FSWatcher | undefined;
 	let watchedRoot: string | undefined;
@@ -58,6 +71,15 @@ export async function watch(context: WatchContext): Promise<number> {
 		{ readonly watcher: FSWatcher; readonly inode: string }
 	>();
 	let quit: ((code: number) => void) | undefined;
+	// Skipped while a build runs or waits: that build rearms it once done.
+	const rescans = setTimeout(function rescan() {
+		if (running || pending) return;
+		const changed = session.changedInputs();
+		if (changed.length > 0)
+			request({ reason: "rescan", firstEventAt: epoch(), events: changed });
+		else quiet();
+	}, RESCAN_MS);
+	const quiet = () => rescans.refresh();
 	const done = new Promise<number>((resolve) => {
 		quit = resolve;
 	});
@@ -85,7 +107,8 @@ export async function watch(context: WatchContext): Promise<number> {
 
 	const notify = (file: string, at: number) => {
 		if (!relevant(file)) return;
-		if (dropNext) {
+		quiet();
+		if (dropNext || dropAll) {
 			dropNext = false;
 			print({ type: "dropped", file });
 			return;
@@ -175,10 +198,12 @@ export async function watch(context: WatchContext): Promise<number> {
 		if (pending.reason === "event" && pending.events.every(settles)) {
 			print({ type: "settled", generation, trigger: pending, settledAt: epoch() });
 			pending = undefined;
+			quiet();
 			return;
 		}
 		running = rebuild(pending).finally(() => {
 			running = undefined;
+			quiet();
 			followInputs();
 			// The package root a build found can lie above the watched directory. Edits
 			// there before its watcher started produced no event, so validate once more.
@@ -220,6 +245,7 @@ export async function watch(context: WatchContext): Promise<number> {
 		if (command === "rebuild")
 			request({ reason: "command", firstEventAt: epoch(), events: [] });
 		else if (command === "drop-next-event") dropNext = true;
+		else if (command === "drop-events") dropAll = true;
 		else if (command === "quit") quit?.(0);
 		else if (command !== "") {
 			print({ type: "error", message: `unknown command ${JSON.stringify(command)}` });
@@ -233,6 +259,7 @@ export async function watch(context: WatchContext): Promise<number> {
 	follow(entryDirectory);
 	request({ reason: "start", firstEventAt: epoch(), events: [] });
 	const code = await done;
+	clearTimeout(rescans);
 	commands.close();
 	watcher?.close();
 	for (const file of [...fileWatchers.keys()]) unwatchFile(file);

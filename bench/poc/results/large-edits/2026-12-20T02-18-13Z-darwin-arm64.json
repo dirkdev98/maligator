@@ -1,0 +1,1957 @@
+{
+	"manifest": {
+		"experiment": "large-edits",
+		"command": [
+			"/Users/dirk/.nvm/versions/node/v26.13.0/bin/node",
+			"/private/tmp/claude-501/-Users-dirk--t3-worktrees-maligator-feat-new-compiler-8cb78b0455588c74/f77988b2-2ccd-4f56-8dd6-3a12f5c8f791/scratchpad/new-driver/bench/poc/large-edits/sequence.ts",
+			"--pack",
+			"/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json"
+		],
+		"startedAt": "2026-12-20T02:18:13.450Z",
+		"revision": "unknown",
+		"dirty": [],
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"memoryBytes": 19327352832,
+			"power": "Now drawing from 'AC Power'",
+			"load": [
+				5.947265625,
+				4.958984375,
+				4.02490234375
+			]
+		},
+		"node": "v26.13.0",
+		"sdk": {
+			"version": "27.3",
+			"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+		},
+		"linker": {
+			"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+			"version": ""
+		},
+		"extra": {
+			"experiment": "sequence",
+			"pack": "/Users/dirk/Library/Caches/maligator/v1/poc-runtime-packs/e37a1d2b287988c3db541cc429fe597990e2f7b2e76fa89f0de7fbd62172cb03/pack.json",
+			"packSha256": "1c9618893e46addfca585ddf7b68b50bc445da32bce4bf43b7d4715cf980af28",
+			"forecast": "bench/poc/results/forecast/2026-12-19T22-12-23Z-darwin-arm64.json",
+			"seed": 1,
+			"fraction": 1,
+			"inputs": [
+				[
+					"7"
+				],
+				[
+					"-3"
+				],
+				[
+					"123456"
+				]
+			],
+			"workers": "auto",
+			"nice": 15,
+			"compilerSha256": "c3c9d6073c97bdec5c2e2bdbe4cd5a38fdde444d44f75966c715484e0ffdd7b5",
+			"evidence": "indicative, Node-hosted PoC"
+		}
+	},
+	"data": {
+		"fixture": {
+			"functions": 17112,
+			"modules": 452,
+			"sourceSha256": "4d5ce7e0bf776bb0776fe0804fb91173095e5ffb2540120c59ca6bb9fd978eae",
+			"sourceBytes": 11375660,
+			"depthGuard": 2,
+			"editModule": "lib/m1.js",
+			"captureModule": "pair.js"
+		},
+		"sourceStable": true,
+		"endingSha256": "c3c9d6073c97bdec5c2e2bdbe4cd5a38fdde444d44f75966c715484e0ffdd7b5",
+		"rows": [
+			{
+				"name": "cold",
+				"budgetMs": 4000,
+				"fullMedianMs": 3192.2,
+				"offMedianMs": 3154.1,
+				"sameOutput": true,
+				"status": "pass",
+				"evidencePassed": true
+			},
+			{
+				"name": "private expression",
+				"budgetMs": 500,
+				"fullMedianMs": 391.1,
+				"offMedianMs": 3153.9,
+				"sameOutput": true,
+				"status": "pass",
+				"evidencePassed": true
+			},
+			{
+				"name": "insert declaration",
+				"budgetMs": 500,
+				"fullMedianMs": 379.4,
+				"offMedianMs": 3139.3,
+				"sameOutput": true,
+				"status": "pass",
+				"evidencePassed": true
+			},
+			{
+				"name": "remove capture reader",
+				"budgetMs": 500,
+				"fullMedianMs": 390.5,
+				"offMedianMs": 3169.1,
+				"sameOutput": true,
+				"status": "pass",
+				"evidencePassed": true
+			},
+			{
+				"name": "inlined callee",
+				"budgetMs": 1000,
+				"fullMedianMs": 381.6,
+				"offMedianMs": 3115.5,
+				"sameOutput": true,
+				"status": "unsupported",
+				"evidencePassed": null,
+				"reason": "The PoC has no inliner. The timing stand-in edits an ordinary, called function."
+			},
+			{
+				"name": "restore capture",
+				"budgetMs": 500,
+				"fullMedianMs": 373,
+				"offMedianMs": 3111.2,
+				"sameOutput": true,
+				"status": "pass",
+				"evidencePassed": true
+			}
+		],
+		"completeSequenceWithOrdinaryCallStandIn": {
+			"fullMedianMs": 5108.3,
+			"offMedianMs": 18841.8,
+			"budgetMs": 7000,
+			"belowBudget": true,
+			"fasterThanOff": true,
+			"fullTotals": [
+				5286.053541999994,
+				5108.3467930000115,
+				5069.524750000011,
+				5062.681626000034,
+				5231.78700099999
+			],
+			"offTotals": [
+				18824.024667,
+				18824.543664999976,
+				18841.835210000005,
+				19056.82796000001,
+				18859.809456999996
+			],
+			"paired": {
+				"pairs": 5,
+				"medianDelta": -13716.196871999964,
+				"low": -13994.146333999975,
+				"high": -13537.971125000007
+			}
+		},
+		"firstFailingCase": "inlined callee",
+		"trace": [
+			{
+				"row": "cold",
+				"mode": "built",
+				"counters": {
+					"lowerings": 24571,
+					"emissions": 24571,
+					"objectsChanged": 24571,
+					"moduleVisits": 454,
+					"linkJobs": 1
+				},
+				"families": 24571,
+				"unrelatedRecordsMissingFromTrace": 0,
+				"recordsReused": {
+					"reused": 0,
+					"eligible": 0,
+					"rate": null
+				},
+				"productDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+				"parity": {
+					"expected": [
+						{
+							"args": [
+								"7"
+							],
+							"stdout": "831522\n1031 9 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"-3"
+							],
+							"stdout": "-637887\n991 9 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"123456"
+							],
+							"stdout": "168467\n494827 9 70\n",
+							"status": 0
+						}
+					],
+					"ok": true,
+					"mismatches": [],
+					"siblingReturns70": true
+				},
+				"link": {
+					"positionTarget": "_mal$lib_2fm1_2ejs$positionProbe",
+					"positionTargetAddress": "0000000105287cb4",
+					"callerObject": "8c5b95548eea0e7764f00ee8931130372ca6e83dff24ea86dec0f89f27e5a51e",
+					"privateTextBytes": 292
+				},
+				"capture": {
+					"layout": [
+						"a",
+						"c"
+					],
+					"binding": "c",
+					"slot": 1,
+					"sibling": {
+						"id": "pair.js#pair/g",
+						"symbol": "_mal$pair_2ejs$pair_2fg",
+						"action": "emitted",
+						"worker": 0,
+						"object": "2438023923aa06fe6e49aa54fdc586c88b9b225e96dc589b959498b85b2d1f77",
+						"segment": "0ad9e5962e27732d41d03f7b77078c03f992745e4cdab34f6d8313787c6aff18",
+						"offset": 1296,
+						"objectSize": 832,
+						"text": "68133fccd6fcde0e436a3864786930a17929f89323a94f3279c341440f2c5fc6",
+						"textSize": 284
+					}
+				}
+			},
+			{
+				"row": "private expression",
+				"mode": "built",
+				"counters": {
+					"lowerings": 1,
+					"emissions": 1,
+					"objectsChanged": 1,
+					"moduleVisits": 0,
+					"linkJobs": 1
+				},
+				"families": 24571,
+				"unrelatedRecordsMissingFromTrace": 0,
+				"recordsReused": {
+					"reused": 24570,
+					"eligible": 24571,
+					"rate": 0.9999593016157259
+				},
+				"emitted": [
+					"lib/m1.js#privateStep"
+				],
+				"productDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+				"parity": {
+					"expected": [
+						{
+							"args": [
+								"7"
+							],
+							"stdout": "831522\n5025 9 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"-3"
+							],
+							"stdout": "-637887\n2565 9 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"123456"
+							],
+							"stdout": "168467\n373389 9 70\n",
+							"status": 0
+						}
+					],
+					"ok": true,
+					"mismatches": [],
+					"siblingReturns70": true
+				},
+				"link": {
+					"positionTarget": "_mal$lib_2fm1_2ejs$positionProbe",
+					"positionTargetAddress": "00000001052880d0",
+					"callerObject": "8c5b95548eea0e7764f00ee8931130372ca6e83dff24ea86dec0f89f27e5a51e",
+					"privateTextBytes": 1344
+				}
+			},
+			{
+				"row": "insert declaration",
+				"mode": "built",
+				"counters": {
+					"lowerings": 1,
+					"emissions": 1,
+					"objectsChanged": 1,
+					"moduleVisits": 0,
+					"linkJobs": 1
+				},
+				"families": 24572,
+				"unrelatedRecordsMissingFromTrace": 0,
+				"recordsReused": {
+					"reused": 24571,
+					"eligible": 24571,
+					"rate": 1
+				},
+				"emitted": [
+					"lib/m1.js#inserted"
+				],
+				"productDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+				"parity": {
+					"expected": [
+						{
+							"args": [
+								"7"
+							],
+							"stdout": "831522\n5025 9 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"-3"
+							],
+							"stdout": "-637887\n2565 9 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"123456"
+							],
+							"stdout": "168467\n373389 9 70\n",
+							"status": 0
+						}
+					],
+					"ok": true,
+					"mismatches": [],
+					"siblingReturns70": true
+				},
+				"positions": {
+					"expected": "lib/m1.js:21:2",
+					"diagnostic": "lib/m1.js:21:2: unsupported statement DebuggerStatement",
+					"correct": true
+				}
+			},
+			{
+				"row": "remove capture reader",
+				"mode": "built",
+				"counters": {
+					"lowerings": 3,
+					"emissions": 3,
+					"objectsChanged": 3,
+					"moduleVisits": 0,
+					"linkJobs": 1
+				},
+				"families": 24572,
+				"unrelatedRecordsMissingFromTrace": 0,
+				"recordsReused": {
+					"reused": 24569,
+					"eligible": 24572,
+					"rate": 0.9998779098160507
+				},
+				"emitted": [
+					"pair.js#pair/f",
+					"pair.js#pair/g",
+					"pair.js#pair"
+				],
+				"productDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+				"parity": {
+					"expected": [
+						{
+							"args": [
+								"7"
+							],
+							"stdout": "831522\n5025 7 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"-3"
+							],
+							"stdout": "-637887\n2565 7 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"123456"
+							],
+							"stdout": "168467\n373389 7 70\n",
+							"status": 0
+						}
+					],
+					"ok": true,
+					"mismatches": [],
+					"siblingReturns70": true
+				},
+				"capture": {
+					"layout": [
+						"c"
+					],
+					"binding": "c",
+					"slot": 0,
+					"sibling": {
+						"id": "pair.js#pair/g",
+						"symbol": "_mal$pair_2ejs$pair_2fg",
+						"action": "emitted",
+						"worker": 0,
+						"object": "3c4c6c74068b92e5808dc2c0a278d774ec84ffee0825df8b97d1aae765860856",
+						"segment": "35ff617a428765410fa9e308a8ef62de8077aa0749b1d6ce0bd45147281dc90d",
+						"offset": 1256,
+						"objectSize": 832,
+						"text": "b561ad7e1b5486d216eed8915d8d800c31ecc1ef046046e6306812bd6fc9ffaf",
+						"textSize": 284
+					},
+					"control": {
+						"reusedStaleSibling": true,
+						"failedAsExpected": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": false,
+							"mismatches": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 7 70\n",
+									"status": 0,
+									"actual": "831522\n5025 7 0\n",
+									"actualStatus": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 7 70\n",
+									"status": 0,
+									"actual": "-637887\n2565 7 0\n",
+									"actualStatus": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 7 70\n",
+									"status": 0,
+									"actual": "168467\n373389 7 0\n",
+									"actualStatus": 0
+								}
+							],
+							"siblingReturns70": true
+						}
+					}
+				}
+			},
+			{
+				"row": "inlined callee",
+				"mode": "built",
+				"counters": {
+					"lowerings": 1,
+					"emissions": 1,
+					"objectsChanged": 1,
+					"moduleVisits": 0,
+					"linkJobs": 1
+				},
+				"families": 24572,
+				"unrelatedRecordsMissingFromTrace": 0,
+				"recordsReused": {
+					"reused": 24571,
+					"eligible": 24572,
+					"rate": 0.9999593032720169
+				},
+				"emitted": [
+					"lib/m1.js#callTarget"
+				],
+				"productDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+				"parity": {
+					"expected": [
+						{
+							"args": [
+								"7"
+							],
+							"stdout": "831522\n5026 7 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"-3"
+							],
+							"stdout": "-637887\n2566 7 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"123456"
+							],
+							"stdout": "168467\n373390 7 70\n",
+							"status": 0
+						}
+					],
+					"ok": true,
+					"mismatches": [],
+					"siblingReturns70": true
+				}
+			},
+			{
+				"row": "restore capture",
+				"mode": "built",
+				"counters": {
+					"lowerings": 0,
+					"emissions": 0,
+					"objectsChanged": 3,
+					"moduleVisits": 0,
+					"linkJobs": 1
+				},
+				"families": 24572,
+				"unrelatedRecordsMissingFromTrace": 0,
+				"recordsReused": {
+					"reused": 24572,
+					"eligible": 24572,
+					"rate": 1
+				},
+				"emitted": [],
+				"productDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+				"parity": {
+					"expected": [
+						{
+							"args": [
+								"7"
+							],
+							"stdout": "831522\n5026 9 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"-3"
+							],
+							"stdout": "-637887\n2566 9 70\n",
+							"status": 0
+						},
+						{
+							"args": [
+								"123456"
+							],
+							"stdout": "168467\n373390 9 70\n",
+							"status": 0
+						}
+					],
+					"ok": true,
+					"mismatches": [],
+					"siblingReturns70": true
+				},
+				"capture": {
+					"layout": [
+						"a",
+						"c"
+					],
+					"binding": "c",
+					"slot": 1,
+					"sibling": {
+						"id": "pair.js#pair/g",
+						"symbol": "_mal$pair_2ejs$pair_2fg",
+						"action": "reused-record",
+						"object": "2438023923aa06fe6e49aa54fdc586c88b9b225e96dc589b959498b85b2d1f77",
+						"segment": "0ad9e5962e27732d41d03f7b77078c03f992745e4cdab34f6d8313787c6aff18",
+						"offset": 1296,
+						"objectSize": 832,
+						"text": "68133fccd6fcde0e436a3864786930a17929f89323a94f3279c341440f2c5fc6",
+						"textSize": 284
+					}
+				}
+			}
+		],
+		"timed": [
+			{
+				"sourceSha256": "c3c9d6073c97bdec5c2e2bdbe4cd5a38fdde444d44f75966c715484e0ffdd7b5",
+				"rows": [
+					{
+						"fullMs": 3292.525709,
+						"offMs": 3158.080625,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+						"cleanDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n1031 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n991 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n494827 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 400.4529999999995,
+						"offMs": 3186.563083000001,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 378.47762499999953,
+						"offMs": 3149.395541,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 437.0639999999985,
+						"offMs": 3169.142083999999,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+						"cleanDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 381.5573750000003,
+						"offMs": 3091.986667000001,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+						"cleanDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5026 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2566 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373390 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 395.9758329999968,
+						"offMs": 3068.856667,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+						"cleanDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5026 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2566 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373390 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					}
+				]
+			},
+			{
+				"sourceSha256": "c3c9d6073c97bdec5c2e2bdbe4cd5a38fdde444d44f75966c715484e0ffdd7b5",
+				"rows": [
+					{
+						"fullMs": 3192.218958000005,
+						"offMs": 3171.029999999999,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+						"cleanDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n1031 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n991 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n494827 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 391.09187500000553,
+						"offMs": 3153.9316659999968,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 385.8427090000041,
+						"offMs": 3140.8110000000015,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 379.21887499999866,
+						"offMs": 3167.114290999998,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+						"cleanDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 391.56866699999955,
+						"offMs": 3102.1887919999863,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+						"cleanDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5026 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2566 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373390 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 368.40570899999875,
+						"offMs": 3089.467915999994,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+						"cleanDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5026 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2566 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373390 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					}
+				]
+			},
+			{
+				"sourceSha256": "c3c9d6073c97bdec5c2e2bdbe4cd5a38fdde444d44f75966c715484e0ffdd7b5",
+				"rows": [
+					{
+						"fullMs": 3173.611917000002,
+						"offMs": 3116.7672919999895,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+						"cleanDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n1031 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n991 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n494827 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 383.64737500000047,
+						"offMs": 3163.3031670000055,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 374.73700000000827,
+						"offMs": 3094.7440830000123,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 390.538916000005,
+						"offMs": 3240.359042000011,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+						"cleanDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 374.0202500000014,
+						"offMs": 3115.481166999991,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+						"cleanDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5026 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2566 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373390 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 372.9692919999943,
+						"offMs": 3111.1804589999956,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+						"cleanDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5026 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2566 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373390 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					}
+				]
+			},
+			{
+				"sourceSha256": "c3c9d6073c97bdec5c2e2bdbe4cd5a38fdde444d44f75966c715484e0ffdd7b5",
+				"rows": [
+					{
+						"fullMs": 3161.5824589999975,
+						"offMs": 3109.7108750000043,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+						"cleanDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n1031 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n991 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n494827 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 383.28966700000456,
+						"offMs": 3117.8943750000035,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 390.48520799999824,
+						"offMs": 3139.3037920000206,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 376.14366700002574,
+						"offMs": 3223.921000000002,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+						"cleanDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 382.6372080000001,
+						"offMs": 3259.471708999976,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+						"cleanDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5026 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2566 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373390 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 368.54341700000805,
+						"offMs": 3206.5262090000033,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+						"cleanDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5026 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2566 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373390 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					}
+				]
+			},
+			{
+				"sourceSha256": "c3c9d6073c97bdec5c2e2bdbe4cd5a38fdde444d44f75966c715484e0ffdd7b5",
+				"rows": [
+					{
+						"fullMs": 3250.9221670000115,
+						"offMs": 3154.0906660000037,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+						"cleanDigest": "caca426d0efc8c04f39548bee190ea49d933df19f999df88d529f58c6f02f12f",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n1031 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n991 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n494827 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 441.10075000001234,
+						"offMs": 3117.888250000018,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 379.4181249999965,
+						"offMs": 3097.689916000003,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanDigest": "4d96f64c07143b7b05261ca4c92c572155a16072965d42880eb27693fa46c642",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 396.44425000000047,
+						"offMs": 3159.063750000001,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+						"cleanDigest": "891e1251185f234f6488bedf06d8226e5093fa043716e0886ad539ff859bbc47",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5025 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2565 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373389 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 376.5620419999759,
+						"offMs": 3215.7582499999844,
+						"order": [
+							"full",
+							"off"
+						],
+						"fullDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+						"cleanDigest": "6738a8db418dbb2ab4719e4535c12ea3c5309906f418d3108df2669dfb6ad5e0",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5026 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2566 7 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373390 7 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					},
+					{
+						"fullMs": 387.3396669999929,
+						"offMs": 3115.3186249999853,
+						"order": [
+							"off",
+							"full"
+						],
+						"fullDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+						"cleanDigest": "f5d9c5b5a69377e7b7dfa3edf069a320acf53b0d9ad25dddb570f10cad5618d0",
+						"cleanIdentical": true,
+						"parity": {
+							"expected": [
+								{
+									"args": [
+										"7"
+									],
+									"stdout": "831522\n5026 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"-3"
+									],
+									"stdout": "-637887\n2566 9 70\n",
+									"status": 0
+								},
+								{
+									"args": [
+										"123456"
+									],
+									"stdout": "168467\n373390 9 70\n",
+									"status": 0
+								}
+							],
+							"ok": true,
+							"mismatches": [],
+							"siblingReturns70": true
+						},
+						"clean": {
+							"ok": true,
+							"mismatches": []
+						}
+					}
+				]
+			}
+		],
+		"restart": {
+			"unchanged": {
+				"medianMs": 90.2,
+				"budgetMs": 100
+			},
+			"recovery": {
+				"medianMs": 354.1,
+				"budgetMs": 400
+			},
+			"runs": [
+				{
+					"unchangedMs": 90.70741700000508,
+					"recoveryMs": 352.01654199999757,
+					"recoveredIdentical": true,
+					"unchangedMode": "unchanged",
+					"recoveryMode": "relinked"
+				},
+				{
+					"unchangedMs": 92.50133300000743,
+					"recoveryMs": 354.0689999999886,
+					"recoveredIdentical": true,
+					"unchangedMode": "unchanged",
+					"recoveryMode": "relinked"
+				},
+				{
+					"unchangedMs": 86.09058299999742,
+					"recoveryMs": 345.5074170000007,
+					"recoveredIdentical": true,
+					"unchangedMode": "unchanged",
+					"recoveryMode": "relinked"
+				},
+				{
+					"unchangedMs": 90.19166700000642,
+					"recoveryMs": 360.4588749999821,
+					"recoveredIdentical": true,
+					"unchangedMode": "unchanged",
+					"recoveryMode": "relinked"
+				},
+				{
+					"unchangedMs": 87.81687500001863,
+					"recoveryMs": 366.83070900000166,
+					"recoveredIdentical": true,
+					"unchangedMode": "unchanged",
+					"recoveryMode": "relinked"
+				}
+			]
+		}
+	}
+}

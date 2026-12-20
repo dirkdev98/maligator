@@ -76,6 +76,7 @@ describe.skipIf(!canLink)("R09 equal-value redirects", () => {
 			modulesReopened: 0,
 			lowerings: 0,
 			emissions: 0,
+			linkJobs: 0,
 		});
 	});
 });

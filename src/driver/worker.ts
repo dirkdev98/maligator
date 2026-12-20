@@ -21,6 +21,8 @@ let fault: string | undefined;
 // discard them.
 let held: ReplyEnvelope | undefined;
 let heldShape: ShapeEnvelope | undefined;
+/** Exit code of a thread ended by the `kill-worker` fault (EX_SOFTWARE). */
+const KILLED = 70;
 
 port.on(
 	"message",
@@ -51,6 +53,10 @@ port.on(
 			shaped = { identity, shape };
 			port.postMessage(shaped);
 		});
+		// `kill-worker` ends this thread in its second job, once it has written the job's
+		// objects and posted any shape but before it replies, so the coordinator loses both
+		// the job and the module the first job left resident.
+		if (fault === "kill-worker" && totals.jobs === 1) process.exit(KILLED);
 		const used = process.threadCpuUsage(cpu);
 		const envelope: ReplyEnvelope = {
 			identity,

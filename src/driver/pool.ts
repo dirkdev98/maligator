@@ -39,8 +39,11 @@ export interface SchedulerOptions {
 	readonly policy: SchedulePolicy;
 	/** Seed for test-only perturbation of job order and completion timing. */
 	readonly perturb?: number;
-	/** Test-only fault injected into every helper. */
-	readonly fault?: "duplicate-late-reply";
+	/**
+	 * Test-only fault: `duplicate-late-reply` goes to every helper, `kill-worker` only
+	 * to the first one started, so the build has somewhere left to retry what it loses.
+	 */
+	readonly fault?: SchedulerFault;
 	/** Measures exact structured-clone sizes of every message; costs CPU, so off in timed runs. */
 	readonly measureTransport?: boolean;
 }
@@ -54,6 +57,9 @@ export function automaticPolicy(): SchedulePolicy {
 	};
 }
 
+export const SCHEDULER_FAULTS = ["duplicate-late-reply", "kill-worker"] as const;
+export type SchedulerFault = (typeof SCHEDULER_FAULTS)[number];
+
 export interface JobPlacement {
 	/** Participant that must run the job because it holds the module resident. */
 	readonly owner?: number;
@@ -61,6 +67,20 @@ export interface JobPlacement {
 	readonly costUs: number;
 	/** Job whose reply made this one ready, for the dependency chain in the trace. */
 	readonly parent?: number;
+	/** 2 for the retry of a lost job, so a reply of the lost attempt is superseded. */
+	readonly attempt?: number;
+}
+
+/**
+ * A job that will not be answered: the helper that ran it, or held its module
+ * resident, exited, or no participant is left that may run it. Nothing of the lost
+ * attempt has been adopted besides a shape, which depends only on the source bytes.
+ */
+export class LostJob extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "LostJob";
+	}
 }
 
 export interface JobResult {
@@ -140,6 +160,8 @@ export class Scheduler {
 	#trace: Trace | undefined;
 	#generation = 0;
 	#nextJob = 0;
+	/** Helpers started by this scheduler, replacements included. */
+	#spawned = 0;
 	#random: () => number;
 
 	constructor(options: SchedulerOptions) {
@@ -163,6 +185,10 @@ export class Scheduler {
 			if (!helper.ready) continue;
 			trace.workers.push({ ...helper.launch, reused: true });
 		}
+		// A helper lost in an earlier build of this session is replaced once per build,
+		// so a session gets its slots back without respawning one in a loop.
+		for (const [position, helper] of this.#helpers.entries())
+			if (helper.exited) this.#spawn(position + 1);
 		// Helpers load the compiler while the coordinator validates and discovers.
 		if (this.#options.policy.spawn === "eager")
 			this.#spawnUpTo(this.#options.policy.helpers);
@@ -183,8 +209,18 @@ export class Scheduler {
 			session: this.session,
 			generation: this.#generation,
 			job: request.job,
-			attempt: 1,
+			attempt: placement.attempt ?? 1,
 		};
+		const owner =
+			placement.owner === undefined || placement.owner === 0
+				? undefined
+				: this.#helpers[placement.owner - 1]!;
+		if (owner?.exited)
+			return Promise.reject(
+				new LostJob(
+					`job ${request.job} for ${request.moduleId} was lost: its module was resident on worker ${owner.index}, which exited`,
+				),
+			);
 		return new Promise<JobResult>((resolve, reject) => {
 			const job: PendingJob = {
 				identity,
@@ -218,9 +254,9 @@ export class Scheduler {
 			};
 			this.#outstanding.set(request.job, job);
 			trace.count("jobs");
-			if (placement.owner === undefined) this.#queue.push(job);
+			if (owner) owner.pinned.push(job);
 			else if (placement.owner === 0) this.#coordinatorNext.push(job);
-			else this.#helpers[placement.owner - 1]!.pinned.push(job);
+			else this.#queue.push(job);
 			this.#pump();
 		});
 	}
@@ -291,6 +327,23 @@ export class Scheduler {
 		const policy = this.#options.policy;
 		if (policy.spawn === "eager") this.#spawnUpTo(policy.helpers);
 		else this.#spawnOnDemand();
+		// A helper lost during a build is replaced only when the next build begins, so
+		// whatever killed it cannot kill replacements in a loop; meanwhile unowned work
+		// goes to the helpers left, or to the coordinator when the policy lets it compile.
+		if (
+			!policy.coordinatorCompiles &&
+			this.#helpers.length >= policy.helpers &&
+			this.#helpers.every((helper) => helper.exited)
+		) {
+			for (const job of this.#queue.splice(0)) {
+				this.#outstanding.delete(job.identity.job);
+				job.reject(
+					new LostJob(
+						`job ${job.identity.job} for ${job.request.moduleId} cannot run: every worker exited and the coordinator does not compile`,
+					),
+				);
+			}
+		}
 		const coordinatorFree = !this.#coordinatorScheduled && !this.#coordinatorRunning;
 		// The coordinator's isolate is the warmest and its jobs skip the round trip, so
 		// when it is free it takes the next unowned job it can afford before the helpers
@@ -433,9 +486,8 @@ export class Scheduler {
 		while (this.#helpers.length < count) this.#spawn();
 	}
 
-	#spawn(): void {
+	#spawn(index = this.#helpers.length + 1): void {
 		const trace = this.#requireTrace();
-		const index = this.#helpers.length + 1;
 		const early = prestarted.shift();
 		const worker = early?.worker ?? startWorker();
 		worker.ref();
@@ -460,13 +512,18 @@ export class Scheduler {
 			totals: undefined,
 			closed: undefined,
 		};
-		this.#helpers.push(helper);
+		this.#helpers[index - 1] = helper;
+		const fault = this.#options.fault;
 		const init: InitMessage = {
 			init: {
 				storeRoot: this.#options.storeRoot,
-				...(this.#options.fault ? { fault: this.#options.fault } : {}),
+				...(fault === "duplicate-late-reply" ||
+				(fault === "kill-worker" && this.#spawned === 0)
+					? { fault }
+					: {}),
 			},
 		};
+		this.#spawned++;
 		worker.postMessage(init);
 		const becameReady = (at: number) => {
 			helper.ready = true;
@@ -491,23 +548,37 @@ export class Scheduler {
 				}
 			},
 		);
-		const fail = (error: Error) => {
+		// Every job posted to the helper, or waiting for a module resident on it, is lost
+		// with it. The build decides whether to retry; the modules it held are gone.
+		const fail = (cause: string) => {
 			for (const job of [...this.#outstanding.values()]) {
 				if (job.participant !== index && job.placement.owner !== index) continue;
 				this.#outstanding.delete(job.identity.job);
-				job.reject(error);
+				job.reject(
+					new LostJob(
+						`job ${job.identity.job} for ${job.request.moduleId} was lost: worker ${index} ${cause}`,
+					),
+				);
 			}
 			helper.pinned.length = 0;
 			helper.inFlight.length = 0;
+			this.#owned.delete(index);
 		};
-		worker.on("error", fail);
+		worker.on("error", (error: Error) => {
+			// No job goes to it any more; its exit follows.
+			helper.ready = false;
+			fail(`failed: ${error.message}`);
+		});
 		worker.on("exit", (code) => {
 			helper.ready = false;
 			helper.exited = true;
 			helper.closed?.();
-			fail(new Error(`worker ${index} exited with ${code}`));
-			// Unowned work no longer has these hands; the coordinator may now run it whole.
-			if (this.#trace) this.#pump();
+			if (!this.#closing && this.#trace) {
+				this.#trace.count("workersLost");
+				fail(`exited with code ${code}`);
+				// Unowned work no longer has these hands; the coordinator may now run it whole.
+				this.#pump();
+			}
 		});
 	}
 

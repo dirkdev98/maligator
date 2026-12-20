@@ -43,9 +43,10 @@ import {
 	segmentPayload,
 	sha256,
 	Store,
+	STORE_FAULTS,
 	unchangedSince,
 } from "../store/store.ts";
-import type { FileIdentity } from "../store/store.ts";
+import type { FileIdentity, StoreFault } from "../store/store.ts";
 import { compilerIdentity } from "./identity.ts";
 import {
 	PatchDeclined,
@@ -54,12 +55,17 @@ import {
 	verifiedDigest,
 } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
-import { linkAndPublish, patchAndPublish, republish } from "./link.ts";
-import type { Publication, PublishFault, PublishedProduct } from "./link.ts";
+import { linkAndPublish, patchAndPublish, PUBLISH_FAULTS, republish } from "./link.ts";
+import type {
+	CommittedProduct,
+	Publication,
+	PublishFault,
+	PublishedProduct,
+} from "./link.ts";
 import { readPack } from "./pack.ts";
 import type { RuntimePack } from "./pack.ts";
-import { Scheduler } from "./pool.ts";
-import type { JobResult, SchedulePolicy } from "./pool.ts";
+import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
+import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import type { FamilyOutput, JobRequest } from "./protocol.ts";
 import { Trace } from "./trace.ts";
 
@@ -70,7 +76,16 @@ import { Trace } from "./trace.ts";
  */
 export type Persistence = "full" | "keys" | "off";
 
-export type BuildFault = "duplicate-late-reply" | PublishFault;
+export type BuildFault = SchedulerFault | PublishFault | StoreFault;
+
+/** The fault of `faults` the build was asked for, as an option of the layer that injects it. */
+function selectFault<T extends BuildFault>(
+	faults: ReadonlyArray<T>,
+	fault: BuildFault | undefined,
+): { readonly fault?: T } {
+	const selected = faults.find((name) => name === fault);
+	return selected === undefined ? {} : { fault: selected };
+}
 
 export interface BuildOptions {
 	readonly entry: string;
@@ -208,6 +223,12 @@ interface StoredHead {
 		| undefined;
 }
 
+/** The previous product, found at the destination; `hashed` when its bytes were read. */
+interface VerifiedProduct {
+	readonly product: PublishedProduct;
+	readonly hashed: boolean;
+}
+
 /**
  * What a resident session last read of an input: its identity, taken before the
  * read, and the bytes and digest the read returned; null bytes record a checked
@@ -314,6 +335,26 @@ export class BuildSession {
 		return known.digest === committed.digest;
 	}
 
+	/**
+	 * Inputs this session read whose bytes changed since, reading only those whose
+	 * identity changed. What it reads replaces what the session knew, so each change is
+	 * reported once. An input it cannot read now is left to the build that next reads it.
+	 */
+	changedInputs(): Array<string> {
+		const changed: Array<string> = [];
+		for (const [file, known] of this.inputs) {
+			try {
+				if (unchangedInput(file, known)) continue;
+				const state = readInputState(file);
+				this.inputs.set(file, state);
+				if (state.digest !== known.digest) changed.push(file);
+			} catch {
+				continue;
+			}
+		}
+		return changed;
+	}
+
 	storeRoot(options: BuildOptions): string {
 		if (options.persistence === "full") return options.store;
 		this.#scratch ??= mkdtempSync(path.join(tmpdir(), "mal-poc-build-"));
@@ -325,7 +366,7 @@ export class BuildSession {
 			storeRoot: this.storeRoot(options),
 			policy: options.schedule,
 			...(options.perturb === undefined ? {} : { perturb: options.perturb }),
-			...(options.fault === "duplicate-late-reply" ? { fault: options.fault } : {}),
+			...selectFault(SCHEDULER_FAULTS, options.fault),
 			...(options.measureTransport ? { measureTransport: true } : {}),
 		});
 		return this.#scheduler;
@@ -346,7 +387,10 @@ export async function build(
 	const persist = options.persistence;
 	const ownSession = session === undefined;
 	const active = session ?? new BuildSession();
-	const store = new Store(active.storeRoot(options));
+	const store = new Store(
+		active.storeRoot(options),
+		selectFault(STORE_FAULTS, options.fault),
+	);
 	const durable = persist === "full" ? store : undefined;
 	const scheduler = active.scheduler(options);
 	try {
@@ -470,6 +514,10 @@ class BuildRun {
 	#consumers: Consumers | undefined;
 	#observations: Array<Observation> | undefined;
 	#rootDirectory = "";
+	/** Null once the previous product failed verification. */
+	#productCheck: VerifiedProduct | null | undefined;
+	/** The head this build committed, until its identities are recorded. */
+	#head: ProductHead | undefined;
 	committed: StoredHead | undefined;
 
 	constructor(context: RunContext) {
@@ -495,11 +543,21 @@ class BuildRun {
 				changed.length === 0 &&
 				(this.#c.options.development || previous.product.placement === "production")
 			) {
-				const product = trace.stage("verify-product", () => this.#verifyProduct());
-				if (product) {
+				const verified = trace.stage("verify-product", () => this.#verifiedProduct());
+				if (verified) {
+					const stored = this.#c.previous;
+					// A product whose bytes still match under a new identity, such as after a
+					// `touch`, gets the new one recorded, so the next build need not hash it.
+					if (verified.hashed)
+						this.#recordIdentities(
+							stored.head,
+							verified.product,
+							stored.identities?.value.archives ?? {},
+						);
+					else this.committed = stored;
 					trace.mark("records");
 					trace.mark("published");
-					return this.#finish("unchanged", { path: this.#c.output, ...product });
+					return this.#finish("unchanged", verified.product);
 				}
 			}
 			const modulePaths = new Map(
@@ -1096,28 +1154,41 @@ class BuildRun {
 	}
 
 	/**
-	 * The published product when the destination still holds it, judged from its
+	 * The previous head's product when the destination still holds it, judged from its
 	 * identity when that is unchanged since it was recorded and from its bytes
-	 * otherwise. A product whose bytes still match under a new identity, such as after
-	 * a `touch`, gets the new one recorded, so the next build need not hash it again.
+	 * otherwise; `hashed` says the bytes were read. Checked once per build.
 	 */
-	#verifyProduct(): Omit<PublishedProduct, "path"> | undefined {
-		const { trace, output, durable, productKey } = this.#c;
+	#verifiedProduct(): VerifiedProduct | undefined {
+		if (this.#productCheck === undefined) {
+			this.#productCheck = this.#checkProduct() ?? null;
+		}
+		return this.#productCheck ?? undefined;
+	}
+
+	#checkProduct(): VerifiedProduct | undefined {
+		const { trace, output } = this.#c;
 		const stored = this.#c.previous!;
-		const { product } = stored.head;
+		const { digest, size } = stored.head.product;
 		if (!isExecutableFile(output)) return undefined;
 		const recorded = stored.identities;
 		if (
-			recorded?.value.product.digest === product.digest &&
+			recorded?.value.product.digest === digest &&
 			unchangedSince(
 				identityOf(output),
 				recorded.value.product.identity,
 				recorded.writtenNs,
 			)
 		) {
-			trace.count("productBytesTrusted", product.size);
-			this.committed = stored;
-			return { ...product, identity: recorded.value.product.identity };
+			trace.count("productBytesTrusted", size);
+			return {
+				product: {
+					path: output,
+					digest,
+					size,
+					identity: recorded.value.product.identity,
+				},
+				hashed: false,
+			};
 		}
 		let read: { bytes: Uint8Array; identity: FileIdentity };
 		try {
@@ -1126,25 +1197,47 @@ class BuildRun {
 			return undefined;
 		}
 		trace.count("productBytesHashed", read.bytes.length);
+		if (read.bytes.length !== size || verifiedDigest(read.bytes) !== digest)
+			return undefined;
+		return {
+			product: { path: output, digest, size, identity: read.identity },
+			hashed: true,
+		};
+	}
+
+	/**
+	 * Publishes the previous product unchanged when this production build would link
+	 * exactly what it was linked from: the same archives, by content digest, in the same
+	 * order with the same symbol order, against the same pack (part of the head's key)
+	 * at the same destination. `ld` is deterministic, so a link would reproduce the
+	 * product byte for byte; an edit that changed a module's bytes but none of its code
+	 * then costs no link. The destination must still verify as that product, exactly as
+	 * for an unchanged build, and the archives stay as verified as for any link: a later
+	 * link checks them again. Returns undefined when the build has to link.
+	 */
+	#keep(
+		modules: ReadonlyArray<Node>,
+		publication: Publication,
+	): PublishedProduct | undefined {
+		const { trace, previous } = this.#c;
+		const head = previous?.head;
 		if (
-			read.bytes.length !== product.size ||
-			verifiedDigest(read.bytes) !== product.digest
+			head?.product.placement !== "production" ||
+			modules.length !== head.modules.length ||
+			modules.some((node, index) => {
+				const linked = head.modules[index]!;
+				return (
+					node.id !== linked.id ||
+					node.bucket!.archive !== linked.bucket.archive ||
+					!sameList(this.#symbols(node), linked.symbols)
+				);
+			})
 		)
 			return undefined;
-		if (durable) {
-			const value: Identities = {
-				product: { digest: product.digest, identity: read.identity },
-				archives: recorded?.value.archives ?? {},
-			};
-			this.committed = {
-				head: stored.head,
-				identities: {
-					value,
-					writtenNs: durable.putLocal("identities", productKey, value),
-				},
-			};
-		}
-		return { ...product, identity: read.identity };
+		const verified = trace.stage("verify-product", () => this.#verifiedProduct());
+		if (verified === undefined) return undefined;
+		trace.details.publication = { path: "kept" };
+		return republish(trace, publication, verified.product);
 	}
 
 	#readsFailedConstant(node: Node): boolean {
@@ -1283,13 +1376,77 @@ class BuildRun {
 
 	async #run(
 		request: JobRequest,
-		placement: Parameters<Scheduler["run"]>[1],
+		placement: JobPlacement,
 		onShape?: (shape: ModuleShape) => void,
 	): Promise<JobResult> {
-		const result = await this.#c.scheduler.run(request, placement, onShape);
+		let shaped = false;
+		const shape =
+			onShape &&
+			((received: ModuleShape) => {
+				shaped = true;
+				onShape(received);
+			});
+		let result: JobResult;
+		try {
+			result = await this.#c.scheduler.run(request, placement, shape);
+		} catch (error) {
+			if (!(error instanceof LostJob)) throw error;
+			result = await this.#retry(request, placement, shaped ? undefined : shape, error);
+		}
 		const { segment } = result.reply;
 		if (segment) this.#written.set(segment.digest, segment.identity);
 		return result;
+	}
+
+	/**
+	 * Runs a job lost with its participant once more, as attempt 2 wherever the
+	 * scheduler places it. Jobs are pure: their one effect, a content-addressed segment,
+	 * is written again byte for byte or found intact, so a retry replays nothing. An emit
+	 * job's module was resident on the lost participant, so its retry analyzes the module
+	 * again. A shape the lost attempt delivered stays adopted, since it depends only on
+	 * the source bytes the retry carries unchanged.
+	 */
+	async #retry(
+		request: JobRequest,
+		placement: JobPlacement,
+		onShape: ((shape: ModuleShape) => void) | undefined,
+		lost: LostJob,
+	): Promise<JobResult> {
+		const node = this.#nodes.get(request.moduleId)!;
+		this.#c.trace.count("jobsRetried");
+		const retry: JobRequest =
+			request.type === "compile"
+				? request
+				: {
+						type: "compile",
+						job: request.job,
+						moduleId: node.id,
+						role: node.role,
+						digest: node.digest,
+						source: node.source,
+						previous: this.#previousSummaries(node),
+						want: Object.keys(request.facts),
+						facts: request.facts,
+						target: request.target,
+						reportShape: false,
+					};
+		try {
+			const result = await this.#c.scheduler.run(
+				retry,
+				{
+					costUs: estimateCompileUs(node.source.length),
+					attempt: 2,
+					...(placement.parent === undefined ? {} : { parent: placement.parent }),
+				},
+				onShape,
+			);
+			node.owner = result.participant;
+			return result;
+		} catch (error) {
+			if (error instanceof LostJob)
+				throw new Error(`${error.message}; it was a retry after ${lost.message}`);
+			throw error;
+		}
 	}
 
 	#track(promise: Promise<void>): void {
@@ -1374,18 +1531,20 @@ class BuildRun {
 		);
 		this.#countChangedObjects();
 		const observations = this.#observations ?? this.#observer.observations();
-		const { fault, development } = this.#c.options;
 		const publication: Publication = {
 			output: this.#c.output,
 			changedInput: () =>
 				trace.stage("recheck-inputs", () => this.#changedInput(observations)),
-			commit: (published) =>
-				trace.stage("persist", () => this.#persist(modules, observations, published)),
-			...(fault === undefined || fault === "duplicate-late-reply" ? {} : { fault }),
+			commit: (product) =>
+				trace.stage("persist", () => this.#persist(modules, observations, product)),
+			published: (product) =>
+				trace.stage("record-identities", () => this.#published(modules, product)),
+			...selectFault(PUBLISH_FAULTS, this.#c.options.fault),
 		};
 		const product =
-			(development ? this.#patch(modules, publication) : undefined) ??
-			this.#link(modules, publication);
+			(this.#c.options.development
+				? this.#patch(modules, publication)
+				: this.#keep(modules, publication)) ?? this.#link(modules, publication);
 		return this.#finish(
 			modules.some((node) => node.compileJob !== undefined || node.changed) ||
 				trace.counters.emissions > 0
@@ -1807,10 +1966,11 @@ class BuildRun {
 		} else this.#resolve(node);
 	}
 
+	/** Writes the module records and the head of a product about to be published. */
 	#persist(
 		modules: ReadonlyArray<Node>,
 		observations: ReadonlyArray<Observation>,
-		product: PublishedProduct,
+		product: CommittedProduct,
 	): void {
 		const { options, compiler, productKey, store, trace } = this.#c;
 		if (options.persistence === "off") return;
@@ -1861,26 +2021,61 @@ class BuildRun {
 			},
 		};
 		records.push({ kind: "product", key: productKey, value: head });
-		const archives: Record<string, FileIdentity> = {};
-		for (const node of modules) {
-			const identity = this.#archiveIdentities.get(node.bucket!.archive);
-			if (identity) archives[node.bucket!.archive] = identity;
-		}
-		const identities: Identities = {
-			product: { digest: product.digest, identity: product.identity },
-			archives,
-		};
+		this.#head = head;
 		if (options.persistence === "keys") {
 			// Encode exactly what would be written, without writing it.
-			let encoded = JSON.stringify(identities).length;
+			let encoded = 0;
 			for (const record of records) encoded += JSON.stringify(record.value).length;
 			trace.details.encodedRecordBytes = encoded;
 			return;
 		}
 		for (const record of records) store.putRecord(record.kind, record.key, record.value);
-		// Last, so its write time follows every identity it records.
-		const writtenNs = store.putLocal("identities", productKey, identities);
-		this.committed = { head, identities: { value: identities, writtenNs } };
+	}
+
+	/** Records the identities of the product now at the destination and of its archives. */
+	#published(modules: ReadonlyArray<Node>, product: PublishedProduct): void {
+		const head = this.#head;
+		if (head === undefined) return;
+		const archives: Record<string, FileIdentity> = {};
+		for (const node of modules) {
+			const identity = this.#archiveIdentities.get(node.bucket!.archive);
+			if (identity) archives[node.bucket!.archive] = identity;
+		}
+		this.#recordIdentities(head, product, archives);
+	}
+
+	/**
+	 * Records the identities a later build trusts instead of hashing. Written after
+	 * every file they describe, so its write time follows each of their identities; see
+	 * `unchangedSince`. They only save that build the hashing, so a store that cannot
+	 * take them leaves the published product and its committed head in place and the
+	 * build successful: the identities recorded earlier, if any, vouch for files by
+	 * digest and stay true.
+	 */
+	#recordIdentities(
+		head: ProductHead,
+		product: PublishedProduct,
+		archives: Readonly<Record<string, FileIdentity>>,
+	): void {
+		const { options, durable, productKey, trace } = this.#c;
+		const value: Identities = {
+			product: { digest: product.digest, identity: product.identity },
+			archives,
+		};
+		if (options.persistence === "keys") {
+			trace.details.encodedRecordBytes =
+				Number(trace.details.encodedRecordBytes ?? 0) + JSON.stringify(value).length;
+			return;
+		}
+		if (durable === undefined) return;
+		try {
+			const writtenNs = durable.putLocal("identities", productKey, value);
+			this.committed = { head, identities: { value, writtenNs } };
+		} catch (error) {
+			trace.details.identitiesNotRecorded =
+				error instanceof Error ? error.message : String(error);
+			this.committed = { head, identities: undefined };
+		}
 	}
 
 	#finish(mode: BuildMode, product: PublishedProduct): BuildOutcome {
