@@ -2339,6 +2339,318 @@ console.log(Owner.read(owner).number, other.read())
 			);
 		});
 	});
+
+	describe("async functions", () => {
+		test("awaits interleave with promise reactions in Node's order", () => {
+			agreeWithNode(
+				`
+const log = []
+const ready = Promise.resolve()
+async function plain() {
+  log.push("plain 1")
+  await undefined
+  log.push("plain 2")
+  await ready
+  log.push("plain 3")
+}
+async function thenable() {
+  log.push("thenable 1")
+  const value = await { then(resolve) { log.push("then called"); resolve(7) } }
+  log.push("thenable " + value)
+}
+async function forwards() { return Promise.resolve(5) }
+async function direct() { return 6 }
+plain()
+thenable()
+forwards().then((value) => log.push("forwards " + value))
+direct().then((value) => log.push("direct " + value))
+ready.then(() => log.push("tick 1")).then(() => log.push("tick 2"))
+  .then(() => log.push("tick 3")).then(() => log.push("tick 4"))
+log.push("sync")
+setTimeout(() => console.log(log.join("\\n")), 0)
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("returns, throws and breaks pass through finally blocks that await", () => {
+			agreeWithNode(
+				`
+const steps = []
+async function overrides() {
+  try { return "try" } finally { await null; steps.push("finally ran") }
+}
+async function rethrows() {
+  try { await Promise.reject(new TypeError("first")) } finally { steps.push("cleanup"); await 1 }
+}
+async function replaces() {
+  try { throw new Error("inner") }
+  catch (error) { await 0; throw new RangeError("wrapped " + error.message) }
+  finally { steps.push("replaces finally") }
+}
+async function exits() {
+  for (let i = 0; i < 5; i++) {
+    try {
+      if (i === 2) break
+      await i
+      steps.push("loop " + i)
+    } finally { steps.push("loop finally " + i) }
+  }
+  return "done"
+}
+const report = (label) => [
+  (value) => steps.push(label + " fulfilled " + value),
+  (error) => steps.push(label + " rejected " + error.name + ": " + error.message),
+]
+overrides().then(...report("overrides"))
+rethrows().then(...report("rethrows"))
+replaces().then(...report("replaces"))
+exits().then(...report("exits"))
+setTimeout(() => console.log(steps.join("\\n")), 0)
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a throwing parameter default rejects the promise instead of throwing", () => {
+			agreeWithNode(
+				`
+async function configured(value = Number(process.argv[2]) > 0 ? missing.value : 1) {
+  return value
+}
+const pending = configured()
+console.log(typeof pending.then)
+pending.then((value) => console.log("fulfilled", value), (error) => console.log("rejected", error.name))
+`,
+				undefined,
+				[["1"], ["0"]],
+			);
+		});
+
+		test("closures capture per-iteration bindings and values that live across awaits", () => {
+			agreeWithNode(
+				`
+const readers = []
+async function collect(count) {
+  let shared = 0
+  const tag = { name: "batch" }
+  for (let i = 0; i < count; i++) {
+    const label = "item " + i
+    await null
+    shared += i
+    readers.push(() => label + " of " + tag.name + " sees " + shared)
+  }
+  const bump = () => shared++
+  await bump()
+  return bump
+}
+collect(Number(process.argv[2])).then((bump) => {
+  bump()
+  console.log(readers.map((read) => read()).join(", "))
+})
+`,
+				{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+				[["3"], ["0"]],
+			);
+		});
+
+		test("async arrows, methods and class methods keep their receiver across awaits", () => {
+			agreeWithNode(
+				`
+const counter = {
+  total: 10,
+  async add(amount) {
+    await null
+    this.total += amount
+    const later = async () => { await null; return this.total }
+    return later()
+  },
+}
+class Account {
+  #balance = 0
+  constructor(owner) { this.owner = owner }
+  async deposit(amount) {
+    const before = this.#balance
+    await Promise.resolve()
+    this.#balance = before + amount
+    return this.owner + " has " + this.#balance
+  }
+  static async open(owner, amount) {
+    const account = new Account(owner)
+    await account.deposit(amount)
+    return account
+  }
+}
+const square = async (value) => (await value) * (await value)
+async function main() {
+  console.log(await counter.add(5), counter.total)
+  const account = await Account.open("Robin", 4)
+  console.log(await account.deposit(3))
+  console.log(await square(Promise.resolve(9)))
+}
+main()
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a call that throws before its await rejects or reaches the enclosing catch", () => {
+			agreeWithNode(
+				`
+const fail = (message) => { throw new Error(message) }
+async function guarded(input) {
+  try {
+    await (input > 0 ? fail("inside try") : input)
+    return "awaited " + input
+  } catch (error) {
+    return "caught " + error.message
+  }
+}
+async function unguarded() {
+  const value = await fail("unguarded")
+  return value
+}
+guarded(Number(process.argv[2])).then(console.log)
+const result = unguarded()
+console.log(typeof result.then)
+result.catch((error) => console.log("rejected", error.message))
+`,
+				undefined,
+				[["1"], ["0"]],
+			);
+		});
+
+		test("awaited dynamic imports evaluate a module once and catch its failure", () => {
+			agreeWithNode(
+				{
+					"main.js": `
+globalThis.evaluations = (globalThis.evaluations ?? 0) + 1
+export const label = "entry"
+async function load() {
+  const self = await import("./main.js")
+  const again = await import("./main.js")
+  console.log(self === again, self.label, globalThis.evaluations)
+  try {
+    await import("./fail.js")
+  } catch (error) {
+    console.log("caught", error.message)
+  }
+  const { answer } = await import("./answer.js")
+  return answer
+}
+load().then((answer) => console.log("answer", answer))
+console.log("sync")
+`,
+					"fail.js": 'throw new Error("broken module")',
+					"answer.js": "export const answer = 42",
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("async functions and methods are not constructors and have no prototype property", () => {
+			agreeWithNode(
+				`
+async function declared(a, b = 1) {}
+const expression = async function () {}
+const holder = { async method() {} }
+class Owner { async run() {} }
+for (const fn of [declared, expression, holder.method, Owner.prototype.run]) {
+  let constructed = "constructed"
+  try { new fn() } catch (error) { constructed = error.name }
+  console.log(fn.name, fn.length, fn.constructor.name, Object.hasOwn(fn, "prototype"), constructed)
+}
+`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("async function expressions keep their name, arguments and hoisted bindings across awaits", () => {
+			agreeWithNode(
+				`
+const named = async function twice(value) {
+  const first = await value
+  return typeof twice + " " + first * 2 + " " + arguments.length
+}
+function outer(label) {
+  async function inner(delay) {
+    var hoisted = label
+    await null
+    return hoisted + ":" + delay + ":" + [...arguments].join("+")
+  }
+  return inner
+}
+async function main() {
+  console.log(await named(Promise.resolve(Number(process.argv[2])), "extra"))
+  console.log(await outer("box")(4, 5))
+  console.log(await (async function () { return "anonymous" })())
+}
+main()
+`,
+				undefined,
+				[["21"], ["abc"]],
+			);
+		});
+
+		test("awaits inside operands, switch discriminants and loops keep partial results", () => {
+			agreeWithNode(
+				`
+const later = (value) => new Promise((resolve) => setTimeout(() => resolve(value), 0))
+async function operands(input) {
+  const parts = [1, await 2, 3]
+  const record = { first: await later("x"), second: parts.length }
+  const sum = (await 4) + (await later(5)) * 2
+  const chosen = input > 0 ? await "positive" : await "other"
+  const fallback = (await null) ?? (await "default")
+  const largest = Math.max(await 3, parts[0], await later(input))
+  return [parts.join(","), record.first, record.second, sum, chosen, fallback, largest].join(" ")
+}
+async function branch(kind) {
+  switch (await kind) {
+    case "one": return 1
+    case "two": { const value = await later(2); return value }
+    default: return -1
+  }
+}
+async function iterate() {
+  const seen = []
+  for (const letter of ["p", "q", "r"]) seen.push(await letter)
+  const closing = {
+    [Symbol.iterator]() {
+      let step = 0
+      return { next: () => ({ value: step, done: step++ > 3 }), return: () => { seen.push("closed"); return {} } }
+    },
+  }
+  for (const value of closing) {
+    await null
+    if (value === 2) break
+    seen.push(value)
+  }
+  let count = 0
+  while ((await count) < 3) count++
+  seen.push(count)
+  return seen.join(" ")
+}
+async function main() {
+  console.log(await operands(Number(process.argv[2])))
+  console.log(await branch("one"), await branch("two"), await branch("three"))
+  console.log(await iterate())
+  let total = 0
+  for (let i = 0; i < 2000; i++) total += await i
+  console.log(total)
+}
+main()
+`,
+				undefined,
+				[["7"], ["-3"], ["abc"]],
+			);
+		});
+	});
 });
 
 const ARGUMENT_MOVES = `const n = Number(process.argv[2])

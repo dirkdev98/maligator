@@ -152,11 +152,18 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * The runtime's calling convention for a function's code: the receiver, the
  * arguments, the capture vector its closure was created over and the function
  * object itself. `new_target` is undefined and `entry_state` null for every call a
- * pack function receives. A throw leaves the exception pending and returns anything.
+ * pack function receives, except the resumption of a suspended async function:
+ * there `entry_state` is the suspended activation, `args` null, `arg_count` the
+ * resume mode and `new_target` the value sent. A throw leaves the exception pending
+ * and returns anything.
  */
 typedef MalValue (*MalPocEntry)(
     MalVm *vm, MalValue this_value, const MalValue *args, int32_t arg_count, MalValue new_target,
     MalEnv *captures, MalValue callee, void *entry_state);
+
+/* A resumption continues with the sent value, or throws it at the suspension. */
+#define MAL_POC_RESUME_NEXT 0
+#define MAL_POC_RESUME_THROW 1
 
 /*
  * The runtime function a family compiles to. Each family's object holds its row in
@@ -220,7 +227,9 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_CLASS = 4,
     MAL_POC_DEFINITION_DERIVED = 8,
     MAL_POC_DEFINITION_COMMONJS = 16,
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 5,
+    /* An async function, whose calls return its result promise. */
+    MAL_POC_DEFINITION_ASYNC = 32,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 6,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {
@@ -442,6 +451,12 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_FOR_IN_HAS,
     MAL_POC_RUNTIME_TEMPLATE_OBJECT,
     MAL_POC_RUNTIME_IMPORT_META,
+    /* The result promise of an async function call, before its body runs. */
+    MAL_POC_RUNTIME_ASYNC_START,
+    /* Resolves an async function's result promise: the promise, then the returned value. */
+    MAL_POC_RUNTIME_ASYNC_RESOLVE,
+    /* Rejects an async function's result promise: the promise, then the thrown value. */
+    MAL_POC_RUNTIME_ASYNC_REJECT,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -662,6 +677,38 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
  * aborts.
  */
 MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition);
+
+/* The words `mal_poc_await` reads, by index; `words` holds `operands` + `count` of them. */
+typedef enum MalPocAwaitWord {
+    MAL_POC_AWAIT_THIS,
+    MAL_POC_AWAIT_CALLEE,
+    /* The activation's capture vector, a MalEnv pointer. */
+    MAL_POC_AWAIT_CAPTURES,
+    /* One more than the position table row of the `await`, or zero. */
+    MAL_POC_AWAIT_POSITION,
+    /* The awaited value, the result promise, then the saved slots. */
+    MAL_POC_AWAIT_OPERANDS,
+} MalPocAwaitWord;
+
+/*
+ * Suspends an async function at an `await` and returns its result promise, which
+ * the function then returns. The first suspension of an activation creates its
+ * suspended state, with room for `capacity` slots; each one saves the `count` - 2
+ * slots after the awaited value and the promise and records `point`, which the
+ * resumption reads back through `mal_poc_resume`. The collector traces the slots up
+ * to the last one holding a heap value. Reading an awaited promise's `constructor`
+ * may run code and, when that throws, resumes the function with the exception
+ * before this returns.
+ */
+MalValue mal_poc_await(
+    MalVm *vm, const MalValue *words, int32_t count, int32_t point, int32_t capacity,
+    const MalPocDefinition *definition);
+/*
+ * Starts a resumption of the suspended activation `entry_state`: copies its
+ * `capacity` slots to `out`, clears them in the activation and returns the point its
+ * last suspension recorded. Never throws.
+ */
+int32_t mal_poc_resume(MalVm *vm, void *entry_state, MalValue *out, int32_t capacity);
 
 /*
  * Terminates the program the pack's `main` runs, like `worker.terminate()` ends a

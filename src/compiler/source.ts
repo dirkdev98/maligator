@@ -450,7 +450,6 @@ function isFunctionDeclarator(
 		declaration.kind === "const" &&
 		id.type === "Identifier" &&
 		(init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression") &&
-		!init.async &&
 		!init.generator
 	);
 }
@@ -932,7 +931,8 @@ export function analyzeModule(
 						functionName:
 							name === DEFAULT_LOCAL ? "default" : name === COMMONJS_WRAPPER ? "" : name,
 						functionLength: expectedArgumentCount(node.params),
-						constructible: name !== COMMONJS_WRAPPER,
+						constructible: name !== COMMONJS_WRAPPER && !node.async,
+						...(node.async ? { async: true } : {}),
 						entry: node.id?.name === COMMONJS_WRAPPER ? 0 : entryPosition(text, node),
 					},
 					null,
@@ -944,8 +944,8 @@ export function analyzeModule(
 	for (const { node, exported } of functionDeclarators) {
 		const name = node.id.name;
 		const { init } = node;
-		// A function expression has a receiver and constructs; an arrow's `this` is the
-		// module's, which is undefined.
+		// A function expression has a receiver and, unless async, constructs; an arrow's
+		// `this` is the module's, which is undefined.
 		const ordinary = init.type === "FunctionExpression";
 		units.push(
 			loweringUnit(name, "function", exported, [node], (context) =>
@@ -962,7 +962,8 @@ export function analyzeModule(
 									? "default"
 									: name,
 						functionLength: expectedArgumentCount(init.params),
-						constructible: ordinary,
+						constructible: ordinary && !init.async,
+						...(init.async ? { async: true } : {}),
 						entry: entryPosition(text, init),
 					},
 					null,
@@ -1420,8 +1421,8 @@ export function analyzeModule(
 	}
 
 	function collectFunction(node: ESTree.FunctionDeclaration, exported: boolean): void {
-		if (node.async || node.generator) {
-			reject(node, `unsupported ${node.async ? "async" : "generator"} function`);
+		if (node.generator) {
+			reject(node, "unsupported generator function");
 			return;
 		}
 		functions.push({ node, exported });
@@ -2157,8 +2158,13 @@ class FamilyLowering {
 		readonly break: JumpTarget;
 		readonly continue: JumpTarget | undefined;
 	}> = [];
-	/** The `try` statements protecting the code being lowered, innermost last. */
+	/**
+	 * The `try` statements protecting the code being lowered, innermost last. An
+	 * async function's body sits inside one more, which rejects its result promise.
+	 */
 	readonly #protections: Array<Protection> = [];
+	/** In an async function: its result promise and the handler that rejects it. */
+	#async: { readonly promise: number; readonly rescue: CatchProtection } | undefined;
 	readonly #ordinals = new Map<string, number>();
 	/** Declarations per source name; a shadowing declaration gets a numbered key. */
 	readonly #declarations = new Map<string, number>();
@@ -2303,9 +2309,52 @@ class FamilyLowering {
 			this.#functionBody(node.body.body, node.params);
 		} else if (node.body) {
 			const value = this.#expression(node.body);
-			this.builder.emit(Op.Return, node.body.start ?? 0, value);
+			this.#return(value, node.body.start ?? 0);
 		}
+		if (this.#async) this.#settle();
 		this.#finish(exported);
+	}
+
+	/**
+	 * Creates an async function's result promise and protects the rest of the body,
+	 * so that an exception rejects the promise instead of leaving the call.
+	 */
+	#startAsync(position: number): void {
+		const builder = this.builder;
+		const start = builder.newBlock();
+		builder.jump(start, position);
+		builder.seal(start);
+		builder.switchTo(start);
+		const promise = this.#runtime("asyncStart", position, []);
+		const rescue: CatchProtection = {
+			kind: "catch",
+			landing: builder.newBlock(),
+			entry: builder.newBlock(),
+			thrown: builder.newVariable(),
+		};
+		this.#protections.push(rescue);
+		// A checked block throws only at its end, so the protected body starts its own.
+		const body = builder.newBlock();
+		builder.jump(body, position);
+		builder.seal(body);
+		builder.switchTo(body);
+		builder.protect(rescue.landing);
+		this.#async = { promise, rescue };
+	}
+
+	/** Ends an async function's body: completing resolves its promise with undefined, throwing rejects it. */
+	#settle(): void {
+		const builder = this.builder;
+		const { promise, rescue } = this.#async!;
+		if (!builder.terminated) this.#return(builder.emit(Op.Undefined, 0), 0);
+		this.#protections.pop();
+		builder.protect(undefined);
+		this.#land(rescue, 0);
+		builder.seal(rescue.entry);
+		if (!builder.entered(rescue.entry)) return;
+		builder.switchTo(rescue.entry);
+		this.#runtime("asyncReject", 0, [promise, builder.read(rescue.thrown, 0)]);
+		builder.emit(Op.Return, 0, promise);
 	}
 
 	#functionBody(
@@ -2391,7 +2440,9 @@ class FamilyLowering {
 
 	/**
 	 * Every parameter is in scope, uninitialized, before the first default runs, and
-	 * each is initialized in order. Arguments are read up front, in the entry block.
+	 * each is initialized in order. Arguments are read up front, in the entry block;
+	 * an async function creates its result promise after them, so that initializing a
+	 * parameter rejects it instead of throwing.
 	 */
 	#parameters(
 		node:
@@ -2447,6 +2498,7 @@ class FamilyLowering {
 			this.#declare("arguments", "let");
 			this.#initialize("arguments", this.#runtime("argumentsObject", position, values));
 		}
+		if (node.async) this.#startAsync(node.start ?? 0);
 		for (const { target, argument, initializer, position } of formals) {
 			const value = initializer
 				? this.#withDefault(
@@ -3242,6 +3294,15 @@ class FamilyLowering {
 				return;
 			}
 		}
+		if (this.#async) {
+			// Resolving never throws: a thenable's `then` that throws rejects the promise.
+			const builder = this.builder;
+			builder.protect(undefined);
+			this.#runtime("asyncResolve", position, [this.#async.promise, value]);
+			builder.emit(Op.Return, position, this.#async.promise);
+			builder.protect(this.#protections.at(-1)?.landing);
+			return;
+		}
 		if (this.#classFunction?.constructorKind === "derived")
 			value = this.#runtime("derivedReturn", position, [value, this.#thisRaw(position)]);
 		this.builder.emit(Op.Return, position, value);
@@ -4035,6 +4096,9 @@ class FamilyLowering {
 				return this.#arrow(node, bindingName);
 			case "FunctionExpression":
 				return this.#ordinaryFunction(node, node.id?.name ?? bindingName ?? "");
+			case "AwaitExpression":
+				if (!this.#async) return this.#reject(node, "unsupported top-level await");
+				return builder.emit(Op.Await, position, this.#expression(node.argument));
 			default:
 				return this.#reject(node, `unsupported expression ${node.type}`);
 		}
@@ -4666,34 +4730,25 @@ class FamilyLowering {
 		node: ESTree.FunctionExpression | ESTree.FunctionDeclaration,
 		name: string,
 	): number {
-		if (node.async || node.generator)
-			return this.#reject(
-				node,
-				`unsupported ${node.async ? "async" : "generator"} function`,
-			);
+		if (node.generator) return this.#reject(node, "unsupported generator function");
 		return this.#closure(
 			node,
 			name || `<function ${++this.#arrows}>`,
 			name,
 			true,
 			undefined,
-			true,
+			!node.async,
 		);
 	}
 
 	/** `name` is the name NamedEvaluation gives the arrow, if any. */
 	#arrow(node: ESTree.ArrowFunctionExpression, name: string | undefined): number {
-		if (node.async) return this.#reject(node, "unsupported async arrow function");
 		return this.#closure(node, name ?? `<arrow ${++this.#arrows}>`, name ?? "", false);
 	}
 
 	/** A method, getter or setter of an object literal: a closure whose `this` is its receiver. */
 	#method(node: ESTree.FunctionExpression, name: string, home?: string): number {
-		if (node.async || node.generator)
-			return this.#reject(
-				node,
-				`unsupported ${node.async ? "async" : "generator"} method`,
-			);
+		if (node.generator) return this.#reject(node, "unsupported generator method");
 		return this.#closure(
 			node,
 			`<${name}>`,
@@ -4729,6 +4784,7 @@ class FamilyLowering {
 				functionName,
 				functionLength: expectedArgumentCount(node.params),
 				constructible,
+				...(node.async ? { async: true } : {}),
 				...(classFunction?.constructorKind
 					? { classConstructor: classFunction.constructorKind }
 					: {}),
@@ -4891,8 +4947,8 @@ class FamilyLowering {
 			const name = `#${(first.key as ESTree.PrivateIdentifier).name}`;
 			const methodHome = first.static ? staticHome : home;
 			const methods = definitions.map((method) => {
-				if (method.value.async || method.value.generator)
-					return this.#reject(method, "unsupported async or generator private method");
+				if (method.value.generator)
+					return this.#reject(method, "unsupported generator private method");
 				const methodName = method.kind === "method" ? name : `${method.kind} ${name}`;
 				return this.#closure(method.value, `<${methodName}>`, methodName, true, {
 					home: methodHome,
@@ -4914,8 +4970,8 @@ class FamilyLowering {
 				this.#runtime("definePrivate", at, [ctor, this.#readClassKey(key, first), fn]);
 		}
 		for (const { node: method, key } of methods) {
-			if (method.value.async || method.value.generator) {
-				this.#reject(method, "unsupported async or generator class method");
+			if (method.value.generator) {
+				this.#reject(method, "unsupported generator class method");
 				continue;
 			}
 			const prefix =
@@ -5809,12 +5865,16 @@ function entryPosition(
 	const start = node.start ?? 0;
 	let parameters = start;
 	if (node.type !== "ArrowFunctionExpression") {
+		const keyword =
+			node.async && text.startsWith("async", start)
+				? tokenAt(text, start + 5, "", false)
+				: start;
 		const from =
 			node.id && node.id.name !== DEFAULT_LOCAL
 				? (node.id.end ?? start)
-				: text.startsWith("function", start)
-					? start + 8
-					: start;
+				: text.startsWith("function", keyword)
+					? keyword + 8
+					: keyword;
 		parameters = tokenAt(text, from, "(", false);
 	}
 	const { body } = node;

@@ -8,7 +8,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 30;
+export const PACK_ABI_VERSION = 31;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -45,6 +45,8 @@ export const HELPERS = {
 	runtime: "_mal_poc_runtime",
 	moduleBinding: "_mal_poc_module_binding",
 	functionValue: "_mal_poc_function_value",
+	await: "_mal_poc_await",
+	resume: "_mal_poc_resume",
 } as const;
 
 export const HELPER_SYMBOLS: ReadonlySet<string> = new Set(Object.values(HELPERS));
@@ -260,8 +262,24 @@ export const DefinitionFlag = {
 	classConstructor: 4,
 	derivedConstructor: 8,
 	commonJS: 16,
+	/** An async function, whose calls return its result promise. */
+	async: 32,
 	/** Higher bits carry the number of binding cells owned by a module body. */
-	moduleCellShift: 5,
+	moduleCellShift: 6,
+} as const;
+
+/**
+ * The words `mal_poc_await` reads, by index: the suspending activation's receiver,
+ * callee and capture vector, the position table row of the suspension plus one or
+ * zero, then the `Suspend` operands, the awaited value, the result promise and the
+ * saved slots.
+ */
+export const AwaitWord = {
+	this: 0,
+	callee: 1,
+	captures: 2,
+	position: 3,
+	operands: 4,
 } as const;
 
 /**
@@ -336,6 +354,7 @@ export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
 	HELPERS.stackOverflow,
 	HELPERS.string,
 	HELPERS.functionValue,
+	HELPERS.resume,
 ]);
 /**
  * `mal_poc_source_root`: the file URL of the package root with a trailing slash,

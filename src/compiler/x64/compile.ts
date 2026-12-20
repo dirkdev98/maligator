@@ -117,6 +117,7 @@ export function emitFamilyX64(
 		frameSize: machine.frameSize,
 		savedRbx: machine.savedRbx,
 		incomingCallee: machine.incomingCallee,
+		incomingEntryState: machine.incomingEntryState,
 	});
 	lap("verify");
 	return {

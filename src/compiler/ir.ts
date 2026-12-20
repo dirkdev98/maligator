@@ -175,6 +175,32 @@ export const Op = {
 	ModuleAssign: 70,
 	/** a: zero for new.target, one for the currently executing function. */
 	Invocation: 71,
+	/**
+	 * a: operand. `await`: suspends an async function until the operand settles,
+	 * then reads as its fulfillment value or throws its rejection reason. Only
+	 * lowering emits it; `lowerSuspensions` turns each one into a `Suspend` and a
+	 * resume block before code generation.
+	 */
+	Await: 72,
+	/**
+	 * Ends a block at a suspension point and leaves the function, which returns the
+	 * async function's result promise. a: the point's number, which the resume block
+	 * for it is dispatched on; b: first entry in `operands`, c: entry count. The
+	 * operands are the awaited value, the result promise, then the values the rest
+	 * of the body reads, one frame slot each.
+	 */
+	Suspend: 73,
+	/** Whether the call resumes a suspended activation. The entry block's first operation. */
+	Resuming: 74,
+	/**
+	 * Takes back the slots the last `Suspend` saved and reads as the number of its
+	 * point. a: how many slots the family's largest suspension saves.
+	 */
+	Resume: 75,
+	/** a: the `Resume` value, b: slot, c: point. The value suspension `c` saved in slot `b`. */
+	Restore: 76,
+	/** The value a resumption sends; throws it instead for a throw resumption. */
+	Resumed: 77,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -326,6 +352,12 @@ export const RUNTIME = [
 	{ name: "forInHas", operands: 3 },
 	{ name: "templateObject", operands: 2 },
 	{ name: "importMeta", operands: -2 },
+	/** The result promise of an async function call, before its body runs. */
+	{ name: "asyncStart", operands: 0 },
+	/** Settles an async function's result promise: the promise, then the returned value. */
+	{ name: "asyncResolve", operands: 2 },
+	/** Rejects an async function's result promise: the promise, then the thrown value. */
+	{ name: "asyncReject", operands: 2 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
@@ -336,7 +368,7 @@ export function runtime(name: RuntimeName): number {
 }
 
 /** The highest operation code. */
-export const LAST_OP = Op.Invocation;
+export const LAST_OP = Op.Resumed;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
 
@@ -388,6 +420,8 @@ export interface FamilyHeader {
 	/** Whether `new` may call the function object: a function declaration's may, an arrow's may not. */
 	readonly constructible: boolean;
 	readonly classConstructor?: "base" | "derived";
+	/** An async function, whose calls return its result promise. */
+	readonly async?: true;
 	/** The source offset a stack overflow at the function's entry check reports. */
 	readonly entry: number;
 }
@@ -448,7 +482,8 @@ export function isTerminator(op: number): boolean {
 		op === Op.Jump ||
 		op === Op.Branch ||
 		op === Op.Check ||
-		op === Op.Throw
+		op === Op.Throw ||
+		op === Op.Suspend
 	);
 }
 
@@ -482,6 +517,9 @@ export function mayThrow(op: number): boolean {
 		case Op.IsEmpty:
 		case Op.Null:
 		case Op.IsNullish:
+		case Op.Resuming:
+		case Op.Resume:
+		case Op.Restore:
 			return false;
 		default:
 			return !isTerminator(op);
@@ -539,6 +577,8 @@ const OPERAND_SHAPE = (() => {
 		Op.ToString,
 		Op.IsEmpty,
 		Op.IsNullish,
+		Op.Await,
+		Op.Restore,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = B;
@@ -561,6 +601,7 @@ const OPERAND_SHAPE = (() => {
 		Op.ModuleRead,
 		Op.ModuleInitialize,
 		Op.ModuleAssign,
+		Op.Suspend,
 	])
 		shape[op] = LIST;
 	return shape;
@@ -719,6 +760,7 @@ export function hasOperandList(op: number): boolean {
 		op === Op.Jump ||
 		op === Op.MathCall ||
 		op === Op.Runtime ||
+		op === Op.Suspend ||
 		isModuleBinding(op)
 	);
 }
@@ -780,6 +822,7 @@ export function emptyGraph(header: FamilyHeader): Graph {
 		functionLength: header.functionLength,
 		constructible: header.constructible,
 		...(header.classConstructor ? { classConstructor: header.classConstructor } : {}),
+		...(header.async ? { async: true } : {}),
 		entry: header.entry,
 		op: [],
 		a: [],
@@ -1021,6 +1064,7 @@ export function compact(
 		functionLength: graph.functionLength,
 		constructible: graph.constructible,
 		...(graph.classConstructor ? { classConstructor: graph.classConstructor } : {}),
+		...(graph.async ? { async: true } : {}),
 		entry: graph.entry,
 		length,
 		...out,
@@ -1101,6 +1145,7 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 		ir.functionLength,
 		ir.constructible ? 1 : 0,
 		ir.classConstructor === "derived" ? 2 : ir.classConstructor === "base" ? 1 : 0,
+		ir.async ? 1 : 0,
 		ir.length,
 		ir.blocks,
 	);
@@ -1215,6 +1260,18 @@ export function formatIr(ir: FamilyIr): string {
 					break;
 				case Op.Closure:
 					parts.push(ir.closures[ir.a[index]!]!, `v${ir.b[index]}`);
+					break;
+				case Op.Suspend:
+					parts.push(
+						`point ${ir.a[index]}`,
+						`(${operandsOf(ir.b[index]!, ir.c[index]!)})`,
+					);
+					break;
+				case Op.Resume:
+					parts.push(`${ir.a[index]} slots`);
+					break;
+				case Op.Restore:
+					parts.push(`v${ir.a[index]}`, `slot ${ir.b[index]}`, `point ${ir.c[index]}`);
 					break;
 				case Op.MathCall:
 					parts.push(

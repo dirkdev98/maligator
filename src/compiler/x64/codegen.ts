@@ -1,4 +1,5 @@
 import {
+	AwaitWord,
 	BinaryCode,
 	boxNumber,
 	CAPTURE_SLOTS_OFFSET,
@@ -112,7 +113,10 @@ export interface X64Function {
 	readonly frameSize: number;
 	/** Frame offset of the saved rbx, which the verifier checks every return restores. */
 	readonly savedRbx: number;
+	/** Whether the entry reads its seventh argument, the callee, from the caller's stack. */
 	readonly incomingCallee: boolean;
+	/** Whether the entry reads its eighth argument, a resumption's activation, from there. */
+	readonly incomingEntryState: boolean;
 	/** The family's site section, in the layout `layoutSites` describes. */
 	readonly sites: Uint8Array;
 	/** The `MalPocSite` rows and interned-key words of its state block in each isolate. */
@@ -255,9 +259,11 @@ export function generateX64(
 		)
 			vectorBytes = Math.max(vectorBytes, c * 8);
 		else if (op === Op.CallMethod) vectorBytes = Math.max(vectorBytes, (c - 1) * 8);
-		else if (op === Op.Destructure) {
+		else if (op === Op.Suspend)
+			vectorBytes = Math.max(vectorBytes, (AwaitWord.operands + c) * 8);
+		else if (op === Op.Destructure || op === Op.Resume) {
 			regions.set(value, regionBytes);
-			regionBytes += c * 8;
+			regionBytes += (op === Op.Resume ? ir.a[value]! : c) * 8;
 		} else if (op === Op.Jump) stagingBytes = Math.max(stagingBytes, c * 8);
 		if (op === Op.Call) directCall = true;
 	}
@@ -274,7 +280,12 @@ export function generateX64(
 	const incomingCallee = ir.op.some(
 		(op, index) => op === Op.Invocation && ir.a[index] === 1,
 	);
-	const regionBase = invocationSlot + (incomingCallee ? 16 : newTarget ? 8 : 0);
+	// A resumable family keeps new.target, the callee and the entry state: a
+	// resumption receives its mode, sent value and activation in their places.
+	const resumable = ir.op[0] === Op.Resuming;
+	const capacity = resumable ? ir.a[ir.op.indexOf(Op.Resume)]! : 0;
+	const regionBase =
+		invocationSlot + (resumable ? 24 : incomingCallee ? 16 : newTarget ? 8 : 0);
 	const stagingBase = regionBase + regionBytes;
 	const saveBase = stagingBase + stagingBytes;
 	const slotBase = saveBase + 8;
@@ -1370,6 +1381,70 @@ export function generateX64(
 				callHelper("throw");
 				asm.jmp(exceptionExit);
 				return;
+			case Op.Resuming:
+				if (located[value] === 0) return;
+				booleanFrom(value, (truthy, falsy) => {
+					asm.aluImm("cmp", 64, at(invocationSlot + 16), 0);
+					asm.jcc(Cc.ne, truthy);
+					asm.jmp(falsy);
+				});
+				return;
+			case Op.Resume:
+				asm.load(64, RSI, at(invocationSlot + 16));
+				asm.lea(RDX, at(regionBase + regions.get(value)!));
+				asm.movImm(RCX, BigInt(a));
+				callHelper("resume");
+				// The point, boxed as an int32.
+				asm.mov(32, RAX, RAX);
+				asm.movImm(TAG, Value.int32Tag);
+				asm.alu("or", 64, RAX, TAG);
+				storeResult(value, RAX);
+				return;
+			case Op.Restore:
+				if (located[value] === 0) return;
+				asm.load(64, RAX, at(regionBase + regions.get(a)! + 8 * b));
+				storeResult(value, RAX);
+				return;
+			case Op.Resumed: {
+				// A resumption passes its mode as the argument count and the sent value
+				// as new.target.
+				const thrown = asm.label();
+				asm.aluImm("cmp", 32, at(argcSlot), 1);
+				asm.jcc(Cc.e, thrown);
+				asm.load(64, RAX, at(invocationSlot));
+				storeResult(value, RAX);
+				later(() => {
+					asm.bind(thrown);
+					asm.load(64, RSI, at(invocationSlot));
+					callHelper("throw");
+					asm.jmp(handler);
+				});
+				return;
+			}
+			case Op.Suspend:
+				for (let entry = 0; entry < c; entry++) {
+					loadBoxed(RAX, ir.operands[b + entry]!);
+					asm.mov(64, at(vectorBase + 8 * (AwaitWord.operands + entry)), RAX);
+				}
+				asm.load(64, RAX, at(thisSlot));
+				asm.mov(64, at(vectorBase + 8 * AwaitWord.this), RAX);
+				asm.load(64, RAX, at(invocationSlot + 8));
+				asm.mov(64, at(vectorBase + 8 * AwaitWord.callee), RAX);
+				asm.load(64, RAX, at(envSlot));
+				asm.mov(64, at(vectorBase + 8 * AwaitWord.captures), RAX);
+				asm.storeImm(
+					64,
+					at(vectorBase + 8 * AwaitWord.position),
+					positionRow(inputs.positions, ir.position[value]!) + 1,
+				);
+				asm.lea(RSI, at(vectorBase));
+				asm.movImm(RDX, BigInt(c));
+				asm.movImm(RCX, BigInt(a));
+				asm.movImm(R8, BigInt(capacity));
+				asm.leaSymbol(R9, inputs.row, 0);
+				callHelper("await");
+				epilogue();
+				return;
 			case Op.Exception:
 				callHelper("catch");
 				// A termination stays pending and leaves the function past every handler.
@@ -1436,11 +1511,15 @@ export function generateX64(
 		asm.mov(64, at(argsSlot), RDX);
 		asm.mov(64, at(argcSlot), RCX);
 		asm.mov(64, at(envSlot), R9);
-		if (ir.op.includes(Op.This)) asm.mov(64, at(thisSlot), RSI);
-		if (newTarget) asm.mov(64, at(invocationSlot), R8);
-		if (incomingCallee) {
+		if (resumable || ir.op.includes(Op.This)) asm.mov(64, at(thisSlot), RSI);
+		if (resumable || newTarget) asm.mov(64, at(invocationSlot), R8);
+		if (resumable || incomingCallee) {
 			asm.load(64, RAX, memory(RBP, 16));
 			asm.mov(64, at(invocationSlot + 8), RAX);
+		}
+		if (resumable) {
+			asm.load(64, RAX, memory(RBP, 24));
+			asm.mov(64, at(invocationSlot + 16), RAX);
 		}
 	}
 	// Every argument is in the frame, so the entry check's call clobbers nothing live.
@@ -1517,7 +1596,8 @@ export function generateX64(
 		relocations,
 		frameSize,
 		savedRbx: saveBase,
-		incomingCallee,
+		incomingCallee: resumable || incomingCallee,
+		incomingEntryState: resumable,
 		sites: sites.bytes,
 		siteCount: sites.siteCount,
 		keyCount: sites.keyCount,

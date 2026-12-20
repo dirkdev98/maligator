@@ -96,6 +96,9 @@ const RUNTIME_TYPES: Readonly<
 	forInHas: Type.boolean,
 	templateObject: Type.object,
 	importMeta: Type.object,
+	asyncStart: Type.object,
+	asyncResolve: Type.undefined,
+	asyncReject: Type.undefined,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */
@@ -118,6 +121,11 @@ export function inferTypes(
 	alloc: Allocator = fresh,
 ): Uint8Array {
 	const types = alloc.uint8(ir.length);
+	// A restored slot holds what its suspension saved there.
+	const suspensions: Array<number> = [];
+	if (ir.op[0] === Op.Resuming)
+		for (let index = 0; index < ir.length; index++)
+			if (ir.op[index] === Op.Suspend) suspensions[ir.a[index]!] = ir.b[index]! + 2;
 	for (let changed = true; changed;) {
 		changed = false;
 		for (let index = 0; index < ir.length; index++) {
@@ -125,7 +133,9 @@ export function inferTypes(
 			if (ir.op[index] === Op.Phi) {
 				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
 					next |= types[phiValues[entry]!]!;
-			} else next = typeOf(ir, index, types, speculate);
+			} else if (ir.op[index] === Op.Restore)
+				next = types[ir.operands[suspensions[ir.c[index]!]! + ir.b[index]!]!]!;
+			else next = typeOf(ir, index, types, speculate);
 			const merged = next | types[index]!;
 			if (merged !== types[index]) {
 				types[index] = merged;
@@ -680,9 +690,11 @@ function typeOf(
 	switch (op) {
 		case Op.Number:
 		case Op.ToNumber:
+		case Op.Resume:
 			return NUMBER;
 		case Op.Boolean:
 		case Op.Not:
+		case Op.Resuming:
 		case Op.IsEmpty:
 		case Op.IsNullish:
 		case Op.Lt:

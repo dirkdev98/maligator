@@ -33,6 +33,8 @@ export interface X64ObjectExpectation {
 	readonly savedRbx: number;
 	/** Whether the entry takes its seventh System V argument from the caller stack. */
 	readonly incomingCallee: boolean;
+	/** Whether the entry takes its eighth System V argument from the caller stack. */
+	readonly incomingEntryState: boolean;
 }
 
 const ELF_HELPERS: ReadonlySet<string> = new Set(
@@ -325,6 +327,7 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 		instruction.memory?.base === RSP &&
 		instruction.memory.disp === expected.savedRbx;
 	let calleeLoads = 0;
+	let entryStateLoads = 0;
 	for (let entry = 2; entry < instructions.length; entry++) {
 		const { at, instruction } = instructions[entry]!;
 		const inPrologue = entry < body + 2;
@@ -354,19 +357,17 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 			continue;
 		}
 		const base = instruction.memory?.base;
-		// RBP addresses the frame record and the incoming seventh argument. The
-		// saved frame pointer and return address between them stay inaccessible.
+		// RBP addresses the frame record and the incoming seventh and eighth
+		// arguments. The saved frame pointer and return address between them stay
+		// inaccessible.
 		if (base === RBP) {
 			const disp = instruction.memory!.disp;
 			const store =
 				instruction.opcode === Opcode.movStore || instruction.opcode === Opcode.movImm32;
-			const callee =
-				expected.incomingCallee &&
-				disp === 16 &&
-				instruction.opcode === Opcode.movLoad &&
-				instruction.w &&
-				instruction.reg === RAX;
-			if (callee) calleeLoads++;
+			const incoming =
+				instruction.opcode === Opcode.movLoad && instruction.w && instruction.reg === RAX;
+			if (incoming && expected.incomingCallee && disp === 16) calleeLoads++;
+			else if (incoming && expected.incomingEntryState && disp === 24) entryStateLoads++;
 			else if (
 				!store ||
 				disp < FrameRecord.descriptor ||
@@ -396,4 +397,6 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 			fail(`rbx restored at ${at} outside an epilogue`);
 	}
 	if (calleeLoads !== Number(expected.incomingCallee)) fail("incoming callee load");
+	if (entryStateLoads !== Number(expected.incomingEntryState))
+		fail("incoming entry state load");
 }

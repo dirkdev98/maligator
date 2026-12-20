@@ -1,5 +1,6 @@
 import {
 	ARRAY_BUFFER_DATA_OFFSET,
+	AwaitWord,
 	ARRAY_BUFFER_SHARED_MEMORY_OFFSET,
 	ARRAY_DENSE_COUNT_OFFSET,
 	ARRAY_ELEMENTS_OFFSET,
@@ -660,6 +661,8 @@ function mayCallAt(
 		case Op.Check:
 		case Op.IsEmpty:
 		case Op.IsNullish:
+		case Op.Resuming:
+		case Op.Restore:
 			return false;
 		case Op.ToString:
 			return types[a] !== Type.string;
@@ -706,6 +709,8 @@ function elidable(ir: FamilyIr, index: number, plan: Plan): boolean {
 		case Op.Element:
 		case Op.CaptureRead:
 		case Op.Captures:
+		case Op.Resuming:
+		case Op.Restore:
 			return true;
 		// A string interns its text and a function value creates the function's one
 		// object; neither runs code or throws, and whoever reads either later gets
@@ -832,9 +837,11 @@ function emit(
 		)
 			outgoing = Math.max(outgoing, ir.c[index]! * 8);
 		else if (op === Op.CallMethod) outgoing = Math.max(outgoing, (ir.c[index]! - 1) * 8);
-		else if (op === Op.Destructure) {
+		else if (op === Op.Suspend)
+			outgoing = Math.max(outgoing, (AwaitWord.operands + ir.c[index]!) * 8);
+		else if (op === Op.Destructure || op === Op.Resume) {
 			regions.set(index, regionBytes);
-			regionBytes += ir.c[index]! * 8;
+			regionBytes += (op === Op.Resume ? ir.a[index]! : ir.c[index]!) * 8;
 		}
 	}
 	const argsSlot = outgoing;
@@ -845,8 +852,12 @@ function emit(
 	const methodSlot = argsSlot + 40;
 	const stateSlot = argsSlot + 48;
 	const invocationSlot = stateSlot + (stateful ? 8 : 0);
+	// A resumable family keeps new.target, the callee and the entry state: a
+	// resumption receives its mode, sent value and activation in their registers.
+	const resumable = ir.op[0] === Op.Resuming;
 	const invocation = ir.op.includes(Op.Invocation);
-	const regionBase = invocationSlot + (invocation ? 16 : 0);
+	const regionBase = invocationSlot + (resumable ? 24 : invocation ? 16 : 0);
+	const capacity = resumable ? ir.a[ir.op.indexOf(Op.Resume)]! : 0;
 	const savedGeneral = [VM, ...allocation.savedGeneral];
 	const savedDouble = allocation.savedDouble;
 	// A loop that calls nothing never reaches a function entry, so each loop header
@@ -3277,6 +3288,63 @@ function emit(
 				asm.b(exceptionExit);
 				return;
 			}
+			case Op.Resuming: {
+				const to = defGeneral(index);
+				load(T0, invocationSlot + 16);
+				asm.emit(cmpImm(T0, 0));
+				booleanFromFlags(to, Cond.NE);
+				commitGeneral(index, to);
+				return;
+			}
+			case Op.Resume:
+				load(1, invocationSlot + 16);
+				frameAddress(2, regionBase + regions.get(index)!);
+				asm.movInt32(3, a);
+				callHelper(HELPERS.resume);
+				boxInt32(0, 0);
+				resultBoxed(index, 0);
+				return;
+			case Op.Restore:
+				load(T0, regionBase + regions.get(a)! + b * 8);
+				resultBoxed(index, T0);
+				return;
+			case Op.Resumed: {
+				// A resumption passes its mode as the argument count and the sent value
+				// as new.target.
+				const thrown = asm.label();
+				load(T0, argcSlot);
+				asm.emit(cmpWImm(T0, 1));
+				branchTo(Cond.EQ, thrown);
+				load(T0, invocationSlot);
+				resultBoxed(index, T0);
+				later(() => {
+					asm.bind(thrown);
+					load(1, invocationSlot);
+					callHelper(HELPERS.throw);
+					asm.b(handler);
+				});
+				return;
+			}
+			case Op.Suspend: {
+				for (let entry = 0; entry < c; entry++)
+					store(readBoxed(ir.operands[b + entry]!, T0), (AwaitWord.operands + entry) * 8);
+				load(T0, thisSlot);
+				store(T0, AwaitWord.this * 8);
+				load(T0, invocationSlot + 8);
+				store(T0, AwaitWord.callee * 8);
+				load(T0, envSlot);
+				store(T0, AwaitWord.captures * 8);
+				asm.movInt32(T0, positionRow(inputs.positions, ir.position[index]!) + 1);
+				store(T0, AwaitWord.position * 8);
+				asm.emit(movSp(1, SP));
+				asm.movInt32(2, c);
+				asm.movInt32(3, a);
+				asm.movInt32(4, capacity);
+				asm.address(5, inputs.row);
+				callHelper(HELPERS.await);
+				epilogue();
+				return;
+			}
 			case Op.Exception:
 				callHelper(HELPERS.catch);
 				// A termination stays pending and leaves the function past every handler.
@@ -3340,11 +3408,12 @@ function emit(
 		store(2, argsSlot);
 		store(3, argcSlot);
 		store(5, envSlot);
-		if (ir.op.includes(Op.This)) store(1, thisSlot);
-		if (invocation) {
+		if (resumable || ir.op.includes(Op.This)) store(1, thisSlot);
+		if (resumable || invocation) {
 			store(4, invocationSlot);
 			store(6, invocationSlot + 8);
 		}
+		if (resumable) store(7, invocationSlot + 16);
 	}
 	// Every argument is in the frame, so the entry check's call clobbers nothing live.
 	const entered = asm.label();

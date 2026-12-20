@@ -17,7 +17,7 @@ import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
-import { compact, Op, runtime, toGraph } from "./ir.ts";
+import { compact, mayThrow, Op, runtime, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { writeObject } from "./macho.ts";
 import { optimize } from "./optimize.ts";
@@ -26,6 +26,7 @@ import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import type { AllocationMode } from "./regalloc.ts";
 import type { AnalyzedModule } from "./source.ts";
+import { lowerSuspensions } from "./suspend.ts";
 import { verifyObject, verifySsa } from "./verify.ts";
 import type { X64Features } from "./x64/codegen.ts";
 import { emitFamilyX64 } from "./x64/compile.ts";
@@ -138,6 +139,13 @@ export function planFamily(
 		verifySsa(ir);
 		lap("verify");
 	}
+	const resumable = lowerSuspensions(ir);
+	if (resumable !== ir) {
+		ir = resumable;
+		lap("suspend");
+		verifySsa(ir);
+		lap("verify");
+	}
 	const callees = ir.callees.map((callee) => {
 		if (callee.kind === "local") return familySymbol(id, role, callee.family);
 		if (callee.kind === "symbol") return callee.symbol;
@@ -175,8 +183,32 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		graph.position.push(position);
 		return index;
 	};
+	// A handler reads the values a block held when its one throwing operation ran.
+	// Rewrites put operations ahead of the one they replace, and some of those throw,
+	// so a checked block ends at each throwing operation, with the block's handler.
+	const endAtThrows = (block: number) => {
+		const body = graph.blocks[block]!;
+		const end = body[body.length - 1]!;
+		if (graph.op[end] !== Op.Check) return;
+		let last = body.length - 2;
+		while (last >= 0 && !mayThrow(graph.op[body[last]!]!)) last--;
+		let current = block;
+		let start = 0;
+		for (let at = 0; at < last; at++) {
+			const index = body[at]!;
+			if (!mayThrow(graph.op[index]!)) continue;
+			const next = graph.blocks.push([]) - 1;
+			graph.edges.push([]);
+			const check = operation(Op.Check, graph.position[index]!, 0, next, graph.c[end]);
+			graph.blocks[current] = [...body.slice(start, at + 1), check];
+			current = next;
+			start = at + 1;
+		}
+		if (current !== block) graph.blocks[current] = body.slice(start);
+	};
 	const direct = new Map<number, number>();
-	for (let block = 0; block < graph.blocks.length; block++) {
+	const blocks = graph.blocks.length;
+	for (let block = 0; block < blocks; block++) {
 		const body: Array<number> = [];
 		for (const index of graph.blocks[block]!) {
 			const position = graph.position[index]!;
@@ -376,7 +408,9 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 			}
 			body.push(index);
 		}
+		const inserted = body.length !== graph.blocks[block]!.length;
 		graph.blocks[block] = body;
+		if (inserted) endAtThrows(block);
 	}
 	if (
 		inputs.initializers?.length ||
@@ -441,6 +475,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		for (const symbol of inputs.trackedEvaluation ?? [])
 			runtimeCall("evaluateModule", [fn(symbol)]);
 		graph.blocks[0] = [...prefix, ...graph.blocks[0]!];
+		endAtThrows(0);
 	}
 	return optimize(compact(graph));
 }
@@ -648,6 +683,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.classConstructor ? DefinitionFlag.classConstructor : 0) |
 			(ir.classConstructor === "derived" ? DefinitionFlag.derivedConstructor : 0) |
 			(ir.name === COMMONJS_WRAPPER ? DefinitionFlag.commonJS : 0) |
+			(ir.async ? DefinitionFlag.async : 0) |
 			((source.moduleCells ?? 0) << DefinitionFlag.moduleCellShift),
 		true,
 	);

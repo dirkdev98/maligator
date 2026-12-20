@@ -88,6 +88,28 @@ export function verifySsa(ir: FamilyIr): void {
 
 	const inRange = (value: number, size: number) =>
 		Number.isInteger(value) && value >= 0 && value < size;
+	// A resumable family's entry block only tells a call from a resumption, and the
+	// call continues at the block that reads the parameters.
+	const resumable = ir.op[0] === Op.Resuming;
+	if (
+		resumable &&
+		(ir.blockStart[1] !== 2 || ir.op[1] !== Op.Branch || ir.a[1] !== 0 || ir.blocks < 3)
+	)
+		fail("a resumable entry block must branch on `Resuming` alone");
+	const parameterBlock = resumable ? ir.c[1]! : 0;
+	const resume = resumable ? ir.blockStart[ir.b[1]!]! : -1;
+	if (resumable && ir.op[resume] !== Op.Resume)
+		fail("a resumption must start by taking back its slots");
+	const capacity = resumable ? ir.a[resume]! : 0;
+	/** Per suspension point, the slots it saves. */
+	const savedSlots: Array<number> = [];
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.Suspend) {
+			const point = ir.a[index]!;
+			if (!inRange(point, ir.length) || savedSlots[point] !== undefined)
+				fail(`v${index}: suspension point ${point} is out of range or taken`);
+			savedSlots[point] = ir.c[index]! - 2;
+		}
 	const listInRange = (start: number, count: number) =>
 		count >= 0 && start >= 0 && start + count <= ir.operands.length;
 	// A loop's per-iteration vector reaches its uses through phis.
@@ -103,7 +125,10 @@ export function verifySsa(ir: FamilyIr): void {
 			case Op.Param:
 				if (ir.kind === "module" || !inRange(a, Math.max(ir.params, 0)))
 					fail(`v${index}: parameter ${a} out of range`);
-				if (index >= ir.blockStart[1]!)
+				if (
+					index < ir.blockStart[parameterBlock]! ||
+					index >= ir.blockStart[parameterBlock + 1]!
+				)
 					fail(`v${index}: parameter outside the entry block`);
 				break;
 			case Op.ToNumber:
@@ -135,6 +160,28 @@ export function verifySsa(ir: FamilyIr): void {
 				break;
 			case Op.Rest:
 				if (ir.kind === "module" || a < 0) fail(`v${index}: rest parameter ${a}`);
+				break;
+			case Op.Resuming:
+				if (index !== 0) fail(`v${index}: resumption test outside the entry`);
+				break;
+			case Op.Resume:
+				if (index !== resume) fail(`v${index}: slots taken back outside the dispatch`);
+				break;
+			case Op.Restore:
+				if (ir.op[a] !== Op.Resume || !inRange(c, savedSlots.length))
+					fail(`v${index}: restore from v${a} at point ${c}`);
+				if (!inRange(b, savedSlots[c] ?? 0))
+					fail(`v${index}: point ${c} saves no slot ${b}`);
+				break;
+			case Op.Suspend:
+				if (!resumable || c < 2 || c - 2 > capacity)
+					fail(`v${index}: suspension of ${c} operands with ${capacity} slots`);
+				break;
+			case Op.Resumed:
+				if (!resumable) fail(`v${index}: resumption outside a resumable family`);
+				break;
+			case Op.Await:
+				if (resumable) fail(`v${index}: await left after lowering suspensions`);
 				break;
 			case Op.Runtime: {
 				const operands = RUNTIME[a]?.operands;
@@ -623,7 +670,8 @@ export function verifyDefinitionRow(
 			flags & DefinitionFlag.constructor) ||
 		(flags & DefinitionFlag.classConstructor && !(flags & DefinitionFlag.constructor)) ||
 		(flags & DefinitionFlag.derivedConstructor &&
-			!(flags & DefinitionFlag.classConstructor))
+			!(flags & DefinitionFlag.classConstructor)) ||
+		(flags & DefinitionFlag.async && flags & DefinitionFlag.constructor)
 	)
 		fail("definition row flags");
 	if (fileLength < 0) fail("definition row file");

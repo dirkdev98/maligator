@@ -266,6 +266,9 @@ function rewrite(
 			// Taking the exception ends it, even where nothing reads the value.
 			case Op.Exception:
 				return true;
+			// A suspension lets other jobs run before the body continues.
+			case Op.Await:
+				return true;
 			// Each may run a getter, setter or conversion, or throw.
 			case Op.Global:
 			case Op.SetGlobal:

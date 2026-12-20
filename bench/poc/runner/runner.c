@@ -96,7 +96,7 @@ typedef struct Operation {
     const Family *callee;
     /* Closure and FunctionValue: the family's row, resolved like a callee. */
     const MalPocDefinition *definition;
-    /* Destructure: the first of its elements in the frame's element area. */
+    /* Destructure and Resume: the first of its elements in the frame's element area. */
     int32_t element;
 } Operation;
 
@@ -125,10 +125,12 @@ struct Family {
     int32_t *operands;
     MalValue *numbers;
     Operation *data;
-    /* Elements all its Destructure operations produce. */
+    /* Elements all its Destructure and Resume operations produce. */
     int32_t elements;
     /* The longest operand list one operation passes on. */
     int32_t widest;
+    /* A resumable family's Resume operation, which every Restore reads; -1 otherwise. */
+    int32_t resume;
 };
 
 typedef struct Image {
@@ -255,7 +257,7 @@ static bool is_vector(const Family *family, int32_t value) {
 
 static bool is_terminator(uint8_t op) {
     return op == MAL_OP_RETURN || op == MAL_OP_JUMP || op == MAL_OP_BRANCH || op == MAL_OP_CHECK ||
-           op == MAL_OP_THROW;
+           op == MAL_OP_THROW || op == MAL_OP_SUSPEND;
 }
 
 /* Checks one operation's operands and resolves what it needs; returns an error or nullptr. */
@@ -389,6 +391,25 @@ static const char *prepare_operation(
                        is_vector(family, c)
                    ? nullptr
                    : "a capture store is out of range";
+    case MAL_OP_RESUMING:
+        return index == 0 ? nullptr : "a resumption test is not the entry";
+    case MAL_OP_RESUME:
+        if (index != family->resume || a < 0) return "a resume is not its family's dispatch";
+        data->element = family->elements;
+        family->elements += a;
+        return nullptr;
+    case MAL_OP_RESTORE:
+        return family->resume >= 0 && a == family->resume && in_range(b, (uint32_t) family->a[a]) && c >= 0
+                   ? nullptr
+                   : "a restore reads no saved slot";
+    case MAL_OP_RESUMED:
+        return family->resume >= 0 ? nullptr : "a resumed value is outside a resumable family";
+    case MAL_OP_SUSPEND:
+        if (family->resume < 0 || a < 0 || c < 2 || c - 2 > family->a[family->resume])
+            return "a suspension does not fit its family's slots";
+        if (!list_in_range(family, b, c, operands)) return "an operand list is out of range";
+        if (c + MAL_POC_AWAIT_OPERANDS > family->widest) family->widest = c + MAL_POC_AWAIT_OPERANDS;
+        return nullptr;
     default:
         return "an operation is unknown to this runner";
     }
@@ -618,6 +639,14 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
         }
     }
     if (phi_count(family, 0) != 0) return "the entry block has parameters";
+    family->resume = -1;
+    if (family->op[0] == MAL_OP_RESUMING) {
+        if (family->length < 2 || family->op[1] != MAL_OP_BRANCH || family->a[1] != 0 ||
+            !in_range(family->b[1], family->blocks) ||
+            family->op[family->block_start[family->b[1]]] != MAL_OP_RESUME)
+            return "a resumable family does not dispatch on entry";
+        family->resume = family->block_start[family->b[1]];
+    }
     if (family->entry > (uint32_t) family->definition->row.position_count)
         return "the entry check reports a position its table lacks";
     static const uint8_t math_name[] = "Math";
@@ -833,7 +862,7 @@ static MalPocSite *site_at(uint8_t *state, int32_t offset) {
 
 static MalValue execute(
     MalVm *vm, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
-    MalValue new_target, MalValue callee, volatile MalPocFrame *record);
+    MalValue new_target, MalValue callee, void *entry_state, volatile MalPocFrame *record);
 
 /*
  * Runs one family with the receiver, capture vector and arguments a caller passed.
@@ -849,7 +878,7 @@ static MalValue execute(
  */
 static __attribute__((noinline)) MalValue run(
     MalVm *vm, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
-    MalValue new_target, MalValue callee) {
+    MalValue new_target, MalValue callee, void *entry_state) {
     size_t frame = ((size_t) family->length + (size_t) family->elements + (size_t) family->widest) * sizeof(MalValue) +
                    FRAME_MARGIN;
     uintptr_t sp = (uintptr_t) __builtin_frame_address(0);
@@ -865,14 +894,14 @@ static __attribute__((noinline)) MalValue run(
     if (limit != 0 && (sp < frame || sp - frame < limit))
         mal_poc_stack_overflow(vm);
     else if (sp - frame >= vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET) || mal_poc_enter(vm))
-        result = execute(vm, family, this_value, captures, args, argc, new_target, callee, &record);
+        result = execute(vm, family, this_value, captures, args, argc, new_target, callee, entry_state, &record);
     record.descriptor = nullptr;
     return result;
 }
 
 static __attribute__((noinline)) MalValue execute(
     MalVm *vm, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
-    MalValue new_target, MalValue callee, volatile MalPocFrame *record) {
+    MalValue new_target, MalValue callee, void *entry_state, volatile MalPocFrame *record) {
     MalValue values[family->length];
     MalValue elements[family->elements > 0 ? family->elements : 1];
     MalValue list[family->widest > 0 ? family->widest : 1];
@@ -957,7 +986,8 @@ static __attribute__((noinline)) MalValue execute(
                 break;
             case MAL_OP_CALL:
                 gather(list, values, family->operands, b, c);
-                result = run(vm, data->callee, MAL_POC_UNDEFINED, nullptr, list, c, MAL_POC_UNDEFINED, MAL_POC_UNDEFINED);
+                result = run(
+                    vm, data->callee, MAL_POC_UNDEFINED, nullptr, list, c, MAL_POC_UNDEFINED, MAL_POC_UNDEFINED, nullptr);
                 break;
             case MAL_OP_CALL_VALUE:
                 gather(list, values, family->operands, b, c);
@@ -1082,6 +1112,33 @@ static __attribute__((noinline)) MalValue execute(
                 }
                 break;
             }
+            case MAL_OP_RESUMING:
+                result = entry_state != nullptr ? MAL_POC_TRUE : MAL_POC_FALSE;
+                runtime = false;
+                break;
+            case MAL_OP_RESUME:
+                result = mal_poc_int32(mal_poc_resume(vm, entry_state, &elements[data->element], a));
+                runtime = false;
+                break;
+            case MAL_OP_RESTORE:
+                result = elements[family->data[a].element + b];
+                runtime = false;
+                break;
+            case MAL_OP_RESUMED:
+                // A resumption passes its mode as the argument count and the sent value as `new.target`.
+                if (argc == MAL_POC_RESUME_THROW)
+                    mal_poc_throw(vm, new_target);
+                else
+                    result = new_target;
+                break;
+            case MAL_OP_SUSPEND:
+                list[MAL_POC_AWAIT_THIS] = this_value;
+                list[MAL_POC_AWAIT_CALLEE] = callee;
+                list[MAL_POC_AWAIT_CAPTURES] = vector_value(captures);
+                list[MAL_POC_AWAIT_POSITION] = (MalValue) family->position[index];
+                gather(list + MAL_POC_AWAIT_OPERANDS, values, family->operands, b, c);
+                return mal_poc_await(
+                    vm, list, c, a, family->a[family->resume], &family->definition->row);
             case MAL_OP_RETURN:
                 return values[a];
             case MAL_OP_JUMP: {
@@ -1154,11 +1211,10 @@ static uint8_t *read_file(const char *path, size_t *size) {
 static MalValue closure_entry(
     MalVm *vm, MalValue this_value, const MalValue *args, int32_t arg_count, MalValue new_target, MalEnv *captures,
     MalValue callee, void *entry_state) {
-    (void) entry_state;
     const MalPocDefinition *row = mal_poc_callee_definition(vm, callee);
     if (row == nullptr) abort();
     const Definition *definition = (const Definition *) ((const uint8_t *) row - offsetof(Definition, row));
-    return run(vm, definition->family, this_value, captures, args, arg_count, new_target, callee);
+    return run(vm, definition->family, this_value, captures, args, arg_count, new_target, callee, entry_state);
 }
 
 /* The image this process runs, loaded at launch, before the VM exists. */
@@ -1237,5 +1293,5 @@ void mal_poc_launch(MalPocLaunch *launch) {
 }
 
 MalValue mal_app_main(MalVm *vm) {
-    return run(vm, entry, MAL_POC_UNDEFINED, nullptr, nullptr, 0, MAL_POC_UNDEFINED, MAL_POC_UNDEFINED);
+    return run(vm, entry, MAL_POC_UNDEFINED, nullptr, nullptr, 0, MAL_POC_UNDEFINED, MAL_POC_UNDEFINED, nullptr);
 }

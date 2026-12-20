@@ -14,15 +14,18 @@
 
 #include "arguments_object.h"
 #include "array_object.h"
+#include "async_function.h"
 #include "builtin_iterator.h"
 #include "builtin_object.h"
 #include "builtin_promise.h"
 #include "builtin_regexp.h"
 #include "gc.h"
+#include "generator_object.h"
 #include "hex.h"
 #include "intrinsics.h"
 #include "microtask.h"
 #include "module_namespace_object.h"
+#include "promise_object.h"
 #include "runtime/node_module.h"
 #include "typed_array_object.h"
 #include "utf8.h"
@@ -213,6 +216,7 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
         row->flags >= 0 &&
         (!(row->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) ||
             !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
+        (!(row->flags & MAL_POC_DEFINITION_ASYNC) || !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
         row->file_length >= 0 &&
         row->position_count >= 0 && (row->position_count == 0 || row->positions > 0) && row->line >= 1 &&
         row->column >= 0 && row->site_count >= 0 && row->key_count >= 0;
@@ -452,7 +456,7 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
             .compiled = (MalCompiledFunction) row->entry,
             .positions = entries,
             .name_string_index = name,
-            .kind = MAL_FUNCTION_KIND_NORMAL,
+            .kind = row->flags & MAL_POC_DEFINITION_ASYNC ? MAL_FUNCTION_KIND_ASYNC : MAL_FUNCTION_KIND_NORMAL,
             .parameter_count = row->parameter_count,
             .length = row->length,
             .closure_capture_owner_count = -1,
@@ -1273,6 +1277,56 @@ MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition) {
         values[function] = created;
     }
     return values[function];
+}
+
+MalValue mal_poc_await(
+    MalVm *vm, const MalValue *words, int32_t count, int32_t point, int32_t capacity,
+    const MalPocDefinition *definition) {
+    const MalValue *operands = words + MAL_POC_AWAIT_OPERANDS;
+    int32_t saved = count - 2;
+    MalValue promise = operands[1];
+    if (saved < 0 || saved > capacity || point < 0 || !mal_value_is_promise_object(promise)) abort();
+    // The activation exists from its first suspension on; a body that never awaits
+    // settles its promise without one.
+    MalAsyncFunctionState *state = mal_value_to_promise_object(promise)->async_owner;
+    if (state == nullptr) {
+        // A resumption enters through the callee it records, and a direct call
+        // passes none; the row's own function object leads to the same entry.
+        MalValue callee = words[MAL_POC_AWAIT_CALLEE];
+        if (!mal_value_is_function_object(callee)) callee = mal_poc_function_value(vm, definition);
+        state = mal_vm_op_async_suspend_compiled(vm, callee,
+            definition->function, words[MAL_POC_AWAIT_THIS],
+            (MalEnv *) (uintptr_t) words[MAL_POC_AWAIT_CAPTURES], capacity, nullptr, nullptr, 0,
+            false, promise);
+    }
+    // No slot holds a heap reference here, so these stores overwrite nothing a
+    // concurrent mark must shade: a new activation starts with none, and each
+    // resumption shades and clears the traced prefix it takes back. The compiler
+    // orders possible heap values first, which keeps that prefix short.
+    MalValue *slots = state->activation.frame.registers;
+    int32_t traced = 0;
+    for (int32_t slot = 0; slot < saved; slot++) {
+        slots[slot] = operands[2 + slot];
+        if (mal_value_is_heap(operands[2 + slot])) traced = slot + 1;
+    }
+    state->activation.frame.compiled_register_count = traced;
+    mal_gc_remember_if_old(&state->header);
+    mal_vm_op_await_compiled(vm, &state->header, operands[0], -1, -1, point,
+        (int32_t) words[MAL_POC_AWAIT_POSITION] - 1,
+        (MalEnv *) (uintptr_t) words[MAL_POC_AWAIT_CAPTURES]);
+    return promise;
+}
+
+int32_t mal_poc_resume(MalVm *vm, void *entry_state, MalValue *out, int32_t capacity) {
+    (void) vm;
+    MalHeapHeader *owner = entry_state;
+    if (owner == nullptr || owner->type != MAL_HEAP_ASYNC_FUNCTION_STATE) abort();
+    MalVmFrame *frame = &((MalAsyncFunctionState *) owner)->activation.frame;
+    for (int32_t slot = 0; slot < capacity; slot++) out[slot] = frame->registers[slot];
+    mal_coroutine_clear_snapshot(frame->registers, frame->compiled_register_count,
+        frame->compiled_trace_mask);
+    frame->compiled_register_count = 0;
+    return frame->instruction_pointer;
 }
 
 /* Defines `value` after the last element of an array the compiler created, as an array literal does. */
@@ -2271,6 +2325,15 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
         return MAL_VALUE_UNDEFINED;
     }
+    case MAL_POC_RUNTIME_ASYNC_START:
+        if (count != 0) abort();
+        return mal_vm_op_async_result_compiled(vm);
+    case MAL_POC_RUNTIME_ASYNC_RESOLVE:
+    case MAL_POC_RUNTIME_ASYNC_REJECT:
+        if (count != 2 || !mal_value_is_promise_object(operands[0])) abort();
+        mal_vm_op_async_complete_compiled(vm, mal_value_to_promise_object(operands[0])->async_owner,
+            operands[0], function == MAL_POC_RUNTIME_ASYNC_REJECT, operands[1]);
+        return MAL_VALUE_UNDEFINED;
     default:
         abort();
     }
