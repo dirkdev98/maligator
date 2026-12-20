@@ -17,6 +17,7 @@ import { ccExtraFlags, sanitizerMode } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
+import { RELEASE_MACOS_VERSION } from "../../../src/prebuilt-runtime.ts";
 import { ensureNativeArtifacts, runtimeHeaderHash } from "../../../src/runtime-build.ts";
 import type { NativeArtifacts } from "../../../src/runtime-build.ts";
 import { toolArguments } from "../../../src/toolchain.ts";
@@ -134,39 +135,47 @@ function runtimeLinkPlan(artifacts: NativeArtifacts): {
 const MACOS_PLATFORM = "1";
 
 /**
- * The newest macOS deployment target among the inputs' arm64 objects. Each producer
- * picks its own default (clang the host release, Rust's `cc` crate the SDK release),
- * and an executable has to declare at least the newest one for `ld` to accept them
- * without a warning.
+ * Rejects an input whose arm64 objects declare a macOS release newer than `target`.
+ * The pack builds its runtime for `target`, but a bundled native dependency may pick
+ * its own default, and an executable that loads it would then fail on the oldest
+ * supported release instead of at preparation.
  */
-function newestDeploymentTarget(
+function checkDeploymentTarget(
 	files: ReadonlyArray<string>,
+	target: string,
 	environment: NodeJS.ProcessEnv,
-): string {
-	let newest: Array<number> = [];
-	const consider = (version: string) => {
+): void {
+	const limit = target.split(".").map(Number);
+	const newer = (version: string) => {
 		const parts = version.split(".").map(Number);
-		for (let index = 0; index < Math.max(parts.length, newest.length); index++) {
-			const difference = (parts[index] ?? 0) - (newest[index] ?? 0);
-			if (difference > 0) newest = parts;
-			if (difference !== 0) return;
+		for (let index = 0; index < Math.max(parts.length, limit.length); index++) {
+			const difference = (parts[index] ?? 0) - (limit[index] ?? 0);
+			if (difference !== 0) return difference > 0;
 		}
+		return false;
 	};
 	for (const file of files) {
 		const loadCommands = run("otool", ["-arch", "arm64", "-l", file], environment);
-		for (const match of loadCommands.matchAll(
-			/cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform (\d+)\s+minos ([\d.]+)/g,
-		)) {
-			if (match[1] === MACOS_PLATFORM) consider(match[2]!);
-		}
-		for (const match of loadCommands.matchAll(
-			/cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version ([\d.]+)/g,
-		)) {
-			consider(match[1]!);
-		}
+		const versions = [
+			...[
+				...loadCommands.matchAll(
+					/cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform (\d+)\s+minos ([\d.]+)/g,
+				),
+			]
+				.filter((match) => match[1] === MACOS_PLATFORM)
+				.map((match) => match[2]!),
+			...[
+				...loadCommands.matchAll(
+					/cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version ([\d.]+)/g,
+				),
+			].map((match) => match[1]!),
+		];
+		const version = versions.find(newer);
+		if (version !== undefined)
+			throw new Error(
+				`${file} declares macOS ${version}, newer than the pack's target ${target}`,
+			);
 	}
-	if (newest.length === 0) throw new Error("no runtime object declares a macOS target");
-	return newest.join(".");
 }
 
 function packEnvironment(options: PreparePackOptions): NodeJS.ProcessEnv {
@@ -175,6 +184,9 @@ function packEnvironment(options: PreparePackOptions): NodeJS.ProcessEnv {
 	environment.MAL_UBSAN = sanitizer === "ubsan" ? "1" : "0";
 	environment.MAL_ASAN = "0";
 	environment.MAL_TSAN = "0";
+	// R06 targets the oldest supported release, not the host's. Clang, rustc and the
+	// `cc` crate all read this, and it is part of the runtime artifacts' identity.
+	environment.MACOSX_DEPLOYMENT_TARGET = RELEASE_MACOS_VERSION;
 	return environment;
 }
 
@@ -251,8 +263,6 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		]),
 	];
 	const sources = ["mal_poc.h", "pack_main.c", "pack_image.c"];
-	// The minimum OS is a function of the input bytes, which the identity already
-	// covers, so a hit never has to read the archives to derive it.
 	const identity = sha256(
 		JSON.stringify({
 			schema: PACK_SCHEMA,
@@ -263,7 +273,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 			inputs: inputs.map(({ name, digest }) => [name, digest]),
 			compiler: context.toolchain.ccFingerprint,
-			compileArguments: compileArgumentsFor("<inputs>").map((argument) =>
+			compileArguments: compileArgumentsFor(RELEASE_MACOS_VERSION).map((argument) =>
 				argument.replaceAll(repositoryRoot, "<repo>"),
 			),
 			runtimeFlags: runtime.flags,
@@ -297,8 +307,10 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		};
 	}
 
-	const minimumOs = newestDeploymentTarget(
+	const minimumOs = RELEASE_MACOS_VERSION;
+	checkDeploymentTarget(
 		inputs.filter(({ name }) => name.endsWith(".a")).map(({ source }) => source),
+		minimumOs,
 		environment,
 	);
 	const compileArguments = compileArgumentsFor(minimumOs);

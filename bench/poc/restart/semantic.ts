@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { readPack } from "../../../src/driver/pack.ts";
 import { sha256 } from "../../../src/store/store.ts";
 import {
 	completeKey,
@@ -8,7 +9,7 @@ import {
 	run,
 	runNode,
 } from "../../../tests/compiler/program.ts";
-import type { KeyFunction, RuntimePack } from "../../../tests/compiler/program.ts";
+import type { KeyFunction } from "../../../tests/compiler/program.ts";
 import { cliBuild } from "../scaling/harness.ts";
 
 /**
@@ -133,7 +134,7 @@ export function buildVersions(
  * which is why the build's keys must include the layout.
  */
 export function slotBlindControl(packFile: string) {
-	const pack = JSON.parse(readFileSync(packFile, "utf8")) as RuntimePack;
+	const pack = readPack(packFile);
 	const slotBlind: KeyFunction = (id, role, summary, inputs, target) =>
 		completeKey(id, role, summary, { ...inputs, slots: [] }, target);
 	const outputs = (keyOf: KeyFunction) => {
