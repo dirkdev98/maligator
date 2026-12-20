@@ -17,6 +17,7 @@
 #include "builtin_iterator.h"
 #include "builtin_object.h"
 #include "builtin_promise.h"
+#include "builtin_regexp.h"
 #include "gc.h"
 #include "hex.h"
 #include "intrinsics.h"
@@ -1577,6 +1578,73 @@ invalid:
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module namespace exports");
 }
 
+static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 count) {
+    MalValue owner = operands[0];
+    bool main = operands[1] == MAL_VALUE_TRUE;
+    if (!mal_value_is_function_object(owner)) abort();
+    i32 function = mal_function_object_function_index(mal_value_to_function_object(owner));
+    i32 file = vm->runtime_image->functions[function].file_index;
+    const char *url = vm->runtime_image->files[file];
+    char *filename = mal_poc_entry_path(url);
+    if (filename == nullptr) abort();
+    MalValue roots[] = {
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+    };
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    roots[0] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) url, strlen(url)));
+    roots[1] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, strlen(filename)));
+    const char *last = strrchr(filename, '/');
+    if (last == nullptr) abort();
+    usize length = last == filename ? 1 : (usize) (last - filename);
+    roots[2] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, length));
+    free(filename);
+    MalValue resolve[] = {roots[0], roots[1], MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    if (count == 6) memcpy(&resolve[2], &operands[2], 4 * sizeof(MalValue));
+    MalCompletion factory = mal_vm_call_value(vm,
+        vm->intrinsics[MAL_INTRINSIC_CREATE_IMPORT_META_RESOLVE], MAL_VALUE_UNDEFINED, resolve, count);
+    if (factory.kind == MAL_COMPLETION_THROW) {
+        mal_gc_unroot(&span);
+        return MAL_VALUE_UNDEFINED;
+    }
+    roots[3] = factory.value;
+    MalObject *meta = mal_object_new(&vm->heap, nullptr);
+    roots[4] = mal_value_from_object(meta);
+    MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+    mal_intrinsic_define_data(vm, meta, "dirname", roots[2], flags);
+    mal_intrinsic_define_data(vm, meta, "filename", roots[1], flags);
+    mal_intrinsic_define_data(vm, meta, "main", mal_value_new_boolean(main), flags);
+    mal_intrinsic_define_data(vm, meta, "resolve", roots[3], flags);
+    mal_intrinsic_define_data(vm, meta, "url", roots[0], flags);
+    mal_gc_unroot(&span);
+    return roots[4];
+}
+
+static MalValue mal_poc_string_code_units(MalVm *vm, MalString *hex) {
+    usize length = mal_string_length(hex);
+    if (length % 4 != 0) abort();
+    const c16 *text = mal_string_code_units(hex);
+    c16 *units = malloc(length / 4 * sizeof *units);
+    if (units == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    for (usize index = 0; index < length; index += 4) {
+        u32 value = 0;
+        for (usize nibble = 0; nibble < 4; nibble++) {
+            i32 digit = mal_hex_decode_digit((byte) text[index + nibble]);
+            if (digit < 0) abort();
+            value = (value << 4) | (u32) digit;
+        }
+        units[index / 4] = (c16) value;
+    }
+    MalString *result = mal_string_new_copy(&vm->heap, units, length / 4);
+    free(units);
+    return mal_value_from_string(result);
+}
+
 static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper) {
     i32 function = mal_value_is_function_object(wrapper)
         ? mal_function_object_function_index(mal_value_to_function_object(wrapper)) : -1;
@@ -2057,6 +2125,28 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_EVALUATE_MODULE:
         mal_poc_evaluate_module(vm, operands[0]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_STRING_CODE_UNITS:
+        if (count != 1 || !mal_value_is_string(operands[0])) abort();
+        return mal_poc_string_code_units(vm, mal_value_to_string(operands[0]));
+    case MAL_POC_RUNTIME_REGEXP_LITERAL:
+        if (count != 2 || !mal_value_is_string(operands[0]) || !mal_value_is_string(operands[1])) abort();
+        return mal_regexp_create_optional(vm, mal_value_to_string(operands[0]), mal_value_to_string(operands[1]));
+    case MAL_POC_RUNTIME_FOR_IN_KEYS:
+        if (count != 1) abort();
+        return mal_for_in_keys(vm, operands[0]);
+    case MAL_POC_RUNTIME_FOR_IN_HAS:
+        if (count != 3) abort();
+        return mal_value_new_boolean(mal_for_in_snapshot_holds(operands[0], operands[1]) ||
+            mal_for_in_has(vm, operands[0], operands[2]));
+    case MAL_POC_RUNTIME_TEMPLATE_OBJECT:
+        if (count != 2 || !mal_value_is_array_object(operands[0]) ||
+                !mal_value_is_array_object(operands[1])) abort();
+        mal_vm_freeze_template_object(vm, mal_value_to_array_object(operands[0]),
+            mal_value_to_array_object(operands[1]));
+        return operands[0];
+    case MAL_POC_RUNTIME_IMPORT_META:
+        if (count != 2 && count != 6) abort();
+        return mal_poc_import_meta(vm, operands, count);
     case MAL_POC_RUNTIME_HAS_PROPERTY:
         if (count != 2) abort();
         return mal_vm_in_operator(vm, operands[0], operands[1]);

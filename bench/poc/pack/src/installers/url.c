@@ -1,0 +1,21 @@
+#include "../pack_installers.h"
+#include "runtime/web_surface.h"
+
+static const MalHostInstaller installers[] = {mal_host_install_web_url};
+
+#undef MAL_POC_PICK_url
+#define MAL_POC_PICK_url MAL_POC_SELECT_GROUP
+static const MalPocMemberSelection groups[] = {
+#define MAL_BUILTIN_MEMBER_GROUP(group, family) MAL_POC_PICK_##family(group)
+#include "builtin_member_groups.h"
+#undef MAL_BUILTIN_MEMBER_GROUP
+};
+
+const MalPocInstaller MAL_POC_INSTALLER_ROW = {
+    .version = MAL_POC_INSTALLER_VERSION,
+    .installer_count = countof(installers),
+    .installers = installers,
+    .member_count = countof(groups),
+    .members = groups,
+    .name = MAL_POC_INSTALLER_NAME,
+};

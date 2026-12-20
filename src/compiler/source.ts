@@ -177,6 +177,7 @@ export interface FamilySummary {
 	 * an edit to one closure can move the slots another one reads.
 	 */
 	readonly layout: ReadonlyArray<string>;
+	readonly importMeta?: true;
 	readonly operations: number;
 	readonly blocks: number;
 }
@@ -191,6 +192,7 @@ export interface ModuleOutline {
 	}>;
 	readonly constants: ReadonlyArray<ModuleConstant>;
 	readonly moduleCells?: number;
+	readonly importMetaSpecifiers?: ReadonlyArray<string>;
 	readonly commonJS?: true;
 	readonly families: ReadonlyArray<FamilySummary>;
 }
@@ -235,10 +237,15 @@ type ModuleBinding =
 			readonly family?: string;
 	  };
 
+type ModuleCell = Extract<ModuleBinding, { kind: "state" }>;
+
 interface ModuleContext {
 	readonly script: boolean;
 	readonly strict: boolean;
 	readonly text: string;
+	readonly entry: boolean;
+	readonly templates: ReadonlyMap<number, ModuleCell>;
+	readonly meta: ModuleCell | undefined;
 	readonly closureFree: WeakSet<ESTree.Node>;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly reject: (node: ESTree._Node, message: string) => void;
@@ -371,7 +378,6 @@ interface Binding {
 	readonly kind: "const" | "let" | "param";
 	readonly cell: boolean;
 	initialized: boolean;
-	runtimeTdz?: boolean;
 	privateKind?: "method" | "accessor";
 }
 
@@ -610,8 +616,8 @@ export function analyzeModule(
 				return;
 			recordImport(node, node.source.value, [], true, true);
 		});
-	// Whether an initializer is constant depends on the other constants, so decide to
-	// a fixed point: a `const` is a module constant once every name it reads is one.
+	// Only earlier bindings can supply a same-module constant during initialization.
+	// Forward references stay in the body so evaluation observes their TDZ.
 	const candidates: Array<ConstantDeclarator> = [];
 	for (const statement of statements) {
 		const declaration = declarationOf(statement);
@@ -628,16 +634,9 @@ export function analyzeModule(
 	}
 	const constantNames = new Set<string>();
 	const isConstantName = (name: string) => constantNames.has(name);
-	for (let changed = true; changed;) {
-		changed = false;
-		for (const declarator of candidates) {
-			if (constantNames.has(declarator.id.name)) continue;
-			if (constantExpression(declarator.init, isConstantName)) {
-				constantNames.add(declarator.id.name);
-				changed = true;
-			}
-		}
-	}
+	for (const declarator of candidates)
+		if (constantExpression(declarator.init, isConstantName))
+			constantNames.add(declarator.id.name);
 	const isConstantDeclarator = (declarator: ESTree.VariableDeclarator) =>
 		declarator.id.type === "Identifier" && constantNames.has(declarator.id.name);
 	/** A `const` of constants and functions, which runs no code when evaluated. */
@@ -728,6 +727,52 @@ export function analyzeModule(
 		scope.set(name, { kind: "state", slot: moduleCells++, hoisted: true, mutable: true });
 		hoistedFunctions.push(node);
 	}
+
+	const templates = new Map<number, ModuleCell>();
+	let meta: ModuleCell | undefined;
+	const siteCell = (): ModuleCell => ({
+		kind: "state",
+		slot: moduleCells++,
+		hoisted: true,
+		mutable: true,
+	});
+	if (
+		text.includes("`") ||
+		(!commonJS && text.includes("meta") && text.includes("import"))
+	)
+		walkSyntax(statements, (node) => {
+			if (node.type === "TaggedTemplateExpression")
+				templates.set(node.start ?? 0, siteCell());
+			else if (node.type === "MetaProperty" && node.meta.name === "import")
+				meta ??= siteCell();
+		});
+	const metaSpecifiers = new Set<string>();
+	if (meta)
+		walkSyntax(statements, (node) => {
+			if (
+				node.type !== "CallExpression" ||
+				node.callee.type !== "MemberExpression" ||
+				node.callee.computed ||
+				node.callee.property.type !== "Identifier" ||
+				node.callee.property.name !== "resolve"
+			)
+				return;
+			const first = node.arguments[0];
+			if (
+				first?.type === "Literal" &&
+				typeof first.value === "string" &&
+				/^(?:#|@|[A-Za-z0-9_])[^\s:]*$/u.test(first.value)
+			)
+				metaSpecifiers.add(first.value);
+		});
+
+	const siteLayout =
+		templates.size || meta
+			? [
+					meta?.slot,
+					Array.from(templates, ([position, binding]) => [position, binding.slot]),
+				]
+			: undefined;
 
 	const constants: Array<ModuleConstant> = constantDeclarators.map(
 		({ node, exported }, ordinal) => ({
@@ -922,6 +967,7 @@ export function analyzeModule(
 		exports,
 		constants,
 		moduleCells,
+		...(meta ? { importMetaSpecifiers: [...metaSpecifiers] } : {}),
 		...(options.commonJS ? { commonJS: true as const } : {}),
 	};
 	options.onShape?.(shape);
@@ -1021,6 +1067,7 @@ export function analyzeModule(
 					slices,
 					layout,
 					bindings,
+					...(siteLayout === undefined ? [] : [siteLayout]),
 					...(kind === "module"
 						? [moduleCells, ...(commonJS ? [commonJS.exports] : [])]
 						: []),
@@ -1085,6 +1132,9 @@ export function analyzeModule(
 				script: options.script !== undefined,
 				strict: options.script !== "sloppy" || hasStrictDirective(program.body),
 				text,
+				entry: role === "entry",
+				templates,
+				meta,
 				scope,
 				closureFree,
 				reject,
@@ -1452,6 +1502,7 @@ export function analyzeModule(
 		const consumes: Array<{ specifier: string; imported: string }> = [];
 		const reads: Array<FamilySummary["reads"][number]> = [];
 		const closures: Array<string> = [];
+		let importMeta = false;
 		const globals = new Map<string, boolean>();
 		const useGlobal = (name: string, optional: boolean) =>
 			globals.set(name, (globals.get(name) ?? true) && optional);
@@ -1503,6 +1554,11 @@ export function analyzeModule(
 				useGlobal(ir.names[a]!, ir.b[index] === GlobalRead.typeof);
 			} else if (op === Op.SetGlobal) {
 				useGlobal(ir.names[a]!, false);
+			} else if (op === Op.Runtime && RUNTIME[a]?.name === "importMeta") {
+				importMeta = true;
+				useGlobal("import.meta", false);
+			} else if (op === Op.Runtime && RUNTIME[a]?.name === "regexpLiteral") {
+				useGlobal("RegExp", false);
 			} else if (op === Op.ConsoleLog) {
 				useGlobal("console", false);
 			} else if (op === Op.MathCall) {
@@ -1518,6 +1574,7 @@ export function analyzeModule(
 		}
 		return {
 			name: ir.name,
+			...(importMeta ? { importMeta: true as const } : {}),
 			...(ir.name === COMMONJS_WRAPPER ? { requires: true as const } : {}),
 			symbol: familySymbol(id, role, ir.name),
 			kind: ir.kind,
@@ -2507,7 +2564,7 @@ class FamilyLowering {
 		for (const statement of statements) {
 			if (statement.type === "ClassDeclaration" && statement.id) {
 				if (!topLevel || this.#context.scope.get(statement.id.name)?.kind !== "state")
-					this.#declare(statement.id.name, "let").runtimeTdz = true;
+					this.#declare(statement.id.name, "let");
 				continue;
 			}
 			if (statement.type !== "VariableDeclaration") continue;
@@ -2687,6 +2744,9 @@ class FamilyLowering {
 			case "SwitchStatement":
 				this.#switch(statement);
 				return;
+			case "ForInStatement":
+				this.#forIn(statement);
+				return;
 			case "ForOfStatement":
 				this.#forOf(statement);
 				return;
@@ -2765,6 +2825,109 @@ class FamilyLowering {
 		builder.switchTo(exit);
 	}
 
+	#forIn(node: ESTree.ForInStatement): void {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		const { left } = node;
+		const declaration =
+			left.type === "VariableDeclaration" ? left.declarations[0] : undefined;
+		const target = declaration?.id ?? left;
+		const kind = left.type === "VariableDeclaration" ? left.kind : undefined;
+		if (kind !== undefined && kind !== "var" && kind !== "let" && kind !== "const") {
+			this.#reject(left, `unsupported \`${kind}\` declaration`);
+			return;
+		}
+		const lexical = kind === "let" || kind === "const";
+		const names = declaration ? boundNames(declaration.id) : [];
+		if (kind === "var" && declaration?.init)
+			this.#declaration(left as ESTree.VariableDeclaration);
+		this.#scopes.push(new Map());
+		if (lexical) for (const name of names) this.#declare(name, kind);
+		const object = this.#expression(node.right);
+		this.#scopes.pop();
+		const keys = this.#runtime("forInKeys", position, [object]);
+		const length = builder.emit(
+			Op.GetNamed,
+			position,
+			keys,
+			builder.propertyName("length"),
+		);
+		const index = builder.newVariable();
+		builder.write(index, builder.number(0, position));
+		const header = builder.newBlock();
+		const test = builder.newBlock();
+		const body = builder.newBlock();
+		const exit = builder.newBlock();
+		builder.jump(header, position);
+		builder.switchTo(header);
+		const current = builder.read(index, position);
+		builder.branch(builder.emit(Op.Lt, position, current, length), test, exit, position);
+		builder.seal(test);
+		builder.switchTo(test);
+		const key = builder.emit(Op.GetElement, position, keys, current);
+		builder.write(
+			index,
+			builder.emit(Op.Add, position, current, builder.number(1, position)),
+		);
+		const present = this.#runtime("forInHas", position, [object, keys, key]);
+		builder.branch(present, body, header, position);
+		builder.seal(body);
+		builder.switchTo(body);
+		this.#scopes.push(new Map());
+		this.#bindLoopValue(target as ESTree.Pattern, kind, key, left.start ?? position);
+		this.#loopBody(node.body, exit, header);
+		this.#scopes.pop();
+		builder.jump(header, position);
+		builder.seal(header);
+		builder.seal(exit);
+		builder.switchTo(exit);
+	}
+
+	#bindLoopValue(
+		target: ESTree.Pattern,
+		kind: "const" | "let" | "var" | undefined,
+		value: number,
+		position: number,
+	): void {
+		if (kind === "const" || kind === "let") {
+			for (const name of boundNames(target)) this.#declare(name, kind);
+			this.#bind(target, value, { text: ".for", nested: false, at: position });
+			return;
+		}
+		if (kind === "var" && target.type !== "Identifier") {
+			this.#bind(target, value, {
+				text: ".for",
+				nested: false,
+				at: position,
+				variables: this.#variables,
+			});
+			return;
+		}
+		if (target.type === "Identifier") {
+			const binding =
+				kind === "var"
+					? this.#variables?.get(target.name)
+					: (this.#lookup(target.name) ?? this.#outerBinding(target.name));
+			const shared = this.#shared(target);
+			if (binding?.kind === "const" && !binding.functionName)
+				this.#runtime("assignConstant", position, []);
+			else if (binding) this.#assign(binding, value, position);
+			else if (shared?.mutable) this.#assignShared(target, shared, value, position);
+			else if (this.#isGlobal(target.name)) {
+				if (this.#strict) this.#assignGlobal(target, value, position);
+				else
+					this.#runtime("storeSloppy", position, [
+						this.#runtime("globalObject", position, []),
+						this.#string(target, target.name),
+						value,
+					]);
+			} else this.#runtime("assignConstant", position, []);
+		} else if (target.type === "MemberExpression") {
+			const member = this.#member(target);
+			if (member) this.#set(member, value, position);
+		} else this.#reject(target, `unsupported iteration target ${target.type}`);
+	}
+
 	/**
 	 * `for (... of iterable)` through the iterator protocol; the runtime steps a
 	 * builtin array iterator without calling `next` while nothing could observe it.
@@ -2780,22 +2943,24 @@ class FamilyLowering {
 		}
 		const { left } = node;
 		let target: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression;
-		let kind: "const" | "let" | undefined;
+		let kind: "const" | "let" | "var" | undefined;
 		if (left.type === "VariableDeclaration") {
-			if (left.kind !== "const" && left.kind !== "let") {
+			if (left.kind !== "const" && left.kind !== "let" && left.kind !== "var") {
 				this.#reject(left, `unsupported \`${left.kind}\` declaration`);
 				return;
 			}
 			kind = left.kind;
 			target = left.declarations[0]!.id;
-		} else if (left.type === "Identifier") target = left;
+		} else if (left.type === "Identifier" || left.type === "MemberExpression")
+			target = left;
 		else {
 			this.#reject(left, `unsupported for-of target ${left.type}`);
 			return;
 		}
 		// The iterable is evaluated with the loop's bindings in scope, uninitialized.
 		this.#scopes.push(new Map());
-		if (kind) for (const name of boundNames(target)) this.#declare(name, kind);
+		if (kind === "const" || kind === "let")
+			for (const name of boundNames(target)) this.#declare(name, kind);
 		const iterable = this.#expression(node.right);
 		this.#scopes.pop();
 		const at = node.right.start ?? position;
@@ -2824,17 +2989,7 @@ class FamilyLowering {
 		builder.switchTo(body);
 		const cleanup = this.#enterIteration();
 		this.#scopes.push(new Map());
-		if (kind) {
-			for (const name of boundNames(target)) this.#declare(name, kind);
-			this.#bind(target, next, {
-				text: ".for",
-				nested: false,
-				at: left.start ?? position,
-			});
-		} else {
-			const binding = this.#assignable(target as ESTree.Identifier);
-			if (binding) this.#assign(binding, next);
-		}
+		this.#bindLoopValue(target, kind, next, left.start ?? position);
 		this.#loopBody(node.body, closing, header);
 		this.#scopes.pop();
 		builder.jump(header, position);
@@ -3254,8 +3409,11 @@ class FamilyLowering {
 					member = { kind: "element", object: value, key: index };
 					excluded.push(this.#string(property.key, key.text));
 				} else {
-					member = { kind: "named", object: value, name: builder.propertyName(key.text) };
-					excluded.push(this.#string(property.key, key.text));
+					const text = this.#string(property.key, key.text);
+					member = key.text.isWellFormed()
+						? { kind: "named", object: value, name: builder.propertyName(key.text) }
+						: { kind: "element", object: value, key: text };
+					excluded.push(text);
 				}
 			}
 			this.#bindElement(property.value, this.#get(member, position), source.variables);
@@ -3279,10 +3437,6 @@ class FamilyLowering {
 			text = String(key.value);
 		else {
 			this.#reject(key, `unsupported property key ${key.type}`);
-			return undefined;
-		}
-		if (!text.isWellFormed()) {
-			this.#reject(key, "unsupported property key with a lone surrogate");
 			return undefined;
 		}
 		const number = Number(text);
@@ -3676,6 +3830,11 @@ class FamilyLowering {
 		const position = node.start ?? 0;
 		switch (node.type) {
 			case "Literal":
+				if ("regex" in node)
+					return this.#runtime("regexpLiteral", position, [
+						this.#string(node, node.regex.pattern),
+						this.#string(node, node.regex.flags),
+					]);
 				if (typeof node.value === "bigint")
 					return this.#runtime("bigintLiteral", position, [
 						this.#string(node, node.value.toString()),
@@ -3688,6 +3847,8 @@ class FamilyLowering {
 				return this.#reject(node, `unsupported ${literalKind(node)} literal`);
 			case "TemplateLiteral":
 				return this.#template(node);
+			case "TaggedTemplateExpression":
+				return this.#taggedTemplate(node);
 			case "Identifier":
 				return this.#identifier(node);
 			case "UnaryExpression": {
@@ -3801,6 +3962,17 @@ class FamilyLowering {
 			case "MetaProperty":
 				if (node.meta.name === "new" && node.property.name === "target")
 					return this.#newTarget(position);
+				if (node.meta.name === "import" && node.property.name === "meta")
+					return this.#cachedSite(this.#context.meta!, position, () =>
+						this.#runtime("importMeta", position, [
+							builder.emit(
+								Op.FunctionValue,
+								position,
+								builder.callee({ kind: "local", family: MODULE_BODY }),
+							),
+							builder.emit(Op.Boolean, position, Number(this.#context.entry)),
+						]),
+					);
 				return this.#reject(node, `unsupported ${node.meta.name}.${node.property.name}`);
 			case "ThisExpression":
 				return this.#this(position);
@@ -3845,8 +4017,14 @@ class FamilyLowering {
 		if (
 			argument.type === "ChainExpression" &&
 			argument.expression.type === "MemberExpression"
-		)
-			return this.#chain(argument, position);
+		) {
+			const member = argument.expression;
+			return this.#chain(
+				argument,
+				() => this.#deleteMember(member, position),
+				() => this.builder.emit(Op.Boolean, position, 1),
+			);
+		}
 		if (argument.type === "Identifier") {
 			if (!this.#isGlobal(argument.name))
 				return this.builder.emit(Op.Boolean, position, 0);
@@ -3878,14 +4056,19 @@ class FamilyLowering {
 		]);
 	}
 
-	/**
-	 * A string value. Site sections hold names as UTF-8, which cannot carry a lone
-	 * surrogate, so a string with one is rejected rather than changed.
-	 */
 	#string(node: ESTree._Node, text: string): number {
-		if (!text.isWellFormed())
-			return this.#reject(node, "unsupported string with a lone surrogate");
-		return this.builder.emit(Op.String, node.start ?? 0, this.builder.propertyName(text));
+		const position = node.start ?? 0;
+		const builder = this.builder;
+		if (text.isWellFormed())
+			return builder.emit(Op.String, position, builder.propertyName(text));
+		// The site name table is UTF-8. Encode each UTF-16 unit separately so an
+		// unpaired surrogate survives the trip through a native or portable image.
+		let hex = "";
+		for (let index = 0; index < text.length; index++)
+			hex += text.charCodeAt(index).toString(16).padStart(4, "0");
+		return this.#runtime("stringCodeUnits", position, [
+			builder.emit(Op.String, position, builder.propertyName(hex)),
+		]);
 	}
 
 	/**
@@ -3910,6 +4093,79 @@ class FamilyLowering {
 			if (text !== "") append(this.#string(spans[index]!, text));
 		});
 		return result!;
+	}
+
+	#cachedSite(binding: ModuleCell, position: number, create: () => number): number {
+		const builder = this.builder;
+		const existing = this.#stateOperation(Op.ModuleRead, binding, position, [
+			builder.emit(Op.Undefined, position),
+		]);
+		return this.#logical("??", existing, position, () => {
+			const value = create();
+			this.#stateOperation(Op.ModuleInitialize, binding, position, [value]);
+			return value;
+		});
+	}
+
+	#taggedTemplate(node: ESTree.TaggedTemplateExpression): number {
+		const builder = this.builder;
+		const position = node.start ?? 0;
+		const { tag, quasi } = node;
+		let callee: number;
+		let receiver: number | undefined;
+		const memberValue = (member: Member) =>
+			member.kind === "super" ? member.receiver : member.object;
+		if (tag.type === "MemberExpression") {
+			const member = this.#member(tag);
+			if (!member) return builder.emit(Op.Undefined, position);
+			receiver = memberValue(member);
+			callee = this.#get(member, this.#positionOf(tag));
+		} else if (
+			tag.type === "ChainExpression" &&
+			tag.expression.type === "MemberExpression"
+		) {
+			const target = tag.expression;
+			const object = builder.newVariable();
+			builder.write(object, builder.emit(Op.Undefined, position));
+			callee = this.#chain(tag, () => {
+				const member = this.#member(target);
+				if (!member) return builder.emit(Op.Undefined, position);
+				builder.write(object, memberValue(member));
+				return this.#get(member, this.#positionOf(target));
+			});
+			receiver = builder.read(object, position);
+		} else callee = this.#expression(tag);
+		const template = this.#cachedSite(
+			this.#context.templates.get(position)!,
+			position,
+			() => {
+				const strings = (kind: "cooked" | "raw") => {
+					const values = quasi.quasis.map((part) => {
+						const value = part.value[kind];
+						return value === null || value === undefined
+							? builder.emit(Op.Undefined, position)
+							: this.#string(part, value);
+					});
+					return builder.emit(
+						Op.Array,
+						position,
+						0,
+						builder.operandList(values),
+						values.length,
+					);
+				};
+				return this.#runtime("templateObject", position, [
+					strings("cooked"),
+					strings("raw"),
+				]);
+			},
+		);
+		return this.#invokeValues(
+			callee,
+			receiver,
+			[template, ...this.#values(quasi.expressions)],
+			position,
+		);
 	}
 
 	#sourceName(node: ESTree.Expression): number {
@@ -4036,13 +4292,8 @@ class FamilyLowering {
 		const position = node.start ?? 0;
 		const local = this.#lookup(node.name);
 		if (local) {
-			if (!local.cell && !local.initialized && local.runtimeTdz)
-				return this.#runtime("uninitialized", position, [this.#string(node, node.name)]);
 			if (!local.cell && !local.initialized)
-				return this.#reject(
-					node,
-					`unsupported read of \`${node.name}\` before its declaration`,
-				);
+				return this.#runtime("uninitialized", position, [this.#string(node, node.name)]);
 			return this.#readBinding(local, position);
 		}
 		if (this.#classFunction?.constructorKind && this.#classFunction.name === node.name)
@@ -4468,8 +4719,7 @@ class FamilyLowering {
 		const staticHome = `<class ${index} constructor>`;
 		this.#scopes.push(new Map());
 		if (name !== undefined) {
-			const binding = this.#declare(name, "const");
-			binding.runtimeTdz = true;
+			this.#declare(name, "const");
 		}
 		const parent = node.superClass ? this.#expression(node.superClass) : undefined;
 		for (const element of node.body.body) {
@@ -4881,7 +5131,16 @@ class FamilyLowering {
 				4,
 			);
 		}
-		const values = this.#values(args);
+		return this.#invokeValues(callee, receiver, this.#values(args), position);
+	}
+
+	#invokeValues(
+		callee: number,
+		receiver: number | undefined,
+		values: ReadonlyArray<number>,
+		position: number,
+	): number {
+		const builder = this.builder;
 		return receiver === undefined
 			? builder.emit(
 					Op.CallValue,
@@ -5011,16 +5270,17 @@ class FamilyLowering {
 	 * An optional chain: every optional link whose base is null or undefined skips
 	 * the rest of the chain, which then evaluates to undefined.
 	 */
-	#chain(node: ESTree.ChainExpression, deleteAt?: number): number {
+	#chain(
+		node: ESTree.ChainExpression,
+		evaluate = () => this.#expression(node.expression),
+		skip?: () => number,
+	): number {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const enclosing = this.#chainExit;
 		const skipped = builder.newBlock();
 		this.#chainExit = skipped;
-		const value =
-			deleteAt !== undefined && node.expression.type === "MemberExpression"
-				? this.#deleteMember(node.expression, deleteAt)
-				: this.#expression(node.expression);
+		const value = evaluate();
 		this.#chainExit = enclosing;
 		const result = builder.newVariable();
 		const join = builder.newBlock();
@@ -5028,12 +5288,7 @@ class FamilyLowering {
 		builder.jump(join, position);
 		builder.seal(skipped);
 		builder.switchTo(skipped);
-		builder.write(
-			result,
-			deleteAt === undefined
-				? builder.emit(Op.Undefined, position)
-				: builder.emit(Op.Boolean, position, 1),
-		);
+		builder.write(result, skip ? skip() : builder.emit(Op.Undefined, position));
 		builder.jump(join, position);
 		builder.seal(join);
 		builder.switchTo(join);
@@ -5083,10 +5338,6 @@ class FamilyLowering {
 		if (node.computed)
 			return { kind: "element", object, key: this.#expression(property) };
 		const { name } = property as ESTree.Identifier;
-		if (name === "__proto__") {
-			this.#reject(property, "unsupported `__proto__` accessor");
-			return undefined;
-		}
 		return { kind: "named", object, name: this.builder.propertyName(name) };
 	}
 
@@ -5280,7 +5531,8 @@ class FamilyLowering {
 								(typeof property.key.value === "bigint" ||
 									typeof property.key.value === "number" ||
 									(typeof property.key.value === "string" &&
-										isArrayIndex(property.key.value)))))),
+										(isArrayIndex(property.key.value) ||
+											!property.key.value.isWellFormed())))))),
 			)
 		)
 			return this.#dynamicObject(node);
@@ -5298,8 +5550,6 @@ class FamilyLowering {
 			if (name === undefined) return builder.emit(Op.Undefined, position);
 			const { value } = property;
 			if (property.kind === "get" || property.kind === "set" || property.method) {
-				if (name === "__proto__")
-					return this.#reject(property.key, "unsupported `__proto__` method or accessor");
 				const kind =
 					property.kind === "get"
 						? "getter"
@@ -5322,10 +5572,7 @@ class FamilyLowering {
 				value.type === "RestElement"
 			)
 				return this.#reject(value, `unsupported ${value.type} in an object literal`);
-			if (name === "__proto__") {
-				// Only the non-shorthand form sets the prototype; the shorthand defines a property.
-				if (property.shorthand)
-					return this.#reject(property, "unsupported shorthand `__proto__` property");
+			if (name === "__proto__" && !property.shorthand) {
 				values.push(this.#expression(value));
 				properties.push({ kind: "prototype", name: "" });
 				continue;
@@ -5431,10 +5678,6 @@ class FamilyLowering {
 			name = String(key.value);
 		else {
 			this.#reject(key, `unsupported property key ${key.type}`);
-			return undefined;
-		}
-		if (!name.isWellFormed()) {
-			this.#reject(key, "unsupported property key with a lone surrogate");
 			return undefined;
 		}
 		return name;

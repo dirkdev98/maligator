@@ -33,6 +33,7 @@ void mal_builtin_regexp_install(MalVm *vm);
  * regex-literal lowering (mal_vm_op_create_regex) and String.prototype.
  */
 MalValue mal_regexp_create(MalVm *vm, MalString *pattern, MalString *flags);
+MalValue mal_regexp_create_optional(MalVm *vm, MalString *pattern, MalString *flags);
 
 /**
  * Invoke an unmodified built-in RegExp String-protocol method without generic

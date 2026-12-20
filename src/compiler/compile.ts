@@ -159,6 +159,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		!inputs.namespaceReads?.length &&
 		!inputs.namespaces?.length &&
 		!inputs.dynamicImports?.length &&
+		inputs.importMeta === undefined &&
 		!inputs.trackedEvaluation?.length &&
 		inputs.requires === undefined &&
 		!inputs.initializers?.length
@@ -178,6 +179,46 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		const body: Array<number> = [];
 		for (const index of graph.blocks[block]!) {
 			const position = graph.position[index]!;
+			const meta = inputs.importMeta;
+			if (
+				meta &&
+				graph.op[index] === Op.Runtime &&
+				graph.a[index] === runtime("importMeta")
+			) {
+				const string = (value: string | undefined) => {
+					const item =
+						value === undefined
+							? operation(Op.Undefined, position, 0)
+							: operation(Op.String, position, graph.names.push(value) - 1);
+					body.push(item);
+					return item;
+				};
+				const table = (entries: ReadonlyArray<readonly [string, string | undefined]>) => {
+					const values = entries.flatMap(([key, value]) => [string(key), string(value)]);
+					const operands = graph.operands.length;
+					for (const value of values) graph.operands.push(value);
+					const array = operation(Op.Array, position, 0, operands, values.length);
+					body.push(array);
+					return array;
+				};
+				const fields = meta.table.map(([, value]) => string(value));
+				const names = meta.table.map(([name]) => ({ kind: "data" as const, name }));
+				const mapStart = graph.operands.length;
+				for (const field of fields) graph.operands.push(field);
+				const map = operation(
+					Op.Object,
+					position,
+					graph.literals.push(names) - 1,
+					mapStart,
+					fields.length,
+				);
+				body.push(map);
+				const start = graph.b[index]!;
+				const values = graph.operands.slice(start, start + graph.c[index]!);
+				values.push(map, string(meta.manifest), string(meta.scope), table(meta.patterns));
+				graph.b[index] = graph.operands.push(...values) - values.length;
+				graph.c[index] = values.length;
+			}
 			if (graph.op[index] === Op.ConstantRead) {
 				const ref = graph.constantRefs[graph.a[index]!]!;
 				const call = inputs.calls.find(

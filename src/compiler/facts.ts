@@ -932,6 +932,13 @@ export interface NamespaceDefinition {
 	}>;
 }
 
+export interface ImportMetaResolution {
+	readonly table: ReadonlyArray<readonly [string, string | undefined]>;
+	readonly manifest?: string;
+	readonly scope?: string;
+	readonly patterns: ReadonlyArray<readonly [string, string | undefined]>;
+}
+
 /**
  * Every input that shapes a family's bytes besides its own body, module identity
  * and target. Emission reads nothing else, so a record key over these is complete.
@@ -948,6 +955,7 @@ export interface FamilyInputs {
 		readonly initializers: ReadonlyArray<string>;
 	}>;
 	readonly trackedEvaluation?: ReadonlyArray<string>;
+	readonly importMeta?: ImportMetaResolution;
 	readonly requires?: ReadonlyArray<
 		{ readonly specifier: string } & (
 			| { readonly kind: "commonjs"; readonly symbol: string }
@@ -966,6 +974,7 @@ export interface FamilyInputs {
 export function needsProgramFacts(summary: FamilySummary): boolean {
 	return (
 		summary.initializesImports === true ||
+		summary.importMeta === true ||
 		summary.optionalInitializer === true ||
 		summary.requires === true ||
 		summary.consumes.length > 0 ||

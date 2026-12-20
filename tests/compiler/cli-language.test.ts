@@ -1123,17 +1123,14 @@ console.log(g(Number(process.argv[2])), C)
 		expect(existsSync(space.output)).toBe(false);
 	});
 
-	test("an unsupported __proto__ accessor fails the build with a diagnostic", () => {
-		const space = workspace(
-			program(`const accessor = { get __proto__() { return 1 } }
-console.log(accessor)
-`),
+	test("a __proto__ accessor defines an own property instead of the prototype", () => {
+		buildMatchingNode(
+			{
+				"main.js": `const accessor = { get __proto__() { return Number(process.argv[2]) } }
+console.log(Object.keys(accessor), accessor.__proto__, Object.getPrototypeOf(accessor) === Object.prototype)
+`,
+			},
+			pack,
 		);
-		const built = build(space, pack);
-		expect(built.status).toBe(1);
-		expect(built.stderr).toContain(
-			"main.js:1:24: unsupported `__proto__` method or accessor",
-		);
-		expect(existsSync(space.output)).toBe(false);
 	});
 });

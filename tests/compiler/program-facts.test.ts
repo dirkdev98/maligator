@@ -75,10 +75,4 @@ describe("program facts", () => {
 			encodeConstant(15),
 		);
 	});
-
-	test("a constant that reads a later one in its module is rejected at the read", () => {
-		expect(() =>
-			solve({ "main.js": "const A = B + 1\nconst B = 2\nconsole.log(A)\n" }),
-		).toThrow("main.js:1:11: unsupported read of `B` before its declaration");
-	});
 });

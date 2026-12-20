@@ -2,6 +2,7 @@ import { lstatSync, readlinkSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DEFAULT_EXPORT_CONDITIONS } from "../build-config-values.ts";
+import type { ImportMetaResolution } from "../compiler/facts.ts";
 
 /** A symbolic link a resolution followed, with the target text it held. */
 export interface SymbolicLink {
@@ -40,6 +41,10 @@ interface PackageManifest {
 
 const decoder = new TextDecoder();
 
+function packagePatternOrder(left: string, right: string): number {
+	return right.indexOf("*") - left.indexOf("*") || right.length - left.length;
+}
+
 export class PackageResolutionError extends Error {}
 
 /** Resolves the static ESM package graph through the build's input observer. */
@@ -60,6 +65,7 @@ export class Packages {
 		importer: string,
 		specifier: string,
 		inputs: PackageInputs,
+		allowMissing = false,
 	): string | undefined {
 		if (this.#mode === "require" && /^(?:\.{1,2}(?:\/|$)|\/)/.test(specifier))
 			return this.#legacy(path.resolve(path.dirname(importer), specifier), inputs);
@@ -73,10 +79,55 @@ export class Packages {
 			const match = this.#match(map, specifier, true);
 			if (typeof match !== "string") return undefined;
 			return match.startsWith("./")
-				? this.#file(importCandidate(path.join(root, "package.json"), match), inputs)
+				? this.#file(
+						importCandidate(path.join(root, "package.json"), match),
+						inputs,
+						allowMissing,
+					)
 				: this.#package(path.join(root, "package.json"), match, inputs);
 		}
 		return this.#package(importer, specifier, inputs);
+	}
+
+	importMeta(
+		importer: string,
+		specifiers: ReadonlyArray<string>,
+		inputs: PackageInputs,
+	): ImportMetaResolution {
+		const scope = this.#scope(importer, inputs);
+		const map = scope?.manifest.imports;
+		const exact = new Set(specifiers);
+		const patterns: Array<readonly [string, string | undefined]> = [];
+		if (isRecord(map)) {
+			for (const key of Object.keys(map).sort(packagePatternOrder)) {
+				const star = key.indexOf("*");
+				if (star === -1) exact.add(key);
+				else if (star === key.lastIndexOf("*")) {
+					const target = this.#target(map[key], "*", true);
+					patterns.push([key, typeof target === "string" ? target : undefined]);
+				}
+			}
+		}
+		const table = [...exact].map((specifier) => {
+			let url: string | undefined;
+			try {
+				const file = this.resolve(importer, specifier, inputs, true);
+				if (file !== undefined) url = pathToFileURL(file).href;
+			} catch (error) {
+				if (!(error instanceof PackageResolutionError)) throw error;
+			}
+			return [specifier, url] as const;
+		});
+		return {
+			table,
+			patterns,
+			...(scope
+				? {
+						manifest: path.join(scope.root, "package.json"),
+						scope: pathToFileURL(path.join(scope.root, "package.json")).href,
+					}
+				: {}),
+		};
 	}
 
 	#package(
@@ -177,10 +228,7 @@ export class Packages {
 			return this.#target(map[subpath], undefined, imports);
 		const patterns = Object.keys(map)
 			.filter((key) => key.includes("*") && key.indexOf("*") === key.lastIndexOf("*"))
-			.sort(
-				(left, right) =>
-					right.indexOf("*") - left.indexOf("*") || right.length - left.length,
-			);
+			.sort(packagePatternOrder);
 		for (const key of patterns) {
 			const [prefix, suffix] = key.split("*") as [string, string];
 			if (
@@ -272,11 +320,19 @@ export class Packages {
 		return manifest;
 	}
 
-	#file(file: string | undefined, inputs: PackageInputs): string | undefined {
+	#file(
+		file: string | undefined,
+		inputs: PackageInputs,
+		allowMissing = false,
+	): string | undefined {
 		if (file === undefined)
 			throw new PackageResolutionError("invalid package target path");
 		const resolved = inputs.resolve(file);
-		return resolved.kind === "file" ? resolved.real! : undefined;
+		return resolved.kind === "file"
+			? resolved.real!
+			: allowMissing && resolved.kind === "missing"
+				? file
+				: undefined;
 	}
 
 	#legacy(file: string, inputs: PackageInputs): string | undefined {

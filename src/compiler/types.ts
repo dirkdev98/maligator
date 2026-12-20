@@ -90,6 +90,12 @@ const RUNTIME_TYPES: Readonly<
 	globalObject: Type.object,
 	storeSloppy: Type.undefined,
 	arrayAppendHoles: Type.undefined,
+	stringCodeUnits: Type.string,
+	regexpLiteral: Type.object,
+	forInKeys: Type.object,
+	forInHas: Type.boolean,
+	templateObject: Type.object,
+	importMeta: Type.object,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

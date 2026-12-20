@@ -2031,10 +2031,17 @@ static MalArrayObject *mal_vm_build_template_string_array(MalVm *vm, const i32 *
     return array;
 }
 
-// Shared by the interpreter op and the native backend: build (or return the
-// cached) tagged-template strings object for one template site. Stable identity —
-// built once, then the cached global slot is returned on every later evaluation.
-// No user code runs, so it never throws.
+void mal_vm_freeze_template_object(MalVm *vm, MalArrayObject *cooked, MalArrayObject *raw) {
+    mal_object_set_integrity_level(&raw->object, true);
+    // Keep `raw` in the shape so this read still uses the array's fast paths.
+    MalKey raw_key = mal_intrinsic_string_key(vm, "raw");
+    mal_object_append_shaped_field(
+        &cooked->object,
+        mal_shape_add_property(cooked->object.shape, raw_key, (u8) MAL_PROPERTY_NONE),
+        mal_value_from_array_object(raw));
+    mal_object_set_integrity_level(&cooked->object, true);
+}
+
 MalValue mal_vm_op_create_template_object(
     MalVm *vm, i32 cache_slot, i32 count, const i32 *cooked_indices, const i32 *raw_indices
 ) {
@@ -2043,23 +2050,15 @@ MalValue mal_vm_op_create_template_object(
     }
 
     MalArrayObject *raw = mal_vm_build_template_string_array(vm, raw_indices, count);
-    mal_object_set_integrity_level(&raw->object, true);
-
+    MalValue roots[2] = {mal_value_from_array_object(raw), MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
     MalArrayObject *cooked = mal_vm_build_template_string_array(vm, cooked_indices, count);
-
-    // A frozen object rejects new properties, so `raw` goes on before the freeze. It
-    // joins the shape directly: define_own keeps an array's attributed properties in a
-    // table, which would send every `strings.raw` read down the dictionary path.
-    MalKey raw_key = mal_intrinsic_string_key(vm, "raw");
-    mal_object_append_shaped_field(
-        &cooked->object,
-        mal_shape_add_property(cooked->object.shape, raw_key, (u8) MAL_PROPERTY_NONE),
-        mal_value_from_array_object(raw));
-    mal_object_set_integrity_level(&cooked->object, true);
-
-    MalValue result = mal_value_from_array_object(cooked);
-    vm->globals[cache_slot] = result;
-    return result;
+    roots[1] = mal_value_from_array_object(cooked);
+    mal_vm_freeze_template_object(vm, cooked, raw);
+    vm->globals[cache_slot] = roots[1];
+    mal_gc_unroot(&span);
+    return roots[1];
 }
 
 void mal_op_create_template_object(MalCallable *callable, const MalInstruction *instruction) {

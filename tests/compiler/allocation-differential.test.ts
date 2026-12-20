@@ -2127,6 +2127,213 @@ console.log(Owner.read(owner).number, other.read())
 			);
 		});
 	});
+	describe("literal evaluation and module metadata", () => {
+		test("string literals keep unpaired UTF-16 code units", () => {
+			agreeWithNode(
+				String.raw`
+				const text = "\uD800x\uDC00\uD83D\uDE80";
+				console.log(text.length, text.charCodeAt(0), text.charCodeAt(2), text.codePointAt(3));
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("an unpaired code unit can name a property in a literal and a binding pattern", () => {
+			agreeWithNode(
+				String.raw`
+				const object = { "\uD800": 42 };
+				const { "\uD800": value } = object;
+				console.log(Object.keys(object)[0].charCodeAt(0), value, object["\uD800"]);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a regexp literal uses the intrinsic constructor and retains its flags", () => {
+			agreeWithNode(
+				`
+				const RegExp = () => { throw new Error("local constructor"); };
+				const pattern = /a+[b-d]/gi;
+				console.log(pattern.source, pattern.flags, pattern.test("AAc"), typeof RegExp);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("each evaluation of a regexp literal starts with a fresh lastIndex", () => {
+			agreeWithNode(
+				`
+				const regex = () => /a/g;
+				const first = regex();
+				first.test("a");
+				const second = regex();
+				console.log(first === second, first.lastIndex, second.lastIndex);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("for-in visits integer keys before string keys and suppresses shadowed prototype keys", () => {
+			agreeWithNode(
+				`
+				const parent = { inherited: 1, hidden: 1, own: 1 };
+				const object = Object.create(parent);
+				object.own = 1;
+				object[10] = 1;
+				object[2] = 1;
+				Object.defineProperty(object, "hidden", { value: 1 });
+				const keys = [];
+				for (const key in object) keys.push(key);
+				console.log(keys.join(":"));
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("for-in skips a key deleted before visiting it", () => {
+			agreeWithNode(
+				`
+				const object = { first: 1, removed: 2, last: 3 };
+				const keys = [];
+				for (const key in object) {
+					keys.push(key);
+					if (key === "first") delete object.removed;
+				}
+				console.log(keys.join(":"));
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("for-in allocates a fresh lexical binding for each iteration", () => {
+			agreeWithNode(
+				`
+				const read = [];
+				for (let key in { first: 1, second: 2 }) read.push(() => key);
+				console.log(read[0](), read[1]());
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("reading a later module constant throws when its initializer runs", () => {
+			agreeWithNode(
+				{
+					"main.js": `import("./fail.js").catch(error => console.log(error.name, error.message));`,
+					"fail.js": "const A = B + 1; const B = 2; console.log(A);",
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("for-of assigns a hoisted var binding", () => {
+			agreeWithNode(
+				`
+				function run() {
+					console.log(typeof last);
+					const get = () => last;
+					for (var last of [4, 9]) console.log(get());
+					console.log(last);
+				}
+				run();
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a tagged template preserves a separate frozen strings object at each site", () => {
+			agreeWithNode(
+				"const tag = (strings) => strings; " +
+					"const first = () => tag`abc`; const other = () => tag`abc`; " +
+					"const value = first(); console.log(value === first(), value === other(), " +
+					"Object.isFrozen(value), Object.isFrozen(value.raw));",
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a tag receives its member receiver, raw escape, and substitutions", () => {
+			agreeWithNode(
+				"const object = { tag(parts, value) { " +
+					"console.log(this === object, parts[0], JSON.stringify(parts.raw[0]), value); } }; " +
+					"object.tag`\\xG${42}`;",
+				undefined,
+				[[]],
+			);
+		});
+
+		test("parenthesizing an optional member tag retains its receiver", () => {
+			agreeWithNode(
+				"const target = { tag() { console.log(this === target); } }; " +
+					"(target?.tag)`x`;",
+				undefined,
+				[[]],
+			);
+		});
+
+		test("import.meta has one mutable null-prototype object per module", () => {
+			agreeWithNode(
+				{
+					"main.js": `
+					import { child } from "./dep.mjs";
+					const original = import.meta;
+					original.sample = 42;
+					console.log(Object.keys(original).join(":"), Object.getPrototypeOf(original) === null);
+					console.log(import.meta === original, import.meta !== child(), child() === child());
+					console.log(import.meta.main, child().main, import.meta.sample);
+				`,
+					"dep.mjs": "export const child = () => import.meta;",
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("import.meta names and resolves relative to the original source file", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./space file.mjs";',
+					"space file.mjs": `
+					console.log(import.meta.url, import.meta.filename, import.meta.dirname);
+					console.log(import.meta.resolve("./other file.mjs"), import.meta.resolve("fs"));
+					console.log(new URL("./other file.mjs", import.meta.url).href);
+				`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+		test("import.meta resolves bare packages and package import patterns", () => {
+			agreeWithNode(
+				{
+					"package.json": JSON.stringify({
+						type: "module",
+						imports: { "#asset/*": "./assets/*" },
+					}),
+					"main.js": `
+					console.log(import.meta.resolve("example-pack"));
+					const specifier = "#asset/" + process.argv[2];
+					console.log(import.meta.resolve(specifier));
+				`,
+					"node_modules/example-pack/package.json": JSON.stringify({
+						exports: "./index.mjs",
+					}),
+					"node_modules/example-pack/index.mjs": "export {};",
+				},
+				undefined,
+				[["missing.json"]],
+			);
+		});
+	});
 });
 
 const ARGUMENT_MOVES = `const n = Number(process.argv[2])

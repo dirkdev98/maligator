@@ -29,7 +29,6 @@ typedef struct MalRegExpEngine {
 
 extern _Atomic(const MalRegExpEngine *) mal_regexp_engine;
 [[noreturn]] void mal_regexp_missing_engine(void);
-MalValue mal_regexp_create_optional(MalVm *vm, MalString *pattern, MalString *flags);
 
 static inline const MalRegExpEngine *mal_regexp_require_engine(void) {
     const MalRegExpEngine *engine = atomic_load_explicit(&mal_regexp_engine, memory_order_relaxed);

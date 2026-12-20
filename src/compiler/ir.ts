@@ -320,6 +320,12 @@ export const RUNTIME = [
 	{ name: "globalObject", operands: 0 },
 	{ name: "storeSloppy", operands: 3 },
 	{ name: "arrayAppendHoles", operands: 2 },
+	{ name: "stringCodeUnits", operands: 1 },
+	{ name: "regexpLiteral", operands: 2 },
+	{ name: "forInKeys", operands: 1 },
+	{ name: "forInHas", operands: 3 },
+	{ name: "templateObject", operands: 2 },
+	{ name: "importMeta", operands: -2 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

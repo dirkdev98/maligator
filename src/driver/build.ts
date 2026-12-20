@@ -1961,12 +1961,22 @@ class BuildRun {
 					hasFamily(id, MODULE_BODY),
 				)
 			: {};
+		const meta = summary.importMeta
+			? {
+					importMeta: this.#packages.importMeta(
+						node.path,
+						node.outline!.importMetaSpecifiers!,
+						this.#observer,
+					),
+				}
+			: {};
 		if (summary.requires)
 			return { ...inputs, ...dynamic, ...commonJSInputs(this.#program!, node.outline!) };
-		if (!summary.initializesImports) return { ...inputs, ...dynamic };
+		if (!summary.initializesImports) return { ...inputs, ...dynamic, ...meta };
 		return {
 			...inputs,
 			...dynamic,
+			...meta,
 			...(this.#program
 				? namespaceInputs(this.#program, (binding) => this.#constants?.get(binding)?.fact)
 				: {}),

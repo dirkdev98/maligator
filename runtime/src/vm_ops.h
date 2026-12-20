@@ -5481,6 +5481,7 @@ static inline MalValue mal_vm_op_load_prototype(MalValue object_value) {
 void mal_vm_op_set_function_name(MalVm *vm, MalValue func, MalValue key, u8 prefix);
 
 /** Build (or return the cached) tagged-template strings object for one site. */
+void mal_vm_freeze_template_object(MalVm *vm, MalArrayObject *cooked, MalArrayObject *raw);
 MalValue mal_vm_op_create_template_object(
     MalVm *vm, i32 cache_slot, i32 count, const i32 *cooked_indices, const i32 *raw_indices
 );
