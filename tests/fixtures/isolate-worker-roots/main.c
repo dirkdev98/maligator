@@ -14,7 +14,6 @@
 #include "workers.h"
 
 extern const MalRuntimeImage mal_runtime_image;
-extern void mal_register_compiled_worker_entries(void);
 
 static pthread_mutex_t gate_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_changed = PTHREAD_COND_INITIALIZER;
@@ -89,7 +88,6 @@ static MalValue check_other_root(MalVm *vm, MalValue self, const MalValue *args,
 int main(void) {
     MalVm vm;
     mal_vm_init(&vm, &mal_runtime_image);
-    mal_register_compiled_worker_entries();
     if (mal_host_attach(&vm) == nullptr) return 2;
     mal_atomics_async_install(&vm, false);
     mal_host_install_web_personality(&vm, nullptr, 0, nullptr);
