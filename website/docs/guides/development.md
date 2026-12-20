@@ -30,13 +30,11 @@ createServer((_request, response) => response.end("hello")).listen(
 
 `ready()` returns `true` under the development supervisor and `false` in a standalone application or ordinary worker. Repeated calls are harmless.
 
-Readiness is a notification only: it does not change how `dev` handles your listeners.
+In the process runner, `ready()` reports that the process is supervised. The process opens and closes its own listeners.
 
-## Keep servers reachable
+## Connections during a restart
 
-A supervised generation's listening sockets stay open while `dev` restarts it. A request that arrives during the restart waits in the socket's queue, and the next generation answers it once its server listens on the same address and port. This works for [maligator:http](/api/http), `node:http` and `node:net` servers on a fixed port.
-
-A socket the next generation does not listen on by the end of its evaluation closes, which frees ports of servers you removed. A server your code closes frees its port at once, as it would outside `dev`. Requests in progress when the old generation stops end with it, and an application on the process runner restarts without this queue, so its clients see refused connections until the new process listens.
+The process runner closes the old application's listeners when it stops the process. Requests in progress end with it. Clients can see refused connections until the next process starts listening.
 
 ## Inspect a restart
 
@@ -44,6 +42,6 @@ A socket the next generation does not listen on by the end of its evaluation clo
 maligator dev --status
 ```
 
-The status stream shows generation and resource states, including whether `dev` launched an isolate or a separate process. For a startup error, check the application's output. For a syntax error, use the [source location and code frame](/guides/troubleshooting#compile-error-locations).
+The status stream on stderr reports when a generation builds, starts, fails, or exits. For a startup error, check the application's output. For a syntax error, use the [source location and code frame](/guides/troubleshooting#compile-error-locations).
 
-Press Ctrl+C to stop the watcher and join active work. For test reruns, use [application testing](/guides/testing); for a distributable binary, use [production builds](/guides/production).
+Press Ctrl+C or send SIGTERM to stop the watcher and application. For test reruns, use [application testing](/guides/testing); for a distributable binary, use [production builds](/guides/production).

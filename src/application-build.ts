@@ -5,9 +5,10 @@ import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { perfStatsEnabled, sanitizerMode } from "./build-flags.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
-import type { BuildCommand, RunCommand } from "./cli.ts";
+import type { BuildCommand, DevCommand, RunCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildConfigTypeStripper } from "./definition-module.ts";
+import type { BuildOptions, BuildOutcome } from "./driver/build.ts";
 import type { PackSanitizer, PackTarget, PrimordialPolicy } from "./driver/pack.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
@@ -46,7 +47,7 @@ export class ApplicationBuildError extends Error {
 }
 
 export interface ApplicationBuildRequest {
-	readonly command: BuildCommand | RunCommand;
+	readonly command: BuildCommand | RunCommand | DevCommand;
 	readonly assetProducers?: CommandProducers;
 	readonly config: ResolvedBuildConfig;
 	/** The directory entries, the package name and `.cache/mal-build` resolve from. */
@@ -59,16 +60,11 @@ export interface ApplicationBuildRequest {
 	readonly report: (line: string) => void;
 }
 
-/**
- * Builds the application's native executable with the driver and returns its path.
- * Options the driver cannot honor are rejected before anything reads the program or
- * touches the output, and the driver's modules load only after that, so a rejected
- * request never loads the compiler.
- */
-export async function buildApplication(
+/** Prepares the options shared by one-shot builds and a resident development session. */
+export async function prepareApplicationBuild(
 	request: ApplicationBuildRequest,
-): Promise<string> {
-	const { command, config, projectRoot, report } = request;
+): Promise<BuildOptions> {
+	const { command, config, projectRoot } = request;
 	rejectUnsupportedOptions(command);
 	rejectUnsupportedConfiguration(config);
 	const entry = resolveEntry(command, config, projectRoot);
@@ -94,36 +90,23 @@ export async function buildApplication(
 		command.kind === "build" && command.internal.name !== undefined
 			? assertSafeOutputName(command.internal.name, "build --name")
 			: resolveOutputName(config, projectRoot);
-	// Every build links with production placement, byte-identical to a clean build, so
-	// `build` and `run` of one project share an executable.
+	// One-shot builds share the production executable. The watch session can patch its own.
 	const output = path.join(
 		maligatorBuildDirectory(projectRoot),
-		"production",
+		command.kind === "dev" ? "development" : "production",
 		...(target === host ? [] : [target]),
 		name,
 	);
 	const pack = await locatePack(request, target, config.engine);
 
-	const [
-		{ build },
-		{ automaticPolicy },
-		{ formatDiagnostic, isCompileError },
-		{ LinkerUnavailable, Superseded },
-		{ StoreFullError },
-	] = await Promise.all([
-		import("./driver/build.ts"),
-		import("./driver/pool.ts"),
-		import("./compiler/diagnostics.ts"),
-		import("./driver/link.ts"),
-		import("./store/store.ts"),
-	]);
-	const startedMs = performance.now();
+	const { automaticPolicy } = await import("./driver/pool.ts");
 	const participants =
 		(command.kind === "build" ? command.compileConcurrency : undefined) ?? 1;
-	const schedule = command.compileAuto
+	const automatic = command.kind !== "dev" && command.compileAuto;
+	const schedule = automatic
 		? automaticPolicy()
 		: { helpers: participants - 1, coordinatorCompiles: true, spawn: "eager" as const };
-	try {
+	return await withApplicationBuildErrors(async () => {
 		const ffi =
 			Object.keys(config.ffi).length === 0
 				? undefined
@@ -137,7 +120,7 @@ export async function buildApplication(
 						request.stripTypes,
 						request.environment,
 					);
-		const outcome = await build({
+		return {
 			entry,
 			...(request.assetProducers === undefined
 				? {}
@@ -158,16 +141,55 @@ export async function buildApplication(
 			target,
 			store: compilerStoreDirectory(),
 			schedule,
-			persistence: command.persist ? "full" : "off",
-		});
-		const verbose = command.kind === "build" ? command.internal.verbose : command.verbose;
-		if (verbose)
-			report(
-				`${outcome.mode}: ${outcome.product.path} in ${Math.round(performance.now() - startedMs)} ms ` +
-					`(${outcome.trace.workers.length} compiler helpers, ${command.compileAuto ? "automatic" : "fixed"} scheduling)`,
-			);
-		return outcome.product.path;
+			persistence: command.kind === "dev" || command.persist ? "full" : "off",
+			...(command.kind === "dev" ? { placement: "auto" } : {}),
+		};
+	});
+}
+
+export function printApplicationBuildSummary(
+	command: ApplicationBuildRequest["command"],
+	outcome: BuildOutcome,
+	report: ApplicationBuildRequest["report"],
+): void {
+	const verbose = command.kind === "build" ? command.internal.verbose : command.verbose;
+	if (verbose) {
+		const { marks, workers } = outcome.trace;
+		const elapsed = Math.round(marks.published! - marks.buildStart!);
+		const automatic = command.kind !== "dev" && command.compileAuto;
+		report(
+			`${outcome.mode}: ${outcome.product.path} in ${elapsed} ms ` +
+				`(${workers.length} compiler helpers, ${automatic ? "automatic" : "fixed"} scheduling)`,
+		);
+	}
+}
+
+/** Loads the compiler only after the request passes the product's option checks. */
+export async function buildApplication(
+	request: ApplicationBuildRequest,
+): Promise<string> {
+	const options = await prepareApplicationBuild(request);
+	const { build } = await import("./driver/build.ts");
+	const outcome = await withApplicationBuildErrors(() => build(options));
+	printApplicationBuildSummary(request.command, outcome, request.report);
+	return outcome.product.path;
+}
+
+export async function withApplicationBuildErrors<T>(
+	operation: () => Promise<T>,
+): Promise<T> {
+	try {
+		return await operation();
 	} catch (error) {
+		const [
+			{ formatDiagnostic, isCompileError },
+			{ LinkerUnavailable, Superseded },
+			{ StoreFullError },
+		] = await Promise.all([
+			import("./compiler/diagnostics.ts"),
+			import("./driver/link.ts"),
+			import("./store/store.ts"),
+		]);
 		if (isCompileError(error))
 			throw new ApplicationBuildError(
 				error.message,
@@ -186,12 +208,12 @@ export async function buildApplication(
 }
 
 /** Command-line options whose output the driver has no equivalent for yet. */
-function rejectUnsupportedOptions(command: BuildCommand | RunCommand): void {
+function rejectUnsupportedOptions(command: ApplicationBuildRequest["command"]): void {
 	const rejected = (option: string) =>
 		new CompilerUnavailableError(`${command.kind} ${option}`);
 	if (command.profile)
 		throw rejected(command.profileCompiler === true ? "--profile=compiler" : "--profile");
-	if (command.kind === "run") return;
+	if (command.kind !== "build") return;
 	const { internal } = command;
 	if (command.artifactDirectory !== undefined) throw rejected("--artifact");
 	if (command.pgo !== undefined)
@@ -213,7 +235,7 @@ export function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): voi
 }
 
 function resolveEntry(
-	command: BuildCommand | RunCommand,
+	command: ApplicationBuildRequest["command"],
 	config: ResolvedBuildConfig,
 	projectRoot: string,
 ): string {

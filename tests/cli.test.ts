@@ -448,19 +448,19 @@ describe("command shell", () => {
 		expect(result.stderr).toContain("maligator --help");
 	});
 
-	it.each(["dev", "test"])(
+	it.each([
+		["maligator test", ["test"]],
+		["dev --profile", ["dev", "--profile", "entry.mjs"]],
+	])(
 		"rejects %s with the compiler-unavailable error before touching the project",
-		(command) => {
+		(command, args) => {
 			const dir = tmpdir();
 			try {
 				writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
-				const result = invokeCli(
-					command === "test" ? [command] : [command, "entry.mjs"],
-					dir,
-				);
+				const result = invokeCli(args, dir);
 				expect(result.status).toBe(1);
 				expect(result.stderr).toContain(
-					`maligator ${command} is not available with the new compiler yet`,
+					`${command} is not available with the new compiler yet`,
 				);
 				expect(result.stderr).toContain(COMPILER_UNAVAILABLE);
 				expect(readdirSync(dir)).toEqual(["entry.mjs"]);

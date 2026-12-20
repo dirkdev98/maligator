@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalEmbedDeclaration, producerMode } from "../asset-producers.ts";
@@ -7,9 +8,11 @@ import type {
 	EmbedRequest,
 	ProducerCommand,
 } from "../asset-producers.ts";
+import { matchAssetPath } from "../assets.ts";
 import type { CompressedAssetFile, IncludedAsset } from "../assets.ts";
 import { BuildConfigError } from "../build-config-error.ts";
 import { EMBED_MODULE_PREFIX } from "../compiler/embed-declarations.ts";
+import { walkDirectoryTree } from "../file-tree.ts";
 import type { Resolution } from "./resolve.ts";
 
 export function assetDeclaration(id: string): EmbedDeclaration | undefined {
@@ -77,6 +80,41 @@ export function resolveAsset(
 	const proxy =
 		producerMode(declaration, command) === "watch" ? declaration.watch?.url : undefined;
 	return proxy === undefined ? declaration : { ...declaration, proxy };
+}
+
+/** Track live files for development restarts without making an embedded copy. */
+export function observeLiveAsset(
+	asset: EmbedDeclaration,
+	resolve: (file: string) => Resolution,
+	read: (file: string) => void,
+	observeDirectory: (file: string, entries: ReadonlyArray<Dirent>) => void,
+): void {
+	const root = resolve(asset.path);
+	if (asset.kind === "file") {
+		if (root.kind === "file") read(root.real!);
+		return;
+	}
+	if (root.kind !== "directory") return;
+	const dot = asset.dot === true;
+	const include = (asset.include ?? ["**"]).map((pattern) => pattern.split("/"));
+	const exclude = (asset.exclude ?? []).map((pattern) => pattern.split("/"));
+	const includesHidden = include.some((pattern) =>
+		pattern.some((segment) => segment.startsWith(".")),
+	);
+	walkDirectoryTree(
+		root.real!,
+		({ dirent, fullPath, relativeSegments }) => {
+			if (
+				dirent.isFile() &&
+				include.some((pattern) => matchAssetPath(pattern, relativeSegments, dot)) &&
+				!exclude.some((pattern) => matchAssetPath(pattern, relativeSegments, dot))
+			)
+				read(fullPath);
+		},
+		undefined,
+		({ dirent }) => dot || includesHidden || !dirent.name.startsWith("."),
+		observeDirectory,
+	);
 }
 
 /** A length-prefixed little-endian table with inline NUL-terminated UTF-8 strings and raw file bytes. */

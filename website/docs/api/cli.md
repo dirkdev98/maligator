@@ -56,11 +56,12 @@ Uses the same compiler defaults as `build` and runs the executable in the curren
 ## dev {#dev}
 
 ```shell
-maligator dev [entry] [--config path] [--status]
-  [--profile[=compiler]] [--verbose] [-- args...]
+maligator dev [entry] [--config path] [--status] [--verbose] [-- args...]
 ```
 
-Not available with the new compiler yet: the command stops with `MAL_COMPILER_UNAVAILABLE`. Use `maligator run` after each change.
+Builds the entry and runs it as a child process with the current directory and terminal streams. Everything after `--` reaches the application unchanged. The compiler stays active and rebuilds when an observed input changes. A successful rebuild restarts the process. A compile error prints its source location and leaves the last successful process running.
+
+`--status` streams generation states on stderr. `--verbose` includes the watched root and driver build summary. Ctrl+C and SIGTERM stop the watcher and application. See [development](/guides/development) for readiness and restarts.
 
 ## test {#test}
 

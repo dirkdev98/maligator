@@ -19,7 +19,7 @@ import type { EmbedDeclaration, EmbedRequest } from "../asset-producers.ts";
 import { collectEmbeddedAssets } from "../assets.ts";
 import { BuildConfigError } from "../build-config-error.ts";
 import { resolveBuildConfig } from "../build-config-values.ts";
-import { stampOrigin } from "../compiler/abi.ts";
+import { definitionSymbol, stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
 import type {
 	AllocationMode,
@@ -105,7 +105,12 @@ import {
 	unchangedSince,
 } from "../store/store.ts";
 import type { FileIdentity, StoreFault } from "../store/store.ts";
-import { assetDeclaration, encodeAssetTable, resolveAsset } from "./assets.ts";
+import {
+	assetDeclaration,
+	encodeAssetTable,
+	observeLiveAsset,
+	resolveAsset,
+} from "./assets.ts";
 import { compilerIdentity } from "./identity.ts";
 import { PatchDeclined, PublishedImage, verifiedDigest } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
@@ -1330,9 +1335,9 @@ class BuildRun {
 			for (const node of edited) this.#resolve(node);
 			for (const node of edited) {
 				for (const name of [MODULE_BODY, MODULE_INSTANTIATE]) {
-					const symbol = familySymbol(node.id, node.role, name);
 					if (
-						node.prior!.symbols.includes(symbol) !== this.#hasFamily(node.outline!, name)
+						this.#hasPriorFamily(node.prior!, name) !==
+						this.#hasFamily(node.outline!, name)
 					)
 						reopen.add(previous.modules.at(-1)!.id);
 				}
@@ -1469,7 +1474,8 @@ class BuildRun {
 			const body = outline.families.find((family) => family.name === MODULE_BODY);
 			if (
 				body?.optionalInitializer &&
-				previous.symbols.includes(body.symbol) !== this.#hasFamily(outline, MODULE_BODY)
+				this.#hasPriorFamily(previous, MODULE_BODY) !==
+					this.#hasFamily(outline, MODULE_BODY)
 			) {
 				trace.details.rediscoverBecause = `evaluation of ${outline.id} changed`;
 				return undefined;
@@ -2337,6 +2343,16 @@ class BuildRun {
 		return family !== undefined && !this.#omitInitializer(outline, family);
 	}
 
+	#hasPriorFamily(module: HeadModule, name: string): boolean {
+		const { product } = this.#c;
+		const symbol = familySymbol(module.id, module.role, name);
+		return module.symbols.includes(
+			product.kind === "native" && product.pack.target !== "aarch64-apple-darwin"
+				? elfSymbol(symbol)
+				: symbol,
+		);
+	}
+
 	#familyInputs(node: Node, summary: FamilySummary): FamilyInputs {
 		const inputs = resolvedInputs(
 			this.#exportScope(),
@@ -2347,8 +2363,7 @@ class BuildRun {
 		const hasFamily = (id: string, name: string) => {
 			const current = this.#nodes.get(id)?.outline;
 			if (current) return this.#hasFamily(current, name);
-			const prior = this.#baseModule(id)!;
-			return prior.symbols.includes(familySymbol(id, prior.role, name));
+			return this.#hasPriorFamily(this.#baseModule(id)!, name);
 		};
 		const dynamic = this.#program
 			? dynamicImportInputs(this.#program, node.outline!, summary, (id) =>
@@ -2697,6 +2712,18 @@ class BuildRun {
 		const { options, session } = this.#c;
 		await options.assetProducers!.prepare(declarations);
 		const command = options.execution?.command;
+		if (command === "dev") {
+			for (const asset of new Map(
+				declarations.map((asset) => [asset.name, asset]),
+			).values()) {
+				observeLiveAsset(
+					asset,
+					(file) => this.#observer.resolve(file),
+					(file) => this.#observer.read(file),
+					(file, entries) => this.#observer.observeDirectory(file, entries),
+				);
+			}
+		}
 		const embedded =
 			command === "run" || command === "dev"
 				? []
@@ -2790,7 +2817,14 @@ class BuildRun {
 						defines: family.state.output.defines,
 						references: family.state.output.references,
 					});
-			} else for (const symbol of this.#symbols(module)) external.push(symbol);
+			} else {
+				for (const symbol of this.#symbols(module)) {
+					external.push(symbol);
+					// The head stores function symbols in link order. A native family also
+					// defines its row, which can be referenced by a newly emitted family.
+					if (this.#c.product.kind === "native") external.push(definitionSymbol(symbol));
+				}
+			}
 		}
 		verifySymbolClosure(families, external);
 	}

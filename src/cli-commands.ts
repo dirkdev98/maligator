@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ApplicationBuildError, buildApplication } from "./application-build.ts";
-import type { RuntimePackLocator } from "./application-build.ts";
+import type { ApplicationBuildRequest, RuntimePackLocator } from "./application-build.ts";
 import { CommandProducers } from "./asset-producers.ts";
 import { BuildConfigError, loadBuildConfig } from "./build-config.ts";
 import type { BuildConfigTypeStripper } from "./build-config.ts";
@@ -131,11 +131,6 @@ export async function runCli(
 		const command = parseCliArgs(args);
 		// Rejected before they read the project or touch any output, so a failed request
 		// leaves every destination as it was.
-		if (command.kind === "dev")
-			throw new CompilerUnavailableError(
-				"maligator dev",
-				"the driver's watch mode does not restart the application, and its protocol takes over stdin and stdout; use 'maligator run'",
-			);
 		if (command.kind === "test")
 			throw new CompilerUnavailableError(
 				"maligator test",
@@ -145,14 +140,15 @@ export async function runCli(
 			command.kind === "doctor" ||
 			command.kind === "ffi" ||
 			command.kind === "build" ||
-			command.kind === "run"
+			command.kind === "run" ||
+			command.kind === "dev"
 		) {
 			cacheLease = createCacheLease(command.kind);
 		}
 		verbose =
 			(command.kind === "doctor" && command.verbose) ||
 			(command.kind === "build" && command.internal.verbose) ||
-			(command.kind === "run" && command.verbose);
+			((command.kind === "run" || command.kind === "dev") && command.verbose);
 		if (command.kind === "help") {
 			log.info(formatCliHelp(command.command));
 			return;
@@ -220,6 +216,16 @@ export async function runCli(
 			}
 			return;
 		}
+		if (command.kind === "dev") {
+			const { superviseDevelopment } = await import("./application-development.ts");
+			try {
+				await superviseDevelopment(applicationBuildRequest(command, context));
+			} catch (error) {
+				if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
+				throw error;
+			}
+			return;
+		}
 		runFfiCommand(command, context);
 	} catch (error) {
 		if (error instanceof CliUsageError) {
@@ -280,24 +286,34 @@ async function runExecutable(file: string, args: ReadonlyArray<string>) {
 	}
 }
 
+function applicationBuildRequest(
+	command: ApplicationBuildRequest["command"],
+	context: CommandContext,
+	assetProducers?: CommandProducers,
+): ApplicationBuildRequest {
+	const projectRoot = process.cwd();
+	return {
+		command,
+		...(assetProducers === undefined ? {} : { assetProducers }),
+		config: loadBuildConfig(command.configPath, projectRoot, context.stripTypes),
+		projectRoot,
+		runtimePack: context.installation.runtimePack,
+		runtimeDirectory: context.installation.runtimeDirectory,
+		stripTypes: context.stripTypes,
+		environment: process.env,
+		report: writeStderr,
+	};
+}
+
 async function buildCommand(
 	command: BuildCommand | RunCommand,
 	context: CommandContext,
 	assetProducers?: CommandProducers,
 ) {
-	const projectRoot = process.cwd();
 	try {
-		return await buildApplication({
-			command,
-			...(assetProducers === undefined ? {} : { assetProducers }),
-			config: loadBuildConfig(command.configPath, projectRoot, context.stripTypes),
-			projectRoot,
-			runtimePack: context.installation.runtimePack,
-			runtimeDirectory: context.installation.runtimeDirectory,
-			stripTypes: context.stripTypes,
-			environment: process.env,
-			report: writeStderr,
-		});
+		return await buildApplication(
+			applicationBuildRequest(command, context, assetProducers),
+		);
 	} catch (error) {
 		if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
 		throw error;

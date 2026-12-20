@@ -526,7 +526,7 @@ const COMMAND_HELP = {
 		"Watch, rebuild, and restart an application.",
 		[
 			...runOptions,
-			flag("--status", "Stream generation and resource states", (command) => {
+			flag("--status", "Stream generation states", (command) => {
 				command.status = true;
 			}),
 		],

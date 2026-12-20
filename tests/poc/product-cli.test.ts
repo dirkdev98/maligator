@@ -4,6 +4,7 @@ import { availableParallelism } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
+import { startDevelopmentDriver } from "../../scripts/development-driver.ts";
 import {
 	COMPILER_STORE_DIRECTORY,
 	maligatorCacheDirectory,
@@ -81,7 +82,7 @@ const PROGRAM = {
 
 afterAll(removeProjects);
 
-describe.skipIf(!buildsNative)("maligator build and run", () => {
+describe.skipIf(!buildsNative)("maligator application commands", () => {
 	let pack: string;
 	beforeAll(() => {
 		pack = prepareHostPack({}).packJson;
@@ -194,6 +195,75 @@ describe.skipIf(!buildsNative)("maligator build and run", () => {
 				status: expected.status,
 				stdout: expected.stdout,
 			});
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"dev restarts after edits and keeps serving the last good revision through a compile error",
+		async () => {
+			const root = projectWith({
+				"main.mjs": `import { createServer } from "node:http";
+import { ready } from "maligator:application";
+import { embedDirectory } from "maligator:assets";
+import { revision } from "./revision.mjs";
+const args = process.argv.slice(2);
+const assets = embedDirectory("./assets");
+if (args[0] === "--standalone") {
+	console.log(ready());
+} else {
+	const current = revision + assets.files().reduce((sum, file) => sum + Number(file.text()), 0);
+	const server = createServer((_request, reply) => reply.end(String(current)));
+	server.listen(0, "127.0.0.1", () => {
+		console.log("SUPERVISED " + ready() + " " + JSON.stringify(args));
+		console.log("DX_HTTP_PORT " + server.address().port);
+	});
+}
+`,
+				"revision.mjs": "export const revision = 1;\n",
+				"assets/offset.txt": "0",
+				"maligator.build.ts": 'export default { entry: "main.mjs" };\n',
+			});
+			const { overrides } = isolatedCache();
+			const built = maligator(root, ["build"], overrides);
+			expect(built.status, built.stderr).toBe(0);
+			const standalone = spawnSync(built.stdout.trim(), ["--standalone"], {
+				cwd: root,
+				encoding: "utf8",
+			});
+			expect(standalone.status, standalone.stderr).toBe(0);
+			expect(standalone.stdout.trim()).toBe("false");
+
+			const driver = startDevelopmentDriver(
+				process.execPath,
+				[cliEntry, "dev", "--status", "--", "--flag", "two words", ""],
+				{ cwd: root, env: { ...environment, ...overrides } },
+			);
+			const edit = (source: string) =>
+				writeFileSync(path.join(root, "revision.mjs"), source);
+			try {
+				await driver.waitForRevision(1);
+				expect(driver.stdout).toContain('SUPERVISED true ["--flag","two words",""]');
+				edit("export const revision = 2;\n");
+				await driver.waitForRevision(2);
+				expect(driver.stderr).toMatch(/^Changed .*revision\.mjs/m);
+				expect(driver.stderr).toMatch(/^Rebuilt in \d+ ms$/m);
+				expect(driver.stderr).toMatch(/^Generation \d+: running \(process\)$/m);
+
+				edit("export const revision = ;\n");
+				await expect.poll(() => driver.stderr).toMatch(/^revision\.mjs:1:\d+: /m);
+				await driver.waitForRevision(2);
+				edit("export const revision = 3;\n");
+				await driver.waitForRevision(3);
+				writeFileSync(path.join(root, "assets/offset.txt"), "10");
+				await driver.waitForRevision(13);
+				writeFileSync(path.join(root, "assets/extra.txt"), "20");
+				await driver.waitForRevision(33);
+			} finally {
+				const result = await driver.stop();
+				expect(result.code, result.stderr).toBe(0);
+				expect(result.forced).toBe(false);
+			}
 		},
 		BUILD_TIMEOUT_MS,
 	);

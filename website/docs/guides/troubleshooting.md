@@ -32,7 +32,7 @@ For an uncaught error, start with the first stack frame in your code. The frame 
 
 ## Edits are slow to trigger a rebuild
 
-`dev` watches filesystem events where available and polls file identities as a fallback. On a filesystem that misses events, such as some mounted volumes, a rebuild starts after the next scan detects the change. Run `maligator dev --verbose` to see which watcher the CLI selected. Check that the file is an entry, a dependency, or the build config.
+`dev` watches filesystem events where available and polls file identities as a fallback. On a filesystem that misses events, such as some mounted volumes, a rebuild starts after the next scan detects the change. Run `maligator dev --verbose` to see the watched root. Check that the file is an entry, a dependency, or an asset. Restart `dev` after changing the build configuration.
 
 ## Eval or RegExp is disabled
 

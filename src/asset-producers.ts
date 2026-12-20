@@ -285,6 +285,7 @@ export class CommandProducers {
 	readonly #log: (message: string) => void;
 	readonly #built = new Set<string>();
 	readonly #watchers: WatchProducers;
+	#closed = false;
 
 	constructor(command: ProducerCommand, log: (message: string) => void) {
 		this.#command = command;
@@ -293,6 +294,7 @@ export class CommandProducers {
 	}
 
 	async prepare(declarations: ReadonlyArray<EmbedDeclaration>): Promise<void> {
+		if (this.#closed) return;
 		const tasks = producerTasks(declarations, this.#command);
 		const builds = tasks.filter((task) => {
 			if (task.mode !== "build") return false;
@@ -306,6 +308,7 @@ export class CommandProducers {
 	}
 
 	close(): Promise<void> {
+		this.#closed = true;
 		return this.#watchers.close();
 	}
 }

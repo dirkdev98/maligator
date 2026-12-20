@@ -6,7 +6,7 @@ import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { build, BuildOptions, BuildSession } from "./build.ts";
 import type { Trace } from "./trace.ts";
 
-export interface WatchContext {
+interface ProtocolContext {
 	readonly options: BuildOptions;
 	readonly build: typeof build;
 	readonly session: BuildSession;
@@ -21,6 +21,18 @@ interface Trigger {
 	/** Epoch milliseconds of the first event this build answers. */
 	readonly firstEventAt: number;
 	readonly events: Array<string>;
+}
+
+interface WatchContext {
+	readonly options: BuildOptions;
+	readonly session: BuildSession;
+	readonly rebuild: (trigger: Trigger, generation: number) => Promise<boolean>;
+	readonly onWatch?: (root: string) => void;
+	readonly onSettled?: (trigger: Trigger, generation: number) => void;
+	readonly observedOnly?: boolean;
+	readonly acceptEvent?: (file: string) => boolean;
+	/** Keep the build result for the harness even when following the root changes no inputs. */
+	readonly reportRootValidation?: boolean;
 }
 
 const epoch = () => performance.timeOrigin + performance.now();
@@ -68,15 +80,14 @@ const RESCAN_MS = 1000;
  * `RESCAN_MS`, the session also rechecks every input it read, so a lost event delays
  * a rebuild by about that long.
  */
-export async function watch(context: WatchContext): Promise<number> {
+export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 	const { options, session } = context;
 	const output = realLocation(path.resolve(options.output));
 	const store = realLocation(path.resolve(options.store));
 	const entryDirectory = path.dirname(realLocation(path.resolve(options.entry)));
 	let pending: Trigger | undefined;
 	let running: Promise<void> | undefined;
-	let dropNext = false;
-	let dropAll = false;
+	let built = false;
 	let generation = 0;
 	let watcher: FSWatcher | undefined;
 	let watchedRoot: string | undefined;
@@ -85,21 +96,26 @@ export async function watch(context: WatchContext): Promise<number> {
 		string,
 		{ readonly watcher: FSWatcher; readonly inode: string }
 	>();
-	let quit: ((code: number) => void) | undefined;
+	const finished = Promise.withResolvers<void>();
+	const stop = () => finished.resolve();
 	// Skipped while a build runs or waits: that build rearms it once done.
 	const rescans = setTimeout(function rescan() {
 		if (running || pending) return;
-		const changed = session.changedInputs();
+		const changed = changedInputs();
 		if (changed.length > 0)
 			request({ reason: "rescan", firstEventAt: epoch(), events: changed });
 		else quiet();
 	}, RESCAN_MS);
-	const quiet = () => rescans.refresh();
-	const done = new Promise<number>((resolve) => {
-		quit = resolve;
-	});
-	const print = (message: Record<string, unknown>) =>
-		process.stdout.write(`${JSON.stringify(message)}\n`);
+	const quiet = () => {
+		if (!signal.aborted) rescans.refresh();
+	};
+
+	const changedInputs = () => {
+		const changed = session.changedInputs();
+		return context.observedOnly && built
+			? changed.filter((file) => session.observes(file))
+			: changed;
+	};
 
 	const relevant = (file: string) => {
 		if (
@@ -109,11 +125,13 @@ export async function watch(context: WatchContext): Promise<number> {
 			return false;
 		if (file.startsWith(`${store}${path.sep}`)) return false;
 		if (session.observes(file)) return true;
+		if (context.observedOnly && built) return false;
 		const name = path.basename(file);
 		return name === "package.json" || /\.m?[jt]s$/.test(name);
 	};
 
 	const request = (trigger: Trigger) => {
+		if (signal.aborted) return;
 		if (pending) pending.events.push(...trigger.events);
 		else pending = trigger;
 		if (!running) setImmediate(start);
@@ -122,11 +140,7 @@ export async function watch(context: WatchContext): Promise<number> {
 	const notify = (file: string, at: number) => {
 		if (!relevant(file)) return;
 		quiet();
-		if (dropNext || dropAll) {
-			dropNext = false;
-			print({ type: "dropped", file });
-			return;
-		}
+		if (context.acceptEvent?.(file) === false) return;
 		request({ reason: "event", firstEventAt: at, events: [file] });
 	};
 
@@ -208,37 +222,75 @@ export async function watch(context: WatchContext): Promise<number> {
 			const at = epoch();
 			if (name !== null) notify(path.join(root, name.toString()), at);
 		});
-		print({ type: "watching", root });
+		context.onWatch?.(root);
 		return true;
 	};
 
 	const start = () => {
-		if (running || !pending) return;
-		if (pending.reason === "event" && pending.events.every(settles)) {
-			print({ type: "settled", generation, trigger: pending, settledAt: epoch() });
-			pending = undefined;
+		if (signal.aborted || running || !pending) return;
+		const trigger = pending;
+		pending = undefined;
+		if (built && trigger.reason === "event" && trigger.events.every(settles)) {
+			context.onSettled?.(trigger, generation);
 			quiet();
 			return;
 		}
-		running = rebuild(pending).finally(() => {
-			running = undefined;
-			quiet();
-			followInputs();
-			// The package root a build found can lie above the watched directory. Edits
-			// there before its watcher started produced no event, so validate once more.
-			if (follow(session.stored?.head.root ?? entryDirectory))
-				request({ reason: "watch", firstEventAt: epoch(), events: [] });
-			if (pending) setImmediate(start);
-		});
+		running = context
+			.rebuild(trigger, ++generation)
+			.then((ok) => {
+				built = ok;
+				if (signal.aborted) return;
+				quiet();
+				followInputs();
+				// The package root may lie above the initial watch. Validate the gap
+				// before relying on events there.
+				if (follow(session.stored?.head.root ?? entryDirectory)) {
+					const events = context.reportRootValidation ? [] : changedInputs();
+					if (context.reportRootValidation || events.length > 0)
+						request({ reason: "watch", firstEventAt: epoch(), events });
+				}
+			})
+			.catch((error: unknown) => finished.reject(error))
+			.finally(() => {
+				running = undefined;
+				if (pending && !signal.aborted) setImmediate(start);
+			});
 	};
 
-	const rebuild = async (trigger: Trigger) => {
-		pending = undefined;
-		generation++;
+	const done = (async () => {
+		signal.addEventListener("abort", stop, { once: true });
+		try {
+			if (signal.aborted) return;
+			// Start watching before the first read so changes during compilation are seen.
+			follow(entryDirectory);
+			request({ reason: "start", firstEventAt: epoch(), events: [] });
+			await finished.promise;
+		} finally {
+			signal.removeEventListener("abort", stop);
+			clearTimeout(rescans);
+			watcher?.close();
+			for (const file of fileWatchers.keys()) unwatchFile(file);
+			await running;
+			await session.close();
+		}
+	})();
+	return {
+		done,
+		rebuild: () => request({ reason: "command", firstEventAt: epoch(), events: [] }),
+	};
+}
+
+export async function watch(context: ProtocolContext): Promise<number> {
+	const controller = new AbortController();
+	const print = (message: Record<string, unknown>) =>
+		process.stdout.write(`${JSON.stringify(message)}\n`);
+	let dropNext = false;
+	let dropAll = false;
+	const rebuild = async (trigger: Trigger, generation: number) => {
 		const trace = context.newTrace();
 		trace.marks.event = trigger.firstEventAt - performance.timeOrigin;
 		try {
-			const outcome = await context.build(options, trace, session);
+			const outcome = await context.build(context.options, trace, context.session);
 			context.report(trace, {
 				type: "build",
 				generation,
@@ -248,6 +300,7 @@ export async function watch(context: WatchContext): Promise<number> {
 				trigger,
 				publishedAt: trace.marks.published! + performance.timeOrigin,
 			});
+			return true;
 		} catch (error) {
 			const described = context.describe(error);
 			context.report(trace, { type: "build", generation, trigger, ...described });
@@ -255,34 +308,47 @@ export async function watch(context: WatchContext): Promise<number> {
 				process.stderr.write(`${context.formatDiagnostic(diagnostic)}\n`);
 			if (typeof described.error === "string")
 				process.stderr.write(`${described.error}\n`);
+			return false;
 		}
 	};
 
+	const watching = watchBuilds(
+		{
+			options: context.options,
+			session: context.session,
+			rebuild,
+			onWatch: (root) => print({ type: "watching", root }),
+			onSettled: (trigger, generation) =>
+				print({ type: "settled", generation, trigger, settledAt: epoch() }),
+			acceptEvent(file) {
+				if (!dropNext && !dropAll) return true;
+				dropNext = false;
+				print({ type: "dropped", file });
+				return false;
+			},
+			reportRootValidation: true,
+		},
+		controller.signal,
+	);
 	const commands = createInterface({ input: process.stdin });
 	commands.on("line", (line) => {
 		const command = line.trim();
-		if (command === "rebuild")
-			request({ reason: "command", firstEventAt: epoch(), events: [] });
+		if (command === "rebuild") watching.rebuild();
 		else if (command === "drop-next-event") dropNext = true;
 		else if (command === "drop-events") dropAll = true;
-		else if (command === "quit") quit?.(0);
+		else if (command === "quit") controller.abort();
 		else if (command !== "") {
 			print({ type: "error", message: `unknown command ${JSON.stringify(command)}` });
 			return;
 		}
 		print({ type: "ack", command });
 	});
-	commands.on("close", () => quit?.(0));
+	commands.on("close", () => controller.abort());
 
-	// Watch before the first build reads an input, so no edit falls between the two.
-	follow(entryDirectory);
-	request({ reason: "start", firstEventAt: epoch(), events: [] });
-	const code = await done;
-	clearTimeout(rescans);
-	commands.close();
-	watcher?.close();
-	for (const file of [...fileWatchers.keys()]) unwatchFile(file);
-	await running;
-	await session.close();
-	return code;
+	try {
+		await watching.done;
+		return 0;
+	} finally {
+		commands.close();
+	}
 }

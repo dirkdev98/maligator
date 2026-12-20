@@ -1,7 +1,9 @@
 #include "mal_application.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "function_object.h"
 #include "gc.h"
@@ -16,11 +18,15 @@ static MalValue application_ready(MalVm *vm, MalValue receiver, const MalValue *
     MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target; (void) callee;
 #if MAL_DEVELOPMENT_API
-    return mal_value_new_boolean(mal_workers_application_ready(vm));
-#else
-    (void) vm;
-    return mal_value_new_boolean(false);
+    if (mal_workers_application_ready(vm)) return mal_value_new_boolean(true);
 #endif
+    (void) vm;
+    // A worker or a subprocess that inherits the environment is a separate application.
+    if (mal_workers_is_worker()) return mal_value_new_boolean(false);
+    const char *supervisor = getenv("MALIGATOR_DEV_SUPERVISOR_PID");
+    char parent[32];
+    snprintf(parent, sizeof(parent), "%ld", (long) getppid());
+    return mal_value_new_boolean(supervisor != nullptr && strcmp(supervisor, parent) == 0);
 }
 
 static MalValue ready_function(MalVm *vm) {

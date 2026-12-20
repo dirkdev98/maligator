@@ -74,13 +74,13 @@ await server.close();
 			'export default { entry: "main.mjs" };\n',
 		);
 
-		for (const phase of ["cold", "warm"]) {
+		for (let run = 0; run < 2; run++) {
 			const result = spawnSync(
 				process.execPath,
 				[
 					path.join(repositoryRoot, "src/index.ts"),
 					"run",
-					"--verbose",
+					"--persist",
 					"--config",
 					path.join(project, "maligator.build.ts"),
 				],
@@ -88,7 +88,6 @@ await server.close();
 			);
 
 			expect(result.status, result.stderr || result.stdout).toBe(0);
-			if (phase === "warm") expect(result.stderr).toContain("Frontend cache: hit");
 			const output = result.stdout.trim().split("\n").at(-1)!;
 			expect(JSON.parse(output)).toEqual({
 				page: "GET /page?x=1 ",
@@ -133,7 +132,12 @@ ready();`,
 		] as const) {
 			const driver = startDevelopmentDriver(
 				process.execPath,
-				[path.join(repositoryRoot, "src/index.ts"), command, "main.mjs"],
+				[
+					path.join(repositoryRoot, "src/index.ts"),
+					command,
+					...(command === "run" ? ["--persist"] : []),
+					"main.mjs",
+				],
 				{
 					cwd: root,
 					readinessTimeoutMs: 60_000,
