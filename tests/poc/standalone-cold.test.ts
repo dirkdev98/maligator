@@ -153,6 +153,9 @@ describe.skipIf(!buildsNative)(`cold standalone ${hostTarget} builds`, () => {
 			DEVELOPER_DIR: path.join(scratch, "missing"),
 			SDKROOT: path.join(scratch, "missing"),
 			MALIGATOR_CACHE_DIR: cache,
+			// A first build into an empty cache starts a detached maintenance process,
+			// which would still be writing into `scratch` when the test removes it.
+			MALIGATOR_CACHE_MAINTENANCE: "off",
 			NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
 		};
 		standalone = path.join(scratch, "out", "standalone");
