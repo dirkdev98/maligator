@@ -363,9 +363,11 @@ export const RUNTIME = [
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
 
+const runtimeIndices = new Map(RUNTIME.map((entry, index) => [entry.name, index]));
+
 /** The `RUNTIME` index of a runtime operation. */
 export function runtime(name: RuntimeName): number {
-	return RUNTIME.findIndex((entry) => entry.name === name);
+	return runtimeIndices.get(name) ?? -1;
 }
 
 /** The highest operation code. */
@@ -751,19 +753,7 @@ export type OperandSlot = "a" | "b" | "c" | { readonly list: number };
 
 /** Operations whose `b` names an operand list, even an empty one. */
 export function hasOperandList(op: number): boolean {
-	return (
-		op === Op.Call ||
-		op === Op.CallValue ||
-		op === Op.CallMethod ||
-		op === Op.ConsoleLog ||
-		op === Op.Array ||
-		op === Op.Object ||
-		op === Op.Jump ||
-		op === Op.MathCall ||
-		op === Op.Runtime ||
-		op === Op.Suspend ||
-		isModuleBinding(op)
-	);
+	return ((OPERAND_SHAPE[op] ?? 0) & LIST) !== 0;
 }
 
 export function successors(ir: FamilyIr, block: number): ReadonlyArray<number> {

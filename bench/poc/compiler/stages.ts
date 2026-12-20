@@ -1,4 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { analyzeModule, emitFamily, localInputs } from "../../../src/compiler/compile.ts";
@@ -7,7 +10,7 @@ import { readLegacyGraph } from "../fixtures/legacy-graph/graph.ts";
 import { captureRunManifest, repositoryRoot, writeResult } from "../manifest.ts";
 
 /**
- * Times every compile stage of one function, per function size: parse, SSA
+ * Measures every compile stage of one function, per function size: parse, SSA
  * construction, optimization, verification and summary in analysis, then
  * optimization with inputs, verification, encoding and object writing in emission.
  *
@@ -24,6 +27,8 @@ const { values: options } = parseArgs({
 		sample: { type: "string", default: "400" },
 		repeats: { type: "string", default: "5" },
 		seed: { type: "string", default: "1" },
+		instructions: { type: "boolean", default: false },
+		"operations-per-statement": { type: "string" },
 		"dry-run": { type: "boolean", default: false },
 	},
 });
@@ -79,6 +84,39 @@ function operationsOf(text: string): number {
 		.operations;
 }
 
+function readInstructions(): () => number {
+	if (process.platform !== "darwin" || process.arch !== "arm64")
+		throw new Error("--instructions requires an arm64 macOS host");
+
+	const cache = path.join(repositoryRoot, ".cache");
+	mkdirSync(cache, { recursive: true });
+	const scratch = mkdtempSync(path.join(cache, "compiler-stage-counter-"));
+	try {
+		const addon = path.join(scratch, "instructions.node");
+		const headers = path.resolve(process.execPath, "../../include/node");
+		execFileSync(
+			"cc",
+			[
+				"-O2",
+				"-bundle",
+				"-undefined",
+				"dynamic_lookup",
+				"-I",
+				headers,
+				path.join(import.meta.dirname, "instructions.c"),
+				"-o",
+				addon,
+			],
+			{ stdio: "inherit", env: { ...process.env, TMPDIR: scratch } },
+		);
+		const read = createRequire(import.meta.url)(addon) as () => number;
+		read();
+		return read;
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+}
+
 class Stages implements StageProfile {
 	readonly totals = new Map<string, number>();
 	readonly #prefix: string;
@@ -87,15 +125,15 @@ class Stages implements StageProfile {
 		if (totals) this.totals = totals;
 	}
 	now(): number {
-		return performance.now();
+		return readCounter();
 	}
-	add(stage: string, elapsedMs: number): void {
+	add(stage: string, delta: number): void {
 		const key = `${this.#prefix}.${stage}`;
-		this.totals.set(key, (this.totals.get(key) ?? 0) + elapsedMs);
+		this.totals.set(key, (this.totals.get(key) ?? 0) + delta);
 	}
 }
 
-/** Median stage times of compiling one generated function `REPEATS` times. */
+/** Median stage costs of compiling one generated function `REPEATS` times. */
 function measure(text: string): { stages: Record<string, number>; operations: number } {
 	const runs: Array<Map<string, number>> = [];
 	let operations = 0;
@@ -125,7 +163,12 @@ function measure(text: string): { stages: Record<string, number>; operations: nu
 }
 
 // Operations per statement, so a legacy size maps to a statement count.
-const perStatement = operationsOf(generated(300)) / 300;
+const perStatement =
+	options["operations-per-statement"] === undefined
+		? operationsOf(generated(300)) / 300
+		: Number(options["operations-per-statement"]);
+if (!Number.isFinite(perStatement) || perStatement <= 0)
+	throw new Error("--operations-per-statement must be a positive finite number");
 const statementsFor = (size: number) => Math.max(1, Math.round(size / perStatement));
 
 const next = random(Number(options.seed));
@@ -149,6 +192,9 @@ if (options["dry-run"]) {
 	process.exit(0);
 }
 
+const readCounter = options.instructions ? readInstructions() : () => performance.now();
+const metric = options.instructions ? "instructions" : "milliseconds";
+
 // One untimed pass compiles every code path the measured passes take.
 for (const size of [...new Set(sample)].slice(0, 50))
 	measure(generated(statementsFor(size)));
@@ -158,6 +204,7 @@ const manifest = captureRunManifest("compiler-stages", {
 	repeats: REPEATS,
 	seed: Number(options.seed),
 	operationsPerStatement: perStatement,
+	metric,
 });
 
 const rows: Array<{
@@ -179,46 +226,65 @@ const marked = Object.fromEntries(
 const stageNames = [...new Set(rows.flatMap((row) => Object.keys(row.stages)))];
 const totalOf = (stages: Record<string, number>) =>
 	Object.values(stages).reduce((sum, value) => sum + value, 0);
-const meanMs = Object.fromEntries(
+const mean = Object.fromEntries(
 	stageNames.map((stage) => [
 		stage,
 		rows.reduce((sum, row) => sum + (row.stages[stage] ?? 0), 0) / rows.length,
 	]),
 );
-const meanTotalMs = totalOf(meanMs);
-const projection = {
-	functions: sizes.length,
-	serialSeconds: (meanTotalMs * sizes.length) / 1000,
-	byStageSeconds: Object.fromEntries(
-		stageNames.map((stage) => [stage, (meanMs[stage]! * sizes.length) / 1000]),
-	),
-};
+const meanTotal = totalOf(mean);
+const projected = (scale: number) =>
+	Object.fromEntries(
+		stageNames.map((stage) => [stage, (mean[stage]! * sizes.length) / scale]),
+	);
+const projection = options.instructions
+	? {
+			functions: sizes.length,
+			serialInstructions: meanTotal * sizes.length,
+			byStageInstructions: projected(1),
+		}
+	: {
+			functions: sizes.length,
+			serialSeconds: (meanTotal * sizes.length) / 1000,
+			byStageSeconds: projected(1000),
+		};
 
-writeResult(manifest, { marks: marked, meanMs, projection, rows });
+writeResult(manifest, {
+	marks: marked,
+	...(options.instructions ? { meanInstructions: mean } : { meanMs: mean }),
+	projection,
+	rows,
+});
 
-const format = (ms: number) => (ms * 1000).toFixed(1).padStart(9);
+const format = (value: number) =>
+	options.instructions
+		? value.toFixed(0).padStart(13)
+		: (value * 1000).toFixed(1).padStart(13);
 console.log(
-	`stage (us)          ${Object.keys(marked)
-		.map((name) => name.padStart(9))
-		.join("")}`,
+	`stage (${options.instructions ? "instructions" : "us"})`.padEnd(22) +
+		Object.keys(marked)
+			.map((name) => name.padStart(13))
+			.join(""),
 );
 for (const stage of stageNames) {
 	console.log(
-		`${stage.padEnd(20)}${Object.values(marked)
+		`${stage.padEnd(22)}${Object.values(marked)
 			.map((row) => format(row.stages[stage] ?? 0))
 			.join("")}`,
 	);
 }
 console.log(
-	`${"total".padEnd(20)}${Object.values(marked)
+	`${"total".padEnd(22)}${Object.values(marked)
 		.map((row) => format(totalOf(row.stages)))
 		.join("")}`,
 );
 console.log(
-	`operations          ${Object.values(marked)
-		.map((row) => String(row.operations).padStart(9))
+	`${"operations".padEnd(22)}${Object.values(marked)
+		.map((row) => String(row.operations).padStart(13))
 		.join("")}`,
 );
 console.log(
-	`sample mean ${(meanTotalMs * 1000).toFixed(1)} us per function; ${sizes.length} functions -> ${projection.serialSeconds.toFixed(2)} s serial`,
+	options.instructions
+		? `sample mean ${meanTotal.toFixed(0)} instructions per function; ${sizes.length} functions -> ${(meanTotal * sizes.length).toFixed(0)} instructions serial`
+		: `sample mean ${(meanTotal * 1000).toFixed(1)} us per function; ${sizes.length} functions -> ${((meanTotal * sizes.length) / 1000).toFixed(2)} s serial`,
 );
