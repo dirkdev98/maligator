@@ -1,0 +1,656 @@
+{
+	"manifest": {
+		"schema": 1,
+		"experiment": "generators",
+		"control": "b64afc23a",
+		"candidate": "77c0008b9",
+		"platform": "darwin-arm64",
+		"metric": "retired instructions per process (/usr/bin/time -l), interleaved runs; cold-store build wall and CPU time for a program without generators",
+		"machine": "Apple M3 Pro, AC power, shared-machine activity (indicative)",
+		"workload": "function* labels(limit) {\n  for (let index = 0; index < limit; index++) yield index & 31;\n}\nlet total = 0;\nfor (const value of labels(Number(process.argv[2]))) total += value;\nconsole.log(total);\n"
+	},
+	"tools": {
+		"node": "v26.13.0",
+		"bun": "1.5.0"
+	},
+	"generator": {
+		"Maligator": [
+			784380822,
+			780621169,
+			780510979,
+			780609106,
+			780702445,
+			780525730
+		],
+		"Node": [
+			595838472,
+			597263517,
+			595519144,
+			597234907,
+			603073300,
+			602236548
+		],
+		"Bun": [
+			719171404,
+			292337180,
+			290229171,
+			287618085,
+			296086152,
+			290594838
+		]
+	},
+	"empty": {
+		"base": {
+			"size": 1631272,
+			"retired": [
+				22266005,
+				19719467,
+				19674411,
+				19668209,
+				19726475,
+				19650094,
+				19554838,
+				19953154,
+				19899886,
+				19636091
+			]
+		},
+		"work": {
+			"size": 1631272,
+			"retired": [
+				22198065,
+				19669752,
+				19685751,
+				19687631,
+				19693475,
+				19708984,
+				19732816,
+				19636675,
+				19880154,
+				19668360
+			]
+		}
+	},
+	"hello": {
+		"base": {
+			"size": 1738712,
+			"retired": [
+				22402633,
+				19823873,
+				19890740,
+				19862493,
+				19755685,
+				19858951,
+				19822956,
+				19793275,
+				19852470,
+				19765291
+			]
+		},
+		"work": {
+			"size": 1738712,
+			"retired": [
+				22264274,
+				19812811,
+				19807906,
+				19729041,
+				19808266,
+				19842615,
+				19706864,
+				19788107,
+				19801248,
+				19782179
+			]
+		}
+	},
+	"compile": {
+		"base": [
+			{
+				"ms": 231.00716713815928,
+				"resources": {
+					"userCPUTime": 296117,
+					"systemCPUTime": 37343,
+					"maxRSS": 183968,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11715,
+					"majorPageFault": 84,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 2,
+					"involuntaryContextSwitches": 706
+				},
+				"timings": {
+					"timeOrigin": 1797796354214.979,
+					"cliStart": 55.064125,
+					"loadStart": 55.713583,
+					"buildStart": 72.801083,
+					"records": 152.683541,
+					"published": 208.612083,
+					"exit": 212.254666,
+					"throughRecordsMs": 152.683541,
+					"throughPublicationMs": 208.612083,
+					"buildThroughRecordsMs": 79.88245799999999,
+					"buildThroughPublicationMs": 135.811
+				}
+			},
+			{
+				"ms": 223.45691733062267,
+				"resources": {
+					"userCPUTime": 285421,
+					"systemCPUTime": 35688,
+					"maxRSS": 180672,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11505,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 675
+				},
+				"timings": {
+					"timeOrigin": 1797796354918.641,
+					"cliStart": 57.51325,
+					"loadStart": 58.151458,
+					"buildStart": 74.574333,
+					"records": 149.844458,
+					"published": 200.105333,
+					"exit": 203.928083,
+					"throughRecordsMs": 149.844458,
+					"throughPublicationMs": 200.105333,
+					"buildThroughRecordsMs": 75.27012500000001,
+					"buildThroughPublicationMs": 125.531
+				}
+			},
+			{
+				"ms": 220.4295420087874,
+				"resources": {
+					"userCPUTime": 281186,
+					"systemCPUTime": 34461,
+					"maxRSS": 178704,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11376,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 659
+				},
+				"timings": {
+					"timeOrigin": 1797796355143.87,
+					"cliStart": 55.491708,
+					"loadStart": 56.148791,
+					"buildStart": 72.443333,
+					"records": 148.521125,
+					"published": 197.700291,
+					"exit": 201.476958,
+					"throughRecordsMs": 148.521125,
+					"throughPublicationMs": 197.700291,
+					"buildThroughRecordsMs": 76.07779200000002,
+					"buildThroughPublicationMs": 125.256958
+				}
+			},
+			{
+				"ms": 259.82895866036415,
+				"resources": {
+					"userCPUTime": 350759,
+					"systemCPUTime": 42278,
+					"maxRSS": 187088,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11890,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 744
+				},
+				"timings": {
+					"timeOrigin": 1797796355871.543,
+					"cliStart": 71.206,
+					"loadStart": 71.880417,
+					"buildStart": 91.479834,
+					"records": 178.182959,
+					"published": 233.882375,
+					"exit": 237.357834,
+					"throughRecordsMs": 178.182959,
+					"throughPublicationMs": 233.882375,
+					"buildThroughRecordsMs": 86.70312500000001,
+					"buildThroughPublicationMs": 142.40254099999999
+				}
+			},
+			{
+				"ms": 241.84112483635545,
+				"resources": {
+					"userCPUTime": 327770,
+					"systemCPUTime": 40250,
+					"maxRSS": 185856,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11828,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 726
+				},
+				"timings": {
+					"timeOrigin": 1797796356131.152,
+					"cliStart": 63.737875,
+					"loadStart": 64.396709,
+					"buildStart": 81.85875,
+					"records": 161.00775,
+					"published": 218.10975,
+					"exit": 221.646167,
+					"throughRecordsMs": 161.00775,
+					"throughPublicationMs": 218.10975,
+					"buildThroughRecordsMs": 79.14899999999999,
+					"buildThroughPublicationMs": 136.25099999999998
+				}
+			},
+			{
+				"ms": 223.25366688892245,
+				"resources": {
+					"userCPUTime": 287103,
+					"systemCPUTime": 35986,
+					"maxRSS": 182816,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11643,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 693
+				},
+				"timings": {
+					"timeOrigin": 1797796356898.196,
+					"cliStart": 56.734458,
+					"loadStart": 57.375458,
+					"buildStart": 74.703,
+					"records": 150.869792,
+					"published": 200.985542,
+					"exit": 204.631167,
+					"throughRecordsMs": 150.869792,
+					"throughPublicationMs": 200.985542,
+					"buildThroughRecordsMs": 76.16679199999999,
+					"buildThroughPublicationMs": 126.282542
+				}
+			},
+			{
+				"ms": 224.98275013640523,
+				"resources": {
+					"userCPUTime": 293105,
+					"systemCPUTime": 35432,
+					"maxRSS": 181952,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11585,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 725
+				},
+				"timings": {
+					"timeOrigin": 1797796357123.711,
+					"cliStart": 55.508167,
+					"loadStart": 56.168292,
+					"buildStart": 72.112833,
+					"records": 150.990833,
+					"published": 202.830667,
+					"exit": 206.292292,
+					"throughRecordsMs": 150.990833,
+					"throughPublicationMs": 202.830667,
+					"buildThroughRecordsMs": 78.87800000000001,
+					"buildThroughPublicationMs": 130.717834
+				}
+			},
+			{
+				"ms": 225.57204216718674,
+				"resources": {
+					"userCPUTime": 290366,
+					"systemCPUTime": 35061,
+					"maxRSS": 182320,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11598,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 697
+				},
+				"timings": {
+					"timeOrigin": 1797796357815.595,
+					"cliStart": 56.591709,
+					"loadStart": 57.242709,
+					"buildStart": 75.362209,
+					"records": 150.708917,
+					"published": 202.914792,
+					"exit": 206.39875,
+					"throughRecordsMs": 150.708917,
+					"throughPublicationMs": 202.914792,
+					"buildThroughRecordsMs": 75.34670800000002,
+					"buildThroughPublicationMs": 127.55258300000001
+				}
+			}
+		],
+		"work": [
+			{
+				"ms": 235.94295885413885,
+				"resources": {
+					"userCPUTime": 293493,
+					"systemCPUTime": 36325,
+					"maxRSS": 182768,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11642,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 634
+				},
+				"timings": {
+					"timeOrigin": 1797796354446.932,
+					"cliStart": 58.797334,
+					"loadStart": 59.471334,
+					"buildStart": 75.725209,
+					"records": 155.377042,
+					"published": 212.805625,
+					"exit": 216.640375,
+					"throughRecordsMs": 155.377042,
+					"throughPublicationMs": 212.805625,
+					"buildThroughRecordsMs": 79.65183299999998,
+					"buildThroughPublicationMs": 137.08041599999999
+				}
+			},
+			{
+				"ms": 230.9561250731349,
+				"resources": {
+					"userCPUTime": 300603,
+					"systemCPUTime": 38394,
+					"maxRSS": 183456,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11668,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 747
+				},
+				"timings": {
+					"timeOrigin": 1797796354684.977,
+					"cliStart": 58.5625,
+					"loadStart": 59.232834,
+					"buildStart": 76.3145,
+					"records": 154.253167,
+					"published": 207.637834,
+					"exit": 211.471792,
+					"throughRecordsMs": 154.253167,
+					"throughPublicationMs": 207.637834,
+					"buildThroughRecordsMs": 77.938667,
+					"buildThroughPublicationMs": 131.323334
+				}
+			},
+			{
+				"ms": 243.0742089636624,
+				"resources": {
+					"userCPUTime": 320830,
+					"systemCPUTime": 37215,
+					"maxRSS": 182096,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11587,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 770
+				},
+				"timings": {
+					"timeOrigin": 1797796355366.368,
+					"cliStart": 52.849292,
+					"loadStart": 53.511,
+					"buildStart": 70.599167,
+					"records": 156.405792,
+					"published": 220.050458,
+					"exit": 223.656333,
+					"throughRecordsMs": 156.405792,
+					"throughPublicationMs": 220.050458,
+					"buildThroughRecordsMs": 85.806625,
+					"buildThroughPublicationMs": 149.451291
+				}
+			},
+			{
+				"ms": 254.28137509152293,
+				"resources": {
+					"userCPUTime": 336927,
+					"systemCPUTime": 42004,
+					"maxRSS": 179520,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11430,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 824
+				},
+				"timings": {
+					"timeOrigin": 1797796355611.622,
+					"cliStart": 62.121084,
+					"loadStart": 62.787792,
+					"buildStart": 81.021292,
+					"records": 175.879917,
+					"published": 231.474834,
+					"exit": 235.164084,
+					"throughRecordsMs": 175.879917,
+					"throughPublicationMs": 231.474834,
+					"buildThroughRecordsMs": 94.858625,
+					"buildThroughPublicationMs": 150.45354199999997
+				}
+			},
+			{
+				"ms": 263.2704162970185,
+				"resources": {
+					"userCPUTime": 335644,
+					"systemCPUTime": 41891,
+					"maxRSS": 185984,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11824,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 762
+				},
+				"timings": {
+					"timeOrigin": 1797796356375.645,
+					"cliStart": 62.267292,
+					"loadStart": 62.944,
+					"buildStart": 80.638625,
+					"records": 168.057625,
+					"published": 234.421792,
+					"exit": 237.877417,
+					"throughRecordsMs": 168.057625,
+					"throughPublicationMs": 234.421792,
+					"buildThroughRecordsMs": 87.419,
+					"buildThroughPublicationMs": 153.783167
+				}
+			},
+			{
+				"ms": 256.4820838160813,
+				"resources": {
+					"userCPUTime": 340416,
+					"systemCPUTime": 43716,
+					"maxRSS": 185872,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11814,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 929
+				},
+				"timings": {
+					"timeOrigin": 1797796356640.77,
+					"cliStart": 71.359416,
+					"loadStart": 72.090791,
+					"buildStart": 95.133166,
+					"records": 179.707916,
+					"published": 232.865583,
+					"exit": 236.367,
+					"throughRecordsMs": 179.707916,
+					"throughPublicationMs": 232.865583,
+					"buildThroughRecordsMs": 84.57475000000001,
+					"buildThroughPublicationMs": 137.732417
+				}
+			},
+			{
+				"ms": 229.24116626381874,
+				"resources": {
+					"userCPUTime": 299310,
+					"systemCPUTime": 36373,
+					"maxRSS": 182784,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11629,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 738
+				},
+				"timings": {
+					"timeOrigin": 1797796357351.539,
+					"cliStart": 59.837625,
+					"loadStart": 60.500292,
+					"buildStart": 77.47175,
+					"records": 154.658625,
+					"published": 206.115917,
+					"exit": 209.50425,
+					"throughRecordsMs": 154.658625,
+					"throughPublicationMs": 206.115917,
+					"buildThroughRecordsMs": 77.186875,
+					"buildThroughPublicationMs": 128.64416699999998
+				}
+			},
+			{
+				"ms": 230.4793749935925,
+				"resources": {
+					"userCPUTime": 299730,
+					"systemCPUTime": 37002,
+					"maxRSS": 182304,
+					"sharedMemorySize": 0,
+					"unsharedDataSize": 0,
+					"unsharedStackSize": 0,
+					"minorPageFault": 11604,
+					"majorPageFault": 83,
+					"swappedOut": 0,
+					"fsRead": 0,
+					"fsWrite": 0,
+					"ipcSent": 0,
+					"ipcReceived": 1,
+					"signalsCount": 0,
+					"voluntaryContextSwitches": 0,
+					"involuntaryContextSwitches": 743
+				},
+				"timings": {
+					"timeOrigin": 1797796357583.709,
+					"cliStart": 63.114584,
+					"loadStart": 63.776084,
+					"buildStart": 81.342834,
+					"records": 158.243042,
+					"published": 206.828709,
+					"exit": 210.654834,
+					"throughRecordsMs": 158.243042,
+					"throughPublicationMs": 206.828709,
+					"buildThroughRecordsMs": 76.900208,
+					"buildThroughPublicationMs": 125.48587500000001
+				}
+			}
+		]
+	}
+}
