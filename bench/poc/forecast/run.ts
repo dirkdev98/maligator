@@ -16,8 +16,9 @@ import type {
 	TargetOptions,
 } from "../../../src/compiler/compile.ts";
 import type { JobSpan, ToolLaunch } from "../../../src/driver/trace.ts";
+import { buildRecord } from "../build-record.ts";
+import type { BuildRecord } from "../build-record.ts";
 import { readLegacyGraph } from "../fixtures/legacy-graph/graph.ts";
-import type { LegacyGraph } from "../fixtures/legacy-graph/graph.ts";
 import {
 	captureRunManifest,
 	pairedSummary,
@@ -554,6 +555,7 @@ interface SampleRun {
 	readonly timed: Record<number, TimedBuild>;
 	readonly traced: Record<number, Metrics>;
 	readonly observed: Array<ObservedJob>;
+	readonly records: Record<number, BuildRecord>;
 }
 
 function runSample(fraction: number, calibration: Calibration): SampleRun {
@@ -578,6 +580,7 @@ function runSample(fraction: number, calibration: Calibration): SampleRun {
 	const timed: Record<number, TimedBuild> = {};
 	const traced: Record<number, Metrics> = {};
 	let oneSlotTrace: TraceDocument | undefined;
+	const records: Record<number, BuildRecord> = {};
 	for (const slots of SLOTS) {
 		process.stderr.write(`${name}: timed build at ${slots} slots\n`);
 		timed[slots] = timedBuild(program, slots, expected);
@@ -586,6 +589,7 @@ function runSample(fraction: number, calibration: Calibration): SampleRun {
 		process.stderr.write(`${name}: traced build at ${slots} slots\n`);
 		const trace = tracedBuild(program, slots);
 		if (slots === 1) oneSlotTrace = trace;
+		records[slots] = buildRecord(trace, { label: `${name}/${slots}` });
 		traced[slots] = traceMetrics(trace, slots);
 	}
 	const modules = moduleJobs(graph, sample);
@@ -601,6 +605,7 @@ function runSample(fraction: number, calibration: Calibration): SampleRun {
 		timed,
 		traced,
 		observed: observedJobs(oneSlotTrace!, modules),
+		records,
 	};
 }
 
@@ -813,23 +818,27 @@ function summarizeRun(run: SampleRun) {
 			4: stageRows(run.profile, run.traced[4]!),
 		},
 		jobs: run.observed.length,
+		records: run.records,
 	};
 }
 
 function manifest(phase: string, calibration: Calibration): RunManifest {
-	return captureRunManifest("forecast", {
-		phase,
-		seed: SEED,
-		pack,
-		target,
-		inputs: INPUTS,
-		slots: SLOTS,
-		slotArguments: Object.fromEntries(SLOTS.map((slots) => [slots, slotArgs(slots)])),
-		calibration,
-		budget: BUDGET,
-		labels:
-			"Node-hosted synthetic graph samples; one run per configuration under nice -n 15 on a shared machine; indicative",
-	});
+	return captureRunManifest(
+		"forecast",
+		{
+			phase,
+			seed: SEED,
+			target,
+			inputs: INPUTS,
+			slots: SLOTS,
+			slotArguments: Object.fromEntries(SLOTS.map((slots) => [slots, slotArgs(slots)])),
+			calibration,
+			budget: BUDGET,
+			labels:
+				"Node-hosted synthetic graph samples; one run per configuration under nice -n 15 on a shared machine; indicative",
+		},
+		{ pack },
+	);
 }
 
 function latestProjection(): string {
@@ -1006,6 +1015,7 @@ if (PHASE === "slots") {
 	});
 	const expected = oracle(program.entry, INPUTS);
 	const samples: Array<{ round: number; arm: string; metrics: Metrics }> = [];
+	const records: Record<string, BuildRecord> = {};
 	for (let index = 0; index < rounds; index++) {
 		for (let offset = 0; offset < arms.length; offset++) {
 			const arm = arms[(index + offset) % arms.length]!;
@@ -1017,6 +1027,7 @@ if (PHASE === "slots") {
 				);
 			const metrics = traceMetrics(trace, arm.slots);
 			samples.push({ round: index, arm: arm.label, metrics });
+			if (index === 0) records[arm.label] = buildRecord(trace, { label: arm.label });
 			process.stderr.write(
 				`round ${index} arm ${arm.label}: records ${round(metrics.buildThroughRecordsMs)} ms, published ${round(metrics.buildThroughPublicationMs)} ms, CPU ${round(metrics.cpuMs.buildToRecords)} ms, busy ${JSON.stringify(Object.fromEntries(Object.entries(metrics.participantBusyMs).map(([key, value]) => [key, round(value)])))}\n`,
 			);
@@ -1096,6 +1107,7 @@ if (PHASE === "slots") {
 		summaries,
 		pairedAgainst: reference,
 		ratios,
+		records,
 		samples: samples.map(({ round: index, arm, metrics }) => ({
 			round: index,
 			arm,

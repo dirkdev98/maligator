@@ -2,6 +2,8 @@ import { cpSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import type { JobSpan } from "../../../src/driver/trace.ts";
+import { buildRecord } from "../build-record.ts";
+import type { BuildRecord } from "../build-record.ts";
 import {
 	captureRunManifest,
 	pairedSummary,
@@ -232,6 +234,21 @@ interface Workload {
 	readonly expected: ReadonlyArray<Expected>;
 }
 
+/** The first build of every workload and arm, kept whole; later builds keep metrics. */
+const firstRecords = new Map<string, BuildRecord>();
+
+function recordsOf(
+	workload: Pick<Workload, "variant" | "leaves">,
+	arms: ReadonlyArray<Arm>,
+) {
+	return Object.fromEntries(
+		arms.map((arm) => [
+			arm.label,
+			firstRecords.get(`${workload.variant}-${workload.leaves}/${arm.label}`),
+		]),
+	);
+}
+
 function runBuild(
 	workload: Workload,
 	arm: Arm,
@@ -256,6 +273,8 @@ function runBuild(
 		throw new Error(
 			`${label}: executable differs from Node: ${JSON.stringify(check.mismatches)}`,
 		);
+	if (!firstRecords.has(label))
+		firstRecords.set(label, buildRecord(trace, { label, wallMs: build.wallMs }));
 	return buildMetrics(trace, build.wallMs);
 }
 
@@ -317,17 +336,11 @@ const pairs = Number(values.pairs);
 const terms = Number(values.terms);
 const modules = Number(values.modules);
 const armList = arms();
-const manifest = captureRunManifest("scaling", {
-	pack,
-	variants,
-	sizes,
-	terms,
-	modules,
-	repeats,
-	pairs,
-	arms: armList,
-	inputs: INPUTS,
-});
+const manifest = captureRunManifest(
+	"scaling",
+	{ variants, sizes, terms, modules, repeats, pairs, arms: armList, inputs: INPUTS },
+	{ pack },
+);
 
 const scratch = scratchDirectory("scaling");
 const results: Array<Record<string, unknown>> = [];
@@ -464,6 +477,7 @@ try {
 						}
 					: {}),
 				verdicts: verdicts(summaries, transport),
+				records: recordsOf(workload, armList),
 				samples,
 			};
 			results.push(entry);
@@ -526,7 +540,12 @@ function tinyProgram() {
 			medians(samples.filter((sample) => sample.arm === arm.label)),
 		]),
 	);
-	const result = { summaries, verdicts: verdicts(summaries, {}), samples };
+	const result = {
+		summaries,
+		verdicts: verdicts(summaries, {}),
+		records: recordsOf(workload, tinyArms),
+		samples,
+	};
 	process.stdout.write(
 		`tiny two-function, through records from build start (process start): ${tinyArms.map((arm) => `${arm.label} ${summaries[arm.label]?.recordsFromBuildMs} (${summaries[arm.label]?.recordsMs}) ms`).join(", ")}; auto added ${JSON.stringify(result.verdicts.autoAddedMs)}\n`,
 	);

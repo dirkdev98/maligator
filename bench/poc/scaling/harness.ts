@@ -3,7 +3,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
-import type { FamilyTrace, JobSpan, WorkerLaunch } from "../../../src/driver/trace.ts";
+import type {
+	FamilyTrace,
+	JobSpan,
+	StageSpan,
+	WorkerLaunch,
+} from "../../../src/driver/trace.ts";
 import { repositoryRoot } from "../manifest.ts";
 
 /** Helpers the scaling and restart experiments share: fresh CLI builds and the Node oracle. */
@@ -18,6 +23,7 @@ export interface CpuSample {
 /** The parts of a `--trace` document the experiments read. */
 export interface TraceDocument {
 	readonly ok: boolean;
+	readonly argv?: ReadonlyArray<string>;
 	readonly mode?: string;
 	readonly product?: {
 		readonly path: string;
@@ -34,11 +40,7 @@ export interface TraceDocument {
 		readonly systemCPUTime: number;
 		readonly maxRSS: number;
 	};
-	readonly stages: ReadonlyArray<{
-		readonly name: string;
-		readonly startMs: number;
-		readonly endMs: number;
-	}>;
+	readonly stages: ReadonlyArray<StageSpan>;
 	readonly counters: Record<string, number>;
 	readonly workerThreads: ReadonlyArray<WorkerLaunch>;
 	readonly jobs: ReadonlyArray<JobSpan>;

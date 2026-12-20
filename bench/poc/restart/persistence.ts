@@ -79,16 +79,11 @@ const replayRounds = Number(values["replay-rounds"]);
 const editCount = Number(values.edits);
 const graphOptions: GraphOptions = { ...DEFAULT_GRAPH, leaves: Number(values.leaves) };
 const pack = resolvePack(values.pack);
-const manifest = captureRunManifest("persistence", {
-	pack,
-	packDigest: sha256(readFileSync(pack)),
-	graph: graphOptions,
-	pairs,
-	arms,
-	replayRounds,
-	edits: editCount,
-	budgets: BUDGETS,
-});
+const manifest = captureRunManifest(
+	"persistence",
+	{ graph: graphOptions, pairs, arms, replayRounds, edits: editCount, budgets: BUDGETS },
+	{ pack },
+);
 
 interface Sample {
 	readonly arm: string;

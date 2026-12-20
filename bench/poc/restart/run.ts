@@ -10,14 +10,9 @@ import {
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { decodeRecord, sha256 } from "../../../src/store/store.ts";
+import { buildRecord } from "../build-record.ts";
 import { captureRunManifest, writeResult } from "../manifest.ts";
-import {
-	DEFAULT_GRAPH,
-	editLeaf,
-	leafConstants,
-	leafSource,
-	writeGraph,
-} from "../scaling/graph.ts";
+import { DEFAULT_GRAPH, editLeaf, leafConstants, writeGraph } from "../scaling/graph.ts";
 import type { GeneratedGraph, GraphOptions, LeafLocation } from "../scaling/graph.ts";
 import {
 	cliBuild,
@@ -129,18 +124,21 @@ const modules = Number(values.modules);
 const repeats = Number(values.repeats);
 const editCount = Number(values.edits);
 const watchEdits = Number(values["watch-edits"]);
-const manifest = captureRunManifest("restart", {
-	pack,
-	sizes: values.sizes,
-	sequenceSize: values["sequence-size"],
-	terms,
-	modules,
-	repeats,
-	edits: editCount,
-	watchEdits,
-	sections: [...sections],
-	budgets: BUDGETS,
-});
+const manifest = captureRunManifest(
+	"restart",
+	{
+		sizes: values.sizes,
+		sequenceSize: values["sequence-size"],
+		terms,
+		modules,
+		repeats,
+		edits: editCount,
+		watchEdits,
+		sections: [...sections],
+		budgets: BUDGETS,
+	},
+	{ pack },
+);
 
 interface Workspace {
 	readonly root: string;
@@ -242,7 +240,8 @@ function matchesNode(ws: Workspace): boolean {
 	return matchesOracle(ws.output, oracle(ws.graph.entry, INPUTS)).ok;
 }
 
-function step(build: CliBuild) {
+/** The step's counters, plus its whole build record unless `withRecord` is false. */
+function step(build: CliBuild, withRecord = true) {
 	const trace = build.trace;
 	const stage = (name: string) =>
 		trace?.stages
@@ -265,6 +264,9 @@ function step(build: CliBuild) {
 		),
 		changedInputs: trace?.details.changedInputs,
 		rediscoverBecause: trace?.details.rediscoverBecause,
+		...(withRecord && trace !== undefined
+			? { record: buildRecord(trace, { wallMs: build.wallMs }) }
+			: {}),
 	};
 }
 
@@ -741,7 +743,8 @@ function sequence(config: SequenceConfig, leaves: number, roundIndex: number) {
 		const steps: Array<ReturnType<typeof step> & { name: string }> = [];
 		const record = (name: string, build: CliBuild) => {
 			ok(`${config.label} ${name}`, build);
-			steps.push({ name, ...step(build) });
+			// Every round repeats the same builds; the first keeps the whole records.
+			steps.push({ name, ...step(build, roundIndex === 0) });
 		};
 		record("cold", run(ws, "cold", config.args));
 		record("unchanged", run(ws, "unchanged", config.args));

@@ -5,10 +5,32 @@
  * the same clock.
  */
 
+/**
+ * One coordinator stage. Stages can nest, so summing a field over all spans counts
+ * nested work twice. CPU is a delta over the stage; memory is sampled at its end, and
+ * `maxRssBytes` is the process high-water mark so far, so a stage that raised it set
+ * the peak. Sampling costs a few microseconds per stage.
+ */
 export interface StageSpan {
 	readonly name: string;
 	readonly startMs: number;
 	readonly endMs: number;
+	/** Process CPU of every thread, helpers included. */
+	readonly cpuUs?: number;
+	/** CPU of the coordinator thread alone. */
+	readonly threadCpuUs?: number;
+	readonly rssBytes?: number;
+	readonly maxRssBytes?: number;
+	/** The coordinator isolate's managed heap in use. */
+	readonly heapUsedBytes?: number;
+	/** Memory held outside the coordinator's managed heap, array buffers included. */
+	readonly externalBytes?: number;
+}
+
+interface StageStart {
+	readonly ms: number;
+	readonly cpu: NodeJS.CpuUsage;
+	readonly thread: NodeJS.CpuUsage;
 }
 
 export interface ToolLaunch {
@@ -209,20 +231,48 @@ export class Trace {
 	}
 
 	stage<T>(name: string, run: () => T): T {
-		const startMs = this.now();
+		const start = this.#stageStart();
 		try {
 			return run();
 		} finally {
-			this.stages.push({ name, startMs, endMs: this.now() });
+			this.stages.push(this.#stageSpan(name, start));
 		}
 	}
 
 	async stageAsync<T>(name: string, run: () => Promise<T>): Promise<T> {
-		const startMs = this.now();
+		const start = this.#stageStart();
 		try {
 			return await run();
 		} finally {
-			this.stages.push({ name, startMs, endMs: this.now() });
+			this.stages.push(this.#stageSpan(name, start));
 		}
+	}
+
+	#stageStart(): StageStart {
+		return {
+			ms: this.now(),
+			cpu: process.cpuUsage(),
+			thread: process.threadCpuUsage(),
+		};
+	}
+
+	#stageSpan(name: string, start: StageStart): StageSpan {
+		const endMs = this.now();
+		const cpu = process.cpuUsage(start.cpu);
+		const thread = process.threadCpuUsage();
+		const memory = process.memoryUsage();
+		return {
+			name,
+			startMs: start.ms,
+			endMs,
+			cpuUs: cpu.user + cpu.system,
+			threadCpuUs:
+				thread.user - start.thread.user + (thread.system - start.thread.system),
+			rssBytes: memory.rss,
+			// `maxRSS` is in kilobytes on every platform.
+			maxRssBytes: process.resourceUsage().maxRSS * 1024,
+			heapUsedBytes: memory.heapUsed,
+			externalBytes: memory.external,
+		};
 	}
 }

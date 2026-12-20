@@ -474,7 +474,11 @@ for (const program of programs) {
 }
 if (!buildOnly) {
 	writeResult(
-		captureRunManifest("output", { legacyRevision, pack, size, pairs, allocationRuns }),
+		captureRunManifest(
+			"output",
+			{ legacyRevision, size, pairs, allocationRuns },
+			{ pack },
+		),
 		{ programs: results },
 	);
 }

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
 	cpSync,
 	mkdirSync,
@@ -21,12 +21,15 @@ import {
 } from "../../../src/compiler/macho.ts";
 import { launchLogIsToolFree } from "../../../src/driver/tools.ts";
 import { segmentPayload, sha256, Store } from "../../../src/store/store.ts";
+import { buildRecord } from "../build-record.ts";
+import type { BuildRecord } from "../build-record.ts";
 import {
 	captureRunManifest,
 	pairedSummary,
 	repositoryRoot,
 	writeResult,
 } from "../manifest.ts";
+import type { TraceDocument } from "../scaling/harness.ts";
 
 /**
  * PoC section 2, first deliverable: two workers emit two functions that run in one
@@ -96,6 +99,8 @@ function preparePack(): { packJson: string; preparation: unknown } {
 }
 
 interface TraceFile {
+	/** The build's record, reduced from the whole document when it was read. */
+	readonly record: BuildRecord;
 	readonly ok: boolean;
 	readonly mode: string;
 	readonly product: { path: string; digest: string; size: number };
@@ -165,7 +170,13 @@ function buildOnce(
 	const wallMs = performance.now() - started;
 	if (result.status !== 0)
 		throw new Error(`${label}: build failed (${result.status}):\n${result.stderr}`);
-	return { wallMs, trace: JSON.parse(readFileSync(traceFile, "utf8")) as TraceFile };
+	// This experiment reads its families as native ones, a narrower type than the record's.
+	const text = readFileSync(traceFile, "utf8");
+	const record = buildRecord(JSON.parse(text) as TraceDocument, { label, wallMs });
+	return {
+		wallMs,
+		trace: { ...(JSON.parse(text) as Omit<TraceFile, "record">), record },
+	};
 }
 
 function oracle(
@@ -313,6 +324,7 @@ function summarizeBuild(
 	return {
 		label,
 		wallMs,
+		record: trace.record,
 		mode: trace.mode,
 		timings: trace.timings,
 		stages: trace.stages.map((stage) => ({
@@ -650,21 +662,11 @@ function coldPairs(packJson: string) {
 }
 
 const { packJson, preparation } = preparePack();
-const pack = JSON.parse(readFileSync(packJson, "utf8")) as {
-	identity: string;
-	linkInputs: Array<string>;
-};
-const manifest = captureRunManifest("two-function", {
-	packJson,
-	packIdentity: pack.identity,
-	packPreparation: preparation,
-	inputs: INPUTS,
-	repeats,
-	pairs,
-	ld: execFileSync("/usr/bin/xcrun", ["--sdk", "macosx", "--find", "ld"], {
-		encoding: "utf8",
-	}).trim(),
-});
+const manifest = captureRunManifest(
+	"two-function",
+	{ packPreparation: preparation, inputs: INPUTS, repeats, pairs },
+	{ pack: packJson },
+);
 const scenarios = Array.from({ length: repeats }, (_, repeat) =>
 	scenario(packJson, repeat),
 );

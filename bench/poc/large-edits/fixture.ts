@@ -41,19 +41,21 @@ export function setup(experiment: "sequence" | "watch") {
 	const { values } = parseArgs({ options: { pack: { type: "string" } } });
 	const pack = resolvePack(values.pack);
 	const compilerSha256 = compilerFingerprint();
-	const manifest = captureRunManifest("large-edits", {
-		experiment,
-		pack,
-		packSha256: createHash("sha256").update(readFileSync(pack)).digest("hex"),
-		forecast: reference,
-		seed: 1,
-		fraction: 1,
-		inputs,
-		workers: "auto",
-		nice: 15,
-		compilerSha256,
-		evidence: "indicative, Node-hosted PoC",
-	});
+	const manifest = captureRunManifest(
+		"large-edits",
+		{
+			experiment,
+			forecast: reference,
+			seed: 1,
+			fraction: 1,
+			inputs,
+			workers: "auto",
+			nice: 15,
+			compilerSha256,
+			evidence: "indicative, Node-hosted PoC",
+		},
+		{ pack },
+	);
 	const parent = path.join(repositoryRoot, ".cache/poc/large-edits");
 	mkdirSync(parent, { recursive: true });
 	const scratch = mkdtempSync(path.join(parent, `${experiment}-`));
