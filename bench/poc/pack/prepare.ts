@@ -110,6 +110,7 @@ export interface PreparePackOptions {
 	readonly store?: string;
 	readonly sanitizer?: PackSanitizer;
 	readonly primordials?: PrimordialPolicy;
+	readonly realmsEnabled?: boolean;
 	/** Test262 needs mutable primordials and a shell completion record. */
 	readonly test262?: boolean;
 	readonly environment?: NodeJS.ProcessEnv;
@@ -142,10 +143,6 @@ export interface PreparedPack extends PreparedPackOf<RuntimePack> {
 const PACK_SCHEMA = `maligator-poc-runtime-pack-${PACK_ABI_VERSION}-machine-objects-${PACK_MANIFEST_SCHEMA}`;
 const sourceDirectory = path.join(import.meta.dirname, "src");
 const runtimeDirectory = path.join(repositoryRoot, "runtime");
-const packFeatures = {
-	evalEnabled: false,
-	realmsEnabled: false,
-};
 
 function sha256(value: string | Uint8Array): string {
 	return createHash("sha256").update(value).digest("hex");
@@ -263,6 +260,7 @@ function packVariant(options: PreparePackOptions, environment: NodeJS.ProcessEnv
 		sanitizer: options.sanitizer ?? "none",
 		perfStats: perfStatsEnabled(environment),
 		primordials: packPrimordials(options),
+		realmsEnabled: options.realmsEnabled === true,
 	};
 }
 
@@ -629,7 +627,8 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		runtimeDirectory,
 		environment,
 		features: {
-			...packFeatures,
+			evalEnabled: false,
+			realmsEnabled: options.realmsEnabled === true,
 			primordialsLocked: packPrimordials(options) === "locked",
 		},
 		onBuildPhase: options.onBuildPhase,
@@ -679,6 +678,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	const identity = sha256(
 		JSON.stringify({
 			schema: PACK_SCHEMA,
+			realmsEnabled: context.features.realmsEnabled,
 			target: "aarch64-apple-darwin",
 			sources: packSourceDigests(),
 			recipe: recipeDigests(),
@@ -980,7 +980,8 @@ export function prepareLinuxPack(
 		toolchain,
 		runtimeObjectCompiler,
 		features: {
-			...packFeatures,
+			evalEnabled: false,
+			realmsEnabled: options.realmsEnabled === true,
 			primordialsLocked: packPrimordials(options) === "locked",
 		},
 		onBuildPhase: options.onBuildPhase,
@@ -1007,6 +1008,7 @@ export function prepareLinuxPack(
 	const identity = sha256(
 		JSON.stringify({
 			schema: PACK_SCHEMA,
+			realmsEnabled: context.features.realmsEnabled,
 			target,
 			glibc,
 			cpu,
@@ -1172,7 +1174,11 @@ export function compilePackEntry(manifest: string, source: string, output: strin
 	const context = resolveNativeBuildContext({
 		runtimeDirectory,
 		environment,
-		features: { ...packFeatures, primordialsLocked: pack.primordials !== "mutable" },
+		features: {
+			evalEnabled: false,
+			realmsEnabled: pack.realmsEnabled === true,
+			primordialsLocked: pack.primordials !== "mutable",
+		},
 		toolchain: isLinuxPackTarget(pack.target)
 			? linuxToolchain(pack.target, environment, true).toolchain
 			: requireToolchain({
@@ -1210,6 +1216,7 @@ if (import.meta.main) {
 			store: { type: "string" },
 			sanitizer: { type: "string", default: "none" },
 			primordials: { type: "string", default: "locked" },
+			realms: { type: "boolean", default: false },
 			target: { type: "string", default: "aarch64-apple-darwin" },
 			report: { type: "boolean", default: false },
 		},
@@ -1227,6 +1234,7 @@ if (import.meta.main) {
 		...(values.store === undefined ? {} : { store: values.store }),
 		sanitizer: values.sanitizer,
 		primordials: values.primordials,
+		realmsEnabled: values.realms,
 	};
 	const target = values.target;
 	if (target !== "aarch64-apple-darwin" && !isLinuxPackTarget(target))

@@ -161,6 +161,7 @@ export interface BuildOptions {
 	readonly pack?: string;
 	/** Native builds default to the pack policy. Portable images default to locked. */
 	readonly primordials?: PrimordialPolicy;
+	readonly realms?: boolean;
 	readonly engine?: EngineSelection;
 	/** A fixture entry object linked with the compiled program and runtime pack. */
 	readonly entryObject?: Uint8Array;
@@ -696,9 +697,11 @@ export async function build(
 						...(options.link === "standalone" ? ["standalone"] : []),
 						...(options.entryObject === undefined ? [] : [sha256(options.entryObject)]),
 					]
-				: product.request.preciseRoots
-					? [product.kind, "precise-roots"]
-					: product.kind,
+				: [
+						product.kind,
+						...(product.request.preciseRoots ? ["precise-roots"] : []),
+						...(product.request.realms ? ["realms"] : []),
+					],
 			...(options.conditions === undefined ? [] : [options.conditions]),
 			...(options.scriptGoals === undefined ? [] : [options.scriptGoals]),
 		);
@@ -804,6 +807,7 @@ function productOf(
 			request: {
 				kind,
 				...primordialOptions(options.primordials),
+				...(options.realms ? { realms: true } : {}),
 				...(options.preciseRoots ? { preciseRoots: true } : {}),
 			},
 			placement: "production",
@@ -829,6 +833,10 @@ function productOf(
 		throw new Error(
 			`${file} has ${primordials} primordials, expected ${options.primordials}`,
 		);
+	const realms = pack.realmsEnabled === true;
+	if (options.realms !== undefined && options.realms !== realms)
+		throw new Error(`${file} has realms=${realms}, expected realms=${options.realms}`);
+	const realmOption = realms ? { realms: true as const } : {};
 	const policy = primordialOptions(primordials);
 	if (pack.target !== "aarch64-apple-darwin" && placement === "development")
 		throw new Error("development placement patches arm64 Mach-O executables only");
@@ -848,6 +856,7 @@ function productOf(
 				target: {
 					arch: "x86-64",
 					sse41: false,
+					...realmOption,
 					...(options.preciseRoots ? { preciseRoots: true } : {}),
 				},
 			},
@@ -857,6 +866,7 @@ function productOf(
 	// The default stays implicit, so asking for it explicitly keys the same families.
 	const { allocation = "linear-scan" } = options;
 	const allocationOption = {
+		...realmOption,
 		...(allocation === "linear-scan" ? {} : { allocation }),
 		...(options.preciseRoots ? { preciseRoots: true as const } : {}),
 	};
@@ -2412,6 +2422,7 @@ class BuildRun {
 	 */
 	async #writeImage(publication: Publication): Promise<PublishedProduct> {
 		const { trace, options, product } = this.#c;
+		if (product.kind !== "portable") throw new Error("a native build writes no image");
 		enterOutput(options, "portable", "image writer");
 		const image = trace.stage("assemble-image", () => {
 			const modules = [...this.#modules()];
@@ -2440,6 +2451,7 @@ class BuildRun {
 				sourceRoot(this.#rootDirectory),
 				installers,
 				product.request.mutablePrimordials === true,
+				product.request.realms === true,
 			);
 		});
 		trace.details.publication = { path: "image" };

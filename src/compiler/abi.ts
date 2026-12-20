@@ -1,14 +1,15 @@
 /**
  * The runtime pack contract generated code is written against: helper symbols,
  * operator codes, value encodings and layouts from `bench/poc/pack/src/mal_poc.h`.
- * The layouts are the pack runtime's, built without realms, and the same on every
- * target.
+ * Both runtime variants use the same layouts on every target. Realm packs have
+ * their own heap tags and VM offsets so default packs can keep their inline
+ * intrinsics and avoid allocating realm state.
  * The pack checks each layout constant with a static assertion when it is prepared,
  * or at startup for bitfields, which C cannot assert statically, and a pack
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 47;
+export const PACK_ABI_VERSION = 48;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -177,6 +178,16 @@ export const RootFrame = {
 export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_624;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
+export const RealmVm = {
+	primordialEpoch: 74_320,
+	watchedMethodsEpoch: 74_272,
+	arrayElementsEpoch: 74_256,
+	intrinsics: 22_224,
+	arrayPrototype: 32,
+	arrayPush: 48,
+	arrayPop: 2_800,
+} as const;
+
 /**
  * The cell layouts a property access reads inline before it falls back to its
  * helper. A hit mirrors the runtime's monomorphic cache hit exactly, so it only
@@ -190,6 +201,12 @@ export const HeapType = {
 	nativeFunction: 7,
 	array: 9,
 	typedArray: 16,
+} as const;
+export const RealmHeapType = {
+	object: 4,
+	nativeFunction: 8,
+	array: 10,
+	typedArray: 17,
 } as const;
 export const NATIVE_CALLBACK_OFFSET = 56;
 /** `MalObject`'s flag halfword, holding `is_prototype` and `storage_kind`. */

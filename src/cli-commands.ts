@@ -66,7 +66,14 @@ export function developmentInstallation(moduleDirectory: string): CliInstallatio
 	return {
 		runtimeDirectory: path.resolve(sourceDirectory, "../runtime"),
 		repositoryRoot: path.resolve(sourceDirectory, ".."),
-		async runtimePack(target, onPrepare, sanitizer, environment, primordials) {
+		async runtimePack(
+			target,
+			onPrepare,
+			sanitizer,
+			environment,
+			primordials,
+			realmsEnabled,
+		) {
 			const { prepareLinuxPack, preparePack } =
 				await import("../bench/poc/pack/prepare.ts");
 			let compiling = false;
@@ -74,6 +81,7 @@ export function developmentInstallation(moduleDirectory: string): CliInstallatio
 				sanitizer,
 				environment,
 				primordials,
+				realmsEnabled,
 				onCommand() {
 					if (compiling) return;
 					compiling = true;

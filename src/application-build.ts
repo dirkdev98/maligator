@@ -23,6 +23,7 @@ export type RuntimePackLocator = (
 	sanitizer: PackSanitizer,
 	environment: NodeJS.ProcessEnv,
 	primordials: PrimordialPolicy,
+	realmsEnabled: boolean,
 ) => Promise<string>;
 
 /** A request the driver cannot satisfy: compiler diagnostics, or one explanation. */
@@ -94,7 +95,7 @@ export async function buildApplication(
 		...(target === host ? [] : [target]),
 		name,
 	);
-	const pack = await locatePack(request, target, config.engine.primordials);
+	const pack = await locatePack(request, target, config.engine);
 
 	const [
 		{ build },
@@ -120,6 +121,7 @@ export async function buildApplication(
 			entry,
 			conditions: config.modules.conditions,
 			primordials: config.engine.primordials,
+			realms: config.engine.realms,
 			engine: config.engine,
 			output,
 			pack,
@@ -177,7 +179,6 @@ export function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): voi
 	if (Object.keys(modules.aliases).length > 0) throw rejected("modules.aliases");
 	if (engine.eval !== false)
 		throw rejected(`engine.eval: ${JSON.stringify(engine.eval)}`);
-	if (engine.realms) throw rejected("engine.realms: true");
 	if (Object.keys(config.ffi).length > 0) throw rejected("ffi");
 }
 
@@ -208,7 +209,10 @@ export async function locatePack(
 		"environment" | "projectRoot" | "runtimePack" | "report"
 	>,
 	target: PackTarget,
-	primordials: PrimordialPolicy = "locked",
+	{
+		primordials = "locked",
+		realms = false,
+	}: Partial<Pick<ResolvedBuildConfig["engine"], "primordials" | "realms">> = {},
 	prepareFixtureVariant = false,
 ): Promise<string> {
 	const { readPackManifest, supportsPackSanitizer } = await import("./driver/pack.ts");
@@ -223,6 +227,8 @@ export async function locatePack(
 		const packPrimordials = pack.primordials ?? "locked";
 		if (packPrimordials !== primordials)
 			return `${manifest} is a runtime pack with ${packPrimordials} primordials, expected ${primordials}`;
+		if ((pack.realmsEnabled === true) !== realms)
+			return `${manifest} is a runtime pack with realms=${pack.realmsEnabled === true}, expected realms=${realms}`;
 		const packSanitizer = pack.sanitizer ?? "none";
 		if (packSanitizer !== sanitizer)
 			return `${manifest} is a runtime pack with sanitizer ${packSanitizer}, not ${sanitizer}`;
@@ -256,6 +262,7 @@ export async function locatePack(
 			sanitizer,
 			environment,
 			primordials,
+			realms,
 		);
 	} catch (error) {
 		throw new ApplicationBuildError(

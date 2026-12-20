@@ -26,6 +26,7 @@ import {
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
+	RealmVm,
 	VM_ROOT_FRAME_HEAD_OFFSET,
 	VM_STACK_LIMIT_OFFSET,
 } from "../abi.ts";
@@ -116,6 +117,7 @@ export interface X64Features {
 	/** SSE4.1 `roundsd`; without it `Math.floor`, `ceil`, `trunc` and `round` call the builtin. */
 	readonly sse41: boolean;
 	readonly preciseRoots?: true;
+	readonly realms?: true;
 }
 
 export interface X64Function {
@@ -997,7 +999,14 @@ export function generateX64(
 			intrinsic.name === "round";
 		if (rounding && !features.sse41) asm.jmp(fallback);
 		else {
-			asm.load(64, TAG, memory(VM, VM_PRIMORDIAL_EPOCH_OFFSET));
+			asm.load(
+				64,
+				TAG,
+				memory(
+					VM,
+					features.realms ? RealmVm.primordialEpoch : VM_PRIMORDIAL_EPOCH_OFFSET,
+				),
+			);
 			asm.aluImm("cmp", 64, TAG, SEMANTIC_EPOCH_INITIAL);
 			asm.jcc(Cc.ne, fallback);
 			const argument = (entry: number, xmm: Xmm) => {

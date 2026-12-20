@@ -76,6 +76,8 @@ import {
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
+	RealmVm,
+	RealmHeapType,
 	VM_STACK_LIMIT_OFFSET,
 } from "./abi.ts";
 import {
@@ -276,6 +278,7 @@ export interface CodegenOptions {
 	/** `linear-scan` unless set. */
 	readonly allocation?: AllocationMode;
 	readonly preciseRoots?: true;
+	readonly realms?: true;
 }
 
 export interface MachineFunction {
@@ -842,6 +845,8 @@ function emit(
 	options: CodegenOptions,
 ): MachineFunction {
 	const baseline = options.baseline === true;
+	const realms = options.realms === true;
+	const heapType = realms ? RealmHeapType : HeapType;
 	scratch.reset();
 	const body = analyzeBody(ir, scratch);
 	const { first, doubles, generic, live, ...allocation } = planVersions(
@@ -2128,11 +2133,8 @@ function emit(
 		const count = ir.c[index]!;
 		const fallback = asm.label();
 		const done = asm.label();
-		asm.emit(
-			addImmHigh(TAG, VM, VM_PRIMORDIAL_EPOCH_OFFSET >>> 12),
-			ldr(TAG, TAG, VM_PRIMORDIAL_EPOCH_OFFSET & 0xfff),
-			cmpImm(TAG, SEMANTIC_EPOCH_INITIAL),
-		);
+		loadVmWord(TAG, realms ? RealmVm.primordialEpoch : VM_PRIMORDIAL_EPOCH_OFFSET);
+		asm.emit(cmpImm(TAG, SEMANTIC_EPOCH_INITIAL));
 		branchTo(Cond.NE, fallback);
 		const argument = (entry: number, temp: FRegister) =>
 			readNumber(ir.operands[start + entry]!, temp, fallback, T0);
@@ -2688,7 +2690,7 @@ function emit(
 		miss: number,
 		store: boolean,
 	) => {
-		requireCell(CELL, object, HeapType.object, miss);
+		requireCell(CELL, object, heapType.object, miss);
 		// The state block's base reaches every cache field of the early sites directly.
 		let at = stateOffset + SITE_CACHE_OFFSET;
 		if (at + CACHE_MODE_OFFSET <= 0xfff) load(ROW, stateSlot);
@@ -2770,7 +2772,7 @@ function emit(
 	 * path. Only leaf instructions may run between checking and using the bytes.
 	 */
 	const fixedTypedElement = (index: Register, miss: number) => {
-		asm.emit(cmpWImm(TAG, HeapType.typedArray));
+		asm.emit(cmpWImm(TAG, heapType.typedArray));
 		branchTo(Cond.NE, miss);
 		// The runtime sets this bit only for views whose extent cannot resize.
 		asm.emit(ldrb(TAG, CELL, TYPED_ARRAY_FIXED_BOUNDS_OFFSET), cmpWImm(TAG, 0));
@@ -2798,7 +2800,7 @@ function emit(
 		asm.emit(cmp(object, TAG));
 		branchTo(Cond.LO, miss);
 		asm.emit(andImm(CELL, object, Value.payload), ldrb(TAG, CELL, HEAP_TYPE_OFFSET));
-		asm.emit(cmpWImm(TAG, HeapType.array));
+		asm.emit(cmpWImm(TAG, heapType.array));
 		branchTo(Cond.NE, notArray);
 	};
 
@@ -2806,16 +2808,19 @@ function emit(
 		asm.emit(addImmHigh(to, VM, offset >>> 12), ldr(to, to, offset & 0xfff));
 	};
 	const checkWatchedMethod = (cache: Register, miss: number) => {
-		loadVmWord(TAG, VM_WATCHED_METHODS_EPOCH_OFFSET);
+		loadVmWord(
+			TAG,
+			realms ? RealmVm.watchedMethodsEpoch : VM_WATCHED_METHODS_EPOCH_OFFSET,
+		);
 		asm.emit(ldrW(LOADED, cache, CACHE_WATCHED_EPOCH_OFFSET), cmp(TAG, LOADED));
 		branchTo(Cond.NE, miss);
 	};
 	const emitCachedArrayMethod = (object: Register, state: number, miss: number) => {
-		requireCell(CELL, object, HeapType.array, miss);
+		requireCell(CELL, object, heapType.array, miss);
 		stateAddress(ROW, state + SITE_CACHE_OFFSET);
 		asm.emit(ldrb(TAG, ROW, CACHE_MODE_OFFSET), cmpWImm(TAG, CACHE_MODE_INHERITED_VALUE));
 		branchTo(Cond.NE, miss);
-		asm.emit(ldrb(TAG, ROW, CACHE_RECEIVER_TYPE_OFFSET), cmpWImm(TAG, HeapType.array));
+		asm.emit(ldrb(TAG, ROW, CACHE_RECEIVER_TYPE_OFFSET), cmpWImm(TAG, heapType.array));
 		branchTo(Cond.NE, miss);
 		asm.emit(
 			ldr(TAG, CELL, OBJECT_SHAPE_OFFSET),
@@ -2849,7 +2854,7 @@ function emit(
 		asm.emit(ldr(LOADED, ROW, CACHE_VALUE_OFFSET));
 	};
 	const emitCachedMathMember = (object: Register, state: number, miss: number) => {
-		requireCell(CELL, object, HeapType.object, miss);
+		requireCell(CELL, object, heapType.object, miss);
 		stateAddress(ROW, state + SITE_CACHE_OFFSET);
 		asm.emit(ldrb(TAG, ROW, CACHE_MODE_OFFSET), cmpWImm(TAG, CACHE_MODE_WATCHED_VALUE));
 		branchTo(Cond.NE, miss);
@@ -2867,7 +2872,7 @@ function emit(
 	) => {
 		// The callee was resolved before argument evaluation. Its identity survives
 		// any effects in those arguments, including a replacement of Math itself.
-		requireCell(CELL, readBoxed(callee, T1), HeapType.nativeFunction, miss);
+		requireCell(CELL, readBoxed(callee, T1), heapType.nativeFunction, miss);
 		asm.address(WORD, MATH_CALLBACKS[name]);
 		asm.emit(ldr(TAG, CELL, NATIVE_CALLBACK_OFFSET), cmp(TAG, WORD));
 		branchTo(Cond.NE, miss);
@@ -2891,7 +2896,10 @@ function emit(
 		loadHeapLow();
 		asm.emit(cmp(method, TAG));
 		branchTo(Cond.LO, miss);
-		loadVmWord(TAG, push ? VM_ARRAY_PUSH_OFFSET : VM_ARRAY_POP_OFFSET);
+		if (realms) {
+			loadVmWord(TAG, RealmVm.intrinsics);
+			asm.emit(ldr(TAG, TAG, push ? RealmVm.arrayPush : RealmVm.arrayPop));
+		} else loadVmWord(TAG, push ? VM_ARRAY_PUSH_OFFSET : VM_ARRAY_POP_OFFSET);
 		asm.emit(cmp(method, TAG));
 		branchTo(Cond.NE, miss);
 		arrayReceiver(readBoxed(receiver, 2), miss, miss);
@@ -2919,10 +2927,16 @@ function emit(
 			asm.movInt32(TAG, OBJECT_EXTERNAL_STORAGE);
 			asm.emit(cmpW(ROW, TAG));
 			branchTo(Cond.EQ, miss);
-			loadVmWord(TAG, VM_ARRAY_ELEMENTS_EPOCH_OFFSET);
+			loadVmWord(
+				TAG,
+				realms ? RealmVm.arrayElementsEpoch : VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
+			);
 			asm.emit(cmpImm(TAG, SEMANTIC_EPOCH_INITIAL));
 			branchTo(Cond.NE, miss);
-			loadVmWord(TAG, VM_ARRAY_PROTOTYPE_OFFSET);
+			if (realms) {
+				loadVmWord(TAG, RealmVm.intrinsics);
+				asm.emit(ldr(TAG, TAG, RealmVm.arrayPrototype));
+			} else loadVmWord(TAG, VM_ARRAY_PROTOTYPE_OFFSET);
 			asm.emit(andImm(TAG, TAG, Value.payload), ldr(ROW, CELL, OBJECT_PROTOTYPE_OFFSET));
 			asm.emit(cmp(TAG, ROW));
 			branchTo(Cond.NE, miss);
@@ -3434,10 +3448,10 @@ function emit(
 				return;
 			case Op.Global: {
 				const state = sites.state.get(index)!;
-				if (b === GlobalRead.typeof) {
+				if (realms || b === GlobalRead.typeof) {
 					siteAddress(1, sites.offsets.get(index)!);
 					stateAddress(2, state);
-					callHelper(HELPERS.globalTypeof);
+					callHelper(b === GlobalRead.typeof ? HELPERS.globalTypeof : HELPERS.global);
 					helperResult();
 					return;
 				}
@@ -3491,7 +3505,7 @@ function emit(
 					emitCachedMathMember(object, stateOffset, miss);
 					commitGeneral(index, LOADED);
 				} else if (name === "length") {
-					requireCell(CELL, object, HeapType.array, miss);
+					requireCell(CELL, object, heapType.array, miss);
 					asm.emit(ldrW(LOADED, CELL, ARRAY_LENGTH_OFFSET), cmpWImm(LOADED, 0));
 					branchTo(Cond.MI, miss);
 					boxInt32(LOADED, LOADED);

@@ -48,7 +48,7 @@ try {
 			report,
 		},
 		target,
-		config.engine.primordials,
+		config.engine,
 		true,
 	);
 	let entryObject: Uint8Array | undefined;
@@ -75,6 +75,7 @@ try {
 		product,
 		...(preciseRoots ? { preciseRoots: true } : {}),
 		primordials: config.engine.primordials,
+		realms: config.engine.realms,
 		engine: config.engine,
 		store: compilerStoreDirectory(),
 		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },

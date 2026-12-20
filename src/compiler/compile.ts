@@ -53,7 +53,9 @@ export type { StageProfile } from "./profile.ts";
 export type { AllocationMode } from "./regalloc.ts";
 
 /** The machine code, calling convention and object format a native family is emitted for. */
-export type TargetOptions = Arm64Target | Arm64ElfTarget | X64Target;
+export type TargetOptions = (Arm64Target | Arm64ElfTarget | X64Target) & {
+	readonly realms?: true;
+};
 
 /** AAPCS64 Mach-O objects for macOS `minimumOs` and later, linked against SDK `sdk`. */
 export interface Arm64Target {
@@ -618,6 +620,7 @@ export function emitFamily(
 			},
 			{
 				...(target.allocation ? { allocation: target.allocation } : {}),
+				...(target.realms ? { realms: true } : {}),
 				baseline: target.format === "elf" || target.baseline === true,
 				...(target.preciseRoots ? { preciseRoots: true } : {}),
 			},

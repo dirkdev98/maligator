@@ -27,7 +27,7 @@ import type { AnalyzedModule } from "./source.ts";
  * All integers are little-endian; a string is a u32 byte length and UTF-8 bytes, and
  * `bytes` a u32 length and that many bytes.
  *
- *     image   "MALIMAGE", u32 version, u32 family count, string source root,
+ *     image   "MALIMAGE", u32 version, u32 engine flags, u32 family count, string source root,
  *             u32 installer count, installer names (strings), family records
  *     record  u32 byte length of the record, u32 kind (0 module body, 1 function,
  *             2 closure), u32 parameters, u32 capture slots, u32 operations,
@@ -57,9 +57,14 @@ import type { AnalyzedModule } from "./source.ts";
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 39;
+export const PORTABLE_IMAGE_VERSION = 40;
 
 const IMAGE_MAGIC = "MALIMAGE";
+
+export const PortableEngineFlag = {
+	mutablePrimordials: 1,
+	realms: 2,
+} as const;
 
 /** The order of `MalPocLiteralKind`, which the runner hands to the runtime unchanged. */
 const LITERAL_KINDS: ReadonlyArray<LiteralProperty["kind"]> = [
@@ -297,11 +302,15 @@ export function assembleImage(
 	sourceRoot: string,
 	installers: ReadonlyArray<string>,
 	mutablePrimordials: boolean,
+	realms: boolean,
 ): Uint8Array {
 	const header = new Writer();
 	header.bytes(encoder.encode(IMAGE_MAGIC));
 	header.u32(PORTABLE_IMAGE_VERSION);
-	header.u32(Number(mutablePrimordials));
+	header.u32(
+		(mutablePrimordials ? PortableEngineFlag.mutablePrimordials : 0) |
+			(realms ? PortableEngineFlag.realms : 0),
+	);
 	header.u32(records.length);
 	header.string(sourceRoot);
 	header.u32(installers.length);
@@ -396,6 +405,7 @@ class Writer {
 export function portableImageHeader(image: Uint8Array): {
 	functionCount: number;
 	mutablePrimordials: boolean;
+	realms: boolean;
 	installers: ReadonlyArray<string>;
 	recordsOffset: number;
 } {
@@ -410,8 +420,9 @@ export function portableImageHeader(image: Uint8Array): {
 		return value;
 	};
 	if (word() !== PORTABLE_IMAGE_VERSION) throw new Error("an image of another version");
-	const policy = word();
-	if (policy !== 0 && policy !== 1) throw new Error("invalid image primordials policy");
+	const flags = word();
+	if (flags & ~(PortableEngineFlag.mutablePrimordials | PortableEngineFlag.realms))
+		throw new Error("invalid image engine flags");
 	const functionCount = word();
 	const rootLength = word();
 	offset += rootLength;
@@ -426,7 +437,8 @@ export function portableImageHeader(image: Uint8Array): {
 	}
 	return {
 		functionCount,
-		mutablePrimordials: policy === 1,
+		mutablePrimordials: (flags & PortableEngineFlag.mutablePrimordials) !== 0,
+		realms: (flags & PortableEngineFlag.realms) !== 0,
 		installers,
 		recordsOffset: offset,
 	};

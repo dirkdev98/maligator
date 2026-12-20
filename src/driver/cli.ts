@@ -27,6 +27,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            \`node bench/poc/pack/prepare.ts\` prints one
   --primordials <policy>   locked or mutable; defaults to the native pack policy or
                            locked for a portable image
+  --realms                enable realms in portable images; native builds use the pack's
+                           realm policy and require a realm-enabled pack with this option
   --target <triple>        aarch64-apple-darwin (Mach-O, linked with Apple ld),
                            aarch64-unknown-linux-gnu or x86_64-unknown-linux-gnu (ELF,
                            linked with ld.lld from PATH);
@@ -108,6 +110,7 @@ async function main(): Promise<number> {
 			output: { type: "string", short: "o" },
 			product: { type: "string", default: "native" },
 			primordials: { type: "string" },
+			realms: { type: "boolean" },
 			pack: { type: "string" },
 			target: { type: "string" },
 			store: { type: "string" },
@@ -218,6 +221,7 @@ async function main(): Promise<number> {
 		output: values.output,
 		product,
 		...(primordials === undefined ? {} : { primordials }),
+		...(values.realms === undefined ? {} : { realms: values.realms }),
 		...(product === "native" ? { pack } : {}),
 		...(target === undefined ? {} : { target }),
 		store: values.store ?? compilerStoreDirectory(),
