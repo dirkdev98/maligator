@@ -7,14 +7,18 @@
 typedef struct MalVm MalVm;
 
 /**
- * One export of a module namespace: a name and the global slot that holds its
- * live binding value (so [[Get]] always reflects the current value, and the
- * temporal-dead-zone sentinel throws ReferenceError).
+ * A namespace export reads a VM global or a cell owned by the native pack.
+ * The latter is rooted for the lifetime of the isolate.
  */
 typedef struct MalModuleNamespaceExport {
     MalString *name;
     i32 slot;
+    const MalValue *cell;
+    MalValue value;
+    bool hoisted;
 } MalModuleNamespaceExport;
+
+MalValue mal_module_namespace_read(MalVm *vm, const MalModuleNamespaceExport *entry);
 
 /**
  * An ES Module Namespace exotic object (`import * as ns`). The base object has

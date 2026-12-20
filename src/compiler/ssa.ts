@@ -168,7 +168,7 @@ export class SsaBuilder {
 		return intern(
 			this.#constantKeys,
 			this.#graph.constantRefs,
-			`${ref.specifier ?? ""}\0${ref.specifier === null ? 0 : 1}\0${ref.name}\0${ref.local ?? ""}`,
+			`${ref.specifier ?? ""}\0${ref.namespace ? 2 : ref.specifier === null ? 0 : 1}\0${ref.name}\0${ref.local ?? ""}`,
 			ref,
 		);
 	}

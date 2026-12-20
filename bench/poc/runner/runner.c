@@ -704,8 +704,10 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
             } else if (family->op[op] == MAL_OP_FUNCTION_VALUE) {
                 const Text *symbol = &callees[index][family->a[op]];
                 const Family *function = find_family(image, symbol->bytes, symbol->length);
-                if (function == nullptr || function->kind != FAMILY_FUNCTION)
-                    return "a function value names no declared function of the image";
+                if (function == nullptr || function->kind == FAMILY_CLOSURE ||
+                    (function->kind == FAMILY_MODULE &&
+                    (function->definition->row.flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) == 0))
+                    return "a function value names neither a function nor a module with bindings";
                 family->data[op].definition = &function->definition->row;
             } else if (family->op[op] == MAL_OP_CLOSURE) {
                 const Text *symbol = &closures[index][family->a[op]];

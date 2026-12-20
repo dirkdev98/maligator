@@ -17,6 +17,7 @@
 #include "gc.h"
 #include "hex.h"
 #include "intrinsics.h"
+#include "module_namespace_object.h"
 #include "utf8.h"
 #include "value_ops.h"
 #include "vm.h"
@@ -418,7 +419,7 @@ static const MalRuntimeImage *mal_poc_image(const MalPocLaunch *launch) {
     }
     image_with_definitions = mal_runtime_image;
     if (mal_runtime_image.global_count != 0) abort();
-    image_with_definitions.global_count = MAL_POC_HOST_SLOT_COUNT;
+    image_with_definitions.global_count = MAL_POC_HOST_SLOT_COUNT + 1;
     image_with_definitions.entry_path = entry_path;
     image_with_definitions.functions = functions;
     image_with_definitions.function_count = count + 1;
@@ -1403,6 +1404,89 @@ static MalValue mal_poc_new_cell(MalVm *vm, MalValue value) {
     return mal_value_from_heap(&cell->header);
 }
 
+static MalValue mal_poc_namespace(MalVm *vm, MalValue id) {
+    if (!mal_value_is_string(id)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module namespace identity");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue *cache = &vm->globals[MAL_POC_HOST_SLOT_COUNT];
+    if (mal_value_is_undefined(*cache)) {
+        *cache = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+    }
+    MalObject *map = mal_value_to_object(*cache);
+    MalKey key;
+    if (!mal_vm_value_to_property_key(vm, id, &key)) return MAL_VALUE_UNDEFINED;
+    MalPropertyLookup found = mal_object_get_own(map, key);
+    if (found.present) return found.desc.value;
+    MalValue value = mal_vm_op_create_module_namespace(vm, -1, 0, nullptr, nullptr);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    bool stored = mal_object_set(map, key, value);
+    mal_gc_unroot(&root);
+    if (!stored) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    return value;
+}
+
+static void mal_poc_populate_namespace(MalVm *vm, MalValue object, MalValue descriptors) {
+    if (!mal_value_is_module_namespace_object(object) || !mal_value_is_array_object(descriptors))
+        goto invalid;
+    MalModuleNamespaceObject *ns = mal_value_to_module_namespace_object(object);
+    MalArrayObject *array = mal_value_to_array_object(descriptors);
+    if (ns->exports != nullptr || array->length % 3 != 0) goto invalid;
+    i32 count = (i32) (array->length / 3);
+    if (count == 0) return;
+    MalModuleNamespaceExport *exports = calloc((usize) count, sizeof *exports);
+    if (exports == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return;
+    }
+    for (i32 index = 0; index < count; index++) {
+        u32 offset = (u32) index * 3;
+        MalValue fields[3];
+        if (!mal_array_object_dense_get(array, offset, &fields[0]) ||
+            !mal_array_object_dense_get(array, offset + 1, &fields[1]) ||
+            !mal_array_object_dense_get(array, offset + 2, &fields[2]) ||
+            !mal_value_is_string(fields[0])) {
+            free(exports);
+            goto invalid;
+        }
+        MalModuleNamespaceExport *entry = &exports[index];
+        entry->name = mal_value_to_string(fields[0]);
+        entry->slot = -1;
+        mal_gc_card(&ns->object.header, fields[0]);
+        if (mal_value_is_undefined(fields[2])) {
+            entry->value = fields[1];
+            mal_gc_card(&ns->object.header, fields[1]);
+            continue;
+        }
+        if (!mal_value_is_function_object(fields[1]) || !mal_value_is_int32(fields[2])) {
+            free(exports);
+            goto invalid;
+        }
+        i32 function = mal_function_object_function_index(mal_value_to_function_object(fields[1]));
+        i32 encoded = mal_value_to_i32(fields[2]);
+        i32 slot = encoded < 0 ? ~encoded : encoded;
+        if (function < 1 || function > definition_row_count ||
+            slot >= (definition_rows[function]->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT)) {
+            free(exports);
+            goto invalid;
+        }
+        entry->hoisted = encoded < 0;
+        entry->cell = &mal_poc_isolate_of(vm)->module_cells[function][slot];
+    }
+    // The compiler sorts the names and makes every namespace available before evaluation.
+    ns->exports = exports;
+    ns->export_count = count;
+    return;
+
+invalid:
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module namespace exports");
+}
+
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
     switch (function) {
     case MAL_POC_RUNTIME_CONSTRUCT:
@@ -1643,6 +1727,11 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
                 "The runtime pack did not install a required host import");
         return value;
     }
+    case MAL_POC_RUNTIME_MODULE_NAMESPACE:
+        return mal_poc_namespace(vm, operands[0]);
+    case MAL_POC_RUNTIME_POPULATE_NAMESPACE:
+        mal_poc_populate_namespace(vm, operands[0], operands[1]);
+        return MAL_VALUE_UNDEFINED;
     default:
         abort();
     }

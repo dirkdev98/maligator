@@ -30,6 +30,7 @@ import {
 	constantReads,
 	familyDiagnostics,
 	moduleInitializers,
+	namespaceInputs,
 	omitInitializer,
 	resolveExport,
 	resolvedInputs,
@@ -277,6 +278,7 @@ interface HeadModule {
 interface ProductHead {
 	readonly schema: 7;
 	readonly complexExports?: boolean;
+	readonly namespaces?: true;
 	readonly cyclicModules?: ReadonlyArray<string>;
 	/** The real directory of the entry's package scope, which module ids are relative to. */
 	readonly root: string;
@@ -1042,6 +1044,10 @@ class BuildRun {
 		dirty: ReadonlyArray<HeadModule>,
 	): Promise<BuildOutcome> {
 		const { trace } = this.#c;
+		if (previous.namespaces) {
+			trace.details.rediscoverBecause = "module namespace inputs changed";
+			return await this.#rediscover();
+		}
 		this.#rootDirectory = previous.root;
 		this.#observations = observations;
 		this.#resolutions = previous.resolutions;
@@ -1063,6 +1069,7 @@ class BuildRun {
 		for (const node of edited) {
 			const before = node.prior!.imports;
 			if (
+				node.outline!.imports.some((record) => record.namespace) ||
 				node.imports!.length !== before.length ||
 				node.imports!.some(
 					(edge, index) =>
@@ -1856,7 +1863,8 @@ class BuildRun {
 			if (hasComplexExports(this.#exportsOf(module) ?? [])) return true;
 		const scope = this.#exportScope();
 		return outline.families.some((summary) =>
-			summary.reads.some(({ specifier, name }) => {
+			summary.reads.some(({ specifier, name, namespace }) => {
+				if (namespace) return true;
 				if (specifier === null) return true;
 				const id = this.#importTarget(node.id, specifier);
 				const found = id === undefined ? undefined : resolveExport(scope, id, name);
@@ -1900,7 +1908,13 @@ class BuildRun {
 			const prior = this.#baseModule(id)!;
 			return prior.symbols.includes(familySymbol(id, prior.role, name));
 		});
-		return { ...inputs, initializers };
+		return {
+			...inputs,
+			...(this.#program
+				? namespaceInputs(this.#program, (binding) => this.#constants?.get(binding)?.fact)
+				: {}),
+			initializers,
+		};
 	}
 
 	/**
@@ -2825,6 +2839,12 @@ class BuildRun {
 		}
 		const head: ProductHead = {
 			schema: 7,
+			...(this.#program &&
+			[...this.#program.outlines.values()].some((outline) =>
+				outline.imports.some((entry) => entry.namespace),
+			)
+				? { namespaces: true }
+				: {}),
 			...(this.#base?.complexExports ||
 			[...this.#nodes.values()].some((node) => hasComplexExports(node.exports!))
 				? { complexExports: true }
@@ -3384,7 +3404,8 @@ function changedExports(
 
 function hasComplexExports(exports: ModuleOutline["exports"]): boolean {
 	return exports.some(
-		({ interface: entry }) => entry.kind === "reexport" || entry.kind === "star",
+		({ interface: entry }) =>
+			entry.kind === "reexport" || entry.kind === "star" || entry.kind === "namespace",
 	);
 }
 
@@ -3397,14 +3418,20 @@ function familyReads(
 	const reads = new Set<string>();
 	for (const family of outline.families) {
 		if (!emitted(family)) continue;
-		for (const { specifier, name } of family.reads) {
+		for (const { specifier, name, namespace } of family.reads) {
+			if (namespace) continue;
 			if (specifier === null) {
 				reads.add(bindingKey(outline.id, name));
 				continue;
 			}
 			const target = scope.resolve(outline.id, specifier);
 			const found = target === undefined ? undefined : resolveExport(scope, target, name);
-			if (found && found !== "ambiguous" && found.interface.kind !== "function")
+			if (
+				found &&
+				found !== "ambiguous" &&
+				found.interface.kind !== "function" &&
+				found.interface.kind !== "namespace"
+			)
 				reads.add(bindingKey(found.module, found.name));
 		}
 	}

@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -13,7 +20,7 @@ afterAll(() => {
 	rmSync(directory, { recursive: true, force: true });
 });
 
-describe("development wire runner", () => {
+describe("maligator run", () => {
 	it("runs Node host modules and preserves the source entry without generated C", () => {
 		const entrypoint = path.join(directory, "entry.mjs");
 		const dependencyDirectory = path.join(directory, "node_modules/example-dependency");
@@ -48,7 +55,6 @@ describe("development wire runner", () => {
 				"entry.mjs",
 				"--config",
 				"maligator.build.mjs",
-				"--verbose",
 				"--",
 				"two words",
 				"--flag",
@@ -69,12 +75,16 @@ describe("development wire runner", () => {
 			cwd: directory,
 			argv: [entrypoint, "two words", "--flag"],
 		});
-		expect(result.stderr).toContain("Execution backend: interpreted development image");
-		expect(result.stderr).toContain("Prepare development runtime completed");
-		expect(result.stderr).not.toContain("Generate native code");
+		const buildFiles = readdirSync(path.join(directory, ".cache", "mal-build"), {
+			recursive: true,
+			withFileTypes: true,
+		});
+		expect(
+			buildFiles.filter((file) => file.isFile() && /\.(c|image|wire)$/.test(file.name)),
+		).toEqual([]);
 	}, 300_000);
 
-	it("installs named text encoding globals in development images", () => {
+	it("runs applications that use the text encoding globals", () => {
 		const projectDirectory = path.join(directory, "node-text-encoding");
 		mkdirSync(projectDirectory, { recursive: true });
 		writeFileSync(
@@ -99,7 +109,6 @@ describe("development wire runner", () => {
 				"entry.mjs",
 				"--config",
 				"maligator.build.mjs",
-				"--verbose",
 			],
 			{
 				cwd: projectDirectory,
@@ -114,6 +123,5 @@ describe("development wire runner", () => {
 			types: ["function", "function"],
 			decoded: "Maligator",
 		});
-		expect(result.stderr).toContain("Execution backend: interpreted development image");
 	}, 300_000);
 });

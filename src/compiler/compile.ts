@@ -17,7 +17,7 @@ import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { familySymbol, MODULE_BODY } from "./graph.ts";
-import { compact, Op, toGraph } from "./ir.ts";
+import { compact, Op, runtime, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { writeObject } from "./macho.ts";
 import { optimize } from "./optimize.ts";
@@ -156,6 +156,8 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 	if (
 		inputs.calls.length === 0 &&
 		!inputs.moduleReads?.length &&
+		!inputs.namespaceReads?.length &&
+		!inputs.namespaces?.length &&
 		!inputs.initializers?.length
 	)
 		return ir;
@@ -181,7 +183,24 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 				const live = inputs.moduleReads?.find(
 					(entry) => entry.specifier === ref.specifier && entry.name === ref.name,
 				);
-				if (call !== undefined) {
+				const namespace = inputs.namespaceReads?.find(
+					(entry) =>
+						entry.specifier === ref.specifier &&
+						entry.name === ref.name &&
+						entry.namespace === ref.namespace,
+				);
+				if (namespace !== undefined) {
+					const key = operation(
+						Op.String,
+						position,
+						graph.names.push(namespace.module) - 1,
+					);
+					body.push(key);
+					graph.op[index] = Op.Runtime;
+					graph.a[index] = runtime("moduleNamespace");
+					graph.b[index] = graph.operands.push(key) - 1;
+					graph.c[index] = 1;
+				} else if (call !== undefined) {
 					graph.op[index] = Op.FunctionValue;
 					graph.a[index] =
 						graph.callees.push({ kind: "symbol", symbol: call.symbol }) - 1;
@@ -215,9 +234,59 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		}
 		graph.blocks[block] = body;
 	}
-	if (inputs.initializers?.length) {
-		const prefix = inputs.initializers.map((symbol) =>
-			operation(Op.Call, ir.entry, graph.callees.push({ kind: "symbol", symbol }) - 1),
+	if (inputs.initializers?.length || inputs.namespaces?.length) {
+		const prefix: Array<number> = [];
+		const append = (op: number, a = 0, b = 0, c = 0) => {
+			const index = operation(op, ir.entry, a, b, c);
+			prefix.push(index);
+			return index;
+		};
+		const string = (value: string) => append(Op.String, graph.names.push(value) - 1);
+		const number = (value: number) => append(Op.Number, graph.constants.push(value) - 1);
+		const runtimeCall = (
+			name: "moduleNamespace" | "populateNamespace",
+			operands: Array<number>,
+		) =>
+			append(
+				Op.Runtime,
+				runtime(name),
+				graph.operands.push(...operands) - operands.length,
+				operands.length,
+			);
+		const namespace = (id: string) => runtimeCall("moduleNamespace", [string(id)]);
+		const fn = (symbol: string) =>
+			append(Op.FunctionValue, graph.callees.push({ kind: "symbol", symbol }) - 1);
+		for (const definition of inputs.namespaces ?? []) {
+			const object = namespace(definition.module);
+			const descriptors: Array<number> = [];
+			for (const { name, binding } of definition.exports) {
+				descriptors.push(string(name));
+				if (binding.kind === "state") {
+					descriptors.push(fn(binding.symbol), number(binding.slot));
+					continue;
+				}
+				let value: number;
+				if (binding.kind === "namespace") value = namespace(binding.module);
+				else if (binding.kind === "function") value = fn(binding.symbol);
+				else {
+					const constant = decodeConstant(binding.value);
+					if (typeof constant === "string") value = string(constant);
+					else if (typeof constant === "number") value = number(constant);
+					else if (typeof constant === "boolean")
+						value = append(Op.Boolean, Number(constant));
+					else value = append(constant === null ? Op.Null : Op.Undefined);
+				}
+				descriptors.push(value, append(Op.Undefined));
+			}
+			const start = graph.operands.length;
+			for (const operand of descriptors) graph.operands.push(operand);
+			const array = append(Op.Array, 0, start, descriptors.length);
+			runtimeCall("populateNamespace", [object, array]);
+		}
+		prefix.push(
+			...(inputs.initializers ?? []).map((symbol) =>
+				operation(Op.Call, ir.entry, graph.callees.push({ kind: "symbol", symbol }) - 1),
+			),
 		);
 		graph.blocks[0] = [...prefix, ...graph.blocks[0]!];
 	}

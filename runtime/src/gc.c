@@ -2615,6 +2615,9 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
             mal_gc_mark_value_in(ctx, ns->init_fn);
             for (i32 i = 0; i < ns->export_count; ++i) {
                 mal_gc_mark_string_in(ctx, ns->exports[i].name);
+                if (ns->exports[i].slot < 0 && ns->exports[i].cell == nullptr) {
+                    mal_gc_mark_value_in(ctx, ns->exports[i].value);
+                }
             }
             break;
         }

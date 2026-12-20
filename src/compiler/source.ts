@@ -90,6 +90,7 @@ export interface ImportRecord {
 	readonly line: number;
 	readonly column: number;
 	readonly names: ReadonlyArray<string>;
+	readonly namespace?: true;
 }
 
 /** A module-level `const` with a constant initializer: a fact other families read. */
@@ -144,6 +145,7 @@ export interface FamilySummary {
 	readonly reads: ReadonlyArray<{
 		readonly specifier: string | null;
 		readonly name: string;
+		readonly namespace?: true;
 	}>;
 	/** Closure families this family creates. */
 	readonly closures: ReadonlyArray<string>;
@@ -199,6 +201,7 @@ export interface AnalyzedModule {
 type ModuleBinding =
 	| { readonly kind: "host"; readonly slot: number }
 	| { readonly kind: "import"; readonly specifier: string; readonly imported: string }
+	| { readonly kind: "namespace"; readonly specifier: string }
 	/**
 	 * A function declaration, or a module `const` initialized with a function or
 	 * arrow expression. `early` is false for such a `const` that the entry body may
@@ -475,10 +478,17 @@ export function analyzeModule(
 					interface: { kind: "reexport", specifier, name: names[index]! },
 				}),
 			);
-		} else if (statement.type === "ExportAllDeclaration" && !statement.exported) {
+		} else if (statement.type === "ExportAllDeclaration") {
 			const specifier = String(statement.source.value);
-			recordImport(statement, specifier, []);
-			exports.push({ name: "", interface: { kind: "star", specifier } });
+			recordImport(statement, specifier, [], statement.exported ? true : undefined);
+			exports.push(
+				statement.exported
+					? {
+							name: exportName(statement.exported),
+							interface: { kind: "namespace", specifier },
+						}
+					: { name: "", interface: { kind: "star", specifier } },
+			);
 		}
 		if (statement.type === "ExportNamedDeclaration" && !statement.source) {
 			for (const clause of statement.specifiers)
@@ -521,7 +531,11 @@ export function analyzeModule(
 		if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
 			continue;
 		for (const declarator of declaration.declarations) {
-			if (declarator.id.type === "Identifier" && declarator.init !== null)
+			if (
+				declarator.id.type === "Identifier" &&
+				declarator.id.name !== DEFAULT_LOCAL &&
+				declarator.init !== null
+			)
 				candidates.push(declarator as ConstantDeclarator);
 		}
 	}
@@ -602,7 +616,6 @@ export function analyzeModule(
 				collectDeclaration(statement, false);
 				break;
 			case "ExportAllDeclaration":
-				if (statement.exported) reject(statement, "unsupported namespace reexport");
 				break;
 			default:
 				body.push(statement);
@@ -670,6 +683,9 @@ export function analyzeModule(
 					specifier: binding.specifier,
 					name: binding.imported,
 				};
+				break;
+			case "namespace":
+				entry = binding;
 				break;
 			case "host":
 				throw new CompileError([
@@ -1088,9 +1104,11 @@ export function analyzeModule(
 			return;
 		}
 		const names: Array<string> = [];
+		let namespace: true | undefined;
 		for (const clause of statement.specifiers) {
 			if (clause.type === "ImportNamespaceSpecifier") {
-				reject(clause, `unsupported ${clause.type}: only named imports`);
+				namespace = true;
+				scope.set(clause.local.name, { kind: "namespace", specifier });
 				continue;
 			}
 			const imported =
@@ -1104,7 +1122,7 @@ export function analyzeModule(
 				imported,
 			});
 		}
-		recordImport(statement, specifier, names);
+		recordImport(statement, specifier, names, namespace);
 	}
 
 	function recordImport(
@@ -1114,6 +1132,7 @@ export function analyzeModule(
 			| ESTree.ExportAllDeclaration,
 		specifier: string,
 		names: ReadonlyArray<string>,
+		namespace?: true,
 	): void {
 		const relative = specifier.startsWith("./") || specifier.startsWith("../");
 		if (
@@ -1138,10 +1157,15 @@ export function analyzeModule(
 				line: statement.loc?.start.line ?? 0,
 				column: (statement.loc?.start.column ?? 0) + 1,
 				names,
+				...(namespace ? { namespace } : {}),
 			});
 		} else {
 			const record = imports[existing]!;
-			imports[existing] = { ...record, names: [...record.names, ...names] };
+			imports[existing] = {
+				...record,
+				...(namespace ? { namespace } : {}),
+				names: [...record.names, ...names],
+			};
 		}
 	}
 
@@ -1315,7 +1339,7 @@ export function analyzeModule(
 		positions: PositionTable,
 	): LoweredSummary {
 		const consumes: Array<{ specifier: string; imported: string }> = [];
-		const reads: Array<{ specifier: string | null; name: string }> = [];
+		const reads: Array<FamilySummary["reads"][number]> = [];
 		const closures: Array<string> = [];
 		const globals = new Map<string, boolean>();
 		const useGlobal = (name: string, optional: boolean) =>
@@ -1335,11 +1359,12 @@ export function analyzeModule(
 					consumes.push({ specifier: callee.specifier, imported: callee.imported });
 			} else if (op === Op.CallValue && ir.op[a] === Op.ConstantRead) {
 				const ref = ir.constantRefs[ir.a[a]!]!;
-				if (ref.specifier !== null && first(`call-read ${ir.a[a]}`))
+				if (ref.specifier !== null && !ref.namespace && first(`call-read ${ir.a[a]}`))
 					consumes.push({ specifier: ref.specifier, imported: ref.name });
 			} else if (op === Op.ConstantRead && first(`read ${a}`)) {
-				const { specifier, name } = ir.constantRefs[a]!;
-				if (first(JSON.stringify([specifier, name]))) reads.push({ specifier, name });
+				const { specifier, name, namespace } = ir.constantRefs[a]!;
+				if (first(JSON.stringify([specifier, name, namespace])))
+					reads.push({ specifier, name, ...(namespace ? { namespace } : {}) });
 			} else if (op === Op.Closure && first(`closure ${a}`)) {
 				closures.push(ir.closures[a]!);
 			} else if (op === Op.Global) {
@@ -3404,6 +3429,16 @@ class FamilyLowering {
 						specifier: binding.specifier,
 						name: binding.imported,
 						local: node.name,
+					}),
+				);
+			case "namespace":
+				return builder.emit(
+					Op.ConstantRead,
+					position,
+					builder.constantRef({
+						specifier: binding.specifier,
+						name: "",
+						namespace: true,
 					}),
 				);
 			case "constant":

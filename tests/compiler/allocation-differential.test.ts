@@ -154,6 +154,18 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 		);
 	});
 
+	test("a default expression can capture an imported function value", () => {
+		agreeWithNode(
+			{
+				"main.js": 'import answer from "./bridge.js"; console.log(answer());',
+				"bridge.js": 'import { answer } from "./answer.js"; export default answer;',
+				"answer.js": "export function answer() { return 42; }",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
 	test("an anonymous default function has the inferred name and constructs", () => {
 		agreeWithNode(
 			{
@@ -191,6 +203,98 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 			[[]],
 		);
 	});
+
+	test("a namespace object reads current bindings through direct and reexported imports", () => {
+		agreeWithNode(
+			{
+				"main.js": `import * as direct from "./counter.js";
+import { counter } from "./forward.js";
+console.log(direct === counter, counter.count, Object.keys(counter).join(","));
+direct.increment();
+console.log(counter.count, counter.default);`,
+				"forward.js": 'export * as counter from "./counter.js";',
+				"counter.js":
+					"export let count = 0; export function increment() { count++; } export default 42;",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a namespace property observes its binding's TDZ in a cycle", () => {
+		agreeWithNode(
+			{
+				"main.js": 'import "./consumer.js"; export const live = 42;',
+				"consumer.js": `import * as main from "./main.js";
+try { console.log(main.live); } catch (error) { console.log(error.name); }`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a namespace excludes ambiguous star exports and star-exported defaults", () => {
+		agreeWithNode(
+			{
+				"main.js":
+					'import * as all from "./aggregate.js"; console.log(Object.keys(all).join(","), all.ok);',
+				"aggregate.js": 'export * from "./left.js"; export * from "./right.js";',
+				"left.js": "export const collision = 1, ok = 42; export default 4;",
+				"right.js": "export const collision = 2;",
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("a namespace export set follows changes on watch and restart", async () => {
+		const space = workspace({
+			"main.js":
+				'import * as values from "./values.js"; console.log(Object.keys(values).join(","));',
+			"values.js": "export const first = 1;",
+		});
+		const output = path.join(space.root, "app");
+		const watched = path.join(space.root, "watched");
+		const watcher = new WatchProcess({
+			entry: space.entry,
+			store: path.join(space.root, "watch-store"),
+			output: watched,
+			pack,
+		});
+		async function check(after: number) {
+			expect(
+				await watcher.next(
+					(value) => value.type === "build" && value.ok === true,
+					after,
+					15_000,
+				),
+			).toBeDefined();
+			const expected = run(process.execPath, [space.entry]);
+			expect(expected.status).toBe(0);
+			const restarted = build(space, output, ["--pack", pack]);
+			const clean = build(
+				{ ...space, store: mkdtempSync(path.join(space.root, "clean-")) },
+				path.join(space.root, "clean"),
+				["--pack", pack],
+			);
+			expect([run(watched, []), run(restarted, []), run(clean, [])]).toEqual([
+				expected,
+				expected,
+				expected,
+			]);
+		}
+		try {
+			await check(0);
+			const after = watcher.messages.length;
+			writeFileSync(
+				path.join(path.dirname(space.entry), "values.js"),
+				"export const first = 1, second = 2;",
+			);
+			await check(after);
+		} finally {
+			await watcher.quit();
+		}
+	}, 120_000);
 
 	test("package exports select the first matching condition for a subpath pattern", () => {
 		agreeWithNode(

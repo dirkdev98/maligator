@@ -8,6 +8,14 @@
 #include "promise_object.h"
 #include "vm.h"
 
+MalValue mal_module_namespace_read(MalVm *vm, const MalModuleNamespaceExport *entry) {
+    if (entry->slot >= 0) return vm->globals[entry->slot];
+    if (entry->cell == nullptr) return entry->value;
+    MalValue value = *entry->cell;
+    if (entry->hoisted && mal_value_is_empty(value)) return MAL_VALUE_UNDEFINED;
+    return value;
+}
+
 void mal_module_namespace_object_init(
     MalHeap *heap,
     MalModuleNamespaceObject *ns,

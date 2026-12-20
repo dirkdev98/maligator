@@ -996,7 +996,7 @@ bool mal_vm_get_own_property(
         }
         i32 export_index = mal_module_namespace_export_for_key(ns, key);
         if (export_index >= 0) {
-            MalValue value = vm->globals[ns->exports[export_index].slot];
+            MalValue value = mal_module_namespace_read(vm, &ns->exports[export_index]);
             if (mal_value_is_empty(value)) {
                 mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
                     "Cannot access module export before initialization");
@@ -6816,7 +6816,7 @@ static bool mal_vm_resolve_synthetic_property(MalVm *vm, MalValue object_value, 
         // HasProperty and delete must report the export as present without throwing.
         i32 export_index = mal_module_namespace_export_for_key(ns, key);
         if (export_index >= 0) {
-            *value_out = vm->globals[ns->exports[export_index].slot];
+            *value_out = mal_module_namespace_read(vm, &ns->exports[export_index]);
             return true;
         }
     }
@@ -10816,7 +10816,7 @@ MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
             return mal_value_from_array_object(result);
         }
         for (i32 i = 0; i < ns->export_count; i++) {
-            if (mal_value_is_empty(vm->globals[ns->exports[i].slot])) {
+            if (mal_value_is_empty(mal_module_namespace_read(vm, &ns->exports[i]))) {
                 mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
                     "Cannot access module export before initialization");
                 return mal_value_from_array_object(result);

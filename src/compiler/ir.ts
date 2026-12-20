@@ -300,6 +300,8 @@ export const RUNTIME = [
 	{ name: "literalProto", operands: 2 },
 	{ name: "assignPrivateMethod", operands: 3 },
 	{ name: "hostRead", operands: 1 },
+	{ name: "moduleNamespace", operands: 1 },
+	{ name: "populateNamespace", operands: 2 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
@@ -328,6 +330,7 @@ export type CalleeRef =
 export interface ConstantRef {
 	readonly specifier: string | null;
 	readonly name: string;
+	readonly namespace?: true;
 	/** Imported binding's local name in a TDZ error. */
 	readonly local?: string;
 }
@@ -1102,7 +1105,7 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 	words.push(ir.constantRefs.length);
 	for (const ref of ir.constantRefs) {
 		string(ref.specifier ?? "");
-		words.push(ref.specifier === null ? 0 : 1);
+		words.push(ref.namespace ? 2 : ref.specifier === null ? 0 : 1);
 		string(ref.name);
 		string(ref.local ?? "");
 	}

@@ -322,6 +322,12 @@ export function resolveExport(
 			const target = scope.resolve(id, entry.specifier);
 			return target === undefined ? undefined : visit(target, entry.name);
 		}
+		if (entry?.kind === "namespace") {
+			const target = scope.resolve(id, entry.specifier);
+			return target === undefined
+				? undefined
+				: { module: target, name: "", interface: entry };
+		}
 		if (entry !== undefined && entry.kind !== "star" && entry.kind !== "missing")
 			return {
 				module: id,
@@ -352,7 +358,13 @@ export function resolveExport(
 
 /** Where a read inside a module lands, after resolving reexports. */
 interface ReadTarget {
-	readonly kind: "constant" | "function" | "state" | "missing" | "ambiguous";
+	readonly kind:
+		| "constant"
+		| "function"
+		| "state"
+		| "namespace"
+		| "missing"
+		| "ambiguous";
 	readonly key: string;
 	readonly module: string | undefined;
 }
@@ -876,6 +888,27 @@ export interface ModuleReadInput {
 	readonly slot: number;
 }
 
+interface NamespaceRead {
+	readonly specifier: string;
+	readonly name: string;
+	readonly namespace?: true;
+	readonly module: string;
+}
+
+type NamespaceBinding =
+	| { readonly kind: "constant"; readonly value: EncodedConstant }
+	| { readonly kind: "function"; readonly symbol: string }
+	| { readonly kind: "state"; readonly symbol: string; readonly slot: number }
+	| { readonly kind: "namespace"; readonly module: string };
+
+export interface NamespaceDefinition {
+	readonly module: string;
+	readonly exports: ReadonlyArray<{
+		readonly name: string;
+		readonly binding: NamespaceBinding;
+	}>;
+}
+
 /**
  * Every input that shapes a family's bytes besides its own body, module identity
  * and target. Emission reads nothing else, so a record key over these is complete.
@@ -884,6 +917,8 @@ export interface FamilyInputs {
 	readonly calls: ReadonlyArray<CallInput>;
 	readonly constants: ReadonlyArray<ConstantInput>;
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
+	readonly namespaceReads?: ReadonlyArray<NamespaceRead>;
+	readonly namespaces?: ReadonlyArray<NamespaceDefinition>;
 	/** Dependency bodies, in evaluation order before the entry body. */
 	readonly initializers?: ReadonlyArray<string>;
 	/** In an owner: the binding in each capture vector slot. */
@@ -943,6 +978,10 @@ export function familyInputs(
 	if (!summary.initializesImports) return inputs;
 	return {
 		...inputs,
+		...namespaceInputs(program, (binding) => {
+			const fact = program.constants.values.get(binding);
+			return fact?.kind === "unknown" ? undefined : fact;
+		}),
 		initializers: moduleInitializers(
 			program.evaluation.keys(),
 			program.entry,
@@ -957,6 +996,76 @@ export function familyInputs(
 					})
 				);
 			},
+		),
+	};
+}
+
+/** Each requested namespace gets one object for its module's unambiguous exports. */
+export function namespaceInputs(
+	program: ProgramFacts,
+	factOf: (binding: string) => ConstantFact | undefined,
+): Pick<FamilyInputs, "namespaces"> {
+	const scope: ExportScope = {
+		exportsOf: (id) => program.outlines.get(id)?.exports,
+		resolve: program.resolve,
+	};
+	const modules = new Set<string>();
+	for (const outline of program.outlines.values()) {
+		for (const record of outline.imports) {
+			if (!record.namespace) continue;
+			const module = scope.resolve(outline.id, record.specifier);
+			if (module !== undefined) modules.add(module);
+		}
+	}
+	if (modules.size === 0) return {};
+	const namespaces: Array<NamespaceDefinition> = [];
+	for (const module of modules) {
+		const names = new Set<string>();
+		const visited = new Set<string>();
+		const collect = (id: string) => {
+			if (visited.has(id)) return;
+			visited.add(id);
+			for (const { name, interface: entry } of scope.exportsOf(id) ?? []) {
+				if (entry.kind === "star") {
+					const target = scope.resolve(id, entry.specifier);
+					if (target !== undefined) collect(target);
+				} else if (id === module || name !== "default") names.add(name);
+			}
+		};
+		collect(module);
+		const exports: Array<NamespaceDefinition["exports"][number]> = [];
+		for (const name of [...names].sort()) {
+			const found = resolveExport(scope, module, name);
+			if (found === undefined || found === "ambiguous") continue;
+			const entry = found.interface;
+			let binding: NamespaceBinding;
+			if (entry.kind === "namespace") {
+				modules.add(found.module);
+				binding = { kind: "namespace", module: found.module };
+			} else if (entry.kind === "function") {
+				binding = entry;
+			} else {
+				const source = program.outlines.get(found.module)!;
+				const body = source.families.find((family) => family.name === MODULE_BODY);
+				const omitted =
+					body !== undefined &&
+					omitInitializer(source, body, program.cyclic.has(source.id), factOf);
+				if (entry.kind === "state" && !omitted) {
+					binding = { kind: "state", symbol: entry.symbol, slot: entry.slot };
+				} else {
+					const fact = factOf(bindingKey(found.module, found.name));
+					if (fact?.kind !== "value")
+						throw new Error(`${module}: namespace export ${name} has no value`);
+					binding = { kind: "constant", value: fact.value };
+				}
+			}
+			exports.push({ name, binding });
+		}
+		namespaces.push({ module, exports });
+	}
+	return {
+		namespaces: namespaces.sort((a, b) =>
+			a.module < b.module ? -1 : a.module === b.module ? 0 : 1,
 		),
 	};
 }
@@ -1013,11 +1122,21 @@ export function resolvedInputs(
 	const calls: Array<CallInput> = [];
 	const constants: Array<ConstantInput> = [];
 	const moduleReads: Array<ModuleReadInput> = [];
-	for (const { specifier, name } of summary.reads) {
+	const namespaceReads: Array<NamespaceRead> = [];
+	for (const { specifier, name, namespace } of summary.reads) {
+		if (namespace && specifier !== null) {
+			const module = scope.resolve(outline.id, specifier);
+			if (module === undefined)
+				throw new Error(`${outline.id}: unresolved namespace ${specifier}`);
+			namespaceReads.push({ specifier, name, namespace, module });
+			continue;
+		}
 		const found = specifier === null ? undefined : resolutionOf(specifier, name);
 		const entry = found?.interface;
 		if (specifier !== null && entry?.kind === "function")
 			calls.push({ specifier, imported: name, symbol: entry.symbol });
+		else if (specifier !== null && entry?.kind === "namespace")
+			namespaceReads.push({ specifier, name, module: found!.module });
 		else if (specifier !== null && entry?.kind === "state") {
 			const fact =
 				entry.definitions !== undefined && !scope.cyclic?.has(found!.module)
@@ -1039,6 +1158,7 @@ export function resolvedInputs(
 		calls,
 		constants,
 		...(moduleReads.length === 0 ? {} : { moduleReads }),
+		...(namespaceReads.length === 0 ? {} : { namespaceReads }),
 	};
 }
 

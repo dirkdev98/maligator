@@ -67,6 +67,7 @@ export type ExportInterface =
 			readonly definitions?: string;
 	  }
 	| { readonly kind: "reexport"; readonly specifier: string; readonly name: string }
+	| { readonly kind: "namespace"; readonly specifier: string }
 	| { readonly kind: "star"; readonly specifier: string }
 	| { readonly kind: "missing" };
 
