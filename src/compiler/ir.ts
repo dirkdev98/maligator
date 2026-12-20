@@ -48,11 +48,14 @@ export const Op = {
 	CallValue: 24,
 	/** b: first entry in `operands`, c: argument count. Its value is undefined. */
 	ConsoleLog: 25,
-	/** a: index into `closures`. A new closure over the family's capture vector. */
+	/** a: index into `closures`, b: a `Captures` vector. A new closure over that vector. */
 	Closure: 26,
 	/** a: index into `bindings`. A closure's read of an owner binding. */
 	CaptureRead: 27,
-	/** a: index into `bindings`, b: value. Publishes an owner binding to its closures. */
+	/**
+	 * a: index into `bindings`, b: value, c: a `Captures` vector. Publishes an owner
+	 * binding to the closures over that vector.
+	 */
 	CaptureStore: 28,
 	/** a: index into `constantRefs`. Resolved through facts before emission. */
 	ConstantRead: 29,
@@ -97,6 +100,13 @@ export const Op = {
 	 * directly; otherwise it reads `Math`, the member, and calls it.
 	 */
 	MathCall: 45,
+	/**
+	 * A new capture vector, one slot per binding of the owner's layout. A family has
+	 * one for its own bindings, and a `for (let ...)` loop whose head creates closures
+	 * over the loop's bindings has one per iteration, so those closures see that
+	 * iteration's copies.
+	 */
+	Captures: 46,
 } as const;
 
 /** The `Math` members a `MathCall` names, and how many arguments each converts. */
@@ -112,7 +122,7 @@ export const MATH_INTRINSICS = [
 ] as const;
 
 /** The highest operation code. */
-export const LAST_OP = Op.MathCall;
+export const LAST_OP = Op.Captures;
 
 export type OpCode = (typeof Op)[keyof typeof Op];
 
@@ -213,7 +223,8 @@ const OPERAND_SHAPE = (() => {
 		Op.Branch,
 	])
 		shape[op] = A;
-	shape[Op.CaptureStore] = B;
+	shape[Op.Closure] = B;
+	shape[Op.CaptureStore] = B | C;
 	shape[Op.SetNamed] = A | C;
 	shape[Op.GetElement] = A | B;
 	shape[Op.PropertyKey] = A | B;
@@ -799,7 +810,7 @@ export function formatIr(ir: FamilyIr): string {
 					);
 					break;
 				case Op.Closure:
-					parts.push(ir.closures[ir.a[index]!]!);
+					parts.push(ir.closures[ir.a[index]!]!, `v${ir.b[index]}`);
 					break;
 				case Op.MathCall:
 					parts.push(
@@ -810,7 +821,7 @@ export function formatIr(ir: FamilyIr): string {
 					parts.push(ir.bindings[ir.a[index]!]!);
 					break;
 				case Op.CaptureStore:
-					parts.push(ir.bindings[ir.a[index]!]!, `v${ir.b[index]}`);
+					parts.push(ir.bindings[ir.a[index]!]!, `v${ir.b[index]}`, `v${ir.c[index]}`);
 					break;
 				case Op.ConstantRead:
 					parts.push(JSON.stringify(ir.constantRefs[ir.a[index]!]));

@@ -287,6 +287,17 @@ for (let k = -9; k < 10; k = k + 3) {
 		);
 	});
 
+	test("a remainder prints NaN where its divisor is proven zero and Node's result where it may not be", () => {
+		buildMatchingNode(
+			program(`for (let i = 1; i < 3; i++) if (i === 1) console.log(3 % (i - 1))
+for (let i = 1; i < 3; i++) console.log(i % (i - 1))
+for (let i = 1; i < 3; i++) console.log(i % 2)
+`),
+			pack,
+			[[]],
+		);
+	});
+
 	test("values read after a loop keep Node's results when the loop leaves int32 mid-body", () => {
 		buildMatchingNode(
 			program(`const n = Number(process.argv[2])
@@ -375,6 +386,75 @@ console.log(buckets.join(), buckets[-1], buckets[-3])
 `),
 			pack,
 		);
+	});
+
+	test("a closure created in a `for (let ...)` test reads the iteration that created it", () => {
+		buildMatchingNode(
+			program(`const offset = 10
+const tested = []
+for (let i = 0; i < 3 && tested.push(() => i); i++) {}
+const shifted = []
+for (let i = 0; i < 2 && shifted.push(() => i + offset); i++) {}
+const skipped = []
+for (let i = 0; skipped.push({ get value() { return i } }) && i < 6; i++) { i++ }
+console.log(tested[0](), tested[1](), tested[2](), shifted[0](), shifted[1](), skipped.map((entry) => entry.value).join())
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("a closure created in a `for (let ...)` update reads the next iteration, which its test and body change", () => {
+		buildMatchingNode(
+			program(`const stepped = []
+for (let i = 0; i++ < 3; stepped.push(() => i)) { i += 1 }
+console.log(stepped.map((read) => read()).join())
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("a closure created in a `for (let ...)` initializer keeps the value the initializer left", () => {
+		buildMatchingNode(
+			program(`let first
+for (let i = 0, read = () => i; i < 3; i++) first = read
+console.log(first())
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("a closure created in a loop test reads later writes to the binding every iteration shares", () => {
+		buildMatchingNode(
+			program(`let x = 0
+const whiles = []
+while (x++ < 3 && whiles.push(() => x)) {}
+let y = 0
+const dos = []
+do { y++ } while (y < 3 && dos.push(() => y))
+console.log(whiles[0](), whiles.length, dos[0](), dos.length)
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("a loop-head closure over a per-iteration binding and a changing one fails the build with a diagnostic", () => {
+		const space = workspace(
+			program(`let n = 2
+const reads = []
+for (let i = 0; i < n && reads.push(() => i + n); i++) {}
+console.log(reads.length)
+`),
+		);
+		const built = build(space, pack);
+		expect(built.status).toBe(1);
+		expect(built.stderr).toContain(
+			"main.js:3:37: unsupported closure in a loop head over both `i`, which each iteration copies, and `n`, which is not a `const`",
+		);
+		expect(existsSync(space.output)).toBe(false);
 	});
 
 	test("a getter that throws stops the program with a TypeError after the output before it", () => {

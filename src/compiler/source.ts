@@ -176,6 +176,7 @@ type Member =
 	| { readonly kind: "element"; readonly object: number; readonly key: number };
 
 interface Binding {
+	readonly name: string;
 	readonly variable: number;
 	/** Unique within the declaring family; names its capture slot. */
 	readonly key: string;
@@ -774,6 +775,35 @@ function collectNames(node: unknown, names: Set<string>): void {
 	}
 }
 
+/** Adds every name the closures inside a syntax tree mention, besides static property names. */
+function closureNames(node: unknown, names: Set<string>, inClosure = false): void {
+	if (Array.isArray(node)) {
+		for (const child of node) closureNames(child, names, inClosure);
+		return;
+	}
+	if (node === null || typeof node !== "object") return;
+	const fields = node as Record<string, unknown>;
+	const type = fields.type;
+	if (type === "ArrowFunctionExpression" || type === "FunctionExpression")
+		inClosure = true;
+	if (inClosure && type === "Identifier" && typeof fields.name === "string")
+		names.add(fields.name);
+	const staticName =
+		fields.computed === false
+			? type === "MemberExpression"
+				? "property"
+				: type === "Property"
+					? "key"
+					: undefined
+			: undefined;
+	for (const key in fields) {
+		if (key === "loc" || key === staticName) continue;
+		const value = fields[key];
+		if (value !== null && typeof value === "object")
+			closureNames(value, names, inClosure);
+	}
+}
+
 function capturesOf(ir: FamilyIr): Array<string> {
 	const read = new Set<string>();
 	for (let index = 0; index < ir.length; index++)
@@ -809,6 +839,13 @@ class FamilyLowering {
 	 */
 	readonly #receiver: boolean;
 	#arrows = 0;
+	/** The family's capture vector, created at entry once something needs it. */
+	#vector: number | undefined;
+	/**
+	 * The bindings of `for (let ...)` loops that closures in the loop's head read,
+	 * each with the variable holding its iteration's capture vector.
+	 */
+	readonly #iterationVectors = new Map<Binding, number>();
 
 	constructor(
 		context: ModuleContext,
@@ -897,6 +934,7 @@ class FamilyLowering {
 		this.#declarations.set(name, declared);
 		const key = declared === 1 ? name : `${name}#${declared}`;
 		const binding: Binding = {
+			name,
 			variable: this.builder.newVariable(),
 			key,
 			kind,
@@ -994,6 +1032,7 @@ class FamilyLowering {
 				return;
 			}
 			case "WhileStatement": {
+				this.#captureAhead([statement.test]);
 				const header = builder.newBlock();
 				const body = builder.newBlock();
 				const exit = builder.newBlock();
@@ -1010,6 +1049,7 @@ class FamilyLowering {
 				return;
 			}
 			case "DoWhileStatement": {
+				this.#captureAhead([statement.test]);
 				const body = builder.newBlock();
 				const test = builder.newBlock();
 				const exit = builder.newBlock();
@@ -1027,23 +1067,50 @@ class FamilyLowering {
 			}
 			case "ForStatement": {
 				this.#scopes.push(new Map());
-				const init = statement.init;
-				if (init?.type === "VariableDeclaration") {
-					if (init.kind === "let" || init.kind === "const") {
-						for (const declarator of init.declarations)
-							for (const name of boundNames(declarator.id))
-								this.#declare(name, init.kind);
+				const { init, test, update: step } = statement;
+				const lets: Array<Binding> = [];
+				if (
+					init?.type === "VariableDeclaration" &&
+					(init.kind === "let" || init.kind === "const")
+				) {
+					for (const declarator of init.declarations) {
+						for (const name of boundNames(declarator.id)) {
+							const binding = this.#declare(name, init.kind);
+							if (init.kind === "let") lets.push(binding);
+						}
 					}
-					this.#declaration(init);
-				} else if (init) this.#expression(init);
+				}
+				const repeated = this.#captureAhead([test, step]);
+				const named = new Set<string>();
+				closureNames(init, named);
+				// CreatePerIterationEnvironment: after the initializer and before each
+				// update, the loop's `let` bindings move to fresh copies, so a closure in the
+				// head sees the copies of the iteration it was created in. Every write and
+				// closure creation publishes to the current vector, so a new iteration's
+				// vector starts empty.
+				const copied = lets.filter(
+					(binding) => repeated.has(binding) || named.has(binding.name),
+				);
+				let iteration: number | undefined;
+				const nextIteration = () => {
+					if (iteration !== undefined)
+						builder.write(iteration, builder.emit(Op.Captures, position));
+				};
+				if (copied.length > 0) {
+					iteration = builder.newVariable();
+					for (const binding of copied) this.#iterationVectors.set(binding, iteration);
+					nextIteration();
+				}
+				if (init?.type === "VariableDeclaration") this.#declaration(init);
+				else if (init) this.#expression(init);
+				nextIteration();
 				const header = builder.newBlock();
 				const body = builder.newBlock();
 				const update = builder.newBlock();
 				const exit = builder.newBlock();
 				builder.jump(header, position);
 				builder.switchTo(header);
-				if (statement.test)
-					builder.branch(this.#expression(statement.test), body, exit, position);
+				if (test) builder.branch(this.#expression(test), body, exit, position);
 				else builder.jump(body, position);
 				builder.seal(body);
 				builder.switchTo(body);
@@ -1051,11 +1118,13 @@ class FamilyLowering {
 				builder.jump(update, position);
 				builder.seal(update);
 				builder.switchTo(update);
-				if (statement.update) this.#expression(statement.update);
+				nextIteration();
+				if (step) this.#expression(step);
 				builder.jump(header, position);
 				builder.seal(header);
 				builder.seal(exit);
 				builder.switchTo(exit);
+				for (const binding of copied) this.#iterationVectors.delete(binding);
 				this.#scopes.pop();
 				return;
 			}
@@ -1156,8 +1225,46 @@ class FamilyLowering {
 		if (binding.captured) this.#publish(binding, value);
 	}
 
-	#publish(binding: Binding, value: number): void {
-		this.builder.emit(Op.CaptureStore, 0, this.builder.binding(binding.key), value);
+	#publish(binding: Binding, value: number, vector = this.#vectorOf(binding)): void {
+		this.builder.emit(
+			Op.CaptureStore,
+			0,
+			this.builder.binding(binding.key),
+			value,
+			vector,
+		);
+	}
+
+	/** The capture vector holding `binding` here: its iteration's, or the family's. */
+	#vectorOf(binding: Binding): number {
+		const iteration = this.#iterationVectors.get(binding);
+		return iteration === undefined
+			? this.#familyVector()
+			: this.builder.read(iteration, 0);
+	}
+
+	#familyVector(): number {
+		this.#vector ??= this.builder.atEntry(Op.Captures, 0);
+		return this.#vector;
+	}
+
+	/**
+	 * Marks the bindings that closures in `nodes` may read as captured before the
+	 * loop that evaluates `nodes` is lowered: the loop runs code lowered before such a
+	 * closure again once the closure exists, so every write must publish. Any name a
+	 * closure mentions counts, which may mark a binding no closure reads.
+	 */
+	#captureAhead(nodes: ReadonlyArray<ESTree.Node | null | undefined>): Set<Binding> {
+		const names = new Set<string>();
+		for (const node of nodes) closureNames(node, names);
+		const captured = new Set<Binding>();
+		for (const name of names) {
+			const binding = this.#lookup(name);
+			if (binding === undefined) continue;
+			binding.captured = true;
+			captured.add(binding);
+		}
+		return captured;
 	}
 
 	#expression(
@@ -1436,7 +1543,8 @@ class FamilyLowering {
 	): number {
 		if (this.kind === "closure")
 			return this.#reject(node, "unsupported closure inside a closure");
-		// A closure created in a loop would need a capture vector per iteration.
+		// Only a `for` head gets per-iteration capture vectors; a closure in a loop body
+		// would need them for the body's own bindings too.
 		if (this.#loops.length > 0)
 			return this.#reject(node, "unsupported closure inside a loop");
 		const base = `${this.name}/${label}`;
@@ -1453,13 +1561,30 @@ class FamilyLowering {
 			receiver,
 		);
 		child.#lowerClosure(node);
-		// From here on the vector holds each captured binding's current value.
 		const position = node.start ?? 0;
+		// A closure over a binding its loop copies per iteration takes that iteration's
+		// vector. Each of its other bindings then needs a copy there too, which only
+		// stays current for a binding that never changes.
+		const copied = [...child.captures].find((binding) =>
+			this.#iterationVectors.has(binding),
+		);
+		const changing =
+			copied &&
+			[...child.captures].find(
+				(binding) => !this.#iterationVectors.has(binding) && binding.kind !== "const",
+			);
+		if (copied && changing)
+			return this.#reject(
+				node,
+				`unsupported closure in a loop head over both \`${copied.name}\`, which each iteration copies, and \`${changing.name}\`, which is not a \`const\``,
+			);
+		const vector = copied ? this.#vectorOf(copied) : this.#familyVector();
+		// From here on the vector holds each captured binding's current value.
 		for (const binding of child.captures) {
 			binding.captured = true;
-			this.#publish(binding, this.builder.read(binding.variable, position));
+			this.#publish(binding, this.builder.read(binding.variable, position), vector);
 		}
-		return this.builder.emit(Op.Closure, position, this.builder.closure(name));
+		return this.builder.emit(Op.Closure, position, this.builder.closure(name), vector);
 	}
 
 	#call(node: ESTree.CallExpression): number {

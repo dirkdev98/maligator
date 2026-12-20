@@ -318,9 +318,6 @@ export function analyzeInt32(
 		if (low[index]! >= 0) nonNegative[index] = 1;
 		const op = ir.op[index]!;
 		if (op === Op.Number || op === Op.Phi || op === Op.ToNumber) continue;
-		exact(index);
-		if (exactMin > exactMax) continue;
-		if (exactMin < INT32_MIN || exactMax > INT32_MAX) hazards[index]! |= Hazard.overflow;
 		bounds(ir.a[index]!, index);
 		const aMin = boundMin;
 		const aMax = boundMax;
@@ -331,6 +328,13 @@ export function analyzeInt32(
 			bMin = boundMin;
 			bMax = boundMax;
 		}
+		// An operand without int32 values means the speculative code never gets here:
+		// the operand's own operation exits, or a branch rules the block out. An empty
+		// result from int32 operands is different: no int32 result exists, as for a
+		// zero divisor, so the operation always exits and still needs that exit.
+		if (aMin > aMax || bMin > bMax) continue;
+		exact(index);
+		if (exactMin < INT32_MIN || exactMax > INT32_MAX) hazards[index]! |= Hazard.overflow;
 		const aZero = aMin <= 0 && aMax >= 0;
 		const bZero = bMin <= 0 && bMax >= 0;
 		if (op === Op.Neg && aZero) hazards[index]! |= Hazard.negativeZero;

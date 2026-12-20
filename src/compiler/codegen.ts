@@ -638,11 +638,10 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 	const argsSlot = outgoing;
 	const argcSlot = argsSlot + 8;
 	const envSlot = argsSlot + 16;
-	const vectorSlot = argsSlot + 24;
-	const thisSlot = argsSlot + 32;
-	const receiverSlot = argsSlot + 40;
-	const methodSlot = argsSlot + 48;
-	const regionBase = argsSlot + 56;
+	const thisSlot = argsSlot + 24;
+	const receiverSlot = argsSlot + 32;
+	const methodSlot = argsSlot + 40;
+	const regionBase = argsSlot + 48;
 	const savedGeneral = [VM, ...allocation.savedGeneral];
 	const savedDouble = allocation.savedDouble;
 	const saveBase = regionBase + regionBytes;
@@ -2149,13 +2148,25 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 				helperResult();
 				return;
 			}
-			case Op.Closure:
+			case Op.Captures:
+				if (locationOf(index) === NO_LOCATION) return;
+				// Closures that capture nothing get no vector.
+				if (inputs.layout.length === 0) {
+					commitGeneral(index, ZR);
+					return;
+				}
+				asm.movInt32(1, inputs.layout.length);
+				callHelper(HELPERS.captures);
+				helperResult();
+				return;
+			case Op.Closure: {
+				const vector = readBoxed(b, 2);
+				if (vector !== 2) asm.emit(mov(2, vector));
 				asm.address(1, inputs.definition(a));
-				if (inputs.layout.length > 0) load(2, vectorSlot);
-				else asm.movConstant(2, 0n);
 				callHelper(HELPERS.closure);
 				helperResult();
 				return;
+			}
 			case Op.CaptureRead: {
 				const vector = inputs.slots.get(ir.bindings[a]!);
 				if (vector === undefined)
@@ -2173,7 +2184,8 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 				if (vector < 0) return;
 				const value = readBoxed(b, 3);
 				if (value !== 3) asm.emit(mov(3, value));
-				load(1, vectorSlot);
+				const captures = readBoxed(ir.c[index]!, 1);
+				if (captures !== 1) asm.emit(mov(1, captures));
 				asm.movInt32(2, vector);
 				callHelper(HELPERS.captureStore);
 				return;
@@ -2394,12 +2406,6 @@ function emit(ir: FamilyIr, inputs: CodegenInputs, far: boolean): MachineFunctio
 		store(3, argcSlot);
 		store(5, envSlot);
 		if (ir.op.includes(Op.This)) store(1, thisSlot);
-	}
-	if (inputs.layout.length > 0) {
-		asm.movInt32(1, inputs.layout.length);
-		callHelper(HELPERS.captures);
-		store(0, vectorSlot);
-		checkException();
 	}
 
 	// The doubles version's own exits target the generic one, so it is emitted first.

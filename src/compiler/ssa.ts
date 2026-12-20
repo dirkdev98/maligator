@@ -97,6 +97,11 @@ export class SsaBuilder {
 		return index;
 	}
 
+	/** An operation at the start of the entry block, so it dominates every block. */
+	atEntry(op: OpCode, position: number): number {
+		return this.#leading(0, op, position);
+	}
+
 	number(value: number, position: number): number {
 		this.#graph.constants.push(value);
 		return this.emit(Op.Number, position, this.#graph.constants.length - 1);
