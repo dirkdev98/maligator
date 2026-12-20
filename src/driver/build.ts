@@ -70,7 +70,7 @@ import type { FileIdentity, StoreFault } from "../store/store.ts";
 import { compilerIdentity } from "./identity.ts";
 import { PatchDeclined, PublishedImage, verifiedDigest } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
-import { mergeGlobals, selectInstallers } from "./image/installers.ts";
+import { INSTALLERS, mergeGlobals, selectInstallers } from "./image/installers.ts";
 import type { GlobalUse } from "./image/installers.ts";
 import {
 	confirmUnchanged,
@@ -2293,8 +2293,9 @@ class BuildRun {
 		const { trace, options } = this.#c;
 		enterOutput(options, "portable", "image writer");
 		const image = trace.stage("assemble-image", () => {
+			const modules = [...this.#modules()];
 			const records: Array<Uint8Array> = [];
-			for (const node of this.#modules()) {
+			for (const node of modules) {
 				const archive = this.#segment(node.bucket!.archive);
 				const read = archive && bucketRecords(archive.bytes, this.#symbols(node).length);
 				if (read === undefined)
@@ -2303,7 +2304,12 @@ class BuildRun {
 					);
 				records.push(...read);
 			}
-			return assembleImage(records, sourceRoot(this.#rootDirectory));
+			const installers = selectInstallers(
+				modules.map((module) => ({ id: module.id, globals: this.#globals(module) })),
+				INSTALLERS.map(({ name }) => name),
+				"portable runner",
+			);
+			return assembleImage(records, sourceRoot(this.#rootDirectory), installers);
 		});
 		trace.details.publication = { path: "image" };
 		return await writeAndPublish(trace, publication, image);

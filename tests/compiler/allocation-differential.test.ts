@@ -2472,4 +2472,95 @@ describe.skipIf(!canLink)("Node built-in modules", () => {
 			[[]],
 		);
 	});
+	test("util MIME parameters are iterable without an application Map read", () => {
+		agreeWithNode(
+			`
+			import { MIMEType } from "node:util";
+			const type = new MIMEType('text/plain; charset=UTF-8');
+			console.log(type.essence, type.params.get("charset"));
+			for (const entry of type.params) console.log(entry.join("="));
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("HTTP imports share constructors with require and exchange a local request and response", () => {
+		agreeWithNode(
+			{
+				"main.js": `
+				import http, { createServer, get, IncomingMessage } from "node:http";
+				import loaded from "./load.cjs";
+				console.log(http === loaded, createServer === loaded.createServer, get === loaded.get);
+				const server = createServer((request, response) => {
+					console.log(request instanceof IncomingMessage, request.method, request.url);
+					response.writeHead(201, { "Content-Type": "text/plain" });
+					response.end("pear");
+				});
+				server.listen(0, "127.0.0.1", () => {
+					get({ host: "127.0.0.1", port: server.address().port, path: "/fruit", agent: false }, (response) => {
+						let body = "";
+						response.on("data", (chunk) => { body += chunk.toString(); });
+						response.on("end", () => {
+							console.log(response.statusCode, response.headers["content-type"], body);
+							server.close();
+						});
+					});
+				});
+			`,
+				"load.cjs": `module.exports = require("http");`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("net imports share socket APIs with require and transfer bytes over loopback", () => {
+		agreeWithNode(
+			{
+				"main.js": `
+				import net, { Socket, createConnection, createServer, isIP } from "net";
+				import * as namespace from "node:net";
+				import loaded from "./load.cjs";
+				console.log(net === loaded, namespace.default === net, namespace.Socket === Socket);
+				console.log(createConnection === loaded.connect, isIP("127.0.0.1"), isIP("::1"));
+				const server = createServer((socket) => socket.end("fig"));
+				server.listen(0, "127.0.0.1", () => {
+					const client = createConnection(server.address().port, "127.0.0.1");
+					console.log(client instanceof Socket);
+					let body = "";
+					client.on("data", (chunk) => { body += chunk.toString(); });
+					client.on("end", () => {
+						console.log(body);
+						server.close();
+					});
+				});
+			`,
+				"load.cjs": `module.exports = require("node:net");`,
+			},
+			undefined,
+			[[]],
+		);
+	});
+
+	test("stream imports share constructors with require and finish after delivering data", () => {
+		agreeWithNode(
+			{
+				"main.js": `
+				import stream, { PassThrough, Readable, finished } from "node:stream";
+				import loaded from "./load.cjs";
+				console.log(stream === loaded, PassThrough === loaded.PassThrough, finished === loaded.finished);
+				const output = new PassThrough();
+				output.setEncoding("utf8");
+				let body = "";
+				output.on("data", (chunk) => { body += chunk; });
+				finished(output, (error) => console.log(error === undefined, body));
+				Readable.from(["fig", " pear"]).pipe(output);
+			`,
+				"load.cjs": `module.exports = require("stream");`,
+			},
+			undefined,
+			[[]],
+		);
+	});
 });

@@ -3894,7 +3894,7 @@ void mal_host_install_node_net(
         mal_value_from_object(mal_intrinsic_new_object(vm)),
         mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(),
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -3978,20 +3978,15 @@ void mal_host_install_node_net(
         mal_gc_unroot(&constructor_root);
     }
     roots[3] = net_ip_function(vm, "isIP", net_is_ip);
-    roots[6] = net_ip_function(vm, "isIPv4", net_is_ipv4);
-    roots[7] = net_ip_function(vm, "isIPv6", net_is_ipv6);
+    roots[5] = net_ip_function(vm, "isIPv4", net_is_ipv4);
+    roots[6] = net_ip_function(vm, "isIPv6", net_is_ipv6);
     roots[4] = mal_value_from_native_function_object(
         mal_native_function_object_new_arity(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
             mal_intrinsic_ascii(vm, (const byte *) "connect"), 2,
             net_create_connection));
-    roots[5] = mal_value_from_native_function_object(
-        mal_native_function_object_new_arity(&vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) "createConnection"), 2,
-            net_create_connection));
     static const char *names[] = {"Socket", "isIP", "connect", "createConnection", "isIPv4", "isIPv6"};
-    MalValue values[] = {roots[2], roots[3], roots[4], roots[5], roots[6], roots[7]};
+    MalValue values[] = {roots[2], roots[3], roots[4], roots[4], roots[5], roots[6]};
     for (usize i = 0; i < countof(names); i++) {
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]),
             (const byte *) names[i], values[i], NET_VISIBLE);

@@ -46,13 +46,21 @@ static const MalHostInstaller installers[] = {
 #undef MAL_POC_PICK_fetch_file
 #undef MAL_POC_PICK_fetch_form_data
 #undef MAL_POC_PICK_fetch_request
-#undef MAL_POC_PICK_streams
 #define MAL_POC_PICK_fetch MAL_POC_SELECT_GROUP
 #define MAL_POC_PICK_fetch_blob MAL_POC_SELECT_GROUP
 #define MAL_POC_PICK_fetch_file MAL_POC_SELECT_GROUP
 #define MAL_POC_PICK_fetch_form_data MAL_POC_SELECT_GROUP
 #define MAL_POC_PICK_fetch_request MAL_POC_SELECT_GROUP
+#endif
+
+#if defined(MAL_POC_NODE_WEB_FETCH) || defined(MAL_POC_NODE_WEB_STREAMS)
+#undef MAL_POC_PICK_streams
 #define MAL_POC_PICK_streams MAL_POC_SELECT_GROUP
+#endif
+
+#ifdef MAL_POC_NODE_WEB_URL
+#undef MAL_POC_PICK_url
+#define MAL_POC_PICK_url MAL_POC_SELECT_GROUP
 #endif
 
 static const MalPocMemberSelection members[] = {

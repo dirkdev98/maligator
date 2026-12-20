@@ -25,12 +25,14 @@ void mal_poc_install_host(
  * `exit`. A termination ends the loop and skips them, since no JavaScript may run then.
  */
 __attribute__((visibility("hidden"))) int mal_poc_after_run(MalVm *vm, int status) {
+    if (mal_host(vm) == nullptr) return status;
     mal_host_run_event_loop(vm);
     if (mal_gc_terminating()) return status;
     return mal_host_finish_process(vm, vm->completion.kind == MAL_COMPLETION_THROW ? 1 : status);
 }
 
 __attribute__((visibility("hidden"))) void mal_poc_release(MalVm *vm) {
+    if (mal_host(vm) == nullptr) return;
     mal_host_timers_free(vm);
     mal_host_detach(vm);
 }

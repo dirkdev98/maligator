@@ -1,4 +1,5 @@
 import { HOST_IMPORTS, hostImportKey } from "../../compiler/graph.ts";
+import { NODE_HOST_MODULES } from "../../compiler/node-host.ts";
 
 function hostGlobals(installer: string): Array<string> {
 	return HOST_IMPORTS.filter((entry) => entry.installer === installer).map(
@@ -83,6 +84,14 @@ const installerOf = new Map(
 	),
 );
 
+const intrinsicInstallers = new Map<string, ReadonlyArray<string>>(
+	NODE_HOST_MODULES.flatMap((module) =>
+		"intrinsicInstallers" in module
+			? [[module.installer, module.intrinsicInstallers]]
+			: [],
+	),
+);
+
 /**
  * The globals of several families or modules as one sorted list: a name is optional
  * only where every use of it is.
@@ -123,9 +132,12 @@ export function selectInstallers(
 			}
 			const installer = installerOf.get(name);
 			if (installer === undefined) continue;
-			if (available.has(installer)) selected.add(installer);
-			else if (!optional && !missing.has(installer))
-				missing.set(installer, { global: name, module: id });
+			const needed = [installer, ...(intrinsicInstallers.get(installer) ?? [])];
+			for (const requirement of needed) {
+				if (available.has(requirement)) selected.add(requirement);
+				else if (!optional && !missing.has(requirement))
+					missing.set(requirement, { global: name, module: id });
+			}
 		}
 	}
 	if (missing.size > 0) {

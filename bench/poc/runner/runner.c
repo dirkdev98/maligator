@@ -43,9 +43,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* A runner can execute any image built for this pack. */
-const MalPocInstaller *const mal_poc_installer_rows[] = MAL_RUNNER_INSTALLER_ROWS;
+/* The pack's table points to the runner's rows for the life of the process.
+ * Once the image has loaded, rows it did not select have no callbacks or members. */
+static MalPocInstaller installer_slots[MAL_RUNNER_INSTALLER_COUNT + 1];
+const MalPocInstaller *const mal_poc_installer_rows[] = MAL_RUNNER_IMAGE_INSTALLERS;
 const int32_t mal_poc_installer_count = MAL_RUNNER_INSTALLER_COUNT;
+static const MalPocInstaller *const available_installers[] = MAL_RUNNER_INSTALLER_ROWS;
 
 static const int8_t runtime_arities[] = MAL_RUNNER_RUNTIME_ARITIES;
 static_assert(sizeof runtime_arities == MAL_POC_RUNTIME_FUNCTION_COUNT, "portable runtime arities");
@@ -644,6 +647,32 @@ static const Family *find_family(const Image *image, const uint8_t *symbol, uint
     return nullptr;
 }
 
+static const char *read_installers(Reader *reader) {
+    uint32_t count = read_u32(reader);
+    if (reader->error != nullptr) return reader->error;
+    if (count > MAL_RUNNER_INSTALLER_COUNT) return "too many installers for this runner";
+    for (uint32_t index = 0; index < MAL_RUNNER_INSTALLER_COUNT; index++) {
+        installer_slots[index] = (MalPocInstaller) {
+            .version = available_installers[index]->version,
+            .name = available_installers[index]->name,
+        };
+    }
+    uint32_t candidate = 0;
+    for (uint32_t index = 0; index < count; index++) {
+        uint32_t length;
+        const uint8_t *name = read_string(reader, &length);
+        if (reader->error != nullptr) return reader->error;
+        for (; candidate < MAL_RUNNER_INSTALLER_COUNT; candidate++) {
+            const char *provided = available_installers[candidate]->name;
+            if (strlen(provided) == length && memcmp(provided, name, length) == 0) break;
+        }
+        if (candidate == MAL_RUNNER_INSTALLER_COUNT) return "an installer is unavailable, repeated or out of order";
+        installer_slots[candidate] = *available_installers[candidate];
+        candidate++;
+    }
+    return nullptr;
+}
+
 /* Validates a complete image and resolves its calls; returns an error or nullptr. */
 static const char *load_image(const uint8_t *bytes, size_t size, Image *image, const Family **entry) {
     static const char magic[] = "MALIMAGE";
@@ -657,6 +686,8 @@ static const char *load_image(const uint8_t *bytes, size_t size, Image *image, c
     if (reader.error != nullptr || image->count == 0 || image->count > (size - 16) / 4)
         return "the image holds no families";
     if (memchr(root, '\0', root_length) != nullptr) return "the source root holds a NUL";
+    const char *installer_error = read_installers(&reader);
+    if (installer_error != nullptr) return installer_error;
     image->source_root = malloc((size_t) root_length + 1);
     if (image->source_root == nullptr) return "out of memory";
     memcpy(image->source_root, root, root_length);

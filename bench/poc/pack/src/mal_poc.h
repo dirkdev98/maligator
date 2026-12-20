@@ -4,10 +4,11 @@
 #include <stdint.h>
 
 /*
- * The C ABI a prebuilt PoC runtime pack offers to application objects, contract
- * v23: the target's own, AAPCS64 on arm64 and System V on x86-64. No helper is
- * variadic, since Darwin arm64 passes variadic arguments on the stack where the
- * other targets use registers. MalValue is the runtime's NaN-boxed word
+ * The C ABI a prebuilt PoC runtime pack offers to application objects, versioned
+ * by `PACK_ABI_VERSION` (src/compiler/abi.ts): the target's own, AAPCS64 on arm64
+ * and System V on x86-64. No helper is variadic, since Darwin arm64 passes
+ * variadic arguments on the stack where the other targets use registers.
+ * MalValue is the runtime's NaN-boxed word
  * (runtime/src/value.h) and MalEnv stays opaque. Of MalVm, an application reads
  * only the words below and otherwise passes on the pointer the pack hands it. Of
  * heap cells it reads only the object, array and inline cache fields below, to
@@ -475,6 +476,24 @@ extern const char mal_poc_source_root[];
  * that code creates.
  */
 void mal_poc_launch(MalPocLaunch *launch);
+
+struct MalHostInstallSlot;
+struct MalHostLaunchContext;
+struct MalPocMemberSelection;
+
+typedef void (*MalPocHostInstaller)(
+    MalVm *, const struct MalHostInstallSlot *, int32_t, const struct MalHostLaunchContext *);
+
+/* An installer row shared by the runtime pack and portable runner. The pack
+ * installs each callback once in row order before running JavaScript. */
+typedef struct MalPocInstaller {
+    int32_t version;
+    int32_t installer_count;
+    const MalPocHostInstaller *installers;
+    int32_t member_count;
+    const struct MalPocMemberSelection *members;
+    const char *name;
+} MalPocInstaller;
 
 /*
  * One isolate of the program: a VM with its own state of every definition, its own

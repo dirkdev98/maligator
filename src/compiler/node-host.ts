@@ -110,13 +110,98 @@ export const NODE_HOST_MODULES = [
 			"transferableAbortSignal",
 			"types",
 		],
+		intrinsicInstallers: ["map"],
+	},
+	{
+		specifier: "node:http",
+		installer: "node_http",
+		named: [
+			"Agent",
+			"ClientRequest",
+			"CloseEvent",
+			"IncomingMessage",
+			"METHODS",
+			"MessageEvent",
+			"OutgoingMessage",
+			"STATUS_CODES",
+			"Server",
+			"ServerResponse",
+			"WebSocket",
+			"createServer",
+			"get",
+			"globalAgent",
+			"isValidHeaderName",
+			"isValidHeaderValue",
+			"maxHeaderSize",
+			"request",
+			"setMaxIdleHTTPParsers",
+			"validateHeaderName",
+			"validateHeaderValue",
+		],
+		intrinsicInstallers: ["set"],
+		needsHost: true,
+		webFetch: true,
+		webURL: true,
+	},
+	{
+		specifier: "node:net",
+		installer: "node_net",
+		named: [
+			"BlockList",
+			"Server",
+			"Socket",
+			"connect",
+			"createConnection",
+			"createServer",
+			"getDefaultAutoSelectFamily",
+			"getDefaultAutoSelectFamilyAttemptTimeout",
+			"isIP",
+			"isIPv4",
+			"isIPv6",
+			"setDefaultAutoSelectFamily",
+			"setDefaultAutoSelectFamilyAttemptTimeout",
+		],
+		intrinsicInstallers: ["set"],
+		needsHost: true,
+	},
+	{
+		specifier: "node:stream",
+		installer: "node_stream",
+		named: [
+			"Duplex",
+			"PassThrough",
+			"Readable",
+			"Stream",
+			"Transform",
+			"Writable",
+			"addAbortSignal",
+			"compose",
+			"destroy",
+			"duplexPair",
+			"finished",
+			"getDefaultHighWaterMark",
+			"isDestroyed",
+			"isDisturbed",
+			"isErrored",
+			"isReadable",
+			"isWritable",
+			"pipeline",
+			"promises",
+			"setDefaultHighWaterMark",
+		],
+		intrinsicInstallers: ["set"],
+		needsHost: true,
+		webStreams: true,
 	},
 ] as const satisfies ReadonlyArray<{
 	readonly specifier: string;
 	readonly installer: string;
 	readonly named: ReadonlyArray<string>;
 	readonly needsHost?: boolean;
+	readonly intrinsicInstallers?: ReadonlyArray<"map" | "set">;
 	readonly webFetch?: boolean;
+	readonly webStreams?: boolean;
+	readonly webURL?: boolean;
 }>;
 
 export const NODE_HOST_NAMESPACE = "*";

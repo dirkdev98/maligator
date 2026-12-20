@@ -26,7 +26,7 @@ import type { AnalyzedModule } from "./source.ts";
  * `bytes` a u32 length and that many bytes.
  *
  *     image   "MALIMAGE", u32 version, u32 family count, string source root,
- *             family records
+ *             u32 installer count, installer names (strings), family records
  *     record  u32 byte length of the record, u32 kind (0 module body, 1 function,
  *             2 closure), u32 parameters, u32 capture slots, u32 operations,
  *             u32 blocks, u32 operand entries, u32 numbers, u32 callees,
@@ -54,7 +54,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 18;
+export const PORTABLE_IMAGE_VERSION = 19;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -238,20 +238,22 @@ export function portableRecordLength(bytes: Uint8Array): number | undefined {
 export function assembleImage(
 	records: ReadonlyArray<Uint8Array>,
 	sourceRoot: string,
+	installers: ReadonlyArray<string>,
 ): Uint8Array {
-	const root = encoder.encode(sourceRoot);
-	const header = IMAGE_MAGIC.length + 12 + root.length;
-	let size = header;
+	const header = new Writer();
+	header.bytes(encoder.encode(IMAGE_MAGIC));
+	header.u32(PORTABLE_IMAGE_VERSION);
+	header.u32(records.length);
+	header.string(sourceRoot);
+	header.u32(installers.length);
+	for (const name of installers) header.string(name);
+	const bytes = header.finish();
+
+	let size = bytes.length;
 	for (const record of records) size += record.length;
 	const image = new Uint8Array(size);
-	const view = new DataView(image.buffer);
-	for (let index = 0; index < IMAGE_MAGIC.length; index++)
-		image[index] = IMAGE_MAGIC.charCodeAt(index);
-	view.setUint32(IMAGE_MAGIC.length, PORTABLE_IMAGE_VERSION, true);
-	view.setUint32(IMAGE_MAGIC.length + 4, records.length, true);
-	view.setUint32(IMAGE_MAGIC.length + 8, root.length, true);
-	image.set(root, IMAGE_MAGIC.length + 12);
-	let at = header;
+	image.set(bytes);
+	let at = bytes.length;
 	for (const record of records) {
 		image.set(record, at);
 		at += record.length;

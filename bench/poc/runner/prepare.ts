@@ -151,14 +151,15 @@ function operationsHeader(providedInstallers: ReadonlyArray<string>): string {
 			`#define MAL_OP_${name.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()} ${code}`,
 		);
 	// Only names from the compiler's installer registry become C identifiers.
-	const installers = INSTALLERS.filter(({ name }) =>
-		providedInstallers.includes(name),
-	).map(({ name }) => `mal_poc_installer_${name}`);
+	const names = INSTALLERS.filter(({ name }) => providedInstallers.includes(name)).map(
+		({ name }) => name,
+	);
+	const installers = names.map((name) => `mal_poc_installer_${name}`);
 	lines.push(
-		"typedef struct MalPocInstaller MalPocInstaller;",
 		...installers.map((symbol) => `extern const MalPocInstaller ${symbol};`),
 		`#define MAL_RUNNER_INSTALLER_ROWS { ${[...installers.map((symbol) => `&${symbol}`), "nullptr"].join(", ")} }`,
 		`#define MAL_RUNNER_INSTALLER_COUNT ${installers.length}`,
+		`#define MAL_RUNNER_IMAGE_INSTALLERS { ${[...names.map((_, index) => `&installer_slots[${index}]`), "nullptr"].join(", ")} }`,
 		`#define MAL_RUNNER_RUNTIME_ARITIES { ${RUNTIME.map(({ operands }) => operands).join(", ")} }`,
 	);
 	lines.push(

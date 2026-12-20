@@ -1,6 +1,7 @@
 #pragma once
 
 #include "builtin_members.h"
+#include "mal_poc.h"
 #include "vm.h"
 
 /*
@@ -29,22 +30,6 @@ typedef struct MalPocMemberSelection {
     MalBuiltinMemberGroup group;
     const MalBuiltinMemberList *list;
 } MalPocMemberSelection;
-
-typedef struct MalPocInstaller {
-    /* MAL_POC_INSTALLER_VERSION, so the image rejects a row it would misread. */
-    i32 version;
-    i32 installer_count;
-    /*
-     * Run in order once the VM is initialized; a language component's installer
-     * instead selects the component for realm initialization. The image runs an
-     * installer that several rows list once, at its first position.
-     */
-    const MalHostInstaller *installers;
-    i32 member_count;
-    const MalPocMemberSelection *members;
-    /* The installer's name in the pack manifest. */
-    const char *name;
-} MalPocInstaller;
 
 extern const int32_t mal_poc_installer_count;
 extern const MalPocInstaller *const mal_poc_installer_rows[];

@@ -45,7 +45,6 @@ static const MalFunction default_functions[] = {
  */
 #define MAL_POC_IN_IMAGE(group) [MAL_BUILTIN_MEMBER_##group] = &mal_builtin_member_list_##group,
 #define MAL_POC_BY_ROW(group)
-#define MAL_POC_OMITTED(group)
 #define MAL_POC_FAMILY_base MAL_POC_IN_IMAGE
 #define MAL_POC_FAMILY_iterator MAL_POC_IN_IMAGE
 #define MAL_POC_FAMILY_regexp MAL_POC_IN_IMAGE
@@ -53,13 +52,13 @@ static const MalFunction default_functions[] = {
 #define MAL_POC_FAMILY_json MAL_POC_BY_ROW
 #define MAL_POC_FAMILY_map MAL_POC_BY_ROW
 #define MAL_POC_FAMILY_set MAL_POC_BY_ROW
-#define MAL_POC_FAMILY_url MAL_POC_OMITTED
-#define MAL_POC_FAMILY_fetch MAL_POC_OMITTED
-#define MAL_POC_FAMILY_fetch_blob MAL_POC_OMITTED
-#define MAL_POC_FAMILY_fetch_file MAL_POC_OMITTED
-#define MAL_POC_FAMILY_fetch_form_data MAL_POC_OMITTED
-#define MAL_POC_FAMILY_fetch_request MAL_POC_OMITTED
-#define MAL_POC_FAMILY_streams MAL_POC_OMITTED
+#define MAL_POC_FAMILY_url MAL_POC_BY_ROW
+#define MAL_POC_FAMILY_fetch MAL_POC_BY_ROW
+#define MAL_POC_FAMILY_fetch_blob MAL_POC_BY_ROW
+#define MAL_POC_FAMILY_fetch_file MAL_POC_BY_ROW
+#define MAL_POC_FAMILY_fetch_form_data MAL_POC_BY_ROW
+#define MAL_POC_FAMILY_fetch_request MAL_POC_BY_ROW
+#define MAL_POC_FAMILY_streams MAL_POC_BY_ROW
 
 static const MalBuiltinMemberList *selected_member_lists[MAL_BUILTIN_MEMBER_GROUP_COUNT] = {
 #define MAL_BUILTIN_MEMBER_GROUP(group, family) MAL_POC_FAMILY_##family(group)

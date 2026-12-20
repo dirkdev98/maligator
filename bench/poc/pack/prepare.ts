@@ -419,6 +419,10 @@ function installerDefines(name: string | undefined): Array<string> {
 		`-DMAL_POC_NODE_NAMESPACE=${hostImportSlot(module.specifier, NODE_HOST_NAMESPACE)}`,
 		...("needsHost" in module && module.needsHost ? ["-DMAL_POC_NODE_NEEDS_HOST"] : []),
 		...("webFetch" in module && module.webFetch ? ["-DMAL_POC_NODE_WEB_FETCH"] : []),
+		...("webStreams" in module && module.webStreams
+			? ["-DMAL_POC_NODE_WEB_STREAMS"]
+			: []),
+		...("webURL" in module && module.webURL ? ["-DMAL_POC_NODE_WEB_URL"] : []),
 	];
 }
 const packSources = [
