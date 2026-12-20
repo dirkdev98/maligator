@@ -1,0 +1,4226 @@
+{
+	"modes": [
+		"linear-scan",
+		"spill-only",
+		"portable"
+	],
+	"gcStress": 1,
+	"bySize": {
+		"small": 200,
+		"medium": 200,
+		"large": 200
+	},
+	"failures": 10,
+	"results": [
+		{
+			"seed": 1001,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 887,
+			"bytes": 95305
+		},
+		{
+			"seed": 1002,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 246,
+			"bytes": 19223
+		},
+		{
+			"seed": 1003,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 303,
+			"bytes": 36269
+		},
+		{
+			"seed": 1004,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 740,
+			"bytes": 107232
+		},
+		{
+			"seed": 1005,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 199,
+			"bytes": 11130
+		},
+		{
+			"seed": 1006,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 305,
+			"bytes": 38679
+		},
+		{
+			"seed": 1007,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 871,
+			"bytes": 138196
+		},
+		{
+			"seed": 1008,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 223,
+			"bytes": 14860
+		},
+		{
+			"seed": 1009,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 341,
+			"bytes": 38702
+		},
+		{
+			"seed": 1010,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 728,
+			"bytes": 109665
+		},
+		{
+			"seed": 1011,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 244,
+			"bytes": 7786
+		},
+		{
+			"seed": 1012,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 387,
+			"bytes": 40085
+		},
+		{
+			"seed": 1013,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 645,
+			"bytes": 98834
+		},
+		{
+			"seed": 1014,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 196,
+			"bytes": 10572
+		},
+		{
+			"seed": 1015,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 285,
+			"bytes": 35077
+		},
+		{
+			"seed": 1016,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 707,
+			"bytes": 111131
+		},
+		{
+			"seed": 1017,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 196,
+			"bytes": 13639
+		},
+		{
+			"seed": 1018,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 323,
+			"bytes": 34600
+		},
+		{
+			"seed": 1019,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 540,
+			"bytes": 81611
+		},
+		{
+			"seed": 1020,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 185,
+			"bytes": 11828
+		},
+		{
+			"seed": 1021,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 227,
+			"bytes": 28043
+		},
+		{
+			"seed": 1022,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 406,
+			"bytes": 66242
+		},
+		{
+			"seed": 1023,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 203,
+			"bytes": 11902
+		},
+		{
+			"seed": 1024,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 337,
+			"bytes": 40175
+		},
+		{
+			"seed": 1025,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 708,
+			"bytes": 91919
+		},
+		{
+			"seed": 1026,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 211,
+			"bytes": 9134
+		},
+		{
+			"seed": 1027,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 389,
+			"bytes": 37501
+		},
+		{
+			"seed": 1028,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 713,
+			"bytes": 101347
+		},
+		{
+			"seed": 1029,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 232,
+			"bytes": 15367
+		},
+		{
+			"seed": 1030,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 372,
+			"bytes": 45412
+		},
+		{
+			"seed": 1031,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 973,
+			"bytes": 117703
+		},
+		{
+			"seed": 1032,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 223,
+			"bytes": 8809
+		},
+		{
+			"seed": 1033,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 459,
+			"bytes": 45700
+		},
+		{
+			"seed": 1034,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 525,
+			"bytes": 85091
+		},
+		{
+			"seed": 1035,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 195,
+			"bytes": 9631
+		},
+		{
+			"seed": 1036,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 264,
+			"bytes": 32155
+		},
+		{
+			"seed": 1037,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 594,
+			"bytes": 91167
+		},
+		{
+			"seed": 1038,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 206,
+			"bytes": 10291
+		},
+		{
+			"seed": 1039,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 326,
+			"bytes": 40624
+		},
+		{
+			"seed": 1040,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 856,
+			"bytes": 120581
+		},
+		{
+			"seed": 1041,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 217,
+			"bytes": 11458
+		},
+		{
+			"seed": 1042,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 393,
+			"bytes": 42371
+		},
+		{
+			"seed": 1043,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1056,
+			"bytes": 145080
+		},
+		{
+			"seed": 1044,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 196,
+			"bytes": 13007
+		},
+		{
+			"seed": 1045,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 286,
+			"bytes": 36542
+		},
+		{
+			"seed": 1046,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 700,
+			"bytes": 105003
+		},
+		{
+			"seed": 1047,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 240,
+			"bytes": 14482
+		},
+		{
+			"seed": 1048,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 407,
+			"bytes": 54355
+		},
+		{
+			"seed": 1049,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 831,
+			"bytes": 113532
+		},
+		{
+			"seed": 1050,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 203,
+			"bytes": 10141
+		},
+		{
+			"seed": 1051,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 273,
+			"bytes": 33096
+		},
+		{
+			"seed": 1052,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 625,
+			"bytes": 90640
+		},
+		{
+			"seed": 1053,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 258,
+			"bytes": 15240
+		},
+		{
+			"seed": 1054,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 362,
+			"bytes": 45922
+		},
+		{
+			"seed": 1055,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 708,
+			"bytes": 94806
+		},
+		{
+			"seed": 1056,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 209,
+			"bytes": 11811
+		},
+		{
+			"seed": 1057,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 346,
+			"bytes": 45264
+		},
+		{
+			"seed": 1058,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 572,
+			"bytes": 96927
+		},
+		{
+			"seed": 1059,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 197,
+			"bytes": 12607
+		},
+		{
+			"seed": 1060,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 294,
+			"bytes": 32696
+		},
+		{
+			"seed": 1061,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 936,
+			"bytes": 106766
+		},
+		{
+			"seed": 1062,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 222,
+			"bytes": 13268
+		},
+		{
+			"seed": 1063,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 332,
+			"bytes": 41634
+		},
+		{
+			"seed": 1064,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 644,
+			"bytes": 106280
+		},
+		{
+			"seed": 1065,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 219,
+			"bytes": 13669
+		},
+		{
+			"seed": 1066,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 293,
+			"bytes": 35173
+		},
+		{
+			"seed": 1067,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 532,
+			"bytes": 80888
+		},
+		{
+			"seed": 1068,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 204,
+			"bytes": 11870
+		},
+		{
+			"seed": 1069,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 363,
+			"bytes": 39256
+		},
+		{
+			"seed": 1070,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 605,
+			"bytes": 99468
+		},
+		{
+			"seed": 1071,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 190,
+			"bytes": 9983
+		},
+		{
+			"seed": 1072,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 242,
+			"bytes": 27775
+		},
+		{
+			"seed": 1073,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 818,
+			"bytes": 95177
+		},
+		{
+			"seed": 1074,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 203,
+			"bytes": 8624
+		},
+		{
+			"seed": 1075,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 390,
+			"bytes": 40790
+		},
+		{
+			"seed": 1076,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 784,
+			"bytes": 92479
+		},
+		{
+			"seed": 1077,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 218,
+			"bytes": 13455
+		},
+		{
+			"seed": 1078,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 342,
+			"bytes": 41647
+		},
+		{
+			"seed": 1079,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 597,
+			"bytes": 90595
+		},
+		{
+			"seed": 1080,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 216,
+			"bytes": 12049
+		},
+		{
+			"seed": 1081,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 334,
+			"bytes": 43255
+		},
+		{
+			"seed": 1082,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 541,
+			"bytes": 79792
+		},
+		{
+			"seed": 1083,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 235,
+			"bytes": 15219
+		},
+		{
+			"seed": 1084,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 264,
+			"bytes": 29626
+		},
+		{
+			"seed": 1085,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 521,
+			"bytes": 88105
+		},
+		{
+			"seed": 1086,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 214,
+			"bytes": 11730
+		},
+		{
+			"seed": 1087,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 378,
+			"bytes": 37408
+		},
+		{
+			"seed": 1088,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 557,
+			"bytes": 88931
+		},
+		{
+			"seed": 1089,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 213,
+			"bytes": 10832
+		},
+		{
+			"seed": 1090,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 349,
+			"bytes": 43568
+		},
+		{
+			"seed": 1091,
+			"size": "large",
+			"outcome": "linear-scan:build:VerificationError: verification failed for f#: v#: exception taken after other operations,portable:build:VerificationError: verification failed for f#: v#: exception taken after other operations,spill-only:build:VerificationError: verification failed for f#: v#: exception taken after other operations",
+			"ms": 337,
+			"bytes": 104441,
+			"reducedBytes": 304
+		},
+		{
+			"seed": 1092,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 447,
+			"bytes": 14323
+		},
+		{
+			"seed": 1093,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 474,
+			"bytes": 45156
+		},
+		{
+			"seed": 1094,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1307,
+			"bytes": 121170
+		},
+		{
+			"seed": 1095,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 340,
+			"bytes": 10199
+		},
+		{
+			"seed": 1096,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 455,
+			"bytes": 31993
+		},
+		{
+			"seed": 1097,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1043,
+			"bytes": 116404
+		},
+		{
+			"seed": 1098,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 292,
+			"bytes": 10865
+		},
+		{
+			"seed": 1099,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 495,
+			"bytes": 41746
+		},
+		{
+			"seed": 1100,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 705,
+			"bytes": 65161
+		},
+		{
+			"seed": 1101,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 260,
+			"bytes": 11084
+		},
+		{
+			"seed": 1102,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 556,
+			"bytes": 39882
+		},
+		{
+			"seed": 1103,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 873,
+			"bytes": 93002
+		},
+		{
+			"seed": 1104,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 263,
+			"bytes": 9115
+		},
+		{
+			"seed": 1105,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 448,
+			"bytes": 36556
+		},
+		{
+			"seed": 1106,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 902,
+			"bytes": 107659
+		},
+		{
+			"seed": 1107,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 249,
+			"bytes": 14177
+		},
+		{
+			"seed": 1108,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 340,
+			"bytes": 24801
+		},
+		{
+			"seed": 1109,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 992,
+			"bytes": 107774
+		},
+		{
+			"seed": 1110,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 331,
+			"bytes": 14986
+		},
+		{
+			"seed": 1111,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 462,
+			"bytes": 42920
+		},
+		{
+			"seed": 1112,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 910,
+			"bytes": 104157
+		},
+		{
+			"seed": 1113,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 334,
+			"bytes": 10177
+		},
+		{
+			"seed": 1114,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 604,
+			"bytes": 42190
+		},
+		{
+			"seed": 1115,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1559,
+			"bytes": 127234
+		},
+		{
+			"seed": 1116,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 325,
+			"bytes": 10393
+		},
+		{
+			"seed": 1117,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 325,
+			"bytes": 22116
+		},
+		{
+			"seed": 1118,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1621,
+			"bytes": 148520
+		},
+		{
+			"seed": 1119,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 257,
+			"bytes": 10184
+		},
+		{
+			"seed": 1120,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 491,
+			"bytes": 36344
+		},
+		{
+			"seed": 1121,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 996,
+			"bytes": 113525
+		},
+		{
+			"seed": 1122,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 266,
+			"bytes": 8978
+		},
+		{
+			"seed": 1123,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 555,
+			"bytes": 38967
+		},
+		{
+			"seed": 1124,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1373,
+			"bytes": 113390
+		},
+		{
+			"seed": 1125,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 345,
+			"bytes": 14922
+		},
+		{
+			"seed": 1126,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 550,
+			"bytes": 45757
+		},
+		{
+			"seed": 1127,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 941,
+			"bytes": 100499
+		},
+		{
+			"seed": 1128,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 344,
+			"bytes": 13212
+		},
+		{
+			"seed": 1129,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 464,
+			"bytes": 38544
+		},
+		{
+			"seed": 1130,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1316,
+			"bytes": 127323
+		},
+		{
+			"seed": 1131,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 312,
+			"bytes": 11292
+		},
+		{
+			"seed": 1132,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 553,
+			"bytes": 42187
+		},
+		{
+			"seed": 1133,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1251,
+			"bytes": 116154
+		},
+		{
+			"seed": 1134,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 278,
+			"bytes": 12655
+		},
+		{
+			"seed": 1135,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 458,
+			"bytes": 34833
+		},
+		{
+			"seed": 1136,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1613,
+			"bytes": 128420
+		},
+		{
+			"seed": 1137,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 421,
+			"bytes": 15113
+		},
+		{
+			"seed": 1138,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 654,
+			"bytes": 35331
+		},
+		{
+			"seed": 1139,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1230,
+			"bytes": 96587
+		},
+		{
+			"seed": 1140,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 310,
+			"bytes": 9355
+		},
+		{
+			"seed": 1141,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 440,
+			"bytes": 27121
+		},
+		{
+			"seed": 1142,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1158,
+			"bytes": 101518
+		},
+		{
+			"seed": 1143,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 260,
+			"bytes": 14865
+		},
+		{
+			"seed": 1144,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 361,
+			"bytes": 46545
+		},
+		{
+			"seed": 1145,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 604,
+			"bytes": 95541
+		},
+		{
+			"seed": 1146,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 257,
+			"bytes": 13960
+		},
+		{
+			"seed": 1147,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 367,
+			"bytes": 37768
+		},
+		{
+			"seed": 1148,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 773,
+			"bytes": 131813
+		},
+		{
+			"seed": 1149,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 227,
+			"bytes": 13004
+		},
+		{
+			"seed": 1150,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 304,
+			"bytes": 33847
+		},
+		{
+			"seed": 1151,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 619,
+			"bytes": 106086
+		},
+		{
+			"seed": 1152,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 209,
+			"bytes": 9546
+		},
+		{
+			"seed": 1153,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 385,
+			"bytes": 44254
+		},
+		{
+			"seed": 1154,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 664,
+			"bytes": 113754
+		},
+		{
+			"seed": 1155,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 225,
+			"bytes": 11364
+		},
+		{
+			"seed": 1156,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 344,
+			"bytes": 35926
+		},
+		{
+			"seed": 1157,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 516,
+			"bytes": 79786
+		},
+		{
+			"seed": 1158,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 217,
+			"bytes": 14056
+		},
+		{
+			"seed": 1159,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 303,
+			"bytes": 28785
+		},
+		{
+			"seed": 1160,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 824,
+			"bytes": 114372
+		},
+		{
+			"seed": 1161,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 213,
+			"bytes": 10117
+		},
+		{
+			"seed": 1162,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 320,
+			"bytes": 32018
+		},
+		{
+			"seed": 1163,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 658,
+			"bytes": 84075
+		},
+		{
+			"seed": 1164,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 219,
+			"bytes": 17601
+		},
+		{
+			"seed": 1165,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 306,
+			"bytes": 41925
+		},
+		{
+			"seed": 1166,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 721,
+			"bytes": 112298
+		},
+		{
+			"seed": 1167,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 201,
+			"bytes": 8439
+		},
+		{
+			"seed": 1168,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 324,
+			"bytes": 37197
+		},
+		{
+			"seed": 1169,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 575,
+			"bytes": 94800
+		},
+		{
+			"seed": 1170,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 288,
+			"bytes": 13422
+		},
+		{
+			"seed": 1171,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 520,
+			"bytes": 39474
+		},
+		{
+			"seed": 1172,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1031,
+			"bytes": 127440
+		},
+		{
+			"seed": 1173,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 232,
+			"bytes": 14894
+		},
+		{
+			"seed": 1174,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 319,
+			"bytes": 37213
+		},
+		{
+			"seed": 1175,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 598,
+			"bytes": 89705
+		},
+		{
+			"seed": 1176,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 212,
+			"bytes": 11978
+		},
+		{
+			"seed": 1177,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 364,
+			"bytes": 44456
+		},
+		{
+			"seed": 1178,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 591,
+			"bytes": 95443
+		},
+		{
+			"seed": 1179,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 223,
+			"bytes": 15176
+		},
+		{
+			"seed": 1180,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 293,
+			"bytes": 34079
+		},
+		{
+			"seed": 1181,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 536,
+			"bytes": 92987
+		},
+		{
+			"seed": 1182,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 218,
+			"bytes": 12364
+		},
+		{
+			"seed": 1183,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 340,
+			"bytes": 36716
+		},
+		{
+			"seed": 1184,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 716,
+			"bytes": 107923
+		},
+		{
+			"seed": 1185,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 221,
+			"bytes": 13286
+		},
+		{
+			"seed": 1186,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 398,
+			"bytes": 51364
+		},
+		{
+			"seed": 1187,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 770,
+			"bytes": 103480
+		},
+		{
+			"seed": 1188,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 211,
+			"bytes": 10174
+		},
+		{
+			"seed": 1189,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 339,
+			"bytes": 35091
+		},
+		{
+			"seed": 1190,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 804,
+			"bytes": 96431
+		},
+		{
+			"seed": 1191,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 227,
+			"bytes": 10545
+		},
+		{
+			"seed": 1192,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 392,
+			"bytes": 43583
+		},
+		{
+			"seed": 1193,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 784,
+			"bytes": 98771
+		},
+		{
+			"seed": 1194,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 236,
+			"bytes": 11837
+		},
+		{
+			"seed": 1195,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 399,
+			"bytes": 32307
+		},
+		{
+			"seed": 1196,
+			"size": "large",
+			"outcome": "linear-scan:build:VerificationError: verification failed for f#: v#: exception taken after other operations,portable:build:VerificationError: verification failed for f#: v#: exception taken after other operations,spill-only:build:VerificationError: verification failed for f#: v#: exception taken after other operations",
+			"ms": 352,
+			"bytes": 96878,
+			"reducedBytes": 471
+		},
+		{
+			"seed": 1197,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 230,
+			"bytes": 12676
+		},
+		{
+			"seed": 1198,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 325,
+			"bytes": 34889
+		},
+		{
+			"seed": 1199,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 754,
+			"bytes": 94288
+		},
+		{
+			"seed": 1200,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 234,
+			"bytes": 15041
+		},
+		{
+			"seed": 1201,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 316,
+			"bytes": 40210
+		},
+		{
+			"seed": 1202,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 663,
+			"bytes": 95021
+		},
+		{
+			"seed": 1203,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 272,
+			"bytes": 10154
+		},
+		{
+			"seed": 1204,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 540,
+			"bytes": 31730
+		},
+		{
+			"seed": 1205,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1323,
+			"bytes": 108854
+		},
+		{
+			"seed": 1206,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 343,
+			"bytes": 11583
+		},
+		{
+			"seed": 1207,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 435,
+			"bytes": 32717
+		},
+		{
+			"seed": 1208,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 868,
+			"bytes": 84123
+		},
+		{
+			"seed": 1209,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 316,
+			"bytes": 12266
+		},
+		{
+			"seed": 1210,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 636,
+			"bytes": 36994
+		},
+		{
+			"seed": 1211,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1897,
+			"bytes": 134829
+		},
+		{
+			"seed": 1212,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 316,
+			"bytes": 8429
+		},
+		{
+			"seed": 1213,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 586,
+			"bytes": 47894
+		},
+		{
+			"seed": 1214,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1561,
+			"bytes": 131148
+		},
+		{
+			"seed": 1215,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 381,
+			"bytes": 14048
+		},
+		{
+			"seed": 1216,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 763,
+			"bytes": 43377
+		},
+		{
+			"seed": 1217,
+			"size": "large",
+			"outcome": "linear-scan:build:VerificationError: verification failed for f#: v#: exception taken after other operations,portable:build:VerificationError: verification failed for f#: v#: exception taken after other operations,spill-only:build:VerificationError: verification failed for f#: v#: exception taken after other operations",
+			"ms": 348,
+			"bytes": 93424,
+			"reducedBytes": 336
+		},
+		{
+			"seed": 1218,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 224,
+			"bytes": 10277
+		},
+		{
+			"seed": 1219,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 353,
+			"bytes": 42574
+		},
+		{
+			"seed": 1220,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 599,
+			"bytes": 88525
+		},
+		{
+			"seed": 1221,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 198,
+			"bytes": 12510
+		},
+		{
+			"seed": 1222,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 357,
+			"bytes": 55545
+		},
+		{
+			"seed": 1223,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 611,
+			"bytes": 91229
+		},
+		{
+			"seed": 1224,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 232,
+			"bytes": 13493
+		},
+		{
+			"seed": 1225,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 303,
+			"bytes": 30197
+		},
+		{
+			"seed": 1226,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 707,
+			"bytes": 101180
+		},
+		{
+			"seed": 1227,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 213,
+			"bytes": 11118
+		},
+		{
+			"seed": 1228,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 300,
+			"bytes": 36028
+		},
+		{
+			"seed": 1229,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 654,
+			"bytes": 103626
+		},
+		{
+			"seed": 1230,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 190,
+			"bytes": 10939
+		},
+		{
+			"seed": 1231,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 278,
+			"bytes": 32281
+		},
+		{
+			"seed": 1232,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 673,
+			"bytes": 110769
+		},
+		{
+			"seed": 1233,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 200,
+			"bytes": 9760
+		},
+		{
+			"seed": 1234,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 366,
+			"bytes": 42129
+		},
+		{
+			"seed": 1235,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 933,
+			"bytes": 107022
+		},
+		{
+			"seed": 1236,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 214,
+			"bytes": 11034
+		},
+		{
+			"seed": 1237,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 469,
+			"bytes": 65650
+		},
+		{
+			"seed": 1238,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 698,
+			"bytes": 110293
+		},
+		{
+			"seed": 1239,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 213,
+			"bytes": 12048
+		},
+		{
+			"seed": 1240,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 281,
+			"bytes": 29265
+		},
+		{
+			"seed": 1241,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 557,
+			"bytes": 88151
+		},
+		{
+			"seed": 1242,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 223,
+			"bytes": 15314
+		},
+		{
+			"seed": 1243,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 298,
+			"bytes": 25817
+		},
+		{
+			"seed": 1244,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 865,
+			"bytes": 120779
+		},
+		{
+			"seed": 1245,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 217,
+			"bytes": 11695
+		},
+		{
+			"seed": 1246,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 276,
+			"bytes": 26826
+		},
+		{
+			"seed": 1247,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 538,
+			"bytes": 83946
+		},
+		{
+			"seed": 1248,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 214,
+			"bytes": 10476
+		},
+		{
+			"seed": 1249,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 601,
+			"bytes": 42248
+		},
+		{
+			"seed": 1250,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 728,
+			"bytes": 87724
+		},
+		{
+			"seed": 1251,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 211,
+			"bytes": 13263
+		},
+		{
+			"seed": 1252,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 271,
+			"bytes": 26410
+		},
+		{
+			"seed": 1253,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 452,
+			"bytes": 84584
+		},
+		{
+			"seed": 1254,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 206,
+			"bytes": 14201
+		},
+		{
+			"seed": 1255,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 303,
+			"bytes": 33891
+		},
+		{
+			"seed": 1256,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 916,
+			"bytes": 113354
+		},
+		{
+			"seed": 1257,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 184,
+			"bytes": 7120
+		},
+		{
+			"seed": 1258,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 319,
+			"bytes": 35589
+		},
+		{
+			"seed": 1259,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 646,
+			"bytes": 104585
+		},
+		{
+			"seed": 1260,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 210,
+			"bytes": 10911
+		},
+		{
+			"seed": 1261,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 350,
+			"bytes": 42282
+		},
+		{
+			"seed": 1262,
+			"size": "large",
+			"outcome": "linear-scan:build:VerificationError: verification failed for f#: v#: exception taken after other operations,portable:build:VerificationError: verification failed for f#: v#: exception taken after other operations,spill-only:build:VerificationError: verification failed for f#: v#: exception taken after other operations",
+			"ms": 1003,
+			"bytes": 119140,
+			"reducedBytes": 405
+		},
+		{
+			"seed": 1263,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 219,
+			"bytes": 10081
+		},
+		{
+			"seed": 1264,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 264,
+			"bytes": 25199
+		},
+		{
+			"seed": 1265,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 595,
+			"bytes": 93772
+		},
+		{
+			"seed": 1266,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 211,
+			"bytes": 12458
+		},
+		{
+			"seed": 1267,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 315,
+			"bytes": 37262
+		},
+		{
+			"seed": 1268,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 768,
+			"bytes": 101457
+		},
+		{
+			"seed": 1269,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 194,
+			"bytes": 8088
+		},
+		{
+			"seed": 1270,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 277,
+			"bytes": 26459
+		},
+		{
+			"seed": 1271,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 629,
+			"bytes": 99469
+		},
+		{
+			"seed": 1272,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 187,
+			"bytes": 12271
+		},
+		{
+			"seed": 1273,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 282,
+			"bytes": 36261
+		},
+		{
+			"seed": 1274,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 926,
+			"bytes": 124490
+		},
+		{
+			"seed": 1275,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 194,
+			"bytes": 12795
+		},
+		{
+			"seed": 1276,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 278,
+			"bytes": 34532
+		},
+		{
+			"seed": 1277,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 539,
+			"bytes": 77994
+		},
+		{
+			"seed": 1278,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 199,
+			"bytes": 11747
+		},
+		{
+			"seed": 1279,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 373,
+			"bytes": 49766
+		},
+		{
+			"seed": 1280,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 664,
+			"bytes": 103626
+		},
+		{
+			"seed": 1281,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 226,
+			"bytes": 14679
+		},
+		{
+			"seed": 1282,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 252,
+			"bytes": 23955
+		},
+		{
+			"seed": 1283,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 526,
+			"bytes": 81909
+		},
+		{
+			"seed": 1284,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 234,
+			"bytes": 12822
+		},
+		{
+			"seed": 1285,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 359,
+			"bytes": 39806
+		},
+		{
+			"seed": 1286,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 650,
+			"bytes": 93693
+		},
+		{
+			"seed": 1287,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 195,
+			"bytes": 9726
+		},
+		{
+			"seed": 1288,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 347,
+			"bytes": 37447
+		},
+		{
+			"seed": 1289,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 519,
+			"bytes": 94251
+		},
+		{
+			"seed": 1290,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 208,
+			"bytes": 12081
+		},
+		{
+			"seed": 1291,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 340,
+			"bytes": 34321
+		},
+		{
+			"seed": 1292,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 630,
+			"bytes": 113335
+		},
+		{
+			"seed": 1293,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 210,
+			"bytes": 10410
+		},
+		{
+			"seed": 1294,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 350,
+			"bytes": 47985
+		},
+		{
+			"seed": 1295,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 580,
+			"bytes": 98936
+		},
+		{
+			"seed": 1296,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 214,
+			"bytes": 12893
+		},
+		{
+			"seed": 1297,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 352,
+			"bytes": 46851
+		},
+		{
+			"seed": 1298,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 616,
+			"bytes": 91387
+		},
+		{
+			"seed": 1299,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 203,
+			"bytes": 13232
+		},
+		{
+			"seed": 1300,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 353,
+			"bytes": 44655
+		},
+		{
+			"seed": 1301,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 678,
+			"bytes": 105907
+		},
+		{
+			"seed": 1302,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 205,
+			"bytes": 9175
+		},
+		{
+			"seed": 1303,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 323,
+			"bytes": 39228
+		},
+		{
+			"seed": 1304,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 564,
+			"bytes": 89260
+		},
+		{
+			"seed": 1305,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 202,
+			"bytes": 12782
+		},
+		{
+			"seed": 1306,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 337,
+			"bytes": 53692
+		},
+		{
+			"seed": 1307,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 524,
+			"bytes": 71787
+		},
+		{
+			"seed": 1308,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 216,
+			"bytes": 14533
+		},
+		{
+			"seed": 1309,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 259,
+			"bytes": 26280
+		},
+		{
+			"seed": 1310,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 738,
+			"bytes": 104134
+		},
+		{
+			"seed": 1311,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 214,
+			"bytes": 19652
+		},
+		{
+			"seed": 1312,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 257,
+			"bytes": 28701
+		},
+		{
+			"seed": 1313,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 661,
+			"bytes": 105539
+		},
+		{
+			"seed": 1314,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 191,
+			"bytes": 10591
+		},
+		{
+			"seed": 1315,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 359,
+			"bytes": 50184
+		},
+		{
+			"seed": 1316,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1046,
+			"bytes": 125149
+		},
+		{
+			"seed": 1317,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 243,
+			"bytes": 15620
+		},
+		{
+			"seed": 1318,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 364,
+			"bytes": 45977
+		},
+		{
+			"seed": 1319,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 945,
+			"bytes": 122773
+		},
+		{
+			"seed": 1320,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 237,
+			"bytes": 17953
+		},
+		{
+			"seed": 1321,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 295,
+			"bytes": 33507
+		},
+		{
+			"seed": 1322,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 606,
+			"bytes": 104807
+		},
+		{
+			"seed": 1323,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 226,
+			"bytes": 12507
+		},
+		{
+			"seed": 1324,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 370,
+			"bytes": 48511
+		},
+		{
+			"seed": 1325,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 697,
+			"bytes": 101605
+		},
+		{
+			"seed": 1326,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 253,
+			"bytes": 16754
+		},
+		{
+			"seed": 1327,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 314,
+			"bytes": 34506
+		},
+		{
+			"seed": 1328,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 596,
+			"bytes": 94959
+		},
+		{
+			"seed": 1329,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 202,
+			"bytes": 14059
+		},
+		{
+			"seed": 1330,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 361,
+			"bytes": 36196
+		},
+		{
+			"seed": 1331,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 934,
+			"bytes": 90310
+		},
+		{
+			"seed": 1332,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 320,
+			"bytes": 11855
+		},
+		{
+			"seed": 1333,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 447,
+			"bytes": 39133
+		},
+		{
+			"seed": 1334,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 863,
+			"bytes": 87642
+		},
+		{
+			"seed": 1335,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 257,
+			"bytes": 12380
+		},
+		{
+			"seed": 1336,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 403,
+			"bytes": 43646
+		},
+		{
+			"seed": 1337,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 651,
+			"bytes": 77803
+		},
+		{
+			"seed": 1338,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 246,
+			"bytes": 12043
+		},
+		{
+			"seed": 1339,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 326,
+			"bytes": 34787
+		},
+		{
+			"seed": 1340,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 817,
+			"bytes": 99436
+		},
+		{
+			"seed": 1341,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 252,
+			"bytes": 11552
+		},
+		{
+			"seed": 1342,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 325,
+			"bytes": 27507
+		},
+		{
+			"seed": 1343,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 971,
+			"bytes": 106971
+		},
+		{
+			"seed": 1344,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 281,
+			"bytes": 12114
+		},
+		{
+			"seed": 1345,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 449,
+			"bytes": 45477
+		},
+		{
+			"seed": 1346,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 787,
+			"bytes": 91163
+		},
+		{
+			"seed": 1347,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 269,
+			"bytes": 10482
+		},
+		{
+			"seed": 1348,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 434,
+			"bytes": 37414
+		},
+		{
+			"seed": 1349,
+			"size": "large",
+			"outcome": "linear-scan:build:VerificationError: verification failed for f#: v#: exception taken after other operations,portable:build:VerificationError: verification failed for f#: v#: exception taken after other operations,spill-only:build:VerificationError: verification failed for f#: v#: exception taken after other operations",
+			"ms": 472,
+			"bytes": 135535,
+			"reducedBytes": 328
+		},
+		{
+			"seed": 1350,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 253,
+			"bytes": 11485
+		},
+		{
+			"seed": 1351,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 338,
+			"bytes": 34936
+		},
+		{
+			"seed": 1352,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 909,
+			"bytes": 122985
+		},
+		{
+			"seed": 1353,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 225,
+			"bytes": 11037
+		},
+		{
+			"seed": 1354,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 297,
+			"bytes": 26207
+		},
+		{
+			"seed": 1355,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 589,
+			"bytes": 78378
+		},
+		{
+			"seed": 1356,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 208,
+			"bytes": 11653
+		},
+		{
+			"seed": 1357,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 368,
+			"bytes": 48232
+		},
+		{
+			"seed": 1358,
+			"size": "large",
+			"outcome": "linear-scan:build:VerificationError: verification failed for f#: v#: exception taken after other operations,portable:build:VerificationError: verification failed for f#: v#: exception taken after other operations,spill-only:build:VerificationError: verification failed for f#: v#: exception taken after other operations",
+			"ms": 295,
+			"bytes": 116573,
+			"reducedBytes": 319
+		},
+		{
+			"seed": 1359,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 222,
+			"bytes": 10686
+		},
+		{
+			"seed": 1360,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 381,
+			"bytes": 44519
+		},
+		{
+			"seed": 1361,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 683,
+			"bytes": 100651
+		},
+		{
+			"seed": 1362,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 225,
+			"bytes": 14526
+		},
+		{
+			"seed": 1363,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 333,
+			"bytes": 42180
+		},
+		{
+			"seed": 1364,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 591,
+			"bytes": 98682
+		},
+		{
+			"seed": 1365,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 203,
+			"bytes": 13988
+		},
+		{
+			"seed": 1366,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 251,
+			"bytes": 30600
+		},
+		{
+			"seed": 1367,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 927,
+			"bytes": 130359
+		},
+		{
+			"seed": 1368,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 199,
+			"bytes": 9794
+		},
+		{
+			"seed": 1369,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 267,
+			"bytes": 26955
+		},
+		{
+			"seed": 1370,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 551,
+			"bytes": 89440
+		},
+		{
+			"seed": 1371,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 197,
+			"bytes": 10032
+		},
+		{
+			"seed": 1372,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 293,
+			"bytes": 30023
+		},
+		{
+			"seed": 1373,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 808,
+			"bytes": 119261
+		},
+		{
+			"seed": 1374,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 199,
+			"bytes": 7990
+		},
+		{
+			"seed": 1375,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 357,
+			"bytes": 35043
+		},
+		{
+			"seed": 1376,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 914,
+			"bytes": 109522
+		},
+		{
+			"seed": 1377,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 320,
+			"bytes": 15182
+		},
+		{
+			"seed": 1378,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 434,
+			"bytes": 36771
+		},
+		{
+			"seed": 1379,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 695,
+			"bytes": 82700
+		},
+		{
+			"seed": 1380,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 210,
+			"bytes": 14326
+		},
+		{
+			"seed": 1381,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 309,
+			"bytes": 33803
+		},
+		{
+			"seed": 1382,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 886,
+			"bytes": 111059
+		},
+		{
+			"seed": 1383,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 248,
+			"bytes": 12545
+		},
+		{
+			"seed": 1384,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 321,
+			"bytes": 36022
+		},
+		{
+			"seed": 1385,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 548,
+			"bytes": 90885
+		},
+		{
+			"seed": 1386,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 219,
+			"bytes": 11411
+		},
+		{
+			"seed": 1387,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 400,
+			"bytes": 39062
+		},
+		{
+			"seed": 1388,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 668,
+			"bytes": 115747
+		},
+		{
+			"seed": 1389,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 197,
+			"bytes": 8266
+		},
+		{
+			"seed": 1390,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 408,
+			"bytes": 46620
+		},
+		{
+			"seed": 1391,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1469,
+			"bytes": 128402
+		},
+		{
+			"seed": 1392,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 323,
+			"bytes": 13778
+		},
+		{
+			"seed": 1393,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 448,
+			"bytes": 35794
+		},
+		{
+			"seed": 1394,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 830,
+			"bytes": 94355
+		},
+		{
+			"seed": 1395,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 324,
+			"bytes": 10686
+		},
+		{
+			"seed": 1396,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 582,
+			"bytes": 44340
+		},
+		{
+			"seed": 1397,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1076,
+			"bytes": 94427
+		},
+		{
+			"seed": 1398,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 320,
+			"bytes": 8008
+		},
+		{
+			"seed": 1399,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 459,
+			"bytes": 35526
+		},
+		{
+			"seed": 1400,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1315,
+			"bytes": 111717
+		},
+		{
+			"seed": 1401,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 509,
+			"bytes": 12086
+		},
+		{
+			"seed": 1402,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 1088,
+			"bytes": 50654
+		},
+		{
+			"seed": 1403,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1403,
+			"bytes": 108422
+		},
+		{
+			"seed": 1404,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 358,
+			"bytes": 15493
+		},
+		{
+			"seed": 1405,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 524,
+			"bytes": 38142
+		},
+		{
+			"seed": 1406,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1136,
+			"bytes": 124086
+		},
+		{
+			"seed": 1407,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 306,
+			"bytes": 11272
+		},
+		{
+			"seed": 1408,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 604,
+			"bytes": 42579
+		},
+		{
+			"seed": 1409,
+			"size": "large",
+			"outcome": "linear-scan:build:VerificationError: verification failed for f#: v#: exception taken after other operations,portable:build:VerificationError: verification failed for f#: v#: exception taken after other operations,spill-only:build:VerificationError: verification failed for f#: v#: exception taken after other operations",
+			"ms": 441,
+			"bytes": 115563,
+			"reducedBytes": 317
+		},
+		{
+			"seed": 1410,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 361,
+			"bytes": 10783
+		},
+		{
+			"seed": 1411,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 535,
+			"bytes": 40002
+		},
+		{
+			"seed": 1412,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 790,
+			"bytes": 100463
+		},
+		{
+			"seed": 1413,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 296,
+			"bytes": 11546
+		},
+		{
+			"seed": 1414,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 353,
+			"bytes": 25627
+		},
+		{
+			"seed": 1415,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1240,
+			"bytes": 119550
+		},
+		{
+			"seed": 1416,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 301,
+			"bytes": 12338
+		},
+		{
+			"seed": 1417,
+			"size": "medium",
+			"outcome": "linear-scan:build:VerificationError: verification failed for f#: v#: exception taken after other operations,portable:build:VerificationError: verification failed for f#: v#: exception taken after other operations,spill-only:build:VerificationError: verification failed for f#: v#: exception taken after other operations",
+			"ms": 179,
+			"bytes": 49927,
+			"reducedBytes": 289
+		},
+		{
+			"seed": 1418,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1108,
+			"bytes": 105760
+		},
+		{
+			"seed": 1419,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 277,
+			"bytes": 14344
+		},
+		{
+			"seed": 1420,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 402,
+			"bytes": 43751
+		},
+		{
+			"seed": 1421,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1145,
+			"bytes": 143552
+		},
+		{
+			"seed": 1422,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 213,
+			"bytes": 9086
+		},
+		{
+			"seed": 1423,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 363,
+			"bytes": 29498
+		},
+		{
+			"seed": 1424,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 694,
+			"bytes": 80242
+		},
+		{
+			"seed": 1425,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 257,
+			"bytes": 18624
+		},
+		{
+			"seed": 1426,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 304,
+			"bytes": 27932
+		},
+		{
+			"seed": 1427,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 580,
+			"bytes": 83176
+		},
+		{
+			"seed": 1428,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 232,
+			"bytes": 10236
+		},
+		{
+			"seed": 1429,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 288,
+			"bytes": 23975
+		},
+		{
+			"seed": 1430,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 926,
+			"bytes": 100901
+		},
+		{
+			"seed": 1431,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 236,
+			"bytes": 15731
+		},
+		{
+			"seed": 1432,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 350,
+			"bytes": 39596
+		},
+		{
+			"seed": 1433,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 646,
+			"bytes": 86957
+		},
+		{
+			"seed": 1434,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 204,
+			"bytes": 8919
+		},
+		{
+			"seed": 1435,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 414,
+			"bytes": 53039
+		},
+		{
+			"seed": 1436,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1313,
+			"bytes": 90009
+		},
+		{
+			"seed": 1437,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 265,
+			"bytes": 12833
+		},
+		{
+			"seed": 1438,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 442,
+			"bytes": 43178
+		},
+		{
+			"seed": 1439,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 2312,
+			"bytes": 113283
+		},
+		{
+			"seed": 1440,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 199,
+			"bytes": 8567
+		},
+		{
+			"seed": 1441,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 353,
+			"bytes": 40831
+		},
+		{
+			"seed": 1442,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 647,
+			"bytes": 99305
+		},
+		{
+			"seed": 1443,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 206,
+			"bytes": 15563
+		},
+		{
+			"seed": 1444,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 327,
+			"bytes": 34569
+		},
+		{
+			"seed": 1445,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 523,
+			"bytes": 82151
+		},
+		{
+			"seed": 1446,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 223,
+			"bytes": 16447
+		},
+		{
+			"seed": 1447,
+			"size": "medium",
+			"outcome": "linear-scan:build:VerificationError: verification failed for f#: v#: exception taken after other operations,portable:build:VerificationError: verification failed for f#: v#: exception taken after other operations,spill-only:build:VerificationError: verification failed for f#: v#: exception taken after other operations",
+			"ms": 141,
+			"bytes": 43638,
+			"reducedBytes": 436
+		},
+		{
+			"seed": 1448,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 841,
+			"bytes": 104319
+		},
+		{
+			"seed": 1449,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 205,
+			"bytes": 11949
+		},
+		{
+			"seed": 1450,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 309,
+			"bytes": 36759
+		},
+		{
+			"seed": 1451,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 539,
+			"bytes": 77338
+		},
+		{
+			"seed": 1452,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 215,
+			"bytes": 11075
+		},
+		{
+			"seed": 1453,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 329,
+			"bytes": 35996
+		},
+		{
+			"seed": 1454,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 717,
+			"bytes": 113499
+		},
+		{
+			"seed": 1455,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 211,
+			"bytes": 9585
+		},
+		{
+			"seed": 1456,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 311,
+			"bytes": 31100
+		},
+		{
+			"seed": 1457,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 600,
+			"bytes": 92034
+		},
+		{
+			"seed": 1458,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 208,
+			"bytes": 12892
+		},
+		{
+			"seed": 1459,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 254,
+			"bytes": 26286
+		},
+		{
+			"seed": 1460,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 678,
+			"bytes": 94575
+		},
+		{
+			"seed": 1461,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 210,
+			"bytes": 13325
+		},
+		{
+			"seed": 1462,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 266,
+			"bytes": 30417
+		},
+		{
+			"seed": 1463,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1026,
+			"bytes": 118471
+		},
+		{
+			"seed": 1464,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 238,
+			"bytes": 15465
+		},
+		{
+			"seed": 1465,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 275,
+			"bytes": 27694
+		},
+		{
+			"seed": 1466,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 522,
+			"bytes": 80609
+		},
+		{
+			"seed": 1467,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 212,
+			"bytes": 15443
+		},
+		{
+			"seed": 1468,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 355,
+			"bytes": 45036
+		},
+		{
+			"seed": 1469,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 576,
+			"bytes": 83292
+		},
+		{
+			"seed": 1470,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 212,
+			"bytes": 12223
+		},
+		{
+			"seed": 1471,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 339,
+			"bytes": 42671
+		},
+		{
+			"seed": 1472,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 642,
+			"bytes": 96535
+		},
+		{
+			"seed": 1473,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 215,
+			"bytes": 13152
+		},
+		{
+			"seed": 1474,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 299,
+			"bytes": 36672
+		},
+		{
+			"seed": 1475,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 722,
+			"bytes": 116216
+		},
+		{
+			"seed": 1476,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 225,
+			"bytes": 13563
+		},
+		{
+			"seed": 1477,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 388,
+			"bytes": 41605
+		},
+		{
+			"seed": 1478,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 879,
+			"bytes": 108101
+		},
+		{
+			"seed": 1479,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 199,
+			"bytes": 10516
+		},
+		{
+			"seed": 1480,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 343,
+			"bytes": 42221
+		},
+		{
+			"seed": 1481,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 581,
+			"bytes": 87802
+		},
+		{
+			"seed": 1482,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 213,
+			"bytes": 17697
+		},
+		{
+			"seed": 1483,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 329,
+			"bytes": 39683
+		},
+		{
+			"seed": 1484,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 666,
+			"bytes": 105678
+		},
+		{
+			"seed": 1485,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 221,
+			"bytes": 13493
+		},
+		{
+			"seed": 1486,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 316,
+			"bytes": 35879
+		},
+		{
+			"seed": 1487,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 786,
+			"bytes": 95192
+		},
+		{
+			"seed": 1488,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 207,
+			"bytes": 11047
+		},
+		{
+			"seed": 1489,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 361,
+			"bytes": 44136
+		},
+		{
+			"seed": 1490,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 534,
+			"bytes": 76793
+		},
+		{
+			"seed": 1491,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 202,
+			"bytes": 12448
+		},
+		{
+			"seed": 1492,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 258,
+			"bytes": 25658
+		},
+		{
+			"seed": 1493,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 465,
+			"bytes": 80213
+		},
+		{
+			"seed": 1494,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 201,
+			"bytes": 10148
+		},
+		{
+			"seed": 1495,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 377,
+			"bytes": 44683
+		},
+		{
+			"seed": 1496,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 626,
+			"bytes": 88687
+		},
+		{
+			"seed": 1497,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 188,
+			"bytes": 9014
+		},
+		{
+			"seed": 1498,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 353,
+			"bytes": 56695
+		},
+		{
+			"seed": 1499,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 820,
+			"bytes": 110258
+		},
+		{
+			"seed": 1500,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 203,
+			"bytes": 9451
+		},
+		{
+			"seed": 1501,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 369,
+			"bytes": 53487
+		},
+		{
+			"seed": 1502,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 551,
+			"bytes": 79565
+		},
+		{
+			"seed": 1503,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 207,
+			"bytes": 12308
+		},
+		{
+			"seed": 1504,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 331,
+			"bytes": 41050
+		},
+		{
+			"seed": 1505,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 508,
+			"bytes": 81201
+		},
+		{
+			"seed": 1506,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 204,
+			"bytes": 12428
+		},
+		{
+			"seed": 1507,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 311,
+			"bytes": 40345
+		},
+		{
+			"seed": 1508,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 828,
+			"bytes": 116003
+		},
+		{
+			"seed": 1509,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 200,
+			"bytes": 10631
+		},
+		{
+			"seed": 1510,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 330,
+			"bytes": 48277
+		},
+		{
+			"seed": 1511,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 613,
+			"bytes": 96848
+		},
+		{
+			"seed": 1512,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 206,
+			"bytes": 13030
+		},
+		{
+			"seed": 1513,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 235,
+			"bytes": 25067
+		},
+		{
+			"seed": 1514,
+			"size": "large",
+			"outcome": "linear-scan:build:VerificationError: verification failed for f#: v#: exception taken after other operations,portable:build:VerificationError: verification failed for f#: v#: exception taken after other operations,spill-only:build:VerificationError: verification failed for f#: v#: exception taken after other operations",
+			"ms": 368,
+			"bytes": 106828,
+			"reducedBytes": 364
+		},
+		{
+			"seed": 1515,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 263,
+			"bytes": 17444
+		},
+		{
+			"seed": 1516,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 289,
+			"bytes": 31640
+		},
+		{
+			"seed": 1517,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 679,
+			"bytes": 103443
+		},
+		{
+			"seed": 1518,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 219,
+			"bytes": 14702
+		},
+		{
+			"seed": 1519,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 376,
+			"bytes": 47046
+		},
+		{
+			"seed": 1520,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 630,
+			"bytes": 92658
+		},
+		{
+			"seed": 1521,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 213,
+			"bytes": 14066
+		},
+		{
+			"seed": 1522,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 323,
+			"bytes": 46631
+		},
+		{
+			"seed": 1523,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 496,
+			"bytes": 85420
+		},
+		{
+			"seed": 1524,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 199,
+			"bytes": 16388
+		},
+		{
+			"seed": 1525,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 272,
+			"bytes": 33000
+		},
+		{
+			"seed": 1526,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 433,
+			"bytes": 70984
+		},
+		{
+			"seed": 1527,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 200,
+			"bytes": 15211
+		},
+		{
+			"seed": 1528,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 346,
+			"bytes": 50490
+		},
+		{
+			"seed": 1529,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1079,
+			"bytes": 101115
+		},
+		{
+			"seed": 1530,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 199,
+			"bytes": 9305
+		},
+		{
+			"seed": 1531,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 299,
+			"bytes": 29413
+		},
+		{
+			"seed": 1532,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 508,
+			"bytes": 81736
+		},
+		{
+			"seed": 1533,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 207,
+			"bytes": 10319
+		},
+		{
+			"seed": 1534,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 331,
+			"bytes": 32958
+		},
+		{
+			"seed": 1535,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 767,
+			"bytes": 106750
+		},
+		{
+			"seed": 1536,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 211,
+			"bytes": 9524
+		},
+		{
+			"seed": 1537,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 291,
+			"bytes": 31730
+		},
+		{
+			"seed": 1538,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 635,
+			"bytes": 88109
+		},
+		{
+			"seed": 1539,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 222,
+			"bytes": 17250
+		},
+		{
+			"seed": 1540,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 254,
+			"bytes": 26367
+		},
+		{
+			"seed": 1541,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 594,
+			"bytes": 109731
+		},
+		{
+			"seed": 1542,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 204,
+			"bytes": 16487
+		},
+		{
+			"seed": 1543,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 290,
+			"bytes": 35132
+		},
+		{
+			"seed": 1544,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 678,
+			"bytes": 91445
+		},
+		{
+			"seed": 1545,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 210,
+			"bytes": 16938
+		},
+		{
+			"seed": 1546,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 387,
+			"bytes": 53592
+		},
+		{
+			"seed": 1547,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 834,
+			"bytes": 92981
+		},
+		{
+			"seed": 1548,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 301,
+			"bytes": 10316
+		},
+		{
+			"seed": 1549,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 551,
+			"bytes": 51166
+		},
+		{
+			"seed": 1550,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 901,
+			"bytes": 127631
+		},
+		{
+			"seed": 1551,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 255,
+			"bytes": 12105
+		},
+		{
+			"seed": 1552,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 405,
+			"bytes": 42648
+		},
+		{
+			"seed": 1553,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 732,
+			"bytes": 85517
+		},
+		{
+			"seed": 1554,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 241,
+			"bytes": 12222
+		},
+		{
+			"seed": 1555,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 387,
+			"bytes": 43123
+		},
+		{
+			"seed": 1556,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 525,
+			"bytes": 83855
+		},
+		{
+			"seed": 1557,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 237,
+			"bytes": 10515
+		},
+		{
+			"seed": 1558,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 315,
+			"bytes": 30391
+		},
+		{
+			"seed": 1559,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 977,
+			"bytes": 115507
+		},
+		{
+			"seed": 1560,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 246,
+			"bytes": 9942
+		},
+		{
+			"seed": 1561,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 407,
+			"bytes": 33990
+		},
+		{
+			"seed": 1562,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1124,
+			"bytes": 133363
+		},
+		{
+			"seed": 1563,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 258,
+			"bytes": 11726
+		},
+		{
+			"seed": 1564,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 601,
+			"bytes": 59394
+		},
+		{
+			"seed": 1565,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 685,
+			"bytes": 81854
+		},
+		{
+			"seed": 1566,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 272,
+			"bytes": 10941
+		},
+		{
+			"seed": 1567,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 367,
+			"bytes": 27209
+		},
+		{
+			"seed": 1568,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 786,
+			"bytes": 82787
+		},
+		{
+			"seed": 1569,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 300,
+			"bytes": 14433
+		},
+		{
+			"seed": 1570,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 421,
+			"bytes": 34103
+		},
+		{
+			"seed": 1571,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 995,
+			"bytes": 100092
+		},
+		{
+			"seed": 1572,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 260,
+			"bytes": 8963
+		},
+		{
+			"seed": 1573,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 384,
+			"bytes": 33262
+		},
+		{
+			"seed": 1574,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 831,
+			"bytes": 93722
+		},
+		{
+			"seed": 1575,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 321,
+			"bytes": 11619
+		},
+		{
+			"seed": 1576,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 740,
+			"bytes": 42066
+		},
+		{
+			"seed": 1577,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1349,
+			"bytes": 122604
+		},
+		{
+			"seed": 1578,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 300,
+			"bytes": 12653
+		},
+		{
+			"seed": 1579,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 533,
+			"bytes": 54208
+		},
+		{
+			"seed": 1580,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1041,
+			"bytes": 88871
+		},
+		{
+			"seed": 1581,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 261,
+			"bytes": 8274
+		},
+		{
+			"seed": 1582,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 424,
+			"bytes": 28818
+		},
+		{
+			"seed": 1583,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1140,
+			"bytes": 134244
+		},
+		{
+			"seed": 1584,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 275,
+			"bytes": 9185
+		},
+		{
+			"seed": 1585,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 504,
+			"bytes": 36628
+		},
+		{
+			"seed": 1586,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1398,
+			"bytes": 125236
+		},
+		{
+			"seed": 1587,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 279,
+			"bytes": 11412
+		},
+		{
+			"seed": 1588,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 434,
+			"bytes": 27615
+		},
+		{
+			"seed": 1589,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1676,
+			"bytes": 139366
+		},
+		{
+			"seed": 1590,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 357,
+			"bytes": 12981
+		},
+		{
+			"seed": 1591,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 623,
+			"bytes": 39880
+		},
+		{
+			"seed": 1592,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1542,
+			"bytes": 101764
+		},
+		{
+			"seed": 1593,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 301,
+			"bytes": 9698
+		},
+		{
+			"seed": 1594,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 480,
+			"bytes": 37064
+		},
+		{
+			"seed": 1595,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 1090,
+			"bytes": 94857
+		},
+		{
+			"seed": 1596,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 320,
+			"bytes": 18695
+		},
+		{
+			"seed": 1597,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 506,
+			"bytes": 39093
+		},
+		{
+			"seed": 1598,
+			"size": "large",
+			"outcome": "ok",
+			"ms": 849,
+			"bytes": 105784
+		},
+		{
+			"seed": 1599,
+			"size": "small",
+			"outcome": "ok",
+			"ms": 221,
+			"bytes": 8702
+		},
+		{
+			"seed": 1600,
+			"size": "medium",
+			"outcome": "ok",
+			"ms": 449,
+			"bytes": 49448
+		}
+	]
+}

@@ -1089,6 +1089,21 @@ to preview issue decisions. The summary shows family coverage and
 the largest measurable screen ratios. Each shard's JSONL artifact retains
 the case seed, build times, phase timings and confirmation samples.
 
+The new compiler's register allocator has a fuzzer of its own. It generates seeded
+programs that keep more values live than there are registers, across calls with up to
+twelve arguments, recursion, closures over mutable locals, handlers around
+throwing callees and allocation in loops. Each program builds in-process through the
+driver as an arm64 executable with allocated registers, a spill-only executable and a
+portable image, and each must print what Node prints and exit alike, also under
+`MAL_GC_STRESS`. A mismatch is reduced while it persists, and the run directory under
+`.cache/regalloc-fuzz/` keeps its seed with the original and reduced programs.
+`--print` shows the program of a seed, and `tests/poc/regalloc-fuzz.test.ts` keeps a
+fixed sample in the driver lane.
+
+```sh
+node bench/poc/regalloc-fuzz/run.ts --seed 42 --count 200
+```
+
 ## Manual Diagnostics
 
 These investigation tools are intentionally not gates because they require a
