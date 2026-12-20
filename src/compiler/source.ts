@@ -4648,7 +4648,11 @@ class FamilyLowering {
 			position,
 			[parent, target, this.#thisRaw(position, receiver), ...values],
 		);
-		this.#assign(receiver, result);
+		// An arrow can run super() while the parent constructor runs, so a captured
+		// receiver is checked when that constructor returns, not when this call began.
+		if (receiver.cell)
+			this.#runtime("bindThis", position, [this.#rawBinding(receiver, position), result]);
+		else this.#assign(receiver, result);
 		this.#initializeInstance(constructor, result, owner);
 		return result;
 	}

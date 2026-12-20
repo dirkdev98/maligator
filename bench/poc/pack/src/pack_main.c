@@ -2022,6 +2022,19 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             (const byte *) "Assignment to constant variable.");
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_BIND_THIS: {
+        if (count != 2) abort();
+        MalEnv *cell = mal_poc_cell(operands[0]);
+        // BindThisValue checks the binding once the parent constructor returns: an
+        // arrow that ran super() during that constructor has bound it already.
+        if (mal_env_slot_load(cell, 0) != MAL_VALUE_EMPTY) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
+                (const byte *) "Super constructor may only be called once");
+            return MAL_VALUE_UNDEFINED;
+        }
+        mal_poc_captures_store(vm, cell, 0, operands[1]);
+        return MAL_VALUE_UNDEFINED;
+    }
     case MAL_POC_RUNTIME_ARGUMENTS_OBJECT: {
         if (count < 3 || !mal_value_is_array_object(operands[0])) abort();
         MalArrayObject *actual = mal_value_to_array_object(operands[0]);

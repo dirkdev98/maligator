@@ -231,6 +231,30 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 		);
 	});
 
+	test("a super() run by the parent constructor makes the outer super() throw", () => {
+		agreeWithNode(
+			`
+			let constructed = 0;
+			class Base { constructor(callback) { constructed++; if (callback) callback(); } }
+			class Child extends Base {
+				constructor(spread) {
+					const inner = () => super();
+					try {
+						if (spread) super(...[inner]); else super(inner);
+						console.log("bound twice");
+					} catch (error) {
+						console.log(error.name, constructed, this instanceof Child);
+					}
+				}
+			}
+			new Child(false);
+			new Child(true);
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
 	test("an object method's arrow uses the method's home after the method is borrowed", () => {
 		agreeWithNode(
 			`

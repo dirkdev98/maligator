@@ -313,6 +313,7 @@ export const RUNTIME = [
 	{ name: "sloppyThis", operands: 1 },
 	{ name: "argumentsObject", operands: -3 },
 	{ name: "assignFunctionName", operands: 0 },
+	{ name: "bindThis", operands: 2 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
