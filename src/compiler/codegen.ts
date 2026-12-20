@@ -170,6 +170,7 @@ import {
 	Op,
 	indexFamily,
 	positionRow,
+	RUNTIME,
 	successors,
 } from "./ir.ts";
 import type { FamilyIndex, FamilyIr, PositionTable } from "./ir.ts";
@@ -1186,6 +1187,16 @@ function emit(
 	const storeArguments = (start: number, count: number) => {
 		for (let entry = 0; entry < count; entry++)
 			store(readBoxed(ir.operands[start + entry]!, T0), entry * 8);
+	};
+
+	const callRuntime = (index: number, code: number, start: number, count: number) => {
+		storeArguments(start, count);
+		asm.movInt32(1, code);
+		asm.emit(movSp(2, SP));
+		asm.movInt32(3, count);
+		callHelper(HELPERS.runtime);
+		resultBoxed(index, 0);
+		checkException();
 	};
 
 	/**
@@ -3018,14 +3029,37 @@ function emit(
 				callHelper(HELPERS.moduleBinding);
 				helperResult();
 				return;
-			case Op.Runtime:
-				storeArguments(b, c);
-				asm.movInt32(1, a);
-				asm.emit(movSp(2, SP));
-				asm.movInt32(3, c);
-				callHelper(HELPERS.runtime);
-				helperResult();
+			case Op.Runtime: {
+				const name = RUNTIME[a]!.name;
+				if (name !== "rawCell" && name !== "readCell") {
+					callRuntime(index, a, b, c);
+					return;
+				}
+				// These operands are compiler-created lexical cells. The mutator is
+				// their only writer, so a relaxed load matches the pack's cell read.
+				const cell = readBoxed(ir.operands[b]!, T0);
+				asm.emit(
+					andImm(TAG, cell, Value.payload),
+					ldr(LOADED, TAG, CAPTURE_SLOTS_OFFSET),
+				);
+				if (name === "rawCell") {
+					resultBoxed(index, LOADED);
+					return;
+				}
+				const miss = asm.label();
+				const done = asm.label();
+				asm.movConstant(TAG, Value.empty);
+				asm.emit(cmp(LOADED, TAG));
+				branchTo(Cond.EQ, miss);
+				resultBoxed(index, LOADED);
+				asm.bind(done);
+				later(() => {
+					asm.bind(miss);
+					callRuntime(index, a, b, c);
+					asm.b(done);
+				});
 				return;
+			}
 			case Op.Rest: {
 				const counted = asm.label();
 				load(1, argsSlot);

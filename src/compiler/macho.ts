@@ -146,8 +146,10 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 	const stringSize = align(strings.length, 8);
 	const bytes = new Uint8Array(stringOffset + stringSize);
 	const view = new DataView(bytes.buffer);
-	const u32 = (at: number, ...values: ReadonlyArray<number>) =>
-		values.forEach((value, index) => view.setUint32(at + index * 4, value >>> 0, true));
+	const u32 = (at: number, ...values: ReadonlyArray<number>) => {
+		for (let index = 0; index < values.length; index++)
+			view.setUint32(at + index * 4, values[index]!, true);
+	};
 	const u64 = (at: number, value: number) => view.setBigUint64(at, BigInt(value), true);
 	const name16 = (at: number, text: string) => bytes.set(encoder.encode(text), at);
 
@@ -192,19 +194,24 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		const relocations = [...section.relocations].sort(
 			(left, right) => right.offset - left.offset,
 		);
-		relocations.forEach((relocation, entry) => {
+		const start = relocationOffsets[index]!;
+		const count = relocations.length;
+		for (let entry = 0; entry < count; entry++) {
+			const offset = start + entry * 8;
+			const relocation = relocations[entry]!;
 			const form = RELOCATION_FORMS[relocation.kind];
+			view.setUint32(offset, relocation.offset, true);
 			// r_symbolnum:24, r_pcrel:1, r_length:2, r_extern:1, r_type:4
-			u32(
-				relocationOffsets[index]! + entry * 8,
-				relocation.offset,
+			view.setUint32(
+				offset + 4,
 				symbolIndex.get(relocation.symbol)! |
 					((form.pcRelative ? 1 : 0) << 24) |
 					(form.length << 25) |
 					(1 << 27) |
 					(form.type << 28),
+				true,
 			);
-		});
+		}
 	});
 	at += segmentCommandSize;
 

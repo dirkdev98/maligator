@@ -1879,12 +1879,16 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 3) abort();
         mal_vm_op_define_private(vm, operands[0], operands[1], operands[2]);
         return MAL_VALUE_UNDEFINED;
-    case MAL_POC_RUNTIME_LOAD_PRIVATE:
+    case MAL_POC_RUNTIME_LOAD_PRIVATE: {
         if (count != 2) abort();
+        MalValue value;
+        if (mal_vm_private_try_load(operands[0], operands[1], &value)) return value;
         return mal_vm_op_load_private(vm, operands[0], operands[1]);
+    }
     case MAL_POC_RUNTIME_STORE_PRIVATE:
         if (count != 3) abort();
-        mal_vm_op_store_private(vm, operands[0], operands[1], operands[2]);
+        if (!mal_vm_private_try_store(operands[0], operands[1], operands[2]))
+            mal_vm_op_store_private(vm, operands[0], operands[1], operands[2]);
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_HAS_PRIVATE:
         if (count != 2) abort();

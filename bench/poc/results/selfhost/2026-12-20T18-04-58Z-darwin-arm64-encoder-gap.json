@@ -1,0 +1,1767 @@
+{
+	"baseCommit": "f33a4fe72885dc17786fc796f70beae81a0c38d3",
+	"recordedAtUtc": "2026-12-20T18:04:58.791031+00:00",
+	"indicative": true,
+	"environment": {
+		"platform": "Darwin arm64",
+		"node": "v26.13.0",
+		"bun": "1.5.0",
+		"power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=38207587)\t99%; finishing charge; 0:14 remaining present: true",
+		"niceness": 15,
+		"otherActivity": "Concurrent developer jobs and host background processes"
+	},
+	"workload": {
+		"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+		"functions": 17112,
+		"objectBytes": 18477864,
+		"inputSha256": "d9bc56b75b1697c07aaa757945d9befbc37cd94b53c424a7a0431fedadbf5af2",
+		"graph": "bench/poc/fixtures/legacy-graph/graph.json#functions.instructions"
+	},
+	"sources": {
+		"base": {
+			"bench/poc/selfhost/encode.ts": "1dd4f7fe7d9fb6dde4c40f779fda25284c9f26c52821da9ff0560ca4274a8a1b",
+			"bench/poc/selfhost/kernel.ts": "ce6b58be45694f45cca9b861e0e15fc9b382181de90aaa8d764385d74efcbd27",
+			"src/compiler/arm64.ts": "aa8f1b51deb534fa2631b13647dc09f0a5ca712c6e22b0e7237610ff1591781a",
+			"src/compiler/macho.ts": "1acf799250eb9560ad72c3769f467229ecf6c6756cf81e7749a347d1166e0377",
+			"src/compiler/codegen.ts": "a56fe05ef39ea9acf457c7bb71eb45b316eac950a989f799e5d35ecd6505c52c",
+			"bench/poc/pack/src/pack_main.c": "ebe35f48a926e2e8ea8dfca44090db4fb00c151ce0d0e500d6132e0f83545b93"
+		},
+		"candidate": {
+			"bench/poc/selfhost/encode.ts": "1dd4f7fe7d9fb6dde4c40f779fda25284c9f26c52821da9ff0560ca4274a8a1b",
+			"bench/poc/selfhost/kernel.ts": "ce6b58be45694f45cca9b861e0e15fc9b382181de90aaa8d764385d74efcbd27",
+			"src/compiler/arm64.ts": "aa8f1b51deb534fa2631b13647dc09f0a5ca712c6e22b0e7237610ff1591781a",
+			"src/compiler/macho.ts": "e0c8f3c72fb90848645c61a93d4c5dc7a8a987b3f3fb3f8cc84f83c5c1508bf9",
+			"src/compiler/codegen.ts": "a8f4b88294cb84d2e547bcc85e336aaac53a678fd042540b187762d785e9c26d",
+			"bench/poc/pack/src/pack_main.c": "bbacf3e2fb08f4c4dd26f232f31daae40d256bb20492198d0d933afad2ea0bd9"
+		}
+	},
+	"packs": {
+		"base": {
+			"identity": "a9cc3488021a6c5b34147d21128f9c9a76179fd446f5b1932d16cd0eddcf3d4e",
+			"abiVersion": 20,
+			"target": "aarch64-apple-darwin",
+			"sdk": {
+				"version": "27.3",
+				"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+			},
+			"manifestSha256": "4794504dd4cc92cb37b66ac1cecf8924c02402e0f3cc5de3b9ccde35e69a38bc"
+		},
+		"candidate": {
+			"identity": "72c41b2e7b5d1df7ff906845082c52d73ed6d8f77e87107c364c6b14cb90ebdd",
+			"abiVersion": 20,
+			"target": "aarch64-apple-darwin",
+			"sdk": {
+				"version": "27.3",
+				"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+			},
+			"manifestSha256": "6b57065c6c6922ae8851664d52739d81b697baf629668b90869fa2d1d8f03ef4"
+		}
+	},
+	"runtime": {
+		"protocol": "Parity against Node before timing. One discarded run per command, six interleaved rounds reversing adjacent orders. Each native runtime is compared with Node and Bun running the identical encoder and writer sources.",
+		"orders": [
+			[
+				"base",
+				"private-pack",
+				"cells",
+				"private-cells",
+				"candidate",
+				"node-base",
+				"bun-base",
+				"node-candidate",
+				"bun-candidate"
+			],
+			[
+				"bun-candidate",
+				"node-candidate",
+				"bun-base",
+				"node-base",
+				"candidate",
+				"private-cells",
+				"cells",
+				"private-pack",
+				"base"
+			],
+			[
+				"private-cells",
+				"candidate",
+				"node-base",
+				"bun-base",
+				"node-candidate",
+				"bun-candidate",
+				"base",
+				"private-pack",
+				"cells"
+			],
+			[
+				"cells",
+				"private-pack",
+				"base",
+				"bun-candidate",
+				"node-candidate",
+				"bun-base",
+				"node-base",
+				"candidate",
+				"private-cells"
+			],
+			[
+				"bun-base",
+				"node-candidate",
+				"bun-candidate",
+				"base",
+				"private-pack",
+				"cells",
+				"private-cells",
+				"candidate",
+				"node-base"
+			],
+			[
+				"node-base",
+				"candidate",
+				"private-cells",
+				"cells",
+				"private-pack",
+				"base",
+				"bun-candidate",
+				"node-candidate",
+				"bun-base"
+			]
+		],
+		"runs": [
+			{
+				"base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.49525,
+					"encodeMs": 849.0693749999999,
+					"hashMs": 13.574291000000017,
+					"encodeCpuUs": 846671,
+					"hashCpuUs": 13569
+				},
+				"private-pack": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.495625,
+					"encodeMs": 769.513,
+					"hashMs": 12.749791999999957,
+					"encodeCpuUs": 770460,
+					"hashCpuUs": 12751
+				},
+				"cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.497125,
+					"encodeMs": 903.889333,
+					"hashMs": 13.771334000000024,
+					"encodeCpuUs": 893734,
+					"hashCpuUs": 13784
+				},
+				"private-cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.564167,
+					"encodeMs": 826.352583,
+					"hashMs": 12.605542000000014,
+					"encodeCpuUs": 826476,
+					"hashCpuUs": 12635
+				},
+				"candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.55175,
+					"encodeMs": 722.251792,
+					"hashMs": 12.336957999999981,
+					"encodeCpuUs": 723613,
+					"hashCpuUs": 12344
+				},
+				"node-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 39.510458,
+					"encodeMs": 217.49666699999997,
+					"hashMs": 18.715750000000014,
+					"encodeCpuUs": 314357,
+					"hashCpuUs": 23927
+				},
+				"bun-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 28.462084,
+					"encodeMs": 157.588416,
+					"hashMs": 10.632959,
+					"encodeCpuUs": 309679,
+					"hashCpuUs": 24157
+				},
+				"node-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 38.054333,
+					"encodeMs": 225.71662500000002,
+					"hashMs": 22.75316700000002,
+					"encodeCpuUs": 329167,
+					"hashCpuUs": 29089
+				},
+				"bun-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 11.259375,
+					"encodeMs": 210.52875,
+					"hashMs": 12.235582999999991,
+					"encodeCpuUs": 368526,
+					"hashCpuUs": 29545
+				}
+			},
+			{
+				"bun-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 5.657,
+					"encodeMs": 148.711625,
+					"hashMs": 10.462874999999997,
+					"encodeCpuUs": 276961,
+					"hashCpuUs": 12782
+				},
+				"node-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 43.688167,
+					"encodeMs": 218.37575,
+					"hashMs": 19.331457999999998,
+					"encodeCpuUs": 316698,
+					"hashCpuUs": 25205
+				},
+				"bun-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 6.255667,
+					"encodeMs": 165.59758300000001,
+					"hashMs": 19.29720900000001,
+					"encodeCpuUs": 339373,
+					"hashCpuUs": 40369
+				},
+				"node-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 43.296417,
+					"encodeMs": 272.854792,
+					"hashMs": 20.90641599999998,
+					"encodeCpuUs": 404064,
+					"hashCpuUs": 27466
+				},
+				"candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.502916,
+					"encodeMs": 715.970167,
+					"hashMs": 13.336457999999993,
+					"encodeCpuUs": 715262,
+					"hashCpuUs": 13331
+				},
+				"private-cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.506583,
+					"encodeMs": 841.576708,
+					"hashMs": 13.727333999999928,
+					"encodeCpuUs": 820591,
+					"hashCpuUs": 13731
+				},
+				"cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.520125,
+					"encodeMs": 777.036209,
+					"hashMs": 11.91937500000006,
+					"encodeCpuUs": 778038,
+					"hashCpuUs": 11923
+				},
+				"private-pack": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.4645,
+					"encodeMs": 728.7457909999999,
+					"hashMs": 11.40091700000005,
+					"encodeCpuUs": 729670,
+					"hashCpuUs": 11399
+				},
+				"base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.464542,
+					"encodeMs": 824.984917,
+					"hashMs": 12.09279099999992,
+					"encodeCpuUs": 823774,
+					"hashCpuUs": 12095
+				}
+			},
+			{
+				"private-cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.476708,
+					"encodeMs": 717.762917,
+					"hashMs": 11.502415999999926,
+					"encodeCpuUs": 718766,
+					"hashCpuUs": 11504
+				},
+				"candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.466916,
+					"encodeMs": 668.793042,
+					"hashMs": 11.291500000000042,
+					"encodeCpuUs": 669625,
+					"hashCpuUs": 11295
+				},
+				"node-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 36.989416,
+					"encodeMs": 211.503709,
+					"hashMs": 17.94674999999998,
+					"encodeCpuUs": 300340,
+					"hashCpuUs": 22744
+				},
+				"bun-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 6.20825,
+					"encodeMs": 147.39775,
+					"hashMs": 10.13816700000001,
+					"encodeCpuUs": 283155,
+					"hashCpuUs": 22775
+				},
+				"node-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 40.466375,
+					"encodeMs": 209.73675,
+					"hashMs": 17.913166999999987,
+					"encodeCpuUs": 301271,
+					"hashCpuUs": 22932
+				},
+				"bun-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 5.946833,
+					"encodeMs": 137.982542,
+					"hashMs": 10.555833000000007,
+					"encodeCpuUs": 266969,
+					"hashCpuUs": 23295
+				},
+				"base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.469584,
+					"encodeMs": 788.321791,
+					"hashMs": 11.49270899999999,
+					"encodeCpuUs": 789218,
+					"hashCpuUs": 11494
+				},
+				"private-pack": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.468583,
+					"encodeMs": 743.268958,
+					"hashMs": 11.564875000000029,
+					"encodeCpuUs": 744374,
+					"hashCpuUs": 11569
+				},
+				"cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.468666,
+					"encodeMs": 787.1437090000001,
+					"hashMs": 12.498749999999973,
+					"encodeCpuUs": 788136,
+					"hashCpuUs": 12506
+				}
+			},
+			{
+				"cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.467,
+					"encodeMs": 780.267792,
+					"hashMs": 11.522416000000021,
+					"encodeCpuUs": 780964,
+					"hashCpuUs": 11526
+				},
+				"private-pack": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.468041,
+					"encodeMs": 736.32875,
+					"hashMs": 11.75649999999996,
+					"encodeCpuUs": 737371,
+					"hashCpuUs": 11761
+				},
+				"base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.469459,
+					"encodeMs": 794.047833,
+					"hashMs": 11.787874999999985,
+					"encodeCpuUs": 795077,
+					"hashCpuUs": 11787
+				},
+				"bun-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 5.942209,
+					"encodeMs": 142.56400000000002,
+					"hashMs": 10.203415999999976,
+					"encodeCpuUs": 272626,
+					"hashCpuUs": 23170
+				},
+				"node-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 40.092042,
+					"encodeMs": 206.844708,
+					"hashMs": 17.99479199999999,
+					"encodeCpuUs": 296306,
+					"hashCpuUs": 23017
+				},
+				"bun-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 6.036458,
+					"encodeMs": 144.957959,
+					"hashMs": 10.354874999999993,
+					"encodeCpuUs": 278133,
+					"hashCpuUs": 22374
+				},
+				"node-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 36.913,
+					"encodeMs": 212.94491599999998,
+					"hashMs": 18.330583999999988,
+					"encodeCpuUs": 304019,
+					"hashCpuUs": 23514
+				},
+				"candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.469666,
+					"encodeMs": 679.4925840000001,
+					"hashMs": 12.560582999999951,
+					"encodeCpuUs": 679915,
+					"hashCpuUs": 12569
+				},
+				"private-cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.474833,
+					"encodeMs": 707.46325,
+					"hashMs": 11.291124999999965,
+					"encodeCpuUs": 707288,
+					"hashCpuUs": 11291
+				}
+			},
+			{
+				"bun-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 6.043292,
+					"encodeMs": 142.565416,
+					"hashMs": 10.068208999999996,
+					"encodeCpuUs": 261696,
+					"hashCpuUs": 12160
+				},
+				"node-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 37.023791,
+					"encodeMs": 209.544625,
+					"hashMs": 19.757791999999995,
+					"encodeCpuUs": 300500,
+					"hashCpuUs": 25040
+				},
+				"bun-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 8.552375,
+					"encodeMs": 149.62275,
+					"hashMs": 10.22833399999999,
+					"encodeCpuUs": 294677,
+					"hashCpuUs": 23745
+				},
+				"base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.475625,
+					"encodeMs": 794.766834,
+					"hashMs": 11.74579099999994,
+					"encodeCpuUs": 794662,
+					"hashCpuUs": 11750
+				},
+				"private-pack": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.477291,
+					"encodeMs": 764.4912089999999,
+					"hashMs": 12.472500000000082,
+					"encodeCpuUs": 763926,
+					"hashCpuUs": 12476
+				},
+				"cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.472834,
+					"encodeMs": 779.8952909999999,
+					"hashMs": 12.029084000000012,
+					"encodeCpuUs": 780849,
+					"hashCpuUs": 12032
+				},
+				"private-cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.479541,
+					"encodeMs": 726.036584,
+					"hashMs": 12.705458000000021,
+					"encodeCpuUs": 726074,
+					"hashCpuUs": 12709
+				},
+				"candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.52125,
+					"encodeMs": 687.471333,
+					"hashMs": 12.214791999999989,
+					"encodeCpuUs": 688405,
+					"hashCpuUs": 12216
+				},
+				"node-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 37.383625,
+					"encodeMs": 210.308042,
+					"hashMs": 18.152582999999993,
+					"encodeCpuUs": 302619,
+					"hashCpuUs": 22952
+				}
+			},
+			{
+				"node-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 41.503291,
+					"encodeMs": 217.12620900000002,
+					"hashMs": 19.448915999999997,
+					"encodeCpuUs": 310324,
+					"hashCpuUs": 24687
+				},
+				"candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.488833,
+					"encodeMs": 699.367667,
+					"hashMs": 12.180875000000015,
+					"encodeCpuUs": 699351,
+					"hashCpuUs": 12192
+				},
+				"private-cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.477833,
+					"encodeMs": 718.171167,
+					"hashMs": 11.844666999999959,
+					"encodeCpuUs": 719199,
+					"hashCpuUs": 11846
+				},
+				"cells": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.468333,
+					"encodeMs": 790.1720419999999,
+					"hashMs": 11.664875000000052,
+					"encodeCpuUs": 789545,
+					"hashCpuUs": 11669
+				},
+				"private-pack": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.470834,
+					"encodeMs": 756.33675,
+					"hashMs": 16.007540999999947,
+					"encodeCpuUs": 757367,
+					"hashCpuUs": 15519
+				},
+				"base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 0.472209,
+					"encodeMs": 805.827666,
+					"hashMs": 12.253583999999933,
+					"encodeCpuUs": 806766,
+					"hashCpuUs": 12257
+				},
+				"bun-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 5.966917,
+					"encodeMs": 146.493875,
+					"hashMs": 10.75200000000001,
+					"encodeCpuUs": 285603,
+					"hashCpuUs": 24561
+				},
+				"node-candidate": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 47.15575,
+					"encodeMs": 211.241583,
+					"hashMs": 19.261874999999975,
+					"encodeCpuUs": 303162,
+					"hashCpuUs": 24889
+				},
+				"bun-base": {
+					"checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+					"functions": 17112,
+					"objectBytes": 18477864,
+					"readyMs": 6.05275,
+					"encodeMs": 147.47475,
+					"hashMs": 11.873707999999993,
+					"encodeCpuUs": 289027,
+					"hashCpuUs": 27709
+				}
+			}
+		],
+		"mediansCpuUs": {
+			"base": {
+				"encodeCpuUs": 800921.5,
+				"hashCpuUs": 11941.0
+			},
+			"private-pack": {
+				"encodeCpuUs": 750870.5,
+				"hashCpuUs": 12118.5
+			},
+			"cells": {
+				"encodeCpuUs": 784550.0,
+				"hashCpuUs": 11977.5
+			},
+			"private-cells": {
+				"encodeCpuUs": 722636.5,
+				"hashCpuUs": 12240.5
+			},
+			"candidate": {
+				"encodeCpuUs": 693878.0,
+				"hashCpuUs": 12280.0
+			},
+			"node-base": {
+				"encodeCpuUs": 307171.5,
+				"hashCpuUs": 23720.5
+			},
+			"bun-base": {
+				"encodeCpuUs": 286091.0,
+				"hashCpuUs": 23466.0
+			},
+			"node-candidate": {
+				"encodeCpuUs": 302216.5,
+				"hashCpuUs": 24964.5
+			},
+			"bun-candidate": {
+				"encodeCpuUs": 281282.0,
+				"hashCpuUs": 23520.0
+			}
+		},
+		"variantRatios": {
+			"privateHintsOnly": {
+				"encodeCpuUs": {
+					"min": 0.8857647850017116,
+					"median": 0.9330949882025811,
+					"max": 0.9613219205146339
+				},
+				"hashCpuUs": {
+					"min": 0.9397155280418601,
+					"median": 1.0021596617910018,
+					"max": 1.2661336379211878
+				}
+			},
+			"lexicalReadsOnly": {
+				"encodeCpuUs": {
+					"min": 0.9444799180357719,
+					"median": 0.9824336425109303,
+					"max": 1.055585935977493
+				},
+				"hashCpuUs": {
+					"min": 0.9520274129069103,
+					"median": 1.0008120941482894,
+					"max": 1.0880459370106141
+				}
+			},
+			"compilerAndPack": {
+				"encodeCpuUs": {
+					"min": 0.8895842792584869,
+					"median": 0.9122104897452651,
+					"max": 0.99613607615681
+				},
+				"hashCpuUs": {
+					"min": 0.9311666298179674,
+					"median": 0.9836690798973706,
+					"max": 1.1352625051674246
+				}
+			},
+			"writerIncrement": {
+				"encodeCpuUs": {
+					"min": 0.871642511311969,
+					"median": 0.9398755240697824,
+					"max": 0.9724026312606108
+				},
+				"hashCpuUs": {
+					"min": 0.9612085923361398,
+					"median": 0.9794005718765841,
+					"max": 1.1131874944646178
+				}
+			},
+			"allChanges": {
+				"encodeCpuUs": {
+					"min": 0.8484664566697668,
+					"median": 0.8607213571245292,
+					"max": 0.8682745510297727
+				},
+				"hashCpuUs": {
+					"min": 0.9097206868597538,
+					"median": 1.0171782411787273,
+					"max": 1.102190988011575
+				}
+			},
+			"nodeWriter": {
+				"encodeCpuUs": {
+					"min": 0.7837817771442148,
+					"median": 0.9849593457442449,
+					"max": 1.047112041405154
+				},
+				"hashCpuUs": {
+					"min": 0.9176800407776888,
+					"median": 1.0082241802435077,
+					"max": 1.215739541104192
+				}
+			},
+			"bunWriter": {
+				"encodeCpuUs": {
+					"min": 0.8160961537894883,
+					"median": 0.9841767380006394,
+					"max": 1.1900258009099745
+				},
+				"hashCpuUs": {
+					"min": 0.3166290965840125,
+					"median": 1.0292045308588444,
+					"max": 1.9527138157894737
+				}
+			}
+		},
+		"matchedControlRatios": {
+			"base": {
+				"node": {
+					"encodeCpuUs": {
+						"min": 2.0387215886592225,
+						"median": 2.620585108694571,
+						"max": 2.6933422828185787
+					},
+					"hashCpuUs": {
+						"min": 0.44036263016092625,
+						"median": 0.5033199438650255,
+						"max": 0.5670999289505579
+					}
+				},
+				"bun": {
+					"encodeCpuUs": {
+						"min": 2.427341008271135,
+						"median": 2.789273341704005,
+						"max": 3.0365844338469064
+					},
+					"hashCpuUs": {
+						"min": 0.29961108771582157,
+						"median": 0.5157465104990435,
+						"max": 0.9662828947368421
+					}
+				}
+			},
+			"private-cells": {
+				"node": {
+					"encodeCpuUs": {
+						"min": 2.030844123703176,
+						"median": 2.3598171308803457,
+						"max": 2.6291000359463923
+					},
+					"hashCpuUs": {
+						"min": 0.4798476931178353,
+						"median": 0.5028654555772328,
+						"max": 0.5537208086441269
+					}
+				},
+				"bun": {
+					"encodeCpuUs": {
+						"min": 2.4179619474737235,
+						"median": 2.540701859090026,
+						"max": 2.7744940694546343
+					},
+					"hashCpuUs": {
+						"min": 0.34013723401620055,
+						"median": 0.5048817551970753,
+						"max": 1.0451480263157895
+					}
+				}
+			},
+			"candidate": {
+				"node": {
+					"encodeCpuUs": {
+						"min": 2.198315748541014,
+						"median": 2.2746819286962436,
+						"max": 2.306855740495181
+					},
+					"hashCpuUs": {
+						"min": 0.4243528481556602,
+						"median": 0.49119906355963017,
+						"max": 0.5460746404831212
+					}
+				},
+				"bun": {
+					"encodeCpuUs": {
+						"min": 1.963533102142047,
+						"median": 2.4713150071698733,
+						"max": 2.582536891475695
+					},
+					"hashCpuUs": {
+						"min": 0.41780335082078185,
+						"median": 0.5054314649644472,
+						"max": 1.0429510248787357
+					}
+				}
+			}
+		}
+	},
+	"compile": {
+		"protocol": "Identical archived encoder input tree. One discarded build per compiler, four interleaved pairs reversing adjacent orders. Workers 0, persistence off, each compiler uses its own pack.",
+		"orders": [
+			[
+				"base",
+				"candidate"
+			],
+			[
+				"candidate",
+				"base"
+			],
+			[
+				"base",
+				"candidate"
+			],
+			[
+				"candidate",
+				"base"
+			]
+		],
+		"runs": [
+			{
+				"base": {
+					"stagesCpuUs": {
+						"request-destination": 860,
+						"identity": 2748,
+						"pack": 23000,
+						"head": 89,
+						"discover": 287481,
+						"buckets": 326,
+						"release": 23,
+						"symbol-check": 306,
+						"reclaim-staging": 126,
+						"persist-modules": 39,
+						"link": 1964,
+						"recheck-inputs": 241,
+						"persist": 55,
+						"record-identities": 20,
+						"publish": 1548,
+						"shutdown": 1555
+					},
+					"stagesWallMs": {
+						"request-destination": 0.8601249999999965,
+						"identity": 2.6742500000000007,
+						"pack": 19.284958000000003,
+						"head": 0.026416999999995028,
+						"discover": 109.48570900000001,
+						"buckets": 0.26433399999999097,
+						"release": 0.02345900000000256,
+						"symbol-check": 0.20550000000000068,
+						"reclaim-staging": 0.12520900000001234,
+						"persist-modules": 0.03762499999999136,
+						"link": 42.92616700000002,
+						"recheck-inputs": 0.24004200000001674,
+						"persist": 0.05474999999995589,
+						"record-identities": 0.019749999999987722,
+						"publish": 3.107167000000004,
+						"shutdown": 1.5559170000000222
+					},
+					"compileJobsCpuUs": 104297,
+					"analyzeWallMs": 53.63416699999999,
+					"emitWallMs": 51.083125000000024,
+					"buildThroughPublicationWallMs": 189.34308399999998,
+					"familyTextBytes": 532240,
+					"familyObjectBytes": 798720
+				},
+				"candidate": {
+					"stagesCpuUs": {
+						"request-destination": 878,
+						"identity": 2750,
+						"pack": 23059,
+						"head": 94,
+						"discover": 285054,
+						"buckets": 323,
+						"release": 24,
+						"symbol-check": 287,
+						"reclaim-staging": 131,
+						"persist-modules": 37,
+						"link": 2947,
+						"recheck-inputs": 243,
+						"persist": 58,
+						"record-identities": 28,
+						"publish": 1699,
+						"shutdown": 1497
+					},
+					"stagesWallMs": {
+						"request-destination": 0.8778750000000031,
+						"identity": 2.6656660000000016,
+						"pack": 19.269707999999994,
+						"head": 0.024459000000007336,
+						"discover": 109.01074999999999,
+						"buckets": 0.2592910000000188,
+						"release": 0.02287499999999909,
+						"symbol-check": 0.19900000000001228,
+						"reclaim-staging": 0.12129200000001106,
+						"persist-modules": 0.03683399999999892,
+						"link": 41.67987500000001,
+						"recheck-inputs": 0.24070800000001213,
+						"persist": 0.057999999999992724,
+						"record-identities": 0.027167000000019925,
+						"publish": 3.5657089999999982,
+						"shutdown": 1.507833000000005
+					},
+					"compileJobsCpuUs": 103654,
+					"analyzeWallMs": 52.880042,
+					"emitWallMs": 51.31308500000003,
+					"buildThroughPublicationWallMs": 188.258667,
+					"familyTextBytes": 539624,
+					"familyObjectBytes": 806104
+				}
+			},
+			{
+				"candidate": {
+					"stagesCpuUs": {
+						"request-destination": 868,
+						"identity": 2727,
+						"pack": 23073,
+						"head": 118,
+						"discover": 284269,
+						"buckets": 337,
+						"release": 23,
+						"symbol-check": 313,
+						"reclaim-staging": 132,
+						"persist-modules": 37,
+						"link": 2911,
+						"recheck-inputs": 243,
+						"persist": 55,
+						"record-identities": 20,
+						"publish": 1480,
+						"shutdown": 1559
+					},
+					"stagesWallMs": {
+						"request-destination": 0.867874999999998,
+						"identity": 2.6556250000000006,
+						"pack": 19.29100000000001,
+						"head": 0.024083000000004517,
+						"discover": 108.41087499999999,
+						"buckets": 0.2632499999999993,
+						"release": 0.023167000000000826,
+						"symbol-check": 0.21066700000000083,
+						"reclaim-staging": 0.12154200000000515,
+						"persist-modules": 0.03658300000000736,
+						"link": 41.85012499999999,
+						"recheck-inputs": 0.24091599999999858,
+						"persist": 0.05525000000000091,
+						"record-identities": 0.01875000000001137,
+						"publish": 2.367874999999998,
+						"shutdown": 1.5618750000000148
+					},
+					"compileJobsCpuUs": 103307,
+					"analyzeWallMs": 52.76741700000002,
+					"emitWallMs": 50.87549899999996,
+					"buildThroughPublicationWallMs": 186.768208,
+					"familyTextBytes": 539624,
+					"familyObjectBytes": 806104
+				},
+				"base": {
+					"stagesCpuUs": {
+						"request-destination": 853,
+						"identity": 2862,
+						"pack": 23045,
+						"head": 62,
+						"discover": 283625,
+						"buckets": 350,
+						"release": 24,
+						"symbol-check": 306,
+						"reclaim-staging": 123,
+						"persist-modules": 44,
+						"link": 1965,
+						"recheck-inputs": 241,
+						"persist": 55,
+						"record-identities": 20,
+						"publish": 1494,
+						"shutdown": 1507
+					},
+					"stagesWallMs": {
+						"request-destination": 0.8546249999999986,
+						"identity": 2.790957999999989,
+						"pack": 19.312166000000005,
+						"head": 0.02487499999999443,
+						"discover": 108.44800000000001,
+						"buckets": 0.27820800000000645,
+						"release": 0.023791999999986047,
+						"symbol-check": 0.20512499999998113,
+						"reclaim-staging": 0.12404200000000287,
+						"persist-modules": 0.0433749999999975,
+						"link": 41.97929099999999,
+						"recheck-inputs": 0.2394170000000031,
+						"persist": 0.05516699999998309,
+						"record-identities": 0.01904199999995626,
+						"publish": 2.0568330000000117,
+						"shutdown": 1.5302499999999668
+					},
+					"compileJobsCpuUs": 103494,
+					"analyzeWallMs": 52.43137499999999,
+					"emitWallMs": 51.24183200000002,
+					"buildThroughPublicationWallMs": 186.852708,
+					"familyTextBytes": 532240,
+					"familyObjectBytes": 798720
+				}
+			},
+			{
+				"base": {
+					"stagesCpuUs": {
+						"request-destination": 868,
+						"identity": 2767,
+						"pack": 23075,
+						"head": 39,
+						"discover": 283081,
+						"buckets": 326,
+						"release": 22,
+						"symbol-check": 294,
+						"reclaim-staging": 124,
+						"persist-modules": 37,
+						"link": 1949,
+						"recheck-inputs": 238,
+						"persist": 54,
+						"record-identities": 19,
+						"publish": 1481,
+						"shutdown": 1484
+					},
+					"stagesWallMs": {
+						"request-destination": 0.8673749999999956,
+						"identity": 2.6929159999999968,
+						"pack": 19.297292,
+						"head": 0.039332999999999174,
+						"discover": 108.316,
+						"buckets": 0.255375000000015,
+						"release": 0.022208000000006223,
+						"symbol-check": 0.2013330000000053,
+						"reclaim-staging": 0.12433399999997619,
+						"persist-modules": 0.03566699999998946,
+						"link": 41.165875,
+						"recheck-inputs": 0.23545899999999165,
+						"persist": 0.05433300000001395,
+						"record-identities": 0.018792000000019016,
+						"publish": 2.1140840000000196,
+						"shutdown": 1.4825839999999744
+					},
+					"compileJobsCpuUs": 103132,
+					"analyzeWallMs": 52.28029099999999,
+					"emitWallMs": 51.26003999999993,
+					"buildThroughPublicationWallMs": 185.724583,
+					"familyTextBytes": 532240,
+					"familyObjectBytes": 798720
+				},
+				"candidate": {
+					"stagesCpuUs": {
+						"request-destination": 846,
+						"identity": 2709,
+						"pack": 23062,
+						"head": 95,
+						"discover": 287737,
+						"buckets": 343,
+						"release": 23,
+						"symbol-check": 302,
+						"reclaim-staging": 124,
+						"persist-modules": 37,
+						"link": 2952,
+						"recheck-inputs": 240,
+						"persist": 58,
+						"record-identities": 20,
+						"publish": 1560,
+						"shutdown": 1490
+					},
+					"stagesWallMs": {
+						"request-destination": 0.8467080000000067,
+						"identity": 2.640791000000007,
+						"pack": 19.296042,
+						"head": 0.02637500000000159,
+						"discover": 111.571625,
+						"buckets": 0.2753749999999968,
+						"release": 0.02312499999999318,
+						"symbol-check": 0.20683400000001484,
+						"reclaim-staging": 0.12420900000000756,
+						"persist-modules": 0.03700000000000614,
+						"link": 42.208124999999995,
+						"recheck-inputs": 0.23808400000001484,
+						"persist": 0.058791999999982636,
+						"record-identities": 0.019208999999989373,
+						"publish": 3.269124999999974,
+						"shutdown": 1.4902500000000032
+					},
+					"compileJobsCpuUs": 104190,
+					"analyzeWallMs": 52.983333,
+					"emitWallMs": 53.70125,
+					"buildThroughPublicationWallMs": 191.07604199999997,
+					"familyTextBytes": 539624,
+					"familyObjectBytes": 806104
+				}
+			},
+			{
+				"candidate": {
+					"stagesCpuUs": {
+						"request-destination": 871,
+						"identity": 2753,
+						"pack": 23195,
+						"head": 105,
+						"discover": 284831,
+						"buckets": 313,
+						"release": 23,
+						"symbol-check": 292,
+						"reclaim-staging": 124,
+						"persist-modules": 40,
+						"link": 2987,
+						"recheck-inputs": 239,
+						"persist": 56,
+						"record-identities": 19,
+						"publish": 1493,
+						"shutdown": 1486
+					},
+					"stagesWallMs": {
+						"request-destination": 0.871333000000007,
+						"identity": 2.682333,
+						"pack": 19.443334000000007,
+						"head": 0.023417000000009125,
+						"discover": 108.26654200000002,
+						"buckets": 0.25225000000000364,
+						"release": 0.022542000000015605,
+						"symbol-check": 0.20516699999998878,
+						"reclaim-staging": 0.12470799999999826,
+						"persist-modules": 0.03812500000000796,
+						"link": 41.96333299999998,
+						"recheck-inputs": 0.2357499999999959,
+						"persist": 0.05533300000001873,
+						"record-identities": 0.019917000000020835,
+						"publish": 3.699500000000029,
+						"shutdown": 1.4857920000000036
+					},
+					"compileJobsCpuUs": 103112,
+					"analyzeWallMs": 52.49925,
+					"emitWallMs": 50.98162500000004,
+					"buildThroughPublicationWallMs": 187.86450000000002,
+					"familyTextBytes": 539624,
+					"familyObjectBytes": 806104
+				},
+				"base": {
+					"stagesCpuUs": {
+						"request-destination": 871,
+						"identity": 2771,
+						"pack": 23066,
+						"head": 107,
+						"discover": 282827,
+						"buckets": 324,
+						"release": 23,
+						"symbol-check": 292,
+						"reclaim-staging": 122,
+						"persist-modules": 40,
+						"link": 1907,
+						"recheck-inputs": 228,
+						"persist": 55,
+						"record-identities": 27,
+						"publish": 1610,
+						"shutdown": 1504
+					},
+					"stagesWallMs": {
+						"request-destination": 0.8724590000000063,
+						"identity": 2.701042000000001,
+						"pack": 19.310458999999994,
+						"head": 0.024124999999997954,
+						"discover": 108.448792,
+						"buckets": 0.2588339999999789,
+						"release": 0.023040999999977885,
+						"symbol-check": 0.19695900000002098,
+						"reclaim-staging": 0.12299999999999045,
+						"persist-modules": 0.039291999999989,
+						"link": 41.328292000000005,
+						"recheck-inputs": 0.22724999999999795,
+						"persist": 0.0554170000000056,
+						"record-identities": 0.027084000000002106,
+						"publish": 4.261375000000015,
+						"shutdown": 1.5027499999999918
+					},
+					"compileJobsCpuUs": 103121,
+					"analyzeWallMs": 52.33516599999999,
+					"emitWallMs": 51.10041599999995,
+					"buildThroughPublicationWallMs": 188.234125,
+					"familyTextBytes": 532240,
+					"familyObjectBytes": 798720
+				}
+			}
+		],
+		"candidateToBaseRatios": {
+			"stagesCpuUs": {
+				"request-destination": {
+					"min": 0.9746543778801844,
+					"median": 1.0087924970691677,
+					"max": 1.0209302325581395
+				},
+				"identity": {
+					"min": 0.9528301886792453,
+					"median": 0.9862714100830312,
+					"max": 1.0007278020378456
+				},
+				"pack": {
+					"min": 0.9994366197183099,
+					"median": 1.0018901157470732,
+					"max": 1.0055926471863348
+				},
+				"head": {
+					"min": 0.9813084112149533,
+					"median": 1.479702790866256,
+					"max": 2.4358974358974357
+				},
+				"discover": {
+					"min": 0.9915577029438467,
+					"median": 1.0046781036785304,
+					"max": 1.0164475892059164
+				},
+				"buckets": {
+					"min": 0.9628571428571429,
+					"median": 0.9784234643641596,
+					"max": 1.0521472392638036
+				},
+				"release": {
+					"min": 0.9583333333333334,
+					"median": 1.0217391304347827,
+					"max": 1.0454545454545454
+				},
+				"symbol-check": {
+					"min": 0.9379084967320261,
+					"median": 1.011437908496732,
+					"max": 1.0272108843537415
+				},
+				"reclaim-staging": {
+					"min": 1.0,
+					"median": 1.0280379911527453,
+					"max": 1.0731707317073171
+				},
+				"persist-modules": {
+					"min": 0.8409090909090909,
+					"median": 0.9743589743589743,
+					"max": 1.0
+				},
+				"link": {
+					"min": 1.4814249363867684,
+					"median": 1.5075660242497326,
+					"max": 1.5663345568956477
+				},
+				"recheck-inputs": {
+					"min": 1.008298755186722,
+					"median": 1.0083510582656299,
+					"max": 1.0482456140350878
+				},
+				"persist": {
+					"min": 1.0,
+					"median": 1.0363636363636362,
+					"max": 1.0740740740740742
+				},
+				"record-identities": {
+					"min": 0.7037037037037037,
+					"median": 1.026315789473684,
+					"max": 1.4
+				},
+				"publish": {
+					"min": 0.9273291925465839,
+					"median": 1.021985759829776,
+					"max": 1.097545219638243
+				},
+				"shutdown": {
+					"min": 0.962700964630225,
+					"median": 0.9960375207891266,
+					"max": 1.0345056403450563
+				}
+			},
+			"stagesWallMs": {
+				"request-destination": {
+					"min": 0.9761729355815085,
+					"median": 1.0071066354545204,
+					"max": 1.0206365353873061
+				},
+				"identity": {
+					"min": 0.95151019829034,
+					"median": 0.9868585365155726,
+					"max": 0.9967901280732919
+				},
+				"pack": {
+					"min": 0.9989040069353177,
+					"median": 0.9995722261605726,
+					"max": 1.0068809861018846
+				},
+				"head": {
+					"min": 0.6705565301401405,
+					"median": 0.9470209327293307,
+					"max": 0.9706528497413932
+				},
+				"discover": {
+					"min": 0.9956619087154103,
+					"median": 0.9989885766956015,
+					"max": 1.0300567321540677
+				},
+				"buckets": {
+					"min": 0.946234472049665,
+					"median": 0.9777423556179282,
+					"max": 1.0783162016641434
+				},
+				"release": {
+					"min": 0.9737306657706125,
+					"median": 0.9767242285423509,
+					"max": 1.0412914265123694
+				},
+				"symbol-check": {
+					"min": 0.9683698296837548,
+					"median": 1.0271702825349847,
+					"max": 1.0416736478148596
+				},
+				"reclaim-staging": {
+					"min": 0.9687163063357994,
+					"median": 0.9894200898249914,
+					"max": 1.0138861788618532
+				},
+				"persist-modules": {
+					"min": 0.843412103746616,
+					"median": 0.9746380208768257,
+					"max": 1.0373734824912966
+				},
+				"link": {
+					"min": 0.9709666134411672,
+					"median": 1.0061444356032794,
+					"max": 1.0253183006555793
+				},
+				"recheck-inputs": {
+					"min": 1.00277451445995,
+					"median": 1.0087047400906441,
+					"max": 1.0374037403740288
+				},
+				"persist": {
+					"min": 0.9984842196440287,
+					"median": 1.0304326266129673,
+					"max": 1.0820679881465691
+				},
+				"record-identities": {
+					"min": 0.7353788214451072,
+					"median": 1.003427885029395,
+					"max": 1.3755443037993325
+				},
+				"publish": {
+					"min": 0.8681470182746216,
+					"median": 1.1493996696262483,
+					"max": 1.5463553009246291
+				},
+				"shutdown": {
+					"min": 0.9690960378991833,
+					"median": 0.996943028572896,
+					"max": 1.020666557752033
+				}
+			},
+			"compileJobsCpuUs": {
+				"min": 0.9938349137559086,
+				"median": 0.9990529279282375,
+				"max": 1.0102586975914363
+			},
+			"analyzeWallMs": {
+				"min": 0.9859394665344576,
+				"median": 1.0047722154872085,
+				"max": 1.0134475533045524
+			},
+			"emitWallMs": {
+				"min": 0.9928508996321589,
+				"median": 1.001088512064059,
+				"max": 1.0476240361888143
+			},
+			"buildThroughPublicationWallMs": {
+				"min": 0.994272740376406,
+				"median": 0.9987920635664451,
+				"max": 1.0288139508166239
+			},
+			"familyTextBytes": {
+				"min": 1.013873440553134,
+				"median": 1.013873440553134,
+				"max": 1.013873440553134
+			},
+			"familyObjectBytes": {
+				"min": 1.0092447916666667,
+				"median": 1.0092447916666667,
+				"max": 1.0092447916666667
+			}
+		}
+	},
+	"profile": {
+		"protocol": "Darwin sample. One process per build encodes 12 copies of the input batch. Five seconds at a 1 ms interval, main thread only. Leaf categories are exclusive. Inclusive stacks can overlap.",
+		"base": {
+			"path": ".cache/encoder-gap/base-sample.txt",
+			"mainSamples": 3691,
+			"leafCategories": {
+				"Other runtime and system": 1123,
+				"Generated JavaScript": 638,
+				"Call dispatch": 318,
+				"Allocation, GC and clearing": 272,
+				"Runtime dispatcher and inlined cases": 490,
+				"Property access and shape lookup": 850
+			},
+			"topLeaves": [
+				[
+					"mal_poc_runtime",
+					490
+				],
+				[
+					"mal_shape_find_wide",
+					166
+				],
+				[
+					"mal_vm_call_value",
+					125
+				],
+				[
+					"mal$bench_2fpoc_2fselfhost_2fkernel_2ets$encodeFunction",
+					123
+				],
+				[
+					"mal$bench_2fpoc_2fselfhost_2fkernel_2ets$encodeFunction_2fnext",
+					113
+				],
+				[
+					"mal_vm_property_try_load_static_rows_full",
+					100
+				],
+				[
+					"mal_poc_get",
+					88
+				],
+				[
+					"mal_object_get_private",
+					79
+				],
+				[
+					"mal_poc_reject_class_call",
+					71
+				],
+				[
+					"mal_vm_property_try_load_static_remaining",
+					69
+				],
+				[
+					"mal$src_2fcompiler_2farm64_2ets$_3cmodule_3e_2f_3c_23push_3e",
+					68
+				],
+				[
+					"mal$src_2fcompiler_2farm64_2ets$register",
+					60
+				],
+				[
+					"mal_poc_call_method",
+					53
+				],
+				[
+					"mal_vm_inherited_value_try_load",
+					52
+				],
+				[
+					"mal_vm_define_default_data_property",
+					50
+				],
+				[
+					"mal_vm_op_load_property_ic_uncached",
+					49
+				],
+				[
+					"mal_vm_op_load_private",
+					47
+				],
+				[
+					"mal_poc_array_new",
+					46
+				],
+				[
+					"mal_vm_call_value_native",
+					43
+				],
+				[
+					"mal_env_new_storage",
+					42
+				],
+				[
+					"mal$src_2fcompiler_2fmacho_2ets$writeObject_2fu32_2f_3carrow_201_3e",
+					39
+				],
+				[
+					"mal_object_define_own",
+					39
+				],
+				[
+					"mal_data_view_set",
+					37
+				],
+				[
+					"_platform_memset_pattern16",
+					34
+				],
+				[
+					"mal_builtin_array_try_get",
+					31
+				],
+				[
+					"mal_gc_alloc_cell",
+					31
+				],
+				[
+					"mal_vm_property_try_load_static_rows",
+					29
+				],
+				[
+					"mal_poc_captures_store",
+					28
+				],
+				[
+					"mal_vm_getter_row_try_load",
+					28
+				],
+				[
+					"mal_vm_inherited_getter_stub_row",
+					28
+				]
+			],
+			"inclusive": {
+				"writeObject": 1397,
+				"encodeFunction": 3676,
+				"mal_poc_runtime": 1022,
+				"mal_builtin_array_for_each": 791
+			},
+			"exclusiveMainThreadShares": {
+				"Other runtime and system": 0.3042535898130588,
+				"Generated JavaScript": 0.1728528853969114,
+				"Call dispatch": 0.08615551341099972,
+				"Allocation, GC and clearing": 0.07369276618802492,
+				"Runtime dispatcher and inlined cases": 0.13275535085342727,
+				"Property access and shape lookup": 0.2302898943375779
+			}
+		},
+		"candidate": {
+			"path": ".cache/encoder-gap/candidate-sample.txt",
+			"mainSamples": 3719,
+			"leafCategories": {
+				"Other runtime and system": 1282,
+				"Generated JavaScript": 693,
+				"Runtime dispatcher and inlined cases": 426,
+				"Allocation, GC and clearing": 286,
+				"Property access and shape lookup": 671,
+				"Call dispatch": 361
+			},
+			"topLeaves": [
+				[
+					"mal_poc_runtime",
+					426
+				],
+				[
+					"mal$bench_2fpoc_2fselfhost_2fkernel_2ets$encodeFunction",
+					151
+				],
+				[
+					"mal$bench_2fpoc_2fselfhost_2fkernel_2ets$encodeFunction_2fnext",
+					148
+				],
+				[
+					"mal_vm_call_value",
+					130
+				],
+				[
+					"mal_vm_property_try_load_static_rows_full",
+					128
+				],
+				[
+					"mal_poc_get",
+					127
+				],
+				[
+					"mal_poc_call_method",
+					76
+				],
+				[
+					"mal_poc_reject_class_call",
+					73
+				],
+				[
+					"mal_vm_op_load_property_ic_uncached",
+					67
+				],
+				[
+					"mal$src_2fcompiler_2farm64_2ets$_3cmodule_3e_2f_3c_23push_3e",
+					65
+				],
+				[
+					"mal_vm_define_default_data_property",
+					61
+				],
+				[
+					"mal_vm_property_try_load_static_remaining",
+					61
+				],
+				[
+					"mal_vm_call_value_native",
+					54
+				],
+				[
+					"mal$src_2fcompiler_2farm64_2ets$register",
+					52
+				],
+				[
+					"mal_vm_property_try_load_static_rows",
+					46
+				],
+				[
+					"mal_vm_inherited_value_try_load",
+					45
+				],
+				[
+					"mal_poc_array_new",
+					41
+				],
+				[
+					"mal_poc_global",
+					41
+				],
+				[
+					"mal_env_new_storage",
+					40
+				],
+				[
+					"mal_vm_property_try_load_static_own_table",
+					37
+				],
+				[
+					"mal_data_view_set",
+					35
+				],
+				[
+					"mal_vm_getter_row_try_load",
+					35
+				],
+				[
+					"mal_gc_sweep_deferred_block",
+					34
+				],
+				[
+					"mal_vm_iterator_builtin_step",
+					33
+				],
+				[
+					"mal_vm_get_property_with_receiver",
+					33
+				],
+				[
+					"mal_gc_alloc_cell",
+					33
+				],
+				[
+					"mal$src_2fcompiler_2farm64_2ets$_3cmodule_3e_2f_3cget_20offset_3e",
+					32
+				],
+				[
+					"mal_object_define_own",
+					31
+				],
+				[
+					"mal_shape_find_wide",
+					28
+				],
+				[
+					"mal_poc_captures_store",
+					28
+				]
+			],
+			"inclusive": {
+				"writeObject": 1383,
+				"encodeFunction": 3703,
+				"mal_poc_runtime": 989,
+				"mal_builtin_array_for_each": 288
+			},
+			"exclusiveMainThreadShares": {
+				"Other runtime and system": 0.34471632159182575,
+				"Generated JavaScript": 0.1863404140898091,
+				"Runtime dispatcher and inlined cases": 0.11454692121538047,
+				"Allocation, GC and clearing": 0.07690239311642914,
+				"Property access and shape lookup": 0.1804248453885453,
+				"Call dispatch": 0.09706910459801021
+			}
+		}
+	}
+}

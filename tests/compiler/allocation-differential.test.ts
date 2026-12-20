@@ -1398,6 +1398,35 @@ console.log(kernel(new Int32Array(Number(process.argv[2]))))
 			);
 		});
 	});
+
+	describe("private field hints", () => {
+		test("a field at the hinted index of another class does not satisfy the private brand", () => {
+			agreeWithNode(
+				`
+class Owner {
+  #value = 1
+  static read(receiver) { return receiver.#value }
+  static write(receiver, value) { receiver.#value = value }
+}
+class Other {
+  #value = 2
+  read() { return this.#value }
+}
+const owner = new Owner()
+const other = new Other()
+console.log(Owner.read(owner))
+Owner.write(owner, { number: 3 })
+for (const receiver of [other, Object.create(owner), null, 4]) {
+  try { console.log(Owner.read(receiver)) } catch (error) { console.log(error.name) }
+  try { Owner.write(receiver, 9); console.log("write succeeded") } catch (error) { console.log(error.name) }
+}
+console.log(Owner.read(owner).number, other.read())
+`,
+				{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+				[[]],
+			);
+		});
+	});
 });
 
 const ARGUMENT_MOVES = `const n = Number(process.argv[2])
