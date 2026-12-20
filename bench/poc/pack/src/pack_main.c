@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 
+#include "arguments_object.h"
 #include "array_object.h"
 #include "builtin_iterator.h"
 #include "builtin_object.h"
@@ -2010,6 +2011,45 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_EVALUATE_MODULE:
         mal_poc_evaluate_module(vm, operands[0]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_SLOPPY_THIS:
+        if (count != 1) abort();
+        if (mal_value_is_undefined(operands[0]) || mal_value_is_null(operands[0]))
+            return vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+        return mal_value_is_object(operands[0])
+            ? operands[0] : mal_builtin_object_box_primitive(vm, operands[0]);
+    case MAL_POC_RUNTIME_ASSIGN_FUNCTION_NAME:
+        if (count != 0) abort();
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            (const byte *) "Assignment to constant variable.");
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_ARGUMENTS_OBJECT: {
+        if (count < 3 || !mal_value_is_array_object(operands[0])) abort();
+        MalArrayObject *actual = mal_value_to_array_object(operands[0]);
+        bool mapped = operands[1] == MAL_VALUE_TRUE;
+        int32_t map_count = count - 3;
+        if ((u32) map_count > actual->dense_count) map_count = (i32) actual->dense_count;
+        MalEnv *bindings = map_count ? mal_poc_captures_new(vm, map_count) : nullptr;
+        MalValue root = bindings ? mal_value_from_heap(&bindings->header) : MAL_VALUE_UNDEFINED;
+        MalRootSpan span;
+        mal_gc_root(&span, &root, 1);
+        i32 *map = map_count ? malloc((usize) map_count * sizeof(i32)) : nullptr;
+        if (map_count && map == nullptr) {
+            mal_gc_unroot(&span);
+            mal_vm_throw_allocation_error(vm);
+            return MAL_VALUE_UNDEFINED;
+        }
+        for (i32 index = 0; index < map_count; index++) {
+            MalValue cell = operands[3 + index];
+            map[index] = cell == MAL_VALUE_UNDEFINED ? -1 : index;
+            mal_poc_captures_store(vm, bindings, index, cell);
+        }
+        MalArgumentsObject *object = mal_arguments_object_new(vm, bindings, map, map_count,
+            actual->elements, (i32) actual->dense_count, mapped, operands[2]);
+        object->indirect_map = map_count != 0;
+        free(map);
+        mal_gc_unroot(&span);
+        return mal_value_from_object(&object->object);
+    }
     case MAL_POC_RUNTIME_IMPORT_MODULE:
         return mal_poc_import_module(vm, operands);
     case MAL_POC_RUNTIME_OBJECT_SPREAD:

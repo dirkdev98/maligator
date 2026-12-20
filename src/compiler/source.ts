@@ -307,6 +307,7 @@ interface ClassFunction {
 
 /** What a destructuring pattern binds from. */
 interface PatternSource {
+	readonly variables?: ReadonlyMap<string, Binding> | undefined;
 	/**
 	 * How V8 names the value in its TypeError for destructuring null or undefined:
 	 * the source text of a declaration's initializer, or undefined for none.
@@ -358,6 +359,7 @@ interface FinallyProtection {
 }
 
 interface Binding {
+	functionName?: boolean;
 	readonly name: string;
 	readonly variable: number;
 	/** Unique within the declaring family; names its capture slot. */
@@ -451,7 +453,7 @@ export function analyzeModule(
 		// `lexical` reports the redeclaration early errors, which Node raises as well.
 		const parseOptions = { loc: true, ranges: true, lexical: true };
 		program = options.commonJS
-			? parseScript(text, { ...parseOptions, globalReturn: true })
+			? parseScript(text, { ...parseOptions, globalReturn: true, webcompat: true })
 			: parseModule(text, parseOptions);
 	} catch (error) {
 		if (isParseError(error)) {
@@ -1812,9 +1814,10 @@ function collectNames(
 	names: Set<string>,
 	writes?: Set<string>,
 	containsClosure?: { found: boolean },
+	root = true,
 ): void {
 	if (Array.isArray(node)) {
-		for (const child of node) collectNames(child, names, writes, containsClosure);
+		for (const child of node) collectNames(child, names, writes, containsClosure, false);
 		return;
 	}
 	if (node === null || typeof node !== "object") return;
@@ -1824,6 +1827,7 @@ function collectNames(
 		!containsClosure.found &&
 		(fields.type === "ArrowFunctionExpression" ||
 			fields.type === "FunctionExpression" ||
+			(fields.type === "FunctionDeclaration" && !root) ||
 			(fields.type === "PropertyDefinition" &&
 				fields.static === false &&
 				fields.value !== null))
@@ -1847,7 +1851,7 @@ function collectNames(
 		if (key === "loc") continue;
 		const value = fields[key];
 		if (value !== null && typeof value === "object")
-			collectNames(value, names, writes, containsClosure);
+			collectNames(value, names, writes, containsClosure, false);
 	}
 }
 
@@ -1860,7 +1864,11 @@ function closureNames(node: unknown, names: Set<string>, inClosure = false): voi
 	if (node === null || typeof node !== "object") return;
 	const fields = node as Record<string, unknown>;
 	const type = fields.type;
-	if (type === "ArrowFunctionExpression" || type === "FunctionExpression")
+	if (
+		type === "ArrowFunctionExpression" ||
+		type === "FunctionExpression" ||
+		type === "FunctionDeclaration"
+	)
 		inClosure = true;
 	if (inClosure && type === "Identifier" && typeof fields.name === "string")
 		names.add(fields.name);
@@ -1885,6 +1893,125 @@ function closureNames(node: unknown, names: Set<string>, inClosure = false): voi
 	}
 }
 
+function hasStrictDirective(statements: ReadonlyArray<ESTree.Statement>): boolean {
+	for (const statement of statements) {
+		if (statement.type !== "ExpressionStatement" || !("directive" in statement))
+			return false;
+		if (statement.directive === "use strict") return true;
+	}
+	return false;
+}
+
+function hasBindingInitializer(param: ESTree.Node): boolean {
+	switch (param.type) {
+		case "AssignmentPattern":
+			return true;
+		case "ArrayPattern":
+			return param.elements.some(
+				(element) => element !== null && hasBindingInitializer(element),
+			);
+		case "ObjectPattern":
+			return param.properties.some(
+				(property) =>
+					property.type === "Property" &&
+					(property.computed || hasBindingInitializer(property.value)),
+			);
+		case "RestElement":
+			return hasBindingInitializer(param.argument);
+		default:
+			return false;
+	}
+}
+
+function lexicalNames(statement: ESTree.Statement): Array<string> {
+	if (statement.type === "ClassDeclaration")
+		return statement.id ? [statement.id.name] : [];
+	if (statement.type === "VariableDeclaration" && statement.kind !== "var")
+		return statement.declarations.flatMap(({ id }) => boundNames(id));
+	return [];
+}
+
+/** Annex B adds a body var only where its declaration would pass the early-error checks. */
+function annexBFunctions(
+	statements: ReadonlyArray<ESTree.Statement>,
+	parameters: ReadonlySet<string>,
+): Array<ESTree.FunctionDeclaration> {
+	const eligible: Array<ESTree.FunctionDeclaration> = [];
+	const visitList = (
+		body: ReadonlyArray<ESTree.Statement>,
+		outer: ReadonlySet<string>,
+		block: boolean,
+	) => {
+		const blocked = new Set(outer);
+		for (const statement of body)
+			for (const name of lexicalNames(statement)) blocked.add(name);
+		for (const statement of body) {
+			if (
+				statement.type === "FunctionDeclaration" &&
+				block &&
+				!blocked.has(statement.id!.name)
+			)
+				eligible.push(statement);
+		}
+		if (block)
+			for (const statement of body)
+				if (statement.type === "FunctionDeclaration") blocked.add(statement.id!.name);
+		for (const statement of body)
+			if (statement.type !== "FunctionDeclaration") visit(statement, blocked);
+	};
+	const visit = (statement: ESTree.Statement, blocked: ReadonlySet<string>): void => {
+		switch (statement.type) {
+			case "BlockStatement":
+				visitList(statement.body, blocked, true);
+				break;
+			case "FunctionDeclaration":
+				visitList([statement], blocked, true);
+				break;
+			case "IfStatement":
+				visit(statement.consequent, blocked);
+				if (statement.alternate) visit(statement.alternate, blocked);
+				break;
+			case "SwitchStatement":
+				visitList(
+					statement.cases.flatMap(({ consequent }) => consequent),
+					blocked,
+					true,
+				);
+				break;
+			case "TryStatement":
+				visit(statement.block, blocked);
+				if (statement.handler) {
+					const { body, param } = statement.handler;
+					if (param && param.type !== "Identifier")
+						visit(body, new Set([...blocked, ...boundNames(param)]));
+					else visit(body, blocked);
+				}
+				if (statement.finalizer) visit(statement.finalizer, blocked);
+				break;
+			case "ForStatement":
+			case "ForOfStatement":
+			case "ForInStatement": {
+				const declaration =
+					statement.type === "ForStatement" ? statement.init : statement.left;
+				const names =
+					declaration?.type === "VariableDeclaration" ? lexicalNames(declaration) : [];
+				visit(
+					statement.body,
+					names.length > 0 ? new Set([...blocked, ...names]) : blocked,
+				);
+				break;
+			}
+			case "WhileStatement":
+			case "DoWhileStatement":
+			case "LabeledStatement":
+				visit(statement.body, blocked);
+				break;
+		}
+	};
+	visitList(statements, parameters, false);
+	return eligible;
+}
+
 function capturesOf(ir: FamilyIr): Array<string> {
 	const read = new Set<string>();
 	for (let index = 0; index < ir.length; index++)
@@ -1905,7 +2032,6 @@ class FamilyLowering {
 	readonly #context: ModuleContext;
 	readonly #outer: FamilyLowering | undefined;
 	readonly #scopes: Array<Map<string, Binding>> = [];
-	#commonJSVariables: ReadonlyMap<string, Binding> | undefined;
 	/**
 	 * The statements `break` and `continue` may leave, innermost last: loops, and
 	 * `switch` statements, which only `break` targets.
@@ -1939,6 +2065,9 @@ class FamilyLowering {
 	#chainExit: number | undefined;
 	#arrows = 0;
 	readonly #capturedNames = new Set<string>();
+	#strict = true;
+	#variables: ReadonlyMap<string, Binding> | undefined;
+	readonly #annexB = new Map<ESTree.FunctionDeclaration, Binding>();
 
 	constructor(
 		context: ModuleContext,
@@ -2015,17 +2144,21 @@ class FamilyLowering {
 			closureNames(node.params, this.#capturedNames);
 			closureNames(node.body, this.#capturedNames);
 		}
-		if (this.name === COMMONJS_WRAPPER && node.body?.type === "BlockStatement") {
-			for (const statement of node.body.body)
-				if (statement.type === "FunctionDeclaration")
-					closureNames(statement, this.#capturedNames, true);
-		}
-		if (!this.owner && node.type === "FunctionExpression" && node.id) {
-			this.#declare(node.id.name, "const");
-			this.#initialize(
-				node.id.name,
-				this.builder.emit(Op.Invocation, node.start ?? 0, 1),
-			);
+		this.#strict =
+			((this.#outer && this.#outer.#strict) ?? this.name !== COMMONJS_WRAPPER) ||
+			constructor !== undefined ||
+			(node.body?.type === "BlockStatement" && hasStrictDirective(node.body.body));
+		if (node.type === "FunctionExpression" && node.id) {
+			this.#declare(node.id.name, "const").functionName = true;
+			const position = node.start ?? 0;
+			const self = this.owner
+				? this.builder.emit(Op.Invocation, position, 1)
+				: this.builder.emit(
+						Op.FunctionValue,
+						position,
+						this.builder.callee({ kind: "local", family: this.name }),
+					);
+			this.#initialize(node.id.name, self);
 			this.#scopes.push(new Map());
 		}
 		if (constructor?.constructorKind === "derived") {
@@ -2035,16 +2168,20 @@ class FamilyLowering {
 		}
 		if (constructor?.constructorKind === "base")
 			this.#initializeInstance(constructor, this.#this(node.start ?? 0));
-		this.#parameters(node.params);
+		if (this.#receiver && !this.#strict) {
+			this.#declare("<receiver>", "const", false);
+			this.#initialize(
+				"<receiver>",
+				this.#runtime("sloppyThis", node.start ?? 0, [
+					this.builder.emit(Op.This, node.start ?? 0),
+				]),
+			);
+			this.#receiverBinding = this.#lookup("<receiver>");
+		}
+		this.#parameters(node);
 		if (constructor?.defaultDerived) this.#constructSuper(node, [], true);
 		if (node.body?.type === "BlockStatement") {
-			if (this.name === COMMONJS_WRAPPER) {
-				this.#lowerCommonJSBody(node.body.body);
-				this.#finish(exported);
-				return;
-			}
-			this.#scopes.push(new Map());
-			this.#statements(node.body.body);
+			this.#functionBody(node.body.body, node.params);
 		} else if (node.body) {
 			const value = this.#expression(node.body);
 			this.builder.emit(Op.Return, node.body.start ?? 0, value);
@@ -2052,48 +2189,63 @@ class FamilyLowering {
 		this.#finish(exported);
 	}
 
-	#lowerCommonJSBody(statements: ReadonlyArray<ESTree.Statement>): void {
+	#functionBody(
+		statements: ReadonlyArray<ESTree.Statement>,
+		params: ReadonlyArray<ESTree.Parameter>,
+	): void {
+		const first = statements[0]?.start ?? 0;
+		const end = statements.at(-1)?.end ?? first;
+		const source = this.#context.text.slice(first, end);
+		const hasVar = source.includes("var");
+		const hasFunction = source.includes("function");
+		if (!hasVar && !hasFunction) {
+			this.#block(statements);
+			return;
+		}
+		const functions = new Map<string, ESTree.FunctionDeclaration>();
+		for (const node of statements)
+			if (node.type === "FunctionDeclaration") functions.set(node.id!.name, node);
+		const parameters = this.#scopes.at(-1)!;
+		const separate = params.some(hasBindingInitializer);
+		if (separate) this.#scopes.push(new Map());
 		const variables = this.#scopes.at(-1)!;
-		const declare = (name: string) => {
-			if (variables.has(name)) return;
-			this.#declare(name, "let");
-			this.#initialize(name, this.builder.emit(Op.Undefined, 0));
+		const declare = (name: string, copy = true) => {
+			const prior = variables.get(name);
+			if (prior) return prior;
+			const parameter = copy ? parameters.get(name) : undefined;
+			const value = parameter
+				? this.#readBinding(parameter, 0)
+				: this.builder.emit(Op.Undefined, 0);
+			const binding = this.#declare(name, "let");
+			this.#initialize(name, value);
+			return binding;
 		};
-		walkSyntax(
-			statements,
-			(node) => {
-				if (node.type === "VariableDeclaration" && node.kind === "var")
-					for (const declaration of node.declarations)
-						for (const name of boundNames(declaration.id)) declare(name);
-			},
-			true,
-		);
-		const functions = statements.filter((node) => node.type === "FunctionDeclaration");
-		for (const node of functions) declare(node.id!.name);
-		this.#commonJSVariables = variables;
+		if (hasVar)
+			walkSyntax(
+				statements,
+				(node) => {
+					if (node.type === "VariableDeclaration" && node.kind === "var")
+						for (const declaration of node.declarations)
+							for (const name of boundNames(declaration.id))
+								declare(name, !functions.has(name));
+				},
+				true,
+			);
+		for (const name of functions.keys()) declare(name, false);
+		if (!this.#strict && hasFunction) {
+			const parameterNames = new Set(params.flatMap(boundNames));
+			parameterNames.add("arguments");
+			for (const node of annexBFunctions(statements, parameterNames))
+				this.#annexB.set(node, declare(node.id!.name));
+		}
+		this.#variables = variables;
 		this.#scopes.push(new Map());
-		// These closures may capture a body lexical binding before it is initialized.
-		this.#statements(
-			statements.filter((node) => node.type !== "FunctionDeclaration"),
-			() => {
-				for (const node of functions) {
-					const name = node.id!.name;
-					if (node.async || node.generator) {
-						this.#reject(node, "unsupported CommonJS async or generator function");
-						continue;
-					}
-					const fn = this.#closure(
-						{ ...node, type: "FunctionExpression" },
-						name,
-						name,
-						true,
-						undefined,
-						true,
-					);
-					this.#assign(variables.get(name)!, fn);
-				}
-			},
-		);
+		this.#statements(statements, () => {
+			// The declarations close over the body lexical environment, which already
+			// contains its uninitialized bindings.
+			for (const [name, node] of functions)
+				this.#assign(variables.get(name)!, this.#ordinaryFunction(node, name));
+		});
 	}
 
 	#reject(node: ESTree._Node, message: string): number {
@@ -2122,7 +2274,19 @@ class FamilyLowering {
 	 * Every parameter is in scope, uninitialized, before the first default runs, and
 	 * each is initialized in order. Arguments are read up front, in the entry block.
 	 */
-	#parameters(params: ReadonlyArray<ESTree.Parameter>): void {
+	#parameters(
+		node:
+			| ESTree.FunctionDeclaration
+			| ESTree.FunctionExpression
+			| ESTree.ArrowFunctionExpression,
+	): void {
+		const { params } = node;
+		const needsArguments = this.#receiver && this.#usesArguments(node);
+		const mapped =
+			needsArguments &&
+			!this.#strict &&
+			params.every((param) => param.type === "Identifier");
+		const bindings = this.#scopes.at(-1)!;
 		const formals = params.map((param, index) => {
 			const position = param.start ?? 0;
 			const rest = param.type === "RestElement";
@@ -2132,7 +2296,9 @@ class FamilyLowering {
 					: param.type === "RestElement"
 						? param.argument
 						: param;
-			for (const name of boundNames(target)) this.#declare(name, "param");
+			for (const name of boundNames(target))
+				if (!bindings.has(name))
+					this.#declare(name, "param", mapped || this.#capturedNames.has(name));
 			return {
 				target,
 				argument: this.builder.emit(rest ? Op.Rest : Op.Param, position, index),
@@ -2140,6 +2306,28 @@ class FamilyLowering {
 				position,
 			};
 		});
+		if (needsArguments) {
+			const position = node.start ?? 0;
+			const values = [
+				this.builder.emit(Op.Rest, position, 0),
+				this.builder.emit(Op.Boolean, position, Number(mapped)),
+				mapped
+					? this.builder.emit(Op.Invocation, position, 1)
+					: this.builder.emit(Op.Undefined, position),
+			];
+			if (mapped) {
+				const names = params.flatMap(boundNames);
+				const last = new Map(names.map((name, index) => [name, index]));
+				for (const [index, name] of names.entries())
+					values.push(
+						index === last.get(name)
+							? this.#rawBinding(bindings.get(name)!, position)
+							: this.builder.emit(Op.Undefined, position),
+					);
+			}
+			this.#declare("arguments", "let");
+			this.#initialize("arguments", this.#runtime("argumentsObject", position, values));
+		}
 		for (const { target, argument, initializer, position } of formals) {
 			const value = initializer
 				? this.#withDefault(
@@ -2151,6 +2339,32 @@ class FamilyLowering {
 				: argument;
 			this.#bind(target, value, { text: undefined, nested: false, at: position });
 		}
+	}
+
+	#usesArguments(
+		node:
+			| ESTree.FunctionDeclaration
+			| ESTree.FunctionExpression
+			| ESTree.ArrowFunctionExpression,
+	): boolean {
+		const source = this.#context.text.slice(node.start, node.end);
+		if (!source.includes("arguments") && !source.includes("\\")) return false;
+		const { params, body } = node;
+		if (params.some((param) => boundNames(param).includes("arguments"))) return false;
+		if (
+			body?.type === "BlockStatement" &&
+			!params.some(hasBindingInitializer) &&
+			body.body.some(
+				(statement) =>
+					(statement.type === "FunctionDeclaration" &&
+						statement.id?.name === "arguments") ||
+					lexicalNames(statement).includes("arguments"),
+			)
+		)
+			return false;
+		const names = new Set<string>();
+		collectNames([params, body], names);
+		return names.has("arguments");
 	}
 
 	/**
@@ -2271,8 +2485,20 @@ class FamilyLowering {
 					if (!topLevel || this.#context.scope.get(name)?.kind !== "state")
 						this.#declare(name, statement.kind);
 		}
-		instantiate?.();
+		if (instantiate) instantiate();
+		else if (!topLevel) this.#blockFunctions(statements);
 		for (const statement of statements) this.#statement(statement);
+	}
+
+	#blockFunctions(statements: ReadonlyArray<ESTree.Statement>): void {
+		let functions: Map<string, ESTree.FunctionDeclaration> | undefined;
+		for (const node of statements)
+			if (node.type === "FunctionDeclaration")
+				(functions ??= new Map()).set(node.id!.name, node);
+		if (!functions) return;
+		for (const name of functions.keys()) this.#declare(name, "let");
+		for (const [name, node] of functions)
+			this.#initialize(name, this.#ordinaryFunction(node, name));
 	}
 
 	#statement(statement: ESTree.Statement): void {
@@ -2432,8 +2658,22 @@ class FamilyLowering {
 			case "ForOfStatement":
 				this.#forOf(statement);
 				return;
+			case "LabeledStatement": {
+				let target = statement.body;
+				while (target.type === "LabeledStatement") target = target.body;
+				if (target.type === "FunctionDeclaration") this.#block([target]);
+				else this.#reject(statement, "unsupported statement LabeledStatement");
+				return;
+			}
 			case "FunctionDeclaration":
-				this.#reject(statement, "unsupported nested function declaration");
+				if (this.#annexB.has(statement)) {
+					const binding = this.#annexB.get(statement)!;
+					this.#assign(
+						binding,
+						this.#readBinding(this.#lookup(binding.name)!, position),
+						position,
+					);
+				}
 				return;
 			default:
 				this.#reject(statement, `unsupported statement ${statement.type}`);
@@ -2458,6 +2698,7 @@ class FamilyLowering {
 				else if (statement.type === "ClassDeclaration" && statement.id)
 					this.#declare(statement.id.name, "let", true);
 			}
+		this.#blockFunctions(node.cases.flatMap(({ consequent }) => consequent));
 		const exit = builder.newBlock();
 		const bodies = node.cases.map(() => builder.newBlock());
 		node.cases.forEach((switchCase, index) => {
@@ -2588,6 +2829,7 @@ class FamilyLowering {
 	/** The body of `if` or a loop: a statement in its own block scope. */
 	#nested(statement: ESTree.Statement): void {
 		if (statement.type === "BlockStatement") this.#block(statement.body);
+		else if (statement.type === "FunctionDeclaration") this.#block([statement]);
 		else if (statement.type === "VariableDeclaration")
 			this.#reject(statement, "unsupported lexical declaration as a single statement");
 		else this.#statement(statement);
@@ -2810,19 +3052,19 @@ class FamilyLowering {
 
 	#declaration(statement: ESTree.VariableDeclaration): void {
 		const moduleVar = statement.kind === "var" && this.kind === "module";
-		const commonJSVar = statement.kind === "var" && this.#commonJSVariables !== undefined;
+		const functionVar = statement.kind === "var" && this.#variables !== undefined;
 		if (
 			statement.kind !== "const" &&
 			statement.kind !== "let" &&
 			!moduleVar &&
-			!commonJSVar
+			!functionVar
 		) {
 			this.#reject(statement, `unsupported \`${statement.kind}\` declaration`);
 			return;
 		}
 		for (const declarator of statement.declarations) {
 			const { id: target, init } = declarator;
-			if ((moduleVar || commonJSVar) && init === null) continue;
+			if ((moduleVar || functionVar) && init === null) continue;
 			if (target.type === "Identifier") {
 				const module =
 					this.kind === "module" ? this.#context.scope.get(target.name) : undefined;
@@ -2843,7 +3085,7 @@ class FamilyLowering {
 									target.name === DEFAULT_LOCAL ? "default" : target.name,
 								)
 							: this.builder.emit(Op.Undefined, declarator.start ?? 0);
-				if (commonJSVar) this.#assign(this.#commonJSVariables!.get(target.name)!, value);
+				if (functionVar) this.#assign(this.#variables!.get(target.name)!, value);
 				else this.#initialize(target.name, value);
 			} else if (init) {
 				const value = this.#expression(init);
@@ -2853,6 +3095,7 @@ class FamilyLowering {
 					text: renderedValue(init),
 					nested: false,
 					at: tokenAt(this.#context.text, equals + 1, "", false),
+					...(functionVar ? { variables: this.#variables } : {}),
 				});
 			} else {
 				this.#reject(
@@ -2871,14 +3114,16 @@ class FamilyLowering {
 	): void {
 		switch (target.type) {
 			case "Identifier":
-				this.#initialize(target.name, value);
+				if (source.variables) this.#assign(source.variables.get(target.name)!, value);
+				else this.#initialize(target.name, value);
 				return;
 			case "ObjectPattern":
 				this.#objectPattern(target, value, source);
 				return;
 			case "ArrayPattern":
-				if (this.#simpleArrayPattern(target)) this.#destructure(target, value, source.at);
-				else this.#arrayPattern(target, value, source.at, source.text);
+				if (!source.variables && this.#simpleArrayPattern(target))
+					this.#destructure(target, value, source.at);
+				else this.#arrayPattern(target, value, source.at, source.text, source.variables);
 				return;
 			default:
 				this.#reject(target, `unsupported binding pattern ${target.type}`);
@@ -2889,6 +3134,7 @@ class FamilyLowering {
 	#bindElement(
 		element: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression,
 		value: number,
+		variables?: ReadonlyMap<string, Binding>,
 	): void {
 		const position = element.start ?? 0;
 		const target = element.type === "AssignmentPattern" ? element.left : element;
@@ -2901,7 +3147,7 @@ class FamilyLowering {
 					position,
 				)
 			: value;
-		this.#bind(target, bound, { text: undefined, nested: true, at: position });
+		this.#bind(target, bound, { text: undefined, nested: true, at: position, variables });
 	}
 
 	/**
@@ -2950,6 +3196,7 @@ class FamilyLowering {
 					excluded.length + 1,
 				);
 				this.#bind(property.argument, rest, {
+					...source,
 					text: undefined,
 					nested: true,
 					at: property.start ?? 0,
@@ -2979,7 +3226,7 @@ class FamilyLowering {
 					excluded.push(this.#string(property.key, key.text));
 				}
 			}
-			this.#bindElement(property.value, this.#get(member, position));
+			this.#bindElement(property.value, this.#get(member, position), source.variables);
 		}
 	}
 
@@ -3041,6 +3288,7 @@ class FamilyLowering {
 		value: number,
 		at: number,
 		name: string | undefined,
+		variables?: ReadonlyMap<string, Binding>,
 	): void {
 		const builder = this.builder;
 		const position = pattern.start ?? 0;
@@ -3093,7 +3341,7 @@ class FamilyLowering {
 			}
 			const where = element.start ?? position;
 			if (element.type !== "RestElement") {
-				this.#bindElement(element, step(where));
+				this.#bindElement(element, step(where), variables);
 				continue;
 			}
 			const rest = builder.emit(Op.Array, where, 0, builder.operandList([]), 0);
@@ -3121,7 +3369,12 @@ class FamilyLowering {
 			builder.seal(header);
 			builder.seal(exit);
 			builder.switchTo(exit);
-			this.#bind(element.argument, rest, { text: undefined, nested: true, at: where });
+			this.#bind(element.argument, rest, {
+				text: undefined,
+				nested: true,
+				at: where,
+				variables,
+			});
 		}
 		this.#leaveIteration();
 		const open = builder.newBlock();
@@ -3335,6 +3588,10 @@ class FamilyLowering {
 	}
 
 	#assign(binding: Binding, value: number, position = 0): void {
+		if (binding.functionName) {
+			if (this.#strict) this.#runtime("assignFunctionName", position, []);
+			return;
+		}
 		if (binding.cell) {
 			const cell = this.#rawBinding(binding, position);
 			if (binding.name === "this")
@@ -3528,6 +3785,8 @@ class FamilyLowering {
 			}
 			case "ArrowFunctionExpression":
 				return this.#arrow(node, bindingName);
+			case "FunctionExpression":
+				return this.#ordinaryFunction(node, node.id?.name ?? bindingName ?? "");
 			default:
 				return this.#reject(node, `unsupported expression ${node.type}`);
 		}
@@ -3593,6 +3852,8 @@ class FamilyLowering {
 		if (this.#receiver) {
 			if (this.#classFunction?.constructorKind === "derived")
 				return this.#runtime("requireThis", position, [this.#thisRaw(position)]);
+			if (this.#receiverBinding && !this.#strict)
+				return this.#readBinding(this.#receiverBinding, position);
 			return builder.emit(Op.This, position);
 		}
 		const outer = this.#lexicalReceiver();
@@ -3947,7 +4208,7 @@ class FamilyLowering {
 			this.#reject(node, `unsupported assignment to module binding \`${node.name}\``);
 			return undefined;
 		}
-		if (binding.kind === "const") {
+		if (binding.kind === "const" && !binding.functionName) {
 			this.#reject(node, `unsupported assignment to constant \`${node.name}\``);
 			return undefined;
 		}
@@ -3959,6 +4220,25 @@ class FamilyLowering {
 			return undefined;
 		}
 		return binding;
+	}
+
+	#ordinaryFunction(
+		node: ESTree.FunctionExpression | ESTree.FunctionDeclaration,
+		name: string,
+	): number {
+		if (node.async || node.generator)
+			return this.#reject(
+				node,
+				`unsupported ${node.async ? "async" : "generator"} function`,
+			);
+		return this.#closure(
+			node,
+			name || `<function ${++this.#arrows}>`,
+			name,
+			true,
+			undefined,
+			true,
+		);
 	}
 
 	/** `name` is the name NamedEvaluation gives the arrow, if any. */
@@ -3985,7 +4265,10 @@ class FamilyLowering {
 
 	/** `label` names the family; `functionName` is the function object's `name`. */
 	#closure(
-		node: ESTree.ArrowFunctionExpression | ESTree.FunctionExpression,
+		node:
+			| ESTree.ArrowFunctionExpression
+			| ESTree.FunctionExpression
+			| ESTree.FunctionDeclaration,
 		label: string,
 		functionName: string,
 		receiver: boolean,

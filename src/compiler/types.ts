@@ -80,6 +80,9 @@ const RUNTIME_TYPES: Readonly<
 	objectSpread: Type.undefined,
 	privateAccessorGet: ANY,
 	privateAccessorSet: Type.undefined,
+	sloppyThis: Type.object,
+	argumentsObject: Type.object,
+	assignFunctionName: Type.undefined,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

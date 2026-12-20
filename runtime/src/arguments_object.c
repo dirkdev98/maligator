@@ -31,6 +31,7 @@ MalArgumentsObject *mal_arguments_object_new(
     arguments->object.is_arguments = true;
     arguments->env = env;
     arguments->map_count = map_count;
+    arguments->indirect_map = false;
     arguments->parameter_map = (i32 *) (arguments->elements + count);
     if (map_count != 0) memcpy(arguments->parameter_map, parameter_map, (usize) map_count * sizeof(i32));
     if (count != 0) memcpy(arguments->elements, values, (usize) count * sizeof(MalValue));
@@ -43,4 +44,25 @@ MalArgumentsObject *mal_arguments_object_new(
     arguments->object.shape = shape;
     mal_gc_remember_if_old(&arguments->object.header);
     return arguments;
+}
+
+static MalEnv *mal_arguments_parameter_env(const MalArgumentsObject *arguments, i32 *slot) {
+    MalEnv *env = arguments->env;
+    if (arguments->indirect_map) {
+        env = (MalEnv *) mal_value_to_heap(env->slots[*slot]);
+        *slot = 0;
+    }
+    return env;
+}
+
+MalValue mal_arguments_object_read_parameter(const MalArgumentsObject *arguments, i32 slot) {
+    const MalEnv *env = mal_arguments_parameter_env(arguments, &slot);
+    return env->slots[slot];
+}
+
+void mal_arguments_object_write_parameter(MalArgumentsObject *arguments, i32 slot, MalValue value) {
+    MalEnv *env = mal_arguments_parameter_env(arguments, &slot);
+    mal_gc_write_barrier(env->slots[slot]);
+    env->slots[slot] = value;
+    mal_gc_card(&env->header, value);
 }

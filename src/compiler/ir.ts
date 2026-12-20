@@ -310,6 +310,9 @@ export const RUNTIME = [
 	{ name: "numericUpdate", operands: 2 },
 	{ name: "privateAccessorGet", operands: 2 },
 	{ name: "privateAccessorSet", operands: 3 },
+	{ name: "sloppyThis", operands: 1 },
+	{ name: "argumentsObject", operands: -3 },
+	{ name: "assignFunctionName", operands: 0 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

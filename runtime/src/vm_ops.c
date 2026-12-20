@@ -3575,7 +3575,7 @@ MalValue mal_vm_indexed_load_keyed(
         // Deleting an index or replacing its data descriptor with an accessor
         // severs the map. A live slot therefore supplies the own property's value.
         i32 slot = mal_arguments_object_mapped_slot(arguments, mal_key_index(index));
-        if (slot >= 0) return arguments->env->slots[slot];
+        if (slot >= 0) return mal_arguments_object_read_parameter(arguments, slot);
         if (index < arguments->dense_count) return arguments->elements[index];
     }
     // Keys cycling through one record miss the site's row on most reads; answer them
@@ -7354,9 +7354,7 @@ bool mal_vm_array_try_store_number_key(MalArrayObject *arr, MalValue key, MalVal
 static void mal_vm_update_mapped_parameter(MalArgumentsObject *arguments, MalKey key, MalValue value) {
     i32 slot = mal_arguments_object_mapped_slot(arguments, key);
     if (slot >= 0) {
-        mal_gc_write_barrier(arguments->env->slots[slot]);
-        arguments->env->slots[slot] = value;
-        mal_gc_card(&arguments->env->header, value);
+        mal_arguments_object_write_parameter(arguments, slot, value);
     }
 }
 

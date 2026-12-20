@@ -772,7 +772,7 @@ MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key) {
             own = mal_property_lookup(mal_object_overflow(object), key);
         }
         i32 slot = mal_arguments_object_mapped_slot(arguments, key);
-        if (own.present && slot >= 0) own.desc.value = arguments->env->slots[slot];
+        if (own.present && slot >= 0) own.desc.value = mal_arguments_object_read_parameter(arguments, slot);
         return own;
     }
     // Dense array element: an in-range, non-hole index reads straight from the

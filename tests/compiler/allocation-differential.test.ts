@@ -1606,6 +1606,249 @@ console.log(Owner.read(owner).number, other.read())
 			);
 		});
 	});
+
+	describe("ordinary function expressions", () => {
+		test("the name refers to the same closure after the outer binding changes", () => {
+			agreeWithNode(
+				`
+				let outer = function self() { return () => self; };
+				const copy = outer;
+				outer = null;
+				console.log(copy.name, copy()() === copy, typeof self);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("the name of a module constant is available on direct calls", () => {
+			agreeWithNode(
+				`
+				const invoke = function self() { return self; };
+				console.log(invoke() === invoke);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("writing the private name of a strict function throws at runtime", () => {
+			agreeWithNode(
+				`
+				const invoke = function self() {
+					try { self = 1; } catch (error) { console.log(error.name, error.message); }
+				};
+				invoke();
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("writing the private name of a sloppy function leaves the name bound", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./sloppy.cjs";',
+					"sloppy.cjs": `
+					const invoke = function self() {
+						console.log(self = 1, self === invoke);
+					};
+					invoke();
+				`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("function expressions have dynamic receivers and are constructible", () => {
+			agreeWithNode(
+				`
+				const object = {value: 42, fn: function (x) { return () => [this.value, x]; }};
+				const maker = [function (x) { this.value = x; }][0];
+				console.log(object.fn(9)().join(":"), new maker(12).value);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("new.target is retained by an arrow inside a constructor", () => {
+			agreeWithNode(
+				`
+				const make = [function named() {
+					if (new.target) this.target = () => new.target;
+					else return new.target;
+				}][0];
+				console.log(make() === undefined, new make().target() === make);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("strict arguments are unmapped and captured by arrows", () => {
+			agreeWithNode(
+				`
+				const fn = [function (x) {
+					const read = () => arguments;
+					x = 10;
+					const args = read();
+					console.log(args.length, args[0], args[1], x);
+				}][0];
+				fn(2, 4);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("mapped arguments and a parameter read each other's writes", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./sloppy.cjs";',
+					"sloppy.cjs": `
+					const fn = [function self(x) {
+						x = 10;
+						console.log(arguments[0], arguments.callee === self);
+						arguments[0] = 20;
+						console.log(x);
+					}][0];
+					fn(2);
+				`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("redefining a mapped arguments index can disconnect the parameter", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./sloppy.cjs";',
+					"sloppy.cjs": `
+					const fn = [function (x) {
+						Object.defineProperty(arguments, "0", { value: 20, writable: false });
+						console.log(x);
+						x = 30;
+						console.log(Object.getOwnPropertyDescriptor(arguments, "0").value);
+					}][0];
+					fn(2);
+				`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("one sloppy call boxes its primitive receiver once", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./sloppy.cjs";',
+					"sloppy.cjs": `
+					const fn = [function () {
+						console.log(this === (() => this)(), typeof this, this.valueOf());
+					}][0];
+					fn.call(2);
+				`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+	});
+
+	describe("nested function declarations", () => {
+		test("body declarations are available before their statement and capture their peers", () => {
+			agreeWithNode(
+				`
+				function outer(x) {
+					return first();
+					function first() { return second(); }
+					function second() { return x; }
+				}
+				console.log(outer(42));
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("strict block declarations are hoisted only inside the block", () => {
+			agreeWithNode(
+				`
+				function outer(x) {
+					{
+						console.log(inner());
+						function inner() { return x; }
+					}
+					console.log(typeof inner);
+				}
+				outer(42);
+			`,
+				undefined,
+				[[]],
+			);
+		});
+
+		test("a sloppy block declaration copies its value out when evaluated", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./sloppy.cjs";',
+					"sloppy.cjs": `
+					function outer(enter) {
+						console.log(typeof chosen);
+						if (enter) {
+							console.log(chosen());
+							function chosen() { return 42; }
+						}
+						console.log(typeof chosen);
+					}
+					outer(false);
+					outer(true);
+				`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("Annex B preserves an enclosing lexical binding", () => {
+			agreeWithNode(
+				{
+					"main.js": 'import "./sloppy.cjs";',
+					"sloppy.cjs": `
+					let chosen = 1;
+					{
+						{
+							function chosen() { return 42; }
+							console.log(chosen());
+						}
+						console.log(chosen);
+					}
+				`,
+				},
+				undefined,
+				[[]],
+			);
+		});
+
+		test("switch declarations are instantiated before selecting a case", () => {
+			agreeWithNode(
+				`
+				function outer(x) {
+					switch (x) {
+						case choose(): return "yes";
+						case 2: function choose() { return 1; }
+					}
+				}
+				console.log(outer(1));
+			`,
+				undefined,
+				[[]],
+			);
+		});
+	});
 });
 
 const ARGUMENT_MOVES = `const n = Number(process.argv[2])

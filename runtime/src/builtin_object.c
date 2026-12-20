@@ -150,7 +150,7 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
             if (!parse.has_value && parse.has_writable &&
                 !(parse.desc.flags & MAL_PROPERTY_WRITABLE)) {
                 parse.has_value = true;
-                parse.desc.value = mapped_arguments->env->slots[mapped_slot];
+                parse.desc.value = mal_arguments_object_read_parameter(mapped_arguments, mapped_slot);
             }
         }
     }
@@ -352,9 +352,7 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
     }
     if (status == MAL_DEFINE_OWN_APPLIED && mapped_slot >= 0) {
         if (parse.has_value) {
-            mal_gc_write_barrier(mapped_arguments->env->slots[mapped_slot]);
-            mapped_arguments->env->slots[mapped_slot] = parse.desc.value;
-            mal_gc_card(&mapped_arguments->env->header, parse.desc.value);
+            mal_arguments_object_write_parameter(mapped_arguments, mapped_slot, parse.desc.value);
         }
         if ((parse.desc.flags & MAL_PROPERTY_ACCESSOR) ||
             (parse.has_writable && !(parse.desc.flags & MAL_PROPERTY_WRITABLE))) {
