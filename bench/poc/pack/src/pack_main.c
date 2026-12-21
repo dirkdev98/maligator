@@ -1261,6 +1261,42 @@ static void mal_poc_throw_not_defined(MalVm *vm, const MalPocName *name) {
     mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
 }
 
+static void mal_poc_throw_uninitialized(MalVm *vm, MalValue name);
+
+/*
+ * The global lexical binding a script declared under the site's name, which answers
+ * before the global object. Only a site's cache miss asks: a declaration that shadows
+ * a property some cache could hold resets the caches of that name first
+ * (mal_poc_forget_lexical_sites), so the hit paths stay free of the check. Null when there is
+ * none, or with an exception pending when the name could not be interned.
+ */
+static MalGlobalBinding *mal_poc_global_lexical(
+    MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue *key
+) {
+    if (mal_vm_global_environment(vm)->count == 0) return nullptr;
+    *key = mal_poc_name_key(vm, name, &site->key);
+    if (*key == 0) return nullptr;
+    return mal_vm_global_lexical_binding(vm, mal_value_to_string(*key));
+}
+
+static MalValue mal_poc_global_lexical_read(MalVm *vm, const MalGlobalBinding *binding, MalValue key) {
+    MalValue value = *mal_vm_global_binding_slot(vm, binding);
+    if (value != MAL_VALUE_EMPTY) return value;
+    mal_poc_throw_uninitialized(vm, key);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static void mal_poc_global_lexical_assign(
+    MalVm *vm, const MalGlobalBinding *binding, MalValue key, MalValue value
+) {
+    MalValue *slot = mal_vm_global_binding_slot(vm, binding);
+    if (*slot == MAL_VALUE_EMPTY) mal_poc_throw_uninitialized(vm, key);
+    else if (binding->immutable)
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            (const byte *) "Assignment to constant variable.");
+    else *slot = value;
+}
+
 MalValue mal_poc_global(MalVm *vm, const MalPocName *name, MalPocSite *site) {
 #if !MAL_REALMS
     // A cached value without a global-object guard is valid only in a single realm.
@@ -1271,12 +1307,16 @@ MalValue mal_poc_global(MalVm *vm, const MalPocName *name, MalPocSite *site) {
     MalValue out;
     if (mal_vm_property_try_load_static(vm, global, cache, &out)) return out;
     MalValue key;
+    MalGlobalBinding *lexical = mal_poc_global_lexical(vm, name, site, &key);
+    if (lexical != nullptr) return mal_poc_global_lexical_read(vm, lexical, key);
     // Only a missing binding throws; one whose value is undefined reads as undefined.
     if (!mal_poc_global_has(vm, name, site, &key)) {
         if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, name);
         return MAL_VALUE_UNDEFINED;
     }
 #if !MAL_REALMS
+    // A lexical declaration cannot shadow a non-configurable property, so the
+    // constant stays valid.
     MalPropertyLookup own = mal_object_get_own(mal_value_to_object(global),
         (MalKey) {.kind = MAL_KEY_STRING, .value = key});
     if (own.present && !(own.desc.flags & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE |
@@ -1294,6 +1334,9 @@ MalValue mal_poc_global_typeof(MalVm *vm, const MalPocName *name, MalPocSite *si
     MalValue out;
     if (mal_vm_property_try_load_static(vm, global, cache, &out)) return out;
     MalValue key;
+    // A lexical binding in its dead zone throws even under `typeof`.
+    MalGlobalBinding *lexical = mal_poc_global_lexical(vm, name, site, &key);
+    if (lexical != nullptr) return mal_poc_global_lexical_read(vm, lexical, key);
     if (!mal_poc_global_has(vm, name, site, &key)) return MAL_VALUE_UNDEFINED;
     return mal_vm_op_load_property_ic(vm, global, key, cache);
 }
@@ -1304,12 +1347,32 @@ void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, Mal
     // A cache hit is an own writable data property, which exists.
     if (mal_vm_property_try_store_static(vm, global, value, cache)) return;
     MalValue key;
+    MalGlobalBinding *lexical = mal_poc_global_lexical(vm, name, site, &key);
+    if (lexical != nullptr) {
+        mal_poc_global_lexical_assign(vm, lexical, key, value);
+        return;
+    }
     // A strict assignment never creates a global: the binding must exist at the store.
     if (!mal_poc_global_has(vm, name, site, &key)) {
         if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, name);
         return;
     }
     mal_vm_op_store_property_ic(vm, global, key, value, true, cache);
+}
+
+void mal_poc_set_global_sloppy(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value) {
+    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    MalInlineCache *cache = mal_poc_cache(site);
+    if (mal_vm_property_try_store_static(vm, global, value, cache)) return;
+    MalValue key;
+    MalGlobalBinding *lexical = mal_poc_global_lexical(vm, name, site, &key);
+    if (lexical != nullptr) {
+        mal_poc_global_lexical_assign(vm, lexical, key, value);
+        return;
+    }
+    key = mal_poc_name_key(vm, name, &site->key);
+    if (key == 0) return;
+    mal_vm_op_store_property_ic(vm, global, key, value, false, cache);
 }
 
 MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
@@ -1912,6 +1975,129 @@ static void mal_poc_populate_namespace(MalVm *vm, MalValue object, MalValue desc
 
 invalid:
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module namespace exports");
+}
+
+/*
+ * Resets every site cache of the calling isolate named by a lexical binding among a
+ * script's declarations, since the binding shadows whatever those caches resolved on
+ * the global object. Telling which names the global object has would mean running
+ * its prototype chain's traps, and a script declares its bindings once, so the hit
+ * paths need no check of their own.
+ */
+static void mal_poc_forget_lexical_sites(MalVm *vm, const MalValue *entries, i32 count) {
+    MalPocIsolateState *state = mal_poc_state_of(vm);
+    for (i32 function = 1; function <= definition_row_count; function++) {
+        MalPocSite *sites = state->blocks[function];
+        for (i32 index = 0; index < definition_rows[function]->site_count; index++) {
+            MalPocSite *site = &sites[index];
+            if (site->key == 0) continue;
+            for (i32 entry = 0; entry < count; entry++) {
+                i32 kind = mal_value_to_i32(entries[entry * 3]);
+                if ((kind != MAL_POC_SCRIPT_LET && kind != MAL_POC_SCRIPT_CONST) ||
+                    site->key != entries[entry * 3 + 1]) {
+                    continue;
+                }
+                mal_object_unregister_prototype_cache(site->cache);
+                memset(site->cache, 0, sizeof site->cache);
+                break;
+            }
+        }
+    }
+}
+
+/*
+ * GlobalDeclarationInstantiation of a script, whose module body `body` holds its
+ * lexical bindings and Annex B flags in cells: every check before any binding exists,
+ * in the specification's order. `entries` holds `count` triples, as
+ * MAL_POC_RUNTIME_SCRIPT_DECLARATIONS describes.
+ */
+static void mal_poc_script_declarations(MalVm *vm, MalValue body, const MalValue *entries, i32 count) {
+    if (!mal_value_is_function_object(body)) abort();
+    i32 function = mal_function_object_function_index(mal_value_to_function_object(body));
+    if (function < 1 || function > definition_row_count) abort();
+    i32 cell_count = mal_poc_module_cells(definition_rows[function]);
+    // A program without module cells allocates no cell table.
+    MalValue *cells = cell_count > 0 ? mal_poc_state_of(vm)->module_cells[function] : nullptr;
+    for (i32 index = 0; index < count; index++) {
+        const MalValue *entry = &entries[index * 3];
+        if (!mal_value_is_int32(entry[0]) || !mal_value_is_string(entry[1])) abort();
+        i32 kind = mal_value_to_i32(entry[0]);
+        bool celled = kind == MAL_POC_SCRIPT_LET || kind == MAL_POC_SCRIPT_CONST ||
+            kind == MAL_POC_SCRIPT_BLOCK_FUNCTION;
+        if (kind < MAL_POC_SCRIPT_LET || kind > MAL_POC_SCRIPT_BLOCK_FUNCTION ||
+            (celled && (!mal_value_is_int32(entry[2]) || mal_value_to_i32(entry[2]) < 0 ||
+                mal_value_to_i32(entry[2]) >= cell_count))) {
+            abort();
+        }
+    }
+#define MAL_POC_ENTRY_KIND(index) mal_value_to_i32(entries[(index) * 3])
+#define MAL_POC_ENTRY_NAME(index) mal_value_to_string(entries[(index) * 3 + 1])
+#define MAL_POC_ENTRY_CELL(index) (&cells[mal_value_to_i32(entries[(index) * 3 + 2])])
+#define MAL_POC_FAILED() (vm->completion.kind == MAL_COMPLETION_THROW)
+    for (i32 index = 0; index < count; index++) {
+        i32 kind = MAL_POC_ENTRY_KIND(index);
+        if (kind == MAL_POC_SCRIPT_LET || kind == MAL_POC_SCRIPT_CONST)
+            mal_vm_check_global_lexical(vm, MAL_POC_ENTRY_NAME(index));
+        if (MAL_POC_FAILED()) return;
+    }
+    for (i32 index = 0; index < count; index++) {
+        i32 kind = MAL_POC_ENTRY_KIND(index);
+        if (kind == MAL_POC_SCRIPT_FUNCTION || kind == MAL_POC_SCRIPT_VAR)
+            mal_vm_check_global_var_name(vm, MAL_POC_ENTRY_NAME(index));
+        if (MAL_POC_FAILED()) return;
+    }
+    for (i32 index = count - 1; index >= 0; index--) {
+        if (MAL_POC_ENTRY_KIND(index) == MAL_POC_SCRIPT_FUNCTION)
+            mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_FUNCTION_CHECK,
+                MAL_POC_ENTRY_NAME(index), MAL_VALUE_UNDEFINED, false);
+        if (MAL_POC_FAILED()) return;
+    }
+    for (i32 index = 0; index < count; index++) {
+        if (MAL_POC_ENTRY_KIND(index) == MAL_POC_SCRIPT_VAR)
+            mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_VAR_CHECK,
+                MAL_POC_ENTRY_NAME(index), MAL_VALUE_UNDEFINED, false);
+        if (MAL_POC_FAILED()) return;
+    }
+    for (i32 index = 0; index < count; index++) {
+        if (MAL_POC_ENTRY_KIND(index) != MAL_POC_SCRIPT_BLOCK_FUNCTION) continue;
+        MalString *name = MAL_POC_ENTRY_NAME(index);
+        bool definable = mal_vm_global_var_definable(vm, name);
+        if (definable) mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_VAR, name, MAL_VALUE_UNDEFINED, false);
+        if (MAL_POC_FAILED()) return;
+        if (definable) *MAL_POC_ENTRY_CELL(index) = MAL_VALUE_TRUE;
+    }
+    bool lexical = false;
+    for (i32 index = 0; index < count; index++) {
+        i32 kind = MAL_POC_ENTRY_KIND(index);
+        if (kind != MAL_POC_SCRIPT_LET && kind != MAL_POC_SCRIPT_CONST) continue;
+        mal_vm_declare_global_lexical_cell(
+            vm, MAL_POC_ENTRY_NAME(index), MAL_POC_ENTRY_CELL(index), kind == MAL_POC_SCRIPT_CONST);
+        lexical = true;
+    }
+    if (lexical) mal_poc_forget_lexical_sites(vm, entries, count);
+    for (i32 index = 0; index < count; index++) {
+        if (MAL_POC_ENTRY_KIND(index) == MAL_POC_SCRIPT_FUNCTION)
+            mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_FUNCTION,
+                MAL_POC_ENTRY_NAME(index), entries[index * 3 + 2], false);
+        if (MAL_POC_FAILED()) return;
+    }
+    for (i32 index = 0; index < count; index++) {
+        if (MAL_POC_ENTRY_KIND(index) == MAL_POC_SCRIPT_VAR)
+            mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_VAR,
+                MAL_POC_ENTRY_NAME(index), MAL_VALUE_UNDEFINED, false);
+        if (MAL_POC_FAILED()) return;
+    }
+#undef MAL_POC_ENTRY_KIND
+#undef MAL_POC_ENTRY_NAME
+#undef MAL_POC_ENTRY_CELL
+#undef MAL_POC_FAILED
+}
+
+/* The global environment's DeleteBinding: a lexical binding is never deleted. */
+static MalValue mal_poc_delete_global(MalVm *vm, MalValue name) {
+    if (!mal_value_is_string(name)) abort();
+    if (mal_vm_global_lexical_binding(vm, mal_value_to_string(name)) != nullptr) return MAL_VALUE_FALSE;
+    return mal_vm_op_delete_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS], name, false);
 }
 
 static _Atomic(MalPocJsonParser) json_parser;
@@ -3137,6 +3323,13 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 0) abort();
         mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, "Unsupported reference to 'super'");
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_SCRIPT_DECLARATIONS:
+        if (count < 1 || (count - 1) % 3 != 0) abort();
+        mal_poc_script_declarations(vm, operands[0], &operands[1], (count - 1) / 3);
+        return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_DELETE_GLOBAL:
+        if (count != 1) abort();
+        return mal_poc_delete_global(vm, operands[0]);
     case MAL_POC_RUNTIME_GLOBAL_OBJECT:
         if (count != 0) abort();
         return vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];

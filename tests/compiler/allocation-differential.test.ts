@@ -4059,6 +4059,66 @@ console.log("entry")
 		},
 	);
 	describe("global script declarations", () => {
+		/** Builds the three products of `entry` with the given Script goals and runs each. */
+		async function runScriptProgram(
+			space: Workspace,
+			scriptGoals: Record<string, "sloppy" | "strict">,
+		) {
+			const options = {
+				entry: realpathSync(space.entry),
+				store: space.store,
+				scriptGoals,
+				persistence: "off",
+				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+			} as const;
+			const allocated = path.join(space.root, "allocated");
+			const spilled = path.join(space.root, "spilled");
+			const image = path.join(space.root, "program.image");
+			await buildApplication({ ...options, pack, output: allocated });
+			await buildApplication({
+				...options,
+				pack,
+				output: spilled,
+				allocation: "spill-only",
+			});
+			await buildApplication({ ...options, product: "portable", output: image });
+			return [
+				run(allocated, []),
+				run(spilled, []),
+				run(runnerForImage(runners, readFileSync(image)), [image]),
+			];
+		}
+
+		/**
+		 * An entry module imports the sloppy scripts in order; Node runs the same
+		 * scripts in order in its main context.
+		 */
+		async function expectScriptsAgreeWithNode(scripts: Record<string, string>) {
+			const names = Object.keys(scripts);
+			const space = workspace(
+				{
+					...scripts,
+					"main.mjs": names.map((name) => `import "./${name}";`).join("\n"),
+					"reference.cjs": `const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { runInThisContext } = require("node:vm");
+for (const name of ${JSON.stringify(names)})
+	runInThisContext(readFileSync(join(__dirname, name), "utf8"));
+`,
+				},
+				"main.mjs",
+			);
+			const directory = path.dirname(realpathSync(space.entry));
+			const results = await runScriptProgram(
+				space,
+				Object.fromEntries(
+					names.map((name) => [path.join(directory, name), "sloppy"] as const),
+				),
+			);
+			const expected = run(process.execPath, [path.join(directory, "reference.cjs")]);
+			for (const result of results) expect(result).toEqual(expected);
+		}
+
 		test.each(["sloppy", "strict"] as const)(
 			"the last function declaration wins in a %s script",
 			async (goal) => {
@@ -4071,32 +4131,56 @@ console.log("entry")
 			`;
 				const space = workspace(source, "main.cjs");
 				const entry = realpathSync(space.entry);
-				const options = {
-					entry,
-					store: space.store,
-					scriptGoals: { [entry]: goal },
-					persistence: "off",
-					schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
-				} as const;
-				const allocated = path.join(space.root, "allocated");
-				const spilled = path.join(space.root, "spilled");
-				const image = path.join(space.root, "program.image");
-				await buildApplication({ ...options, pack, output: allocated });
-				await buildApplication({
-					...options,
-					pack,
-					output: spilled,
-					allocation: "spill-only",
-				});
-				await buildApplication({ ...options, product: "portable", output: image });
 				const expected = run(process.execPath, [entry]);
-				expect(run(allocated, [])).toEqual(expected);
-				expect(run(spilled, [])).toEqual(expected);
-				expect(run(runnerForImage(runners, readFileSync(image)), [image])).toEqual(
-					expected,
-				);
+				for (const result of await runScriptProgram(space, { [entry]: goal }))
+					expect(result).toEqual(expected);
 			},
 		);
+
+		test("later scripts share a script's lexical bindings and their dead zone", async () => {
+			await expectScriptsAgreeWithNode({
+				"first.js": `
+					let counter = 1;
+					const label = "first";
+					class Shape {}
+					function readLater() { return later; }
+				`,
+				"second.js": `
+					try { readLater(); } catch (error) { console.log(error.constructor.name); }
+					let later = "later";
+					console.log(readLater(), counter, label, typeof Shape, "counter" in globalThis);
+					counter++;
+					try { label = "changed"; } catch (error) { console.log(error.constructor.name); }
+				`,
+				"third.js": `console.log(counter, label);`,
+			});
+		});
+
+		test("a global lexical declaration hides the global property a site cached", async () => {
+			await expectScriptsAgreeWithNode({
+				"first.js": `
+					globalThis.shadowed = "property";
+					function read() { return shadowed; }
+					function write(value) { shadowed = value; }
+					for (let i = 0; i < 3; i++) read();
+					write("written");
+					console.log(read());
+				`,
+				"second.js": `
+					let shadowed = "lexical";
+					console.log(read(), globalThis.shadowed);
+					write("assigned");
+					console.log(shadowed, globalThis.shadowed);
+				`,
+			});
+		});
+
+		test("a script whose lexical declaration collides runs none of its code", async () => {
+			await expectScriptsAgreeWithNode({
+				"first.js": `let taken = 1; console.log("first");`,
+				"second.js": `console.log("second"); let taken = 2;`,
+			});
+		});
 	});
 
 	describe("labeled control flow", () => {

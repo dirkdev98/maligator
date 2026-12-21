@@ -4,8 +4,6 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { parentPort, workerData } from "node:worker_threads";
-import { parseScript } from "meriyah";
-import type { ESTree } from "meriyah";
 import { runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import type { PreparedRunner } from "../../bench/poc/runner/prepare.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
@@ -52,61 +50,6 @@ export interface Test262Observation {
 
 type WorkerReply = { observation: Test262Observation } | { error: string };
 
-function declaredNames(pattern: ESTree.Pattern | ESTree.CallExpression): Array<string> {
-	switch (pattern.type) {
-		case "Identifier":
-			return [pattern.name];
-		case "AssignmentPattern":
-			return declaredNames(pattern.left);
-		case "RestElement":
-			return declaredNames(pattern.argument);
-		case "ArrayPattern":
-			return pattern.elements.flatMap((element) =>
-				element ? declaredNames(element) : [],
-			);
-		case "MemberExpression":
-		case "CallExpression":
-			return [];
-		case "ObjectPattern":
-			return pattern.properties.flatMap((property) =>
-				declaredNames(
-					property.type === "RestElement" ? property.argument : property.value,
-				),
-			);
-	}
-}
-
-/**
- * Each helper has its own Script goal and directive prologue. Expose its bindings to
- * later files, since the AOT driver currently allocates top-level bindings per file.
- */
-function harnessScript(source: string): string {
-	let program: ESTree.Program;
-	try {
-		program = parseScript(source, { webcompat: true });
-	} catch {
-		// Let the driver report a source-located error for an unparseable harness.
-		return source;
-	}
-	const names = new Set<string>();
-	for (const statement of program.body) {
-		switch (statement.type) {
-			case "FunctionDeclaration":
-			case "ClassDeclaration":
-				if (statement.id) names.add(statement.id.name);
-				break;
-			case "VariableDeclaration":
-				for (const declaration of statement.declarations)
-					for (const name of declaredNames(declaration.id)) names.add(name);
-				break;
-		}
-	}
-	return [
-		source,
-		...[...names].map((name) => `globalThis[${JSON.stringify(name)}] = ${name};`),
-	].join("\n");
-}
-
 function stageTest(
 	options: Test262RunOptions,
 	{ file, variant }: Test262Work,
@@ -124,9 +67,7 @@ function stageTest(
 	const plan = planTest262SharedHelpers(input!, (name) => {
 		let source = harness.get(name);
 		if (source === undefined) {
-			source = harnessScript(
-				readFileSync(path.join(options.corpus, "harness", name), "utf8"),
-			);
+			source = readFileSync(path.join(options.corpus, "harness", name), "utf8");
 			harness.set(name, source);
 		}
 		return source;

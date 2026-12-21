@@ -2,7 +2,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
-import { POSITION_LIMIT } from "./abi.ts";
+import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
@@ -27,6 +27,7 @@ import {
 	BINARY_OPERATORS,
 	canonicalBytes,
 	GlobalRead,
+	GlobalWrite,
 	mayThrow,
 	Op,
 	positionRow,
@@ -313,6 +314,33 @@ interface ModuleContext {
 	>;
 }
 
+/**
+ * What GlobalDeclarationInstantiation declares for a script, each list in the order
+ * the specification creates its bindings. Lexical bindings and the Annex B flags of
+ * block functions live in cells of the body; the rest are global object properties.
+ */
+interface ScriptDeclarations {
+	readonly lexical: ReadonlyArray<{
+		readonly name: string;
+		readonly slot: number;
+		readonly constant: boolean;
+	}>;
+	readonly functions: ReadonlyArray<string>;
+	readonly vars: ReadonlyArray<string>;
+	/**
+	 * The names of block functions Annex B may also bind as global vars, where the
+	 * script declares no var or function of that name, with the cell that tells
+	 * whether instantiation bound it.
+	 */
+	readonly blockVars: ReadonlyArray<{ readonly name: string; readonly slot: number }>;
+	/**
+	 * The block functions whose evaluation assigns the global var, with the cell of
+	 * their name in `blockVars`, or undefined where a var or function declaration
+	 * guarantees the binding.
+	 */
+	readonly blockFunctions: ReadonlyMap<ESTree.FunctionDeclaration, number | undefined>;
+}
+
 /** A family summary as lowering produces it, before the outline places it in the file. */
 type LoweredSummary = Omit<FamilySummary, "origin">;
 
@@ -593,7 +621,9 @@ export function analyzeModule(
 	const unsupportedSourceBuiltin = (specifier: string, blocker: string) =>
 		`unsupported source built-in ${JSON.stringify(specifier)}: its implementation requires ${blocker}`;
 	const commonJS = options.commonJS ? commonJSDeclarations(program) : undefined;
-	const programBody = options.script ? effectiveScriptBody(program.body) : program.body;
+	const script = options.script !== undefined;
+	const strict = options.script !== "sloppy" || hasStrictDirective(program.body);
+	const programBody = script ? effectiveScriptBody(program.body) : program.body;
 	const statements = (commonJS?.statements ?? programBody).map((statement) =>
 		statement.type === "ExportDefaultDeclaration"
 			? defaultDeclaration(statement)
@@ -698,6 +728,9 @@ export function analyzeModule(
 					for (const name of boundNames(declarator.id)) exportedLocals.set(name, name);
 		}
 		const declaration = declarationOf(statement);
+		// A script's declarations bind in the global environment instead; see
+		// `scriptBindings`.
+		if (script) continue;
 		if (declaration?.type === "FunctionDeclaration" && declaration.id) {
 			scope.set(declaration.id.name, {
 				kind: "function",
@@ -964,7 +997,8 @@ export function analyzeModule(
 	// Only earlier bindings can supply a same-module constant during initialization.
 	// Forward references stay in the body so evaluation observes their TDZ.
 	const candidates: Array<ConstantDeclarator> = [];
-	for (const statement of statements) {
+	// Another script can read a script's constants before they are initialized.
+	for (const statement of script ? [] : statements) {
 		const declaration = declarationOf(statement);
 		if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
 			continue;
@@ -992,6 +1026,7 @@ export function analyzeModule(
 		declarator.id.type === "Identifier" && constantNames.has(declarator.id.name);
 	/** A `const` of constants and functions, which runs no code when evaluated. */
 	const isStaticDeclaration = (statement: ESTree.Node | null) =>
+		!script &&
 		statement?.type === "VariableDeclaration" &&
 		statement.kind === "const" &&
 		statement.declarations.every(
@@ -1072,8 +1107,9 @@ export function analyzeModule(
 		if (!containsClosure.found) closureFree.add(declaration);
 		namesOf.set(declaration, names);
 	}
-	shareModuleState();
-	for (const { node } of functions) {
+	const scriptDeclarations = script ? scriptBindings() : undefined;
+	if (!script) shareModuleState();
+	for (const { node } of script ? [] : functions) {
 		const name = node.id!.name;
 		const binding = scope.get(name);
 		if (binding?.kind !== "state") {
@@ -1233,7 +1269,8 @@ export function analyzeModule(
 		role !== "dependency" ||
 		body.length > 0 ||
 		moduleCells > 0 ||
-		hostInitializers.size > 0
+		hostInitializers.size > 0 ||
+		(scriptDeclarations?.functions.length ?? 0) > 0
 	) {
 		units.push(
 			loweringUnit(
@@ -1260,8 +1297,13 @@ export function analyzeModule(
 						commonJS && (isEntryRole(role) ? [] : commonJS.exports),
 						topLevelAwait,
 						sourceBuiltin,
+						scriptDeclarations,
 					),
-				sourceBuiltin === undefined ? [] : [sourceBuiltin],
+				[
+					...(sourceBuiltin === undefined ? [] : [sourceBuiltin]),
+					// The instantiation names the script's functions, which the body omits.
+					...(scriptDeclarations ? [scriptDeclarations.functions] : []),
+				],
 			),
 		);
 	}
@@ -1551,8 +1593,8 @@ export function analyzeModule(
 				assetModule: id.startsWith(EMBED_MODULE_PREFIX),
 				ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
 				mutablePrimordials: options.mutablePrimordials === true,
-				script: options.script !== undefined,
-				strict: options.script !== "sloppy" || hasStrictDirective(program.body),
+				script,
+				strict,
 				text,
 				json,
 				entry: isEntryRole(role),
@@ -1795,6 +1837,57 @@ export function analyzeModule(
 				names: [...record.names, ...names],
 			};
 		}
+	}
+
+	/**
+	 * A script's top-level lexical declarations get cells, which the global
+	 * declarative record refers to once the body instantiates them. Its var and
+	 * function declarations bind nothing here: they are global object properties,
+	 * which every reference reaches as a free identifier.
+	 */
+	function scriptBindings(): ScriptDeclarations {
+		const lexical: Array<ScriptDeclarations["lexical"][number]> = [];
+		for (const statement of body)
+			for (const name of lexicalNames(statement)) {
+				const constant =
+					statement.type === "VariableDeclaration" && statement.kind !== "let";
+				const slot = moduleCells++;
+				scope.set(name, { kind: "state", slot, hoisted: false, mutable: !constant });
+				lexical.push({ name, slot, constant });
+			}
+		const functionNames = functions.map(({ node }) => node.id!.name);
+		const declared = new Set(functionNames);
+		const vars: Array<string> = [];
+		walkSyntax(
+			body,
+			(node) => {
+				if (node.type !== "VariableDeclaration" || node.kind !== "var") return;
+				for (const declarator of node.declarations)
+					for (const name of boundNames(declarator.id))
+						if (!declared.has(name)) {
+							declared.add(name);
+							vars.push(name);
+						}
+			},
+			true,
+		);
+		const blockVars = new Map<string, number>();
+		const blockFunctions = new Map<ESTree.FunctionDeclaration, number | undefined>();
+		if (!strict)
+			for (const node of annexBFunctions(body, new Set())) {
+				const name = node.id!.name;
+				let slot = blockVars.get(name);
+				if (slot === undefined && !declared.has(name))
+					blockVars.set(name, (slot = moduleCells++));
+				blockFunctions.set(node, slot);
+			}
+		return {
+			lexical,
+			functions: functionNames,
+			vars,
+			blockVars: Array.from(blockVars, ([name, slot]) => ({ name, slot })),
+			blockFunctions,
+		};
 	}
 
 	function shareModuleState(): void {
@@ -2225,17 +2318,30 @@ function exportName(node: ESTree.Identifier | ESTree.Literal): string {
 	return node.type === "Identifier" ? node.name : String(node.value);
 }
 
-/** Script declaration instantiation chooses the last declaration of each function. */
+/**
+ * Script declaration instantiation chooses the last declaration of each function. A
+ * labelled one declares as a plain one does, and no `break` can target its label.
+ */
 function effectiveScriptBody(body: ESTree.Program["body"]): ESTree.Program["body"] {
 	const functions = new Map<string, ESTree.FunctionDeclaration>();
-	for (const statement of body)
-		if (statement.type === "FunctionDeclaration")
-			functions.set(statement.id!.name, statement);
-	return body.filter(
-		(statement) =>
-			statement.type !== "FunctionDeclaration" ||
-			functions.get(statement.id!.name) === statement,
-	);
+	for (const statement of body) {
+		const declared = declaredFunction(statement);
+		if (declared) functions.set(declared.id!.name, declared);
+	}
+	return body.flatMap((statement) => {
+		const declared = declaredFunction(statement);
+		if (declared === undefined) return [statement];
+		return functions.get(declared.id!.name) === declared ? [declared] : [];
+	});
+}
+
+/** The function a statement declares, through the labels sloppy code may put on it. */
+function declaredFunction(
+	statement: ESTree.Statement | ESTree.ModuleDeclaration,
+): ESTree.FunctionDeclaration | undefined {
+	let body = statement;
+	while (body.type === "LabeledStatement") body = body.body;
+	return body.type === "FunctionDeclaration" ? body : undefined;
 }
 
 // A literal request links the source built-in for the same synchronous lookup
@@ -2690,19 +2796,13 @@ function annexBFunctions(
 		const blocked = new Set(outer);
 		for (const statement of body)
 			for (const name of lexicalNames(statement)) blocked.add(name);
-		for (const statement of body) {
-			if (
-				statement.type === "FunctionDeclaration" &&
-				block &&
-				!blocked.has(statement.id!.name)
-			)
-				eligible.push(statement);
-		}
+		// V8 hoists a labelled function in a block as it hoists a plain one.
+		const functions = body.flatMap((statement) => declaredFunction(statement) ?? []);
 		if (block)
-			for (const statement of body)
-				if (statement.type === "FunctionDeclaration") blocked.add(statement.id!.name);
+			for (const node of functions) if (!blocked.has(node.id!.name)) eligible.push(node);
+		if (block) for (const node of functions) blocked.add(node.id!.name);
 		for (const statement of body)
-			if (statement.type !== "FunctionDeclaration") visit(statement, blocked);
+			if (declaredFunction(statement) === undefined) visit(statement, blocked);
 	};
 	const visit = (statement: ESTree.Statement, blocked: ReadonlySet<string>): void => {
 		switch (statement.type) {
@@ -2820,6 +2920,7 @@ class FamilyLowering {
 	#withDepth: number;
 	#variables: ReadonlyMap<string, Binding> | undefined;
 	readonly #annexB = new Map<ESTree.FunctionDeclaration, Binding>();
+	#scriptBlockFunctions: ScriptDeclarations["blockFunctions"] | undefined;
 
 	constructor(
 		context: ModuleContext,
@@ -2849,9 +2950,11 @@ class FamilyLowering {
 		commonJSExports: ReadonlyArray<string> | undefined,
 		topLevelAwait: boolean,
 		sourceBuiltin: { id: string; commonJSExport: string } | undefined,
+		script?: ScriptDeclarations,
 	): void {
 		this.#scopes.push(new Map());
 		if (topLevelAwait) this.#startAsync(statements[0]?.start ?? 0);
+		if (script) this.#instantiateScript(script, statements[0]?.start ?? 0);
 		if (commonJSExports) {
 			const builder = this.builder;
 			const wrapper = builder.emit(
@@ -2899,6 +3002,37 @@ class FamilyLowering {
 		}
 		if (this.#async) this.#settle();
 		this.#finish(false);
+	}
+
+	/**
+	 * GlobalDeclarationInstantiation, which the runtime performs, since what a script
+	 * may declare depends on the global object and on the scripts that ran before it.
+	 */
+	#instantiateScript(script: ScriptDeclarations, position: number): void {
+		const builder = this.builder;
+		const callee = (family: string) =>
+			builder.emit(Op.FunctionValue, position, builder.callee({ kind: "local", family }));
+		const operands = [callee(MODULE_BODY)];
+		const declare = (kind: number, name: string, value: number) =>
+			operands.push(
+				builder.number(kind, position),
+				builder.emit(Op.String, position, builder.propertyName(name)),
+				value,
+			);
+		for (const { name, slot, constant } of script.lexical)
+			declare(
+				constant ? ScriptDeclaration.const : ScriptDeclaration.let,
+				name,
+				builder.number(slot, position),
+			);
+		for (const name of script.functions)
+			declare(ScriptDeclaration.function, name, callee(name));
+		for (const name of script.vars)
+			declare(ScriptDeclaration.var, name, builder.emit(Op.Undefined, position));
+		for (const { name, slot } of script.blockVars)
+			declare(ScriptDeclaration.blockFunction, name, builder.number(slot, position));
+		this.#runtime("scriptDeclarations", position, operands);
+		this.#scriptBlockFunctions = script.blockFunctions;
 	}
 
 	/** The entry launcher: it evaluates the entry body, after the module initialization linking puts ahead of it. */
@@ -3051,8 +3185,10 @@ class FamilyLowering {
 			return;
 		}
 		const functions = new Map<string, ESTree.FunctionDeclaration>();
-		for (const node of statements)
-			if (node.type === "FunctionDeclaration") functions.set(node.id!.name, node);
+		for (const node of statements) {
+			const declared = declaredFunction(node);
+			if (declared) functions.set(declared.id!.name, declared);
+		}
 		const parameters = this.#scopes.at(-1)!;
 		const separate = params.some(hasBindingInitializer);
 		if (separate) this.#scopes.push(new Map());
@@ -3346,9 +3482,10 @@ class FamilyLowering {
 
 	#blockFunctions(statements: ReadonlyArray<ESTree.Statement>): void {
 		let functions: Map<string, ESTree.FunctionDeclaration> | undefined;
-		for (const node of statements)
-			if (node.type === "FunctionDeclaration")
-				(functions ??= new Map()).set(node.id!.name, node);
+		for (const node of statements) {
+			const declared = declaredFunction(node);
+			if (declared) (functions ??= new Map()).set(declared.id!.name, declared);
+		}
 		if (!functions) return;
 		for (const name of functions.keys()) this.#declare(name, "let");
 		for (const [name, node] of functions)
@@ -3547,11 +3684,54 @@ class FamilyLowering {
 						this.#readBinding(this.#lookup(binding.name)!, position),
 						position,
 					);
-				}
+				} else if (this.#scriptBlockFunctions?.has(statement))
+					this.#bindGlobalBlockFunction(
+						statement,
+						this.#scriptBlockFunctions.get(statement),
+						position,
+					);
 				return;
 			default:
 				this.#reject(statement, `unsupported statement ${statement.type}`);
 		}
+	}
+
+	/**
+	 * Annex B's evaluation of a block function in a script: the global var takes the
+	 * function, where instantiation bound it; `flag` is the cell that says so.
+	 */
+	#bindGlobalBlockFunction(
+		node: ESTree.FunctionDeclaration,
+		flag: number | undefined,
+		position: number,
+	): void {
+		const builder = this.builder;
+		const name = node.id!;
+		const assign = () =>
+			this.#assignSloppyGlobal(
+				name,
+				this.#readBinding(this.#lookup(name.name)!, position),
+				position,
+			);
+		if (flag === undefined) {
+			assign();
+			return;
+		}
+		const bound = this.#stateOperation(
+			Op.ModuleRead,
+			{ kind: "state", slot: flag, hoisted: true, mutable: true },
+			position,
+			[this.#string(name, name.name)],
+		);
+		const then = builder.newBlock();
+		const join = builder.newBlock();
+		builder.branch(bound, then, join, position);
+		builder.seal(then);
+		builder.switchTo(then);
+		assign();
+		builder.jump(join, position);
+		builder.seal(join);
+		builder.switchTo(join);
 	}
 
 	#labeled(statement: ESTree.LabeledStatement): void {
@@ -3570,7 +3750,8 @@ class FamilyLowering {
 				this.#statement(body, labels);
 				return;
 			case "FunctionDeclaration":
-				this.#block([body]);
+				// Its enclosing block or body instantiated it.
+				this.#statement(body);
 				return;
 		}
 		const builder = this.builder;
@@ -3721,11 +3902,16 @@ class FamilyLowering {
 				text: ".for",
 				nested: false,
 				at: position,
-				variables: this.#variables,
+				...(this.#variables ? { variables: this.#variables } : { assignment: true }),
 			});
 			return;
 		}
-		this.#assignPatternTarget(target, value, position, kind === "var");
+		this.#assignPatternTarget(
+			target,
+			value,
+			position,
+			kind === "var" && this.#variables !== undefined,
+		);
 	}
 
 	#assignPatternTarget(
@@ -4192,6 +4378,9 @@ class FamilyLowering {
 	#declaration(statement: ESTree.VariableDeclaration): void {
 		const moduleVar = statement.kind === "var" && this.kind === "module";
 		const functionVar = statement.kind === "var" && this.#variables !== undefined;
+		// A script's var is a global object property, which its initializer assigns as
+		// any other reference to the name would.
+		const scriptVar = moduleVar && this.#context.script;
 		if (!lexicalKind(statement.kind) && !moduleVar && !functionVar) {
 			this.#reject(statement, `unsupported \`${statement.kind}\` declaration`);
 			return;
@@ -4228,6 +4417,7 @@ class FamilyLowering {
 							: this.builder.emit(Op.Undefined, declarator.start ?? 0);
 				this.#registerResource(statement.kind, value, declarator.start ?? 0);
 				if (functionVar) this.#assign(this.#variables!.get(target.name)!, value);
+				else if (scriptVar) this.#assignIdentifier(target, value, declarator.start ?? 0);
 				else this.#initialize(target.name, value);
 			} else if (init) {
 				const value = this.#expression(init);
@@ -4237,7 +4427,7 @@ class FamilyLowering {
 					text: renderedValue(init),
 					nested: false,
 					at: tokenAt(this.#context.text, equals + 1, "", false),
-					...(dynamicVar
+					...(dynamicVar || scriptVar
 						? { assignment: true }
 						: functionVar
 							? { variables: this.#variables }
@@ -5359,6 +5549,10 @@ class FamilyLowering {
 
 	#deleteIdentifier(argument: ESTree.Identifier, position: number): number {
 		if (!this.#isGlobal(argument.name)) return this.builder.emit(Op.Boolean, position, 0);
+		if (this.#context.script)
+			return this.#runtime("deleteGlobal", position, [
+				this.#string(argument, argument.name),
+			]);
 		return this.#runtime("deleteProperty", position, [
 			this.#runtime("globalObject", position, []),
 			this.#string(argument, argument.name),
@@ -5878,6 +6072,18 @@ class FamilyLowering {
 	}
 
 	#assignSloppyGlobal(node: ESTree.Identifier, value: number, position: number): void {
+		// CommonJS keeps the plain property store, which does not see a script's global
+		// lexical bindings.
+		if (this.#context.script) {
+			this.builder.emit(
+				Op.SetGlobal,
+				position,
+				this.builder.propertyName(node.name),
+				GlobalWrite.sloppy,
+				value,
+			);
+			return;
+		}
 		this.builder.emit(
 			Op.SetNamedSloppy,
 			position,
@@ -6284,7 +6490,7 @@ class FamilyLowering {
 		this.#staticReceiver = ctor;
 		this.#staticReceiverBinding = staticBinding;
 		for (const element of statics) {
-			if ("type" in element) this.#block(element.body);
+			if ("type" in element) this.#staticBlock(element);
 			else this.#fields([element], ctor);
 		}
 		this.#staticReceiver = previousReceiver;
@@ -6292,6 +6498,30 @@ class FamilyLowering {
 		this.#scopes.pop();
 		this.#strict = strict;
 		return ctor;
+	}
+
+	/** A class static block is a var scope of its own, as a function body is. */
+	#staticBlock(block: ESTree.StaticBlock): void {
+		const outer = this.#variables;
+		const variables = new Map<string, Binding>();
+		this.#scopes.push(variables);
+		walkSyntax(
+			block.body,
+			(node) => {
+				if (node.type !== "VariableDeclaration" || node.kind !== "var") return;
+				for (const declaration of node.declarations)
+					for (const name of boundNames(declaration.id)) {
+						if (variables.has(name)) continue;
+						this.#declare(name, "let");
+						this.#initialize(name, this.builder.emit(Op.Undefined, block.start ?? 0));
+					}
+			},
+			true,
+		);
+		this.#variables = variables;
+		this.#block(block.body);
+		this.#variables = outer;
+		this.#scopes.pop();
 	}
 
 	#classKey(

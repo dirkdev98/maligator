@@ -194,6 +194,7 @@ import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	definesValue,
 	GlobalRead,
+	GlobalWrite,
 	isBinary,
 	isBitwise,
 	isComparison,
@@ -3472,7 +3473,9 @@ function emit(
 				if (value !== 3) asm.emit(mov(3, value));
 				siteAddress(1, sites.offsets.get(index)!);
 				stateAddress(2, sites.state.get(index)!);
-				callHelper(HELPERS.setGlobal);
+				callHelper(
+					b === GlobalWrite.sloppy ? HELPERS.setGlobalSloppy : HELPERS.setGlobal,
+				);
 				checkException();
 				return;
 			}

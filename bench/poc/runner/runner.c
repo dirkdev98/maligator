@@ -358,7 +358,7 @@ static const char *prepare_operation(
     case MAL_OP_GLOBAL:
     case MAL_OP_SET_GLOBAL:
         if (!in_range(a, name_count)) return "a name is out of range";
-        if (family->op[index] == MAL_OP_GLOBAL ? b != 0 && b != 1 : !in_range(c, length))
+        if ((b != 0 && b != 1) || (family->op[index] == MAL_OP_SET_GLOBAL && !in_range(c, length)))
             return "a global access is out of range";
         data->name = new_name(names[a].bytes, names[a].length);
         return data->name != nullptr ? nullptr : "out of memory";
@@ -1214,7 +1214,8 @@ static __attribute__((noinline)) MalValue execute(
                                 : mal_poc_global(vm, data->name, site_at(state, data->state));
                 break;
             case MAL_OP_SET_GLOBAL:
-                mal_poc_set_global(vm, data->name, site_at(state, data->state), values[c]);
+                if (b == 1) mal_poc_set_global_sloppy(vm, data->name, site_at(state, data->state), values[c]);
+                else mal_poc_set_global(vm, data->name, site_at(state, data->state), values[c]);
                 break;
             case MAL_OP_GET_NAMED:
                 result = mal_poc_get(vm, values[a], data->name, site_at(state, data->state));

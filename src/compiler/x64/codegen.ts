@@ -35,6 +35,7 @@ import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
 	definesValue,
 	GlobalRead,
+	GlobalWrite,
 	indexFamily,
 	isComparison,
 	MATH_INTRINSICS,
@@ -1426,7 +1427,7 @@ export function generateX64(
 				asm.leaSymbol(RSI, SITES, siteOf(value));
 				stateAddress(RDX, stateOf(value));
 				loadBoxed(RCX, c);
-				callHelper("setGlobal");
+				callHelper(b === GlobalWrite.sloppy ? "setGlobalSloppy" : "setGlobal");
 				checkException();
 				return;
 			case Op.GetNamed:

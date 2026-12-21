@@ -1813,9 +1813,16 @@ typedef struct MalStackTrace {
 typedef struct MalLoadedRuntimeImage MalLoadedRuntimeImage;
 
 typedef struct {
-    i32 name_string_index;
+    /** The binding's name: an atom, which the VM's atom store keeps alive. */
+    MalString *name;
     // Only declarative-record bindings have slots; global vars live on the object.
     i32 global_index;
+    /**
+     * Where the value lives when code outside `vm->globals` owns the binding's storage,
+     * such as compiled script code's own cells; null for `global_index`. It holds the
+     * empty value while the binding is uninitialized, as a slot does.
+     */
+    MalValue *cell;
     bool immutable;
 } MalGlobalBinding;
 

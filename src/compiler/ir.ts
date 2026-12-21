@@ -84,9 +84,11 @@ export const Op = {
 	 */
 	Global: 43,
 	/**
-	 * a: index into `names`, c: value. Assignment to a free identifier in strict
-	 * code: a ReferenceError when the global object lacks the name when the value is
-	 * stored, as V8 checks it, and a TypeError when the property is read-only.
+	 * a: index into `names`, b: `GlobalWrite` mode, c: value. Assignment to a free
+	 * identifier. Strict code gets a ReferenceError when the global object lacks the
+	 * name when the value is stored, as V8 checks it, and a TypeError when the
+	 * property is read-only; sloppy code creates the property and ignores a rejected
+	 * write. A global lexical binding takes the value before the global object.
 	 */
 	SetGlobal: 44,
 	/** a: object, b: index into `names`. `object.name`. */
@@ -209,6 +211,12 @@ export const GlobalRead = {
 	strict: 0,
 	/** Reads undefined, as `typeof` of an unresolvable reference does. */
 	typeof: 1,
+} as const;
+
+/** How a `SetGlobal` treats a name the global object lacks or cannot write. */
+export const GlobalWrite = {
+	strict: 0,
+	sloppy: 1,
 } as const;
 
 /** The binary operators of the language that lower to one operation, by source token. */
@@ -392,6 +400,14 @@ export const RUNTIME = [
 	{ name: "withGetBinding", operands: 3 },
 	{ name: "withSetBinding", operands: 4 },
 	{ name: "publishSourceBuiltin", operands: 2 },
+	/**
+	 * GlobalDeclarationInstantiation of a script: the module body's function value,
+	 * then a kind, a name and a cell slot or function value per declaration, as
+	 * `MalPocScriptDeclaration` describes.
+	 */
+	{ name: "scriptDeclarations", operands: -1 },
+	/** Sloppy `delete name` of a free identifier, which a global lexical binding refuses. */
+	{ name: "deleteGlobal", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
@@ -1349,6 +1365,7 @@ export function formatIr(ir: FamilyIr): string {
 					break;
 				case Op.SetGlobal:
 					parts.push(ir.names[ir.a[index]!]!, `v${ir.c[index]}`);
+					if (ir.b[index] === GlobalWrite.sloppy) parts.push("sloppy");
 					break;
 				case Op.GetNamed:
 					parts.push(`v${ir.a[index]}`, ir.names[ir.b[index]!]!);

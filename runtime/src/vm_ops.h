@@ -5453,6 +5453,54 @@ static inline MalValue mal_vm_op_load_global_property(MalVm *vm, i32 name_string
     return mal_vm_op_load_global_property_slow(vm, name_string_index);
 }
 void mal_vm_op_declare_global_lexical(MalVm *vm, i32 name_string_index, i32 index, bool immutable, bool check_only);
+
+/*
+ * The global environment keyed by name rather than by a runtime image's string index,
+ * for code compiled outside the image, which declares a script's bindings with these.
+ */
+
+/** The global lexical binding `name`, or null. */
+MalGlobalBinding *mal_vm_global_lexical_binding(MalVm *vm, const MalString *name);
+
+/** Where a global lexical binding's value lives; it is empty while uninitialized. */
+static inline MalValue *mal_vm_global_binding_slot(MalVm *vm, const MalGlobalBinding *binding) {
+    return binding->cell != nullptr ? binding->cell : &vm->globals[binding->global_index];
+}
+
+/*
+ * A SyntaxError unless a script may declare the lexical binding `name`: no global
+ * lexical binding and no non-configurable property of the global object, which a
+ * script's var or function declaration creates, may have it.
+ */
+void mal_vm_check_global_lexical(MalVm *vm, MalString *name);
+
+/** A SyntaxError when a global lexical binding has the var or function name `name`. */
+void mal_vm_check_global_var_name(MalVm *vm, MalString *name);
+
+/** Adds the global lexical binding `name`, whose value `cell` holds. */
+void mal_vm_declare_global_lexical_cell(MalVm *vm, MalString *name, MalValue *cell, bool immutable);
+
+typedef enum MalGlobalDeclaration {
+    /* CanDeclareGlobalFunction, a TypeError when it fails. */
+    MAL_GLOBAL_DECLARATION_FUNCTION_CHECK,
+    /* CanDeclareGlobalVar, a TypeError when it fails. */
+    MAL_GLOBAL_DECLARATION_VAR_CHECK,
+    /* CreateGlobalVarBinding. */
+    MAL_GLOBAL_DECLARATION_VAR,
+    /* CreateGlobalFunctionBinding with the function object. */
+    MAL_GLOBAL_DECLARATION_FUNCTION,
+} MalGlobalDeclaration;
+
+/*
+ * One GlobalDeclarationInstantiation step for the var or function `name`: a
+ * SyntaxError when a global lexical binding has the name. A script's bindings are
+ * not `configurable`; an eval's are.
+ */
+void mal_vm_declare_global(
+    MalVm *vm, MalGlobalDeclaration step, MalString *name, MalValue value, bool configurable);
+
+/** Annex B's test for a block function's global var: no lexical binding, and CanDeclareGlobalVar. */
+bool mal_vm_global_var_definable(MalVm *vm, MalString *name);
 MalValue mal_vm_op_global_binding_query(MalVm *vm, i32 name_string_index, u8 query);
 void mal_op_declare_global_lexical(MalCallable *callable, const MalInstruction *instruction);
 void mal_op_global_binding_query(MalCallable *callable, const MalInstruction *instruction);

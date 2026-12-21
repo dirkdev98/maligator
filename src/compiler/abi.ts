@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 59;
+export const PACK_ABI_VERSION = 60;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -30,6 +30,7 @@ export const HELPERS = {
 	global: "_mal_poc_global",
 	globalTypeof: "_mal_poc_global_typeof",
 	setGlobal: "_mal_poc_set_global",
+	setGlobalSloppy: "_mal_poc_set_global_sloppy",
 	getNamed: "_mal_poc_get",
 	setNamed: "_mal_poc_set",
 	setNamedSloppy: "_mal_poc_set_sloppy",
@@ -490,6 +491,15 @@ export const SITE_SIZE = 88;
 export const SITE_CONSTANT_OFFSET = 80;
 /** An interned-key word of a state block. */
 export const KEY_SIZE = 8;
+
+/** `MalPocScriptDeclaration`: what an entry of the `scriptDeclarations` runtime operation declares. */
+export const ScriptDeclaration = {
+	let: 0,
+	const: 1,
+	function: 2,
+	var: 3,
+	blockFunction: 4,
+} as const;
 
 /** `MalPocLiteralKind`: how an object literal entry defines its value. */
 export const LiteralKind = {

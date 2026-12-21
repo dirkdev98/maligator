@@ -11207,26 +11207,49 @@ static MalPropertyLookup mal_vm_global_dictionary_lookup(
 }
 
 
-static MalGlobalBinding *mal_vm_global_binding(MalVm *vm, i32 name_string_index) {
+/* `mal_vm_global_dictionary_lookup` without its cache, for a name that has no string index. */
+static MalPropertyLookup mal_vm_global_own_lookup(
+    MalVm *vm, MalKey key, MalObject **global_object_out
+) {
+    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    *global_object_out = nullptr;
+    if (!mal_value_is_heap_type(global, MAL_HEAP_OBJECT)) {
+        return (MalPropertyLookup) {.present = false, .entry = nullptr};
+    }
+    MalObject *global_object = (MalObject *) mal_value_to_heap(global);
+    MalTable *table = mal_object_overflow(global_object);
+    if (table == nullptr) {
+        return (MalPropertyLookup) {.present = false, .entry = nullptr};
+    }
+    MalPropertyLookup lookup = mal_property_lookup(table, key);
+    if (lookup.present) *global_object_out = global_object;
+    return lookup;
+}
+
+static MalKey mal_vm_global_key(const MalString *name) {
+    return (MalKey) {.kind = MAL_KEY_STRING, .value = mal_value_from_string(name)};
+}
+
+MalGlobalBinding *mal_vm_global_lexical_binding(MalVm *vm, const MalString *name) {
     MalGlobalEnvironment *environment = mal_vm_global_environment(vm);
     for (i32 i = 0; i < environment->count; i++) {
         MalGlobalBinding *binding = &environment->bindings[i];
-        if (mal_string_equals(
-                vm->string_constant_atoms[binding->name_string_index],
-                vm->string_constant_atoms[name_string_index])) {
-            return binding;
-        }
+        if (mal_string_equals(binding->name, name)) return binding;
     }
     return nullptr;
 }
 
-static void mal_vm_add_global_lexical_binding(MalVm *vm, i32 name_string_index, i32 index, bool immutable) {
+static MalGlobalBinding *mal_vm_global_binding(MalVm *vm, i32 name_string_index) {
+    return mal_vm_global_lexical_binding(vm, vm->string_constant_atoms[name_string_index]);
+}
+
+static void mal_vm_add_global_lexical_binding(
+    MalVm *vm, MalString *name, i32 index, MalValue *cell, bool immutable
+) {
     // A lexical declaration answers before the global object, so it shadows a
     // primordial binding of the same name for every later global load.
     MalObject *global_object;
-    MalKey key;
-    MalPropertyLookup own = mal_vm_global_dictionary_lookup(
-        vm, name_string_index, &global_object, &key);
+    MalPropertyLookup own = mal_vm_global_own_lookup(vm, mal_vm_global_key(name), &global_object);
     if (own.present && (own.desc.flags & MAL_PROPERTY_PRIMORDIAL)) {
         mal_invalidate_primordial_binding();
     }
@@ -11238,26 +11261,37 @@ static void mal_vm_add_global_lexical_binding(MalVm *vm, i32 name_string_index, 
     }
     environment->generation++;
     environment->bindings[environment->count++] = (MalGlobalBinding) {
-        .name_string_index = name_string_index, .global_index = index, .immutable = immutable,
+        .name = name, .global_index = index, .cell = cell, .immutable = immutable,
     };
+}
+
+void mal_vm_check_global_lexical(MalVm *vm, MalString *name) {
+    MalObject *global_object;
+    MalPropertyLookup own = mal_vm_global_own_lookup(vm, mal_vm_global_key(name), &global_object);
+    if (mal_vm_global_lexical_binding(vm, name) != nullptr ||
+        (own.present && !(own.desc.flags & MAL_PROPERTY_CONFIGURABLE))) {
+        mal_vm_throw_error(
+            vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "Cannot redeclare global lexical binding");
+    }
+}
+
+void mal_vm_check_global_var_name(MalVm *vm, MalString *name) {
+    if (mal_vm_global_lexical_binding(vm, name) != nullptr) {
+        mal_vm_throw_error(
+            vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "Cannot redeclare global lexical binding");
+    }
+}
+
+void mal_vm_declare_global_lexical_cell(MalVm *vm, MalString *name, MalValue *cell, bool immutable) {
+    mal_vm_add_global_lexical_binding(vm, name, -1, cell, immutable);
 }
 
 void mal_vm_op_declare_global_lexical(
     MalVm *vm, i32 name_string_index, i32 index, bool immutable, bool check_only
 ) {
-    if (check_only) {
-        MalObject *global_object;
-        MalKey key;
-        MalPropertyLookup own = mal_vm_global_dictionary_lookup(
-            vm, name_string_index, &global_object, &key);
-        if (mal_vm_global_binding(vm, name_string_index) != nullptr ||
-            (own.present && !(own.desc.flags & MAL_PROPERTY_CONFIGURABLE))) {
-            mal_vm_throw_error(
-                vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "Cannot redeclare global lexical binding");
-        }
-        return;
-    }
-    mal_vm_add_global_lexical_binding(vm, name_string_index, index, immutable);
+    MalString *name = vm->string_constant_atoms[name_string_index];
+    if (check_only) mal_vm_check_global_lexical(vm, name);
+    else mal_vm_add_global_lexical_binding(vm, name, index, nullptr, immutable);
 }
 
 void mal_op_declare_global_lexical(MalCallable *callable, const MalInstruction *instruction) {
@@ -11326,7 +11360,7 @@ MalValue mal_vm_loop_invariant_global(MalVm *vm, i32 name_string_index) {
     if (mal_vm_global_data_property_cached(vm, name_string_index, &value)) return value;
     MalGlobalBinding *binding = mal_vm_global_binding(vm, name_string_index);
     // A lexical binding in its dead zone holds the empty value.
-    if (binding != nullptr) return vm->globals[binding->global_index];
+    if (binding != nullptr) return *mal_vm_global_binding_slot(vm, binding);
     MalObject *global_object;
     MalKey key;
     MalPropertyLookup own = mal_vm_global_dictionary_lookup(
@@ -11348,7 +11382,7 @@ static bool mal_vm_global_resolve(MalVm *vm, i32 name_string_index, bool read, M
     MalGlobalBinding *binding = mal_vm_global_binding(vm, name_string_index);
     if (binding != nullptr) {
         if (read) {
-            *value = vm->globals[binding->global_index];
+            *value = *mal_vm_global_binding_slot(vm, binding);
             if (mal_value_is_empty(*value)) {
                 *value = mal_value_new_undefined();
                 mal_vm_op_load_undeclared(vm, name_string_index);
@@ -11389,6 +11423,92 @@ void mal_op_load_global_property(MalCallable *callable, const MalInstruction *in
         mal_vm_op_load_global_property(callable->vm, instruction->as.load_global_property.name_string_index);
 }
 
+static bool mal_vm_can_declare_global_var(MalVm *vm, MalPropertyLookup own) {
+    return own.present ||
+        mal_object_is_extensible(mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]));
+}
+
+static bool mal_vm_can_declare_global_function(MalVm *vm, MalPropertyLookup own) {
+    if (!own.present) return mal_vm_can_declare_global_var(vm, own);
+    return (own.desc.flags & MAL_PROPERTY_CONFIGURABLE) ||
+        (!(own.desc.flags & MAL_PROPERTY_ACCESSOR) && (own.desc.flags & MAL_PROPERTY_WRITABLE) &&
+            (own.desc.flags & MAL_PROPERTY_ENUMERABLE));
+}
+
+/*
+ * One GlobalDeclarationInstantiation step for a var or function name that no global
+ * lexical binding has. Configurable accessors are replaced without invoking their
+ * setters.
+ */
+static void mal_vm_global_declaration_step(
+    MalVm *vm, MalGlobalDeclaration step, MalObject *global_object, MalKey key,
+    MalPropertyLookup own, MalValue value, bool configurable
+) {
+    bool function = step == MAL_GLOBAL_DECLARATION_FUNCTION_CHECK ||
+        step == MAL_GLOBAL_DECLARATION_FUNCTION;
+    if (own.present && mal_property_flags_locked_primordial(own.desc.flags) && function) {
+        mal_primordials_throw_property_mutation(
+            vm, "Cannot declare locked primordial binding '", key);
+        return;
+    }
+    // A failed CanDeclareGlobalFunction or CanDeclareGlobalVar is a TypeError;
+    // only a clash with a lexical declaration is a SyntaxError.
+    switch (step) {
+    case MAL_GLOBAL_DECLARATION_FUNCTION_CHECK:
+        if (!mal_vm_can_declare_global_function(vm, own)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot declare global function");
+        }
+        return;
+    case MAL_GLOBAL_DECLARATION_VAR_CHECK:
+        if (!mal_vm_can_declare_global_var(vm, own)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot declare global variable");
+        }
+        return;
+    case MAL_GLOBAL_DECLARATION_VAR:
+        if (own.present) return;
+        break;
+    case MAL_GLOBAL_DECLARATION_FUNCTION:
+        if (own.present && !(own.desc.flags & MAL_PROPERTY_CONFIGURABLE)) {
+            own.desc.value = value;
+            mal_property_write_entry(mal_object_overflow(global_object), own.entry, &own.desc);
+            mal_gc_card(&global_object->header, value);
+            return;
+        }
+        break;
+    }
+    global_object = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
+    MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE;
+    if (configurable) {
+        flags |= MAL_PROPERTY_CONFIGURABLE;
+    }
+    MalPropertyDesc desc = mal_intrinsic_data_desc(
+        function ? value : mal_value_new_undefined(), flags);
+    if (mal_object_define_own(global_object, key, &desc) != MAL_DEFINE_OWN_APPLIED) {
+        mal_vm_throw_error(
+            vm,
+            MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            function ? "Cannot declare global function" : "Cannot declare global variable");
+    }
+}
+
+void mal_vm_declare_global(
+    MalVm *vm, MalGlobalDeclaration step, MalString *name, MalValue value, bool configurable
+) {
+    mal_vm_check_global_var_name(vm, name);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+    MalKey key = mal_vm_global_key(name);
+    MalObject *global_object;
+    MalPropertyLookup own = mal_vm_global_own_lookup(vm, key, &global_object);
+    mal_vm_global_declaration_step(vm, step, global_object, key, own, value, configurable);
+}
+
+bool mal_vm_global_var_definable(MalVm *vm, MalString *name) {
+    if (mal_vm_global_lexical_binding(vm, name) != nullptr) return false;
+    MalObject *global_object;
+    return mal_vm_can_declare_global_var(
+        vm, mal_vm_global_own_lookup(vm, mal_vm_global_key(name), &global_object));
+}
+
 void mal_vm_op_store_global_property(
     MalVm *vm, i32 name_string_index, MalValue value, bool strict,
     bool declaration, bool declaration_configurable
@@ -11398,12 +11518,12 @@ void mal_vm_op_store_global_property(
         if (declaration) {
             mal_vm_throw_error(
                 vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "Cannot redeclare global lexical binding");
-        } else if (mal_value_is_empty(vm->globals[binding->global_index])) {
+        } else if (mal_value_is_empty(*mal_vm_global_binding_slot(vm, binding))) {
             mal_vm_op_load_undeclared(vm, name_string_index);
         } else if (binding->immutable) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Assignment to constant binding");
         } else {
-            vm->globals[binding->global_index] = value;
+            *mal_vm_global_binding_slot(vm, binding) = value;
         }
         return;
     }
@@ -11413,69 +11533,14 @@ void mal_vm_op_store_global_property(
         vm, name_string_index, &global_object, &key);
 
     if (declaration) {
-        // The compiler uses the unobservable EMPTY sentinel for a global function
-        // declaration check. GlobalDeclarationInstantiation performs every check
-        // before function objects are installed, and configurable accessors must
-        // be replaced without invoking their setters.
-        bool function_check = mal_value_is_empty(value);
-        bool var_check = mal_value_is_null(value);
-        bool function_initialization = !function_check && !var_check && !mal_value_is_undefined(value);
-        if (own.present && mal_property_flags_locked_primordial(own.desc.flags) &&
-            (function_check || function_initialization)) {
-            mal_primordials_throw_property_mutation(
-                vm, "Cannot declare locked primordial binding '", key);
-            return;
-        }
-        // A failed CanDeclareGlobalFunction or CanDeclareGlobalVar is a TypeError;
-        // only a clash with a lexical declaration is a SyntaxError.
-        if (function_check) {
-            if (!own.present) {
-                global_object = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
-                if (!mal_object_is_extensible(global_object)) {
-                    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot declare global function");
-                }
-                return;
-            }
-            if ((own.desc.flags & MAL_PROPERTY_CONFIGURABLE)
-                || (!(own.desc.flags & MAL_PROPERTY_ACCESSOR)
-                    && (own.desc.flags & MAL_PROPERTY_WRITABLE)
-                    && (own.desc.flags & MAL_PROPERTY_ENUMERABLE))) {
-                return;
-            }
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot declare global function");
-            return;
-        }
-        if (var_check) {
-            if (!own.present) {
-                global_object = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
-                if (!mal_object_is_extensible(global_object)) {
-                    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot declare global variable");
-                }
-            }
-            return;
-        }
-        if (own.present && !function_initialization) {
-            return;
-        }
-        if (own.present && !(own.desc.flags & MAL_PROPERTY_CONFIGURABLE)) {
-            own.desc.value = value;
-            mal_property_write_entry(mal_object_overflow(global_object), own.entry, &own.desc);
-            mal_gc_card(&global_object->header, value);
-            return;
-        }
-        global_object = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
-        MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE;
-        if (declaration_configurable) {
-            flags |= MAL_PROPERTY_CONFIGURABLE;
-        }
-        MalPropertyDesc desc = mal_intrinsic_data_desc(
-            function_initialization ? value : mal_value_new_undefined(), flags);
-        if (mal_object_define_own(global_object, key, &desc) != MAL_DEFINE_OWN_APPLIED) {
-            mal_vm_throw_error(
-                vm,
-                MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                function_initialization ? "Cannot declare global function" : "Cannot declare global variable");
-        }
+        // The compiler encodes the step in the value: EMPTY, which no JavaScript value
+        // is, for the function check, null for the var check and undefined for a var.
+        MalGlobalDeclaration step = mal_value_is_empty(value) ? MAL_GLOBAL_DECLARATION_FUNCTION_CHECK
+            : mal_value_is_null(value) ? MAL_GLOBAL_DECLARATION_VAR_CHECK
+            : mal_value_is_undefined(value) ? MAL_GLOBAL_DECLARATION_VAR
+            : MAL_GLOBAL_DECLARATION_FUNCTION;
+        mal_vm_global_declaration_step(
+            vm, step, global_object, key, own, value, declaration_configurable);
         return;
     }
 

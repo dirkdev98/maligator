@@ -520,8 +520,34 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_WITH_GET_BINDING,
     MAL_POC_RUNTIME_WITH_SET_BINDING,
     MAL_POC_RUNTIME_PUBLISH_SOURCE_BUILTIN,
+    /*
+     * GlobalDeclarationInstantiation of a script: its body's function value, then one
+     * triple per declaration, MalPocScriptDeclaration, its name, and the slot of the
+     * body's cell or the function object it names.
+     */
+    MAL_POC_RUNTIME_SCRIPT_DECLARATIONS,
+    /* Sloppy `delete name` of a name no declaration in scope binds. */
+    MAL_POC_RUNTIME_DELETE_GLOBAL,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
+
+/* What a triple of MAL_POC_RUNTIME_SCRIPT_DECLARATIONS declares, with its third word. */
+typedef enum MalPocScriptDeclaration {
+    /* A `let` or `class` binding in the global declarative record: the cell's slot. */
+    MAL_POC_SCRIPT_LET,
+    /* A `const` binding in the global declarative record: the cell's slot. */
+    MAL_POC_SCRIPT_CONST,
+    /* A function declaration the script initializes: the function object. */
+    MAL_POC_SCRIPT_FUNCTION,
+    /* A var declaration: undefined. */
+    MAL_POC_SCRIPT_VAR,
+    /*
+     * The name of a function in a block that Annex B also binds as a global var, where
+     * it may and the script declares no var or function of that name: the slot of a
+     * cell that holds true once it does, which the function's evaluation tests.
+     */
+    MAL_POC_SCRIPT_BLOCK_FUNCTION,
+} MalPocScriptDeclaration;
 
 /** The application's entry, called once after the VM and its host installs are ready. */
 MalValue mal_app_main(MalVm *vm);
@@ -686,6 +712,8 @@ MalValue mal_poc_global_typeof(MalVm *vm, const MalPocName *name, MalPocSite *si
  * read-only.
  */
 void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value);
+/** Assigns the global variable `name` in sloppy code, creating a missing one. */
+void mal_poc_set_global_sloppy(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value);
 /** `object.name`, through the site's inline cache. */
 MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site);
 /** `object.name = value` in strict code, through the site's inline cache. */
