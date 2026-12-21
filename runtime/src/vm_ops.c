@@ -3941,25 +3941,6 @@ static inline bool mal_vm_native_getter_row_try_read(
         mal_vm_native_getter_try_read(vm, getter, receiver, out);
 }
 
-/** `static_name` sites only name strings, so their rows skip the key-kind dispatch. */
-static inline bool mal_vm_own_table_row_try_load(
-    const MalObject *object, const MalInlineCache *ic, bool static_name, MalValue *out
-) {
-    if (object->shape->inline_count != 0) return false;
-    const MalTable *table = mal_object_overflow(object);
-    if (table == nullptr) return false;
-    MalValue value;
-    u8 flags;
-    if (!(static_name ? mal_table_string_hint_read(table, ic->entry, ic->key, &value, &flags)
-                      : mal_table_named_hint_read(table, ic->entry, ic->key, &value, &flags)) ||
-        (flags & MAL_PROPERTY_ACCESSOR)) {
-        return false;
-    }
-    *out = value;
-    MAL_PERF_COUNT(ic_load_own_table_hits);
-    return true;
-}
-
 static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
 mal_vm_property_try_load_static_own_table(
     MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
@@ -4103,11 +4084,9 @@ mal_vm_property_try_load_static_mode(
         MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_own_table(vm, receiver, object, ic);
     }
     if (mode == MAL_IC_MODE_INHERITED_GETTER) {
-        // A compact primary receiver has no overflow that could shadow the getter.
-        if (object != nullptr && object->storage_kind == MAL_OBJECT_COMPACT &&
-            object->shape == ic->shape && ic->slot != MAL_IC_VALUE_SLOT &&
-            mal_object_prototype(object) == ic->proto_object[0]) {
-            return (MalStaticPropertyProbeResult) {.hit = true, .value = mal_object_field_load_shaped(object, ic->slot)};
+        MalValue value;
+        if (mal_vm_compact_private_getter_try_load(object, ic, &value)) {
+            return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
         }
         // A script getter's call belongs to the miss path, outside this noncollecting probe.
         if (!mal_value_is_native_function_object(ic->value) &&
