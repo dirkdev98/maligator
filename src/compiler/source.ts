@@ -4299,11 +4299,6 @@ class FamilyLowering {
 	#nested(statement: ESTree.Statement): void {
 		if (statement.type === "BlockStatement") this.#block(statement.body);
 		else if (statement.type === "FunctionDeclaration") this.#block([statement]);
-		else if (
-			statement.type === "VariableDeclaration" &&
-			(statement.kind !== "var" || this.#withDepth === 0)
-		)
-			this.#reject(statement, "unsupported lexical declaration as a single statement");
 		else this.#statement(statement);
 	}
 

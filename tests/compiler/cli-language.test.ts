@@ -649,6 +649,29 @@ console.log(whiles[0](), whiles.length, dos[0](), dos.length)
 		);
 	});
 
+	test("an unbraced `var` as an if, else or loop body runs only the initializer its branch reaches", () => {
+		buildMatchingNode(
+			program(`const seen = []
+const note = (value) => (seen.push(value), value)
+function pick(flag) {
+  if (flag) var copy = note("then")
+  else var copy = note("else")
+  return copy
+}
+function last(n) {
+  for (let i = 0; i < n; i++) var value = note(i)
+  while (n-- > 1) var drained = n
+  return [value, drained].join("/")
+}
+if (process.argv.length > 99) var unused = note("never")
+else var chosen = note("module")
+console.log(pick(true), pick(false), last(0), last(2), unused, chosen, seen.join())
+`),
+			pack,
+			[[]],
+		);
+	});
+
 	test("loop-head closures copy the iteration binding and share the changing outer binding", () => {
 		buildMatchingNode(
 			program(`function collect() {
