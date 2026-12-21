@@ -120,6 +120,7 @@ const RUNTIME_TYPES: Readonly<
 	publishSourceBuiltin: Type.undefined,
 	scriptDeclarations: Type.undefined,
 	deleteGlobal: Type.boolean,
+	hasModuleNamespace: Type.boolean,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

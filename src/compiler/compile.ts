@@ -26,6 +26,7 @@ import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import type { AllocationMode } from "./regalloc.ts";
+import { moduleFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
 import { lowerSuspensions } from "./suspend.ts";
 import { verifyObject, verifySsa } from "./verify.ts";
@@ -38,7 +39,7 @@ import { elfSymbol } from "./x64/elf.ts";
  * and return bytes; file access, hashing, threads and storage stay with the host.
  */
 
-export { analyzeModule, detectsModuleSyntax } from "./source.ts";
+export { analyzeModule, detectsModuleSyntax, moduleFile } from "./source.ts";
 export type {
 	AnalyzedModule,
 	AnalyzeOptions,
@@ -493,13 +494,29 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 						const key = value(Op.String, graph.names.push(moduleFile(id)) - 1);
 						return value(Op.Runtime, runtime(name), graph.operands.push(key) - 1, 1);
 					};
+					const files: Array<number> = [];
+					const aliases: Array<number> = [];
+					const string = (text: string) => value(Op.String, graph.names.push(text) - 1);
 					const loaded = array(
 						inputs.moduleGraph.flatMap(
-							({ namespace, deferredNamespace, builtinNames }, module) => {
+							(
+								{ namespace, deferredNamespace, builtinNames, filename, packageAliases },
+								module,
+							) => {
 								const exports =
 									namespace === undefined
 										? undefined
 										: namespaceOf(namespace, "moduleNamespace");
+								if (filename !== undefined && exports !== undefined) {
+									const path = string(moduleFile(filename));
+									files.push(path, exports);
+									for (const [specifier, target] of packageAliases ?? [])
+										aliases.push(
+											path,
+											string(specifier),
+											namespaceOf(target, "moduleNamespace"),
+										);
+								}
 								return [
 									...(exports === undefined
 										? []
@@ -523,8 +540,16 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					);
 					graph.op[index] = Op.Runtime;
 					graph.a[index] = runtime("evaluateModuleGraph");
-					graph.b[index] = graph.operands.push(modules, loaded) - 2;
-					graph.c[index] = 2;
+					const indexEntries =
+						files.length === 0
+							? value(Op.Undefined)
+							: array([
+									array(files),
+									array(aliases),
+									array((inputs.importConditions ?? ["node"]).map(string)),
+								]);
+					graph.b[index] = graph.operands.push(modules, loaded, indexEntries) - 3;
+					graph.c[index] = 3;
 				}
 			}
 			body.push(index);
@@ -861,18 +886,4 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	row.set(file, fileAt);
 	row.set(aliases, aliasesAt);
 	return row;
-}
-
-/**
- * A module id as the path of a file URL relative to the source root, the way Node
- * spells the module's URL in a stack trace. The leading `..` segments of a module
- * outside the package root stay, for the pack to resolve against the root: a URL
- * path would drop them.
- */
-export function moduleFile(id: string): string {
-	const climb = /^(?:\.\.\/)*/.exec(id)![0];
-	const url = new URL("file:///");
-	// The pathname setter leaves these alone, though a file name may hold them.
-	url.pathname = `/${id.slice(climb.length).replace(/[%\\\n\r\t]/g, (character) => encodeURIComponent(character))}`;
-	return climb + url.pathname.slice(1);
 }

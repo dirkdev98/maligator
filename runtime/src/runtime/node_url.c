@@ -587,14 +587,13 @@ static bool url_decode_file_path(MalVm *vm, bool silent, byte *encoded, usize en
     return true;
 }
 
-bool mal_node_file_url_string_to_path_bytes(
-    MalVm *vm, MalString *input, char **out, usize *out_length) {
-    void *url = mal_url_parse(mal_string_code_units(input), mal_string_length(input), nullptr, 0, false);
+static bool url_file_path_bytes(MalVm *vm, void *url, bool module, char **out, usize *out_length) {
     if (url == nullptr) return false;
     byte protocol[5];
     bool file = mal_url_protocol(url, protocol, sizeof protocol) == sizeof protocol &&
         memcmp(protocol, "file:", sizeof protocol) == 0;
-    if (!file || mal_url_hostname(url, nullptr, 0) != 0) {
+    if (!file || mal_url_hostname(url, nullptr, 0) != 0 ||
+        (module && (mal_url_hash(url, nullptr, 0) != 0 || mal_url_search(url, nullptr, 0) != 0))) {
         mal_url_free(url);
         return false;
     }
@@ -608,6 +607,19 @@ bool mal_node_file_url_string_to_path_bytes(
     mal_url_pathname(url, encoded, length);
     mal_url_free(url);
     return url_decode_file_path(vm, true, encoded, (usize) length, out, out_length);
+}
+
+bool mal_node_file_url_string_to_path_bytes(
+    MalVm *vm, MalString *input, char **out, usize *out_length) {
+    return url_file_path_bytes(vm,
+        mal_url_parse(mal_string_code_units(input), mal_string_length(input), nullptr, 0, false),
+        false, out, out_length);
+}
+
+bool mal_node_module_url_to_path_bytes(
+    MalVm *vm, MalString *input, MalString *base, char **out, usize *out_length) {
+    return url_file_path_bytes(vm, mal_url_parse(mal_string_code_units(input), mal_string_length(input),
+        mal_string_code_units(base), mal_string_length(base), true), true, out, out_length);
 }
 
 bool mal_node_realpath_file_url(MalVm *vm, void *url) {

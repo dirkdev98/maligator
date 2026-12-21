@@ -246,6 +246,7 @@ export interface ModuleOutline {
 	readonly commonJS?: true;
 	/** The body awaits outside any function, so evaluating it returns a promise. */
 	readonly topLevelAwait?: true;
+	readonly computedImports?: true;
 	readonly families: ReadonlyArray<FamilySummary>;
 }
 
@@ -297,6 +298,7 @@ type ModuleBinding =
 type ModuleCell = Extract<ModuleBinding, { kind: "state" }>;
 
 interface ModuleContext {
+	readonly id: string;
 	readonly ffiLibrary: string | undefined;
 	readonly assetModule: boolean;
 	readonly mutablePrimordials: boolean;
@@ -751,11 +753,13 @@ export function analyzeModule(
 					scope.set(name, { kind: "module-lexical" });
 		}
 	}
+	let computedImports = false;
 	// Static imports do not need the syntax walk that discovers dynamic edges.
 	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*\(/u.test(text))
 		walkSyntax(statements, (node) => {
 			if (node.type !== "ImportExpression" || node.options || node.phase) return;
 			if (node.source.type !== "Literal" || typeof node.source.value !== "string") {
+				computedImports = true;
 				for (const specifier of sourceNodeModuleIds) recordSourceBuiltin(specifier, node);
 				return;
 			}
@@ -1302,7 +1306,7 @@ export function analyzeModule(
 						null,
 					).lowerModuleBody(
 						body,
-						commonJS && (isEntryRole(role) ? [] : commonJS.exports),
+						commonJS?.exports,
 						topLevelAwait,
 						sourceBuiltin,
 						scriptDeclarations,
@@ -1439,6 +1443,7 @@ export function analyzeModule(
 			? { nodeWorkers: true as const }
 			: {}),
 		...(options.commonJS ? { commonJS: true as const } : {}),
+		...(computedImports ? { computedImports: true as const } : {}),
 		...(topLevelAwait ? { topLevelAwait: true as const } : {}),
 	};
 	options.onShape?.(shape);
@@ -1603,6 +1608,7 @@ export function analyzeModule(
 		if (batch.length === 0) return;
 		const contexts = batch.map((unit) => {
 			const context: ModuleContext = {
+				id,
 				assetModule: id.startsWith(EMBED_MODULE_PREFIX),
 				ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
 				mutablePrimordials: options.mutablePrimordials === true,
@@ -2186,6 +2192,8 @@ export function analyzeModule(
 				createdRequires = true;
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "importMeta") {
 				importMeta = true;
+				useGlobal("import.meta", false);
+			} else if (op === Op.Runtime && RUNTIME[a]?.name === "importRegisteredModule") {
 				useGlobal("import.meta", false);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "jsonModule") {
 				useGlobal("JSON", false);
@@ -3137,6 +3145,21 @@ class FamilyLowering {
 				builder.callee({ kind: "local", family: COMMONJS_WRAPPER }),
 			);
 			const value = this.#runtime("requireCommonJS", 0, [wrapper]);
+			let done: number | undefined;
+			if (this.#context.entry) {
+				// Running a CommonJS entry by itself does not read its own exported properties.
+				const path = builder.emit(
+					Op.String,
+					0,
+					builder.propertyName(moduleFile(this.#context.id)),
+				);
+				const requested = this.#runtime("hasModuleNamespace", 0, [path]);
+				const snapshot = builder.newBlock();
+				done = builder.newBlock();
+				builder.branch(requested, snapshot, done, 0);
+				builder.seal(snapshot);
+				builder.switchTo(snapshot);
+			}
 			for (const [slot, name] of commonJSExports.entries()) {
 				const result =
 					name === "default" || name === "module.exports"
@@ -3156,6 +3179,11 @@ class FamilyLowering {
 					0,
 					[result],
 				);
+			}
+			if (done !== undefined) {
+				builder.jump(done, 0);
+				builder.seal(done);
+				builder.switchTo(done);
 			}
 		}
 		for (const statement of statements)
@@ -5382,6 +5410,7 @@ class FamilyLowering {
 				if (node.source.type !== "Literal" || typeof node.source.value !== "string")
 					return this.#runtime("importRegisteredModule", position, [
 						this.#expression(node.source),
+						this.#string(node, moduleFile(this.#context.id)),
 					]);
 				const slot = hostImportSlot(
 					canonicalHostSpecifier(node.source.value),
@@ -7677,4 +7706,18 @@ function literalKind(node: ESTree.Literal): string {
 	if (node.value === null) return "null";
 	if (node.value instanceof RegExp) return "regular expression";
 	return typeof node.value;
+}
+
+/**
+ * A module id as the path of a file URL relative to the source root, the way Node
+ * spells the module's URL in a stack trace. The leading `..` segments of a module
+ * outside the package root stay, for the pack to resolve against the root: a URL
+ * path would drop them.
+ */
+export function moduleFile(id: string): string {
+	const climb = /^(?:\.\.\/)*/.exec(id)![0];
+	const url = new URL("file:///");
+	// The pathname setter leaves these alone, though a file name may hold them.
+	url.pathname = `/${id.slice(climb.length).replace(/[%\\\n\r\t]/g, (character) => encodeURIComponent(character))}`;
+	return climb + url.pathname.slice(1);
 }

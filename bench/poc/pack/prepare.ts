@@ -33,6 +33,7 @@ import {
 	PROCESS_HOST_MODULE,
 	WORKERS_HOST_MODULE,
 	NODE_HOST_NAMESPACE,
+	sourceBuiltinNames,
 } from "../../../src/compiler/node-host.ts";
 import { INSTALLERS } from "../../../src/driver/image/installers.ts";
 import {
@@ -557,8 +558,14 @@ function compileShim(
 	environment: NodeJS.ProcessEnv,
 ): void {
 	const { ar } = context.toolchain.tools;
+	const builtinNamespaces = HOST_IMPORTS.flatMap(({ specifier, imported }, slot) =>
+		imported === NODE_HOST_NAMESPACE && specifier.startsWith("node:")
+			? sourceBuiltinNames(specifier).map((name) => `{${JSON.stringify(name)},${slot}}`)
+			: [],
+	);
 	compile("pack_main.c", path.join(staging, "objects", "pack_main.o"), [
 		`-DMAL_POC_TOTAL_HOST_SLOTS=${HOST_IMPORTS.length}`,
+		`-DMAL_POC_BUILTIN_NAMESPACES={${builtinNamespaces.join(",")}}`,
 	]);
 	const archive = (name: string, members: ReadonlyArray<[string, string, string[]?]>) => {
 		const scratch = path.join(staging, `.${name}`);

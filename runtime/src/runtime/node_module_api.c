@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -1024,7 +1025,19 @@ static bool require_key_equal(MalString *key, const char *text) {
     return true;
 }
 
-static MalValue require_package_target(MalVm *vm, MalValue target) {
+static bool module_export_condition(MalString *name, MalValue conditions) {
+    if (require_key_equal(name, "default") || require_key_equal(name, "node-addons") ||
+        require_key_equal(name, "module-sync")) return true;
+    if (mal_value_is_undefined(conditions))
+        return require_key_equal(name, "require") || require_key_equal(name, "node");
+    if (require_key_equal(name, "import")) return true;
+    MalArrayObject *keys = mal_value_to_array_object(conditions);
+    for (u32 at = 0; at < keys->length; at++)
+        if (mal_string_equals(name, mal_value_to_string(keys->elements[at]))) return true;
+    return false;
+}
+
+static MalValue module_package_target(MalVm *vm, MalValue target, MalValue conditions) {
     if (!mal_value_is_object(target)) return target;
     MalValue roots[] = {target, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
@@ -1035,7 +1048,7 @@ static MalValue require_package_target(MalVm *vm, MalValue target) {
         for (u32 i = 0; i < array->length; i++) {
             MalValue entry;
             if (!mal_array_object_dense_get(array, i, &entry)) continue;
-            found = require_package_target(vm, entry);
+            found = module_package_target(vm, entry, conditions);
             if (vm->completion.kind == MAL_COMPLETION_THROW || mal_value_is_string(found)) break;
         }
     } else if (mal_vm_own_property_keys(vm, target, &roots[1])) {
@@ -1044,11 +1057,9 @@ static MalValue require_package_target(MalVm *vm, MalValue target) {
             MalValue key;
             if (!mal_array_object_dense_get(keys, i, &key) || !mal_value_is_string(key)) continue;
             MalString *name = mal_value_to_string(key);
-            if (!require_key_equal(name, "require") && !require_key_equal(name, "node") &&
-                !require_key_equal(name, "node-addons") && !require_key_equal(name, "module-sync") &&
-                !require_key_equal(name, "default")) continue;
+            if (!module_export_condition(name, conditions)) continue;
             MalPropertyLookup field = mal_object_get_own(mal_value_to_object(target), mal_key_from_value(key));
-            found = require_package_target(vm, field.desc.value);
+            found = module_package_target(vm, field.desc.value, conditions);
             if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_undefined(found)) break;
         }
     }
@@ -1097,11 +1108,11 @@ end:
 }
 
 static bool require_package_mapping(MalVm *vm, const char *directory, MalValue map,
-    const char *key, bool exports, char *out) {
+    const char *key, bool exports, MalValue conditions, char *out) {
     const char *capture = nullptr;
     usize capture_length = 0;
     MalValue matched = require_package_match(vm, map, key, exports, &capture, &capture_length);
-    MalValue target = require_package_target(vm, matched);
+    MalValue target = module_package_target(vm, matched, conditions);
     char *name = mal_value_is_string(target) ? require_path_text(vm, target) : nullptr;
     bool found = false;
     if (name != nullptr && strncmp(name, "./", 2) == 0) {
@@ -1121,7 +1132,8 @@ static bool require_package_mapping(MalVm *vm, const char *directory, MalValue m
         char path[PATH_MAX];
         found = require_join(path, directory, expanded) && require_file(path, out);
         if (!found)
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot find package target", "MODULE_NOT_FOUND");
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot find package target",
+                mal_value_is_undefined(conditions) ? "MODULE_NOT_FOUND" : "ERR_MODULE_NOT_FOUND");
     } else if (vm->completion.kind != MAL_COMPLETION_THROW) {
         mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             exports ? "Package subpath is not exported" : "Package import is not defined",
@@ -1132,7 +1144,7 @@ end:
     return found;
 }
 
-static bool require_package_at(MalVm *vm, const char *directory, const char *id, char *out) {
+static bool module_package_at(MalVm *vm, const char *directory, const char *id, MalValue conditions, char *out) {
     const char *slash = strchr(id, '/');
     if (id[0] == '@' && slash != nullptr) slash = strchr(slash + 1, '/');
     usize length = slash == nullptr ? strlen(id) : (usize) (slash - id);
@@ -1146,15 +1158,17 @@ static bool require_package_at(MalVm *vm, const char *directory, const char *id,
     MalValue exports = require_field(vm, config, "exports");
     if (mal_value_is_undefined(exports) || mal_value_is_null(exports)) {
         char path[PATH_MAX];
-        return require_join(path, directory, id) && require_legacy(vm, path, out);
+        return require_join(path, directory, id) &&
+            (!mal_value_is_undefined(conditions) && slash != nullptr
+                ? require_file(path, out) : require_legacy(vm, path, out));
     }
     char key[PATH_MAX] = ".";
     if (slash != nullptr && strlen(slash) >= sizeof key - 1) return false;
     if (slash != nullptr) strcpy(key + 1, slash);
-    return require_package_mapping(vm, package, exports, key, true, out);
+    return require_package_mapping(vm, package, exports, key, true, conditions, out);
 }
 
-static bool require_from_scope(MalVm *vm, MalValue directory, const char *id, char *out) {
+static bool module_from_scope(MalVm *vm, MalValue directory, const char *id, MalValue conditions, char *out) {
     if (!mal_value_is_string(directory)) return false;
     char *scope = require_path_text(vm, directory);
     if (scope == nullptr) return false;
@@ -1168,7 +1182,7 @@ static bool require_from_scope(MalVm *vm, MalValue directory, const char *id, ch
             if (id[0] == '#') {
                 MalValue imports = require_field(vm, config, "imports");
                 if (!mal_value_is_undefined(imports) && !mal_value_is_null(imports))
-                    found = require_package_mapping(vm, scope, imports, id, false, out);
+                    found = require_package_mapping(vm, scope, imports, id, false, conditions, out);
             } else {
                 MalRootSpan root;
                 mal_gc_root(&root, &config, 1);
@@ -1182,7 +1196,7 @@ static bool require_from_scope(MalVm *vm, MalValue directory, const char *id, ch
                         int written = snprintf(key, sizeof key, ".%s", id + length);
                         if (!mal_value_is_undefined(exports) && !mal_value_is_null(exports) &&
                             written >= 0 && written < PATH_MAX)
-                            found = require_package_mapping(vm, scope, exports, key, true, out);
+                            found = require_package_mapping(vm, scope, exports, key, true, conditions, out);
                     }
                 }
                 free(package);
@@ -1195,6 +1209,64 @@ static bool require_from_scope(MalVm *vm, MalValue directory, const char *id, ch
     }
     free(scope);
     return found;
+}
+
+char *mal_node_resolve_import_path(MalVm *vm, MalString *specifier, MalString *base, MalValue conditions) {
+    char *result = nullptr;
+    char *name = nullptr;
+    usize length = 0;
+    if (mal_string_to_utf8_c_string(specifier, &name, &length) != MAL_UTF8_C_STRING_OK)
+        return nullptr;
+    if (require_is_relative(name) || name[0] == '/' || strncasecmp(name, "file:", 5) == 0) {
+        if (mal_node_module_url_to_path_bytes(vm, specifier, base, &result, &length) &&
+            (memchr(result, '\0', length) != nullptr || require_directory_request(result))) {
+            free(result);
+            result = nullptr;
+        }
+        free(name);
+        return result;
+    }
+
+    char *directory = nullptr;
+    if (name[0] == '\0' || strpbrk(name, ":%\\") != nullptr ||
+        !mal_node_file_url_string_to_path_bytes(vm, base, &directory, &length)) goto end;
+    module_dirname(directory);
+    char filename[PATH_MAX];
+    if (module_from_scope(vm, module_utf8(vm, directory), name, conditions, filename)) {
+        result = strdup(filename);
+        goto end;
+    }
+    if (name[0] == '#') goto end;
+    const char *slash = strchr(name, '/');
+    if (name[0] == '@') {
+        if (slash == nullptr || slash == name + 1 || slash[1] == '\0') goto end;
+        slash = strchr(slash + 1, '/');
+    }
+    usize package_length = slash == nullptr ? strlen(name) : (usize) (slash - name);
+    if (name[0] == '.' || package_length >= PATH_MAX) goto end;
+    char package[PATH_MAX];
+    memcpy(package, name, package_length);
+    package[package_length] = '\0';
+    for (;;) {
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+        const char *segment = strrchr(directory, '/');
+        char modules[PATH_MAX], root[PATH_MAX];
+        struct stat info;
+        if (strcmp(segment + 1, "node_modules") != 0 &&
+            require_join(modules, directory, "node_modules") &&
+            require_join(root, modules, package) &&
+            stat(root, &info) == 0 && S_ISDIR(info.st_mode)) {
+            if (module_package_at(vm, modules, name, conditions, filename)) result = strdup(filename);
+            break;
+        }
+        if (strcmp(directory, "/") == 0) break;
+        module_dirname(directory);
+    }
+
+end:
+    free(directory);
+    free(name);
+    return result;
 }
 
 static bool require_search(MalVm *vm, MalValue paths, const char *id, bool relative, char *out) {
@@ -1214,7 +1286,7 @@ static bool require_search(MalVm *vm, MalValue paths, const char *id, bool relat
                 (stat(directory, &status) == 0 && S_ISDIR(status.st_mode));
             found = exists && require_join(path, directory, id) && require_resolve_path(vm, path, out);
         } else {
-            found = require_package_at(vm, directory, id, out);
+            found = module_package_at(vm, directory, id, MAL_VALUE_UNDEFINED, out);
         }
         free(directory);
         if (found || vm->completion.kind == MAL_COMPLETION_THROW) break;
@@ -1272,7 +1344,7 @@ static MalValue node_module_require_resolve(
     }
     if (name != nullptr && name[0] != '\0' && strncmp(name, "node:", 5) != 0) {
         if (!relative && name[0] != '/') {
-            found = require_from_scope(vm, directory, name, filename);
+            found = module_from_scope(vm, directory, name, MAL_VALUE_UNDEFINED, filename);
             if (vm->completion.kind == MAL_COMPLETION_THROW) goto end;
         }
         if (found) {

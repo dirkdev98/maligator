@@ -13,6 +13,9 @@ bool mal_node_file_url_to_path_bytes(
 bool mal_node_file_url_string_to_path_bytes(
     MalVm *vm, MalString *input, char **out, usize *out_length);
 
+/** Resolve against an importing file URL and decode its path. */
+bool mal_node_module_url_to_path_bytes(
+    MalVm *vm, MalString *input, MalString *base, char **out, usize *out_length);
 
 /** Canonicalize an existing file in a parsed URL, preserving its query and fragment. */
 bool mal_node_realpath_file_url(MalVm *vm, void *url);

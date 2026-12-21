@@ -275,6 +275,7 @@ export interface ProgramFacts {
 	readonly evaluation: ReadonlyMap<string, number>;
 	readonly commonJS: boolean;
 	readonly dynamic: boolean;
+	readonly computedImports: boolean;
 	readonly workers: boolean;
 	readonly cyclic: ReadonlySet<string>;
 	readonly resolve: ImportResolver;
@@ -659,6 +660,7 @@ export function solveProgram(
 	const evaluation = evaluationOrder(entry, outlines, resolve, true, true);
 	let commonJS = false;
 	let dynamic = false;
+	let computedImports = false;
 	let workers = false;
 	for (const module of outlines.values()) {
 		commonJS ||= module.commonJS === true;
@@ -667,6 +669,7 @@ export function solveProgram(
 			module.role === "entry-worker" ||
 			module.role === "pool";
 		dynamic ||= module.imports.some((record) => record.dynamic);
+		computedImports ||= module.computedImports === true;
 	}
 	const edges = new Map(
 		[...evaluation.keys()].map((id) => [
@@ -749,6 +752,7 @@ export function solveProgram(
 		evaluation,
 		commonJS,
 		dynamic,
+		computedImports,
 		workers,
 		cyclic,
 		resolve,
@@ -1027,6 +1031,7 @@ export interface FamilyInputs {
 	 * the bodies itself. A worker evaluates its entry's record in its own VM.
 	 */
 	readonly moduleGraph?: ReadonlyArray<ModuleGraphEntry>;
+	readonly importConditions?: ReadonlyArray<string>;
 	/** In an owner: the binding in each capture vector slot. */
 	readonly layout: ReadonlyArray<string>;
 	/** In a closure: the slot of each owner binding it reads. */
@@ -1126,6 +1131,8 @@ export interface ModuleGraphEntry {
 	/** The id of a module a dynamic import or `require` loads, whose namespace finds its record. */
 	readonly namespace?: string;
 	readonly builtinNames?: ReadonlyArray<string>;
+	readonly filename?: string;
+	readonly packageAliases?: ReadonlyArray<readonly [specifier: string, target: string]>;
 	/** The id of a module an `import defer` loads, whose deferred namespace evaluates its record. */
 	readonly deferredNamespace?: string;
 }
@@ -1148,7 +1155,8 @@ export function initializesImports(
 ): boolean {
 	return (
 		summary.initializesImports === true ||
-		(summary.name === ENTRY_LAUNCHER && requiresModules(program))
+		(summary.name === ENTRY_LAUNCHER &&
+			(program.computedImports || requiresModules(program)))
 	);
 }
 
@@ -1167,7 +1175,7 @@ export function requiresModules(program: ProgramFacts): boolean {
  * synchronously the first time it loads it, as Node's EvaluateModuleSync does.
  */
 export function usesModuleRecords(program: ProgramFacts): boolean {
-	if (program.workers) return true;
+	if (program.workers || program.computedImports) return true;
 	for (const outline of program.outlines.values())
 		if (
 			outline.topLevelAwait ||
@@ -1201,6 +1209,7 @@ export function moduleGraph(
 	for (const id of program.evaluation.keys()) {
 		const role = program.outlines.get(id)?.role;
 		if (
+			program.computedImports ||
 			role === "worker" ||
 			role === "entry-worker" ||
 			role === "pool" ||
@@ -1242,6 +1251,22 @@ export function moduleGraph(
 		),
 	];
 	const index = new Map(modules.map((id, at) => [id, at]));
+	const packageAliases = (id: string) => {
+		const outline = program.outlines.get(id);
+		if (!outline?.computedImports) return [];
+		return outline.imports.flatMap((record) => {
+			if (
+				record.require !== undefined ||
+				record.resolveOnly ||
+				/^(?:[./\0]|[^/]+:)/u.test(record.specifier)
+			)
+				return [];
+			const target = program.resolve(id, record.specifier);
+			return target !== undefined && index.has(target)
+				? [[record.specifier, target] as const]
+				: [];
+		});
+	};
 	return modules.map((id) => ({
 		...(hasBody(id)
 			? {
@@ -1257,6 +1282,9 @@ export function moduleGraph(
 			return at === undefined ? [] : [defer ? ~at : at];
 		}),
 		...(loaded.has(id) ? { namespace: id } : {}),
+		...(program.computedImports
+			? { filename: id, packageAliases: packageAliases(id) }
+			: {}),
 		...(program.outlines.get(id)?.sourceBuiltin === undefined
 			? {}
 			: { builtinNames: sourceBuiltinNames(program.outlines.get(id)!.sourceBuiltin!) }),
@@ -1399,6 +1427,7 @@ export function namespaceInputs(
 	};
 	for (const outline of program.outlines.values()) {
 		if (
+			program.computedImports ||
 			outline.role === "worker" ||
 			outline.role === "entry-worker" ||
 			outline.role === "pool" ||

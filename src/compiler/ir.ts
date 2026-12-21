@@ -385,7 +385,7 @@ export const RUNTIME = [
 	 * holds each namespace a dynamic or deferred import reads, followed by its
 	 * module's index.
 	 */
-	{ name: "evaluateModuleGraph", operands: 2 },
+	{ name: "evaluateModuleGraph", operands: 3 },
 	{ name: "attachCreatedRequire", operands: 2 },
 	/** The deferred namespace of a module, which evaluates it on first property access. */
 	{ name: "deferredNamespace", operands: 1 },
@@ -394,7 +394,7 @@ export const RUNTIME = [
 	{ name: "disposeScope", operands: 3 },
 	{ name: "disposeScopeStep", operands: 3 },
 	{ name: "assetHandle", operands: 1 },
-	{ name: "importRegisteredModule", operands: 1 },
+	{ name: "importRegisteredModule", operands: 2 },
 	{ name: "withObject", operands: 1 },
 	{ name: "withHasBinding", operands: 2 },
 	{ name: "withGetBinding", operands: 3 },
@@ -408,6 +408,7 @@ export const RUNTIME = [
 	{ name: "scriptDeclarations", operands: -1 },
 	/** Sloppy `delete name` of a free identifier, which a global lexical binding refuses. */
 	{ name: "deleteGlobal", operands: 1 },
+	{ name: "hasModuleNamespace", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

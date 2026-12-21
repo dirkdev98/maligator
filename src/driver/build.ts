@@ -19,7 +19,7 @@ import { CommandProducers, producerTasks } from "../asset-producers.ts";
 import type { EmbedDeclaration, EmbedRequest } from "../asset-producers.ts";
 import { collectEmbeddedAssets } from "../assets.ts";
 import { BuildConfigError } from "../build-config-error.ts";
-import { resolveBuildConfig } from "../build-config-values.ts";
+import { DEFAULT_EXPORT_CONDITIONS, resolveBuildConfig } from "../build-config-values.ts";
 import { definitionSymbol, stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
 import type {
@@ -2519,6 +2519,9 @@ class BuildRun {
 			...required,
 			...(this.#program
 				? namespaceInputs(this.#program, (binding) => this.#constants?.get(binding)?.fact)
+				: {}),
+			...(this.#program?.computedImports
+				? { importConditions: this.#c.options.conditions ?? DEFAULT_EXPORT_CONDITIONS }
 				: {}),
 			...(this.#program
 				? evaluationInputs(this.#program, hasFamily)
