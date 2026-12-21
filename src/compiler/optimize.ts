@@ -237,6 +237,7 @@ function rewrite(
 		ir.operands[ir.b[jump]! + position]!;
 
 	const primitive = primitiveValues(ir, block, reachable, liveIncoming);
+	const types = inferTypes(ir, indexPhis(ir), false);
 	const hasEffect = (index: number): boolean => {
 		const op = ir.op[index]!;
 		switch (op) {
@@ -287,10 +288,19 @@ function rewrite(
 			case Op.StrictNe:
 			case Op.TypeOf:
 				return false;
-			default:
+			default: {
+				if (!isBinary(op)) return false;
+				const left = ir.a[index]!;
+				const right = ir.b[index]!;
+				if (primitive[left] === 0 || primitive[right] === 0) return true;
+				// A concatenation past the string length limit throws a RangeError, so it
+				// stays even when nothing reads it. A folded one already produced its value.
 				return (
-					isBinary(op) && (primitive[ir.a[index]!] === 0 || primitive[ir.b[index]!] === 0)
+					op === Op.Add &&
+					state[index] !== CONSTANT &&
+					((types[left]! | types[right]!) & Type.string) !== 0
 				);
+			}
 		}
 	};
 
@@ -378,7 +388,6 @@ function rewrite(
 	}
 
 	// Number-only updates use the same arithmetic and loop representation as `x += 1`.
-	const types = inferTypes(ir, indexPhis(ir), false);
 	for (let index = 0; index < ir.length; index++) {
 		const op = graph.op[index];
 		if (
