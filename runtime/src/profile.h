@@ -61,9 +61,20 @@ typedef enum MalProfileAllocationFamily : u8 {
 #define MAL_PROFILE_OBJECT_TYPE_NONE 0xffu
 
 #if MAL_PROFILE
+typedef struct MalProfileFrame {
+    i32 function_index;
+    i32 position_id;
+    i32 site_id;
+} MalProfileFrame;
+
+/* Walked frames arrive innermost first. A reader that needs the omitted count
+ * supplies total; a single-site lookup can stop after its first visible frame. */
+usize mal_vm_profile_frames(MalVm *vm, MalProfileFrame *frames, usize capacity, u32 *total);
+
 extern volatile sig_atomic_t mal_profile_poll_requested;
 void mal_profile_init(MalVm *vm);
 void mal_profile_finish(MalVm *vm);
+bool mal_profile_owns_heap(const MalHeap *heap);
 void mal_profile_safepoint_slow(MalVm *vm);
 void mal_profile_allocation(
     MalHeap *heap, usize requested_size, usize charged_size,

@@ -1476,10 +1476,6 @@ typedef struct MalRuntimeImage {
         const MalSourcePos *source_positions;
         const MalCompactSourcePos *compact_source_positions;
     };
-#if MAL_PROFILE
-    /** Number of dense operation sites in this exact generated program. */
-    i32 profile_site_count;
-#endif
 
     /** Immutable assets embedded into this native executable. */
     i32 asset_count;
@@ -1703,10 +1699,11 @@ static inline MalEnv *mal_vm_capture_owner_at(MalEnv *env, i32 owner_function_in
 /*
  * Compiled frames keep their stack-trace record on their own C stack, and a capture
  * finds it by walking frame-pointer chains, so a call stores nothing into the VM.
- * Wasm cannot walk its stack and profile builds sample call-site ids from the rows,
- * so those builds keep one row per call in vm->native_frames instead.
+ * Targets that cannot walk their stack keep one row per call in vm->native_frames.
+ * The sampling timer only requests a poll. Its owning mutator reads the same
+ * records at a safepoint, while frame data and source-position IDs are stable.
  */
-#if !defined(__wasi__) && !MAL_PROFILE && (defined(__APPLE__) || defined(__linux__)) && \
+#if !defined(__wasi__) && (defined(__APPLE__) || defined(__linux__)) && \
     (defined(__aarch64__) || defined(__x86_64__))
 #define MAL_NATIVE_FRAME_WALK 1
 #else
@@ -1747,7 +1744,7 @@ typedef struct MalNativeFrame {
     i32 function_index;
     /** One past the entry in the function's position table; zero means no position. */
     i32 position_entry;
-#if MAL_PROFILE
+#if MAL_PROFILE && !MAL_NATIVE_FRAME_WALK
     i32 site_id;
 #endif
 } MalNativeFrame;
@@ -2663,11 +2660,6 @@ typedef struct MalVm {
      */
     i32 gc_native_frames;
 
-#if MAL_PROFILE
-    /** Last source site published by either backend; profile attribution is O(1). */
-    i32 profile_current_site_id;
-#endif
-
     /**
      * Captured stack traces, indexed by recyclable id. The private property on
      * the owning object releases its slot when that object is finalized; the
@@ -2782,6 +2774,14 @@ typedef struct MalVm {
 
     /** Resolves source-built modules linked into the active image. */
     MalValue (*linked_source_builtin)(struct MalVm *vm, MalString *name);
+
+#if MAL_PROFILE
+    /**
+     * The last site published by a backend that carries instruction site IDs.
+     * Keep profile-only storage after every field the pack can address.
+     */
+    i32 profile_current_site_id;
+#endif
 } MalVm;
 
 static inline MalString *mal_vm_cached_code_unit(MalVm *vm, c16 unit) {
@@ -3127,7 +3127,7 @@ static inline MalNativeFrame *mal_vm_push_native_frame(
     *row = (MalNativeFrame) {
         .function_index = function_index,
         .position_entry = 0,
-#if MAL_PROFILE
+#if MAL_PROFILE && !MAL_NATIVE_FRAME_WALK
         .site_id = -1,
 #endif
     };

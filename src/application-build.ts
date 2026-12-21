@@ -29,6 +29,7 @@ export type RuntimePackLocator = (
 	environment: NodeJS.ProcessEnv,
 	primordials: PrimordialPolicy,
 	realmsEnabled: boolean,
+	profileEnabled?: boolean,
 ) => Promise<string>;
 
 /** A request the driver cannot satisfy: compiler diagnostics, or one explanation. */
@@ -83,7 +84,9 @@ export async function prepareApplicationBuild(
 		...(target === host ? [] : [target]),
 		name,
 	);
-	const pack = await locatePack(request, target, config.engine);
+	const pack = await locatePack(request, target, config.engine, {
+		profileEnabled: command.profile,
+	});
 
 	const { automaticPolicy } = await import("./driver/pool.ts");
 	const participants =
@@ -226,7 +229,7 @@ export async function withApplicationBuildErrors<T>(
 function rejectUnsupportedOptions(command: ApplicationBuildRequest["command"]): void {
 	const rejected = (option: string) =>
 		new CompilerUnavailableError(`${command.kind} ${option}`);
-	if (command.profile)
+	if (command.profile && (command.kind !== "build" || command.profileCompiler === true))
 		throw rejected(command.profileCompiler === true ? "--profile=compiler" : "--profile");
 	if (command.kind !== "build") return;
 	const { internal } = command;
@@ -280,7 +283,7 @@ export async function locatePack(
 		primordials = "locked",
 		realms = false,
 	}: Partial<Pick<ResolvedBuildConfig["engine"], "primordials" | "realms">> = {},
-	prepareFixtureVariant = false,
+	{ prepareFixtureVariant = false, profileEnabled = false } = {},
 ): Promise<string> {
 	const { readPackManifest, supportsPackSanitizer } = await import("./driver/pack.ts");
 	const sanitizer = sanitizerMode(environment);
@@ -300,6 +303,9 @@ export async function locatePack(
 		if (packSanitizer !== sanitizer)
 			return `${manifest} is a runtime pack with sanitizer ${packSanitizer}, not ${sanitizer}`;
 		const counters = (enabled: boolean) => (enabled ? "enabled" : "disabled");
+		const packProfile = pack.profileEnabled ?? false;
+		if (packProfile !== profileEnabled)
+			return `${manifest} is a runtime pack with profiling ${counters(packProfile)}, expected ${counters(profileEnabled)}`;
 		const packPerfStats = pack.perfStats ?? false;
 		if (packPerfStats !== perfStats)
 			return `${manifest} is a runtime pack with performance counters ${counters(packPerfStats)}, not ${counters(perfStats)}`;
@@ -330,6 +336,7 @@ export async function locatePack(
 			environment,
 			primordials,
 			realms,
+			profileEnabled,
 		);
 	} catch (error) {
 		throw new ApplicationBuildError(

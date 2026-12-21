@@ -71,6 +71,7 @@ export function supportsPackSanitizer(
 export interface PackManifest extends PackRecipe {
 	readonly sanitizer?: PackSanitizer;
 	readonly perfStats?: boolean;
+	readonly profileEnabled?: boolean;
 	readonly primordials?: PrimordialPolicy;
 	readonly realmsEnabled?: boolean;
 	readonly schema: typeof PACK_MANIFEST_SCHEMA;
@@ -314,6 +315,7 @@ function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackM
 			pack.primordials !== "mutable") ||
 		(pack.realmsEnabled !== undefined && typeof pack.realmsEnabled !== "boolean") ||
 		(pack.perfStats !== undefined && typeof pack.perfStats !== "boolean") ||
+		(pack.profileEnabled !== undefined && typeof pack.profileEnabled !== "boolean") ||
 		!Array.isArray(pack.linkInputs) ||
 		!pack.linkInputs.every(isPackPath) ||
 		!Array.isArray(pack.linkArgs) ||

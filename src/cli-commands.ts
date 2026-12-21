@@ -84,6 +84,7 @@ export function developmentInstallation(moduleDirectory: string): CliInstallatio
 			environment,
 			primordials,
 			realmsEnabled,
+			profileEnabled,
 		) {
 			const { prepareLinuxPack, preparePack } =
 				await import("../bench/poc/pack/prepare.ts");
@@ -93,6 +94,7 @@ export function developmentInstallation(moduleDirectory: string): CliInstallatio
 				environment,
 				primordials,
 				realmsEnabled,
+				profileEnabled,
 				onCommand() {
 					if (compiling) return;
 					compiling = true;

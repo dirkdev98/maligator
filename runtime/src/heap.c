@@ -834,9 +834,8 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     heap->fail_next_raw_allocation = false;
     heap->fail_next_chunk_allocation = false;
 #endif
-#if MAL_PROFILE
-	heap->profile_state = nullptr;
-	heap->profile_allocation_budget = 0;
+#if MAL_PROFILE && MAL_PERF_STATS
+    heap->profile_native_category = 0;
 #endif
     heap->sweep_chunk = nullptr;
     heap->sweep_block = 0;
@@ -1131,23 +1130,7 @@ static MalProfileAllocationFamily mal_profile_family_for_heap_type(MalHeapType t
     }
 }
 
-#if !MAL_PERF_STATS
-static inline void mal_heap_profile_allocation(
-    MalHeap *heap, usize requested_size, usize charged_size,
-    MalProfileAllocationStorage storage, MalProfileAllocationFamily family,
-    u8 object_type
-) {
-    if (heap->profile_state == nullptr) return;
-    if (charged_size < heap->profile_allocation_budget) {
-        heap->profile_allocation_budget -= charged_size;
-        return;
-    }
-    mal_profile_allocation(
-        heap, requested_size, charged_size, storage, family, object_type);
-}
-#else
 #define mal_heap_profile_allocation mal_profile_allocation
-#endif
 #else
 #define mal_heap_profile_allocation(...) ((void) 0)
 #endif

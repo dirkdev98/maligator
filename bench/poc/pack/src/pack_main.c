@@ -31,6 +31,10 @@
 #include "microtask.h"
 #include "module_namespace_object.h"
 #include "promise_object.h"
+#if MAL_PROFILE
+#include "profile.h"
+#include "runtime/mal_bridge.h"
+#endif
 #include "runtime/node_module.h"
 #include "runtime/node_module_api.h"
 #include "typed_array_object.h"
@@ -935,6 +939,9 @@ MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
         .script_path = vm->runtime_image->entry_path,
     };
     mal_vm_run_host_installs(vm, &isolate->host);
+#if MAL_PROFILE
+    mal_host_install_maligator(vm, nullptr, 0, &isolate->host);
+#endif
 #ifdef MAL_POC_TEST262
     mal_atomics_set_agent(getenv("MAL_TEST262_CANNOT_BLOCK") == nullptr, nullptr);
     mal_test262_install(vm);
@@ -966,7 +973,12 @@ int mal_poc_isolate_run(MalPocIsolate *isolate) {
 #ifdef MAL_POC_TEST262
     mal_test262_report_completion(vm, test262_started ? "runtime" : "harness");
 #endif
-    return mal_poc_after_run(vm, vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0);
+    int status = mal_poc_after_run(vm, vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0);
+#if MAL_PROFILE
+    mal_profile_safepoint(vm);
+    mal_profile_finish(vm);
+#endif
+    return status;
 }
 
 void mal_poc_isolate_free(MalPocIsolate *isolate) {

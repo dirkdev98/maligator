@@ -53,16 +53,19 @@ ordinary interpreter-backed test loop.
 Add `--verbose` to `test --profile` to report compilation phases, native cache reuse,
 and capture preparation and finalization on stderr. Test results remain on stdout.
 
-`build --profile` creates an instrumented binary and writes the matching
-`<binary>.profile.jsonl` metadata sidecar. With `--artifact`, that sidecar is copied
-to `profile.jsonl` and covered by `artifact.json` and `SHA256SUMS`. The turnkey
-report finalization currently belongs to `run`, `dev`, and `test`; a directly
-launched profiled binary writes its raw capture only when given a
-`MAL_PROFILE_CAPTURE` path. Turnkey commands also pass the sidecar's
-`MAL_PROFILE_IDENTITY` automatically; direct launchers that intend to finalize the
-capture must pass the `captureIdentity` from the first line of `<binary>.profile.jsonl`. A directly
-launched `--profile=compiler` binary also needs `MAL_PROFILE_COMPILER=1`; it publishes the exact census at
-`$MAL_PROFILE_CAPTURE.compiler`.
+`build --production --profile` links the sampling runtime. Set
+`MAL_PROFILE_CAPTURE` when you run the executable to record a capture.
+
+```sh
+app=$(maligator build app.mjs --production --profile)
+MAL_PROFILE_CAPTURE=app.profile "$app"
+```
+
+The recorder writes `MALPROF6` data to the capture path and the corresponding
+function names, files, and source positions to `app.profile.symbols.jsonl`.
+Match each frame's function and position IDs to those rows. If you set
+`MAL_PROFILE_IDENTITY` to a 64-character lowercase hexadecimal value, the
+recorder writes that value to both files.
 
 ## What is recorded
 

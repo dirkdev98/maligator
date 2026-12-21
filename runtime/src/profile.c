@@ -14,6 +14,7 @@
 #include "gc.h"
 #include "function_object.h"
 #include "heap.h"
+#include "heap_string.h"
 #include "monotonic_clock.h"
 #include "vm.h"
 
@@ -28,12 +29,6 @@
 #define MAL_PROFILE_FRAME_COUNT_MASK 0x3fffffffu
 #define MAL_PROFILE_FRAME_DEPTH_TRUNCATED 0x80000000u
 #define MAL_PROFILE_FRAME_CAPACITY_TRUNCATED 0x40000000u
-
-typedef struct MalProfileFrame {
-    i32 function_index;
-    i32 position_id;
-    i32 site_id;
-} MalProfileFrame;
 
 typedef struct MalProfileRecord {
     u64 timestamp_ns;
@@ -73,6 +68,7 @@ typedef struct MalProfileState {
     u32 interval_us;
     u64 start_ns;
     u64 allocation_rng;
+    usize allocation_budget;
     u8 capture_identity[32];
     bool finished;
     bool compiler_enabled;
@@ -139,6 +135,7 @@ static void mal_profile_terminate_signal(int signal_number) {
     mal_profile_request_owner_safepoint();
 }
 
+#if !MAL_NATIVE_FRAME_WALK
 static i32 mal_profile_position_for(const MalFunction *function, i32 ip) {
     i32 found = -1;
     for (i32 index = 0; index < function->position_count; index++) {
@@ -155,18 +152,27 @@ static i32 mal_profile_site_for(const MalFunction *function, i32 ip) {
     return function->profile_site_ids[ip];
 }
 
+#endif
+
 static i32 mal_profile_current_site(MalVm *vm) {
+#if MAL_NATIVE_FRAME_WALK
+    MalProfileFrame frame;
+    return mal_vm_profile_frames(vm, &frame, 1, nullptr) == 1 ? frame.site_id : -1;
+#else
     return vm->profile_current_site_id;
+#endif
 }
 
 #if MAL_PERF_STATS
 void mal_profile_site_event(MalVm *vm, i32 site_id, u8 event, u64 value) {
-    (void) vm;
     MalProfileState *state = g_profile;
-    if (state == nullptr || state->finished || !state->compiler_enabled ||
+    if (state == nullptr || state->vm != vm || state->finished || !state->compiler_enabled ||
         event >= MAL_PROFILE_SITE_EVENT_COUNT) {
         return;
     }
+#if MAL_NATIVE_FRAME_WALK
+    if (site_id < 0) site_id = mal_profile_current_site(vm);
+#endif
     if (site_id < 0 || (u32) site_id >= state->counter_site_count) {
         state->unattributed_site_counters[event] += value;
         return;
@@ -183,6 +189,7 @@ void mal_profile_safepoint_compiler(MalVm *vm) {
 }
 
 void mal_profile_native_call(MalVm *vm, const MalNativeFunctionObject *function) {
+    if (g_profile == nullptr || !g_profile->compiler_enabled) return;
     i32 site_id = mal_profile_current_site(vm);
     mal_profile_site_event(vm, site_id, MAL_PROFILE_SITE_RUNTIME_DISPATCH, 1);
     if (function->profile_category != 0) {
@@ -215,6 +222,33 @@ typedef struct MalProfileStackCopy {
 } MalProfileStackCopy;
 
 static MalProfileStackCopy mal_profile_copy_stack(MalProfileState *state, MalVm *vm) {
+#if MAL_NATIVE_FRAME_WALK
+    MalProfileFrame frames[MAL_PROFILE_MAX_STACK];
+    u32 total;
+    u32 count = (u32) mal_vm_profile_frames(vm, frames, countof(frames), &total);
+    u32 omission = total > count ? MAL_PROFILE_FRAME_DEPTH_TRUNCATED : 0;
+    u32 available = MAL_PROFILE_MAX_FRAMES - state->frame_count;
+    if (count > available) {
+        count = available;
+        omission |= MAL_PROFILE_FRAME_CAPACITY_TRUNCATED;
+    }
+    if (!mal_profile_grow(
+            (void **) &state->frames, &state->frame_capacity,
+            state->frame_count + count, MAL_PROFILE_MAX_FRAMES, sizeof(MalProfileFrame))) {
+        count = 0;
+        omission |= MAL_PROFILE_FRAME_CAPACITY_TRUNCATED;
+    }
+    // The recorder stores the retained suffix in outermost-to-innermost order.
+    for (u32 index = count; index > 0; index--) {
+        state->frames[state->frame_count++] = frames[index - 1];
+    }
+    u32 omitted = total - count;
+    state->dropped_frames += omitted;
+    return (MalProfileStackCopy) {
+        .count = count,
+        .omission = omission | (omitted & MAL_PROFILE_FRAME_COUNT_MASK),
+    };
+#else
     u32 visible_native = 0;
     for (i32 index = 0; index < vm->native_frame_count; index++) {
         if (!mal_native_frame_hidden(&vm->native_frames[index])) visible_native++;
@@ -276,6 +310,7 @@ static MalProfileStackCopy mal_profile_copy_stack(MalProfileState *state, MalVm 
         .count = count,
         .omission = omission_flags | (omitted & MAL_PROFILE_FRAME_COUNT_MASK),
     };
+#endif
 }
 
 static void mal_profile_record(
@@ -283,7 +318,7 @@ static void mal_profile_record(
     bool stack, u8 allocation_storage, u8 allocation_family,
     u8 allocation_object_type
 ) {
-    if (state == nullptr || state->finished) return;
+    if (state == nullptr || state->vm != vm || state->finished) return;
     if (!mal_profile_grow(
             (void **) &state->records, &state->record_capacity,
             state->record_count + 1, MAL_PROFILE_MAX_RECORDS,
@@ -349,7 +384,7 @@ static void mal_profile_record_cpu_ticks(
 
 void mal_profile_safepoint_slow(MalVm *vm) {
     MalProfileState *state = g_profile;
-    if (state == nullptr) return;
+    if (state == nullptr || state->vm != vm) return;
     sigset_t blocked;
     sigset_t previous;
     sigemptyset(&blocked);
@@ -453,13 +488,17 @@ static void mal_profile_count_allocation(
 }
 #endif
 
+bool mal_profile_owns_heap(const MalHeap *heap) {
+    return g_profile != nullptr && &g_profile->vm->heap == heap;
+}
+
 void mal_profile_allocation(
     MalHeap *heap, usize requested_size, usize charged_size,
     MalProfileAllocationStorage storage, MalProfileAllocationFamily family,
     u8 object_type
 ) {
-    MalProfileState *state = (MalProfileState *) heap->profile_state;
-    if (state == nullptr || state->finished) return;
+    if (!mal_profile_owns_heap(heap)) return;
+    MalProfileState *state = g_profile;
 #if MAL_PERF_STATS
     if (state->compiler_enabled) {
         i32 site_id = mal_profile_current_site(state->vm);
@@ -476,11 +515,11 @@ void mal_profile_allocation(
             (u8) storage, (u8) family, object_type);
     }
 #endif
-    if (charged_size < heap->profile_allocation_budget) {
-        heap->profile_allocation_budget -= charged_size;
+    if (charged_size < state->allocation_budget) {
+        state->allocation_budget -= charged_size;
         return;
     }
-    heap->profile_allocation_budget = mal_profile_next_allocation_budget(state);
+    state->allocation_budget = mal_profile_next_allocation_budget(state);
     mal_profile_record(
         state, state->vm, MAL_PROFILE_RECORD_ALLOCATION,
         (u64) requested_size, (u64) charged_size, true,
@@ -594,6 +633,75 @@ static void mal_profile_publish(MalProfileState *state) {
     }
 }
 
+static void mal_profile_write_json_char(FILE *file, u16 unit) {
+    if (unit == '"' || unit == '\\') fputc('\\', file);
+    if (unit < 0x20 || unit >= 0x7f) fprintf(file, "\\u%04x", (unsigned) unit);
+    else fputc(unit, file);
+}
+
+static void mal_profile_write_json_path(FILE *file, const char *path) {
+    if (path == nullptr) {
+        fputs("null", file);
+        return;
+    }
+    fputc('"', file);
+    for (const unsigned char *cursor = (const unsigned char *) path; *cursor; cursor++) {
+        if (*cursor < 0x80) mal_profile_write_json_char(file, *cursor);
+        else fputc(*cursor, file);
+    }
+    fputc('"', file);
+}
+
+/* Runtime image IDs may be assigned during loading, so serialize the same tables
+ * a stack trace uses while the owner VM and its string pages are still live. */
+static void mal_profile_publish_symbols(MalProfileState *state) {
+    usize length = strlen(state->output_path);
+    char *path = malloc(length + sizeof(".symbols.jsonl"));
+    if (path == nullptr) return;
+    memcpy(path, state->output_path, length);
+    memcpy(path + length, ".symbols.jsonl", sizeof(".symbols.jsonl"));
+    FILE *file = fopen(path, "w");
+    if (file == nullptr) {
+        fprintf(stderr, "warning: could not write profile symbols %s: %s\n", path, strerror(errno));
+        free(path);
+        return;
+    }
+
+    fputs("{\"version\":1,\"captureIdentity\":\"", file);
+    for (usize index = 0; index < sizeof(state->capture_identity); index++) {
+        fprintf(file, "%02x", (unsigned) state->capture_identity[index]);
+    }
+    fputs("\"}\n", file);
+    MalVm *vm = state->vm;
+    const MalRuntimeImage *image = vm->runtime_image;
+    for (i32 index = 0; index < image->function_count; index++) {
+        const MalFunction *function = &image->functions[index];
+        fprintf(file, "{\"function\":%d,\"name\":", index);
+        if (function->name_string_index >= 0 && function->name_string_index < image->string_constant_count) {
+            const MalString *name = mal_vm_string_constant(vm, function->name_string_index);
+            fputc('"', file);
+            for (usize unit = 0; unit < mal_string_length(name); unit++) {
+                mal_profile_write_json_char(file, mal_string_flat_code_unit_at(name, unit));
+            }
+            fputc('"', file);
+        } else {
+            fputs("null", file);
+        }
+        fputs(",\"file\":", file);
+        i32 source = function->file_index;
+        mal_profile_write_json_path(file, source >= 0 && source < image->file_count ? image->files[source] : nullptr);
+        fputs("}\n", file);
+    }
+    for (i32 index = 0; index < image->source_position_count; index++) {
+        MalSourcePos position;
+        if (!mal_image_source_position(image, index, &position)) continue;
+        fprintf(file, "{\"position\":%d,\"line\":%d,\"column\":%d}\n",
+            index, position.line, position.column);
+    }
+    if (fclose(file) != 0) fprintf(stderr, "warning: could not finalize profile symbols %s\n", path);
+    free(path);
+}
+
 static void mal_profile_publish_site_counters(MalProfileState *state) {
     if (!state->compiler_enabled ||
         (state->counter_site_count > 0 && state->site_counters == nullptr)) return;
@@ -701,12 +809,12 @@ void mal_profile_init(MalVm *vm) {
         capture_identity != nullptr) {
         fprintf(stderr, "warning: MAL_PROFILE_IDENTITY must be 64 lowercase hexadecimal characters\n");
     }
-    vm->heap.profile_allocation_budget = mal_profile_next_allocation_budget(state);
+    state->allocation_budget = mal_profile_next_allocation_budget(state);
     state->compiler_enabled = getenv("MAL_PROFILE_COMPILER") != nullptr;
 #if MAL_PERF_STATS
     if (state->compiler_enabled) {
-        state->total_site_count = vm->runtime_image->profile_site_count > 0
-            ? (u32) vm->runtime_image->profile_site_count
+        state->total_site_count = vm->runtime_image->source_position_count > 0
+            ? (u32) vm->runtime_image->source_position_count
             : 0;
         state->counter_site_count = state->total_site_count;
         state->site_counters = calloc(
@@ -738,7 +846,6 @@ void mal_profile_init(MalVm *vm) {
     g_profile_pending_ticks = 0;
     g_profile_first_tick_cpu_seconds = -1;
     state->worker_cpu_possible = g_worker_cpu_possible_seen != 0;
-    vm->heap.profile_state = state;
     g_profile = state;
     atomic_store_explicit(&g_profile_poll_target, mal_gc_current_poll_target(),
         memory_order_relaxed);
@@ -781,12 +888,11 @@ void mal_profile_finish(MalVm *vm) {
     g_profile_first_tick_cpu_seconds = -1;
     g_profile_termination_signal = 0;
     mal_profile_poll_requested = 0;
-    vm->heap.profile_state = nullptr;
-    vm->heap.profile_allocation_budget = 0;
     g_profile = nullptr;
     atomic_store_explicit(&g_profile_poll_target, nullptr, memory_order_relaxed);
     state->worker_cpu_possible = state->worker_cpu_possible || g_worker_cpu_possible_seen != 0;
     mal_profile_publish(state);
+    mal_profile_publish_symbols(state);
     mal_profile_publish_site_counters(state);
     free(state->records);
     free(state->frames);

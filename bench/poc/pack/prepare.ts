@@ -113,6 +113,7 @@ export interface PreparePackOptions {
 	/** Directory holding one subdirectory per pack identity. */
 	readonly store?: string;
 	readonly sanitizer?: PackSanitizer;
+	readonly profileEnabled?: boolean;
 	readonly primordials?: PrimordialPolicy;
 	readonly realmsEnabled?: boolean;
 	/** Test262 needs mutable primordials and a shell completion record. */
@@ -263,6 +264,7 @@ function packVariant(options: PreparePackOptions, environment: NodeJS.ProcessEnv
 	return {
 		sanitizer: options.sanitizer ?? "none",
 		perfStats: perfStatsEnabled(environment),
+		...(options.profileEnabled ? { profileEnabled: true } : {}),
 		primordials: packPrimordials(options),
 		realmsEnabled: options.realmsEnabled === true,
 	};
@@ -648,6 +650,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		environment,
 		features: {
 			evalEnabled: false,
+			profileEnabled: options.profileEnabled,
 			realmsEnabled: options.realmsEnabled === true,
 			primordialsLocked: packPrimordials(options) === "locked",
 		},
@@ -1001,6 +1004,7 @@ export function prepareLinuxPack(
 		runtimeObjectCompiler,
 		features: {
 			evalEnabled: false,
+			profileEnabled: options.profileEnabled,
 			realmsEnabled: options.realmsEnabled === true,
 			primordialsLocked: packPrimordials(options) === "locked",
 		},
@@ -1209,6 +1213,7 @@ export function compilePackEntry(
 		environment,
 		features: {
 			evalEnabled: false,
+			profileEnabled: pack.profileEnabled,
 			realmsEnabled: pack.realmsEnabled === true,
 			primordialsLocked: pack.primordials !== "mutable",
 		},

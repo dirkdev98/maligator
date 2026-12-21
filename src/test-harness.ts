@@ -161,8 +161,7 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 				: "strict"
 			: undefined;
 	if (options.toolchainBridge) unsupported("toolchain bridge");
-	if (options.profileEnabled || options.programProfile !== undefined)
-		unsupported("native profiling");
+	if (options.programProfile !== undefined) unsupported("native profiling");
 	if (options.cacheDirectory !== undefined)
 		unsupported("native artifact cache overrides");
 	if (
@@ -205,6 +204,7 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 				mainFile,
 				scriptGoal,
 				preciseRoots: options.nativeStackRoots === "precise",
+				profileEnabled: options.profileEnabled,
 			}),
 			encoding: "utf8",
 			timeout: 240_000,

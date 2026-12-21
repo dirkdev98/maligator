@@ -26,6 +26,7 @@ interface FixtureBuild {
 	mainFile?: string;
 	scriptGoal?: "sloppy" | "strict";
 	preciseRoots?: boolean;
+	profileEnabled?: boolean;
 }
 
 function report(line: string): void {
@@ -35,8 +36,16 @@ function report(line: string): void {
 // The native tests expose a synchronous harness. Isolate the asynchronous driver so
 // the parent never has to synchronize with its own compiler or linker callbacks.
 try {
-	const { fixture, config, product, output, mainFile, scriptGoal, preciseRoots } =
-		JSON.parse(readFileSync(0, "utf8")) as FixtureBuild;
+	const {
+		fixture,
+		config,
+		product,
+		output,
+		mainFile,
+		scriptGoal,
+		preciseRoots,
+		profileEnabled,
+	} = JSON.parse(readFileSync(0, "utf8")) as FixtureBuild;
 	rejectUnsupportedConfiguration(config);
 	if (product === "portable" && Object.keys(config.ffi).length !== 0)
 		throw new Error(FFI_NATIVE_LINK_REQUIRED);
@@ -57,7 +66,7 @@ try {
 		},
 		target,
 		config.engine,
-		true,
+		{ prepareFixtureVariant: true, profileEnabled },
 	);
 	function compileEntry(source: string, fixtureSource?: string): Uint8Array {
 		const scratch = mkdtempSync(
@@ -94,6 +103,7 @@ try {
 	);
 	const testCommand = parseCliArgs(["test"]);
 	if (testCommand.kind !== "test") throw new Error("expected fixture test defaults");
+	testCommand.profile = profileEnabled === true;
 	const entry = path.resolve(projectRoot, fixture);
 	await build({
 		execution: resolveExecution(testCommand, config, {

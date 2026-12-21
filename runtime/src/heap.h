@@ -7,6 +7,9 @@
 #include <string.h>
 
 #include "./defaults.h"
+#if MAL_PROFILE
+#include "profile.h"
+#endif
 
 #define MAL_DEFAULT_HEAP_SIZE 16 * 1024
 
@@ -298,15 +301,9 @@ typedef struct MalHeap {
     bool fail_next_raw_allocation;
     bool fail_next_chunk_allocation;
 #endif
-#if MAL_PROFILE
-	/** Opaque profile recorder; absent from ordinary heap layouts. */
-	void *profile_state;
-	/** Remaining charged bytes before the next Poisson allocation sample. */
-	usize profile_allocation_budget;
-#if MAL_PERF_STATS
-	/** Exact-profile category stamped onto native functions created in this scope. */
-	u8 profile_native_category;
-#endif
+#if MAL_PROFILE && MAL_PERF_STATS
+    /** Exact-profile category stamped onto native functions created in this scope. */
+    u8 profile_native_category;
 #endif
     /** Incremental-sweep cursor: the chunk + in-chunk block
      * index the lazy per-safepoint sweep has reached, and the survivor-byte total
@@ -1149,7 +1146,7 @@ static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_cell_take_c
     MalHeap *heap, u32 size_class, MalHeapType type, bool clear_payload
 ) {
 #if MAL_PROFILE
-    if (heap->profile_state != nullptr) return nullptr;
+    if (mal_profile_owns_heap(heap)) return nullptr;
 #endif
     MalHeapCellCursor *cursor = &heap->cell_cursors[size_class];
     u64 bits = cursor->bits;

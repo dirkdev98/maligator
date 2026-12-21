@@ -5216,6 +5216,55 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
     walk->frame = frame;
     return count;
 }
+
+#if MAL_PROFILE
+usize mal_vm_profile_frames(MalVm *vm, MalProfileFrame *frames, usize capacity, u32 *total) {
+    i32 interpreted = vm->frame_count - 1;
+    MalCompiledFrameWalk walk = mal_compiled_frame_walk_start(vm);
+    MalWalkedFrame native[32];
+    usize count = 0;
+    usize next_native = 0;
+    usize native_count = 0;
+    u32 visible = 0;
+    while (total != nullptr || count < capacity) {
+        if (next_native == native_count && !walk.ended) {
+            usize wanted = total != nullptr ? countof(native) : capacity - count;
+            if (wanted > countof(native)) wanted = countof(native);
+            native_count = mal_vm_walk_compiled_frames(&walk, native, wanted);
+            next_native = 0;
+        }
+        bool have_native = next_native < native_count;
+        MalProfileFrame row;
+        if (interpreted >= 0 && (!have_native ||
+                mal_vm_frame_native_positions(vm)[interpreted] <= native[next_native].frame)) {
+            const MalVmFrame *frame = &vm->frames[interpreted--];
+            i32 ip = frame->instruction_pointer - 1;
+            i32 site = frame->function->profile_site_ids != nullptr && ip >= 0 &&
+                ip < frame->function->instruction_count ? frame->function->profile_site_ids[ip] : -1;
+            row = (MalProfileFrame) {
+                .function_index = frame->function_index,
+                .position_id = mal_vm_position_for(frame->function, ip),
+                .site_id = site,
+            };
+        } else if (have_native) {
+            const MalNativeFrame *frame = &native[next_native++].row;
+            if (mal_native_frame_hidden(frame)) continue;
+            i32 position = mal_vm_native_frame_pos_id(vm, frame);
+            row = (MalProfileFrame) {
+                .function_index = frame->function_index,
+                .position_id = position,
+                .site_id = position,
+            };
+        } else {
+            break;
+        }
+        if (count < capacity) frames[count++] = row;
+        visible++;
+    }
+    if (total != nullptr) *total = visible;
+    return count;
+}
+#endif
 #endif
 
 i32 mal_vm_innermost_compiled_function(MalVm *vm) {
