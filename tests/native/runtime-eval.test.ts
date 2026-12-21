@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { build as buildApplication } from "../../src/driver/build.ts";
 import type { PrimordialPolicy } from "../../src/driver/pack.ts";
 import {
+	buildEvalProject,
 	evalProgram,
 	hostTarget,
 	prepareHostPack,
@@ -360,6 +361,109 @@ Object.defineProperty(realm, "Number", { configurable: true, writable: true, val
 console.log(rejected, afterCompile, value, afterRun);
 `;
 
+const IMPORT_SOURCE = `export let counter = 1;
+export function setCounter(value) {
+	counter = value;
+}
+export default function receiver() {
+	return this;
+}
+`;
+const IMPORT_BARREL = `export { counter as current, setCounter } from "./source.mjs";
+export { default } from "./source.mjs";
+`;
+const LIVE_IMPORTS = `import receiver, { current as counter, setCounter } from "./barrel.mjs";
+import { pending as unfinished } from "./main.js";
+import * as source from "./source.mjs";
+
+function observe(fn) {
+	try {
+		return fn();
+	} catch (error) {
+		return error.name;
+	}
+}
+
+const results = [];
+results.push(observe(() => eval("0")));
+results.push(observe(() => eval("typeof unfinished")));
+results.push(observe(() => eval('eval("typeof unfinished")')));
+export let pending = 7;
+results.push(observe(() => eval("unfinished")));
+results.push(observe(() => eval("[counter, setCounter(3), counter]")));
+const reader = observe(() => eval("() => counter"));
+setCounter(9);
+results.push(observe(() => reader()));
+results.push(observe(() => eval("receiver() === undefined")));
+results.push(observe(() => eval("counter = 8")));
+results.push(observe(() => eval("counter++")));
+results.push(observe(() => eval("({ counter } = { counter: 8 })")));
+results.push(observe(() => eval("source.counter")));
+{
+	const counter = 42;
+	results.push(observe(() => eval("counter")));
+}
+function first(value) {
+	return eval("arguments[0]");
+}
+results.push(observe(() => first(11)));
+results.push(observe(() => eval("eval('counter')")));
+const nestedReader = observe(() => eval("eval('() => counter')"));
+setCounter(13);
+results.push(observe(() => nestedReader()));
+results.push(observe(() => eval("eval('receiver() === undefined')")));
+results.push(observe(() => eval("eval('counter = 8')")));
+results.push(observe(() => eval("eval('source.counter')")));
+console.log(JSON.stringify(results));
+`;
+const IMPORT_VARIANTS = `import receiver, { current as counter, setCounter } from "./barrel.mjs";
+import { counter as alias } from "./star.mjs";
+import { pending as unfinished } from "./main.js";
+import * as source from "./source.mjs";
+
+function observe(fn) {
+	try {
+		return fn();
+	} catch (error) {
+		return error.name;
+	}
+}
+
+const tdz = [
+	observe(() => eval("unfinished")),
+	observe(() => eval("unfinished = 1")),
+	observe(() => eval("++unfinished")),
+	eval("typeof unbound"),
+];
+export const pending = 7;
+
+const initial = eval("alias");
+const barrel = [eval("[alias, setCounter(5), alias]"), initial];
+let sideEffects = 0;
+const assignment = [
+	observe(() => eval("[counter] = [++sideEffects]")),
+	sideEffects,
+	eval("counter ||= 99"),
+	observe(() => eval("source = null")),
+];
+const namespace = eval("source");
+const { counter: snapshot } = namespace;
+setCounter(8);
+const property = [namespace["counter"], snapshot];
+const call = [eval("(receiver)() === undefined"), eval("source.default() === source")];
+function shadow(counter) {
+	return eval("++counter");
+}
+const lexical = [shadow(20), eval("counter")];
+const indirect = eval;
+const nested = [eval("eval('setCounter(10); alias')"), eval("indirect('typeof alias')")];
+const live = eval("function read() { return alias }; read");
+const saved = eval("const current = alias; () => current");
+setCounter(12);
+const escaping = [live(), saved()];
+console.log(JSON.stringify({ barrel, tdz, assignment, property, call, lexical, nested, escaping }));
+`;
+
 afterAll(removeProjects);
 
 async function evalScript(pack: string, source: string): Promise<Project> {
@@ -525,6 +629,29 @@ console.log(f(8), JSON.stringify(f.toString()));`;
 			);
 			expect(run.stdout).toBe(nodeScript(target));
 		});
+
+		test.each([
+			["live module imports", LIVE_IMPORTS],
+			["import access alongside local and indirect references", IMPORT_VARIANTS],
+		])(
+			"direct eval preserves %s",
+			(_, source) => {
+				const target = buildEvalProject(
+					sourceProject({
+						"main.js": source,
+						"barrel.mjs": IMPORT_BARREL,
+						"source.mjs": IMPORT_SOURCE,
+						"star.mjs": `export * from "./source.mjs";`,
+					}),
+					packs.locked,
+					"locked",
+				);
+				const run = runIsolated(target);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout).toBe(node(target));
+			},
+			120_000,
+		);
 
 		test("only an identifier reference to eval uses the caller's bindings", () => {
 			const target = evalProgram(packs.locked, "locked", DIRECT);

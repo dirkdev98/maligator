@@ -129,17 +129,33 @@ export function evalProgram(
 		...project,
 		graph: { ...project.graph, entry: path.join(project.graph.root, file) },
 	};
+	return buildEvalProject(target, pack, primordials, preciseRoots);
+}
+
+/** Builds an eval-enabled source project through the internal driver. */
+export function buildEvalProject(
+	target: Project,
+	pack: string,
+	primordials: PrimordialPolicy,
+	preciseRoots = false,
+	driver?: string,
+): Project {
 	const config = path.join(target.root, "eval.config.mjs");
 	writeFileSync(config, "export default { engine: { eval: true } };\n");
-	const result = build(target, pack, [
-		"--config",
-		config,
-		"--realms",
-		...(preciseRoots ? ["--precise-roots"] : []),
-		...(primordials === "mutable" ? ["--primordials", "mutable"] : []),
-		"--workers",
-		"0",
-	]);
+	const result = build(
+		target,
+		pack,
+		[
+			"--config",
+			config,
+			"--realms",
+			...(preciseRoots ? ["--precise-roots"] : []),
+			...(primordials === "mutable" ? ["--primordials", "mutable"] : []),
+			"--workers",
+			"0",
+		],
+		driver,
+	);
 	if (result.status !== 0)
 		throw new Error(`building eval program failed (${result.status}):\n${result.stderr}`);
 	return target;

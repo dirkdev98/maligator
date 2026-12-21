@@ -570,6 +570,10 @@ type ConstantDeclarator = ESTree.VariableDeclarator & {
 
 const DEFAULT_LOCAL = "<default>";
 
+function evalImportReader(name: string): string {
+	return `<eval import ${name}>`;
+}
+
 type FunctionDeclarator = ESTree.VariableDeclarator & {
 	readonly id: ESTree.Identifier;
 	readonly init: ESTree.ArrowFunctionExpression | ESTree.FunctionExpression;
@@ -1545,6 +1549,37 @@ export function analyzeModule(
 				).lowerFunction(init, exported),
 			),
 		);
+	}
+	// Eval resolves imports at each read, including through re-exports. A
+	// module-local reader shares that resolution with ordinary source code.
+	if (moduleEval && !script) {
+		for (const [local, binding] of scope) {
+			if (binding.kind !== "import" && binding.kind !== "namespace") continue;
+			const name = evalImportReader(local);
+			units.push(
+				loweringUnit(
+					name,
+					"function",
+					false,
+					[],
+					(context) =>
+						new FamilyLowering(
+							context,
+							{
+								name,
+								kind: "function",
+								params: 0,
+								functionName: "",
+								functionLength: 0,
+								constructible: false,
+								entry: 0,
+							},
+							null,
+						).lowerImportReader(local, binding),
+					[binding],
+				),
+			);
+		}
 	}
 	lap("identify");
 	const shape = {
@@ -3846,6 +3881,14 @@ class FamilyLowering {
 			values.length,
 		);
 		if (this.#context.evalCode) builder.emit(Op.Return, 0, value);
+		this.#finish(false);
+	}
+
+	lowerImportReader(
+		name: string,
+		binding: Extract<ModuleBinding, { kind: "import" | "namespace" }>,
+	): void {
+		this.builder.emit(Op.Return, 0, this.#readImport(name, binding, 0));
 		this.#finish(false);
 	}
 
@@ -6994,6 +7037,8 @@ class FamilyLowering {
 			return this.#reject(node, `unsupported direct eval binding \`${node.name}\``);
 		const value = this.#evalLocation(location.index, position);
 		if (location.kind === "value") return value;
+		if (location.kind === "import")
+			return this.#invokeValues(value, undefined, [], position);
 		return this.#runtime(
 			location.kind === "cell" ? "readContext" : "evalModuleRead",
 			position,
@@ -7017,12 +7062,13 @@ class FamilyLowering {
 			return;
 		}
 		if (binding.kind !== "mutable") {
-			this.#readEvalBinding(node, binding);
+			// Indirect bindings are initialized even while the target is in its TDZ.
+			if (location.kind !== "import") this.#readEvalBinding(node, binding);
 			if (binding.kind !== "function-name" || this.#strict)
 				this.#runtime("assignConstant", position, []);
 			return;
 		}
-		if (location.kind === "value")
+		if (location.kind === "value" || location.kind === "import")
 			throw new Error("a mutable eval binding must have a cell");
 		const context = this.#evalLocation(location.index, position);
 		const slot = this.builder.number(location.slot, position);
@@ -7048,28 +7094,8 @@ class FamilyLowering {
 					builder.number(binding.slot, position),
 				]);
 			case "import":
-				// An imported function read as a value becomes a `FunctionValue` once facts
-				// say the import is a function.
-				return builder.emit(
-					Op.ConstantRead,
-					position,
-					builder.constantRef({
-						specifier: binding.specifier,
-						name: binding.imported,
-						local: node.name,
-					}),
-				);
 			case "namespace":
-				return builder.emit(
-					Op.ConstantRead,
-					position,
-					builder.constantRef({
-						specifier: binding.specifier,
-						name: "",
-						namespace: true,
-						...(binding.deferred ? { deferred: true } : {}),
-					}),
-				);
+				return this.#readImport(node.name, binding, position);
 			case "constant":
 				if (!binding.early) return this.#rejectLate(node);
 				return builder.emit(
@@ -7100,6 +7126,28 @@ class FamilyLowering {
 					: this.#global(node, mode);
 			}
 		}
+	}
+
+	#readImport(
+		local: string,
+		binding: Extract<ModuleBinding, { kind: "import" | "namespace" }>,
+		position: number,
+	): number {
+		const builder = this.builder;
+		return builder.emit(
+			Op.ConstantRead,
+			position,
+			builder.constantRef(
+				binding.kind === "import"
+					? { specifier: binding.specifier, name: binding.imported, local }
+					: {
+							specifier: binding.specifier,
+							name: "",
+							namespace: true,
+							...(binding.deferred ? { deferred: true } : {}),
+						},
+			),
+		);
 	}
 
 	#stateOperation(
@@ -8122,6 +8170,17 @@ class FamilyLowering {
 						kind: "module",
 						index: module,
 						slot: binding.hoisted ? ~binding.slot : binding.slot,
+					};
+				} else if (binding.kind === "import" || binding.kind === "namespace") {
+					location = {
+						kind: "import",
+						index: add(
+							builder.emit(
+								Op.FunctionValue,
+								position,
+								builder.callee({ kind: "local", family: evalImportReader(name) }),
+							),
+						),
 					};
 				} else if (
 					binding.kind === "host" ||

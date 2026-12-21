@@ -33,5 +33,6 @@ export interface EvalScopeBinding {
 	readonly location:
 		| { readonly kind: "cell" | "module"; readonly index: number; readonly slot: number }
 		| { readonly kind: "value"; readonly index: number }
+		| { readonly kind: "import"; readonly index: number }
 		| { readonly kind: "unsupported" };
 }
