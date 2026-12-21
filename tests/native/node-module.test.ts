@@ -16,10 +16,6 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-module-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-// Source built-ins too large to carry in every program that imports `node:module`
-// load only through a literal specifier, so the fixture's computed requires miss them.
-const LITERAL_ONLY_SOURCE_BUILTINS: ReadonlySet<string> = new Set(["node:http2"]);
-
 interface BuiltinResults {
 	names: Array<string>;
 	unloadable: Array<string>;
@@ -54,9 +50,6 @@ describe("node:module builtin registry", () => {
 		const oracle = JSON.parse(nodeReferenceOutput([fixture])) as BuiltinResults;
 		const names = supportedNodeBuiltinNames();
 		expect(names).toEqual(oracle.names.filter((name: string) => names.includes(name)));
-		const literalOnly = names.filter((name) =>
-			LITERAL_ONLY_SOURCE_BUILTINS.has(name.startsWith("node:") ? name : `node:${name}`),
-		);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-builtin-modules",
@@ -69,7 +62,6 @@ describe("node:module builtin registry", () => {
 				expect(actual).toEqual({
 					...oracle,
 					names,
-					unloadable: literalOnly,
 					unsupported: [false, false, false, false],
 				});
 			}
