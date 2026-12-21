@@ -149,15 +149,15 @@ static __attribute__((noinline)) MalValue start_lifetime(MalVm *vm, MalPortableP
     return invoke(vm, function, MAL_VALUE_UNDEFINED, &choice, 1);
 }
 
-static __attribute__((noinline)) i32 run_drop(MalVm *vm, const char *filename) {
+static __attribute__((noinline)) void run_drop(MalVm *vm, const char *filename) {
     MalPortablePlan *plan = load_plan(filename);
     MalValue function = entry(vm, plan);
     (void) invoke(vm, function, MAL_VALUE_UNDEFINED, nullptr, 0);
     mal_portable_plan_release(plan);
-    return vm->dynamic_function_count;
 }
 
-static void lifetime(MalVm *vm, const char *file, const char *other_file) {
+// Conservative collection can see stale observer values until this frame returns.
+static __attribute__((noinline)) void observe_lifetime(MalVm *vm, const char *file, const char *other_file) {
     MalValue roots[4] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
@@ -183,7 +183,18 @@ static void lifetime(MalVm *vm, const char *file, const char *other_file) {
     print(get(vm, roots[2], "stack"));
     roots[2] = MAL_VALUE_UNDEFINED;
     mal_gc_unroot(&span);
+}
 
+static i32 occupied_function_slots(const MalVm *vm) {
+    i32 occupied = 0;
+    for (i32 slot = 0; slot < vm->dynamic_function_count; slot++) {
+        occupied += vm->dynamic_functions[slot] != nullptr;
+    }
+    return occupied;
+}
+
+static void lifetime(MalVm *vm, const char *file, const char *other_file) {
+    observe_lifetime(vm, file, other_file);
     // Check bounded reuse through the normal registration and GC paths.
     for (i32 i = 0; i < 32; i++) {
         run_drop(vm, file);
@@ -191,13 +202,19 @@ static void lifetime(MalVm *vm, const char *file, const char *other_file) {
     }
     struct rusage start, end;
     REQUIRE(getrusage(RUSAGE_SELF, &start) == 0);
-    i32 peak_rows = 0;
-    i32 retained_rows = 0;
+    i32 peak_span = 0;
+    i32 retained_span = 0;
+    i32 peak_occupied = 0;
+    i32 retained_occupied = 0;
     for (i32 i = 0; i < 1000; i++) {
-        i32 published = run_drop(vm, file);
-        if (published > peak_rows) peak_rows = published;
+        run_drop(vm, file);
+        i32 occupied = occupied_function_slots(vm);
+        if (vm->dynamic_function_count > peak_span) peak_span = vm->dynamic_function_count;
+        if (occupied > peak_occupied) peak_occupied = occupied;
         mal_gc_collect(vm);
-        if (vm->dynamic_function_count > retained_rows) retained_rows = vm->dynamic_function_count;
+        occupied = occupied_function_slots(vm);
+        if (vm->dynamic_function_count > retained_span) retained_span = vm->dynamic_function_count;
+        if (occupied > retained_occupied) retained_occupied = occupied;
     }
     REQUIRE(getrusage(RUSAGE_SELF, &end) == 0);
 #if defined(__APPLE__)
@@ -206,9 +223,10 @@ static void lifetime(MalVm *vm, const char *file, const char *other_file) {
     long scale = 1024;
 #endif
     long rss_growth = scale * (end.ru_maxrss - start.ru_maxrss);
-    printf("peak function rows %d, retained rows %d, peak RSS growth %ld bytes\n",
-        peak_rows, retained_rows, rss_growth);
-    REQUIRE(peak_rows > retained_rows && peak_rows <= 16 && rss_growth < 32 * 1024 * 1024);
+    printf("function slot span: peak %d, retained %d\n", peak_span, retained_span);
+    printf("occupied function slots: peak %d, retained %d\n", peak_occupied, retained_occupied);
+    printf("peak RSS growth %ld bytes\n", rss_growth);
+    REQUIRE(peak_occupied > retained_occupied && peak_span <= 16 && rss_growth < 32 * 1024 * 1024);
 }
 
 typedef struct Child {
