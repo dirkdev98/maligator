@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -13,7 +14,9 @@ import {
 	driverFor,
 	executableDigest,
 	exited,
+	hostTarget,
 	outputs,
+	prepareHostPack,
 	preparedPack,
 	recordFiles,
 	removeProjects,
@@ -21,6 +24,7 @@ import {
 	startBuild,
 	stopped,
 } from "./support.ts";
+import type { Project } from "./support.ts";
 
 afterAll(removeProjects);
 
@@ -44,6 +48,22 @@ for (const compile of [
 const DISABLED_OUTPUT = "5\nEvalError\nEvalError\nEvalError\nEvalError\n";
 const STATIC_DIAGNOSTIC = 'engine.eval is "compile-check": eval';
 const MISSING_COMPONENT = "does not provide a compatible runtime compiler component";
+const CASE_1 = `const run = (0, eval);
+try {
+	console.log(run("1; if (true) { 6 * 7 }"));
+} catch (error) {
+	console.log(error.name);
+}
+`;
+/** Symbols only the runtime compiler component defines. */
+const COMPONENT_SYMBOLS = ["_mal_poc_installer_eval", "_mal_portable_plan_load"];
+
+function componentSymbols(target: Project): Array<string> {
+	const symbols = spawnSync("nm", ["-gj", target.output], { encoding: "utf8" });
+	if (symbols.status !== 0) throw new Error(symbols.stderr);
+	const defined = new Set(symbols.stdout.split("\n"));
+	return COMPONENT_SYMBOLS.filter((symbol) => defined.has(symbol));
+}
 
 function writeConfig(file: string, evalPolicy?: EvalPolicy, regexp = true): void {
 	const pending = `${file}.next`;
@@ -146,6 +166,45 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			expect(warm.trace?.counters.workerLaunches).toBe(0);
 			expect(warm.trace?.counters.linkJobs).toBe(0);
 		});
+
+		test.skipIf(hostTarget !== "aarch64-apple-darwin")(
+			"only an eval-enabled build links the pack's runtime compiler component",
+			() => {
+				const component = prepareHostPack({
+					realmsEnabled: true,
+					runtimeCompiler: true,
+				}).packJson;
+				const plain = prepareHostPack({ realmsEnabled: true }).packJson;
+				const target = sourceProject({ "main.js": CASE_1 });
+				const config = path.join(target.graph.root, "maligator.build.ts");
+				const run = (pack: string) =>
+					build(target, pack, ["--config", config, "--realms", "--workers", "0"], driver);
+
+				writeConfig(config, false);
+				const off = run(component);
+				expect(off.status, off.stderr).toBe(0);
+				const disabled = executableDigest(target);
+				expect(componentSymbols(target)).toEqual([]);
+				expect(outputs(target).product).toBe("EvalError\n");
+
+				writeConfig(config, "compile-check");
+				const checked = run(component);
+				expect(checked.status, checked.stderr).toBe(0);
+				expect(executableDigest(target)).toBe(disabled);
+
+				writeConfig(config, true);
+				const enabled = run(component);
+				expect(enabled.status, enabled.stderr).toBe(0);
+				expect(componentSymbols(target)).toEqual(COMPONENT_SYMBOLS);
+				expect(outputs(target)).toEqual({ product: "42\n", node: "42\n" });
+
+				writeConfig(config, false);
+				const withoutComponent = run(plain);
+				expect(withoutComponent.status, withoutComponent.stderr).toBe(0);
+				expect(executableDigest(target)).toBe(disabled);
+			},
+			20 * 60_000,
+		);
 
 		test("runtime compilation requires RegExp in the requested engine", () => {
 			const target = sourceProject(DORMANT_SITE);

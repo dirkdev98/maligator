@@ -83,6 +83,18 @@ export interface PackManifest extends PackRecipe {
 	 * ones its globals select, and a build that needs one the pack lacks fails.
 	 */
 	readonly installers: ReadonlyArray<string>;
+	/**
+	 * The runtime compiler component, which only eval-enabled links add: its archive,
+	 * one of the pack's files, the compiler revision whose frontend it embeds, and the
+	 * installers its private realm needs from the program's table.
+	 */
+	readonly runtimeCompiler?: RuntimeCompilerComponent;
+}
+
+export interface RuntimeCompilerComponent {
+	readonly archive: string;
+	readonly compiler: string;
+	readonly installers: ReadonlyArray<string>;
 }
 
 export interface DarwinPackManifest extends PackManifest {
@@ -215,6 +227,14 @@ export function resolvePack<Manifest extends PackManifest>(
 	const { linkInputs, linkArgs, files, ...metadata } = pack;
 	return {
 		...metadata,
+		...(pack.runtimeCompiler === undefined
+			? {}
+			: {
+					runtimeCompiler: {
+						...pack.runtimeCompiler,
+						archive: path.join(directory, pack.runtimeCompiler.archive),
+					},
+				}),
 		recipe: { linkInputs, linkArgs, files },
 		linkInputs: linkInputs.map((file) => path.join(directory, file)),
 		linkArgs: linkArgs.map((arg) =>
@@ -252,6 +272,7 @@ function verifyPackFiles(
 		...pack.linkArgs.flatMap((arg) =>
 			typeof arg !== "string" && "file" in arg ? [arg.file] : [],
 		),
+		...(pack.runtimeCompiler === undefined ? [] : [pack.runtimeCompiler.archive]),
 	];
 	const unlisted = inputs.find((input) => !listed.has(input));
 	if (unlisted !== undefined)
@@ -321,6 +342,8 @@ function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackM
 		!Array.isArray(pack.linkArgs) ||
 		!pack.linkArgs.every(isLinkArg) ||
 		!isStringArray(pack.installers) ||
+		(pack.runtimeCompiler !== undefined &&
+			(pack.realmsEnabled !== true || !isRuntimeCompiler(pack.runtimeCompiler))) ||
 		!Array.isArray(pack.files) ||
 		!pack.files.every(isPackFile)
 	)
@@ -331,6 +354,17 @@ function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackM
 		typeof pack.minimumOs === "string" &&
 		typeof pack.sdk?.version === "string" &&
 		typeof pack.sdk.path === "string"
+	);
+}
+
+function isRuntimeCompiler(value: unknown): value is RuntimeCompilerComponent {
+	const component = value as Partial<RuntimeCompilerComponent> | null;
+	return (
+		typeof component === "object" &&
+		component !== null &&
+		isPackPath(component.archive) &&
+		typeof component.compiler === "string" &&
+		isStringArray(component.installers)
 	);
 }
 

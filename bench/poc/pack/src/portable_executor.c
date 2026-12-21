@@ -1224,6 +1224,12 @@ static __attribute__((noinline)) MalValue execute(
                     gather(list, values, family->operands, b, c);
                     result = mal_poc_string_char_code_at_call(vm, list[0], list[1], list[2]);
                     break;
+                case MAL_POC_RUNTIME_EVAL_DECLARATIONS:
+                    gather(list, values, family->operands, b, c);
+                    if (c % 3 != 0) abort();
+                    mal_poc_eval_declarations(vm, list, c / 3);
+                    result = MAL_POC_UNDEFINED;
+                    break;
                 case MAL_POC_RUNTIME_REGEXP_EXEC_CALL:
                 case MAL_POC_RUNTIME_REGEXP_TEST_CALL:
                     gather(list, values, family->operands, b, c);

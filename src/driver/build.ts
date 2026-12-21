@@ -156,7 +156,12 @@ import type {
 	PublishedProduct,
 } from "./link.ts";
 import { readVerifiedPack } from "./pack.ts";
-import type { PackTarget, PrimordialPolicy, RuntimePack } from "./pack.ts";
+import type {
+	PackTarget,
+	PrimordialPolicy,
+	RuntimeCompilerComponent,
+	RuntimePack,
+} from "./pack.ts";
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
@@ -846,6 +851,7 @@ export async function build(
 						// The default stays implicit, so linked products keep their keys.
 						...(options.link === "standalone" ? ["standalone"] : []),
 						...(options.entryObject === undefined ? [] : [sha256(options.entryObject)]),
+						...(product.runtimeCompiler === undefined ? [] : ["runtime-compiler"]),
 					]
 				: [
 						product.kind,
@@ -926,6 +932,8 @@ type Product =
 			readonly changedPackFile: () => string | undefined;
 			readonly request: OutputRequest & { readonly kind: "native" };
 			readonly placement: Placement;
+			/** The component an eval-enabled link adds, whose compiler the build's own is. */
+			readonly runtimeCompiler?: RuntimeCompilerComponent;
 	  }
 	| {
 			readonly kind: "portable";
@@ -1018,17 +1026,10 @@ function productOf(
 		throw new Error(`${file} has realms=${realms}, expected realms=${options.realms}`);
 	const realmOption = realms ? { realms: true as const } : {};
 	if (options.engine?.eval !== undefined) trace.details.runtimePack = pack.identity;
-	if (evalPolicy === true) {
-		if (!pack.installers.includes("regexp"))
-			throw new CompilerUnavailableError(
-				"engine.eval: true",
-				`the ${pack.target} runtime pack lacks RegExp support required by the runtime compiler`,
-			);
-		throw new CompilerUnavailableError(
-			"engine.eval: true",
-			`the ${pack.target} runtime pack does not provide a compatible runtime compiler component`,
-		);
-	}
+	const component =
+		evalPolicy === true
+			? { runtimeCompiler: runtimeCompilerOf(file, pack, options) }
+			: {};
 	const policy = { ...primordialOptions(primordials), ...evalCheck };
 	if (pack.target !== "aarch64-apple-darwin" && placement === "development")
 		throw new Error("development placement patches arm64 Mach-O executables only");
@@ -1042,6 +1043,7 @@ function productOf(
 			kind,
 			pack,
 			changedPackFile,
+			...component,
 			request: {
 				kind,
 				...policy,
@@ -1067,6 +1069,7 @@ function productOf(
 			kind,
 			pack,
 			changedPackFile,
+			...component,
 			request: {
 				kind,
 				...policy,
@@ -1084,9 +1087,41 @@ function productOf(
 		kind,
 		pack,
 		changedPackFile,
+		...component,
 		request: { kind, ...policy, target },
 		placement: placement === "auto" ? "development" : placement,
 	};
+}
+
+/**
+ * The pack's runtime compiler component, when it embeds the frontend of this very
+ * compiler: eval code then means what the same text compiled ahead of time means.
+ */
+function runtimeCompilerOf(
+	file: string,
+	pack: RuntimePack,
+	options: BuildOptions,
+): RuntimeCompilerComponent {
+	if (!pack.installers.includes("regexp"))
+		throw new CompilerUnavailableError(
+			"engine.eval: true",
+			`the ${pack.target} runtime pack lacks RegExp support required by the runtime compiler`,
+		);
+	const component = pack.runtimeCompiler;
+	if (component === undefined)
+		throw new CompilerUnavailableError(
+			"engine.eval: true",
+			`the ${pack.target} runtime pack does not provide a compatible runtime compiler component`,
+		);
+	if (component.compiler !== compilerIdentity())
+		throw new Error(
+			`${file} embeds the runtime compiler of another compiler revision; prepare the pack again`,
+		);
+	if (options.link === "standalone")
+		throw new StandaloneRejection(
+			"the runtime compiler component requires --link linker",
+		);
+	return component;
 }
 
 /**
@@ -3347,6 +3382,7 @@ class BuildRun {
 		}
 		if (options.entryObject !== undefined)
 			inputs.push(store.putBlob(options.entryObject).path);
+		if (native.runtimeCompiler !== undefined) inputs.push(native.runtimeCompiler.archive);
 		for (const input of [...inputs, ...native.pack.linkInputs]) {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
@@ -3660,21 +3696,36 @@ class BuildRun {
 		const { product, options } = this.#c;
 		if (product.kind !== "native")
 			throw new Error("a portable build links no installers");
-		// A C entry object can call any runtime API, so like a program that reads the
-		// global object it reaches every installer the pack provides.
-		const reached =
-			options.entryObject === undefined
-				? modules
+		// A C entry object can call any runtime API, and eval code can name any global,
+		// so like a program that reads the global object they reach every installer
+		// the pack provides.
+		const reached = [
+			...modules,
+			...(options.entryObject === undefined
+				? []
 				: [
-						...modules,
 						{ id: "the C entry object", globals: GLOBAL_OBJECT_USE, languageMembers: [] },
-					];
-		return selectInstallers(
+					]),
+			...(product.runtimeCompiler === undefined
+				? []
+				: [{ id: "eval code", globals: GLOBAL_OBJECT_USE, languageMembers: [] }]),
+		];
+		const selected = selectInstallers(
 			reached,
 			product.pack.installers,
 			options.pack!,
 			options.engine,
 		);
+		const component = product.runtimeCompiler;
+		if (component === undefined) return selected;
+		const missing = component.installers.find((name) => !selected.includes(name));
+		if (missing !== undefined)
+			throw new CompilerUnavailableError(
+				"engine.eval: true",
+				`the runtime compiler needs the ${missing} installer, which the engine selection leaves out`,
+			);
+		// The component's own row, which replaces the global eval, comes from its archive.
+		return [...selected, "eval"];
 	}
 
 	#globals(module: Linked): ReadonlyArray<GlobalUse> {

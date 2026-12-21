@@ -561,6 +561,8 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_REGEXP_EXEC_CALL,
     MAL_POC_RUNTIME_REGEXP_TEST_CALL,
     MAL_POC_RUNTIME_STRING_CHAR_CODE_AT_CALL,
+    /* Only portable plans of eval code carry it; see mal_poc_eval_declarations. */
+    MAL_POC_RUNTIME_EVAL_DECLARATIONS,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -590,6 +592,13 @@ bool mal_poc_register_portable(
     MalVm *vm, MalPocDefinition **rows, int32_t count, const char *source_root,
     bool precise, void *owner, void (*release)(void *), MalValue *registration, void ***blocks);
 bool mal_poc_portable_installer_available(const char *name);
+/*
+ * EvalDeclarationInstantiation of sloppy indirect eval code, whose variable
+ * environment is the global one: `count` triples of a MAL_POC_SCRIPT_FUNCTION or
+ * MAL_POC_SCRIPT_VAR kind, a name, and the third word MalPocScriptDeclaration gives
+ * that kind.
+ */
+void mal_poc_eval_declarations(MalVm *vm, const MalValue *entries, int32_t count);
 bool mal_poc_portable_roots_compatible(const MalVm *vm, bool precise);
 
 /* What the pack starts the VM with; `mal_poc_launch` may change it first. */

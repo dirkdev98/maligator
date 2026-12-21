@@ -109,6 +109,13 @@ export interface AnalyzeOptions {
 	readonly commonJS?: ReadonlyArray<string>;
 	readonly script?: "sloppy" | "strict";
 	/**
+	 * Lowers a sloppy Script as the code of an indirect eval, whose text arrived at
+	 * runtime: no TypeScript erasure, lexical declarations local to the evaluation,
+	 * configurable global var and function bindings, and an entry that returns the
+	 * Script's completion value.
+	 */
+	readonly indirectEval?: true;
+	/**
 	 * Family summaries of an earlier revision of the module. A declaration whose
 	 * identity matches one of theirs takes its summaries from there, and its body is
 	 * lowered only when one of its families is emitted.
@@ -311,6 +318,7 @@ interface ModuleContext {
 	readonly jsonDataModule: boolean;
 	readonly mutablePrimordials: boolean;
 	readonly script: boolean;
+	readonly evalCode: boolean;
 	readonly strict: boolean;
 	readonly text: string;
 	readonly json: boolean;
@@ -573,7 +581,12 @@ export function analyzeModule(
 	input: string,
 	options: AnalyzeOptions,
 ): AnalyzedModule {
-	let text = options.erasedSource ?? (isTypeScript(id) ? stripTypes(id, input) : input);
+	const evalCode = options.indirectEval === true;
+	if (evalCode && options.script !== "sloppy")
+		throw new Error(`${id}: indirect eval code is a sloppy Script`);
+	let text =
+		options.erasedSource ??
+		(!evalCode && isTypeScript(id) ? stripTypes(id, input) : input);
 	const json = options.commonJS !== undefined && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
 	const reject = (
@@ -1160,6 +1173,10 @@ export function analyzeModule(
 		namesOf.set(declaration, names);
 	}
 	const scriptDeclarations = script ? scriptBindings() : undefined;
+	if (evalCode) {
+		rejectEvalGaps(scriptDeclarations!);
+		if (diagnostics.length > 0) throw new CompileError(diagnostics);
+	}
 	if (!script) shareModuleState();
 	if (options.evalPolicy === "compile-check") {
 		const declared = new Set(scope.keys());
@@ -1398,7 +1415,7 @@ export function analyzeModule(
 						},
 						null,
 					).lowerLauncher(),
-				[initializesImports, moduleEntry],
+				[initializesImports, moduleEntry, ...(evalCode ? [evalCode] : [])],
 			),
 		);
 	if (hoistedFunctions.length > 0)
@@ -1663,6 +1680,7 @@ export function analyzeModule(
 				ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
 				mutablePrimordials: options.mutablePrimordials === true,
 				script,
+				evalCode,
 				strict,
 				text,
 				json,
@@ -2016,6 +2034,40 @@ export function analyzeModule(
 			blockVars: Array.from(blockVars, ([name, slot]) => ({ name, slot })),
 			blockFunctions,
 		};
+	}
+
+	/**
+	 * Eval code this lowering cannot give its full meaning yet is rejected, never
+	 * compiled as a Script: strict code keeps its var and function declarations in a
+	 * fresh variable environment, Annex B block functions need per-evaluation flags,
+	 * and `import()` resolves against the script that called eval.
+	 */
+	function rejectEvalGaps(declarations: ScriptDeclarations): void {
+		if (strict) {
+			const [first] = functions;
+			if (first)
+				reject(first.node, "unsupported function declaration in strict eval code");
+			else if (declarations.vars.length > 0)
+				walkSyntax(
+					body,
+					(node) => {
+						if (node.type === "VariableDeclaration" && node.kind === "var")
+							reject(node, "unsupported var declaration in strict eval code");
+					},
+					true,
+				);
+		}
+		const [block] = declarations.blockFunctions.keys();
+		if (block)
+			reject(block, "unsupported block function declaration in sloppy eval code");
+		const [request] = imports;
+		if (request)
+			diagnostics.push({
+				file: id,
+				line: request.line,
+				column: request.column,
+				message: "unsupported import() in eval code",
+			});
 	}
 
 	function shareModuleState(): void {
@@ -3289,6 +3341,12 @@ class FamilyLowering {
 	readonly #capturedNames = new Set<string>();
 	#strict = true;
 	#withDepth: number;
+	/**
+	 * Eval code's completion value: what the last expression statement produced.
+	 * Statements whose result UpdateEmpty completes with undefined reset it first, so
+	 * one that produces no value leaves undefined behind.
+	 */
+	#completion: number | undefined;
 	#variables: ReadonlyMap<string, Binding> | undefined;
 	readonly #annexB = new Map<ESTree.FunctionDeclaration, Binding>();
 	#scriptBlockFunctions: ScriptDeclarations["blockFunctions"] | undefined;
@@ -3378,7 +3436,13 @@ class FamilyLowering {
 		for (const statement of statements)
 			if (!this.#context.closureFree.has(statement))
 				closureNames(statement, this.#capturedNames);
+		if (this.#context.evalCode) {
+			this.#completion = this.builder.newVariable();
+			this.#completeWith(undefined, statements[0]?.start ?? 0);
+		}
 		this.#statements(statements);
+		if (this.#completion !== undefined && !this.builder.terminated)
+			this.builder.emit(Op.Return, 0, this.builder.read(this.#completion, 0));
 		if (sourceBuiltin !== undefined && !this.builder.terminated) {
 			const name = this.builder.emit(
 				Op.String,
@@ -3398,18 +3462,29 @@ class FamilyLowering {
 	/**
 	 * GlobalDeclarationInstantiation, which the runtime performs, since what a script
 	 * may declare depends on the global object and on the scripts that ran before it.
+	 * Eval code's EvalDeclarationInstantiation binds only its vars and functions there:
+	 * its lexical declarations stay in the evaluation's own cells.
 	 */
 	#instantiateScript(script: ScriptDeclarations, position: number): void {
 		const builder = this.builder;
 		const callee = (family: string) =>
 			builder.emit(Op.FunctionValue, position, builder.callee({ kind: "local", family }));
-		const operands = [callee(MODULE_BODY)];
+		const operands: Array<number> = [];
 		const declare = (kind: number, name: string, value: number) =>
 			operands.push(
 				builder.number(kind, position),
 				builder.emit(Op.String, position, builder.propertyName(name)),
 				value,
 			);
+		if (this.#context.evalCode) {
+			for (const name of script.functions)
+				declare(ScriptDeclaration.function, name, callee(name));
+			for (const name of script.vars)
+				declare(ScriptDeclaration.var, name, builder.emit(Op.Undefined, position));
+			if (operands.length > 0) this.#runtime("evalDeclarations", position, operands);
+			return;
+		}
+		operands.push(callee(MODULE_BODY));
 		for (const { name, slot, constant } of script.lexical)
 			declare(
 				constant ? ScriptDeclaration.const : ScriptDeclaration.let,
@@ -3426,16 +3501,20 @@ class FamilyLowering {
 		this.#scriptBlockFunctions = script.blockFunctions;
 	}
 
-	/** The entry launcher: it evaluates the entry body, after the module initialization linking puts ahead of it. */
+	/**
+	 * The entry launcher: it evaluates the entry body, after the module initialization
+	 * linking puts ahead of it. Eval code's launcher returns the body's completion value.
+	 */
 	lowerLauncher(): void {
 		const builder = this.builder;
-		builder.emit(
+		const value = builder.emit(
 			Op.Call,
 			0,
 			builder.callee({ kind: "local", family: MODULE_BODY }),
 			builder.operandList([]),
 			0,
 		);
+		if (this.#context.evalCode) builder.emit(Op.Return, 0, value);
 		this.#finish(false);
 	}
 
@@ -3920,14 +3999,33 @@ class FamilyLowering {
 			this.#initialize(name, this.#ordinaryFunction(node, name));
 	}
 
+	#completeWith(value: number | undefined, position: number): void {
+		if (this.#completion === undefined || this.builder.terminated) return;
+		this.builder.write(
+			this.#completion,
+			value ?? this.builder.emit(Op.Undefined, position),
+		);
+	}
+
 	#statement(statement: ESTree.Statement, labels?: ReadonlyArray<string>): void {
 		const builder = this.builder;
 		const position = statement.start ?? 0;
 		switch (statement.type) {
+			case "IfStatement":
+			case "WhileStatement":
+			case "DoWhileStatement":
+			case "ForStatement":
+			case "ForInStatement":
+			case "ForOfStatement":
+			case "SwitchStatement":
+			case "WithStatement":
+				this.#completeWith(undefined, position);
+		}
+		switch (statement.type) {
 			case "EmptyStatement":
 				return;
 			case "ExpressionStatement":
-				this.#expression(statement.expression);
+				this.#completeWith(this.#expression(statement.expression), position);
 				return;
 			case "BlockStatement":
 				this.#block(statement.body);
@@ -4529,6 +4627,7 @@ class FamilyLowering {
 		builder.seal(body);
 		builder.switchTo(body);
 		builder.protect(this.#protections.at(-1)!.landing);
+		this.#completeWith(undefined, position);
 		this.#block(node.block.body);
 		this.#leave(cleanup, after, position);
 		if (handler && rescue) {
@@ -4537,6 +4636,7 @@ class FamilyLowering {
 			this.#land(rescue, position);
 			builder.seal(rescue.entry);
 			builder.switchTo(rescue.entry);
+			this.#completeWith(undefined, position);
 			this.#scopes.push(new Map());
 			if (param !== null) {
 				const thrown = builder.read(rescue.thrown, position);
@@ -4561,7 +4661,13 @@ class FamilyLowering {
 			this.#land(cleanup, position);
 			builder.seal(cleanup.entry);
 			builder.switchTo(cleanup.entry);
+			// A finally block that completes normally keeps the completion it interrupted.
+			const interrupted =
+				this.#completion === undefined
+					? undefined
+					: builder.read(this.#completion, position);
 			this.#block(finalizer.body);
+			if (interrupted !== undefined) this.#completeWith(interrupted, position);
 			this.#dispatch(cleanup, after, position);
 		}
 		builder.seal(after);

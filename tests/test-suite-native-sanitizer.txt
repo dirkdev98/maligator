@@ -438,3 +438,4 @@ tests/native/node-socket-lifecycle.test.ts
 tests/native/node-crypto-key-encoding-errors.test.ts
 tests/native/node-crypto-secure-heap.test.ts
 tests/native/portable-executor.test.ts
+tests/native/runtime-eval.test.ts

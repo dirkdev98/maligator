@@ -35,6 +35,8 @@ import {
 	NODE_HOST_NAMESPACE,
 	sourceBuiltinNames,
 } from "../../../src/compiler/node-host.ts";
+import { portableImageHeader } from "../../../src/compiler/portable.ts";
+import { compilerIdentity } from "../../../src/driver/identity.ts";
 import { INSTALLERS } from "../../../src/driver/image/installers.ts";
 import {
 	isLinuxPackTarget,
@@ -72,6 +74,7 @@ import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../../../src/toolchain-fe
 import { requireToolchain, toolArguments } from "../../../src/toolchain.ts";
 import type { Toolchain } from "../../../src/toolchain.ts";
 import { repositoryRoot } from "../manifest.ts";
+import { operationsHeader } from "../runner/prepare.ts";
 import { archiveMembers } from "./archive.ts";
 import {
 	copyWithoutEmbeddedBitcode,
@@ -116,6 +119,12 @@ export interface PreparePackOptions {
 	readonly profileEnabled?: boolean;
 	readonly primordials?: PrimordialPolicy;
 	readonly realmsEnabled?: boolean;
+	/**
+	 * Adds the runtime compiler component that eval-enabled links carry. It runs in a
+	 * private realm, so it needs `realmsEnabled`, and it embeds the frontend of the
+	 * checkout, so every compiler change prepares the pack again.
+	 */
+	readonly runtimeCompiler?: boolean;
 	/** Test262 needs mutable primordials and a shell completion record. */
 	readonly test262?: boolean;
 	readonly environment?: NodeJS.ProcessEnv;
@@ -516,6 +525,7 @@ const recipeModules = [
 		path.join(import.meta.dirname, name),
 	),
 	path.join(repositoryRoot, "src", "driver", "pack.ts"),
+	path.join(repositoryRoot, "bench", "poc", "runner", "prepare.ts"),
 	path.join(repositoryRoot, "src", "driver", "image", "installers.ts"),
 	path.join(repositoryRoot, "src", "compiler", "graph.ts"),
 	path.join(repositoryRoot, "src", "compiler", "node-host.ts"),
@@ -610,6 +620,90 @@ function compileShim(
 	);
 }
 
+const runtimeCompilerSources = ["portable_executor.c", "runtime_compiler.c"];
+const runtimeCompilerEntry = path.join(
+	repositoryRoot,
+	"src",
+	"compiler",
+	"runtime-compiler.ts",
+);
+
+/**
+ * What the component is made of besides the recipe: its C and the compiler whose
+ * frontend it embeds, which also decides the operation tables the executor shares.
+ */
+function runtimeCompilerDigests() {
+	return {
+		compiler: compilerIdentity(),
+		sources: runtimeCompilerSources.map((name) => [
+			name,
+			sha256(readFileSync(path.join(sourceDirectory, name))),
+		]),
+	};
+}
+
+/**
+ * Builds the runtime compiler component into `lib/libmal_runtime_compiler.a`: the
+ * frontend as a portable image, which the Node-hosted driver compiles from the same
+ * sources every build uses, embedded beside the executor that runs it and the code
+ * it emits. The image is policy-specific, like the pack: its primordials policy and
+ * realms flag must equal the VM's, and precise root maps let any program's VM
+ * register it.
+ */
+function prepareRuntimeCompiler(
+	context: NativeBuildContext,
+	compile: (source: string, object: string, defines?: ReadonlyArray<string>) => void,
+	staging: string,
+	environment: NodeJS.ProcessEnv,
+	options: PreparePackOptions,
+): NonNullable<DarwinPackManifest["runtimeCompiler"]> {
+	const mutablePrimordials = packPrimordials(options) === "mutable";
+	const scratch = path.join(staging, ".runtime-compiler");
+	mkdirSync(scratch);
+	const image = path.join(scratch, "runtime-compiler.image");
+	execFileSync(
+		process.execPath,
+		[
+			path.join(repositoryRoot, "src", "driver", "cli.ts"),
+			"build",
+			runtimeCompilerEntry,
+			"-o",
+			image,
+			"--product",
+			"portable",
+			"--realms",
+			"--precise-roots",
+			...(mutablePrimordials ? ["--primordials", "mutable"] : []),
+			"--workers",
+			"0",
+		],
+		{ cwd: repositoryRoot, env: environment, stdio: ["ignore", "pipe", "pipe"] },
+	);
+	const { installers } = portableImageHeader(readFileSync(image));
+	writeFileSync(
+		path.join(scratch, "portable_ops.h"),
+		operationsHeader(
+			INSTALLERS.map(({ name }) => name),
+			new Set(),
+			{ mutablePrimordials, realms: true },
+		),
+	);
+	const objects = runtimeCompilerSources.map((source) => {
+		const object = path.join(scratch, source.replace(/\.c$/, ".o"));
+		compile(source, object, ["-I", scratch, `-DMAL_RUNTIME_COMPILER_IMAGE="${image}"`]);
+		chmodSync(object, 0o644);
+		return object;
+	});
+	const archive = path.join("lib", "libmal_runtime_compiler.a");
+	const { ar } = context.toolchain.tools;
+	run(ar.path, toolArguments(ar, ["rcs", path.join(staging, archive), ...objects]), {
+		...environment,
+		ZERO_AR_DATE: "1",
+	});
+	rmSync(scratch, { recursive: true });
+	return { archive, compiler: compilerIdentity(), installers: [...installers] };
+}
+
 const shimFiles = [
 	path.join("objects", "pack_main.o"),
 	path.join("lib", "libmal_poc_image.a"),
@@ -653,6 +747,10 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	const sanitizer = sanitizerMode(environment);
 	if (sanitizer !== "none" && sanitizer !== "ubsan")
 		throw new Error(`the Darwin pack has no ${sanitizer} variant`);
+	if (options.runtimeCompiler && options.realmsEnabled !== true)
+		throw new Error(
+			"the runtime compiler component runs in a private realm; prepare a realms-enabled pack",
+		);
 	const context = resolveNativeBuildContext({
 		runtimeDirectory,
 		environment,
@@ -723,6 +821,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			packFlags: DARWIN_PACK_LINK_FLAGS,
 			sanitizer,
 			sdk,
+			...(options.runtimeCompiler ? { runtimeCompiler: runtimeCompilerDigests() } : {}),
 		}),
 	);
 	phase("identity");
@@ -781,11 +880,15 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			);
 		compileShim(context, compile, staging, environment);
 		phase("compileShim");
+		const runtimeCompiler = options.runtimeCompiler
+			? prepareRuntimeCompiler(context, compile, staging, environment, options)
+			: undefined;
+		if (runtimeCompiler) phase("runtimeCompiler");
 
-		let objectCount = shimFiles.reduce(
-			(count, file) => count + verifyMachObjects(path.join(staging, file)),
-			0,
-		);
+		let objectCount = [
+			...shimFiles,
+			...(runtimeCompiler ? [runtimeCompiler.archive] : []),
+		].reduce((count, file) => count + verifyMachObjects(path.join(staging, file)), 0);
 		for (const input of inputs) {
 			const file = path.join(staging, "lib", input.name);
 			let originalObjectCount: number | undefined;
@@ -846,8 +949,11 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			minimumOs,
 			sdk,
 			installers: INSTALLERS.map(({ name }) => name),
+			...(runtimeCompiler ? { runtimeCompiler } : {}),
 			objectCount,
-			files: linkInputs.map((file) => packFile(staging, file)),
+			files: [...linkInputs, ...(runtimeCompiler ? [runtimeCompiler.archive] : [])].map(
+				(file) => packFile(staging, file),
+			),
 			inputDigests: Object.fromEntries(inputs.map(({ name, digest }) => [name, digest])),
 		};
 		publishPack(staging, directory, pack);
@@ -990,6 +1096,8 @@ export function prepareLinuxPack(
 	const sanitizer = options.sanitizer ?? "none";
 	if (sanitizer !== "none" && (target !== LINUX_PACK_TARGET || sanitizer !== "asan"))
 		throw new Error(`the ${target} pack has no ${sanitizer} variant`);
+	if (options.runtimeCompiler)
+		throw new Error(`the ${target} pack has no runtime compiler component`);
 	const phasesMs: Record<string, number> = {};
 	let lap = performance.now();
 	const phase = (name: string) => {
@@ -1264,6 +1372,7 @@ if (import.meta.main) {
 			sanitizer: { type: "string", default: "none" },
 			primordials: { type: "string", default: "locked" },
 			realms: { type: "boolean", default: false },
+			"runtime-compiler": { type: "boolean", default: false },
 			target: { type: "string", default: "aarch64-apple-darwin" },
 			report: { type: "boolean", default: false },
 		},
@@ -1282,6 +1391,7 @@ if (import.meta.main) {
 		sanitizer: values.sanitizer,
 		primordials: values.primordials,
 		realmsEnabled: values.realms,
+		runtimeCompiler: values["runtime-compiler"],
 	};
 	const target = values.target;
 	if (target !== "aarch64-apple-darwin" && !isLinuxPackTarget(target))

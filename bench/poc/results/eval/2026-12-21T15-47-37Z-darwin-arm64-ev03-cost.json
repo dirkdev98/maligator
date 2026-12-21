@@ -1,0 +1,1980 @@
+{
+	"id": "EV03",
+	"baseRevision": "3da19e59717868094370a1f1114f71e3fee2ea5e",
+	"timestampUtc": "2026-12-21T15-47-37Z",
+	"platform": "darwin-arm64",
+	"indicative": true,
+	"environment": {
+		"os": "27.2.0",
+		"arch": "arm64",
+		"cpu": "Apple M3 Pro",
+		"node": "v26.13.0",
+		"cc": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+		"power": "ac"
+	},
+	"method": {
+		"pairs": 5,
+		"order": "Alternating per pair.",
+		"priority": "nice -n 15 on a shared machine.",
+		"build": "Eval-off and eval-enabled builds use --workers 0 --persist off and an empty store; Node's compile cache is disabled.",
+		"wall": "Process launch through exit around /usr/bin/time -l.",
+		"cpuMs": "time -l user + system of the measured process tree, 10 ms resolution.",
+		"instructions": "time -l instructions retired.",
+		"peakRss": "time -l maximum resident set size.",
+		"arms": "base is 3da19e597; basefix is base plus construct-fix.patch, used only for byte identity; candidate is base plus changes.patch.",
+		"componentProbe": "In-process performance.now() around the first indirect eval (starts the compiler), 200 later small evals, and one 3.7 KB text."
+	},
+	"arms": {
+		"base": {
+			"pack": "faa5aa9b896c9340b673d95375c3cec5e18ba8e9236a2a95045012b1d4d499d0",
+			"manifestSha256": "af84362d0d2718eed11c602491f13c0f5043e4fc715a8e6b4c8918aef563d0b3",
+			"nativeDriverSha256": "1c08726f3cb273498e813b3453c3043ab418431398beb02cb9455140b2f605d9"
+		},
+		"basefix": {
+			"pack": "75e82556e229bb5adb097c52b3874b7513fd9be8fc88a373d64e239a0d3fc86f",
+			"manifestSha256": "71684dece923ca3fd40b97aa964a7dd9f106b0f5a34fdca62eda6d968044ec9c"
+		},
+		"candidate": {
+			"pack": "0935e8808e1f16d2dc910db8f686e4fc0517e6f0d236430a003e74075551c0e0",
+			"manifestSha256": "37579a2dd1574cc82d1513c03831f13cbd413a8c21ae29879b0f7511d7a23526",
+			"nativeDriverSha256": "a14f799a1812ff82f0b5ef5dd5bffe4049624daee748a11682a69367097593c9"
+		},
+		"candidateEval": {
+			"pack": "7afbfb539a16f9fcc13ee13d855e20f77c95176ecfd8481ecbf6243ceeb8713c",
+			"manifestSha256": "4028c5c45caa9f7eb1a07235364917f447a05a58080292517a719b0d204c4e35"
+		}
+	},
+	"inputs": {
+		"arms/work/startup/main.js": "1329924e5694b9225f5414a6fafd1c99e2c19cfefbc9826abe2c63b941915eff",
+		"arms/work/bench/http/express-server.cjs": "90dbc7d5432655afc6b38a241eb4dc94029f2fa8898530a9f6eb4b0a66bb1af9",
+		"arms/work/case1/main.js": "1f1eed966011fcfe3166df93df62ae5cde0491e16411d7c689a46a70f57a0a38",
+		"arms/work/probe/main.js": "6e2c21ea110d6757bb9dc75a1bc020d10e43342aef5d5fc4bb8a9f3c62e73036",
+		"arms/work/startup-eval/none/main.js": "1d18f6b91fc8d79c962ab65453e51aae2128dbb962f593675e76b5bb07bf1a3d",
+		"arms/work/startup-eval/one/main.js": "375ae178b37c69a97bd4783021de44e242fa19eebeeb5815fbce93dd4690ca6d"
+	},
+	"flags": [],
+	"groups": [
+		{
+			"kind": "eval-off-default-build",
+			"host": "node",
+			"workload": "startup",
+			"samples": [
+				{
+					"pair": 1,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						2.908203125,
+						2.90380859375,
+						2.9501953125
+					],
+					"base": {
+						"wallMs": 287.56229099999996,
+						"cpuMs": 470,
+						"peakRssBytes": 169656320,
+						"instructions": 3462748980,
+						"exit": 0,
+						"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+						"productBytes": 2104704
+					},
+					"candidate": {
+						"wallMs": 261.788625,
+						"cpuMs": 450,
+						"peakRssBytes": 170983424,
+						"instructions": 3449654989,
+						"exit": 0,
+						"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+						"productBytes": 2104704
+					}
+				},
+				{
+					"pair": 2,
+					"order": [
+						"candidate",
+						"base"
+					],
+					"loadBefore": [
+						2.908203125,
+						2.90380859375,
+						2.9501953125
+					],
+					"base": {
+						"wallMs": 237.33470799999998,
+						"cpuMs": 459.99999999999994,
+						"peakRssBytes": 170737664,
+						"instructions": 3486866012,
+						"exit": 0,
+						"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+						"productBytes": 2104704
+					},
+					"candidate": {
+						"wallMs": 237.96941700000002,
+						"cpuMs": 459.99999999999994,
+						"peakRssBytes": 170983424,
+						"instructions": 3497765347,
+						"exit": 0,
+						"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+						"productBytes": 2104704
+					}
+				},
+				{
+					"pair": 3,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						2.908203125,
+						2.90380859375,
+						2.9501953125
+					],
+					"base": {
+						"wallMs": 236.88004100000012,
+						"cpuMs": 459.99999999999994,
+						"peakRssBytes": 171343872,
+						"instructions": 3493693324,
+						"exit": 0,
+						"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+						"productBytes": 2104704
+					},
+					"candidate": {
+						"wallMs": 239.158541,
+						"cpuMs": 459.99999999999994,
+						"peakRssBytes": 170999808,
+						"instructions": 3436626795,
+						"exit": 0,
+						"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+						"productBytes": 2104704
+					}
+				},
+				{
+					"pair": 4,
+					"order": [
+						"candidate",
+						"base"
+					],
+					"loadBefore": [
+						2.908203125,
+						2.90380859375,
+						2.9501953125
+					],
+					"base": {
+						"wallMs": 246.44054200000005,
+						"cpuMs": 459.99999999999994,
+						"peakRssBytes": 170606592,
+						"instructions": 3503767948,
+						"exit": 0,
+						"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+						"productBytes": 2104704
+					},
+					"candidate": {
+						"wallMs": 238.9319999999998,
+						"cpuMs": 459.99999999999994,
+						"peakRssBytes": 170819584,
+						"instructions": 3494355639,
+						"exit": 0,
+						"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+						"productBytes": 2104704
+					}
+				},
+				{
+					"pair": 5,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						2.908203125,
+						2.90380859375,
+						2.9501953125
+					],
+					"base": {
+						"wallMs": 250.33504199999993,
+						"cpuMs": 450,
+						"peakRssBytes": 171114496,
+						"instructions": 3489473135,
+						"exit": 0,
+						"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+						"productBytes": 2104704
+					},
+					"candidate": {
+						"wallMs": 260.28487499999983,
+						"cpuMs": 480,
+						"peakRssBytes": 171393024,
+						"instructions": 3504777854,
+						"exit": 0,
+						"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+						"productBytes": 2104704
+					}
+				}
+			],
+			"summary": {
+				"wallMs": {
+					"baseMedian": 246.44054200000005,
+					"candidateMedian": 239.158541,
+					"pairedRatioMedian": 1.0026743201841344,
+					"pairedRatioRange": [
+						0.9103718853039743,
+						1.0397460655947637
+					]
+				},
+				"cpuMs": {
+					"baseMedian": 459.99999999999994,
+					"candidateMedian": 459.99999999999994,
+					"pairedRatioMedian": 1,
+					"pairedRatioRange": [
+						0.9574468085106383,
+						1.0666666666666667
+					]
+				},
+				"peakRssBytes": {
+					"baseMedian": 170737664,
+					"candidateMedian": 170983424,
+					"pairedRatioMedian": 1.001439401209097,
+					"pairedRatioRange": [
+						0.9979919678714859,
+						1.0078223080637374
+					]
+				},
+				"instructions": {
+					"baseMedian": 3489473135,
+					"candidateMedian": 3494355639,
+					"pairedRatioMedian": 0.9973136608532044,
+					"pairedRatioRange": [
+						0.9836658447929645,
+						1.0043859684278669
+					]
+				}
+			}
+		},
+		{
+			"kind": "eval-off-default-build",
+			"host": "node",
+			"workload": "express",
+			"samples": [
+				{
+					"pair": 1,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						2.908203125,
+						2.90380859375,
+						2.9501953125
+					],
+					"base": {
+						"wallMs": 941.3605839999996,
+						"cpuMs": 2160,
+						"peakRssBytes": 362921984,
+						"instructions": 20015209928,
+						"exit": 0,
+						"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+						"productBytes": 30175136
+					},
+					"candidate": {
+						"wallMs": 868.5473749999996,
+						"cpuMs": 2080,
+						"peakRssBytes": 364789760,
+						"instructions": 19990441737,
+						"exit": 0,
+						"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+						"productBytes": 30175136
+					}
+				},
+				{
+					"pair": 2,
+					"order": [
+						"candidate",
+						"base"
+					],
+					"loadBefore": [
+						2.908203125,
+						2.90380859375,
+						2.9501953125
+					],
+					"base": {
+						"wallMs": 859.8901249999999,
+						"cpuMs": 2080,
+						"peakRssBytes": 342671360,
+						"instructions": 20335552239,
+						"exit": 0,
+						"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+						"productBytes": 30175136
+					},
+					"candidate": {
+						"wallMs": 856.9575420000001,
+						"cpuMs": 2050,
+						"peakRssBytes": 364642304,
+						"instructions": 19962770699,
+						"exit": 0,
+						"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+						"productBytes": 30175136
+					}
+				},
+				{
+					"pair": 3,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						3.07568359375,
+						2.9384765625,
+						2.9619140625
+					],
+					"base": {
+						"wallMs": 872.6952919999994,
+						"cpuMs": 2070,
+						"peakRssBytes": 350912512,
+						"instructions": 19882542920,
+						"exit": 0,
+						"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+						"productBytes": 30175136
+					},
+					"candidate": {
+						"wallMs": 859.5603339999998,
+						"cpuMs": 2040,
+						"peakRssBytes": 350535680,
+						"instructions": 19839650654,
+						"exit": 0,
+						"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+						"productBytes": 30175136
+					}
+				},
+				{
+					"pair": 4,
+					"order": [
+						"candidate",
+						"base"
+					],
+					"loadBefore": [
+						3.07568359375,
+						2.9384765625,
+						2.9619140625
+					],
+					"base": {
+						"wallMs": 868.0022499999995,
+						"cpuMs": 2090,
+						"peakRssBytes": 349339648,
+						"instructions": 20408218707,
+						"exit": 0,
+						"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+						"productBytes": 30175136
+					},
+					"candidate": {
+						"wallMs": 857.1792500000001,
+						"cpuMs": 2070,
+						"peakRssBytes": 343097344,
+						"instructions": 20346162103,
+						"exit": 0,
+						"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+						"productBytes": 30175136
+					}
+				},
+				{
+					"pair": 5,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						3.07568359375,
+						2.9384765625,
+						2.9619140625
+					],
+					"base": {
+						"wallMs": 864.082124999999,
+						"cpuMs": 2050,
+						"peakRssBytes": 361807872,
+						"instructions": 19989107631,
+						"exit": 0,
+						"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+						"productBytes": 30175136
+					},
+					"candidate": {
+						"wallMs": 874.0775830000002,
+						"cpuMs": 2110,
+						"peakRssBytes": 346243072,
+						"instructions": 20386860738,
+						"exit": 0,
+						"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+						"productBytes": 30175136
+					}
+				}
+			],
+			"summary": {
+				"wallMs": {
+					"baseMedian": 868.0022499999995,
+					"candidateMedian": 859.5603339999998,
+					"pairedRatioMedian": 0.9875311383121421,
+					"pairedRatioRange": [
+						0.9226510964686833,
+						1.0115677175939743
+					]
+				},
+				"cpuMs": {
+					"baseMedian": 2080,
+					"candidateMedian": 2070,
+					"pairedRatioMedian": 0.9855769230769231,
+					"pairedRatioRange": [
+						0.9629629629629629,
+						1.0292682926829269
+					]
+				},
+				"peakRssBytes": {
+					"baseMedian": 350912512,
+					"candidateMedian": 350535680,
+					"pairedRatioMedian": 0.9989261368942012,
+					"pairedRatioRange": [
+						0.9569804827242675,
+						1.0641166626822853
+					]
+				},
+				"instructions": {
+					"baseMedian": 20015209928,
+					"candidateMedian": 19990441737,
+					"pairedRatioMedian": 0.9978427172936287,
+					"pairedRatioRange": [
+						0.9816684820938834,
+						1.0198984924361079
+					]
+				}
+			}
+		},
+		{
+			"kind": "eval-off-default-build",
+			"host": "native",
+			"workload": "startup",
+			"samples": [
+				{
+					"pair": 1,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						3.2294921875,
+						2.97265625,
+						2.9736328125
+					],
+					"base": {
+						"wallMs": 159.28204200000073,
+						"cpuMs": 190,
+						"peakRssBytes": 100286464,
+						"instructions": 511236112,
+						"exit": 0,
+						"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+						"productBytes": 2104704
+					},
+					"candidate": {
+						"wallMs": 156.4730840000011,
+						"cpuMs": 200,
+						"peakRssBytes": 101564416,
+						"instructions": 513304470,
+						"exit": 0,
+						"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+						"productBytes": 2104704
+					}
+				},
+				{
+					"pair": 2,
+					"order": [
+						"candidate",
+						"base"
+					],
+					"loadBefore": [
+						3.2294921875,
+						2.97265625,
+						2.9736328125
+					],
+					"base": {
+						"wallMs": 87.13312499999847,
+						"cpuMs": 170,
+						"peakRssBytes": 101498880,
+						"instructions": 383454917,
+						"exit": 0,
+						"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+						"productBytes": 2104704
+					},
+					"candidate": {
+						"wallMs": 88.32099999999991,
+						"cpuMs": 180.00000000000003,
+						"peakRssBytes": 103219200,
+						"instructions": 383559412,
+						"exit": 0,
+						"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+						"productBytes": 2104704
+					}
+				},
+				{
+					"pair": 3,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						3.2294921875,
+						2.97265625,
+						2.9736328125
+					],
+					"base": {
+						"wallMs": 87.3452500000003,
+						"cpuMs": 180.00000000000003,
+						"peakRssBytes": 100876288,
+						"instructions": 383187350,
+						"exit": 0,
+						"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+						"productBytes": 2104704
+					},
+					"candidate": {
+						"wallMs": 87.32437500000015,
+						"cpuMs": 180.00000000000003,
+						"peakRssBytes": 101842944,
+						"instructions": 384141159,
+						"exit": 0,
+						"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+						"productBytes": 2104704
+					}
+				},
+				{
+					"pair": 4,
+					"order": [
+						"candidate",
+						"base"
+					],
+					"loadBefore": [
+						3.2294921875,
+						2.97265625,
+						2.9736328125
+					],
+					"base": {
+						"wallMs": 88.99329200000102,
+						"cpuMs": 180.00000000000003,
+						"peakRssBytes": 102793216,
+						"instructions": 383609050,
+						"exit": 0,
+						"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+						"productBytes": 2104704
+					},
+					"candidate": {
+						"wallMs": 88.40383400000064,
+						"cpuMs": 180.00000000000003,
+						"peakRssBytes": 102006784,
+						"instructions": 384502315,
+						"exit": 0,
+						"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+						"productBytes": 2104704
+					}
+				},
+				{
+					"pair": 5,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						3.2294921875,
+						2.97265625,
+						2.9736328125
+					],
+					"base": {
+						"wallMs": 87.41949999999997,
+						"cpuMs": 180.00000000000003,
+						"peakRssBytes": 100712448,
+						"instructions": 383663565,
+						"exit": 0,
+						"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+						"productBytes": 2104704
+					},
+					"candidate": {
+						"wallMs": 87.15029099999992,
+						"cpuMs": 180.00000000000003,
+						"peakRssBytes": 101220352,
+						"instructions": 382660602,
+						"exit": 0,
+						"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+						"productBytes": 2104704
+					}
+				}
+			],
+			"summary": {
+				"wallMs": {
+					"baseMedian": 87.41949999999997,
+					"candidateMedian": 88.32099999999991,
+					"pairedRatioMedian": 0.9969204925674472,
+					"pairedRatioRange": [
+						0.982364879526095,
+						1.013632874982981
+					]
+				},
+				"cpuMs": {
+					"baseMedian": 180.00000000000003,
+					"candidateMedian": 180.00000000000003,
+					"pairedRatioMedian": 1,
+					"pairedRatioRange": [
+						1,
+						1.058823529411765
+					]
+				},
+				"peakRssBytes": {
+					"baseMedian": 100876288,
+					"candidateMedian": 101842944,
+					"pairedRatioMedian": 1.0095825889231769,
+					"pairedRatioRange": [
+						0.992349378386994,
+						1.0169491525423728
+					]
+				},
+				"instructions": {
+					"baseMedian": 383609050,
+					"candidateMedian": 384141159,
+					"pairedRatioMedian": 1.0023285816640666,
+					"pairedRatioRange": [
+						0.9973858268246035,
+						1.0040457979228197
+					]
+				}
+			}
+		},
+		{
+			"kind": "eval-off-default-build",
+			"host": "native",
+			"workload": "express",
+			"samples": [
+				{
+					"pair": 1,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						3.2294921875,
+						2.97265625,
+						2.9736328125
+					],
+					"base": {
+						"wallMs": 1257.3680000000004,
+						"cpuMs": 1430.0000000000002,
+						"peakRssBytes": 225787904,
+						"instructions": 24990561795,
+						"exit": 0,
+						"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+						"productBytes": 30175136
+					},
+					"candidate": {
+						"wallMs": 1255.8576670000002,
+						"cpuMs": 1430.0000000000002,
+						"peakRssBytes": 225525760,
+						"instructions": 25016897585,
+						"exit": 0,
+						"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+						"productBytes": 30175136
+					}
+				},
+				{
+					"pair": 2,
+					"order": [
+						"candidate",
+						"base"
+					],
+					"loadBefore": [
+						3.69140625,
+						3.072265625,
+						3.0087890625
+					],
+					"base": {
+						"wallMs": 1282.5141250000015,
+						"cpuMs": 1450.0000000000002,
+						"peakRssBytes": 223461376,
+						"instructions": 25022367507,
+						"exit": 0,
+						"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+						"productBytes": 30175136
+					},
+					"candidate": {
+						"wallMs": 1377.6894169999996,
+						"cpuMs": 1520,
+						"peakRssBytes": 225329152,
+						"instructions": 25058293370,
+						"exit": 0,
+						"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+						"productBytes": 30175136
+					}
+				},
+				{
+					"pair": 3,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						3.69140625,
+						3.072265625,
+						3.0087890625
+					],
+					"base": {
+						"wallMs": 1249.7607919999973,
+						"cpuMs": 1440.0000000000002,
+						"peakRssBytes": 223756288,
+						"instructions": 25038619789,
+						"exit": 0,
+						"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+						"productBytes": 30175136
+					},
+					"candidate": {
+						"wallMs": 1269.1162920000024,
+						"cpuMs": 1440.0000000000002,
+						"peakRssBytes": 224165888,
+						"instructions": 25022852589,
+						"exit": 0,
+						"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+						"productBytes": 30175136
+					}
+				},
+				{
+					"pair": 4,
+					"order": [
+						"candidate",
+						"base"
+					],
+					"loadBefore": [
+						3.8759765625,
+						3.12060546875,
+						3.02587890625
+					],
+					"base": {
+						"wallMs": 1251.5457080000015,
+						"cpuMs": 1430.0000000000002,
+						"peakRssBytes": 224575488,
+						"instructions": 24986640090,
+						"exit": 0,
+						"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+						"productBytes": 30175136
+					},
+					"candidate": {
+						"wallMs": 1257.3415830000013,
+						"cpuMs": 1440.0000000000002,
+						"peakRssBytes": 225280000,
+						"instructions": 25031681836,
+						"exit": 0,
+						"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+						"productBytes": 30175136
+					}
+				},
+				{
+					"pair": 5,
+					"order": [
+						"base",
+						"candidate"
+					],
+					"loadBefore": [
+						3.8759765625,
+						3.12060546875,
+						3.02587890625
+					],
+					"base": {
+						"wallMs": 1251.9102500000008,
+						"cpuMs": 1430.0000000000002,
+						"peakRssBytes": 225771520,
+						"instructions": 25057331344,
+						"exit": 0,
+						"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+						"productBytes": 30175136
+					},
+					"candidate": {
+						"wallMs": 1254.608666,
+						"cpuMs": 1440.0000000000002,
+						"peakRssBytes": 224608256,
+						"instructions": 25030672925,
+						"exit": 0,
+						"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+						"productBytes": 30175136
+					}
+				}
+			],
+			"summary": {
+				"wallMs": {
+					"baseMedian": 1251.9102500000008,
+					"candidateMedian": 1257.3415830000013,
+					"pairedRatioMedian": 1.0046309734937782,
+					"pairedRatioRange": [
+						0.9987988138715156,
+						1.074209936674185
+					]
+				},
+				"cpuMs": {
+					"baseMedian": 1430.0000000000002,
+					"candidateMedian": 1440.0000000000002,
+					"pairedRatioMedian": 1.006993006993007,
+					"pairedRatioRange": [
+						1,
+						1.0482758620689654
+					]
+				},
+				"peakRssBytes": {
+					"baseMedian": 224575488,
+					"candidateMedian": 225280000,
+					"pairedRatioMedian": 1.0018305630812039,
+					"pairedRatioRange": [
+						0.9948476052249637,
+						1.008358384045751
+					]
+				},
+				"instructions": {
+					"baseMedian": 25022367507,
+					"candidateMedian": 25030672925,
+					"pairedRatioMedian": 1.0010538294503355,
+					"pairedRatioRange": [
+						0.9989361030257364,
+						1.0018026331606715
+					]
+				}
+			}
+		},
+		{
+			"kind": "eval-enabled-build",
+			"host": "node",
+			"workload": "case1",
+			"arm": "candidate",
+			"pack": "locked realms + runtime compiler",
+			"samples": [
+				{
+					"pair": 1,
+					"order": [
+						"evalOff",
+						"evalOn"
+					],
+					"loadBefore": [
+						3.7255859375,
+						3.1015625,
+						3.01953125
+					],
+					"evalOff": {
+						"wallMs": 267.06995800000004,
+						"cpuMs": 470,
+						"peakRssBytes": 197083136,
+						"instructions": 3588970369,
+						"exit": 0,
+						"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+						"productBytes": 1777632
+					},
+					"evalOn": {
+						"wallMs": 273.0371660000019,
+						"cpuMs": 540,
+						"peakRssBytes": 198197248,
+						"instructions": 3565967114,
+						"exit": 0,
+						"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+						"productBytes": 36802448
+					}
+				},
+				{
+					"pair": 2,
+					"order": [
+						"evalOn",
+						"evalOff"
+					],
+					"loadBefore": [
+						3.7255859375,
+						3.1015625,
+						3.01953125
+					],
+					"evalOff": {
+						"wallMs": 253.18783299999996,
+						"cpuMs": 470,
+						"peakRssBytes": 198377472,
+						"instructions": 3564093001,
+						"exit": 0,
+						"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+						"productBytes": 1777632
+					},
+					"evalOn": {
+						"wallMs": 277.0999580000025,
+						"cpuMs": 530,
+						"peakRssBytes": 197558272,
+						"instructions": 3568855371,
+						"exit": 0,
+						"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+						"productBytes": 36802448
+					}
+				},
+				{
+					"pair": 3,
+					"order": [
+						"evalOff",
+						"evalOn"
+					],
+					"loadBefore": [
+						3.7255859375,
+						3.1015625,
+						3.01953125
+					],
+					"evalOff": {
+						"wallMs": 254.1357080000016,
+						"cpuMs": 470,
+						"peakRssBytes": 198164480,
+						"instructions": 3563529058,
+						"exit": 0,
+						"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+						"productBytes": 1777632
+					},
+					"evalOn": {
+						"wallMs": 279.5307920000014,
+						"cpuMs": 540,
+						"peakRssBytes": 198361088,
+						"instructions": 3584323819,
+						"exit": 0,
+						"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+						"productBytes": 36802448
+					}
+				},
+				{
+					"pair": 4,
+					"order": [
+						"evalOn",
+						"evalOff"
+					],
+					"loadBefore": [
+						3.7255859375,
+						3.1015625,
+						3.01953125
+					],
+					"evalOff": {
+						"wallMs": 253.75350000000253,
+						"cpuMs": 470,
+						"peakRssBytes": 198049792,
+						"instructions": 3564815908,
+						"exit": 0,
+						"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+						"productBytes": 1777632
+					},
+					"evalOn": {
+						"wallMs": 276.04379100000006,
+						"cpuMs": 530,
+						"peakRssBytes": 198295552,
+						"instructions": 3572486447,
+						"exit": 0,
+						"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+						"productBytes": 36802448
+					}
+				},
+				{
+					"pair": 5,
+					"order": [
+						"evalOff",
+						"evalOn"
+					],
+					"loadBefore": [
+						3.7255859375,
+						3.1015625,
+						3.01953125
+					],
+					"evalOff": {
+						"wallMs": 250.70495899999878,
+						"cpuMs": 470,
+						"peakRssBytes": 197853184,
+						"instructions": 3568430313,
+						"exit": 0,
+						"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+						"productBytes": 1777632
+					},
+					"evalOn": {
+						"wallMs": 279.8233340000006,
+						"cpuMs": 540,
+						"peakRssBytes": 197099520,
+						"instructions": 3571483137,
+						"exit": 0,
+						"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+						"productBytes": 36802448
+					}
+				}
+			],
+			"summary": {
+				"wallMs": {
+					"evalOffMedian": 253.75350000000253,
+					"evalOnMedian": 277.0999580000025,
+					"pairedRatioMedian": 1.0944442105162397,
+					"pairedRatioRange": [
+						1.0223432393695207,
+						1.1161459873635846
+					]
+				},
+				"cpuMs": {
+					"evalOffMedian": 470,
+					"evalOnMedian": 540,
+					"pairedRatioMedian": 1.148936170212766,
+					"pairedRatioRange": [
+						1.127659574468085,
+						1.148936170212766
+					]
+				},
+				"peakRssBytes": {
+					"evalOffMedian": 198049792,
+					"evalOnMedian": 198197248,
+					"pairedRatioMedian": 1.0009921455146755,
+					"pairedRatioRange": [
+						0.9958704988437397,
+						1.0056530052373431
+					]
+				},
+				"instructions": {
+					"evalOffMedian": 3564815908,
+					"evalOnMedian": 3571483137,
+					"pairedRatioMedian": 1.0013362081176511,
+					"pairedRatioRange": [
+						0.9935905698194969,
+						1.0058354402788765
+					]
+				}
+			}
+		},
+		{
+			"kind": "eval-enabled-build",
+			"host": "native",
+			"workload": "case1",
+			"arm": "candidate",
+			"pack": "locked realms + runtime compiler",
+			"samples": [
+				{
+					"pair": 1,
+					"order": [
+						"evalOff",
+						"evalOn"
+					],
+					"loadBefore": [
+						3.7255859375,
+						3.1015625,
+						3.01953125
+					],
+					"evalOff": {
+						"wallMs": 104.99958300000071,
+						"cpuMs": 190,
+						"peakRssBytes": 122699776,
+						"instructions": 457327882,
+						"exit": 0,
+						"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+						"productBytes": 1777632
+					},
+					"evalOn": {
+						"wallMs": 121.81870800000252,
+						"cpuMs": 260,
+						"peakRssBytes": 169017344,
+						"instructions": 450224224,
+						"exit": 0,
+						"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+						"productBytes": 36802448
+					}
+				},
+				{
+					"pair": 2,
+					"order": [
+						"evalOn",
+						"evalOff"
+					],
+					"loadBefore": [
+						3.7255859375,
+						3.1015625,
+						3.01953125
+					],
+					"evalOff": {
+						"wallMs": 101.51791700000103,
+						"cpuMs": 190,
+						"peakRssBytes": 122683392,
+						"instructions": 448288000,
+						"exit": 0,
+						"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+						"productBytes": 1777632
+					},
+					"evalOn": {
+						"wallMs": 128.96524999999747,
+						"cpuMs": 250,
+						"peakRssBytes": 170639360,
+						"instructions": 450220353,
+						"exit": 0,
+						"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+						"productBytes": 36802448
+					}
+				},
+				{
+					"pair": 3,
+					"order": [
+						"evalOff",
+						"evalOn"
+					],
+					"loadBefore": [
+						3.7255859375,
+						3.1015625,
+						3.01953125
+					],
+					"evalOff": {
+						"wallMs": 97.96791700000176,
+						"cpuMs": 190,
+						"peakRssBytes": 122699776,
+						"instructions": 447183251,
+						"exit": 0,
+						"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+						"productBytes": 1777632
+					},
+					"evalOn": {
+						"wallMs": 131.56608300000153,
+						"cpuMs": 260,
+						"peakRssBytes": 169623552,
+						"instructions": 448644358,
+						"exit": 0,
+						"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+						"productBytes": 36802448
+					}
+				},
+				{
+					"pair": 4,
+					"order": [
+						"evalOn",
+						"evalOff"
+					],
+					"loadBefore": [
+						3.7255859375,
+						3.1015625,
+						3.01953125
+					],
+					"evalOff": {
+						"wallMs": 101.90729099999953,
+						"cpuMs": 190,
+						"peakRssBytes": 122798080,
+						"instructions": 449459153,
+						"exit": 0,
+						"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+						"productBytes": 1777632
+					},
+					"evalOn": {
+						"wallMs": 134.84358299999803,
+						"cpuMs": 250,
+						"peakRssBytes": 169754624,
+						"instructions": 449963139,
+						"exit": 0,
+						"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+						"productBytes": 36802448
+					}
+				},
+				{
+					"pair": 5,
+					"order": [
+						"evalOff",
+						"evalOn"
+					],
+					"loadBefore": [
+						3.7255859375,
+						3.1015625,
+						3.01953125
+					],
+					"evalOff": {
+						"wallMs": 99.81083300000319,
+						"cpuMs": 190,
+						"peakRssBytes": 122650624,
+						"instructions": 446670159,
+						"exit": 0,
+						"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+						"productBytes": 1777632
+					},
+					"evalOn": {
+						"wallMs": 130.23849999999948,
+						"cpuMs": 250,
+						"peakRssBytes": 169803776,
+						"instructions": 449233885,
+						"exit": 0,
+						"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+						"productBytes": 36802448
+					}
+				}
+			],
+			"summary": {
+				"wallMs": {
+					"evalOffMedian": 101.51791700000103,
+					"evalOnMedian": 130.23849999999948,
+					"pairedRatioMedian": 1.304853351940218,
+					"pairedRatioRange": [
+						1.1601827790116241,
+						1.3429507029326668
+					]
+				},
+				"cpuMs": {
+					"evalOffMedian": 190,
+					"evalOnMedian": 250,
+					"pairedRatioMedian": 1.3157894736842106,
+					"pairedRatioRange": [
+						1.3157894736842106,
+						1.368421052631579
+					]
+				},
+				"peakRssBytes": {
+					"evalOffMedian": 122699776,
+					"evalOnMedian": 169754624,
+					"pairedRatioMedian": 1.3824275604219523,
+					"pairedRatioRange": [
+						1.3774869809053278,
+						1.3908920940170941
+					]
+				},
+				"instructions": {
+					"evalOffMedian": 448288000,
+					"evalOnMedian": 449963139,
+					"pairedRatioMedian": 1.00326735627225,
+					"pairedRatioRange": [
+						0.984467034966392,
+						1.0057396401983505
+					]
+				}
+			}
+		}
+	],
+	"identity": {
+		"startup": {
+			"base node": {
+				"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+				"productBytes": 2104704
+			},
+			"basefix node": {
+				"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+				"productBytes": 2104704
+			},
+			"candidate node": {
+				"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+				"productBytes": 2104704
+			},
+			"candidate native": {
+				"productSha256": "9207738d1a121f06a7bc8d46510fc15c293902cb77e77e4060cb587281ce8efe",
+				"productBytes": 2104704
+			},
+			"base native": {
+				"productSha256": "32b5afad0a4ca65a6ad5148db90f74a2d9353b601b4ac78d58a98d63cd5c19fd",
+				"productBytes": 2104704
+			},
+			"census": {
+				"candidateDefinedSymbols": 1286,
+				"baseDefinedSymbols": 1286,
+				"onlyCandidate": [],
+				"onlyBase": [],
+				"componentSymbolsInCandidate": []
+			},
+			"candidateEqualsBasefix": true,
+			"candidateEqualsBase": false,
+			"nativeEqualsNode": true
+		},
+		"express": {
+			"base node": {
+				"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+				"productBytes": 30175136
+			},
+			"basefix node": {
+				"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+				"productBytes": 30175136
+			},
+			"candidate node": {
+				"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+				"productBytes": 30175136
+			},
+			"candidate native": {
+				"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+				"productBytes": 30175136
+			},
+			"base native": {
+				"productSha256": "33d775ca3c972882a9d45fc6d136a6d14ddaada479a7f1ba054526e5d80ffa1e",
+				"productBytes": 30175136
+			},
+			"census": {
+				"candidateDefinedSymbols": 6549,
+				"baseDefinedSymbols": 6549,
+				"onlyCandidate": [],
+				"onlyBase": [],
+				"componentSymbolsInCandidate": []
+			},
+			"candidateEqualsBasefix": true,
+			"candidateEqualsBase": false,
+			"nativeEqualsNode": true
+		},
+		"case1": {
+			"base node": {
+				"productSha256": "a9fe5ee31e5266497a6d29a47c582a638bb66fd07529773f93ee672dcd5965cc",
+				"productBytes": 1776544
+			},
+			"basefix node": {
+				"productSha256": "7c88a5cd6d56245d60275579ef70a62b6aaa8b3e6f40b9d21fd46b95dc889f9b",
+				"productBytes": 1776544
+			},
+			"candidate node": {
+				"productSha256": "7c88a5cd6d56245d60275579ef70a62b6aaa8b3e6f40b9d21fd46b95dc889f9b",
+				"productBytes": 1776544
+			},
+			"candidate native": {
+				"productSha256": "7c88a5cd6d56245d60275579ef70a62b6aaa8b3e6f40b9d21fd46b95dc889f9b",
+				"productBytes": 1776544
+			},
+			"base native": {
+				"productSha256": "a9fe5ee31e5266497a6d29a47c582a638bb66fd07529773f93ee672dcd5965cc",
+				"productBytes": 1776544
+			},
+			"census": {
+				"candidateDefinedSymbols": 1143,
+				"baseDefinedSymbols": 1143,
+				"onlyCandidate": [],
+				"onlyBase": [],
+				"componentSymbolsInCandidate": []
+			},
+			"candidateEqualsBasefix": true,
+			"candidateEqualsBase": false,
+			"nativeEqualsNode": true
+		}
+	},
+	"controls": {
+		"node": {
+			"disabled": {
+				"exit": 0,
+				"productSha256": "7c88a5cd6d56245d60275579ef70a62b6aaa8b3e6f40b9d21fd46b95dc889f9b",
+				"productBytes": 1776544,
+				"output": "Uncaught EvalError: eval is disabled in this build (engine.eval is false)"
+			},
+			"compileCheck": {
+				"exit": 0,
+				"productSha256": "7c88a5cd6d56245d60275579ef70a62b6aaa8b3e6f40b9d21fd46b95dc889f9b",
+				"productBytes": 1776544,
+				"sameAsDisabled": true
+			},
+			"enabledWithoutComponent": {
+				"exit": 1,
+				"diagnostic": "engine.eval: true is not available with the new compiler yet: the aarch64-apple-darwin runtime pack does not provide a compatible runtime compiler component (MAL_COMPILER_UNAVAILABLE)"
+			},
+			"baseEnabled": {
+				"exit": 1,
+				"diagnostic": "engine.eval: true is not available with the new compiler yet: the aarch64-apple-darwin runtime pack does not provide a compatible runtime compiler component (MAL_COMPILER_UNAVAILABLE)"
+			}
+		},
+		"native": {
+			"disabled": {
+				"exit": 0,
+				"productSha256": "7c88a5cd6d56245d60275579ef70a62b6aaa8b3e6f40b9d21fd46b95dc889f9b",
+				"productBytes": 1776544,
+				"output": "Uncaught EvalError: eval is disabled in this build (engine.eval is false)"
+			},
+			"compileCheck": {
+				"exit": 0,
+				"productSha256": "7c88a5cd6d56245d60275579ef70a62b6aaa8b3e6f40b9d21fd46b95dc889f9b",
+				"productBytes": 1776544,
+				"sameAsDisabled": true
+			},
+			"enabledWithoutComponent": {
+				"exit": 1,
+				"diagnostic": "engine.eval: true is not available with the new compiler yet: the aarch64-apple-darwin runtime pack does not provide a compatible runtime compiler component (MAL_COMPILER_UNAVAILABLE)"
+			},
+			"baseEnabled": {
+				"exit": 1,
+				"diagnostic": "engine.eval: true is not available with the new compiler yet: the aarch64-apple-darwin runtime pack does not provide a compatible runtime compiler component (MAL_COMPILER_UNAVAILABLE)"
+			}
+		}
+	},
+	"evalEnabledCensus": {
+		"evalOff": {
+			"productSha256": "d5560d77a1eefd8226e56aa97b813ed250bcf811427a56332edc25f3d6f9cafc",
+			"productBytes": 1777632,
+			"definedSymbols": 1155,
+			"componentSymbols": []
+		},
+		"evalOn": {
+			"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+			"productBytes": 36802448,
+			"definedSymbols": 3269,
+			"componentSymbols": [
+				"_mal_poc_installer_eval",
+				"_mal_portable_plan_load",
+				"_mal_portable_register",
+				"_mal_portable_run",
+				"_mal_poc_eval_declarations",
+				"_mal_poc_register_portable"
+			]
+		},
+		"addedSymbols": 2114,
+		"removedSymbols": 0
+	},
+	"case1Runtime": {
+		"kind": "case1-runtime",
+		"product": "candidate eval on",
+		"samples": [
+			{
+				"pair": 1,
+				"order": [
+					"node",
+					"maligator"
+				],
+				"loadBefore": [
+					3.61376953125,
+					3.09765625,
+					3.0185546875
+				],
+				"node": {
+					"wallMs": 29.394500000002154,
+					"cpuMs": 20,
+					"peakRssBytes": 55132160,
+					"instructions": 321654544,
+					"exit": 0,
+					"stdoutSha256": "ed929df63a06642f285aaa150d59fcb447edd116ceb9eba8267ba38f8ebfb7d5",
+					"stdout": "42 true\ntrue\n"
+				},
+				"maligator": {
+					"wallMs": 43.87750000000233,
+					"cpuMs": 20,
+					"peakRssBytes": 109051904,
+					"instructions": 382784476,
+					"exit": 0,
+					"stdoutSha256": "ed929df63a06642f285aaa150d59fcb447edd116ceb9eba8267ba38f8ebfb7d5",
+					"stdout": "42 true\ntrue\n"
+				}
+			},
+			{
+				"pair": 2,
+				"order": [
+					"maligator",
+					"node"
+				],
+				"loadBefore": [
+					3.61376953125,
+					3.09765625,
+					3.0185546875
+				],
+				"node": {
+					"wallMs": 28.409708999999566,
+					"cpuMs": 20,
+					"peakRssBytes": 55164928,
+					"instructions": 322073123,
+					"exit": 0,
+					"stdoutSha256": "ed929df63a06642f285aaa150d59fcb447edd116ceb9eba8267ba38f8ebfb7d5",
+					"stdout": "42 true\ntrue\n"
+				},
+				"maligator": {
+					"wallMs": 29.749416999999085,
+					"cpuMs": 10,
+					"peakRssBytes": 109068288,
+					"instructions": 303922836,
+					"exit": 0,
+					"stdoutSha256": "ed929df63a06642f285aaa150d59fcb447edd116ceb9eba8267ba38f8ebfb7d5",
+					"stdout": "42 true\ntrue\n"
+				}
+			},
+			{
+				"pair": 3,
+				"order": [
+					"node",
+					"maligator"
+				],
+				"loadBefore": [
+					3.61376953125,
+					3.09765625,
+					3.0185546875
+				],
+				"node": {
+					"wallMs": 27.64862500000163,
+					"cpuMs": 20,
+					"peakRssBytes": 55017472,
+					"instructions": 317963309,
+					"exit": 0,
+					"stdoutSha256": "ed929df63a06642f285aaa150d59fcb447edd116ceb9eba8267ba38f8ebfb7d5",
+					"stdout": "42 true\ntrue\n"
+				},
+				"maligator": {
+					"wallMs": 29.85558399999718,
+					"cpuMs": 20,
+					"peakRssBytes": 109133824,
+					"instructions": 304031869,
+					"exit": 0,
+					"stdoutSha256": "ed929df63a06642f285aaa150d59fcb447edd116ceb9eba8267ba38f8ebfb7d5",
+					"stdout": "42 true\ntrue\n"
+				}
+			},
+			{
+				"pair": 4,
+				"order": [
+					"maligator",
+					"node"
+				],
+				"loadBefore": [
+					3.61376953125,
+					3.09765625,
+					3.0185546875
+				],
+				"node": {
+					"wallMs": 29.576750000000175,
+					"cpuMs": 20,
+					"peakRssBytes": 55066624,
+					"instructions": 327609360,
+					"exit": 0,
+					"stdoutSha256": "ed929df63a06642f285aaa150d59fcb447edd116ceb9eba8267ba38f8ebfb7d5",
+					"stdout": "42 true\ntrue\n"
+				},
+				"maligator": {
+					"wallMs": 29.783290999999736,
+					"cpuMs": 10,
+					"peakRssBytes": 109117440,
+					"instructions": 304312742,
+					"exit": 0,
+					"stdoutSha256": "ed929df63a06642f285aaa150d59fcb447edd116ceb9eba8267ba38f8ebfb7d5",
+					"stdout": "42 true\ntrue\n"
+				}
+			},
+			{
+				"pair": 5,
+				"order": [
+					"node",
+					"maligator"
+				],
+				"loadBefore": [
+					3.884765625,
+					3.162109375,
+					3.04150390625
+				],
+				"node": {
+					"wallMs": 27.885708000001614,
+					"cpuMs": 20,
+					"peakRssBytes": 54984704,
+					"instructions": 320207904,
+					"exit": 0,
+					"stdoutSha256": "ed929df63a06642f285aaa150d59fcb447edd116ceb9eba8267ba38f8ebfb7d5",
+					"stdout": "42 true\ntrue\n"
+				},
+				"maligator": {
+					"wallMs": 30.36037500000384,
+					"cpuMs": 20,
+					"peakRssBytes": 109133824,
+					"instructions": 304000889,
+					"exit": 0,
+					"stdoutSha256": "ed929df63a06642f285aaa150d59fcb447edd116ceb9eba8267ba38f8ebfb7d5",
+					"stdout": "42 true\ntrue\n"
+				}
+			}
+		],
+		"summary": {
+			"wallMs": {
+				"nodeMedian": 28.409708999999566,
+				"maligatorMedian": 29.85558399999718,
+				"pairedRatioMedian": 1.0798216547837522,
+				"pairedRatioRange": [
+					1.006983221618317,
+					1.4927112214869827
+				]
+			},
+			"cpuMs": {
+				"nodeMedian": 20,
+				"maligatorMedian": 20,
+				"pairedRatioMedian": 1,
+				"pairedRatioRange": [
+					0.5,
+					1
+				]
+			},
+			"peakRssBytes": {
+				"nodeMedian": 55066624,
+				"maligatorMedian": 109117440,
+				"pairedRatioMedian": 1.9815531091936924,
+				"pairedRatioRange": [
+					1.977130977130977,
+					1.984803337306317
+				]
+			},
+			"instructions": {
+				"nodeMedian": 321654544,
+				"maligatorMedian": 304031869,
+				"pairedRatioMedian": 0.9493859620654461,
+				"pairedRatioRange": [
+					0.9288890341838829,
+					1.1900484017412172
+				]
+			}
+		}
+	},
+	"componentProbe": {
+		"maligator": [
+			{
+				"firstMs": 33.787959,
+				"perCallMs": 1.113286455,
+				"largeMs": 62.591207999999995,
+				"largeBytes": 3739,
+				"wallMs": 327.7550839999967,
+				"peakRssBytes": 116113408,
+				"instructions": 5751755669
+			},
+			{
+				"firstMs": 21.568666999999998,
+				"perCallMs": 1.125758955,
+				"largeMs": 62.82383399999998,
+				"largeBytes": 3739,
+				"wallMs": 316.74379199999385,
+				"peakRssBytes": 116097024,
+				"instructions": 5673625657
+			},
+			{
+				"firstMs": 21.608083,
+				"perCallMs": 1.116465625,
+				"largeMs": 63.65145799999999,
+				"largeBytes": 3739,
+				"wallMs": 316.2202079999988,
+				"peakRssBytes": 115884032,
+				"instructions": 5671341722
+			},
+			{
+				"firstMs": 21.570249999999998,
+				"perCallMs": 1.11611,
+				"largeMs": 63.38370900000001,
+				"largeBytes": 3739,
+				"wallMs": 315.6837499999965,
+				"peakRssBytes": 115949568,
+				"instructions": 5670421259
+			},
+			{
+				"firstMs": 21.256208,
+				"perCallMs": 1.1186229200000002,
+				"largeMs": 63.56645800000001,
+				"largeBytes": 3739,
+				"wallMs": 316.0038329999952,
+				"peakRssBytes": 116113408,
+				"instructions": 5671319494
+			}
+		],
+		"node": [
+			{
+				"firstMs": 0.02054199999999895,
+				"perCallMs": 0.002735000000000003,
+				"largeMs": 0.07499999999999929,
+				"largeBytes": 3739,
+				"wallMs": 29.713832999994338,
+				"peakRssBytes": 55623680,
+				"instructions": 336353386
+			},
+			{
+				"firstMs": 0.020915999999999713,
+				"perCallMs": 0.002734375,
+				"largeMs": 0.07595799999999997,
+				"largeBytes": 3739,
+				"wallMs": 29.44512499999837,
+				"peakRssBytes": 55607296,
+				"instructions": 334522949
+			},
+			{
+				"firstMs": 0.01854200000000006,
+				"perCallMs": 0.0027064599999999926,
+				"largeMs": 0.07458300000000051,
+				"largeBytes": 3739,
+				"wallMs": 29.644916999997804,
+				"peakRssBytes": 55672832,
+				"instructions": 334851870
+			},
+			{
+				"firstMs": 0.017875000000000085,
+				"perCallMs": 0.002741249999999997,
+				"largeMs": 0.07225000000000037,
+				"largeBytes": 3739,
+				"wallMs": 29.22270899999421,
+				"peakRssBytes": 55721984,
+				"instructions": 332229273
+			},
+			{
+				"firstMs": 0.01808299999999896,
+				"perCallMs": 0.0027454200000000028,
+				"largeMs": 0.07316699999999976,
+				"largeBytes": 3739,
+				"wallMs": 28.730290999999852,
+				"peakRssBytes": 55754752,
+				"instructions": 329272385
+			}
+		]
+	},
+	"startup": {
+		"evalOffNoEval": [
+			{
+				"wallMs": 5.591624999993655,
+				"cpuMs": 0,
+				"peakRssBytes": 3358720,
+				"instructions": 22660418,
+				"exit": 0
+			},
+			{
+				"wallMs": 4.701832999999169,
+				"cpuMs": 0,
+				"peakRssBytes": 3358720,
+				"instructions": 20088564,
+				"exit": 0
+			},
+			{
+				"wallMs": 4.376374999999825,
+				"cpuMs": 0,
+				"peakRssBytes": 3358720,
+				"instructions": 20105759,
+				"exit": 0
+			},
+			{
+				"wallMs": 4.668291000001773,
+				"cpuMs": 0,
+				"peakRssBytes": 3358720,
+				"instructions": 20142790,
+				"exit": 0
+			},
+			{
+				"wallMs": 4.395416999999725,
+				"cpuMs": 0,
+				"peakRssBytes": 3342336,
+				"instructions": 20067037,
+				"exit": 0
+			}
+		],
+		"evalOnNoEval": [
+			{
+				"wallMs": 7.263041999998677,
+				"cpuMs": 0,
+				"peakRssBytes": 5701632,
+				"instructions": 40890532,
+				"exit": 0
+			},
+			{
+				"wallMs": 6.5622500000026776,
+				"cpuMs": 0,
+				"peakRssBytes": 5668864,
+				"instructions": 33639536,
+				"exit": 0
+			},
+			{
+				"wallMs": 5.639625000003434,
+				"cpuMs": 0,
+				"peakRssBytes": 5734400,
+				"instructions": 33745077,
+				"exit": 0
+			},
+			{
+				"wallMs": 6.443165999997291,
+				"cpuMs": 0,
+				"peakRssBytes": 5718016,
+				"instructions": 33727262,
+				"exit": 0
+			},
+			{
+				"wallMs": 5.553999999996449,
+				"cpuMs": 0,
+				"peakRssBytes": 5701632,
+				"instructions": 33681820,
+				"exit": 0
+			}
+		],
+		"evalOnOneEval": [
+			{
+				"wallMs": 41.7824580000015,
+				"cpuMs": 20,
+				"peakRssBytes": 108609536,
+				"instructions": 357800560,
+				"exit": 0
+			},
+			{
+				"wallMs": 27.886290999995254,
+				"cpuMs": 10,
+				"peakRssBytes": 108658688,
+				"instructions": 278977305,
+				"exit": 0
+			},
+			{
+				"wallMs": 27.688333999998576,
+				"cpuMs": 10,
+				"peakRssBytes": 108675072,
+				"instructions": 281296502,
+				"exit": 0
+			},
+			{
+				"wallMs": 28.552833000001556,
+				"cpuMs": 10,
+				"peakRssBytes": 108675072,
+				"instructions": 281281904,
+				"exit": 0
+			},
+			{
+				"wallMs": 27.964082999998936,
+				"cpuMs": 10,
+				"peakRssBytes": 108691456,
+				"instructions": 281220226,
+				"exit": 0
+			}
+		],
+		"sizes": {
+			"evalOffNoEval": 1776224,
+			"evalOnNoEval": 36802272,
+			"evalOnOneEval": 36802264
+		}
+	},
+	"component": {
+		"installers": [
+			"math",
+			"bigint",
+			"json",
+			"map",
+			"set",
+			"url",
+			"regexp",
+			"unicode_normalization",
+			"encoding",
+			"process"
+		],
+		"archiveBytes": 27400296,
+		"imageBytes": 27346079,
+		"imageBuild": {
+			"wallMs": 1882.815834000001,
+			"cpuMs": 3750,
+			"peakRssBytes": 832765952,
+			"instructions": 45977958671,
+			"exit": 0,
+			"host": "node",
+			"workers": 0
+		},
+		"packPreparationPhasesMs": {
+			"runtimeArtifacts": 32.99787499999999,
+			"toolchainQueries": 19.165166999999997,
+			"identity": 17.063083000000006,
+			"deploymentTarget": 93.51925000000003,
+			"compileShim": 4763.297208999999,
+			"runtimeCompiler": 2321.831083,
+			"copyInputs": 1157.4768750000003,
+			"publish": 34.922207999999955
+		}
+	},
+	"commonEvidence": {
+		"node case1 eval on": {
+			"control": {
+				"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+				"productBytes": 36802448,
+				"mode": "built",
+				"wallMs": 288.40916700000525,
+				"bodyOpens": 1,
+				"workerLaunches": 0,
+				"linkJobs": 1,
+				"jobs": 1
+			},
+			"shuffled": {
+				"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+				"productBytes": 36802448,
+				"mode": "built",
+				"wallMs": 406.4014160000006,
+				"bodyOpens": 1,
+				"workerLaunches": 3,
+				"linkJobs": 1,
+				"jobs": 1
+			},
+			"warm": {
+				"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+				"productBytes": 36802448,
+				"mode": "unchanged",
+				"wallMs": 162.13562499999534,
+				"bodyOpens": 0,
+				"workerLaunches": 0,
+				"linkJobs": 0,
+				"jobs": 0
+			},
+			"sameProduct": true,
+			"warmOpensNothing": true
+		},
+		"node express eval off": {
+			"control": {
+				"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+				"productBytes": 30175136,
+				"mode": "built",
+				"wallMs": 954.8617500000037,
+				"bodyOpens": 148,
+				"workerLaunches": 0,
+				"linkJobs": 1,
+				"jobs": 296
+			},
+			"shuffled": {
+				"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+				"productBytes": 30175136,
+				"mode": "built",
+				"wallMs": 2345.9012500000026,
+				"bodyOpens": 148,
+				"workerLaunches": 3,
+				"linkJobs": 1,
+				"jobs": 296
+			},
+			"warm": {
+				"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+				"productBytes": 30175136,
+				"mode": "unchanged",
+				"wallMs": 168.30187500000466,
+				"bodyOpens": 0,
+				"workerLaunches": 0,
+				"linkJobs": 0,
+				"jobs": 0
+			},
+			"sameProduct": true,
+			"warmOpensNothing": true
+		},
+		"native case1 eval on": {
+			"control": {
+				"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+				"productBytes": 36802448,
+				"mode": "built",
+				"wallMs": 200.8159999999989,
+				"bodyOpens": 1,
+				"workerLaunches": 0,
+				"linkJobs": 1,
+				"jobs": 1
+			},
+			"shuffled": {
+				"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+				"productBytes": 36802448,
+				"mode": "built",
+				"wallMs": 177.60541699999885,
+				"bodyOpens": 1,
+				"workerLaunches": 3,
+				"linkJobs": 1,
+				"jobs": 1
+			},
+			"warm": {
+				"productSha256": "00a59ea129e9c7eb332fbfdc884a0815e3b724ade88e8cdb1405f4077863eb12",
+				"productBytes": 36802448,
+				"mode": "unchanged",
+				"wallMs": 70.64650000000256,
+				"bodyOpens": 0,
+				"workerLaunches": 0,
+				"linkJobs": 0,
+				"jobs": 0
+			},
+			"sameProduct": true,
+			"warmOpensNothing": true
+		},
+		"native express eval off": {
+			"control": {
+				"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+				"productBytes": 30175136,
+				"mode": "built",
+				"wallMs": 1343.7019159999982,
+				"bodyOpens": 148,
+				"workerLaunches": 0,
+				"linkJobs": 1,
+				"jobs": 296
+			},
+			"shuffled": {
+				"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+				"productBytes": 30175136,
+				"mode": "built",
+				"wallMs": 2300.735708,
+				"bodyOpens": 148,
+				"workerLaunches": 3,
+				"linkJobs": 1,
+				"jobs": 296
+			},
+			"warm": {
+				"productSha256": "885d9ea8b218f3259111b6d144f031f45361835fd0fb339a54026249cc321e22",
+				"productBytes": 30175136,
+				"mode": "unchanged",
+				"wallMs": 65.50812500000029,
+				"bodyOpens": 0,
+				"workerLaunches": 0,
+				"linkJobs": 0,
+				"jobs": 0
+			},
+			"sameProduct": true,
+			"warmOpensNothing": true
+		}
+	}
+}

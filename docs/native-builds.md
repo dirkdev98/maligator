@@ -102,6 +102,13 @@ node bench/poc/pack/prepare.ts --sanitizer ubsan                   # Darwin UBSa
 node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu --sanitizer asan
 ```
 
+`--realms --runtime-compiler` adds the runtime compiler component to a Darwin pack.
+It is the compiler frontend built as a portable image, with the executor that runs
+it, in `lib/libmal_runtime_compiler.a`. Only an internal build with
+`engine.eval: true` links it, and the build rejects a component that another
+compiler revision prepared. The component compiles eval code in a private realm of
+the running process, so it needs a realms-enabled pack.
+
 The x86-64 Linux sanitizer pack compiles runtime C with Zig and links Clang's
 compiler-rt ASan+UBSan runtime statically. Install the x86-64 Linux compiler-rt
 archives alongside Clang. When preparing the pack on macOS, set

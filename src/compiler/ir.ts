@@ -442,6 +442,12 @@ export const RUNTIME = [
 	{ name: "regexpExecCall", operands: 3 },
 	{ name: "regexpTestCall", operands: 3 },
 	{ name: "stringCharCodeAtCall", operands: 3 },
+	/**
+	 * EvalDeclarationInstantiation of sloppy indirect eval code: a kind, a name and a
+	 * function value or undefined per var or function declaration, as
+	 * `MalPocScriptDeclaration` describes. Only portable plans carry it.
+	 */
+	{ name: "evalDeclarations", operands: -1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

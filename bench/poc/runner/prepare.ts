@@ -241,7 +241,7 @@ function runnerToolchain(pack: RuntimePack): {
 }
 
 /** The constants `runner.c` shares with the compiler, taken from the compiler's own tables. */
-function operationsHeader(
+export function operationsHeader(
 	providedInstallers: ReadonlyArray<string>,
 	deferred: ReadonlySet<string>,
 	{ mutablePrimordials, realms }: Pick<PreparedRunner, "mutablePrimordials" | "realms">,

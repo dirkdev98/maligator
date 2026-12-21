@@ -2,6 +2,7 @@
 #include "pack_state.h"
 
 #include "gc.h"
+#include "vm_ops.h"
 
 #include <stdlib.h>
 
@@ -42,6 +43,50 @@ bool mal_poc_portable_installer_available(const char *name) {
         if (strcmp(mal_poc_installer_rows[i]->name, name) == 0) return true;
     }
     return false;
+}
+
+void mal_poc_eval_declarations(MalVm *vm, const MalValue *entries, int32_t count) {
+    for (i32 index = 0; index < count; index++) {
+        const MalValue *entry = &entries[index * 3];
+        if (!mal_value_is_int32(entry[0]) || !mal_value_is_string(entry[1])) abort();
+        i32 kind = mal_value_to_i32(entry[0]);
+        if (kind != MAL_POC_SCRIPT_FUNCTION && kind != MAL_POC_SCRIPT_VAR) abort();
+    }
+#define MAL_POC_ENTRY_KIND(index) mal_value_to_i32(entries[(index) * 3])
+#define MAL_POC_ENTRY_NAME(index) mal_value_to_string(entries[(index) * 3 + 1])
+#define MAL_POC_FAILED() (vm->completion.kind == MAL_COMPLETION_THROW)
+    for (i32 index = 0; index < count; index++) {
+        mal_vm_check_global_var_name(vm, MAL_POC_ENTRY_NAME(index));
+        if (MAL_POC_FAILED()) return;
+    }
+    for (i32 index = count - 1; index >= 0; index--) {
+        if (MAL_POC_ENTRY_KIND(index) == MAL_POC_SCRIPT_FUNCTION)
+            mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_FUNCTION_CHECK,
+                MAL_POC_ENTRY_NAME(index), MAL_VALUE_UNDEFINED, true);
+        if (MAL_POC_FAILED()) return;
+    }
+    for (i32 index = 0; index < count; index++) {
+        if (MAL_POC_ENTRY_KIND(index) == MAL_POC_SCRIPT_VAR)
+            mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_VAR_CHECK,
+                MAL_POC_ENTRY_NAME(index), MAL_VALUE_UNDEFINED, true);
+        if (MAL_POC_FAILED()) return;
+    }
+    // Unlike a script's, the bindings eval code creates stay configurable.
+    for (i32 index = 0; index < count; index++) {
+        if (MAL_POC_ENTRY_KIND(index) == MAL_POC_SCRIPT_FUNCTION)
+            mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_FUNCTION,
+                MAL_POC_ENTRY_NAME(index), entries[index * 3 + 2], true);
+        if (MAL_POC_FAILED()) return;
+    }
+    for (i32 index = 0; index < count; index++) {
+        if (MAL_POC_ENTRY_KIND(index) == MAL_POC_SCRIPT_VAR)
+            mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_VAR,
+                MAL_POC_ENTRY_NAME(index), MAL_VALUE_UNDEFINED, true);
+        if (MAL_POC_FAILED()) return;
+    }
+#undef MAL_POC_ENTRY_KIND
+#undef MAL_POC_ENTRY_NAME
+#undef MAL_POC_FAILED
 }
 
 bool mal_poc_portable_roots_compatible(const MalVm *vm, bool precise) {
