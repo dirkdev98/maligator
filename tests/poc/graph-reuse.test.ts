@@ -8,6 +8,7 @@ import {
 	cleanCopy,
 	executableDigest,
 	outputs,
+	prepareHostEvalPack,
 	preparedPack,
 	removeProjects,
 	sourceProject,
@@ -68,8 +69,12 @@ function rewrite(target: Project, file: string, from: string, to: string): void 
 	writeFileSync(absolute, text.replace(from, to));
 }
 
-function traced(target: Project, pack: string): TraceDocument {
-	const result = build(target, pack);
+function traced(
+	target: Project,
+	pack: string,
+	args: ReadonlyArray<string> = [],
+): TraceDocument {
+	const result = build(target, pack, args);
 	if (result.status !== 0 || !result.trace?.ok)
 		throw new Error(`build failed (${result.status}):\n${result.stderr}`);
 	return result.trace;
@@ -94,13 +99,17 @@ function graph(trace: TraceDocument) {
 }
 
 /** The product prints what Node prints and equals a cold build of the same sources. */
-function expectCorrect(target: Project, pack: string): void {
+function expectCorrect(
+	target: Project,
+	pack: string,
+	args: ReadonlyArray<string> = [],
+): void {
 	for (const input of ["7", "-3"]) {
 		const { product, node } = outputs(target, [input]);
 		expect(product).toBe(node);
 	}
 	const clean = cleanCopy(target);
-	expect(build(clean, pack).status).toBe(0);
+	expect(build(clean, pack, args).status).toBe(0);
 	expect(executableDigest(target)).toBe(executableDigest(clean));
 }
 
@@ -286,3 +295,115 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		expectCorrect(target, pack);
 	});
 });
+
+/**
+ * `main` reads `LIMIT` through the namespace of `lib/all.js`, which reexports the
+ * folded constant of `lib/values.js`, and calls `b`, whose leaf is private.
+ */
+function namespaceReader(): Project {
+	return sourceProject({
+		"lib/values.js": "export const LIMIT = 4\n",
+		"lib/all.js": 'export * from "./values.js"\n',
+		"lib/b.js":
+			"function leaf(x) {\n\treturn x * 3\n}\nexport function b(x) {\n\treturn leaf(x) + 2\n}\n",
+		"main.js":
+			'import * as all from "./lib/all.js"\nimport "./lib/values.js"\nimport { b } from "./lib/b.js"\nconst n = Number(process.argv[2])\nconsole.log(all.LIMIT, b(n))\n',
+	});
+}
+
+describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
+
+	test("private edits keep the graph, and a value that a namespace holds or an entry edit rebuilds it", () => {
+		const target = namespaceReader();
+		traced(target, pack);
+		for (const [from, to] of [
+			["return x * 3", "return x * 5"],
+			["return x * 5", "return x * 7"],
+		] as const) {
+			rewrite(target, "lib/b.js", from, to);
+			expect(graph(traced(target, pack))).toMatchObject({
+				emitted: ["lib/b.js#leaf"],
+				nodesCreated: 1,
+				rediscoverBecause: null,
+			});
+			expectCorrect(target, pack);
+		}
+
+		// The value reaches the namespace through `export *`, and no export is renamed.
+		rewrite(target, "lib/values.js", "LIMIT = 4", "LIMIT = 9");
+		expect(traced(target, pack).details.rediscoverBecause).toBe(
+			"the namespace of lib/values.js holds LIMIT",
+		);
+		expectCorrect(target, pack);
+
+		rewrite(
+			target,
+			"main.js",
+			"console.log(all.LIMIT, b(n))",
+			"console.log(b(n), all.LIMIT)",
+		);
+		expect(traced(target, pack).details.rediscoverBecause).toBe(
+			"main.js prepares module namespaces",
+		);
+		expectCorrect(target, pack);
+	});
+
+	test("a module that only a dynamic import loads is rebuilt by discovery, which turns its error into a rejection", () => {
+		const target = sourceProject({
+			"lib/late.js": "export const late = 1\n",
+			"main.js":
+				'import("./lib/late.js").then(({ late }) => console.log(late, process.argv[2]), (error) => console.log(error.name))\n',
+		});
+		traced(target, pack);
+		for (const [from, to] of [
+			["export const late = 1", "export const late = "],
+			["export const late = ", "export const late = 2"],
+		] as const) {
+			rewrite(target, "lib/late.js", from, to);
+			expect(traced(target, pack).details.rediscoverBecause).toBe(
+				"lib/late.js is not statically imported by main.js",
+			);
+			expectCorrect(target, pack);
+		}
+	});
+});
+
+describe.skipIf(!buildsNative)(
+	"R10 graph reuse with runtime-compiled code enabled",
+	() => {
+		let pack = "";
+		beforeAll(() => {
+			pack = prepareHostEvalPack();
+		}, 30 * 60_000);
+
+		test("a private edit keeps the graph of an entry that allows runtime imports, and an export change rebuilds it", () => {
+			const target = pair();
+			const config = path.join(target.root, "eval.config.mjs");
+			writeFileSync(config, "export default { engine: { eval: true } };\n");
+			const args = ["--config", config, "--realms"];
+			traced(target, pack, args);
+			rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
+			expect(graph(traced(target, pack, args))).toMatchObject({
+				emitted: ["lib/b.js#leaf"],
+				nodesCreated: 1,
+				rediscoverBecause: null,
+			});
+			expectCorrect(target, pack, args);
+
+			rewrite(
+				target,
+				"lib/b.js",
+				"export function b",
+				"export function c(x) {\n\treturn x\n}\nexport function b",
+			);
+			expect(traced(target, pack, args).details.rediscoverBecause).toBe(
+				"exports of lib/b.js changed",
+			);
+			expectCorrect(target, pack, args);
+		});
+	},
+);

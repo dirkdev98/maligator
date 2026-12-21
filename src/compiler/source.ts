@@ -845,8 +845,10 @@ export function analyzeModule(
 					scope.set(name, { kind: "module-lexical" });
 		}
 	}
-	// Code compiled at run time may import any module the program holds.
-	let computedImports = options.evalPolicy === true && isEntryRole(role);
+	// Code compiled at run time may import any module the program holds, and may name a
+	// source built-in through the computed `import()` or `getBuiltinModule` it contains.
+	const runtimeCode = options.evalPolicy === true && isEntryRole(role);
+	let computedImports = runtimeCode;
 	let computedDefer = false;
 	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*[.(]/u.test(text))
 		walkSyntax(statements, (node) => {
@@ -880,6 +882,8 @@ export function analyzeModule(
 				hostInitializers.add(specifier);
 			}
 		});
+	if (runtimeCode)
+		for (const specifier of sourceNodeModuleIds) recordSourceBuiltin(specifier, program);
 	const workerRequests: Array<WorkerRequest> = [];
 	if (
 		!runtimeSource &&

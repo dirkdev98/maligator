@@ -384,7 +384,10 @@ interface ProductHead {
 	readonly schema: 9;
 	readonly assetDigest?: string;
 	readonly complexExports?: boolean;
-	/** A module reads a namespace or requires an ES module, which the entry's launcher populates. */
+	/**
+	 * A module reads a namespace, code compiled at run time may import one, or a module
+	 * requires an ES module: the entry's launcher populates those namespaces.
+	 */
 	readonly namespaces?: true;
 	readonly commonJS?: true;
 	readonly workers?: true;
@@ -1445,7 +1448,8 @@ class BuildRun {
 	 * whose interface changed or reads a constant whose fact changed. Every other
 	 * module stays the previous head's entry, found through the head's index, so the
 	 * build neither copies the graph nor walks it. A changed import list falls back
-	 * to rediscovery, which rebuilds the edges.
+	 * to rediscovery, which rebuilds the edges, and so does an edit that the entry's
+	 * launcher or a dynamic import observes, since both read facts of every module.
 	 */
 	async #incremental(
 		previous: ProductHead,
@@ -1456,24 +1460,26 @@ class BuildRun {
 		if (
 			previous.workers ||
 			dirty.some(({ id }) => id.startsWith("maligator:data:")) ||
-			previous.namespaces ||
 			previous.commonJS
 		) {
 			trace.details.rediscoverBecause = previous.commonJS
 				? "CommonJS inputs changed"
-				: previous.namespaces
-					? "module namespace inputs changed"
-					: "module graph inputs changed";
+				: "module graph inputs changed";
 			return await this.#rediscover();
 		}
-		// With top-level await, the entry's launcher evaluates the program through a
-		// table of every module's record, which only a solve over every outline gives.
-		// This build solves none, so it may not plan the launcher again; any other edit
-		// leaves the table as it was.
 		const entry = previous.modules.at(-1)!.id;
-		if (previous.topLevelAwait && dirty.some(({ id }) => id === entry)) {
-			trace.details.rediscoverBecause = `${entry} evaluates modules that await at top level`;
-			return await this.#rediscover();
+		for (const { id } of dirty) {
+			const reason =
+				solveRequirement(previous, id) ??
+				// A clean build turns an error in a module only a dynamic import loads into
+				// that import's rejection, which only discovery can place.
+				(previous.namespaces && !staticallyImported(previous, id)
+					? `${id} is not statically imported by ${entry}`
+					: undefined);
+			if (reason !== undefined) {
+				trace.details.rediscoverBecause = reason;
+				return await this.#rediscover();
+			}
 		}
 		this.#rootDirectory = previous.root;
 		this.#observations = observations;
@@ -1525,6 +1531,14 @@ class BuildRun {
 				trace.details.rediscoverBecause = `imports of ${node.id} changed`;
 				return await this.#rediscover();
 			}
+			// The entry's launcher gives a module's namespace object every export.
+			if (
+				previous.namespaces &&
+				changedExports(node.prior!.exports, node.exports!).size > 0
+			) {
+				trace.details.rediscoverBecause = `exports of ${node.id} changed`;
+				return await this.#rediscover();
+			}
 		}
 		if (
 			(previous.complexExports ||
@@ -1553,6 +1567,23 @@ class BuildRun {
 			this.#refreshConstants(previous, edited, reopen),
 		);
 		if (changedFacts === undefined) return await this.#rediscover();
+		// A namespace object holds the value of an exported constant, which no reader
+		// index lists.
+		if (previous.namespaces)
+			for (const binding of changedFacts) {
+				const module = bindingModule(binding);
+				const name = binding.slice(module.length + 1);
+				if (
+					this.#exportsOf(module)?.some(
+						({ name: exported, interface: entry }) =>
+							(entry.kind === "constant" || entry.kind === "state") &&
+							(entry.local ?? exported) === name,
+					)
+				) {
+					trace.details.rediscoverBecause = `the namespace of ${module} holds ${name}`;
+					return await this.#rediscover();
+				}
+			}
 		for (const node of edited) {
 			for (const name of [MODULE_BODY, MODULE_INSTANTIATE]) {
 				if (
@@ -1566,9 +1597,12 @@ class BuildRun {
 				reopen.add(previous.modules[position]!.id);
 		}
 		for (const node of edited) reopen.delete(node.id);
-		if (previous.topLevelAwait && reopen.has(entry)) {
-			trace.details.rediscoverBecause = `${entry} evaluates modules that await at top level`;
-			return await this.#rediscover();
+		for (const id of reopen) {
+			const reason = solveRequirement(previous, id);
+			if (reason !== undefined) {
+				trace.details.rediscoverBecause = reason;
+				return await this.#rediscover();
+			}
 		}
 		// A failed constant fails the build at the next drain; resolving first also
 		// reports what its importers do wrong, as a clean build would.
@@ -3179,6 +3213,14 @@ class BuildRun {
 			}
 		}
 		let lost = this.#verifyBuckets();
+		if (this.#headGraph)
+			for (const node of lost) {
+				const reason = solveRequirement(this.#base!, node.id);
+				if (reason !== undefined) {
+					trace.details.rediscoverBecause = reason;
+					return await this.#rediscover();
+				}
+			}
 		if (lost.length > 0) {
 			// A bucket archive or member segment failed verification: re-emit those families.
 			await trace.stageAsync("recover", async () => {
@@ -4122,7 +4164,7 @@ class BuildRun {
 			...(modules.some((module) => module.commonJS) ? { commonJS: true } : {}),
 			...(this.#program?.workers ? { workers: true } : {}),
 			// A build on the previous head's graph has no program facts, and refused every
-			// edit that changes whether a module awaits at top level.
+			// edit that changes whether a module awaits at top level or reads namespaces.
 			...((
 				this.#headGraph
 					? this.#base!.topLevelAwait
@@ -4130,12 +4172,16 @@ class BuildRun {
 			)
 				? { topLevelAwait: true }
 				: {}),
-			...(this.#program &&
-			([...this.#program.outlines.values()].some((outline) =>
-				outline.imports.some((entry) => entry.namespace),
-			) ||
-				this.#program.computedImports ||
-				requiresModules(this.#program))
+			...((
+				this.#headGraph
+					? this.#base!.namespaces
+					: this.#program &&
+						([...this.#program.outlines.values()].some((outline) =>
+							outline.imports.some((entry) => entry.namespace),
+						) ||
+							this.#program.computedImports ||
+							requiresModules(this.#program))
+			)
 				? { namespaces: true }
 				: {}),
 			...(this.#base?.complexExports ||
@@ -4471,6 +4517,51 @@ function own<V>(record: Readonly<Record<string, V>>, key: string): V | undefined
 function headEntry(head: ProductHead, id: string): HeadModule | undefined {
 	const position = own(head.index.positions, id);
 	return position === undefined ? undefined : head.modules[position];
+}
+
+/**
+ * Why planning a module of `head` again needs facts that only a solve over every
+ * outline gives, which a build on the head's graph does not run. The entry's
+ * launcher evaluates the program through a table of every module's record when a
+ * module awaits at top level, and it fills every module namespace object; a dynamic
+ * import names the record its module has in that table.
+ */
+function solveRequirement(head: ProductHead, id: string): string | undefined {
+	const entry = head.modules.at(-1)!.id;
+	if (id === entry && head.topLevelAwait)
+		return `${entry} evaluates modules that await at top level`;
+	if (!head.namespaces) return undefined;
+	if (id === entry) return `${entry} prepares module namespaces`;
+	return headEntry(head, id)?.imports.some((use) => use.all)
+		? `${id} imports whole modules`
+		: undefined;
+}
+
+/**
+ * Whether static imports lead from the entry of `head` to `id`, so that discovery
+ * fails the build on an error in it. Namespace imports count as dynamic here, since
+ * the head marks both alike.
+ */
+function staticallyImported(head: ProductHead, id: string): boolean {
+	const entry = head.modules.at(-1)!.id;
+	const reached = new Set([id]);
+	const pending = [id];
+	for (let target = pending.pop(); target !== undefined; target = pending.pop()) {
+		if (target === entry) return true;
+		for (const position of own(head.index.importers, target) ?? []) {
+			const importer = head.modules[position]!;
+			if (
+				!reached.has(importer.id) &&
+				importer.imports.some(
+					(use) => use.module === target && use.all !== true && use.resolveOnly !== true,
+				)
+			) {
+				reached.add(importer.id);
+				pending.push(importer.id);
+			}
+		}
+	}
+	return false;
 }
 
 /**

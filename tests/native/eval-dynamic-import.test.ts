@@ -35,6 +35,10 @@ const cases = {
 		const [prefixed, bare] = await Promise.all([load("node:querystring"), load("querystring")]);
 		return [prefixed === bare, bare === querystring];
 	},
+	"loads the exports of a linked builtin from a Function": async () => {
+		const bare = await Function("return import('querystring')")();
+		return [Object.prototype.toString.call(bare), Object.keys(bare).join(), bare.stringify({ sample: "value" })];
+	},
 	"shares a linked builtin that eval loads first with a later static import": async () => {
 		const namespace = await eval('import("node:path/win32")');
 		const { win32 } = await import("./static.mjs");
@@ -48,13 +52,13 @@ const cases = {
 		eval("process.getBuiltinModule('node:path')") === path.default,
 	"gets undefined from getBuiltinModule for an unknown name": () =>
 		Function("name", "return process.getBuiltinModule(name)")("node:nope") === undefined,
-	"rejects import() of a builtin the program does not link": async () => [
+	"rejects import() of a native builtin the program does not link": async () => [
 		await failure(() => eval('import("node:zlib")')),
-		await failure(() => eval('import("node:http2")')),
+		await failure(() => Function("return import('zlib')")()),
 	],
-	"gets undefined from getBuiltinModule for a builtin the program does not link": () => [
+	"gets undefined from getBuiltinModule for a native builtin the program does not link": () => [
 		typeof eval("process.getBuiltinModule('node:zlib')"),
-		typeof eval("process.getBuiltinModule('node:http2')"),
+		typeof Function("return process.getBuiltinModule('zlib')")(),
 	],
 	"resolves against the module that called eval": async () => [
 		await id(eval("import('./dependency.mjs') // direct")),
@@ -72,14 +76,18 @@ const cases = {
 		await id(helper.compile("return import('./dependency.mjs') // helper Function")()),
 		await id(helper.indirect("() => import('./dependency.mjs') // helper closure")()),
 	],
+	"resolves the same runtime code against each calling module": async () => [
+		[await id(eval("import('./dependency.mjs')")), await id(helper.direct("import('./dependency.mjs')"))],
+		[
+			await id(Function("return import('./dependency.mjs')")()),
+			await id(helper.compile("return import('./dependency.mjs')")()),
+		],
+	],
 	"keeps the calling module when a microtask runs eval": async () => [
 		await id(Promise.resolve("import('./dependency.mjs') // microtask").then((text) => eval(text))),
 		await id(Promise.resolve("return import('./dependency.mjs') // microtask").then((text) => Function(text)())),
 	],
-	"rejects missing modules": async () => [
-		await failure(() => eval("import('maligator-eval-missing-fixture')")),
-		await failure(() => eval("import('./missing.mjs')")),
-	],
+	"rejects a missing relative module": () => failure(() => eval("import('./missing.mjs')")),
 	"throws the early error of code that also imports": () =>
 		Function(\`{ let x; try { eval("var x; import('node:path')"); } catch (error) { return error.name; } }\`)(),
 	"rejects an incompatible builtin import attribute": () =>
@@ -90,7 +98,15 @@ const cases = {
 		return [await failure(() => load()), await load({ importModuleDynamically }) === path];
 	},
 };
-for (const [name, run] of Object.entries(cases)) console.log(name + "\\t" + JSON.stringify(await run()));
+for (const [name, run] of Object.entries(cases)) {
+	let result;
+	try {
+		result = JSON.stringify(await run());
+	} catch (error) {
+		result = "threw " + error;
+	}
+	console.log(name + "\\t" + result);
+}
 `,
 	"static.mjs": `export * as win32 from "node:path/win32";\n`,
 	"dependency.mjs": `export const id = "main dependency";\n`,
@@ -111,21 +127,62 @@ console.log(await new Promise(load));
 
 /**
  * Node loads every builtin on request. A program reaches only the host modules it
- * links, so runtime code that names another one, here a native and a source builtin,
- * gets the missing-module result instead of Node's.
+ * links, so runtime code that names a native one it does not link gets the
+ * missing-module result instead of Node's.
  */
 const UNLINKED_BUILTIN_LINES: Record<string, string> = {
-	"rejects import() of a builtin the program does not link": JSON.stringify([
+	"rejects import() of a native builtin the program does not link": JSON.stringify([
 		"Error ERR_MODULE_NOT_FOUND",
 		"Error ERR_MODULE_NOT_FOUND",
 	]),
-	"gets undefined from getBuiltinModule for a builtin the program does not link":
+	"gets undefined from getBuiltinModule for a native builtin the program does not link":
 		JSON.stringify(["undefined", "undefined"]),
+};
+
+/**
+ * Runtime code resolves against the script or module that created it. Node gives a
+ * later Function with the same body the module of the first one's caller.
+ */
+const SPECIFIED_LINES: Record<string, string> = {
+	"resolves the same runtime code against each calling module": JSON.stringify([
+		["main dependency", "nested dependency"],
+		["main dependency", "nested dependency"],
+	]),
 };
 
 const nodeCaseNames = [...FILES["main.mjs"].matchAll(/^\t"(.*)": (?:async )?\(\) =>/gm)]
 	.map((match) => match[1]!)
-	.filter((name) => !(name in UNLINKED_BUILTIN_LINES));
+	.filter((name) => !(name in UNLINKED_BUILTIN_LINES) && !(name in SPECIFIED_LINES));
+
+/**
+ * Entries that load a module whose key only the environment names. Each form is a
+ * program of its own, since an ordinary computed import elsewhere in the program
+ * would link what runtime code needs.
+ */
+const runtimeKeyEntry = (load: string) => `const promise = ${load};
+console.log(promise instanceof Promise);
+try {
+	console.log("loaded", typeof (await promise).describe);
+} catch (error) {
+	console.log("rejected", error.name, error.code);
+}
+`;
+const KEY_ENTRIES = {
+	"key/import.mjs": runtimeKeyEntry("import(process.env.MAL_IMPORT_KEY)"),
+	"key/eval.mjs": runtimeKeyEntry('eval("import(process.env.MAL_IMPORT_KEY)")'),
+	"key/function.mjs": runtimeKeyEntry(
+		'Function("key", "return import(key)")(process.env.MAL_IMPORT_KEY)',
+	),
+};
+
+/** Keys whose outcome Node shares: a source builtin and a missing package. */
+const NODE_KEYS = ["node:test", "maligator-eval-missing-key"];
+
+/**
+ * Keys that ordinary and runtime code both find missing, where Node reports an unknown
+ * builtin or refuses the scheme.
+ */
+const UNREACHABLE_KEYS = ["node:missing-example", "maligator:internal/http2"];
 
 const caseLine = (output: string, name: string) =>
 	output.split("\n").find((line) => line.startsWith(`${name}\t`));
@@ -147,7 +204,7 @@ describe.skipIf(!buildsEvalFixtures())(
 		afterAll(() => rmSync(root, { recursive: true, force: true }));
 		beforeAll(() => {
 			root = mkdtempSync(path.join(tmpdir(), "mal-eval-dynamic-import-"));
-			for (const [file, text] of Object.entries(FILES)) {
+			for (const [file, text] of Object.entries({ ...FILES, ...KEY_ENTRIES })) {
 				mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
 				writeFileSync(path.join(root, file), text);
 			}
@@ -163,9 +220,53 @@ describe.skipIf(!buildsEvalFixtures())(
 			for (const output of outputs) expect(caseLine(output, name)).toBe(line);
 		});
 
-		it.each(Object.entries(UNLINKED_BUILTIN_LINES))("%s", (name, result) => {
-			for (const output of outputs)
-				expect(caseLine(output, name)).toBe(`${name}\t${result}`);
+		it.each(Object.entries({ ...UNLINKED_BUILTIN_LINES, ...SPECIFIED_LINES }))(
+			"%s",
+			(name, result) => {
+				for (const output of outputs)
+					expect(caseLine(output, name)).toBe(`${name}\t${result}`);
+			},
+		);
+
+		describe("with a module key known only at run time", () => {
+			const binaries = new Map<string, ReadonlyArray<string>>();
+			beforeAll(() => {
+				for (const file of Object.keys(KEY_ENTRIES)) {
+					const { compiled, interpreted } = build(file);
+					binaries.set(file, [compiled, interpreted]);
+				}
+			}, 600_000);
+
+			it.each(NODE_KEYS)(
+				"settles %s from import(), eval and a Function as Node does",
+				(key) => {
+					const env = { MAL_IMPORT_KEY: key };
+					for (const [file, pair] of binaries) {
+						const expected = nodeReferenceOutput(
+							["--no-warnings", path.join(root, file)],
+							{
+								env: { ...process.env, ...env },
+							},
+						);
+						for (const binary of pair)
+							for (const stress of [{}, STRESS_ENV])
+								expect(runToStdout(binary, { env: { ...env, ...stress } })).toBe(
+									expected,
+								);
+					}
+				},
+			);
+
+			it.each(UNREACHABLE_KEYS)(
+				"rejects %s through a Promise from import(), eval and a Function",
+				(key) => {
+					for (const pair of binaries.values())
+						for (const binary of pair)
+							expect(runToStdout(binary, { env: { MAL_IMPORT_KEY: key } })).toBe(
+								"true\nrejected Error ERR_MODULE_NOT_FOUND\n",
+							);
+				},
+			);
 		});
 
 		it("rejects an import from a ShadowRealm, which has no module loader", () => {
