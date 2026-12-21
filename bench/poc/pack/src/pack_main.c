@@ -1128,13 +1128,12 @@ void mal_poc_console_log(MalVm *vm, const MalValue *args, int32_t count) {
     mal_gc_unroot(&span);
 }
 
-static bool mal_poc_reject_class_call(MalVm *vm, MalValue callee) {
-    const MalPocDefinition *definition = mal_poc_callee_definition(vm, callee);
-    if (definition == nullptr || !(definition->flags & MAL_POC_DEFINITION_CLASS)) return false;
+__attribute__((cold, noinline)) static MalValue mal_poc_throw_class_call(
+    MalVm *vm, const MalPocDefinition *definition) {
     if (definition->name_length == 0) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Class constructors cannot be invoked without 'new'");
-        return true;
+        return MAL_VALUE_UNDEFINED;
     }
     MalString name;
     mal_poc_name_string(&name, definition);
@@ -1142,25 +1141,75 @@ static bool mal_poc_reject_class_call(MalVm *vm, MalValue callee) {
     byte *text = mal_string_to_utf8(&name, &length);
     if (text == nullptr) {
         mal_vm_throw_allocation_error(vm);
-        return true;
+        return MAL_VALUE_UNDEFINED;
     }
     char message[384];
     snprintf(message, sizeof message, "Class constructor %.*s cannot be invoked without 'new'",
         (int) (length < 300 ? length : 300), (const char *) text);
     free(text);
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
-    return true;
+    return MAL_VALUE_UNDEFINED;
 }
 
-MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t count) {
-    mal_poc_stress_effect(vm);
+static inline const MalPocDefinition *mal_poc_function_definition(const MalFunctionObject *closure) {
+    u32 index = (u32) mal_function_object_function_index(closure);
+    // Appended eval functions have indices beyond the pack's definition rows.
+    return index - 1 < (u32) definition_row_count ? definition_rows[index] : nullptr;
+}
+
+static MalValue mal_poc_completion_value(MalCompletion completion) {
+    return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
+}
+
+__attribute__((noinline)) static MalValue mal_poc_invoke_fallback(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     if (!mal_value_is_callable(callee)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
         return MAL_VALUE_UNDEFINED;
     }
-    if (mal_poc_reject_class_call(vm, callee)) return MAL_VALUE_UNDEFINED;
-    MalCompletion completion = mal_vm_call_value(vm, callee, MAL_VALUE_UNDEFINED, args, count);
-    return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
+    return mal_poc_completion_value(mal_vm_call_value(vm, callee, receiver, args, count));
+}
+
+static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
+    if (mal_value_is_function_object(callee)) {
+        MalFunctionObject *closure = mal_value_to_function_object(callee);
+        const MalPocDefinition *definition = mal_poc_function_definition(closure);
+        if (definition != nullptr) {
+            if (definition->flags & MAL_POC_DEFINITION_CLASS)
+                return mal_poc_throw_class_call(vm, definition);
+#if !(MAL_PROFILE && MAL_PERF_STATS)
+            if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+#if MAL_REALMS
+            MalRealm *realm = vm->current_realm;
+            if (closure->realm != nullptr && closure->realm != realm)
+                return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
+#endif
+            // The entry owns receiver and argument binding, frame setup, and the stack poll.
+            MalValue result = ((MalPocEntry) definition->entry)(
+                vm, receiver, args, count, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr);
+#if MAL_REALMS
+            mal_vm_realm_switch_to(vm, realm);
+#endif
+            return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : result;
+#endif
+        }
+    }
+    MalValue result;
+    if (mal_value_is_array_object(receiver) && mal_value_is_native_function_object(callee) &&
+        vm->completion.kind != MAL_COMPLETION_THROW) {
+        if (callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP] &&
+            mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &result)) {
+            return result;
+        }
+        if (mal_vm_array_push_try(vm, callee, receiver, args, (u32) count, &result)) return result;
+    }
+    return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
+}
+
+MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t count) {
+    mal_poc_stress_effect(vm);
+    return mal_poc_invoke(vm, callee, MAL_VALUE_UNDEFINED, args, count);
 }
 
 static MalEnv *mal_poc_new_captures(MalVm *vm, int32_t count) {
@@ -1192,8 +1241,7 @@ MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalE
 const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee) {
     (void) vm;
     if (!mal_value_is_function_object(callee)) return nullptr;
-    i32 function = mal_function_object_function_index(mal_value_to_function_object(callee));
-    return function >= 1 && function <= definition_row_count ? definition_rows[function] : nullptr;
+    return mal_poc_function_definition(mal_value_to_function_object(callee));
 }
 
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
@@ -1543,30 +1591,10 @@ MalValue mal_poc_object_new(
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : object;
 }
 
-static MalValue mal_poc_invoke_method(
-    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
-    MalValue result;
-    if (mal_value_is_array_object(receiver) && mal_value_is_native_function_object(callee) &&
-        vm->completion.kind != MAL_COMPLETION_THROW) {
-        if (callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP] &&
-            mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &result)) {
-            return result;
-        }
-        if (mal_vm_array_push_try(vm, callee, receiver, args, (u32) count, &result)) return result;
-    }
-    if (!mal_value_is_callable(callee)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
-        return MAL_VALUE_UNDEFINED;
-    }
-    if (mal_poc_reject_class_call(vm, callee)) return MAL_VALUE_UNDEFINED;
-    MalCompletion completion = mal_vm_call_value(vm, callee, receiver, args, count);
-    return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
-}
-
 MalValue mal_poc_call_method(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     mal_poc_stress_effect(vm);
-    return mal_poc_invoke_method(vm, callee, receiver, args, count);
+    return mal_poc_invoke(vm, callee, receiver, args, count);
 }
 
 bool mal_poc_exception_pending(MalVm *vm) {
@@ -1719,10 +1747,6 @@ int32_t mal_poc_resume(MalVm *vm, void *entry_state, MalValue *out, int32_t capa
 static void mal_poc_append(MalVm *vm, MalValue array, MalValue value) {
     u32 length = mal_value_to_array_object(array)->length;
     mal_vm_define_default_data_property(vm, array, mal_ops_number_value((f64) length), value);
-}
-
-static MalValue mal_poc_completion_value(MalCompletion completion) {
-    return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
 }
 
 /*
@@ -1902,7 +1926,7 @@ static MalValue mal_poc_iterator_invoke(
         if (mal_value_is_null(record.next_method) || mal_value_is_undefined(record.next_method))
             return MAL_VALUE_EMPTY;
     }
-    return mal_poc_invoke_method(vm, record.next_method, record.iterator, &sent, pass_value ? 1 : 0);
+    return mal_poc_invoke(vm, record.next_method, record.iterator, &sent, pass_value ? 1 : 0);
 }
 
 static __attribute__((noinline)) MalValue mal_poc_deferred_step_slow(
@@ -3464,14 +3488,17 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (function == MAL_POC_RUNTIME_CONSTRUCT_SPREAD)
             return mal_poc_completion_value(mal_vm_op_construct_spread(vm, operands[0], operands[2]));
         return mal_poc_completion_value(mal_vm_construct_value(vm, operands[0], operands + 2, count - 2));
-    case MAL_POC_RUNTIME_CALL_SPREAD:
+    case MAL_POC_RUNTIME_CALL_SPREAD: {
         if (count != 4) abort();
         if (!mal_value_is_callable(operands[0])) {
             mal_poc_named_type_error(vm, operands[3], "is not a function");
             return MAL_VALUE_UNDEFINED;
         }
-        if (mal_poc_reject_class_call(vm, operands[0])) return MAL_VALUE_UNDEFINED;
+        const MalPocDefinition *definition = mal_poc_callee_definition(vm, operands[0]);
+        if (definition != nullptr && (definition->flags & MAL_POC_DEFINITION_CLASS))
+            return mal_poc_throw_class_call(vm, definition);
         return mal_poc_completion_value(mal_vm_op_call_spread(vm, operands[0], operands[1], operands[2]));
+    }
     case MAL_POC_RUNTIME_ARRAY_APPEND:
         if (count < 1 || !mal_value_is_array_object(operands[0])) abort();
         for (int32_t index = 1; index < count && vm->completion.kind != MAL_COMPLETION_THROW; index++)
@@ -3912,7 +3939,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
             return MAL_VALUE_UNDEFINED;
         }
         if (!mal_value_is_undefined(method))
-            return mal_poc_invoke_method(vm, method, operands[0], setter ? operands + 2 : nullptr, setter ? 1 : 0);
+            return mal_poc_invoke(vm, method, operands[0], setter ? operands + 2 : nullptr, setter ? 1 : 0);
         if (!mal_array_object_dense_get(mal_value_to_array_object(record), 2, &name) || !mal_value_is_string(name)) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid private accessor name");
             return MAL_VALUE_UNDEFINED;
