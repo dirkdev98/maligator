@@ -139,6 +139,7 @@ struct MalPortablePlan {
 struct MalPortableBinding {
     MalPortablePlan *plan;
     MalVm *vm;
+    const void *realm;
     MalValue owner;
     void **blocks;
     Allocation *arena;
@@ -858,7 +859,6 @@ static const char *load_image(const uint8_t *bytes, size_t size, MalPortablePlan
                 if (image->assets == nullptr) return "an asset handle has no asset table";
             } else if (family->op[op] == MAL_OP_RUNTIME &&
                 (family->a[op] == MAL_POC_RUNTIME_EVALUATE_MODULE_GRAPH ||
-                 family->a[op] == MAL_POC_RUNTIME_SCRIPT_DECLARATIONS ||
                  family->a[op] == MAL_POC_RUNTIME_POPULATE_NAMESPACE ||
                  family->a[op] == MAL_POC_RUNTIME_MODULE_NAMESPACE ||
                  family->a[op] == MAL_POC_RUNTIME_DEFERRED_NAMESPACE)) {
@@ -941,6 +941,20 @@ static MalPocSite *site_at(uint8_t *state, int32_t offset) {
     return (MalPocSite *) (state + offset);
 }
 
+#if MAL_RUNNER_REALMS
+/*
+ * A walk learns one distance between a descriptor's records and their frame pointers.
+ * Compiled code of the same program keeps its records at another distance than `run`,
+ * so sharing its descriptor would hide the frames of whichever a walk met second.
+ */
+static __attribute__((used, section(MAL_POC_FRAMES_SECTION), aligned(16)))
+MalPocFrameDescriptor run_frames = {.code = nullptr, .record_index = true};
+#define RUN_FRAMES run_frames
+#else
+/* Without realms no compiled code runs beside this executor. */
+#define RUN_FRAMES mal_poc_frames
+#endif
+
 static MalValue execute(
     MalVm *vm, const MalPortableBinding *binding, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
     MalValue new_target, MalValue callee, void *entry_state, volatile MalPocFrame *record, MalRootFrame *roots, bool poll_entry);
@@ -968,7 +982,7 @@ static __attribute__((noinline)) MalValue run(
     uintptr_t limit = vm_word(vm, MAL_POC_VM_STACK_LIMIT_OFFSET);
     /* Published before the stack check, so an overflow names this function's entry as a compiled one's does. */
     volatile MalPocFrame record = {
-        .descriptor = &mal_poc_frames,
+        .descriptor = &RUN_FRAMES,
         .frame = (uintptr_t) __builtin_frame_address(0),
         // The entry launcher's record is hidden, as compiled code hides it.
         .function = family == binding->plan->entry ? -1 : row->function,
@@ -1414,7 +1428,7 @@ static MalValue enter_binding(
 ) {
     if (binding->vm == nullptr)
         return run(vm, binding, family, this_value, captures, args, argc, new_target, callee, entry_state);
-    if (binding->vm != vm) abort();
+    if (binding->vm != vm || binding->realm != mal_poc_current_realm(vm)) abort();
     MalValue owner = binding->owner;
     const MalFrameDescriptor descriptor = {.function_index = -1, .slot_count = 1};
     MalRootFrame roots = {.desc = &descriptor, .slots = &owner};
@@ -1476,6 +1490,7 @@ static MalPortableBinding *bind_plan(MalPortablePlan *plan, MalVm *vm) {
     if (binding == nullptr) return nullptr;
     binding->plan = plan;
     binding->vm = vm;
+    if (vm != nullptr) binding->realm = mal_poc_current_realm(vm);
     atomic_fetch_add_explicit(&plan->references, 1, memory_order_relaxed);
     binding->rows = allocate(&binding->arena, plan->count, sizeof(*binding->rows));
     if (binding->rows != nullptr) {

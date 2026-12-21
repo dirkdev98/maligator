@@ -34,6 +34,7 @@ describe("generic realm runtime API", () => {
 			compiled: true,
 			mainFile: "runtime/test262_main.c",
 			outDir,
+			evalEnabled: true,
 			realmsEnabled: true,
 		});
 		arrayOfInterpreted = buildNativeBinary({
@@ -42,6 +43,7 @@ describe("generic realm runtime API", () => {
 			compiled: false,
 			mainFile: "runtime/test262_main.c",
 			outDir,
+			evalEnabled: true,
 			realmsEnabled: true,
 		});
 		dynamicCompiled = buildNativeBinary({
@@ -50,6 +52,7 @@ describe("generic realm runtime API", () => {
 			compiled: true,
 			mainFile: "runtime/test262_main.c",
 			outDir,
+			evalEnabled: true,
 			realmsEnabled: true,
 		});
 		dynamicInterpreted = buildNativeBinary({
@@ -58,6 +61,7 @@ describe("generic realm runtime API", () => {
 			compiled: false,
 			mainFile: "runtime/test262_main.c",
 			outDir,
+			evalEnabled: true,
 			realmsEnabled: true,
 		});
 	});

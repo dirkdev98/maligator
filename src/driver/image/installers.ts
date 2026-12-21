@@ -164,6 +164,12 @@ export const GLOBAL_OBJECT_USE: ReadonlyArray<GlobalUse> = [
 	{ name: GLOBAL_OBJECT, optional: true },
 ];
 
+/** What code compiled at run time can reach: every global, and the resolver of its imports. */
+export const EVAL_CODE_USE: ReadonlyArray<GlobalUse> = [
+	...GLOBAL_OBJECT_USE,
+	{ name: "import.meta", optional: false },
+];
+
 const importsOnly = new Set(
 	INSTALLERS.filter((installer) => installer.importOnly).map(({ name }) => name),
 );

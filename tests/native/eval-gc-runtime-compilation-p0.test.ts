@@ -1,7 +1,7 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeAll, describe, it } from "vitest";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import {
 	assertPassLine,
 	buildNativeBinary,
@@ -9,6 +9,7 @@ import {
 } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-eval-gc-runtime-compilation-p0-"));
+afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const TEST_ENV: NodeJS.ProcessEnv = { MAL_TEST262: "1" };
 // Runtime compilation executes enough safepoints to collect repeatedly at this
 // interval without turning every interpreted compiler instruction into a full GC.
@@ -27,12 +28,22 @@ describe("runtime compilation GC roots", () => {
 			name: "eval-gc-runtime-compilation-p0",
 			compiled: true,
 			outDir,
+			mainFile: "runtime/test262_main.c",
+			entryGoal: "script",
+			entryStrict: false,
+			evalEnabled: true,
+			realmsEnabled: true,
 		});
 		interpreted = buildNativeBinary({
 			fixture: "tests/local/eval-gc-runtime-compilation-p0.js",
 			name: "eval-gc-runtime-compilation-p0-ni",
 			compiled: false,
 			outDir,
+			mainFile: "runtime/test262_main.c",
+			entryGoal: "script",
+			entryStrict: false,
+			evalEnabled: true,
+			realmsEnabled: true,
 		});
 	});
 

@@ -240,11 +240,6 @@ static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
  * descriptor stands for every compiled function, all of which keep their record at
  * the same offset from their frame pointer.
  */
-#if defined(__APPLE__)
-#define MAL_POC_FRAMES_SECTION "__DATA,__mal_frames"
-#else
-#define MAL_POC_FRAMES_SECTION "mal_js_frames"
-#endif
 __attribute__((used, section(MAL_POC_FRAMES_SECTION), aligned(16))) MalPocFrameDescriptor mal_poc_frames = {
     .code = nullptr,
     .record_index = true,
@@ -855,6 +850,21 @@ static const MalPocDefinition *mal_poc_definition_at(MalVm *vm, i32 index) {
     }
     return (u32) index - 1 < (u32) definition_row_count ? definition_rows[index] : nullptr;
 }
+
+#if MAL_REALMS
+MalValue mal_poc_eval_importer(MalVm *vm) {
+    if (vm->current_realm->isolated) return MAL_VALUE_UNDEFINED;
+    i32 function = mal_vm_innermost_function(vm);
+    if (mal_vm_is_dynamic_function(function)) return mal_poc_portable_importer(vm, function);
+    const MalPocDefinition *row = mal_poc_definition_at(vm, function);
+    if (row == nullptr) return MAL_VALUE_UNDEFINED;
+    MalString *file = mal_string_from_utf8(&vm->heap, (const byte *) mal_poc_row_file(row),
+        (usize) row->file_length);
+    if (file != nullptr) return mal_value_from_string(file);
+    mal_vm_throw_allocation_error(vm);
+    return MAL_VALUE_UNDEFINED;
+}
+#endif
 
 static MalPocIsolateState *mal_poc_function_state(MalVm *vm, i32 *index, MalHeapHeader **owner) {
     if (mal_vm_is_dynamic_function(*index)) {
@@ -1500,7 +1510,15 @@ static void mal_poc_global_lexical_assign(
     else if (binding->immutable)
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             (const byte *) "Assignment to constant variable.");
-    else *slot = value;
+    else {
+#if MAL_REALMS
+        if (binding->owner != nullptr) mal_gc_write_barrier(*slot);
+#endif
+        *slot = value;
+#if MAL_REALMS
+        mal_gc_card(binding->owner, value);
+#endif
+    }
 }
 
 static __attribute__((noinline)) MalValue mal_poc_load_global_slow(
@@ -2560,6 +2578,14 @@ invalid:
  * paths need no check of their own.
  */
 static void mal_poc_forget_lexical_sites(MalVm *vm, const MalValue *entries, i32 count) {
+#if MAL_REALMS
+    // The sites of code registered at run time cannot be listed, so this outdates every
+    // cached row of the realm's global object.
+    (void) entries;
+    (void) count;
+    MalTable *table = mal_object_overflow(mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]));
+    if (table != nullptr && ++table->handle_epoch == 0) table->handle_epoch = 1;
+#else
     MalPocIsolateState *state = mal_poc_state_of(vm);
     for (i32 function = 1; function <= definition_row_count; function++) {
         MalPocSite *sites = state->blocks[function];
@@ -2578,6 +2604,7 @@ static void mal_poc_forget_lexical_sites(MalVm *vm, const MalValue *entries, i32
             }
         }
     }
+#endif
 }
 
 /*
@@ -2589,10 +2616,19 @@ static void mal_poc_forget_lexical_sites(MalVm *vm, const MalValue *entries, i32
 static void mal_poc_script_declarations(MalVm *vm, MalValue body, const MalValue *entries, i32 count) {
     if (!mal_value_is_function_object(body)) abort();
     i32 function = mal_function_object_function_index(mal_value_to_function_object(body));
+#if MAL_REALMS
+    const MalPocDefinition *row = mal_poc_definition_at(vm, function);
+    if (row == nullptr) abort();
+    i32 cell_count = mal_poc_module_cells(row);
+    MalHeapHeader *owner;
+    MalPocIsolateState *state = mal_poc_function_state(vm, &function, &owner);
+    MalValue *cells = cell_count > 0 ? state->module_cells[function] : nullptr;
+#else
     if (function < 1 || function > definition_row_count) abort();
     i32 cell_count = mal_poc_module_cells(definition_rows[function]);
     // A program without module cells allocates no cell table.
     MalValue *cells = cell_count > 0 ? mal_poc_state_of(vm)->module_cells[function] : nullptr;
+#endif
     for (i32 index = 0; index < count; index++) {
         const MalValue *entry = &entries[index * 3];
         if (!mal_value_is_int32(entry[0]) || !mal_value_is_string(entry[1])) abort();
@@ -2645,8 +2681,13 @@ static void mal_poc_script_declarations(MalVm *vm, MalValue body, const MalValue
     for (i32 index = 0; index < count; index++) {
         i32 kind = MAL_POC_ENTRY_KIND(index);
         if (kind != MAL_POC_SCRIPT_LET && kind != MAL_POC_SCRIPT_CONST) continue;
+#if MAL_REALMS
+        mal_vm_declare_owned_global_lexical_cell(vm, MAL_POC_ENTRY_NAME(index),
+            MAL_POC_ENTRY_CELL(index), kind == MAL_POC_SCRIPT_CONST, owner);
+#else
         mal_vm_declare_global_lexical_cell(
             vm, MAL_POC_ENTRY_NAME(index), MAL_POC_ENTRY_CELL(index), kind == MAL_POC_SCRIPT_CONST);
+#endif
         lexical = true;
     }
     if (lexical) mal_poc_forget_lexical_sites(vm, entries, count);
@@ -3953,6 +3994,9 @@ static MalValue mal_poc_lookup_module_file(MalVm *vm, MalValue map, const char *
 
 static MalValue mal_poc_import_alias(MalVm *vm, MalValue specifier, MalValue importer, bool json) {
     if (!mal_poc_module_graph(vm)) return MAL_VALUE_UNDEFINED;
+#if MAL_REALMS
+    if (!mal_value_is_string(importer)) return MAL_VALUE_UNDEFINED;
+#endif
     MalValue table = vm->globals[MAL_POC_GRAPH_ALIASES];
     if (!mal_value_is_array_object(table)) return MAL_VALUE_UNDEFINED;
     MalArrayObject *aliases = mal_value_to_array_object(table);
@@ -3981,6 +4025,9 @@ static MalValue mal_poc_import_alias(MalVm *vm, MalValue specifier, MalValue imp
 
 static MalValue mal_poc_import_image_file(MalVm *vm, MalValue specifier, MalValue importer) {
     if (!mal_poc_module_graph(vm)) return MAL_VALUE_UNDEFINED;
+#if MAL_REALMS
+    if (!mal_value_is_string(importer)) return MAL_VALUE_UNDEFINED;
+#endif
     MalValue map = vm->globals[MAL_POC_GRAPH_FILES];
     if (!mal_value_is_object(map)) return MAL_VALUE_UNDEFINED;
     MalValue alias = mal_poc_import_alias(vm, specifier, importer, false);
@@ -4118,7 +4165,21 @@ static MalValue mal_poc_import_request(MalVm *vm, MalValue specifier, MalValue i
     bool json = false;
     if (mal_vm_to_string(vm, specifier, &name)) {
         roots[0] = mal_value_from_string(name);
-        if (mal_poc_get_import_attributes(vm, options, &json)) {
+        bool resolvable = mal_poc_get_import_attributes(vm, options, &json);
+#if MAL_REALMS
+        // Code compiled at run time names no importer, so that its plan does not depend
+        // on the script that requested it.
+        if (resolvable && mal_value_is_undefined(importer)) {
+            importer = mal_poc_eval_importer(vm);
+            if (mal_value_is_undefined(importer)) {
+                resolvable = false;
+                mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                    "A dynamic import callback was not specified.",
+                    "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING");
+            }
+        }
+#endif
+        if (resolvable) {
             MalValue operands[3] = {roots[0], MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
             roots[2] = mal_poc_queue_import(vm, operands, importer, phase, json);
         }
@@ -4608,7 +4669,10 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return mal_value_from_object(&object->object);
     }
     case MAL_POC_RUNTIME_IMPORT_MODULE_REQUEST:
-        if (count != 4 || !mal_value_is_string(operands[2]) || !mal_value_is_int32(operands[3])) abort();
+        if (count != 4 || !mal_value_is_int32(operands[3])) abort();
+#if !MAL_REALMS
+        if (!mal_value_is_string(operands[2])) abort();
+#endif
         return mal_poc_import_request(vm, operands[0], operands[2], operands[1],
             mal_value_to_i32(operands[3]));
     case MAL_POC_RUNTIME_IMPORT_REGISTERED_MODULE:

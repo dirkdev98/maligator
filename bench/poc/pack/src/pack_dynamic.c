@@ -10,6 +10,7 @@ typedef struct MalPocFunctionSource {
     void *binding;
     void (*release_binding)(void *);
     MalValue text;
+    MalValue importer;
     i32 function;
 } MalPocFunctionSource;
 
@@ -20,6 +21,7 @@ static void mal_poc_mark_portable(MalDynamicCode *code) {
     mal_gc_mark_values(state->cells, state->cell_count);
     MalPocFunctionSource *source = state->owner;
     mal_gc_mark_values(&source->text, 1);
+    mal_gc_mark_values(&source->importer, 1);
 }
 
 static void release_portable_owner(void *owner) {
@@ -44,6 +46,20 @@ MalValue mal_poc_function_source(MalVm *vm, i32 function) {
     MalPocIsolateState *state = code->state;
     const MalPocFunctionSource *source = state->owner;
     return source->function == function ? source->text : MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_poc_portable_importer(MalVm *vm, i32 function) {
+    MalDynamicCode *code = mal_vm_dynamic_code(vm, function);
+    if (code == nullptr || code->mark_state != mal_poc_mark_portable) return MAL_VALUE_UNDEFINED;
+    MalPocIsolateState *state = code->state;
+    return ((MalPocFunctionSource *) state->owner)->importer;
+}
+
+void mal_poc_set_portable_importer(MalValue registration, MalValue importer) {
+    MalDynamicCode *code = (MalDynamicCode *) mal_value_to_heap(registration);
+    MalPocIsolateState *state = code->state;
+    ((MalPocFunctionSource *) state->owner)->importer = importer;
+    mal_gc_card(&code->header, importer);
 }
 
 static void mal_poc_release_portable(MalDynamicCode *code) {
@@ -135,6 +151,15 @@ void mal_poc_eval_declarations(MalVm *vm, MalValue flags, const MalValue *entrie
 #undef MAL_POC_FAILED
 }
 
+const void *mal_poc_current_realm(const MalVm *vm) {
+#if MAL_REALMS
+    return vm->current_realm;
+#else
+    (void) vm;
+    return nullptr;
+#endif
+}
+
 bool mal_poc_portable_roots_compatible(const MalVm *vm, bool precise) {
     return precise || vm->runtime_image->conservative_stack_roots;
 }
@@ -159,7 +184,8 @@ bool mal_poc_register_portable(
     MalPocFunctionSource *function_source = malloc(sizeof *function_source);
     if (function_source == nullptr) abort();
     *function_source = (MalPocFunctionSource) {
-        .binding = owner, .release_binding = release, .text = MAL_VALUE_UNDEFINED, .function = -1,
+        .binding = owner, .release_binding = release, .text = MAL_VALUE_UNDEFINED,
+        .importer = MAL_VALUE_UNDEFINED, .function = -1,
     };
     state->owner = function_source;
     state->release_owner = release_portable_owner;

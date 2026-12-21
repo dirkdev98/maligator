@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,31 +56,26 @@ describe("private compiler bootstrap", () => {
 	);
 });
 
-it.each(["run", "build"])(
-	"keeps language engines and host globals used only by eval under %s",
-	(command) => {
-		const cwd = mkdtempSync(join(tmpdir(), "mal-eval-retention-"));
-		const cli = join(import.meta.dirname, "../../src/index.ts");
-		const options = { cwd, encoding: "utf8" as const, timeout: 240_000 };
-		try {
-			writeFileSync(
-				join(cwd, "maligator.build.ts"),
-				`export default { entry: "entry.mjs", engine: { eval: true } };`,
-			);
-			const source = `const path = process.getBuiltinModule('node:path');
+it("keeps language engines and host globals used only by eval", () => {
+	const outDir = mkdtempSync(join(tmpdir(), "mal-eval-retention-"));
+	try {
+		const fixture = join(outDir, "entry.mjs");
+		const source = `const path = process.getBuiltinModule('node:path');
 const name = path === linkedPath ? path.basename('/sample/demo') : '';
 [/^demo$/.test(name), Buffer.from('é').length, 'e\\u0301'.normalize()].join(' ');`;
-			writeFileSync(
-				join(cwd, "entry.mjs"),
-				`import path from "node:path"; const linkedPath = path; console.log(eval(${JSON.stringify(source)}));`,
-			);
-			const output = execFileSync(process.execPath, [cli, command], options);
-			const result =
-				command === "build" ? execFileSync(output.trim(), [], options) : output;
-			expect(result).toBe("true 2 é\n");
-		} finally {
-			rmSync(cwd, { recursive: true, force: true });
-		}
-	},
-	300_000,
-);
+		writeFileSync(
+			fixture,
+			`import path from "node:path"; const linkedPath = path; console.log(eval(${JSON.stringify(source)}));`,
+		);
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "eval-retention",
+			outDir,
+			config: resolveBuildConfig({ engine: { eval: true, realms: true } }),
+		});
+		for (const binary of [pair.compiled, pair.interpreted])
+			expect(runToStdout(binary)).toBe("true 2 é\n");
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+}, 300_000);

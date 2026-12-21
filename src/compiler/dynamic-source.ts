@@ -29,7 +29,11 @@ type DynamicSourceRequest = {
 	readonly origin: string;
 	readonly policy: DynamicSourcePolicy;
 } & (
-	| { readonly goal: "script"; readonly text: string; readonly context: "indirect-eval" }
+	| {
+			readonly goal: "script";
+			readonly text: string;
+			readonly context: "indirect-eval" | "global-script";
+	  }
 	| {
 			readonly goal: "script";
 			readonly text: string;
@@ -80,7 +84,9 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 		module = analyzeModule(request.origin, "entry", text, {
 			digest: fingerprint,
 			script: layout?.strict ? "strict" : "sloppy",
-			evalCode: layout ?? true,
+			...(request.goal === "script" && request.context === "global-script"
+				? { runtimeScript: true }
+				: { evalCode: layout ?? true }),
 			...(request.goal === "function" ? { dynamicFunction: true } : {}),
 			...(policy.mutablePrimordials ? { mutablePrimordials: true } : {}),
 		});

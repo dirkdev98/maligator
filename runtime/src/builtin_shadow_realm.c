@@ -323,6 +323,7 @@ static MalValue mal_builtin_shadow_realm_constructor(
     MalRealm *shadow_realm = mal_realm_create(vm, nullptr, nullptr);
     MalValue result = mal_value_new_undefined();
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        shadow_realm->isolated = true;
         mal_value_to_shadow_realm_object(roots[1])->shadow_realm = shadow_realm;
         result = roots[1];
     }
@@ -375,6 +376,7 @@ static MalValue mal_builtin_shadow_realm_evaluate(
         vm, caller_realm, target_realm, roots[0], &failure);
     roots[1] = completion.value;
     if (completion.kind != MAL_COMPLETION_NORMAL) {
+        if (mal_gc_terminating()) goto done;
         switch (failure) {
         case MAL_SHADOW_REALM_EVAL_FAILURE_CALLER_PARSE:
         case MAL_SHADOW_REALM_EVAL_FAILURE_CALLER_POLICY:

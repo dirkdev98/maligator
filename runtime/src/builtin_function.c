@@ -317,6 +317,13 @@ static MalValue mal_builtin_function_prototype_to_string(MalVm *vm, MalValue thi
         return mal_value_new_undefined();
     }
 
+#if MAL_REALMS
+    if (vm->runtime_source != nullptr && mal_value_is_function_object(this_value)) {
+        MalValue source = vm->runtime_source->function_source(
+            vm, mal_value_to_function_object(this_value)->function_index);
+        if (!mal_value_is_undefined(source)) return source;
+    }
+#endif
     static const byte prefix[] = "function ";
     static const byte suffix[] = "() { [native code] }";
     MalString *name = mal_vm_callable_name(vm, this_value);

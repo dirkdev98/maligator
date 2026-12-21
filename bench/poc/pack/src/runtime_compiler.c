@@ -4,6 +4,7 @@
 
 #include "array_object.h"
 #include "ascii.h"
+#include "builtin_eval.h"
 #include "checked_size.h"
 #include "gc.h"
 #include "intrinsics.h"
@@ -45,20 +46,6 @@ static pthread_once_t component_loaded = PTHREAD_ONCE_INIT;
 
 static void load_component(void) {
     component_error = mal_portable_plan_load(component_image, sizeof component_image, &component_plan);
-}
-
-/*
- * The compiler realm of the isolate on this thread. A VM never leaves the thread
- * that started it, and its teardown forgets the realm, so a later VM that reuses the
- * address starts without one.
- */
-static _Thread_local struct {
-    MalVm *vm;
-    MalRealm *realm;
-} isolate_compiler;
-
-static void forget_compiler(MalVm *vm) {
-    if (isolate_compiler.vm == vm) isolate_compiler.vm = nullptr, isolate_compiler.realm = nullptr;
 }
 
 /*
@@ -109,24 +96,49 @@ static bool fail(MalVm *vm, const char *message) {
 }
 
 /*
- * A failure of the compiler's own code, which may carry an object of its private
- * realm, becomes an EvalError of the caller's realm, so no object of that realm leaks.
+ * A failure of the compiler's own code becomes a new error of the caller's realm, so
+ * no object of the private one leaks. A RangeError is the caller running out of stack
+ * or string length below the call, which a program catches as such.
  */
 static bool compiler_failed(MalVm *vm, const char *message) {
+    if (mal_gc_poll_termination(vm)) return false;
+    MalValue error = vm->completion.value;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
-    return fail(vm, message);
+    if (!mal_value_is_object(error) || vm->runtime_compiler_realm == nullptr ||
+        mal_object_prototype(mal_value_to_object(error)) != mal_value_to_object(
+            vm->runtime_compiler_realm->intrinsics[MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE]))
+        return fail(vm, message);
+    MalPropertyLookup detail = mal_object_get_own(
+        mal_value_to_object(error), mal_intrinsic_string_key(vm, "message"));
+    if (!detail.present || !mal_value_is_string(detail.desc.value)) return fail(vm, message);
+    mal_vm_throw_error_value(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, detail.desc.value);
+    return false;
 }
 
-/* Registers and runs the component in a new private realm, whose global then holds the compile function. */
+/* The compile function of the isolate's compiler realm, or undefined until its component ran. */
+static MalValue compile_function(MalVm *vm) {
+    MalPropertyLookup found = mal_object_get_own(
+        mal_value_to_object(mal_realm_global(vm->runtime_compiler_realm)),
+        mal_intrinsic_string_key(vm, compiler_binding));
+    return found.present ? found.desc.value : MAL_VALUE_UNDEFINED;
+}
+
+/*
+ * Registers and runs the component in the isolate's private realm, whose global then
+ * holds the compile function. A realm lives as long as its VM, so the next attempt
+ * reuses the one a failed start left behind.
+ */
 static bool start_compiler(MalVm *vm) {
     if (pthread_once(&component_loaded, load_component) != 0) abort();
     if (component_error != nullptr) return fail(vm, component_error);
     MalRealm *caller = vm->current_realm;
-    MalRealm *realm = mal_realm_create(vm, install_compiler_realm, component_plan);
-    if (vm->completion.kind == MAL_COMPLETION_THROW)
-        return compiler_failed(vm, "the runtime compiler's realm could not be created");
-    if (!mal_vm_register_runtime_cleanup(vm, forget_compiler)) return fail(vm, "out of memory");
-    mal_realm_switch(vm, realm);
+    if (vm->runtime_compiler_realm == nullptr) {
+        MalRealm *created = mal_realm_create(vm, install_compiler_realm, component_plan);
+        if (vm->completion.kind == MAL_COMPLETION_THROW)
+            return compiler_failed(vm, "the runtime compiler's realm could not be created");
+        vm->runtime_compiler_realm = created;
+    }
+    mal_realm_switch(vm, vm->runtime_compiler_realm);
     MalPortableBinding *binding;
     MalValue registration;
     const char *error = mal_portable_register(vm, component_plan, &binding, &registration);
@@ -140,22 +152,22 @@ static bool start_compiler(MalVm *vm) {
     if (error != nullptr) return fail(vm, error);
     if (vm->completion.kind == MAL_COMPLETION_THROW)
         return compiler_failed(vm, "the runtime compiler failed to start");
-    isolate_compiler.vm = vm;
-    isolate_compiler.realm = realm;
     return true;
 }
 
 /*
  * Compiles `text` with the isolate's compiler and loads the plan of its code. The
- * compiler runs no code of the caller, so a failure inside it becomes an EvalError
- * of the caller's realm instead of leaking an object of the private one.
+ * compiler runs no code of the caller, so a failure inside it becomes an error of the
+ * caller's realm instead of leaking an object of the private one.
  */
-static MalPortablePlan *compile_code(MalVm *vm, MalValue text, MalValue layout,
-    const MalValue *function, MalValue *function_source) {
-    if (isolate_compiler.vm != vm && !start_compiler(vm)) return nullptr;
+static MalPortablePlan *compile_in_realm(MalVm *vm, MalValue text, MalValue layout,
+    const MalValue *function, MalValue *function_source, bool script, bool *syntax_error) {
+    if (mal_gc_poll_termination(vm)) return nullptr;
+    if ((vm->runtime_compiler_realm == nullptr || mal_value_is_undefined(compile_function(vm))) &&
+        !start_compiler(vm)) return nullptr;
     MalRealm *caller = vm->current_realm;
     MalValue roots[] = {
-        MAL_VALUE_UNDEFINED,
+        compile_function(vm),
         text,
         MAL_RUNNER_MUTABLE_PRIMORDIALS ? MAL_VALUE_TRUE : MAL_VALUE_FALSE,
         MAL_RUNNER_REALMS ? MAL_VALUE_TRUE : MAL_VALUE_FALSE,
@@ -163,21 +175,21 @@ static MalPortablePlan *compile_code(MalVm *vm, MalValue text, MalValue layout,
         layout,
         function != nullptr ? function[0] : MAL_VALUE_UNDEFINED,
         function != nullptr ? function[1] : MAL_VALUE_UNDEFINED,
+        mal_value_new_boolean(script),
         MAL_VALUE_UNDEFINED,
     };
+    enum { ARGUMENTS = 8, RESULT };
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
-    mal_realm_switch(vm, isolate_compiler.realm);
-    MalCompletion result = {.kind = MAL_COMPLETION_THROW};
-    if (mal_vm_get_property(vm, mal_realm_global(isolate_compiler.realm),
-            mal_intrinsic_string_key(vm, compiler_binding), &roots[0]))
-        result = mal_vm_call_value(vm, roots[0], MAL_VALUE_UNDEFINED, roots + 1, 7);
+    mal_realm_switch(vm, vm->runtime_compiler_realm);
+    MalCompletion result = mal_vm_call_value(vm, roots[0], MAL_VALUE_UNDEFINED, roots + 1, ARGUMENTS);
     mal_realm_switch(vm, caller);
     MalPortablePlan *plan = nullptr;
+    if (mal_gc_poll_termination(vm)) goto done;
     if (result.kind != MAL_COMPLETION_NORMAL) {
         compiler_failed(vm, "the runtime compiler failed");
     } else {
-        roots[8] = result.value;
+        roots[RESULT] = result.value;
         MalValue image = result.value;
         if (mal_value_is_array_object(result.value)) {
             MalArrayObject *pair = mal_value_to_array_object(result.value);
@@ -188,10 +200,10 @@ static MalPortablePlan *compile_code(MalVm *vm, MalValue text, MalValue layout,
                 goto done;
             }
             if (mal_value_is_string(image)) {
-                mal_vm_throw_error_value(vm,
-                    mal_string_equals_ascii(mal_value_to_string(image), "SyntaxError")
-                        ? MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE : MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE,
-                    detail);
+                bool syntax = mal_string_equals_ascii(mal_value_to_string(image), "SyntaxError");
+                if (syntax_error != nullptr) *syntax_error = syntax;
+                mal_vm_throw_error_value(vm, syntax
+                    ? MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE : MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE, detail);
                 goto done;
             }
             if (function_source != nullptr) *function_source = detail;
@@ -211,36 +223,101 @@ done:
     return plan;
 }
 
-static MalValue perform_eval(MalVm *vm, MalValue text, MalValue layout, MalValue environment) {
+static MalPortablePlan *compile_code(MalVm *vm, MalValue text, MalValue layout,
+    const MalValue *function, MalValue *function_source, bool script, bool *syntax_error) {
+    i32 interval = mal_eval_compiler_stress_interval();
+    if (interval == 0)
+        return compile_in_realm(vm, text, layout, function, function_source, script, syntax_error);
+    i32 previous = mal_gc_swap_stress_interval(interval);
+    MalPortablePlan *plan =
+        compile_in_realm(vm, text, layout, function, function_source, script, syntax_error);
+    if (previous != 0) mal_gc_swap_stress_interval(previous);
+    return plan;
+}
+
+/* What an import() of code compiled now resolves against; see mal_poc_set_portable_importer. */
+static MalValue importer_for(MalVm *vm, MalScriptLoader loader) {
+    switch (loader) {
+    case MAL_SCRIPT_LOADER_NONE: return MAL_VALUE_UNDEFINED;
+    case MAL_SCRIPT_LOADER_HOST: return MAL_VALUE_NULL;
+    case MAL_SCRIPT_LOADER_CALLER: return mal_poc_eval_importer(vm);
+    }
+    abort();
+}
+
+static MalValue run_source(MalVm *vm, MalValue text, MalValue layout, MalValue environment,
+    MalRealm *target, bool script, MalScriptLoader loader, bool *syntax_error) {
     if (!mal_value_is_string(text)) return text;
-    MalValue roots[] = {text, layout, environment, MAL_VALUE_UNDEFINED};
+    MalValue roots[] = {text, layout, environment, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
-    mal_gc_native_rooted_begin(vm);
-    MalPortablePlan *plan = compile_code(vm, roots[0], roots[1], nullptr, nullptr);
+    roots[4] = importer_for(vm, loader);
+    MalPortablePlan *plan = vm->completion.kind == MAL_COMPLETION_THROW ? nullptr
+        : compile_code(vm, roots[0], roots[1], nullptr, nullptr, script, syntax_error);
     MalValue result = MAL_VALUE_UNDEFINED;
     if (plan != nullptr) {
+        MalRealm *caller = vm->current_realm;
+        mal_realm_switch(vm, target);
         MalPortableBinding *binding;
         const char *error = mal_portable_register(vm, plan, &binding, &roots[3]);
         mal_portable_plan_release(plan);
         if (error != nullptr) fail(vm, error);
-        else result = mal_portable_run_with_environment(vm, binding, roots + 2,
-            mal_value_is_undefined(layout) ? 0 : 1);
+        else {
+            mal_poc_set_portable_importer(roots[3], roots[4]);
+            result = mal_portable_run_with_environment(vm, binding, roots + 2,
+                mal_value_is_undefined(layout) ? 0 : 1);
+        }
+        mal_realm_switch(vm, caller);
     }
-    mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&span);
     return result;
 }
 
+static MalValue perform_eval(MalVm *vm, MalValue text, MalValue layout, MalValue environment) {
+    return run_source(
+        vm, text, layout, environment, vm->current_realm, false, MAL_SCRIPT_LOADER_CALLER, nullptr);
+}
+
+static MalValue indirect_eval(MalVm *vm, MalValue source) {
+    return perform_eval(vm, source, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+}
+
+static MalCompletion source_completion(MalVm *vm, MalValue result) {
+    if (vm->completion.kind != MAL_COMPLETION_THROW)
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = result};
+    return vm->completion;
+}
+
+static MalCompletion eval_script(
+    MalVm *vm, MalRealm *realm, MalValue source, MalScriptLoader loader) {
+    MalRealm *caller = vm->current_realm;
+    mal_realm_switch(vm, realm);
+    MalValue result = run_source(vm, source, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        realm, true, loader, nullptr);
+    mal_realm_switch(vm, caller);
+    return source_completion(vm, result);
+}
+
+static MalCompletion eval_shadow(MalVm *vm, MalRealm *caller, MalRealm *target, MalValue source,
+    MalShadowRealmEvalFailure *failure_out) {
+    bool syntax = false;
+    mal_realm_switch(vm, caller);
+    MalValue result = run_source(vm, source, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        target, false, MAL_SCRIPT_LOADER_NONE, &syntax);
+    MalCompletion completion = source_completion(vm, result);
+    *failure_out = completion.kind == MAL_COMPLETION_NORMAL ? MAL_SHADOW_REALM_EVAL_FAILURE_NONE
+        : syntax ? MAL_SHADOW_REALM_EVAL_FAILURE_CALLER_PARSE : MAL_SHADOW_REALM_EVAL_FAILURE_SANITIZE;
+    return completion;
+}
+
 static const struct {
-    MalIntrinsic constructor;
     MalIntrinsic fallback;
     const char *prefix;
 } dynamic_functions[] = {
-    {MAL_INTRINSIC_FUNCTION_CONSTRUCTOR, MAL_INTRINSIC_FUNCTION_PROTOTYPE, "function"},
-    {MAL_INTRINSIC_GENERATOR_FUNCTION_CONSTRUCTOR, MAL_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE, "function*"},
-    {MAL_INTRINSIC_ASYNC_FUNCTION_CONSTRUCTOR, MAL_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE, "async function"},
-    {MAL_INTRINSIC_ASYNC_GENERATOR_FUNCTION_CONSTRUCTOR, MAL_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE, "async function*"},
+    [MAL_DYNAMIC_FUNCTION_NORMAL] = {MAL_INTRINSIC_FUNCTION_PROTOTYPE, "function"},
+    [MAL_DYNAMIC_FUNCTION_GENERATOR] = {MAL_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE, "function*"},
+    [MAL_DYNAMIC_FUNCTION_ASYNC] = {MAL_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE, "async function"},
+    [MAL_DYNAMIC_FUNCTION_ASYNC_GENERATOR] = {MAL_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE, "async function*"},
 };
 
 static MalValue join_parameters(MalVm *vm, const MalValue *parts, i32 count) {
@@ -266,17 +343,13 @@ static MalValue join_parameters(MalVm *vm, const MalValue *parts, i32 count) {
     return mal_value_from_string(mal_string_new_owned(&vm->heap, units, length));
 }
 
-static MalValue create_dynamic_function(MalVm *vm, MalValue this_value, const MalValue *args,
-    i32 count, MalValue new_target, MalValue callee) {
-    (void) this_value;
-    usize kind = 0;
-    while (vm->intrinsics[dynamic_functions[kind].constructor] != callee) {
-        if (++kind == countof(dynamic_functions)) abort();
-    }
+static MalValue create_dynamic_function(MalVm *vm, const MalValue *args, i32 count,
+    MalDynamicFunctionKind kind, MalValue new_target, MalValue constructor) {
     MalValue roots[] = {
         MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
-        mal_value_is_undefined(new_target) ? callee : new_target,
+        mal_value_is_undefined(new_target) ? constructor : new_target,
         MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED,
     };
     MalValue local_parts[8] = {0};
     MalValue *parts = count <= countof(local_parts) ? local_parts : calloc((usize) count, sizeof *parts);
@@ -288,7 +361,6 @@ static MalValue create_dynamic_function(MalVm *vm, MalValue this_value, const Ma
     mal_gc_root(&arg_span, (MalValue *) args, count);
     mal_gc_root(&part_span, parts, count);
     mal_gc_root(&root_span, roots, countof(roots));
-    mal_gc_native_rooted_begin(vm);
     MalValue value = MAL_VALUE_UNDEFINED;
     for (i32 i = 0; i < count; i++) {
         MalString *part;
@@ -299,7 +371,10 @@ static MalValue create_dynamic_function(MalVm *vm, MalValue this_value, const Ma
     roots[1] = join_parameters(vm, parts, count > 0 ? count - 1 : 0);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     roots[2] = count > 0 ? parts[count - 1] : mal_value_from_string(mal_intrinsic_ascii(vm, ""));
-    MalPortablePlan *plan = compile_code(vm, roots[2], MAL_VALUE_UNDEFINED, roots, &roots[4]);
+    roots[8] = mal_poc_eval_importer(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    MalPortablePlan *plan = compile_code(vm, roots[2], MAL_VALUE_UNDEFINED, roots, &roots[4],
+        false, nullptr);
     if (plan == nullptr) goto done;
     MalObject *prototype;
     if (!mal_vm_get_prototype_from_constructor(vm, roots[3], dynamic_functions[kind].fallback, &prototype)) {
@@ -314,6 +389,7 @@ static MalValue create_dynamic_function(MalVm *vm, MalValue this_value, const Ma
         fail(vm, error);
         goto done;
     }
+    mal_poc_set_portable_importer(roots[6], roots[8]);
     roots[7] = mal_portable_run(vm, binding);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     if (!mal_value_is_function_object(roots[7])) {
@@ -325,7 +401,6 @@ static MalValue create_dynamic_function(MalVm *vm, MalValue this_value, const Ma
     mal_poc_set_function_source(vm, function->function_index, roots[4]);
     value = roots[7];
 done:
-    mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&root_span);
     mal_gc_unroot(&part_span);
     mal_gc_unroot(&arg_span);
@@ -333,53 +408,20 @@ done:
     return value;
 }
 
-static _Thread_local MalNativeFunctionCallback ordinary_function_to_string;
-
-static MalValue function_to_string(MalVm *vm, MalValue this_value, const MalValue *args,
-    i32 count, MalValue new_target, MalValue callee) {
-    if (mal_value_is_function_object(this_value)) {
-        MalValue source = mal_poc_function_source(vm, mal_value_to_function_object(this_value)->function_index);
-        if (!mal_value_is_undefined(source)) return source;
-    }
-    return ordinary_function_to_string(vm, this_value, args, count, new_target, callee);
-}
-
-/* The native call convention enters the intrinsic's realm before indirect eval. */
-static MalValue indirect_eval(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    return perform_eval(vm, arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED,
-        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
-}
+static const MalRuntimeSourceHooks runtime_source = {
+    .eval = indirect_eval,
+    .script = eval_script,
+    .shadow = eval_shadow,
+    .function = create_dynamic_function,
+    .function_source = mal_poc_function_source,
+};
 
 static void install_eval(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     (void) slots;
     (void) count;
     (void) launch;
-    // Locked primordials freeze the global `eval` binding before host installs run,
-    // and %eval% keeps its identity either way, so the row changes what that
-    // function does instead of replacing it. No code has run yet to cache the old
-    // behaviour.
-    MalValue eval = vm->intrinsics[MAL_INTRINSIC_EVAL];
-    if (!mal_value_is_native_function_object(eval)) abort();
-    mal_value_to_native_function_object(eval)->callback = indirect_eval;
-    for (usize kind = 0; kind < countof(dynamic_functions); kind++) {
-        MalValue constructor = vm->intrinsics[dynamic_functions[kind].constructor];
-        if (!mal_value_is_native_function_object(constructor)) abort();
-        mal_value_to_native_function_object(constructor)->callback = create_dynamic_function;
-    }
-    MalValue to_string;
-    if (!mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE],
-            mal_intrinsic_string_key(vm, (const byte *) "toString"), &to_string) ||
-        !mal_value_is_native_function_object(to_string)) abort();
-    MalNativeFunctionObject *method = mal_value_to_native_function_object(to_string);
-    if (method->callback != function_to_string) {
-        ordinary_function_to_string = method->callback;
-        method->callback = function_to_string;
-    }
+    vm->runtime_source = &runtime_source;
     mal_poc_install_direct_eval(vm, perform_eval);
 }
 

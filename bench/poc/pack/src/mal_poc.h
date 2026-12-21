@@ -321,6 +321,12 @@ typedef struct MalPocFrameDescriptor {
     int32_t frame_offset;
 } MalPocFrameDescriptor;
 
+#if defined(__APPLE__)
+#define MAL_POC_FRAMES_SECTION "__DATA,__mal_frames"
+#else
+#define MAL_POC_FRAMES_SECTION "mal_js_frames"
+#endif
+
 extern MalPocFrameDescriptor mal_poc_frames;
 
 /*
@@ -591,6 +597,17 @@ typedef enum MalPocScriptDeclaration {
 /** The application's entry, called once after the VM and its host installs are ready. */
 MalValue mal_app_main(MalVm *vm);
 
+/*
+ * What a dynamic import() of the running function resolves against: the module's file,
+ * null for the host's built-in modules alone, or undefined for no module at all, as in
+ * a ShadowRealm, which no other realm's namespace may enter.
+ */
+MalValue mal_poc_eval_importer(MalVm *vm);
+/* The importer given to the registration that `function` belongs to. */
+MalValue mal_poc_portable_importer(MalVm *vm, int32_t function);
+void mal_poc_set_portable_importer(MalValue registration, MalValue importer);
+/* Identifies the realm a portable binding belongs to; null in a pack without realms. */
+const void *mal_poc_current_realm(const MalVm *vm);
 /* A live portable binding can be held by publishing owner as a GC root. */
 bool mal_poc_register_portable(
     MalVm *vm, MalPocDefinition **rows, int32_t count, const char *source_root,

@@ -1825,6 +1825,9 @@ typedef struct {
      * empty value while the binding is uninitialized, as a slot does.
      */
     MalValue *cell;
+#if MAL_REALMS
+    MalHeapHeader *owner;
+#endif
     bool immutable;
 } MalGlobalBinding;
 
@@ -1861,6 +1864,8 @@ typedef struct MalRealm {
     MalValue *globals;
     MalValue intrinsics[MAL_INTRINSIC_COUNT];
     MalClosureMetadataPool closure_metadata;
+    /** A ShadowRealm's, which only primitives and wrapped callables may enter. */
+    bool isolated;
     struct MalRealm *next;
 } MalRealm;
 
@@ -2804,6 +2809,10 @@ typedef struct MalVm {
     MalDynamicCode **dynamic_functions;
     i32 dynamic_function_count;
     i32 dynamic_function_capacity;
+#if MAL_REALMS
+    const struct MalRuntimeSourceHooks *runtime_source;
+    MalRealm *runtime_compiler_realm;
+#endif
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {

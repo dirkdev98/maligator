@@ -119,6 +119,11 @@ export interface AnalyzeOptions {
 	 * completion value. A direct eval carries the caller's static layout.
 	 */
 	readonly evalCode?: true | EvalScopeLayout;
+	/**
+	 * A global Script compiled while the program runs. It declares lexical bindings in
+	 * the global environment, which eval code cannot, and returns its completion value.
+	 */
+	readonly runtimeScript?: true;
 	readonly dynamicFunction?: true;
 	/**
 	 * Family summaries of an earlier revision of the module. A declaration whose
@@ -324,6 +329,7 @@ interface ModuleContext {
 	readonly mutablePrimordials: boolean;
 	readonly script: boolean;
 	readonly evalCode: boolean;
+	readonly runtimeScript: boolean;
 	readonly dynamicFunction: ESTree.FunctionExpression | undefined;
 	readonly evalSites: WeakSet<ESTree.CallExpression> | undefined;
 	readonly containsEval: WeakSet<ESTree.Node> | undefined;
@@ -599,6 +605,9 @@ export function analyzeModule(
 	options: AnalyzeOptions,
 ): AnalyzedModule {
 	const evalCode = options.evalCode !== undefined;
+	const runtimeScript = options.runtimeScript === true;
+	// Its text is all it brings: imports and built-in modules are found when it runs.
+	const runtimeSource = runtimeScript || evalCode;
 	const evalLayout = options.evalCode === true ? undefined : options.evalCode;
 	if (evalCode && !options.script) throw new Error(`${id}: eval code is a Script`);
 	const evalBindings = evalLayout && new Map<string, EvalScopeBinding>();
@@ -608,7 +617,7 @@ export function analyzeModule(
 				if (!evalBindings!.has(binding.name)) evalBindings!.set(binding.name, binding);
 	let text =
 		options.erasedSource ??
-		(!evalCode && isTypeScript(id) ? stripTypes(id, input) : input);
+		(!runtimeSource && isTypeScript(id) ? stripTypes(id, input) : input);
 	const json = options.commonJS !== undefined && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
 	const reject = (
@@ -836,11 +845,12 @@ export function analyzeModule(
 					scope.set(name, { kind: "module-lexical" });
 		}
 	}
-	let computedImports = false;
+	// Code compiled at run time may import any module the program holds.
+	let computedImports = options.evalPolicy === true && isEntryRole(role);
 	let computedDefer = false;
 	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*[.(]/u.test(text))
 		walkSyntax(statements, (node) => {
-			if (node.type !== "ImportExpression") return;
+			if (node.type !== "ImportExpression" || runtimeSource) return;
 			const literal =
 				node.source.type === "Literal" && typeof node.source.value === "string"
 					? node.source.value
@@ -872,9 +882,10 @@ export function analyzeModule(
 		});
 	const workerRequests: Array<WorkerRequest> = [];
 	if (
-		text.includes("worker_threads") ||
-		text.includes("getBuiltinModule") ||
-		(text.includes("import") && text.includes("meta"))
+		!runtimeSource &&
+		(text.includes("worker_threads") ||
+			text.includes("getBuiltinModule") ||
+			(text.includes("import") && text.includes("meta")))
 	) {
 		const aliases = new Map<string, ESTree.Expression>();
 		for (const statement of statements) {
@@ -1220,13 +1231,15 @@ export function analyzeModule(
 		namesOf.set(declaration, names);
 	}
 	const dynamicSites =
-		options.evalPolicy === true || evalCode ? findDirectEvalSites(statements) : undefined;
+		options.evalPolicy === true || runtimeSource
+			? findDirectEvalSites(statements)
+			: undefined;
 	const moduleEval =
 		dynamicSites !== undefined &&
 		statements.some((node) => dynamicSites.contains.has(node));
 	const scriptDeclarations = script && !strictEval ? scriptBindings() : undefined;
 	if (evalCode) {
-		rejectEvalGaps(scriptDeclarations);
+		rejectEvalEarlyErrors(scriptDeclarations);
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 	}
 	if (!script) shareModuleState();
@@ -1473,7 +1486,7 @@ export function analyzeModule(
 				[
 					initializesImports,
 					moduleEntry,
-					...(evalCode ? [evalCode, evalLayout ?? null] : []),
+					...(runtimeSource ? [evalCode, evalLayout ?? null] : []),
 				],
 			),
 		);
@@ -1776,6 +1789,7 @@ export function analyzeModule(
 				mutablePrimordials: options.mutablePrimordials === true,
 				script,
 				evalCode,
+				runtimeScript,
 				dynamicFunction,
 				evalSites: dynamicSites?.sites,
 				containsEval: dynamicSites?.contains,
@@ -2139,7 +2153,7 @@ export function analyzeModule(
 		};
 	}
 
-	function rejectEvalGaps(declarations: ScriptDeclarations | undefined): void {
+	function rejectEvalEarlyErrors(declarations: ScriptDeclarations | undefined): void {
 		if (evalLayout?.classInitializer)
 			traverseEstree(program, (node, { parent }) => {
 				if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression")
@@ -2177,15 +2191,6 @@ export function analyzeModule(
 						name: "SyntaxError",
 					});
 		}
-		// Dynamic import uses the resolution origin of the script that called eval.
-		const [request] = imports;
-		if (request)
-			diagnostics.push({
-				file: id,
-				line: request.line,
-				column: request.column,
-				message: "unsupported import() in eval code",
-			});
 	}
 
 	function shareModuleState(): void {
@@ -3665,7 +3670,7 @@ class FamilyLowering {
 				!this.#context.closureFree.has(statement)
 			)
 				closureNames(statement, this.#capturedNames);
-		if (this.#context.evalCode) {
+		if (this.#context.evalCode || this.#context.runtimeScript) {
 			this.#completion = this.builder.newVariable();
 			this.#completeWith(undefined, statements[0]?.start ?? 0);
 		}
@@ -3881,7 +3886,8 @@ class FamilyLowering {
 			builder.operandList(values),
 			values.length,
 		);
-		if (this.#context.evalCode) builder.emit(Op.Return, 0, value);
+		if (this.#context.evalCode || this.#context.runtimeScript)
+			builder.emit(Op.Return, 0, value);
 		this.#finish(false);
 	}
 
@@ -6190,13 +6196,17 @@ class FamilyLowering {
 					node.source.type === "Literal" && typeof node.source.value === "string"
 						? node.source.value
 						: undefined;
-				if (node.options || node.phase || literal?.endsWith(".json"))
+				const dynamic = this.#context.evalCode || this.#context.runtimeScript;
+				if (dynamic || node.options || node.phase || literal?.endsWith(".json"))
 					return this.#runtime("importModuleRequest", position, [
 						this.#expression(node.source),
 						node.options
 							? this.#expression(node.options)
 							: builder.emit(Op.Undefined, position),
-						this.#string(node, moduleFile(this.#context.id)),
+						// The runtime takes the importer of the script that is running.
+						dynamic
+							? builder.emit(Op.Undefined, position)
+							: this.#string(node, moduleFile(this.#context.id)),
 						builder.number(
 							node.phase === "source" ? 1 : node.phase === "defer" ? 2 : 0,
 							position,

@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
@@ -10,42 +10,139 @@ import {
 import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
+/**
+ * Node caches eval code by its text and keeps the first caller's module, so the
+ * texts that resolve a relative specifier end in distinct comments.
+ */
+const FILES = {
+	"main.mjs": `import * as path from "node:path";
+import * as querystring from "node:querystring";
+import vm from "node:vm";
+import "./dependency.mjs";
+import { helper } from "./nested/helper.mjs";
+
+const id = async (namespace) => (await namespace).id;
+const failure = async (run) => {
+	try { return typeof await run(); } catch (error) { return error.name + " " + error.code; }
+};
+const cases = {
+	"shares the static builtin namespace with eval": async () => {
+		const namespace = await eval('import("node:path")');
+		return [namespace === path, namespace.basename("/sample/file")];
+	},
+	"loads a builtin named by an argument of a Function": async () => {
+		const load = Function("specifier", "return import(specifier)");
+		const [prefixed, bare] = await Promise.all([load("node:querystring"), load("querystring")]);
+		return [prefixed === bare, bare === querystring, bare.stringify({ sample: "value" })];
+	},
+	"shares a runtime-loaded namespace with a later static import": async () => {
+		const namespace = await eval('import("node:path/win32")');
+		const { win32 } = await import("./static.mjs");
+		return [namespace === win32, namespace !== path, namespace.default === path.win32];
+	},
+	"loads a source builtin first named by runtime code": async () => {
+		const namespace = await eval('import("node:test")');
+		return [namespace.default === process.getBuiltinModule("node:test"), typeof namespace.describe];
+	},
+	"finds a builtin module by name without loading a module": () => [
+		eval("process.getBuiltinModule('node:path')") === path.default,
+		Function("name", "return process.getBuiltinModule(name)")("node:nope") === undefined,
+	],
+	"resolves against the module that called eval": async () => [
+		await id(eval("import('./dependency.mjs') // direct")),
+		await id((0, eval)("import('./dependency.mjs') // indirect")),
+		await id(eval("(0, eval)('import(\\"./dependency.mjs\\") // nested')")),
+		await id(["import('./dependency.mjs') // callback"].map(eval)[0]),
+	],
+	"resolves against the module that called a Function constructor": async () => [
+		await id(Function("return import('./dependency.mjs') // Function")()),
+		await id((async () => {}).constructor("return import('./dependency.mjs') // async")()),
+	],
+	"resolves against a helper module in another directory": async () => [
+		await id(helper.direct("import('./dependency.mjs') // helper direct")),
+		await id(helper.indirect("import('./dependency.mjs') // helper indirect")),
+		await id(helper.compile("return import('./dependency.mjs') // helper Function")()),
+		await id(helper.indirect("() => import('./dependency.mjs') // helper closure")()),
+	],
+	"keeps the calling module when a microtask runs eval": async () => [
+		await id(Promise.resolve("import('./dependency.mjs') // microtask").then((text) => eval(text))),
+		await id(Promise.resolve("return import('./dependency.mjs') // microtask").then((text) => Function(text)())),
+	],
+	"rejects missing modules": async () => [
+		await failure(() => eval("import('maligator-eval-missing-fixture')")),
+		await failure(() => eval("import('./missing.mjs')")),
+	],
+	"throws the early error of code that also imports": () =>
+		Function(\`{ let x; try { eval("var x; import('node:path')"); } catch (error) { return error.name; } }\`)(),
+	"rejects an incompatible builtin import attribute": () =>
+		failure(() => eval('import("node:path", { with: { type: "json" } })')),
+	"gives runInThisContext a loader only on request": async () => {
+		const load = (options) => vm.runInThisContext("import('path')", options);
+		const importModuleDynamically = vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER;
+		return [await failure(() => load()), await load({ importModuleDynamically }) === path];
+	},
+};
+for (const [name, run] of Object.entries(cases)) console.log(name + "\\t" + JSON.stringify(await run()));
+`,
+	"static.mjs": `export * as win32 from "node:path/win32";\n`,
+	"dependency.mjs": `export const id = "main dependency";\n`,
+	"nested/dependency.mjs": `export const id = "nested dependency";\n`,
+	"nested/helper.mjs": `import "./dependency.mjs";
+export const helper = {
+	direct: (text) => eval(text),
+	indirect: (text) => (0, eval)(text),
+	compile: (text) => Function(text),
+};
+`,
+	"shadow.mjs": `const load = new ShadowRealm().evaluate(\`(settle) => {
+	import("node:path").then(() => settle("loaded"), (error) => settle(error.name + " " + error.code));
+}\`);
+console.log(await new Promise(load));
+`,
+};
+
+const caseNames = [...FILES["main.mjs"].matchAll(/^\t"(.*)": (?:async )?\(\) =>/gm)].map(
+	(match) => match[1]!,
+);
+
+const caseLine = (output: string, name: string) =>
+	output.split("\n").find((line) => line.startsWith(`${name}\t`));
+
 describe("dynamic imports from runtime-compiled code", () => {
-	const fixture = "tests/local/eval-dynamic-import.mjs";
-	const outDir = mkdtempSync(join(tmpdir(), "mal-eval-dynamic-import-"));
-	let binaries: ReturnType<typeof buildBackendPairFromOneProgramImage>;
-	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-	beforeAll(() => {
-		binaries = buildBackendPairFromOneProgramImage({
-			fixture,
-			name: "eval-dynamic-import",
-			outDir,
+	const root = mkdtempSync(path.join(tmpdir(), "mal-eval-dynamic-import-"));
+	const outputs: Array<string> = [];
+	let expected: string;
+	const build = (file: string) =>
+		buildBackendPairFromOneProgramImage({
+			fixture: path.join(root, file),
+			name: `eval-dynamic-import-${path.parse(file).name}`,
+			outDir: path.join(root, "out"),
 			config: preparedNativeEvalConfig(),
 		});
+
+	afterAll(() => rmSync(root, { recursive: true, force: true }));
+	beforeAll(() => {
+		for (const [file, text] of Object.entries(FILES)) {
+			mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+			writeFileSync(path.join(root, file), text);
+		}
+		expected = nodeReferenceOutput(["--no-warnings", path.join(root, "main.mjs")]);
+		const { compiled, interpreted } = build("main.mjs");
+		for (const binary of [compiled, interpreted])
+			outputs.push(runToStdout(binary), runToStdout(binary, { env: STRESS_ENV }));
+	}, 600_000);
+
+	it.each(caseNames)("%s", (name) => {
+		const line = caseLine(expected, name);
+		expect(line).toBeDefined();
+		for (const output of outputs) expect(caseLine(output, name)).toBe(line);
 	});
 
-	it.each([
-		["shares the static builtin namespace with eval", "eval"],
-		["loads a builtin first named in a Function body", "function"],
-		["shares the static builtin namespace with runInThisContext", "vm"],
-		["shares a runtime-loaded namespace with a later static import", "first"],
-		["loads a source builtin first named by runtime code", "source"],
-		["rejects an import of a missing package", "missing"],
-		["rejects an incompatible builtin import attribute", "attributes"],
-	])("%s", (_behavior, selection) => {
-		const env = { MAL_EVAL_IMPORT_CASE: selection };
-		const expected = nodeReferenceOutput(["--no-warnings", fixture], {
-			env: { ...process.env, ...env },
-		});
-		for (const binary of [binaries.compiled, binaries.interpreted])
-			expect(runToStdout(binary, { env })).toBe(expected);
-	});
-
-	it("loads builtin namespaces inside a ShadowRealm under GC stress", () => {
-		const expected = "file\n";
-		for (const binary of [binaries.compiled, binaries.interpreted])
-			expect(
-				runToStdout(binary, { env: { ...STRESS_ENV, MAL_EVAL_IMPORT_CASE: "shadow" } }),
-			).toBe(expected);
-	});
+	it("rejects an import from a ShadowRealm, which has no module loader", () => {
+		const { compiled, interpreted } = build("shadow.mjs");
+		for (const binary of [compiled, interpreted])
+			expect(runToStdout(binary)).toBe(
+				"TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\n",
+			);
+	}, 120_000);
 });

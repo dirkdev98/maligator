@@ -989,6 +989,8 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
     // global_capacity is already established above, so the initial realm can own
     // both its absolute globals array and intrinsics before intrinsic initialization.
     // mal_realm_new links only after all active root slots are safe to scan.
+    vm->runtime_source = nullptr;
+    vm->runtime_compiler_realm = nullptr;
     vm->realms = nullptr;
     vm->initial_realm = mal_realm_new(vm);
     // Enter the initial realm: sets both VM aliases and primes heap.current_realm.
@@ -5281,6 +5283,14 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
         // A call that ends its function returns to the first byte of the next one.
         MalCompiledFrameDesc *desc = mal_compiled_frame_containing(return_address - 1);
         const MalNativeFrame *record = desc == nullptr ? nullptr : mal_compiled_frame_record(desc, frame, caller);
+#if MAL_REALMS
+        // Code compiled at run time is interpreted by a function with a descriptor of
+        // its own, whose code no more has a known start than the program's.
+        for (usize index = 0; record == nullptr && index < g_compiled_frame_count; index++) {
+            desc = g_compiled_frames[index];
+            record = mal_compiled_frame_record(desc, frame, caller);
+        }
+#endif
         if (record != nullptr) {
             i32 function_index = desc->record_index ? record->function_index
                 : desc->function_index_slot != nullptr ? *desc->function_index_slot

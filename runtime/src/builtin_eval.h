@@ -30,13 +30,53 @@ i32 mal_vm_compile_script(MalVm *vm, MalValue source);
 /** Run a mal_vm_compile_script entry in the current realm and return its completion value. */
 MalValue mal_vm_run_script_entry(MalVm *vm, i32 entry);
 
+/**
+ * Which dynamic-function constructor is assembling source. It selects the wrapper
+ * keyword, so the body parses in the right context (yield and await allowed).
+ */
+typedef enum {
+    MAL_DYNAMIC_FUNCTION_NORMAL,          // Function          → (function anonymous ...)
+    MAL_DYNAMIC_FUNCTION_GENERATOR,       // GeneratorFunction → (function* anonymous ...)
+    MAL_DYNAMIC_FUNCTION_ASYNC,           // AsyncFunction     → (async function anonymous ...)
+    MAL_DYNAMIC_FUNCTION_ASYNC_GENERATOR, // AsyncGeneratorFunction → (async function* anonymous ...)
+} MalDynamicFunctionKind;
+
 #if MAL_REALMS
+/** The collection interval `MAL_EVAL_GC_STRESS_INTERVAL` sets while the compiler runs, or 0. */
+i32 mal_eval_compiler_stress_interval(void);
+
 typedef enum {
     MAL_SHADOW_REALM_EVAL_FAILURE_NONE,
     MAL_SHADOW_REALM_EVAL_FAILURE_CALLER_PARSE,
     MAL_SHADOW_REALM_EVAL_FAILURE_CALLER_POLICY,
     MAL_SHADOW_REALM_EVAL_FAILURE_SANITIZE,
 } MalShadowRealmEvalFailure;
+
+/** What a dynamic import resolves against in a script the embedder compiles. */
+typedef enum {
+    /** Nothing, so every import rejects. */
+    MAL_SCRIPT_LOADER_NONE,
+    /** The host's built-in modules only: the script has no location to resolve a path from. */
+    MAL_SCRIPT_LOADER_HOST,
+    /** The script that is running. */
+    MAL_SCRIPT_LOADER_CALLER,
+} MalScriptLoader;
+
+/**
+ * Compiles source text at run time. A host that links the runtime compiler sets
+ * `vm->runtime_source`, and every entry point below then goes through it. The results
+ * follow the function each member stands in for.
+ */
+typedef struct MalRuntimeSourceHooks {
+    MalValue (*eval)(MalVm *vm, MalValue source);
+    MalCompletion (*script)(MalVm *vm, MalRealm *realm, MalValue source, MalScriptLoader loader);
+    MalCompletion (*shadow)(MalVm *vm, MalRealm *caller, MalRealm *target, MalValue source,
+        MalShadowRealmEvalFailure *failure_out);
+    MalValue (*function)(MalVm *vm, const MalValue *args, i32 arg_count,
+        MalDynamicFunctionKind kind, MalValue new_target, MalValue constructor);
+    /** The text a dynamic function was compiled from, or undefined. */
+    MalValue (*function_source)(MalVm *vm, i32 function);
+} MalRuntimeSourceHooks;
 
 /**
  * Evaluate a script in `realm`, returning its normal or throw completion. The
@@ -63,17 +103,6 @@ MalCompletion mal_shadow_realm_eval_script(MalVm *vm, MalRealm *caller_realm,
 MalValue mal_vm_eval_direct(MalVm *vm, MalValue source, MalValue context, MalValue records,
     bool caller_strict, bool in_field_initializer, MalValue caller_this,
     MalValue caller_new_target, MalValue direct_eval_context);
-
-/**
- * Which dynamic-function constructor is assembling source — selects the wrapper
- * keyword so the body parses in the right context (yield / await allowed).
- */
-typedef enum {
-    MAL_DYNAMIC_FUNCTION_NORMAL,          // Function          → (function anonymous ...)
-    MAL_DYNAMIC_FUNCTION_GENERATOR,       // GeneratorFunction → (function* anonymous ...)
-    MAL_DYNAMIC_FUNCTION_ASYNC,           // AsyncFunction     → (async function anonymous ...)
-    MAL_DYNAMIC_FUNCTION_ASYNC_GENERATOR, // AsyncGeneratorFunction → (async function* anonymous ...)
-} MalDynamicFunctionKind;
 
 /**
  * The dynamic-function constructors (`Function`, `GeneratorFunction`,

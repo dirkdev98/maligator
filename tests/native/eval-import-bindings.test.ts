@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { STRESS_ENV } from "../../src/test-harness.ts";
 import {
 	buildEvalProject,
 	DRIVER_HOSTS,
@@ -94,7 +95,7 @@ describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
 				buildEvalProject(target, pack, "locked", true, driverFor(host, driverPack));
 				const result = spawnSync(target.output, [], {
 					encoding: "utf8",
-					env: { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+					env: { ...process.env, ...STRESS_ENV },
 				});
 				expect(result.status, result.stderr).toBe(0);
 				expect(result.stdout).toBe(node.stdout);

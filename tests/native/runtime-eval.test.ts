@@ -6,6 +6,7 @@ import { build as buildApplication } from "../../src/driver/build.ts";
 import type { Persistence } from "../../src/driver/build.ts";
 import type { PrimordialPolicy } from "../../src/driver/pack.ts";
 import { Trace } from "../../src/driver/trace.ts";
+import { STRESS_ENV } from "../../src/test-harness.ts";
 import {
 	buildEvalProject,
 	evalProgram,
@@ -245,6 +246,13 @@ show("import", () => run("import x from 'y'"));
 show("after BMP", () => position("'é', new Error('x')"));
 show("after surrogate pair", () => position("'😀', new Error('x')"));
 show("later line", () => position("'é';\\n 'ü', new Error('x')"));
+`;
+
+const MIXED_TRACE = `function outer(run) { return run(function inner() { return new Error().stack; }); }
+const dynamic = (0, eval)("(function dynamic(callback) { return callback(); })");
+const names = (stack) => stack.split("\\n").map((line) => /at (\\w+) /.exec(line)?.[1]).filter(Boolean);
+console.log(names(outer(dynamic)).slice(0, 3).join());
+console.log(names(dynamic(() => outer(dynamic))).slice(0, 4).join());
 `;
 
 const DYNAMIC_SCOPE = `globalThis.__mg = 12;
@@ -514,11 +522,18 @@ function nodeScript(target: Project): string {
 	return reference.stdout;
 }
 
+/** Collects at every allocation, also in the compiler, where `STRESS_ENV` spaces collections out. */
+const EVERY_ALLOCATION = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+
 /**
  * Runs `target` with no `PATH` and an empty temporary directory, so a compiler
  * process or a source file written for one would fail or remain visible.
  */
-function runIsolated(target: Project, args: ReadonlyArray<string> = [], stress = false) {
+function runIsolated(
+	target: Project,
+	args: ReadonlyArray<string> = [],
+	environment: NodeJS.ProcessEnv = {},
+) {
 	const temporary = path.join(scratchRoot(), "tmp");
 	mkdirSync(temporary);
 	const result = spawnSync(target.output, args, {
@@ -527,7 +542,7 @@ function runIsolated(target: Project, args: ReadonlyArray<string> = [], stress =
 			...process.env,
 			PATH: "",
 			TMPDIR: temporary,
-			...(stress ? { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" } : {}),
+			...environment,
 		},
 	});
 	return { ...result, temporaryFiles: readdirSync(temporary) };
@@ -648,7 +663,7 @@ console.log(inspect((0, eval)("(function* steps() {})")));
 				const source = `const f = Function("x", "return x + 1");
 console.log(f(8), JSON.stringify(f.toString()));`;
 				const target = evalProgram(packs.locked, "locked", source, precise);
-				const run = runIsolated(target, [], true);
+				const run = runIsolated(target, [], EVERY_ALLOCATION);
 				expect(run.status, run.stderr).toBe(0);
 				expect(run.stdout).toBe(node(target));
 			},
@@ -657,7 +672,7 @@ console.log(f(8), JSON.stringify(f.toString()));`;
 
 		test("the compiler and the code it emits survive a collection at every allocation", () => {
 			const target = evalProgram(packs.locked, "locked", CASE_1);
-			const run = runIsolated(target, CASE_1_ARGS, true);
+			const run = runIsolated(target, CASE_1_ARGS, EVERY_ALLOCATION);
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout).toBe("42 true\ntrue\n");
 		}, 600_000);
@@ -783,7 +798,7 @@ console.log(JSON.stringify(Function(${JSON.stringify(body)})()));
 			"escaping eval closures retain distinct cells across collection (precise roots = $precise)",
 			({ precise }) => {
 				const target = evalProgram(packs.locked, "locked", ESCAPING, precise);
-				const run = runIsolated(target, [], true);
+				const run = runIsolated(target, [], STRESS_ENV);
 				expect(run.status, run.stderr).toBe(0);
 				expect(run.stdout).toBe("3 10 4 4\n");
 				expect(run.stdout).toBe(node(target));
@@ -841,6 +856,14 @@ console.log(eval("this.marker"), eval("arguments[0]") === exports,
 			const target = evalProgram(packs.locked, "locked", SEMANTICS);
 			const run = runIsolated(target);
 			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe(node(target));
+		}, 120_000);
+
+		test("a stack trace holds the frames of compiled and runtime functions in call order", () => {
+			const target = evalProgram(packs.locked, "locked", MIXED_TRACE);
+			const run = runIsolated(target);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe("inner,dynamic,outer\ninner,dynamic,outer,dynamic\n");
 			expect(run.stdout).toBe(node(target));
 		}, 120_000);
 

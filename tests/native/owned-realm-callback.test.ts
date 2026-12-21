@@ -58,12 +58,12 @@ describe("VM-owned foreign callback realms", () => {
 							/\[perf-callback-realm-stats\] foreign_nominations=(\d+)/,
 						)?.[1] ?? -1,
 					),
-				).toBe(compiled ? 8 : 0);
+				).toBe(8);
 				const lazy = measured.stderr.match(
 					/\[perf-iterator-lazy-callback-stats\] nominations=(\d+) resumes=(\d+)/,
 				);
 				expect(lazy, measured.stderr).not.toBeNull();
-				expect(lazy!.slice(1).map(Number)).toEqual(compiled ? [1, 3] : [0, 0]);
+				expect(lazy!.slice(1).map(Number)).toEqual([1, 3]);
 			}
 		},
 	);

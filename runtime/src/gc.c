@@ -3071,6 +3071,10 @@ static void mal_gc_scan_roots(MalVm *vm) {
     // current realm, which this loop already covers.
     for (MalRealm *realm = vm->realms; realm != nullptr; realm = realm->next) {
         mal_gc_mark_values(realm->globals, vm->runtime_image->global_count);
+        for (i32 i = 0; i < realm->global_environment.count; i++) {
+            MalHeapHeader *owner = realm->global_environment.bindings[i].owner;
+            if (owner != nullptr) mal_gc_mark_value(mal_value_from_heap(owner));
+        }
         mal_gc_mark_values(realm->intrinsics, MAL_INTRINSIC_COUNT);
     }
 #else
@@ -3393,7 +3397,12 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
         mal_object_bump_prototype_chain_epoch();
         MAL_PERF_COUNT(prototype_epoch_finalize_invalidations);
     }
-    if (mal_object_overflow(object) != nullptr) {
+    if (
+#if MAL_REALMS
+        // As in mal_object_finalizes: the lender may be gone.
+        !mal_object_storage_is_borrowed(object) &&
+#endif
+        mal_object_overflow(object) != nullptr) {
         mal_table_free(mal_object_overflow(object));
         mal_object_set_overflow_pointer(object, nullptr);
     }

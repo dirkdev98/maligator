@@ -58,6 +58,13 @@ static bool vm_require_object(MalVm *vm, MalValue value) {
 
 // Returns the spliced script entry, or -1 with a pending throw.
 static i32 vm_compile_code(MalVm *vm, MalValue code) {
+#if MAL_REALMS
+    if (vm->runtime_source != nullptr) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE,
+            "node:vm compiles code at run time only through runInThisContext");
+        return -1;
+    }
+#endif
     MalString *source = nullptr;
     if (!mal_vm_to_string(vm, code, &source)) return -1;
     return mal_vm_compile_script(vm, mal_value_from_string(source));
@@ -234,12 +241,38 @@ static bool vm_new_context_object(MalVm *vm, MalValue *context) {
     return vm_require_object(vm, *context);
 }
 
+#if MAL_REALMS
+/* Runs a script in the current realm. Only the default loader's symbol gives it imports. */
+static MalValue vm_run_source(MalVm *vm, MalValue code, MalValue options, MalValue default_loader) {
+    MalValue roots[] = {code, options, default_loader, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalValue result = MAL_VALUE_UNDEFINED;
+    MalString *source;
+    if (!mal_vm_to_string(vm, roots[0], &source)) goto done;
+    roots[0] = mal_value_from_string(source);
+    if (mal_value_is_object(roots[1]) && !mal_vm_get_property(vm, roots[1],
+            mal_intrinsic_string_key(vm, "importModuleDynamically"), &roots[3])) goto done;
+    MalScriptLoader loader = roots[3] == roots[2] ? MAL_SCRIPT_LOADER_HOST : MAL_SCRIPT_LOADER_NONE;
+    mal_gc_native_rooted_begin(vm);
+    result = vm->runtime_source->script(vm, vm->current_realm, roots[0], loader).value;
+    mal_gc_native_rooted_end(vm);
+done:
+    mal_gc_unroot(&span);
+    return result;
+}
+#endif
+
 static MalValue node_vm_run_in_this_context(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) receiver;
     (void) new_target;
-    (void) callee;
+#if MAL_REALMS
+    if (vm->runtime_source != nullptr)
+        return vm_run_source(vm, vm_arg(args, argc, 0), vm_arg(args, argc, 1),
+            vm_slot(callee, VM_SLOT_COUNT));
+#endif
     i32 entry = vm_compile_code(vm, vm_arg(args, argc, 0));
     if (entry < 0) return mal_value_new_undefined();
     return mal_vm_run_script_entry(vm, entry);
@@ -362,6 +395,12 @@ static MalValue node_vm_compile_function(
         }
     }
     pieces[param_count] = roots[0];
+#if MAL_REALMS
+    if (vm->runtime_source != nullptr) {
+        (void) vm_compile_code(vm, roots[0]);
+        goto done;
+    }
+#endif
 
     if (mal_value_is_object(roots[2])
         && !mal_vm_get_property(
@@ -554,7 +593,8 @@ static void vm_install_module(MalVm *vm, MalValue *roots) {
     vm_define_function(vm, roots, module, "isContext", 1, node_vm_is_context, 0);
     vm_define_function(vm, roots, module, "runInContext", 3, node_vm_run_in_context, 0);
     vm_define_function(vm, roots, module, "runInNewContext", 3, node_vm_run_in_new_context, 0);
-    vm_define_function(vm, roots, module, "runInThisContext", 2, node_vm_run_in_this_context, 0);
+    MalValue run_in_this_context = vm_define_function(
+        vm, roots, module, "runInThisContext", 2, node_vm_run_in_this_context, MAL_REALMS);
 
     roots[INSTALL_TEMP] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
     MalValue constants = roots[INSTALL_TEMP];
@@ -569,7 +609,15 @@ static void vm_install_module(MalVm *vm, MalValue *roots) {
             &vm->heap, mal_intrinsic_ascii(vm, (const byte *) constant_names[i][1])));
         mal_intrinsic_define_data(vm, mal_value_to_object(constants),
             (const byte *) constant_names[i][0], symbol, MAL_PROPERTY_ENUMERABLE);
+#if MAL_REALMS
+        if (i == 0)
+            mal_native_function_object_set_slot(
+                mal_value_to_native_function_object(run_in_this_context), VM_SLOT_COUNT, symbol);
+#endif
     }
+#if !MAL_REALMS
+    (void) run_in_this_context;
+#endif
 }
 
 void mal_host_install_node_vm(

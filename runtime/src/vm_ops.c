@@ -11277,6 +11277,16 @@ void mal_vm_declare_global_lexical_cell(MalVm *vm, MalString *name, MalValue *ce
     mal_vm_add_global_lexical_binding(vm, name, -1, cell, immutable);
 }
 
+#if MAL_REALMS
+void mal_vm_declare_owned_global_lexical_cell(
+    MalVm *vm, MalString *name, MalValue *cell, bool immutable, MalHeapHeader *owner
+) {
+    mal_vm_declare_global_lexical_cell(vm, name, cell, immutable);
+    MalGlobalEnvironment *environment = mal_vm_global_environment(vm);
+    environment->bindings[environment->count - 1].owner = owner;
+}
+#endif
+
 void mal_vm_op_declare_global_lexical(
     MalVm *vm, i32 name_string_index, i32 index, bool immutable, bool check_only
 ) {

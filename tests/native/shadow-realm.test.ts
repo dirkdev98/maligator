@@ -27,6 +27,7 @@ describe("ShadowRealm", () => {
 			name: "shadow-realm",
 			compiled: true,
 			outDir,
+			evalEnabled: true,
 			realmsEnabled: true,
 		});
 		interpreted = buildNativeBinary({
@@ -34,6 +35,7 @@ describe("ShadowRealm", () => {
 			name: "shadow-realm-ni",
 			compiled: false,
 			outDir,
+			evalEnabled: true,
 			realmsEnabled: true,
 		});
 		evalDisabled = buildNativeBinary({

@@ -5499,6 +5499,12 @@ void mal_vm_op_declare_global_lexical(MalVm *vm, i32 name_string_index, i32 inde
  * for code compiled outside the image, which declares a script's bindings with these.
  */
 
+#if MAL_REALMS
+/** Declares a lexical binding whose cell belongs to `owner`, which the binding keeps alive. */
+void mal_vm_declare_owned_global_lexical_cell(
+    MalVm *vm, MalString *name, MalValue *cell, bool immutable, MalHeapHeader *owner);
+#endif
+
 /** The global lexical binding `name`, or null. */
 MalGlobalBinding *mal_vm_global_lexical_binding(MalVm *vm, const MalString *name);
 

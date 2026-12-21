@@ -288,7 +288,13 @@ static inline bool mal_object_storage_is_borrowed(const MalObject *object) {
 static inline bool mal_object_finalizes(const MalObject *object) {
     return object->has_captured_stack || object->is_prototype || object->slots_owned ||
         (object->storage_kind == MAL_OBJECT_EXTERNAL && !mal_object_storage_is_borrowed(object)) ||
+#if MAL_REALMS
+        // A definition compiled at run time dies with its last closure, and a sweep may
+        // free it first. Storage a closure still borrows never has an overflow table.
+        (!mal_object_storage_is_borrowed(object) && mal_object_overflow(object) != nullptr);
+#else
         mal_object_overflow(object) != nullptr;
+#endif
 }
 
 static_assert(sizeof(MalObject) == 8 + sizeof(void *),

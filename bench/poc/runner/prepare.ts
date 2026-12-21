@@ -76,9 +76,11 @@ export function prepareRunner(
 	const mutablePrimordials = pack.primordials === "mutable";
 	const realms = pack.realmsEnabled === true;
 	const engine = { mutablePrimordials, realms };
-	const header = operationsHeader(pack.installers, deferred, engine);
+	const installers =
+		pack.runtimeCompiler === undefined ? pack.installers : [...pack.installers, "eval"];
+	const header = operationsHeader(installers, deferred, engine);
 	const fullHeader =
-		deferred.size > 0 ? operationsHeader(pack.installers, new Set(), engine) : undefined;
+		deferred.size > 0 ? operationsHeader(installers, new Set(), engine) : undefined;
 	const toolchain = runnerToolchain(pack);
 	const key = sha256(
 		JSON.stringify([
@@ -160,6 +162,7 @@ export function prepareRunner(
 				object,
 				...(fixtureEntry === undefined ? [] : [entry]),
 				archive,
+				...(pack.runtimeCompiler === undefined ? [] : [pack.runtimeCompiler.archive]),
 				...pack.linkInputs,
 				...pack.linkArgs,
 			],
@@ -264,6 +267,7 @@ export function operationsHeader(
 	const names = INSTALLERS.filter(({ name }) => providedInstallers.includes(name)).map(
 		({ name }) => name,
 	);
+	if (providedInstallers.includes("eval")) names.push("eval");
 	const installers = names.map((name) =>
 		deferred.has(name) ? undefined : `mal_poc_installer_${name}`,
 	);

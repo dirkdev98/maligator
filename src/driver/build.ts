@@ -131,6 +131,7 @@ import { compilerIdentity } from "./identity.ts";
 import { PatchDeclined, PublishedImage, verifiedDigest } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
 import {
+	EVAL_CODE_USE,
 	GLOBAL_OBJECT_USE,
 	INSTALLERS,
 	mergeGlobals,
@@ -937,6 +938,7 @@ type Product =
 	  }
 	| {
 			readonly kind: "portable";
+			readonly runtimeCompiler?: RuntimeCompilerComponent;
 			readonly request: OutputRequest & { kind: "portable" };
 			readonly placement: "production";
 	  };
@@ -971,11 +973,25 @@ function productOf(
 	)
 		throw new Error("a fixture entry object requires a native production link");
 	if (kind === "portable") {
-		if (evalPolicy === true)
-			throw new CompilerUnavailableError(
-				"engine.eval: true",
-				"portable images have no runtime compiler component",
-			);
+		let component: RuntimeCompilerComponent | undefined;
+		if (evalPolicy === true) {
+			const file = options.pack;
+			if (file === undefined)
+				throw new CompilerUnavailableError(
+					"engine.eval: true",
+					"an eval-enabled portable image requires a prepared runner pack",
+				);
+			const { pack } = readVerifiedPack(file);
+			if (
+				pack.realmsEnabled !== options.realms ||
+				(pack.primordials ?? "locked") !== (options.primordials ?? "locked")
+			)
+				throw new CompilerUnavailableError(
+					"engine.eval: true",
+					"the portable image and runner pack require matching engine policies",
+				);
+			component = runtimeCompilerOf(file, pack, options);
+		}
 		if (placement === "development")
 			throw new Error("development placement applies to native executables only");
 		if (options.allocation !== undefined)
@@ -984,6 +1000,7 @@ function productOf(
 			throw new Error("the link mode applies to native executables only");
 		return {
 			kind,
+			...(component === undefined ? {} : { runtimeCompiler: component }),
 			request: {
 				kind,
 				...primordialOptions(options.primordials),
@@ -1122,6 +1139,24 @@ function runtimeCompilerOf(
 			"the runtime compiler component requires --link linker",
 		);
 	return component;
+}
+
+/**
+ * The installers of a program, with the runtime compiler's own row, which its archive
+ * holds, when it has one. The compiler's realm runs a subset of the program's rows.
+ */
+function withRuntimeCompiler(
+	selected: ReadonlyArray<string>,
+	component: RuntimeCompilerComponent | undefined,
+): ReadonlyArray<string> {
+	if (component === undefined) return selected;
+	const missing = component.installers.find((name) => !selected.includes(name));
+	if (missing !== undefined)
+		throw new CompilerUnavailableError(
+			"engine.eval: true",
+			`the runtime compiler needs the ${missing} installer, which the engine selection leaves out`,
+		);
+	return [...selected, "eval"];
 }
 
 /**
@@ -3304,16 +3339,22 @@ class BuildRun {
 					);
 				records.push(...read);
 			}
-			const installers = selectInstallers(
-				modules.map((module) => ({
-					id: module.id,
-					globals: this.#globals(module),
-					languageMembers: this.#languageMembers(module),
-				})),
+			const selected = selectInstallers(
+				[
+					...modules.map((module) => ({
+						id: module.id,
+						globals: this.#globals(module),
+						languageMembers: this.#languageMembers(module),
+					})),
+					...(product.runtimeCompiler === undefined
+						? []
+						: [{ id: "eval code", globals: EVAL_CODE_USE, languageMembers: [] }]),
+				],
 				INSTALLERS.map(({ name }) => name),
 				"portable runner",
 				options.engine,
 			);
+			const installers = withRuntimeCompiler(selected, product.runtimeCompiler);
 			return assembleImage(
 				records,
 				sourceRoot(this.#rootDirectory),
@@ -3709,7 +3750,7 @@ class BuildRun {
 					]),
 			...(product.runtimeCompiler === undefined
 				? []
-				: [{ id: "eval code", globals: GLOBAL_OBJECT_USE, languageMembers: [] }]),
+				: [{ id: "eval code", globals: EVAL_CODE_USE, languageMembers: [] }]),
 		];
 		const selected = selectInstallers(
 			reached,
@@ -3717,16 +3758,7 @@ class BuildRun {
 			options.pack!,
 			options.engine,
 		);
-		const component = product.runtimeCompiler;
-		if (component === undefined) return selected;
-		const missing = component.installers.find((name) => !selected.includes(name));
-		if (missing !== undefined)
-			throw new CompilerUnavailableError(
-				"engine.eval: true",
-				`the runtime compiler needs the ${missing} installer, which the engine selection leaves out`,
-			);
-		// The component's own row, which replaces the global eval, comes from its archive.
-		return [...selected, "eval"];
+		return withRuntimeCompiler(selected, product.runtimeCompiler);
 	}
 
 	#globals(module: Linked): ReadonlyArray<GlobalUse> {

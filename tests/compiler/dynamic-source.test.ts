@@ -68,15 +68,12 @@ test.each([
 	},
 );
 
-test("refuses valid import() with an unsupported-feature diagnostic", () => {
-	const result = compile("import('y')");
-	expect(result.kind).toBe("rejected");
-	if (result.kind !== "rejected") return;
-	expect(result.diagnostics.length).toBeGreaterThan(0);
-	expect(result.diagnostics.every(({ earlyError }) => earlyError === undefined)).toBe(
-		true,
-	);
-});
+test.each(["import('y')", "process.getBuiltinModule(name)"])(
+	"leaves the module that %s names to execution",
+	(text) => {
+		expect(compile(text).kind).toBe("image");
+	},
+);
 
 test("strict eval's vars and functions introduce no global binding requirements", () => {
 	const result = compile("'use strict'; f(); var q; function f() { return q + later }");

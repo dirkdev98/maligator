@@ -251,6 +251,9 @@ done:
 }
 
 MalValue mal_vm_eval_source(MalVm *vm, MalValue source) {
+#if MAL_REALMS
+    if (vm->runtime_source != nullptr) return vm->runtime_source->eval(vm, source);
+#endif
     return eval_source(vm, source, false);
 }
 
@@ -265,7 +268,13 @@ MalValue mal_vm_run_script_entry(MalVm *vm, i32 entry) {
 }
 
 #if MAL_REALMS
+i32 mal_eval_compiler_stress_interval(void) {
+    return eval_compiler_stress_interval();
+}
+
 MalCompletion mal_realm_eval_script(MalVm *vm, MalRealm *realm, MalValue source) {
+    if (vm->runtime_source != nullptr)
+        return vm->runtime_source->script(vm, realm, source, MAL_SCRIPT_LOADER_CALLER);
     // Embedding calls have no native-frame contribution to lift. The $262 native
     // wrapper lifts its own contribution before entering this neutral helper.
     MalRootSpan source_root;
@@ -287,6 +296,8 @@ MalCompletion mal_realm_eval_script(MalVm *vm, MalRealm *realm, MalValue source)
 MalCompletion mal_shadow_realm_eval_script(MalVm *vm, MalRealm *caller_realm,
                                             MalRealm *target_realm, MalValue source,
                                             MalShadowRealmEvalFailure *failure_out) {
+    if (vm->runtime_source != nullptr)
+        return vm->runtime_source->shadow(vm, caller_realm, target_realm, source, failure_out);
     // ShadowRealm parses in the caller realm, but creates and runs the script's
     // entry closure in the target realm. This may be called without a native
     // frame, so keep every transient heap value visible to the collector.
@@ -372,6 +383,10 @@ static MalValue eval_ascii(MalVm *vm, const char *text) {
 MalValue mal_vm_construct_function(MalVm *vm, const MalValue *args, i32 arg_count,
                                     MalDynamicFunctionKind kind, MalValue new_target,
                                     MalValue constructor) {
+#if MAL_REALMS
+    if (vm->runtime_source != nullptr)
+        return vm->runtime_source->function(vm, args, arg_count, kind, new_target, constructor);
+#endif
     // CreateDynamicFunction: the last argument is the body, the rest are the
     // parameter list (each ToString'd, joined by ","). Assemble the source
     // `(<kind> anonymous(<params>\n) {\n<body>\n})` — the wrapping parens make

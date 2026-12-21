@@ -24,6 +24,7 @@ __malRuntimeCompiler = (
 	layout: string | undefined,
 	prefix: DynamicFunctionPrefix | undefined,
 	parameters: string,
+	script: boolean,
 ): Uint8Array | [Uint8Array | string, string] => {
 	const policy = { mutablePrimordials, realms, preciseRoots };
 	const result = compileDynamicSource(
@@ -32,23 +33,34 @@ __malRuntimeCompiler = (
 					text,
 					goal: "script",
 					...(layout === undefined
-						? { context: "indirect-eval" as const }
+						? {
+								context: script ? ("global-script" as const) : ("indirect-eval" as const),
+							}
 						: {
 								context: "direct-eval" as const,
 								layout: JSON.parse(layout) as EvalScopeLayout,
 							}),
-					origin: "eval",
+					origin: script ? "script" : "eval",
 					policy,
 				}
-			: { body: text, goal: "function", prefix, parameters, origin: "Function", policy },
+			: {
+					body: text,
+					goal: "function",
+					prefix,
+					parameters,
+					origin: "Function",
+					policy,
+				},
 	);
 	if (result.kind === "image")
 		return result.functionSource === undefined
 			? result.image
 			: [result.image, result.functionSource];
-	const [first] = result.diagnostics;
-	const syntax = result.diagnostics.every(
+	// The specification reports an early error whatever else the compiler cannot compile.
+	const early = result.diagnostics.find(
 		({ earlyError }) => earlyError?.name === "SyntaxError",
 	);
-	return [syntax ? "SyntaxError" : "EvalError", first!.message];
+	return early === undefined
+		? ["EvalError", result.diagnostics[0]!.message]
+		: ["SyntaxError", early.message];
 };

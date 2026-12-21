@@ -12,6 +12,7 @@ MalRealm *mal_realm_new(MalVm *vm) {
     realm->global_environment = (MalGlobalEnvironment) {0};
     realm->globals = malloc(sizeof(MalValue) * (usize) vm->global_capacity);
     realm->closure_metadata = (MalClosureMetadataPool) {0};
+    realm->isolated = false;
     // Pre-fill active slots before linking: the collector scans every realm in
     // vm->realms, so a realm must hold only scannable MalValues the instant it
     // becomes reachable, even if the caller has not populated it yet.
