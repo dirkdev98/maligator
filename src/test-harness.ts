@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { assertSafeOutputName, resolveBuildConfig } from "./build-config.ts";
@@ -116,7 +116,31 @@ export interface BuildNativeBinaryResult {
 	readonly artifacts: NativeArtifacts;
 }
 
-const portableRunners = new Map<string, string>();
+/** The runner and image behind each portable launcher the harness returned. */
+const portableRunners = new Map<string, { runner: string; image: string }>();
+
+function shellQuoted(value: string): string {
+	return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * A portable image needs its runner, but tests spawn build outputs directly as
+ * well as through `resolveHarnessExecutionInvocation`. An executable launcher
+ * beside the image lets both work; `exec` keeps the runner's pid, signals, stdio
+ * and exit status.
+ */
+function portableLauncher(image: string, runner: string): string {
+	const launcher = `${image.slice(0, -".image".length)}.portable`;
+	writeFileSync(
+		launcher,
+		`#!/bin/sh\nexec ${shellQuoted(runner)} ${shellQuoted(image)} "$@"\n`,
+		{
+			mode: 0o755,
+		},
+	);
+	portableRunners.set(launcher, { runner, image });
+	return launcher;
+}
 
 function unsupported(feature: string): never {
 	throw new CompilerUnavailableError(`${feature} in the native test harness`);
@@ -191,8 +215,7 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 		throw new Error(
 			`${options.fixture}: ${result.stderr.trim() || result.signal || result.status}`,
 		);
-	if (product === "portable") portableRunners.set(output, result.stdout.trim());
-	return output;
+	return product === "portable" ? portableLauncher(output, result.stdout.trim()) : output;
 }
 
 /** Compile and link a fixture into a runnable binary. Returns the target path. */
@@ -238,16 +261,16 @@ export interface HarnessExecutionInvocation {
 }
 
 /**
- * The process that runs a target the harness returned. Callers spawn targets through
- * this, so an interpreted target can name its runner and image instead of a binary.
+ * The process that runs a target the harness returned. A portable target resolves
+ * to its runner and image, skipping the launcher's shell.
  */
 export function resolveHarnessExecutionInvocation(
 	target: string,
 ): HarnessExecutionInvocation {
-	const runner = portableRunners.get(target);
-	return runner === undefined
+	const portable = portableRunners.get(target);
+	return portable === undefined
 		? { executable: target, args: [] }
-		: { executable: runner, args: [target] };
+		: { executable: portable.runner, args: [portable.image] };
 }
 
 export interface RunOptions {
