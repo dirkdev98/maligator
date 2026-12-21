@@ -3583,6 +3583,34 @@ function emit(
 					emitStringConversion(index, ir.operands[b]!, true);
 					return;
 				}
+				if (name === "toNumeric" || name === "numericUpdate") {
+					const unit = ir.operands[b + 1]!;
+					const delta = ir.op[unit] === Op.Number ? constantNumber(unit) : 0;
+					if (name === "toNumeric" || delta === 1 || delta === -1) {
+						const miss = asm.label();
+						const done = asm.label();
+						const input = readBoxed(ir.operands[b]!, T0);
+						if (name === "toNumeric") {
+							requireNumber(input, miss);
+							resultBoxed(index, input);
+						} else {
+							requireInt32(input, miss);
+							asm.emit(
+								delta === 1 ? addsWImm(LOADED, input, 1) : subsWImm(LOADED, input, 1),
+							);
+							branchTo(Cond.VS, miss);
+							boxInt32(LOADED, LOADED);
+							resultBoxed(index, LOADED);
+						}
+						asm.bind(done);
+						later(() => {
+							asm.bind(miss);
+							callRuntime(index, a, b, c);
+							asm.b(done);
+						});
+						return;
+					}
+				}
 				if (name === "iteratorStep") {
 					emitIteratorStep(index, a, b, c);
 					return;

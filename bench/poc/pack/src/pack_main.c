@@ -23,6 +23,7 @@
 #include "builtin_object.h"
 #include "builtin_promise.h"
 #include "builtin_regexp.h"
+#include "builtin_string.h"
 #include "gc.h"
 #include "generator_object.h"
 #include "builtin_async_iterator.h"
@@ -1759,7 +1760,7 @@ MalValue mal_poc_call_method(
 }
 
 // Keep the ordinary call's argument vector out of the guarded entries' frames.
-static __attribute__((noinline)) MalValue mal_poc_regexp_call_miss(
+static __attribute__((noinline)) MalValue mal_poc_call_single_argument(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue argument
 ) {
     return mal_poc_invoke(vm, callee, receiver, &argument, 1);
@@ -1769,14 +1770,26 @@ MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver,
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     MalValue result = mal_regexp_try_exec_call(vm, callee, receiver, argument);
-    return result == MAL_VALUE_EMPTY ? mal_poc_regexp_call_miss(vm, callee, receiver, argument) : result;
+    return result == MAL_VALUE_EMPTY ? mal_poc_call_single_argument(vm, callee, receiver, argument) : result;
 }
 
 MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     MalValue result = mal_regexp_try_test_call(vm, callee, receiver, argument);
-    return result == MAL_VALUE_EMPTY ? mal_poc_regexp_call_miss(vm, callee, receiver, argument) : result;
+    return result == MAL_VALUE_EMPTY ? mal_poc_call_single_argument(vm, callee, receiver, argument) : result;
+}
+
+MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (mal_value_is_string(receiver) && mal_ops_is_number(argument) &&
+        mal_value_is_native_function_object(callee) &&
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) ==
+            mal_builtin_string_char_code_at_callback) {
+        return mal_builtin_string_char_code_at_number(receiver, mal_ops_number_as_f64(argument));
+    }
+    return mal_poc_call_single_argument(vm, callee, receiver, argument);
 }
 
 bool mal_poc_exception_pending(MalVm *vm) {

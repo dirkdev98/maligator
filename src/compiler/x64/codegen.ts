@@ -1451,6 +1451,23 @@ export function generateX64(
 					return;
 				}
 				const done = asm.label();
+				if (name === "toNumeric" || name === "numericUpdate") {
+					const unit = ir.operands[b + 1]!;
+					const delta = ir.op[unit] === Op.Number ? constantNumber(unit) : 0;
+					if (name === "toNumeric" || delta === 1 || delta === -1) {
+						const miss = asm.label();
+						loadBoxed(RAX, ir.operands[b]!);
+						if (name === "toNumeric") requireNumber(RAX, miss);
+						else {
+							requireInt32(RAX, miss);
+							asm.aluImm("add", 32, RAX, delta);
+							asm.jcc(Cc.o, miss);
+							boxInt32(RAX);
+						}
+						asm.jmp(done);
+						asm.bind(miss);
+					}
+				}
 				if (vectorReads.has(value)) {
 					const materialized = asm.label();
 					loadBoxed(RAX, ir.operands[b]!);

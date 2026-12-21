@@ -7100,12 +7100,20 @@ class FamilyLowering {
 				node.arguments.length === 1
 			) {
 				const name = callee.property.name;
-				if (name === "exec" || name === "test")
-					return this.#runtime(
-						name === "exec" ? "regexpExecCall" : "regexpTestCall",
-						position,
-						[method, member.object, ...this.#values(node.arguments)],
-					);
+				const entry =
+					name === "exec"
+						? "regexpExecCall"
+						: name === "test"
+							? "regexpTestCall"
+							: name === "charCodeAt"
+								? "stringCharCodeAtCall"
+								: undefined;
+				if (entry !== undefined)
+					return this.#runtime(entry, position, [
+						method,
+						member.object,
+						...this.#values(node.arguments),
+					]);
 			}
 			return this.#invoke(
 				method,

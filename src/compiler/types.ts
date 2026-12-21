@@ -127,6 +127,7 @@ const RUNTIME_TYPES: Readonly<
 	templateConcat: Type.string,
 	regexpExecCall: ANY,
 	regexpTestCall: ANY,
+	stringCharCodeAtCall: ANY,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

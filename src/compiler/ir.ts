@@ -421,6 +421,7 @@ export const RUNTIME = [
 	{ name: "templateConcat", operands: -2 },
 	{ name: "regexpExecCall", operands: 3 },
 	{ name: "regexpTestCall", operands: 3 },
+	{ name: "stringCharCodeAtCall", operands: 3 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
