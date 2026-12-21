@@ -1,10 +1,12 @@
-import { symlinkSync } from "node:fs";
+import { renameSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
 	buildsNative,
 	cleanCopy,
+	DRIVER_HOSTS,
 	driverFor,
 	executableDigest,
 	outputs,
@@ -17,6 +19,19 @@ import type { Project } from "./support.ts";
 afterAll(removeProjects);
 
 const repositoryModules = path.resolve(import.meta.dirname, "../../node_modules");
+
+const COMPARISON = `
+let calls = 0;
+const a: number = 1, c = 1;
+function b() { calls++; return 2; }
+console.log(a < b(), b() > -c, calls);
+`;
+const REGEX = 'if (true) /x!/.test("x!") && console.log("matched");';
+const MALFORMED = "if (false) { const n: number number = 3 }";
+
+function typedProject(source: string): Project {
+	return sourceProject({ "main.js": 'import "./app.ts";', "app.ts": source });
+}
 
 /** An ESM project whose bare imports resolve to the repository's locked dependencies. */
 function withDependencies(files: Readonly<Record<string, string>>): Project {
@@ -60,6 +75,78 @@ describe.skipIf(!buildsNative)("the native and the Node-hosted driver", () => {
 		const copy = cleanCopy(target);
 		return { onNode: build(target, pack), copy, onNative: build(copy, pack, [], native) };
 	}
+
+	describe.each(DRIVER_HOSTS)("TypeScript on the %s host", (host) => {
+		test.each([
+			["comparison expressions", COMPARISON],
+			["a regular expression after a control header", REGEX],
+		])("builds %s with Node's behavior", (_name, source) => {
+			const target = typedProject(source);
+			const result = build(target, pack, [], driverFor(host, pack));
+			expect(result.status, result.stderr).toBe(0);
+			const { product, node } = outputs(target);
+			expect(node).toMatch(/\S/u);
+			expect(product).toBe(node);
+		});
+
+		test("rejects a malformed annotation while keeping the previous executable", () => {
+			const target = typedProject(COMPARISON);
+			const driver = driverFor(host, pack);
+			const first = build(target, pack, [], driver);
+			expect(first.status, first.stderr).toBe(0);
+			const published = executableDigest(target);
+
+			writeFileSync(path.join(target.graph.root, "app.ts"), MALFORMED);
+			const rejected = build(target, pack, [], driver);
+			expect(rejected.status, rejected.stderr).toBe(1);
+			expect(rejected.stderr).toContain("malformed type annotations");
+			expect(executableDigest(target)).toBe(published);
+		});
+
+		test("watch publishes valid TypeScript edits and keeps the executable after a malformed annotation", async () => {
+			const target = typedProject('console.log("previous executable");');
+			const driver = driverFor(host, pack);
+			const watcher = new WatchProcess({
+				entry: target.graph.entry,
+				output: target.output,
+				store: target.store,
+				pack,
+				...(driver === undefined ? {} : { driver }),
+			});
+			const file = path.join(target.graph.root, "app.ts");
+			async function edit(source: string) {
+				const after = watcher.messages.length;
+				const pending = `${file}.next`;
+				writeFileSync(pending, source);
+				renameSync(pending, file);
+				return await watcher.next(
+					(message) =>
+						message.type === "build" && (message.trigger?.events.includes(file) ?? false),
+					after,
+					10_000,
+				);
+			}
+			try {
+				expect((await watcher.build(0)).ok).toBe(true);
+				const published = await edit(COMPARISON + REGEX);
+				expect(published?.ok, JSON.stringify(published?.diagnostics)).toBe(true);
+				const { product, node } = outputs(target);
+				expect(node).toMatch(/\S/u);
+				expect(product).toBe(node);
+				const digest = executableDigest(target);
+
+				const rejected = await edit(MALFORMED);
+				expect(rejected?.ok).toBe(false);
+				expect(JSON.stringify(rejected?.diagnostics ?? rejected?.error)).toContain(
+					"malformed type annotations",
+				);
+				expect(executableDigest(target)).toBe(digest);
+				expect(outputs(target).product).toBe(node);
+			} finally {
+				await watcher.quit(5_000);
+			}
+		});
+	});
 
 	test("link one executable for named imports from CommonJS and dual packages, and it prints what Node prints", () => {
 		const target = withDependencies({ "main.js": NAMED_IMPORTS });

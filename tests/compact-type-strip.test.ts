@@ -60,6 +60,111 @@ function captureSyntaxError(run: () => void): SyntaxError {
 }
 
 describe("stripCompactTypes", () => {
+	test.each([
+		["with a unary minus", "console.log(a < b(), b() > -c, calls);"],
+		[
+			"with unary plus, negation, and array operands",
+			"f(lo < mid > +hi, lo < mid > !ready, lo < mid > [hi]);",
+		],
+		["with a line break before unary minus", "print(left < center >\n -right);"],
+		[
+			"with composite operators",
+			"f(low <= mid > (high), low < mid >= high, low < mid >> high);",
+		],
+		[
+			"with calls inside a balanced angle pair",
+			"print(first < nested(next()), get() > (last));",
+		],
+		["before another binding", "const smaller = left < right, answer: number = 7;"],
+	])("preserves comparisons %s", (_name, source) => {
+		expect(strip(source)).toBe(stripTypeScriptTypes(source, { mode: "strip" }));
+	});
+
+	test.each([
+		["a nested generic call", "consume<Foo<Bar<number>>>(input);"],
+		["a binary operator after specialization", "output=value<number> / 2;"],
+		["a tagged template", "const value = tag<string>`a`;"],
+		["a postfix line break", "const specialized = wrap<number>\nspecialized(value);"],
+		[
+			"a constrained generic declaration",
+			"function id<T extends readonly unknown[]>(x:T): T { return x }",
+		],
+		[
+			"a constrained generic arrow",
+			"const copy = <T extends readonly (readonly number[])[]>(value: T) => value;",
+		],
+	])("erases type arguments or parameters in %s", (_name, source) => {
+		expect(strip(source)).toBe(stripTypeScriptTypes(source, { mode: "strip" }));
+	});
+
+	test.each([
+		["if", "if ((check())) /* comment */ /x!/.test(input);"],
+		["while", "while (count++ < 1) /[!)]/.test(input);"],
+		["for", "for (; i < 1; i++) /for!/.test(input);"],
+		[
+			"for await",
+			"async function f(source: AsyncIterable<number>) { for await (const x of source) /x!/.test(String(x)); }",
+		],
+	])("keeps a regular expression after a %s header", (_name, source) => {
+		expect(strip(source)).toBe(stripTypeScriptTypes(source, { mode: "strip" }));
+	});
+
+	test("keeps a regular expression after a sloppy-mode with header", () => {
+		const source = 'with ({ value: "x!" }) /x!/.test(value);';
+		expect(runInNewContext(strip(source))).toBe(true);
+	});
+
+	test("keeps division after calls to keyword-named members and parenthesized values", () => {
+		const source = "const n: number = object.if(9) / 3; const y = ((f())) / value!;";
+		expect(strip(source)).toBe(stripTypeScriptTypes(source, { mode: "strip" }));
+	});
+
+	test.each([
+		["a variable", "if (false) { const n: number number = 3 }"],
+		["a const without an initializer", "const n: number\nother = 3;"],
+		["a parameter", "function f(x: number number) {}"],
+		["an arrow return type", "const f = (x): number number => x;"],
+		["an ambiguous arrow return type", "const f = (x): (number) => x;"],
+		["a field", "class C { p: number number = 5; }"],
+		["an index signature", "class C { [key: string number]: number }"],
+		["an interface property type", "interface Bad { p: number number }"],
+		["an object property type", "let value: { x: number number };"],
+		["a generic argument list", "let value: Map<string number>;"],
+		["a tuple element", "let value: [number number];"],
+		["a template interpolation", "let value: `hello ${string number}`;"],
+		["a dangling union", "let value: number |;"],
+		["a conditional branch", "let value: T extends X ? A;"],
+		["a numeric literal with an identifier suffix", "let value: 1number;"],
+		["type arguments on a primitive", "let value: number<T>;"],
+	])("rejects malformed types in %s", (_name, source) => {
+		expect(() => stripTypeScriptTypes(source, { mode: "strip" })).toThrow(SyntaxError);
+		expect(() => stripCompactTypes(source)).toThrow(TypeScriptStripError);
+	});
+
+	test.each([
+		[
+			"a constrained infer in a tuple",
+			"let value: T extends [infer X extends string] ? X : never;",
+		],
+		[
+			"a constrained infer in a conditional",
+			"let value: T extends infer X extends string ? X : never;",
+		],
+		["a parenthesized arrow result", "const f = (x): (number | string) => x;"],
+		["a contextual type identifier", "let value: abstract<T>;"],
+		[
+			"a mapped type with a template key",
+			"let value: { readonly [K in keyof T as `x${K & string}`]?: T[K] };",
+		],
+		[
+			"a class return predicate",
+			"class Check { object(x: unknown): x is X { return true; } }",
+		],
+		["a declaration followed by a separate statement", "let value: T\nother = 3;"],
+	])("erases a complete type in %s", (_name, source) => {
+		expect(strip(source)).toBe(stripTypeScriptTypes(source, { mode: "strip" }));
+	});
+
 	test("preserves string module names beside erased inline type specifiers", () => {
 		const source = `import { "odd-name" as value, type Shape } from "package";
 const answer: number = value;

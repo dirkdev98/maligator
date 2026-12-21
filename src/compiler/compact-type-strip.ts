@@ -3,7 +3,7 @@
  * can produce different output for source that already stripped successfully;
  * the compiler includes it in the producer identity of every record.
  */
-export const TYPE_STRIPPER_IDENTITY = "compact-type-strip-v11";
+export const TYPE_STRIPPER_IDENTITY = "compact-type-strip-v12";
 
 /**
  * Erase types in place: every type span becomes spaces, so the result has the
@@ -323,7 +323,7 @@ function scanSyntax(source: string, filePath: string): CodeMask {
 		}
 		fail(filePath, start, "unterminated strings");
 	};
-	const canStartRegex = (position: number): boolean => {
+	const canStartRegex = (position: number, controlClose: number): boolean => {
 		let rawPrevious = position - 1;
 		while (
 			rawPrevious >= 0 &&
@@ -343,8 +343,15 @@ function scanSyntax(source: string, filePath: string): CodeMask {
 			return false;
 		const previous = previousCodeIndex(code, position - 1);
 		if (previous < 0) return true;
-		if (source[previous] === ">" && closesAssertionGeneric(source, code, previous)) {
-			return false;
+		if (source[previous] === ")") return previous === controlClose;
+		if (source[previous] === ">") {
+			const open = openAngleBefore(source, code, previous);
+			if (
+				open >= 0 &&
+				(insideAssertionType(source, code, open) ||
+					expressionTypeArguments(source, code, open, previous))
+			)
+				return false;
 		}
 		// A postfix `!` is a non-null assertion, so `value! / 2` divides.
 		if (source[previous] === "!") {
@@ -352,7 +359,7 @@ function scanSyntax(source: string, filePath: string): CodeMask {
 			while (source[operand] === "!") operand = previousCodeIndex(code, operand - 1);
 			const word = wordAtPreviousCode(source, code, operand + 1);
 			return !(
-				source[operand] === ")" ||
+				(source[operand] === ")" && operand !== controlClose) ||
 				source[operand] === "]" ||
 				(isIdentifierPart(source[operand]) &&
 					(word === undefined || !regexPrefixWords.has(word.text)))
@@ -415,6 +422,8 @@ function scanSyntax(source: string, filePath: string): CodeMask {
 	}
 	function scanCode(start: number, templateExpression: boolean): number {
 		let depth = 1;
+		const parens: Array<boolean> = [];
+		let controlClose = -1;
 		let i = start;
 		while (i < source.length) {
 			const unit = source.charCodeAt(i);
@@ -428,7 +437,7 @@ function scanSyntax(source: string, filePath: string): CodeMask {
 					i = markComment(i);
 					continue;
 				}
-				if (canStartRegex(i)) {
+				if (canStartRegex(i, controlClose)) {
 					i = markRegex(i);
 					continue;
 				}
@@ -456,6 +465,8 @@ function scanSyntax(source: string, filePath: string): CodeMask {
 				code.wordRanges.push(wordStart, i);
 				continue;
 			}
+			if (unit === 40) parens.push(opensControlHead(source, code, i));
+			if (unit === 41 && parens.pop()) controlClose = i;
 			live[i] = unit >= 0x80 && isWhitespaceUnit(unit) ? whitespace : token;
 			indexPunctuation(code, source, i++, unit);
 			if (templateExpression) {
@@ -475,34 +486,41 @@ function scanSyntax(source: string, filePath: string): CodeMask {
 	return code;
 }
 
-/**
- * Whether the `>` at `close` ends type arguments in an `as` or `satisfies`
- * type, as in `value as Box<T> / 2`. The lexer asks this before the code mask
- * is complete, so it scans back instead of using the pairing of `pairAngles`,
- * and stops where a type argument list cannot reach: at a `;` or `=`, or an
- * unbalanced bracket.
- */
-function closesAssertionGeneric(source: string, code: CodeMask, close: number): boolean {
+function opensControlHead(source: string, code: CodeMask, open: number): boolean {
+	let word = wordAtPreviousCode(source, code, open);
+	if (word?.text === "await") {
+		word = wordAtPreviousCode(source, code, word.start);
+		if (word?.text !== "for") return false;
+	}
+	if (word === undefined || !controlWords.has(word.text)) return false;
+	const before = source[previousCodeIndex(code, word.start - 1)];
+	return before !== "." && before !== "#";
+}
+
+/** Before scanning finishes, angle pairing must stay within the scanned prefix. */
+function openAngleBefore(source: string, code: CodeMask, close: number): number {
 	let angles = 0;
 	let brackets = 0;
-	let open = -1;
 	for (let i = close; i >= 0; i--) {
 		if (!code.live[i]) continue;
 		const char = source[i]!;
-		if (char === ">" && source[i - 1] !== "=") angles++;
-		else if (char === "<" && --angles === 0) {
-			open = i;
-			break;
+		if (brackets === 0 && char === ">" && source[i - 1] !== "=") angles++;
+		else if (brackets === 0 && char === "<" && --angles === 0) {
+			return i;
 		} else if (char === ")" || char === "]" || char === "}") brackets++;
 		else if (char === "(" || char === "[" || char === "{") {
-			if (--brackets < 0) return false;
+			if (--brackets < 0) return -1;
 		} else if (
 			brackets === 0 &&
 			(char === ";" || (char === "=" && source[i + 1] !== ">"))
 		)
-			return false;
+			return -1;
 	}
-	if (open < 0) return false;
+	return -1;
+}
+
+/** An assertion type also ends an operand, as in `value as Box<T> / 2`. */
+function insideAssertionType(source: string, code: CodeMask, open: number): boolean {
 	let cursor = open;
 	while (cursor > 0) {
 		const word = wordAtPreviousCode(source, code, cursor);
@@ -943,9 +961,9 @@ function blankTopLevelTypeDeclarations(
 			} else if (word.text === "interface") {
 				const name = wordAt(source, code, nextCodeIndex(code, word.end));
 				if (name === undefined) continue;
-				const open = findCodeChar(source, code, "{", name.end);
+				const open = findInterfaceBody(source, code, name.end);
 				if (open < 0 || hasStatementBoundary(source, code, name.end, open)) continue;
-				const close = matching(source, code, open, "{", "}", filePath);
+				const close = interfaceBodyClose(source, code, open, filePath);
 				const semicolon = nextCodeIndex(code, close + 1);
 				blankTypeDeclaration(
 					output,
@@ -1106,7 +1124,7 @@ function blankTopLevelTypeDeclarations(
 			if (!name) continue;
 			const open = findInterfaceBody(source, code, name.end);
 			if (open < 0) continue;
-			const close = matching(source, code, open, "{", "}", filePath);
+			const close = interfaceBodyClose(source, code, open, filePath);
 			const semicolon = nextCodeIndex(code, close + 1);
 			blankTypeDeclaration(
 				output,
@@ -1117,6 +1135,17 @@ function blankTopLevelTypeDeclarations(
 			);
 		}
 	}
+}
+
+function interfaceBodyClose(
+	source: string,
+	code: CodeMask,
+	open: number,
+	filePath: string,
+): number {
+	const members = new TypeSyntax(source, code, open + 1);
+	if (!members.members()) fail(filePath, members.at, "malformed interface members");
+	return members.end - 1;
 }
 
 /**
@@ -1403,7 +1432,10 @@ function blankClassMembers(
 		if (atMemberLevel && char === "[" && isIndexSignature(source, code, i)) {
 			const start = classMemberModifiersStart(source, code, i);
 			const close = matching(source, code, i, "[", "]", filePath);
+			const index = new TypeSyntax(source, code, i, close + 1);
+			if (!index.bracketMember()) fail(filePath, index.at, "malformed type annotations");
 			const colon = nextCodeIndex(code, close + 1);
+			if (source[colon] !== ":") fail(filePath, colon, "malformed index signatures");
 			const end = findTypeEnd(source, code, colon + 1, [";", ","], filePath);
 			blank(output, source, start, source[end] === ";" ? end + 1 : end);
 			i = end - 1;
@@ -1452,7 +1484,7 @@ function blankClassMembers(
 			if (source[after] === ":") {
 				blank(output, source, after, trailingTriviaStart(source, code, after, memberEnd));
 			}
-			i = close;
+			i = memberEnd - 1;
 			continue;
 		}
 		if (char === "{") braces++;
@@ -1672,23 +1704,9 @@ function blankGenericSyntax(
 	for (const open of code.lessThan) {
 		if (open <= skipThrough || !code.live[open]) continue;
 		if (functionGenerics.has(open)) continue;
-		const before = previousCodeIndex(code, open - 1);
-		if (
-			!isIdentifierPart(source[before]) &&
-			source[before] !== ")" &&
-			source[before] !== "]" &&
-			!(source[before] === "." && source[before - 1] === "?")
-		)
-			continue;
 		const close = matchingOrMinusOne(source, code, open, "<", ">");
-		if (close < 0 || containsExpressionSyntax(open, close)) continue;
-		const after = nextCodeIndex(code, close + 1);
-		// As in TypeScript, a line break after `>` also ends type arguments.
-		const instantiationExpressionFollower =
-			after >= source.length ||
-			"([`.,;)]}?!+-*/%&|^".includes(source[after]!) ||
-			hasLineBreak(source, close + 1, after);
-		if (!instantiationExpressionFollower) continue;
+		if (close < 0 || !typeArgumentFollower(source, code, close)) continue;
+		if (!expressionTypeArguments(source, code, open, close)) continue;
 		blank(output, source, open, close + 1);
 		skipThrough = close;
 	}
@@ -1715,6 +1733,70 @@ function blankGenericSyntax(
 		}
 		skipThrough = close;
 	}
+}
+
+/** Expression parsing can roll back a balanced angle pair to ordinary operators. */
+function expressionTypeArguments(
+	source: string,
+	code: CodeMask,
+	open: number,
+	close: number,
+): boolean {
+	if (source[open + 1] === "=" || source[close + 1] === "=") return false;
+	const before = previousCodeIndex(code, open - 1);
+	if (
+		!isIdentifierPart(source[before]) &&
+		!")]".includes(source[before] ?? " ") &&
+		!(source[before] === "." && source[before - 1] === "?")
+	)
+		return false;
+	const type = new TypeSyntax(source, code, open, close + 1);
+	return type.arguments() && type.end === close + 1;
+}
+
+const binaryTypeArgumentFollowers = new Set(["as", "satisfies", "in", "instanceof"]);
+const statementOnlyWords = new Set([
+	"break",
+	"case",
+	"catch",
+	"const",
+	"continue",
+	"debugger",
+	"default",
+	"do",
+	"else",
+	"export",
+	"finally",
+	"for",
+	"if",
+	"return",
+	"switch",
+	"throw",
+	"try",
+	"var",
+	"while",
+	"with",
+]);
+
+/** Use TypeScript's lookahead after a speculative expression type argument list. */
+function typeArgumentFollower(source: string, code: CodeMask, close: number): boolean {
+	const after = nextSyntaxIndex(source, code, close + 1);
+	if (after === source.length) return true;
+	const char = source[after]!;
+	if (char === "(" || char === "`") return true;
+	if (char === "+" || char === "-") return false;
+	if (char === "<") return source[after + 1] === "=";
+	if (char === ">") return source.startsWith(">>>", after);
+	if (hasLineBreak(source, close + 1, after)) return true;
+	const word = wordAt(source, code, after);
+	if (word !== undefined) {
+		return (
+			binaryTypeArgumentFollowers.has(word.text) || statementOnlyWords.has(word.text)
+		);
+	}
+	return (
+		!"[{'\"!~#@0123456789".includes(char) && !(char === "." && isDigit(source[after + 1]))
+	);
 }
 
 function findArrowAfterParameters(
@@ -1876,7 +1958,6 @@ function blankVariableAnnotations(
 			continue;
 		let i = word.end;
 		let nested = 0;
-		let angles = 0;
 		let initialized = false;
 		let lastToken = -1;
 		while (i < source.length) {
@@ -1921,12 +2002,28 @@ function blankVariableAnnotations(
 				break;
 			if (char === "(" || char === "[" || char === "{") nested++;
 			if ((char === ")" || char === "]" || char === "}") && nested > 0) nested--;
-			if (char === "<") angles++;
-			if (char === ">" && angles > 0) angles--;
-			if (nested === 0 && angles === 0 && char === "=") initialized = true;
-			if (nested === 0 && angles === 0 && char === ",") initialized = false;
-			if (nested === 0 && angles === 0 && char === ":" && !initialized) {
+			if (
+				nested === 0 &&
+				initialized &&
+				char === "<" &&
+				(output[i] !== 0 || insideAssertionType(source, code, i))
+			) {
+				const close = matchingOrMinusOne(source, code, i, "<", ">");
+				if (close >= 0) {
+					lastToken = close;
+					i = close + 1;
+					continue;
+				}
+			}
+			if (nested === 0 && char === "=") initialized = true;
+			if (nested === 0 && char === ",") initialized = false;
+			if (nested === 0 && char === ":" && !initialized) {
 				const end = findTypeEnd(source, code, i + 1, ["=", ",", ";"], filePath);
+				if (
+					word.text === "const" &&
+					(source[end] !== "=" || "=>".includes(source[end + 1] ?? " "))
+				)
+					fail(filePath, end, "an uninitialized const declaration");
 				blank(output, source, i, trailingTriviaStart(source, code, i, end));
 				lastToken = previousCodeIndex(code, end - 1);
 				i = end;
@@ -2242,10 +2339,14 @@ function isTypeAssertionOperator(source: string, code: CodeMask, word: Word): bo
 	}
 	let rawPrevious = word.start - 1;
 	while (rawPrevious >= 0 && /\s/u.test(source[rawPrevious]!)) rawPrevious--;
+	const angle =
+		source[previous] === ">" ? anglePartnerOrMinusOne(source, code, previous) : -1;
 	const canEndExpression =
 		isIdentifierPart(source[previous]) ||
 		")]}".includes(source[previous]!) ||
-		(source[previous] === ">" && closesAssertionGeneric(source, code, previous)) ||
+		(angle >= 0 &&
+			(insideAssertionType(source, code, angle) ||
+				expressionTypeArguments(source, code, angle, previous))) ||
 		"'\"`/!".includes(source[rawPrevious]!);
 	if (!canEndExpression || source[previous] === "." || source[previous] === "#") {
 		return false;
@@ -2524,6 +2625,9 @@ function blankArrowAnnotations(
 				filePath,
 			);
 			if (head.returnColon !== undefined) {
+				const type = new TypeSyntax(source, code, head.returnColon + 1, arrow);
+				if (!type.returnType() || type.at !== arrow)
+					fail(filePath, type.at, "malformed type annotations");
 				const typeEnd = trailingTriviaStart(source, code, head.returnColon, arrow);
 				blank(output, source, head.returnColon, typeEnd);
 				if (hasLineBreak(source, typeEnd, arrow))
@@ -2765,7 +2869,14 @@ function blankParameterAnnotations(
 		if (char === ")" || char === "]" || char === "}") nested--;
 		if (nested === 0 && initialized && char === "<") {
 			const end = matchingOrMinusOne(source, code, i, "<", ">");
-			if (end > i && end < close && source[nextCodeIndex(code, end + 1)] === "(") {
+			if (
+				end > i &&
+				end < close &&
+				(output[i] !== 0 ||
+					insideAssertionType(source, code, i) ||
+					(typeArgumentFollower(source, code, end) &&
+						expressionTypeArguments(source, code, i, end)))
+			) {
 				i = end;
 				continue;
 			}
@@ -2787,8 +2898,352 @@ function blankParameterAnnotations(
 	}
 }
 
-/** Words a type operand follows, so a top-level `{` after one opens an object type. */
+/** Words after which an assertion type can take an object operand. */
 const TYPE_OPERAND_WORDS = new Set(["extends", "is", "keyof", "readonly"]);
+
+function isDigit(char: string | undefined): boolean {
+	return char !== undefined && char >= "0" && char <= "9";
+}
+
+const typeNumberLiteral =
+	/(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*n?|0[bB][01](?:_?[01])*n?|0[oO][0-7](?:_?[0-7])*n?|[0-9](?:_?[0-9])*n|(?:[0-9](?:_?[0-9])*(?:\.(?:[0-9](?:_?[0-9])*)?)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?)/uy;
+
+/**
+ * Read the type before erasing it. A balanced span alone can contain invalid
+ * types or even runtime calls, which would disappear before the JS parser sees it.
+ */
+class TypeSyntax {
+	readonly source: string;
+	readonly code: CodeMask;
+	readonly limit: number;
+	at: number;
+	end: number;
+
+	constructor(source: string, code: CodeMask, start: number, limit = source.length) {
+		this.source = source;
+		this.code = code;
+		this.limit = limit;
+		this.at = Math.min(nextCodeIndex(code, start), limit);
+		this.end = start;
+	}
+
+	advance(end: number): void {
+		this.end = end;
+		this.at = Math.min(nextCodeIndex(this.code, end), this.limit);
+	}
+
+	take(text: string): boolean {
+		if (this.at + text.length > this.limit || !this.source.startsWith(text, this.at))
+			return false;
+		this.advance(this.at + text.length);
+		return true;
+	}
+
+	peekWord(): Word | undefined {
+		return this.at < this.limit ? wordAt(this.source, this.code, this.at) : undefined;
+	}
+
+	takeWord(text: string): boolean {
+		const word = this.peekWord();
+		if (word?.text !== text) return false;
+		this.advance(word.end);
+		return true;
+	}
+
+	lineBreak(): boolean {
+		return hasLineBreak(this.source, this.end, this.at);
+	}
+
+	type(conditional = true): boolean {
+		this.take("|");
+		if (!this.intersection(conditional)) return false;
+		while (this.take("|")) {
+			if (!this.intersection(conditional)) return false;
+		}
+		if (!conditional || this.lineBreak() || !this.takeWord("extends")) return true;
+		return (
+			this.type(false) && this.take("?") && this.type() && this.take(":") && this.type()
+		);
+	}
+
+	intersection(conditional: boolean): boolean {
+		this.take("&");
+		if (!this.operand(conditional)) return false;
+		while (this.take("&")) {
+			if (!this.operand(conditional)) return false;
+		}
+		return true;
+	}
+
+	operand(conditional: boolean): boolean {
+		if (this.takeWord("keyof") || this.takeWord("readonly") || this.takeWord("unique"))
+			return this.operand(conditional);
+		if (this.takeWord("infer")) {
+			const name = this.peekWord();
+			if (name === undefined) return false;
+			this.advance(name.end);
+			// A following `?` can belong to a conditional type on the inferred type.
+			const end = this.end;
+			if (this.takeWord("extends")) {
+				if (!this.type(false)) return false;
+				if (conditional && this.source[this.at] === "?") this.advance(end);
+			}
+		} else if (!this.primary()) {
+			return false;
+		}
+		while (!this.lineBreak() && this.take("[")) {
+			if (!this.take("]") && !(this.type() && this.take("]"))) return false;
+		}
+		return true;
+	}
+
+	primary(): boolean {
+		const char = this.source[this.at];
+		if (char === "(") {
+			const close = matchingOrMinusOne(this.source, this.code, this.at, "(", ")");
+			if (close < 0 || close >= this.limit) return false;
+			const after = nextCodeIndex(this.code, close + 1);
+			if (after <= this.limit && this.source.startsWith("=>", after)) {
+				const start = this.at;
+				const end = this.end;
+				if (this.parameters()) return this.take("=>") && this.returnType();
+				this.at = start;
+				this.end = end;
+			}
+			return this.take("(") && this.type() && this.take(")");
+		}
+		const first = this.peekWord();
+		if (
+			first?.text === "abstract" &&
+			wordAt(this.source, this.code, nextCodeIndex(this.code, first.end))?.text === "new"
+		) {
+			this.advance(first.end);
+		}
+		if (char === "<" || this.takeWord("new")) {
+			return (
+				this.typeParameters() && this.parameters() && this.take("=>") && this.returnType()
+			);
+		}
+		if (this.take("{")) return this.members();
+		if (this.take("[")) return this.tuple();
+		const templateEnd = this.code.templateEnds.get(this.at);
+		if (templateEnd !== undefined) return this.template(templateEnd);
+		if (
+			char === "-" ||
+			char === "'" ||
+			char === '"' ||
+			isDigit(char) ||
+			(char === "." && isDigit(this.source[this.at + 1]))
+		) {
+			const negative = this.take("-");
+			return (!negative && this.stringLiteral()) || this.numberLiteral();
+		}
+		const query = this.takeWord("typeof");
+		const name = this.peekWord();
+		if (!name || statementOnlyWords.has(name.text)) return false;
+		this.advance(name.end);
+		if (
+			!query &&
+			(name.text === "true" ||
+				name.text === "false" ||
+				name.text === "this" ||
+				name.text === "void" ||
+				(this.source[this.at] !== "." && nonGenericTypeWords.has(name.text)))
+		) {
+			return true;
+		}
+		if (name.text === "import") {
+			if (!this.take("(") || !this.stringLiteral()) return false;
+			if (this.take(",") && !this.skipPair("{", "}")) return false;
+			if (!this.take(")")) return false;
+		}
+		while (this.take(".")) {
+			const member = this.peekWord();
+			if (!member) return false;
+			this.advance(member.end);
+		}
+		return this.source[this.at] !== "<" || this.lineBreak() || this.arguments();
+	}
+
+	numberLiteral(): boolean {
+		typeNumberLiteral.lastIndex = this.at;
+		if (!typeNumberLiteral.test(this.source)) return false;
+		this.advance(typeNumberLiteral.lastIndex);
+		return true;
+	}
+
+	template(end: number): boolean {
+		for (let i = this.at + 1; i < end; i++) {
+			if (this.source[i] === "\\") {
+				i++;
+			} else if (this.source[i] === "$" && this.source[i + 1] === "{") {
+				this.advance(i + 2);
+				if (!this.type() || !this.take("}")) return false;
+				i = this.end - 1;
+			}
+		}
+		this.advance(end);
+		return true;
+	}
+
+	stringLiteral(): boolean {
+		const char = this.source[this.at];
+		if (char !== "'" && char !== '"') return false;
+		this.advance(literalEnd(this.source, this.at));
+		return true;
+	}
+
+	skipPair(open: string, close: string): boolean {
+		const end =
+			this.source[this.at] === open
+				? matchingOrMinusOne(this.source, this.code, this.at, open, close)
+				: -1;
+		if (end < 0 || end >= this.limit) return false;
+		this.advance(end + 1);
+		return true;
+	}
+
+	arguments(): boolean {
+		if (!this.take("<")) return false;
+		while (!this.take(">")) {
+			if (!this.type()) return false;
+			if (!this.take(",")) return this.take(">");
+		}
+		return true;
+	}
+
+	typeParameters(): boolean {
+		if (!this.take("<")) return true;
+		while (!this.take(">")) {
+			this.takeWord("const");
+			this.takeWord("in");
+			this.takeWord("out");
+			const name = this.peekWord();
+			if (!name) return false;
+			this.advance(name.end);
+			if (this.takeWord("extends") && !this.type()) return false;
+			if (this.take("=") && !this.type()) return false;
+			if (!this.take(",")) return this.take(">");
+		}
+		return true;
+	}
+
+	parameters(): boolean {
+		if (!this.take("(")) return false;
+		while (!this.take(")")) {
+			this.take("...");
+			const name = this.peekWord();
+			if (name) this.advance(name.end);
+			else if (!this.skipPair("{", "}") && !this.skipPair("[", "]")) return false;
+			this.take("?");
+			if (this.take(":") && !this.type()) return false;
+			if (!this.take(",")) return this.take(")");
+		}
+		return true;
+	}
+
+	returnType(): boolean {
+		const subject = this.peekWord();
+		if (subject) {
+			const asserted =
+				subject.text === "asserts"
+					? wordAt(this.source, this.code, nextCodeIndex(this.code, subject.end))
+					: undefined;
+			const end = (asserted ?? subject).end;
+			const operator = wordAt(this.source, this.code, nextCodeIndex(this.code, end));
+			if (operator?.text === "is" && !hasLineBreak(this.source, end, operator.start)) {
+				this.advance(operator.end);
+				return this.type();
+			}
+			if (asserted !== undefined) {
+				this.advance(asserted.end);
+				return true;
+			}
+		}
+		return this.type();
+	}
+
+	tuple(): boolean {
+		while (!this.take("]")) {
+			this.take("...");
+			const label = this.peekWord();
+			if (label !== undefined) {
+				let colon = nextCodeIndex(this.code, label.end);
+				if (this.source[colon] === "?") colon = nextCodeIndex(this.code, colon + 1);
+				if (this.source[colon] === ":") this.advance(colon + 1);
+			}
+			if (!this.type()) return false;
+			this.take("?");
+			if (!this.take(",")) return this.take("]");
+		}
+		return true;
+	}
+
+	members(): boolean {
+		while (!this.take("}")) {
+			if (!this.member()) return false;
+			if (this.take(";") || this.take(",") || this.lineBreak()) continue;
+			return this.take("}");
+		}
+		return true;
+	}
+
+	member(): boolean {
+		const sign = this.take("+") || this.take("-");
+		const word = this.peekWord();
+		if (
+			word !== undefined &&
+			(word.text === "readonly" || word.text === "get" || word.text === "set")
+		) {
+			const next = nextCodeIndex(this.code, word.end);
+			if (
+				sign ||
+				this.source[next] === "[" ||
+				this.source[next] === "'" ||
+				this.source[next] === '"' ||
+				isIdentifierStartAt(this.source, next) ||
+				isDigit(this.source[next])
+			)
+				this.advance(word.end);
+		} else if (sign) {
+			return false;
+		}
+		const first = this.source[this.at];
+		if (first === "[") {
+			if (!this.bracketMember()) return false;
+		} else if (first !== "<" && first !== "(") {
+			const name = this.peekWord();
+			if (name) this.advance(name.end);
+			else if (!this.stringLiteral() && !this.numberLiteral()) return false;
+		}
+		if (first === "[" && (this.take("+") || this.take("-"))) {
+			if (!this.take("?")) return false;
+		} else {
+			this.take("?");
+		}
+		if (this.source[this.at] === "(" || this.source[this.at] === "<") {
+			return (
+				this.typeParameters() &&
+				this.parameters() &&
+				(!this.take(":") || this.returnType())
+			);
+		}
+		return !this.take(":") || this.type();
+	}
+
+	bracketMember(): boolean {
+		const name = wordAt(this.source, this.code, nextCodeIndex(this.code, this.at + 1));
+		const separator = name === undefined ? -1 : nextCodeIndex(this.code, name.end);
+		if (this.source[separator] === ":") {
+			this.advance(separator + 1);
+			return this.type() && this.take("]");
+		}
+		const operator = wordAt(this.source, this.code, separator);
+		if (operator?.text !== "in") return this.skipPair("[", "]");
+		this.advance(operator.end);
+		return this.type() && (!this.takeWord("as") || this.type()) && this.take("]");
+	}
+}
 
 function findTypeEnd(
 	source: string,
@@ -2797,125 +3252,20 @@ function findTypeEnd(
 	delimiters: Array<string>,
 	filePath: string,
 ): number {
-	let sawType = false;
-	let expectsType = true;
-	let parentheses = 0;
-	let brackets = 0;
-	let braces = 0;
-	let angles = 0;
-	let lineBreak = false;
-	let tokenEnd = start;
-	let pendingConditionals = 0;
-	let conditionalBranches = 0;
-	for (let i = start; i < source.length; i++) {
-		const char = source[i]!;
-		if (char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029") {
-			lineBreak = true;
-			continue;
-		}
-		if (!code.live[i] || char === " " || char === "\t") continue;
-		const afterLineBreak = lineBreak;
-		const previousTokenEnd = tokenEnd;
-		lineBreak = false;
-		tokenEnd = char === '"' || char === "'" ? literalEnd(source, i) : i + 1;
-		const topLevel = parentheses === 0 && brackets === 0 && braces === 0 && angles === 0;
-		// Only a parenthesized parameter list makes `=>` part of a function type,
-		// as in `(x: number) => void`; after any other operand it is the arrow of
-		// the function this annotation belongs to.
-		if (char === "=" && source[i + 1] === ">") {
-			if (topLevel && sawType && source[previousCodeIndex(code, i - 1)] !== ")") return i;
-			if (topLevel) expectsType = true;
-			i++;
-			continue;
-		}
-		// Types never contain an unmatched closer, so it ends the enclosing list.
-		if (topLevel && sawType && (char === ")" || char === "]" || char === "}")) return i;
-		// An object operand can follow a type operator; only a completed return
-		// type makes the next top-level brace the function body.
-		if (expectsType && topLevel && char === "{" && delimiters.includes("{")) {
-			sawType = true;
-			braces++;
-			continue;
-		}
-		if (
-			parentheses === 0 &&
-			brackets === 0 &&
-			braces === 0 &&
-			angles === 0 &&
-			delimiters.includes(char) &&
-			// A template interpolation opens part of the type, not the function body.
-			!(char === "{" && source[i - 1] === "$" && code.live[i - 1]) &&
-			!(char === "=" && source[i + 1] === ">")
-		) {
-			if (!sawType || expectsType) fail(filePath, i, "incomplete type annotations");
-			return i;
-		}
-		// A complete type followed by a line break ends where automatic semicolon
-		// insertion ends the statement: only binary type operators continue it,
-		// because array suffixes, type arguments and `extends` must stay on the
-		// line of their operand.
-		if (
-			topLevel &&
-			sawType &&
-			!expectsType &&
-			afterLineBreak &&
-			!"|&.".includes(char) &&
-			!(char === "?" && pendingConditionals > 0) &&
-			!(char === ":" && conditionalBranches > 0)
-		)
-			return previousTokenEnd;
-		if (topLevel && char === "?" && pendingConditionals > 0) {
-			pendingConditionals--;
-			conditionalBranches++;
-		} else if (topLevel && char === ":" && conditionalBranches > 0) {
-			conditionalBranches--;
-		}
-		if (topLevel && isIdentifierStart(char)) {
-			const word = wordAt(source, code, i)!;
-			if (word.text === "extends") pendingConditionals++;
-			tokenEnd = word.end;
-			expectsType = TYPE_OPERAND_WORDS.has(word.text);
-			sawType = true;
-			i = word.end - 1;
-			continue;
-		}
-		if (topLevel) {
-			if (char === "|" || char === "&" || char === "?" || char === ":")
-				expectsType = true;
-			else if (
-				(char >= "0" && char <= "9") ||
-				char === '"' ||
-				char === "'" ||
-				char === "`"
-			)
-				expectsType = false;
-		}
-		if (char === "(") parentheses++;
-		else if (char === ")" && parentheses > 0) parentheses--;
-		else if (char === "[") brackets++;
-		else if (char === "]" && brackets > 0) brackets--;
-		else if (char === "{") braces++;
-		else if (char === "}" && braces > 0) braces--;
-		else if (char === "<") angles++;
-		else if (char === ">" && angles > 0) angles--;
-		if (char === ")" || char === "]" || char === "}" || char === ">") expectsType = false;
-		if (
-			isIdentifierStart(char) ||
-			(char >= "0" && char <= "9") ||
-			char === '"' ||
-			char === "'" ||
-			char === "`" ||
-			char === "[" ||
-			char === "(" ||
-			char === "{"
-		)
-			sawType = true;
-	}
-	if (sawType && parentheses === 0 && brackets === 0 && braces === 0 && angles === 0)
-		return source.length;
-	fail(filePath, start, "unterminated type annotations");
+	const type = new TypeSyntax(source, code, start);
+	const returnType = delimiters.includes("{") && !delimiters.includes("=");
+	if (!(returnType ? type.returnType() : type.type()))
+		fail(filePath, type.at, "malformed type annotations");
+	if (
+		type.at === source.length ||
+		delimiters.includes(source[type.at]!) ||
+		(delimiters.includes(";") && source[type.at] === "}") ||
+		(returnType && source.startsWith("=>", type.at))
+	)
+		return type.at;
+	if (delimiters.includes(";") && type.lineBreak()) return type.end;
+	fail(filePath, type.at, "malformed type annotations");
 }
-
 /** Exclude trailing trivia from a span ending at the next syntactic token. */
 function trailingTriviaStart(
 	source: string,
