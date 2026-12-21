@@ -114,7 +114,9 @@ same source and context binds a cached plan instead of compiling again. The cach
 holds at most 64 plans and 4 MiB, or 1/16 of the heap limit when that is smaller,
 and it drops its plans when the heap runs over its limit. `MAL_EVAL_PLAN_CACHE=off`
 disables it, a number sets the plan limit, and `MAL_EVAL_PLAN_CACHE_STATS=1` prints
-its counters as JSON on stderr when the isolate ends.
+its counters as JSON on stderr when the isolate ends. Compiled code counts toward the
+heap limit until its last closure dies, and `process.memoryUsage()` reports it in
+`heapTotal` and `heapUsed`, as Node does.
 
 The x86-64 Linux sanitizer pack compiles runtime C with Zig and links Clang's
 compiler-rt ASan+UBSan runtime statically. Install the x86-64 Linux compiler-rt

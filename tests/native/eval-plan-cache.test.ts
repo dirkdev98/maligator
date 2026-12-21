@@ -128,8 +128,11 @@ deepest()
 console.log(failures.join(), exhausted, (0, eval)("6 * 7"))
 `;
 
+/** Evaluates `count` distinct sources of one shape; `assigned` stores into a caller binding by direct eval. */
 const ATOMS = `const [row, count] = [process.argv[2], Number(process.argv[3])]
 globalThis.holder = {}
+globalThis.flag = true
+function assign(source) { let target = ""; eval(source); return target }
 const sources = {
 	literal: (i) => \`'literal-\${i}'\`,
 	typeof: (i) => \`typeof undeclared_\${i}\`,
@@ -137,12 +140,33 @@ const sources = {
 	template: (i) => \`\\\`t-\${i}\\\${1}\\\`\`,
 	private: (i) => \`(class { #p\${i} = 1; static has(x) { return #p\${i} in x } }).has({})\`,
 	nested: (i) => \`(function () { let v\${i} = 1; return eval('v\${i} + 1') })()\`,
+	conditional: (i) => \`flag ? 'yes-\${i}' : 'no-\${i}'\`,
+	captured: (i) => \`(function () { let s = 'captured-\${i}'; return () => s })()()\`,
+	charCode: (i) => \`'code-\${i}'.charCodeAt(0)\`,
+	field: (i) => \`new (class { label = 'field-\${i}' })().label\`,
+	assigned: (i) => \`target = 'assigned-\${i}'\`,
 	creates: (i) => \`holder.created_\${i} = 1\`,
 }
+const evaluate = row === "assigned" ? assign : (source) => (0, eval)(source)
 let last
-for (let i = 0; i < count; i++) last = (0, eval)(sources[row](i))
+for (let i = 0; i < count; i++) last = evaluate(sources[row](i))
 console.log(row, String(last))
 `;
+
+/** The ATOMS rows whose strings are values, never keys of a new property. */
+const ATOM_FLAT_ROWS = [
+	"literal",
+	"typeof",
+	"missing",
+	"template",
+	"private",
+	"nested",
+	"conditional",
+	"captured",
+	"charCode",
+	"field",
+	"assigned",
+];
 
 const SHARED_WORKERS = `import { once } from "node:events";
 import { Worker } from "node:worker_threads";
@@ -160,23 +184,46 @@ const SHARED_WORKER = `import { parentPort, workerData } from "node:worker_threa
 parentPort.postMessage([1, 2, 3].map(() => (0, eval)(workerData)));
 `;
 
+/** Terminates the worker while it compiles, unless the first argument is `finish`. */
 const TERMINATED = `import { once } from "node:events";
 import { Worker } from "node:worker_threads";
+const finish = process.argv[2] === "finish";
 const worker = new Worker(new URL("./worker.js", import.meta.url));
 worker.on("message", (message) => {
-	if (message === "compiling") setTimeout(() => worker.terminate(), 30);
-	else console.log(message);
+	if (message !== "compiling") console.log(message);
+	else if (!finish) setTimeout(() => worker.terminate(), 30);
 });
 await once(worker, "exit");
 console.log((0, eval)("6 * 7"));
 `;
 
+/** Compiles for seconds a source whose plan fits the cache. */
 const TERMINATED_WORKER = `import { parentPort } from "node:worker_threads";
 (0, eval)("1 + 1");
-const text = Array.from({ length: 20_000 }, (_, i) => "function f" + i + "() { return " + i + " }").join("\\n");
+const sums = Array.from({ length: 10_000 }, (_, i) => "sum += " + i + ";");
+const text = ["let sum = 0;", ...sums, "sum"].join("\\n");
 parentPort.postMessage("compiling");
-(0, eval)(text);
-parentPort.postMessage("finished");
+parentPort.postMessage((0, eval)(text));
+`;
+
+/** Keeps compiled functions live past a collection and compares the memory reported for them. */
+const CODE_MEMORY = `${COLLECT}import v8 from "node:v8";
+const make = () => (0, eval)("(function () { return 1 })");
+make()();
+collect();
+const arrayBuffers = process.memoryUsage().arrayBuffers;
+const bytecode = v8.getHeapCodeStatistics().bytecode_and_metadata_size;
+const kept = [];
+for (let i = 0; i < 200; i++) kept.push(make());
+for (let i = 0; i < 20; i++) kept.push((0, eval)(\`(function () { return \${i} })\`));
+let sum = 0;
+for (const read of kept) sum += read();
+collect();
+console.log(
+	process.memoryUsage().arrayBuffers - arrayBuffers,
+	v8.getHeapCodeStatistics().bytecode_and_metadata_size > bytecode,
+	sum,
+);
 `;
 
 /** Fills a 16 MiB worker's cache, then retains as many 1 MiB buffers as the environment asks. */
@@ -490,11 +537,16 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 			pack,
 			"locked",
 		);
+		const finished = run(target, {}, ["finish"]);
+		expect(finished.stdout).toBe(nodeReferenceOutput([target.graph.entry, "finish"]));
+		expect(finished.reports).toContainEqual(
+			expect.objectContaining({ compiles: 2, failures: 0, inserts: 2, entries: 2 }),
+		);
 		const { stdout, stderr, reports, status } = run(target);
 		expect(status, stderr).toBe(0);
 		expect(stdout).toBe("42\n");
 		expect(reports).toContainEqual(
-			expect.objectContaining({ compiles: 2, inserts: 1, entries: 1 }),
+			expect.objectContaining({ compiles: 2, failures: 1, inserts: 1, entries: 1 }),
 		);
 	}, 120_000);
 
@@ -548,6 +600,13 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 		expect(report).toMatchObject({ cold: 1, warm: 109_999, compiles: 1 });
 	}, 300_000);
 
+	test("live runtime-compiled code counts as heap, not as ArrayBuffer memory", () => {
+		const target = evalProgram(pack, "locked", CODE_MEMORY);
+		const { stdout } = runOne(target, { MAL_HOST_GC: "1" });
+		expect(stdout).toBe("0 true 390\n");
+		expect(stdout).toBe(nodeReferenceOutput(["--expose-gc", target.graph.entry]));
+	}, 120_000);
+
 	describe("atoms", () => {
 		let target: Project;
 		beforeAll(() => {
@@ -557,7 +616,7 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 		const atoms = (row: string, count: number) =>
 			runOne(target, {}, [row, String(count)]).report.atoms;
 
-		test.each(["literal", "typeof", "missing", "template", "private", "nested"])(
+		test.each(ATOM_FLAT_ROWS)(
 			"distinct %s sources leave the atom count flat",
 			(row) => {
 				expect(atoms(row, 1000)).toBe(atoms(row, 200));
@@ -569,20 +628,15 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 			expect(atoms("creates", 1000) - atoms("creates", 200)).toBe(800);
 		}, 300_000);
 
-		test("collectable string constants survive collections at every allocation", () => {
-			for (const row of [
-				"literal",
-				"typeof",
-				"missing",
-				"template",
-				"private",
-				"nested",
-			]) {
+		test.each([...ATOM_FLAT_ROWS, "creates"])(
+			"%s string constants survive collections at every allocation",
+			(row) => {
 				const args = [row, "20"];
 				expect(runOne(target, STRESS_ENV, args).stdout).toBe(
 					nodeReferenceOutput([target.graph.entry, ...args]),
 				);
-			}
-		}, 600_000);
+			},
+			300_000,
+		);
 	});
 });

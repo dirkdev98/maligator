@@ -131,7 +131,7 @@ static_assert(MAL_POC_HEAP_REMEMBERED == MAL_REMEMBERED_FULL, "mal_poc.h remembe
 static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.h capture slots");
 static_assert(MAL_POC_ITERATOR_RECORD_COUNT_OFFSET == offsetof(MalEnv, slot_count), "mal_poc.h iterator record count");
 #if MAL_REALMS
-static_assert(22224 == offsetof(MalVm, intrinsics), "realm VM intrinsics pointer offset");
+static_assert(22232 == offsetof(MalVm, intrinsics), "realm VM intrinsics pointer offset");
 static_assert(32 == offsetof(MalRealm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]) - offsetof(MalRealm, intrinsics),
     "realm array prototype offset");
 static_assert(48 == offsetof(MalRealm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]) - offsetof(MalRealm, intrinsics),
@@ -143,7 +143,7 @@ static_assert(MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MA
 static_assert(MAL_POC_VM_ARRAY_PUSH_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]), "mal_poc.h vm_array_push_offset");
 static_assert(MAL_POC_VM_ARRAY_POP_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]), "mal_poc.h vm_array_pop_offset");
 #endif
-static_assert((MAL_REALMS ? 74256 : MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET) == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");
+static_assert((MAL_REALMS ? 74264 : MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET) == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");
 static_assert(MAL_POC_OBJECT_PROTOTYPE_OFFSET == sizeof(MalObject), "mal_poc.h object_prototype_offset");
 static_assert(MAL_POC_ARRAY_LENGTH_OFFSET == offsetof(MalArrayObject, length), "mal_poc.h array_length_offset");
 static_assert(MAL_POC_ARRAY_CAPACITY_OFFSET == offsetof(MalArrayObject, capacity), "mal_poc.h array_capacity_offset");
@@ -155,7 +155,7 @@ static_assert(MAL_POC_CACHE_POLY_COUNT_OFFSET == offsetof(MalInlineCache, poly_c
 static_assert(MAL_POC_CACHE_RECEIVER_TYPE_OFFSET == offsetof(MalInlineCache, receiver_type), "mal_poc.h cache_receiver_type_offset");
 static_assert(MAL_POC_CACHE_MODE_INHERITED_VALUE == MAL_IC_MODE_INHERITED_VALUE, "mal_poc.h cache_mode_inherited_value");
 static_assert(MAL_POC_CACHE_MODE_WATCHED_VALUE == MAL_IC_MODE_WATCHED_VALUE, "mal_poc.h cache_mode_watched_value");
-static_assert((MAL_REALMS ? 74272 : MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET) == offsetof(MalVm, semantic_epochs.watched_methods), "mal_poc.h vm_watched_methods_epoch_offset");
+static_assert((MAL_REALMS ? 74280 : MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET) == offsetof(MalVm, semantic_epochs.watched_methods), "mal_poc.h vm_watched_methods_epoch_offset");
 static_assert(MAL_POC_VM_COMPLETION_KIND_OFFSET == offsetof(MalVm, completion.kind), "mal_poc.h completion kind");
 static_assert(sizeof(((MalVm *) nullptr)->completion.kind) == 1, "mal_poc.h completion kind size");
 static_assert(MAL_POC_COMPLETION_THROW == MAL_COMPLETION_THROW, "mal_poc.h throw completion");
@@ -167,7 +167,7 @@ static_assert(sizeof(((MalVm *) nullptr)->entry_stack_limit) == 8, "mal_poc.h en
 static_assert(
     MAL_POC_VM_COMPILED_STATE_OFFSET == offsetof(MalVm, compiled_state), "mal_poc.h compiled state offset");
 static_assert(
-    (MAL_REALMS ? 74320 : MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET) == offsetof(MalVm, semantic_epochs.primordial_bindings),
+    (MAL_REALMS ? 74328 : MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET) == offsetof(MalVm, semantic_epochs.primordial_bindings),
     "mal_poc.h primordial epoch"
 );
 static_assert(sizeof(((MalVm *) nullptr)->semantic_epochs.primordial_bindings) == 8, "mal_poc.h primordial epoch size");

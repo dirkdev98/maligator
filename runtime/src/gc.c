@@ -581,10 +581,10 @@ struct MalGcState {
     bool remark_minor;
     usize last_major_live_bytes;
     usize last_major_raw_owned_bytes;
-    usize last_major_array_buffer_bytes;
-    usize last_collection_array_buffer_bytes;
+    usize last_major_backing_store_bytes;
+    usize last_collection_backing_store_bytes;
     // Backing-store bytes deferred finalizers released since the last trigger update.
-    usize deferred_array_buffer_released;
+    usize deferred_backing_store_released;
     usize promotion_debt;
     u64 promoted_bytes;
 
@@ -1687,7 +1687,7 @@ void mal_gc_configure_heap(MalVm *vm) {
         if (vm->heap.next_gc_at == 0) {
             vm->heap.next_gc_at = 1;
         }
-        if (vm->heap.next_gc_at != SIZE_MAX) vm->heap.next_array_buffer_gc_at = MAL_GC_MIN_INCREMENT;
+        if (vm->heap.next_gc_at != SIZE_MAX) vm->heap.next_backing_store_gc_at = MAL_GC_MIN_INCREMENT;
     }
     // Poisoning dead cells makes a missed root fail before the cell is reused.
     vm->heap.poison_on_free = g->verify_enabled;
@@ -1732,7 +1732,7 @@ void mal_gc_begin_teardown(MalVm *vm) {
     mal_heap_set_black_alloc(&vm->heap, false);
     mal_gc_poll = false;
     vm->heap.next_gc_at = SIZE_MAX;
-    vm->heap.next_array_buffer_gc_at = SIZE_MAX;
+    vm->heap.next_backing_store_gc_at = SIZE_MAX;
 }
 
 void mal_gc_set_mutator_busy(MalVm *vm, bool busy) {
@@ -4453,7 +4453,7 @@ static void mal_gc_memory_sample(MalVm *vm, const char *moment, bool major) {
         "managed_large_bytes=%zu managed_free_cell_bytes=%zu raw_free_cell_bytes=%zu "
         "raw_warm_block_bytes=%zu bump_free_bytes=%zu recycled_block_bytes=%zu "
         "decommitted_block_bytes=%zu unclaimed_chunk_bytes=%zu chunk_mapped_bytes=%zu "
-        "array_buffer_bytes=%zu "
+        "array_buffer_bytes=%zu code_bytes=%zu "
         "snapshot_reserved_bytes=%zu process_reserved_bytes=%zu nursery_max_bytes=%zu\n",
         (unsigned long long) g_gc->memory_sample, moment, major ? "major" : "minor",
         (int) g_gc->phase, moment[0] == 'a' && major && g_gc->phase == MAL_GC_PHASE_IDLE,
@@ -4461,7 +4461,7 @@ static void mal_gc_memory_sample(MalVm *vm, const char *moment, bool major) {
         usage.managed_large_bytes, usage.managed_free_cell_bytes, usage.raw_free_cell_bytes,
         usage.raw_warm_block_bytes, usage.bump_free_bytes, usage.recycled_block_bytes,
         usage.decommitted_block_bytes, usage.unclaimed_chunk_bytes, usage.chunk_mapped_bytes,
-        current.array_buffer_bytes,
+        current.array_buffer_bytes, current.code_bytes,
         snapshots, mal_gc_process_bytes(), g_gc->nursery_max_bytes);
 }
 
@@ -4514,18 +4514,18 @@ static void mal_gc_stat_peak_live(MalVm *vm) {
  * a whole block at a time. */
 #define MAL_GC_DEFERRED_CELLS_PER_STEP 256
 
-/* The buffer trigger's baseline was taken while dead ArrayBuffers still held their
+/* The backing-store trigger's baseline was taken while dead owners still held their
  * stores. Once every deferred finalizer has run, lower it by what they released, to
  * the value a sweep that finalized them in the pause would have recorded. */
-static void mal_gc_rebase_array_buffer_trigger(MalVm *vm) {
-    usize released = g_gc->deferred_array_buffer_released;
-    g_gc->deferred_array_buffer_released = 0;
-    if (released == 0 || vm->heap.next_array_buffer_gc_at == SIZE_MAX) return;
-    usize buffers = g_gc->last_collection_array_buffer_bytes > released
-        ? g_gc->last_collection_array_buffer_bytes - released : 0;
-    g_gc->last_collection_array_buffer_bytes = buffers;
+static void mal_gc_rebase_backing_store_trigger(MalVm *vm) {
+    usize released = g_gc->deferred_backing_store_released;
+    g_gc->deferred_backing_store_released = 0;
+    if (released == 0 || vm->heap.next_backing_store_gc_at == SIZE_MAX) return;
+    usize buffers = g_gc->last_collection_backing_store_bytes > released
+        ? g_gc->last_collection_backing_store_bytes - released : 0;
+    g_gc->last_collection_backing_store_bytes = buffers;
     usize headroom = buffers > MAL_GC_MIN_INCREMENT ? buffers : MAL_GC_MIN_INCREMENT;
-    vm->heap.next_array_buffer_gc_at = headroom > SIZE_MAX - buffers ? SIZE_MAX : buffers + headroom;
+    vm->heap.next_backing_store_gc_at = headroom > SIZE_MAX - buffers ? SIZE_MAX : buffers + headroom;
 }
 
 static void mal_gc_finalize_deferred_counted(MalHeapHeader *cell) {
@@ -4556,17 +4556,17 @@ static void mal_gc_finalize_deferred_counted(MalHeapHeader *cell) {
  * already be reclaimed and reused. Returns the owners finalized. */
 static usize mal_gc_sweep_deferred(MalVm *vm, usize max_cells) {
     usize cells = vm->heap.deferred_cells;
-    usize buffers = vm->heap.current_usage.array_buffer_bytes;
+    usize buffers = mal_heap_backing_store_bytes(&vm->heap);
     bool marking = mal_gc_marking_active;
     mal_gc_marking_active = false;
     bool done = mal_heap_sweep_deferred(&vm->heap,
         g_gc->stats_enabled ? mal_gc_finalize_deferred_counted : mal_gc_finalize_cell,
         mal_gc_prefetch_owned, max_cells);
     mal_gc_marking_active = marking;
-    if (vm->heap.current_usage.array_buffer_bytes < buffers) {
-        g_gc->deferred_array_buffer_released += buffers - vm->heap.current_usage.array_buffer_bytes;
+    if (mal_heap_backing_store_bytes(&vm->heap) < buffers) {
+        g_gc->deferred_backing_store_released += buffers - mal_heap_backing_store_bytes(&vm->heap);
     }
-    if (done) mal_gc_rebase_array_buffer_trigger(vm);
+    if (done) mal_gc_rebase_backing_store_trigger(vm);
     return cells - vm->heap.deferred_cells;
 }
 
@@ -4602,13 +4602,13 @@ static usize mal_gc_advance_trigger(MalVm *vm) {
         vm->heap.next_gc_at = grow > SIZE_MAX - vm->heap.bytes_allocated
             ? SIZE_MAX : vm->heap.bytes_allocated + grow;
     }
-    if (vm->heap.next_array_buffer_gc_at != SIZE_MAX) {
-        usize buffers = vm->heap.current_usage.array_buffer_bytes;
-        g_gc->last_collection_array_buffer_bytes = buffers;
-        g_gc->deferred_array_buffer_released = 0;
+    if (vm->heap.next_backing_store_gc_at != SIZE_MAX) {
+        usize buffers = mal_heap_backing_store_bytes(&vm->heap);
+        g_gc->last_collection_backing_store_bytes = buffers;
+        g_gc->deferred_backing_store_released = 0;
         // Reset to surviving occupancy so freed buffers return all their headroom.
         usize headroom = buffers > MAL_GC_MIN_INCREMENT ? buffers : MAL_GC_MIN_INCREMENT;
-        vm->heap.next_array_buffer_gc_at = headroom > SIZE_MAX - buffers ? SIZE_MAX : buffers + headroom;
+        vm->heap.next_backing_store_gc_at = headroom > SIZE_MAX - buffers ? SIZE_MAX : buffers + headroom;
     }
     return grow;
 }
@@ -4767,7 +4767,7 @@ static void mal_gc_collect_sync(MalVm *vm, bool major) {
     if (major) {
         g_gc->last_major_live_bytes = vm->heap.live_bytes;
         g_gc->last_major_raw_owned_bytes = vm->heap.current_usage.raw_owned_bytes;
-        g_gc->last_major_array_buffer_bytes = vm->heap.current_usage.array_buffer_bytes;
+        g_gc->last_major_backing_store_bytes = mal_heap_backing_store_bytes(&vm->heap);
         g_gc->promotion_debt = 0;
     } else if (vm->heap.live_bytes > live_before) {
         usize promoted = vm->heap.live_bytes - live_before;
@@ -5044,7 +5044,7 @@ static void mal_gc_cycle_finish_sweep(MalVm *vm) {
     g_gc->major_collection = false;
     g_gc->last_major_live_bytes = vm->heap.live_bytes;
     g_gc->last_major_raw_owned_bytes = vm->heap.current_usage.raw_owned_bytes;
-    g_gc->last_major_array_buffer_bytes = vm->heap.current_usage.array_buffer_bytes;
+    g_gc->last_major_backing_store_bytes = mal_heap_backing_store_bytes(&vm->heap);
     g_gc->promotion_debt = 0;
 
     if (g_gc->verify_enabled) {
@@ -5371,14 +5371,14 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
     if (!polled && !pressure) {
         return;
     }
-    bool buffers_due = vm->heap.current_usage.array_buffer_bytes >= vm->heap.next_array_buffer_gc_at;
+    bool buffers_due = mal_heap_backing_store_bytes(&vm->heap) >= vm->heap.next_backing_store_gc_at;
     if (!pressure && !buffers_due && vm->heap.bytes_allocated < vm->heap.next_gc_at) {
         return; // polled for preemption only; nothing owed
     }
     // The decision below reads storage that deferred finalizers release.
     if (vm->heap.deferred_blocks != nullptr) {
         mal_gc_deferred_sweep_pause(vm, (usize) -1, &g_gc->deferred_deadline_cells);
-        buffers_due = vm->heap.current_usage.array_buffer_bytes >= vm->heap.next_array_buffer_gc_at;
+        buffers_due = mal_heap_backing_store_bytes(&vm->heap) >= vm->heap.next_backing_store_gc_at;
         if (!pressure && !buffers_due && vm->heap.bytes_allocated < vm->heap.next_gc_at) return;
     }
 
@@ -5396,8 +5396,8 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
     // growth owes a major whatever clock brought this collection: a stream whose queue
     // outlives each minor promotes dead buffers while allocation, not the buffer
     // trigger, paces the minors, and that trigger resets to twice the dead bytes.
-    usize last_major_buffers = g_gc->last_major_array_buffer_bytes;
-    usize surviving_buffers = g_gc->last_collection_array_buffer_bytes;
+    usize last_major_buffers = g_gc->last_major_backing_store_bytes;
+    usize surviving_buffers = g_gc->last_collection_backing_store_bytes;
     usize buffer_growth = surviving_buffers > last_major_buffers ? surviving_buffers - last_major_buffers : 0;
     usize buffer_major_debt = last_major_buffers > MAL_GC_MIN_INCREMENT ? last_major_buffers : MAL_GC_MIN_INCREMENT;
     bool major = g_gc->major_cadence_fixed

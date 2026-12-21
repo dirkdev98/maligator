@@ -66,8 +66,8 @@ static MalValue node_v8_get_heap_statistics(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver, (void) args, (void) argc, (void) new_target, (void) callee;
     MalHeapCurrentUsage usage = mal_heap_current_usage(&vm->heap);
-    f64 total = (f64) (usage.chunk_mapped_bytes + usage.managed_large_bytes);
-    f64 used = (f64) usage.managed_owned_bytes;
+    f64 total = (f64) (usage.chunk_mapped_bytes + usage.managed_large_bytes + usage.code_bytes);
+    f64 used = (f64) (usage.managed_owned_bytes + usage.code_bytes);
     f64 limit = node_v8_heap_limit();
     f64 external = (f64) (usage.raw_owned_bytes + usage.array_buffer_bytes) + (f64) mal_shared_memory_live_bytes();
     const NodeV8Field fields[] = {
@@ -90,40 +90,52 @@ static MalValue node_v8_get_heap_statistics(
     return node_v8_record(vm, fields, countof(fields));
 }
 
-/* The collector has one managed space; it is reported under V8's old_space name. */
+/* Managed cells are reported as V8's old_space, and runtime-compiled code as its
+ * trusted_space, where V8 keeps bytecode. */
 static MalValue node_v8_get_heap_space_statistics(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver, (void) args, (void) argc, (void) new_target, (void) callee;
     MalHeapCurrentUsage usage = mal_heap_current_usage(&vm->heap);
-    f64 total = (f64) (usage.chunk_mapped_bytes + usage.managed_large_bytes);
-    f64 used = (f64) usage.managed_owned_bytes;
+    const struct {
+        const char *name;
+        f64 total;
+        f64 used;
+    } spaces[] = {
+        {"old_space", (f64) (usage.chunk_mapped_bytes + usage.managed_large_bytes), (f64) usage.managed_owned_bytes},
+        {"trusted_space", (f64) usage.code_bytes, (f64) usage.code_bytes},
+    };
     MalValue roots[] = {mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0)), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    const NodeV8Field fields[] = {
-        {"space_size", total},
-        {"space_used_size", used},
-        {"space_available_size", total > used ? total - used : 0},
-        {"physical_space_size", total},
-    };
-    roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) "space_name",
-        mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "old_space")), V8_VISIBLE);
-    for (usize i = 0; i < countof(fields); i++) {
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) fields[i].name,
-            mal_value_from_f64(fields[i].value), V8_VISIBLE);
+    for (usize space = 0; space < countof(spaces); space++) {
+        f64 total = spaces[space].total;
+        f64 used = spaces[space].used;
+        const NodeV8Field fields[] = {
+            {"space_size", total},
+            {"space_used_size", used},
+            {"space_available_size", total > used ? total - used : 0},
+            {"physical_space_size", total},
+        };
+        roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) "space_name",
+            mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) spaces[space].name)), V8_VISIBLE);
+        for (usize i = 0; i < countof(fields); i++) {
+            mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) fields[i].name,
+                mal_value_from_f64(fields[i].value), V8_VISIBLE);
+        }
+        mal_array_object_store(mal_value_to_array_object(roots[0]), mal_key_index((u32) space), roots[1]);
     }
-    mal_array_object_store(mal_value_to_array_object(roots[0]), mal_key_index(0), roots[1]);
     mal_gc_unroot(&root);
     return roots[0];
 }
 
+/* Runtime-compiled plans are what the executor interprets, so they count as bytecode. */
 static MalValue node_v8_get_heap_code_statistics(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver, (void) args, (void) argc, (void) new_target, (void) callee;
     const NodeV8Field fields[] = {
         {"code_and_metadata_size", 0},
-        {"bytecode_and_metadata_size", 0},
+        {"bytecode_and_metadata_size", (f64) mal_heap_current_usage(&vm->heap).code_bytes},
         {"external_script_source_size", 0},
         {"cpu_profiler_metadata_size", 0},
     };

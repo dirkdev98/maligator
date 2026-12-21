@@ -701,13 +701,14 @@ static MalValue mal_process_memory_usage(
     MalHeapCurrentUsage usage = mal_heap_current_usage(&vm->heap);
     // heap*/external describe this isolate; arrayBuffers adds every live shared
     // backing in the process (reservation size, freed on its last release on
-    // any thread), the same bytes the shared-memory cap admits.
+    // any thread), the same bytes the shared-memory cap admits. Runtime-compiled
+    // code counts as heap, as V8 keeps compiled code and bytecode in its heap.
     u64 shared = mal_shared_memory_live_bytes();
     usize buffers = usage.array_buffer_bytes
         + (shared > SIZE_MAX - usage.array_buffer_bytes
             ? SIZE_MAX - usage.array_buffer_bytes : (usize) shared);
-    const usize values[] = {rss, usage.chunk_mapped_bytes + usage.managed_large_bytes,
-        usage.managed_owned_bytes, usage.raw_owned_bytes + buffers, buffers};
+    const usize values[] = {rss, usage.chunk_mapped_bytes + usage.managed_large_bytes + usage.code_bytes,
+        usage.managed_owned_bytes + usage.code_bytes, usage.raw_owned_bytes + buffers, buffers};
     const char *names[] = {"rss", "heapTotal", "heapUsed", "external", "arrayBuffers"};
     MalValue result = mal_value_from_object(mal_intrinsic_new_object(vm));
     MalRootSpan root;

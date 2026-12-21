@@ -533,23 +533,37 @@ static void state_of(const Family *family, int32_t index, int32_t *sites, int32_
     }
 }
 
-/* Whether a runtime operation reads its operand at `position` only as a value or as message text. */
-static bool reads_value(int32_t function, int32_t position) {
+/* Whether a runtime operation takes its operand at `position` as a property key or binding name. */
+static bool takes_key(int32_t function, int32_t position) {
     switch (function) {
-    case MAL_POC_RUNTIME_DIRECT_EVAL:
-    case MAL_POC_RUNTIME_TEMPLATE_PART:
-    case MAL_POC_RUNTIME_TEMPLATE_LENGTH:
-    case MAL_POC_RUNTIME_TEMPLATE_CONCAT:
-    case MAL_POC_RUNTIME_CONSTRUCT:
-    case MAL_POC_RUNTIME_CONSTRUCT_SPREAD:
-    case MAL_POC_RUNTIME_CALL_SPREAD:
-    case MAL_POC_RUNTIME_UNINITIALIZED:
-    case MAL_POC_RUNTIME_READ_CONTEXT:
-        return true;
-    case MAL_POC_RUNTIME_INITIALIZE_CONTEXT:
-    case MAL_POC_RUNTIME_ASSIGN_CONTEXT:
-        // The stored value, which a context passes on like a capture.
-        return position != 2;
+    case MAL_POC_RUNTIME_KEY:
+    case MAL_POC_RUNTIME_HAS_PROPERTY:
+    case MAL_POC_RUNTIME_DELETE_GLOBAL:
+    case MAL_POC_RUNTIME_MODULE_NAMESPACE:
+    case MAL_POC_RUNTIME_DEFERRED_NAMESPACE:
+    case MAL_POC_RUNTIME_HAS_MODULE_NAMESPACE:
+        return position == 0;
+    case MAL_POC_RUNTIME_DEFINE_METHOD:
+    case MAL_POC_RUNTIME_DEFINE_GETTER:
+    case MAL_POC_RUNTIME_DEFINE_SETTER:
+    case MAL_POC_RUNTIME_DEFINE_FIELD:
+    case MAL_POC_RUNTIME_SUPER_GET:
+    case MAL_POC_RUNTIME_SUPER_SET:
+    case MAL_POC_RUNTIME_LITERAL_DEFINE:
+    case MAL_POC_RUNTIME_DELETE_PROPERTY:
+    case MAL_POC_RUNTIME_SNAPSHOT_COMMON_JS_EXPORT:
+    case MAL_POC_RUNTIME_WITH_HAS_BINDING:
+    case MAL_POC_RUNTIME_WITH_GET_BINDING:
+    case MAL_POC_RUNTIME_WITH_SET_BINDING:
+        return position == 1;
+    case MAL_POC_RUNTIME_FOR_IN_HAS:
+        return position == 2;
+    case MAL_POC_RUNTIME_OBJECT_REST:
+        return position >= 1;
+    case MAL_POC_RUNTIME_SCRIPT_DECLARATIONS:
+    case MAL_POC_RUNTIME_EVAL_DECLARATIONS:
+        // A kind, a name and a value per declaration follow the first operand.
+        return position % 3 == 2;
     default:
         return false;
     }
@@ -557,10 +571,13 @@ static bool reads_value(int32_t function, int32_t position) {
 
 /*
  * Numbers the strings a registration may keep collectable. A registration is
- * reclaimed but an atom never is, so a string stays interned only where it can
- * reach an operation that takes it as a property key or binding name without
- * converting it: a runtime operand read as more than a value or message, or a block
- * parameter, capture, module binding or suspension it could flow through.
+ * reclaimed but an atom never is, so a string is interned only where an operation
+ * takes it directly as a property key. Global declarations need the atom: they key
+ * the global object and its lexical bindings by the name itself. Every other key
+ * operand is converted, so there the atom only spares each execution a conversion
+ * and lets keyed caches, which admit atoms alone, hold the key. A string used as a
+ * value, including one that reaches a key through a block parameter, capture or
+ * context, stays in its registration, which reuses an atom but never makes one.
  */
 static const char *number_strings(Family *family, uint32_t *count) {
     bool *interned = calloc(family->length > 0 ? family->length : 1, sizeof *interned);
@@ -571,17 +588,14 @@ static const char *number_strings(Family *family, uint32_t *count) {
         switch (family->op[index]) {
         case MAL_OP_RUNTIME:
             for (int32_t entry = b; entry < b + c; entry++) {
-                if (!reads_value(family->a[index], entry - b)) interned[family->operands[entry]] = true;
+                if (takes_key(family->a[index], entry - b)) interned[family->operands[entry]] = true;
             }
             break;
-        case MAL_OP_JUMP:
-        case MAL_OP_SUSPEND:
-        case MAL_OP_MODULE_READ:
-        case MAL_OP_MODULE_INITIALIZE:
-        case MAL_OP_MODULE_ASSIGN:
-            for (int32_t entry = b; entry < b + c; entry++) interned[family->operands[entry]] = true;
-            break;
-        case MAL_OP_CAPTURE_STORE:
+        case MAL_OP_GET_ELEMENT:
+        case MAL_OP_UNIT_ELEMENT:
+        case MAL_OP_SET_ELEMENT:
+        case MAL_OP_SET_ELEMENT_SLOPPY:
+        case MAL_OP_PROPERTY_KEY:
             interned[b] = true;
             break;
         default:
@@ -1571,7 +1585,7 @@ const char *mal_portable_plan_load(
     }
     image->bytes = sizeof *image + arena_size(image->arena);
     image->owner = owner;
-    if (owner != nullptr) mal_poc_charge_external(owner, image->bytes);
+    if (owner != nullptr) mal_poc_charge_code(owner, image->bytes);
     *plan = image;
     return nullptr;
 }
@@ -1582,7 +1596,7 @@ void mal_portable_plan_retain(MalPortablePlan *plan) {
 
 void mal_portable_plan_release(MalPortablePlan *plan) {
     if (atomic_fetch_sub_explicit(&plan->references, 1, memory_order_acq_rel) != 1) return;
-    if (plan->owner != nullptr) mal_poc_release_external(plan->owner, plan->bytes);
+    if (plan->owner != nullptr) mal_poc_release_code(plan->owner, plan->bytes);
     release_allocations(plan->arena);
     free(plan);
 }

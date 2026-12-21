@@ -233,8 +233,8 @@ static void lifetime(MalVm *vm, const char *file, const char *other_file) {
     REQUIRE(peak_occupied > retained_occupied && peak_span <= 16 && rss_growth < 32 * 1024 * 1024);
 }
 
-static usize external_bytes(const MalVm *vm) {
-    return vm->heap.current_usage.array_buffer_bytes;
+static usize code_bytes(const MalVm *vm) {
+    return vm->heap.current_usage.code_bytes;
 }
 
 /* Closures leave the plan through these frames only, so no stale stack word keeps one alive. */
@@ -264,23 +264,23 @@ static void accounting(MalVm *vm, const char *file) {
     MalRootSpan span;
     mal_gc_root(&span, shared_closures, countof(shared_closures));
     mal_gc_collect(vm);
-    usize baseline = external_bytes(vm);
+    usize baseline = code_bytes(vm);
     MalPortablePlan *plan = load_owned(file, vm);
-    usize plan_bytes = external_bytes(vm) - baseline;
+    usize plan_bytes = code_bytes(vm) - baseline;
     REQUIRE(plan_bytes > 0 && plan_bytes == mal_portable_plan_bytes(plan));
     share_closure(vm, plan, 0);
-    usize first = external_bytes(vm) - baseline - plan_bytes;
+    usize first = code_bytes(vm) - baseline - plan_bytes;
     share_closure(vm, plan, 1);
-    usize second = external_bytes(vm) - baseline - plan_bytes - first;
+    usize second = code_bytes(vm) - baseline - plan_bytes - first;
     REQUIRE(first > 0 && second == first);
     mal_portable_plan_release(plan);
     mal_gc_collect(vm);
-    REQUIRE(external_bytes(vm) == baseline + plan_bytes + first + second);
+    REQUIRE(code_bytes(vm) == baseline + plan_bytes + first + second);
     drop_closure(vm, 0);
-    REQUIRE(external_bytes(vm) == baseline + plan_bytes + second);
+    REQUIRE(code_bytes(vm) == baseline + plan_bytes + second);
     call_closure(vm, 1);
     drop_closure(vm, 1);
-    REQUIRE(external_bytes(vm) == baseline);
+    REQUIRE(code_bytes(vm) == baseline);
     printf("plan %zu bytes, registration %zu bytes\n", plan_bytes, first);
     mal_gc_unroot(&span);
 }

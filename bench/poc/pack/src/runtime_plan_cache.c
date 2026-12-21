@@ -185,7 +185,7 @@ static void remove_entry(MalRuntimePlanCache *cache, Entry *entry) {
         cache->ghosts[cache->ghost_next] = entry->hash;
         cache->ghost_next = (cache->ghost_next + 1) % cache->ghost_count;
     }
-    mal_poc_release_external(cache->vm, entry->overhead);
+    mal_poc_release_code(cache->vm, entry->overhead);
     // Registrations hold their own references, so this frees the plan only if none runs it.
     mal_portable_plan_release(entry->plan);
     free(entry);
@@ -268,7 +268,7 @@ void mal_runtime_plan_cache_compiled(
         cache->counters.evictions++;
     }
     mal_portable_plan_retain(plan);
-    mal_poc_charge_external(cache->vm, overhead);
+    mal_poc_charge_code(cache->vm, overhead);
     entry->next = cache->buckets[hash % BUCKET_COUNT];
     cache->buckets[hash % BUCKET_COUNT] = entry;
     link_newest(cache, entry);

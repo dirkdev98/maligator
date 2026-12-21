@@ -111,7 +111,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * `Math` and every builtin it protects, such as `Math.sqrt`, is the realm's own.
  * It never returns to that value once broken.
  */
-#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110624
+#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110632
 #define MAL_POC_SEMANTIC_EPOCH_INITIAL 1
 
 /*
@@ -147,10 +147,10 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_FLAGS_OFFSET 44
 #define MAL_POC_ARRAY_WRITABLE_FLAG (1u << 4)
 
-#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56064
-#define MAL_POC_VM_ARRAY_PUSH_OFFSET 56080
-#define MAL_POC_VM_ARRAY_POP_OFFSET 58832
-#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110560
+#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56072
+#define MAL_POC_VM_ARRAY_PUSH_OFFSET 56088
+#define MAL_POC_VM_ARRAY_POP_OFFSET 58840
+#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110568
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
 #define MAL_POC_ARRAY_LENGTH_OFFSET 32
 #define MAL_POC_ARRAY_CAPACITY_OFFSET 36
@@ -197,7 +197,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_RECEIVER_TYPE_OFFSET 68
 #define MAL_POC_CACHE_MODE_INHERITED_VALUE 1
 #define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
-#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110576
+#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110584
 #define MAL_POC_CACHE_MODE_SHAPE 0
 
 /*
@@ -627,9 +627,13 @@ bool mal_poc_register_portable(
 MalValue mal_poc_dynamic_string(MalVm *vm, MalValue registration, const MalPocName *name, MalValue *slot);
 MalValue mal_poc_dynamic_global(MalVm *vm, const MalPocName *name, MalPocSite *site, bool typeof_read);
 MalValue mal_poc_dynamic_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site);
-/* Native memory the VM owns outside its heap, counted toward its budget and allocation clock. */
-void mal_poc_charge_external(MalVm *vm, size_t bytes);
-void mal_poc_release_external(MalVm *vm, size_t bytes);
+/*
+ * The native memory of runtime-compiled code: plans, cache entries and registrations.
+ * Cells free it like an ArrayBuffer's store, and it counts toward the VM's budget and
+ * allocation clock, but memoryUsage reports it as heap, where V8 keeps compiled code.
+ */
+void mal_poc_charge_code(MalVm *vm, size_t bytes);
+void mal_poc_release_code(MalVm *vm, size_t bytes);
 bool mal_poc_portable_installer_available(const char *name);
 /*
  * Global EvalDeclarationInstantiation. Each entry holds a declaration kind,

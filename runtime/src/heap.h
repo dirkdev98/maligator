@@ -104,9 +104,12 @@ typedef struct MalHeapCurrentUsage {
     usize raw_owned_bytes;
     usize managed_large_bytes;
     usize chunk_mapped_bytes;
-    /** Native backing stores that heap cells own: ArrayBuffer data, and the plans and
-     * registrations of code compiled while the program runs. */
+    /** ArrayBuffer data that heap cells own. */
     usize array_buffer_bytes;
+    /** The plans, cache entries and registrations of code compiled while the program
+     * runs. Cells own them like ArrayBuffer data, but they are code, which V8 counts
+     * as heap rather than as external or ArrayBuffer memory. */
+    usize code_bytes;
 } MalHeapCurrentUsage;
 
 #if MAL_REALMS
@@ -177,7 +180,7 @@ typedef struct MalHeap {
     /** Automatic collection is disabled while this is SIZE_MAX. */
     usize next_gc_at;
     /** Backing-store occupancy that requests collection ahead of the allocation clock. */
-    usize next_array_buffer_gc_at;
+    usize next_backing_store_gc_at;
     /** Zero leaves the isolate uncapped. */
     usize max_heap_bytes;
     /** Layout brackets begun on any cell. A cell's version has four bits, so a helper
@@ -332,10 +335,16 @@ typedef struct MalHeap {
 #endif
 } MalHeap;
 
+/** Native stores that cells own and their finalizers free, which pace collection
+ * apart from the allocation clock. */
+static inline usize mal_heap_backing_store_bytes(const MalHeap *heap) {
+    return heap->current_usage.array_buffer_bytes + heap->current_usage.code_bytes;
+}
+
 static inline bool mal_heap_over_limit(const MalHeap *heap) {
     return heap->max_heap_bytes != 0 &&
         heap->current_usage.managed_owned_bytes + heap->current_usage.raw_owned_bytes +
-            heap->current_usage.array_buffer_bytes > heap->max_heap_bytes;
+            mal_heap_backing_store_bytes(heap) > heap->max_heap_bytes;
 }
 
 /** Mutator-only capacity sample: RAW includes class slack; block reserves include
@@ -723,6 +732,8 @@ void mal_heap_census(const MalHeap *heap, MalHeapCensus *census);
 MalHeapCurrentUsage mal_heap_current_usage(const MalHeap *heap);
 void mal_heap_array_buffer_acquire(MalHeap *heap, usize bytes);
 void mal_heap_array_buffer_release(MalHeap *heap, usize bytes);
+void mal_heap_code_acquire(MalHeap *heap, usize bytes);
+void mal_heap_code_release(MalHeap *heap, usize bytes);
 
 /* A helper can obtain a newborn cell through a plain slot store during a concurrent
  * batch. Its acquire of the birth mark orders the allocator's earlier clear. The

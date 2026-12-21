@@ -35,19 +35,18 @@ static void mal_poc_mark_portable(MalDynamicCode *code) {
 
 static void release_portable_owner(void *owner) {
     MalPocFunctionSource *source = owner;
-    mal_poc_release_external(source->vm, source->charged);
+    mal_poc_release_code(source->vm, source->charged);
     source->release_binding(source->binding);
     free(source);
 }
 
-/* Runtime-compiled code is a backing store like an ArrayBuffer's: its cells' finalizers free it. */
-void mal_poc_charge_external(MalVm *vm, size_t bytes) {
+void mal_poc_charge_code(MalVm *vm, size_t bytes) {
     mal_heap_charge_external(&vm->heap, bytes);
-    mal_heap_array_buffer_acquire(&vm->heap, bytes);
+    mal_heap_code_acquire(&vm->heap, bytes);
 }
 
-void mal_poc_release_external(MalVm *vm, size_t bytes) {
-    mal_heap_array_buffer_release(&vm->heap, bytes);
+void mal_poc_release_code(MalVm *vm, size_t bytes) {
+    mal_heap_code_release(&vm->heap, bytes);
     mal_gc_process_release(bytes);
 }
 
@@ -278,7 +277,7 @@ bool mal_poc_register_portable(
         mal_gc_card(&code->header, value);
     }
     function_source->charged = charged;
-    mal_poc_charge_external(vm, charged);
+    mal_poc_charge_code(vm, charged);
     *blocks = state->blocks;
     *registration = root;
     mal_gc_unroot(&span);

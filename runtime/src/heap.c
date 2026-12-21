@@ -795,7 +795,7 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     heap->bytes_allocated = 0;
     heap->current_usage = (MalHeapCurrentUsage) {0};
     heap->next_gc_at = (usize) -1;
-    heap->next_array_buffer_gc_at = SIZE_MAX;
+    heap->next_backing_store_gc_at = SIZE_MAX;
     heap->max_heap_bytes = 0;
     heap->heap_limit_exceeded = false;
     heap->poison_on_free = false;
@@ -907,7 +907,7 @@ void mal_heap_free(MalHeap *heap) {
     heap->bytes_allocated = 0;
     heap->current_usage = (MalHeapCurrentUsage) {0};
     heap->next_gc_at = (usize) -1;
-    heap->next_array_buffer_gc_at = SIZE_MAX;
+    heap->next_backing_store_gc_at = SIZE_MAX;
     heap->max_heap_bytes = 0;
     heap->heap_limit_exceeded = false;
     heap->poison_on_free = false;
@@ -1034,17 +1034,32 @@ MalHeapCurrentUsage mal_heap_current_usage(const MalHeap *heap) {
     return usage;
 }
 
-void mal_heap_array_buffer_acquire(MalHeap *heap, usize bytes) {
-    if (bytes > SIZE_MAX - heap->current_usage.array_buffer_bytes) abort();
-    heap->current_usage.array_buffer_bytes += bytes;
-    if (heap->current_usage.array_buffer_bytes >= heap->next_array_buffer_gc_at ||
-        mal_heap_over_limit(heap))
+static void mal_heap_backing_store_acquire(MalHeap *heap, usize *counter, usize bytes) {
+    if (bytes > SIZE_MAX - mal_heap_backing_store_bytes(heap)) abort();
+    *counter += bytes;
+    if (mal_heap_backing_store_bytes(heap) >= heap->next_backing_store_gc_at || mal_heap_over_limit(heap))
         mal_isolate_request_poll(mal_isolate_locals());
 }
 
+static void mal_heap_backing_store_release(usize *counter, usize bytes) {
+    if (bytes > *counter) abort();
+    *counter -= bytes;
+}
+
+void mal_heap_array_buffer_acquire(MalHeap *heap, usize bytes) {
+    mal_heap_backing_store_acquire(heap, &heap->current_usage.array_buffer_bytes, bytes);
+}
+
 void mal_heap_array_buffer_release(MalHeap *heap, usize bytes) {
-    if (bytes > heap->current_usage.array_buffer_bytes) abort();
-    heap->current_usage.array_buffer_bytes -= bytes;
+    mal_heap_backing_store_release(&heap->current_usage.array_buffer_bytes, bytes);
+}
+
+void mal_heap_code_acquire(MalHeap *heap, usize bytes) {
+    mal_heap_backing_store_acquire(heap, &heap->current_usage.code_bytes, bytes);
+}
+
+void mal_heap_code_release(MalHeap *heap, usize bytes) {
+    mal_heap_backing_store_release(&heap->current_usage.code_bytes, bytes);
 }
 
 static void mal_heap_update_alloc_mark(MalHeap *heap) {
