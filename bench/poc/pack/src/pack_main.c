@@ -3515,13 +3515,14 @@ static bool mal_poc_import_through_graph(MalVm *vm, MalValue job, i32 module, bo
                 &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
                 mal_intrinsic_ascii(vm, ""), mal_poc_import_evaluated, slots, 2));
         }
-        mal_gc_native_rooted_begin(vm);
+        // A host job is not a native call seam: it runs at the drain's suppression
+        // count, so lifting a frame here would leave collection off for the module
+        // bodies, or enable it under an outer builtin's unrooted scratch.
         for (i32 index = 0; index < length; index++) {
             roots[1] = mal_poc_module_evaluate(vm, list[index], -1);
             if (vm->completion.kind == MAL_COMPLETION_THROW) break;
             mal_promise_perform_then(vm, roots[1], roots[2], roots[3], MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
         }
-        mal_gc_native_rooted_end(vm);
     }
     if (defer) free(list);
     mal_gc_unroot(&span);
