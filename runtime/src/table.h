@@ -54,16 +54,26 @@ struct MalTable {
     MalTableEntry *entries;
 };
 
-/**
- * Read a private element through a symbol's 1-based entry hint. Exact identity of
- * the stored key makes a hint safe across receivers, growth, and compaction.
- */
 /** The row behind an entry handle, or null when the handle is out of range. */
-static inline const MalTableEntry *mal_table_handle_row(const MalTable *table, const void *handle) {
+static inline MalTableEntry *mal_table_handle_row(const MalTable *table, const void *handle) {
     u32 index = (u32) ((uptr) handle - 1);
     return index < table->entry_count ? &table->entries[index] : nullptr;
 }
 
+/* Growth can move entries without renumbering handles. Descriptor changes and
+ * deletion change the key word, which includes flags, kind, and liveness. */
+static inline MalTableEntry *mal_table_proven_row(
+    const MalTable *table, const void *handle, u64 handle_epoch, u64 key
+) {
+    if (table->handle_epoch != handle_epoch) return nullptr;
+    MalTableEntry *row = mal_table_handle_row(table, handle);
+    return row != nullptr && row->key == key ? row : nullptr;
+}
+
+/**
+ * Read a private element through a symbol's 1-based entry hint. Exact identity of
+ * the stored key makes a hint safe across receivers, growth, and compaction.
+ */
 static inline bool mal_table_private_hint_read(
     const MalTable *table, MalValue symbol, u32 hint, MalValue *value
 ) {

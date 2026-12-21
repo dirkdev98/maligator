@@ -7349,12 +7349,6 @@ bool mal_vm_set_process_env(MalVm *vm, MalValue env, MalKey key, MalValue value)
     return applied;
 }
 
-// Shapes keep attributes immutable, while table entries require this check on every overwrite.
-static inline bool mal_vm_can_overwrite_data(u8 flags) {
-    return (flags & (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS)) ==
-        MAL_PROPERTY_WRITABLE;
-}
-
 bool mal_vm_array_prototype_allows_index(
     const MalObject *prototype, u32 index, const MalObject *clean_prototype
 ) {

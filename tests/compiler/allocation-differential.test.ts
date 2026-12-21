@@ -4175,6 +4175,108 @@ for (const name of ${JSON.stringify(names)})
 			});
 		});
 
+		test("cached global data accesses follow descriptor changes and deletion", async () => {
+			await expectScriptsAgreeWithNode({
+				"properties.js": `
+					function read() { return changing; }
+					function type() { return typeof changing; }
+					function write(value) { "use strict"; changing = value; }
+					function get(object) { return object.changing; }
+					function set(object, value) { object.changing = value; }
+					function attempt(action) {
+						try { console.log(action()); }
+						catch (error) { console.log(error.name); }
+					}
+
+					globalThis.changing = 1;
+					write(2);
+					set(globalThis, 3);
+					console.log(read(), type(), get(globalThis));
+
+					Object.defineProperty(globalThis, "changing", { value: 4 });
+					console.log(read(), get(globalThis));
+					Object.defineProperty(globalThis, "changing", { writable: false });
+					attempt(() => write(5));
+					set(globalThis, 5);
+					console.log(read(), get(globalThis));
+
+					delete globalThis.changing;
+					attempt(read);
+					attempt(() => write(6));
+					console.log(type(), get(globalThis));
+
+					let backing = "getter";
+					Object.defineProperty(globalThis, "changing", {
+						configurable: true,
+						get() { return backing; },
+						set(value) { backing = value; }
+					});
+					console.log(read(), type(), get(globalThis));
+					write("bare");
+					console.log(get(globalThis));
+					set(globalThis, "named");
+					console.log(read());
+				`,
+			});
+		});
+
+		test("a deleted global resolves through a prototype or is created by a sloppy store", async () => {
+			await expectScriptsAgreeWithNode({
+				"properties.js": `
+					function read() { return drifting; }
+					function type() { return typeof drifting; }
+					function write(value) { drifting = value; }
+					write(1);
+					write(2);
+					console.log(read(), type());
+					delete globalThis.drifting;
+					console.log(type());
+					const prototype = Object.create(Object.getPrototypeOf(globalThis));
+					Object.setPrototypeOf(globalThis, prototype);
+					prototype.drifting = "inherited";
+					console.log(read(), type());
+					write(3);
+					console.log(read(), prototype.drifting);
+				`,
+			});
+		});
+
+		test("named sites distinguish the global receiver and follow its table through growth", async () => {
+			await expectScriptsAgreeWithNode({
+				"properties.js": `
+					function get(object) { return object.stored; }
+					function set(object, value) { object.stored = value; }
+					for (let i = 0; i < 32; i++) globalThis["padding" + i] = i;
+					set(globalThis, "global");
+					set(globalThis, "before");
+					console.log(get(globalThis));
+					for (let i = 32; i < 512; i++) globalThis["padding" + i] = i;
+					for (let i = 0; i < 512; i++) delete globalThis["padding" + i];
+					set(globalThis, "after");
+					console.log(get(globalThis));
+					const ordinary = { stored: "ordinary" };
+					console.log(get(ordinary));
+					set(ordinary, "changed");
+					console.log(get(globalThis), get(ordinary));
+				`,
+			});
+		});
+
+		test("cached global stores invalidate inherited reads after the global becomes a prototype", async () => {
+			await expectScriptsAgreeWithNode({
+				"properties.js": `
+					function write(value) { inheritedFromGlobal = value; }
+					function read(object) { return object.inheritedFromGlobal; }
+					write("first");
+					write("before");
+					const child = Object.create(globalThis);
+					console.log(read(child));
+					write("after");
+					console.log(read(child));
+				`,
+			});
+		});
+
 		test("a script whose lexical declaration collides runs none of its code", async () => {
 			await expectScriptsAgreeWithNode({
 				"first.js": `let taken = 1; console.log("first");`,

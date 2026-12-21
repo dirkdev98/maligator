@@ -1242,16 +1242,55 @@ static MalInlineCache *mal_poc_cache(MalPocSite *site) {
     return (MalInlineCache *) site->cache;
 }
 
+static inline __attribute__((always_inline)) MalTableEntry *mal_poc_global_data_row(
+    MalValue receiver, const MalInlineCache *cache
+) {
+    if (cache->mode != MAL_IC_MODE_GLOBAL_DATA || cache->key != receiver) return nullptr;
+    const MalTable *table = mal_object_overflow(mal_value_to_object(receiver));
+    if (table != cache->global_table) return nullptr;
+    return mal_table_proven_row(table, cache->entry, cache->table_handle_epoch, cache->global_key_word);
+}
+
+static inline __attribute__((always_inline)) bool mal_poc_try_store_global_data(
+    MalVm *vm, MalValue receiver, MalInlineCache *cache, MalValue value
+) {
+    MalTableEntry *row = mal_poc_global_data_row(receiver, cache);
+    if (row == nullptr) return false;
+    MalObject *object = mal_value_to_object(receiver);
+    // A receiver can become a prototype even while its own descriptor stays the same.
+    if (object->is_prototype || object->watched_method_proto || object->primordial_locked) return false;
+    mal_vm_object_store_data_hit(vm, object, &row->payload.value, value);
+    return true;
+}
+
 /*
- * Whether the global object has the property `name`, its key in `*key`. False with
- * an exception pending when the name could not be interned or the lookup threw, and
- * false with none when the property is missing.
+ * Each store site fills only for ordinary writable data, since a direct write
+ * bypasses the setter, descriptor checks, and primordial invalidation.
  */
-static bool mal_poc_global_has(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue *key) {
-    *key = mal_poc_name_key(vm, name, &site->key);
-    if (*key == 0) return false;
-    return mal_vm_has_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS],
-        (MalKey) {.kind = MAL_KEY_STRING, .value = *key});
+static MalTableEntry *mal_poc_note_global_data(
+    MalVm *vm, MalValue receiver, MalKey key, MalInlineCache *cache, bool store
+) {
+    if (receiver != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS] ||
+        !mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) return nullptr;
+    MalObject *object = mal_value_to_object(receiver);
+    MalTable *table = mal_object_overflow(object);
+    if (table == nullptr || table->process_environment || object->is_arguments) return nullptr;
+    if (store && (object->is_prototype || object->watched_method_proto || object->primordial_locked))
+        return nullptr;
+    MalPropertyLookup own = mal_property_lookup(table, key);
+    if (!own.present || (store ? !mal_vm_can_overwrite_data(own.desc.flags)
+                               : (own.desc.flags & MAL_PROPERTY_ACCESSOR))) return nullptr;
+    MalTableEntry *row = mal_table_handle_row(table, own.entry);
+    mal_object_unregister_prototype_cache(cache);
+    *cache = (MalInlineCache) {
+        .global_table = table,
+        .key = receiver,
+        .table_handle_epoch = table->handle_epoch,
+        .entry = own.entry,
+        .global_key_word = row->key,
+        .mode = MAL_IC_MODE_GLOBAL_DATA,
+    };
+    return row;
 }
 
 static void mal_poc_throw_not_defined(MalVm *vm, const MalPocName *name) {
@@ -1297,73 +1336,60 @@ static void mal_poc_global_lexical_assign(
     else *slot = value;
 }
 
+static __attribute__((noinline)) MalValue mal_poc_load_global_slow(
+    MalVm *vm, MalValue global, const MalPocName *name, MalPocSite *site, bool typeof_read
+) {
+    MalValue key;
+    // A lexical binding in its dead zone throws even under `typeof`.
+    MalGlobalBinding *lexical = mal_poc_global_lexical(vm, name, site, &key);
+    if (lexical != nullptr) return mal_poc_global_lexical_read(vm, lexical, key);
+    key = mal_poc_name_key(vm, name, &site->key);
+    if (key == 0) return MAL_VALUE_UNDEFINED;
+
+    MalKey property = {.kind = MAL_KEY_STRING, .value = key};
+    MalTableEntry *row = mal_poc_note_global_data(vm, global, property, mal_poc_cache(site), false);
+    if (row != nullptr) {
+#if !MAL_REALMS
+        // A lexical declaration cannot shadow a non-configurable own property.
+        u64 mutable = (u64) (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE)
+            << MAL_TABLE_FLAGS_SHIFT;
+        if (!typeof_read && !(row->key & mutable)) site->constant = row->payload.value;
+#endif
+        return row->payload.value;
+    }
+
+    // Only a missing binding throws; one whose value is undefined reads as undefined.
+    if (!mal_vm_has_property(vm, global, property)) {
+        if (!typeof_read && vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_poc_throw_not_defined(vm, name);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue value = MAL_VALUE_UNDEFINED;
+    mal_vm_get_property(vm, global, property, &value);
+    return value;
+}
+
 MalValue mal_poc_global(MalVm *vm, const MalPocName *name, MalPocSite *site) {
 #if !MAL_REALMS
     // A cached value without a global-object guard is valid only in a single realm.
     if (site->constant != 0) return site->constant;
 #endif
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    MalInlineCache *cache = mal_poc_cache(site);
-    MalValue out;
-    if (mal_vm_property_try_load_static(vm, global, cache, &out)) return out;
-    MalValue key;
-    MalGlobalBinding *lexical = mal_poc_global_lexical(vm, name, site, &key);
-    if (lexical != nullptr) return mal_poc_global_lexical_read(vm, lexical, key);
-    // Only a missing binding throws; one whose value is undefined reads as undefined.
-    if (!mal_poc_global_has(vm, name, site, &key)) {
-        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, name);
-        return MAL_VALUE_UNDEFINED;
-    }
-#if !MAL_REALMS
-    // A lexical declaration cannot shadow a non-configurable property, so the
-    // constant stays valid.
-    MalPropertyLookup own = mal_object_get_own(mal_value_to_object(global),
-        (MalKey) {.kind = MAL_KEY_STRING, .value = key});
-    if (own.present && !(own.desc.flags & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE |
-            MAL_PROPERTY_CONFIGURABLE))) {
-        site->constant = own.desc.value;
-        return own.desc.value;
-    }
-#endif
-    return mal_vm_op_load_property_ic(vm, global, key, cache);
+    MalTableEntry *row = mal_poc_global_data_row(global, mal_poc_cache(site));
+    if (row != nullptr) return row->payload.value;
+    return mal_poc_load_global_slow(vm, global, name, site, false);
 }
 
 MalValue mal_poc_global_typeof(MalVm *vm, const MalPocName *name, MalPocSite *site) {
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    MalInlineCache *cache = mal_poc_cache(site);
-    MalValue out;
-    if (mal_vm_property_try_load_static(vm, global, cache, &out)) return out;
-    MalValue key;
-    // A lexical binding in its dead zone throws even under `typeof`.
-    MalGlobalBinding *lexical = mal_poc_global_lexical(vm, name, site, &key);
-    if (lexical != nullptr) return mal_poc_global_lexical_read(vm, lexical, key);
-    if (!mal_poc_global_has(vm, name, site, &key)) return MAL_VALUE_UNDEFINED;
-    return mal_vm_op_load_property_ic(vm, global, key, cache);
+    MalTableEntry *row = mal_poc_global_data_row(global, mal_poc_cache(site));
+    if (row != nullptr) return row->payload.value;
+    return mal_poc_load_global_slow(vm, global, name, site, true);
 }
 
-void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value) {
-    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    MalInlineCache *cache = mal_poc_cache(site);
-    // A cache hit is an own writable data property, which exists.
-    if (mal_vm_property_try_store_static(vm, global, value, cache)) return;
-    MalValue key;
-    MalGlobalBinding *lexical = mal_poc_global_lexical(vm, name, site, &key);
-    if (lexical != nullptr) {
-        mal_poc_global_lexical_assign(vm, lexical, key, value);
-        return;
-    }
-    // A strict assignment never creates a global: the binding must exist at the store.
-    if (!mal_poc_global_has(vm, name, site, &key)) {
-        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, name);
-        return;
-    }
-    mal_vm_op_store_property_ic(vm, global, key, value, true, cache);
-}
-
-void mal_poc_set_global_sloppy(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value) {
-    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    MalInlineCache *cache = mal_poc_cache(site);
-    if (mal_vm_property_try_store_static(vm, global, value, cache)) return;
+static __attribute__((noinline)) void mal_poc_store_global_slow(
+    MalVm *vm, MalValue global, const MalPocName *name, MalPocSite *site, MalValue value, bool strict
+) {
     MalValue key;
     MalGlobalBinding *lexical = mal_poc_global_lexical(vm, name, site, &key);
     if (lexical != nullptr) {
@@ -1372,11 +1398,38 @@ void mal_poc_set_global_sloppy(MalVm *vm, const MalPocName *name, MalPocSite *si
     }
     key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return;
-    mal_vm_op_store_property_ic(vm, global, key, value, false, cache);
+
+    MalKey property = {.kind = MAL_KEY_STRING, .value = key};
+    MalTableEntry *row = mal_poc_note_global_data(vm, global, property, mal_poc_cache(site), true);
+    if (row != nullptr) {
+        mal_vm_object_store_data_hit(vm, mal_value_to_object(global), &row->payload.value, value);
+        return;
+    }
+    // A strict assignment never creates a global: the binding must exist at the store.
+    if (strict && !mal_vm_has_property(vm, global, property)) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, name);
+        return;
+    }
+    mal_vm_op_store_property(vm, global, key, value, strict);
+}
+
+void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value) {
+    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    if (mal_poc_try_store_global_data(vm, global, mal_poc_cache(site), value)) return;
+    mal_poc_store_global_slow(vm, global, name, site, value, true);
+}
+
+void mal_poc_set_global_sloppy(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value) {
+    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    if (mal_poc_try_store_global_data(vm, global, mal_poc_cache(site), value)) return;
+    mal_poc_store_global_slow(vm, global, name, site, value, false);
 }
 
 MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
     MalInlineCache *cache = mal_poc_cache(site);
+    MalTableEntry *row = mal_poc_global_data_row(object, cache);
+    if (row != nullptr) return row->payload.value;
+    if (cache->mode == MAL_IC_MODE_GLOBAL_DATA) *cache = (MalInlineCache) {0};
     MalValue out;
     if (cache->mode == MAL_IC_MODE_INHERITED_VALUE &&
         mal_vm_inherited_value_row_try_load(vm, object, cache, &out)) return out;
@@ -1394,6 +1447,8 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
     if (mal_vm_property_try_load_static(vm, object, cache, &out)) return out;
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return MAL_VALUE_UNDEFINED;
+    row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, false);
+    if (row != nullptr) return row->payload.value;
     return mal_vm_op_load_property_ic(vm, object, key, cache);
 }
 
@@ -1401,9 +1456,16 @@ static inline void mal_poc_store_named(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value, bool strict
 ) {
     MalInlineCache *cache = mal_poc_cache(site);
+    if (mal_poc_try_store_global_data(vm, object, cache, value)) return;
+    if (cache->mode == MAL_IC_MODE_GLOBAL_DATA) *cache = (MalInlineCache) {0};
     if (mal_vm_property_try_store_static(vm, object, value, cache)) return;
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return;
+    MalTableEntry *row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, true);
+    if (row != nullptr) {
+        mal_vm_object_store_data_hit(vm, mal_value_to_object(object), &row->payload.value, value);
+        return;
+    }
     mal_vm_op_store_property_ic(vm, object, key, value, strict, cache);
 }
 

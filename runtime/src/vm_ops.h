@@ -1572,9 +1572,12 @@ typedef struct MalInlineCache {
         const struct MalShape *shape;
         // Exact current-realm primitive prototype for a primitive-value entry.
         const struct MalObject *prototype;
+        const MalTable *global_table;
     };
     // Computed sites can change keys. Only stable names, such as a program literal,
     // a property atom or a retained symbol, can serve as untraced identities.
+    // MAL_IC_MODE_GLOBAL_DATA uses this word for the receiver identity. Its
+    // fixed property name is owned by the access site.
     MalValue key;
     // `value` caches a resolved property value for protector-gated modes and
     // dependency-registered inherited rows:
@@ -1642,6 +1645,10 @@ typedef struct MalInlineCache {
             const struct MalShape *shapes[MAL_IC_POLY_EXTRA - 1];
         } exact_missing;
         u32 watched_epoch;
+#if UINTPTR_MAX == UINT64_MAX
+        // Exact encoded descriptor key for the 64-bit pack's global-data row.
+        u64 global_key_word;
+#endif
     };
     u8 slot;
     byte poly_data[8];
@@ -1770,6 +1777,7 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MODE_SUPER_GETTER 23u
 #define MAL_IC_MODE_SUPER_SLOT 24u
 #define MAL_IC_MODE_SUPER_TABLE 25u
+#define MAL_IC_MODE_GLOBAL_DATA 26u
 
 #define MAL_IC_MISSING_SHAPE_CHAIN 0u
 #define MAL_IC_MISSING_EXACT_CHAIN 1u
@@ -3362,17 +3370,13 @@ __attribute__((noinline, cold)) void mal_vm_object_store_hit_marking(
 __attribute__((noinline)) void mal_vm_object_store_hit_card(MalObject *object, MalValue value);
 
 /*
- * The write into a slot that the caller's shape check proves in range, such as a
- * monomorphic store hit. Each site expands it whole: as a plain inline call clang
- * outlined the shared field store, so every hit paid a call and a frame. The marking
- * flag is a plain load through `vm->isolate` rather than the thread's isolate lookup,
- * which is sound because only the mutator flips the flag, inside a safepoint or
- * collection that a call reaches.
+ * Overwrite a data field whose receiver and descriptor the caller has proved.
+ * Loading the marking flag through `vm->isolate` is sound because only the
+ * mutator flips it, inside a safepoint or collection that a call reaches.
  */
-static inline __attribute__((always_inline)) void mal_vm_object_store_hit(
-    const MalVm *vm, MalObject *object, u32 slot, MalValue value
+static inline __attribute__((always_inline)) void mal_vm_object_store_data_hit(
+    const MalVm *vm, MalObject *object, MalValue *field, MalValue value
 ) {
-    MalValue *field = (MalValue *) mal_object_fields_nonempty(object) + slot;
     if (__builtin_expect(vm->isolate->gc_marking_active, 0)) {
         mal_vm_object_store_hit_marking(object, field, value);
         return;
@@ -3383,6 +3387,12 @@ static inline __attribute__((always_inline)) void mal_vm_object_store_hit(
     if (mal_value_is_heap(value) && mal_heap_mark_is_old(mal_heap_mark_load(&object->header))) {
         mal_vm_object_store_hit_card(object, value);
     }
+}
+
+static inline __attribute__((always_inline)) void mal_vm_object_store_hit(
+    const MalVm *vm, MalObject *object, u32 slot, MalValue value
+) {
+    mal_vm_object_store_data_hit(vm, object, (MalValue *) mal_object_fields_nonempty(object) + slot, value);
 }
 
 /*
@@ -3443,6 +3453,12 @@ static inline bool mal_vm_property_try_store(MalValue receiver, MalValue key, Ma
                                              MalInlineCache *ic) {
     MalObject *object = mal_vm_as_object(receiver);
     return object != nullptr && mal_vm_object_try_store(object, key, value, ic);
+}
+
+/* Shapes keep attributes immutable, while table entries require a descriptor guard. */
+static inline bool mal_vm_can_overwrite_data(u8 flags) {
+    return (flags & (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS)) ==
+        MAL_PROPERTY_WRITABLE;
 }
 
 /** Static-name store probe: the site identity supplies the key guard. */
@@ -5399,12 +5415,12 @@ static inline bool mal_vm_global_data_property_cached(
     if (!mal_value_is_heap_type(global, MAL_HEAP_OBJECT)) return false;
     const MalObject *global_object = (const MalObject *) mal_value_to_heap(global);
     const MalTable *table = mal_object_overflow(global_object);
-    if (global_object != cache->global_object || table != cache->table ||
-        table->handle_epoch != cache->table_handle_epoch) {
+    if (global_object != cache->global_object || table != cache->table) {
         return false;
     }
-    const MalTableEntry *row = mal_table_handle_row(table, cache->entry);
-    if (row == nullptr || row->key != cache->data_key) return false;
+    const MalTableEntry *row = mal_table_proven_row(
+        table, cache->entry, cache->table_handle_epoch, cache->data_key);
+    if (row == nullptr) return false;
     *out = row->payload.value;
     return true;
 }
