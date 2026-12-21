@@ -1,4 +1,4 @@
-// Usage: nice -n 15 node bench/poc/selfhost/hosts.ts [--smoke] [--pack pack.json] [--native-driver exe] [--workloads startup,compiler,express,markdown] [--slots 1,2,4,8] [--cases off,full,unchanged,recovery,edit,watch,public]
+// Usage: nice -n 15 node bench/poc/selfhost/hosts.ts [--smoke] [--pairs n] [--series name] [--pack pack.json] [--native-driver exe] [--workloads startup,compiler,express,markdown] [--slots 1,2,4,8] [--cases off,full,unchanged,recovery,edit,watch,public]
 import assert from "node:assert/strict";
 import {
 	existsSync,
@@ -61,6 +61,8 @@ const { values } = parseArgs({
 		help: { type: "boolean" },
 		plan: { type: "string" },
 		smoke: { type: "boolean" },
+		pairs: { type: "string" },
+		series: { type: "string" },
 		pack: { type: "string" },
 		"native-driver": { type: "string" },
 		scratch: { type: "string" },
@@ -73,7 +75,8 @@ const { values } = parseArgs({
 if (values.help) {
 	process.stdout.write(`${usage}\n`);
 	process.stdout.write(
-		"--scratch <dir> sets the temporary root. --revision <sha> identifies an exported snapshot. --plan=json shows the selection.\n",
+		"--scratch <dir> sets the temporary root. --revision <sha> identifies an exported snapshot. --plan=json shows the selection.\n" +
+			"--pairs <n> runs exactly n interleaved pairs per cell without identical-run controls or diagnostics, on any power source, and marks the run indicative. --series <name> names the result files (default hosts).\n",
 	);
 	process.exit(0);
 }
@@ -90,6 +93,18 @@ function select<T extends string>(raw: string, choices: ReadonlyArray<T>): Array
 }
 
 const smoke = values.smoke === true;
+const fixedPairs = values.pairs === undefined ? undefined : Number(values.pairs);
+assert(
+	fixedPairs === undefined || (Number.isInteger(fixedPairs) && fixedPairs > 0),
+	"--pairs takes a positive integer",
+);
+const series = values.series ?? "hosts";
+assert(
+	/^[a-z0-9-]+$/.test(series),
+	"--series takes lowercase letters, digits and dashes",
+);
+// Fixed pairs skip noise controls and diagnostics, so their numbers stay indicative.
+const indicative = smoke || fixedPairs !== undefined;
 const selectedWorkloads = select(
 	values.workloads ?? (smoke ? "startup,compiler" : workloads.join(",")),
 	workloads,
@@ -102,16 +117,16 @@ const slots = select(values.slots ?? (smoke ? "1,4" : "1,2,4,8"), [
 	"8",
 ]).map((slot) => Number(slot) as Slot);
 assert(slots.includes(1), "Include one slot for the scaling control.");
-const controlPairs = smoke ? 1 : 5;
-const minPairs = smoke ? 2 : 5;
-const maxPairs = smoke ? 2 : 15;
+const controlPairs = fixedPairs !== undefined ? 0 : smoke ? 1 : 5;
+const minPairs = fixedPairs ?? (smoke ? 2 : 5);
+const maxPairs = fixedPairs ?? (smoke ? 2 : 15);
 const watchEdits = smoke ? 3 : 200;
 const recordBudget = 1.15;
 const regressionFlag = 1.05;
 if (values.plan !== undefined) {
 	assert.equal(values.plan, "json", "Use --plan=json");
 	process.stdout.write(
-		`${JSON.stringify({ smoke, workloads: selectedWorkloads, cases: selectedCases, slots, controlPairs, minPairs, maxPairs, watchEdits }, null, 2)}\n`,
+		`${JSON.stringify({ smoke, indicative, series, workloads: selectedWorkloads, cases: selectedCases, slots, controlPairs, minPairs, maxPairs, watchEdits }, null, 2)}\n`,
 	);
 	process.exit(0);
 }
@@ -312,7 +327,39 @@ function summarizeTrace(trace: TraceDocument) {
 			};
 		});
 	const emitted = trace.families.filter((family) => family.action === "emitted");
+	const done = trace.jobs.filter(
+		(job) => job.startedMs !== undefined && job.receivedMs !== undefined,
+	);
+	const coordinatorJobCpuMs = done
+		.filter((job) => job.participant === 0)
+		.reduce((total, job) => total + (job.cpuUs ?? 0) / 1000, 0);
+	const helperJobs = done.filter((job) => job.participant !== 0);
+	const coordinatorRecords = trace.coordinatorCpu.records;
+	const ofType = (type: string) => done.filter((job) => job.type === type);
+	const phaseEnd = (type: string) =>
+		ofType(type).length ? Math.max(...ofType(type).map((job) => job.receivedMs!)) : null;
+	const phaseStart = (type: string) =>
+		ofType(type).length ? Math.min(...ofType(type).map((job) => job.readyMs)) : null;
+	// Where the coordinator thread spends the build, and how long helpers wait for it.
+	const scheduling = {
+		firstJobReadyMs: done.length ? Math.min(...done.map((job) => job.readyMs)) : null,
+		lastReplyMs: done.length ? Math.max(...done.map((job) => job.receivedMs!)) : null,
+		compileEndMs: phaseEnd("compile"),
+		emitStartMs: phaseStart("emit"),
+		coordinatorJobs: done.length - helperJobs.length,
+		coordinatorJobCpuMs,
+		coordinatorOutsideJobsCpuMs:
+			coordinatorRecords === undefined
+				? null
+				: (coordinatorRecords.userUs + coordinatorRecords.systemUs) / 1000 -
+					coordinatorJobCpuMs,
+		meanHelperReplyWaitMs: helperJobs.length
+			? helperJobs.reduce((total, job) => total + job.receivedMs! - job.finishedMs!, 0) /
+				helperJobs.length
+			: null,
+	};
 	return {
+		scheduling,
 		timings: trace.timings,
 		cpu: trace.cpu,
 		coordinatorCpu: trace.coordinatorCpu,
@@ -615,6 +662,16 @@ function compareSlots(samples: SlotSamples, one: SlotSamples, label: string) {
 	process.stdout.write(
 		`${label.padEnd(19)} ${samples.slots}  ${format(throughRecords)}  ${format(wall)}  ${b4}${flagged ? "  >5% flag" : ""}\n`,
 	);
+	for (const host of hosts) {
+		const at = (pick: (trial: Trial) => number, pairs: ReadonlyArray<Pair>) =>
+			median(pairs.map((pair) => pick(pair[host]))).toFixed(0);
+		const ratio = (value: ReturnType<typeof interval>) =>
+			value?.median.toFixed(2) ?? "n/a";
+		const scale = scaling[host]!;
+		process.stdout.write(
+			`  ${host.padEnd(6)} records ${at(records, samples.traced)} ms  publication ${at(publication, samples.traced)} ms  exit ${at(exit, samples.timed)} ms  CPU ${at(cpu, samples.timed)} ms  speedup ${ratio(scale.recordsSpeedup)}/${ratio(scale.publicationSpeedup)}/${ratio(scale.exitSpeedup)}  CPU ratio ${ratio(scale.treeCpuRatio)}\n`,
+		);
+	}
 	return {
 		wall,
 		throughRecords,
@@ -648,7 +705,7 @@ function writeCase(name: string, data: unknown) {
 	const stamp = metadata.startedAt.replaceAll(":", "-").replace(/\.\d+Z$/, "Z");
 	const file = path.join(
 		directory,
-		`${stamp}-${metadata.host.platform}-${metadata.host.arch}-hosts-${name}.json`,
+		`${stamp}-${metadata.host.platform}-${metadata.host.arch}-${series}-${name}.json`,
 	);
 	mkdirSync(directory, { recursive: true });
 	writeFileSync(
@@ -794,7 +851,7 @@ function compare(
 		),
 		...compareSlots(set, samples[0]!, label),
 	}));
-	const transport = smoke
+	const transport = indicative
 		? []
 		: slots
 				.filter((count) => count > 1)
@@ -815,6 +872,7 @@ function compare(
 		comparisons,
 		transportDiagnostic: transport,
 		...(workload === "compiler" &&
+		fixedPairs === undefined &&
 		selectedCases.find(
 			(item) =>
 				item === "off" || item === "full" || item === "unchanged" || item === "recovery",
@@ -1054,8 +1112,8 @@ try {
 			checked("power policy", ["/usr/bin/pmset", "-g"]).stdout,
 		).context;
 	assert(
-		smoke || powerContext() === "ac",
-		"Run the full matrix on AC power, or select --smoke.",
+		indicative || powerContext() === "ac",
+		"Run the full matrix on AC power, or select --smoke or --pairs.",
 	);
 	const packStart = performance.now();
 	pack = realpathSync(path.resolve(resolvePack(values.pack)));
@@ -1075,7 +1133,8 @@ try {
 		"selfhost",
 		{
 			smoke,
-			indicative: smoke,
+			indicative,
+			fixedPairs: fixedPairs ?? null,
 			selectedWorkloads,
 			selectedCases,
 			slots,

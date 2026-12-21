@@ -37,9 +37,11 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --store <dir>            content-addressed record store (default: compiler-store in the
                            Maligator cache, $MALIGATOR_CACHE_DIR/v1 when set)
   --workers <n|auto>       compiler helper threads; 0 compiles on the coordinator thread;
-                           auto (default) compiles on the coordinator and starts up to three
-                           helpers once queued work outweighs their startup
-  --coordinator-compiles   with --workers <n>, the coordinator also runs jobs while it waits
+                           auto (default) compiles on the coordinator and starts helpers,
+                           up to three on Node and seven natively, once queued work
+                           outweighs their startup
+  --coordinator-compiles   with --workers <n>, the coordinator also runs jobs while it waits;
+                           natively only jobs beyond the full queues of every helper
   --memory <MiB>           memory budget of the build, shared equally by the coordinator
                            and its helpers; a helper that outgrows its share is lost and
                            its jobs run again once (default: half of physical memory)

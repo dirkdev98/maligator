@@ -64,6 +64,23 @@ export interface HelperHost {
 	 * like any other, instead of growing until the system ends the whole process.
 	 */
 	readonly heapLimit: boolean;
+	/**
+	 * Measured real time from starting a helper to its first job. On-demand spawning
+	 * starts a helper only for queued work that outweighs it.
+	 */
+	readonly startupUs: number;
+	/**
+	 * Whether a new helper runs its first jobs several times slower than the
+	 * coordinator while its JIT warms up. Only then does the coordinator keep work an
+	 * idle helper could start, since its warm isolate finishes sooner.
+	 */
+	readonly warmsUp: boolean;
+	/**
+	 * Helpers `--workers auto` starts at most. Each Node helper warms up its own copy
+	 * of the compiler, which costs more CPU than a fifth participant saves; a native
+	 * helper runs compiled code from its first job.
+	 */
+	readonly automaticHelpers: number;
 	start(heapLimitMb: number, events: HelperEvents): HelperThread;
 	memory(heapLimitMb: number): HelperMemory;
 	/**

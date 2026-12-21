@@ -93,10 +93,13 @@ export interface SchedulerOptions {
 	readonly measureTransport?: boolean;
 }
 
-/** The policy `--workers auto` selects: up to four slots, coordinator included. */
+/** The policy `--workers auto` selects: up to the host's `automaticHelpers`, one core left to the coordinator. */
 export function automaticPolicy(): SchedulePolicy {
 	return {
-		helpers: Math.max(0, Math.min(3, availableParallelism() - 1)),
+		helpers: Math.max(
+			0,
+			Math.min(helperHost.automaticHelpers, availableParallelism() - 1),
+		),
 		coordinatorCompiles: true,
 		spawn: "on-demand",
 	};
@@ -209,8 +212,6 @@ const INLINE_LIMIT_US = 8_000;
 const HELPER_QUEUE_US = 2 * INLINE_LIMIT_US;
 /** Jobs posted to one helper at most: queued work is committed to that helper. */
 const HELPER_MAX_DEPTH = 6;
-/** Measured time from spawning a helper to its first job, used to decide whether one pays off. */
-const HELPER_STARTUP_US = 30_000;
 /**
  * The delay a perturbed job may start with. It has to exceed the compile-time gap
  * between sibling modules on a slow host, or the delay never reorders completions
@@ -469,13 +470,24 @@ export class Scheduler {
 			}
 		}
 		const coordinatorFree = !this.#coordinatorScheduled && !this.#coordinatorRunning;
-		// The coordinator's isolate is the warmest and its jobs skip the round trip, so
-		// when it is free it takes the next unowned job it can afford before the helpers
-		// do. Modules an import chain reveals one at a time then stay on it, instead of
-		// each link paying for a message and a cold helper isolate.
-		if (coordinatorFree && this.#coordinatorNext.length === 0) {
+		// Where helpers warm up, the coordinator's isolate is the warmest and its jobs
+		// skip the round trip, so when it is free it takes the next unowned job it can
+		// afford before the helpers do. Modules an import chain reveals one at a time
+		// then stay on it, instead of each link paying for a message and a cold helper
+		// isolate. Where helpers run at full speed from their first job, the coordinator
+		// takes only what no helper wants; see `#coordinatorTakes`.
+		const coordinatorFirst = helperHost.warmsUp;
+		if (coordinatorFirst && coordinatorFree && this.#coordinatorNext.length === 0) {
 			const job = this.#takeForCoordinator();
 			if (job) this.#coordinatorNext.push(job);
+		}
+		// A pinned job can run nowhere else, so holding it back balances nothing; posted
+		// at once, its helper keeps working while the coordinator is inside an inline job
+		// and cannot answer.
+		for (const helper of this.#helpers) {
+			if (!accepting(helper)) continue;
+			for (let job = helper.pinned.shift(); job; job = helper.pinned.shift())
+				this.#postJob(helper, job);
 		}
 		const inlineLimit = this.#inlineLimit();
 		// Breadth first: every idle helper starts a job before any helper queues more,
@@ -484,7 +496,10 @@ export class Scheduler {
 		// holds the jobs until the thread has loaded the compiler, so it starts them the
 		// moment it is ready, even while the coordinator is inside an inline job and
 		// cannot yet see that it is.
-		const claimed = policy.coordinatorCompiles && this.#hasUnowned(inlineLimit) ? 1 : 0;
+		const claimed =
+			coordinatorFirst && policy.coordinatorCompiles && this.#hasUnowned(inlineLimit)
+				? 1
+				: 0;
 		// Posted work cannot be taken back, so a top-up takes unowned work only while
 		// the helper holds less than its share of what is still unowned. Queues deep
 		// enough to cover the coordinator's inline jobs would otherwise leave, near the
@@ -492,22 +507,20 @@ export class Scheduler {
 		// participant, the coordinator among them, has run dry.
 		let unownedUs = 0;
 		for (const job of this.#queue) unownedUs += job.placement.costUs;
-		let participants = policy.coordinatorCompiles ? 1 : 0;
+		let participants = coordinatorFirst && policy.coordinatorCompiles ? 1 : 0;
 		for (const helper of this.#helpers) if (accepting(helper)) participants++;
 		for (let round = 0; ; round++) {
 			let posted = false;
 			for (const helper of this.#helpers) {
 				if (!accepting(helper) || !wantsWork(helper, round)) continue;
-				let job = helper.pinned.shift();
 				if (
-					!job &&
-					(round === 0 ||
-						(this.#queue.length > claimed && queuedUs(helper) * participants < unownedUs))
-				) {
-					job = this.#takeUnowned(Number.POSITIVE_INFINITY, "longest");
-					if (job) unownedUs -= job.placement.costUs;
-				}
+					round > 0 &&
+					(this.#queue.length <= claimed || queuedUs(helper) * participants >= unownedUs)
+				)
+					continue;
+				const job = this.#takeUnowned(Number.POSITIVE_INFINITY, "longest");
 				if (!job) continue;
+				unownedUs -= job.placement.costUs;
 				this.#postJob(helper, job);
 				posted = true;
 			}
@@ -517,7 +530,7 @@ export class Scheduler {
 		}
 		const coordinatorHasWork =
 			this.#coordinatorNext.length > 0 ||
-			(policy.coordinatorCompiles && this.#hasUnowned(inlineLimit));
+			(this.#coordinatorTakes() && this.#hasUnowned(inlineLimit));
 		if (coordinatorHasWork && coordinatorFree) {
 			this.#coordinatorScheduled = true;
 			// One job per turn, so replies from helpers are handled between inline jobs.
@@ -542,9 +555,22 @@ export class Scheduler {
 		}
 	}
 
+	/**
+	 * Whether the coordinator may start an unowned job now. Where helpers start warm,
+	 * it takes only work beyond the full queues of every helper. An inline job holds
+	 * every reply until it ends, which delays the imports those replies reveal, and
+	 * each module the coordinator compiles pins its later jobs to the coordinator,
+	 * where they hold replies again while helpers that ran dry wait for more work.
+	 */
+	#coordinatorTakes(): boolean {
+		if (!this.#options.policy.coordinatorCompiles) return false;
+		if (helperHost.warmsUp || !this.#helpersAvailable()) return true;
+		return this.#helpers.every((helper) => !accepting(helper) || !wantsWork(helper, 1));
+	}
+
 	/** An unowned job for the coordinator: any while it works alone, else one it can afford. */
 	#takeForCoordinator(): PendingJob | undefined {
-		if (!this.#options.policy.coordinatorCompiles) return undefined;
+		if (!this.#coordinatorTakes()) return undefined;
 		return this.#helpersAvailable()
 			? this.#takeUnowned(this.#inlineLimit(), "oldest")
 			: this.#takeUnowned(Number.POSITIVE_INFINITY, "longest");
@@ -618,11 +644,9 @@ export class Scheduler {
 		// Helpers pay off only when the work they could take, beyond the one job that
 		// bounds the build anyway, outweighs starting them.
 		const shareable = total - largest;
-		if (shareable < 2 * HELPER_STARTUP_US) return;
-		const wanted = Math.min(
-			policy.helpers,
-			Math.floor(shareable / (2 * HELPER_STARTUP_US)),
-		);
+		const startupUs = helperHost.startupUs;
+		if (shareable < 2 * startupUs) return;
+		const wanted = Math.min(policy.helpers, Math.floor(shareable / (2 * startupUs)));
 		this.#spawnUpTo(wanted);
 	}
 

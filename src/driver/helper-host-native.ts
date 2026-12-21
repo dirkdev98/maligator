@@ -33,6 +33,9 @@ const QUEUE_LIMITS = {
 export const helperHost: HelperHost = {
 	name: "native",
 	heapLimit: false,
+	startupUs: 5_000,
+	warmsUp: false,
+	automaticHelpers: 7,
 	start(_heapLimitMb: number, events: HelperEvents): HelperThread {
 		let worker: Worker<HelperInbound, HelperOutbound>;
 		try {

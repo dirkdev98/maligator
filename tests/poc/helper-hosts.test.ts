@@ -17,6 +17,7 @@ import {
 	preparedPack,
 	project,
 	removeProjects,
+	sourceProject,
 	startBuild,
 	stopped,
 } from "./support.ts";
@@ -27,6 +28,21 @@ afterAll(removeProjects);
 /** The same sources and output path in a new store, so records and executables compare. */
 function inNewStore(target: Project, name: string): Project {
 	return { ...target, store: path.join(target.root, `store-${name}`) };
+}
+
+/**
+ * A CommonJS program of `count` modules that each export one function, so every
+ * module gets an emit job of its own once the program's facts are solved.
+ */
+function commonJsModules(count: number): Record<string, string> {
+	const names = Array.from({ length: count }, (_, index) => `m${index + 1}`);
+	const files: Record<string, string> = { "package.json": '{ "type": "commonjs" }\n' };
+	for (const [index, name] of names.entries())
+		files[`${name}.js`] =
+			`module.exports = function ${name}(values) {\n\tlet total = ${index + 1};\n\tfor (const value of values) total = (total * 31 + value * ${index + 1}) % 1000003;\n\treturn total;\n};\n`;
+	files["main.js"] =
+		`const values = process.argv.slice(2).map(Number);\nconsole.log([${names.map((name) => `require("./${name}.js")(values)`).join(", ")}].join(" "));\n`;
+	return files;
 }
 
 /** Jobs per helper participant, the coordinator (participant 0) left out. */
@@ -128,6 +144,38 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 
 			const next = build(target, pack, ["--workers", "2"], driver);
 			expect(next.status, next.stderr).toBe(0);
+			expect(matchesNode(target)).toBe(true);
+		});
+
+		test("a coordinator that compiles takes the entry module before idle helpers only where helpers warm up", () => {
+			const target = project();
+			const result = build(
+				target,
+				pack,
+				["--workers", "2", "--coordinator-compiles"],
+				driver,
+			);
+			expect(result.status, result.stderr).toBe(0);
+			const entry = result
+				.trace!.jobs.filter((job) => job.type === "compile")
+				.reduce((first, job) => (job.job < first.job ? job : first));
+			expect(entry.participant === 0).toBe(host === "node");
+			expect(matchesNode(target)).toBe(true);
+		});
+
+		test("a helper is posted every job pinned to it once the job is ready, beyond the queue depth that bounds unowned work", () => {
+			const target = sourceProject(commonJsModules(24));
+			const result = build(target, pack, ["--workers", "1"], driver);
+			expect(result.status, result.stderr).toBe(0);
+			const emits = result.trace!.jobs.filter((job) => job.type === "emit");
+			expect(emits.length).toBeGreaterThan(1);
+			const waitedForReply = emits.filter((job) =>
+				emits.some(
+					(other) =>
+						other.receivedMs! > job.readyMs && other.receivedMs! < job.dispatchedMs!,
+				),
+			);
+			expect(waitedForReply).toEqual([]);
 			expect(matchesNode(target)).toBe(true);
 		});
 

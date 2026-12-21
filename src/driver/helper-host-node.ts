@@ -13,6 +13,9 @@ import type {
 export const helperHost: HelperHost = {
 	name: "node",
 	heapLimit: true,
+	startupUs: 30_000,
+	warmsUp: true,
+	automaticHelpers: 3,
 	start(heapLimitMb: number, events: HelperEvents): HelperThread {
 		let worker: Worker;
 		try {

@@ -35,7 +35,7 @@ A program outside the subset the compiler supports fails with exit status 1 and 
 | `--target`              | `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. Defaults to the host. Linux executables link with `ld.lld` from `PATH`. |
 | `--production`          | Accepted for compatibility. Every build uses production placement.                                                                                         |
 | `--compile-concurrency` | Use 1..3 compiler participants, including the coordinator. Requires `--production`.                                                                        |
-| `--compile-auto`        | Start up to three helpers once there is enough queued work and CPU capacity. Mutually exclusive with `--compile-concurrency`.                              |
+| `--compile-auto`        | Start up to three helpers, seven natively, once there is enough queued work and CPU capacity. Mutually exclusive with `--compile-concurrency`.             |
 | `--persist`             | Read and write compiler records for reuse across invocations.                                                                                              |
 | `--verbose`             | Report the build outcome, driver time, and compiler helpers started.                                                                                       |
 
