@@ -618,8 +618,8 @@ fn compile(prefixes: &[Prefix]) -> Option<QuickCheck> {
 }
 
 /// A run of the primary arm can be consumed without backtracking when each
-/// byte matches the whole arm and rules out both the secondary arm and the
-/// loop exit at that position.
+/// ASCII character matches the whole arm and rules out both the secondary arm
+/// and the loop exit at that position.
 fn ascii_loop_stops(re: &CompiledRegex, ip: IP, exit: IP) -> Option<[u8; 3]> {
     let [Insn::Alt { secondary, .. }, body, Insn::Jump { target }, .., Insn::LoopAgain { begin }] =
         &re.insns[ip + 1..exit]

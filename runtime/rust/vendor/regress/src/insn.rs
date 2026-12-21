@@ -31,7 +31,8 @@ pub struct LoopFields {
     pub body_check: QuickCheckId,
     /// Admits the positions where the loop may be left.
     pub exit_check: QuickCheckId,
-    /// ASCII bytes at which a deterministic one-byte iteration may stop or branch.
+    /// ASCII characters at which a deterministic single-character iteration may
+    /// stop or branch.
     pub ascii_stops: Option<[u8; 3]>,
 }
 

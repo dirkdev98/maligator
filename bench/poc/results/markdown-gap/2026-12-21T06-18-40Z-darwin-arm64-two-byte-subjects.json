@@ -1,0 +1,1479 @@
+{
+  "schema": 1,
+  "status": "indicative",
+  "startedAt": "2026-12-21T06:18:40+00:00",
+  "baseCommit": "9d64039480944a1e3e47b6dfcf2bc597db8fc839",
+  "candidate": "Two-byte subjects scan ASCII loop runs in bulk: regress UCS-2 and UTF-16 inputs implement ascii_run_before over code units below 0x80.",
+  "candidateSourcePatchSha256": "4c5ec838d4ffc4555f31e0ff413ad9e3d27b5038174c3582747aa6a641a9d261",
+  "candidateSourcePatchNote": "git diff of the source changes in this patch, excluding this results file",
+  "platform": "macOS-27.2.1-arm64",
+  "hostCpu": "Apple M3 Pro",
+  "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+    "rustc": "1.99.1 (runtime/rust/rust-toolchain.toml)",
+    "node": "v26.13.0"
+  },
+  "method": {
+    "build": "maligator build <entry> --production from the base and candidate source snapshots, each with its own empty MALIGATOR_CACHE_DIR",
+    "processes": "One fresh process per sample under /usr/bin/time -l and nice -n 15; three interleaved rounds of base, candidate and Node per workload; no warmups.",
+    "metrics": "Whole-process retired instructions and maximum RSS from /usr/bin/time -l; real time from the same report. Wall times are unreliable here: the shared machine's load average was 14 to 27 during the runs.",
+    "outputs": "Markdown workloads compare the printed HTML hash and front matter; Express compares mode, completed requests, checksum and response oracles."
+  },
+  "workloads": {
+    "markdown-cli-original": {
+      "entry": "md2html.mjs (marked 18.2.0 + yaml 2.9.1)",
+      "args": [
+        "markdown-input.md",
+        "20"
+      ],
+      "input": {
+        "bytes": 235864,
+        "codeUnits": 235854,
+        "sha256": "80347f21b5245f96caf87c7733465e3825f7b91fdf5cac1ab4da4d2deb8cd5ec",
+        "nonLatin1": "5 characters (U+2019 x3, U+2026, U+2013); the first at code unit 129547"
+      }
+    },
+    "markdown-cli-ascii": {
+      "entry": "md2html.mjs",
+      "args": [
+        "markdown-input-ascii.md",
+        "20"
+      ],
+      "input": {
+        "bytes": 235856,
+        "sha256": "4ea46bc95420c1ce09056c157bbbaeb9526957c46c94912528932887312032bf",
+        "derivation": "markdown-input.md with U+2019 -> ', U+2026 -> ..., U+2013 -> -"
+      }
+    },
+    "bench-markdown-md2html": {
+      "entry": "bench/markdown/md2html.mjs",
+      "args": [
+        "20"
+      ]
+    },
+    "express-in-process": {
+      "entry": "bench/http/express-in-process.cjs",
+      "config": "bench/http/express.config.mts",
+      "env": {
+        "EXPRESS_REQUESTS": "20000"
+      }
+    }
+  },
+  "executables": {
+    "md2html-base": {
+      "bytes": 9877456,
+      "sha256": "efdf708005a23ecbba257a6387a3cb048af9b21f2a7e16afa98ce0787972ee53"
+    },
+    "md2html-cand2": {
+      "bytes": 9894336,
+      "sha256": "c94cac1cb14badc8ad239a2a1d98e315fdedc2e89ac5db42e040899ba8d3c4f0"
+    },
+    "md2html-bench-base": {
+      "bytes": 9229360,
+      "sha256": "8ac1bf53bbaa795af073194196f32013e39c250ce8c6496f568e6e93b809206f"
+    },
+    "md2html-bench-cand": {
+      "bytes": 9229728,
+      "sha256": "de112610df52c07c8d5dbefcc34945406fdbe63689a909eafa7f21e64623eebf"
+    },
+    "express-base": {
+      "bytes": 17970240,
+      "sha256": "55cda69e62c5602212801355ce0557f2c794830032d57066b2a338dbfb831f0a"
+    },
+    "express-cand": {
+      "bytes": 17970608,
+      "sha256": "611483c305d5ab4e0bc058acfd01a32a0f77c79701fc1db371b856082b717f70"
+    }
+  },
+  "textBytes": {
+    "markdown CLI": {
+      "base": 7249232,
+      "candidate": 7251664
+    },
+    "bench md2html": {
+      "base": 6664024,
+      "candidate": 6666456
+    },
+    "express in-process": {
+      "base": 12397888,
+      "candidate": 12400320
+    }
+  },
+  "twoBytePenalty": {
+    "base": {
+      "original": 5964788135,
+      "ascii": 5242751816,
+      "extra": 722036319,
+      "extraShare": 0.1377
+    },
+    "candidate": {
+      "original": 5266726931,
+      "ascii": 5244931269,
+      "extra": 21795662,
+      "extraShare": 0.0042
+    },
+    "node": {
+      "original": 4001112409,
+      "ascii": 3769550507,
+      "extra": 231561902,
+      "extraShare": 0.0614
+    }
+  },
+  "summary": {
+    "markdown-cli-original": {
+      "medianInstructions": {
+        "base": 5964788135,
+        "candidate": 5266726931,
+        "node": 4001112409
+      },
+      "candidateVsBase": -0.11703,
+      "gapToNode": {
+        "base": 1.4908,
+        "candidate": 1.3163
+      },
+      "outputsMatch": true
+    },
+    "markdown-cli-ascii": {
+      "medianInstructions": {
+        "base": 5242751816,
+        "candidate": 5244931269,
+        "node": 3769550507
+      },
+      "candidateVsBase": 0.00042,
+      "gapToNode": {
+        "base": 1.3908,
+        "candidate": 1.3914
+      },
+      "outputsMatch": true
+    },
+    "bench-markdown-md2html": {
+      "medianInstructions": {
+        "base": 15554936451,
+        "candidate": 15584182101,
+        "node": 7915555886
+      },
+      "candidateVsBase": 0.00188,
+      "gapToNode": {
+        "base": 1.9651,
+        "candidate": 1.9688
+      },
+      "outputsMatch": true
+    },
+    "express-in-process": {
+      "medianInstructions": {
+        "base": 4835606418,
+        "candidate": 4842765751,
+        "node": 3473195196
+      },
+      "candidateVsBase": 0.00148,
+      "gapToNode": {
+        "base": 1.3923,
+        "candidate": 1.3943
+      },
+      "outputsMatch": true
+    }
+  },
+  "test262": {
+    "backend": "native",
+    "mode": "normal",
+    "selection": "built-ins/RegExp and built-ins/String/prototype/{match,matchAll,replace,replaceAll,search,split}: 2224 files",
+    "base": {
+      "PASSED": 2194,
+      "FAILED": 30
+    },
+    "candidate": {
+      "PASSED": 2194,
+      "FAILED": 30
+    },
+    "verdictChanges": 0
+  },
+  "samples": [
+    {
+      "workload": "markdown-cli-original",
+      "round": 1,
+      "runtime": "base",
+      "instructionsRetired": 5998049367,
+      "timeRealMs": 450,
+      "maxRssBytes": 53526528,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      }
+    },
+    {
+      "workload": "markdown-cli-original",
+      "round": 1,
+      "runtime": "candidate",
+      "instructionsRetired": 5299507476,
+      "timeRealMs": 390,
+      "maxRssBytes": 53280768,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      }
+    },
+    {
+      "workload": "markdown-cli-original",
+      "round": 1,
+      "runtime": "node",
+      "instructionsRetired": 4033876656,
+      "timeRealMs": 360,
+      "maxRssBytes": 95698944,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      }
+    },
+    {
+      "workload": "markdown-cli-original",
+      "round": 2,
+      "runtime": "base",
+      "instructionsRetired": 5964788135,
+      "timeRealMs": 420,
+      "maxRssBytes": 53198848,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      }
+    },
+    {
+      "workload": "markdown-cli-original",
+      "round": 2,
+      "runtime": "candidate",
+      "instructionsRetired": 5266726931,
+      "timeRealMs": 370,
+      "maxRssBytes": 54689792,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      }
+    },
+    {
+      "workload": "markdown-cli-original",
+      "round": 2,
+      "runtime": "node",
+      "instructionsRetired": 4001112409,
+      "timeRealMs": 320,
+      "maxRssBytes": 98402304,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      }
+    },
+    {
+      "workload": "markdown-cli-original",
+      "round": 3,
+      "runtime": "base",
+      "instructionsRetired": 5962441365,
+      "timeRealMs": 460,
+      "maxRssBytes": 54050816,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      }
+    },
+    {
+      "workload": "markdown-cli-original",
+      "round": 3,
+      "runtime": "candidate",
+      "instructionsRetired": 5265829971,
+      "timeRealMs": 380,
+      "maxRssBytes": 53641216,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      }
+    },
+    {
+      "workload": "markdown-cli-original",
+      "round": 3,
+      "runtime": "node",
+      "instructionsRetired": 3981576062,
+      "timeRealMs": 350,
+      "maxRssBytes": 95305728,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      }
+    },
+    {
+      "workload": "markdown-cli-ascii",
+      "round": 1,
+      "runtime": "base",
+      "instructionsRetired": 5242751816,
+      "timeRealMs": 360,
+      "maxRssBytes": 54935552,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      }
+    },
+    {
+      "workload": "markdown-cli-ascii",
+      "round": 1,
+      "runtime": "candidate",
+      "instructionsRetired": 5239891277,
+      "timeRealMs": 360,
+      "maxRssBytes": 55443456,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      }
+    },
+    {
+      "workload": "markdown-cli-ascii",
+      "round": 1,
+      "runtime": "node",
+      "instructionsRetired": 3769550507,
+      "timeRealMs": 290,
+      "maxRssBytes": 97075200,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      }
+    },
+    {
+      "workload": "markdown-cli-ascii",
+      "round": 2,
+      "runtime": "base",
+      "instructionsRetired": 5235008926,
+      "timeRealMs": 380,
+      "maxRssBytes": 55803904,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      }
+    },
+    {
+      "workload": "markdown-cli-ascii",
+      "round": 2,
+      "runtime": "candidate",
+      "instructionsRetired": 5245097269,
+      "timeRealMs": 450,
+      "maxRssBytes": 55525376,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      }
+    },
+    {
+      "workload": "markdown-cli-ascii",
+      "round": 2,
+      "runtime": "node",
+      "instructionsRetired": 3829719625,
+      "timeRealMs": 340,
+      "maxRssBytes": 91275264,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      }
+    },
+    {
+      "workload": "markdown-cli-ascii",
+      "round": 3,
+      "runtime": "base",
+      "instructionsRetired": 5246634730,
+      "timeRealMs": 390,
+      "maxRssBytes": 56492032,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      }
+    },
+    {
+      "workload": "markdown-cli-ascii",
+      "round": 3,
+      "runtime": "candidate",
+      "instructionsRetired": 5244931269,
+      "timeRealMs": 410,
+      "maxRssBytes": 55967744,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      }
+    },
+    {
+      "workload": "markdown-cli-ascii",
+      "round": 3,
+      "runtime": "node",
+      "instructionsRetired": 3710248962,
+      "timeRealMs": 290,
+      "maxRssBytes": 93175808,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      }
+    },
+    {
+      "workload": "bench-markdown-md2html",
+      "round": 1,
+      "runtime": "base",
+      "instructionsRetired": 15595125001,
+      "timeRealMs": 1030,
+      "maxRssBytes": 90521600,
+      "output": "e8f8b525 The Lantern Coast Mira Vale 3"
+    },
+    {
+      "workload": "bench-markdown-md2html",
+      "round": 1,
+      "runtime": "candidate",
+      "instructionsRetired": 15586735769,
+      "timeRealMs": 1030,
+      "maxRssBytes": 90980352,
+      "output": "e8f8b525 The Lantern Coast Mira Vale 3"
+    },
+    {
+      "workload": "bench-markdown-md2html",
+      "round": 1,
+      "runtime": "node",
+      "instructionsRetired": 7948291467,
+      "timeRealMs": 500,
+      "maxRssBytes": 181026816,
+      "output": "e8f8b525 The Lantern Coast Mira Vale 3"
+    },
+    {
+      "workload": "bench-markdown-md2html",
+      "round": 2,
+      "runtime": "base",
+      "instructionsRetired": 15554936451,
+      "timeRealMs": 1010,
+      "maxRssBytes": 91029504,
+      "output": "e8f8b525 The Lantern Coast Mira Vale 3"
+    },
+    {
+      "workload": "bench-markdown-md2html",
+      "round": 2,
+      "runtime": "candidate",
+      "instructionsRetired": 15553384278,
+      "timeRealMs": 980,
+      "maxRssBytes": 91422720,
+      "output": "e8f8b525 The Lantern Coast Mira Vale 3"
+    },
+    {
+      "workload": "bench-markdown-md2html",
+      "round": 2,
+      "runtime": "node",
+      "instructionsRetired": 7915555886,
+      "timeRealMs": 580,
+      "maxRssBytes": 208404480,
+      "output": "e8f8b525 The Lantern Coast Mira Vale 3"
+    },
+    {
+      "workload": "bench-markdown-md2html",
+      "round": 3,
+      "runtime": "base",
+      "instructionsRetired": 15553108215,
+      "timeRealMs": 1040,
+      "maxRssBytes": 92225536,
+      "output": "e8f8b525 The Lantern Coast Mira Vale 3"
+    },
+    {
+      "workload": "bench-markdown-md2html",
+      "round": 3,
+      "runtime": "candidate",
+      "instructionsRetired": 15584182101,
+      "timeRealMs": 1090,
+      "maxRssBytes": 92078080,
+      "output": "e8f8b525 The Lantern Coast Mira Vale 3"
+    },
+    {
+      "workload": "bench-markdown-md2html",
+      "round": 3,
+      "runtime": "node",
+      "instructionsRetired": 7745253731,
+      "timeRealMs": 530,
+      "maxRssBytes": 190382080,
+      "output": "e8f8b525 The Lantern Coast Mira Vale 3"
+    },
+    {
+      "workload": "express-in-process",
+      "round": 1,
+      "runtime": "base",
+      "instructionsRetired": 4872438385,
+      "timeRealMs": 460,
+      "maxRssBytes": 29179904,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      }
+    },
+    {
+      "workload": "express-in-process",
+      "round": 1,
+      "runtime": "candidate",
+      "instructionsRetired": 4871791253,
+      "timeRealMs": 460,
+      "maxRssBytes": 28835840,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      }
+    },
+    {
+      "workload": "express-in-process",
+      "round": 1,
+      "runtime": "node",
+      "instructionsRetired": 3547177778,
+      "timeRealMs": 340,
+      "maxRssBytes": 86999040,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      }
+    },
+    {
+      "workload": "express-in-process",
+      "round": 2,
+      "runtime": "base",
+      "instructionsRetired": 4835606418,
+      "timeRealMs": 470,
+      "maxRssBytes": 29097984,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      }
+    },
+    {
+      "workload": "express-in-process",
+      "round": 2,
+      "runtime": "candidate",
+      "instructionsRetired": 4833163407,
+      "timeRealMs": 450,
+      "maxRssBytes": 29065216,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      }
+    },
+    {
+      "workload": "express-in-process",
+      "round": 2,
+      "runtime": "node",
+      "instructionsRetired": 3443779763,
+      "timeRealMs": 320,
+      "maxRssBytes": 86556672,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      }
+    },
+    {
+      "workload": "express-in-process",
+      "round": 3,
+      "runtime": "base",
+      "instructionsRetired": 4828256909,
+      "timeRealMs": 480,
+      "maxRssBytes": 29261824,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      }
+    },
+    {
+      "workload": "express-in-process",
+      "round": 3,
+      "runtime": "candidate",
+      "instructionsRetired": 4842765751,
+      "timeRealMs": 520,
+      "maxRssBytes": 29114368,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      }
+    },
+    {
+      "workload": "express-in-process",
+      "round": 3,
+      "runtime": "node",
+      "instructionsRetired": 3473195196,
+      "timeRealMs": 300,
+      "maxRssBytes": 87162880,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -106,11 +106,14 @@ continuation admits, and a lazy one advances to the first. When the body and
 continuation of a greedy single-character loop start with disjoint classes,
 the backtracker can try the continuation once at the end of the run.
 
-An ASCII loop can scan consecutive bytes when its primary alternative
-consumes one character without changing captures and each scanned byte rules
-out the secondary alternative and the exit. It leaves one undo entry for the
-run and resumes ordinary matching at the next possible branch or repetition
-limit.
+A loop can scan a run of consecutive ASCII characters when its primary
+alternative consumes one character without changing captures and each scanned
+character rules out the secondary alternative and the exit. It leaves one undo
+entry for the run and resumes ordinary matching at the next possible branch or
+repetition limit. Byte inputs scan bytes. UTF-16 and UCS-2 inputs scan code
+units below 0x80, each a whole character in both modes, and end the run at the
+first other unit, whose class membership the analysis does not decide, so
+mostly-ASCII text in two-byte strings takes the same path as byte subjects.
 
 The analysis follows the instructions, so a class is as case-aware as the matcher
 that emitted it. Classes are exact for ASCII, and every other character is one

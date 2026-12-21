@@ -121,8 +121,9 @@ where
         search: &Search,
     ) -> Option<Self::Position>;
 
-    /// Count consecutive ASCII characters before a stop byte or the limit.
-    /// Only indexers with one position per ASCII byte provide a bulk scan.
+    /// Count consecutive ASCII characters before a stop byte, a non-ASCII
+    /// character or the limit. Only indexers whose ASCII characters each take one
+    /// position provide a bulk scan.
     #[inline(always)]
     fn ascii_run_before(&self, _pos: Self::Position, _limit: usize, _stops: [u8; 3]) -> usize {
         0
@@ -891,6 +892,33 @@ impl<'a> InputIndexer for AsciiInput<'a> {
     }
 }
 
+/// The length of the run of ASCII code units at the start of `units` that
+/// contains none of `stops`. A UTF-16 unit below 0x80 is a whole character in
+/// both code-unit and Unicode mode, so the run is also a run of characters.
+#[cfg(feature = "utf16")]
+fn ascii_unit_run(units: &[u16], stops: [u8; 3]) -> usize {
+    const BLOCK: usize = 32;
+    let [first, second, third] = stops.map(u16::from);
+    let ends = |unit: u16| (unit > 0x7f) | (unit == first) | (unit == second) | (unit == third);
+    let mut run = 0;
+    // A block test without an early exit vectorizes, and the scan below finds the
+    // unit that ends the run. `chunks` rather than `chunks_exact` keeps the block
+    // length unknown to the compiler: a constant one gets fully unrolled into
+    // shuffles that cost several instructions per unit.
+    for block in units.chunks(BLOCK) {
+        let found = block
+            .iter()
+            .fold(0u8, |found, &unit| found | u8::from(ends(unit)));
+        if found != 0 {
+            break;
+        }
+        run += block.len();
+    }
+    let rest = &units[run..];
+    let end = rest.iter().position(|&unit| ends(unit));
+    run + end.unwrap_or(rest.len())
+}
+
 #[cfg(feature = "utf16")]
 #[derive(Debug, Copy, Clone)]
 pub struct Utf16Input<'a> {
@@ -1118,6 +1146,13 @@ impl<'a> InputIndexer for Utf16Input<'a> {
         panic!("Should never be finding bytes for utf16");
     }
 
+    #[inline(always)]
+    fn ascii_run_before(&self, pos: Self::Position, limit: usize, stops: [u8; 3]) -> usize {
+        let start = self.pos_to_offset(pos);
+        let end = start + limit.min(self.input.len() - start);
+        ascii_unit_run(&self.input[start..end], stops)
+    }
+
     fn subrange_eq<Dir: Direction>(
         &self,
         _dir: Dir,
@@ -1289,6 +1324,13 @@ impl<'a> InputIndexer for Ucs2Input<'a> {
         _search: &Search,
     ) -> Option<Self::Position> {
         panic!("Should never be finding bytes for ucs2");
+    }
+
+    #[inline(always)]
+    fn ascii_run_before(&self, pos: Self::Position, limit: usize, stops: [u8; 3]) -> usize {
+        let start = self.pos_to_offset(pos);
+        let end = start + limit.min(self.input.len() - start);
+        ascii_unit_run(&self.input[start..end], stops)
     }
 
     fn find_inner_literal(&self, from: usize, literal: &InnerLiteral) -> Option<usize> {
