@@ -13,7 +13,7 @@ import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { formatDiagnostic, isCompileError } from "./compiler/diagnostics.ts";
 import { stripDefinitionTypes } from "./definition-module.ts";
 import { build } from "./driver/build.ts";
-import { PACK_TARGETS, supportsPackSanitizer } from "./driver/pack.ts";
+import { PACK_TARGETS, supportsRuntimeCompiler } from "./driver/pack.ts";
 import type { PackTarget } from "./driver/pack.ts";
 import { FFI_NATIVE_LINK_REQUIRED } from "./ffi/module-contract.ts";
 import { prepareNativeFfi } from "./ffi/native.ts";
@@ -48,11 +48,7 @@ function evalPack(
 	profileEnabled: boolean | undefined,
 ): string {
 	const sanitizer = sanitizerMode(process.env);
-	if (
-		target !== "aarch64-apple-darwin" ||
-		!supportsPackSanitizer(target, sanitizer) ||
-		!engine.realms
-	)
+	if (!supportsRuntimeCompiler(target, sanitizer) || !engine.realms)
 		throw new CompilerUnavailableError(
 			`an eval-enabled fixture for ${target} with sanitizer ${sanitizer} and realms=${engine.realms}`,
 		);

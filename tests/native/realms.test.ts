@@ -5,6 +5,7 @@ import { beforeAll, describe, it } from "vitest";
 import {
 	assertPassLine,
 	buildNativeBinary,
+	buildsEvalFixtures,
 	runToStdout,
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
@@ -15,10 +16,6 @@ const realmStressEnv = { ...process.env, ...STRESS_ENV, MAL_TEST262: "1" };
 
 describe("generic realm runtime API", () => {
 	let bin: string;
-	let arrayOfCompiled: string;
-	let arrayOfInterpreted: string;
-	let dynamicCompiled: string;
-	let dynamicInterpreted: string;
 
 	beforeAll(() => {
 		bin = buildNativeBinary({
@@ -28,6 +25,24 @@ describe("generic realm runtime API", () => {
 			outDir,
 			realmsEnabled: true,
 		});
+	});
+
+	it("isolates realm state and crosses call boundaries", () => {
+		assertPassLine(runToStdout(bin), "realm");
+	});
+
+	it("survives MAL_GC_STRESS + MAL_GC_VERIFY", () => {
+		assertPassLine(runToStdout(bin, { env: STRESS_ENV }), "realm");
+	});
+});
+
+describe.skipIf(!buildsEvalFixtures())("constructors across realms", () => {
+	let arrayOfCompiled: string;
+	let arrayOfInterpreted: string;
+	let dynamicCompiled: string;
+	let dynamicInterpreted: string;
+
+	beforeAll(() => {
 		arrayOfCompiled = buildNativeBinary({
 			fixture: "tests/local/array-of-cross-realm.js",
 			name: "array-of-cross-realm",
@@ -64,14 +79,6 @@ describe("generic realm runtime API", () => {
 			evalEnabled: true,
 			realmsEnabled: true,
 		});
-	});
-
-	it("isolates realm state and crosses call boundaries", () => {
-		assertPassLine(runToStdout(bin), "realm");
-	});
-
-	it("survives MAL_GC_STRESS + MAL_GC_VERIFY", () => {
-		assertPassLine(runToStdout(bin, { env: STRESS_ENV }), "realm");
 	});
 
 	it.each([

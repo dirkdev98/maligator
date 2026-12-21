@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildsEvalFixtures,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -17,6 +18,7 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const FILES = {
 	"main.mjs": `import * as path from "node:path";
 import * as querystring from "node:querystring";
+import test from "node:test";
 import vm from "node:vm";
 import "./dependency.mjs";
 import { helper } from "./nested/helper.mjs";
@@ -26,27 +28,33 @@ const failure = async (run) => {
 	try { return typeof await run(); } catch (error) { return error.name + " " + error.code; }
 };
 const cases = {
-	"shares the static builtin namespace with eval": async () => {
-		const namespace = await eval('import("node:path")');
-		return [namespace === path, namespace.basename("/sample/file")];
-	},
-	"loads a builtin named by an argument of a Function": async () => {
+	"imports a linked builtin as the namespace of its static import": async () =>
+		(await eval('import("node:path")')) === path,
+	"imports a linked builtin by its prefixed and bare names from a Function": async () => {
 		const load = Function("specifier", "return import(specifier)");
 		const [prefixed, bare] = await Promise.all([load("node:querystring"), load("querystring")]);
-		return [prefixed === bare, bare === querystring, bare.stringify({ sample: "value" })];
+		return [prefixed === bare, bare === querystring];
 	},
-	"shares a runtime-loaded namespace with a later static import": async () => {
+	"shares a linked builtin that eval loads first with a later static import": async () => {
 		const namespace = await eval('import("node:path/win32")');
 		const { win32 } = await import("./static.mjs");
-		return [namespace === win32, namespace !== path, namespace.default === path.win32];
+		return [namespace === win32, namespace !== path];
 	},
-	"loads a source builtin first named by runtime code": async () => {
-		const namespace = await eval('import("node:test")');
-		return [namespace.default === process.getBuiltinModule("node:test"), typeof namespace.describe];
-	},
-	"finds a builtin module by name without loading a module": () => [
+	"reaches a linked source builtin from import() and getBuiltinModule": async () => [
+		(await eval('import("node:test")')).default === test,
+		eval("process.getBuiltinModule('node:test')") === test,
+	],
+	"gets a linked builtin from getBuiltinModule": () =>
 		eval("process.getBuiltinModule('node:path')") === path.default,
+	"gets undefined from getBuiltinModule for an unknown name": () =>
 		Function("name", "return process.getBuiltinModule(name)")("node:nope") === undefined,
+	"rejects import() of a builtin the program does not link": async () => [
+		await failure(() => eval('import("node:zlib")')),
+		await failure(() => eval('import("node:http2")')),
+	],
+	"gets undefined from getBuiltinModule for a builtin the program does not link": () => [
+		typeof eval("process.getBuiltinModule('node:zlib')"),
+		typeof eval("process.getBuiltinModule('node:http2')"),
 	],
 	"resolves against the module that called eval": async () => [
 		await id(eval("import('./dependency.mjs') // direct")),
@@ -101,48 +109,71 @@ console.log(await new Promise(load));
 `,
 };
 
-const caseNames = [...FILES["main.mjs"].matchAll(/^\t"(.*)": (?:async )?\(\) =>/gm)].map(
-	(match) => match[1]!,
-);
+/**
+ * Node loads every builtin on request. A program reaches only the host modules it
+ * links, so runtime code that names another one, here a native and a source builtin,
+ * gets the missing-module result instead of Node's.
+ */
+const UNLINKED_BUILTIN_LINES: Record<string, string> = {
+	"rejects import() of a builtin the program does not link": JSON.stringify([
+		"Error ERR_MODULE_NOT_FOUND",
+		"Error ERR_MODULE_NOT_FOUND",
+	]),
+	"gets undefined from getBuiltinModule for a builtin the program does not link":
+		JSON.stringify(["undefined", "undefined"]),
+};
+
+const nodeCaseNames = [...FILES["main.mjs"].matchAll(/^\t"(.*)": (?:async )?\(\) =>/gm)]
+	.map((match) => match[1]!)
+	.filter((name) => !(name in UNLINKED_BUILTIN_LINES));
 
 const caseLine = (output: string, name: string) =>
 	output.split("\n").find((line) => line.startsWith(`${name}\t`));
 
-describe("dynamic imports from runtime-compiled code", () => {
-	const root = mkdtempSync(path.join(tmpdir(), "mal-eval-dynamic-import-"));
-	const outputs: Array<string> = [];
-	let expected: string;
-	const build = (file: string) =>
-		buildBackendPairFromOneProgramImage({
-			fixture: path.join(root, file),
-			name: `eval-dynamic-import-${path.parse(file).name}`,
-			outDir: path.join(root, "out"),
-			config: preparedNativeEvalConfig(),
+describe.skipIf(!buildsEvalFixtures())(
+	"dynamic imports from runtime-compiled code",
+	() => {
+		let root: string;
+		const outputs: Array<string> = [];
+		let expected: string;
+		const build = (file: string) =>
+			buildBackendPairFromOneProgramImage({
+				fixture: path.join(root, file),
+				name: `eval-dynamic-import-${path.parse(file).name}`,
+				outDir: path.join(root, "out"),
+				config: preparedNativeEvalConfig(),
+			});
+
+		afterAll(() => rmSync(root, { recursive: true, force: true }));
+		beforeAll(() => {
+			root = mkdtempSync(path.join(tmpdir(), "mal-eval-dynamic-import-"));
+			for (const [file, text] of Object.entries(FILES)) {
+				mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+				writeFileSync(path.join(root, file), text);
+			}
+			expected = nodeReferenceOutput(["--no-warnings", path.join(root, "main.mjs")]);
+			const { compiled, interpreted } = build("main.mjs");
+			for (const binary of [compiled, interpreted])
+				outputs.push(runToStdout(binary), runToStdout(binary, { env: STRESS_ENV }));
+		}, 600_000);
+
+		it.each(nodeCaseNames)("%s", (name) => {
+			const line = caseLine(expected, name);
+			expect(line).toBeDefined();
+			for (const output of outputs) expect(caseLine(output, name)).toBe(line);
 		});
 
-	afterAll(() => rmSync(root, { recursive: true, force: true }));
-	beforeAll(() => {
-		for (const [file, text] of Object.entries(FILES)) {
-			mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-			writeFileSync(path.join(root, file), text);
-		}
-		expected = nodeReferenceOutput(["--no-warnings", path.join(root, "main.mjs")]);
-		const { compiled, interpreted } = build("main.mjs");
-		for (const binary of [compiled, interpreted])
-			outputs.push(runToStdout(binary), runToStdout(binary, { env: STRESS_ENV }));
-	}, 600_000);
+		it.each(Object.entries(UNLINKED_BUILTIN_LINES))("%s", (name, result) => {
+			for (const output of outputs)
+				expect(caseLine(output, name)).toBe(`${name}\t${result}`);
+		});
 
-	it.each(caseNames)("%s", (name) => {
-		const line = caseLine(expected, name);
-		expect(line).toBeDefined();
-		for (const output of outputs) expect(caseLine(output, name)).toBe(line);
-	});
-
-	it("rejects an import from a ShadowRealm, which has no module loader", () => {
-		const { compiled, interpreted } = build("shadow.mjs");
-		for (const binary of [compiled, interpreted])
-			expect(runToStdout(binary)).toBe(
-				"TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\n",
-			);
-	}, 120_000);
-});
+		it("rejects an import from a ShadowRealm, which has no module loader", () => {
+			const { compiled, interpreted } = build("shadow.mjs");
+			for (const binary of [compiled, interpreted])
+				expect(runToStdout(binary)).toBe(
+					"TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING\n",
+				);
+		}, 120_000);
+	},
+);

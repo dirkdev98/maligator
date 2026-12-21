@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { assertSafeOutputName, resolveBuildConfig } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
+import { sanitizerMode } from "./build-flags.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
+import { supportsRuntimeCompiler } from "./driver/pack.ts";
 import type {
 	NativeBuildCommandResourceEvent,
 	NativeBuildContext,
@@ -19,6 +21,7 @@ import type {
 	FixtureBuildResponse,
 } from "./test-harness-measurement.ts";
 import { recordTestTelemetry } from "./test-telemetry.ts";
+import { nativeRustTarget } from "./toolchain.ts";
 
 /** Entry-point C drivers linked with a fixture's program. */
 export const HOST_MAIN = "runtime/host_main.c";
@@ -54,6 +57,17 @@ export const STRESS_ENV: NodeJS.ProcessEnv = {
 	MAL_GC_HELPERS: "1",
 	MAL_EVAL_GC_STRESS_INTERVAL: "1000",
 };
+
+/**
+ * Whether this host builds fixtures with `evalEnabled`: their pack carries the
+ * runtime compiler, which the fixture build prepares under this same condition.
+ */
+export function buildsEvalFixtures(): boolean {
+	return supportsRuntimeCompiler(
+		nativeRustTarget(process.platform, process.arch),
+		sanitizerMode(process.env),
+	);
+}
 
 /** A fixture build request for the product runtime pack and compiler. */
 export interface BuildOptions {

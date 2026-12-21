@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
 	cpSync,
 	existsSync,
@@ -20,6 +19,7 @@ import {
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { hashCompilerSources } from "../../../src/driver/identity.ts";
 import { sha256 } from "../../../src/store/store.ts";
 import { repositoryRoot } from "../manifest.ts";
 import { cliBuild, epochNow, median, round, WatchProcess } from "../scaling/harness.ts";
@@ -228,26 +228,6 @@ export interface LaneReport {
 		};
 		readonly notes: number;
 	};
-}
-
-/**
- * The compiler, driver and store sources, hashed afresh as `compilerIdentity` hashes
- * them once per process, so the lane notices another session editing them mid-run.
- */
-function compilerSources(): string {
-	const hash = createHash("sha256");
-	const sources = path.join(repositoryRoot, "src");
-	for (const directory of ["compiler", "driver", "store"])
-		for (const file of readdirSync(path.join(sources, directory), {
-			recursive: true,
-			encoding: "utf8",
-		})
-			.filter((name) => name.endsWith(".ts"))
-			.sort())
-			hash
-				.update(`${directory}/${file}\0`)
-				.update(readFileSync(path.join(sources, directory, file)));
-	return hash.digest("hex");
 }
 
 /** Whole-second modification times, which `utimes` sets exactly, so a later edit can restore one. */
@@ -717,7 +697,7 @@ class Lane {
 		let stoppedBy: NonNullable<LaneReport["summary"]>["stoppedBy"] = "steps";
 		const replayed = [...(this.#options.replay?.plans ?? [])];
 		// Before the watch session loads the compiler, so any later edit to it shows.
-		const compiler = compilerSources();
+		const compiler = hashCompilerSources();
 		try {
 			writeTree(this.#space.program, this.#files, this.#stamps);
 			const { watch } = this.#space.arms;
@@ -736,7 +716,7 @@ class Lane {
 			};
 			let record = await this.#step(0, initial, "start");
 			for (let index = 1; ; index++) {
-				if (compilerSources() !== compiler) {
+				if (hashCompilerSources() !== compiler) {
 					stoppedBy = "compiler-changed";
 					this.#log(`compiler sources changed by step ${index - 1}; stopping`);
 					break;

@@ -5,6 +5,7 @@ import { beforeAll, describe, it } from "vitest";
 import {
 	assertExactLines,
 	buildNativeBinary,
+	buildsEvalFixtures,
 	runToStdout,
 } from "../../src/test-harness.ts";
 
@@ -15,11 +16,9 @@ const GC_BOUNDARY_ENV: NodeJS.ProcessEnv = {
 	MAL_GC_VERIFY: "1",
 };
 
-describe("ShadowRealm", () => {
+describe.skipIf(!buildsEvalFixtures())("ShadowRealm", () => {
 	let compiled: string;
 	let interpreted: string;
-	let evalDisabled: string;
-	let disabled: string;
 
 	beforeAll(() => {
 		compiled = buildNativeBinary({
@@ -38,19 +37,6 @@ describe("ShadowRealm", () => {
 			evalEnabled: true,
 			realmsEnabled: true,
 		});
-		evalDisabled = buildNativeBinary({
-			fixture: "tests/local/shadow-realm-eval-disabled.js",
-			name: "shadow-realm-eval-disabled",
-			outDir,
-			realmsEnabled: true,
-			evalEnabled: false,
-		});
-		disabled = buildNativeBinary({
-			fixture: "tests/local/shadow-realm-disabled.js",
-			name: "shadow-realm-disabled",
-			outDir,
-			realmsEnabled: false,
-		});
 	});
 
 	it("passes compiled", () => {
@@ -65,6 +51,27 @@ describe("ShadowRealm", () => {
 		assertExactLines(runToStdout(compiled, { env: GC_BOUNDARY_ENV, timeoutMs: 60000 }), [
 			"shadow-realm PASS",
 		]);
+	});
+});
+
+describe("ShadowRealm without eval or realms", () => {
+	let evalDisabled: string;
+	let disabled: string;
+
+	beforeAll(() => {
+		evalDisabled = buildNativeBinary({
+			fixture: "tests/local/shadow-realm-eval-disabled.js",
+			name: "shadow-realm-eval-disabled",
+			outDir,
+			realmsEnabled: true,
+			evalEnabled: false,
+		});
+		disabled = buildNativeBinary({
+			fixture: "tests/local/shadow-realm-disabled.js",
+			name: "shadow-realm-disabled",
+			outDir,
+			realmsEnabled: false,
+		});
 	});
 
 	it("preserves the caller-realm EvalError when eval is disabled", () => {

@@ -68,6 +68,14 @@ export function supportsPackSanitizer(
 	);
 }
 
+/** Whether a pack for `target` and `sanitizer` can carry the runtime compiler component. */
+export function supportsRuntimeCompiler(
+	target: unknown,
+	sanitizer: string,
+): sanitizer is PackSanitizer {
+	return target === "aarch64-apple-darwin" && supportsPackSanitizer(target, sanitizer);
+}
+
 export interface PackManifest extends PackRecipe {
 	readonly sanitizer?: PackSanitizer;
 	readonly perfStats?: boolean;
