@@ -665,6 +665,7 @@ function typeOf(
 		case Op.ToNumber:
 		case Op.Resume:
 		case Op.ResumeMode:
+		case Op.CodeUnit:
 			return NUMBER;
 		case Op.Boolean:
 		case Op.Not:
@@ -679,6 +680,8 @@ function typeOf(
 		case Op.Ne:
 		case Op.StrictEq:
 		case Op.StrictNe:
+		case Op.UnitEq:
+		case Op.UnitNe:
 			return Type.boolean;
 		case Op.Undefined:
 		case Op.ModuleInitialize:

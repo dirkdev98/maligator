@@ -1,0 +1,1510 @@
+{
+  "schema": 1,
+  "status": "indicative",
+  "startedAt": "2026-12-21T07:18:48+00:00",
+  "baseCommit": "a0650fdb3c5f99aa0d2d0e060c3f793e482df2c2",
+  "candidate": "String element reads compared with one-unit literals fuse into code-unit compares: optimize() adds CodeUnit, UnitElement, UnitEq and UnitNe; arm64 reads flat strings' units inline and x64 and the portable runner call the pack; every miss falls back to the exact element read and string compare. Pack ABI 75, portable image 67.",
+  "candidateSourcePatchSha256": "2a8d9a060f478ce72cdba834b50f6987a29364393a9cc16aec9275f66bfc00de",
+  "candidateSourcePatchNote": "git diff of the source changes in this patch, excluding this results file",
+  "platform": "macOS-27.2.1-arm64",
+  "hostCpu": "Apple M3 Pro",
+  "power": "AC power; shared machine with other agents running",
+  "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+    "rustc": "1.99.1 (runtime/rust/rust-toolchain.toml)",
+    "node": "v26.13.0",
+    "bun": "1.5.0"
+  },
+  "method": {
+    "build": "maligator build <entry> --production from pristine base and candidate source snapshots",
+    "processes": "One fresh process per sample under nice -n 15 and /usr/bin/time -lp; three interleaved rounds, base/candidate order alternating per round, then Node and Bun on Markdown. Keep-alive Express has eight extra pairs to size its noise.",
+    "metrics": "Whole-process retired instructions and maximum RSS from /usr/bin/time -lp; real time from the same run.",
+    "outputs": "Markdown compares the printed title, tags, byte count, heading count and HTML hash; parsed Express compares mode, control, completed, checksum and oracles; keep-alive Express checks status 200 and the exact body on every response."
+  },
+  "workloads": {
+    "markdown-original": {
+      "entry": "md2html.mjs (marked + yaml)",
+      "args": [
+        "input.md",
+        "20"
+      ],
+      "input": {
+        "bytes": 235864,
+        "sha256": "80347f21b5245f96caf87c7733465e3825f7b91fdf5cac1ab4da4d2deb8cd5ec"
+      }
+    },
+    "markdown-ascii": {
+      "entry": "md2html.mjs",
+      "args": [
+        "input-ascii.md",
+        "20"
+      ],
+      "input": {
+        "bytes": 235856,
+        "sha256": "4ea46bc95420c1ce09056c157bbbaeb9526957c46c94912528932887312032bf",
+        "derivation": "input.md with its non-Latin-1 punctuation replaced by ASCII"
+      }
+    },
+    "express-parsed": {
+      "entry": "bench/http/express-in-process.cjs",
+      "env": {
+        "EXPRESS_REQUESTS": "20000"
+      }
+    },
+    "express-keepalive": {
+      "entry": "bench/http/express-server.cjs",
+      "client": "200 warmups, then 3000 serial GET /users/alice?color=blue on one persistent HTTP/1.1 socket (TCP_NODELAY), then SIGTERM; instructions include startup and teardown"
+    }
+  },
+  "executables": {
+    "md2html-base": {
+      "bytes": 9894696,
+      "sha256": "297686c16cf817a5844b99934e566ba22adbfd5a91e31e54d60c15b98946f0f6"
+    },
+    "md2html-final": {
+      "bytes": 9911336,
+      "sha256": "02fb28ba4291a54da30da005c72deb68c85848598558633fd9ae554bd6abe3d4"
+    },
+    "express-in-process-base": {
+      "bytes": 17970984,
+      "sha256": "58beb5da98861f99cbc4b65861ea88220db4357c65be210f40b9528403de2416"
+    },
+    "express-in-process-final": {
+      "bytes": 17971112,
+      "sha256": "0fd194d370646a40009a57776ca466e397f1db43128990fe800bd75fd88d86e9"
+    },
+    "express-server-base": {
+      "bytes": 17917744,
+      "sha256": "cb40b19d9edfb239d34a9e0761914531461dc8f700458dbb57a6894afbb4f2dd"
+    },
+    "express-server-final": {
+      "bytes": 17917872,
+      "sha256": "f8579c335d871166451c2d2e78ad07c391bacec53199893659117a89ac37c94a"
+    }
+  },
+  "textBytes": {
+    "markdown": {
+      "base": 7256400,
+      "candidate": 7270032
+    },
+    "express in-process": {
+      "base": 12406720,
+      "candidate": 12411968
+    },
+    "express server": {
+      "base": 12350784,
+      "candidate": 12356096
+    }
+  },
+  "summary": {
+    "markdown-original": {
+      "medianInstructions": {
+        "base": 4302348105,
+        "candidate": 3768517754,
+        "node": 3999779457,
+        "bun": 3502782250
+      },
+      "pairedCandidateVsBase": [
+        -0.1234,
+        -0.12469,
+        -0.12388
+      ],
+      "medianPairedCandidateVsBase": -0.12388,
+      "outputsMatch": true,
+      "ratioToNode": {
+        "base": 1.0756,
+        "candidate": 0.9422
+      },
+      "ratioToBun": {
+        "base": 1.2283,
+        "candidate": 1.0759
+      }
+    },
+    "markdown-ascii": {
+      "medianInstructions": {
+        "base": 4273641256,
+        "candidate": 3736213659,
+        "node": 3766100444,
+        "bun": 3102886622
+      },
+      "pairedCandidateVsBase": [
+        -0.126,
+        -0.12586,
+        -0.12524
+      ],
+      "medianPairedCandidateVsBase": -0.12586,
+      "outputsMatch": true,
+      "ratioToNode": {
+        "base": 1.1348,
+        "candidate": 0.9921
+      },
+      "ratioToBun": {
+        "base": 1.3773,
+        "candidate": 1.2041
+      }
+    },
+    "express-parsed": {
+      "medianInstructions": {
+        "base": 4512255391,
+        "candidate": 4513602570
+      },
+      "pairedCandidateVsBase": [
+        0.00043,
+        -0.0002,
+        0.0003
+      ],
+      "medianPairedCandidateVsBase": 0.0003,
+      "outputsMatch": true
+    },
+    "express-keepalive": {
+      "medianInstructions": {
+        "base": 866581477,
+        "candidate": 870100371
+      },
+      "pairedCandidateVsBase": [
+        -0.00518,
+        0.0111,
+        -0.00367
+      ],
+      "medianPairedCandidateVsBase": -0.00367,
+      "outputsMatch": true
+    }
+  },
+  "keepaliveAllPairs": {
+    "medianInstructions": {
+      "base": 865287124,
+      "candidate": 862881704
+    },
+    "pairedCandidateVsBase": [
+      -0.00518,
+      0.0111,
+      -0.00367,
+      0.00352,
+      -0.00032,
+      0.00855,
+      -0.00133,
+      -0.00219,
+      -0.00963,
+      -0.00749,
+      -0.00916
+    ],
+    "medianPairedCandidateVsBase": -0.00219,
+    "outputsMatch": true
+  },
+  "samples": [
+    {
+      "workload": "markdown-original",
+      "round": 1,
+      "runtime": "base",
+      "instructionsRetired": 4333467228,
+      "timeRealMs": 260,
+      "maxRssBytes": 52789248,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 1,
+      "runtime": "candidate",
+      "instructionsRetired": 3798717365,
+      "timeRealMs": 240,
+      "maxRssBytes": 52822016,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 1,
+      "runtime": "node",
+      "instructionsRetired": 3998093823,
+      "timeRealMs": 250,
+      "maxRssBytes": 93732864,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 1,
+      "runtime": "bun",
+      "instructionsRetired": 3632626412,
+      "timeRealMs": 260,
+      "maxRssBytes": 64208896,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 2,
+      "runtime": "candidate",
+      "instructionsRetired": 3765895711,
+      "timeRealMs": 220,
+      "maxRssBytes": 52707328,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 2,
+      "runtime": "base",
+      "instructionsRetired": 4302348105,
+      "timeRealMs": 240,
+      "maxRssBytes": 52822016,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 2,
+      "runtime": "node",
+      "instructionsRetired": 3999779457,
+      "timeRealMs": 230,
+      "maxRssBytes": 93683712,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 2,
+      "runtime": "bun",
+      "instructionsRetired": 3502782250,
+      "timeRealMs": 180,
+      "maxRssBytes": 64274432,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 3,
+      "runtime": "base",
+      "instructionsRetired": 4301363750,
+      "timeRealMs": 250,
+      "maxRssBytes": 52445184,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 3,
+      "runtime": "candidate",
+      "instructionsRetired": 3768517754,
+      "timeRealMs": 220,
+      "maxRssBytes": 52854784,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 3,
+      "runtime": "node",
+      "instructionsRetired": 4011344416,
+      "timeRealMs": 240,
+      "maxRssBytes": 93634560,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-original",
+      "round": 3,
+      "runtime": "bun",
+      "instructionsRetired": 3474370705,
+      "timeRealMs": 180,
+      "maxRssBytes": 63291392,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258954,
+        "headings": 135,
+        "hash": 1851742804
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 1,
+      "runtime": "base",
+      "instructionsRetired": 4274856512,
+      "timeRealMs": 240,
+      "maxRssBytes": 54542336,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 1,
+      "runtime": "candidate",
+      "instructionsRetired": 3736213659,
+      "timeRealMs": 210,
+      "maxRssBytes": 54673408,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 1,
+      "runtime": "node",
+      "instructionsRetired": 3708854899,
+      "timeRealMs": 210,
+      "maxRssBytes": 92438528,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 1,
+      "runtime": "bun",
+      "instructionsRetired": 3107304790,
+      "timeRealMs": 170,
+      "maxRssBytes": 61358080,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 2,
+      "runtime": "candidate",
+      "instructionsRetired": 3735778846,
+      "timeRealMs": 210,
+      "maxRssBytes": 54886400,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 2,
+      "runtime": "base",
+      "instructionsRetired": 4273641256,
+      "timeRealMs": 240,
+      "maxRssBytes": 54525952,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 2,
+      "runtime": "node",
+      "instructionsRetired": 3785126166,
+      "timeRealMs": 210,
+      "maxRssBytes": 94289920,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 2,
+      "runtime": "bun",
+      "instructionsRetired": 3102886622,
+      "timeRealMs": 170,
+      "maxRssBytes": 62701568,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 3,
+      "runtime": "base",
+      "instructionsRetired": 4272329215,
+      "timeRealMs": 240,
+      "maxRssBytes": 54902784,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 3,
+      "runtime": "candidate",
+      "instructionsRetired": 3737264185,
+      "timeRealMs": 210,
+      "maxRssBytes": 54886400,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 3,
+      "runtime": "node",
+      "instructionsRetired": 3766100444,
+      "timeRealMs": 210,
+      "maxRssBytes": 93421568,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "markdown-ascii",
+      "round": 3,
+      "runtime": "bun",
+      "instructionsRetired": 3079422412,
+      "timeRealMs": 160,
+      "maxRssBytes": 61816832,
+      "output": {
+        "title": "Harbor Notes",
+        "tags": [
+          "tides",
+          "lanterns"
+        ],
+        "bytes": 258968,
+        "headings": 135,
+        "hash": 1656001981
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "express-parsed",
+      "round": 1,
+      "runtime": "base",
+      "instructionsRetired": 4555057494,
+      "timeRealMs": 350,
+      "maxRssBytes": 29638656,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "express-parsed",
+      "round": 1,
+      "runtime": "candidate",
+      "instructionsRetired": 4557007580,
+      "timeRealMs": 350,
+      "maxRssBytes": 29589504,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "express-parsed",
+      "round": 2,
+      "runtime": "candidate",
+      "instructionsRetired": 4509745369,
+      "timeRealMs": 310,
+      "maxRssBytes": 29458432,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "express-parsed",
+      "round": 2,
+      "runtime": "base",
+      "instructionsRetired": 4510654506,
+      "timeRealMs": 310,
+      "maxRssBytes": 29753344,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "express-parsed",
+      "round": 3,
+      "runtime": "base",
+      "instructionsRetired": 4512255391,
+      "timeRealMs": 310,
+      "maxRssBytes": 30261248,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "express-parsed",
+      "round": 3,
+      "runtime": "candidate",
+      "instructionsRetired": 4513602570,
+      "timeRealMs": 310,
+      "maxRssBytes": 29655040,
+      "output": {
+        "checksum": 5994000,
+        "completed": 20000,
+        "control": false,
+        "mode": "parsed",
+        "oracles": [
+          {
+            "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+            "headers": {
+              "content-length": "59",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+            },
+            "status": 200,
+            "url": "/users/a%20b?search=teeth&tag=one&tag=two"
+          },
+          {
+            "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+            "headers": {
+              "content-length": "51",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+            },
+            "status": 200,
+            "url": "/middleware"
+          },
+          {
+            "body": "Found. Redirecting to /redirect-target",
+            "headers": {
+              "content-length": "38",
+              "content-type": "text/plain; charset=utf-8",
+              "location": "/redirect-target",
+              "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+              "vary": "Accept"
+            },
+            "status": 302,
+            "url": "/cookie"
+          },
+          {
+            "body": "redirected",
+            "headers": {
+              "content-length": "10",
+              "content-type": "text/html; charset=utf-8",
+              "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+            },
+            "status": 200,
+            "url": "/redirect-target"
+          },
+          {
+            "body": "{\"error\":\"Not found: GET /missing\"}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+            },
+            "status": 404,
+            "url": "/missing"
+          },
+          {
+            "body": "{\"error\":\"wave-0 async rejection\"}",
+            "headers": {
+              "content-length": "34",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+            },
+            "status": 500,
+            "url": "/async-error"
+          },
+          {
+            "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+            "headers": {
+              "content-length": "35",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+            },
+            "status": 201,
+            "url": "/json"
+          },
+          {
+            "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+            "headers": {
+              "content-length": "46",
+              "content-type": "application/json; charset=utf-8",
+              "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+            },
+            "status": 200,
+            "url": "/form"
+          }
+        ]
+      },
+      "outputMatchesBase": true
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 1,
+      "runtime": "base",
+      "instructionsRetired": 910178170,
+      "timeRealMs": 200,
+      "maxRssBytes": 25772032,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 24569.4,
+      "p99Ms": 0.09
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 1,
+      "runtime": "candidate",
+      "instructionsRetired": 905464928,
+      "timeRealMs": 180,
+      "maxRssBytes": 25509888,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 24425.8,
+      "p99Ms": 0.146
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 2,
+      "runtime": "candidate",
+      "instructionsRetired": 870100371,
+      "timeRealMs": 150,
+      "maxRssBytes": 25657344,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25563.3,
+      "p99Ms": 0.134
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 2,
+      "runtime": "base",
+      "instructionsRetired": 860549267,
+      "timeRealMs": 140,
+      "maxRssBytes": 25755648,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 27455.8,
+      "p99Ms": 0.062
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 3,
+      "runtime": "base",
+      "instructionsRetired": 866581477,
+      "timeRealMs": 150,
+      "maxRssBytes": 25755648,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 26299.2,
+      "p99Ms": 0.09
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 3,
+      "runtime": "candidate",
+      "instructionsRetired": 863404293,
+      "timeRealMs": 150,
+      "maxRssBytes": 25755648,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25106.2,
+      "p99Ms": 0.098
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 4,
+      "runtime": "candidate",
+      "instructionsRetired": 862881704,
+      "timeRealMs": 150,
+      "maxRssBytes": 25624576,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25122.4,
+      "p99Ms": 0.08
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 4,
+      "runtime": "base",
+      "instructionsRetired": 859852481,
+      "timeRealMs": 150,
+      "maxRssBytes": 25591808,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 24553.7,
+      "p99Ms": 0.053
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 5,
+      "runtime": "base",
+      "instructionsRetired": 861187015,
+      "timeRealMs": 150,
+      "maxRssBytes": 25657344,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 24915.3,
+      "p99Ms": 0.07
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 5,
+      "runtime": "candidate",
+      "instructionsRetired": 860912347,
+      "timeRealMs": 140,
+      "maxRssBytes": 25804800,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 26409.0,
+      "p99Ms": 0.081
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 6,
+      "runtime": "candidate",
+      "instructionsRetired": 874276488,
+      "timeRealMs": 150,
+      "maxRssBytes": 25837568,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25102.2,
+      "p99Ms": 0.086
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 6,
+      "runtime": "base",
+      "instructionsRetired": 866862471,
+      "timeRealMs": 150,
+      "maxRssBytes": 25657344,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 23561.3,
+      "p99Ms": 0.142
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 7,
+      "runtime": "base",
+      "instructionsRetired": 859288882,
+      "timeRealMs": 140,
+      "maxRssBytes": 25657344,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 26537.2,
+      "p99Ms": 0.057
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 7,
+      "runtime": "candidate",
+      "instructionsRetired": 858147242,
+      "timeRealMs": 150,
+      "maxRssBytes": 25886720,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25510.5,
+      "p99Ms": 0.106
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 8,
+      "runtime": "candidate",
+      "instructionsRetired": 863874263,
+      "timeRealMs": 150,
+      "maxRssBytes": 25772032,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25250.2,
+      "p99Ms": 0.094
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 8,
+      "runtime": "base",
+      "instructionsRetired": 865769248,
+      "timeRealMs": 150,
+      "maxRssBytes": 25624576,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 24927.6,
+      "p99Ms": 0.094
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 9,
+      "runtime": "base",
+      "instructionsRetired": 865287124,
+      "timeRealMs": 150,
+      "maxRssBytes": 25624576,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25137.0,
+      "p99Ms": 0.078
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 9,
+      "runtime": "candidate",
+      "instructionsRetired": 856955317,
+      "timeRealMs": 140,
+      "maxRssBytes": 25608192,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25987.3,
+      "p99Ms": 0.099
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 10,
+      "runtime": "candidate",
+      "instructionsRetired": 861402354,
+      "timeRealMs": 140,
+      "maxRssBytes": 25706496,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 26403.9,
+      "p99Ms": 0.085
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 10,
+      "runtime": "base",
+      "instructionsRetired": 867906031,
+      "timeRealMs": 150,
+      "maxRssBytes": 25640960,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25284.1,
+      "p99Ms": 0.079
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 11,
+      "runtime": "base",
+      "instructionsRetired": 861411516,
+      "timeRealMs": 150,
+      "maxRssBytes": 25591808,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25223.7,
+      "p99Ms": 0.088
+    },
+    {
+      "workload": "express-keepalive",
+      "round": 11,
+      "runtime": "candidate",
+      "instructionsRetired": 853520396,
+      "timeRealMs": 150,
+      "maxRssBytes": 25559040,
+      "output": "200 x3200 exact body",
+      "outputMatchesBase": true,
+      "requestsPerSecond": 25142.2,
+      "p99Ms": 0.045
+    }
+  ]
+}

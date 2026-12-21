@@ -45,6 +45,7 @@ import {
 	ISOLATE_MARKING_OFFSET,
 	VM_ISOLATE_OFFSET,
 	COMPLETION_THROW,
+	DIRECT_HELPERS,
 	DEFERRED_ITERATOR_RECORD_SLOTS,
 	DefinitionField,
 	directRuntimeHelper,
@@ -76,7 +77,13 @@ import {
 	STATIC_CLASS_HIGH,
 	STORAGE_FIELDS_OFFSET,
 	STRING_CLASS,
+	STRING_FLAGS_OFFSET,
+	STRING_INDIRECT_STORAGE,
+	STRING_INLINE_STORAGE,
+	STRING_LATIN1_BIT,
 	STRING_LENGTH_OFFSET,
+	STRING_STORAGE_SHIFT,
+	STRING_UNITS_OFFSET,
 	TYPED_ARRAY_BUFFER_OFFSET,
 	TYPED_ARRAY_BYTE_OFFSET,
 	TYPED_ARRAY_FIXED_BOUNDS_OFFSET,
@@ -163,6 +170,7 @@ import {
 	ldrIntIndexed,
 	ldrW,
 	lslvW,
+	lsr,
 	lsrvW,
 	mov,
 	movk,
@@ -502,7 +510,7 @@ function analyzeBody(ir: FamilyIr, alloc: Allocator): Body {
 		}
 		const op = ir.op[index]!;
 		if (
-			isComparison(op) &&
+			(isComparison(op) || op === Op.UnitEq || op === Op.UnitNe) &&
 			reads === 1 &&
 			ir.op[index + 1] === Op.Branch &&
 			ir.a[index + 1] === index
@@ -790,6 +798,9 @@ function elidable(ir: FamilyIr, index: number, plan: Plan): boolean {
 		case Op.IsEmpty:
 		case Op.IsNullish:
 		case Op.Rest:
+		case Op.CodeUnit:
+		case Op.UnitEq:
+		case Op.UnitNe:
 			return true;
 		case Op.ToString:
 			return plan.types[ir.a[index]!] === Type.string;
@@ -1081,6 +1092,17 @@ function emit(
 		else asm.bcond(cond, label);
 	};
 	/**
+	 * Branches to `label` when w<reg> is negative. A test branch reaches 32 KiB; a
+	 * body it overflows is emitted again far.
+	 */
+	const branchIfNegative = (reg: Register, label: number) => {
+		if (!far) asm.tbnz(reg, 31, label);
+		else {
+			asm.emit(cmpWImm(reg, 0));
+			asm.bcondFar(Cond.LT, label);
+		}
+	};
+	/**
 	 * Names the current operation's position in the frame record, for a stack trace
 	 * captured during the call that follows. Clobbers x16.
 	 */
@@ -1178,8 +1200,7 @@ function emit(
 	) => {
 		if (!UNPOSITIONED_HELPERS.has(symbol)) storePosition();
 		asm.emit(mov(0, VM));
-		if (symbol === HELPERS.toBoolean || symbol === HELPERS.stringEqualsCodeUnit)
-			asm.bl(symbol);
+		if (DIRECT_HELPERS.has(symbol)) asm.bl(symbol);
 		else call(symbol, read, extra, acrossOnly);
 	};
 	/** Leaves for the handler when an exception is pending. Clobbers x16. */
@@ -1356,6 +1377,15 @@ function emit(
 		return temp;
 	};
 
+	/**
+	 * w<reg> holding a `CodeUnit`, the unit or -1. Nothing reads one as a Number, so it
+	 * is never kept as a double, and a boxed int32's low word is the int32 itself.
+	 */
+	const readUnit = (value: number, temp: Register): Register => {
+		if (current.rep[value] === DOUBLE)
+			throw new Error(`${ir.name}: v${value} is a double`);
+		return current.rep[value] === INT32 ? readInt(value, temp) : readBoxed(value, temp);
+	};
 	/** The register a general result is computed in, before `commitGeneral`. */
 	const defGeneral = (value: number): Register => {
 		const at = locationOf(value);
@@ -1942,6 +1972,32 @@ function emit(
 				commitGeneral(index, to);
 			}
 		};
+		if (op === Op.UnitEq || op === Op.UnitNe) {
+			const cond = op === Op.UnitEq ? Cond.EQ : Cond.NE;
+			const unit = ir.c[index]!;
+			const element = asm.label();
+			const read = readUnit(a, T0);
+			branchIfNegative(read, element);
+			if (unit <= 0xfff) asm.emit(cmpWImm(read, unit));
+			else {
+				asm.movInt32(T1, unit);
+				asm.emit(cmpW(read, T1));
+			}
+			finish(cond, true);
+			asm.bind(done);
+			later(() => {
+				asm.bind(element);
+				const other = readBoxed(b, 1);
+				if (other !== 1) asm.emit(mov(1, other));
+				asm.movInt32(2, unit);
+				callHelper(HELPERS.stringEqualsCodeUnit);
+				asm.movConstant(TAG, Value.true);
+				asm.emit(cmp(0, TAG));
+				finish(cond);
+				if (!targets) asm.b(done);
+			});
+			return;
+		}
 		if (isInt32(a) && isInt32(b)) {
 			const left = readInt(a, T0);
 			const immediate = ir.op[b] === Op.Number ? constantNumber(b) : -1;
@@ -3333,6 +3389,45 @@ function emit(
 		}
 	};
 
+	/** `object[key]`: Array and typed-array elements inline, anything else through the pack. */
+	const emitElementRead = (index: number, a: number, b: number) => {
+		const object = readBoxed(a, 1);
+		const miss = asm.label();
+		const done = asm.label();
+		if (vectorReads.has(a)) {
+			const materialized = asm.label();
+			asm.movConstant(TAG, Value.undefined);
+			asm.emit(cmp(object, TAG));
+			branchTo(Cond.NE, materialized);
+			load(CELL, argsSlot);
+			const base = ir.op[a] === Op.Rest ? ir.a[a]! : 0;
+			asm.emit(ldr(LOADED, CELL, (base + constantNumber(b)) * 8));
+			commitGeneral(index, LOADED);
+			asm.b(done);
+			asm.bind(materialized);
+		}
+		const key = elementIndex(b, miss);
+		const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
+		arrayReceiver(object, typed, miss);
+		denseElement(key.reg, miss);
+		commitGeneral(index, LOADED);
+		asm.bind(done);
+		later(() => {
+			if (typed !== miss) {
+				asm.bind(typed);
+				loadTypedElement(index, key.reg, miss, done);
+			}
+			asm.bind(miss);
+			if (object !== 1) asm.emit(mov(1, object));
+			boxedKey(key);
+			stateAddress(3, sites.state.get(index)!);
+			callHelper(HELPERS.getElement);
+			resultBoxed(index, 0);
+			checkException();
+			asm.b(done);
+		});
+	};
+
 	const emitOperation = (block: number, index: number) => {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
@@ -3399,6 +3494,8 @@ function emit(
 			case Op.Ne:
 			case Op.StrictEq:
 			case Op.StrictNe:
+			case Op.UnitEq:
+			case Op.UnitNe:
 				if (body.fused[index] === 0) emitComparison(index);
 				return;
 			case Op.Neg:
@@ -3886,39 +3983,85 @@ function emit(
 				});
 				return;
 			}
-			case Op.GetElement: {
+			case Op.GetElement:
+				emitElementRead(index, a, b);
+				return;
+			case Op.CodeUnit: {
 				const object = readBoxed(a, 1);
-				const miss = asm.label();
+				const to = defGeneral(index);
+				const minusOne = asm.label();
+				const indirect = asm.label();
+				const twoByte = asm.label();
+				const loaded = asm.label();
 				const done = asm.label();
-				if (vectorReads.has(a)) {
-					const materialized = asm.label();
-					asm.movConstant(TAG, Value.undefined);
-					asm.emit(cmp(object, TAG));
-					branchTo(Cond.NE, materialized);
-					load(CELL, argsSlot);
-					const base = ir.op[a] === Op.Rest ? ir.a[a]! : 0;
-					asm.emit(ldr(LOADED, CELL, (base + constantNumber(b)) * 8));
-					commitGeneral(index, LOADED);
+				asm.emit(asr(TAG, object, 48), cmnImm(TAG, -STRING_CLASS));
+				branchTo(Cond.NE, minusOne);
+				// A boxed int32's low word is the int32, so the bounds check and the
+				// indexed load take either form.
+				const unboxed = current.rep[b] === INT32;
+				const key = unboxed ? readInt(b, 2) : readBoxed(b, 2);
+				if (!unboxed) requireInt32(key, minusOne);
+				asm.emit(
+					andImm(3, object, Value.payload),
+					ldrW(4, 3, STRING_LENGTH_OFFSET),
+					cmpW(key, 4),
+				);
+				branchTo(Cond.HS, minusOne);
+				// A flat string reads its unit in place; slices and ropes walk to theirs
+				// in the pack.
+				asm.emit(
+					ldr(4, 3, STRING_FLAGS_OFFSET),
+					lsr(5, 4, STRING_STORAGE_SHIFT),
+					tstWImm(5, STRING_INDIRECT_STORAGE),
+				);
+				branchTo(Cond.NE, indirect);
+				asm.emit(
+					andWLowBits(5, 5, 3),
+					cmpWImm(5, STRING_INLINE_STORAGE),
+					addImm(6, 3, STRING_UNITS_OFFSET),
+					ldr(7, 3, STRING_UNITS_OFFSET),
+					csel(6, 6, 7, Cond.EQ),
+				);
+				asm.tbz(4, STRING_LATIN1_BIT, twoByte);
+				asm.emit(ldrIntIndexed(0, 6, key, "u8"));
+				asm.b(loaded);
+				asm.bind(twoByte);
+				asm.emit(ldrIntIndexed(0, 6, key, "u16"));
+				asm.bind(loaded);
+				boxInt32(to, 0);
+				asm.bind(done);
+				commitGeneral(index, to);
+				later(() => {
+					asm.bind(indirect);
+					if (object !== 1) asm.emit(mov(1, object));
+					if (unboxed) boxInt32(2, key);
+					else if (key !== 2) asm.emit(mov(2, key));
+					callHelper(HELPERS.codeUnit);
+					boxInt32(to, 0);
 					asm.b(done);
-					asm.bind(materialized);
+					asm.bind(minusOne);
+					asm.movConstant(to, Value.int32Tag | 0xffff_ffffn);
+					asm.b(done);
+				});
+				return;
+			}
+			case Op.UnitElement: {
+				const read = asm.label();
+				const done = asm.label();
+				const unit = readUnit(c, T1);
+				branchIfNegative(unit, read);
+				asm.emit(movW(1, unit));
+				callHelper(HELPERS.cachedCodeUnit);
+				if (!far) asm.cbz(0, read);
+				else {
+					asm.emit(cmpImm(0, 0));
+					asm.bcondFar(Cond.EQ, read);
 				}
-				const key = elementIndex(b, miss);
-				const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
-				arrayReceiver(object, typed, miss);
-				denseElement(key.reg, miss);
-				commitGeneral(index, LOADED);
+				resultBoxed(index, 0);
 				asm.bind(done);
 				later(() => {
-					if (typed !== miss) {
-						asm.bind(typed);
-						loadTypedElement(index, key.reg, miss, done);
-					}
-					asm.bind(miss);
-					if (object !== 1) asm.emit(mov(1, object));
-					boxedKey(key);
-					stateAddress(3, sites.state.get(index)!);
-					callHelper(HELPERS.getElement);
-					helperResult();
+					asm.bind(read);
+					emitElementRead(index, a, b);
 					asm.b(done);
 				});
 				return;

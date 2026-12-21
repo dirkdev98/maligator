@@ -183,6 +183,21 @@ export function verifySsa(ir: FamilyIr): void {
 			case Op.ResumeMode:
 				if (!ir.generator) fail(`v${index}: resume mode outside a generator`);
 				break;
+			// A unit answers only for the object and key it was read from.
+			case Op.UnitElement:
+				if (ir.op[c] !== Op.CodeUnit || ir.a[c] !== a || ir.b[c] !== b)
+					fail(`v${index}: element of v${a}[v${b}] with unit v${c}`);
+				break;
+			case Op.UnitEq:
+			case Op.UnitNe:
+				if (
+					ir.op[a] !== Op.CodeUnit ||
+					ir.op[b] !== Op.UnitElement ||
+					ir.c[b] !== a ||
+					!inRange(c, 0x10000)
+				)
+					fail(`v${index}: comparison of v${b} with unit v${a} against ${c}`);
+				break;
 			case Op.Resumed:
 				if (!resumable || !inRange(a, 2))
 					fail(`v${index}: resumption outside a resumable family`);

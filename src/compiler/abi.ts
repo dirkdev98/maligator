@@ -9,13 +9,15 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 74;
+export const PACK_ABI_VERSION = 75;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
 	directCallPoll: "_mal_poc_direct_call_poll",
 	binary: "_mal_poc_binary",
 	stringEqualsCodeUnit: "_mal_poc_string_equals_code_unit",
+	codeUnit: "_mal_poc_code_unit",
+	cachedCodeUnit: "_mal_poc_cached_code_unit",
 	negate: "_mal_poc_negate",
 	unary: "_mal_poc_unary",
 	toNumber: "_mal_poc_to_number",
@@ -271,6 +273,19 @@ export const OBJECT_STORAGE_OFFSET = 16;
 export const STORAGE_FIELDS_OFFSET = 8;
 /** `MalString`'s u32 length in UTF-16 code units. */
 export const STRING_LENGTH_OFFSET = 4;
+/**
+ * `MalString`'s word holding its 3-bit storage kind at `STRING_STORAGE_SHIFT` and
+ * its `latin1` flag. Kinds with `STRING_INDIRECT_STORAGE` set (slices, ropes and
+ * builders) reach their units through other strings; the rest are flat, with a
+ * pointer to their units at `STRING_UNITS_OFFSET`, or the units themselves there
+ * when inline.
+ */
+export const STRING_FLAGS_OFFSET = 8;
+export const STRING_STORAGE_SHIFT = 57;
+export const STRING_INDIRECT_STORAGE = 1 << 2;
+export const STRING_INLINE_STORAGE = 1;
+export const STRING_LATIN1_BIT = 63;
+export const STRING_UNITS_OFFSET = 16;
 /** The `MalInlineCache` inside a `MalPocSite`, and the fields of a monomorphic row. */
 export const SITE_CACHE_OFFSET = 8;
 export const CACHE_SHAPE_OFFSET = 0;
@@ -495,6 +510,16 @@ export const HIDDEN_FRAME = -1;
 /** `mal_poc_frames`, the descriptor every record names. */
 export const FRAMES_SYMBOL = "_mal_poc_frames";
 /**
+ * Helpers that never allocate, run JavaScript or throw, so a call needs neither
+ * published roots nor a position: code calls them directly.
+ */
+export const DIRECT_HELPERS: ReadonlySet<string> = new Set([
+	HELPERS.toBoolean,
+	HELPERS.stringEqualsCodeUnit,
+	HELPERS.codeUnit,
+	HELPERS.cachedCodeUnit,
+]);
+/**
  * Helpers that neither run JavaScript nor throw, so no stack trace is captured
  * while they run and a call needs no position.
  */
@@ -502,6 +527,8 @@ export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
 	HELPERS.directCallPoll,
 	HELPERS.toBoolean,
 	HELPERS.stringEqualsCodeUnit,
+	HELPERS.codeUnit,
+	HELPERS.cachedCodeUnit,
 	HELPERS.captureStore,
 	HELPERS.exceptionPending,
 	HELPERS.throw,

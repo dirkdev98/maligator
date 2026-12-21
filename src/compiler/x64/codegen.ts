@@ -15,6 +15,7 @@ import {
 	FRAME_RECORD_SIZE,
 	FrameRecord,
 	FRAMES_SYMBOL,
+	DIRECT_HELPERS,
 	HELPERS,
 	HIDDEN_FRAME,
 	INT32_CLASS,
@@ -243,7 +244,7 @@ export function generateX64(
 		const op = ir.op[value]!;
 		const reads = userStart[value + 1]! - userStart[value]!;
 		if (
-			isComparison(op) &&
+			(isComparison(op) || op === Op.UnitEq || op === Op.UnitNe) &&
 			reads === 1 &&
 			ir.op[value + 1] === Op.Branch &&
 			ir.a[value + 1] === value
@@ -506,7 +507,7 @@ export function generateX64(
 	) => {
 		if (!UNPOSITIONED_HELPERS.has(HELPERS[role])) storePosition();
 		asm.mov(64, RDI, VM);
-		const collect = role !== "toBoolean" && role !== "stringEqualsCodeUnit";
+		const collect = !DIRECT_HELPERS.has(HELPERS[role]);
 		if (collect) publishRoots(read, extra);
 		asm.call(helper(role));
 		if (collect) unpublishRoots();
@@ -710,6 +711,28 @@ export function generateX64(
 		asm.jmp(falsy);
 	};
 
+	/** rax = `object[key]`, through the pack. */
+	const emitElementRead = (value: number, a: number, b: number) => {
+		const done = asm.label();
+		loadBoxed(RSI, a);
+		if (vectorReads.has(a)) {
+			const materialized = asm.label();
+			asm.movImm(RAX, Value.undefined);
+			asm.alu("cmp", 64, RSI, RAX);
+			asm.jcc(Cc.ne, materialized);
+			asm.load(64, RCX, at(argsSlot));
+			const base = ir.op[a] === Op.Rest ? ir.a[a]! : 0;
+			asm.load(64, RAX, memory(RCX, 8 * (base + ir.constants[ir.a[b]!]!)));
+			asm.jmp(done);
+			asm.bind(materialized);
+		}
+		loadBoxed(RDX, b);
+		stateAddress(RCX, stateOf(value));
+		callHelper("getElement");
+		checkException();
+		asm.bind(done);
+	};
+
 	/** The flags of `ucomisd` for one comparison of xmm0 with xmm1, then its branches. */
 	const doubleBranch = (op: number, truthy: number, falsy: number, next?: number) => {
 		switch (op) {
@@ -747,6 +770,28 @@ export function generateX64(
 		const op = ir.op[value]!;
 		const a = ir.a[value]!;
 		const b = ir.b[value]!;
+		if (op === Op.UnitEq || op === Op.UnitNe) {
+			const equal = op === Op.UnitEq ? Cc.e : Cc.ne;
+			const unit = ir.c[value]!;
+			const element = asm.label();
+			loadBoxed(RAX, a);
+			asm.test(32, RAX, RAX);
+			asm.jcc(Cc.s, element);
+			asm.aluImm("cmp", 32, RAX, unit);
+			asm.jcc(equal, truthy);
+			jumpUnless(falsy, next);
+			later(() => {
+				asm.bind(element);
+				loadBoxed(RSI, b);
+				asm.movImm(RDX, BigInt(unit));
+				callHelper("stringEqualsCodeUnit");
+				asm.movImm(TAG, Value.true);
+				asm.alu("cmp", 64, RAX, TAG);
+				asm.jcc(equal, truthy);
+				asm.jmp(falsy);
+			});
+			return;
+		}
 		const strict = op === Op.StrictEq || op === Op.StrictNe;
 		const equality = strict || op === Op.Eq || op === Op.Ne;
 		const unequal = op === Op.StrictNe || op === Op.Ne;
@@ -1308,6 +1353,8 @@ export function generateX64(
 			case Op.Ne:
 			case Op.StrictEq:
 			case Op.StrictNe:
+			case Op.UnitEq:
+			case Op.UnitNe:
 				if (fused[value] === 0)
 					booleanFrom(value, (truthy, falsy) => compareBranch(value, truthy, falsy));
 				return;
@@ -1646,26 +1693,42 @@ export function generateX64(
 				callHelper(op === Op.SetNamed ? "setNamed" : "setNamedSloppy");
 				checkException();
 				return;
-			case Op.GetElement: {
+			case Op.GetElement:
+				emitElementRead(value, a, b);
+				storeResult(value, RAX);
+				return;
+			case Op.CodeUnit: {
+				if (located[value] === 0) return;
 				const done = asm.label();
 				loadBoxed(RSI, a);
-				if (vectorReads.has(a)) {
-					const materialized = asm.label();
-					asm.movImm(RAX, Value.undefined);
-					asm.alu("cmp", 64, RSI, RAX);
-					asm.jcc(Cc.ne, materialized);
-					asm.load(64, RCX, at(argsSlot));
-					const base = ir.op[a] === Op.Rest ? ir.a[a]! : 0;
-					asm.load(64, RAX, memory(RCX, 8 * (base + ir.constants[ir.a[b]!]!)));
-					asm.jmp(done);
-					asm.bind(materialized);
-				}
+				asm.movImm(RAX, Value.int32Tag | 0xffff_ffffn);
+				asm.mov(64, TAG, RSI);
+				asm.shift("sar", 64, TAG, 48);
+				asm.aluImm("cmp", 32, TAG, STRING_CLASS);
+				asm.jcc(Cc.ne, done);
 				loadBoxed(RDX, b);
-				stateAddress(RCX, stateOf(value));
-				callHelper("getElement");
-				checkException();
+				callHelper("codeUnit");
+				boxInt32(RAX);
 				asm.bind(done);
 				storeResult(value, RAX);
+				return;
+			}
+			case Op.UnitElement: {
+				const read = asm.label();
+				const done = asm.label();
+				loadBoxed(RSI, c);
+				asm.test(32, RSI, RSI);
+				asm.jcc(Cc.s, read);
+				callHelper("cachedCodeUnit");
+				asm.test(64, RAX, RAX);
+				asm.jcc(Cc.e, read);
+				asm.bind(done);
+				storeResult(value, RAX);
+				later(() => {
+					asm.bind(read);
+					emitElementRead(value, a, b);
+					asm.jmp(done);
+				});
 				return;
 			}
 			case Op.SetElement:

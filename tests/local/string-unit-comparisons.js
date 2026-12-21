@@ -1,0 +1,162 @@
+"use strict";
+
+const results = {};
+const collect = globalThis.__mal_collect_garbage ?? globalThis.gc;
+
+// Marked's delimiter scan: the element is compared with one-unit literals, and only
+// a hit reads it again as a key, against a neighbour and against another literal.
+function delimiters(text) {
+	const last = { "*": -1, _: -1 };
+	let tilde = -1;
+	const hits = [];
+	for (let index = 0; index < text.length; index++) {
+		const unit = text[index];
+		if (unit !== "*" && unit !== "_" && unit !== "~") continue;
+		let end = index + 1;
+		while (end < text.length && text[end] === unit) end++;
+		if (unit === "~") tilde = index;
+		else last[unit] = index;
+		hits.push(unit + index + ":" + (end - index));
+		index = end - 1;
+	}
+	return { hits: hits.join(","), last, tilde };
+}
+
+function equalAt(subject, index) {
+	return [subject[index] === "a", subject[index] !== "a", subject[index] === "\u2019"];
+}
+
+function wideUnits(text) {
+	let quotes = 0;
+	let ellipses = 0;
+	let kelvin = 0;
+	for (let index = 0; index < text.length; index++) {
+		const unit = text[index];
+		if (unit === "\u2019") quotes++;
+		else if (unit === "\u2026") ellipses++;
+		else if (unit === "\u212a") kelvin++;
+	}
+	return [quotes, ellipses, kelvin];
+}
+
+results["latin1 scan finds every delimiter run"] = delimiters(
+	"a *b* __c__ ~~d~~ e\u00e9 ***f***_".repeat(3),
+);
+results["two-byte scan finds delimiters next to wide characters"] = delimiters(
+	"\u2019*quote*\u2019 _\u2026_ ~\u212a~",
+);
+
+let rope = "";
+for (let part = 0; part < 12; part++) rope += part % 3 === 0 ? "*x" : "y_" + part;
+results["rope and slice subjects compare like flat strings"] = [
+	delimiters(rope),
+	delimiters(rope.slice(3, 20)),
+	delimiters("\u2019" + "ab*c_d~".repeat(4)).hits,
+];
+
+results["wide literals compare beyond the cached Latin-1 units"] = wideUnits(
+	"\u2019a\u2026b\u212ac\u2019\u2019".repeat(5),
+);
+
+results["out-of-range and negative indices read undefined"] = [
+	equalAt("abc", 3),
+	equalAt("abc", -1),
+	equalAt("abc", 2 ** 31 - 1),
+	equalAt("", 0),
+];
+
+results["non-integer keys read as property names"] = [
+	equalAt("abc", 0.5),
+	equalAt("abc", NaN),
+	equalAt("abc", -0),
+	equalAt("abc", 1),
+];
+
+results["arrays, array-likes and boxed strings answer through the element read"] = [
+	equalAt(["a", "b"], 0),
+	equalAt(["b", "\u2019"], 1),
+	equalAt({ 0: "a", length: 1 }, 0),
+	equalAt(new String("a"), 0),
+	equalAt([new String("a")], 0),
+];
+
+const getterEvents = [];
+Object.defineProperty(String.prototype, "3", {
+	configurable: true,
+	get() {
+		getterEvents.push(typeof this === "string" ? "primitive" : typeof this);
+		collect?.();
+		return "a";
+	},
+});
+Object.defineProperty(String.prototype, "-1", {
+	configurable: true,
+	get() {
+		getterEvents.push("negative");
+		return "\u2019";
+	},
+});
+results["an inherited indexed getter answers out-of-range reads"] = [
+	equalAt("abc", 3),
+	equalAt("abcd", 3),
+	equalAt("abc", -1),
+	getterEvents,
+];
+delete String.prototype["3"];
+delete String.prototype["-1"];
+
+Object.defineProperty(String.prototype, "9", {
+	configurable: true,
+	get() {
+		throw new Error("getter for " + this.length);
+	},
+});
+let thrown;
+try {
+	equalAt("abc", 9);
+} catch (error) {
+	thrown = error.message;
+}
+delete String.prototype["9"];
+results["a throwing inherited getter propagates"] = thrown;
+
+function elementsOf(subject) {
+	const seen = [];
+	for (let index = 0; index < subject.length; index++) {
+		const unit = subject[index];
+		if (unit === "x") continue;
+		seen.push(typeof unit, unit, unit === subject[index], unit.length);
+	}
+	return seen;
+}
+results["compared elements are the same one-unit strings"] = [
+	elementsOf("xa\u00ffx\u0100\u2019"),
+	elementsOf("x\ud83d\ude00"),
+];
+
+function surrogates(subject) {
+	return [subject[0] === "\ud83d", subject[1] === "\ude00", subject[0] === "a"];
+}
+results["surrogate halves compare as code units"] = surrogates("\ud83d\ude00");
+
+function mixedReceivers(values) {
+	const out = [];
+	for (const value of values)
+		out.push(value[0] === "*" ? 1 : value[0] === undefined ? 0 : 2);
+	return out;
+}
+results["one site sees strings, arrays and primitives"] = mixedReceivers([
+	"*a",
+	["*"],
+	"b",
+	[],
+	"",
+	{ 0: "*" },
+	7,
+	true,
+	"\u2019",
+]);
+
+console.log(
+	JSON.stringify(results, (_key, value) => (value === undefined ? "undefined" : value)),
+);

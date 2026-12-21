@@ -8,6 +8,7 @@ import {
 	isBinary,
 	isComparison,
 	isTerminator,
+	literalCodeUnit,
 	MATH_INTRINSICS,
 	mayThrow,
 	Op,
@@ -247,8 +248,8 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 		}
 	}
 
-	return fuseMathCalls(
-		rewrite(ir, block, state, value, executable, phisOf, incoming, users),
+	return fuseCodeUnits(
+		fuseMathCalls(rewrite(ir, block, state, value, executable, phisOf, incoming, users)),
 	);
 }
 
@@ -340,6 +341,7 @@ function rewrite(
 			case Op.SetNamed:
 			case Op.SetNamedSloppy:
 			case Op.GetElement:
+			case Op.UnitElement:
 			case Op.SetElement:
 			case Op.SetElementSloppy:
 			case Op.PropertyKey:
@@ -739,6 +741,67 @@ function fuseMathCalls(ir: FamilyIr): FamilyIr {
 	}
 	for (let index = 0; index < graph.blocks.length; index++)
 		graph.blocks[index] = graph.blocks[index]!.filter((op) => !removed.has(op));
+	return compact(graph);
+}
+
+/**
+ * Compares a string's characters by code unit: a `GetElement` that strict equality
+ * compares with a one-unit literal, as `text[index] === "*"` does, first reads the
+ * unit with `CodeUnit`, its comparisons test that unit, and the read becomes a
+ * `UnitElement`. Scanning loops then never look up or compare one-unit strings. A
+ * read that is not an in-range string index yields -1, and the read and comparisons
+ * run as before, so getters and receivers of any kind keep their semantics. Reads
+ * whose receiver cannot be a string or whose key cannot be a Number stay as they are.
+ */
+function fuseCodeUnits(ir: FamilyIr): FamilyIr {
+	if (!ir.op.includes(Op.GetElement)) return ir;
+	const types = inferTypes(ir, indexPhis(ir), false);
+	const comparisons = new Map<number, Array<{ index: number; unit: number }>>();
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (op !== Op.StrictEq && op !== Op.StrictNe) continue;
+		for (const [read, literal] of [
+			[ir.a[index]!, ir.b[index]!],
+			[ir.b[index]!, ir.a[index]!],
+		] as const) {
+			const unit = literalCodeUnit(ir, literal);
+			if (
+				ir.op[read] !== Op.GetElement ||
+				unit === undefined ||
+				(types[ir.a[read]!]! & Type.string) === 0 ||
+				(types[ir.b[read]!]! & Type.number) === 0
+			)
+				continue;
+			const entry = { index, unit };
+			const known = comparisons.get(read);
+			if (known === undefined) comparisons.set(read, [entry]);
+			else known.push(entry);
+			break;
+		}
+	}
+	if (comparisons.size === 0) return ir;
+
+	const block = blockOf(ir);
+	const graph = toGraph(ir);
+	for (const [read, uses] of comparisons) {
+		const codeUnit = graph.op.push(Op.CodeUnit) - 1;
+		graph.a.push(ir.a[read]!);
+		graph.b.push(ir.b[read]!);
+		graph.c.push(0);
+		graph.position.push(ir.position[read]!);
+		// The unit is read right before the element, so a checked block still ends
+		// at the element, its one operation that may throw.
+		const body = graph.blocks[block[read]!]!;
+		body.splice(body.indexOf(read), 0, codeUnit);
+		graph.op[read] = Op.UnitElement;
+		graph.c[read] = codeUnit;
+		for (const { index, unit } of uses) {
+			graph.op[index] = ir.op[index] === Op.StrictEq ? Op.UnitEq : Op.UnitNe;
+			graph.a[index] = codeUnit;
+			graph.b[index] = read;
+			graph.c[index] = unit;
+		}
+	}
 	return compact(graph);
 }
 

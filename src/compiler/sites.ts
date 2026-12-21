@@ -56,7 +56,7 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 			});
 			size += NAME_SIZE;
 			siteCount++;
-		} else if (op === Op.GetElement) {
+		} else if (op === Op.GetElement || op === Op.UnitElement) {
 			state.set(index, siteCount * SITE_SIZE);
 			siteCount++;
 		} else if (op === Op.MathCall) {

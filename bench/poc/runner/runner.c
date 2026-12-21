@@ -317,7 +317,19 @@ static const char *prepare_operation(
     case MAL_OP_STRICT_NE:
     case MAL_OP_GET_ELEMENT:
     case MAL_OP_PROPERTY_KEY:
+    case MAL_OP_CODE_UNIT:
         return in_range(a, length) && in_range(b, length) ? nullptr : "an operand is out of range";
+    case MAL_OP_UNIT_ELEMENT:
+        return in_range(a, length) && in_range(b, length) && in_range(c, length) &&
+                       family->op[c] == MAL_OP_CODE_UNIT
+                   ? nullptr
+                   : "an element reads no code unit";
+    case MAL_OP_UNIT_EQ:
+    case MAL_OP_UNIT_NE:
+        return in_range(a, length) && family->op[a] == MAL_OP_CODE_UNIT && in_range(b, length) &&
+                       c >= 0 && c <= 0xFFFF
+                   ? nullptr
+                   : "a code unit comparison is out of range";
     case MAL_OP_SET_ELEMENT:
     case MAL_OP_SET_ELEMENT_SLOPPY:
         return in_range(a, length) && in_range(b, length) && in_range(c, length)
@@ -476,6 +488,7 @@ static void state_of(const Family *family, int32_t index, int32_t *sites, int32_
     case MAL_OP_SET_GLOBAL:
     case MAL_OP_GET_NAMED:
     case MAL_OP_GET_ELEMENT:
+    case MAL_OP_UNIT_ELEMENT:
     case MAL_OP_SET_NAMED:
     case MAL_OP_SET_NAMED_SLOPPY:
         *sites = 1;
@@ -1261,6 +1274,26 @@ static __attribute__((noinline)) MalValue execute(
             case MAL_OP_GET_ELEMENT:
                 result = mal_poc_get_element(vm, values[a], values[b], site_at(state, data->state));
                 break;
+            case MAL_OP_CODE_UNIT:
+                result = mal_poc_int32(mal_poc_code_unit(vm, values[a], values[b]));
+                runtime = false;
+                break;
+            case MAL_OP_UNIT_ELEMENT: {
+                int32_t unit = (int32_t) (uint32_t) values[c];
+                result = unit >= 0 ? mal_poc_cached_code_unit(vm, unit) : 0;
+                if (result == 0)
+                    result = mal_poc_get_element(vm, values[a], values[b], site_at(state, data->state));
+                break;
+            }
+            case MAL_OP_UNIT_EQ:
+            case MAL_OP_UNIT_NE: {
+                int32_t unit = (int32_t) (uint32_t) values[a];
+                bool equal = unit >= 0 ? unit == c
+                                       : mal_poc_string_equals_code_unit(vm, values[b], (uint32_t) c) == MAL_POC_TRUE;
+                result = equal == (family->op[index] == MAL_OP_UNIT_EQ) ? MAL_POC_TRUE : MAL_POC_FALSE;
+                runtime = false;
+                break;
+            }
             case MAL_OP_SET_ELEMENT:
                 mal_poc_set_element(vm, values[a], values[b], values[c]);
                 break;

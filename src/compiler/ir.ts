@@ -203,6 +203,26 @@ export const Op = {
 	SetElementSloppy: 79,
 	/** The completion mode passed by the resumer. */
 	ResumeMode: 80,
+	/**
+	 * a: object, b: key. The UTF-16 code unit `object[key]` reads when the object is a
+	 * string and the key an int32 index below its length, otherwise -1. Strings are
+	 * immutable and an in-range index is an own data property, so the read runs no
+	 * code and the unit stays valid for the same object and key.
+	 */
+	CodeUnit: 81,
+	/**
+	 * a: object, b: key, c: their `CodeUnit`. `object[key]`, as `GetElement` reads it;
+	 * a unit other than -1 already is the one-unit string the read returns.
+	 */
+	UnitElement: 82,
+	/**
+	 * a: a `CodeUnit`, b: its `UnitElement`, c: a UTF-16 code unit. Whether the element
+	 * is strictly equal to the one-unit string of `c`, which a `CodeUnit` other than -1
+	 * answers by itself.
+	 */
+	UnitEq: 83,
+	/** Same operands as UnitEq. The negation. */
+	UnitNe: 84,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -434,7 +454,7 @@ export function runtime(name: RuntimeName): number {
 }
 
 /** The highest operation code. */
-export const LAST_OP = Op.ResumeMode;
+export const LAST_OP = Op.UnitNe;
 
 export const Suspension = {
 	await: 0,
@@ -590,6 +610,8 @@ export function mayThrow(op: number): boolean {
 		// Strict equality compares without running code or allocating.
 		case Op.StrictEq:
 		case Op.StrictNe:
+		case Op.UnitEq:
+		case Op.UnitNe:
 			return false;
 		case Op.Param:
 		case Op.Phi:
@@ -613,6 +635,7 @@ export function mayThrow(op: number): boolean {
 		case Op.Resume:
 		case Op.ResumeMode:
 		case Op.Restore:
+		case Op.CodeUnit:
 			return false;
 		default:
 			return !isTerminator(op);
@@ -680,7 +703,9 @@ const OPERAND_SHAPE = (() => {
 	shape[Op.CaptureStore] = B | C;
 	shape[Op.SetGlobal] = C;
 	shape[Op.SetNamed] = shape[Op.SetNamedSloppy] = A | C;
-	shape[Op.GetElement] = A | B;
+	shape[Op.GetElement] = shape[Op.CodeUnit] = A | B;
+	shape[Op.UnitEq] = shape[Op.UnitNe] = A | B;
+	shape[Op.UnitElement] = A | B | C;
 	shape[Op.PropertyKey] = A | B;
 	shape[Op.SetElement] = shape[Op.SetElementSloppy] = A | B | C;
 	shape[Op.CallValue] = A | LIST;

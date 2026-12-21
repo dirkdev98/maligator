@@ -135,6 +135,12 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_OBJECT_STORAGE_OFFSET 16
 #define MAL_POC_STORAGE_FIELDS_OFFSET 8
 #define MAL_POC_STRING_LENGTH_OFFSET 4
+#define MAL_POC_STRING_FLAGS_OFFSET 8
+#define MAL_POC_STRING_STORAGE_SHIFT 57
+#define MAL_POC_STRING_INDIRECT_STORAGE (1u << 2)
+#define MAL_POC_STRING_INLINE_STORAGE 1
+#define MAL_POC_STRING_LATIN1_BIT 63
+#define MAL_POC_STRING_UNITS_OFFSET 16
 #define MAL_POC_ARRAY_ELEMENTS_OFFSET 24
 #define MAL_POC_ARRAY_DENSE_COUNT_OFFSET 40
 #define MAL_POC_ARRAY_FLAGS_OFFSET 44
@@ -691,8 +697,20 @@ MalValue mal_poc_number(MalVm *vm, MalValue value);
 MalValue mal_poc_to_number(MalVm *vm, MalValue value);
 /** A binary operator (MalPocBinaryOp) with the complete language semantics. */
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right);
-/** Unary `-`. */
+/** `value === s` for a one-unit string `s`. Never runs JavaScript, allocates or throws. */
 MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t unit);
+/**
+ * The UTF-16 code unit `object[key]` reads when `object` is a string and `key` an int32
+ * index below its length, or -1 when the read is anything else. Never runs JavaScript,
+ * allocates or throws.
+ */
+int32_t mal_poc_code_unit(MalVm *vm, MalValue object, MalValue key);
+/**
+ * The VM's cached one-unit string for `unit`, or 0 when none is cached yet. Never
+ * runs JavaScript, allocates or throws.
+ */
+MalValue mal_poc_cached_code_unit(MalVm *vm, int32_t unit);
+/** Unary `-`. */
 MalValue mal_poc_negate(MalVm *vm, MalValue value);
 /** A unary operator (MalPocUnaryOp) with the complete language semantics. */
 MalValue mal_poc_unary(MalVm *vm, int32_t op, MalValue value);

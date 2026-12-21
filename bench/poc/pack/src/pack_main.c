@@ -79,6 +79,13 @@ static_assert(MAL_POC_OBJECT_STORAGE_OFFSET == sizeof(MalObject), "mal_poc.h obj
 static_assert(MAL_POC_STORAGE_FIELDS_OFFSET == offsetof(MalObjectStorage, fields), "mal_poc.h storage fields");
 static_assert(MAL_POC_STRING_LENGTH_OFFSET == offsetof(MalString, length), "mal_poc.h string length");
 static_assert(sizeof(((MalString *) nullptr)->length) == 4, "mal_poc.h string length size");
+static_assert(MAL_POC_STRING_UNITS_OFFSET == offsetof(MalString, latin1_units) &&
+        MAL_POC_STRING_UNITS_OFFSET == offsetof(MalString, code_units) &&
+        MAL_POC_STRING_UNITS_OFFSET == offsetof(MalString, inline_latin1_units),
+    "mal_poc.h string units");
+static_assert(MAL_POC_STRING_INLINE_STORAGE == MAL_STRING_STORAGE_INLINE, "mal_poc.h inline string storage");
+// Generated code treats every kind from DEPENDENT up as indirect by testing one bit.
+static_assert(MAL_POC_STRING_INDIRECT_STORAGE == MAL_STRING_STORAGE_DEPENDENT, "mal_poc.h indirect string storage");
 static_assert(MAL_POC_SITE_CACHE_OFFSET == offsetof(MalPocSite, cache), "mal_poc.h site cache offset");
 static_assert(MAL_POC_CACHE_SHAPE_OFFSET == offsetof(MalInlineCache, shape), "mal_poc.h cache shape");
 static_assert(MAL_POC_CACHE_SLOT_OFFSET == offsetof(MalInlineCache, slot), "mal_poc.h cache slot");
@@ -768,11 +775,18 @@ static void mal_poc_check_bitfields(void) {
     array.dense_has_head = 1;
     uint32_t array_flags;
     memcpy(&array_flags, (const byte *) &array + MAL_POC_ARRAY_FLAGS_OFFSET, sizeof array_flags);
+    MalString string;
+    memset(&string, 0, sizeof string);
+    string.storage = (MalStringStorage) 7;
+    string.latin1 = 1;
+    uint64_t string_flags;
+    memcpy(&string_flags, (const byte *) &string + MAL_POC_STRING_FLAGS_OFFSET, sizeof string_flags);
     if (object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_STORAGE_MASK |
             MAL_POC_OBJECT_EXTENSIBLE_FLAG) ||
         array_flags != (MAL_POC_ARRAY_WRITABLE_FLAG | MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG |
-            MAL_POC_ARRAY_DEOPTED_FLAG | MAL_POC_ARRAY_CONFIGURABLE_FLAG | MAL_POC_ARRAY_SHIFTED_FLAG)) {
-        fputs("mal_poc.h: object or array flag bits moved; rebuild the pack against them\n", stderr);
+            MAL_POC_ARRAY_DEOPTED_FLAG | MAL_POC_ARRAY_CONFIGURABLE_FLAG | MAL_POC_ARRAY_SHIFTED_FLAG) ||
+        string_flags != ((UINT64_C(7) << MAL_POC_STRING_STORAGE_SHIFT) | (UINT64_C(1) << MAL_POC_STRING_LATIN1_BIT))) {
+        fputs("mal_poc.h: object, array or string flag bits moved; rebuild the pack against them\n", stderr);
         abort();
     }
 }
@@ -1139,6 +1153,22 @@ MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t uni
     // An indexed character may be a slice or a cached string. Compare its UTF-16
     // unit without flattening or depending on which string object holds it.
     return mal_value_new_boolean(string->length == 1 && mal_string_code_unit_at(string, 0) == unit);
+}
+
+int32_t mal_poc_code_unit(MalVm *vm, MalValue object, MalValue key) {
+    (void) vm;
+    if (!mal_value_is_string(object) || !mal_value_is_int32(key)) return -1;
+    MalString *string = mal_value_to_string(object);
+    i32 index = mal_value_to_i32(key);
+    // Ropes resolve through their leaves without flattening, so the read stays
+    // allocation-free like the string's own indexed property.
+    if (index < 0 || (u32) index >= string->length) return -1;
+    return mal_string_code_unit_at(string, (u32) index);
+}
+
+MalValue mal_poc_cached_code_unit(MalVm *vm, int32_t unit) {
+    MalString *cached = mal_vm_cached_code_unit(vm, (c16) unit);
+    return cached != nullptr ? mal_value_from_string(cached) : 0;
 }
 
 MalValue mal_poc_negate(MalVm *vm, MalValue value) {
