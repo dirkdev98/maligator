@@ -419,6 +419,8 @@ export const RUNTIME = [
 	{ name: "templateLength", operands: 3 },
 	/** Builds text from already coerced String or Number parts. */
 	{ name: "templateConcat", operands: -2 },
+	{ name: "regexpExecCall", operands: 3 },
+	{ name: "regexpTestCall", operands: 3 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

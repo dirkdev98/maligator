@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 70;
+export const PACK_ABI_VERSION = 71;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -40,6 +40,8 @@ export const HELPERS = {
 	propertyKey: "_mal_poc_property_key",
 	object: "_mal_poc_object_new",
 	callMethod: "_mal_poc_call_method",
+	regexpExecCall: "_mal_poc_regexp_exec_call",
+	regexpTestCall: "_mal_poc_regexp_test_call",
 	throw: "_mal_poc_throw",
 	catch: "_mal_poc_catch",
 	enter: "_mal_poc_enter",
@@ -73,6 +75,8 @@ export function directRuntimeHelper(name: string) {
 		case "iteratorCloseQuietly":
 		case "newContext":
 		case "copyContext":
+		case "regexpExecCall":
+		case "regexpTestCall":
 			return name;
 	}
 }

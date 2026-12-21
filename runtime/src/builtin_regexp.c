@@ -1910,49 +1910,22 @@ static bool regexp_is_own_builtin(
         ;
 }
 
-// RegExp.prototype.exec's own algorithm when its ToString or lastIndex conversion
-// can run code: the receiver and subject stay rooted and the frame counts as
-// native, as for any builtin call.
-static __attribute__((noinline)) MalValue regexp_exec_call_rooted(
-    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument
-) {
-    MalCalleeRoots roots;
-    mal_gc_callee_roots_begin(vm, &roots, receiver, mal_value_new_undefined(), callee, &argument, 1);
-    vm->gc_native_frames++;
-    MalValue result = mal_value_new_undefined();
-    MalString *subject;
-    if (mal_vm_to_string(vm, argument, &subject)) {
-        argument = mal_value_from_string(subject);
-        result = regexp_builtin_exec(
-            vm, mal_value_to_regexp_object(receiver), receiver, subject,
-            REGEXP_BUILTIN_EXEC_RESULT, false, nullptr);
-    }
-    vm->gc_native_frames--;
-    mal_gc_callee_roots_end(vm, &roots);
-    return result;
-}
-
-MalValue mal_regexp_exec_call(
-    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 arg_count
-) {
-    if (!regexp_is_own_builtin(vm, callee, regexp_proto_exec) ||
-        !mal_value_is_regexp_object(receiver)) {
-        MAL_PROFILE_SITE_EVENT(vm, vm->profile_current_site_id, MAL_PROFILE_SITE_FALLBACK, 1);
-        return mal_vm_call_cached_value(vm, callee, receiver, args, arg_count);
-    }
-    // From here on this is RegExp.prototype.exec's own algorithm: ToString of the
-    // argument, then RegExpBuiltinExec with its lastIndex reads and writes.
-    MalValue argument = arg_count > 0 ? args[0] : mal_value_new_undefined();
-    // A string needs no conversion and a plain lastIndex none either, so this exec
-    // runs no JavaScript. Allocation never collects, only a safepoint does, so
-    // without one neither the receiver nor the subject needs a root.
+MalValue mal_regexp_try_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
     i64 last_index;
-    if (mal_value_is_string(argument) && regexp_plain_last_index(vm, receiver, &last_index)) {
-        return regexp_builtin_exec_at(
-            vm, mal_value_to_regexp_object(receiver), receiver, mal_value_to_string(argument),
-            REGEXP_BUILTIN_EXEC_RESULT, last_index, nullptr);
+    if (!regexp_is_own_builtin(vm, callee, regexp_proto_exec) ||
+        !mal_value_is_string(argument) ||
+        !regexp_plain_last_index(vm, receiver, &last_index)) {
+        return MAL_VALUE_EMPTY;
     }
-    return regexp_exec_call_rooted(vm, callee, receiver, argument);
+    MalRegExpObject *re = mal_value_to_regexp_object(receiver);
+    if (mal_object_get_prototype(&re->object) !=
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE])) {
+        return MAL_VALUE_EMPTY;
+    }
+    // A flat numeric lastIndex and a String subject allow matching without
+    // running JavaScript or reaching a safepoint inside the builtin.
+    return regexp_builtin_exec_at(
+        vm, re, receiver, mal_value_to_string(argument), REGEXP_BUILTIN_EXEC_RESULT, last_index, nullptr);
 }
 
 static MalValue regexp_proto_test(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -1979,36 +1952,17 @@ static MalValue regexp_proto_test(MalVm *vm, MalValue this_value, const MalValue
     return mal_value_new_boolean(!mal_value_is_null(match));
 }
 
-// The calls that pass `argument` by address stay out of line, so the canonical checks
-// in mal_regexp_test_call need no frame and its hit leaves through a tail call.
-static __attribute__((noinline)) MalValue regexp_test_call_generic(
-    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument
-) {
-    return mal_vm_call_cached_value(vm, callee, receiver, &argument, 1);
-}
-
-static __attribute__((noinline)) MalValue regexp_test_call_exact(
-    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument
-) {
-    MalCompletion completion =
-        mal_vm_call_exact_native(vm, regexp_proto_test, callee, receiver, &argument, 1);
-    if (completion.kind == MAL_COMPLETION_THROW) vm->completion = completion;
-    return completion.value;
-}
-
-MalValue mal_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
-    if (!regexp_is_own_builtin(vm, callee, regexp_proto_test)) {
-        return regexp_test_call_generic(vm, callee, receiver, argument);
-    }
-    // A string subject needs no ToString, so the exec lookup that the canonical check
-    // stands for happens exactly where test() performs it.
+MalValue mal_regexp_try_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    // A String subject needs no conversion before the protected exec lookup.
     MalRegExpObject *canonical;
-    if (mal_value_is_string(argument) && regexp_canonical_instance(vm, receiver, &canonical) &&
-        regexp_canonical_last_index_is_number(canonical)) {
-        MAL_PERF_COUNT(regexp_direct_test_calls);
-        return regexp_canonical_test(vm, canonical, receiver, mal_value_to_string(argument));
+    if (!regexp_is_own_builtin(vm, callee, regexp_proto_test) ||
+        !mal_value_is_string(argument) ||
+        !regexp_canonical_instance(vm, receiver, &canonical) ||
+        !regexp_canonical_last_index_is_number(canonical)) {
+        return MAL_VALUE_EMPTY;
     }
-    return regexp_test_call_exact(vm, callee, receiver, argument);
+    MAL_PERF_COUNT(regexp_direct_test_calls);
+    return regexp_canonical_test(vm, canonical, receiver, mal_value_to_string(argument));
 }
 
 bool mal_regexp_literal_bind(

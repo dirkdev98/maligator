@@ -7093,6 +7093,20 @@ class FamilyLowering {
 			if (!member) return builder.emit(Op.Undefined, position);
 			const method = this.#get(member, this.#positionOf(callee));
 			if (node.optional) this.#skipNullish(method, position);
+			if (
+				member.kind === "named" &&
+				callee.property.type === "Identifier" &&
+				!spread &&
+				node.arguments.length === 1
+			) {
+				const name = callee.property.name;
+				if (name === "exec" || name === "test")
+					return this.#runtime(
+						name === "exec" ? "regexpExecCall" : "regexpTestCall",
+						position,
+						[method, member.object, ...this.#values(node.arguments)],
+					);
+			}
 			return this.#invoke(
 				method,
 				member.kind === "super" ? member.receiver : member.object,

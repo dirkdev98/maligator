@@ -552,6 +552,8 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_TEMPLATE_PART,
     MAL_POC_RUNTIME_TEMPLATE_LENGTH,
     MAL_POC_RUNTIME_TEMPLATE_CONCAT,
+    MAL_POC_RUNTIME_REGEXP_EXEC_CALL,
+    MAL_POC_RUNTIME_REGEXP_TEST_CALL,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -769,6 +771,8 @@ MalValue mal_poc_object_new(
 /** `callee(...args)` with `receiver` as `this`. */
 MalValue mal_poc_call_method(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count);
+MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
+MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 bool mal_poc_exception_pending(MalVm *vm);
 /** `throw value`. Leaves the exception pending. */
 void mal_poc_throw(MalVm *vm, MalValue value);

@@ -1210,6 +1210,13 @@ static __attribute__((noinline)) MalValue execute(
                 case MAL_POC_RUNTIME_ITERATOR_CLOSE_QUIETLY:
                     result = mal_poc_iterator_close_quietly(vm, values[family->operands[b]]);
                     break;
+                case MAL_POC_RUNTIME_REGEXP_EXEC_CALL:
+                case MAL_POC_RUNTIME_REGEXP_TEST_CALL:
+                    gather(list, values, family->operands, b, c);
+                    result = a == MAL_POC_RUNTIME_REGEXP_EXEC_CALL
+                        ? mal_poc_regexp_exec_call(vm, list[0], list[1], list[2])
+                        : mal_poc_regexp_test_call(vm, list[0], list[1], list[2]);
+                    break;
                 default:
                     gather(list, values, family->operands, b, c);
 #if MAL_RUNNER_ASSETS

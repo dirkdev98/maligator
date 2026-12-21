@@ -77,14 +77,12 @@ bool mal_regexp_exec_capture_projection(
 );
 
 /**
- * Call `callee` as `receiver.exec(...args)`. The current realm's own
- * RegExp.prototype.exec on a RegExp object runs without a call frame; anything else
- * takes the ordinary call with nothing observable before it. Returns the result, or
- * undefined with a pending throw.
+ * Try the already loaded RegExp.prototype method without entering a native frame.
+ * A guard miss returns MAL_VALUE_EMPTY before any observable effects. A match attempt
+ * returns the builtin's result, or undefined with a pending throw.
  */
-MalValue mal_regexp_exec_call(
-    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 arg_count
-);
+MalValue mal_regexp_try_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
+MalValue mal_regexp_try_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 
 /** Preserve the captured call while projecting a result observed only as null. */
 MalValue mal_string_match_result_projection(
@@ -94,14 +92,6 @@ MalValue mal_string_match_result_projection(
 MalValue mal_regexp_exec_result_projection(
     MalVm *vm, MalValue callee, MalValue regexp, MalValue string
 );
-
-/**
- * Call `callee` as `receiver.test(argument)`. The realm's own RegExp.prototype.test on
- * a canonical receiver and a string argument runs straight against the matcher, with
- * the ordinary lastIndex effects for g and y; anything else takes the ordinary call.
- * Returns the result, or undefined with a pending throw.
- */
-MalValue mal_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 
 /**
  * A regex literal evaluation whose object only reaches its own `test` call or an `exec`

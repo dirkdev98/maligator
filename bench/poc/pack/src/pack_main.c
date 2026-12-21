@@ -1758,6 +1758,27 @@ MalValue mal_poc_call_method(
     return mal_poc_invoke(vm, callee, receiver, args, count);
 }
 
+// Keep the ordinary call's argument vector out of the guarded entries' frames.
+static __attribute__((noinline)) MalValue mal_poc_regexp_call_miss(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument
+) {
+    return mal_poc_invoke(vm, callee, receiver, &argument, 1);
+}
+
+MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalValue result = mal_regexp_try_exec_call(vm, callee, receiver, argument);
+    return result == MAL_VALUE_EMPTY ? mal_poc_regexp_call_miss(vm, callee, receiver, argument) : result;
+}
+
+MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalValue result = mal_regexp_try_test_call(vm, callee, receiver, argument);
+    return result == MAL_VALUE_EMPTY ? mal_poc_regexp_call_miss(vm, callee, receiver, argument) : result;
+}
+
 bool mal_poc_exception_pending(MalVm *vm) {
     return vm->completion.kind == MAL_COMPLETION_THROW;
 }
