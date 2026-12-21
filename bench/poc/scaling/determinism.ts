@@ -177,19 +177,30 @@ function compare(facets: ReadonlyArray<Facets>) {
 /**
  * Every record in the store as one string, with segment handles and offsets
  * removed: where an object happens to be stored depends on which job emitted it,
- * what it is does not.
+ * what it is does not. Records of an `unkeyed` kind are named by their value alone,
+ * for builds that differ by design only in what such a key hashes, such as the
+ * destination a product record is keyed by.
  */
-export function canonicalRecords(storeRoot: string): string {
+export function canonicalRecords(
+	storeRoot: string,
+	options: { readonly unkeyed?: ReadonlyArray<string> } = {},
+): string {
 	const root = path.join(storeRoot, "records");
 	if (!existsSync(root)) return "";
 	const entries: Array<string> = [];
 	for (const kind of readdirSync(root).sort()) {
+		const unkeyed = options.unkeyed?.includes(kind) === true;
 		for (const file of readdirSync(path.join(root, kind)).sort()) {
-			const value = decodeRecord(readFileSync(path.join(root, kind, file)));
-			entries.push(`${kind}/${file} ${JSON.stringify(withoutPlacement(value))}`);
+			const record = decodeRecord(readFileSync(path.join(root, kind, file)));
+			const { key: _key, ...value } = record as { key?: unknown };
+			entries.push(
+				unkeyed
+					? `${kind}/* ${JSON.stringify(withoutPlacement(value))}`
+					: `${kind}/${file} ${JSON.stringify(withoutPlacement(record))}`,
+			);
 		}
 	}
-	return sha256(entries.join("\n"));
+	return sha256(entries.sort().join("\n"));
 }
 
 function withoutPlacement(value: unknown): unknown {
@@ -204,9 +215,17 @@ function withoutPlacement(value: unknown): unknown {
 
 /**
  * Decodes every branch relocation of every family object at its place in the
- * executable and checks that it lands on its callee's linked address.
+ * executable and checks that it lands on its callee's linked address. A family
+ * missing from the executable fails, unless `deadStripped` allows it: a real program
+ * linked with `-dead_strip` loses the families nothing reaches, which are then
+ * counted and named in the digest.
  */
-export function callTargets(storeRoot: string, trace: TraceDocument, executable: string) {
+export function callTargets(
+	storeRoot: string,
+	trace: TraceDocument,
+	executable: string,
+	options: { readonly deadStripped?: boolean } = {},
+) {
 	const store = new Store(storeRoot);
 	const image = readMachO(readFileSync(executable));
 	const addresses = new Map<string, number | undefined>();
@@ -217,6 +236,7 @@ export function callTargets(storeRoot: string, trace: TraceDocument, executable:
 	const segments = new Map<string, Uint8Array>();
 	const edges: Array<string> = [];
 	let wrong = 0;
+	let stripped = 0;
 	for (const family of trace.families) {
 		let segment = segments.get(family.segment);
 		if (!segment) {
@@ -232,7 +252,13 @@ export function callTargets(storeRoot: string, trace: TraceDocument, executable:
 		if (!bytes) throw new Error(`object of ${family.id} does not verify`);
 		const object = readMachO(bytes);
 		const base = addressOf(family.symbol);
-		if (base === undefined) throw new Error(`${family.symbol} is not in the executable`);
+		if (base === undefined) {
+			if (!options.deadStripped)
+				throw new Error(`${family.symbol} is not in the executable`);
+			stripped++;
+			edges.push(`${family.symbol} stripped`);
+			continue;
+		}
 		for (const relocation of relocationsOf(
 			object,
 			findSection(object, "__TEXT", "__text"),
@@ -250,7 +276,12 @@ export function callTargets(storeRoot: string, trace: TraceDocument, executable:
 		}
 	}
 	edges.sort();
-	return { digest: sha256(edges.join("\n")), calls: edges.length, wrong };
+	return {
+		digest: sha256(edges.join("\n")),
+		calls: edges.length - stripped,
+		wrong,
+		stripped,
+	};
 }
 
 /**

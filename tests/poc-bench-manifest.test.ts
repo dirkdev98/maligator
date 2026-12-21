@@ -86,6 +86,12 @@ describe("committed result paths", () => {
 		const sibling = `${homedir()}-other/data`;
 		expect(withPortablePaths(sibling)).toBe(sibling);
 	});
+
+	test("a directory whose path ends like a local root keeps its name", () => {
+		expect(withPortablePaths(`${repositoryRoot}/.cache/tmp/run`)).toBe(
+			"<repo>/.cache/tmp/run",
+		);
+	});
 });
 
 describe("power state", () => {

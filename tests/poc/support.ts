@@ -318,10 +318,7 @@ export interface LinkCommand {
 }
 
 export function linkCommand(result: CliBuild, store: string): LinkCommand | undefined {
-	const launches = (
-		result.trace as { launches?: ReadonlyArray<{ purpose: string; argv: Array<string> }> }
-	).launches;
-	const argv = launches?.find((launch) => launch.purpose === "link")?.argv;
+	const argv = result.trace?.launches.find((launch) => launch.purpose === "link")?.argv;
 	if (!argv) return undefined;
 	const segments = path.join(path.resolve(store), "segments") + path.sep;
 	// Apple `ld` and `ld.lld` name the same input differently.

@@ -51,10 +51,7 @@ export function compile(
 			traceFile: path.join(scratch, `trace-${process.hrtime.bigint()}.json`),
 		}),
 	);
-	const launches = (
-		trace as { launches?: ReadonlyArray<{ purpose: string; argv: Array<string> }> }
-	).launches;
-	const argv = launches?.find((launch) => launch.purpose === "link")?.argv;
+	const argv = trace.launches.find((launch) => launch.purpose === "link")?.argv;
 	if (argv === undefined)
 		throw new Error(
 			`compiling ${entry} linked nothing: ${JSON.stringify(trace.counters)}`,

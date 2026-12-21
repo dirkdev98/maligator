@@ -7,6 +7,7 @@ import type {
 	FamilyTrace,
 	JobSpan,
 	StageSpan,
+	ToolLaunch,
 	WorkerLaunch,
 } from "../../../src/driver/trace.ts";
 import { repositoryRoot } from "../manifest.ts";
@@ -42,6 +43,7 @@ export interface TraceDocument {
 	};
 	readonly stages: ReadonlyArray<StageSpan>;
 	readonly counters: Record<string, number>;
+	readonly launches: ReadonlyArray<ToolLaunch>;
 	readonly workerThreads: ReadonlyArray<WorkerLaunch>;
 	readonly jobs: ReadonlyArray<JobSpan>;
 	readonly families: ReadonlyArray<FamilyTrace>;

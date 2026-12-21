@@ -424,7 +424,8 @@ export function resultDirectory(experiment: string): string {
  * Committed results name local directories by role rather than by absolute path,
  * so they stay comparable across machines and checkouts. Each directory matches in
  * both its given and its resolved spelling (macOS reaches temporary files through
- * `/private`), and the most specific directory wins.
+ * `/private`), the most specific directory wins, and only a whole path matches: a
+ * directory named `tmp` inside a checkout is not `/tmp`.
  */
 export function withPortablePaths(value: unknown): unknown {
 	const roots = new Map<string, string>();
@@ -446,7 +447,7 @@ export function withPortablePaths(value: unknown): unknown {
 	const replacements = [...roots]
 		.sort(([left], [right]) => right.length - left.length)
 		.map(([directory, name]) => ({
-			pattern: new RegExp(`${RegExp.escape(directory)}(?![\\w.-])`, "g"),
+			pattern: new RegExp(`(?<![\\w.-])${RegExp.escape(directory)}(?![\\w.-])`, "g"),
 			name,
 		}));
 	const replace = (value: unknown): unknown => {
@@ -467,17 +468,23 @@ export function withPortablePaths(value: unknown): unknown {
 
 /**
  * Writes one raw result under `bench/poc/results/<experiment>/` and prints its path.
- * Results are committed evidence, so the file name orders runs by start time. The
- * manifest is validated first: a result that cannot be traced is not evidence.
+ * Results are committed evidence, so the file name orders runs by start time; a
+ * `variant` suffix tells apart experiments that share a directory. The manifest is
+ * validated first: a result that cannot be traced is not evidence.
  */
-export function writeResult(manifest: RunManifest, data: unknown): string {
+export function writeResult(
+	manifest: RunManifest,
+	data: unknown,
+	options: { readonly variant?: string } = {},
+): string {
 	validateRunManifest(manifest);
 	const directory = resultDirectory(manifest.experiment);
 	mkdirSync(directory, { recursive: true });
 	const stamp = manifest.startedAt.replaceAll(":", "-").replace(/\.\d+Z$/, "Z");
+	const suffix = options.variant === undefined ? "" : `-${options.variant}`;
 	const file = path.join(
 		directory,
-		`${stamp}-${manifest.host.platform}-${manifest.host.arch}.json`,
+		`${stamp}-${manifest.host.platform}-${manifest.host.arch}${suffix}.json`,
 	);
 	const result = withPortablePaths({ manifest, data });
 	writeFileSync(file, `${JSON.stringify(result, null, "\t")}\n`, {
