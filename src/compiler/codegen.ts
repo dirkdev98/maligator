@@ -211,6 +211,7 @@ import {
 	indexFamily,
 	positionRow,
 	RUNTIME,
+	restReadLimits,
 	successors,
 } from "./ir.ts";
 import type { FamilyIndex, FamilyIr, PositionTable } from "./ir.ts";
@@ -855,6 +856,7 @@ function emit(
 	const heapType = realms ? RealmHeapType : HeapType;
 	scratch.reset();
 	const body = analyzeBody(ir, scratch);
+	const restLimits = restReadLimits(ir, body.index);
 	const { first, doubles, generic, live, ...allocation } = planVersions(
 		ir,
 		body,
@@ -962,15 +964,20 @@ function emit(
 	const rawVectors = options.preciseRoots ? captureVectors(ir, body.index) : undefined;
 	const enterStateSlot = invocationSlot + 16;
 	const implicitRoots = options.preciseRoots
-		? frameInputRoots(ir, readPositions, {
-				args: argsSlot,
-				env: envSlot,
-				thisValue: thisSlot,
-				newTarget: invocationSlot,
-				callee: invocationSlot + 8,
-				entryState: enterStateSlot,
-				region: (producer) => regionBase + regions.get(producer)!,
-			})
+		? frameInputRoots(
+				ir,
+				readPositions,
+				{
+					args: argsSlot,
+					env: envSlot,
+					thisValue: thisSlot,
+					newTarget: invocationSlot,
+					callee: invocationSlot + 8,
+					entryState: enterStateSlot,
+					region: (producer) => regionBase + regions.get(producer)!,
+				},
+				restLimits,
+			)
 		: undefined;
 	let rootCapacity = 0;
 	for (const [read, values] of rootCandidates ?? [])
@@ -3507,18 +3514,37 @@ function emit(
 				return;
 			}
 			case Op.Rest: {
-				const counted = asm.label();
-				load(1, argsSlot);
-				load(2, argcSlot);
-				asm.movInt32(TAG, a);
-				asm.emit(subsW(2, 2, TAG));
-				asm.bcond(Cond.GT, counted);
-				asm.emit(movW(2, ZR));
-				asm.bind(counted);
-				asm.movInt32(TAG, a * 8);
-				asm.emit(add(1, 1, TAG));
-				callHelper(HELPERS.array);
-				helperResult();
+				const limit = restLimits.get(index);
+				const allocate = () => {
+					const counted = asm.label();
+					load(1, argsSlot);
+					load(2, argcSlot);
+					asm.movInt32(TAG, a);
+					asm.emit(subsW(2, 2, TAG));
+					asm.bcond(Cond.GT, counted);
+					asm.emit(movW(2, ZR));
+					asm.bind(counted);
+					asm.movInt32(TAG, a * 8);
+					asm.emit(add(1, 1, TAG));
+					callHelper(HELPERS.array);
+					helperResult();
+				};
+				if (limit === undefined) allocate();
+				else {
+					const materialize = asm.label();
+					const done = asm.label();
+					load(TAG, argcSlot);
+					asm.emit(cmpWImm(TAG, limit));
+					branchTo(Cond.LE, materialize);
+					asm.movConstant(LOADED, Value.undefined);
+					commitGeneral(index, LOADED);
+					asm.bind(done);
+					later(() => {
+						asm.bind(materialize);
+						allocate();
+						asm.b(done);
+					});
+				}
 				return;
 			}
 			case Op.FunctionValue:
@@ -3642,6 +3668,17 @@ function emit(
 				const object = readBoxed(a, 1);
 				const miss = asm.label();
 				const done = asm.label();
+				if (restLimits.has(a)) {
+					const materialized = asm.label();
+					asm.movConstant(TAG, Value.undefined);
+					asm.emit(cmp(object, TAG));
+					branchTo(Cond.NE, materialized);
+					load(CELL, argsSlot);
+					asm.emit(ldr(LOADED, CELL, (ir.a[a]! + constantNumber(b)) * 8));
+					commitGeneral(index, LOADED);
+					asm.b(done);
+					asm.bind(materialized);
+				}
 				const key = elementIndex(b, miss);
 				const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
 				arrayReceiver(object, typed, miss);

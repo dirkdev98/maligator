@@ -105,6 +105,7 @@ export function frameInputRoots(
 	ir: FamilyIr,
 	reads: ReadonlySet<number>,
 	frame: RootInputs,
+	restLimits?: ReadonlyMap<number, number>,
 ): ReadonlyMap<number, ReadonlySet<number>> {
 	return implicitRootReads(
 		ir,
@@ -115,6 +116,8 @@ export function frameInputRoots(
 				case Op.Param:
 				case Op.Rest:
 					return [frame.args];
+				case Op.GetElement:
+					return restLimits?.has(a) ? [frame.args] : [];
 				case Op.This:
 					return [frame.thisValue];
 				case Op.CaptureRead:

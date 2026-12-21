@@ -1287,6 +1287,44 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 	return bytes;
 }
 
+/**
+ * Rest arrays used only for fixed index reads need storage only when an index is
+ * missing. One arity check covers every read: a missing index may invoke an inherited
+ * getter with the rest array as receiver and let that getter mutate or retain it.
+ */
+export function restReadLimits(
+	ir: FamilyIr,
+	{ users, userStart }: FamilyIndex,
+): ReadonlyMap<number, number> {
+	const limits = new Map<number, number>();
+	if (ir.async || ir.generator) return limits;
+	for (let rest = 0; rest < ir.length; rest++) {
+		if (ir.op[rest] !== Op.Rest) continue;
+		let last = -1;
+		for (let at = userStart[rest]!; at < userStart[rest + 1]!; at++) {
+			const use = users[at]!;
+			const key = ir.b[use]!;
+			if (
+				ir.op[use] !== Op.GetElement ||
+				ir.a[use] !== rest ||
+				ir.op[key] !== Op.Number
+			) {
+				last = -1;
+				break;
+			}
+			const offset = ir.constants[ir.a[key]!]!;
+			const argument = ir.a[rest]! + offset;
+			if (!Number.isInteger(offset) || offset < 0 || argument > 0xfff) {
+				last = -1;
+				break;
+			}
+			last = Math.max(last, argument);
+		}
+		if (last >= 0) limits.set(rest, last);
+	}
+	return limits;
+}
+
 /** A readable listing for diagnostics and tests. */
 export function formatIr(ir: FamilyIr): string {
 	const lines = [

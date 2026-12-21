@@ -11,6 +11,7 @@ import {
 	EMBED_REQUEST_PREFIX,
 	transformEmbedDeclarations,
 } from "./embed-declarations.ts";
+import { traverseEstree } from "./estree-traversal.ts";
 import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import {
@@ -47,6 +48,7 @@ import type {
 	RuntimeName,
 } from "./ir.ts";
 import { languageMembers } from "./language-members.ts";
+import { bindingAt } from "./lexical-binding.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import {
 	canonicalHostSpecifier,
@@ -2003,7 +2005,7 @@ export function analyzeModule(
 		for (const { node } of functions)
 			for (const name of namesOf.get(node)!) mentioned.add(name);
 		for (const { node } of functionDeclarators) collectNames(node.init, mentioned);
-		closureNames(body, mentioned);
+		for (const statement of body) closureNames(statement, mentioned);
 		for (const statement of body) {
 			walkSyntax(
 				statement,
@@ -2864,41 +2866,52 @@ function collectNames(
 	}
 }
 
-/** Adds every name the closures inside a syntax tree mention, besides static property names. */
-function closureNames(node: unknown, names: Set<string>, inClosure = false): void {
-	if (Array.isArray(node)) {
-		for (const child of node) closureNames(child, names, inClosure);
-		return;
-	}
-	if (node === null || typeof node !== "object") return;
-	const fields = node as Record<string, unknown>;
-	const type = fields.type;
-	if (
-		type === "ArrowFunctionExpression" ||
-		type === "FunctionExpression" ||
-		type === "FunctionDeclaration"
-	)
-		inClosure = true;
-	if (inClosure && type === "Identifier" && typeof fields.name === "string")
-		names.add(fields.name);
-	const staticName =
-		fields.computed === false
-			? type === "MemberExpression"
-				? "property"
-				: type === "Property"
-					? "key"
-					: undefined
-			: undefined;
-	for (const key in fields) {
-		if (key === "loc" || key === staticName) continue;
-		const value = fields[key];
-		if (value !== null && typeof value === "object")
-			closureNames(
-				value,
-				names,
-				inClosure ||
-					(type === "PropertyDefinition" && fields.static === false && key === "value"),
-			);
+/**
+ * Names that a nested closure can resolve outside the closure. A name bound within
+ * it cannot force an unrelated binding in the enclosing function into a heap cell.
+ */
+function closureNames(root: ESTree.Node, names: Set<string>): void {
+	const parents = new Map<ESTree.Node, ESTree.Node>();
+	const enclosed = new Set<ESTree.Node>();
+	const references: Array<ESTree.Identifier> = [];
+	traverseEstree(root, (node, { parent }) => {
+		if (parent !== null) parents.set(node, parent);
+		if (
+			node.type === "ArrowFunctionExpression" ||
+			node.type === "FunctionExpression" ||
+			node.type === "FunctionDeclaration" ||
+			(parent !== null && enclosed.has(parent)) ||
+			(parent?.type === "PropertyDefinition" && !parent.static && node === parent.value)
+		) {
+			enclosed.add(node);
+			if (
+				node.type === "Identifier" &&
+				!(
+					parent?.type === "MemberExpression" &&
+					!parent.computed &&
+					node === parent.property
+				) &&
+				!(
+					parent?.type === "Property" &&
+					!parent.computed &&
+					node === parent.key &&
+					node !== parent.value
+				)
+			)
+				references.push(node);
+		}
+	});
+	for (const reference of references) {
+		if (names.has(reference.name)) continue;
+		const binding = bindingAt(parents, reference, reference.name);
+		// A function declaration's name is also bound in its surrounding scope.
+		// Its self-reference can observe a write to that binding.
+		if (
+			binding === undefined ||
+			binding.type === "FunctionDeclaration" ||
+			!enclosed.has(binding)
+		)
+			names.add(reference.name);
 	}
 }
 
@@ -3308,8 +3321,8 @@ class FamilyLowering {
 		this.#scopes.push(new Map());
 		const constructor = this.#classFunction;
 		if (!this.#context.closureFree.has(node)) {
-			closureNames(node.params, this.#capturedNames);
-			closureNames(node.body, this.#capturedNames);
+			for (const parameter of node.params) closureNames(parameter, this.#capturedNames);
+			if (node.body) closureNames(node.body, this.#capturedNames);
 		}
 		this.#strict =
 			((this.#outer && this.#outer.#strict) ??
