@@ -56,6 +56,7 @@ import type {
 	PackSanitizer,
 	PrimordialPolicy,
 	ResolvedPack,
+	RuntimeCompilerComponent,
 } from "../../../src/driver/pack.ts";
 import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
 import type {
@@ -661,7 +662,7 @@ function prepareRuntimeCompiler(
 	staging: string,
 	environment: NodeJS.ProcessEnv,
 	options: PreparePackOptions,
-): NonNullable<DarwinPackManifest["runtimeCompiler"]> {
+): RuntimeCompilerComponent {
 	const mutablePrimordials = packPrimordials(options) === "mutable";
 	const scratch = path.join(staging, ".runtime-compiler");
 	mkdirSync(scratch);
@@ -1101,8 +1102,10 @@ export function prepareLinuxPack(
 	const sanitizer = options.sanitizer ?? "none";
 	if (sanitizer !== "none" && (target !== LINUX_PACK_TARGET || sanitizer !== "asan"))
 		throw new Error(`the ${target} pack has no ${sanitizer} variant`);
-	if (options.runtimeCompiler)
-		throw new Error(`the ${target} pack has no runtime compiler component`);
+	if (options.runtimeCompiler && options.realmsEnabled !== true)
+		throw new Error(
+			"the runtime compiler component runs in a private realm; prepare a realms-enabled pack",
+		);
 	const phasesMs: Record<string, number> = {};
 	let lap = performance.now();
 	const phase = (name: string) => {
@@ -1168,6 +1171,7 @@ export function prepareLinuxPack(
 			runtimeFlags: runtime.flags,
 			packFlags,
 			sanitizerRuntime: asan?.digest,
+			...(options.runtimeCompiler ? { runtimeCompiler: runtimeCompilerDigests() } : {}),
 		}),
 	);
 	phase("identity");
@@ -1207,6 +1211,10 @@ export function prepareLinuxPack(
 			);
 		compileShim(context, compile, staging, context.environment);
 		phase("compileShim");
+		const runtimeCompiler = options.runtimeCompiler
+			? prepareRuntimeCompiler(context, compile, staging, context.environment, options)
+			: undefined;
+		if (runtimeCompiler) phase("runtimeCompiler");
 
 		const probe = path.join(staging, "probe");
 		mkdirSync(probe);
@@ -1227,7 +1235,8 @@ export function prepareLinuxPack(
 		const relatives = copies.map(({ relative }) => relative);
 		if (new Set(relatives).size !== relatives.length)
 			throw new Error(`pack inputs share a file name: ${relatives.join(", ")}`);
-		let objectCount = shimFiles.reduce(
+		const componentFiles = runtimeCompiler ? [runtimeCompiler.archive] : [];
+		let objectCount = [...shimFiles, ...componentFiles].reduce(
 			(count, file) => count + verifyElfObjects(path.join(staging, file), target),
 			0,
 		);
@@ -1284,9 +1293,10 @@ export function prepareLinuxPack(
 			glibc,
 			cpu,
 			installers: INSTALLERS.map(({ name }) => name),
+			...(runtimeCompiler ? { runtimeCompiler } : {}),
 			objectCount,
-			files: [...linkInputs, ...sanitizerInputs, ...stubs].map((file) =>
-				packFile(staging, file),
+			files: [...linkInputs, ...sanitizerInputs, ...stubs, ...componentFiles].map(
+				(file) => packFile(staging, file),
 			),
 			inputDigests: Object.fromEntries(
 				runtime.inputs.map(({ name, digest }) => [name, digest]),

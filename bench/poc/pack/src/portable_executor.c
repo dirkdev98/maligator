@@ -21,12 +21,12 @@ typedef struct Allocation {
     alignas(max_align_t) uint8_t bytes[];
 } Allocation;
 
-/* What `count` elements of `size` bytes take in an arena, or 0 when that overflows. */
-static size_t arena_bytes(size_t count, size_t size) {
+/* What `count` elements of `element_size` bytes take in an arena, or 0 when that overflows. */
+static size_t arena_bytes(size_t count, size_t element_size) {
     if (count == 0) count = 1;
     const size_t alignment = alignof(max_align_t);
-    if (count > (SIZE_MAX - sizeof(Allocation) - alignment) / size) return 0;
-    return (count * size + alignment - 1) & ~(alignment - 1);
+    if (count > (SIZE_MAX - sizeof(Allocation) - alignment) / element_size) return 0;
+    return (count * element_size + alignment - 1) & ~(alignment - 1);
 }
 
 /* Adds a zeroed block of `capacity` bytes, which allocations then carve from its end. */
@@ -641,11 +641,11 @@ static uint64_t padded(uint64_t bytes) {
  * A family's definition row and position table as the image holds them, checked
  * and owned by the runner. The pack checks each table row when it numbers the rows.
  */
-static const char *read_definition(Family *family, const uint8_t *bytes, uint32_t size, uint32_t parameters) {
-    if (size < sizeof(MalPocDefinition)) return "a definition row is truncated";
-    Definition *definition = allocate(family->arena, 1, offsetof(Definition, row) + size);
+static const char *read_definition(Family *family, const uint8_t *bytes, uint32_t row_bytes, uint32_t parameters) {
+    if (row_bytes < sizeof(MalPocDefinition)) return "a definition row is truncated";
+    Definition *definition = allocate(family->arena, 1, offsetof(Definition, row) + row_bytes);
     if (definition == nullptr) return "out of memory";
-    memcpy(&definition->row, bytes, size);
+    memcpy(&definition->row, bytes, row_bytes);
     const MalPocDefinition *row = &definition->row;
     uint64_t name = row->flags & MAL_POC_DEFINITION_WIDE_NAME ? (uint64_t) row->name_length * 2
                                                               : (uint64_t) row->name_length;
@@ -656,7 +656,7 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
         (!(row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) &&
             (row->worker_alias_bytes > 0 || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY))) ||
         (uint64_t) row->positions != row_size ||
-        row_size + (uint64_t) row->position_count * sizeof(MalPocPosition) != size || row->entry != nullptr ||
+        row_size + (uint64_t) row->position_count * sizeof(MalPocPosition) != row_bytes || row->entry != nullptr ||
         row->function != 0 || row->site_count != 0 || row->key_count != 0 ||
         row->parameter_count != (int32_t) parameters || row->line < 1 || row->column < 0)
         return "a definition row is malformed";
@@ -673,7 +673,7 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
         return "a file name holds a NUL";
     definition->family = family;
     family->definition = definition;
-    family->definition_size = size;
+    family->definition_size = row_bytes;
     return nullptr;
 }
 
@@ -871,9 +871,9 @@ static const char *read_installers(Reader *reader, MalPortablePlan *image) {
 }
 
 /* Validates a complete image and resolves its calls; returns an error or nullptr. */
-static const char *load_image(const uint8_t *bytes, size_t size, MalPortablePlan *image) {
+static const char *load_image(const uint8_t *bytes, size_t image_bytes, MalPortablePlan *image) {
     static const char magic[] = "MALIMAGE";
-    Reader reader = {.at = bytes, .end = bytes + size, .arena = &image->arena};
+    Reader reader = {.at = bytes, .end = bytes + image_bytes, .arena = &image->arena};
     const uint8_t *header = read_bytes(&reader, sizeof magic - 1);
     if (header == nullptr || memcmp(header, magic, sizeof magic - 1) != 0) return "not a portable image";
     if (read_u32(&reader) != MAL_RUNNER_IMAGE_VERSION) return "an image of another version";
@@ -886,7 +886,7 @@ static const char *load_image(const uint8_t *bytes, size_t size, MalPortablePlan
     image->count = read_u32(&reader);
     uint32_t root_length;
     const uint8_t *root = read_string(&reader, &root_length);
-    if (reader.error != nullptr || image->count == 0 || image->count > (size - 16) / 4)
+    if (reader.error != nullptr || image->count == 0 || image->count > (image_bytes - 16) / 4)
         return "the image holds no families";
     if (memchr(root, '\0', root_length) != nullptr) return "the source root holds a NUL";
     const char *installer_error = read_installers(&reader, image);

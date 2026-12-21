@@ -4,20 +4,17 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { PrimordialPolicy } from "../../src/driver/pack.ts";
 import { Trace } from "../../src/driver/trace.ts";
-import { STRESS_ENV } from "../../src/test-harness.ts";
+import { buildsEvalFixtures, STRESS_ENV } from "../../src/test-harness.ts";
 import { buildEvalScript, evalScript, nodeScript } from "../helpers/eval-script.ts";
 import {
 	buildEvalProject,
 	evalProgram,
-	hostTarget,
-	prepareHostPack,
+	prepareHostEvalPack,
 	removeProjects,
 	scratchRoot,
 	sourceProject,
 } from "../poc/support.ts";
 import type { Project } from "../poc/support.ts";
-
-const sanitizer = process.env.MAL_UBSAN === "1" ? "ubsan" : "none";
 
 /** Case 1 of runtime eval, with its text arriving as data after launch. */
 const CASE_1 = `const run = (0, eval);
@@ -509,18 +506,13 @@ function node(target: Project, args: ReadonlyArray<string> = []): string {
 	return reference.stdout;
 }
 
-describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
+describe.skipIf(!buildsEvalFixtures())(
 	"eval through the runtime compiler component",
 	() => {
 		const packs = {} as Record<PrimordialPolicy, string>;
 		beforeAll(() => {
 			for (const primordials of ["locked", "mutable"] as const)
-				packs[primordials] = prepareHostPack({
-					sanitizer,
-					primordials,
-					realmsEnabled: true,
-					runtimeCompiler: true,
-				}).packJson;
+				packs[primordials] = prepareHostEvalPack(primordials);
 		}, 30 * 60_000);
 
 		test("case 1 compiles text it builds after launch, in process and without temporary sources", () => {

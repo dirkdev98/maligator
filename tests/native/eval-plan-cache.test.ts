@@ -2,20 +2,17 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { Trace } from "../../src/driver/trace.ts";
-import { STRESS_ENV } from "../../src/test-harness.ts";
+import { buildsEvalFixtures, STRESS_ENV } from "../../src/test-harness.ts";
 import { buildEvalScript, evalScript, nodeScript } from "../helpers/eval-script.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	buildEvalProject,
 	evalProgram,
-	hostTarget,
-	prepareHostPack,
+	prepareHostEvalPack,
 	removeProjects,
 	sourceProject,
 } from "../poc/support.ts";
 import type { Project } from "../poc/support.ts";
-
-const sanitizer = process.env.MAL_UBSAN === "1" ? "ubsan" : "none";
 
 /** The report an isolate's runtime plan cache prints when it is torn down. */
 interface CacheReport {
@@ -267,15 +264,10 @@ function runOne(
 
 afterAll(removeProjects);
 
-describe.skipIf(hostTarget !== "aarch64-apple-darwin")("the runtime plan cache", () => {
+describe.skipIf(!buildsEvalFixtures())("the runtime plan cache", () => {
 	let pack: string;
 	beforeAll(() => {
-		pack = prepareHostPack({
-			sanitizer,
-			primordials: "locked",
-			realmsEnabled: true,
-			runtimeCompiler: true,
-		}).packJson;
+		pack = prepareHostEvalPack();
 	}, 30 * 60_000);
 
 	test.each([

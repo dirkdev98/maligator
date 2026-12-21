@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildsEvalFixtures,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -12,15 +13,12 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	buildEvalProject,
 	evalProgram,
-	hostTarget,
-	prepareHostPack,
+	prepareHostEvalPack,
 	removeProjects,
 	scratchRoot,
 	sourceProject,
 } from "../poc/support.ts";
 import type { Project } from "../poc/support.ts";
-
-const sanitizer = process.env.MAL_UBSAN === "1" ? "ubsan" : "none";
 
 /** Runs a Script with Node's `vm` contexts as the realms of the Test262 host's `$262`. */
 const NODE_262 = `const vm = require("node:vm");
@@ -292,140 +290,132 @@ function run(target: Project, environment: NodeJS.ProcessEnv = {}): string {
 
 afterAll(removeProjects);
 
-describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
-	"instances of runtime code",
-	() => {
-		describe("realms", () => {
-			let expected: string;
-			const outputs: Array<readonly [string, string]> = [];
-			beforeAll(() => {
-				const outDir = scratchRoot();
-				const fixture = path.join(outDir, "realms.js");
-				writeFileSync(fixture, REALMS);
-				expected = nodeReferenceOutput(["-e", NODE_262, fixture]);
-				const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "eval-realms",
-					entryGoal: "script",
-					entryStrict: false,
-					mainFile: "runtime/test262_main.c",
-					outDir,
-					config: resolveBuildConfig({
-						engine: { primordials: "locked", eval: true, realms: true },
-					}),
-				});
-				for (const [label, binary] of [
-					["compiled", compiled],
-					["portable", interpreted],
-				] as const) {
-					const env = { MAL_TEST262: "1" };
-					outputs.push([label, runToStdout(binary, { env })]);
-					outputs.push([
-						`${label} under GC stress`,
-						runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60_000 }),
-					]);
-				}
-			}, 600_000);
+describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
+	describe("realms", () => {
+		let expected: string;
+		const outputs: Array<readonly [string, string]> = [];
+		beforeAll(() => {
+			const outDir = scratchRoot();
+			const fixture = path.join(outDir, "realms.js");
+			writeFileSync(fixture, REALMS);
+			expected = nodeReferenceOutput(["-e", NODE_262, fixture]);
+			const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
+				fixture,
+				name: "eval-realms",
+				entryGoal: "script",
+				entryStrict: false,
+				mainFile: "runtime/test262_main.c",
+				outDir,
+				config: resolveBuildConfig({
+					engine: { primordials: "locked", eval: true, realms: true },
+				}),
+			});
+			for (const [label, binary] of [
+				["compiled", compiled],
+				["portable", interpreted],
+			] as const) {
+				const env = { MAL_TEST262: "1" };
+				outputs.push([label, runToStdout(binary, { env })]);
+				outputs.push([
+					`${label} under GC stress`,
+					runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60_000 }),
+				]);
+			}
+		}, 600_000);
 
-			test.each(caseNames(REALMS))("%s", (name) => {
+		test.each(caseNames(REALMS))("%s", (name) => {
+			const line = caseLine(expected, name);
+			expect(line).toBeDefined();
+			for (const [label, output] of outputs)
+				expect(caseLine(output, name), label).toBe(line);
+		});
+	});
+
+	describe("with one linked runtime compiler", () => {
+		let pack: string;
+		beforeAll(() => {
+			pack = prepareHostEvalPack();
+		}, 30 * 60_000);
+
+		describe("ShadowRealm", () => {
+			let expected: string;
+			let target: Project;
+			beforeAll(() => {
+				target = evalProgram(pack, "locked", SHADOW_REALMS, false, "main.cjs");
+				expected = nodeReferenceOutput([
+					"--experimental-shadow-realm",
+					target.graph.entry,
+				]);
+			}, 120_000);
+
+			test.each(caseNames(SHADOW_REALMS))("%s", (name) => {
 				const line = caseLine(expected, name);
 				expect(line).toBeDefined();
-				for (const [label, output] of outputs)
-					expect(caseLine(output, name), label).toBe(line);
+				expect(caseLine(run(target), name)).toBe(line);
 			});
 		});
 
-		describe("with one linked runtime compiler", () => {
-			let pack: string;
-			beforeAll(() => {
-				pack = prepareHostPack({
-					sanitizer,
-					primordials: "locked",
-					realmsEnabled: true,
-					runtimeCompiler: true,
-				}).packJson;
-			}, 30 * 60_000);
-
-			describe("ShadowRealm", () => {
-				let expected: string;
-				let target: Project;
-				beforeAll(() => {
-					target = evalProgram(pack, "locked", SHADOW_REALMS, false, "main.cjs");
-					expected = nodeReferenceOutput([
-						"--experimental-shadow-realm",
-						target.graph.entry,
-					]);
-				}, 120_000);
-
-				test.each(caseNames(SHADOW_REALMS))("%s", (name) => {
-					const line = caseLine(expected, name);
-					expect(line).toBeDefined();
-					expect(caseLine(run(target), name)).toBe(line);
-				});
-			});
-
-			test.each([
-				[
-					"workers that compile the same source keep their own globals",
-					SHARED_SOURCE,
-					"main1 first1 second1 main2 first2 second2 main3 first3 second3 ReferenceError second4 main4\n",
-				],
-				[
-					"terminating a worker while it compiles leaves the other isolates usable",
-					TERMINATED_COMPILE,
-					"compiling\n1 false 5050 kept1 42\nlater1\n",
-				],
-			])(
-				"%s",
-				(_, source, expected) => {
-					const target = buildEvalProject(
-						sourceProject({ "main.js": source, "worker.js": WORKER }),
-						pack,
-						"locked",
-					);
-					expect(run(target)).toBe(expected);
-					expect(run(target, POISON_AT_EXIT)).toBe(expected);
-				},
-				120_000,
-			);
-
-			test("a lexical declaration of a runtime Script shadows a global that code already read", () => {
-				const target = evalProgram(pack, "locked", SHADOWED_GLOBAL);
-				const expected = nodeReferenceOutput([target.graph.entry]);
+		test.each([
+			[
+				"workers that compile the same source keep their own globals",
+				SHARED_SOURCE,
+				"main1 first1 second1 main2 first2 second2 main3 first3 second3 ReferenceError second4 main4\n",
+			],
+			[
+				"terminating a worker while it compiles leaves the other isolates usable",
+				TERMINATED_COMPILE,
+				"compiling\n1 false 5050 kept1 42\nlater1\n",
+			],
+		])(
+			"%s",
+			(_, source, expected) => {
+				const target = buildEvalProject(
+					sourceProject({ "main.js": source, "worker.js": WORKER }),
+					pack,
+					"locked",
+				);
 				expect(run(target)).toBe(expected);
-				expect(run(target, STRESS_ENV)).toBe(expected);
-			}, 120_000);
+				expect(run(target, POISON_AT_EXIT)).toBe(expected);
+			},
+			120_000,
+		);
 
-			test("node:vm refuses the forms that compile for another context", () => {
-				const target = evalProgram(pack, "locked", REFUSED_CONTEXTS);
-				expect(run(target)).toBe("EvalError EvalError EvalError 42\n");
-			}, 120_000);
+		test("a lexical declaration of a runtime Script shadows a global that code already read", () => {
+			const target = evalProgram(pack, "locked", SHADOWED_GLOBAL);
+			const expected = nodeReferenceOutput([target.graph.entry]);
+			expect(run(target)).toBe(expected);
+			expect(run(target, STRESS_ENV)).toBe(expected);
+		}, 120_000);
 
-			test("an eval function used as a prototype is released once at exit", () => {
-				const target = evalProgram(pack, "locked", RELEASED_PROTOTYPES);
-				expect(run(target, POISON_AT_EXIT)).toBe("4950\n");
-			}, 120_000);
+		test("node:vm refuses the forms that compile for another context", () => {
+			const target = evalProgram(pack, "locked", REFUSED_CONTEXTS);
+			expect(run(target)).toBe("EvalError EvalError EvalError 42\n");
+		}, 120_000);
 
-			test("compiling on an exhausted stack throws the caller's RangeError and later code compiles", () => {
-				const target = evalProgram(pack, "locked", EXHAUSTED_STACK);
-				const message = "Maximum call stack size exceeded";
-				expect(run(target)).toBe(`${message},${message} 42 8\n`);
-			}, 120_000);
+		test("an eval function used as a prototype is released once at exit", () => {
+			const target = evalProgram(pack, "locked", RELEASED_PROTOTYPES);
+			expect(run(target, POISON_AT_EXIT)).toBe("4950\n");
+		}, 120_000);
 
-			test.each([
-				["failed compiler starts do not accumulate realms", FAILED_STARTS, "true 42\n"],
-				[
-					"a direct eval collects what its loop allocates before it returns",
-					ALLOCATING_EVAL,
-					"true\n",
-				],
-			])(
-				"%s",
-				(_, source, expected) => {
-					expect(run(evalProgram(pack, "locked", source))).toBe(expected);
-				},
-				120_000,
-			);
-		});
-	},
-);
+		test("compiling on an exhausted stack throws the caller's RangeError and later code compiles", () => {
+			const target = evalProgram(pack, "locked", EXHAUSTED_STACK);
+			const message = "Maximum call stack size exceeded";
+			expect(run(target)).toBe(`${message},${message} 42 8\n`);
+		}, 120_000);
+
+		test.each([
+			["failed compiler starts do not accumulate realms", FAILED_STARTS, "true 42\n"],
+			[
+				"a direct eval collects what its loop allocates before it returns",
+				ALLOCATING_EVAL,
+				"true\n",
+			],
+		])(
+			"%s",
+			(_, source, expected) => {
+				expect(run(evalProgram(pack, "locked", source))).toBe(expected);
+			},
+			120_000,
+		);
+	});
+});

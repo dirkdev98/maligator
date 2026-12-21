@@ -73,7 +73,10 @@ export function supportsRuntimeCompiler(
 	target: unknown,
 	sanitizer: string,
 ): sanitizer is PackSanitizer {
-	return target === "aarch64-apple-darwin" && supportsPackSanitizer(target, sanitizer);
+	return (
+		PACK_TARGETS.some((triple) => triple === target) &&
+		supportsPackSanitizer(target, sanitizer)
+	);
 }
 
 export interface PackManifest extends PackRecipe {

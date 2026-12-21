@@ -29,25 +29,20 @@ import {
 	resolvePack,
 } from "../../bench/poc/scaling/harness.ts";
 import type { CliBuild } from "../../bench/poc/scaling/harness.ts";
+import { sanitizerMode } from "../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../src/cache-root.ts";
-import type {
-	LinuxPackTarget,
-	PackTarget,
-	PrimordialPolicy,
+import {
+	isLinuxPackTarget,
+	PACK_TARGETS,
+	supportsRuntimeCompiler,
 } from "../../src/driver/pack.ts";
+import type { LinuxPackTarget, PrimordialPolicy } from "../../src/driver/pack.ts";
 import { decodeRecord, sha256 } from "../../src/store/store.ts";
 import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
+import { nativeRustTarget } from "../../src/toolchain.ts";
 
-/**
- * The target whose executables this host links and runs: arm64 Mach-O, linked with
- * Apple `ld`, or x86-64 ELF, linked with `ld.lld` from PATH. Undefined elsewhere.
- */
-export const hostTarget: PackTarget | undefined =
-	process.platform === "darwin" && process.arch === "arm64"
-		? "aarch64-apple-darwin"
-		: process.platform === "linux" && process.arch === "x64"
-			? "x86_64-unknown-linux-gnu"
-			: undefined;
+const nativeTarget = nativeRustTarget(process.platform, process.arch);
+export const hostTarget = PACK_TARGETS.find((target) => target === nativeTarget);
 
 export const buildsNative = hostTarget !== undefined;
 
@@ -88,8 +83,10 @@ export const canLink = hostTarget === "aarch64-apple-darwin";
  * compiles the runtime once per checkout; builds only link against it.
  */
 export function preparedPack(): string {
-	if (hostTarget === "x86_64-unknown-linux-gnu")
-		return process.env.MALIGATOR_POC_PACK ?? prepareLinuxPack().packJson;
+	if (isLinuxPackTarget(hostTarget))
+		return (
+			process.env.MALIGATOR_POC_PACK ?? prepareLinuxPack({ target: hostTarget }).packJson
+		);
 	return resolvePack(undefined);
 }
 
@@ -99,7 +96,7 @@ export function preparedPack(): string {
  * rebuilds the target's libc for every such compile, about 30 s each.
  */
 export function withSharedZigCache(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-	if (hostTarget !== "x86_64-unknown-linux-gnu") return environment;
+	if (!isLinuxPackTarget(hostTarget)) return environment;
 	return {
 		...environment,
 		ZIG: linuxPackCompiler(hostTarget, process.env).tools.zig?.path,
@@ -111,9 +108,23 @@ export function withSharedZigCache(environment: NodeJS.ProcessEnv): NodeJS.Proce
 
 /** Prepares the host target's pack from the current checkout, or reuses it. */
 export function prepareHostPack(options: PreparePackOptions) {
-	return hostTarget === "x86_64-unknown-linux-gnu"
-		? prepareLinuxPack(options)
+	return isLinuxPackTarget(hostTarget)
+		? prepareLinuxPack({ ...options, target: hostTarget })
 		: preparePack(options);
+}
+
+export function prepareHostEvalPack(primordials: PrimordialPolicy = "locked"): string {
+	const sanitizer = sanitizerMode();
+	if (!supportsRuntimeCompiler(hostTarget, sanitizer))
+		throw new Error(
+			`the ${hostTarget} pack has no ${sanitizer} runtime compiler component`,
+		);
+	return prepareHostPack({
+		sanitizer,
+		primordials,
+		realmsEnabled: true,
+		runtimeCompiler: true,
+	}).packJson;
 }
 
 /** Builds `source` as an eval-enabled executable against a pack with the runtime compiler. */

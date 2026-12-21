@@ -1,7 +1,11 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { compilePackEntry, preparePack } from "../bench/poc/pack/prepare.ts";
+import {
+	compilePackEntry,
+	prepareLinuxPack,
+	preparePack,
+} from "../bench/poc/pack/prepare.ts";
 import { prepareRunner, runnerForImage } from "../bench/poc/runner/prepare.ts";
 import { locatePack, rejectUnsupportedConfiguration } from "./application-build.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
@@ -12,7 +16,11 @@ import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { formatDiagnostic, isCompileError } from "./compiler/diagnostics.ts";
 import { stripDefinitionTypes } from "./definition-module.ts";
 import { build } from "./driver/build.ts";
-import { PACK_TARGETS, supportsRuntimeCompiler } from "./driver/pack.ts";
+import {
+	isLinuxPackTarget,
+	PACK_TARGETS,
+	supportsRuntimeCompiler,
+} from "./driver/pack.ts";
 import type { PackTarget } from "./driver/pack.ts";
 import { FFI_NATIVE_LINK_REQUIRED } from "./ffi/module-contract.ts";
 import { prepareNativeFfi } from "./ffi/native.ts";
@@ -52,14 +60,19 @@ function evalPack(
 		throw new CompilerUnavailableError(
 			`an eval-enabled fixture for ${target} with sanitizer ${sanitizer} and realms=${engine.realms}`,
 		);
-	return preparePack({
+	const options = {
 		environment: process.env,
 		primordials: engine.primordials,
 		realmsEnabled: true,
 		profileEnabled,
 		sanitizer,
 		runtimeCompiler: true,
-	}).packJson;
+	};
+	return (
+		isLinuxPackTarget(target)
+			? prepareLinuxPack({ ...options, target })
+			: preparePack(options)
+	).packJson;
 }
 
 // The native tests expose a synchronous harness. Isolate the asynchronous driver so

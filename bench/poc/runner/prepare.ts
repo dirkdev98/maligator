@@ -151,7 +151,8 @@ export function prepareRunner(
 				{ stdio: ["ignore", "pipe", "pipe"] },
 			);
 		}
-		execFileSync("ar", ["rcs", archive, executor], {
+		const [ar, ...archiveArguments] = toolchain.ar;
+		execFileSync(ar, [...archiveArguments, "rcs", archive, executor], {
 			env: { ...process.env, ZERO_AR_DATE: "1" },
 		});
 		execFileSync(
@@ -216,6 +217,7 @@ export function runnerForImage(
 function runnerToolchain(pack: RuntimePack): {
 	cc: string;
 	target: ReadonlyArray<string>;
+	ar: readonly [string, ...string[]];
 	ld: string;
 	version: string;
 } {
@@ -223,6 +225,7 @@ function runnerToolchain(pack: RuntimePack): {
 		return {
 			cc: "cc",
 			target: ["-arch", "arm64", `-mmacosx-version-min=${pack.minimumOs}`],
+			ar: ["ar"],
 			ld: "ld",
 			version: execFileSync("cc", ["--version"], { encoding: "utf8" }),
 		};
@@ -238,6 +241,7 @@ function runnerToolchain(pack: RuntimePack): {
 	return {
 		cc: zig,
 		target: ["cc", "-target", zigTarget, zigCpu, ...PREBUILT_RUNTIME_CC_FLAGS],
+		ar: [zig, "ar"],
 		ld: "ld.lld",
 		version: execFileSync(zig, ["version"], { encoding: "utf8" }),
 	};
