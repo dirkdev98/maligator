@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { embeddedCompilerIdentity } from "#driver/embedded";
 import { TYPE_STRIPPER_IDENTITY } from "../compiler/compact-type-strip.ts";
 import { sha256 } from "../store/store.ts";
 
@@ -14,13 +15,33 @@ let identity: string | undefined;
  * the compiler, driver and store load, the parsers' bytes and the TypeScript erasure
  * version. Keys change when any of those inputs change, so the build discards older
  * producer records.
- * It is computed once per process: a resident watch session keeps running the code
- * it loaded, so hashing the files again after an edit would label its records with
- * an identity whose code it does not run.
+ * A compiled driver returns the identity its build embedded, that of the sources it
+ * was compiled from, since an installed copy has none to hash. On Node it is computed
+ * once per process: a resident watch session keeps running the code it loaded, so
+ * hashing the files again after an edit would label its records with an identity
+ * whose code it does not run.
  */
 export function compilerIdentity(): string {
-	identity ??= hashCompilerSources();
+	identity ??= embeddedCompilerIdentity ?? hashCompilerSources();
 	return identity;
+}
+
+/**
+ * The identity a compiled driver built from this checkout embeds: that of the sources
+ * on disk now, which it is compiled from. Only the checkout this compiler hashes can
+ * be identified, so `importer`, the module that embeds it, must belong to it.
+ */
+export function checkoutCompilerIdentity(importer: string): string {
+	const relative = path.relative(repositoryRoot, importer);
+	if (
+		relative === ".." ||
+		relative.startsWith(`..${path.sep}`) ||
+		path.isAbsolute(relative)
+	)
+		throw new Error(
+			`only the Maligator sources at ${repositoryRoot} can embed this compiler's identity`,
+		);
+	return hashCompilerSources();
 }
 
 /**

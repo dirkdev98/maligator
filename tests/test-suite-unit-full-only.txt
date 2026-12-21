@@ -76,4 +76,5 @@ tests/poc/relocatable-pack.test.ts
 tests/poc/store-eviction.test.ts
 tests/poc/linux-arm64-portable.test.ts
 tests/poc/product-cli.test.ts
+tests/poc/installed-cli.test.ts
 tests/poc/ffi-publication.test.ts

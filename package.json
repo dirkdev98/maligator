@@ -17,6 +17,14 @@
 	},
 	"type": "module",
 	"imports": {
+		"#cli/installation": {
+			"maligator": "./src/installation-native.ts",
+			"default": "./src/installation-node.ts"
+		},
+		"#driver/embedded": {
+			"maligator": "./src/driver/embedded-native.ts",
+			"default": "./src/driver/embedded-node.ts"
+		},
 		"#driver/helper-host": {
 			"maligator": "./src/driver/helper-host-native.ts",
 			"default": "./src/driver/helper-host-node.ts"

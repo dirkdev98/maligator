@@ -53,10 +53,16 @@ export interface CommandContext {
 	installation: CliInstallation;
 }
 
-/** Where the running CLI finds the files it ships beside its own code. */
+/**
+ * Where the running CLI finds the files it ships beside its own code, bound per host
+ * through the package's `#cli/installation` import.
+ */
 export interface CliInstallation {
-	/** Absolute runtime source tree, which `doctor` and `ffi` build against. */
-	runtimeDirectory: string;
+	/**
+	 * Absolute runtime source tree, which `doctor` and `ffi` build against. An
+	 * installed CLI ships a runtime pack instead.
+	 */
+	runtimeDirectory?: string;
 	/** The source checkout this CLI runs from, which pins Maligator's clang profiles. */
 	repositoryRoot?: string;
 	/**
@@ -67,47 +73,13 @@ export interface CliInstallation {
 	runtimePack: RuntimePackLocator;
 }
 
-/**
- * A checkout prepares the pack from its own runtime sources with the driver's pack
- * preparation, which reuses the pack its recipe and inputs already produced from the
- * user cache, so only the first build after a runtime change compiles anything.
- */
-export function developmentInstallation(moduleDirectory: string): CliInstallation {
-	const sourceDirectory = path.resolve(moduleDirectory);
-	return {
-		runtimeDirectory: path.resolve(sourceDirectory, "../runtime"),
-		repositoryRoot: path.resolve(sourceDirectory, ".."),
-		async runtimePack(
-			target,
-			onPrepare,
-			sanitizer,
-			environment,
-			primordials,
-			realmsEnabled,
-			profileEnabled,
-		) {
-			const { prepareLinuxPack, preparePack } =
-				await import("../bench/poc/pack/prepare.ts");
-			let compiling = false;
-			const options = {
-				sanitizer,
-				environment,
-				primordials,
-				realmsEnabled,
-				profileEnabled,
-				onCommand() {
-					if (compiling) return;
-					compiling = true;
-					onPrepare();
-				},
-			};
-			return (
-				target === "aarch64-apple-darwin"
-					? preparePack(options)
-					: prepareLinuxPack({ ...options, target })
-			).packJson;
-		},
-	};
+function runtimeSources(installation: CliInstallation, request: string): string {
+	if (installation.runtimeDirectory === undefined)
+		throw new CompilerUnavailableError(
+			`${request} in an installed CLI`,
+			"it ships a runtime pack, not the runtime sources this needs",
+		);
+	return installation.runtimeDirectory;
 }
 
 class CommandError extends Error {
@@ -176,7 +148,7 @@ export async function runCli(
 			loadBuildConfig(undefined, process.cwd(), context.stripTypes);
 			const report = inspectToolchain(
 				nativeToolchainOptions(
-					context.installation.runtimeDirectory,
+					runtimeSources(context.installation, "maligator doctor"),
 					{ target: command.target },
 					"report",
 				),
@@ -350,10 +322,14 @@ function runFfiCommand(command: FfiCommand, context: CommandContext): void {
 	if (command.action === "check" && command.probe !== undefined)
 		throw new CompilerUnavailableError("maligator ffi check --probe");
 	const projectRoot = process.cwd();
+	const runtimeDirectory = runtimeSources(
+		context.installation,
+		`maligator ffi ${command.action}`,
+	);
 	try {
 		const config = loadBuildConfig(command.configPath, projectRoot, context.stripTypes);
 		const report = inspectToolchain({
-			rustDir: path.join(context.installation.runtimeDirectory, "rust"),
+			rustDir: path.join(runtimeDirectory, "rust"),
 			target: command.target,
 			needsCxx: false,
 		});
@@ -382,7 +358,7 @@ function runFfiCommand(command: FfiCommand, context: CommandContext): void {
 			const selected = names.map((name) => prepareLibrary(config, name, preparation));
 			const development = buildDevelopmentShims(selected, {
 				...preparation,
-				runtimeDirectory: context.installation.runtimeDirectory,
+				runtimeDirectory,
 				portableDiagnostics: true,
 			});
 			const checked = {

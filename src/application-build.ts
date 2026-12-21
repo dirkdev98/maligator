@@ -53,7 +53,8 @@ export interface ApplicationBuildContext {
 	/** The directory entries, the package name and `.cache/mal-build` resolve from. */
 	readonly projectRoot: string;
 	readonly runtimePack: RuntimePackLocator;
-	readonly runtimeDirectory: string;
+	/** The runtime sources FFI bindings compile against; an installed CLI has none. */
+	readonly runtimeDirectory: string | undefined;
 	readonly stripTypes: BuildConfigTypeStripper;
 	readonly environment: NodeJS.ProcessEnv;
 	/** Receives progress and the build summary requested by `--verbose` on stderr. */
@@ -154,6 +155,11 @@ export async function prepareApplicationFfi(
 ) {
 	const { config, projectRoot, runtimeDirectory, stripTypes, environment } = request;
 	if (Object.keys(config.ffi).length === 0) return undefined;
+	if (runtimeDirectory === undefined)
+		throw new CompilerUnavailableError(
+			"ffi libraries in an installed CLI",
+			"it ships a runtime pack, not the runtime sources bindings compile against",
+		);
 	const { prepareNativeFfi } = await import("./ffi/native.ts");
 	return await prepareNativeFfi(
 		config,

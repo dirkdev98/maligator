@@ -14,6 +14,7 @@ import type { Dirent } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { embeddedLibrarySource } from "#driver/embedded";
 import { SOURCE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
 import { CommandProducers, producerTasks } from "../asset-producers.ts";
 import type { EmbedDeclaration, EmbedRequest } from "../asset-producers.ts";
@@ -80,6 +81,7 @@ import type { ImportResolver, ModuleRole } from "../compiler/graph.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
 import {
 	canonicalHostSpecifier,
+	COMPILER_IDENTITY_MODULE,
 	hostImportKey,
 	hostImportSlot,
 	INTERNAL_WORKERS_MODULE,
@@ -127,7 +129,7 @@ import {
 	observeLiveAsset,
 	resolveAsset,
 } from "./assets.ts";
-import { compilerIdentity } from "./identity.ts";
+import { checkoutCompilerIdentity, compilerIdentity } from "./identity.ts";
 import { PatchDeclined, PublishedImage, verifiedDigest } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
 import {
@@ -1356,6 +1358,12 @@ class BuildRun {
 		const previous = this.#c.previous?.head;
 		this.#c.scheduler.begin(trace);
 		if (previous) {
+			// The compiler identity a program embeds hashes sources that need not be its
+			// modules, which no observation covers, so it is generated again every build.
+			if (headEntry(previous, COMPILER_IDENTITY_MODULE) !== undefined) {
+				trace.details.rediscoverBecause = `${COMPILER_IDENTITY_MODULE} is generated`;
+				return await this.#rediscover();
+			}
 			// Discover the current declarations before running a command that might write
 			// inputs. A previous head can name a producer the source has since removed.
 			if (
@@ -1862,7 +1870,10 @@ class BuildRun {
 		const generated =
 			id === PROCESS_MODULE
 				? { source: this.#processSource() }
-				: this.#c.options.ffi?.modules.get(id);
+				: id === COMPILER_IDENTITY_MODULE
+					? this.#compilerIdentitySource(at)
+					: this.#c.options.ffi?.modules.get(id);
+		if (generated === null) return;
 		const asset = this.#assetSource(id);
 		let observed =
 			asset ??
@@ -2149,6 +2160,36 @@ class BuildRun {
 		return { bytes, digest: sha256(bytes) };
 	}
 
+	/**
+	 * The identity of the Maligator sources being compiled, which their compiled driver
+	 * reports instead of hashing a checkout it may not have; null after a diagnostic.
+	 */
+	#compilerIdentitySource(at: {
+		id: string;
+		line: number;
+		column: number;
+	}): { source: Uint8Array } | null {
+		let identity: string;
+		try {
+			identity = checkoutCompilerIdentity(
+				this.#nodes.get(at.id)?.path ?? path.join(this.#rootDirectory, at.id),
+			);
+		} catch (error) {
+			this.#diagnostics.push({
+				file: at.id,
+				line: at.line,
+				column: at.column,
+				message: `cannot embed the compiler identity: ${error instanceof Error ? error.message : String(error)}`,
+			});
+			return null;
+		}
+		return {
+			source: new TextEncoder().encode(
+				`export const compilerIdentity = ${JSON.stringify(identity)};`,
+			),
+		};
+	}
+
 	#processSource(): Uint8Array {
 		const { options, product } = this.#c;
 		let execution = options.execution;
@@ -2202,6 +2243,7 @@ class BuildRun {
 			return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
 		}
 		if (at.specifier === PROCESS_MODULE) return PROCESS_MODULE;
+		if (at.specifier === COMPILER_IDENTITY_MODULE) return COMPILER_IDENTITY_MODULE;
 		const data = /^\0data:(json|text|bytes):([^]*)$/u.exec(at.specifier);
 		if (data !== null) {
 			const requested = data[2]!;
@@ -2285,7 +2327,11 @@ class BuildRun {
 				});
 			return undefined;
 		}
-		const named = this.#observer.resolve(candidate);
+		// An embedded library source is a file at its build-time path, wherever it lies.
+		const named =
+			embeddedLibrarySource(candidate) === undefined
+				? this.#observer.resolve(candidate)
+				: { kind: "file" as const, real: candidate };
 		if (
 			optional &&
 			(named.kind !== "file" || !/\.(?:[cm]?js|m?ts)$/u.test(named.real ?? candidate))
@@ -4802,9 +4848,22 @@ function isRegularFile(file: string): boolean {
  */
 const TIMESTAMP_MARGIN_NS = 1_000_000_000n;
 
-/** An input's bytes, or null when nothing readable is at that path, with its identity before the read. */
+/**
+ * An input's bytes, or null when nothing readable is at that path, with its identity
+ * before the read. A library source a compiled driver embeds is read from the driver,
+ * also where its build-time path exists, so the sources it compiles into programs
+ * are its own.
+ */
 function readInputState(file: string): InputState {
 	const takenNs = BigInt(Date.now()) * 1_000_000n - TIMESTAMP_MARGIN_NS;
+	const embedded = embeddedLibrarySource(file);
+	if (embedded !== undefined)
+		return {
+			identity: undefined,
+			bytes: embedded.bytes(),
+			digest: embedded.digest,
+			takenNs,
+		};
 	let fd: number;
 	try {
 		fd = openSync(file, "r");
@@ -4829,6 +4888,8 @@ function readInputState(file: string): InputState {
  * link retargeted to another file changes the identity too.
  */
 function unchangedInput(file: string, known: InputState): boolean {
+	const embedded = embeddedLibrarySource(file);
+	if (embedded !== undefined) return embedded.digest === known.digest;
 	let current: FileIdentity | undefined;
 	try {
 		const stat = statSync(file, { bigint: true, throwIfNoEntry: false });

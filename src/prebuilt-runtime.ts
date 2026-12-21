@@ -225,8 +225,14 @@ export function prebuiltRustDirectory(
 	return packagedRuntimeDirectory(environment);
 }
 
+/**
+ * The runtime directory of the platform package the running CLI belongs to, holding
+ * `manifest`. The launcher names it, since `process.execPath` of a native CLI is the
+ * `argv[0]` it was started with; a CLI started by path finds it beside `bin/`.
+ */
 export function packagedRuntimeDirectory(
 	environment: NodeJS.ProcessEnv,
+	manifest = PREBUILT_RUNTIME_MANIFEST,
 ): string | undefined {
 	const override = environment[PREBUILT_RUNTIME_OVERRIDE];
 	if (override !== undefined) return override === "" ? undefined : path.resolve(override);
@@ -236,9 +242,7 @@ export function packagedRuntimeDirectory(
 			"..",
 			PREBUILT_RUNTIME_DIRECTORY,
 		);
-		return existsSync(path.join(directory, PREBUILT_RUNTIME_MANIFEST))
-			? directory
-			: undefined;
+		return existsSync(path.join(directory, manifest)) ? directory : undefined;
 	} catch {
 		return undefined;
 	}

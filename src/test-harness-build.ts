@@ -7,7 +7,6 @@ import { locatePack, rejectUnsupportedConfiguration } from "./application-build.
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { sanitizerMode } from "./build-flags.ts";
 import { compilerStoreDirectory } from "./cache-root.ts";
-import { developmentInstallation } from "./cli-commands.ts";
 import { parseCliArgs } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { formatDiagnostic, isCompileError } from "./compiler/diagnostics.ts";
@@ -17,6 +16,7 @@ import { PACK_TARGETS, supportsRuntimeCompiler } from "./driver/pack.ts";
 import type { PackTarget } from "./driver/pack.ts";
 import { FFI_NATIVE_LINK_REQUIRED } from "./ffi/module-contract.ts";
 import { prepareNativeFfi } from "./ffi/native.ts";
+import { developmentInstallation } from "./installation-node.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import type { FixtureBuildResponse } from "./test-harness-measurement.ts";
 import { nativeRustTarget } from "./toolchain.ts";
