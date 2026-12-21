@@ -117,6 +117,7 @@ const RUNTIME_TYPES: Readonly<
 	withHasBinding: Type.boolean,
 	withGetBinding: ANY,
 	withSetBinding: Type.undefined,
+	publishSourceBuiltin: Type.undefined,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

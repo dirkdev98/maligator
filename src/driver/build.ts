@@ -14,6 +14,7 @@ import type { Dirent } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { SOURCE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
 import { CommandProducers, producerTasks } from "../asset-producers.ts";
 import type { EmbedDeclaration, EmbedRequest } from "../asset-producers.ts";
 import { collectEmbeddedAssets } from "../assets.ts";
@@ -71,6 +72,8 @@ import {
 	INTERNAL_WORKERS_MODULE,
 	isPlatformSourceModule,
 	PROCESS_MODULE,
+	sourceBuiltinBlocker,
+	sourceNodeModule,
 	WORKERS_MODULE,
 } from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
@@ -1049,6 +1052,12 @@ interface Node {
 	changed: boolean;
 }
 
+const sourceBuiltins = new Map(
+	[...SOURCE_NODE_MODULES]
+		.filter(([id]) => sourceBuiltinBlocker(id) === undefined)
+		.map(([id, source]) => [fileURLToPath(new URL(`../${source}`, import.meta.url)), id]),
+);
+
 interface RunContext {
 	readonly options: BuildOptions;
 	readonly session: BuildSession;
@@ -1884,6 +1893,11 @@ class BuildRun {
 			const file = fileURLToPath(new URL(`../${builtin.sourceFile}`, import.meta.url));
 			return moduleId(this.#rootDirectory, file);
 		}
+		const source = sourceNodeModule(at.specifier);
+		if (source !== undefined) {
+			const file = fileURLToPath(new URL(`../${source}`, import.meta.url));
+			return moduleId(this.#rootDirectory, file);
+		}
 		if (require !== undefined) {
 			if (hostImportSlot(canonicalHostSpecifier(require), "default") >= 0)
 				return undefined;
@@ -1961,6 +1975,7 @@ class BuildRun {
 					role: node.role,
 					...(node.script ? { script: node.script } : {}),
 					...(node.commonJS ? { commonJS: true } : {}),
+					sourceBuiltin: sourceBuiltins.get(node.path),
 					...(this.#c.options.ffi?.modules.has(node.id)
 						? { ffiModule: true as const }
 						: {}),
@@ -2177,6 +2192,7 @@ class BuildRun {
 					role: node.role,
 					...(node.script ? { script: node.script } : {}),
 					...(node.commonJS ? { commonJS: true } : {}),
+					sourceBuiltin: sourceBuiltins.get(node.path),
 					digest: node.digest,
 					source: node.source,
 					previous: this.#previousSummaries(node),
@@ -2469,6 +2485,7 @@ class BuildRun {
 			node.priorRecordLoaded = true;
 			node.priorRecord = this.#readModuleRecord({
 				id: node.id,
+				path: node.path,
 				role: node.role,
 				...(node.commonJS ? { commonJS: true } : {}),
 				digest: node.prior.digest,
@@ -2479,6 +2496,7 @@ class BuildRun {
 
 	#readModuleRecord(module: {
 		id: string;
+		path: string;
 		role: ModuleRole;
 		commonJS?: true;
 		digest: string;
@@ -2544,6 +2562,7 @@ class BuildRun {
 						role: node.role,
 						...(node.script ? { script: node.script } : {}),
 						...(node.commonJS ? { commonJS: true } : {}),
+						sourceBuiltin: sourceBuiltins.get(node.path),
 						...(this.#c.options.ffi?.modules.has(node.id)
 							? { ffiModule: true as const }
 							: {}),
@@ -3835,12 +3854,14 @@ function moduleKey(
 	compiler: string,
 	node: {
 		id: string;
+		path: string;
 		role: ModuleRole;
 		digest: string;
 		commonJS?: true;
 		script?: string;
 	},
 ): string {
+	const sourceBuiltin = sourceBuiltins.get(node.path);
 	return recordKey(
 		compiler,
 		"module",
@@ -3849,6 +3870,7 @@ function moduleKey(
 		node.digest,
 		...(node.commonJS ? ["commonjs"] : []),
 		...(node.script ? [node.script] : []),
+		...(sourceBuiltin === undefined ? [] : [sourceBuiltin]),
 	);
 }
 

@@ -56,6 +56,7 @@ import {
 	isPlatformSourceModule,
 	NODE_HOST_NAMESPACE,
 	sourceBuiltinBlocker,
+	sourceNodeModule,
 } from "./node-host.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
@@ -92,6 +93,8 @@ import { verifySsa } from "./verify.ts";
 export interface AnalyzeOptions {
 	/** Authorizes the private calls in a driver-generated FFI module. */
 	readonly ffiModule?: true;
+	/** The registry name of a linked source built-in. */
+	readonly sourceBuiltin?: string;
 	/** Digests a family's canonical bytes; the host owns hashing. */
 	readonly digest: (bytes: Uint8Array) => string;
 	readonly profile?: StageProfile;
@@ -603,7 +606,11 @@ export function analyzeModule(
 	for (const source of commonJS?.requires ?? []) {
 		const request = String(source.value);
 		const blocker = sourceBuiltinBlocker(request);
-		if (blocker !== undefined) reject(source, unsupportedSourceBuiltin(request, blocker));
+		if (blocker !== undefined) {
+			reject(source, unsupportedSourceBuiltin(request, blocker));
+			continue;
+		}
+		if (recordSourceBuiltinLoad(source, request, imports)) continue;
 		if (canonicalHostSpecifier(request) === "node:worker_threads")
 			hostInitializers.add("node:worker_threads");
 		imports.push({
@@ -935,6 +942,7 @@ export function analyzeModule(
 						const specifier = canonicalHostSpecifier(argument.value);
 						if (hostImportSlot(specifier, "default") >= 0)
 							hostInitializers.add(specifier);
+						else recordSourceBuiltinLoad(argument, argument.value, imports);
 					}
 					return;
 				}
@@ -1193,6 +1201,7 @@ export function analyzeModule(
 	// and no function in the module reads any of its cells.
 	const optionalInitializer =
 		role === "dependency" &&
+		options.sourceBuiltin === undefined &&
 		body.length > 0 &&
 		hostInitializers.size === 0 &&
 		moduleCells === constants.length &&
@@ -1209,6 +1218,13 @@ export function analyzeModule(
 		);
 	}
 
+	let sourceBuiltin: { id: string; commonJSExport: string } | undefined;
+	if (options.sourceBuiltin !== undefined) {
+		const commonJSExport = exportedLocals.get("module.exports");
+		if (commonJSExport === undefined)
+			throw new Error(`${options.sourceBuiltin} must export "module.exports"`);
+		sourceBuiltin = { id: options.sourceBuiltin, commonJSExport };
+	}
 	const topLevelAwait = body.some(awaitsOutsideFunctions);
 	// One unit per top-level declaration, its closures included, listed in the order
 	// a complete lowering lists their families: the entry body first, then functions.
@@ -1220,25 +1236,32 @@ export function analyzeModule(
 		hostInitializers.size > 0
 	) {
 		units.push(
-			loweringUnit(MODULE_BODY, "module", false, body, (context) =>
-				new FamilyLowering(
-					context,
-					{
-						name: MODULE_BODY,
-						kind: "module",
-						params: 0,
-						functionName: "",
-						functionLength: 0,
-						constructible: false,
-						...(topLevelAwait ? { async: true } : {}),
-						entry: body[0]?.start ?? 0,
-					},
-					null,
-				).lowerModuleBody(
-					body,
-					commonJS && (isEntryRole(role) ? [] : commonJS.exports),
-					topLevelAwait,
-				),
+			loweringUnit(
+				MODULE_BODY,
+				"module",
+				false,
+				body,
+				(context) =>
+					new FamilyLowering(
+						context,
+						{
+							name: MODULE_BODY,
+							kind: "module",
+							params: 0,
+							functionName: "",
+							functionLength: 0,
+							constructible: false,
+							...(topLevelAwait ? { async: true } : {}),
+							entry: body[0]?.start ?? 0,
+						},
+						null,
+					).lowerModuleBody(
+						body,
+						commonJS && (isEntryRole(role) ? [] : commonJS.exports),
+						topLevelAwait,
+						sourceBuiltin,
+					),
+				sourceBuiltin === undefined ? [] : [sourceBuiltin],
 			),
 		);
 	}
@@ -1730,7 +1753,9 @@ export function analyzeModule(
 		}
 		const relative = specifier.startsWith("./") || specifier.startsWith("../");
 		if (
-			isPlatformSourceModule(specifier) || specifier.startsWith(EMBED_REQUEST_PREFIX)
+			isPlatformSourceModule(specifier) ||
+			sourceNodeModule(specifier) !== undefined ||
+			specifier.startsWith(EMBED_REQUEST_PREFIX)
 				? false
 				: relative
 					? resolveSpecifier(id, specifier) === undefined
@@ -2213,7 +2238,36 @@ function effectiveScriptBody(body: ESTree.Program["body"]): ESTree.Program["body
 	);
 }
 
-/** Literal loads use the same deferred edges as a CommonJS wrapper. */
+// A literal request links the source built-in for the same synchronous lookup
+// that native built-ins use. Dynamic requests can see modules the program linked.
+function recordSourceBuiltinLoad(
+	node: ESTree.StringLiteral,
+	specifier: string,
+	imports: Array<ImportRecord>,
+): boolean {
+	if (
+		sourceNodeModule(specifier) === undefined ||
+		sourceBuiltinBlocker(specifier) !== undefined
+	)
+		return false;
+	const index = imports.findIndex(
+		(record) => record.specifier === specifier && record.phase === undefined,
+	);
+	if (index < 0)
+		imports.push({
+			specifier,
+			line: node.loc?.start.line ?? 0,
+			column: (node.loc?.start.column ?? 0) + 1,
+			names: [],
+		});
+	else if (imports[index]!.dynamicOnly) {
+		const { dynamicOnly: _, ...record } = imports[index]!;
+		imports[index] = record;
+	}
+	return true;
+}
+
+/** Collects literal requires from known createRequire bindings. */
 function collectCreatedRequires(
 	candidates: ReadonlyArray<ConstantDeclarator>,
 	statements: ReadonlyArray<ESTree.Statement | ESTree.ModuleDeclaration>,
@@ -2277,6 +2331,7 @@ function collectCreatedRequires(
 			hostImportSlot(canonicalHostSpecifier(request.value), "default") >= 0
 		)
 			return;
+		if (recordSourceBuiltinLoad(request, request.value, imports)) return;
 		const specifier = `\0createRequire:${JSON.stringify([base, request.value])}`;
 		if (seen.has(specifier)) return;
 		seen.add(specifier);
@@ -2793,6 +2848,7 @@ class FamilyLowering {
 		statements: ReadonlyArray<ESTree.Statement>,
 		commonJSExports: ReadonlyArray<string> | undefined,
 		topLevelAwait: boolean,
+		sourceBuiltin: { id: string; commonJSExport: string } | undefined,
 	): void {
 		this.#scopes.push(new Map());
 		if (topLevelAwait) this.#startAsync(statements[0]?.start ?? 0);
@@ -2829,6 +2885,18 @@ class FamilyLowering {
 			if (!this.#context.closureFree.has(statement))
 				closureNames(statement, this.#capturedNames);
 		this.#statements(statements);
+		if (sourceBuiltin !== undefined && !this.builder.terminated) {
+			const name = this.builder.emit(
+				Op.String,
+				0,
+				this.builder.propertyName(sourceBuiltin.id),
+			);
+			const value = this.#staticIdentifier(
+				{ type: "Identifier", name: sourceBuiltin.commonJSExport },
+				GlobalRead.strict,
+			);
+			this.#runtime("publishSourceBuiltin", 0, [name, value]);
+		}
 		if (this.#async) this.#settle();
 		this.#finish(false);
 	}

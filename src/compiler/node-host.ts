@@ -4,6 +4,7 @@
 import {
 	NATIVE_NODE_MODULES,
 	NODE_PREFIX_ONLY_MODULES,
+	SOURCE_NODE_MODULES,
 } from "../../contracts/runtime/host-modules.ts";
 import { lookupPlatformModule } from "../platform/catalog.ts";
 
@@ -397,6 +398,7 @@ export const PLATFORM_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 	platformModule("maligator:internal/fs-descriptor", { needsHost: true }),
 	platformModule("maligator:internal/fs-stream", { needsHost: true, webStreams: true }),
 	platformModule("maligator:internal/fs-watch", { needsHost: true }),
+	platformModule("maligator:internal/http2"),
 ];
 
 /**
@@ -518,13 +520,16 @@ export function canonicalHostSpecifier(specifier: string): string {
 	return bareNames.get(specifier) ?? specifier;
 }
 
+export function sourceNodeModule(specifier: string): string | undefined {
+	const id = specifier.startsWith("node:") ? specifier : `node:${specifier}`;
+	if (specifier !== id && NODE_PREFIX_ONLY_MODULES.has(id)) return undefined;
+	return SOURCE_NODE_MODULES.get(id);
+}
+
 export function sourceBuiltinBlocker(specifier: string): string | undefined {
 	switch (specifier) {
 		case "node:test":
 			return "async functions";
-		case "http2":
-		case "node:http2":
-			return "the node:tls and maligator:internal/http2 bindings";
 	}
 	return undefined;
 }

@@ -391,6 +391,7 @@ export const RUNTIME = [
 	{ name: "withHasBinding", operands: 2 },
 	{ name: "withGetBinding", operands: 3 },
 	{ name: "withSetBinding", operands: 4 },
+	{ name: "publishSourceBuiltin", operands: 2 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

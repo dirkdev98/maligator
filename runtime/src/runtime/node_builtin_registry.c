@@ -62,7 +62,7 @@ MalValue mal_node_module_get_builtin(MalVm *vm, MalString *name) {
         if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
         return mal_node_module_get_cached(vm, id);
     }
-    return mal_node_module_get_source_builtin(vm, name);
+    return mal_node_module_get_linked(vm, name);
 }
 
 void mal_host_install_node_builtin_loader(

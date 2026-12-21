@@ -89,6 +89,7 @@ export class JobHandler {
 						...(request.script ? { script: request.script } : {}),
 						...(request.commonJS ? { commonJS: true } : {}),
 						...(request.ffiModule ? { ffiModule: true } : {}),
+						sourceBuiltin: request.sourceBuiltin,
 						...(request.reportShape && onShape ? { onShape } : {}),
 					},
 				);

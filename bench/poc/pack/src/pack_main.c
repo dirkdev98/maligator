@@ -2051,6 +2051,8 @@ static MalValue mal_poc_require_callback(MalVm *vm, MalValue receiver, const Mal
         mal_gc_native_rooted_end(vm);
         return result;
     }
+    MalValue linked = mal_node_module_get_linked(vm, mal_value_to_string(args[0]));
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_undefined(linked)) return linked;
     usize length = 0;
     char *specifier = (char *) mal_poc_utf8(vm, args[0], &length);
     if (specifier == nullptr) return MAL_VALUE_UNDEFINED;
@@ -2996,6 +2998,16 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
             (int) (length < 300 ? length : 300), (const char *) name);
         free(name);
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+        return MAL_VALUE_UNDEFINED;
+    }
+    case MAL_POC_RUNTIME_PUBLISH_SOURCE_BUILTIN: {
+        if (count != 2 || !mal_value_is_string(operands[0])) abort();
+        usize length;
+        byte *id = mal_poc_utf8(vm, operands[0], &length);
+        if (id == nullptr) return MAL_VALUE_UNDEFINED;
+        id[length] = '\0';
+        mal_node_module_publish(vm, (const char *) id, nullptr, 0, operands[1]);
+        free(id);
         return MAL_VALUE_UNDEFINED;
     }
     case MAL_POC_RUNTIME_HOST_READ: {
