@@ -1452,7 +1452,7 @@ typedef struct MalRuntimeImage {
 
     /**
      * CommonJS module table: cjs_module_function_indices[id] is the function
-     * index of module `id`'s wrapper — `function (module, exports, require,
+     * index of module `id`'s wrapper — `function (exports, require, module,
      * __filename, __dirname) { …module body… }`. mal_vm_cjs_require runs a
      * wrapper once on first require and caches its `module.exports`. Zero/null
      * for programs with no CommonJS modules.

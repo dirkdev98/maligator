@@ -1,4 +1,4 @@
-import { isParseError, parseModule, parseScript } from "meriyah";
+import { isParseError, parse, parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
@@ -17,6 +17,7 @@ import type { EvalScopeBinding, EvalScopeLayout } from "./eval-scope.ts";
 import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import {
+	CommonJSParameter,
 	COMMONJS_WRAPPER,
 	ENTRY_LAUNCHER,
 	isEntryRole,
@@ -321,6 +322,7 @@ interface ModuleContext {
 	readonly evalSites: WeakSet<ESTree.CallExpression> | undefined;
 	readonly containsEval: WeakSet<ESTree.Node> | undefined;
 	readonly evalBindings: ReadonlyMap<string, EvalScopeBinding> | undefined;
+	readonly evalLayout: EvalScopeLayout | undefined;
 	readonly strict: boolean;
 	readonly text: string;
 	readonly json: boolean;
@@ -634,13 +636,19 @@ export function analyzeModule(
 				globalReturn: true,
 				webcompat: true,
 			});
-		else if (options.script)
-			program = parseScript(text, {
+		else if (options.script) {
+			const scriptOptions = {
 				...parseOptions,
 				webcompat: true,
 				impliedStrict: options.script === "strict",
-			});
-		else {
+			};
+			// Meriyah's function context permits new.target without wrapping or shifting
+			// the source. Eval still uses Script's rule for return statements.
+			program =
+				evalLayout?.newTarget === undefined
+					? parseScript(text, scriptOptions)
+					: parse(text, { ...scriptOptions, sourceType: "commonjs" });
+		} else {
 			program = parseModule(text, parseOptions);
 			const transformed = transformEmbedDeclarations(text, id, program);
 			if (transformed !== text) {
@@ -669,6 +677,7 @@ export function analyzeModule(
 		: undefined;
 	const script = options.script !== undefined;
 	const strict = options.script !== "sloppy" || hasStrictDirective(program.body);
+	const strictEval = evalCode && strict;
 	const programBody = script ? effectiveScriptBody(program.body) : program.body;
 	const statements = (commonJS?.statements ?? programBody).map((statement) =>
 		statement.type === "ExportDefaultDeclaration"
@@ -1184,9 +1193,9 @@ export function analyzeModule(
 	const moduleEval =
 		dynamicSites !== undefined &&
 		statements.some((node) => dynamicSites.contains.has(node));
-	const scriptDeclarations = script ? scriptBindings() : undefined;
+	const scriptDeclarations = script && !strictEval ? scriptBindings() : undefined;
 	if (evalCode) {
-		rejectEvalGaps(scriptDeclarations!);
+		rejectEvalGaps(scriptDeclarations);
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 	}
 	if (!script) shareModuleState();
@@ -1707,6 +1716,7 @@ export function analyzeModule(
 				evalSites: dynamicSites?.sites,
 				containsEval: dynamicSites?.contains,
 				evalBindings,
+				evalLayout,
 				strict,
 				text,
 				json,
@@ -2062,58 +2072,70 @@ export function analyzeModule(
 		};
 	}
 
-	/**
-	 * Eval code this lowering cannot give its full meaning yet is rejected, never
-	 * compiled as a Script: strict code keeps its var and function declarations in a
-	 * fresh variable environment, Annex B block functions need per-evaluation flags,
-	 * and `import()` resolves against the script that called eval.
-	 */
-	function rejectEvalGaps(declarations: ScriptDeclarations): void {
+	function rejectEvalGaps(declarations: ScriptDeclarations | undefined): void {
+		if (evalLayout?.newTarget !== undefined)
+			walkSyntax(
+				program.body,
+				(node) => {
+					if (node.type === "ReturnStatement")
+						reject(node, "Illegal return statement", {
+							phase: "parse",
+							name: "SyntaxError",
+						});
+				},
+				true,
+			);
+		if (evalLayout?.classInitializer)
+			traverseEstree(program, (node, { parent }) => {
+				if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression")
+					return false;
+				if (node.type !== "Identifier" || node.name !== "arguments") return;
+				if (
+					parent?.type === "MemberExpression" &&
+					!parent.computed &&
+					parent.property === node
+				)
+					return;
+				if (
+					(parent?.type === "Property" ||
+						parent?.type === "MethodDefinition" ||
+						parent?.type === "PropertyDefinition") &&
+					!parent.computed &&
+					parent.key === node &&
+					!(parent.type === "Property" && parent.shorthand)
+				)
+					return;
+				if (parent?.type === "LabeledStatement" && parent.label === node) return;
+				if (parent?.type === "BreakStatement" || parent?.type === "ContinueStatement")
+					return;
+				reject(node, "'arguments' is not allowed in a class initializer", {
+					phase: "parse",
+					name: "SyntaxError",
+				});
+			});
 		if (evalLayout) {
 			if (evalLayout.context === "with")
 				reject(program, "unsupported direct eval with an object environment");
 			if (evalLayout.context === "dynamic")
 				reject(program, "unsupported direct eval from eval code");
-			const [first] = functions;
-			if (first)
-				reject(first.node, "unsupported function declaration in direct eval code");
-			for (const name of declarations.vars) {
-				if (strict || !evalBindings?.get(name)?.variable)
-					reject(program, `unsupported var declaration \`${name}\` in direct eval code`);
+			if (declarations) {
+				const [first] = functions;
+				if (first)
+					reject(
+						first.node,
+						"unsupported function declaration in sloppy direct eval code",
+					);
+				for (const name of declarations.vars)
+					if (!evalBindings?.get(name)?.variable)
+						reject(
+							program,
+							`unsupported var declaration \`${name}\` in direct eval code`,
+						);
 			}
-			const ancestors: Array<ESTree.Node> = [];
-			walkSyntax(
-				statements,
-				(node) => {
-					if (
-						node.type === "ThisExpression" &&
-						!ancestors.some(
-							(parent) =>
-								parent.type === "FunctionExpression" ||
-								parent.type === "FunctionDeclaration",
-						)
-					)
-						reject(node, "unsupported caller this in direct eval code");
-				},
-				false,
-				ancestors,
-			);
 		}
-		if (strict && !evalLayout) {
-			const [first] = functions;
-			if (first)
-				reject(first.node, "unsupported function declaration in strict eval code");
-			else if (declarations.vars.length > 0)
-				walkSyntax(
-					body,
-					(node) => {
-						if (node.type === "VariableDeclaration" && node.kind === "var")
-							reject(node, "unsupported var declaration in strict eval code");
-					},
-					true,
-				);
-		}
-		const [block] = declarations.blockFunctions.keys();
+		// Annex B block functions need per-evaluation flags. Dynamic import uses
+		// the resolution origin of the script that called eval.
+		const [block] = declarations?.blockFunctions.keys() ?? [];
 		if (block)
 			reject(block, "unsupported block function declaration in sloppy eval code");
 		const [request] = imports;
@@ -2188,7 +2210,8 @@ export function analyzeModule(
 	}
 
 	function collectFunction(node: ESTree.FunctionDeclaration, exported: boolean): void {
-		functions.push({ node, exported });
+		if (strictEval) body.push(node);
+		else functions.push({ node, exported });
 	}
 
 	function collectDeclaration(
@@ -2449,13 +2472,7 @@ export function isTypeScript(id: string): boolean {
 }
 
 /** The parameters of Node's CommonJS wrapper, which a top-level lexical declaration cannot repeat. */
-const COMMONJS_WRAPPER_PARAMETERS = new Set([
-	"exports",
-	"require",
-	"module",
-	"__filename",
-	"__dirname",
-]);
+const COMMONJS_WRAPPER_PARAMETERS = new Set(Object.keys(CommonJSParameter));
 
 /**
  * Whether Node's syntax detection runs a module whose package sets no `type` as an
@@ -2769,9 +2786,7 @@ function commonJSDeclarations(
 			{
 				type: "FunctionDeclaration",
 				id: identifier(COMMONJS_WRAPPER),
-				params: ["module", "exports", "require", "__filename", "__dirname"].map(
-					identifier,
-				),
+				params: [...COMMONJS_WRAPPER_PARAMETERS].map(identifier),
 				start: 0,
 				end: program.end ?? 0,
 				generator: false,
@@ -3562,13 +3577,19 @@ class FamilyLowering {
 			}
 		}
 		for (const statement of statements)
-			if (!this.#context.closureFree.has(statement))
+			if (
+				statement.type === "FunctionDeclaration" ||
+				!this.#context.closureFree.has(statement)
+			)
 				closureNames(statement, this.#capturedNames);
 		if (this.#context.evalCode) {
 			this.#completion = this.builder.newVariable();
 			this.#completeWith(undefined, statements[0]?.start ?? 0);
 		}
-		this.#statements(statements);
+		// Strict eval has its own declarative variable environment. Its function
+		// declarations close over the lexical scope before any statement runs.
+		if (this.#context.evalCode && this.#strict) this.#functionBody(statements, []);
+		else this.#statements(statements);
 		if (this.#completion !== undefined && !this.builder.terminated)
 			this.builder.emit(Op.Return, 0, this.builder.read(this.#completion, 0));
 		if (sourceBuiltin !== undefined && !this.builder.terminated) {
@@ -3657,7 +3678,7 @@ class FamilyLowering {
 	): void {
 		if (this.#context.json && this.name === COMMONJS_WRAPPER) {
 			const builder = this.builder;
-			const module = builder.emit(Op.Param, 0, 0);
+			const module = builder.emit(Op.Param, 0, CommonJSParameter.module);
 			const value = this.#runtime("jsonModule", 0, [
 				this.#string(node, this.#context.text.replace(/^\uFEFF/u, "")),
 			]);
@@ -3702,7 +3723,10 @@ class FamilyLowering {
 		if (
 			this.#receiver &&
 			!this.#strict &&
-			(source.length === 0 || source.includes("this") || source.includes("super"))
+			(source.length === 0 ||
+				source.includes("this") ||
+				source.includes("super") ||
+				this.#context.containsEval?.has(node) === true)
 		) {
 			this.#declare("<receiver>", "const", false);
 			this.#initialize(
@@ -3716,7 +3740,9 @@ class FamilyLowering {
 		if ("generator" in node && node.generator) this.#generator = { async: node.async };
 		// Before the parameters, whose `require` reads the main module when it is created.
 		if (this.name === COMMONJS_WRAPPER && this.#context.entry)
-			this.#runtime("setMainModule", 0, [this.builder.emit(Op.Param, 0, 0)]);
+			this.#runtime("setMainModule", 0, [
+				this.builder.emit(Op.Param, 0, CommonJSParameter.module),
+			]);
 		this.#parameters(node);
 		if (this.#generator) {
 			const position = node.body?.start ?? 0;
@@ -3925,9 +3951,23 @@ class FamilyLowering {
 			for (const binding of bindings.values()) this.#evalVars.add(binding);
 		if (needsArguments) {
 			const position = node.start ?? 0;
+			const builder = this.builder;
+			let args: number;
+			if (this.name === COMMONJS_WRAPPER) {
+				// The wrapper's require comes from the prepared module graph. Its
+				// unmapped arguments object must expose that same function.
+				const operands = formals.map(({ argument }) => argument);
+				args = builder.emit(
+					Op.Array,
+					position,
+					0,
+					builder.operandList(operands),
+					operands.length,
+				);
+			} else args = builder.emit(Op.Rest, position, 0);
 			const values = [
-				this.builder.emit(Op.Rest, position, 0),
-				this.builder.emit(Op.Boolean, position, Number(mapped)),
+				args,
+				builder.emit(Op.Boolean, position, Number(mapped)),
 				mapped
 					? this.builder.emit(Op.Invocation, position, 1)
 					: this.builder.emit(Op.Undefined, position),
@@ -5118,7 +5158,7 @@ class FamilyLowering {
 					text: renderedValue(init),
 					nested: false,
 					at: tokenAt(this.#context.text, equals + 1, "", false),
-					...(dynamicVar || scriptVar
+					...(dynamicVar || (scriptVar && !functionVar)
 						? { assignment: true }
 						: functionVar
 							? { variables: this.#variables }
@@ -6475,6 +6515,17 @@ class FamilyLowering {
 		}
 		const outer = this.#lexicalReceiver();
 		if (outer === undefined) {
+			const receiver = this.#context.evalLayout?.receiver;
+			if (receiver) {
+				const value = this.#evalLocation(receiver.index, position);
+				if (receiver.slot === undefined) return value;
+				return this.#runtime("requireThis", position, [
+					this.#runtime("rawContext", position, [
+						value,
+						builder.number(receiver.slot, position),
+					]),
+				]);
+			}
 			const absent = builder.emit(Op.Undefined, position);
 			return this.#context.script
 				? this.#runtime("sloppyThis", position, [absent])
@@ -6499,10 +6550,14 @@ class FamilyLowering {
 			return builder.emit(Op.Undefined, position);
 		if (this.#receiver) return builder.emit(Op.Invocation, position, 0);
 		for (let outer = this.#outer; outer !== undefined; outer = outer.#outer) {
-			if (outer.#initializingField || outer.#staticReceiverBinding) break;
+			if (outer.#initializingField || outer.#staticReceiverBinding)
+				return builder.emit(Op.Undefined, position);
 			if (outer.#receiver) return this.#rawBinding(outer.#capturedTarget(), position);
 		}
-		return builder.emit(Op.Undefined, position);
+		const target = this.#context.evalLayout?.newTarget;
+		return target === undefined
+			? builder.emit(Op.Undefined, position)
+			: this.#evalLocation(target, position);
 	}
 
 	#capturedTarget(): Binding {
@@ -7736,7 +7791,51 @@ class FamilyLowering {
 			}
 		}
 
-		const layout: EvalScopeLayout = { strict: this.#strict, context, environments };
+		let receiver: EvalScopeLayout["receiver"];
+		let newTarget: number | undefined;
+		let classInitializer = false;
+		if (context !== "dynamic" && context !== "with") {
+			const owner =
+				this.#receiver || this.#staticReceiverBinding ? this : this.#lexicalReceiver();
+			const storage =
+				owner && !owner.#staticReceiverBinding
+					? owner.#receiverBinding?.storage
+					: undefined;
+			const index = values.length;
+			// A derived constructor may still be waiting for super(). The eval text
+			// can avoid this or return a closure that reads it after initialization.
+			values.push(
+				storage
+					? this.#rawBinding(storage.context.binding, position)
+					: this.#this(position),
+			);
+			receiver = storage ? { index, slot: storage.slot } : { index };
+
+			classInitializer =
+				this.#initializingField || this.#staticReceiverBinding !== undefined;
+			if (!this.#receiver)
+				for (
+					let caller = this.#outer;
+					caller && !classInitializer;
+					caller = caller.#outer
+				) {
+					classInitializer =
+						caller.#initializingField || caller.#staticReceiverBinding !== undefined;
+					if (caller.#receiver) break;
+				}
+			if (classInitializer || (owner && owner.#receiver)) {
+				newTarget = values.length;
+				values.push(this.#newTarget(position));
+			}
+		}
+		const layout: EvalScopeLayout = {
+			strict: this.#strict,
+			context,
+			environments,
+			receiver,
+			newTarget,
+			classInitializer,
+		};
 		const text = builder.emit(
 			Op.String,
 			position,

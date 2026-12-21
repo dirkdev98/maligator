@@ -23,6 +23,14 @@ export const MODULE_INSTANTIATE = "<instantiate>";
 
 export const COMMONJS_WRAPPER = "<commonjs>";
 
+export const CommonJSParameter = {
+	exports: 0,
+	require: 1,
+	module: 2,
+	__filename: 3,
+	__dirname: 4,
+} as const;
+
 export type ModuleRole = "entry" | "entry-worker" | "dependency" | "worker" | "pool";
 
 export function isEntryRole(role: ModuleRole): boolean {

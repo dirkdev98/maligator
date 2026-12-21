@@ -17,7 +17,12 @@ import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs } from "./facts.ts";
 import type { ModuleRole } from "./graph.ts";
-import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
+import {
+	CommonJSParameter,
+	COMMONJS_WRAPPER,
+	familySymbol,
+	MODULE_BODY,
+} from "./graph.ts";
 import { compact, mayThrow, Op, runtime, toGraph } from "./ir.ts";
 import type { FamilyIr, RuntimeName } from "./ir.ts";
 import { writeObject } from "./macho.ts";
@@ -434,12 +439,12 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 				}
 			} else if (
 				graph.op[index] === Op.Param &&
-				graph.a[index] === 2 &&
+				graph.a[index] === CommonJSParameter.require &&
 				ir.name === COMMONJS_WRAPPER &&
 				inputs.requires !== undefined
 			) {
 				const array = requireFields(position);
-				const module = operation(Op.Param, position, 0);
+				const module = operation(Op.Param, position, CommonJSParameter.module);
 				body.push(module);
 				graph.op[index] = Op.Runtime;
 				graph.a[index] = runtime("requireFunction");

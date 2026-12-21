@@ -70,6 +70,70 @@ const [b] = make(9);
 console.log(a(), b(), a(), read());
 `;
 
+const STRICT_DECLARATIONS = `function build(seed) {
+	"use strict";
+	let total = seed;
+	const step = eval("function step() { return ++total + offset }; var [offset] = [1]; step");
+	return [step, () => total, typeof offset];
+}
+const [a, read, outside] = build(4);
+const [b] = build(40);
+console.log(a(), b(), a(), read(), outside);
+function directives() {
+	let a = 1;
+	console.log(eval("'use strict'; var a = 4, local = 5; a"), a, typeof local);
+}
+directives();
+console.log((0, eval)("'use strict'; var indirectOnly = 4; indirectOnly"), typeof indirectOnly);
+function forbidden() {
+	"use strict";
+	const fixed = 12;
+	for (const source of ["typeof hidden; let hidden", "fixed = 7", "var name; let name"])
+		try { eval(source); } catch (e) { console.log(e.name); }
+	console.log(fixed);
+}
+forbidden();
+`;
+
+const EVAL_EFFECTS = `let n = 0;
+for (let i = 0; i < 3; i++) eval("n++");
+try { eval("n++; let x; let x") } catch (e) { console.log(e.name, n) }
+function hit() {
+	try { eval("n += 2; throw 1") } finally { console.log(n); }
+}
+try { hit() } catch (e) { console.log(e, n); }
+try { eval("n += 10; return 0") } catch (e) { console.log(e.name, n); }
+`;
+
+const CALLER_CONTEXT = `function Read(v) {
+	const inspect = () => eval("() => [this.tag, arguments[0], new.target === Read]");
+	return inspect();
+}
+Read.prototype.tag = 11;
+console.log(JSON.stringify(new Read(4)()));
+console.log(JSON.stringify(Read.call({ tag: 7 }, 2)()));
+function box() {
+	const inspect = eval("() => this");
+	return inspect() === this;
+}
+console.log(box.call(3), eval("this") === globalThis);
+class Base {}
+class Derived extends Base {
+	constructor() {
+		const read = eval("() => this");
+		try { read() } catch (e) { console.log(e.name); }
+		super();
+		console.log(read() === this);
+	}
+	static result = eval("[this === Derived, new.target, ({arguments: 8}).arguments]");
+	probe = eval("this.constructor === Derived");
+}
+console.log(JSON.stringify(Derived.result), new Derived().probe);
+class Bad { probe = eval("() => arguments"); }
+try { new Bad() } catch (e) { console.log(e.name); }
+try { eval("() => new.target") } catch (e) { console.log(e.name); }
+`;
+
 const SEMANTICS = `const run = (0, eval);
 const show = (label, compute) => {
 	try {
@@ -154,8 +218,13 @@ function evalProgram(
 	primordials: PrimordialPolicy,
 	source: string,
 	preciseRoots = false,
+	file = "main.js",
 ): Project {
-	const target = sourceProject({ "main.js": source });
+	const project = sourceProject({ [file]: source });
+	const target = {
+		...project,
+		graph: { ...project.graph, entry: path.join(project.graph.root, file) },
+	};
 	const config = path.join(target.root, "eval.config.mjs");
 	writeFileSync(config, "export default { engine: { eval: true } };\n");
 	const result = build(target, pack, [
@@ -169,6 +238,39 @@ function evalProgram(
 	]);
 	expect(result.status, result.stderr).toBe(0);
 	return target;
+}
+
+async function evalScript(pack: string, source: string): Promise<Project> {
+	const target = sourceProject({ "main.js": source });
+	const config = path.join(target.root, "eval.config.mjs");
+	writeFileSync(config, "export default { engine: { eval: true } };\n");
+	await buildApplication({
+		entry: target.graph.entry,
+		output: target.output,
+		store: target.store,
+		pack,
+		config,
+		realms: true,
+		scriptGoals: { [realpathSync(target.graph.entry)]: "sloppy" },
+		persistence: "off",
+		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+	});
+	return target;
+}
+
+function nodeScript(target: Project): string {
+	const reference = spawnSync(
+		process.execPath,
+		[
+			"--input-type=commonjs",
+			"-e",
+			'require("node:vm").runInThisContext(require("node:fs").readFileSync(process.argv[1], "utf8"))',
+			target.graph.entry,
+		],
+		{ encoding: "utf8" },
+	);
+	expect(reference.status, reference.stderr).toBe(0);
+	return reference.stdout;
 }
 
 /**
@@ -234,35 +336,11 @@ describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
 		}, 120_000);
 
 		test("the saved eval callee controls dispatch even when an argument replaces it", async () => {
-			const target = sourceProject({ "main.js": RUNTIME_IDENTITY });
-			const config = path.join(target.root, "eval.config.mjs");
-			writeFileSync(config, "export default { engine: { eval: true } };\n");
-			await buildApplication({
-				entry: target.graph.entry,
-				output: target.output,
-				store: target.store,
-				pack: packs.locked,
-				config,
-				realms: true,
-				scriptGoals: { [realpathSync(target.graph.entry)]: "sloppy" },
-				persistence: "off",
-				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
-			});
+			const target = await evalScript(packs.locked, RUNTIME_IDENTITY);
 			const run = runIsolated(target);
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout).toBe('5 ordinary-x\n[7,7,"replacement-x"]\n');
-			const reference = spawnSync(
-				process.execPath,
-				[
-					"--input-type=commonjs",
-					"-e",
-					'require("node:vm").runInThisContext(require("node:fs").readFileSync(process.argv[1], "utf8"))',
-					target.graph.entry,
-				],
-				{ encoding: "utf8" },
-			);
-			expect(reference.status, reference.stderr).toBe(0);
-			expect(run.stdout).toBe(reference.stdout);
+			expect(run.stdout).toBe(nodeScript(target));
 		}, 120_000);
 
 		test.each([{ precise: false }, { precise: true }])(
@@ -275,6 +353,52 @@ describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
 				expect(run.stdout).toBe(node(target));
 			},
 			600_000,
+		);
+
+		test.each([
+			[
+				"strict eval keeps independent vars and hoisted closures",
+				STRICT_DECLARATIONS,
+				"6 42 7 6 undefined\n4 1 undefined\n4 undefined\nReferenceError\nTypeError\nSyntaxError\n12\n",
+			],
+			[
+				"repeated eval runs, and syntax errors have no preceding effects",
+				EVAL_EFFECTS,
+				"SyntaxError 3\n5\n1 5\nSyntaxError 5\n",
+			],
+			[
+				"direct eval inherits the caller's receiver and function context",
+				CALLER_CONTEXT,
+				"[11,4,true]\n[7,2,false]\ntrue true\nReferenceError\ntrue\n[true,null,8] true\nSyntaxError\nSyntaxError\n",
+			],
+		])(
+			"%s",
+			async (_, source, stdout) => {
+				const target = await evalScript(packs.locked, source);
+				const run = runIsolated(target);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout).toBe(stdout);
+				expect(run.stdout).toBe(nodeScript(target));
+			},
+			120_000,
+		);
+
+		test.each(["", '"use strict";\n'])(
+			"direct eval inherits CommonJS arguments with %j directive",
+			(directive) => {
+				const source = `${directive}const path = require("node:path");
+exports.marker = path.basename("root/example.js");
+console.log(eval("this.marker"), eval("arguments[0]") === exports,
+	eval("arguments[1]") === require, eval("arguments[2]") === module,
+	eval("new.target"));
+`;
+				const target = evalProgram(packs.locked, "locked", source, false, "main.cjs");
+				const run = runIsolated(target);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout).toBe("example.js true true true undefined\n");
+				expect(run.stdout).toBe(node(target));
+			},
+			120_000,
 		);
 
 		test("eval code completes, declares, throws and locates like Node's indirect eval", () => {

@@ -69,8 +69,6 @@ test.each([
 );
 
 test.each([
-	["a var in strict eval code", "'use strict'; var q = 1"],
-	["a function in strict eval code", "'use strict'; function q() {}"],
 	["an Annex B block function", "{ function g() {} }"],
 	["import()", "import('y')"],
 ])(
@@ -85,6 +83,12 @@ test.each([
 		);
 	},
 );
+
+test("strict eval's vars and functions introduce no global binding requirements", () => {
+	const result = compile("'use strict'; f(); var q; function f() { return q + later }");
+	if (result.kind !== "image") throw new Error(JSON.stringify(result.diagnostics));
+	expect(result.globals).toEqual(["later"]);
+});
 
 test("direct eval resolves captured names before recording global dependencies", () => {
 	const result = compileDynamicSource({

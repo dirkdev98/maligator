@@ -2,6 +2,9 @@
 export interface EvalScopeLayout {
 	readonly strict: boolean;
 	readonly context: "script" | "module" | "function" | "with" | "dynamic";
+	readonly receiver?: { readonly index: number; readonly slot?: number } | undefined;
+	readonly newTarget?: number | undefined;
+	readonly classInitializer?: boolean;
 	readonly environments: ReadonlyArray<ReadonlyArray<EvalScopeBinding>>;
 }
 
