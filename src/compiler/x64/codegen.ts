@@ -42,10 +42,12 @@ import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
 	argumentVectorReads,
 	definesValue,
+	equalityImmediate,
 	GlobalRead,
 	GlobalWrite,
 	indexFamily,
 	isComparison,
+	literalCodeUnit,
 	MATH_INTRINSICS,
 	mayThrow,
 	isModuleBinding,
@@ -504,9 +506,10 @@ export function generateX64(
 	) => {
 		if (!UNPOSITIONED_HELPERS.has(HELPERS[role])) storePosition();
 		asm.mov(64, RDI, VM);
-		if (role !== "toBoolean") publishRoots(read, extra);
+		const collect = role !== "toBoolean" && role !== "stringEqualsCodeUnit";
+		if (collect) publishRoots(read, extra);
 		asm.call(helper(role));
-		if (role !== "toBoolean") unpublishRoots();
+		if (collect) unpublishRoots();
 	};
 	/** Leaves for the handler when an exception is pending. */
 	const checkException = () => {
@@ -744,6 +747,41 @@ export function generateX64(
 		const op = ir.op[value]!;
 		const a = ir.a[value]!;
 		const b = ir.b[value]!;
+		const strict = op === Op.StrictEq || op === Op.StrictNe;
+		const equality = strict || op === Op.Eq || op === Op.Ne;
+		const unequal = op === Op.StrictNe || op === Op.Ne;
+		if (equality) {
+			const immediate = equalityImmediate(ir.op[a]!, strict) ? a : b;
+			if (equalityImmediate(ir.op[immediate]!, strict)) {
+				loadBoxed(RAX, immediate === a ? b : a);
+				if (strict) {
+					loadBoxed(TAG, immediate);
+					asm.alu("cmp", 64, RAX, TAG);
+					asm.jcc(unequal ? Cc.ne : Cc.e, truthy);
+				} else {
+					asm.movImm(TAG, Value.null);
+					asm.alu("sub", 64, RAX, TAG);
+					asm.aluImm("cmp", 64, RAX, 1);
+					asm.jcc(unequal ? Cc.a : Cc.be, truthy);
+				}
+				jumpUnless(falsy, next);
+				return;
+			}
+		}
+		if (strict) {
+			const unitA = literalCodeUnit(ir, a);
+			const unit = unitA ?? literalCodeUnit(ir, b);
+			if (unit !== undefined) {
+				loadBoxed(RSI, unitA === undefined ? a : b);
+				asm.movImm(RDX, BigInt(unit));
+				callHelper("stringEqualsCodeUnit");
+				asm.movImm(TAG, Value.true);
+				asm.alu("cmp", 64, RAX, TAG);
+				asm.jcc(unequal ? Cc.ne : Cc.e, truthy);
+				jumpUnless(falsy, next);
+				return;
+			}
+		}
 		const numbers = mayBeNumber(a) && mayBeNumber(b);
 		const general = (tail: number | undefined) => {
 			const slow = asm.label();

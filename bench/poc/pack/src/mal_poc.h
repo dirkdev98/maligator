@@ -692,6 +692,7 @@ MalValue mal_poc_to_number(MalVm *vm, MalValue value);
 /** A binary operator (MalPocBinaryOp) with the complete language semantics. */
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right);
 /** Unary `-`. */
+MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t unit);
 MalValue mal_poc_negate(MalVm *vm, MalValue value);
 /** A unary operator (MalPocUnaryOp) with the complete language semantics. */
 MalValue mal_poc_unary(MalVm *vm, int32_t op, MalValue value);

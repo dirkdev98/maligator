@@ -1132,6 +1132,15 @@ MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
     return mal_vm_binary_op(vm, binary, left, right);
 }
 
+MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t unit) {
+    (void) vm;
+    if (!mal_value_is_string(value)) return MAL_VALUE_FALSE;
+    MalString *string = mal_value_to_string(value);
+    // An indexed character may be a slice or a cached string. Compare its UTF-16
+    // unit without flattening or depending on which string object holds it.
+    return mal_value_new_boolean(string->length == 1 && mal_string_code_unit_at(string, 0) == unit);
+}
+
 MalValue mal_poc_negate(MalVm *vm, MalValue value) {
     return mal_vm_unary_op(vm, MAL_UNARY_NEGATE, value);
 }
@@ -1556,6 +1565,9 @@ static __attribute__((noinline)) MalValue mal_poc_get_slow(
         MalCompletion completion = mal_vm_call_value(vm, getter, object, nullptr, 0);
         return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
     }
+    MalValue value;
+    if (cache->mode == MAL_IC_MODE_OWN_GETTER &&
+        mal_vm_getter_row_try_load(vm, object, cache->key, cache, &value)) return value;
     const MalObject *own = mal_vm_as_object(object);
     MalValue inherited;
     // A polymorphic method site often misses its local row. The registered
@@ -1657,6 +1669,13 @@ MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key) {
     MalArrayObject *array = mal_vm_as_array(object);
     MalValue out;
     if (array != nullptr && mal_vm_array_try_get_value_index(array, key, &out)) return out;
+    if (mal_value_is_string(object) && mal_value_is_int32(key)) {
+        MalString *string = mal_value_to_string(object);
+        i32 index = mal_value_to_i32(key);
+        // Only an in-range index is an own String property. Misses can inherit a getter.
+        if (index >= 0 && (u32) index < string->length)
+            return mal_vm_string_index_value(vm, string, (u32) index);
+    }
     return mal_vm_op_load_property(vm, object, key);
 }
 

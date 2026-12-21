@@ -209,11 +209,13 @@ import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	argumentVectorReads,
 	definesValue,
+	equalityImmediate,
 	GlobalRead,
 	GlobalWrite,
 	isBinary,
 	isBitwise,
 	isComparison,
+	literalCodeUnit,
 	MATH_INTRINSICS,
 	mayThrow,
 	isModuleBinding,
@@ -732,12 +734,22 @@ function mayCallAt(
 		case Op.Le:
 		case Op.Gt:
 		case Op.Ge:
+			return !(number(a) && number(b));
 		case Op.Eq:
 		case Op.Ne:
-			return !(number(a) && number(b));
+			return !(
+				(number(a) && number(b)) ||
+				equalityImmediate(ir.op[a]!, false) ||
+				equalityImmediate(ir.op[b]!, false)
+			);
 		case Op.StrictEq:
 		case Op.StrictNe:
-			return !(number(a) || number(b));
+			return !(
+				number(a) ||
+				number(b) ||
+				equalityImmediate(ir.op[a]!, true) ||
+				equalityImmediate(ir.op[b]!, true)
+			);
 		case Op.Neg:
 		case Op.ToNumber:
 			return !number(a);
@@ -1166,7 +1178,8 @@ function emit(
 	) => {
 		if (!UNPOSITIONED_HELPERS.has(symbol)) storePosition();
 		asm.emit(mov(0, VM));
-		if (symbol === HELPERS.toBoolean) asm.bl(symbol);
+		if (symbol === HELPERS.toBoolean || symbol === HELPERS.stringEqualsCodeUnit)
+			asm.bl(symbol);
 		else call(symbol, read, extra, acrossOnly);
 	};
 	/** Leaves for the handler when an exception is pending. Clobbers x16. */
@@ -1943,6 +1956,23 @@ function emit(
 			return;
 		}
 		const strict = op === Op.StrictEq || op === Op.StrictNe;
+		const equality = strict || op === Op.Eq || op === Op.Ne;
+		const unequal = op === Op.StrictNe || op === Op.Ne;
+		if (equality) {
+			const immediate = equalityImmediate(ir.op[a]!, strict) ? a : b;
+			if (equalityImmediate(ir.op[immediate]!, strict)) {
+				const other = readBoxed(immediate === a ? b : a, T0);
+				if (strict) {
+					asm.emit(cmp(other, readBoxed(immediate, T1)));
+					finish(unequal ? Cond.NE : Cond.EQ, true);
+				} else {
+					asm.movConstant(TAG, Value.null);
+					asm.emit(sub(TAG, other, TAG), cmpImm(TAG, 1));
+					finish(unequal ? Cond.HI : Cond.LS, true);
+				}
+				return;
+			}
+		}
 		if (strict && (isNumber(a) || isNumber(b))) {
 			// A Number is strictly equal only to a Number.
 			const notNumber = asm.label();
@@ -1955,6 +1985,20 @@ function emit(
 			constantResult(op === Op.StrictNe);
 			asm.bind(done);
 			return;
+		}
+		if (strict) {
+			const unitA = literalCodeUnit(ir, a);
+			const unit = unitA ?? literalCodeUnit(ir, b);
+			if (unit !== undefined) {
+				const other = readBoxed(unitA === undefined ? a : b, 1);
+				if (other !== 1) asm.emit(mov(1, other));
+				asm.movInt32(2, unit);
+				callHelper(HELPERS.stringEqualsCodeUnit);
+				asm.movConstant(TAG, Value.true);
+				asm.emit(cmp(0, TAG));
+				finish(unequal ? Cond.NE : Cond.EQ, true);
+				return;
+			}
 		}
 		const slow = asm.label();
 		const notInt32 = asm.label();

@@ -7153,9 +7153,7 @@ bool mal_vm_get_property_with_receiver(MalVm *vm, MalValue object_value, MalKey 
             if (key.kind == MAL_KEY_INDEX) {
                 u32 index = mal_key_index_value(key);
                 if ((usize) index < mal_string_length(string)) {
-                    *out = mal_value_from_string(mal_intrinsic_code_unit(
-                        vm, mal_string_code_unit_at(string, (usize) index)
-                    ));
+                    *out = mal_vm_string_index_value(vm, string, (usize) index);
                     return true;
                 }
                 // Indices past the length are not own, so they are inherited.
@@ -9236,7 +9234,7 @@ static const MalInlineCache *mal_vm_inherited_getter_stub_row(
  * Call the getter of a getter row that still holds for the receiver. Getters run user
  * code, so these rows hit only on slow paths, after the caller rooted its operands.
  */
-static __attribute__((noinline)) bool mal_vm_getter_row_try_load(
+__attribute__((noinline)) bool mal_vm_getter_row_try_load(
     MalVm *vm, MalValue object_value, MalValue key_value, const MalInlineCache *ic,
     MalValue *out
 ) {

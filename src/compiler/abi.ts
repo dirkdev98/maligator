@@ -9,12 +9,13 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 72;
+export const PACK_ABI_VERSION = 73;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
 	directCallPoll: "_mal_poc_direct_call_poll",
 	binary: "_mal_poc_binary",
+	stringEqualsCodeUnit: "_mal_poc_string_equals_code_unit",
 	negate: "_mal_poc_negate",
 	unary: "_mal_poc_unary",
 	toNumber: "_mal_poc_to_number",
@@ -500,6 +501,7 @@ export const FRAMES_SYMBOL = "_mal_poc_frames";
 export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
 	HELPERS.directCallPoll,
 	HELPERS.toBoolean,
+	HELPERS.stringEqualsCodeUnit,
 	HELPERS.captureStore,
 	HELPERS.exceptionPending,
 	HELPERS.throw,

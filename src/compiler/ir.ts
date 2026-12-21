@@ -1343,6 +1343,20 @@ export function argumentVectorReads(
 	return minimumCounts;
 }
 
+/** A comparison against these literals needs only a boxed word or nullish check. */
+export function equalityImmediate(op: number, strict: boolean): boolean {
+	return op === Op.Null || op === Op.Undefined || (strict && op === Op.Boolean);
+}
+
+export function literalCodeUnit(ir: FamilyIr, value: number): number | undefined {
+	if (ir.op[value] !== Op.String) return undefined;
+	const text = ir.names[ir.a[value]!]!;
+	if (text.length !== 1) return undefined;
+	const unit = text.charCodeAt(0);
+	// The literal pool encodes UTF-8. Leave isolated surrogates to the ordinary literal path.
+	return unit >= 0xd800 && unit <= 0xdfff ? undefined : unit;
+}
+
 /** A readable listing for diagnostics and tests. */
 export function formatIr(ir: FamilyIr): string {
 	const lines = [

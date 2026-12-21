@@ -3910,6 +3910,13 @@ static inline MalValue mal_vm_contained_fixed_numeric_typed_array_load(
         array->buffer->data + array->byte_offset + (usize) index * element_size, 0, kind, false);
 }
 
+/** Read an in-bounds UTF-16 code unit. An uncached unit can allocate. */
+static inline MalValue mal_vm_string_index_value(MalVm *vm, MalString *string, usize index) {
+    c16 unit = mal_string_code_unit_at(string, index);
+    MalString *cached = mal_vm_cached_code_unit(vm, unit);
+    return mal_value_from_string(cached != nullptr ? cached : mal_intrinsic_code_unit(vm, unit));
+}
+
 static inline MalValue mal_vm_indexed_fast_load_full(MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic) {
     if (mal_ops_is_number(key_value)) {
         f64 index = mal_ops_number_as_f64(key_value);
@@ -3936,9 +3943,7 @@ static inline MalValue mal_vm_indexed_fast_load_full(MalVm *vm, MalValue object_
             // exotic object, so no prototype property can shadow its code unit.
             MalString *string = mal_value_to_string(object_value);
             if (index >= 0.0 && index < (f64) mal_string_length(string) && index == (f64) (u32) index) {
-                c16 unit = mal_string_code_unit_at(string, (usize) index);
-                MalString *cached = mal_vm_cached_code_unit(vm, unit);
-                return mal_value_from_string(cached != nullptr ? cached : mal_intrinsic_code_unit(vm, unit));
+                return mal_vm_string_index_value(vm, string, (usize) index);
             }
         }
     }
@@ -5935,6 +5940,11 @@ static inline bool mal_vm_inherited_accessor_row_holds(
     }
     return false;
 }
+
+/** Call a cached accessor after the caller has published the receiver's roots. */
+bool mal_vm_getter_row_try_load(
+    MalVm *vm, MalValue object_value, MalValue key_value, const MalInlineCache *ic, MalValue *out
+);
 
 bool mal_vm_probe_accessor_read_miss(
     MalVm *vm, MalValue receiver, i32 string_index, MalInlineCache *ic, bool setter,

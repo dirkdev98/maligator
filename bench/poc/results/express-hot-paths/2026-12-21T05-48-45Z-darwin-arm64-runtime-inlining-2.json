@@ -1,0 +1,897 @@
+{
+  "schema": 1,
+  "indicative": true,
+  "platform": "darwin-arm64",
+  "cpu": "Apple M3 Pro",
+  "power": "Now drawing from 'AC Power'",
+  "revisions": {
+    "base": "46f1a134d225cd72c4d5730dcc5fa7fa4cd4b878 plus round 1 patch",
+    "candidate": "base plus this handback",
+    "round1PatchSha256": "150e10223be9e391c817219a0a4eacecc537fba60a784332728846c07c8059c3",
+    "candidateSourcePatchSha256": "c6e076881027cccd772a62de125972ee9c7ad6669817c554ae72c513bddfa250"
+  },
+  "runtimes": {
+    "node": "v26.13.0",
+    "bun": "1.5.0"
+  },
+  "method": {
+    "ordering": "Three interleaved rounds per workload. Every arm starts a fresh process under nice -n 15; base and candidate reverse order in round 2.",
+    "parsed": "Unmodified bench/http/express-in-process.cjs, 10000 warmup and 20000 parsed requests, mode, count, checksum and response oracles matched. Process instructions and max RSS from Darwin time -lp.",
+    "external": "Development placement. bench/http/express-server.cjs, 200 warmup and 3000 serial GETs on one verified persistent HTTP/1.1 connection; status and exact body checked. Server counters include startup and teardown. p99 is nearest rank over measured requests. Reused socket and Node-compatible response checked for every request.",
+    "markdown": "bench/markdown/md2html.mjs, 20 renders, final FNV checksum and metadata matched.",
+    "encoder": "bench/poc/selfhost/encode.ts from the base archive and fixed instruction counts from bench/poc/fixtures/legacy-graph/graph.json."
+  },
+  "oracles": {
+    "parsed": {
+      "mode": "parsed",
+      "control": false,
+      "completed": 20000,
+      "checksum": 5994000,
+      "oracles": [
+        {
+          "url": "/users/a%20b?search=teeth&tag=one&tag=two",
+          "status": 200,
+          "body": "{\"id\":\"a b\",\"query\":{\"search\":\"teeth\",\"tag\":[\"one\",\"two\"]}}",
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": "59",
+            "etag": "W/\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\""
+          }
+        },
+        {
+          "url": "/middleware",
+          "status": 200,
+          "body": "{\"order\":[\"application\",\"route\",\"async\",\"handler\"]}",
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": "51",
+            "etag": "W/\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\""
+          }
+        },
+        {
+          "url": "/cookie",
+          "status": 302,
+          "body": "Found. Redirecting to /redirect-target",
+          "headers": {
+            "set-cookie": "wave=zero; Path=/; HttpOnly; SameSite=Lax",
+            "location": "/redirect-target",
+            "vary": "Accept",
+            "content-type": "text/plain; charset=utf-8",
+            "content-length": "38"
+          }
+        },
+        {
+          "url": "/redirect-target",
+          "status": 200,
+          "body": "redirected",
+          "headers": {
+            "content-type": "text/html; charset=utf-8",
+            "content-length": "10",
+            "etag": "W/\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\""
+          }
+        },
+        {
+          "url": "/missing",
+          "status": 404,
+          "body": "{\"error\":\"Not found: GET /missing\"}",
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": "35",
+            "etag": "W/\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\""
+          }
+        },
+        {
+          "url": "/async-error",
+          "status": 500,
+          "body": "{\"error\":\"wave-0 async rejection\"}",
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": "34",
+            "etag": "W/\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\""
+          }
+        },
+        {
+          "url": "/json",
+          "status": 201,
+          "body": "{\"body\":{\"enabled\":true,\"count\":2}}",
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": "35",
+            "etag": "W/\"23-9ReylsKAYIWWUZy9NkChQSOOims\""
+          }
+        },
+        {
+          "url": "/form",
+          "status": 200,
+          "body": "{\"body\":{\"name\":\"Maligator\",\"role\":\"runtime\"}}",
+          "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": "46",
+            "etag": "W/\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\""
+          }
+        }
+      ]
+    },
+    "external": {
+      "body": "{\"id\":\"alice\",\"query\":{\"color\":\"blue\"}}",
+      "status": 200
+    },
+    "markdown": "e8f8b525 The Lantern Coast Mira Vale 3",
+    "encoder": {
+      "checksum": "11b7de880a47f692fee16b19cda1fd1ded8b172cb6d0395162055f769f5cb2ef",
+      "objectBytes": 18477864,
+      "functions": 17112
+    }
+  },
+  "fixedEncoderInputSha256": "d9bc56b75b1697c07aaa757945d9befbc37cd94b53c424a7a0431fedadbf5af2",
+  "samples": {
+    "parsed": [
+      {
+        "round": 1,
+        "order": 1,
+        "runtime": "base",
+        "instructionsRetired": 4890476500,
+        "cycles": 1296032032,
+        "maxResidentBytes": 29868032,
+        "realSeconds": 0.39,
+        "userSeconds": 0.34,
+        "sysSeconds": 0.01,
+        "elapsedMs": 227.026708,
+        "requestsPerSecond": 88095.36189019663
+      },
+      {
+        "round": 1,
+        "order": 2,
+        "runtime": "candidate",
+        "instructionsRetired": 4765956547,
+        "cycles": 1248808806,
+        "maxResidentBytes": 29540352,
+        "realSeconds": 0.35,
+        "userSeconds": 0.34,
+        "sysSeconds": 0.01,
+        "elapsedMs": 225.30812500000002,
+        "requestsPerSecond": 88767.32696612693
+      },
+      {
+        "round": 1,
+        "order": 3,
+        "runtime": "node",
+        "instructionsRetired": 3524049411,
+        "cycles": 1283797313,
+        "maxResidentBytes": 86982656,
+        "realSeconds": 0.25,
+        "userSeconds": 0.36,
+        "sysSeconds": 0.03,
+        "elapsedMs": 102.70504199999999,
+        "requestsPerSecond": 194732.4066134942
+      },
+      {
+        "round": 1,
+        "order": 4,
+        "runtime": "bun",
+        "instructionsRetired": 3443634358,
+        "cycles": 1498563461,
+        "maxResidentBytes": 87605248,
+        "realSeconds": 0.32,
+        "userSeconds": 0.38,
+        "sysSeconds": 0.08,
+        "elapsedMs": 80.80433300000001,
+        "requestsPerSecond": 247511.4793658404
+      },
+      {
+        "round": 2,
+        "order": 1,
+        "runtime": "bun",
+        "instructionsRetired": 3256534111,
+        "cycles": 1451557158,
+        "maxResidentBytes": 86671360,
+        "realSeconds": 0.24,
+        "userSeconds": 0.42,
+        "sysSeconds": 0.05,
+        "elapsedMs": 86.53895800000001,
+        "requestsPerSecond": 231109.78525995192
+      },
+      {
+        "round": 2,
+        "order": 2,
+        "runtime": "candidate",
+        "instructionsRetired": 4739423763,
+        "cycles": 1375287432,
+        "maxResidentBytes": 29589504,
+        "realSeconds": 0.41,
+        "userSeconds": 0.4,
+        "sysSeconds": 0.0,
+        "elapsedMs": 264.523375,
+        "requestsPerSecond": 75607.68495411795
+      },
+      {
+        "round": 2,
+        "order": 3,
+        "runtime": "base",
+        "instructionsRetired": 4846492844,
+        "cycles": 1517396085,
+        "maxResidentBytes": 29622272,
+        "realSeconds": 0.49,
+        "userSeconds": 0.46,
+        "sysSeconds": 0.0,
+        "elapsedMs": 329.342458,
+        "requestsPerSecond": 60727.06240626892
+      },
+      {
+        "round": 2,
+        "order": 4,
+        "runtime": "node",
+        "instructionsRetired": 3497160664,
+        "cycles": 1498797465,
+        "maxResidentBytes": 86736896,
+        "realSeconds": 0.37,
+        "userSeconds": 0.43,
+        "sysSeconds": 0.04,
+        "elapsedMs": 153.642084,
+        "requestsPerSecond": 130172.66805623386
+      },
+      {
+        "round": 3,
+        "order": 1,
+        "runtime": "node",
+        "instructionsRetired": 3529665767,
+        "cycles": 1363338364,
+        "maxResidentBytes": 88834048,
+        "realSeconds": 0.33,
+        "userSeconds": 0.39,
+        "sysSeconds": 0.03,
+        "elapsedMs": 154.936958,
+        "requestsPerSecond": 129084.75975112406
+      },
+      {
+        "round": 3,
+        "order": 2,
+        "runtime": "base",
+        "instructionsRetired": 4838841956,
+        "cycles": 1365028891,
+        "maxResidentBytes": 29360128,
+        "realSeconds": 0.41,
+        "userSeconds": 0.39,
+        "sysSeconds": 0.0,
+        "elapsedMs": 255.94,
+        "requestsPerSecond": 78143.31483941549
+      },
+      {
+        "round": 3,
+        "order": 3,
+        "runtime": "candidate",
+        "instructionsRetired": 4744306530,
+        "cycles": 1431546372,
+        "maxResidentBytes": 30064640,
+        "realSeconds": 0.52,
+        "userSeconds": 0.41,
+        "sysSeconds": 0.01,
+        "elapsedMs": 335.998417,
+        "requestsPerSecond": 59524.08996022145
+      },
+      {
+        "round": 3,
+        "order": 4,
+        "runtime": "bun",
+        "instructionsRetired": 3210843675,
+        "cycles": 1389031439,
+        "maxResidentBytes": 87916544,
+        "realSeconds": 0.23,
+        "userSeconds": 0.4,
+        "sysSeconds": 0.04,
+        "elapsedMs": 106.39850000000001,
+        "requestsPerSecond": 187972.57480133645
+      }
+    ],
+    "external": [
+      {
+        "round": 1,
+        "order": 1,
+        "runtime": "base",
+        "instructionsRetired": 990644033,
+        "cycles": 419344092,
+        "maxResidentBytes": 26230784,
+        "realSeconds": 0.35,
+        "userSeconds": 0.07,
+        "sysSeconds": 0.04,
+        "requestsPerSecond": 11259.038911249736,
+        "p99Ms": 0.248416
+      },
+      {
+        "round": 1,
+        "order": 2,
+        "runtime": "candidate",
+        "instructionsRetired": 946437321,
+        "cycles": 382541513,
+        "maxResidentBytes": 26132480,
+        "realSeconds": 0.29,
+        "userSeconds": 0.07,
+        "sysSeconds": 0.03,
+        "requestsPerSecond": 12537.150030732942,
+        "p99Ms": 0.279417
+      },
+      {
+        "round": 1,
+        "order": 3,
+        "runtime": "node",
+        "instructionsRetired": 1979372734,
+        "cycles": 1339945332,
+        "maxResidentBytes": 95436800,
+        "realSeconds": 0.75,
+        "userSeconds": 0.32,
+        "sysSeconds": 0.11,
+        "requestsPerSecond": 4938.521238041445,
+        "p99Ms": 1.083959
+      },
+      {
+        "round": 1,
+        "order": 4,
+        "runtime": "bun",
+        "instructionsRetired": 1729285481,
+        "cycles": 1018966912,
+        "maxResidentBytes": 65290240,
+        "realSeconds": 0.48,
+        "userSeconds": 0.23,
+        "sysSeconds": 0.09,
+        "requestsPerSecond": 8431.357632129428,
+        "p99Ms": 0.312875
+      },
+      {
+        "round": 2,
+        "order": 1,
+        "runtime": "bun",
+        "instructionsRetired": 1705245139,
+        "cycles": 1356395115,
+        "maxResidentBytes": 64094208,
+        "realSeconds": 1.07,
+        "userSeconds": 0.33,
+        "sysSeconds": 0.11,
+        "requestsPerSecond": 3673.6088379465905,
+        "p99Ms": 2.521791
+      },
+      {
+        "round": 2,
+        "order": 2,
+        "runtime": "candidate",
+        "instructionsRetired": 935207628,
+        "cycles": 666733190,
+        "maxResidentBytes": 26230784,
+        "realSeconds": 0.78,
+        "userSeconds": 0.14,
+        "sysSeconds": 0.06,
+        "requestsPerSecond": 4335.576249286686,
+        "p99Ms": 1.488833
+      },
+      {
+        "round": 2,
+        "order": 3,
+        "runtime": "base",
+        "instructionsRetired": 958025062,
+        "cycles": 570805259,
+        "maxResidentBytes": 26148864,
+        "realSeconds": 0.53,
+        "userSeconds": 0.12,
+        "sysSeconds": 0.05,
+        "requestsPerSecond": 6639.452906601767,
+        "p99Ms": 0.63275
+      },
+      {
+        "round": 2,
+        "order": 4,
+        "runtime": "node",
+        "instructionsRetired": 1962883375,
+        "cycles": 1306739405,
+        "maxResidentBytes": 95404032,
+        "realSeconds": 0.7,
+        "userSeconds": 0.31,
+        "sysSeconds": 0.1,
+        "requestsPerSecond": 6060.564224347567,
+        "p99Ms": 1.051042
+      },
+      {
+        "round": 3,
+        "order": 1,
+        "runtime": "node",
+        "instructionsRetired": 1953645069,
+        "cycles": 1214574717,
+        "maxResidentBytes": 94994432,
+        "realSeconds": 0.58,
+        "userSeconds": 0.3,
+        "sysSeconds": 0.09,
+        "requestsPerSecond": 7050.78425838052,
+        "p99Ms": 0.43275
+      },
+      {
+        "round": 3,
+        "order": 2,
+        "runtime": "base",
+        "instructionsRetired": 948669243,
+        "cycles": 507532946,
+        "maxResidentBytes": 26263552,
+        "realSeconds": 0.47,
+        "userSeconds": 0.11,
+        "sysSeconds": 0.05,
+        "requestsPerSecond": 7548.89641010042,
+        "p99Ms": 0.625834
+      },
+      {
+        "round": 3,
+        "order": 3,
+        "runtime": "candidate",
+        "instructionsRetired": 941184994,
+        "cycles": 530177465,
+        "maxResidentBytes": 26132480,
+        "realSeconds": 0.53,
+        "userSeconds": 0.11,
+        "sysSeconds": 0.05,
+        "requestsPerSecond": 6929.325970465615,
+        "p99Ms": 0.793459
+      },
+      {
+        "round": 3,
+        "order": 4,
+        "runtime": "bun",
+        "instructionsRetired": 1694903946,
+        "cycles": 1003801158,
+        "maxResidentBytes": 63520768,
+        "realSeconds": 0.6,
+        "userSeconds": 0.23,
+        "sysSeconds": 0.09,
+        "requestsPerSecond": 6543.26790428944,
+        "p99Ms": 1.458042
+      }
+    ],
+    "markdown": [
+      {
+        "round": 1,
+        "order": 1,
+        "runtime": "base",
+        "instructionsRetired": 15598737521,
+        "cycles": 3292820669,
+        "maxResidentBytes": 90603520,
+        "realSeconds": 0.93,
+        "userSeconds": 0.91,
+        "sysSeconds": 0.02
+      },
+      {
+        "round": 1,
+        "order": 2,
+        "runtime": "candidate",
+        "instructionsRetired": 14559563584,
+        "cycles": 3032585908,
+        "maxResidentBytes": 91652096,
+        "realSeconds": 0.83,
+        "userSeconds": 0.83,
+        "sysSeconds": 0.02
+      },
+      {
+        "round": 1,
+        "order": 3,
+        "runtime": "node",
+        "instructionsRetired": 7876196640,
+        "cycles": 2522199801,
+        "maxResidentBytes": 191856640,
+        "realSeconds": 0.49,
+        "userSeconds": 0.73,
+        "sysSeconds": 0.04
+      },
+      {
+        "round": 1,
+        "order": 4,
+        "runtime": "bun",
+        "instructionsRetired": 6413143650,
+        "cycles": 2236297790,
+        "maxResidentBytes": 96256000,
+        "realSeconds": 0.39,
+        "userSeconds": 0.63,
+        "sysSeconds": 0.05
+      },
+      {
+        "round": 2,
+        "order": 1,
+        "runtime": "bun",
+        "instructionsRetired": 6362945258,
+        "cycles": 2240121564,
+        "maxResidentBytes": 101236736,
+        "realSeconds": 0.41,
+        "userSeconds": 0.66,
+        "sysSeconds": 0.04
+      },
+      {
+        "round": 2,
+        "order": 2,
+        "runtime": "candidate",
+        "instructionsRetired": 14545513595,
+        "cycles": 3275412698,
+        "maxResidentBytes": 91193344,
+        "realSeconds": 0.95,
+        "userSeconds": 0.94,
+        "sysSeconds": 0.02
+      },
+      {
+        "round": 2,
+        "order": 3,
+        "runtime": "base",
+        "instructionsRetired": 15579610099,
+        "cycles": 3525611271,
+        "maxResidentBytes": 91291648,
+        "realSeconds": 1.04,
+        "userSeconds": 1.02,
+        "sysSeconds": 0.02
+      },
+      {
+        "round": 2,
+        "order": 4,
+        "runtime": "node",
+        "instructionsRetired": 7868026000,
+        "cycles": 2672005414,
+        "maxResidentBytes": 204587008,
+        "realSeconds": 0.61,
+        "userSeconds": 0.81,
+        "sysSeconds": 0.05
+      },
+      {
+        "round": 3,
+        "order": 1,
+        "runtime": "node",
+        "instructionsRetired": 7844917400,
+        "cycles": 2666070457,
+        "maxResidentBytes": 203931648,
+        "realSeconds": 0.68,
+        "userSeconds": 0.8,
+        "sysSeconds": 0.05
+      },
+      {
+        "round": 3,
+        "order": 2,
+        "runtime": "base",
+        "instructionsRetired": 15575541700,
+        "cycles": 3672859675,
+        "maxResidentBytes": 91045888,
+        "realSeconds": 1.14,
+        "userSeconds": 1.09,
+        "sysSeconds": 0.02
+      },
+      {
+        "round": 3,
+        "order": 3,
+        "runtime": "candidate",
+        "instructionsRetired": 14572889119,
+        "cycles": 3574386493,
+        "maxResidentBytes": 92258304,
+        "realSeconds": 1.14,
+        "userSeconds": 1.06,
+        "sysSeconds": 0.03
+      },
+      {
+        "round": 3,
+        "order": 4,
+        "runtime": "bun",
+        "instructionsRetired": 6383330275,
+        "cycles": 2446209555,
+        "maxResidentBytes": 107544576,
+        "realSeconds": 0.6,
+        "userSeconds": 0.76,
+        "sysSeconds": 0.05
+      }
+    ],
+    "encoder": [
+      {
+        "round": 1,
+        "order": 1,
+        "runtime": "base",
+        "instructionsRetired": 9178877955,
+        "cycles": 1939278736,
+        "maxResidentBytes": 46628864,
+        "realSeconds": 0.61,
+        "userSeconds": 0.56,
+        "sysSeconds": 0.01,
+        "readyMs": 4.447333,
+        "encodeMs": 556.9807920000001,
+        "hashMs": 32.477750000000015,
+        "encodeCpuUs": 548067,
+        "hashCpuUs": 19375
+      },
+      {
+        "round": 1,
+        "order": 2,
+        "runtime": "candidate",
+        "instructionsRetired": 9147705521,
+        "cycles": 2049307194,
+        "maxResidentBytes": 46170112,
+        "realSeconds": 0.65,
+        "userSeconds": 0.62,
+        "sysSeconds": 0.01,
+        "readyMs": 1.235292,
+        "encodeMs": 624.6795420000001,
+        "hashMs": 13.945375000000013,
+        "encodeCpuUs": 611626,
+        "hashCpuUs": 13969
+      },
+      {
+        "round": 1,
+        "order": 3,
+        "runtime": "node",
+        "instructionsRetired": 4643476871,
+        "cycles": 1843294104,
+        "maxResidentBytes": 156794880,
+        "realSeconds": 0.4,
+        "userSeconds": 0.57,
+        "sysSeconds": 0.04,
+        "readyMs": 68.06275,
+        "encodeMs": 279.485875,
+        "hashMs": 22.14987500000001,
+        "encodeCpuUs": 439105,
+        "hashCpuUs": 29382
+      },
+      {
+        "round": 1,
+        "order": 4,
+        "runtime": "bun",
+        "instructionsRetired": 3172461948,
+        "cycles": 1411525037,
+        "maxResidentBytes": 112099328,
+        "realSeconds": 0.25,
+        "userSeconds": 0.43,
+        "sysSeconds": 0.04,
+        "readyMs": 12.271625,
+        "encodeMs": 210.926125,
+        "hashMs": 12.496124999999978,
+        "encodeCpuUs": 434317,
+        "hashCpuUs": 17278
+      },
+      {
+        "round": 2,
+        "order": 1,
+        "runtime": "bun",
+        "instructionsRetired": 3199693177,
+        "cycles": 1319619632,
+        "maxResidentBytes": 112001024,
+        "realSeconds": 0.22,
+        "userSeconds": 0.37,
+        "sysSeconds": 0.03,
+        "readyMs": 11.477834,
+        "encodeMs": 186.567541,
+        "hashMs": 12.473333999999994,
+        "encodeCpuUs": 376192,
+        "hashCpuUs": 18203
+      },
+      {
+        "round": 2,
+        "order": 2,
+        "runtime": "candidate",
+        "instructionsRetired": 9145147119,
+        "cycles": 1837747826,
+        "maxResidentBytes": 45662208,
+        "realSeconds": 0.54,
+        "userSeconds": 0.51,
+        "sysSeconds": 0.01,
+        "readyMs": 0.705667,
+        "encodeMs": 519.3351660000001,
+        "hashMs": 13.756209000000013,
+        "encodeCpuUs": 508391,
+        "hashCpuUs": 13761
+      },
+      {
+        "round": 2,
+        "order": 3,
+        "runtime": "base",
+        "instructionsRetired": 9153846587,
+        "cycles": 1818214650,
+        "maxResidentBytes": 44318720,
+        "realSeconds": 0.53,
+        "userSeconds": 0.51,
+        "sysSeconds": 0.0,
+        "readyMs": 0.725833,
+        "encodeMs": 511.68087499999996,
+        "hashMs": 13.923000000000002,
+        "encodeCpuUs": 505884,
+        "hashCpuUs": 13807
+      },
+      {
+        "round": 2,
+        "order": 4,
+        "runtime": "node",
+        "instructionsRetired": 4643456819,
+        "cycles": 1785862560,
+        "maxResidentBytes": 158662656,
+        "realSeconds": 0.4,
+        "userSeconds": 0.54,
+        "sysSeconds": 0.03,
+        "readyMs": 57.898209,
+        "encodeMs": 281.71745799999997,
+        "hashMs": 23.20104200000003,
+        "encodeCpuUs": 441986,
+        "hashCpuUs": 33353
+      },
+      {
+        "round": 3,
+        "order": 1,
+        "runtime": "node",
+        "instructionsRetired": 4615429464,
+        "cycles": 1916965905,
+        "maxResidentBytes": 158728192,
+        "realSeconds": 0.51,
+        "userSeconds": 0.6,
+        "sysSeconds": 0.04,
+        "readyMs": 80.735791,
+        "encodeMs": 336.867959,
+        "hashMs": 33.25287500000002,
+        "encodeCpuUs": 468566,
+        "hashCpuUs": 42245
+      },
+      {
+        "round": 3,
+        "order": 2,
+        "runtime": "base",
+        "instructionsRetired": 9153871188,
+        "cycles": 1869919464,
+        "maxResidentBytes": 46039040,
+        "realSeconds": 0.55,
+        "userSeconds": 0.53,
+        "sysSeconds": 0.01,
+        "readyMs": 0.809208,
+        "encodeMs": 529.856417,
+        "hashMs": 14.123125000000073,
+        "encodeCpuUs": 527597,
+        "hashCpuUs": 13898
+      },
+      {
+        "round": 3,
+        "order": 3,
+        "runtime": "candidate",
+        "instructionsRetired": 9136024522,
+        "cycles": 1900435584,
+        "maxResidentBytes": 45236224,
+        "realSeconds": 0.58,
+        "userSeconds": 0.55,
+        "sysSeconds": 0.01,
+        "readyMs": 0.810042,
+        "encodeMs": 555.2036250000001,
+        "hashMs": 13.868207999999981,
+        "encodeCpuUs": 547106,
+        "hashCpuUs": 13866
+      },
+      {
+        "round": 3,
+        "order": 4,
+        "runtime": "bun",
+        "instructionsRetired": 3218785344,
+        "cycles": 1434060550,
+        "maxResidentBytes": 112492544,
+        "realSeconds": 0.27,
+        "userSeconds": 0.44,
+        "sysSeconds": 0.03,
+        "readyMs": 14.515625,
+        "encodeMs": 224.576708,
+        "hashMs": 16.140125000000012,
+        "encodeCpuUs": 437778,
+        "hashCpuUs": 22358
+      }
+    ]
+  },
+  "toolchain": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+  "loadAverageAtEnd": [
+    9.60791015625,
+    7.6396484375,
+    6.28125
+  ],
+  "buildSizes": {
+    "parsed": {
+      "base": {
+        "packInputsBytes": 41912952,
+        "packTextBytes": 11780416,
+        "packMainTextBytes": 65668,
+        "packIdentity": "bfd0c93e74e2afc7272330c7bffb858f896e6b3335646b3e2178350ecbccbb15",
+        "packAbiVersion": 72,
+        "families": 1310,
+        "familyObjectBytes": 8846304,
+        "familyTextBytes": 5215356,
+        "executableBytes": 30268136,
+        "executableTextBytes": 13551296,
+        "executableSha256": "2bc5a4f8ce391bf5d7ceaf158c829411882b29882ac1be0e02c4ec5fddd27307"
+      },
+      "candidate": {
+        "packInputsBytes": 41913848,
+        "packTextBytes": 11781108,
+        "packMainTextBytes": 66208,
+        "packIdentity": "ee6457fa293f7b83aa0e16f0d670f62c3073e9ddf2ef9aee0371098e622b976b",
+        "packAbiVersion": 73,
+        "families": 1310,
+        "familyObjectBytes": 8838256,
+        "familyTextBytes": 5208108,
+        "executableBytes": 30268248,
+        "executableTextBytes": 13544704,
+        "executableSha256": "061a1fd2fd74bf5b1e4be776235744df6669cb5b53b90f96ee27347d51fe036c",
+        "changedFamilyObjects": 148
+      }
+    },
+    "external": {
+      "base": {
+        "packInputsBytes": 41912952,
+        "packTextBytes": 11780416,
+        "packMainTextBytes": 65668,
+        "packIdentity": "bfd0c93e74e2afc7272330c7bffb858f896e6b3335646b3e2178350ecbccbb15",
+        "packAbiVersion": 72,
+        "families": 1297,
+        "familyObjectBytes": 8761464,
+        "familyTextBytes": 5159412,
+        "executableBytes": 34459432,
+        "executableTextBytes": 17708864,
+        "executableSha256": "a30fb61ccb43d8c3f1875004fc0d2de8302bd200809270e8d40d2dd82d87715b"
+      },
+      "candidate": {
+        "packInputsBytes": 41913848,
+        "packTextBytes": 11781108,
+        "packMainTextBytes": 66208,
+        "packIdentity": "ee6457fa293f7b83aa0e16f0d670f62c3073e9ddf2ef9aee0371098e622b976b",
+        "packAbiVersion": 73,
+        "families": 1297,
+        "familyObjectBytes": 8753512,
+        "familyTextBytes": 5152272,
+        "executableBytes": 34459544,
+        "executableTextBytes": 17701312,
+        "executableSha256": "d77829b15dec86b8c75a37430dd5485d58dbe772a286892188f6ad7a73950270",
+        "changedFamilyObjects": 144
+      }
+    },
+    "markdown": {
+      "base": {
+        "packInputsBytes": 41912952,
+        "packTextBytes": 11780416,
+        "packMainTextBytes": 65668,
+        "packIdentity": "bfd0c93e74e2afc7272330c7bffb858f896e6b3335646b3e2178350ecbccbb15",
+        "packAbiVersion": 72,
+        "families": 741,
+        "familyObjectBytes": 5978312,
+        "familyTextBytes": 3935020,
+        "executableBytes": 9229352,
+        "executableTextBytes": 6664024,
+        "executableSha256": "9742b8d06b90b73139281f3a9f0b1c997fb14128c9ba1a13b8d13a4eae666a46"
+      },
+      "candidate": {
+        "packInputsBytes": 41913848,
+        "packTextBytes": 11781108,
+        "packMainTextBytes": 66208,
+        "packIdentity": "ee6457fa293f7b83aa0e16f0d670f62c3073e9ddf2ef9aee0371098e622b976b",
+        "packAbiVersion": 73,
+        "families": 741,
+        "familyObjectBytes": 5972536,
+        "familyTextBytes": 3928040,
+        "executableBytes": 9212968,
+        "executableTextBytes": 6657688,
+        "executableSha256": "aa7ba089b8fe17a1b4e0557a6bc785645abf32267d582a0d3f548bae5f57cf38",
+        "changedFamilyObjects": 136
+      }
+    },
+    "encoder": {
+      "base": {
+        "packInputsBytes": 41912952,
+        "packTextBytes": 11780416,
+        "packMainTextBytes": 65668,
+        "packIdentity": "bfd0c93e74e2afc7272330c7bffb858f896e6b3335646b3e2178350ecbccbb15",
+        "packAbiVersion": 72,
+        "families": 204,
+        "familyObjectBytes": 866352,
+        "familyTextBytes": 587340,
+        "executableBytes": 7405672,
+        "executableTextBytes": 4875920,
+        "executableSha256": "ffbcf6c5ea19124cf1b9e27fee4cc5bfb43c3a4b75d146abc46dd76f96afc1e5"
+      },
+      "candidate": {
+        "packInputsBytes": 41913848,
+        "packTextBytes": 11781108,
+        "packMainTextBytes": 66208,
+        "packIdentity": "ee6457fa293f7b83aa0e16f0d670f62c3073e9ddf2ef9aee0371098e622b976b",
+        "packAbiVersion": 73,
+        "families": 204,
+        "familyObjectBytes": 865680,
+        "familyTextBytes": 586800,
+        "executableBytes": 7405816,
+        "executableTextBytes": 4876176,
+        "executableSha256": "144c603b5fdc50f1803a63152b2835754a874eb88344d6cf1c79564782bf2d11",
+        "changedFamilyObjects": 10
+      }
+    }
+  }
+}
