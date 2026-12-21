@@ -1,0 +1,116 @@
+{
+	"indicative": true,
+	"power": "AC",
+	"os": "darwin-arm64",
+	"node": "v26.13.0",
+	"bun": "1.5.0",
+	"workload": {
+		"entry": "bench/http/express-in-process.cjs",
+		"express": "5.3.0",
+		"env": {
+			"EXPRESS_REQUESTS": "20000",
+			"EXPRESS_IN_PROCESS_MODE": "parsed"
+		},
+		"build": "node src/index.ts build bench/http/express-in-process.cjs --production --config bench/http/express.config.mts",
+		"runner": "nice -n 15 /usr/bin/time -l"
+	},
+	"baseline": {
+		"revision": "0003ac02f591d22f346366cd6181b20d92551325"
+	},
+	"candidate": {
+		"tree": "43049ba3e61ed32e1cd208a03ba19f8b56a9b6e0",
+		"change": "unwritten parameters captured by value; receiver boxing skipped when unobserved"
+	},
+	"order": "baseline and candidate interleaved, three pairs; Node and Bun measured once in a separate interleaved run on the same machine",
+	"outputParity": "request count, checksum, statuses, bodies and headers identical; timing fields differ",
+	"samples": [
+		{
+			"pair": 1,
+			"side": "baseline",
+			"wallSeconds": 0.6,
+			"instructionsRetired": 9462582238,
+			"cyclesElapsed": 2155051651,
+			"maxResidentBytes": 32374784,
+			"completed": 20000,
+			"checksum": 5994000,
+			"requestsPerSecond": 52956.039206003625,
+			"elapsedMs": 377.67175000000003
+		},
+		{
+			"pair": 1,
+			"side": "candidate",
+			"wallSeconds": 0.54,
+			"instructionsRetired": 8632667203,
+			"cyclesElapsed": 1978731761,
+			"maxResidentBytes": 29720576,
+			"completed": 20000,
+			"checksum": 5994000,
+			"requestsPerSecond": 56711.21721250546,
+			"elapsedMs": 352.6639170000001
+		},
+		{
+			"pair": 2,
+			"side": "baseline",
+			"wallSeconds": 0.56,
+			"instructionsRetired": 9432497736,
+			"cyclesElapsed": 2079951217,
+			"maxResidentBytes": 32489472,
+			"completed": 20000,
+			"checksum": 5994000,
+			"requestsPerSecond": 54430.81577556467,
+			"elapsedMs": 367.43891700000006
+		},
+		{
+			"pair": 2,
+			"side": "candidate",
+			"wallSeconds": 0.52,
+			"instructionsRetired": 8597507373,
+			"cyclesElapsed": 1922337885,
+			"maxResidentBytes": 29900800,
+			"completed": 20000,
+			"checksum": 5994000,
+			"requestsPerSecond": 58501.83384967295,
+			"elapsedMs": 341.86962500000004
+		},
+		{
+			"pair": 3,
+			"side": "baseline",
+			"wallSeconds": 0.57,
+			"instructionsRetired": 9429174810,
+			"cyclesElapsed": 2089578692,
+			"maxResidentBytes": 32473088,
+			"completed": 20000,
+			"checksum": 5994000,
+			"requestsPerSecond": 54887.17084420928,
+			"elapsedMs": 364.38387500000005
+		},
+		{
+			"pair": 3,
+			"side": "candidate",
+			"wallSeconds": 0.52,
+			"instructionsRetired": 8601917588,
+			"cyclesElapsed": 1926379385,
+			"maxResidentBytes": 29753344,
+			"completed": 20000,
+			"checksum": 5994000,
+			"requestsPerSecond": 57883.92988193108,
+			"elapsedMs": 345.519042
+		}
+	],
+	"references": [
+		{
+			"runtime": "node",
+			"wallSeconds": 0.94,
+			"instructionsRetired": 3526123572,
+			"cyclesElapsed": 1633162917,
+			"maxResidentBytes": 86147072
+		},
+		{
+			"runtime": "bun",
+			"wallSeconds": 0.32,
+			"instructionsRetired": 3393956293,
+			"cyclesElapsed": 1482372577,
+			"maxResidentBytes": 89571328
+		}
+	]
+}
