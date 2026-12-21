@@ -15,6 +15,7 @@ import {
 	SITE_SYMBOL,
 } from "./abi.ts";
 import { decodeLocalBranch, FP, isAddImm, isAdrp, isBl, RET, stur, ZR } from "./arm64.ts";
+import { dominates, dominatorTree } from "./dominators.ts";
 import {
 	definesValue,
 	forEachValueOperand,
@@ -336,88 +337,8 @@ export function verifySsa(ir: FamilyIr): void {
 		}
 	}
 
-	const stack = new Int32Array(ir.blocks);
-	const nextEdge = new Uint8Array(ir.blocks);
-	const postorder = new Int32Array(ir.blocks);
-	const rank = new Int32Array(ir.blocks);
-	let depth = 1;
-	let count = 0;
-	// A rank of zero means unvisited, and -1 marks blocks still on the DFS stack.
-	rank[0] = -1;
-	while (depth > 0) {
-		const current = stack[depth - 1]!;
-		const last = ir.blockStart[current + 1]! - 1;
-		const op = ir.op[last]!;
-		const edge = nextEdge[current]!;
-		if ((edge === 0 && (op === Op.Jump || twoWay(op))) || (edge === 1 && twoWay(op))) {
-			nextEdge[current] = edge + 1;
-			const successor =
-				op === Op.Jump ? ir.a[last]! : edge === 0 ? ir.b[last]! : ir.c[last]!;
-			if (rank[successor] === 0) {
-				rank[successor] = -1;
-				stack[depth++] = successor;
-			}
-		} else {
-			postorder[count++] = current;
-			rank[current] = count;
-			depth--;
-		}
-	}
-	if (count !== ir.blocks) fail("unreachable blocks");
-	const idom = new Int32Array(ir.blocks).fill(-1);
-	idom[0] = 0;
-	const intersect = (left: number, right: number) => {
-		while (left !== right) {
-			while (rank[left]! < rank[right]!) left = idom[left]!;
-			while (rank[right]! < rank[left]!) right = idom[right]!;
-		}
-		return left;
-	};
-	for (let changed = true; changed;) {
-		changed = false;
-		for (let index = count - 2; index >= 0; index--) {
-			const current = postorder[index]!;
-			let next = -1;
-			for (
-				let edge = firstPredecessor[current]!;
-				edge !== 0;
-				edge = nextPredecessor[edge]!
-			) {
-				const predecessor = (edge - 1) >>> 1;
-				if (idom[predecessor] === -1) continue;
-				next = next === -1 ? predecessor : intersect(predecessor, next);
-			}
-			if (next !== idom[current]) {
-				idom[current] = next;
-				changed = true;
-			}
-		}
-	}
-
-	// A block dominates exactly the blocks whose tree intervals nest in its own.
-	const firstChild = new Int32Array(ir.blocks);
-	const nextSibling = new Int32Array(ir.blocks);
-	for (let child = ir.blocks - 1; child > 0; child--) {
-		const parent = idom[child]!;
-		nextSibling[child] = firstChild[parent]!;
-		firstChild[parent] = child;
-	}
-	const enter = new Uint32Array(ir.blocks);
-	const leave = new Uint32Array(ir.blocks);
-	let clock = 1;
-	depth = 1;
-	while (depth > 0) {
-		const parent = stack[depth - 1]!;
-		const child = firstChild[parent]!;
-		if (child === 0) {
-			leave[parent] = clock++;
-			depth--;
-		} else {
-			firstChild[parent] = nextSibling[child]!;
-			enter[child] = clock++;
-			stack[depth++] = child;
-		}
-	}
+	const tree = dominatorTree(ir);
+	if (tree.reachable !== ir.blocks) fail("unreachable blocks");
 
 	let index = 0;
 	let use = 0;
@@ -426,10 +347,7 @@ export function verifySsa(ir: FamilyIr): void {
 		if (!definesValue(ir.op[value]!))
 			fail(`v${index}: operand v${value} defines no value`);
 		const definition = operationBlock[value]!;
-		const ok =
-			definition === use
-				? value < index
-				: enter[definition]! <= enter[use]! && leave[use]! <= leave[definition]!;
+		const ok = definition === use ? value < index : dominates(tree, definition, use);
 		if (!ok) fail(`v${index}: operand v${value} does not dominate its use`);
 	};
 	for (; use < ir.blocks; use++) {

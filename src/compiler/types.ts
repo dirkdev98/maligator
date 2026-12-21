@@ -1,4 +1,5 @@
-import { isBitwise, isComparison, Op, RUNTIME, successors, Suspension } from "./ir.ts";
+import { dominates, dominatorTree } from "./dominators.ts";
+import { isBitwise, isComparison, Op, RUNTIME, Suspension } from "./ir.ts";
 import type { RuntimeName } from "./ir.ts";
 import type { FamilyIndex, FamilyIr, PhiIndex } from "./ir.ts";
 import { fresh } from "./scratch.ts";
@@ -301,7 +302,7 @@ export function analyzeInt32(
 	const high = alloc.float64(count).fill(-Infinity);
 	const facts = branchFacts(ir, family, int32);
 	const block = family.blockOf;
-	const idom = facts.size > 0 ? immediateDominators(ir, family) : undefined;
+	const tree = facts.size > 0 ? dominatorTree(ir, alloc) : undefined;
 	const { phiStart, phiValues, phiJumps } = family;
 
 	// `bounds` and `exact` leave their result here instead of allocating a pair per call.
@@ -316,7 +317,7 @@ export function analyzeInt32(
 			for (const fact of list) {
 				const otherMin = low[fact.other]!;
 				const otherMax = high[fact.other]!;
-				if (otherMin > otherMax || !dominates(idom!, fact.block, block[at]!)) continue;
+				if (otherMin > otherMax || !dominates(tree!, fact.block, block[at]!)) continue;
 				if (fact.relation === Relation.less) max = Math.min(max, otherMax - 1);
 				else if (fact.relation === Relation.lessEqual) max = Math.min(max, otherMax);
 				else if (fact.relation === Relation.greater) min = Math.max(min, otherMin + 1);
@@ -647,64 +648,6 @@ function relations(op: number): [Relation | undefined, Relation | undefined] {
 			return [Relation.equal, undefined];
 		default:
 			return [undefined, Relation.equal];
-	}
-}
-
-/** Immediate dominators by Cooper, Harvey and Kennedy's iteration over reverse postorder. */
-function immediateDominators(
-	ir: FamilyIr,
-	{ predecessorStart, predecessors }: FamilyIndex,
-): Int32Array {
-	const postorder: Array<number> = [];
-	const visited = new Uint8Array(ir.blocks);
-	const stack: Array<{ block: number; next: number }> = [{ block: 0, next: 0 }];
-	visited[0] = 1;
-	while (stack.length > 0) {
-		const top = stack[stack.length - 1]!;
-		const next = successors(ir, top.block)[top.next++];
-		if (next === undefined) {
-			postorder.push(top.block);
-			stack.pop();
-		} else if (visited[next] === 0) {
-			visited[next] = 1;
-			stack.push({ block: next, next: 0 });
-		}
-	}
-	const rank = new Int32Array(ir.blocks);
-	postorder.forEach((block, index) => (rank[block] = index));
-	const idom = new Int32Array(ir.blocks).fill(-1);
-	idom[0] = 0;
-	const intersect = (left: number, right: number) => {
-		while (left !== right) {
-			while (rank[left]! < rank[right]!) left = idom[left]!;
-			while (rank[right]! < rank[left]!) right = idom[right]!;
-		}
-		return left;
-	};
-	for (let changed = true; changed;) {
-		changed = false;
-		for (let index = postorder.length - 2; index >= 0; index--) {
-			const block = postorder[index]!;
-			let next = -1;
-			for (let at = predecessorStart[block]!; at < predecessorStart[block + 1]!; at++) {
-				const predecessor = predecessors[at]!;
-				if (idom[predecessor] !== -1)
-					next = next === -1 ? predecessor : intersect(predecessor, next);
-			}
-			if (idom[block] !== next) {
-				idom[block] = next;
-				changed = true;
-			}
-		}
-	}
-	return idom;
-}
-
-function dominates(idom: Int32Array, dominator: number, block: number): boolean {
-	for (;;) {
-		if (block === dominator) return true;
-		if (block <= 0) return false;
-		block = idom[block]!;
 	}
 }
 

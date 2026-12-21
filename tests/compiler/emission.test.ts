@@ -109,7 +109,7 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 		).toThrow(/root map.*without allocated homes/);
 	});
 
-	test("an operand that its definition does not dominate is rejected", () => {
+	test("an operation reading its own result is rejected", () => {
 		const ir = compile({
 			"main.js": "function f(n) { return n + 1 }\nconsole.log(f(2))\n",
 		})
@@ -120,6 +120,22 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 		a[add] = add;
 		expect(() => verifySsa({ ...ir, a })).toThrow(
 			`v${add}: operand v${add} does not dominate its use`,
+		);
+	});
+
+	test("a join reading a value that only one of its branches defines is rejected", () => {
+		const ir = compile({
+			"main.js":
+				"function f(n) { let r = 0; if (n > 1) r = n * 3; return r + n }\nconsole.log(f(2))\n",
+		})
+			.modules.get("main.js")!
+			.family("f");
+		const product = ir.op.indexOf(Op.Mul);
+		const sum = ir.op.indexOf(Op.Add);
+		const a = Int32Array.from(ir.a);
+		a[sum] = product;
+		expect(() => verifySsa({ ...ir, a })).toThrow(
+			`v${sum}: operand v${product} does not dominate its use`,
 		);
 	});
 

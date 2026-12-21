@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
+import { analyzeModule } from "../../src/compiler/compile.ts";
+import { verifySsa } from "../../src/compiler/verify.ts";
 import { buildsNative, preparedPack } from "../poc/support.ts";
-import { repositoryRoot } from "./program.ts";
+import { repositoryRoot, sha256 } from "./program.ts";
 
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
 
@@ -21,10 +23,11 @@ const logs = Array.from(
 	(_, index) => `console.log(${index})`,
 ).join("\n");
 // A value read after the chain resolves through one join per statement.
-const branches = Array.from(
-	{ length: STATEMENTS },
-	(_, index) => `if (x > ${index % 13}) x = x - 1; else x = x + 2;`,
-).join("\n");
+const joins = (count: number) =>
+	Array.from(
+		{ length: count },
+		(_, index) => `if (x > ${index % 13}) x = x - 1; else x = x + 2;`,
+	).join("\n");
 
 const PROGRAMS = {
 	"top-level await": `await Promise.resolve(0)\n${logs}\n`,
@@ -61,7 +64,7 @@ for (const step of steps()) console.log("step", step)
   let x = n
   try {
     await Promise.resolve(0)
-${branches}
+${joins(STATEMENTS)}
   } finally {
     console.log(base, x)
   }
@@ -116,6 +119,30 @@ function run(command: string, args: ReadonlyArray<string>) {
 	const result = spawnSync(command, args, { encoding: "utf8", timeout: 30_000 });
 	return { stdout: result.stdout, status: result.status };
 }
+
+/**
+ * The handler of a protected body has a predecessor for every block that may throw,
+ * at the end of a dominator chain as long as the body. Dominators computed by
+ * walking each predecessor's chain take quadratic time there: seconds at this size.
+ */
+test("a protected body of 16,384 joins verifies in well under a second", () => {
+	const source = `export async function main(n) {
+  let x = n
+  try {
+    await null
+${joins(16_384)}
+  } finally {
+    console.log(x)
+  }
+}
+`;
+	const ir = analyzeModule("main.js", "dependency", source, { digest: sha256 }).family(
+		"main",
+	);
+	const started = performance.now();
+	verifySsa(ir);
+	expect(performance.now() - started).toBeLessThan(1_000);
+}, 120_000);
 
 describe.skipIf(!buildsNative)("bodies of thousands of statements", () => {
 	let pack = "";
