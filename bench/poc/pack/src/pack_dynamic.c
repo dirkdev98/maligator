@@ -45,18 +45,21 @@ bool mal_poc_portable_installer_available(const char *name) {
     return false;
 }
 
-void mal_poc_eval_declarations(MalVm *vm, const MalValue *entries, int32_t count) {
+void mal_poc_eval_declarations(MalVm *vm, MalValue flags, const MalValue *entries, int32_t count) {
     for (i32 index = 0; index < count; index++) {
         const MalValue *entry = &entries[index * 3];
         if (!mal_value_is_int32(entry[0]) || !mal_value_is_string(entry[1])) abort();
         i32 kind = mal_value_to_i32(entry[0]);
-        if (kind != MAL_POC_SCRIPT_FUNCTION && kind != MAL_POC_SCRIPT_VAR) abort();
+        if (kind == MAL_POC_SCRIPT_BLOCK_FUNCTION) {
+            if (!mal_value_is_object(flags)) abort();
+        } else if (kind != MAL_POC_SCRIPT_FUNCTION && kind != MAL_POC_SCRIPT_VAR) abort();
     }
 #define MAL_POC_ENTRY_KIND(index) mal_value_to_i32(entries[(index) * 3])
 #define MAL_POC_ENTRY_NAME(index) mal_value_to_string(entries[(index) * 3 + 1])
 #define MAL_POC_FAILED() (vm->completion.kind == MAL_COMPLETION_THROW)
     for (i32 index = 0; index < count; index++) {
-        mal_vm_check_global_var_name(vm, MAL_POC_ENTRY_NAME(index));
+        if (MAL_POC_ENTRY_KIND(index) != MAL_POC_SCRIPT_BLOCK_FUNCTION)
+            mal_vm_check_global_var_name(vm, MAL_POC_ENTRY_NAME(index));
         if (MAL_POC_FAILED()) return;
     }
     for (i32 index = count - 1; index >= 0; index--) {
@@ -70,6 +73,16 @@ void mal_poc_eval_declarations(MalVm *vm, const MalValue *entries, int32_t count
             mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_VAR_CHECK,
                 MAL_POC_ENTRY_NAME(index), MAL_VALUE_UNDEFINED, true);
         if (MAL_POC_FAILED()) return;
+    }
+    for (i32 index = 0; index < count; index++) {
+        if (MAL_POC_ENTRY_KIND(index) != MAL_POC_SCRIPT_BLOCK_FUNCTION) continue;
+        MalString *name = MAL_POC_ENTRY_NAME(index);
+        if (!mal_vm_global_var_definable(vm, name)) continue;
+        mal_vm_declare_global(vm, MAL_GLOBAL_DECLARATION_VAR, name, MAL_VALUE_UNDEFINED, true);
+        if (MAL_POC_FAILED()) return;
+        MalKey key;
+        if (!mal_vm_value_to_property_key(vm, mal_value_from_string(name), &key)) return;
+        if (!mal_vm_set_property(vm, flags, key, MAL_VALUE_TRUE, flags)) return;
     }
     // Unlike a script's, the bindings eval code creates stay configurable.
     for (i32 index = 0; index < count; index++) {

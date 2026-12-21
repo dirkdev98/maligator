@@ -68,21 +68,15 @@ test.each([
 	},
 );
 
-test.each([
-	["an Annex B block function", "{ function g() {} }"],
-	["import()", "import('y')"],
-])(
-	"refuses %s, which is valid but unsupported, without calling it a SyntaxError",
-	(_, text) => {
-		const result = compile(text);
-		expect(result.kind).toBe("rejected");
-		if (result.kind !== "rejected") return;
-		expect(result.diagnostics.length).toBeGreaterThan(0);
-		expect(result.diagnostics.every(({ earlyError }) => earlyError === undefined)).toBe(
-			true,
-		);
-	},
-);
+test("refuses valid import() with an unsupported-feature diagnostic", () => {
+	const result = compile("import('y')");
+	expect(result.kind).toBe("rejected");
+	if (result.kind !== "rejected") return;
+	expect(result.diagnostics.length).toBeGreaterThan(0);
+	expect(result.diagnostics.every(({ earlyError }) => earlyError === undefined)).toBe(
+		true,
+	);
+});
 
 test("strict eval's vars and functions introduce no global binding requirements", () => {
 	const result = compile("'use strict'; f(); var q; function f() { return q + later }");
@@ -99,14 +93,15 @@ test("direct eval resolves captured names before recording global dependencies",
 			strict: true,
 			context: "function",
 			environments: [
-				[
-					{
-						name: "value",
-						kind: "mutable",
-						variable: false,
-						location: { kind: "cell", index: 0, slot: 1 },
-					},
-				],
+				{
+					bindings: [
+						{
+							name: "value",
+							kind: "mutable",
+							location: { kind: "cell", index: 0, slot: 1 },
+						},
+					],
+				},
 			],
 		},
 		origin: "eval",
@@ -145,8 +140,8 @@ function indirect(value) { return (0, eval)("value") }
 			const text = ir.names[ir.a[layoutOperand]!]!;
 			const layout = JSON.parse(text) as EvalScopeLayout;
 			const environments = layout.environments
-				.map((environment) =>
-					environment.filter(
+				.map(({ bindings }) =>
+					bindings.filter(
 						({ name }) => name === "value" || name === "fixed" || name === "sibling",
 					),
 				)
@@ -184,4 +179,24 @@ console.log(ordinary("text"));
 	expect(
 		ir.op.some((op, i) => op === Op.Runtime && ir.a[i] === runtime("directEval")),
 	).toBe(false);
+});
+
+test("a strict class eval site does not extend the enclosing sloppy function's variables", () => {
+	const module = analyzeModule(
+		"entry.js",
+		"entry",
+		`
+function inspect() {
+	class Item { [eval("1")]() {} }
+	return external;
+}
+`,
+		{ digest: digestText, evalPolicy: true, script: "sloppy" },
+	);
+	const ir = module.family("inspect");
+	const operations = [...ir.op.entries()].flatMap(([index, op]) =>
+		op === Op.Runtime ? [ir.a[index]] : [],
+	);
+	expect(operations).toContain(runtime("directEval"));
+	expect(operations).not.toContain(runtime("hasProperty"));
 });

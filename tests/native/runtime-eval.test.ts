@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { build as buildApplication } from "../../src/driver/build.ts";
 import type { PrimordialPolicy } from "../../src/driver/pack.ts";
 import {
-	build,
+	evalProgram,
 	hostTarget,
 	prepareHostPack,
 	removeProjects,
@@ -68,6 +68,74 @@ const ESCAPING = `function make(v) {
 const [a, read] = make(2);
 const [b] = make(9);
 console.log(a(), b(), a(), read());
+`;
+
+const SLOPPY_DECLARATIONS = `function sloppy() {
+	eval("var a = 4; let b = 5");
+	return [a, typeof b];
+}
+function strict() {
+	"use strict";
+	eval("var a = 4");
+	return typeof a;
+}
+console.log(JSON.stringify([sloppy(), strict()]));
+`;
+
+const DECLARATION_RECORD = `globalThis.added = 9;
+function run(param) {
+	const read = () => added;
+	eval("function added() { return seed + param } let seed = 4; if (true) { function annex() { return 7 } }");
+	console.log(read()(), annex(), delete added, read());
+	let lexical;
+	try { eval("param++; var lexical"); } catch (e) { console.log(e.name, param); }
+	try { throw 3; } catch (caught) {
+		eval("var caught = 8");
+		console.log(caught, delete caught);
+	}
+	console.log(typeof caught, delete caught);
+}
+run(2);
+function parameter(a = eval("console.log('unreachable'); var a")) {}
+try { parameter(); } catch (e) { console.log(e.name); }
+function catchPattern() {
+	try { throw { value: 1 }; } catch ({ value }) { eval("var value"); }
+}
+try { catchPattern(); } catch (e) { console.log(e.name); }
+eval("{ async function asyncBlock() {} function* generatorBlock() {} }");
+console.log(typeof asyncBlock, typeof generatorBlock);
+let globalLexical;
+try { eval("console.log('unreachable'); var globalLexical"); } catch (e) { console.log(e.name); }
+eval("var globalVar = 11");
+console.log(globalThis.globalVar, delete globalVar);
+`;
+
+const CLASS_EVAL = `class Base {
+	constructor(seed) { this.seed = seed; }
+	value() { return 7; }
+}
+class C extends Base {
+	#n = 2;
+	#method() { return this.seed; }
+	get #accessor() { return this.#n; }
+	set #accessor(value) { this.#n = value; }
+	field = eval("super.value()");
+	constructor(seed) {
+		const receiver = eval("() => this");
+		eval("super(seed)");
+		console.log(receiver() === this, this.field);
+	}
+	read() { return eval("super.value() + this.#n"); }
+	nested() { return eval("() => eval('this.#accessor = 6; this.#accessor + this.#method()')"); }
+}
+const instance = new C(4);
+console.log(instance.read(), instance.nested()());
+Object.setPrototypeOf(C.prototype, { value() { return this.seed * 2; } });
+console.log(instance.read());
+const obj = { __proto__: { value() { return 3 } }, read() { return eval("super.value()") } };
+console.log(obj.read());
+for (const source of ["super.value() + this.#n", "this.#n", "super()"])
+	try { eval(source); } catch (e) { console.log(e.name); }
 `;
 
 const STRICT_DECLARATIONS = `function build(seed) {
@@ -212,34 +280,6 @@ console.log(rejected, afterCompile, value, afterRun);
 
 afterAll(removeProjects);
 
-/** Builds `source` as an eval-enabled executable against a pack with the runtime compiler. */
-function evalProgram(
-	pack: string,
-	primordials: PrimordialPolicy,
-	source: string,
-	preciseRoots = false,
-	file = "main.js",
-): Project {
-	const project = sourceProject({ [file]: source });
-	const target = {
-		...project,
-		graph: { ...project.graph, entry: path.join(project.graph.root, file) },
-	};
-	const config = path.join(target.root, "eval.config.mjs");
-	writeFileSync(config, "export default { engine: { eval: true } };\n");
-	const result = build(target, pack, [
-		"--config",
-		config,
-		"--realms",
-		...(preciseRoots ? ["--precise-roots"] : []),
-		...(primordials === "mutable" ? ["--primordials", "mutable"] : []),
-		"--workers",
-		"0",
-	]);
-	expect(result.status, result.stderr).toBe(0);
-	return target;
-}
-
 async function evalScript(pack: string, source: string): Promise<Project> {
 	const target = sourceProject({ "main.js": source });
 	const config = path.join(target.root, "eval.config.mjs");
@@ -326,6 +366,31 @@ describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout).toBe("42 true\ntrue\n");
 		}, 600_000);
+
+		test("case 5 keeps sloppy declarations in the activation and isolates strict vars", async () => {
+			const target = await evalScript(packs.locked, SLOPPY_DECLARATIONS);
+			const run = runIsolated(target);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe('[[4,"undefined"],"undefined"]\n');
+			expect(run.stdout).toBe(nodeScript(target));
+		});
+
+		test("instantiates declarations before execution and retains deletable bindings", async () => {
+			const target = await evalScript(packs.locked, DECLARATION_RECORD);
+			const run = runIsolated(target);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe(nodeScript(target));
+		});
+
+		test("case 6 uses the live home object, private names, and derived receiver", async () => {
+			const target = await evalScript(packs.locked, CLASS_EVAL);
+			const run = runIsolated(target);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe(
+				"true 7\n9 10\n14\n3\nSyntaxError\nSyntaxError\nSyntaxError\n",
+			);
+			expect(run.stdout).toBe(nodeScript(target));
+		});
 
 		test("only an identifier reference to eval uses the caller's bindings", () => {
 			const target = evalProgram(packs.locked, "locked", DIRECT);

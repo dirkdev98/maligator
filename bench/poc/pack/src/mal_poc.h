@@ -597,12 +597,11 @@ bool mal_poc_register_portable(
     bool precise, void *owner, void (*release)(void *), MalValue *registration, void ***blocks);
 bool mal_poc_portable_installer_available(const char *name);
 /*
- * EvalDeclarationInstantiation of sloppy indirect eval code, whose variable
- * environment is the global one: `count` triples of a MAL_POC_SCRIPT_FUNCTION or
- * MAL_POC_SCRIPT_VAR kind, a name, and the third word MalPocScriptDeclaration gives
- * that kind.
+ * Global EvalDeclarationInstantiation. Each entry holds a declaration kind,
+ * its name and its function value if hoisted. Annex B names enabled by this
+ * evaluation become properties of the private flags object.
  */
-void mal_poc_eval_declarations(MalVm *vm, const MalValue *entries, int32_t count);
+void mal_poc_eval_declarations(MalVm *vm, MalValue flags, const MalValue *entries, int32_t count);
 typedef MalValue (*MalPocDirectEval)(MalVm *vm, MalValue text, MalValue layout, MalValue environment);
 void mal_poc_install_direct_eval(MalVm *vm, MalPocDirectEval eval);
 bool mal_poc_portable_roots_compatible(const MalVm *vm, bool precise);

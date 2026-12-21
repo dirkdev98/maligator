@@ -5,13 +5,31 @@ export interface EvalScopeLayout {
 	readonly receiver?: { readonly index: number; readonly slot?: number } | undefined;
 	readonly newTarget?: number | undefined;
 	readonly classInitializer?: boolean;
-	readonly environments: ReadonlyArray<ReadonlyArray<EvalScopeBinding>>;
+	readonly superHome?: number | undefined;
+	readonly superCall?:
+		| { readonly constructor: number; readonly invoke: number }
+		| undefined;
+	readonly privateNames?: ReadonlyArray<{
+		readonly name: string;
+		readonly index: number;
+		readonly kind?: "method" | "accessor";
+	}>;
+	readonly environments: ReadonlyArray<EvalScopeEnvironment>;
+	/** The target environment in the list. The global record has no live slot. */
+	readonly variableEnvironment?: number | undefined;
+}
+
+export interface EvalScopeEnvironment {
+	readonly bindings: ReadonlyArray<EvalScopeBinding>;
+	/** Indices into the caller's live locations. */
+	readonly object?: number;
+	readonly variables?: number;
+	readonly simpleCatch?: boolean;
 }
 
 export interface EvalScopeBinding {
 	readonly name: string;
 	readonly kind: "mutable" | "immutable" | "function-name";
-	readonly variable: boolean;
 	readonly location:
 		| { readonly kind: "cell" | "module"; readonly index: number; readonly slot: number }
 		| { readonly kind: "value"; readonly index: number }

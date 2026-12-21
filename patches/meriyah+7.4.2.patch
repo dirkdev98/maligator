@@ -1,8 +1,7 @@
 diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/meriyah.cjs
-index 8663d67..af7417f 100644
 --- a/node_modules/meriyah/dist/meriyah.cjs
 +++ b/node_modules/meriyah/dist/meriyah.cjs
-@@ -3037,11 +3037,13 @@ class Parser {
+@@ -3037,11 +3037,13 @@
          }
          return undefined;
      }
@@ -21,7 +20,53 @@ index 8663d67..af7417f 100644
      }
  }
  function pushComment(comments, options) {
-@@ -3298,11 +3300,11 @@ function finishExpressionOrLabelledStatement(parser, context, scope, privateScop
+@@ -3109,7 +3111,22 @@
+         }
+     }
+     else {
+-        body = parseStatementList(parser, context | 8, scope);
++        // Eval has Script's statement grammar and inherits these expression contexts.
++        const evalContext = parser.options.evalContext;
++        let privateScope;
++        if (evalContext) {
++            if (evalContext.newTarget)
++                context |= 65536;
++            if (evalContext.superProperty)
++                context |= 256;
++            if (evalContext.superCall)
++                context |= 512;
++            privateScope = parser.createPrivateScopeIfLexical(undefined);
++            for (const name of evalContext.privateNames)
++                privateScope?.addPrivateIdentifier(name, 768);
++        }
++        body = parseStatementList(parser, context | 8, scope, privateScope);
++        privateScope?.validatePrivateIdentifierRefs();
+     }
+     return parser.finishNode({
+         type: 'Program',
+@@ -3117,7 +3134,7 @@
+         body,
+     }, { index: 0, line: 1, column: 0 }, parser.currentLocation);
+ }
+-function parseStatementList(parser, context, scope) {
++function parseStatementList(parser, context, scope, privateScope) {
+     nextToken(parser, context | 32 | 262144);
+     const statements = [];
+     while (parser.getToken() === 134283267) {
+@@ -3133,10 +3150,10 @@
+                 throw new ParseError(parser.tokenStart, parser.currentLocation, 15);
+             }
+         }
+-        statements.push(parseDirective(parser, context, expr, token, tokenStart));
++        statements.push(parseDirective(parser, context, expr, token, tokenStart, privateScope));
+     }
+     while (parser.getToken() !== 1048576) {
+-        statements.push(parseStatementListItem(parser, context, scope, undefined, {}, 4));
++        statements.push(parseStatementListItem(parser, context, scope, privateScope, {}, 4));
+     }
+     return statements;
+ }
+@@ -3298,11 +3315,11 @@
      }
      return parseExpressionStatement(parser, context, expression, tokenStart);
  }
@@ -35,7 +80,27 @@ index 8663d67..af7417f 100644
      }
      consume(parser, context | 32, 1074790415);
      return parser.finishNode({
-@@ -3635,8 +3637,8 @@ function parseCatchBlock(parser, context, scope, privateScope, labels, start) {
+@@ -3391,15 +3408,15 @@
+     }
+     return parseExpressionStatement(parser, context, expr, start);
+ }
+-function parseDirective(parser, context, expression, token, start) {
++function parseDirective(parser, context, expression, token, start, privateScope) {
+     const endIndex = parser.startIndex;
+     if (token !== 1074790417) {
+         parser.assignable = 2;
+-        expression = parseMemberOrUpdateExpression(parser, context, undefined, expression, 0, 0, start);
++        expression = parseMemberOrUpdateExpression(parser, context, privateScope, expression, 0, 0, start);
+         if (parser.getToken() !== 1074790417) {
+-            expression = parseAssignmentExpression(parser, context, undefined, 0, 0, start, expression);
++            expression = parseAssignmentExpression(parser, context, privateScope, 0, 0, start, expression);
+             if (parser.getToken() === 18) {
+-                expression = parseSequenceExpression(parser, context, undefined, 0, start, expression);
++                expression = parseSequenceExpression(parser, context, privateScope, 0, start, expression);
+             }
+         }
+         matchOrInsertSemicolon(parser, context | 32);
+@@ -3635,8 +3652,8 @@
      }, start);
  }
  function parseStaticBlock(parser, context, scope, privateScope, start) {
@@ -46,7 +111,7 @@ index 8663d67..af7417f 100644
          4096 |
          1024 |
          4 |
-@@ -3648,7 +3650,7 @@ function parseStaticBlock(parser, context, scope, privateScope, start) {
+@@ -3648,7 +3665,7 @@
              2048 |
              524288 |
              65536;
@@ -55,7 +120,7 @@ index 8663d67..af7417f 100644
  }
  function parseDoWhileStatement(parser, context, scope, privateScope, labels) {
      const start = parser.tokenStart;
-@@ -4317,7 +4319,7 @@ function parseImportSpecifierOrNamedImports(parser, context, scope, specifiers)
+@@ -4317,7 +4334,7 @@
          }
          else if (imported.type === 'Identifier') {
              validateBindingIdentifier(parser, context, 16, token, 0);
@@ -64,7 +129,7 @@ index 8663d67..af7417f 100644
          }
          else {
              parser.report(25, KeywordDescTable[77932 & 255]);
-@@ -4472,7 +4474,7 @@ function parseExportDeclaration(parser, context, scope) {
+@@ -4472,7 +4489,7 @@
                          tmpExportedNames.push(parser.tokenValue);
                          tmpExportedBindings.push(parser.tokenValue);
                      }
@@ -73,7 +138,16 @@ index 8663d67..af7417f 100644
                  }
                  specifiers.push(parser.finishNode({
                      type: 'ExportSpecifier',
-@@ -6008,7 +6010,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+@@ -4828,7 +4845,7 @@
+                 }
+                 functionScope?.reportScopeError();
+             }
+-            body.push(parseDirective(parser, context, expr, token, tokenStart));
++            body.push(parseDirective(parser, context, expr, token, tokenStart, privateScope));
+         }
+         if (context & 1) {
+             if (funcNameToken) {
+@@ -6008,7 +6025,7 @@
                                  (parser.destructible & 128 ? 128 : 0);
                          value = parser.finishNode({
                              type: 'AssignmentPattern',
@@ -82,7 +156,7 @@ index 8663d67..af7417f 100644
                              right,
                          }, tokenStart);
                      }
-@@ -6016,7 +6018,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+@@ -6016,7 +6033,7 @@
                          destructible |=
                              ((token & 255) === (209006 & 255) ? 128 : 0) |
                                  (token === -2147483527 ? 16 : 0);
@@ -92,10 +166,9 @@ index 8663d67..af7417f 100644
                  }
                  else if (consumeOpt(parser, context | 32, 21)) {
 diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/meriyah.mjs
-index 070becb..cb02498 100644
 --- a/node_modules/meriyah/dist/meriyah.mjs
 +++ b/node_modules/meriyah/dist/meriyah.mjs
-@@ -3035,11 +3035,13 @@ class Parser {
+@@ -3035,11 +3035,13 @@
          }
          return undefined;
      }
@@ -114,7 +187,53 @@ index 070becb..cb02498 100644
      }
  }
  function pushComment(comments, options) {
-@@ -3296,11 +3298,11 @@ function finishExpressionOrLabelledStatement(parser, context, scope, privateScop
+@@ -3107,7 +3109,22 @@
+         }
+     }
+     else {
+-        body = parseStatementList(parser, context | 8, scope);
++        // Eval has Script's statement grammar and inherits these expression contexts.
++        const evalContext = parser.options.evalContext;
++        let privateScope;
++        if (evalContext) {
++            if (evalContext.newTarget)
++                context |= 65536;
++            if (evalContext.superProperty)
++                context |= 256;
++            if (evalContext.superCall)
++                context |= 512;
++            privateScope = parser.createPrivateScopeIfLexical(undefined);
++            for (const name of evalContext.privateNames)
++                privateScope?.addPrivateIdentifier(name, 768);
++        }
++        body = parseStatementList(parser, context | 8, scope, privateScope);
++        privateScope?.validatePrivateIdentifierRefs();
+     }
+     return parser.finishNode({
+         type: 'Program',
+@@ -3115,7 +3132,7 @@
+         body,
+     }, { index: 0, line: 1, column: 0 }, parser.currentLocation);
+ }
+-function parseStatementList(parser, context, scope) {
++function parseStatementList(parser, context, scope, privateScope) {
+     nextToken(parser, context | 32 | 262144);
+     const statements = [];
+     while (parser.getToken() === 134283267) {
+@@ -3131,10 +3148,10 @@
+                 throw new ParseError(parser.tokenStart, parser.currentLocation, 15);
+             }
+         }
+-        statements.push(parseDirective(parser, context, expr, token, tokenStart));
++        statements.push(parseDirective(parser, context, expr, token, tokenStart, privateScope));
+     }
+     while (parser.getToken() !== 1048576) {
+-        statements.push(parseStatementListItem(parser, context, scope, undefined, {}, 4));
++        statements.push(parseStatementListItem(parser, context, scope, privateScope, {}, 4));
+     }
+     return statements;
+ }
+@@ -3296,11 +3313,11 @@
      }
      return parseExpressionStatement(parser, context, expression, tokenStart);
  }
@@ -128,7 +247,27 @@ index 070becb..cb02498 100644
      }
      consume(parser, context | 32, 1074790415);
      return parser.finishNode({
-@@ -3633,8 +3635,8 @@ function parseCatchBlock(parser, context, scope, privateScope, labels, start) {
+@@ -3389,15 +3406,15 @@
+     }
+     return parseExpressionStatement(parser, context, expr, start);
+ }
+-function parseDirective(parser, context, expression, token, start) {
++function parseDirective(parser, context, expression, token, start, privateScope) {
+     const endIndex = parser.startIndex;
+     if (token !== 1074790417) {
+         parser.assignable = 2;
+-        expression = parseMemberOrUpdateExpression(parser, context, undefined, expression, 0, 0, start);
++        expression = parseMemberOrUpdateExpression(parser, context, privateScope, expression, 0, 0, start);
+         if (parser.getToken() !== 1074790417) {
+-            expression = parseAssignmentExpression(parser, context, undefined, 0, 0, start, expression);
++            expression = parseAssignmentExpression(parser, context, privateScope, 0, 0, start, expression);
+             if (parser.getToken() === 18) {
+-                expression = parseSequenceExpression(parser, context, undefined, 0, start, expression);
++                expression = parseSequenceExpression(parser, context, privateScope, 0, start, expression);
+             }
+         }
+         matchOrInsertSemicolon(parser, context | 32);
+@@ -3633,8 +3650,8 @@
      }, start);
  }
  function parseStaticBlock(parser, context, scope, privateScope, start) {
@@ -139,7 +278,7 @@ index 070becb..cb02498 100644
          4096 |
          1024 |
          4 |
-@@ -3646,7 +3648,7 @@ function parseStaticBlock(parser, context, scope, privateScope, start) {
+@@ -3646,7 +3663,7 @@
              2048 |
              524288 |
              65536;
@@ -148,7 +287,7 @@ index 070becb..cb02498 100644
  }
  function parseDoWhileStatement(parser, context, scope, privateScope, labels) {
      const start = parser.tokenStart;
-@@ -4315,7 +4317,7 @@ function parseImportSpecifierOrNamedImports(parser, context, scope, specifiers)
+@@ -4315,7 +4332,7 @@
          }
          else if (imported.type === 'Identifier') {
              validateBindingIdentifier(parser, context, 16, token, 0);
@@ -157,7 +296,7 @@ index 070becb..cb02498 100644
          }
          else {
              parser.report(25, KeywordDescTable[77932 & 255]);
-@@ -4470,7 +4472,7 @@ function parseExportDeclaration(parser, context, scope) {
+@@ -4470,7 +4487,7 @@
                          tmpExportedNames.push(parser.tokenValue);
                          tmpExportedBindings.push(parser.tokenValue);
                      }
@@ -166,7 +305,16 @@ index 070becb..cb02498 100644
                  }
                  specifiers.push(parser.finishNode({
                      type: 'ExportSpecifier',
-@@ -6006,7 +6008,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+@@ -4826,7 +4843,7 @@
+                 }
+                 functionScope?.reportScopeError();
+             }
+-            body.push(parseDirective(parser, context, expr, token, tokenStart));
++            body.push(parseDirective(parser, context, expr, token, tokenStart, privateScope));
+         }
+         if (context & 1) {
+             if (funcNameToken) {
+@@ -6006,7 +6023,7 @@
                                  (parser.destructible & 128 ? 128 : 0);
                          value = parser.finishNode({
                              type: 'AssignmentPattern',
@@ -175,7 +323,7 @@ index 070becb..cb02498 100644
                              right,
                          }, tokenStart);
                      }
-@@ -6014,7 +6016,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+@@ -6014,7 +6031,7 @@
                          destructible |=
                              ((token & 255) === (209006 & 255) ? 128 : 0) |
                                  (token === -2147483527 ? 16 : 0);
@@ -184,3 +332,19 @@ index 070becb..cb02498 100644
                      }
                  }
                  else if (consumeOpt(parser, context | 32, 21)) {
+diff --git a/node_modules/meriyah/dist/types/options.d.ts b/node_modules/meriyah/dist/types/options.d.ts
+--- a/node_modules/meriyah/dist/types/options.d.ts
++++ b/node_modules/meriyah/dist/types/options.d.ts
+@@ -26,6 +26,12 @@
+     validateRegex?: boolean;
+     module?: boolean;
+     globalReturn?: boolean;
++    evalContext?: {
++        readonly newTarget: boolean;
++        readonly superProperty: boolean;
++        readonly superCall: boolean;
++        readonly privateNames: ReadonlyArray<string>;
++    };
+ }
+ interface NormalizedRanges {
+     start: boolean;

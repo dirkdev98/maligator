@@ -443,8 +443,8 @@ export const RUNTIME = [
 	{ name: "regexpTestCall", operands: 3 },
 	{ name: "stringCharCodeAtCall", operands: 3 },
 	/**
-	 * EvalDeclarationInstantiation of sloppy indirect eval code: a kind, a name and a
-	 * function value or undefined per var or function declaration, as
+	 * Global EvalDeclarationInstantiation: a record for Annex B flags or undefined,
+	 * then a kind, name and function value or undefined per declaration, as
 	 * `MalPocScriptDeclaration` describes. Only portable plans carry it.
 	 */
 	{ name: "evalDeclarations", operands: -1 },

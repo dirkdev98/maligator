@@ -30,7 +30,11 @@ import {
 } from "../../bench/poc/scaling/harness.ts";
 import type { CliBuild } from "../../bench/poc/scaling/harness.ts";
 import { maligatorCacheDirectory } from "../../src/cache-root.ts";
-import type { LinuxPackTarget, PackTarget } from "../../src/driver/pack.ts";
+import type {
+	LinuxPackTarget,
+	PackTarget,
+	PrimordialPolicy,
+} from "../../src/driver/pack.ts";
 import { decodeRecord, sha256 } from "../../src/store/store.ts";
 import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
 
@@ -110,6 +114,35 @@ export function prepareHostPack(options: PreparePackOptions) {
 	return hostTarget === "x86_64-unknown-linux-gnu"
 		? prepareLinuxPack(options)
 		: preparePack(options);
+}
+
+/** Builds `source` as an eval-enabled executable against a pack with the runtime compiler. */
+export function evalProgram(
+	pack: string,
+	primordials: PrimordialPolicy,
+	source: string,
+	preciseRoots = false,
+	file = "main.js",
+): Project {
+	const project = sourceProject({ [file]: source });
+	const target = {
+		...project,
+		graph: { ...project.graph, entry: path.join(project.graph.root, file) },
+	};
+	const config = path.join(target.root, "eval.config.mjs");
+	writeFileSync(config, "export default { engine: { eval: true } };\n");
+	const result = build(target, pack, [
+		"--config",
+		config,
+		"--realms",
+		...(preciseRoots ? ["--precise-roots"] : []),
+		...(primordials === "mutable" ? ["--primordials", "mutable"] : []),
+		"--workers",
+		"0",
+	]);
+	if (result.status !== 0)
+		throw new Error(`building eval program failed (${result.status}):\n${result.stderr}`);
+	return target;
 }
 
 export interface Project {

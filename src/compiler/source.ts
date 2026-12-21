@@ -1,4 +1,4 @@
-import { isParseError, parse, parseModule, parseScript } from "meriyah";
+import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
@@ -13,7 +13,11 @@ import {
 	transformEmbedDeclarations,
 } from "./embed-declarations.ts";
 import { traverseEstree } from "./estree-traversal.ts";
-import type { EvalScopeBinding, EvalScopeLayout } from "./eval-scope.ts";
+import type {
+	EvalScopeBinding,
+	EvalScopeEnvironment,
+	EvalScopeLayout,
+} from "./eval-scope.ts";
 import { encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import {
@@ -321,6 +325,7 @@ interface ModuleContext {
 	readonly evalCode: boolean;
 	readonly evalSites: WeakSet<ESTree.CallExpression> | undefined;
 	readonly containsEval: WeakSet<ESTree.Node> | undefined;
+	readonly evalOwners: WeakSet<ESTree.Node> | undefined;
 	readonly evalBindings: ReadonlyMap<string, EvalScopeBinding> | undefined;
 	readonly evalLayout: EvalScopeLayout | undefined;
 	readonly strict: boolean;
@@ -488,12 +493,14 @@ interface FinallyProtection {
 	readonly targets: Array<JumpTarget>;
 }
 
-interface WithReference {
+interface EnvironmentReference {
 	readonly base: number;
 	readonly name: number;
+	readonly receiver: number | undefined;
 }
 
 const WITH_OBJECT = "<with object>";
+const EVAL_VARIABLES = "<eval variables>";
 
 interface BindingContext {
 	readonly binding: Binding;
@@ -591,7 +598,7 @@ export function analyzeModule(
 	const evalBindings = evalLayout && new Map<string, EvalScopeBinding>();
 	if (evalLayout)
 		for (const environment of evalLayout.environments)
-			for (const binding of environment)
+			for (const binding of environment.bindings)
 				if (!evalBindings!.has(binding.name)) evalBindings!.set(binding.name, binding);
 	let text =
 		options.erasedSource ??
@@ -642,12 +649,19 @@ export function analyzeModule(
 				webcompat: true,
 				impliedStrict: options.script === "strict",
 			};
-			// Meriyah's function context permits new.target without wrapping or shifting
-			// the source. Eval still uses Script's rule for return statements.
-			program =
-				evalLayout?.newTarget === undefined
-					? parseScript(text, scriptOptions)
-					: parse(text, { ...scriptOptions, sourceType: "commonjs" });
+			program = parseScript(text, {
+				...scriptOptions,
+				...(evalLayout
+					? {
+							evalContext: {
+								newTarget: evalLayout.newTarget !== undefined,
+								superProperty: evalLayout.superHome !== undefined,
+								superCall: evalLayout.superCall !== undefined,
+								privateNames: evalLayout.privateNames?.map(({ name }) => name) ?? [],
+							},
+						}
+					: {}),
+			});
 		} else {
 			program = parseModule(text, parseOptions);
 			const transformed = transformEmbedDeclarations(text, id, program);
@@ -1715,6 +1729,7 @@ export function analyzeModule(
 				evalCode,
 				evalSites: dynamicSites?.sites,
 				containsEval: dynamicSites?.contains,
+				evalOwners: dynamicSites?.owners,
 				evalBindings,
 				evalLayout,
 				strict,
@@ -2029,7 +2044,7 @@ export function analyzeModule(
 	 */
 	function scriptBindings(): ScriptDeclarations {
 		const lexical: Array<ScriptDeclarations["lexical"][number]> = [];
-		for (const statement of body)
+		for (const statement of evalCode ? [] : body)
 			for (const name of lexicalNames(statement)) {
 				const constant =
 					statement.type === "VariableDeclaration" && statement.kind !== "let";
@@ -2037,7 +2052,9 @@ export function analyzeModule(
 				scope.set(name, { kind: "state", slot, hoisted: false, mutable: !constant });
 				lexical.push({ name, slot, constant });
 			}
-		const functionNames = functions.map(({ node }) => node.id!.name);
+		const functionNames = evalCode
+			? body.flatMap((statement) => declaredFunction(statement)?.id?.name ?? [])
+			: functions.map(({ node }) => node.id!.name);
 		const declared = new Set(functionNames);
 		const vars: Array<string> = [];
 		walkSyntax(
@@ -2060,7 +2077,7 @@ export function analyzeModule(
 				const name = node.id!.name;
 				let slot = blockVars.get(name);
 				if (slot === undefined && !declared.has(name))
-					blockVars.set(name, (slot = moduleCells++));
+					blockVars.set(name, (slot = evalCode ? blockVars.size : moduleCells++));
 				blockFunctions.set(node, slot);
 			}
 		return {
@@ -2073,18 +2090,6 @@ export function analyzeModule(
 	}
 
 	function rejectEvalGaps(declarations: ScriptDeclarations | undefined): void {
-		if (evalLayout?.newTarget !== undefined)
-			walkSyntax(
-				program.body,
-				(node) => {
-					if (node.type === "ReturnStatement")
-						reject(node, "Illegal return statement", {
-							phase: "parse",
-							name: "SyntaxError",
-						});
-				},
-				true,
-			);
 		if (evalLayout?.classInitializer)
 			traverseEstree(program, (node, { parent }) => {
 				if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression")
@@ -2113,31 +2118,16 @@ export function analyzeModule(
 					name: "SyntaxError",
 				});
 			});
-		if (evalLayout) {
-			if (evalLayout.context === "with")
-				reject(program, "unsupported direct eval with an object environment");
-			if (evalLayout.context === "dynamic")
-				reject(program, "unsupported direct eval from eval code");
-			if (declarations) {
-				const [first] = functions;
-				if (first)
-					reject(
-						first.node,
-						"unsupported function declaration in sloppy direct eval code",
-					);
-				for (const name of declarations.vars)
-					if (!evalBindings?.get(name)?.variable)
-						reject(
-							program,
-							`unsupported var declaration \`${name}\` in direct eval code`,
-						);
-			}
+		if (evalLayout && declarations) {
+			const blocked = evalLexicalConflicts(evalLayout);
+			for (const name of [...declarations.functions, ...declarations.vars])
+				if (blocked.has(name))
+					reject(program, `Identifier '${name}' has already been declared`, {
+						phase: "parse",
+						name: "SyntaxError",
+					});
 		}
-		// Annex B block functions need per-evaluation flags. Dynamic import uses
-		// the resolution origin of the script that called eval.
-		const [block] = declarations?.blockFunctions.keys() ?? [];
-		if (block)
-			reject(block, "unsupported block function declaration in sloppy eval code");
+		// Dynamic import uses the resolution origin of the script that called eval.
 		const [request] = imports;
 		if (request)
 			diagnostics.push({
@@ -2210,7 +2200,7 @@ export function analyzeModule(
 	}
 
 	function collectFunction(node: ESTree.FunctionDeclaration, exported: boolean): void {
-		if (strictEval) body.push(node);
+		if (evalCode) body.push(node);
 		else functions.push({ node, exported });
 	}
 
@@ -3032,8 +3022,20 @@ function checkDynamicCompilation(
 	);
 }
 
+function evalLexicalConflicts(layout: EvalScopeLayout): Set<string> {
+	const conflicts = new Set<string>();
+	for (let index = 0; index < layout.environments.length; index++) {
+		if (index === layout.variableEnvironment) break;
+		const environment = layout.environments[index]!;
+		if (environment.simpleCatch) continue;
+		for (const { name } of environment.bindings) conflicts.add(name);
+	}
+	return conflicts;
+}
+
 function findDirectEvalSites(statements: ReadonlyArray<ESTree.Node>) {
 	const sites = new WeakSet<ESTree.CallExpression>();
+	const owners = new WeakSet<ESTree.Node>();
 	const contains = new WeakSet<ESTree.Node>();
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const ordinary = new WeakSet<ESTree.Node>();
@@ -3086,6 +3088,25 @@ function findDirectEvalSites(statements: ReadonlyArray<ESTree.Node>) {
 		}
 		sites.add(node);
 		for (
+			let child: ESTree.Node = node, parent = parents.get(child);
+			parent;
+			child = parent, parent = parents.get(child)
+		) {
+			switch (parent.type) {
+				case "FunctionDeclaration":
+				case "FunctionExpression":
+				case "ArrowFunctionExpression":
+					owners.add(child);
+					break;
+				case "ClassDeclaration":
+				case "ClassExpression":
+					break;
+				default:
+					continue;
+			}
+			break;
+		}
+		for (
 			let syntax: ESTree.Node | undefined = node;
 			syntax;
 			syntax = parents.get(syntax)
@@ -3094,7 +3115,7 @@ function findDirectEvalSites(statements: ReadonlyArray<ESTree.Node>) {
 			contains.add(syntax);
 		}
 	}
-	return { sites, contains };
+	return { sites, contains, owners };
 }
 
 /** Whether a statement awaits outside any function, as top-level await does. */
@@ -3357,7 +3378,9 @@ function annexBFunctions(
 		// V8 hoists a labelled function in a block as it hoists a plain one.
 		const functions = body.flatMap((statement) => declaredFunction(statement) ?? []);
 		if (block)
-			for (const node of functions) if (!blocked.has(node.id!.name)) eligible.push(node);
+			for (const node of functions)
+				if (!node.async && !node.generator && !blocked.has(node.id!.name))
+					eligible.push(node);
 		if (block) for (const node of functions) blocked.add(node.id!.name);
 		for (const statement of body)
 			if (declaredFunction(statement) === undefined) visit(statement, blocked);
@@ -3485,7 +3508,11 @@ class FamilyLowering {
 	#completion: number | undefined;
 	#variables: ReadonlyMap<string, Binding> | undefined;
 	readonly #evalScopes = new WeakSet<ReadonlyMap<string, Binding>>();
-	readonly #evalVars = new WeakSet<Binding>();
+	readonly #simpleCatchScopes = new WeakSet<ReadonlyMap<string, Binding>>();
+	#variableScope: ReadonlyMap<string, Binding> | undefined;
+	#observesEvalVariables: boolean;
+	#evalBlockFunctions: ReadonlySet<ESTree.FunctionDeclaration> | undefined;
+	#evalBlockFlags: number | undefined;
 	#evalEnvironment: Binding | undefined;
 	readonly #annexB = new Map<ESTree.FunctionDeclaration, Binding>();
 	#scriptBlockFunctions: ScriptDeclarations["blockFunctions"] | undefined;
@@ -3504,6 +3531,11 @@ class FamilyLowering {
 		this.#receiver = receiver;
 		this.#strict = context.strict;
 		this.#withDepth = outer === null ? 0 : outer.#withDepth;
+		this.#observesEvalVariables = outer
+			? outer.#observesEvalVariables
+			: (context.evalLayout?.environments.some(
+					({ object, variables }) => object !== undefined || variables !== undefined,
+				) ?? false);
 		this.builder = new SsaBuilder(header);
 	}
 
@@ -3526,7 +3558,8 @@ class FamilyLowering {
 			this.#initialize("<eval environment>", this.builder.emit(Op.Param, 0, 0));
 		}
 		if (topLevelAwait) this.#startAsync(statements[0]?.start ?? 0);
-		if (script) this.#instantiateScript(script, statements[0]?.start ?? 0);
+		if (script && !this.#context.evalCode)
+			this.#instantiateScript(script, statements[0]?.start ?? 0);
 		if (commonJSExports) {
 			const builder = this.builder;
 			const wrapper = builder.emit(
@@ -3589,6 +3622,10 @@ class FamilyLowering {
 		// Strict eval has its own declarative variable environment. Its function
 		// declarations close over the lexical scope before any statement runs.
 		if (this.#context.evalCode && this.#strict) this.#functionBody(statements, []);
+		else if (this.#context.evalCode && script)
+			this.#statements(statements, () =>
+				this.#instantiateEval(script, statements, statements[0]?.start ?? 0),
+			);
 		else this.#statements(statements);
 		if (this.#completion !== undefined && !this.builder.terminated)
 			this.builder.emit(Op.Return, 0, this.builder.read(this.#completion, 0));
@@ -3611,8 +3648,6 @@ class FamilyLowering {
 	/**
 	 * GlobalDeclarationInstantiation, which the runtime performs, since what a script
 	 * may declare depends on the global object and on the scripts that ran before it.
-	 * Eval code's EvalDeclarationInstantiation binds only its vars and functions there:
-	 * its lexical declarations stay in the evaluation's own cells.
 	 */
 	#instantiateScript(script: ScriptDeclarations, position: number): void {
 		const builder = this.builder;
@@ -3625,15 +3660,6 @@ class FamilyLowering {
 				builder.emit(Op.String, position, builder.propertyName(name)),
 				value,
 			);
-		if (this.#context.evalCode) {
-			if (this.#context.evalBindings) return;
-			for (const name of script.functions)
-				declare(ScriptDeclaration.function, name, callee(name));
-			for (const name of script.vars)
-				declare(ScriptDeclaration.var, name, builder.emit(Op.Undefined, position));
-			if (operands.length > 0) this.#runtime("evalDeclarations", position, operands);
-			return;
-		}
 		operands.push(callee(MODULE_BODY));
 		for (const { name, slot, constant } of script.lexical)
 			declare(
@@ -3649,6 +3675,146 @@ class FamilyLowering {
 			declare(ScriptDeclaration.blockFunction, name, builder.number(slot, position));
 		this.#runtime("scriptDeclarations", position, operands);
 		this.#scriptBlockFunctions = script.blockFunctions;
+	}
+
+	#nullPrototypeObject(position: number): number {
+		const builder = this.builder;
+		return builder.emit(
+			Op.Object,
+			position,
+			builder.literal([{ kind: "prototype", name: "" }]),
+			builder.operandList([builder.emit(Op.Null, position)]),
+			1,
+		);
+	}
+
+	#instantiateEval(
+		declarations: ScriptDeclarations,
+		statements: ReadonlyArray<ESTree.Statement>,
+		position: number,
+	): void {
+		const layout = this.#context.evalLayout;
+		const variable = layout?.variableEnvironment;
+		const blocked = layout ? evalLexicalConflicts(layout) : new Set<string>();
+		const annexB = [...declarations.blockFunctions.keys()].filter(
+			(node) => !blocked.has(node.id!.name),
+		);
+		this.#evalBlockFunctions = new Set(annexB);
+		if (variable !== undefined) {
+			const environment = layout!.environments[variable]!;
+			if (environment.variables === undefined)
+				throw new Error("sloppy eval has no variable record");
+			const record = this.#evalLocation(environment.variables, position);
+			const existing = new Set(environment.bindings.map(({ name }) => name));
+			for (const name of new Set([
+				...declarations.vars,
+				...annexB.map(({ id }) => id!.name),
+			])) {
+				if (existing.has(name)) continue;
+				const builder = this.builder;
+				const key = builder.emit(Op.String, position, builder.propertyName(name));
+				const found = this.#runtime("hasProperty", position, [key, record]);
+				const create = builder.newBlock();
+				const done = builder.newBlock();
+				builder.branch(found, done, create, position);
+				builder.seal(create);
+				builder.switchTo(create);
+				this.#runtime("defineField", position, [
+					record,
+					key,
+					builder.emit(Op.Undefined, position),
+				]);
+				builder.jump(done, position);
+				builder.seal(done);
+				builder.switchTo(done);
+			}
+			for (const statement of statements) {
+				const fn = declaredFunction(statement);
+				if (fn)
+					this.#assignEvalVariable(
+						fn.id!,
+						this.#ordinaryFunction(fn, fn.id!.name),
+						position,
+					);
+			}
+			return;
+		}
+		const builder = this.builder;
+		const operands: Array<number> = [];
+		const declare = (kind: number, name: string, value: number) =>
+			operands.push(
+				builder.number(kind, position),
+				builder.emit(Op.String, position, builder.propertyName(name)),
+				value,
+			);
+		for (const statement of statements) {
+			const fn = declaredFunction(statement);
+			if (fn)
+				declare(
+					ScriptDeclaration.function,
+					fn.id!.name,
+					this.#ordinaryFunction(fn, fn.id!.name),
+				);
+		}
+		const absent = builder.emit(Op.Undefined, position);
+		for (const name of declarations.vars) declare(ScriptDeclaration.var, name, absent);
+		for (const name of new Set(annexB.map(({ id }) => id!.name)))
+			declare(ScriptDeclaration.blockFunction, name, absent);
+		if (annexB.length > 0) this.#evalBlockFlags = this.#nullPrototypeObject(position);
+		if (operands.length > 0)
+			this.#runtime("evalDeclarations", position, [
+				this.#evalBlockFlags ?? absent,
+				...operands,
+			]);
+	}
+
+	#assignEvalVariable(name: ESTree.Identifier, value: number, position: number): void {
+		const layout = this.#context.evalLayout;
+		const variable = layout?.variableEnvironment;
+		if (variable === undefined) {
+			this.#assignSloppyGlobal(name, value, position);
+			return;
+		}
+		const environment = layout!.environments[variable]!;
+		const existing = environment.bindings.find((binding) => binding.name === name.name);
+		if (existing) this.#writeEvalBinding(name, existing, value, position);
+		else
+			this.#runtime("withSetBinding", position, [
+				this.#evalLocation(environment.variables!, position),
+				this.#string(name, name.name),
+				value,
+				this.builder.emit(Op.Boolean, position, 0),
+			]);
+	}
+
+	#bindEvalBlockFunction(node: ESTree.FunctionDeclaration, position: number): void {
+		const name = node.id!;
+		if (this.#evalBlockFlags === undefined) {
+			this.#assignEvalVariable(
+				name,
+				this.#readBinding(this.#lookup(name.name)!, position),
+				position,
+			);
+			return;
+		}
+		const builder = this.builder;
+		const allowed = this.#runtime("hasProperty", position, [
+			this.#string(name, name.name),
+			this.#evalBlockFlags,
+		]);
+		const assign = builder.newBlock();
+		const join = builder.newBlock();
+		builder.branch(allowed, assign, join, position);
+		builder.seal(assign);
+		builder.switchTo(assign);
+		this.#assignEvalVariable(
+			name,
+			this.#readBinding(this.#lookup(name.name)!, position),
+			position,
+		);
+		builder.jump(join, position);
+		builder.seal(join);
+		builder.switchTo(join);
 	}
 
 	/**
@@ -3743,6 +3909,22 @@ class FamilyLowering {
 			this.#runtime("setMainModule", 0, [
 				this.builder.emit(Op.Param, 0, CommonJSParameter.module),
 			]);
+		const evalOwners = this.#context.evalOwners;
+		const parameterEval =
+			!this.#strict && node.params.some((param) => evalOwners?.has(param));
+		const bodyEval =
+			!this.#strict &&
+			node.body !== null &&
+			node.body !== undefined &&
+			evalOwners?.has(node.body);
+		const separate = node.params.some(hasBindingInitializer);
+		if (parameterEval || (bodyEval && !separate)) this.#createEvalVariables();
+		if (parameterEval && separate) {
+			// Parameter bindings are lexical to their initializers. An eval var
+			// must traverse this record before it reaches the function record.
+			this.#scopes.push(new Map());
+			this.#markEvalScope([node]);
+		}
 		this.#parameters(node);
 		if (this.#generator) {
 			const position = node.body?.start ?? 0;
@@ -3754,8 +3936,12 @@ class FamilyLowering {
 		}
 		if (constructor?.defaultDerived) this.#constructSuper(node, [], true);
 		if (node.body?.type === "BlockStatement") {
-			this.#functionBody(node.body.body, node.params);
+			this.#functionBody(node.body.body, node.params, bodyEval === true && separate);
 		} else if (node.body) {
+			if (bodyEval && separate) {
+				this.#scopes.push(new Map());
+				this.#createEvalVariables();
+			}
 			const value = this.#expression(node.body);
 			this.#return(value, node.body.start ?? 0);
 		}
@@ -3808,13 +3994,14 @@ class FamilyLowering {
 	#functionBody(
 		statements: ReadonlyArray<ESTree.Statement>,
 		params: ReadonlyArray<ESTree.Parameter>,
+		separateEvalVariables = false,
 	): void {
 		const first = statements[0]?.start ?? 0;
 		const end = statements.at(-1)?.end ?? first;
 		const source = this.#context.text.slice(first, end);
 		const hasVar = source.includes("var");
 		const hasFunction = source.includes("function");
-		if (!hasVar && !hasFunction) {
+		if (!hasVar && !hasFunction && !separateEvalVariables) {
 			this.#block(statements);
 			return;
 		}
@@ -3828,6 +4015,8 @@ class FamilyLowering {
 		if (separate) {
 			this.#scopes.push(new Map());
 			this.#markEvalScope(statements);
+			this.#variableScope = undefined;
+			if (separateEvalVariables) this.#createEvalVariables();
 		}
 		const variables = this.#scopes.at(-1)!;
 		const declare = (name: string, copy = true) => {
@@ -3838,7 +4027,6 @@ class FamilyLowering {
 				? this.#readBinding(parameter, 0)
 				: this.builder.emit(Op.Undefined, 0);
 			const binding = this.#declare(name, "let");
-			if (this.#context.containsEval) this.#evalVars.add(binding);
 			this.#initialize(name, value);
 			return binding;
 		};
@@ -3947,8 +4135,6 @@ class FamilyLowering {
 				position,
 			};
 		});
-		if (this.#context.containsEval && !params.some(hasBindingInitializer))
-			for (const binding of bindings.values()) this.#evalVars.add(binding);
 		if (needsArguments) {
 			const position = node.start ?? 0;
 			const builder = this.builder;
@@ -4090,6 +4276,14 @@ class FamilyLowering {
 			this.builder.setNumber(context.count, context.slots);
 		}
 		return binding;
+	}
+
+	#createEvalVariables(): void {
+		const scope = this.#scopes.at(-1)!;
+		this.#variableScope = scope;
+		this.#observesEvalVariables = true;
+		this.#declare(EVAL_VARIABLES, "const", false);
+		this.#initialize(EVAL_VARIABLES, this.#nullPrototypeObject(0));
 	}
 
 	#markEvalScope(nodes: ReadonlyArray<ESTree.Node>): void {
@@ -4392,7 +4586,9 @@ class FamilyLowering {
 						this.#readBinding(this.#lookup(binding.name)!, position),
 						position,
 					);
-				} else if (this.#scriptBlockFunctions?.has(statement))
+				} else if (this.#evalBlockFunctions?.has(statement))
+					this.#bindEvalBlockFunction(statement, position);
+				else if (this.#scriptBlockFunctions?.has(statement))
 					this.#bindGlobalBlockFunction(
 						statement,
 						this.#scriptBlockFunctions.get(statement),
@@ -4611,7 +4807,10 @@ class FamilyLowering {
 			this.#bind(target, value, { text: ".for", nested: false, at: position });
 			return;
 		}
-		if (kind === "var" && this.#withDepth > 0) {
+		if (
+			kind === "var" &&
+			(this.#withDepth > 0 || (this.kind === "module" && this.#context.evalCode))
+		) {
 			this.#assignPatternTarget(target, value, position);
 			return;
 		}
@@ -4639,7 +4838,7 @@ class FamilyLowering {
 		ownVar = false,
 	): void {
 		if (target.type === "Identifier") {
-			const reference = this.#resolveWith(target);
+			const reference = this.#resolveEnvironment(target);
 			if (reference) {
 				this.#writeIdentifier(target, value, position, reference);
 				return;
@@ -4832,6 +5031,7 @@ class FamilyLowering {
 			this.#completeWith(undefined, position);
 			this.#scopes.push(new Map());
 			this.#markEvalScope([handler]);
+			if (param?.type === "Identifier") this.#simpleCatchScopes.add(this.#scopes.at(-1)!);
 			if (param !== null) {
 				const thrown = builder.read(rescue.thrown, position);
 				for (const name of boundNames(param)) this.#declare(name, "let");
@@ -5116,13 +5316,15 @@ class FamilyLowering {
 			this.#reject(statement, `unsupported \`${statement.kind}\` declaration`);
 			return;
 		}
-		const dynamicVar = (moduleVar || functionVar) && this.#withDepth > 0;
+		const dynamicVar =
+			((moduleVar || functionVar) && this.#withDepth > 0) ||
+			(scriptVar && this.#context.evalCode);
 		for (const declarator of statement.declarations) {
 			const { id: target, init } = declarator;
 			if ((moduleVar || functionVar) && init === null) continue;
 			if (target.type === "Identifier") {
 				if (dynamicVar) {
-					const reference = this.#resolveWith(target);
+					const reference = this.#resolveEnvironment(target);
 					const value = this.#expression(init!, target.name);
 					this.#writeIdentifier(target, value, declarator.start ?? 0, reference);
 					continue;
@@ -5218,7 +5420,7 @@ class FamilyLowering {
 				: undefined;
 		const reference =
 			source.assignment && target.type === "Identifier"
-				? this.#resolveWith(target)
+				? this.#resolveEnvironment(target)
 				: undefined;
 		const value = load();
 		const bound = initializer
@@ -5439,7 +5641,7 @@ class FamilyLowering {
 					: undefined;
 			const reference =
 				source.assignment && element.argument.type === "Identifier"
-					? this.#resolveWith(element.argument)
+					? this.#resolveEnvironment(element.argument)
 					: undefined;
 			const rest = builder.emit(Op.Array, where, 0, builder.operandList([]), 0);
 			const header = builder.newBlock();
@@ -5707,9 +5909,9 @@ class FamilyLowering {
 			case "UnaryExpression":
 				return node.argument.type === "Literal";
 			case "Identifier": {
-				if (this.#withDepth > 0) {
-					const objects: Array<Binding> = [];
-					this.#collectWithBindings(node.name, objects);
+				if (this.#withDepth > 0 || this.#observesEvalVariables) {
+					const objects: Array<{ binding: Binding | number; object: boolean }> = [];
+					this.#collectEnvironmentObjects(node.name, objects);
 					if (objects.length > 0) return false;
 				}
 				const binding = this.#context.scope.get(node.name);
@@ -6289,8 +6491,8 @@ class FamilyLowering {
 			);
 		}
 		if (argument.type === "Identifier") {
-			const reference = this.#resolveWith(argument);
-			return this.#withBranch(
+			const reference = this.#resolveEnvironment(argument);
+			return this.#environmentBranch(
 				reference,
 				position,
 				({ base, name }) =>
@@ -6445,8 +6647,8 @@ class FamilyLowering {
 			});
 			receiver = builder.read(object, position);
 		} else if (tag.type === "Identifier") {
-			const reference = this.#resolveWith(tag);
-			receiver = reference?.base;
+			const reference = this.#resolveEnvironment(tag);
+			receiver = reference?.receiver;
 			callee = this.#readIdentifier(tag, reference);
 		} else callee = this.#expression(tag);
 		const template = this.#cachedSite(
@@ -6613,62 +6815,94 @@ class FamilyLowering {
 		return binding;
 	}
 
-	#collectWithBindings(name: string, bindings: Array<Binding>): void {
-		if (this.#withDepth === 0) return;
+	#collectEnvironmentObjects(
+		name: string,
+		bindings: Array<{ binding: Binding | number; object: boolean }>,
+	): void {
 		for (let index = this.#scopes.length - 1; index >= 0; index--) {
 			const scope = this.#scopes[index]!;
 			if (scope.has(name)) return;
 			const object = scope.get(WITH_OBJECT);
-			if (object) bindings.push(object);
+			const variables = scope.get(EVAL_VARIABLES);
+			if (object) bindings.push({ binding: object, object: true });
+			if (variables) bindings.push({ binding: variables, object: false });
 		}
 		if (this.#classFunction?.constructorKind && this.#classFunction.name === name) return;
-		if (this.#outer) this.#outer.#collectWithBindings(name, bindings);
+		if (this.#outer) this.#outer.#collectEnvironmentObjects(name, bindings);
+		else
+			for (const { bindings: declared, object, variables } of this.#context.evalLayout
+				?.environments ?? []) {
+				if (declared.some((binding) => binding.name === name)) return;
+				if (object !== undefined) bindings.push({ binding: object, object: true });
+				if (variables !== undefined) bindings.push({ binding: variables, object: false });
+			}
 	}
 
-	// Save the winning object before evaluating the rest of the expression. Its
-	// properties and unscopables can change before the eventual read or write.
-	#resolveWith(node: ESTree.Identifier): WithReference | undefined {
-		if (this.#withDepth === 0) return undefined;
-		const bindings: Array<Binding> = [];
-		this.#collectWithBindings(node.name, bindings);
+	// Save the winning record before evaluating the rest of the expression.
+	#resolveEnvironment(node: ESTree.Identifier): EnvironmentReference | undefined {
+		if (this.#withDepth === 0 && !this.#observesEvalVariables) return undefined;
+		const bindings: Array<{ binding: Binding | number; object: boolean }> = [];
+		this.#collectEnvironmentObjects(node.name, bindings);
 		if (bindings.length === 0) return undefined;
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const name = this.#string(node, node.name);
 		const base = builder.newVariable();
+		const hasObject = bindings.some(({ object }) => object);
+		const mixed = hasObject && bindings.some(({ object }) => !object);
+		const receiver = mixed ? builder.newVariable() : undefined;
 		const join = builder.newBlock();
-		for (const binding of bindings) {
-			const object = this.#rawBinding(binding, position);
-			const found = this.#runtime("withHasBinding", position, [object, name]);
-			builder.write(base, object);
+		const absent = mixed ? builder.emit(Op.Undefined, position) : undefined;
+		for (const { binding, object } of bindings) {
+			const record =
+				typeof binding === "number"
+					? this.#evalLocation(binding, position)
+					: this.#rawBinding(binding, position);
+			const found = object
+				? this.#runtime("withHasBinding", position, [record, name])
+				: this.#runtime("hasProperty", position, [name, record]);
+			builder.write(base, record);
+			if (receiver !== undefined) builder.write(receiver, object ? record : absent!);
 			const next = builder.newBlock();
 			builder.branch(found, join, next, position);
 			builder.seal(next);
 			builder.switchTo(next);
 		}
-		builder.write(base, builder.emit(Op.Undefined, position));
+		const missing = absent ?? builder.emit(Op.Undefined, position);
+		builder.write(base, missing);
+		if (receiver !== undefined) builder.write(receiver, missing);
 		builder.jump(join, position);
 		builder.seal(join);
 		builder.switchTo(join);
-		return { base: builder.read(base, position), name };
+		const selected = builder.read(base, position);
+		return {
+			base: selected,
+			name,
+			receiver:
+				receiver !== undefined
+					? builder.read(receiver, position)
+					: hasObject
+						? selected
+						: undefined,
+		};
 	}
 
-	#withBranch(
-		reference: WithReference | undefined,
+	#environmentBranch(
+		reference: EnvironmentReference | undefined,
 		position: number,
-		hit: (binding: WithReference) => number,
+		hit: (binding: EnvironmentReference) => number,
 		miss: () => number,
 	): number;
-	#withBranch(
-		reference: WithReference | undefined,
+	#environmentBranch(
+		reference: EnvironmentReference | undefined,
 		position: number,
-		hit: (binding: WithReference) => void,
+		hit: (binding: EnvironmentReference) => void,
 		miss: () => void,
 	): void;
-	#withBranch(
-		reference: WithReference | undefined,
+	#environmentBranch(
+		reference: EnvironmentReference | undefined,
 		position: number,
-		hit: (binding: WithReference) => number | void,
+		hit: (binding: EnvironmentReference) => number | void,
 		miss: () => number | void,
 	): number | void {
 		if (!reference) return miss();
@@ -6699,16 +6933,16 @@ class FamilyLowering {
 	}
 
 	#identifier(node: ESTree.Identifier, mode: number = GlobalRead.strict): number {
-		return this.#readIdentifier(node, this.#resolveWith(node), mode);
+		return this.#readIdentifier(node, this.#resolveEnvironment(node), mode);
 	}
 
 	#readIdentifier(
 		node: ESTree.Identifier,
-		reference: WithReference | undefined,
+		reference: EnvironmentReference | undefined,
 		mode: number = GlobalRead.strict,
 	): number {
 		const position = node.start ?? 0;
-		return this.#withBranch(
+		return this.#environmentBranch(
 			reference,
 			position,
 			({ base, name }) =>
@@ -6976,7 +7210,7 @@ class FamilyLowering {
 			return this.#memberAssignment(node, node.left, logical);
 		if (node.left.type !== "Identifier")
 			return this.#reject(node.left, `unsupported assignment target ${node.left.type}`);
-		const reference = this.#resolveWith(node.left);
+		const reference = this.#resolveEnvironment(node.left);
 		if (logical)
 			return this.#logicalAssignment(node.left, node.right, logical, position, reference);
 		const op = node.operator === "=" ? undefined : COMPOUND[node.operator];
@@ -7000,7 +7234,7 @@ class FamilyLowering {
 		right: ESTree.Expression,
 		operator: LogicalOperator,
 		position: number,
-		reference: WithReference | undefined,
+		reference: EnvironmentReference | undefined,
 	): number {
 		const current = this.#readIdentifier(target, reference);
 		return this.#logical(operator, current, position, () => {
@@ -7014,9 +7248,9 @@ class FamilyLowering {
 		node: ESTree.Identifier,
 		value: number,
 		position: number,
-		reference: WithReference | undefined,
+		reference: EnvironmentReference | undefined,
 	): void {
-		this.#withBranch(
+		this.#environmentBranch(
 			reference,
 			position,
 			({ base, name }) => {
@@ -7068,7 +7302,7 @@ class FamilyLowering {
 				node.argument,
 				`unsupported update target ${node.argument.type}`,
 			);
-		const reference = this.#resolveWith(node.argument);
+		const reference = this.#resolveEnvironment(node.argument);
 		const current = this.#readIdentifier(node.argument, reference);
 		const { old, value } = this.#numericUpdate(node.operator, position, current);
 		this.#writeIdentifier(node.argument, value, position, reference);
@@ -7155,7 +7389,10 @@ class FamilyLowering {
 		);
 		child.#classFunction = classFunction;
 		child.lowerFunction(node, false);
-		const position = node.start ?? 0;
+		return this.#closureValue(child, node.start ?? 0);
+	}
+
+	#closureValue(child: FamilyLowering, position: number): number {
 		const vector = this.builder.emit(Op.Captures, position);
 		for (const binding of child.captures) {
 			const key = child.#captureKey(binding);
@@ -7169,7 +7406,12 @@ class FamilyLowering {
 				vector,
 			);
 		}
-		return this.builder.emit(Op.Closure, position, this.builder.closure(name), vector);
+		return this.builder.emit(
+			Op.Closure,
+			position,
+			this.builder.closure(child.name),
+			vector,
+		);
 	}
 
 	#class(
@@ -7423,11 +7665,16 @@ class FamilyLowering {
 	}
 
 	#privateKey(node: ESTree.PrivateIdentifier): number {
-		return this.#identifier({
-			...node,
-			type: "Identifier",
-			name: `<private ${node.name}>`,
-		});
+		const name = `<private ${node.name}>`;
+		const local = this.#lookup(name) ?? this.#outerBinding(name);
+		const position = node.start ?? 0;
+		if (local) return this.#readBinding(local, position);
+		const inherited = this.#context.evalLayout?.privateNames?.find(
+			({ name }) => name === node.name,
+		);
+		return inherited
+			? this.#evalLocation(inherited.index, position)
+			: this.#reject(node, `missing lexical binding for private name #${node.name}`);
 	}
 
 	#initializeInstance(
@@ -7479,7 +7726,13 @@ class FamilyLowering {
 	}
 
 	#superHome(node: ESTree._Node): number {
-		const position = node.start ?? 0;
+		return (
+			this.#lexicalSuperHome(node.start ?? 0) ??
+			this.#reject(node, "unsupported lexical super property")
+		);
+	}
+
+	#lexicalSuperHome(position: number): number | undefined {
 		if (this.#staticReceiver !== undefined) return this.#staticReceiver;
 		const owner = this.#receiver ? this : this.#lexicalReceiver();
 		if (owner && owner.#staticReceiverBinding)
@@ -7494,7 +7747,8 @@ class FamilyLowering {
 				this.#invocationCallee(owner, position),
 				this.builder.propertyName("prototype"),
 			);
-		return this.#reject(node, "unsupported lexical super property");
+		const inherited = !owner ? this.#context.evalLayout?.superHome : undefined;
+		return inherited === undefined ? undefined : this.#evalLocation(inherited, position);
 	}
 
 	#constructSuper(
@@ -7504,9 +7758,23 @@ class FamilyLowering {
 	): number {
 		const owner = this.#receiver ? this : this.#lexicalReceiver();
 		const constructor = owner && owner.#classFunction;
+		const position = node.start ?? 0;
+		if (!owner) {
+			const inherited = this.#context.evalLayout?.superCall;
+			if (inherited) {
+				const parent = this.#runtime("getPrototype", position, [
+					this.#evalLocation(inherited.constructor, position),
+				]);
+				return this.#invokeValues(
+					this.#evalLocation(inherited.invoke, position),
+					undefined,
+					[parent, this.#array(args, position, true)],
+					position,
+				);
+			}
+		}
 		if (!owner || constructor?.constructorKind !== "derived")
 			return this.#reject(node, "unsupported lexical super call");
-		const position = node.start ?? 0;
 		const builder = this.builder;
 		const parent = this.#runtime("getPrototype", position, [
 			this.#invocationCallee(owner, position),
@@ -7518,6 +7786,26 @@ class FamilyLowering {
 				? [this.#array(args, position, true)]
 				: this.#values(args);
 		const spread = forward || args.some((arg) => arg.type === "SpreadElement");
+		return this.#finishSuper(
+			owner,
+			constructor,
+			parent,
+			target,
+			values,
+			spread,
+			position,
+		);
+	}
+
+	#finishSuper(
+		owner: FamilyLowering,
+		constructor: ClassFunction,
+		parent: number,
+		target: number,
+		values: ReadonlyArray<number>,
+		spread: boolean,
+		position: number,
+	): number {
 		const receiver = owner.#capturedReceiver();
 		const result = this.#runtime(
 			spread ? "superConstructSpread" : "superConstruct",
@@ -7537,18 +7825,53 @@ class FamilyLowering {
 		return result;
 	}
 
+	// Only the constructor's compiler can initialize its instance elements.
+	#evalSuperInvoker(owner: FamilyLowering, position: number): number {
+		const name = `${this.name}/<eval super ${this.closures.length}>`;
+		this.closures.push(name);
+		const child = new FamilyLowering(
+			this.#context,
+			{
+				name,
+				kind: "closure",
+				params: 2,
+				functionName: "",
+				functionLength: 2,
+				constructible: false,
+				entry: position,
+			},
+			this,
+		);
+		child.#strict = true;
+		const builder = child.builder;
+		const parent = builder.emit(Op.Param, position, 0);
+		const args = builder.emit(Op.Param, position, 1);
+		const result = child.#finishSuper(
+			owner,
+			owner.#classFunction!,
+			parent,
+			child.#newTarget(position),
+			[args],
+			true,
+			position,
+		);
+		builder.emit(Op.Return, position, result);
+		child.#finish(false);
+		return this.#closureValue(child, position);
+	}
+
 	#call(node: ESTree.CallExpression): number {
 		const builder = this.builder;
 		const position = this.#positionOf(node);
 		const { callee } = node;
 		const reference =
-			callee.type === "Identifier" ? this.#resolveWith(callee) : undefined;
+			callee.type === "Identifier" ? this.#resolveEnvironment(callee) : undefined;
 		if (callee.type === "Identifier" && this.#context.evalSites?.has(node))
 			return this.#directEval(node, callee, reference, position);
 		if (reference && callee.type === "Identifier") {
 			const value = this.#readIdentifier(callee, reference);
 			if (node.optional) this.#skipNullish(value, position);
-			return this.#invoke(value, reference.base, node.arguments, position, callee);
+			return this.#invoke(value, reference.receiver, node.arguments, position, callee);
 		}
 		const spread = node.arguments.some((argument) => argument.type === "SpreadElement");
 		const plain = !node.optional && !spread;
@@ -7647,7 +7970,7 @@ class FamilyLowering {
 	#directEval(
 		node: ESTree.CallExpression,
 		callee: ESTree.Identifier,
-		reference: WithReference | undefined,
+		reference: EnvironmentReference | undefined,
 		position: number,
 	): number {
 		const builder = this.builder;
@@ -7678,7 +8001,7 @@ class FamilyLowering {
 		builder.jump(join, position);
 		builder.seal(ordinary);
 		builder.switchTo(ordinary);
-		const receiver = reference?.base;
+		const receiver = reference?.receiver;
 		builder.write(
 			result,
 			spread
@@ -7698,143 +8021,221 @@ class FamilyLowering {
 
 	#evalScope(position: number): [number, number] {
 		const builder = this.builder;
-		const environments: Array<Array<EvalScopeBinding>> = [];
+		const environments: Array<EvalScopeEnvironment> = [];
 		const values: Array<number> = [];
 		const contexts = new Map<Binding, number>();
-		const seen = new Set<string>();
-		const context = this.#context.evalCode
-			? "dynamic"
-			: this.#withDepth > 0
-				? "with"
-				: this.kind !== "module"
-					? "function"
-					: this.#context.script
-						? "script"
-						: "module";
-		if (context !== "dynamic" && context !== "with") {
-			const collect = (owner: FamilyLowering) => {
-				for (let i = owner.#scopes.length - 1; i >= 0; i--) {
-					const environment: Array<EvalScopeBinding> = [];
-					for (const [name, binding] of owner.#scopes[i]!) {
-						if (name.startsWith("<") || name === "this" || seen.has(name)) continue;
-						seen.add(name);
-						const storage = binding.storage;
-						if (!storage)
-							throw new Error(`${owner.name}: eval binding ${name} has no live cell`);
-						const cell = storage.context.binding;
-						let index = contexts.get(cell);
-						if (index === undefined) {
-							index = values.length;
-							contexts.set(cell, index);
-							values.push(this.#rawBinding(cell, position));
-						}
-						environment.push({
-							name,
-							kind: binding.functionName
-								? "function-name"
-								: binding.kind === "const"
-									? "immutable"
-									: "mutable",
-							variable: owner === this && owner.#evalVars.has(binding),
-							location: { kind: "cell", index, slot: storage.slot },
-						});
+		const privateNames = new Map<
+			string,
+			NonNullable<EvalScopeLayout["privateNames"]>[number]
+		>();
+		let variableEnvironment: number | undefined;
+		const add = (value: number) => values.push(value) - 1;
+		const capture = (binding: Binding) => {
+			let index = contexts.get(binding);
+			if (index === undefined) {
+				index = add(this.#rawBinding(binding, position));
+				contexts.set(binding, index);
+			}
+			return index;
+		};
+		const collect = (owner: FamilyLowering) => {
+			for (let i = owner.#scopes.length - 1; i >= 0; i--) {
+				const scope = owner.#scopes[i]!;
+				const bindings: Array<EvalScopeBinding> = [];
+				for (const [name, binding] of scope) {
+					if (name.startsWith("<private ")) {
+						const description = name.slice(9, -1);
+						if (!privateNames.has(description))
+							privateNames.set(description, {
+								name: description,
+								index: add(this.#readBinding(binding, position)),
+								...(binding.privateKind ? { kind: binding.privateKind } : {}),
+							});
 					}
-					if (environment.length > 0) environments.push(environment);
-				}
-			};
-			collect(this);
-			for (let owner = this.#outer; owner; owner = owner.#outer) collect(owner);
-			// Script lexicals are already resolved through the global declarative record.
-			if (!this.#context.script) {
-				const environment: Array<EvalScopeBinding> = [];
-				let module: number | undefined;
-				for (const [name, binding] of this.#context.scope) {
-					if (seen.has(name) || name.startsWith("<") || name.startsWith("\0")) continue;
-					let location: EvalScopeBinding["location"] = { kind: "unsupported" };
-					if (binding.kind === "state") {
-						if (module === undefined) {
-							module = values.length;
-							values.push(
-								builder.emit(
-									Op.FunctionValue,
-									position,
-									builder.callee({ kind: "local", family: MODULE_BODY }),
-								),
-							);
-						}
-						location = {
-							kind: "module",
-							index: module,
-							slot: binding.hoisted ? ~binding.slot : binding.slot,
-						};
-					} else if (
-						binding.kind === "host" ||
-						((binding.kind === "constant" || binding.kind === "function") &&
-							binding.early)
-					) {
-						location = { kind: "value", index: values.length };
-						values.push(
-							this.#staticIdentifier(
-								{ type: "Identifier", name, start: position },
-								GlobalRead.strict,
-							),
-						);
-					}
-					environment.push({
+					if (name.startsWith("<") || name === "this") continue;
+					const storage = binding.storage;
+					if (!storage)
+						throw new Error(`${owner.name}: eval binding ${name} has no live cell`);
+					bindings.push({
 						name,
-						kind: binding.kind === "state" && binding.mutable ? "mutable" : "immutable",
-						variable: false,
-						location,
+						kind: binding.functionName
+							? "function-name"
+							: binding.kind === "const"
+								? "immutable"
+								: "mutable",
+						location: {
+							kind: "cell",
+							index: capture(storage.context.binding),
+							slot: storage.slot,
+						},
 					});
 				}
-				if (environment.length > 0) environments.push(environment);
+				const object = scope.get(WITH_OBJECT);
+				const variables = scope.get(EVAL_VARIABLES);
+				if (scope === this.#variableScope) variableEnvironment = environments.length;
+				if (object || variables || bindings.length > 0)
+					environments.push({
+						bindings,
+						...(object ? { object: capture(object) } : {}),
+						...(variables ? { variables: capture(variables) } : {}),
+						...(owner.#simpleCatchScopes.has(scope) ? { simpleCatch: true } : {}),
+					});
 			}
-		}
-
-		let receiver: EvalScopeLayout["receiver"];
-		let newTarget: number | undefined;
-		let classInitializer = false;
-		if (context !== "dynamic" && context !== "with") {
-			const owner =
-				this.#receiver || this.#staticReceiverBinding ? this : this.#lexicalReceiver();
-			const storage =
-				owner && !owner.#staticReceiverBinding
-					? owner.#receiverBinding?.storage
-					: undefined;
-			const index = values.length;
-			// A derived constructor may still be waiting for super(). The eval text
-			// can avoid this or return a closure that reads it after initialization.
-			values.push(
-				storage
-					? this.#rawBinding(storage.context.binding, position)
-					: this.#this(position),
-			);
-			receiver = storage ? { index, slot: storage.slot } : { index };
-
-			classInitializer =
-				this.#initializingField || this.#staticReceiverBinding !== undefined;
-			if (!this.#receiver)
-				for (
-					let caller = this.#outer;
-					caller && !classInitializer;
-					caller = caller.#outer
+		};
+		collect(this);
+		for (let owner = this.#outer; owner; owner = owner.#outer) collect(owner);
+		// Script lexicals are already resolved through the global declarative record.
+		if (!this.#context.script) {
+			const bindings: Array<EvalScopeBinding> = [];
+			let module: number | undefined;
+			for (const [name, binding] of this.#context.scope) {
+				if (name.startsWith("<") || name.startsWith("\0")) continue;
+				let location: EvalScopeBinding["location"] = { kind: "unsupported" };
+				if (binding.kind === "state") {
+					module ??= add(
+						builder.emit(
+							Op.FunctionValue,
+							position,
+							builder.callee({ kind: "local", family: MODULE_BODY }),
+						),
+					);
+					location = {
+						kind: "module",
+						index: module,
+						slot: binding.hoisted ? ~binding.slot : binding.slot,
+					};
+				} else if (
+					binding.kind === "host" ||
+					((binding.kind === "constant" || binding.kind === "function") && binding.early)
 				) {
-					classInitializer =
-						caller.#initializingField || caller.#staticReceiverBinding !== undefined;
-					if (caller.#receiver) break;
+					const value =
+						binding.kind === "host"
+							? this.#runtime("hostRead", position, [
+									builder.number(binding.slot, position),
+								])
+							: binding.kind === "constant"
+								? builder.emit(
+										Op.ConstantRead,
+										position,
+										builder.constantRef({ specifier: null, name }),
+									)
+								: builder.emit(
+										Op.FunctionValue,
+										position,
+										builder.callee({ kind: "local", family: binding.family }),
+									);
+					location = { kind: "value", index: add(value) };
 				}
-			if (classInitializer || (owner && owner.#receiver)) {
-				newTarget = values.length;
-				values.push(this.#newTarget(position));
+				bindings.push({
+					name,
+					kind: binding.kind === "state" && binding.mutable ? "mutable" : "immutable",
+					location,
+				});
 			}
+			if (bindings.length > 0) environments.push({ bindings });
 		}
+
+		const inherited = this.#context.evalLayout;
+		const capturedIndices = new Map<number, number>();
+		const inherit = (index: number) => {
+			let slot = capturedIndices.get(index);
+			if (slot === undefined) {
+				slot = add(this.#evalLocation(index, position));
+				capturedIndices.set(index, slot);
+			}
+			return slot;
+		};
+		if (inherited) {
+			if (this.kind === "module" && inherited.variableEnvironment !== undefined)
+				variableEnvironment = environments.length + inherited.variableEnvironment;
+			for (const entry of inherited.privateNames ?? [])
+				if (!privateNames.has(entry.name))
+					privateNames.set(entry.name, { ...entry, index: inherit(entry.index) });
+			for (const { bindings, object, variables, simpleCatch } of inherited.environments)
+				environments.push({
+					bindings: bindings.map(({ name, kind, location }) => ({
+						name,
+						kind,
+						location:
+							location.kind === "unsupported"
+								? location
+								: { ...location, index: inherit(location.index) },
+					})),
+					...(object === undefined ? {} : { object: inherit(object) }),
+					...(variables === undefined ? {} : { variables: inherit(variables) }),
+					...(simpleCatch ? { simpleCatch } : {}),
+				});
+		}
+
+		const owner =
+			this.#receiver || this.#staticReceiverBinding ? this : this.#lexicalReceiver();
+		const storage =
+			owner && !owner.#staticReceiverBinding
+				? owner.#receiverBinding?.storage
+				: undefined;
+		const inheritedReceiver = !owner && inherited?.receiver;
+		// A derived constructor may still be waiting for super(). The eval text
+		// can avoid this or return a closure that reads it after initialization.
+		const receiver = inheritedReceiver
+			? { ...inheritedReceiver, index: inherit(inheritedReceiver.index) }
+			: storage
+				? { index: capture(storage.context.binding), slot: storage.slot }
+				: { index: add(this.#this(position)) };
+
+		let classInitializer =
+			this.#initializingField || this.#staticReceiverBinding !== undefined;
+		if (!this.#receiver)
+			for (
+				let caller = this.#outer;
+				caller && !classInitializer;
+				caller = caller.#outer
+			) {
+				classInitializer =
+					caller.#initializingField || caller.#staticReceiverBinding !== undefined;
+				if (caller.#receiver) break;
+			}
+		if (!owner && inherited?.classInitializer) classInitializer = true;
+		const newTarget =
+			classInitializer || (owner && owner.#receiver)
+				? add(this.#newTarget(position))
+				: inherited?.newTarget !== undefined && !owner
+					? inherit(inherited.newTarget)
+					: undefined;
+		const home = this.#lexicalSuperHome(position);
+		const superHome = home === undefined ? undefined : add(home);
+		const inheritedSuper = !owner ? inherited?.superCall : undefined;
+		const superCall = classInitializer
+			? undefined
+			: owner && owner.#classFunction?.constructorKind === "derived"
+				? {
+						constructor: add(this.#invocationCallee(owner, position)),
+						invoke: add(this.#evalSuperInvoker(owner, position)),
+					}
+				: inheritedSuper
+					? {
+							constructor: inherit(inheritedSuper.constructor),
+							invoke: inherit(inheritedSuper.invoke),
+						}
+					: undefined;
 		const layout: EvalScopeLayout = {
 			strict: this.#strict,
-			context,
+			context: this.#context.evalCode
+				? "dynamic"
+				: this.#withDepth > 0
+					? "with"
+					: this.kind !== "module"
+						? "function"
+						: this.#context.script
+							? "script"
+							: "module",
 			environments,
 			receiver,
 			newTarget,
 			classInitializer,
+			variableEnvironment,
+			superHome,
+			superCall,
+			...(privateNames.size > 0 ? { privateNames: [...privateNames.values()] } : {}),
 		};
 		const text = builder.emit(
 			Op.String,
@@ -8071,14 +8472,18 @@ class FamilyLowering {
 		if (property.type === "PrivateIdentifier") {
 			const name = `<private ${property.name}>`;
 			const binding = this.#lookup(name) ?? this.#outerBinding(name);
+			const kind =
+				binding?.privateKind ??
+				this.#context.evalLayout?.privateNames?.find(({ name }) => name === property.name)
+					?.kind;
 			return {
 				kind: "private",
 				object,
 				key: this.#privateKey(property),
-				...(binding?.privateKind === "method"
+				...(kind === "method"
 					? { method: this.#string(property, `#${property.name}`) }
 					: {}),
-				...(binding?.privateKind === "accessor" ? { accessor: true } : {}),
+				...(kind === "accessor" ? { accessor: true } : {}),
 			};
 		}
 		if (node.computed)
@@ -8265,6 +8670,7 @@ class FamilyLowering {
 				(!property.method && property.kind !== "get" && property.kind !== "set")
 			)
 				return false;
+			if (this.#context.containsEval?.has(property.value)) return true;
 			let found = false;
 			walkSyntax(property.value, (expression) => {
 				if (expression.type === "Super") found = true;

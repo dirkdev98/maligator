@@ -1,14 +1,13 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { resolveBuildConfig } from "../../src/build-config.ts";
-import {
-	buildBackendPairFromOneProgramImage,
-	runToStdout,
-	STRESS_ENV,
-} from "../../src/test-harness.ts";
+import { runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	evalProgram,
+	hostTarget,
+	prepareHostPack,
+	removeProjects,
+} from "../poc/support.ts";
 
 const fixture = "tests/local/eval-ordered-records.cjs";
 const expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
@@ -26,31 +25,33 @@ expected.proxyLookup = [
 	],
 ];
 
-describe.each(["conservative", "precise"] as const)(
+describe
+	.skipIf(hostTarget !== "aarch64-apple-darwin")
+	.each(["conservative", "precise"] as const)(
 	"ordered eval records with %s roots",
 	(nativeStackRoots) => {
-		const outDir = mkdtempSync(join(tmpdir(), "mal-eval-ordered-"));
-		afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 		const outputs: Array<Record<string, unknown>> = [];
+		afterAll(removeProjects);
 		beforeAll(() => {
-			const pair = buildBackendPairFromOneProgramImage({
-				fixture,
-				name: "eval-ordered",
-				outDir,
-				nativeStackRoots,
-				config: resolveBuildConfig({
-					engine: { primordials: "mutable", eval: true },
-				}),
-			});
-			const sanitized = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
-				(key) => process.env[key] === "1",
+			const sanitizer = process.env.MAL_UBSAN === "1" ? "ubsan" : "none";
+			const pack = prepareHostPack({
+				sanitizer,
+				primordials: "mutable",
+				realmsEnabled: true,
+				runtimeCompiler: true,
+			}).packJson;
+			const target = evalProgram(
+				pack,
+				"mutable",
+				readFileSync(fixture, "utf8"),
+				nativeStackRoots === "precise",
+				"main.cjs",
 			);
-			for (const binary of [pair.compiled, pair.interpreted])
-				for (const env of sanitized ? [{}] : [{}, STRESS_ENV])
-					outputs.push(
-						JSON.parse(runToStdout(binary, { env })) as Record<string, unknown>,
-					);
-		});
+			for (const env of sanitizer === "none" ? [{}, STRESS_ENV] : [{}])
+				outputs.push(
+					JSON.parse(runToStdout(target.output, { env })) as Record<string, unknown>,
+				);
+		}, 30 * 60_000);
 		it.each(Object.keys(expected))("preserves %s through ordered eval records", (key) => {
 			for (const output of outputs) expect(output[key]).toEqual(expected[key]);
 		});

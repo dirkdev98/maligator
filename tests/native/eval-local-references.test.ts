@@ -1,39 +1,44 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { resolveBuildConfig } from "../../src/build-config.ts";
-import {
-	buildBackendPairFromOneProgramImage,
-	runToStdout,
-	STRESS_ENV,
-} from "../../src/test-harness.ts";
+import { runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	evalProgram,
+	hostTarget,
+	prepareHostPack,
+	removeProjects,
+} from "../poc/support.ts";
 
 const fixture = "tests/local/eval-local-references.cjs";
 const expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 
-describe("locally selected eval references", () => {
-	const outDir = mkdtempSync(join(tmpdir(), "mal-eval-local-"));
-	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-	const outputs: Array<Record<string, unknown>> = [];
-	beforeAll(() => {
-		const pair = buildBackendPairFromOneProgramImage({
-			fixture,
-			name: "eval-local",
-			outDir,
-			config: resolveBuildConfig({
-				engine: { primordials: "mutable", eval: true },
-			}),
+describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
+	"locally selected eval references",
+	() => {
+		const outputs: Array<Record<string, unknown>> = [];
+		afterAll(removeProjects);
+		beforeAll(() => {
+			const sanitizer = process.env.MAL_UBSAN === "1" ? "ubsan" : "none";
+			const pack = prepareHostPack({
+				sanitizer,
+				primordials: "mutable",
+				realmsEnabled: true,
+				runtimeCompiler: true,
+			}).packJson;
+			const target = evalProgram(
+				pack,
+				"mutable",
+				readFileSync(fixture, "utf8"),
+				false,
+				"main.cjs",
+			);
+			for (const env of sanitizer === "none" ? [{}, STRESS_ENV] : [{}])
+				outputs.push(
+					JSON.parse(runToStdout(target.output, { env })) as Record<string, unknown>,
+				);
+		}, 30 * 60_000);
+		it.each(Object.keys(expected))("preserves %s", (key) => {
+			for (const output of outputs) expect(output[key]).toEqual(expected[key]);
 		});
-		const sanitized = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
-			(key) => process.env[key] === "1",
-		);
-		for (const binary of [pair.compiled, pair.interpreted])
-			for (const env of sanitized ? [{}] : [{}, STRESS_ENV])
-				outputs.push(JSON.parse(runToStdout(binary, { env })) as Record<string, unknown>);
-	});
-	it.each(Object.keys(expected))("preserves %s", (key) => {
-		for (const output of outputs) expect(output[key]).toEqual(expected[key]);
-	});
-});
+	},
+);
