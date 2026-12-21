@@ -1257,6 +1257,43 @@ function interruptedPruneRecovery(root: string): boolean {
 	});
 }
 
+/**
+ * Releases before the owner protocol held the cache with an ownerless `.prune-lock`
+ * and removed it only when the prune finished, so one killed midway left it behind
+ * and blocked every later prune. The owner protocol never leaves an ownerless lock
+ * without a claim beside it, and no prune holds the cache for an hour.
+ */
+function abandonedPruneLock(root: string, nowMs: number): boolean {
+	try {
+		return (
+			pruneOwner(root) === undefined &&
+			!pinEntries(root).some((name) => {
+				const claim = PRUNE_CLAIM.exec(name);
+				return claim !== null && (claim[1] !== undefined || ownerIsAlive(claim[2]!));
+			}) &&
+			nowMs - statSync(path.join(root, PRUNE_LOCK)).mtimeMs >= HOUR
+		);
+	} catch {
+		return false;
+	}
+}
+
+function retireAbandonedPruneLock(root: string): void {
+	if (!abandonedPruneLock(root, Date.now())) return;
+	// A claim name lets the next prune sweep the directory if this process dies
+	// while deleting it. Only one contender's rename succeeds.
+	const retired = path.join(
+		root,
+		`.prune-owner-${process.pid}-${bootTag()}-${randomUUID()}`,
+	);
+	try {
+		renameSync(path.join(root, PRUNE_LOCK), retired);
+	} catch {
+		return;
+	}
+	rmSync(retired, { recursive: true, force: true });
+}
+
 function releasePruneLock(owner: string): void {
 	const lock = path.dirname(owner);
 	const claim = path.join(path.dirname(lock), `.prune-${path.basename(owner)}`);
@@ -1275,6 +1312,7 @@ function acquirePruneLock(root: string): string {
 	const clear = defaultClear ?? compilerStoreClearLock(root);
 	if (clear !== undefined && existsSync(clear))
 		throw new Error("Maligator cache clear is active");
+	retireAbandonedPruneLock(root);
 	const previous = pruneOwner(root);
 	const recovering =
 		previous !== undefined
@@ -1903,7 +1941,9 @@ export function startCacheMaintenanceIfDue(
 		const owner = pruneOwner(root);
 		if (
 			owner === undefined
-				? existsSync(path.join(root, PRUNE_LOCK)) && !interruptedPruneRecovery(root)
+				? existsSync(path.join(root, PRUNE_LOCK)) &&
+					!interruptedPruneRecovery(root) &&
+					!abandonedPruneLock(root, Date.now())
 				: ownerIsAlive(path.basename(owner))
 		)
 			return false;

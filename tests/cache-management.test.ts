@@ -82,6 +82,18 @@ function artifact(
 	return directory;
 }
 
+/**
+ * The ownerless lock and Zig trash that releases before the owner protocol left when
+ * a prune was killed, last touched two hours ago.
+ */
+function abandonedPruneLock(root: string): string {
+	const lock = path.join(root, ".prune-lock");
+	mkdirSync(path.join(lock, "zig-local-trash", "o"), { recursive: true });
+	const abandonedAt = new Date(Date.now() - 120 * MINUTE);
+	utimesSync(lock, abandonedAt, abandonedAt);
+	return lock;
+}
+
 /** A legacy one-output action left by an earlier installation. */
 function publishedAction(root: string, stage: string, index: number, idleMs: number) {
 	const producer = artifactProducer(stage, 1, "test");
@@ -482,6 +494,32 @@ describe("Maligator cache management", () => {
 			maintainMaligatorCache({ cacheRoot: root, freeBytes: 500 * GIB }),
 		).toBeUndefined();
 		lease.release();
+	});
+
+	it("takes over a prune lock that an interrupted earlier release left without an owner", () => {
+		const root = cacheRoot();
+		const lock = abandonedPruneLock(root);
+		const oldest = artifact(root, "compiler-wire", "oldest", 100, 10);
+		for (let index = 0; index < 6; index++)
+			artifact(root, "compiler-wire", `recent-${index}`, 100, 0);
+
+		const result = pruneMaligatorCache({
+			cacheRoot: root,
+			maxBytes: 650,
+			minAgeMs: DAY,
+			nowMs: pruneNowMs,
+		});
+
+		expect(result.removed.map((entry) => entry.path)).toContain(oldest);
+		expect(existsSync(lock)).toBe(false);
+	});
+
+	it("starts maintenance past a prune lock that an interrupted earlier release abandoned", () => {
+		setCacheMaintenanceCommand([process.execPath, "-e", ""]);
+		const { root, environment } = defaultCacheRoot();
+		abandonedPruneLock(root);
+
+		expect(startCacheMaintenanceIfDue(root, { freeBytes: GIB, environment })).toBe(true);
 	});
 
 	it("retains a complete Test262 ProgramImage compiler generation", () => {
