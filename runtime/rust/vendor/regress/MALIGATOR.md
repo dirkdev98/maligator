@@ -96,16 +96,21 @@ its captures, so backtracking past the assertion still restores them.
 
 # Quick checks
 
-The backtracker tries alternatives, lookaheads and loop exits whose first
-characters cannot match the subject; marked's inline-text rule tries its whole
-set of stop conditions after each character it consumes. After emission, the
-local backend gives the instructions that branch a quick check in the style of
-V8's irregexp: up to eight prefixes, each a class for the next character and one
-for the character after it. An alternative, a loop body or exit, a lookahead body and the
-continuation of a single-character loop each test their check before the matcher
-pushes or runs them, and skip the work when no prefix admits the position. A
-greedy single-character loop retreats straight to the last position its
-continuation admits, and a lazy one advances to the first.
+The backtracker uses quick checks generated after emission to reject
+alternatives, lookaheads and loop exits. A check contains up to eight prefixes,
+each with a class for the next character and another for the character after
+it. An alternative, a loop body or exit, a lookahead body and the continuation
+of a single-character loop test their check before the matcher pushes or runs
+them. A greedy single-character loop retreats to the last position its
+continuation admits, and a lazy one advances to the first. When the body and
+continuation of a greedy single-character loop start with disjoint classes,
+the backtracker can try the continuation once at the end of the run.
+
+An ASCII loop can scan consecutive bytes when its primary alternative
+consumes one character without changing captures and each scanned byte rules
+out the secondary alternative and the exit. It leaves one undo entry for the
+run and resumes ordinary matching at the next possible branch or repetition
+limit.
 
 The analysis follows the instructions, so a class is as case-aware as the matcher
 that emitted it. Classes are exact for ASCII, and every other character is one

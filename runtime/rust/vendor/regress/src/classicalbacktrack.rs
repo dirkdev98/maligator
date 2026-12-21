@@ -332,6 +332,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         pos: Input::Position,
         loop_fields: &LoopFields,
         loop_data: &mut LoopData<Input::Position>,
+        count: usize,
     ) {
         // Backtracking runs no instruction between two adjacent undo entries, so
         // when the newest one already restores this loop, the state this entry
@@ -347,7 +348,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 data: *loop_data,
             });
         }
-        loop_data.iters += 1;
+        loop_data.iters += count;
         loop_data.entry = pos;
     }
 
@@ -355,32 +356,44 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         &mut self,
         input: &Input,
         loop_fields: &'a LoopFields,
-        pos: Input::Position,
+        pos: &mut Input::Position,
         ip: IP,
     ) -> Option<IP> {
         let loop_data = &mut self.s.loops[loop_fields.loop_id as usize];
-        let iteration = loop_data.iters;
+        let mut iteration = loop_data.iters;
+        // An empty iteration above the minimum fails before its continuation.
+        if loop_data.entry == *pos && iteration > loop_fields.min_iters {
+            return None;
+        }
+        if Dir::FORWARD {
+            if let Some(stops) = loop_fields.ascii_stops {
+                let count = input.ascii_run_before(*pos, loop_fields.max_iters - iteration, stops);
+                if count != 0 {
+                    Self::prepare_to_enter_loop(
+                        &mut self.bts,
+                        *pos + (count - 1),
+                        loop_fields,
+                        loop_data,
+                        count,
+                    );
+                    *pos += count;
+                    iteration += count;
+                }
+            }
+        }
 
         let mut do_taken = iteration < loop_fields.max_iters;
         let mut do_not_taken = iteration >= loop_fields.min_iters;
         // An arm whose quick check rejects this position would fail at once, so
         // it is neither taken nor left for backtracking.
         if Dir::FORWARD {
-            do_taken = do_taken && check_admits(self.re, loop_fields.body_check, input, pos);
+            do_taken = do_taken && check_admits(self.re, loop_fields.body_check, input, *pos);
             do_not_taken =
-                do_not_taken && check_admits(self.re, loop_fields.exit_check, input, pos);
+                do_not_taken && check_admits(self.re, loop_fields.exit_check, input, *pos);
         }
 
         let loop_taken_ip = ip + 1;
         let loop_not_taken_ip = loop_fields.exit as IP;
-
-        // If we have looped more than the minimum number of iterations, reject empty
-        // matches. ES6 21.2.2.5.1 Note 4: "once the minimum number of
-        // repetitions has been satisfied, any more expansions of Atom that match the
-        // empty character sequence are not considered for further repetitions."
-        if loop_data.entry == pos && iteration > loop_fields.min_iters {
-            return None;
-        }
 
         match (do_taken, do_not_taken) {
             (false, false) => {
@@ -395,16 +408,17 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 // Only entering is viable.
                 MatchAttempter::<Input>::prepare_to_enter_loop(
                     &mut self.bts,
-                    pos,
+                    *pos,
                     loop_fields,
                     loop_data,
+                    1,
                 );
                 Some(loop_taken_ip)
             }
             (true, true) if !loop_fields.greedy => {
                 // Both arms are viable; backtrack into the loop.
                 let orig_pos = loop_data.entry;
-                loop_data.entry = pos;
+                loop_data.entry = *pos;
                 self.bts.push(BacktrackInsn::EnterNonGreedyLoop {
                     ip,
                     orig_pos,
@@ -417,13 +431,14 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 // Both arms are viable; backtrack out of the loop.
                 self.bts.push(BacktrackInsn::SetPosition {
                     ip: loop_not_taken_ip,
-                    pos,
+                    pos: *pos,
                 });
                 MatchAttempter::<Input>::prepare_to_enter_loop(
                     &mut self.bts,
-                    pos,
+                    *pos,
                     loop_fields,
                     loop_data,
+                    1,
                 );
                 Some(loop_taken_ip)
             }
@@ -533,6 +548,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         max: usize,
         ip: IP,
         greedy: bool,
+        disjoint_exit: bool,
     ) -> Option<IP> {
         let continuation = ip + 2;
         let check = if Dir::FORWARD {
@@ -543,6 +559,13 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         if greedy {
             let (min_pos, mut max_pos) =
                 Self::with_scm_loop_impl(self.re, input, *pos, min, max, dir, ip)?;
+            if disjoint_exit {
+                if check.is_some_and(|check| !check.admits(input, max_pos)) {
+                    return None;
+                }
+                *pos = max_pos;
+                return Some(continuation);
+            }
             if let Some(check) = check {
                 max_pos = Self::retreat_greedy(input, check, min_pos, max_pos)?;
             }
@@ -700,6 +723,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         *pos,
                         loop_fields,
                         loop_data,
+                        1,
                     );
                     return true;
                 }
@@ -1103,7 +1127,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     Insn::EnterLoop(fields) => {
                         // Entering a loop, not re-entering it.
                         self.s.loops.mat(fields.loop_id as usize).iters = 0;
-                        match self.run_loop::<Dir>(input, fields, pos, ip) {
+                        match self.run_loop::<Dir>(input, fields, &mut pos, ip) {
                             Some(next_ip) => {
                                 ip = next_ip;
                                 continue 'nextinsn;
@@ -1117,7 +1141,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     &Insn::LoopAgain { begin } => {
                         let act = match re.insns.iat(begin as IP) {
                             Insn::EnterLoop(fields) => {
-                                self.run_loop::<Dir>(input, fields, pos, begin as IP)
+                                self.run_loop::<Dir>(input, fields, &mut pos, begin as IP)
                             }
                             _ => rs_unreachable!("EnterLoop should always refer to loop field"),
                         };
@@ -1134,11 +1158,19 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         min_iters,
                         max_iters,
                         greedy,
+                        disjoint_exit,
                         ..
                     } => {
-                        if let Some(next_ip) = self
-                            .run_scm_loop(input, dir, &mut pos, min_iters, max_iters, ip, greedy)
-                        {
+                        if let Some(next_ip) = self.run_scm_loop(
+                            input,
+                            dir,
+                            &mut pos,
+                            min_iters,
+                            max_iters,
+                            ip,
+                            greedy,
+                            disjoint_exit,
+                        ) {
                             ip = next_ip;
                             continue 'nextinsn;
                         } else {

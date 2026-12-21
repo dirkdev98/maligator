@@ -121,6 +121,13 @@ where
         search: &Search,
     ) -> Option<Self::Position>;
 
+    /// Count consecutive ASCII characters before a stop byte or the limit.
+    /// Only indexers with one position per ASCII byte provide a bulk scan.
+    #[inline(always)]
+    fn ascii_run_before(&self, _pos: Self::Position, _limit: usize, _stops: [u8; 3]) -> usize {
+        0
+    }
+
     /// Whether `find_inner_literal` can search this input for `literal`. Only inputs
     /// whose elements are single code units at consecutive offsets can: there the
     /// literal's offset bounds the offsets of the match starts around it.
@@ -789,6 +796,14 @@ impl<'a> InputIndexer for AsciiInput<'a> {
     fn find_inner_literal(&self, from: usize, literal: &InnerLiteral) -> Option<usize> {
         let finder = literal.ascii.as_ref()?;
         Some(from + finder.find(self.contents().get(from..)?)?)
+    }
+
+    #[inline(always)]
+    fn ascii_run_before(&self, pos: Self::Position, limit: usize, stops: [u8; 3]) -> usize {
+        use bytesearch::ByteSearcher;
+        let end = pos + limit.min(self.right_end() - pos);
+        let bytes = self.slice(pos, end);
+        stops.find_in(bytes).unwrap_or(bytes.len())
     }
 
     fn searches_inner_literal(&self, literal: &InnerLiteral) -> bool {

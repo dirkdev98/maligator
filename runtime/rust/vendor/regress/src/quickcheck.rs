@@ -617,6 +617,39 @@ fn compile(prefixes: &[Prefix]) -> Option<QuickCheck> {
     Some(check)
 }
 
+/// A run of the primary arm can be consumed without backtracking when each
+/// byte matches the whole arm and rules out both the secondary arm and the
+/// loop exit at that position.
+fn ascii_loop_stops(re: &CompiledRegex, ip: IP, exit: IP) -> Option<[u8; 3]> {
+    let [Insn::Alt { secondary, .. }, body, Insn::Jump { target }, .., Insn::LoopAgain { begin }] =
+        &re.insns[ip + 1..exit]
+    else {
+        return None;
+    };
+    if *secondary as IP != ip + 4 || *target as IP != exit - 1 || *begin as IP != ip {
+        return None;
+    }
+    let mut analyzer = Analyzer {
+        re,
+        fuel: ANALYSIS_FUEL,
+    };
+    let body = analyzer.single_char_class(body)?;
+    let alternatives = analyzer.first(*secondary as IP, &mut Vec::new());
+    let exit = analyzer.first(exit, &mut Vec::new());
+    let mut stops = !body.ascii | alternatives.ascii | exit.ascii;
+    if !(1..=3).contains(&stops.count_ones()) {
+        return None;
+    }
+    let mut bytes = [stops.trailing_zeros() as u8; 3];
+    for byte in &mut bytes {
+        if stops != 0 {
+            *byte = stops.trailing_zeros() as u8;
+            stops &= stops - 1;
+        }
+    }
+    Some(bytes)
+}
+
 /// Add quick checks to the program entry, alternations, lookaheads and loops of
 /// `re`, and a start predicate when the program's first characters exclude most
 /// bytes.
@@ -684,20 +717,36 @@ pub(crate) fn annotate(re: &mut CompiledRegex) {
             }
             Insn::EnterLoop(ref fields) => {
                 let exit = fields.exit as IP;
+                let ascii_stops = ascii_loop_stops(re, ip, exit);
                 let body = check_for(re, ip + 1);
                 let exit = check_for(re, exit);
                 if let Insn::EnterLoop(fields) = &mut re.insns[ip] {
                     fields.body_check = body;
                     fields.exit_check = exit;
+                    fields.ascii_stops = ascii_stops;
                 }
             }
-            Insn::Loop1CharBody { .. } => {
+            Insn::Loop1CharBody { greedy, .. } => {
                 let id = check_for(re, ip + 2);
+                let mut analyzer = Analyzer {
+                    re,
+                    fuel: ANALYSIS_FUEL,
+                };
+                let disjoint = greedy
+                    && analyzer
+                        .single_char_class(&re.insns[ip + 1])
+                        .is_some_and(|body| {
+                            body.intersect(analyzer.first(ip + 2, &mut Vec::new()))
+                                .is_empty()
+                        });
                 if let Insn::Loop1CharBody {
-                    continuation_check, ..
+                    continuation_check,
+                    disjoint_exit,
+                    ..
                 } = &mut re.insns[ip]
                 {
                     *continuation_check = id;
+                    *disjoint_exit = disjoint;
                 }
             }
             _ => {}

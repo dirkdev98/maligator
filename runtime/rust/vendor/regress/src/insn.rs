@@ -31,6 +31,8 @@ pub struct LoopFields {
     pub body_check: QuickCheckId,
     /// Admits the positions where the loop may be left.
     pub exit_check: QuickCheckId,
+    /// ASCII bytes at which a deterministic one-byte iteration may stop or branch.
+    pub ascii_stops: Option<[u8; 3]>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +77,8 @@ pub enum Insn {
         greedy: bool,
         /// Admits the positions where the instruction after the body may match.
         continuation_check: QuickCheckId,
+        /// Earlier exits cannot match because the body and continuation start disjointly.
+        disjoint_exit: bool,
     },
 
     /// Set the IP to a new value.

@@ -347,6 +347,7 @@ impl Emitter {
                             exit: 0,
                             body_check: NO_QUICK_CHECK,
                             exit_check: NO_QUICK_CHECK,
+                            ascii_stops: None,
                         }));
                         self.result.loops += 1;
                         // Emit a sequence of ResetCaptureGroup for any contained groups.
@@ -364,6 +365,7 @@ impl Emitter {
                             max_iters: quant.max.unwrap_or(usize::MAX),
                             greedy: quant.greedy,
                             continuation_check: NO_QUICK_CHECK,
+                            disjoint_exit: false,
                         });
                         stack.push(Emitter::Node(loopee));
                     }
