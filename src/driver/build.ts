@@ -1098,6 +1098,8 @@ class BuildRun {
 	readonly #failures: Array<unknown> = [];
 	readonly #diagnostics: Array<Diagnostic> = [];
 	readonly #importErrors = new Map<string, string>();
+	/** Whether discovery has placed each early error in the static graph or a dynamic load. */
+	#linksPrepared = false;
 	readonly #packages: Packages;
 	readonly #requiredPackages: Packages;
 	/** Segments read and verified by this build, with their identity before the read. */
@@ -1589,6 +1591,7 @@ class BuildRun {
 		this.#cyclic = new Set();
 		this.#deferred.clear();
 		this.#importErrors.clear();
+		this.#linksPrepared = false;
 		this.#observations = undefined;
 		this.#resolutions = undefined;
 		this.#base = undefined;
@@ -2180,6 +2183,7 @@ class BuildRun {
 	}
 
 	#prepareDynamicLinks(): void {
+		this.#linksPrepared = true;
 		const nodes = [...this.#nodes.values()];
 		const dynamic = nodes.some(
 			({ outline }) =>
@@ -2830,6 +2834,10 @@ class BuildRun {
 			if (failure instanceof CompileError) diagnostics.push(...failure.diagnostics);
 			else throw failure;
 		}
+		// A build that fails before discovery could place its early errors reports them all.
+		if (diagnostics.length > 0 && !this.#linksPrepared)
+			for (const node of this.#nodes.values())
+				diagnostics.push(...(node.parseErrors ?? []));
 		if (diagnostics.length > 0) {
 			const unique = new Map(
 				diagnostics.map((diagnostic) => [JSON.stringify(diagnostic), diagnostic]),
