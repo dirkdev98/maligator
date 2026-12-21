@@ -12,6 +12,11 @@ typedef bool (*MalHostMacrotaskDrain)(MalVm *vm);
 // A zero cutoff opens a check phase. Nested immediates belong to the next phase.
 typedef bool (*MalHostImmediateDrain)(MalVm *vm, i64 *cutoff);
 void mal_host_set_immediate_drain(MalHostImmediateDrain drain);
+
+/* Runs one callback from a ready batch before the check phase. The drain sets the
+ * zero-initialized cutoff on entry and returns false at the batch boundary. */
+typedef bool (*MalHostPollDrain)(MalVm *vm, u64 *cutoff);
+void mal_host_set_poll_drain(MalHostPollDrain drain);
 typedef bool (*MalHostIdleNotify)(MalVm *vm);
 typedef int (*MalHostExitNotify)(MalVm *vm, int default_code);
 typedef bool (*MalHostTerminationCheck)(MalVm *vm);

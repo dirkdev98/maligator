@@ -45,6 +45,7 @@ static MAL_ISOLATE_LOCAL i32 mal_host_drain_count;
 static MAL_ISOLATE_LOCAL i32 mal_host_priority_drain_count;
 static MAL_ISOLATE_LOCAL i32 mal_host_shared_cursor;
 static MAL_ISOLATE_LOCAL MalHostImmediateDrain mal_host_immediate_drain;
+static MAL_ISOLATE_LOCAL MalHostPollDrain mal_host_poll_drain;
 static MAL_ISOLATE_LOCAL MalHostIdleNotify mal_host_idle_notify;
 static MAL_ISOLATE_LOCAL MalHostExitNotify mal_host_exit_notify;
 static MAL_ISOLATE_LOCAL MalHostTerminationCheck mal_host_termination_check;
@@ -72,6 +73,10 @@ void mal_host_cancel_check(MalHost *host, MalHostCheckJob *job) {
 
 void mal_host_set_immediate_drain(MalHostImmediateDrain drain) {
     mal_host_immediate_drain = drain;
+}
+
+void mal_host_set_poll_drain(MalHostPollDrain drain) {
+    mal_host_poll_drain = drain;
 }
 
 void mal_host_set_termination_check(MalHostTerminationCheck check) {
@@ -382,6 +387,8 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
     bool prefer_reactor = false;
     i64 immediate_cutoff = 0;
     bool native_checks_ran = false;
+    bool poll_drain_finished = false;
+    u64 poll_drain_cutoff = 0;
     i32 macrotasks_since_poll = MAL_HOST_REACTOR_POLL_INTERVAL;
     /* The poll phase: the host tasks that arrived before a poll returned run ahead of
      * the check phase, as libuv runs every callback one poll found before setImmediate's.
@@ -409,7 +416,8 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
         }
         bool timer_due = host->reactor.timer_count > 0 &&
             host->reactor.timers[0]->deadline_ns <= mal_reactor_now_ns();
-        if (macrotasks_since_poll >= MAL_HOST_REACTOR_POLL_INTERVAL || timer_due) {
+        bool poll_batch_active = !poll_drain_finished && poll_drain_cutoff != 0;
+        if (!poll_batch_active && (macrotasks_since_poll >= MAL_HOST_REACTOR_POLL_INTERVAL || timer_due)) {
             mal_reactor_poll(&host->reactor);
             macrotasks_since_poll = 0;
             mal_host_mark_poll(host, &poll_bound, &next_poll_bound);
@@ -417,7 +425,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             continue;
         }
         // A check phase in progress finishes first.
-        if (poll_bound != 0 && immediate_cutoff == 0 && !native_checks_ran) {
+        if (!poll_batch_active && poll_bound != 0 && immediate_cutoff == 0 && !native_checks_ran) {
             if (mal_host_run_runtime_macrotask(vm, poll_bound)) {
                 progressed = true;
                 prefer_reactor = true;
@@ -427,6 +435,16 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             }
             poll_bound = next_poll_bound;
             next_poll_bound = 0;
+        }
+        if (!poll_drain_finished && mal_host_poll_drain != nullptr) {
+            if (mal_host_poll_drain(vm, &poll_drain_cutoff)) {
+                progressed = true;
+                prefer_reactor = true;
+                macrotasks_since_poll++;
+                if (mal_gc_poll) mal_gc_safepoint(vm);
+                continue;
+            }
+            poll_drain_finished = true;
         }
         if (immediate_cutoff == 0 && !native_checks_ran && host->check_head != nullptr) {
             // Node drains native completions, then their microtasks, then JS immediates.
@@ -450,6 +468,9 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             continue;
         }
         bool finished_immediates = immediate_cutoff != 0 || native_checks_ran;
+        bool finished_poll_batch = poll_drain_cutoff != 0;
+        poll_drain_finished = false;
+        poll_drain_cutoff = 0;
         native_checks_ran = false;
         immediate_cutoff = 0;
         if (prefer_reactor && mal_host_drain_ready_timer(vm)) {
@@ -473,8 +494,8 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             if (mal_gc_poll) mal_gc_safepoint(vm);
             continue;
         }
-        // A nested immediate needs another check phase, even when the reactor is idle.
-        if (finished_immediates) continue;
+        // A nested immediate or a message outside the batch needs another turn.
+        if (finished_immediates || finished_poll_batch) continue;
         if (mal_gc_finish_pending_cycle(vm)) {
             continue;
         }

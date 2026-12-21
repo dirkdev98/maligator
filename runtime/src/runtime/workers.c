@@ -195,7 +195,10 @@ typedef struct Endpoint {
     Owner *owner;
     // Already linked on owner's ready chain (guarded by owner->mutex).
     bool ready_queued;
+    bool worker_batch;
     bool close_pending;
+    u64 ready_sequence;
+    u32 batch_remaining;
     struct Endpoint *ready_next;
     // The port's mutator owns these counters, including when polling an unstarted
     // port. Transfer carries them to the new mutator with the endpoint.
@@ -216,6 +219,11 @@ struct Channel {
 
 typedef struct WorkerThread WorkerThread;
 
+typedef struct ReadyEndpoints {
+    Endpoint *head;
+    Endpoint *tail;
+} ReadyEndpoints;
+
 // Per-isolate mailbox reachable from producers. Producers hold a reference and
 // post under `mutex`; teardown clears `reactor` first, after which posts only
 // release their references.
@@ -223,8 +231,10 @@ struct Owner {
     _Atomic(u32) refcount;
     pthread_mutex_t mutex;
     MalReactor *reactor;
-    Endpoint *ready_head;
-    Endpoint *ready_tail;
+    ReadyEndpoints ready;
+    ReadyEndpoints worker_ready;
+    u64 worker_sequence;
+    _Atomic(bool) worker_has_work;
     Message *broadcast_head;
     Message *broadcast_tail;
     bool broadcast_turn;
@@ -257,6 +267,7 @@ static Owner *owner_new(MalReactor *reactor) {
     if (owner == nullptr) return nullptr;
     atomic_init(&owner->refcount, 1);
     atomic_init(&owner->has_work, false);
+    atomic_init(&owner->worker_has_work, false);
     pthread_mutex_init(&owner->mutex, nullptr);
     owner->reactor = reactor;
     return owner;
@@ -398,6 +409,10 @@ static Channel *channel_new(u32 max_count, u64 max_bytes, u64 max_message_bytes,
     return channel;
 }
 
+static ReadyEndpoints *endpoint_ready_queue(Endpoint *endpoint, Owner *owner) {
+    return endpoint->worker_batch ? &owner->worker_ready : &owner->ready;
+}
+
 // Caller holds channel->mutex (lock order: channel, then owner).
 static void endpoint_notify_locked(Endpoint *endpoint) {
     Owner *owner = endpoint->owner;
@@ -408,10 +423,16 @@ static void endpoint_notify_locked(Endpoint *endpoint) {
         endpoint->ready_next = nullptr;
         // The ready chain holds a channel reference until the drain pops it.
         channel_retain(endpoint->channel);
-        if (owner->ready_tail != nullptr) owner->ready_tail->ready_next = endpoint;
-        else owner->ready_head = endpoint;
-        owner->ready_tail = endpoint;
-        atomic_store_explicit(&owner->has_work, true, memory_order_seq_cst);
+        ReadyEndpoints *ready = endpoint_ready_queue(endpoint, owner);
+        if (ready->tail != nullptr) ready->tail->ready_next = endpoint;
+        else ready->head = endpoint;
+        ready->tail = endpoint;
+        if (endpoint->worker_batch) {
+            endpoint->ready_sequence = ++owner->worker_sequence;
+            atomic_store_explicit(&owner->worker_has_work, true, memory_order_release);
+        } else {
+            atomic_store_explicit(&owner->has_work, true, memory_order_seq_cst);
+        }
         mal_reactor_wake(owner->reactor);
     }
     pthread_mutex_unlock(&owner->mutex);
@@ -426,18 +447,23 @@ static void endpoint_bind(Endpoint *endpoint, Owner *owner) {
     if (previous != nullptr && previous != owner) {
         short_lock(&previous->mutex);
         if (endpoint->ready_queued) {
+            ReadyEndpoints *ready = endpoint_ready_queue(endpoint, previous);
             Endpoint *before = nullptr;
-            Endpoint *queued = previous->ready_head;
+            Endpoint *queued = ready->head;
             while (queued != nullptr && queued != endpoint) {
                 before = queued;
                 queued = queued->ready_next;
             }
             if (queued == nullptr) abort();
             if (before != nullptr) before->ready_next = endpoint->ready_next;
-            else previous->ready_head = endpoint->ready_next;
-            if (previous->ready_tail == endpoint) previous->ready_tail = before;
+            else ready->head = endpoint->ready_next;
+            if (ready->tail == endpoint) ready->tail = before;
             endpoint->ready_next = nullptr;
             endpoint->ready_queued = false;
+            endpoint->batch_remaining = 0;
+            if (endpoint->worker_batch && ready->head == nullptr) {
+                atomic_store_explicit(&previous->worker_has_work, false, memory_order_release);
+            }
             removed_ready = true;
         }
         pthread_mutex_unlock(&previous->mutex);
@@ -4021,6 +4047,52 @@ static bool inbox_deliver(MalVm *vm, Isolate *iso) {
     return false;
 }
 
+// Each nominated port takes the messages pending when its batch begins. Keep
+// bounded messages shared until each delivery so admission, discard and forward
+// still see the queued messages. A later notification belongs to the next turn.
+static bool workers_poll_drain(MalVm *vm, u64 *cutoff) {
+    Isolate *iso = g_isolate;
+    if (iso == nullptr) return false;
+    Owner *owner = iso->owner;
+    if (!atomic_load_explicit(&owner->worker_has_work, memory_order_acquire)) return false;
+    short_lock(&owner->mutex);
+    Endpoint *endpoint = owner->worker_ready.head;
+    if (*cutoff == 0 && endpoint != nullptr) *cutoff = owner->worker_sequence;
+    bool eligible = endpoint != nullptr && endpoint->ready_sequence <= *cutoff;
+    pthread_mutex_unlock(&owner->mutex);
+    if (!eligible) return false;
+
+    // Only this mutator can take a ready port off its owner's chain.
+    Channel *channel = endpoint->channel;
+    PortRecord *port = iso->ports;
+    while (port != nullptr && port->endpoint != endpoint) port = port->next;
+    if (port == nullptr || !port->started) abort();
+    short_lock(&channel->mutex);
+    if (endpoint->batch_remaining == 0) endpoint->batch_remaining = endpoint->count;
+    Message *message = endpoint_pop_locked(endpoint);
+    bool closing = message == nullptr && endpoint->close_pending && !port->closed_emitted;
+    if (message == nullptr || --endpoint->batch_remaining == 0 || endpoint->count == 0) {
+        short_lock(&owner->mutex);
+        ReadyEndpoints *ready = &owner->worker_ready;
+        ready->head = endpoint->ready_next;
+        if (ready->head == nullptr) {
+            ready->tail = nullptr;
+            atomic_store_explicit(&owner->worker_has_work, false, memory_order_release);
+        }
+        endpoint->ready_queued = false;
+        endpoint->batch_remaining = 0;
+        pthread_mutex_unlock(&owner->mutex);
+        if (endpoint->count > 0 || (message != nullptr && endpoint->close_pending)) {
+            endpoint_notify_locked(endpoint);
+        }
+        channel_release(channel); // the live port still owns its reference
+    }
+    pthread_mutex_unlock(&channel->mutex);
+    if (message != nullptr) port_deliver(vm, port, message);
+    else if (closing) port_emit_close(vm, port);
+    return true;
+}
+
 static bool workers_drain(MalVm *vm) {
     Isolate *iso = g_isolate;
     if (iso == nullptr) return false;
@@ -4076,7 +4148,7 @@ static bool workers_drain(MalVm *vm) {
         // Exit follows queued messages; falling through also prevents a requeued exit starving them.
         short_lock(&owner->mutex);
     }
-    Endpoint *endpoint = owner->ready_head;
+    Endpoint *endpoint = owner->ready.head;
     Message *broadcast = nullptr;
     if (owner->broadcast_head != nullptr && (endpoint == nullptr || owner->broadcast_turn)) {
         broadcast = owner->broadcast_head;
@@ -4085,12 +4157,12 @@ static bool workers_drain(MalVm *vm) {
         owner->broadcast_turn = false;
         endpoint = nullptr;
     } else if (endpoint != nullptr) {
-        owner->ready_head = endpoint->ready_next;
-        if (owner->ready_head == nullptr) owner->ready_tail = nullptr;
+        owner->ready.head = endpoint->ready_next;
+        if (owner->ready.head == nullptr) owner->ready.tail = nullptr;
         endpoint->ready_queued = false;
         owner->broadcast_turn = true;
     }
-    if (owner->ready_head == nullptr && owner->events_head == nullptr && owner->broadcast_head == nullptr) {
+    if (owner->ready.head == nullptr && owner->events_head == nullptr && owner->broadcast_head == nullptr) {
         atomic_store_explicit(&owner->has_work, false, memory_order_seq_cst);
     }
     pthread_mutex_unlock(&owner->mutex);
@@ -4676,6 +4748,8 @@ static MalValue worker_construct_entry(MalVm *vm, const MalValue *args, i32 argc
     thread->retain_listeners = application != nullptr ? application->retain_listeners
                                                       : mal_host(vm) != nullptr && mal_host(vm)->retain_listeners;
     thread->name = value_to_cstring(name);
+    channel->side[0].worker_batch = !node;
+    channel->side[1].worker_batch = !node;
     thread->child_endpoint = &channel->side[1];
     thread->data = snapshot;
     thread->data_bytes = charged ? data_bytes : 0;
@@ -5023,6 +5097,7 @@ bool mal_workers_install(MalVm *vm) {
     g_isolate = iso;
     mal_gc_register_root_source(workers_scan_roots, nullptr);
     mal_host_register_macrotask_drain(workers_drain, nullptr, MAL_HOST_DRAIN_PRIVATE);
+    mal_host_set_poll_drain(workers_poll_drain);
 
     iso->port_prototype = prototype_new(vm);
     define_port_methods(vm, mal_value_to_object(iso->port_prototype), POST_TRANSACTIONAL);
@@ -5183,11 +5258,14 @@ void mal_workers_shutdown(MalVm *vm) {
     Owner *owner = iso->owner;
     short_lock(&owner->mutex);
     owner->reactor = nullptr;
-    Endpoint *ready = owner->ready_head;
+    Endpoint *ready = owner->ready.head;
+    if (owner->ready.tail != nullptr) owner->ready.tail->ready_next = owner->worker_ready.head;
+    else ready = owner->worker_ready.head;
     WorkerThread *events = owner->events_head;
     Message *broadcast = owner->broadcast_head;
     owner->broadcast_head = owner->broadcast_tail = nullptr;
-    owner->ready_head = owner->ready_tail = nullptr;
+    owner->ready = (ReadyEndpoints) {0};
+    owner->worker_ready = (ReadyEndpoints) {0};
     owner->events_head = nullptr;
     pthread_mutex_unlock(&owner->mutex);
     while (ready != nullptr) {
