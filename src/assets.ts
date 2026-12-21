@@ -11,7 +11,13 @@ import {
 } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
+import {
+	brotliCompressSync,
+	brotliDecompressSync,
+	constants as zlibConstants,
+	gunzipSync,
+	gzipSync,
+} from "node:zlib";
 import { writeFileAtomically } from "./atomic-file.ts";
 import { BuildConfigError } from "./build-config-error.ts";
 import { lexicalNameComparator, walkDirectoryTree } from "./file-tree.ts";
@@ -22,7 +28,7 @@ export const ASSET_COMPLETION_MARKER = ".maligator-asset-complete";
 export interface IncludedAssetFile {
 	/** Slash-separated path below the asset's directory, or the file name. */
 	path: string;
-	/** Absolute build-host path consumed by C23 `#embed`. */
+	/** Absolute build-host path of a snapshot whose bytes hash to `digest`. */
 	sourcePath: string;
 	/** Original project input watched for changes. */
 	inputPath: string;
@@ -36,7 +42,7 @@ export interface IncludedAssetFile {
 }
 
 export interface CompressedAssetFile {
-	/** Absolute build-host path consumed by C23 `#embed`. */
+	/** Absolute build-host path of a copy whose bytes hash to `digest`. */
 	sourcePath: string;
 	size: number;
 	digest: string;
@@ -301,7 +307,9 @@ const COMPRESSION_THRESHOLD = 1024;
 
 /**
  * A compressed copy of `file`, kept only when it saves at least a tenth. Copies are
- * cached by content digest, so an unchanged file is compressed once per cache.
+ * cached by content digest, so an unchanged file is compressed once per cache. A
+ * cached copy is reused only when it decodes to exactly `file`'s bytes; a damaged
+ * one is compressed again instead of reaching an image.
  */
 function compressedCopy(
 	file: IncludedAssetFile,
@@ -309,11 +317,11 @@ function compressedCopy(
 	directory: string,
 ): CompressedAssetFile | undefined {
 	const target = path.join(directory, "asset-compressed", `${file.digest}.${encoding}`);
-	let bytes: Uint8Array;
-	try {
-		bytes = new Uint8Array(readFileSync(target));
-	} catch {
+	let bytes = verifiedCopy(target, file, encoding);
+	if (bytes === undefined) {
 		const source = readFileSync(file.sourcePath);
+		if (hash("sha256", source, "hex") !== file.digest)
+			throw new Error(`asset snapshot changed during the build: ${file.sourcePath}`);
 		bytes = new Uint8Array(
 			encoding === "brotli"
 				? brotliCompressSync(source, {
@@ -329,6 +337,26 @@ function compressedCopy(
 	}
 	if (bytes.length > file.size * 0.9) return undefined;
 	return { sourcePath: target, size: bytes.length, digest: hash("sha256", bytes, "hex") };
+}
+
+/** The cached copy at `target` when it decodes, with `encoding`, to `file`'s bytes. */
+function verifiedCopy(
+	target: string,
+	file: IncludedAssetFile,
+	encoding: "brotli" | "gzip",
+): Uint8Array | undefined {
+	try {
+		const bytes = new Uint8Array(readFileSync(target));
+		// Brotli carries no checksum, so only the decoded digest proves a copy intact.
+		const options = { maxOutputLength: file.size };
+		const decoded =
+			encoding === "brotli"
+				? brotliDecompressSync(bytes, options)
+				: gunzipSync(bytes, options);
+		return hash("sha256", decoded, "hex") === file.digest ? bytes : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 function compressServedFiles(files: Array<IncludedAssetFile>, directory: string): void {

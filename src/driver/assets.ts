@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
@@ -138,8 +139,15 @@ export function encodeAssetTable(assets: ReadonlyArray<IncludedAsset>): Uint8Arr
 	};
 	const string = (value: string) => blob(Buffer.from(`${value}\0`));
 	const copy = (file: CompressedAssetFile | undefined) => {
-		if (file === undefined) word(0);
-		else blob(readFileSync(file.sourcePath));
+		if (file === undefined) return word(0);
+		const bytes = readFileSync(file.sourcePath);
+		// Collection verified these bytes; a copy changed since then fails the link
+		// instead of publishing an image with a payload nobody checked.
+		if (bytes.length !== file.size || hash("sha256", bytes, "hex") !== file.digest)
+			throw new BuildConfigError(
+				`embedded asset copy '${file.sourcePath}' changed after it was verified`,
+			);
+		blob(bytes);
 	};
 	word(assets.length);
 	for (const asset of assets) {

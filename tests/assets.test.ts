@@ -16,6 +16,7 @@ import {
 	matchAssetPath,
 } from "../src/assets.ts";
 import { BuildConfigError } from "../src/build-config.ts";
+import { encodeAssetTable } from "../src/driver/assets.ts";
 import { assetPatternCases } from "./fixtures/asset-pattern-cases.ts";
 
 function fixture(): string {
@@ -42,6 +43,20 @@ function declare(kind: "file" | "directory", file: string, options: Options = {}
 
 function directory(root: string, options: Options = {}) {
 	return declare("directory", path.join(root, "tree"), options);
+}
+
+/** A served script large enough to gain gzip and Brotli copies. */
+function servedScript(root: string) {
+	const file = path.join(root, "tree", "app.js");
+	writeFileSync(file, "export const greeting = 'hello';\n".repeat(200));
+	return { ...declare("file", file), served: true as const };
+}
+
+function flipByte(file: string, fromEnd: number): void {
+	const bytes = readFileSync(file);
+	const index = bytes.length - fromEnd;
+	bytes.writeUInt8(bytes.readUInt8(index) ^ 0xff, index);
+	writeFileSync(file, bytes);
 }
 
 function paths(declaration: EmbedDeclaration): Array<string> {
@@ -157,5 +172,33 @@ describe("embedded asset collection", () => {
 
 		writeFileSync(warm.sourcePath, "xxxxx");
 		expect(readFileSync(collect().sourcePath, "utf-8")).toBe("root\n");
+	});
+
+	it("compresses a damaged cached copy again and embeds what a clean build embeds", () => {
+		const root = fixture();
+		const declaration = servedScript(root);
+		const table = (cacheDirectory: string) =>
+			encodeAssetTable(collectEmbeddedAssets([declaration], { cacheDirectory }, true));
+		const clean = table(path.join(root, "clean-cache"));
+		const cacheDirectory = path.join(root, "cache");
+		const { brotli, gzip } = collectEmbeddedAssets(
+			[declaration],
+			{ cacheDirectory },
+			true,
+		)[0]!.files[0]!;
+		flipByte(gzip!.sourcePath, 8);
+		flipByte(brotli!.sourcePath, Math.ceil(brotli!.size / 2));
+		expect(table(cacheDirectory)).toEqual(clean);
+	});
+
+	it("rejects a compressed copy that changed after collection", () => {
+		const root = fixture();
+		const assets = collectEmbeddedAssets(
+			[servedScript(root)],
+			{ cacheDirectory: path.join(root, "cache") },
+			true,
+		);
+		flipByte(assets[0]!.files[0]!.gzip!.sourcePath, 8);
+		expect(() => encodeAssetTable(assets)).toThrow(BuildConfigError);
 	});
 });
