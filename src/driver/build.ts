@@ -314,10 +314,11 @@ interface Bucket {
 	readonly archive: string;
 }
 
-/** One import of a module as its source writes it and the module it loads, by id. */
+/** A resolution in the module's source and its target, by id. */
 interface ImportEdge {
 	readonly specifier: string;
 	readonly module: string;
+	readonly resolveOnly?: true;
 }
 
 /** An import edge with the names the module imports through it. */
@@ -355,7 +356,7 @@ interface HeadModule {
  * reopen only the modules that consume what changed.
  */
 interface ProductHead {
-	readonly schema: 7;
+	readonly schema: 8;
 	readonly assetDigest?: string;
 	readonly complexExports?: boolean;
 	/** A module reads a namespace or requires an ES module, which the entry's launcher populates. */
@@ -1021,7 +1022,7 @@ function primordialOptions(policy: PrimordialPolicy | undefined) {
 
 function readHead(store: Store | undefined, key: string): StoredHead | undefined {
 	const head = store?.getRecord<ProductHead>("product", key);
-	if (head?.schema !== 7) return undefined;
+	if (head?.schema !== 8) return undefined;
 	return { head, identities: store!.getLocal<Identities>("identities", key) };
 }
 
@@ -1119,13 +1120,17 @@ class BuildRun {
 	#observations: ReadonlyArray<Observation> | undefined;
 	/** The previous head's resolutions, all still valid, while an incremental build reuses its graph. */
 	#resolutions: ReadonlyArray<Resolution> | undefined;
-	/** Import targets by specifier, per module's import list, built when first looked up. */
+	/** Each import list can resolve the same specifier through both module loaders. */
 	readonly #importTargets = new WeakMap<
 		ReadonlyArray<ImportEdge>,
 		ReadonlyMap<string, string>
 	>();
-	readonly #resolver: ImportResolver = (importer, specifier) =>
-		this.#importTarget(importer, specifier);
+	readonly #filenameTargets = new WeakMap<
+		ReadonlyArray<ImportEdge>,
+		ReadonlyMap<string, string>
+	>();
+	readonly #resolver: ImportResolver = (importer, specifier, resolveOnly) =>
+		this.#importTarget(importer, specifier, resolveOnly);
 	/**
 	 * The previous head while an incremental build reuses its graph: a module this
 	 * build has no node for is that head's entry, unchanged, so the build creates nodes
@@ -1318,6 +1323,7 @@ class BuildRun {
 				node.imports!.some(
 					(edge, index) =>
 						edge.specifier !== before[index]!.specifier ||
+						edge.resolveOnly !== before[index]!.resolveOnly ||
 						edge.module !== before[index]!.module,
 				)
 			) {
@@ -1518,15 +1524,23 @@ class BuildRun {
 		return node ? node.exports : this.#baseModule(id)?.exports;
 	}
 
-	/** The id of the module an import of `importer` loads, as this build resolved it. */
-	#importTarget(importer: string, specifier: string): string | undefined {
+	#importTarget(
+		importer: string,
+		specifier: string,
+		resolveOnly?: true,
+	): string | undefined {
 		const imports =
 			this.#nodes.get(importer)?.imports ?? this.#baseModule(importer)?.imports;
 		if (imports === undefined) return undefined;
-		let targets = this.#importTargets.get(imports);
+		const cache = resolveOnly ? this.#filenameTargets : this.#importTargets;
+		let targets = cache.get(imports);
 		if (targets === undefined) {
-			targets = new Map(imports.map((edge) => [edge.specifier, edge.module]));
-			this.#importTargets.set(imports, targets);
+			targets = new Map(
+				imports
+					.filter((edge) => edge.resolveOnly === resolveOnly)
+					.map((edge) => [edge.specifier, edge.module]),
+			);
+			cache.set(imports, targets);
 		}
 		return targets.get(specifier);
 	}
@@ -1755,17 +1769,25 @@ class BuildRun {
 				? this.#locate(
 						node,
 						at,
-						record.require,
+						record.resolveOnly ? record.specifier : record.require,
 						record.dynamicOnly,
 						record.createdRequireBase,
 					)
-				: previous?.specifier === record.specifier
+				: previous?.specifier === record.specifier &&
+					  previous.resolveOnly === record.resolveOnly
 					? previous.module
 					: undefined;
-			// An invalid specifier fails the build, so its edge leads nowhere.
-			if ((record.require !== undefined || record.dynamicOnly) && module === undefined)
+			if (
+				(record.resolveOnly || record.require !== undefined || record.dynamicOnly) &&
+				module === undefined
+			)
 				continue;
-			imports.push({ specifier: record.specifier, module: module ?? "" });
+			imports.push({
+				specifier: record.specifier,
+				module: module ?? "",
+				...(record.resolveOnly ? { resolveOnly: true } : {}),
+			});
+			if (record.resolveOnly) continue;
 			if (discovering && module !== undefined) this.#visit(module, "dependency", at);
 			if (
 				discovering &&
@@ -1921,6 +1943,19 @@ class BuildRun {
 		optional?: true,
 		createdRequireBase?: string,
 	): string | undefined {
+		if (require !== undefined) {
+			if (hostImportSlot(canonicalHostSpecifier(require), "default") >= 0)
+				return undefined;
+			try {
+				const base = createdRequirePath(node.path, createdRequireBase);
+				if (base === undefined) return undefined;
+				const file = this.#requiredPackages.resolve(base, require, this.#observer);
+				return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
+			} catch (error) {
+				if (!(error instanceof PackageResolutionError)) throw error;
+				return undefined;
+			}
+		}
 		if (at.specifier === PROCESS_MODULE) return PROCESS_MODULE;
 		const data = /^\0data:(json|text|bytes):([^]*)$/u.exec(at.specifier);
 		if (data !== null) {
@@ -1966,19 +2001,7 @@ class BuildRun {
 			const file = fileURLToPath(new URL(`../${source}`, import.meta.url));
 			return moduleId(this.#rootDirectory, file);
 		}
-		if (require !== undefined) {
-			if (hostImportSlot(canonicalHostSpecifier(require), "default") >= 0)
-				return undefined;
-			try {
-				const base = createdRequirePath(node.path, createdRequireBase);
-				if (base === undefined) return undefined;
-				const file = this.#requiredPackages.resolve(base, require, this.#observer);
-				return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
-			} catch (error) {
-				if (!(error instanceof PackageResolutionError)) throw error;
-				return undefined;
-			}
-		}
+
 		if (this.#c.options.ffi?.modules.has(at.specifier)) return at.specifier;
 		if (!at.specifier.startsWith("./") && !at.specifier.startsWith("../")) {
 			let message = `cannot find module ${JSON.stringify(at.specifier)}`;
@@ -2117,7 +2140,8 @@ class BuildRun {
 	 */
 	#resolve(node: Node): void {
 		if (node.resolving || node.outline === undefined) return;
-		for (const { module: imported } of node.imports!) {
+		for (const { module: imported, resolveOnly } of node.imports!) {
+			if (resolveOnly) continue;
 			const target = this.#nodes.get(imported);
 			if (target === undefined) {
 				if (this.#baseModule(imported)) continue;
@@ -2397,8 +2421,8 @@ class BuildRun {
 				outline.imports.some((record) => record.createdRequireBase !== undefined))
 		)
 			return true;
-		for (const { module } of node.imports!)
-			if (hasComplexExports(this.#exportsOf(module) ?? [])) return true;
+		for (const { module, resolveOnly } of node.imports!)
+			if (!resolveOnly && hasComplexExports(this.#exportsOf(module) ?? [])) return true;
 		const scope = this.#exportScope();
 		return outline.families.some((summary) =>
 			summary.reads.some(({ specifier, name, namespace, dynamic }) => {
@@ -3278,7 +3302,9 @@ class BuildRun {
 				stack.pop();
 				continue;
 			}
-			const imported = this.#nodes.get(imports[top.next++]!.module)!;
+			const edge = imports[top.next++]!;
+			if (edge.resolveOnly) continue;
+			const imported = this.#nodes.get(edge.module)!;
 			if (visited.has(imported.id)) continue;
 			visited.add(imported.id);
 			stack.push({ node: imported, next: 0 });
@@ -3649,7 +3675,7 @@ class BuildRun {
 			index = graphIndex(modules);
 		}
 		const head: ProductHead = {
-			schema: 7,
+			schema: 8,
 			...(this.#assetDigest === undefined ? {} : { assetDigest: this.#assetDigest }),
 			...(modules.some((module) => module.commonJS) ? { commonJS: true } : {}),
 			...(this.#program?.workers ? { workers: true } : {}),
@@ -3688,7 +3714,11 @@ class BuildRun {
 		if (!isNode(module)) return module.imports;
 		return (
 			module.outline?.imports.flatMap((record): Array<ImportUse> => {
-				const target = this.#importTarget(module.id, record.specifier);
+				const target = this.#importTarget(
+					module.id,
+					record.specifier,
+					record.resolveOnly,
+				);
 				return target === undefined
 					? []
 					: [
@@ -3696,6 +3726,7 @@ class BuildRun {
 								specifier: record.specifier,
 								module: target,
 								names: record.names,
+								...(record.resolveOnly ? { resolveOnly: true } : {}),
 								...(record.namespace || record.dynamic || record.require !== undefined
 									? { all: true }
 									: {}),
@@ -4144,6 +4175,7 @@ function graphIndex(modules: ReadonlyArray<HeadModule>): HeadIndex {
 	modules.forEach((module, position) => {
 		positions[module.id] = position;
 		for (const use of module.imports) {
+			if (use.resolveOnly) continue;
 			const list = (importers[use.module] ??= []);
 			// A module that imports another twice is one importer.
 			if (list.at(-1) !== position) list.push(position);

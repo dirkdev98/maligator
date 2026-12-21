@@ -1,10 +1,18 @@
-import { spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+	mkdirSync,
+	realpathSync,
+	renameSync,
+	symlinkSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { requireBuild, WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import type { CliBuild, TraceDocument } from "../../bench/poc/scaling/harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	build,
 	canLink,
@@ -236,6 +244,49 @@ describe.skipIf(!canLink)("R09 module resolution by real path", () => {
 			await watcher.quit();
 		}
 	}, 240_000);
+
+	test("restarts refresh a resolve-only target that appears and disappears", () => {
+		const target = sourceProject({
+			"main.js": `import probe from "./probe.cjs"; await probe();`,
+			"probe.cjs": `module.exports = async () => {
+				const { kind } = await import("orchard-notes");
+				try {
+					console.log(kind, require.resolve("orchard-notes"));
+				} catch (error) {
+					console.log(kind, error.code);
+				}
+			};`,
+			"node_modules/orchard-notes/package.json":
+				'{"type":"module","exports":{"import":"./label.js","require":"./notes.txt"}}',
+			"node_modules/orchard-notes/label.js": 'export const kind = "orchard";',
+		});
+		const filename = path.join(target.graph.root, "node_modules/orchard-notes/notes.txt");
+		const run = (project: Project) =>
+			execFileSync(project.output, [], { encoding: "utf8", timeout: 10_000 });
+		function buildBoth(step: string) {
+			requireBuild(`${step} (restart)`, build(target, pack));
+			const clean = cleanCopy(target);
+			requireBuild(`${step} (clean)`, build(clean, pack));
+			return clean;
+		}
+
+		const missing = nodeReferenceOutput([target.graph.entry]);
+		const initial = buildBoth("initially missing");
+		expect(run(initial)).toBe(missing);
+		expect(run(target)).toBe(missing);
+
+		writeFileSync(filename, "pear");
+		const present = nodeReferenceOutput([target.graph.entry]);
+		const appeared = buildBoth("target appeared");
+		// Run after unlinking so a filesystem fallback cannot mask a stale persisted resolution.
+		unlinkSync(filename);
+		expect(run(appeared)).toBe(present);
+		expect(run(target)).toBe(present);
+
+		const disappeared = buildBoth("target disappeared");
+		expect(run(disappeared)).toBe(missing);
+		expect(run(target)).toBe(missing);
+	});
 
 	test("a module outside the package root is identified, and named in frames, by its real path", () => {
 		const workspace = scratchRoot();

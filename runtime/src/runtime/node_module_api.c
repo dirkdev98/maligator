@@ -1,5 +1,6 @@
 #include "node_module_api.h"
 
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,9 +10,12 @@
 
 #include "array_object.h"
 #include "ascii.h"
+#include "builtin_json.h"
 #include "builtin_uri.h"
+#include "host/posix_fs.h"
 #include "text_buffer.h"
 #include "node_url.h"
+#include "node_path.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -118,7 +122,7 @@ static void node_module_throw_not_found(MalVm *vm, MalString *id, const char *de
 }
 
 // Each created require owns a synthetic parent and the compiler attaches its static edges.
-enum { REQUIRE_TABLE, REQUIRE_FILENAMES, REQUIRE_PARENT, REQUIRE_SLOT_COUNT };
+enum { REQUIRE_TABLE, REQUIRE_RESOLVER, REQUIRE_PARENT, REQUIRE_SLOT_COUNT };
 
 static bool node_module_table_lookup(MalValue require, i32 slot, MalValue id, MalValue *out) {
     MalValue table = mal_native_function_object_get_slot(mal_value_to_native_function_object(require), slot);
@@ -169,26 +173,30 @@ static MalValue node_module_require(
     return mal_value_new_undefined();
 }
 
-// Slots: [require].
+enum { RESOLVE_DIRECTORY, RESOLVE_FILENAMES, RESOLVE_SLOT_COUNT };
+
 static MalValue node_module_require_resolve(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) receiver;
-    (void) new_target;
-    MalValue id = argc > 0 ? args[0] : mal_value_new_undefined();
-    if (!mal_value_is_string(id)) {
-        mal_node_throw_invalid_arg_type(vm, "request", "of type string", id);
-        return mal_value_new_undefined();
-    }
-    MalValue require = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
-    MalValue filename;
-    if (node_module_table_lookup(require, REQUIRE_FILENAMES, id, &filename)) return filename;
-    for (usize i = 0; i < countof(node_module_builtin_names); i++) {
-        if (node_module_matches_builtin(mal_value_to_string(id), node_module_builtin_names[i])) return id;
-    }
-    node_module_throw_not_found(vm, mal_value_to_string(id),
-        "");
-    return mal_value_new_undefined();
+    MalVm *, MalValue, const MalValue *, i32, MalValue, MalValue);
+static MalValue node_module_require_resolve_paths(
+    MalVm *, MalValue, const MalValue *, i32, MalValue, MalValue);
+
+MalValue mal_node_module_add_require_resolve(
+    MalVm *vm, MalValue require, MalValue directory, MalValue filenames) {
+    MalValue roots[] = {require, directory, filenames, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    roots[3] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+        &vm->heap, prototype, mal_intrinsic_ascii(vm, "resolve"), 1,
+        node_module_require_resolve, &roots[1], RESOLVE_SLOT_COUNT));
+    roots[4] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+        &vm->heap, prototype, mal_intrinsic_ascii(vm, "paths"), 1,
+        node_module_require_resolve_paths, &roots[1], 1));
+    MalPropertyFlags visible = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[3]), "paths", roots[4], visible);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "resolve", roots[3], visible);
+    mal_gc_unroot(&root);
+    return roots[3];
 }
 
 enum { META_RESOLVE_URL, META_RESOLVE_FILENAME, META_RESOLVE_TABLE, META_RESOLVE_MANIFEST,
@@ -491,7 +499,8 @@ static MalValue node_module_create_require(
     MalValue directory = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) path,
         slash > 1 ? slash - 1 : slash));
     free(path);
-    mal_intrinsic_define_data(vm, parent, "path", directory, visible);
+    roots[1] = directory;
+    mal_intrinsic_define_data(vm, parent, "path", roots[1], visible);
     mal_intrinsic_define_data(vm, parent, "loaded", MAL_VALUE_FALSE, visible);
     mal_intrinsic_define_data(vm, parent, "exports", mal_value_from_object(mal_intrinsic_new_object(vm)), visible);
     mal_intrinsic_define_data(vm, parent, "children", mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0)), visible);
@@ -503,11 +512,8 @@ static MalValue node_module_create_require(
         node_module_require, slots, countof(slots)));
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "main",
         vm->intrinsics[MAL_INTRINSIC_CJS_MAIN_MODULE], visible);
-    roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
-        &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "resolve"), 1,
-        node_module_require_resolve, &roots[0], 1));
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "resolve", roots[1],
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    MalValue resolve = mal_node_module_add_require_resolve(vm, roots[0], roots[1], MAL_VALUE_UNDEFINED);
+    mal_native_function_object_set_slot(mal_value_to_native_function_object(roots[0]), REQUIRE_RESOLVER, resolve);
     MalValue require = roots[0];
     mal_gc_unroot(&root);
     return require;
@@ -525,7 +531,8 @@ static MalValue node_module_attach_require_table(
     MalNativeFunctionObject *require = mal_value_to_native_function_object(args[0]);
     if (require->callback != node_module_require) return mal_value_new_undefined();
     mal_native_function_object_set_slot(require, REQUIRE_TABLE, args[1]);
-    mal_native_function_object_set_slot(require, REQUIRE_FILENAMES, args[2]);
+    MalValue resolve = mal_native_function_object_get_slot(require, REQUIRE_RESOLVER);
+    mal_native_function_object_set_slot(mal_value_to_native_function_object(resolve), RESOLVE_FILENAMES, args[2]);
     return mal_value_new_undefined();
 }
 
@@ -639,15 +646,17 @@ static MalValue module_node_module_paths(
         mal_node_throw_invalid_arg_type(vm, "from", "of type string", from);
         return mal_value_new_undefined();
     }
-    char *path = module_c_string(vm, from);
-    if (path == nullptr) return mal_value_new_undefined();
+    MalValue absolute = mal_node_path_resolve_path(vm, from);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    char *path = module_c_string(vm, absolute);
+    if (path == nullptr) return MAL_VALUE_UNDEFINED;
     char resolved[PATH_MAX];
-    if (path[0] == '/') snprintf(resolved, sizeof resolved, "%s", path);
-    else {
-        char cwd[PATH_MAX];
-        snprintf(resolved, sizeof resolved, "%s/%s", getcwd(cwd, sizeof cwd) != nullptr ? cwd : "", path);
-    }
+    int written = snprintf(resolved, sizeof resolved, "%s", path);
     free(path);
+    if (written < 0 || written >= PATH_MAX) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Module lookup path is too long");
+        return MAL_VALUE_UNDEFINED;
+    }
     MalValue result = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
     MalRootSpan root;
     mal_gc_root(&root, &result, 1);
@@ -800,6 +809,20 @@ static MalValue module_global_paths(MalVm *vm) {
     MalRootSpan root;
     mal_gc_root(&root, &result, 1);
     u32 index = 0;
+    const char *node_path = getenv("NODE_PATH");
+    while (node_path != nullptr && node_path[0] != '\0') {
+        const char *end = strchr(node_path, ':');
+        usize length = end == nullptr ? strlen(node_path) : (usize) (end - node_path);
+        if (length > 0) {
+            MalString *entry = mal_string_from_utf8(&vm->heap, (const byte *) node_path, length);
+            if (entry == nullptr) {
+                mal_vm_throw_allocation_error(vm);
+                break;
+            }
+            mal_array_object_store(mal_value_to_array_object(result), mal_key_index(index++), mal_value_from_string(entry));
+        }
+        node_path = end == nullptr ? nullptr : end + 1;
+    }
     const char *home = getenv("HOME");
     char entry[PATH_MAX + 32];
     if (home != nullptr && home[0] != '\0') {
@@ -811,6 +834,479 @@ static MalValue module_global_paths(MalVm *vm) {
     const char *prefix = getenv("NODE_PREFIX");
     snprintf(entry, sizeof entry, "%s/lib/node", prefix != nullptr ? prefix : "/usr/local");
     mal_array_object_store(mal_value_to_array_object(result), mal_key_index(index), module_utf8(vm, entry));
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static bool require_is_builtin(MalString *id) {
+    for (usize i = 0; i < countof(node_module_builtin_names); i++) {
+        if (node_module_matches_builtin(id, node_module_builtin_names[i])) return true;
+    }
+    // Node can resolve these names even though the runtime has no exports for them.
+    const char *names[] = {
+        "_http_agent", "_http_client", "_http_common", "_http_incoming", "_http_outgoing",
+        "_http_server", "_tls_common", "_tls_wrap", "inspector/promises", "repl", "trace_events",
+        "wasi", "node:ffi", "node:sea", "node:test/reporters",
+    };
+    for (usize i = 0; i < countof(names); i++) {
+        if (node_module_matches_builtin(id, names[i])) return true;
+    }
+    return false;
+}
+
+static bool require_is_relative(const char *id) {
+    return strcmp(id, ".") == 0 || strcmp(id, "..") == 0 ||
+        strncmp(id, "./", 2) == 0 || strncmp(id, "../", 3) == 0;
+}
+
+static char *require_path_text(MalVm *vm, MalValue value) {
+    char *text = nullptr;
+    usize length;
+    if (mal_string_to_utf8_c_string(mal_value_to_string(value), &text, &length)
+        == MAL_UTF8_C_STRING_ALLOCATION_FAILED) mal_vm_throw_allocation_error(vm);
+    return text;
+}
+
+static MalValue require_lookup_paths(MalVm *vm, MalValue directory, bool relative, bool globals) {
+    MalValue roots[] = {directory, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (relative) {
+        roots[1] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
+        if (mal_value_is_string(directory))
+            mal_array_object_store(mal_value_to_array_object(roots[1]), mal_key_index(0), directory);
+    } else {
+        roots[1] = module_node_module_paths(vm, MAL_VALUE_UNDEFINED, roots, 1,
+            MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+        if (globals && vm->completion.kind != MAL_COMPLETION_THROW) {
+            roots[2] = module_global_paths(vm);
+            MalArrayObject *paths = mal_value_to_array_object(roots[1]);
+            MalArrayObject *extra = mal_value_to_array_object(roots[2]);
+            for (u32 i = 0, at = paths->length; i < extra->length; i++, at++) {
+                MalValue entry;
+                if (mal_array_object_dense_get(extra, i, &entry))
+                    mal_array_object_store(paths, mal_key_index(at), entry);
+            }
+        }
+    }
+    mal_gc_unroot(&root);
+    return roots[1];
+}
+
+static MalValue node_module_require_resolve_paths(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) receiver;
+    (void) new_target;
+    MalValue id = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_string(id)) {
+        mal_node_throw_invalid_arg_type(vm, "request", "of type string", id);
+        return MAL_VALUE_UNDEFINED;
+    }
+    if (require_is_builtin(mal_value_to_string(id))) return MAL_VALUE_NULL;
+    char *text = require_path_text(vm, id);
+    bool relative = text != nullptr && require_is_relative(text);
+    free(text);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalValue directory = mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), RESOLVE_DIRECTORY);
+    return require_lookup_paths(vm, directory, relative, true);
+}
+
+static bool require_join(char *out, const char *directory, const char *name) {
+    int length = snprintf(out, PATH_MAX, "%s%s%s", directory,
+        strcmp(directory, "/") == 0 || directory[0] == '\0' ? "" : "/", name);
+    return length >= 0 && length < PATH_MAX;
+}
+
+static bool require_file(const char *path, char *out) {
+    struct stat status;
+    return stat(path, &status) == 0 && S_ISREG(status.st_mode) && realpath(path, out) != nullptr;
+}
+
+static bool require_extensions(const char *path, char *out) {
+    const char *suffixes[] = {".js", ".json", ".node"};
+    for (usize i = 0; i < countof(suffixes); i++) {
+        char candidate[PATH_MAX];
+        int length = snprintf(candidate, sizeof candidate, "%s%s", path, suffixes[i]);
+        if (length >= 0 && length < PATH_MAX && require_file(candidate, out)) return true;
+    }
+    return false;
+}
+
+static MalValue require_manifest(MalVm *vm, const char *directory) {
+    char path[PATH_MAX];
+    if (!require_join(path, directory, "package.json")) return MAL_VALUE_UNDEFINED;
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return MAL_VALUE_UNDEFINED;
+    struct stat info;
+    byte *bytes = nullptr;
+    usize length = 0;
+    bool read = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+        mal_posix_fs_read_all_fd(fd, &bytes, &length) == 0;
+    close(fd);
+    if (!read) {
+        free(bytes);
+        return MAL_VALUE_UNDEFINED;
+    }
+    usize bom = length >= 3 && memcmp(bytes, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
+    MalString *json = mal_string_from_utf8(&vm->heap, bytes == nullptr ? (const byte *) "" : bytes + bom, length - bom);
+    free(bytes);
+    if (json == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue manifest = mal_builtin_json_parse_intrinsic(vm, mal_value_from_string(json));
+    if (vm->completion.kind == MAL_COMPLETION_THROW)
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "Invalid package configuration", "ERR_INVALID_PACKAGE_CONFIG");
+    return manifest;
+}
+
+static MalValue require_field(MalVm *vm, MalValue object, const char *name) {
+    if (!mal_value_is_object(object)) return MAL_VALUE_UNDEFINED;
+    MalValue root_value = object;
+    MalRootSpan root;
+    mal_gc_root(&root, &root_value, 1);
+    MalPropertyLookup field = mal_object_get_own(mal_value_to_object(object), mal_intrinsic_string_key(vm, name));
+    mal_gc_unroot(&root);
+    return field.present ? field.desc.value : MAL_VALUE_UNDEFINED;
+}
+
+static bool require_directory_request(const char *path) {
+    const char *last = strrchr(path, '/');
+    last = last == nullptr ? path : last + 1;
+    return last[0] == '\0' || strcmp(last, ".") == 0 || strcmp(last, "..") == 0;
+}
+
+static bool require_legacy(MalVm *vm, const char *path, char *out) {
+    if (path[0] == '\0') return false;
+    if (!require_directory_request(path) && (require_file(path, out) || require_extensions(path, out))) return true;
+    struct stat status;
+    if (stat(path, &status) != 0 || !S_ISDIR(status.st_mode)) return false;
+    MalValue config = require_manifest(vm, path);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    MalValue main = require_field(vm, config, "main");
+    char candidate[PATH_MAX], index[PATH_MAX];
+    if (mal_value_is_string(main)) {
+        char *entry = require_path_text(vm, main);
+        bool has_entry = entry != nullptr && entry[0] != '\0' &&
+            require_join(candidate, entry[0] == '/' ? "" : path, entry);
+        free(entry);
+        if (has_entry && (require_file(candidate, out) || require_extensions(candidate, out) ||
+            (require_join(index, candidate, "index") && require_extensions(index, out)))) return true;
+    }
+    return require_join(index, path, "index") && require_extensions(index, out);
+}
+
+static bool require_resolve_path(MalVm *vm, const char *path, char *out) {
+    MalValue input = module_utf8(vm, path);
+    if (!mal_value_is_string(input)) return false;
+    MalValue normalized = mal_node_path_resolve_path(vm, input);
+    if (!mal_value_is_string(normalized)) return false;
+    char *text = require_path_text(vm, normalized);
+    if (text == nullptr) return false;
+    char directory[PATH_MAX];
+    bool only_directory = require_directory_request(path);
+    bool found = only_directory
+        ? require_join(directory, text, "") && require_legacy(vm, directory, out)
+        : require_legacy(vm, text, out);
+    free(text);
+    return found;
+}
+
+static bool require_key_equal(MalString *key, const char *text) {
+    usize length = strlen(text);
+    if (mal_string_length(key) != length) return false;
+    for (usize i = 0; i < length; i++) {
+        if (mal_string_code_unit_at(key, i) != (byte) text[i]) return false;
+    }
+    return true;
+}
+
+static MalValue require_package_target(MalVm *vm, MalValue target) {
+    if (!mal_value_is_object(target)) return target;
+    MalValue roots[] = {target, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue found = MAL_VALUE_UNDEFINED;
+    if (mal_value_is_array_object(target)) {
+        MalArrayObject *array = mal_value_to_array_object(target);
+        for (u32 i = 0; i < array->length; i++) {
+            MalValue entry;
+            if (!mal_array_object_dense_get(array, i, &entry)) continue;
+            found = require_package_target(vm, entry);
+            if (vm->completion.kind == MAL_COMPLETION_THROW || mal_value_is_string(found)) break;
+        }
+    } else if (mal_vm_own_property_keys(vm, target, &roots[1])) {
+        MalArrayObject *keys = mal_value_to_array_object(roots[1]);
+        for (u32 i = 0; i < keys->length; i++) {
+            MalValue key;
+            if (!mal_array_object_dense_get(keys, i, &key) || !mal_value_is_string(key)) continue;
+            MalString *name = mal_value_to_string(key);
+            if (!require_key_equal(name, "require") && !require_key_equal(name, "node") &&
+                !require_key_equal(name, "node-addons") && !require_key_equal(name, "module-sync") &&
+                !require_key_equal(name, "default")) continue;
+            MalPropertyLookup field = mal_object_get_own(mal_value_to_object(target), mal_key_from_value(key));
+            found = require_package_target(vm, field.desc.value);
+            if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_undefined(found)) break;
+        }
+    }
+    mal_gc_unroot(&root);
+    return found;
+}
+
+static MalValue require_package_match(MalVm *vm, MalValue map, const char *key,
+    bool exports, const char **capture, usize *capture_length) {
+    if (!mal_value_is_object(map) || mal_value_is_array_object(map))
+        return exports && strcmp(key, ".") == 0 ? map : MAL_VALUE_UNDEFINED;
+    MalValue roots[] = {map, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[2] = require_field(vm, map, key);
+    if (!mal_value_is_undefined(roots[2]) || !mal_vm_own_property_keys(vm, map, &roots[1])) goto end;
+    MalArrayObject *keys = mal_value_to_array_object(roots[1]);
+    usize key_length = strlen(key), best_head = 0, best_tail = 0;
+    bool subpaths = false;
+    for (u32 i = 0; i < keys->length; i++) {
+        MalValue name;
+        if (!mal_array_object_dense_get(keys, i, &name) || !mal_value_is_string(name)) continue;
+        MalString *pattern = mal_value_to_string(name);
+        if (!node_module_has_prefix(pattern, exports ? "." : "#")) continue;
+        subpaths = true;
+        char *pattern_text = require_path_text(vm, name);
+        if (pattern_text == nullptr) continue;
+        const char *star = strchr(pattern_text, '*');
+        if (star != nullptr) {
+            usize head = star - pattern_text, tail = strlen(star + 1);
+            if (key_length > head + tail && (head > best_head || (head == best_head && tail > best_tail)) &&
+                memcmp(key, pattern_text, head) == 0 && strcmp(key + key_length - tail, star + 1) == 0) {
+                best_head = head;
+                best_tail = tail;
+                *capture = key + head;
+                *capture_length = key_length - head - tail;
+                roots[2] = mal_object_get_own(mal_value_to_object(map), mal_key_from_value(name)).desc.value;
+            }
+        }
+        free(pattern_text);
+    }
+    if (!subpaths && exports && strcmp(key, ".") == 0) roots[2] = map;
+end:
+    mal_gc_unroot(&root);
+    return roots[2];
+}
+
+static bool require_package_mapping(MalVm *vm, const char *directory, MalValue map,
+    const char *key, bool exports, char *out) {
+    const char *capture = nullptr;
+    usize capture_length = 0;
+    MalValue matched = require_package_match(vm, map, key, exports, &capture, &capture_length);
+    MalValue target = require_package_target(vm, matched);
+    char *name = mal_value_is_string(target) ? require_path_text(vm, target) : nullptr;
+    bool found = false;
+    if (name != nullptr && strncmp(name, "./", 2) == 0) {
+        char expanded[PATH_MAX];
+        usize at = 0;
+        for (const char *c = name + 2; *c != '\0'; c++) {
+            if (*c == '*' && capture != nullptr) {
+                if (capture_length >= sizeof expanded - at) goto end;
+                memcpy(expanded + at, capture, capture_length);
+                at += capture_length;
+            } else {
+                if (at + 1 >= sizeof expanded) goto end;
+                expanded[at++] = *c;
+            }
+        }
+        expanded[at] = '\0';
+        char path[PATH_MAX];
+        found = require_join(path, directory, expanded) && require_file(path, out);
+        if (!found)
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot find package target", "MODULE_NOT_FOUND");
+    } else if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            exports ? "Package subpath is not exported" : "Package import is not defined",
+            exports ? "ERR_PACKAGE_PATH_NOT_EXPORTED" : "ERR_PACKAGE_IMPORT_NOT_DEFINED");
+    }
+end:
+    free(name);
+    return found;
+}
+
+static bool require_package_at(MalVm *vm, const char *directory, const char *id, char *out) {
+    const char *slash = strchr(id, '/');
+    if (id[0] == '@' && slash != nullptr) slash = strchr(slash + 1, '/');
+    usize length = slash == nullptr ? strlen(id) : (usize) (slash - id);
+    if (length >= PATH_MAX) return false;
+    char name[PATH_MAX], package[PATH_MAX];
+    memcpy(name, id, length);
+    name[length] = '\0';
+    if (!require_join(package, directory, name)) return false;
+    MalValue config = require_manifest(vm, package);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    MalValue exports = require_field(vm, config, "exports");
+    if (mal_value_is_undefined(exports) || mal_value_is_null(exports)) {
+        char path[PATH_MAX];
+        return require_join(path, directory, id) && require_legacy(vm, path, out);
+    }
+    char key[PATH_MAX] = ".";
+    if (slash != nullptr && strlen(slash) >= sizeof key - 1) return false;
+    if (slash != nullptr) strcpy(key + 1, slash);
+    return require_package_mapping(vm, package, exports, key, true, out);
+}
+
+static bool require_from_scope(MalVm *vm, MalValue directory, const char *id, char *out) {
+    if (!mal_value_is_string(directory)) return false;
+    char *scope = require_path_text(vm, directory);
+    if (scope == nullptr) return false;
+    bool found = false;
+    for (;;) {
+        const char *segment = strrchr(scope, '/');
+        if (segment == nullptr || strcmp(segment, "/node_modules") == 0) break;
+        MalValue config = require_manifest(vm, scope);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+        if (!mal_value_is_undefined(config)) {
+            if (id[0] == '#') {
+                MalValue imports = require_field(vm, config, "imports");
+                if (!mal_value_is_undefined(imports) && !mal_value_is_null(imports))
+                    found = require_package_mapping(vm, scope, imports, id, false, out);
+            } else {
+                MalRootSpan root;
+                mal_gc_root(&root, &config, 1);
+                MalValue name = require_field(vm, config, "name");
+                char *package = mal_value_is_string(name) ? require_path_text(vm, name) : nullptr;
+                if (package != nullptr && package[0] != '\0') {
+                    usize length = strlen(package);
+                    if (strncmp(id, package, length) == 0 && (id[length] == '/' || id[length] == '\0')) {
+                        MalValue exports = require_field(vm, config, "exports");
+                        char key[PATH_MAX];
+                        int written = snprintf(key, sizeof key, ".%s", id + length);
+                        if (!mal_value_is_undefined(exports) && !mal_value_is_null(exports) &&
+                            written >= 0 && written < PATH_MAX)
+                            found = require_package_mapping(vm, scope, exports, key, true, out);
+                    }
+                }
+                free(package);
+                mal_gc_unroot(&root);
+            }
+            break;
+        }
+        if (strcmp(scope, "/") == 0) break;
+        module_dirname(scope);
+    }
+    free(scope);
+    return found;
+}
+
+static bool require_search(MalVm *vm, MalValue paths, const char *id, bool relative, char *out) {
+    MalRootSpan root;
+    mal_gc_root(&root, &paths, 1);
+    MalArrayObject *array = mal_value_to_array_object(paths);
+    bool found = false;
+    for (u32 i = 0; i < array->length; i++) {
+        MalValue entry;
+        if (!mal_array_object_dense_get(array, i, &entry) || !mal_value_is_string(entry)) continue;
+        char *directory = require_path_text(vm, entry);
+        if (directory == nullptr) continue;
+        if (relative) {
+            char path[PATH_MAX];
+            struct stat status;
+            bool exists = directory[0] == '\0' ||
+                (stat(directory, &status) == 0 && S_ISDIR(status.st_mode));
+            found = exists && require_join(path, directory, id) && require_resolve_path(vm, path, out);
+        } else {
+            found = require_package_at(vm, directory, id, out);
+        }
+        free(directory);
+        if (found || vm->completion.kind == MAL_COMPLETION_THROW) break;
+    }
+    mal_gc_unroot(&root);
+    return found;
+}
+
+static MalValue node_module_require_resolve(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) receiver;
+    (void) new_target;
+    MalValue id = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_string(id)) {
+        mal_node_throw_invalid_arg_type(vm, "request", "of type string", id);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalString *specifier = mal_value_to_string(id);
+    if (require_is_builtin(specifier)) return id;
+    MalValue roots[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = MAL_VALUE_UNDEFINED;
+    char *name = nullptr;
+    if (argc > 1 && mal_value_is_object(args[1]) &&
+        !mal_vm_get_property(vm, args[1], mal_intrinsic_string_key(vm, "paths"), &roots[0])) goto end;
+    bool custom = !mal_value_is_undefined(roots[0]);
+    if (custom && !mal_value_is_array_object(roots[0])) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "The argument 'paths' must be an array", "ERR_INVALID_ARG_VALUE");
+        goto end;
+    }
+    if (!custom && node_module_table_lookup(callee, RESOLVE_FILENAMES, id, &result)) goto end;
+
+    name = require_path_text(vm, id);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto end;
+    MalValue directory = mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), RESOLVE_DIRECTORY);
+    bool relative = name != nullptr && require_is_relative(name);
+    char filename[PATH_MAX];
+    bool found = false;
+    if (custom) {
+        MalArrayObject *paths = mal_value_to_array_object(roots[0]);
+        u32 count = paths->length;
+        roots[1] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
+        for (u32 i = 0; i < count; i++) {
+            if (!mal_vm_get_property(vm, roots[0], mal_key_index(i), &roots[2])) goto end;
+            if (!mal_value_is_string(roots[2])) {
+                mal_node_throw_invalid_arg_type(vm, "paths entry", "of type string", roots[2]);
+                goto end;
+            }
+            mal_array_object_store(mal_value_to_array_object(roots[1]), mal_key_index(i), roots[2]);
+        }
+    }
+    if (name != nullptr && name[0] != '\0' && strncmp(name, "node:", 5) != 0) {
+        if (!relative && name[0] != '/') {
+            found = require_from_scope(vm, directory, name, filename);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto end;
+        }
+        if (found) {
+            result = module_utf8(vm, filename);
+            goto end;
+        }
+        if (name[0] == '/') {
+            found = require_resolve_path(vm, name, filename);
+        } else if (custom && relative) {
+            found = require_search(vm, roots[1], name, true, filename);
+        } else if (custom) {
+            MalArrayObject *paths = mal_value_to_array_object(roots[1]);
+            for (u32 i = 0; i < paths->length; i++) {
+                MalValue base;
+                if (!mal_array_object_dense_get(paths, i, &base)) continue;
+                roots[2] = require_lookup_paths(vm, base, false, false);
+                if (vm->completion.kind == MAL_COMPLETION_THROW) goto end;
+                found = require_search(vm, roots[2], name, false, filename);
+                if (found || vm->completion.kind == MAL_COMPLETION_THROW) break;
+            }
+            if (!found && paths->length > 0 && vm->completion.kind != MAL_COMPLETION_THROW) {
+                roots[2] = module_global_paths(vm);
+                found = require_search(vm, roots[2], name, false, filename);
+            }
+        } else if (mal_value_is_string(directory)) {
+            roots[2] = require_lookup_paths(vm, directory, relative, true);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto end;
+            found = require_search(vm, roots[2], name, relative, filename);
+        }
+    }
+    if (found) result = module_utf8(vm, filename);
+    else if (vm->completion.kind != MAL_COMPLETION_THROW) node_module_throw_not_found(vm, mal_value_to_string(id), "");
+end:
+    free(name);
     mal_gc_unroot(&root);
     return result;
 }

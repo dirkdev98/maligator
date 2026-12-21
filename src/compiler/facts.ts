@@ -672,7 +672,8 @@ export function solveProgram(
 		[...evaluation.keys()].map((id) => [
 			id,
 			(outlines.get(id)?.imports ?? []).flatMap((record) => {
-				if (record.dynamicOnly || record.require !== undefined) return [];
+				if (record.resolveOnly || record.dynamicOnly || record.require !== undefined)
+					return [];
 				const target = resolve(id, record.specifier);
 				return target === undefined ? [] : [target];
 			}),
@@ -811,7 +812,9 @@ export function familyDiagnostics(
 		const found =
 			specifier === null
 				? undefined
-				: module.imports.find((entry) => entry.specifier === specifier);
+				: module.imports.find(
+						(entry) => !entry.resolveOnly && entry.specifier === specifier,
+					);
 		return { file: module.id, line: found?.line ?? 1, column: found?.column ?? 1 };
 	};
 	const found: Array<Diagnostic> = [];
@@ -897,7 +900,11 @@ export function evaluationOrder(
 		if (order.has(id) || visiting.has(id)) return;
 		visiting.add(id);
 		for (const record of outlines.get(id)?.imports ?? []) {
-			if (staticOnly && (record.dynamicOnly || record.require !== undefined)) continue;
+			if (
+				record.resolveOnly ||
+				(staticOnly && (record.dynamicOnly || record.require !== undefined))
+			)
+				continue;
 			const imported = resolve(id, record.specifier);
 			if (imported === undefined) continue;
 			if (staticOnly && record.phase === "defer") gather(imported, new Set());
@@ -912,7 +919,8 @@ export function evaluationOrder(
 		seen.add(id);
 		if (outlines.get(id)?.topLevelAwait) return visit(id);
 		for (const record of outlines.get(id)?.imports ?? []) {
-			if (record.dynamicOnly || record.require !== undefined) continue;
+			if (record.resolveOnly || record.dynamicOnly || record.require !== undefined)
+				continue;
 			const imported = resolve(id, record.specifier);
 			if (imported !== undefined) gather(imported, seen);
 		}
@@ -1005,6 +1013,7 @@ export interface FamilyInputs {
 		{ readonly specifier: string; readonly base?: string } & (
 			| { readonly kind: "commonjs"; readonly symbol: string }
 			| { readonly kind: "esm"; readonly module: string }
+			| { readonly kind: "resolve"; readonly module: string }
 			| { readonly kind: "host"; readonly slot: number }
 		)
 	>;
@@ -1200,6 +1209,7 @@ export function moduleGraph(
 			loaded.add(id);
 		const requests: Array<{ target: string; defer: boolean }> = [];
 		for (const record of program.outlines.get(id)?.imports ?? []) {
+			if (record.resolveOnly) continue;
 			const target = program.resolve(id, record.specifier);
 			if (target === undefined || !program.evaluation.has(target)) continue;
 			const defer = record.phase === "defer";
@@ -1311,6 +1321,12 @@ export function commonJSInputs(
 ): Pick<FamilyInputs, "requires"> {
 	const requires: Array<NonNullable<FamilyInputs["requires"]>[number]> = [];
 	for (const record of outline.imports) {
+		if (record.resolveOnly) {
+			const { specifier } = record;
+			const module = resolve(outline.id, specifier, record.resolveOnly);
+			if (module !== undefined) requires.push({ specifier, kind: "resolve", module });
+			continue;
+		}
 		const specifier = record.require;
 		if (specifier === undefined || sourceNodeModule(specifier) !== undefined) continue;
 		const slot = hostImportSlot(canonicalHostSpecifier(specifier), "default");

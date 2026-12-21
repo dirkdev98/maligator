@@ -9,15 +9,16 @@ const localRequire = createRequire("/tmp/application/entry.js");
 check("createRequire returns a callable", typeof localRequire === "function");
 check("require exposes resolve", typeof localRequire.resolve === "function");
 
-let message = "";
+let failure;
 try {
 	localRequire.resolve("dynamic-package");
 } catch (error) {
-	message = error.message;
+	failure = error;
 }
 check(
-	"dynamic resolution explains the image boundary",
-	message.includes("ahead-of-time image"),
+	"an unresolvable request throws MODULE_NOT_FOUND",
+	failure?.code === "MODULE_NOT_FOUND" &&
+		failure.message.startsWith("Cannot find module 'dynamic-package'"),
 );
 
 for (const [name, ok] of results) {

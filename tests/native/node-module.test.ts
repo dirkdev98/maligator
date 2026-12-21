@@ -39,7 +39,7 @@ describe("node:module", () => {
 		});
 	});
 
-	it("provides the AOT-aware createRequire shape", () => {
+	it("creates a require whose resolve fails like Node's", () => {
 		assertResultPass(runToStdout(bin));
 	});
 });

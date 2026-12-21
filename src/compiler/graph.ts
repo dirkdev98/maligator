@@ -59,15 +59,15 @@ export type ExportInterface =
 	| { readonly kind: "missing" };
 
 /**
- * The module an import of `specifier` from the module `importerId` loads, by id, or
- * undefined when it loads none. Only a driver that reads the file system can tell:
- * Node resolves an import against the importer's real path and follows symbolic
- * links, so two imports that `resolveSpecifier` joins differently may load one
- * module. A program without a file system resolves with `resolveSpecifier` itself.
+ * Resolves `specifier` from `importerId` to a module id when a target exists.
+ * Resolve-only requests use CommonJS resolution and supply a filename without a
+ * loading edge. A driver follows the importer's real path and symbolic links.
+ * Without a filesystem, `resolveSpecifier` joins paths lexically.
  */
 export type ImportResolver = (
 	importerId: string,
 	specifier: string,
+	resolveOnly?: true,
 ) => string | undefined;
 
 /**

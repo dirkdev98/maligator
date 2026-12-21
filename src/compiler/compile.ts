@@ -243,6 +243,8 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 						graph.operands.push(key) - 1,
 						1,
 					);
+				} else if (target.kind === "resolve") {
+					value = operation(Op.Undefined, position, 0);
 				} else {
 					const slot = operation(
 						Op.Number,
@@ -260,7 +262,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 				}
 				body.push(value);
 				const file =
-					target.kind === "esm"
+					target.kind === "esm" || target.kind === "resolve"
 						? operation(
 								Op.String,
 								position,

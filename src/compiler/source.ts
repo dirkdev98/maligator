@@ -123,6 +123,8 @@ export interface ImportRecord {
 	readonly names: ReadonlyArray<string>;
 	readonly namespace?: true;
 	readonly require?: string;
+	/** A CommonJS filename lookup with no module evaluation edge. */
+	readonly resolveOnly?: true;
 	readonly createdRequireBase?: string;
 	readonly dynamic?: true;
 	/**
@@ -643,6 +645,15 @@ export function analyzeModule(
 			column: (source.loc?.start.column ?? 0) + 1,
 			names: [],
 			require: request,
+		});
+	}
+	for (const source of commonJS?.resolves ?? []) {
+		imports.push({
+			specifier: source.value,
+			line: source.loc?.start.line ?? 0,
+			column: (source.loc?.start.column ?? 0) + 1,
+			names: [],
+			resolveOnly: true,
 		});
 	}
 	const functions: Array<{ node: ESTree.FunctionDeclaration; exported: boolean }> = [];
@@ -1305,7 +1316,9 @@ export function analyzeModule(
 		);
 	}
 	const initializesImports =
-		imports.some((record) => record.createdRequireBase === undefined) ||
+		imports.some(
+			(record) => !record.resolveOnly && record.createdRequireBase === undefined,
+		) ||
 		hoistedFunctions.length > 0 ||
 		hostInitializers.has("node:worker_threads") ||
 		workerRequests.length > 0 ||
@@ -1776,7 +1789,9 @@ export function analyzeModule(
 	}
 
 	function recordSourceBuiltin(specifier: string, node: ESTree.Node): void {
-		const existing = imports.findIndex((record) => record.specifier === specifier);
+		const existing = imports.findIndex(
+			(record) => !record.resolveOnly && record.specifier === specifier,
+		);
 		if (existing >= 0) {
 			imports[existing] = { ...imports[existing]!, namespace: true, dynamic: true };
 			return;
@@ -1863,7 +1878,9 @@ export function analyzeModule(
 		}
 		const existing = imports.findIndex(
 			(record) =>
-				record.specifier === specifier && (record.phase === "defer") === deferred,
+				!record.resolveOnly &&
+				record.specifier === specifier &&
+				(record.phase === "defer") === deferred,
 		);
 		if (existing === -1) {
 			imports.push({
@@ -2465,7 +2482,8 @@ function recordSourceBuiltinLoad(
 ): boolean {
 	if (sourceNodeModule(specifier) === undefined) return false;
 	const index = imports.findIndex(
-		(record) => record.specifier === specifier && record.phase === undefined,
+		(record) =>
+			!record.resolveOnly && record.specifier === specifier && record.phase === undefined,
 	);
 	if (index < 0)
 		imports.push({
@@ -2561,19 +2579,30 @@ function collectCreatedRequires(
 function commonJSDeclarations(program: ESTree.Program): {
 	statements: Array<ESTree.FunctionDeclaration>;
 	requires: Array<ESTree.StringLiteral>;
+	resolves: Array<ESTree.StringLiteral>;
 	exports: Array<string>;
 } {
 	const exported = new Set(["default", "module.exports"]);
 	const requires = new Map<string, ESTree.StringLiteral>();
+	const resolves = new Map<string, ESTree.StringLiteral>();
 	walkSyntax(program, (node) => {
-		if (
-			node.type === "CallExpression" &&
-			node.callee.type === "Identifier" &&
-			node.callee.name === "require"
-		) {
+		if (node.type === "CallExpression") {
+			const { callee } = node;
 			const name = node.arguments[0];
-			if (name?.type === "Literal" && typeof name.value === "string")
-				requires.set(name.value, name);
+			if (name?.type === "Literal" && typeof name.value === "string") {
+				if (callee.type === "Identifier" && callee.name === "require") {
+					requires.set(name.value, name);
+				} else if (
+					callee.type === "MemberExpression" &&
+					callee.object.type === "Identifier" &&
+					callee.object.name === "require" &&
+					(callee.computed
+						? callee.property.type === "Literal" && callee.property.value === "resolve"
+						: callee.property.type === "Identifier" && callee.property.name === "resolve")
+				) {
+					resolves.set(name.value, name);
+				}
+			}
 		}
 		if (node.type !== "AssignmentExpression" || node.left.type !== "MemberExpression")
 			return;
@@ -2613,6 +2642,7 @@ function commonJSDeclarations(program: ESTree.Program): {
 			},
 		],
 		requires: [...requires.values()],
+		resolves: [...resolves.values()].filter((name) => !requires.has(name.value)),
 		exports: [...exported],
 	};
 }
