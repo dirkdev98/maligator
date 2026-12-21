@@ -100,6 +100,7 @@
 		"wasm:doctor": "node ./scripts/build-wasm.ts --doctor"
 	},
 	"dependencies": {
+		"cjs-module-lexer": "2.3.0",
 		"meriyah": "7.4.2"
 	},
 	"devDependencies": {

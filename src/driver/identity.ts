@@ -7,7 +7,7 @@ let identity: string | undefined;
 
 /**
  * The producer identity in every record key: the bytes of the compiler, driver and
- * store sources plus the parser's own bytes and the version of Node's TypeScript
+ * store sources plus the parsers' own bytes and the version of Node's TypeScript
  * stripper, which turns a `.ts` module into the text the parser reads. Any change to code that can affect output
  * starts a disjoint key space instead of trusting records an older producer wrote.
  * It is computed once per process: a resident watch session keeps running the code
@@ -37,6 +37,8 @@ function hashSources(): string {
 		}
 	}
 	parts.push(
+		"cjs-module-lexer",
+		sha256(readFileSync(fileURLToPath(import.meta.resolve("cjs-module-lexer")))),
 		"meriyah",
 		sha256(readFileSync(fileURLToPath(import.meta.resolve("meriyah")))),
 		"amaro",

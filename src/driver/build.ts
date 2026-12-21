@@ -22,6 +22,10 @@ import { BuildConfigError } from "../build-config-error.ts";
 import { DEFAULT_EXPORT_CONDITIONS, resolveBuildConfig } from "../build-config-values.ts";
 import { definitionSymbol, stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
+import {
+	detectCommonJSExports,
+	isCommonJSNamedExport,
+} from "../compiler/commonjs-exports.ts";
 import type {
 	AllocationMode,
 	FamilyInputs,
@@ -1033,6 +1037,7 @@ interface Node {
 	readonly path: string;
 	readonly role: ModuleRole;
 	readonly commonJS?: true;
+	readonly commonJSExports?: ReadonlyArray<string>;
 	readonly script?: "sloppy" | "strict";
 	readonly digest: string;
 	readonly source: Uint8Array;
@@ -1102,6 +1107,10 @@ class BuildRun {
 	#linksPrepared = false;
 	readonly #packages: Packages;
 	readonly #requiredPackages: Packages;
+	readonly #commonJSScans = new Map<
+		string,
+		{ readonly names: ReadonlyArray<string>; readonly targets: ReadonlyArray<string> }
+	>();
 	/** Segments read and verified by this build, with their identity before the read. */
 	readonly #segments = new Map<
 		string,
@@ -1582,6 +1591,7 @@ class BuildRun {
 		const { trace } = this.#c;
 		this.#workerRoleChanged = false;
 		this.#nodes.clear();
+		this.#commonJSScans.clear();
 		this.#workerAliases.clear();
 		this.#workerRequestNodes.clear();
 		this.#nodeWorkers = false;
@@ -1628,7 +1638,12 @@ class BuildRun {
 			...(script === undefined ? {} : { script }),
 			path: file,
 			role,
-			...(commonJS ? { commonJS: true } : {}),
+			...(commonJS
+				? {
+						commonJS: true,
+						commonJSExports: this.#commonJSExportNames(file, observed.bytes!),
+					}
+				: {}),
 			digest: observed.digest!,
 			source: observed.bytes!,
 			prior,
@@ -1752,6 +1767,46 @@ class BuildRun {
 		const { type } = packageScope(file, this.#observer);
 		if (type !== undefined) return type === "commonjs";
 		return !detectsModuleSyntax(file, new TextDecoder().decode(bytes));
+	}
+
+	/**
+	 * Re-export edges contribute names only. The wrapper's own module body takes
+	 * their values from its final exports, regardless of which target declared them.
+	 */
+	#commonJSExportNames(file: string, source: Uint8Array): ReadonlyArray<string> {
+		const names = new Set<string>();
+		const visited = new Set<string>();
+		const pending = [file];
+		while (pending.length > 0) {
+			const current = pending.pop()!;
+			if (visited.has(current)) continue;
+			visited.add(current);
+			let scan = this.#commonJSScans.get(current);
+			if (scan === undefined) {
+				const bytes = current === file ? source : this.#observer.read(current).bytes;
+				if (bytes === null) continue;
+				// Node also scans resolved .js files when require resolves to an ES module.
+				if (
+					current !== file &&
+					!current.endsWith(".js") &&
+					!this.#loadsCommonJS(current, bytes)
+				)
+					continue;
+				const { exports, reexports } = detectCommonJSExports(current, bytes);
+				const targets = [];
+				for (const request of reexports) {
+					if (sourceNodeModule(request) !== undefined) continue;
+					const target = this.#locateRequired(current, request);
+					if (target !== undefined && /\.(?:c?js|ts)$/u.test(target))
+						targets.push(target);
+				}
+				scan = { names: exports.filter(isCommonJSNamedExport), targets };
+				this.#commonJSScans.set(current, scan);
+			}
+			for (const name of scan.names) names.add(name);
+			for (const target of scan.targets) pending.push(target);
+		}
+		return [...names].sort();
 	}
 
 	/**
@@ -1952,17 +2007,9 @@ class BuildRun {
 		createdRequireBase?: string,
 	): string | undefined {
 		if (require !== undefined) {
-			if (hostImportSlot(canonicalHostSpecifier(require), "default") >= 0)
-				return undefined;
-			try {
-				const base = createdRequirePath(node.path, createdRequireBase);
-				if (base === undefined) return undefined;
-				const file = this.#requiredPackages.resolve(base, require, this.#observer);
-				return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
-			} catch (error) {
-				if (!(error instanceof PackageResolutionError)) throw error;
-				return undefined;
-			}
+			const base = createdRequirePath(node.path, createdRequireBase);
+			const file = base === undefined ? undefined : this.#locateRequired(base, require);
+			return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
 		}
 		if (at.specifier === PROCESS_MODULE) return PROCESS_MODULE;
 		const data = /^\0data:(json|text|bytes):([^]*)$/u.exec(at.specifier);
@@ -2057,6 +2104,16 @@ class BuildRun {
 		return moduleId(this.#rootDirectory, named.real ?? candidate);
 	}
 
+	#locateRequired(importer: string, request: string): string | undefined {
+		if (hostImportSlot(canonicalHostSpecifier(request), "default") >= 0) return undefined;
+		try {
+			return this.#requiredPackages.resolve(importer, request, this.#observer);
+		} catch (error) {
+			if (!(error instanceof PackageResolutionError)) throw error;
+			return undefined;
+		}
+	}
+
 	#adoptOutline(node: Node, outline: ModuleOutline, shaped = false): void {
 		node.outline = outline;
 		if (outline.workerRequests !== undefined) this.#workerRequestNodes.add(node);
@@ -2085,7 +2142,7 @@ class BuildRun {
 					moduleId: node.id,
 					role: node.role,
 					...(node.script ? { script: node.script } : {}),
-					...(node.commonJS ? { commonJS: true } : {}),
+					commonJS: node.commonJSExports,
 					sourceBuiltin: sourceBuiltins.get(node.path),
 					...(this.#c.options.ffi?.modules.has(node.id)
 						? { ffiModule: true as const }
@@ -2367,7 +2424,7 @@ class BuildRun {
 					moduleId: node.id,
 					role: node.role,
 					...(node.script ? { script: node.script } : {}),
-					...(node.commonJS ? { commonJS: true } : {}),
+					commonJS: node.commonJSExports,
 					sourceBuiltin: sourceBuiltins.get(node.path),
 					digest: node.digest,
 					source: node.source,
@@ -2690,7 +2747,13 @@ class BuildRun {
 				id: node.id,
 				path: node.path,
 				role: node.role,
-				...(node.commonJS ? { commonJS: true } : {}),
+				...(node.prior.commonJS
+					? {
+							commonJSExports: node.prior.exports
+								.map(({ name }) => name)
+								.filter(isCommonJSNamedExport),
+						}
+					: {}),
 				digest: node.prior.digest,
 			});
 		}
@@ -2701,7 +2764,7 @@ class BuildRun {
 		id: string;
 		path: string;
 		role: ModuleRole;
-		commonJS?: true;
+		commonJSExports?: ReadonlyArray<string>;
 		digest: string;
 	}): ModuleRecord | undefined {
 		const record = this.#c.durable?.getRecord<ModuleRecord>(
@@ -2764,7 +2827,7 @@ class BuildRun {
 						moduleId: node.id,
 						role: node.role,
 						...(node.script ? { script: node.script } : {}),
-						...(node.commonJS ? { commonJS: true } : {}),
+						commonJS: node.commonJSExports,
 						sourceBuiltin: sourceBuiltins.get(node.path),
 						...(this.#c.options.ffi?.modules.has(node.id)
 							? { ffiModule: true as const }
@@ -4081,7 +4144,7 @@ function moduleKey(
 		path: string;
 		role: ModuleRole;
 		digest: string;
-		commonJS?: true;
+		commonJSExports?: ReadonlyArray<string>;
 		script?: string;
 	},
 ): string {
@@ -4092,7 +4155,7 @@ function moduleKey(
 		node.id,
 		node.role,
 		node.digest,
-		...(node.commonJS ? ["commonjs"] : []),
+		...(node.commonJSExports ? ["commonjs", JSON.stringify(node.commonJSExports)] : []),
 		...(node.script ? [node.script] : []),
 		...(sourceBuiltin === undefined ? [] : [sourceBuiltin]),
 	);

@@ -103,7 +103,7 @@ export interface AnalyzeOptions {
 	readonly digest: (bytes: Uint8Array) => string;
 	readonly profile?: StageProfile;
 	readonly mutablePrimordials?: boolean;
-	readonly commonJS?: true;
+	readonly commonJS?: ReadonlyArray<string>;
 	readonly script?: "sloppy" | "strict";
 	/**
 	 * Family summaries of an earlier revision of the module. A declaration whose
@@ -565,7 +565,7 @@ export function analyzeModule(
 	options: AnalyzeOptions,
 ): AnalyzedModule {
 	let text = isTypeScript(id) ? stripTypes(id, input) : input;
-	const json = options.commonJS === true && id.endsWith(".json");
+	const json = options.commonJS !== undefined && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
 	const reject = (
 		node: ESTree._Node,
@@ -635,7 +635,9 @@ export function analyzeModule(
 	}
 
 	lap("parse");
-	const commonJS = options.commonJS ? commonJSDeclarations(program) : undefined;
+	const commonJS = options.commonJS
+		? commonJSDeclarations(program, options.commonJS)
+		: undefined;
 	const script = options.script !== undefined;
 	const strict = options.script !== "sloppy" || hasStrictDirective(program.body);
 	const programBody = script ? effectiveScriptBody(program.body) : program.body;
@@ -2624,13 +2626,15 @@ function collectCreatedRequires(
 	return sites;
 }
 
-function commonJSDeclarations(program: ESTree.Program): {
+function commonJSDeclarations(
+	program: ESTree.Program,
+	exportNames: ReadonlyArray<string>,
+): {
 	statements: Array<ESTree.FunctionDeclaration>;
 	requires: Array<ESTree.StringLiteral>;
 	resolves: Array<ESTree.StringLiteral>;
 	exports: Array<string>;
 } {
-	const exported = new Set(["default", "module.exports"]);
 	const requires = new Map<string, ESTree.StringLiteral>();
 	const resolves = new Map<string, ESTree.StringLiteral>();
 	walkSyntax(program, (node) => {
@@ -2652,21 +2656,6 @@ function commonJSDeclarations(program: ESTree.Program): {
 				}
 			}
 		}
-		if (node.type !== "AssignmentExpression" || node.left.type !== "MemberExpression")
-			return;
-		const { object, property, computed } = node.left;
-		const fromExports = object.type === "Identifier" && object.name === "exports";
-		const fromModule =
-			object.type === "MemberExpression" &&
-			object.object.type === "Identifier" &&
-			object.object.name === "module" &&
-			!object.computed &&
-			object.property.type === "Identifier" &&
-			object.property.name === "exports";
-		if (!fromExports && !fromModule) return;
-		if (!computed && property.type === "Identifier") exported.add(property.name);
-		if (computed && property.type === "Literal" && typeof property.value === "string")
-			exported.add(property.value);
 	});
 	const identifier = (name: string): ESTree.Identifier => ({
 		type: "Identifier",
@@ -2691,7 +2680,7 @@ function commonJSDeclarations(program: ESTree.Program): {
 		],
 		requires: [...requires.values()],
 		resolves: [...resolves.values()].filter((name) => !requires.has(name.value)),
-		exports: [...exported],
+		exports: ["default", "module.exports", ...exportNames],
 	};
 }
 
