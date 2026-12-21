@@ -5913,6 +5913,13 @@ __attribute__((noinline)) MalCompletion mal_vm_call_native_prepared(
         : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
 }
 
+__attribute__((noinline)) MalValue mal_vm_call_native_result(
+    MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count
+) {
+    MalValue value = mal_vm_call_native_value(vm, callee, this_value, args, arg_count);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : value;
+}
+
 __attribute__((noinline)) MalCompletion mal_vm_call_value(
     MalVm *vm,
     MalValue callee,

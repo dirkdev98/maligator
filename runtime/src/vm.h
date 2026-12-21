@@ -3670,6 +3670,11 @@ MalCompletion mal_vm_call_native_prepared(
     i32 arg_count
 );
 
+/** Enter a native function with no pending throw. On a throw the result is undefined. */
+MalValue mal_vm_call_native_result(
+    MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count
+);
+
 /**
  * Produce a native getter's result for `receiver` without calling it, as a host
  * library can for C struct fields. False leaves the read to the getter call, so a

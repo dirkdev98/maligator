@@ -1214,6 +1214,22 @@ __attribute__((noinline)) static MalValue mal_poc_invoke_fallback(
     return mal_poc_completion_value(mal_vm_call_value(vm, callee, receiver, args, count));
 }
 
+// Keep the array mutation probes' frame out of the script-call dispatcher.
+static __attribute__((noinline)) MalValue mal_poc_invoke_array_method(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
+    MalValue result;
+    if (callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP] &&
+        mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &result)) {
+        return result;
+    }
+    if (mal_vm_array_push_try(vm, callee, receiver, args, (u32) count, &result)) return result;
+#if MAL_PROFILE && MAL_PERF_STATS
+    return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
+#else
+    return mal_vm_call_native_result(vm, callee, receiver, args, count);
+#endif
+}
+
 static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     if (mal_value_is_function_object(callee)) {
@@ -1228,36 +1244,38 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
             MalRealm *realm = vm->current_realm;
             if (closure->realm != nullptr && closure->realm != realm)
                 return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
-#endif
-            // The entry owns receiver and argument binding, frame setup, and the stack poll.
             MalValue result = ((MalPocEntry) definition->entry)(
                 vm, receiver, args, count, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr);
-#if MAL_REALMS
             mal_vm_realm_switch_to(vm, realm);
+            return result;
+#else
+            // The entry binds its inputs and returns undefined on the exception edge.
+            return ((MalPocEntry) definition->entry)(
+                vm, receiver, args, count, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr);
 #endif
-            return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : result;
 #endif
         }
     }
     if (mal_value_is_native_function_object(callee)) {
         if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-        if (mal_value_is_array_object(receiver)) {
-            MalValue result;
-            if (callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP] &&
-                mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &result)) {
-                return result;
-            }
-            if (mal_vm_array_push_try(vm, callee, receiver, args, (u32) count, &result)) return result;
-        }
+        if (mal_value_is_array_object(receiver))
+            return mal_poc_invoke_array_method(vm, callee, receiver, args, count);
 #if !(MAL_PROFILE && MAL_PERF_STATS)
-        return mal_poc_completion_value(mal_vm_call_native_prepared(vm, callee, receiver, args, count));
+        return mal_vm_call_native_result(vm, callee, receiver, args, count);
 #endif
     }
     return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
 }
 
+static __attribute__((noinline)) MalValue mal_poc_invoke_stressed(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
+    mal_gc_safepoint(vm);
+    return mal_poc_invoke(vm, callee, receiver, args, count);
+}
+
 MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t count) {
-    mal_poc_stress_effect(vm);
+    if (__builtin_expect(vm->gc_stress_enabled, 0))
+        return mal_poc_invoke_stressed(vm, callee, MAL_VALUE_UNDEFINED, args, count);
     return mal_poc_invoke(vm, callee, MAL_VALUE_UNDEFINED, args, count);
 }
 
@@ -1735,7 +1753,8 @@ MalValue mal_poc_object_new(
 
 MalValue mal_poc_call_method(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
-    mal_poc_stress_effect(vm);
+    if (__builtin_expect(vm->gc_stress_enabled, 0))
+        return mal_poc_invoke_stressed(vm, callee, receiver, args, count);
     return mal_poc_invoke(vm, callee, receiver, args, count);
 }
 
