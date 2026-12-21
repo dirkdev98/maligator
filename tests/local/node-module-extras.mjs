@@ -5,6 +5,7 @@ import module, {
 	getSourceMapsSupport,
 	globalPaths,
 	registerHooks,
+	stripTypeScriptTypes,
 } from "node:module";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -54,4 +55,39 @@ for (const run of [
 		show("findPackageJSON error", error.code);
 	}
 }
+for (const options of [
+	1,
+	[],
+	{ mode: "transform" },
+	{ sourceUrl: 1 },
+	{ sourceMap: true },
+	{ mode: "x".repeat(200) },
+]) {
+	try {
+		stripTypeScriptTypes("const n = 1;", options);
+	} catch (error) {
+		show("stripTypeScriptTypes error", [error.code, error.message]);
+	}
+}
+try {
+	stripTypeScriptTypes(1);
+} catch (error) {
+	show("stripTypeScriptTypes error", [error.code, error.message]);
+}
+// Node strips with TypeScript support and throws ERR_NO_TYPESCRIPT without it, as the
+// runtime does; either way the result has to agree with process.features.typescript.
+let stripped;
+try {
+	stripped = stripTypeScriptTypes("const n: number = 1;", { mode: "strip" });
+} catch (error) {
+	stripped = `${error.name} ${error.code} ${error.message}`;
+}
+show(
+	"stripTypeScriptTypes agrees with process.features",
+	stripped ===
+		(process.features.typescript
+			? "const n         = 1;"
+			: "Error ERR_NO_TYPESCRIPT Node.js is not compiled with TypeScript support"),
+);
+show("stripTypeScriptTypes length", stripTypeScriptTypes.length);
 console.log(lines.join("\n"));

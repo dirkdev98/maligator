@@ -22,6 +22,7 @@
 #include "heap_string.h"
 #include "intrinsics.h"
 #include "mal_url.h"
+#include "node_inspect.h"
 #include "node_module.h"
 #include "object.h"
 #include "object_ops.h"
@@ -1383,6 +1384,85 @@ end:
     return result;
 }
 
+/* Node's validateOneOf: ERR_INVALID_ARG_VALUE with util.inspect of the value, cut to 128 characters. */
+static void module_throw_not_one_of(MalVm *vm, const char *name, const char *allowed, MalValue value) {
+    MalTextBuffer text = {0};
+    mal_text_buffer_append_ascii(&text, (const byte *) "The property '");
+    mal_text_buffer_append_ascii(&text, (const byte *) name);
+    mal_text_buffer_append_ascii(&text, (const byte *) "' must be one of: ");
+    mal_text_buffer_append_ascii(&text, (const byte *) allowed);
+    mal_text_buffer_append_ascii(&text, (const byte *) ". Received ");
+    usize start = text.length;
+    MalNodeInspectOptions options = {.options = mal_value_new_undefined()};
+    if (!mal_node_util_inspect_into(vm, &text, value, &options)) {
+        mal_text_buffer_dispose(&text);
+        return;
+    }
+    if (text.length - start > 128) {
+        mal_text_buffer_truncate(&text, start + 128);
+        mal_text_buffer_append_ascii(&text, (const byte *) "...");
+    }
+    mal_node_throw_code_string(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_text_buffer_finish(&vm->heap, &text), "ERR_INVALID_ARG_VALUE");
+}
+
+/* stripTypeScriptTypes' option checks in Node's order; destructuring reads sourceMap and
+ * sourceUrl before mode, which getters can observe. */
+static bool module_strip_options_valid(MalVm *vm, MalValue options) {
+    if (mal_value_is_undefined(options)) return true;
+    if (!mal_value_is_object(options) || mal_value_is_array_object(options) || mal_value_is_callable(options)) {
+        mal_node_throw_invalid_arg_type(vm, "options", "of type object", options);
+        return false;
+    }
+    enum { OPTIONS, SOURCE_MAP, SOURCE_URL, MODE, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT] = {options, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = mal_vm_get_property(vm, roots[OPTIONS], mal_intrinsic_string_key(vm, (const byte *) "sourceMap"),
+                  &roots[SOURCE_MAP])
+        && mal_vm_get_property(vm, roots[OPTIONS], mal_intrinsic_string_key(vm, (const byte *) "sourceUrl"),
+            &roots[SOURCE_URL])
+        && mal_vm_get_property(vm, roots[OPTIONS], mal_intrinsic_string_key(vm, (const byte *) "mode"),
+            &roots[MODE]);
+    if (ok && !mal_value_is_undefined(roots[MODE])
+        && !(mal_value_is_string(roots[MODE]) && mal_string_equals_ascii(mal_value_to_string(roots[MODE]), "strip"))) {
+        module_throw_not_one_of(vm, "options.mode", "'strip'", roots[MODE]);
+        ok = false;
+    }
+    if (ok && !mal_value_is_undefined(roots[SOURCE_URL]) && !mal_value_is_string(roots[SOURCE_URL])) {
+        mal_node_throw_invalid_arg_type(vm, "options.sourceUrl", "of type string", roots[SOURCE_URL]);
+        ok = false;
+    }
+    if (ok && !mal_value_is_undefined(roots[SOURCE_MAP])
+        && !(mal_value_is_boolean(roots[SOURCE_MAP]) && !mal_value_to_boolean(roots[SOURCE_MAP]))) {
+        module_throw_not_one_of(vm, "options.sourceMap", "false, undefined", roots[SOURCE_MAP]);
+        ok = false;
+    }
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+/*
+ * The runtime carries no TypeScript parser. Like a Node build without TypeScript support
+ * (process.features.typescript is false), it validates the arguments and then throws
+ * ERR_NO_TYPESCRIPT.
+ */
+static MalValue module_strip_typescript_types(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver, (void) new_target, (void) callee;
+    MalValue code = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (!mal_value_is_string(code)) {
+        mal_node_throw_invalid_arg_type(vm, "code", "of type string", code);
+        return mal_value_new_undefined();
+    }
+    if (!module_strip_options_valid(vm, argc > 1 ? args[1] : mal_value_new_undefined()))
+        return mal_value_new_undefined();
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Node.js is not compiled with TypeScript support",
+        "ERR_NO_TYPESCRIPT");
+    return mal_value_new_undefined();
+}
+
 static void module_install_extras(MalVm *vm, MalObject *module) {
     static const struct {
         const char *name;
@@ -1398,6 +1478,7 @@ static void module_install_extras(MalVm *vm, MalObject *module) {
         {"findSourceMap", 1, module_noop},
         {"getSourceMapsSupport", 0, module_get_source_maps_support},
         {"setSourceMapsSupport", 2, module_set_source_maps_support},
+        {"stripTypeScriptTypes", 1, module_strip_typescript_types},
         {"findPackageJSON", 2, module_find_package_json},
         {"_nodeModulePaths", 1, module_node_module_paths},
     };

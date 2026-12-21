@@ -496,6 +496,7 @@ const SHAPE_ONLY_NODE_MODULES = new Set([
 const SHAPE_ONLY_NODE_APIS = new Set([
 	"node:crypto#X509Certificate",
 	"node:crypto#publicEncrypt",
+	"node:module#stripTypeScriptTypes",
 ]);
 
 interface ModuleInventory {

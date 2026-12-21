@@ -1,0 +1,237 @@
+{
+	"baseCommit": "d3680adf6923cfa83f0f1df3c2e3fec3c4c63d8b",
+	"recordedAtUtc": "2026-12-21T07:20:38.902Z",
+	"indicative": true,
+	"environment": {
+		"platform": "Darwin arm64",
+		"node": "v26.13.0",
+		"clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+		"power": "AC",
+		"niceness": 15,
+		"otherActivity": "Concurrent agent sessions; 1-minute load average 3 to 5 on 11 CPUs"
+	},
+	"setup": {
+		"runtime": "d3680adf6 plus changes.patch (node:module stripTypeScriptTypes)",
+		"nativeDriver": "src/driver/cli.ts built by the Node-hosted driver from a snapshot copy whose src/driver/pool.ts replaces the node:v8 import with throwing stubs; only --trace-transport calls them",
+		"driverFlags": [
+			"--persist",
+			"off",
+			"--workers",
+			"0"
+		],
+		"measurement": "/usr/bin/time -l; interleaved native/Node pairs; instructions and cycles are retired totals across all threads",
+		"packs": {
+			"base": "c29629031468a7a1fe556c64a27ed8005024ae1d3abfb4929e167b64e911d284",
+			"patched": "17ecf7648f9b73ed13cdb9e1af9e70f2c85a82ba7c5e93d87629b6f5fa755817"
+		}
+	},
+	"workloads": {
+		"app": {
+			"description": "two ESM modules with console output",
+			"entry": "app/main.js",
+			"sources": {
+				"app/main.js": "83a3a75c671308086cd8d213f233b598526a0afe7761357cbe0ebf559233be85",
+				"app/lib.js": "f3eedd9c07dae075feb3816e697b77be375afc55547e3bcf4881d0af4ae03f08"
+			},
+			"output": {
+				"sha256": "564929c08763fa0559f5cfeb81b53eef838802bd36718ece9b51f80c150db3f7",
+				"nativeEqualsNode": true
+			},
+			"samples": {
+				"native": [
+					{
+						"wallMs": 217.1,
+						"userS": 0.15,
+						"sysS": 0.06,
+						"instructions": 537109208,
+						"cycles": 259467831,
+						"maxRssBytes": 100581376
+					},
+					{
+						"wallMs": 100,
+						"userS": 0.15,
+						"sysS": 0.04,
+						"instructions": 389430058,
+						"cycles": 172015561,
+						"maxRssBytes": 99729408
+					},
+					{
+						"wallMs": 104.8,
+						"userS": 0.15,
+						"sysS": 0.04,
+						"instructions": 387482407,
+						"cycles": 171947613,
+						"maxRssBytes": 100089856
+					},
+					{
+						"wallMs": 99.9,
+						"userS": 0.16,
+						"sysS": 0.04,
+						"instructions": 385271188,
+						"cycles": 170602616,
+						"maxRssBytes": 99237888
+					},
+					{
+						"wallMs": 102.2,
+						"userS": 0.16,
+						"sysS": 0.04,
+						"instructions": 386294899,
+						"cycles": 171225119,
+						"maxRssBytes": 100679680
+					}
+				],
+				"node": [
+					{
+						"wallMs": 267.7,
+						"userS": 0.37,
+						"sysS": 0.06,
+						"instructions": 2397689961,
+						"cycles": 992248025,
+						"maxRssBytes": 167477248
+					},
+					{
+						"wallMs": 218.5,
+						"userS": 0.36,
+						"sysS": 0.06,
+						"instructions": 2368979096,
+						"cycles": 933121039,
+						"maxRssBytes": 169377792
+					},
+					{
+						"wallMs": 217.8,
+						"userS": 0.36,
+						"sysS": 0.06,
+						"instructions": 2358671300,
+						"cycles": 937658293,
+						"maxRssBytes": 168722432
+					},
+					{
+						"wallMs": 213.7,
+						"userS": 0.36,
+						"sysS": 0.05,
+						"instructions": 2381766606,
+						"cycles": 927519880,
+						"maxRssBytes": 168460288
+					},
+					{
+						"wallMs": 215.3,
+						"userS": 0.37,
+						"sysS": 0.06,
+						"instructions": 2385996737,
+						"cycles": 956706182,
+						"maxRssBytes": 167919616
+					}
+				]
+			},
+			"summary": {
+				"native": {
+					"medianWallMs": 102.2,
+					"medianInstructions": 387482407,
+					"medianMaxRssBytes": 100089856
+				},
+				"node": {
+					"medianWallMs": 217.8,
+					"medianInstructions": 2381766606,
+					"medianMaxRssBytes": 168460288
+				}
+			}
+		},
+		"compiler": {
+			"description": "module graph of src/driver/cli.ts written as type-stripped JavaScript (Node stripTypeScriptTypes, relative .ts specifiers renamed to .js); the .ts originals sit beside it for the compiler identity hash",
+			"entry": "jstree/src/driver/cli.js",
+			"tree": {
+				"files": 211,
+				"sha256": "d1ef815a6bf2fad74351c2983ce2ed4d609b97b3efad919211e83b94f266dda1"
+			},
+			"output": {
+				"sha256": "f42d5fa031f63666744d4ff5f9ebeb09f9d11582c9ecb9e123dcf8aa26aa10d0",
+				"nativeEqualsNode": true
+			},
+			"samples": {
+				"native": [
+					{
+						"wallMs": 7728.6,
+						"userS": 7.82,
+						"sysS": 0.25,
+						"instructions": 153550488276,
+						"cycles": 27626198570,
+						"maxRssBytes": 633946112
+					},
+					{
+						"wallMs": 7549.1,
+						"userS": 7.79,
+						"sysS": 0.2,
+						"instructions": 153460801970,
+						"cycles": 27410727127,
+						"maxRssBytes": 626081792
+					},
+					{
+						"wallMs": 7952,
+						"userS": 7.93,
+						"sysS": 0.22,
+						"instructions": 153398422808,
+						"cycles": 27791657188,
+						"maxRssBytes": 629112832
+					}
+				],
+				"node": [
+					{
+						"wallMs": 3416.2,
+						"userS": 6.84,
+						"sysS": 0.27,
+						"instructions": 75506689366,
+						"cycles": 23605815529,
+						"maxRssBytes": 753090560
+					},
+					{
+						"wallMs": 3814.1,
+						"userS": 7.41,
+						"sysS": 0.32,
+						"instructions": 75217313578,
+						"cycles": 24977135496,
+						"maxRssBytes": 716390400
+					},
+					{
+						"wallMs": 3595.1,
+						"userS": 6.93,
+						"sysS": 0.27,
+						"instructions": 75221986528,
+						"cycles": 23816580903,
+						"maxRssBytes": 765542400
+					}
+				]
+			},
+			"summary": {
+				"native": {
+					"medianWallMs": 7728.6,
+					"medianInstructions": 153460801970,
+					"medianMaxRssBytes": 629112832
+				},
+				"node": {
+					"medianWallMs": 3595.1,
+					"medianInstructions": 75221986528,
+					"medianMaxRssBytes": 753090560
+				}
+			}
+		}
+	},
+	"generations": {
+		"description": "each generation built jstree/src/driver/cli.js with its own empty store and --persist off",
+		"A": {
+			"builtBy": "Node-hosted driver",
+			"sha256": "f42d5fa031f63666744d4ff5f9ebeb09f9d11582c9ecb9e123dcf8aa26aa10d0"
+		},
+		"B": {
+			"builtBy": "native driver built from TypeScript by Node",
+			"sha256": "f42d5fa031f63666744d4ff5f9ebeb09f9d11582c9ecb9e123dcf8aa26aa10d0"
+		},
+		"C": {
+			"builtBy": "generation B",
+			"sha256": "f42d5fa031f63666744d4ff5f9ebeb09f9d11582c9ecb9e123dcf8aa26aa10d0"
+		},
+		"appBuiltByC": {
+			"sha256": "564929c08763fa0559f5cfeb81b53eef838802bd36718ece9b51f80c150db3f7",
+			"equalsNodeBuild": true
+		}
+	}
+}

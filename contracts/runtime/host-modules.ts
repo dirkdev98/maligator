@@ -426,6 +426,7 @@ export const NATIVE_NODE_MODULES: ReadonlyArray<NativeNodeModule> = [
 			"register",
 			"registerHooks",
 			"setSourceMapsSupport",
+			"stripTypeScriptTypes",
 			"syncBuiltinESMExports",
 		],
 	},
