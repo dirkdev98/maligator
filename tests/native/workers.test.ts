@@ -54,3 +54,48 @@ for (const compiled of [true, false]) {
 		}
 	}, 300_000);
 }
+
+it.each([
+	["main", "started\n"],
+	["suspended", "started\nexit 0\n"],
+	["resuming", "started\nexit 7\n"],
+])(
+	"frees compiled async buffers at %s shutdown",
+	(mode, stdout) => {
+		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-coroutine-shutdown-"));
+		try {
+			const binary = buildNativeBinary({
+				fixture: "tests/local/coroutine-shutdown/main.mjs",
+				name: "coroutine-shutdown",
+				outDir,
+			});
+			const invocation = resolveHarnessExecutionInvocation(binary);
+			const result = spawnSync(
+				invocation.executable,
+				[...invocation.args, mode, "a", "b", "c"],
+				{
+					env: { ...process.env, MAL_GC_AT_EXIT: "1", MAL_COROUTINE_STATS: "1" },
+					encoding: "utf8",
+					timeout: scaledNativeRunTimeoutMs(30_000),
+				},
+			);
+			if (result.error !== undefined) throw result.error;
+			expect(result.status, result.stderr).toBe(0);
+			expect(result.stdout).toBe(stdout);
+			const reports = [
+				...result.stderr.matchAll(
+					/^\[coroutine-teardown\] requests=(\d+) allocations=(\d+) reuses=\d+ releases=(\d+) pooled=\d+ dropped=\d+ frees=(\d+)$/gm,
+				),
+			];
+			expect(reports, result.stderr).toHaveLength(mode === "main" ? 1 : 2);
+			expect(Number(reports[0]?.[2]), result.stderr).toBeGreaterThan(0);
+			for (const [report, requests, allocations, releases, frees] of reports) {
+				expect(releases, report).toBe(requests);
+				expect(frees, report).toBe(allocations);
+			}
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
+		}
+	},
+	300_000,
+);

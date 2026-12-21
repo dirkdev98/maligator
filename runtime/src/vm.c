@@ -51,6 +51,7 @@ extern uint8_t *getsectiondata(
 #define g_coroutine_buffer_releases (mal_isolate_locals()->coroutine_buffer_releases)
 #define g_coroutine_buffer_pooled (mal_isolate_locals()->coroutine_buffer_pooled)
 #define g_coroutine_buffer_dropped (mal_isolate_locals()->coroutine_buffer_dropped)
+#define g_coroutine_buffer_frees (mal_isolate_locals()->coroutine_buffer_frees)
 #define g_coroutine_buffer_peak_retained_bytes \
     (mal_isolate_locals()->coroutine_buffer_peak_retained_bytes)
 static MAL_ISOLATE_LOCAL u64 g_loaded_instruction_count = 0;
@@ -346,6 +347,7 @@ static bool mal_coroutine_buffer_make_room(MalVm *vm, u32 class_index, usize byt
             vm->coroutine_buffer_pool_bytes -= unit;
             vm->coroutine_buffer_pool_count--;
             free(buffer);
+            g_coroutine_buffer_frees++;
             needed = needed > unit ? needed - unit : 0;
             count--;
         }
@@ -377,12 +379,14 @@ static void mal_vm_release_coroutine_buffer_impl(
         class_capacity != buffer->capacity) {
         g_coroutine_buffer_dropped++;
         free(buffer);
+        g_coroutine_buffer_frees++;
         return;
     }
     if (vm->coroutine_buffer_pool_bytes > MAL_COROUTINE_POOL_MAX_BYTES - bytes &&
         !mal_coroutine_buffer_make_room(vm, class_index, bytes)) {
         g_coroutine_buffer_dropped++;
         free(buffer);
+        g_coroutine_buffer_frees++;
         return;
     }
     buffer->next = vm->coroutine_buffer_pools[class_index];
@@ -410,6 +414,7 @@ void mal_vm_free_coroutine_buffer_pool(MalVm *vm) {
         while (buffer != nullptr) {
             MalCoroutineBuffer *next = buffer->next;
             free(buffer);
+            g_coroutine_buffer_frees++;
             buffer = next;
         }
         vm->coroutine_buffer_pools[index] = nullptr;
@@ -417,6 +422,18 @@ void mal_vm_free_coroutine_buffer_pool(MalVm *vm) {
     }
     vm->coroutine_buffer_pool_bytes = 0;
     vm->coroutine_buffer_pool_count = 0;
+    if (getenv("MAL_COROUTINE_STATS") != nullptr) {
+        fprintf(stderr,
+            "[coroutine-teardown] requests=%llu allocations=%llu reuses=%llu "
+            "releases=%llu pooled=%llu dropped=%llu frees=%llu\n",
+            (unsigned long long) g_coroutine_buffer_requests,
+            (unsigned long long) g_coroutine_buffer_allocations,
+            (unsigned long long) g_coroutine_buffer_reuses,
+            (unsigned long long) g_coroutine_buffer_releases,
+            (unsigned long long) g_coroutine_buffer_pooled,
+            (unsigned long long) g_coroutine_buffer_dropped,
+            (unsigned long long) g_coroutine_buffer_frees);
+    }
 }
 
 /**
@@ -4866,6 +4883,12 @@ void mal_vm_resume_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_valu
         function->compiled(vm, suspended->this_value, nullptr, resume_mode,
             sent_value, suspended->env, suspended->callee, owner);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            // Termination can bypass async settlement. Release the compiled snapshot
+            // before marking the activation completed, which ends its finalizer ownership.
+            if (owner->type == MAL_HEAP_ASYNC_FUNCTION_STATE) {
+                mal_async_function_release_frame(vm, (MalAsyncFunctionState *) owner);
+                mal_heap_cell_owns_nothing(owner);
+            }
             activation->state = MAL_GENERATOR_COMPLETED;
         }
 #if MAL_REALMS

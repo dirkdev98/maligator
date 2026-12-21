@@ -71,6 +71,7 @@ typedef struct MalIsolateLocals {
     u64 coroutine_buffer_releases;
     u64 coroutine_buffer_pooled;
     u64 coroutine_buffer_dropped;
+    u64 coroutine_buffer_frees;
     u64 coroutine_buffer_peak_retained_bytes;
     u64 job_allocations;
     u64 reaction_allocations;
