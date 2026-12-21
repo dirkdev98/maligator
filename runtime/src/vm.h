@@ -2779,6 +2779,9 @@ typedef struct MalVm {
     MalValue async_resource_key;
     void (*async_hook_emit)(MalVm *, MalAsyncHookEvent, MalValue *, i32);
     bool gc_stress_enabled;
+
+    /** Resolves source-built modules linked into the active image. */
+    MalValue (*linked_source_builtin)(struct MalVm *vm, MalString *name);
 } MalVm;
 
 static inline MalString *mal_vm_cached_code_unit(MalVm *vm, c16 unit) {

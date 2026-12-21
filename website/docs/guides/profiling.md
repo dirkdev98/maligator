@@ -1,3 +1,5 @@
+> Profiling instrumentation is unavailable with the new compiler. The capture commands below describe the profiling workflow used by versions that support it.
+
 Run a representative application workload with `--profile` to identify expensive source locations. Profiling compiles a separate production-optimized image and requires the native toolchain.
 
 ## Capture one workload

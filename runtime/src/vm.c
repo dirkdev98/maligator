@@ -920,6 +920,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->async_hook_emit = nullptr;
     vm->node_v8_expose_gc = false;
     vm->node_builtin_loader = nullptr;
+    vm->linked_source_builtin = nullptr;
 
     vm->microtasks = (MalJobQueue) {};
     vm->next_ticks = (MalJobQueue) {};

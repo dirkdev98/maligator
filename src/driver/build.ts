@@ -72,7 +72,6 @@ import {
 	INTERNAL_WORKERS_MODULE,
 	isPlatformSourceModule,
 	PROCESS_MODULE,
-	sourceBuiltinBlocker,
 	sourceNodeModule,
 	WORKERS_MODULE,
 } from "../compiler/node-host.ts";
@@ -199,6 +198,8 @@ function selectFault<T extends BuildFault>(
 export interface BuildOptions {
 	readonly entry: string;
 	readonly output: string;
+	/** Sets the root for a generated entry in the project build cache. */
+	readonly projectRoot?: string;
 	readonly conditions?: ReadonlyArray<string>;
 	/** Explicit goals by absolute source path. Other files in this graph use the Module goal. */
 	readonly scriptGoals?: Readonly<Record<string, "sloppy" | "strict">>;
@@ -768,6 +769,7 @@ export async function build(
 			"product",
 			entry,
 			output,
+			...(options.projectRoot === undefined ? [] : [options.projectRoot]),
 			product.kind === "native"
 				? [
 						packKey(product.pack),
@@ -1053,9 +1055,10 @@ interface Node {
 }
 
 const sourceBuiltins = new Map(
-	[...SOURCE_NODE_MODULES]
-		.filter(([id]) => sourceBuiltinBlocker(id) === undefined)
-		.map(([id, source]) => [fileURLToPath(new URL(`../${source}`, import.meta.url)), id]),
+	[...SOURCE_NODE_MODULES].map(([id, source]) => [
+		fileURLToPath(new URL(`../${source}`, import.meta.url)),
+		id,
+	]),
 );
 
 interface RunContext {
@@ -1562,9 +1565,12 @@ class BuildRun {
 		this.#headGraph = false;
 		// Node runs the entry from its real path too, unless `--preserve-symlinks-main`.
 		const entry = this.#observer.resolve(this.#c.entry).real ?? this.#c.entry;
-		const scope = packageScope(entry, this.#observer);
-		this.#rootDirectory = scope.root;
-		const entryId = moduleId(scope.root, entry);
+		const root = this.#c.options.projectRoot;
+		this.#rootDirectory =
+			root === undefined
+				? packageScope(entry, this.#observer).root
+				: (this.#observer.resolve(path.resolve(root)).real ?? path.resolve(root));
+		const entryId = moduleId(this.#rootDirectory, entry);
 		await trace.stageAsync("discover", async () => {
 			this.#visit(entryId, this.#workerRoles.has(entryId) ? "entry-worker" : "entry");
 			await this.#drain();
@@ -1627,18 +1633,31 @@ class BuildRun {
 		if (this.#nodes.has(id)) return;
 		if (role === "dependency") role = this.#workerRoles.get(id) ?? role;
 		this.#c.trace.count("moduleVisits");
-		const file = path.join(this.#rootDirectory, id);
+		const data = /^maligator:data:(json|text|bytes):([^]*)$/u.exec(id);
+		const file = path.join(this.#rootDirectory, data?.[2] ?? id);
 		const at = importer ?? { id, line: 1, column: 1, specifier: id };
 		const generated =
 			id === PROCESS_MODULE
 				? { source: this.#processSource() }
 				: this.#c.options.ffi?.modules.get(id);
 		const asset = this.#assetSource(id);
-		const observed =
+		let observed =
 			asset ??
 			(generated
 				? { bytes: generated.source, digest: sha256(generated.source) }
 				: this.#observer.read(file));
+		if (data !== null && observed.bytes !== null) {
+			const type = data[1];
+			const bytes = Buffer.from(observed.bytes);
+			const value =
+				type === "bytes"
+					? `Uint8Array.fromBase64(${JSON.stringify(bytes.toString("base64"))})`
+					: type === "json"
+						? `JSON.parse(${JSON.stringify(bytes.toString("utf8").replace(/^\uFEFF/u, ""))})`
+						: JSON.stringify(bytes.toString("utf8"));
+			const module = new TextEncoder().encode(`export default ${value};`);
+			observed = { bytes: module, digest: sha256(module) };
+		}
 		if (observed.bytes === null || observed.digest === null) {
 			this.#diagnostics.push({
 				file: at.id,
@@ -1649,7 +1668,13 @@ class BuildRun {
 			return;
 		}
 		const json = file.endsWith(".json") && importer?.require === true;
-		if (!generated && !asset && !json && !/\.(?:[cm]?js|m?ts)$/.test(file)) {
+		if (
+			data === null &&
+			!generated &&
+			!asset &&
+			!json &&
+			!/\.(?:[cm]?js|m?ts)$/.test(file)
+		) {
 			this.#diagnostics.push({
 				file: at.id,
 				line: at.line,
@@ -1660,7 +1685,8 @@ class BuildRun {
 		}
 		const commonJS =
 			json ||
-			(!generated &&
+			(data === null &&
+				!generated &&
 				!asset &&
 				this.#c.options.scriptGoals === undefined &&
 				(file.endsWith(".cjs") ||
@@ -1873,6 +1899,25 @@ class BuildRun {
 		createdRequireBase?: string,
 	): string | undefined {
 		if (at.specifier === PROCESS_MODULE) return PROCESS_MODULE;
+		const data = /^\0data:(json|text|bytes):([^]*)$/u.exec(at.specifier);
+		if (data !== null) {
+			const requested = data[2]!;
+			const relative = requested.startsWith("./") || requested.startsWith("../");
+			const candidate = relative
+				? importCandidate(node.path, requested)
+				: this.#packages.resolve(node.path, requested, this.#observer);
+			const file =
+				candidate === undefined ? null : this.#observer.resolve(candidate).real;
+			if (file === null) {
+				this.#diagnostics.push({
+					...at,
+					file: at.id,
+					message: `cannot find data module ${JSON.stringify(requested)}`,
+				});
+				return undefined;
+			}
+			return `maligator:data:${data[1]}:${moduleId(this.#rootDirectory, file)}`;
+		}
 		if (at.specifier.startsWith(EMBED_REQUEST_PREFIX)) {
 			const request = JSON.parse(
 				at.specifier.slice(EMBED_REQUEST_PREFIX.length),
@@ -1887,10 +1932,10 @@ class BuildRun {
 			return EMBED_MODULE_PREFIX + JSON.stringify(declaration);
 		}
 		if (isPlatformSourceModule(at.specifier)) {
-			const builtin = lookupPlatformModule(at.specifier);
-			if (builtin?.kind !== "source")
+			const platform = lookupPlatformModule(at.specifier);
+			if (platform?.kind !== "source")
 				throw new Error(`missing platform source for ${at.specifier}`);
-			const file = fileURLToPath(new URL(`../${builtin.sourceFile}`, import.meta.url));
+			const file = fileURLToPath(new URL(`../${platform.sourceFile}`, import.meta.url));
 			return moduleId(this.#rootDirectory, file);
 		}
 		const source = sourceNodeModule(at.specifier);

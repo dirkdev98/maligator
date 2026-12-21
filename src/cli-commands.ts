@@ -2,7 +2,11 @@ import { spawn } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ApplicationBuildError, buildApplication } from "./application-build.ts";
-import type { ApplicationBuildRequest, RuntimePackLocator } from "./application-build.ts";
+import type {
+	ApplicationBuildContext,
+	ApplicationBuildRequest,
+	RuntimePackLocator,
+} from "./application-build.ts";
 import { CommandProducers } from "./asset-producers.ts";
 import { BuildConfigError, loadBuildConfig } from "./build-config.ts";
 import type { BuildConfigTypeStripper } from "./build-config.ts";
@@ -22,7 +26,13 @@ import { MaligatorCacheRootError } from "./cache-root.ts";
 import { ensurePinnedClangProfiles } from "./clang-profile-pins.ts";
 import { initProject } from "./cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, formatCliHelp, parseCliArgs } from "./cli.ts";
-import type { BuildCommand, CacheCommand, FfiCommand, RunCommand } from "./cli.ts";
+import type {
+	BuildCommand,
+	CacheCommand,
+	FfiCommand,
+	RunCommand,
+	TestCommand,
+} from "./cli.ts";
 import { CommandProgress, formatCommandDuration } from "./command-progress.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { checkLibraries, formatFfiCheck } from "./ffi/check.ts";
@@ -129,26 +139,21 @@ export async function runCli(
 	let exitSignal: NodeJS.Signals | undefined;
 	try {
 		const command = parseCliArgs(args);
-		// Rejected before they read the project or touch any output, so a failed request
-		// leaves every destination as it was.
-		if (command.kind === "test")
-			throw new CompilerUnavailableError(
-				"maligator test",
-				"the compiler cannot import maligator:test or run test files",
-			);
 		if (
 			command.kind === "doctor" ||
 			command.kind === "ffi" ||
 			command.kind === "build" ||
 			command.kind === "run" ||
-			command.kind === "dev"
+			command.kind === "dev" ||
+			command.kind === "test"
 		) {
 			cacheLease = createCacheLease(command.kind);
 		}
 		verbose =
 			(command.kind === "doctor" && command.verbose) ||
 			(command.kind === "build" && command.internal.verbose) ||
-			((command.kind === "run" || command.kind === "dev") && command.verbose);
+			((command.kind === "run" || command.kind === "dev" || command.kind === "test") &&
+				command.verbose === true);
 		if (command.kind === "help") {
 			log.info(formatCliHelp(command.command));
 			return;
@@ -226,6 +231,19 @@ export async function runCli(
 			}
 			return;
 		}
+		if (command.kind === "test") {
+			const { runApplicationTests } = await import("./application-test.ts");
+			try {
+				const status = await runApplicationTests(
+					applicationBuildRequest(command, context),
+				);
+				if (status !== 0) exitCode = status;
+			} catch (error) {
+				if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
+				throw error;
+			}
+			return;
+		}
 		runFfiCommand(command, context);
 	} catch (error) {
 		if (error instanceof CliUsageError) {
@@ -286,11 +304,13 @@ async function runExecutable(file: string, args: ReadonlyArray<string>) {
 	}
 }
 
-function applicationBuildRequest(
-	command: ApplicationBuildRequest["command"],
+function applicationBuildRequest<
+	Command extends ApplicationBuildRequest["command"] | TestCommand,
+>(
+	command: Command,
 	context: CommandContext,
 	assetProducers?: CommandProducers,
-): ApplicationBuildRequest {
+): ApplicationBuildContext & { command: Command } {
 	const projectRoot = process.cwd();
 	return {
 		command,

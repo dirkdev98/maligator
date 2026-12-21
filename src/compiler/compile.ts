@@ -229,6 +229,20 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 						position,
 						graph.callees.push({ kind: "symbol", symbol: target.symbol }) - 1,
 					);
+				} else if (target.kind === "esm") {
+					const key = operation(
+						Op.String,
+						position,
+						graph.names.push(moduleFile(target.module)) - 1,
+					);
+					body.push(key);
+					value = operation(
+						Op.Runtime,
+						position,
+						runtime("moduleNamespace"),
+						graph.operands.push(key) - 1,
+						1,
+					);
 				} else {
 					const slot = operation(
 						Op.Number,
@@ -245,7 +259,16 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					);
 				}
 				body.push(value);
-				fields.push(name, value);
+				const file =
+					target.kind === "esm"
+						? operation(
+								Op.String,
+								position,
+								graph.names.push(moduleFile(target.module)) - 1,
+							)
+						: operation(Op.Undefined, position, 0);
+				body.push(file);
+				fields.push(name, value, file);
 			}
 			const start = graph.operands.length;
 			for (const field of fields) graph.operands.push(field);
@@ -469,14 +492,32 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 						return value(Op.Runtime, runtime(name), graph.operands.push(key) - 1, 1);
 					};
 					const loaded = array(
-						inputs.moduleGraph.flatMap(({ namespace, deferredNamespace }, module) => [
-							...(namespace === undefined
-								? []
-								: [namespaceOf(namespace, "moduleNamespace"), number(module)]),
-							...(deferredNamespace === undefined
-								? []
-								: [namespaceOf(deferredNamespace, "deferredNamespace"), number(module)]),
-						]),
+						inputs.moduleGraph.flatMap(
+							({ namespace, deferredNamespace, builtinNames }, module) => {
+								const exports =
+									namespace === undefined
+										? undefined
+										: namespaceOf(namespace, "moduleNamespace");
+								return [
+									...(exports === undefined
+										? []
+										: [
+												exports,
+												number(module),
+												...(builtinNames ?? []).flatMap((name) => [
+													value(Op.String, graph.names.push(name) - 1),
+													exports,
+												]),
+											]),
+									...(deferredNamespace === undefined
+										? []
+										: [
+												namespaceOf(deferredNamespace, "deferredNamespace"),
+												number(module),
+											]),
+								];
+							},
+						),
 					);
 					graph.op[index] = Op.Runtime;
 					graph.a[index] = runtime("evaluateModuleGraph");

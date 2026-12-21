@@ -5,7 +5,7 @@ import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { perfStatsEnabled, sanitizerMode } from "./build-flags.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
-import type { BuildCommand, DevCommand, RunCommand } from "./cli.ts";
+import type { BuildCommand, DevCommand, RunCommand, TestCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildConfigTypeStripper } from "./definition-module.ts";
 import type { BuildOptions, BuildOutcome } from "./driver/build.ts";
@@ -46,8 +46,7 @@ export class ApplicationBuildError extends Error {
 	}
 }
 
-export interface ApplicationBuildRequest {
-	readonly command: BuildCommand | RunCommand | DevCommand;
+export interface ApplicationBuildContext {
 	readonly assetProducers?: CommandProducers;
 	readonly config: ResolvedBuildConfig;
 	/** The directory entries, the package name and `.cache/mal-build` resolve from. */
@@ -60,6 +59,10 @@ export interface ApplicationBuildRequest {
 	readonly report: (line: string) => void;
 }
 
+export interface ApplicationBuildRequest extends ApplicationBuildContext {
+	readonly command: BuildCommand | RunCommand | DevCommand;
+}
+
 /** Prepares the options shared by one-shot builds and a resident development session. */
 export async function prepareApplicationBuild(
 	request: ApplicationBuildRequest,
@@ -68,24 +71,7 @@ export async function prepareApplicationBuild(
 	rejectUnsupportedOptions(command);
 	rejectUnsupportedConfiguration(config);
 	const entry = resolveEntry(command, config, projectRoot);
-	const { PACK_TARGETS } = await import("./driver/pack.ts");
-	const supported = (triple: string | undefined): triple is PackTarget =>
-		PACK_TARGETS.some((target) => target === triple);
-	const host = nativeRustTarget(process.platform, process.arch);
-	const requested = command.kind === "build" ? command.target : undefined;
-	if (requested !== undefined && !supported(requested))
-		throw new CompilerUnavailableError(
-			`build --target ${requested}`,
-			`it builds for ${PACK_TARGETS.join(", ")}`,
-		);
-	const target = requested ?? host;
-	if (!supported(target))
-		throw new CompilerUnavailableError(
-			`maligator ${command.kind} on ${process.platform} ${process.arch}`,
-			command.kind === "build"
-				? `pass --target with one of ${PACK_TARGETS.join(", ")}`
-				: `it runs executables on ${PACK_TARGETS.join(", ")}`,
-		);
+	const { host, target } = await applicationTarget(command);
 	const name =
 		command.kind === "build" && command.internal.name !== undefined
 			? assertSafeOutputName(command.internal.name, "build --name")
@@ -107,19 +93,7 @@ export async function prepareApplicationBuild(
 		? automaticPolicy()
 		: { helpers: participants - 1, coordinatorCompiles: true, spawn: "eager" as const };
 	return await withApplicationBuildErrors(async () => {
-		const ffi =
-			Object.keys(config.ffi).length === 0
-				? undefined
-				: await (
-						await import("./ffi/native.ts")
-					).prepareNativeFfi(
-						config,
-						projectRoot,
-						request.runtimeDirectory,
-						pack,
-						request.stripTypes,
-						request.environment,
-					);
+		const ffi = await prepareApplicationFfi(request, pack);
 		return {
 			entry,
 			...(request.assetProducers === undefined
@@ -145,6 +119,47 @@ export async function prepareApplicationBuild(
 			...(command.kind === "dev" ? { placement: "auto" } : {}),
 		};
 	});
+}
+
+export async function applicationTarget(
+	command: ApplicationBuildRequest["command"] | TestCommand,
+) {
+	const { PACK_TARGETS } = await import("./driver/pack.ts");
+	const supported = (triple: string | undefined): triple is PackTarget =>
+		PACK_TARGETS.some((target) => target === triple);
+	const host = nativeRustTarget(process.platform, process.arch);
+	const requested = command.kind === "build" ? command.target : undefined;
+	if (requested !== undefined && !supported(requested))
+		throw new CompilerUnavailableError(
+			`build --target ${requested}`,
+			`it builds for ${PACK_TARGETS.join(", ")}`,
+		);
+	const target = requested ?? host;
+	if (!supported(target))
+		throw new CompilerUnavailableError(
+			`maligator ${command.kind} on ${process.platform} ${process.arch}`,
+			command.kind === "build"
+				? `pass --target with one of ${PACK_TARGETS.join(", ")}`
+				: `it runs executables on ${PACK_TARGETS.join(", ")}`,
+		);
+	return { host, target };
+}
+
+export async function prepareApplicationFfi(
+	request: ApplicationBuildContext,
+	pack: string,
+) {
+	const { config, projectRoot, runtimeDirectory, stripTypes, environment } = request;
+	if (Object.keys(config.ffi).length === 0) return undefined;
+	const { prepareNativeFfi } = await import("./ffi/native.ts");
+	return await prepareNativeFfi(
+		config,
+		projectRoot,
+		runtimeDirectory,
+		pack,
+		stripTypes,
+		environment,
+	);
 }
 
 export function printApplicationBuildSummary(

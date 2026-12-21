@@ -12,10 +12,17 @@ import {
 	HOST_IMPORTS,
 	hostImportSlot,
 	NODE_HOST_NAMESPACE,
+	sourceBuiltinNames,
+	sourceNodeModule,
 } from "./node-host.ts";
 import { foldBinary, foldUnary } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
-import type { FamilySummary, ModuleConstant, ModuleOutline } from "./source.ts";
+import type {
+	FamilySummary,
+	ImportRecord,
+	ModuleConstant,
+	ModuleOutline,
+} from "./source.ts";
 
 /**
  * Facts are what one family may assume about others: the symbol an imported
@@ -996,6 +1003,7 @@ export interface FamilyInputs {
 	readonly requires?: ReadonlyArray<
 		{ readonly specifier: string; readonly base?: string } & (
 			| { readonly kind: "commonjs"; readonly symbol: string }
+			| { readonly kind: "esm"; readonly module: string }
 			| { readonly kind: "host"; readonly slot: number }
 		)
 	>;
@@ -1106,6 +1114,7 @@ export interface ModuleGraphEntry {
 	readonly requests: ReadonlyArray<number>;
 	/** The id of a module a dynamic import loads, whose namespace finds its record. */
 	readonly namespace?: string;
+	readonly builtinNames?: ReadonlyArray<string>;
 	/** The id of a module an `import defer` loads, whose deferred namespace evaluates its record. */
 	readonly deferredNamespace?: string;
 }
@@ -1126,7 +1135,12 @@ export function usesModuleRecords(program: ProgramFacts): boolean {
 	for (const outline of program.outlines.values())
 		if (
 			outline.topLevelAwait ||
-			outline.imports.some((record) => record.phase === "defer")
+			outline.imports.some(
+				(record) =>
+					record.phase === "defer" ||
+					(record.dynamic && sourceNodeModule(record.specifier) !== undefined) ||
+					requiredESModule(program, outline.id, record) !== undefined,
+			)
 		)
 			return true;
 	return false;
@@ -1150,13 +1164,20 @@ export function moduleGraph(
 	const deferred = new Set<string>();
 	for (const id of program.evaluation.keys()) {
 		const role = program.outlines.get(id)?.role;
-		if (role === "worker" || role === "entry-worker" || role === "pool") loaded.add(id);
+		if (
+			role === "worker" ||
+			role === "entry-worker" ||
+			role === "pool" ||
+			program.outlines.get(id)?.sourceBuiltin !== undefined
+		)
+			loaded.add(id);
 		const requests: Array<{ target: string; defer: boolean }> = [];
 		for (const record of program.outlines.get(id)?.imports ?? []) {
 			const target = program.resolve(id, record.specifier);
 			if (target === undefined || !program.evaluation.has(target)) continue;
 			const defer = record.phase === "defer";
-			if (record.dynamic) loaded.add(target);
+			if (record.dynamic || requiredESModule(program, id, record) !== undefined)
+				loaded.add(target);
 			if (defer) deferred.add(target);
 			if (
 				record.dynamicOnly ||
@@ -1199,6 +1220,9 @@ export function moduleGraph(
 			return at === undefined ? [] : [defer ? ~at : at];
 		}),
 		...(loaded.has(id) ? { namespace: id } : {}),
+		...(program.outlines.get(id)?.sourceBuiltin === undefined
+			? {}
+			: { builtinNames: sourceBuiltinNames(program.outlines.get(id)!.sourceBuiltin!) }),
 		...(deferred.has(id) ? { deferredNamespace: id } : {}),
 	}));
 }
@@ -1241,6 +1265,18 @@ export function evaluationInputs(
 	};
 }
 
+function requiredESModule(
+	program: ProgramFacts,
+	importer: string,
+	record: ImportRecord,
+): string | undefined {
+	if (record.require === undefined) return undefined;
+	const id = program.resolve(importer, record.specifier);
+	if (id === undefined) return undefined;
+	const target = program.outlines.get(id);
+	return target !== undefined && !target.commonJS ? id : undefined;
+}
+
 export function commonJSInputs(
 	outline: ModuleOutline,
 	resolve: ImportResolver,
@@ -1249,7 +1285,7 @@ export function commonJSInputs(
 	const requires: Array<NonNullable<FamilyInputs["requires"]>[number]> = [];
 	for (const record of outline.imports) {
 		const specifier = record.require;
-		if (specifier === undefined) continue;
+		if (specifier === undefined || sourceNodeModule(specifier) !== undefined) continue;
 		const slot = hostImportSlot(canonicalHostSpecifier(specifier), "default");
 		if (slot >= 0) {
 			if (record.createdRequireBase === undefined)
@@ -1258,14 +1294,18 @@ export function commonJSInputs(
 		}
 		const id = resolve(outline.id, record.specifier);
 		const target = id === undefined ? undefined : moduleOf(id);
-		if (target?.commonJS)
+		if (target !== undefined)
 			requires.push({
 				specifier,
 				...(record.createdRequireBase === undefined
 					? {}
 					: { base: record.createdRequireBase }),
-				kind: "commonjs",
-				symbol: familySymbol(target.id, target.role, COMMONJS_WRAPPER),
+				...(target.commonJS
+					? ({
+							kind: "commonjs",
+							symbol: familySymbol(target.id, target.role, COMMONJS_WRAPPER),
+						} as const)
+					: ({ kind: "esm", module: target.id } as const)),
 			});
 	}
 	return { requires };
@@ -1318,10 +1358,13 @@ export function namespaceInputs(
 		if (
 			outline.role === "worker" ||
 			outline.role === "entry-worker" ||
-			outline.role === "pool"
+			outline.role === "pool" ||
+			outline.sourceBuiltin !== undefined
 		)
 			request(outline.id, false);
 		for (const record of outline.imports) {
+			const required = requiredESModule(program, outline.id, record);
+			if (required !== undefined) request(required, false);
 			if (!record.namespace) continue;
 			const module = scope.resolve(outline.id, record.specifier);
 			if (module !== undefined) request(module, record.phase === "defer");

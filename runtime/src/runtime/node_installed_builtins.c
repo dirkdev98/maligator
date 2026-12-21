@@ -78,5 +78,6 @@ MalValue mal_node_module_get_source_builtin(MalVm *vm, MalString *name) {
         mal_node_module_publish(vm, provider.id, nullptr, 0, result.value);
         return result.value;
     }
-    return mal_value_new_undefined();
+    return vm->linked_source_builtin == nullptr ? mal_value_new_undefined()
+        : vm->linked_source_builtin(vm, name);
 }

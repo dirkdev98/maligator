@@ -24,12 +24,15 @@ interface Trigger {
 }
 
 interface WatchContext {
-	readonly options: BuildOptions;
-	readonly session: BuildSession;
+	readonly options: Pick<BuildOptions, "entry" | "output" | "store">;
+	readonly session?: BuildSession;
+	readonly additionalSessions?: () => Iterable<BuildSession>;
 	readonly rebuild: (trigger: Trigger, generation: number) => Promise<boolean>;
 	readonly onWatch?: (root: string) => void;
 	readonly onSettled?: (trigger: Trigger, generation: number) => void;
 	readonly observedOnly?: boolean;
+	readonly watchRoot?: string;
+	readonly extraChangedInputs?: () => ReadonlyArray<string>;
 	readonly acceptEvent?: (file: string) => boolean;
 	/** Keep the build result for the harness even when following the root changes no inputs. */
 	readonly reportRootValidation?: boolean;
@@ -82,9 +85,15 @@ const RESCAN_MS = 1000;
  */
 export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 	const { options, session } = context;
+	const sessions = () => [
+		...(session === undefined ? [] : [session]),
+		...(context.additionalSessions?.() ?? []),
+	];
 	const output = realLocation(path.resolve(options.output));
 	const store = realLocation(path.resolve(options.store));
-	const entryDirectory = path.dirname(realLocation(path.resolve(options.entry)));
+	const entryDirectory = realLocation(
+		path.resolve(context.watchRoot ?? path.dirname(options.entry)),
+	);
 	let pending: Trigger | undefined;
 	let running: Promise<void> | undefined;
 	let built = false;
@@ -111,9 +120,12 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 	};
 
 	const changedInputs = () => {
-		const changed = session.changedInputs();
+		const changed = [
+			...sessions().flatMap((active) => active.changedInputs()),
+			...(context.extraChangedInputs?.() ?? []),
+		];
 		return context.observedOnly && built
-			? changed.filter((file) => session.observes(file))
+			? changed.filter((file) => sessions().some((active) => active.observes(file)))
 			: changed;
 	};
 
@@ -124,7 +136,7 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 		)
 			return false;
 		if (file.startsWith(`${store}${path.sep}`)) return false;
-		if (session.observes(file)) return true;
+		if (sessions().some((active) => active.observes(file))) return true;
 		if (context.observedOnly && built) return false;
 		const name = path.basename(file);
 		return name === "package.json" || /\.m?[jt]s$/.test(name);
@@ -182,21 +194,24 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 	 * did not read is replaced.
 	 */
 	const followInputs = () => {
-		const head = session.stored?.head;
+		const active = sessions();
 		const inputs = new Set(
-			[
-				...(head?.observations ?? [])
-					.filter((entry) => entry.digest !== null)
-					.map((entry) => entry.path),
-				...(head?.resolutions ?? [])
-					.filter((entry) => entry.members !== undefined)
-					.map((entry) => entry.path),
-			].slice(0, FILE_WATCH_LIMIT),
+			active
+				.flatMap(({ stored }) => [
+					...(stored?.head.observations ?? [])
+						.filter((entry) => entry.digest !== null)
+						.map((entry) => entry.path),
+					...(stored?.head.resolutions ?? [])
+						.filter((entry) => entry.members !== undefined)
+						.map((entry) => entry.path),
+				])
+				.slice(0, FILE_WATCH_LIMIT),
 		);
 		for (const file of fileWatchers.keys()) if (!inputs.has(file)) unwatchFile(file);
 		for (const file of inputs) {
 			const watched = fileWatchers.get(file);
-			const read = session.inputs.get(file)?.identity?.ino;
+			const read = active.find((build) => build.inputs.has(file))?.inputs.get(file)
+				?.identity?.ino;
 			if (watched !== undefined && (read === undefined || watched.inode === read))
 				continue;
 			unwatchFile(file);
@@ -206,7 +221,10 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 
 	const settles = (file: string) => {
 		try {
-			return session.holdsCommitted(file);
+			const observing = sessions().filter((active) => active.observes(file));
+			return (
+				observing.length > 0 && observing.every((active) => active.holdsCommitted(file))
+			);
 		} catch {
 			// Unreadable now: the build reports why.
 			return false;
@@ -244,7 +262,13 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 				followInputs();
 				// The package root may lie above the initial watch. Validate the gap
 				// before relying on events there.
-				if (follow(session.stored?.head.root ?? entryDirectory)) {
+				if (
+					follow(
+						context.watchRoot === undefined
+							? (session?.stored?.head.root ?? entryDirectory)
+							: entryDirectory,
+					)
+				) {
 					const events = context.reportRootValidation ? [] : changedInputs();
 					if (context.reportRootValidation || events.length > 0)
 						request({ reason: "watch", firstEventAt: epoch(), events });
@@ -271,7 +295,7 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 			watcher?.close();
 			for (const file of fileWatchers.keys()) unwatchFile(file);
 			await running;
-			await session.close();
+			await session?.close();
 		}
 	})();
 	return {

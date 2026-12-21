@@ -448,27 +448,31 @@ describe("command shell", () => {
 		expect(result.stderr).toContain("maligator --help");
 	});
 
-	it.each([
-		["maligator test", ["test"]],
-		["dev --profile", ["dev", "--profile", "entry.mjs"]],
-	])(
-		"rejects %s with the compiler-unavailable error before touching the project",
-		(command, args) => {
-			const dir = tmpdir();
-			try {
-				writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
-				const result = invokeCli(args, dir);
-				expect(result.status).toBe(1);
-				expect(result.stderr).toContain(
-					`${command} is not available with the new compiler yet`,
-				);
-				expect(result.stderr).toContain(COMPILER_UNAVAILABLE);
-				expect(readdirSync(dir)).toEqual(["entry.mjs"]);
-			} finally {
-				rmSync(dir, { recursive: true, force: true });
-			}
-		},
-	);
+	it("rejects dev --profile before creating build outputs", () => {
+		const dir = tmpdir();
+		try {
+			writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
+			const result = invokeCli(["dev", "--profile", "entry.mjs"], dir);
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain(
+				`dev --profile is not available with the new compiler yet (${COMPILER_UNAVAILABLE})`,
+			);
+			expect(readdirSync(dir)).toEqual(["entry.mjs"]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("reports when a project has no discoverable test files", () => {
+		const dir = tmpdir();
+		try {
+			const result = invokeCli(["test"], dir);
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain("no test files found");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	it.each([
 		{

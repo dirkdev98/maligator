@@ -1,6 +1,6 @@
-Write application tests with `maligator:test`. Ordinary `maligator test` interprets a
-development image and can use the [packaged runner](/guides/native-toolchain).
-Projects with [C libraries](/guides/c-libraries) build native bindings for the runner.
+Write application tests with `maligator:test`. The native driver builds the selected
+files as an executable and runs it from the project directory. Projects with
+[C libraries](/guides/c-libraries) link their native bindings into the executable.
 
 ## Write a test
 
@@ -48,14 +48,14 @@ maligator test --watch --status
 maligator test --isolate --compile-concurrency 2 --concurrency 2
 ```
 
-Watch mode retains compiled images and starts a fresh application on each rerun. On POSIX, sending SIGHUP to the printed PID reruns unchanged inputs. Add `--watch-failed` to select previously failing files for those unchanged reruns.
+Watch mode reuses compiler records and starts a fresh application on each rerun. On POSIX, sending SIGHUP to the printed PID reruns unchanged inputs. Add `--watch-failed` to select previously failing files for those unchanged reruns.
 
-C libraries can keep process state across JavaScript reruns. Changing a native input
-replaces its bindings after application cleanup. Each new application has fresh
-JavaScript globals and module state.
+Each rerun starts with fresh JavaScript globals, module state, and native process state.
+Changing a native input rebuilds its bindings before the next run.
 
-Selected files normally share one application isolate, including module singletons and globals. `--isolate` gives each file separate application state; `--compile-concurrency` and `--concurrency` bound compilation and execution separately. Isolation requires a compatible native runtime policy. The supervisor joins the application and its descendants after every run, including resources tests left open.
+Selected files normally share one application isolate, including module singletons and globals. `--isolate` gives each file separate application state; `--compile-concurrency` and `--concurrency` bound compilation and execution separately. The supervisor stops the application process group at the end of each run.
 
-`--profile` compiles a production AOT test image for profiling. It cannot be combined with `--watch` or `--isolate` and requires the native toolchain. See [CLI test flags](/api/cli#test).
+`--profile` is available for one-shot, shared runs. The new compiler runs the
+suite and reports that profiling instrumentation is unavailable. See [CLI test flags](/api/cli#test).
 
 For tests of the compiler repository itself, follow [Develop Maligator](/guides/contributing).

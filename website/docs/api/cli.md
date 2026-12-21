@@ -73,11 +73,11 @@ maligator test [path ...] [--config path] [--run name]
   [--verbose]
 ```
 
-Not available with the new compiler yet: the command stops with `MAL_COMPILER_UNAVAILABLE`, because the compiler cannot import `maligator:test` or run test files.
+Discovers application tests, builds them with the native driver, and reports their results. Import test registration and assertions from `maligator:test`. See [Test an application](/guides/testing) for discovery, watch and isolation.
 
 ## --profile {#profile}
 
-Profiling is not available with the new compiler yet. `build --profile` and `run --profile` stop with `MAL_COMPILER_UNAVAILABLE`.
+Profiling instrumentation is unavailable with the new compiler. `build --profile` and `run --profile` stop with `MAL_COMPILER_UNAVAILABLE`. `test --profile` runs the suite and reports that capture is unavailable.
 
 ## cache {#cache}
 

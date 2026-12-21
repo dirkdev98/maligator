@@ -56,8 +56,8 @@ import {
 	INTERNAL_WORKERS_MODULE,
 	isPlatformSourceModule,
 	NODE_HOST_NAMESPACE,
-	sourceBuiltinBlocker,
 	sourceNodeModule,
+	sourceNodeModuleIds,
 } from "./node-host.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
@@ -228,6 +228,7 @@ export interface FamilySummary {
 }
 
 export interface ModuleOutline {
+	readonly sourceBuiltin?: string;
 	readonly id: string;
 	readonly role: ModuleRole;
 	readonly imports: ReadonlyArray<ImportRecord>;
@@ -618,8 +619,6 @@ export function analyzeModule(
 	}
 
 	lap("parse");
-	const unsupportedSourceBuiltin = (specifier: string, blocker: string) =>
-		`unsupported source built-in ${JSON.stringify(specifier)}: its implementation requires ${blocker}`;
 	const commonJS = options.commonJS ? commonJSDeclarations(program) : undefined;
 	const script = options.script !== undefined;
 	const strict = options.script !== "sloppy" || hasStrictDirective(program.body);
@@ -635,11 +634,6 @@ export function analyzeModule(
 	const hostInitializers = new Set<string>();
 	for (const source of commonJS?.requires ?? []) {
 		const request = String(source.value);
-		const blocker = sourceBuiltinBlocker(request);
-		if (blocker !== undefined) {
-			reject(source, unsupportedSourceBuiltin(request, blocker));
-			continue;
-		}
 		if (recordSourceBuiltinLoad(source, request, imports)) continue;
 		if (canonicalHostSpecifier(request) === "node:worker_threads")
 			hostInitializers.add("node:worker_threads");
@@ -674,7 +668,7 @@ export function analyzeModule(
 	for (const statement of statements) {
 		if (statement.type === "ImportDeclaration") collectImport(statement);
 		else if (statement.type === "ExportNamedDeclaration" && statement.source) {
-			const specifier = canonicalHostSpecifier(String(statement.source.value));
+			const specifier = importSpecifier(statement);
 			const names = statement.specifiers.map((clause) => exportName(clause.local));
 			const host = recordHostExport(statement, specifier, names);
 			if (!host) recordImport(statement, specifier, names);
@@ -690,7 +684,7 @@ export function analyzeModule(
 				});
 			}
 		} else if (statement.type === "ExportAllDeclaration") {
-			const specifier = canonicalHostSpecifier(String(statement.source.value));
+			const specifier = importSpecifier(statement);
 			const host = recordHostExport(
 				statement,
 				specifier,
@@ -749,17 +743,14 @@ export function analyzeModule(
 	// Static imports do not need the syntax walk that discovers dynamic edges.
 	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*\(/u.test(text))
 		walkSyntax(statements, (node) => {
-			if (
-				node.type !== "ImportExpression" ||
-				node.options ||
-				node.phase ||
-				node.source.type !== "Literal" ||
-				typeof node.source.value !== "string"
-			)
+			if (node.type !== "ImportExpression" || node.options || node.phase) return;
+			if (node.source.type !== "Literal" || typeof node.source.value !== "string") {
+				for (const specifier of sourceNodeModuleIds) recordSourceBuiltin(specifier, node);
 				return;
+			}
 			const specifier = canonicalHostSpecifier(node.source.value);
 			if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0)
-				recordImport(node, node.source.value, [], true, true);
+				recordImport(node, specifier, [], true, true);
 			else if (specifier === "node:worker_threads" || specifier.startsWith("maligator:"))
 				hostInitializers.add(specifier);
 		});
@@ -975,7 +966,10 @@ export function analyzeModule(
 						const specifier = canonicalHostSpecifier(argument.value);
 						if (hostImportSlot(specifier, "default") >= 0)
 							hostInitializers.add(specifier);
-						else recordSourceBuiltinLoad(argument, argument.value, imports);
+						else recordSourceBuiltinLoad(argument, specifier, imports);
+					} else {
+						for (const specifier of sourceNodeModuleIds)
+							recordSourceBuiltin(specifier, node);
 					}
 					return;
 				}
@@ -1016,6 +1010,9 @@ export function analyzeModule(
 		statements,
 		scope,
 		imports,
+		(node) => {
+			for (const specifier of sourceNodeModuleIds) recordSourceBuiltin(specifier, node);
+		},
 	);
 	const constantNames = new Set<string>();
 	const isConstantName = (name: string) => constantNames.has(name);
@@ -1416,6 +1413,9 @@ export function analyzeModule(
 	const shape = {
 		id,
 		role,
+		...(options.sourceBuiltin === undefined
+			? {}
+			: { sourceBuiltin: options.sourceBuiltin }),
 		imports,
 		exports,
 		constants,
@@ -1695,8 +1695,7 @@ export function analyzeModule(
 	}
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
-		const requested = String(statement.source.value);
-		const specifier = canonicalHostSpecifier(requested);
+		const specifier = importSpecifier(statement);
 		const deferred = statement.phase === "defer";
 		if (HOST_IMPORTS.some((entry) => entry.specifier === specifier)) {
 			if (deferred) {
@@ -1776,6 +1775,51 @@ export function analyzeModule(
 		return true;
 	}
 
+	function recordSourceBuiltin(specifier: string, node: ESTree.Node): void {
+		const existing = imports.findIndex((record) => record.specifier === specifier);
+		if (existing >= 0) {
+			imports[existing] = { ...imports[existing]!, namespace: true, dynamic: true };
+			return;
+		}
+		imports.push({
+			specifier,
+			line: node.loc?.start.line ?? 0,
+			column: (node.loc?.start.column ?? 0) + 1,
+			names: [],
+			namespace: true,
+			dynamic: true,
+			dynamicOnly: true,
+		});
+	}
+
+	function dataType(
+		statement:
+			| ESTree.ImportDeclaration
+			| ESTree.ExportNamedDeclaration
+			| ESTree.ExportAllDeclaration,
+	) {
+		const [attribute] = statement.attributes ?? [];
+		const type = attribute?.value.value;
+		if (
+			statement.attributes?.length === 1 &&
+			exportName(attribute!.key) === "type" &&
+			(type === "json" || type === "bytes" || type === "text")
+		)
+			return type;
+		return undefined;
+	}
+
+	function importSpecifier(
+		statement:
+			| ESTree.ImportDeclaration
+			| ESTree.ExportNamedDeclaration
+			| ESTree.ExportAllDeclaration,
+	): string {
+		const specifier = canonicalHostSpecifier(String(statement.source!.value));
+		const type = dataType(statement);
+		return type === undefined ? specifier : `\0data:${type}:${specifier}`;
+	}
+
 	function recordImport(
 		statement:
 			| ESTree.ImportDeclaration
@@ -1788,15 +1832,14 @@ export function analyzeModule(
 		dynamic?: true,
 		deferred = false,
 	): void {
-		const blocker = sourceBuiltinBlocker(specifier);
-		if (blocker !== undefined) {
-			reject(statement.source!, unsupportedSourceBuiltin(specifier, blocker));
-			return;
-		}
-		const relative = specifier.startsWith("./") || specifier.startsWith("../");
+		const data = "attributes" in statement ? dataType(statement) : undefined;
+		const requested =
+			statement.source?.type === "Literal" ? String(statement.source.value) : specifier;
+		const relative = requested.startsWith("./") || requested.startsWith("../");
 		if (
-			isPlatformSourceModule(specifier) ||
+			data !== undefined ||
 			sourceNodeModule(specifier) !== undefined ||
+			isPlatformSourceModule(specifier) ||
 			specifier.startsWith(EMBED_REQUEST_PREFIX)
 				? false
 				: relative
@@ -1810,7 +1853,11 @@ export function analyzeModule(
 			);
 			return;
 		}
-		if ("attributes" in statement && (statement.attributes?.length ?? 0) > 0) {
+		if (
+			data === undefined &&
+			"attributes" in statement &&
+			(statement.attributes?.length ?? 0) > 0
+		) {
 			reject(statement, "unsupported import attributes");
 			return;
 		}
@@ -2351,11 +2398,7 @@ function recordSourceBuiltinLoad(
 	specifier: string,
 	imports: Array<ImportRecord>,
 ): boolean {
-	if (
-		sourceNodeModule(specifier) === undefined ||
-		sourceBuiltinBlocker(specifier) !== undefined
-	)
-		return false;
+	if (sourceNodeModule(specifier) === undefined) return false;
 	const index = imports.findIndex(
 		(record) => record.specifier === specifier && record.phase === undefined,
 	);
@@ -2379,6 +2422,7 @@ function collectCreatedRequires(
 	statements: ReadonlyArray<ESTree.Statement | ESTree.ModuleDeclaration>,
 	scope: ReadonlyMap<string, ModuleBinding>,
 	imports: Array<ImportRecord>,
+	onComputedLoad: (node: ESTree.Node) => void,
 ): ReadonlyMap<ESTree.CallExpression, string> {
 	const sites = new Map<ESTree.CallExpression, string>();
 	const bindings = new Map<string, string>();
@@ -2425,18 +2469,14 @@ function collectCreatedRequires(
 					? callee.object
 					: undefined;
 		const request = node.arguments[0];
-		if (
-			loader?.type !== "Identifier" ||
-			request?.type !== "Literal" ||
-			typeof request.value !== "string"
-		)
-			return;
+		if (loader?.type !== "Identifier") return;
 		const base = bindings.get(loader.name);
-		if (
-			base === undefined ||
-			hostImportSlot(canonicalHostSpecifier(request.value), "default") >= 0
-		)
+		if (base === undefined) return;
+		if (request?.type !== "Literal" || typeof request.value !== "string") {
+			onComputedLoad(node);
 			return;
+		}
+		if (hostImportSlot(canonicalHostSpecifier(request.value), "default") >= 0) return;
 		if (recordSourceBuiltinLoad(request, request.value, imports)) return;
 		const specifier = `\0createRequire:${JSON.stringify([base, request.value])}`;
 		if (seen.has(specifier)) return;
@@ -5204,7 +5244,11 @@ class FamilyLowering {
 				return builder.emit(
 					Op.ConstantRead,
 					position,
-					builder.constantRef({ specifier: node.source.value, name: "", dynamic: true }),
+					builder.constantRef({
+						specifier: canonicalHostSpecifier(node.source.value),
+						name: "",
+						dynamic: true,
+					}),
 				);
 			}
 			case "NewExpression":

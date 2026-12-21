@@ -421,8 +421,6 @@ target has its own snapshots, and `ffi check raylib --update` updates only rayli
 the selected target. Header snapshots and probes provide evidence for reviewing a
 contract; they do not establish the linked binary's ABI or every ownership rule.
 
-`maligator test` uses the same shims or linked runner as `run`. In `test --watch`,
-JavaScript edits start a fresh application in the test host, preserving the C
-library's process state. Changes to contracts, headers, sources, or resolved library
-files replace that runtime after its applications finish cleanup. Portable wire output
-rejects C libraries.
+`maligator test` links the same native bindings as `run`. In `test --watch`, each
+rerun starts a fresh process. Edits to contracts, headers, sources, or resolved library
+files rebuild the bindings. Portable wire output rejects C libraries.

@@ -355,6 +355,7 @@ const PLATFORM_SOURCE_MODULES = new Set([
 	"maligator:http",
 	"maligator:fs",
 	PROCESS_MODULE,
+	"maligator:test",
 ]);
 
 export function isPlatformSourceModule(specifier: string): boolean {
@@ -511,9 +512,12 @@ export function hostImportKey(specifier: string, imported: string): string {
 
 const bareNames = new Map<string, string>([
 	["process", "node:process"],
-	...NODE_HOST_MODULES.filter(
-		({ specifier }) => !NODE_PREFIX_ONLY_MODULES.has(specifier),
-	).map(({ specifier }) => [specifier.slice(5), specifier] as const),
+	...[
+		...NODE_HOST_MODULES.map(({ specifier }) => specifier),
+		...SOURCE_NODE_MODULES.keys(),
+	]
+		.filter((specifier) => !NODE_PREFIX_ONLY_MODULES.has(specifier))
+		.map((specifier) => [specifier.slice(5), specifier] as const),
 ]);
 
 export function canonicalHostSpecifier(specifier: string): string {
@@ -521,15 +525,11 @@ export function canonicalHostSpecifier(specifier: string): string {
 }
 
 export function sourceNodeModule(specifier: string): string | undefined {
-	const id = specifier.startsWith("node:") ? specifier : `node:${specifier}`;
-	if (specifier !== id && NODE_PREFIX_ONLY_MODULES.has(id)) return undefined;
-	return SOURCE_NODE_MODULES.get(id);
+	return SOURCE_NODE_MODULES.get(canonicalHostSpecifier(specifier));
 }
 
-export function sourceBuiltinBlocker(specifier: string): string | undefined {
-	switch (specifier) {
-		case "node:test":
-			return "async functions";
-	}
-	return undefined;
+export const sourceNodeModuleIds = [...SOURCE_NODE_MODULES.keys()];
+
+export function sourceBuiltinNames(id: string): ReadonlyArray<string> {
+	return NODE_PREFIX_ONLY_MODULES.has(id) ? [id] : [id, id.slice(5)];
 }
