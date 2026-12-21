@@ -40,6 +40,7 @@ export interface CompileRequest {
 	readonly script?: "sloppy" | "strict";
 	readonly digest: string;
 	readonly source: Uint8Array;
+	readonly erasedSource?: string;
 	/**
 	 * Family summaries of a revision of this module that the coordinator holds a
 	 * record of; declarations they still describe are not lowered unless emitted.

@@ -1,6 +1,7 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import {
 	build,
 	buildsNative,
@@ -47,6 +48,49 @@ describe.skipIf(!buildsNative)("R11 record integrity", () => {
 	beforeAll(() => {
 		pack = preparedPack();
 	}, 30 * 60_000);
+
+	test("a change to the TypeScript erasure version invalidates warm records", () => {
+		const target = sourceProject({
+			"main.js": 'import { answer } from "./answer.ts"; console.log(answer);',
+			"answer.ts": "export const answer: number = 42;",
+		});
+		const first = build(target, pack, ["--workers", "0"]);
+		expect(first.status, first.stderr).toBe(0);
+		const warm = build(target, pack, ["--workers", "0"]);
+		expect(warm.status, warm.stderr).toBe(0);
+		expect(warm.trace!.counters.parses).toBe(0);
+
+		// Change the loaded version without changing the source bytes the producer hashes.
+		const hook = path.join(target.root, "strip-version.mjs");
+		writeFileSync(
+			hook,
+			`import { registerHooks } from "node:module";
+registerHooks({
+	load(url, context, nextLoad) {
+		const entry = nextLoad(url, context);
+		if (!url.endsWith("/compiler/compact-type-strip.ts")) return entry;
+		const source = String(entry.source).replace(
+			/(export const TYPE_STRIPPER_IDENTITY = "[^"]+)/,
+			"$1-test",
+		);
+		return { ...entry, source };
+	},
+});`,
+		);
+		const nodeOptions = process.env.NODE_OPTIONS;
+		vi.stubEnv(
+			"NODE_OPTIONS",
+			`${nodeOptions ?? ""} --import=${pathToFileURL(hook).href}`,
+		);
+		try {
+			const updated = build(target, pack, ["--workers", "0"]);
+			expect(updated.status, updated.stderr).toBe(0);
+			expect(updated.trace!.counters.parses).toBeGreaterThan(0);
+			expect(outputs(target).product).toBe("42\n");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
 
 	test("a module record whose constant changed on disk is recomputed when rediscovery reads it", () => {
 		const target = sourceProject({

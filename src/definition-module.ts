@@ -1,4 +1,3 @@
-import { stripTypeScriptTypes } from "node:module";
 import { parseModule } from "meriyah";
 import type { ESTree } from "meriyah";
 import { BuildConfigError } from "./build-config-error.ts";
@@ -115,14 +114,7 @@ export function validateDefinition(
 
 export type BuildConfigTypeStripper = (source: string, filePath: string) => string;
 
-/**
- * Erase a definition module's TypeScript with Node's own stripper. Definitions are
- * erasable TypeScript, like the rest of a Maligator project, so stripping keeps every
- * position and needs no transform.
- */
-export function stripDefinitionTypes(source: string): string {
-	return stripTypeScriptTypes(source, { mode: "strip" });
-}
+export { stripCompactTypes as stripDefinitionTypes } from "./compiler/compact-type-strip.ts";
 
 /** Parse a definition module with the early errors a module body must satisfy. */
 export function parseDefinitionModule(source: string): ESTree.Program {

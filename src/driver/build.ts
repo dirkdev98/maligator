@@ -26,6 +26,7 @@ import {
 	detectCommonJSExports,
 	isCommonJSNamedExport,
 } from "../compiler/commonjs-exports.ts";
+import { stripCompactTypes } from "../compiler/compact-type-strip.ts";
 import type {
 	AllocationMode,
 	FamilyInputs,
@@ -83,6 +84,7 @@ import {
 	WORKERS_MODULE,
 } from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
+import { isTypeScript } from "../compiler/source.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
 import { elfSymbol } from "../compiler/x64/elf.ts";
 import {
@@ -1127,6 +1129,7 @@ class BuildRun {
 	#linksPrepared = false;
 	readonly #packages: Packages;
 	readonly #requiredPackages: Packages;
+	readonly #erasedSources = new WeakMap<Uint8Array, string>();
 	readonly #commonJSScans = new Map<
 		string,
 		{ readonly names: ReadonlyArray<string>; readonly targets: ReadonlyArray<string> }
@@ -1798,7 +1801,19 @@ class BuildRun {
 		if (alwaysModule(file)) return false;
 		const { type } = packageScope(file, this.#observer);
 		if (type !== undefined) return type === "commonjs";
-		return !detectsModuleSyntax(file, new TextDecoder().decode(bytes));
+		const source = new TextDecoder().decode(bytes);
+		return !detectsModuleSyntax(
+			source,
+			isTypeScript(file) ? () => this.#eraseSource(file, bytes, source) : undefined,
+		);
+	}
+
+	#eraseSource(file: string, bytes: Uint8Array, source: string): string {
+		const previous = this.#erasedSources.get(bytes);
+		if (previous !== undefined) return previous;
+		const erased = stripCompactTypes(source, file);
+		this.#erasedSources.set(bytes, erased);
+		return erased;
 	}
 
 	/**
@@ -1824,7 +1839,10 @@ class BuildRun {
 					!this.#loadsCommonJS(current, bytes)
 				)
 					continue;
-				const { exports, reexports } = detectCommonJSExports(current, bytes);
+				const { exports, reexports } = detectCommonJSExports(current, () => {
+					const text = new TextDecoder().decode(bytes);
+					return isTypeScript(current) ? this.#eraseSource(current, bytes, text) : text;
+				});
 				const targets = [];
 				for (const request of reexports) {
 					if (sourceNodeModule(request) !== undefined) continue;
@@ -2181,6 +2199,7 @@ class BuildRun {
 						: {}),
 					digest: node.digest,
 					source: node.source,
+					erasedSource: this.#erasedSources.get(node.source),
 					previous: this.#previousSummaries(node),
 					want: request.want,
 					facts: request.facts ?? {},
@@ -2460,6 +2479,7 @@ class BuildRun {
 					sourceBuiltin: sourceBuiltins.get(node.path),
 					digest: node.digest,
 					source: node.source,
+					erasedSource: this.#erasedSources.get(node.source),
 					previous: this.#previousSummaries(node),
 					want: names,
 					facts: missing,

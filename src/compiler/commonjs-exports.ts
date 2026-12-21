@@ -1,17 +1,17 @@
-import { stripTypeScriptTypes } from "node:module";
-import { parse } from "cjs-module-lexer";
-import { isTypeScript } from "./source.ts";
+import { createRequire } from "node:module";
+import type * as CommonJSLexer from "cjs-module-lexer";
+
+// The CommonJS entry is the JavaScript lexer. The ESM entry requires WebAssembly.
+const require = createRequire(import.meta.url);
+const { parse } = require("cjs-module-lexer") as typeof CommonJSLexer;
 
 export function detectCommonJSExports(
 	file: string,
-	source: Uint8Array,
+	source: () => string,
 ): ReturnType<typeof parse> {
 	if (file.endsWith(".json")) return { exports: [], reexports: [] };
 	try {
-		const text = new TextDecoder().decode(source);
-		return parse(
-			isTypeScript(file) ? stripTypeScriptTypes(text, { mode: "strip" }) : text,
-		);
+		return parse(source());
 	} catch {
 		// The lexer is advisory. Full parsing reports syntax errors during compilation.
 		return { exports: [], reexports: [] };

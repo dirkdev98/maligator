@@ -1,9 +1,9 @@
-import { stripTypeScriptTypes } from "node:module";
 import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
+import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import {
@@ -89,12 +89,13 @@ import { verifySsa } from "./verify.ts";
  * with their receiver. Anything else is rejected with a diagnostic naming the
  * construct, never compiled into something else.
  *
- * A `.ts` or `.mts` module holds erasable TypeScript: Node's strip mode blanks its
- * types in place, so every offset, and every position a stack trace reports, is
- * the one in the file as written.
+ * TypeScript types are blanked in place so stack traces use the positions in the
+ * original source.
  */
 
 export interface AnalyzeOptions {
+	/** Erasure already performed while discovering this exact source revision. */
+	readonly erasedSource?: string;
 	/** Authorizes the private calls in a driver-generated FFI module. */
 	readonly ffiModule?: true;
 	/** The registry name of a linked source built-in. */
@@ -570,7 +571,7 @@ export function analyzeModule(
 	input: string,
 	options: AnalyzeOptions,
 ): AnalyzedModule {
-	let text = isTypeScript(id) ? stripTypes(id, input) : input;
+	let text = options.erasedSource ?? (isTypeScript(id) ? stripTypes(id, input) : input);
 	const json = options.commonJS !== undefined && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
 	const reject = (
@@ -1513,7 +1514,7 @@ export function analyzeModule(
 				unit.summaries!.map((summary) => ({ ...summary, origin: unit.origin })),
 			),
 		},
-		text,
+		text: input,
 		work,
 		family,
 		positions(name: string): PositionTable {
@@ -2345,7 +2346,7 @@ const COMMONJS_WRAPPER_PARAMETERS = new Set([
  * `import.meta`, top-level `await`, or a top-level lexical declaration of a
  * CommonJS wrapper parameter.
  */
-export function detectsModuleSyntax(id: string, input: string): boolean {
+export function detectsModuleSyntax(input: string, erase?: () => string): boolean {
 	// Every such form spells one of these words, so most CommonJS skips both parses.
 	if (
 		!/\b(?:import|export|await)\b/.test(input) &&
@@ -2356,7 +2357,7 @@ export function detectsModuleSyntax(id: string, input: string): boolean {
 		return false;
 	let text: string;
 	try {
-		text = isTypeScript(id) ? stripTypeScriptTypes(input, { mode: "strip" }) : input;
+		text = erase?.() ?? input;
 	} catch {
 		// Compiling the module reports the TypeScript it cannot strip.
 		return false;
@@ -2390,48 +2391,23 @@ function redeclaresWrapperParameter(statement: ESTree.Program["body"][number]): 
 	);
 }
 
-/**
- * The module with its TypeScript types blanked out, as Node runs a `.ts` file.
- * Syntax that strip mode cannot erase, such as an enum or a parameter property, is
- * rejected where it starts. Decorators pass through unchanged, so parsing rejects them.
- */
 function stripTypes(id: string, text: string): string {
 	try {
-		return stripTypeScriptTypes(text, { mode: "strip" });
+		return stripCompactTypes(text, id);
 	} catch (error) {
-		const code = (error as { code?: unknown }).code;
-		if (
-			code !== "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX" &&
-			code !== "ERR_INVALID_TYPESCRIPT_SYNTAX"
-		)
-			throw error;
-		const { message, stack = "" } = error as Error;
-		const { line, column } = stripErrorPosition(stack);
+		if (!(error instanceof TypeScriptStripError)) throw error;
+		const { line, column } = locate(lineStarts(text), error.offset);
 		throw new CompileError([
 			{
 				file: id,
 				line,
-				column,
-				message:
-					code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX"
-						? `unsupported TypeScript syntax: ${message}`
-						: `syntax error: ${message}`,
+				column: column + 1,
+				message: error.unsupported
+					? `unsupported TypeScript syntax: ${error.message}`
+					: `syntax error: ${error.message}`,
 			},
 		]);
 	}
-}
-
-/**
- * Where a strip error points. Node reports it only in the code frame that leads the
- * error's stack, `:<line>` then the source and a line of carets under the
- * construct, so the start of the file stands in when that frame is missing.
- */
-function stripErrorPosition(stack: string): { line: number; column: number } {
-	const frame = stack.split("\n");
-	const line = /:(\d+)$/.exec(frame[0] ?? "");
-	const carets = frame.findIndex((entry) => /^\s*\^+\s*$/.test(entry));
-	if (line === null || carets < 0) return { line: 1, column: 1 };
-	return { line: Number(line[1]), column: frame[carets]!.indexOf("^") + 1 };
 }
 
 /** Meriyah's early-error descriptions in the words V8 uses, where they differ. */

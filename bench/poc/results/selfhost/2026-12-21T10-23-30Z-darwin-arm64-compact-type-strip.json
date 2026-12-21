@@ -1,0 +1,253 @@
+{
+  "date": "2026-12-21T10:23:30.343Z",
+  "host": "darwin-arm64",
+  "power": "battery",
+  "evidence": "indicative",
+  "node": "v26.13.0",
+  "amaro": "1.1.11",
+  "base": "9c1149ea1d43baf427c01598809673380599b521",
+  "pack": "08a639337d8664b9ca7b4cbff0c370c03cc7716150e3d4ea959130de39f321f3",
+  "input": {
+    "fileCount": 149,
+    "totalBytes": 3103810,
+    "fingerprint": "cc9fe6b1d7d829d326dcba02210688376e78b73ee49e05f332a5b52b53dcf7e9"
+  },
+  "workload": {
+    "entry": "src/driver/cli.ts",
+    "comparison": "same scratch driver graph with unreachable transport-measurement stub",
+    "workers": 0,
+    "persist": "off",
+    "targetSha256": "96da7cfdbea1c1b6fe00bd1cca3db5736e5e1d09906155bccab51a9b8315b98c",
+    "helpSha256": "2473fb7ace4fc5c149d9bab99c03500f47989571874e33b0e644771156deaa05"
+  },
+  "stripping": [
+    {
+      "engine": "node",
+      "chars": 3103762,
+      "wallMs": 71.922125,
+      "cpuMs": 77.065,
+      "pair": 1
+    },
+    {
+      "engine": "compact",
+      "chars": 3103762,
+      "wallMs": 208.559917,
+      "cpuMs": 221.733,
+      "pair": 1
+    },
+    {
+      "engine": "compact",
+      "chars": 3103762,
+      "wallMs": 208.201458,
+      "cpuMs": 222.613,
+      "pair": 2
+    },
+    {
+      "engine": "node",
+      "chars": 3103762,
+      "wallMs": 70.788459,
+      "cpuMs": 76.12,
+      "pair": 2
+    },
+    {
+      "engine": "node",
+      "chars": 3103762,
+      "wallMs": 70.679792,
+      "cpuMs": 75.679,
+      "pair": 3
+    },
+    {
+      "engine": "compact",
+      "chars": 3103762,
+      "wallMs": 209.6615,
+      "cpuMs": 223.833,
+      "pair": 3
+    },
+    {
+      "engine": "compact",
+      "chars": 3103762,
+      "wallMs": 207.136042,
+      "cpuMs": 224.763,
+      "pair": 4
+    },
+    {
+      "engine": "node",
+      "chars": 3103762,
+      "wallMs": 70.057542,
+      "cpuMs": 73.112,
+      "pair": 4
+    },
+    {
+      "engine": "node",
+      "chars": 3103762,
+      "wallMs": 69.5605,
+      "cpuMs": 70.479,
+      "pair": 5
+    },
+    {
+      "engine": "compact",
+      "chars": 3103762,
+      "wallMs": 219.995917,
+      "cpuMs": 230.81,
+      "pair": 5
+    },
+    {
+      "engine": "compact",
+      "chars": 3103762,
+      "wallMs": 208.245166,
+      "cpuMs": 228.418,
+      "pair": 6
+    },
+    {
+      "engine": "node",
+      "chars": 3103762,
+      "wallMs": 69.647459,
+      "cpuMs": 70.81,
+      "pair": 6
+    },
+    {
+      "engine": "node",
+      "chars": 3103762,
+      "wallMs": 70.284417,
+      "cpuMs": 72.669,
+      "pair": 7
+    },
+    {
+      "engine": "compact",
+      "chars": 3103762,
+      "wallMs": 206.9855,
+      "cpuMs": 220.465,
+      "pair": 7
+    },
+    {
+      "engine": "compact",
+      "chars": 3103762,
+      "wallMs": 208.938167,
+      "cpuMs": 237.349,
+      "pair": 8
+    },
+    {
+      "engine": "node",
+      "chars": 3103762,
+      "wallMs": 69.517834,
+      "cpuMs": 72.25,
+      "pair": 8
+    }
+  ],
+  "builds": [
+    {
+      "pair": 1,
+      "engine": "node",
+      "wallMs": 4183.962208,
+      "buildMs": 4008.5295,
+      "childCpuMs": 8506.528,
+      "parses": 135,
+      "emissions": 5101
+    },
+    {
+      "pair": 1,
+      "engine": "compact",
+      "wallMs": 4945.014875,
+      "buildMs": 4755.879458,
+      "childCpuMs": 9779.726,
+      "parses": 135,
+      "emissions": 5101
+    },
+    {
+      "pair": 2,
+      "engine": "compact",
+      "wallMs": 4529.2595,
+      "buildMs": 4364.926875,
+      "childCpuMs": 9472.642,
+      "parses": 135,
+      "emissions": 5101
+    },
+    {
+      "pair": 2,
+      "engine": "node",
+      "wallMs": 4152.848708,
+      "buildMs": 3974.461833,
+      "childCpuMs": 8423.819,
+      "parses": 135,
+      "emissions": 5101
+    },
+    {
+      "pair": 3,
+      "engine": "node",
+      "wallMs": 4107.423791,
+      "buildMs": 3976.645667,
+      "childCpuMs": 8535.389,
+      "parses": 135,
+      "emissions": 5101
+    },
+    {
+      "pair": 3,
+      "engine": "compact",
+      "wallMs": 4373.84,
+      "buildMs": 4193.004959,
+      "childCpuMs": 9419.376,
+      "parses": 135,
+      "emissions": 5101
+    },
+    {
+      "pair": 4,
+      "engine": "compact",
+      "wallMs": 4388.908084,
+      "buildMs": 4250.165667,
+      "childCpuMs": 9426.272,
+      "parses": 135,
+      "emissions": 5101
+    },
+    {
+      "pair": 4,
+      "engine": "node",
+      "wallMs": 4109.947541,
+      "buildMs": 3934.307333,
+      "childCpuMs": 8420.379,
+      "parses": 135,
+      "emissions": 5101
+    },
+    {
+      "pair": 5,
+      "engine": "node",
+      "wallMs": 4165.357291,
+      "buildMs": 4023.833791,
+      "childCpuMs": 8634.635,
+      "parses": 135,
+      "emissions": 5101
+    },
+    {
+      "pair": 5,
+      "engine": "compact",
+      "wallMs": 5076.127792,
+      "buildMs": 4892.564458,
+      "childCpuMs": 10303.547,
+      "parses": 135,
+      "emissions": 5101
+    }
+  ],
+  "summary": {
+    "stripping": {
+      "node": {
+        "wallMs": 70.1709795,
+        "cpuMs": 72.8905
+      },
+      "compact": {
+        "wallMs": 208.4025415,
+        "cpuMs": 224.298
+      }
+    },
+    "builds": {
+      "node": {
+        "wallMs": 4152.848708,
+        "buildMs": 3976.645667,
+        "childCpuMs": 8506.528
+      },
+      "compact": {
+        "wallMs": 4529.2595,
+        "buildMs": 4364.926875,
+        "childCpuMs": 9472.642
+      }
+    }
+  }
+}

@@ -91,6 +91,7 @@ export class JobHandler {
 					{
 						digest: sha256,
 						previous: request.previous,
+						erasedSource: request.erasedSource,
 						mutablePrimordials: request.output.mutablePrimordials === true,
 						...(request.script ? { script: request.script } : {}),
 						commonJS: request.commonJS,

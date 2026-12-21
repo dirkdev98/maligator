@@ -1,15 +1,17 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { TYPE_STRIPPER_IDENTITY } from "../compiler/compact-type-strip.ts";
 import { sha256 } from "../store/store.ts";
 
+const require = createRequire(import.meta.url);
 let identity: string | undefined;
 
 /**
  * The producer identity in every record key: the bytes of the compiler, driver and
- * store sources plus the parsers' own bytes and the version of Node's TypeScript
- * stripper, which turns a `.ts` module into the text the parser reads. Any change to code that can affect output
- * starts a disjoint key space instead of trusting records an older producer wrote.
+ * store sources, the parsers' bytes and the TypeScript erasure version. Keys change
+ * when any of those inputs change, so the build discards older producer records.
  * It is computed once per process: a resident watch session keeps running the code
  * it loaded, so hashing the files again after an edit would label its records with
  * an identity whose code it does not run.
@@ -38,11 +40,10 @@ function hashSources(): string {
 	}
 	parts.push(
 		"cjs-module-lexer",
-		sha256(readFileSync(fileURLToPath(import.meta.resolve("cjs-module-lexer")))),
+		sha256(readFileSync(require.resolve("cjs-module-lexer"))),
 		"meriyah",
 		sha256(readFileSync(fileURLToPath(import.meta.resolve("meriyah")))),
-		"amaro",
-		process.versions.amaro ?? "",
+		TYPE_STRIPPER_IDENTITY,
 	);
 	return sha256(parts.join("\n"));
 }
