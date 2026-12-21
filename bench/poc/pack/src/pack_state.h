@@ -6,6 +6,7 @@
 typedef struct MalPocIsolateState {
     void *owner;
     void (*release_owner)(void *);
+    MalPocDirectEval direct_eval;
     MalLineEntry *positions;
     MalValue *evaluations;
     /* What mal_poc_function_value created, by function index. */

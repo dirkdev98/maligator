@@ -834,7 +834,7 @@ export async function build(
 						intl: engine.intl.enabled ? [...new Set(engine.intl.features)].sort() : false,
 					});
 		const compiler =
-			product.request.evalPolicy === "compile-check"
+			product.request.evalPolicy !== undefined
 				? recordKey(engineCompiler, "eval", product.request.evalPolicy)
 				: engineCompiler;
 		const entry = path.resolve(options.entry);
@@ -954,7 +954,7 @@ function productOf(
 	const evalPolicy = options.engine?.eval ?? false;
 	if (options.engine?.eval !== undefined) trace.details.evalPolicy = evalPolicy;
 	assertEvalRegexp(evalPolicy, options.engine?.regexp ?? true);
-	const evalCheck = evalPolicy === "compile-check" ? { evalPolicy } : {};
+	const evalCheck = evalPolicy === false ? {} : { evalPolicy };
 	const { placement = "production" } = options;
 	if (options.ffi !== undefined && (kind === "portable" || placement !== "production"))
 		throw new Error(FFI_NATIVE_LINK_REQUIRED);

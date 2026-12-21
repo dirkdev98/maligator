@@ -448,6 +448,10 @@ export const RUNTIME = [
 	 * `MalPocScriptDeclaration` describes. Only portable plans carry it.
 	 */
 	{ name: "evalDeclarations", operands: -1 },
+	{ name: "isEvalIntrinsic", operands: 1 },
+	{ name: "directEval", operands: 4 },
+	{ name: "evalModuleRead", operands: 3 },
+	{ name: "evalModuleAssign", operands: 4 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

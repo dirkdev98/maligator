@@ -30,7 +30,7 @@ export type OutputRequest = (
 	| { readonly kind: "portable"; readonly preciseRoots?: true; readonly realms?: true }
 ) & {
 	readonly mutablePrimordials?: true;
-	readonly evalPolicy?: Extract<EvalPolicy, "compile-check">;
+	readonly evalPolicy?: Exclude<EvalPolicy, false>;
 };
 
 export interface CompileRequest {

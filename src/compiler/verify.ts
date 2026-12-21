@@ -126,8 +126,7 @@ export function verifySsa(ir: FamilyIr): void {
 		const c = ir.c[index]!;
 		switch (op) {
 			case Op.Param:
-				if (ir.kind === "module" || !inRange(a, Math.max(ir.params, 0)))
-					fail(`v${index}: parameter ${a} out of range`);
+				if (!inRange(a, ir.params)) fail(`v${index}: parameter ${a} out of range`);
 				if (
 					index < ir.blockStart[parameterBlock]! ||
 					index >= ir.blockStart[parameterBlock + 1]!

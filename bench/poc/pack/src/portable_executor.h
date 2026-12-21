@@ -21,3 +21,5 @@ const MalPortableBinding *mal_portable_prepare_startup(MalPortablePlan *plan, Ma
 const char *mal_portable_register(
     MalVm *vm, MalPortablePlan *plan, MalPortableBinding **binding, MalValue *registration);
 MalValue mal_portable_run(MalVm *vm, const MalPortableBinding *binding);
+MalValue mal_portable_run_with_environment(MalVm *vm, const MalPortableBinding *binding,
+    const MalValue *args, int32_t count);

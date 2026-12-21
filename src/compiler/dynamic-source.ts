@@ -1,5 +1,6 @@
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
+import type { EvalScopeLayout } from "./eval-scope.ts";
 import { localInputs } from "./facts.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
 import { analyzeModule } from "./source.ts";
@@ -17,13 +18,15 @@ export interface DynamicSourcePolicy {
  * TypeScript erasure and entry resolution, and `origin` only names it in
  * diagnostics and stack frames.
  */
-export interface DynamicSourceRequest {
+type DynamicSourceRequest = {
 	readonly text: string;
 	readonly goal: "script";
-	readonly context: "indirect-eval";
 	readonly origin: string;
 	readonly policy: DynamicSourcePolicy;
-}
+} & (
+	| { readonly context: "indirect-eval" }
+	| { readonly context: "direct-eval"; readonly layout: EvalScopeLayout }
+);
 
 export type DynamicSourceResult =
 	| {
@@ -45,8 +48,9 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 	try {
 		module = analyzeModule(request.origin, "entry", request.text, {
 			digest: fingerprint,
-			script: "sloppy",
-			indirectEval: true,
+			script:
+				request.context === "direct-eval" && request.layout.strict ? "strict" : "sloppy",
+			evalCode: request.context === "direct-eval" ? request.layout : true,
 			...(policy.mutablePrimordials ? { mutablePrimordials: true } : {}),
 		});
 	} catch (error) {

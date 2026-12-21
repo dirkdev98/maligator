@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { build as buildApplication } from "../../src/driver/build.ts";
 import type { PrimordialPolicy } from "../../src/driver/pack.ts";
 import {
 	build,
@@ -23,6 +24,51 @@ const o = { toString() { throw 1 } };
 console.log(run(o) === o);
 `;
 const CASE_1_ARGS = ["1; if (true) ", "{ 6 * 7 }"];
+
+/** Case 2: aliases, property, comma and optional calls of eval are indirect. */
+const DIRECT = `globalThis.__mg = 8;
+function choose() {
+	let __mg = 1;
+	const other = eval;
+	console.log({ eval }.eval("__mg"), (0, eval)("__mg"));
+	return [eval("++__mg"), __mg, other("__mg"), eval?.("__mg")];
+}
+console.log(JSON.stringify(choose()));
+delete globalThis.__mg;
+`;
+
+/** Case 3, run under the Script goal: the saved callee decides direct eval. */
+const RUNTIME_IDENTITY = `function invoke(eval) {
+	let x = 5;
+	return eval("x");
+}
+console.log(
+	invoke(globalThis.eval),
+	invoke((s) => "ordinary-" + s),
+);
+function replacedDuringArguments(eval) {
+	var x = 2;
+	const getter = {
+		get source() {
+			eval = (s) => "replacement-" + s;
+			return "var x = 7; x";
+		},
+	};
+	return [eval(...[getter.source]), x, eval("x")];
+}
+console.log(JSON.stringify(replacedDuringArguments(globalThis.eval)));
+`;
+
+/** Case 4: eval closures share the caller's cells after its activation returns. */
+const ESCAPING = `function make(v) {
+	let x = v;
+	const inc = eval("() => ++x");
+	return [inc, () => x];
+}
+const [a, read] = make(2);
+const [b] = make(9);
+console.log(a(), b(), a(), read());
+`;
 
 const SEMANTICS = `const run = (0, eval);
 const show = (label, compute) => {
@@ -107,6 +153,7 @@ function evalProgram(
 	pack: string,
 	primordials: PrimordialPolicy,
 	source: string,
+	preciseRoots = false,
 ): Project {
 	const target = sourceProject({ "main.js": source });
 	const config = path.join(target.root, "eval.config.mjs");
@@ -115,6 +162,7 @@ function evalProgram(
 		"--config",
 		config,
 		"--realms",
+		...(preciseRoots ? ["--precise-roots"] : []),
 		...(primordials === "mutable" ? ["--primordials", "mutable"] : []),
 		"--workers",
 		"0",
@@ -148,7 +196,7 @@ function node(target: Project, args: ReadonlyArray<string> = []): string {
 }
 
 describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
-	"indirect eval through the runtime compiler component",
+	"eval through the runtime compiler component",
 	() => {
 		const packs = {} as Record<PrimordialPolicy, string>;
 		beforeAll(() => {
@@ -176,6 +224,58 @@ describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout).toBe("42 true\ntrue\n");
 		}, 600_000);
+
+		test("only an identifier reference to eval uses the caller's bindings", () => {
+			const target = evalProgram(packs.locked, "locked", DIRECT);
+			const run = runIsolated(target);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe("8 8\n[2,2,8,8]\n");
+			expect(run.stdout).toBe(node(target));
+		}, 120_000);
+
+		test("the saved eval callee controls dispatch even when an argument replaces it", async () => {
+			const target = sourceProject({ "main.js": RUNTIME_IDENTITY });
+			const config = path.join(target.root, "eval.config.mjs");
+			writeFileSync(config, "export default { engine: { eval: true } };\n");
+			await buildApplication({
+				entry: target.graph.entry,
+				output: target.output,
+				store: target.store,
+				pack: packs.locked,
+				config,
+				realms: true,
+				scriptGoals: { [realpathSync(target.graph.entry)]: "sloppy" },
+				persistence: "off",
+				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+			});
+			const run = runIsolated(target);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe('5 ordinary-x\n[7,7,"replacement-x"]\n');
+			const reference = spawnSync(
+				process.execPath,
+				[
+					"--input-type=commonjs",
+					"-e",
+					'require("node:vm").runInThisContext(require("node:fs").readFileSync(process.argv[1], "utf8"))',
+					target.graph.entry,
+				],
+				{ encoding: "utf8" },
+			);
+			expect(reference.status, reference.stderr).toBe(0);
+			expect(run.stdout).toBe(reference.stdout);
+		}, 120_000);
+
+		test.each([{ precise: false }, { precise: true }])(
+			"escaping eval closures retain distinct cells across collection (precise roots = $precise)",
+			({ precise }) => {
+				const target = evalProgram(packs.locked, "locked", ESCAPING, precise);
+				const run = runIsolated(target, [], true);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout).toBe("3 10 4 4\n");
+				expect(run.stdout).toBe(node(target));
+			},
+			600_000,
+		);
 
 		test("eval code completes, declares, throws and locates like Node's indirect eval", () => {
 			const target = evalProgram(packs.locked, "locked", SEMANTICS);

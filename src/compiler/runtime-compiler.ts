@@ -1,4 +1,5 @@
 import { compileDynamicSource } from "./dynamic-source.ts";
+import type { EvalScopeLayout } from "./eval-scope.ts";
 
 /**
  * The entry of the runtime compiler component, which eval-enabled executables run
@@ -11,7 +12,7 @@ declare global {
 }
 
 /**
- * Returns the image of an indirect eval's code, or the name and message of the
+ * Returns the image of eval's code, or the name and message of the
  * error eval throws instead: `SyntaxError` when the text is not a valid Script,
  * `EvalError` when it uses what eval does not run yet.
  */
@@ -20,11 +21,17 @@ __malRuntimeCompiler = (
 	mutablePrimordials: boolean,
 	realms: boolean,
 	preciseRoots: boolean,
+	layout: string | undefined,
 ): Uint8Array | [string, string] => {
 	const result = compileDynamicSource({
 		text,
 		goal: "script",
-		context: "indirect-eval",
+		...(layout === undefined
+			? { context: "indirect-eval" as const }
+			: {
+					context: "direct-eval" as const,
+					layout: JSON.parse(layout) as EvalScopeLayout,
+				}),
 		origin: "eval",
 		policy: { mutablePrimordials, realms, preciseRoots },
 	});

@@ -15,7 +15,7 @@
 
 /*
  * The runtime compiler component of an eval-enabled executable: the compiler's own
- * frontend as a portable image, which each isolate registers on its first indirect
+ * frontend as a portable image, which each isolate registers on its first
  * eval in a private realm of its own. Compiling there keeps the application's
  * replaced globals and primordials out of the compiler; the code it emits is
  * registered in the caller's realm, so it resolves the application's globals when it
@@ -148,15 +148,16 @@ static bool start_compiler(MalVm *vm) {
  * compiler runs no code of the caller, so a failure inside it becomes an EvalError
  * of the caller's realm instead of leaking an object of the private one.
  */
-static MalPortablePlan *compile_eval_code(MalVm *vm, MalValue text) {
+static MalPortablePlan *compile_eval_code(MalVm *vm, MalValue text, MalValue layout) {
     if (isolate_compiler.vm != vm && !start_compiler(vm)) return nullptr;
     MalRealm *caller = vm->current_realm;
-    MalValue roots[6] = {
+    MalValue roots[7] = {
         MAL_VALUE_UNDEFINED,
         text,
         MAL_RUNNER_MUTABLE_PRIMORDIALS ? MAL_VALUE_TRUE : MAL_VALUE_FALSE,
         MAL_RUNNER_REALMS ? MAL_VALUE_TRUE : MAL_VALUE_FALSE,
         vm->runtime_image->conservative_stack_roots ? MAL_VALUE_FALSE : MAL_VALUE_TRUE,
+        layout,
         MAL_VALUE_UNDEFINED,
     };
     MalRootSpan span;
@@ -165,7 +166,7 @@ static MalPortablePlan *compile_eval_code(MalVm *vm, MalValue text) {
     MalCompletion result = {.kind = MAL_COMPLETION_THROW};
     if (mal_vm_get_property(vm, mal_realm_global(isolate_compiler.realm),
             mal_intrinsic_string_key(vm, compiler_binding), &roots[0]))
-        result = mal_vm_call_value(vm, roots[0], MAL_VALUE_UNDEFINED, roots + 1, 4);
+        result = mal_vm_call_value(vm, roots[0], MAL_VALUE_UNDEFINED, roots + 1, 5);
     mal_realm_switch(vm, caller);
     MalPortablePlan *plan = nullptr;
     if (result.kind != MAL_COMPLETION_NORMAL) {
@@ -179,12 +180,12 @@ static MalPortablePlan *compile_eval_code(MalVm *vm, MalValue text) {
             if (error != nullptr) fail(vm, error);
         }
     } else {
-        roots[5] = result.value;
+        roots[6] = result.value;
         MalValue name;
         MalValue message;
-        if (!mal_value_is_array_object(roots[5]) ||
-            !mal_array_object_dense_get(mal_value_to_array_object(roots[5]), 0, &name) ||
-            !mal_array_object_dense_get(mal_value_to_array_object(roots[5]), 1, &message) ||
+        if (!mal_value_is_array_object(roots[6]) ||
+            !mal_array_object_dense_get(mal_value_to_array_object(roots[6]), 0, &name) ||
+            !mal_array_object_dense_get(mal_value_to_array_object(roots[6]), 1, &message) ||
             !mal_value_is_string(name) || !mal_value_is_string(message))
             fail(vm, "the runtime compiler returned no image");
         else
@@ -198,30 +199,35 @@ static MalPortablePlan *compile_eval_code(MalVm *vm, MalValue text) {
     return plan;
 }
 
-/* PerformEval for an indirect call: the code runs in the global scope of the eval function's realm. */
+static MalValue perform_eval(MalVm *vm, MalValue text, MalValue layout, MalValue environment) {
+    if (!mal_value_is_string(text)) return text;
+    MalValue roots[] = {text, layout, environment, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    mal_gc_native_rooted_begin(vm);
+    MalPortablePlan *plan = compile_eval_code(vm, roots[0], roots[1]);
+    MalValue result = MAL_VALUE_UNDEFINED;
+    if (plan != nullptr) {
+        MalPortableBinding *binding;
+        const char *error = mal_portable_register(vm, plan, &binding, &roots[3]);
+        mal_portable_plan_release(plan);
+        if (error != nullptr) fail(vm, error);
+        else result = mal_portable_run_with_environment(vm, binding, roots + 2,
+            mal_value_is_undefined(layout) ? 0 : 1);
+    }
+    mal_gc_native_rooted_end(vm);
+    mal_gc_unroot(&span);
+    return result;
+}
+
+/* The native call convention enters the intrinsic's realm before indirect eval. */
 static MalValue indirect_eval(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
     (void) callee;
-    MalValue text = arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED;
-    if (!mal_value_is_string(text)) return text;
-    MalValue roots[2] = {text, MAL_VALUE_UNDEFINED};
-    MalRootSpan span;
-    mal_gc_root(&span, roots, countof(roots));
-    mal_gc_native_rooted_begin(vm);
-    MalPortablePlan *plan = compile_eval_code(vm, roots[0]);
-    MalValue result = MAL_VALUE_UNDEFINED;
-    if (plan != nullptr) {
-        MalPortableBinding *binding;
-        const char *error = mal_portable_register(vm, plan, &binding, &roots[1]);
-        mal_portable_plan_release(plan);
-        if (error != nullptr) fail(vm, error);
-        else result = mal_portable_run(vm, binding);
-    }
-    mal_gc_native_rooted_end(vm);
-    mal_gc_unroot(&span);
-    return result;
+    return perform_eval(vm, arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
 }
 
 static void install_eval(
@@ -236,6 +242,7 @@ static void install_eval(
     MalValue eval = vm->intrinsics[MAL_INTRINSIC_EVAL];
     if (!mal_value_is_native_function_object(eval)) abort();
     mal_value_to_native_function_object(eval)->callback = indirect_eval;
+    mal_poc_install_direct_eval(vm, perform_eval);
 }
 
 static const MalHostInstaller installers[] = {install_eval};

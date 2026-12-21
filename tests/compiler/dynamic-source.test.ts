@@ -1,7 +1,15 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "vitest";
 import { compileDynamicSource } from "../../src/compiler/dynamic-source.ts";
 import type { DynamicSourcePolicy } from "../../src/compiler/dynamic-source.ts";
-import { portableImageHeader } from "../../src/compiler/portable.ts";
+import type { EvalScopeLayout } from "../../src/compiler/eval-scope.ts";
+import { localInputs } from "../../src/compiler/facts.ts";
+import { Op, runtime } from "../../src/compiler/ir.ts";
+import { emitPortableFamily, portableImageHeader } from "../../src/compiler/portable.ts";
+import { analyzeModule } from "../../src/compiler/source.ts";
+
+const digestText = (bytes: Uint8Array) =>
+	createHash("sha256").update(bytes).digest("hex");
 
 const lockedPolicy: DynamicSourcePolicy = {
 	mutablePrimordials: false,
@@ -77,3 +85,99 @@ test.each([
 		);
 	},
 );
+
+test("direct eval resolves captured names before recording global dependencies", () => {
+	const result = compileDynamicSource({
+		text: "() => ++value + globalValue",
+		goal: "script",
+		context: "direct-eval",
+		layout: {
+			strict: true,
+			context: "function",
+			environments: [
+				[
+					{
+						name: "value",
+						kind: "mutable",
+						variable: false,
+						location: { kind: "cell", index: 0, slot: 1 },
+					},
+				],
+			],
+		},
+		origin: "eval",
+		policy: lockedPolicy,
+	});
+	if (result.kind !== "image") throw new Error(JSON.stringify(result.diagnostics));
+	expect(result.globals).toEqual(["globalValue"]);
+});
+
+test("only potential direct eval sites emit layouts in their owning family's record", () => {
+	const module = analyzeModule(
+		"entry.js",
+		"entry",
+		`
+function choose(value) {
+	{ let sibling = 0; sibling++; }
+	const fixed = 1;
+	function invoke() { return ((eval))("value + fixed"); }
+	return invoke();
+}
+function comment(value) { /* eval("value") */ return value }
+function nearMiss(obj, value) { return obj.eval("value") }
+function indirect(value) { return (0, eval)("value") }
+`,
+		{ digest: digestText, evalPolicy: true },
+	);
+	const { outline } = module;
+	const owners: Array<string> = [];
+	for (const family of outline.families) {
+		const ir = module.family(family.name);
+		for (const [i, op] of ir.op.entries()) {
+			if (op !== Op.Runtime || ir.a[i] !== runtime("directEval")) continue;
+			owners.push(ir.functionName);
+			const layoutOperand = ir.operands[ir.b[i]! + 2]!;
+			expect(ir.op[layoutOperand]).toBe(Op.String);
+			const text = ir.names[ir.a[layoutOperand]!]!;
+			const layout = JSON.parse(text) as EvalScopeLayout;
+			const environments = layout.environments
+				.map((environment) =>
+					environment.filter(
+						({ name }) => name === "value" || name === "fixed" || name === "sibling",
+					),
+				)
+				.filter((environment) => environment.length > 0);
+			expect(layout).toMatchObject({ strict: true, context: "function" });
+			expect(environments).toMatchObject([
+				[{ name: "fixed", kind: "immutable", location: { kind: "cell" } }],
+				[{ name: "value", kind: "mutable", location: { kind: "cell" } }],
+			]);
+			const record = emitPortableFamily(
+				module,
+				family.name,
+				localInputs(outline, family),
+			).record;
+			expect(Buffer.from(record).includes(Buffer.from(text))).toBe(true);
+		}
+	}
+	expect(owners).toEqual(["invoke"]);
+});
+
+test("a statically ordinary local eval callee does not emit a scope layout", () => {
+	const module = analyzeModule(
+		"entry.js",
+		"entry",
+		`
+function ordinary(value) {
+	const eval = s => "ordinary-" + s;
+	return eval(value);
+}
+console.log(ordinary("text"));
+`,
+		{ digest: digestText, evalPolicy: true, script: "sloppy" },
+	);
+	const ir = module.family("ordinary");
+	expect(
+		ir.op.some((op, i) => op === Op.Runtime && ir.a[i] === runtime("directEval")),
+	).toBe(false);
+});

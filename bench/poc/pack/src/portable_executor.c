@@ -1528,7 +1528,12 @@ const char *mal_portable_register(
 }
 
 MalValue mal_portable_run(MalVm *vm, const MalPortableBinding *binding) {
+    return mal_portable_run_with_environment(vm, binding, nullptr, 0);
+}
+
+MalValue mal_portable_run_with_environment(MalVm *vm, const MalPortableBinding *binding,
+    const MalValue *args, int32_t count) {
     if (exception_pending(vm)) return MAL_POC_UNDEFINED;
     return enter_binding(vm, binding, binding->plan->entry, MAL_POC_UNDEFINED, nullptr,
-        nullptr, 0, MAL_POC_UNDEFINED, MAL_POC_UNDEFINED, nullptr);
+        args, count, MAL_POC_UNDEFINED, MAL_POC_UNDEFINED, nullptr);
 }

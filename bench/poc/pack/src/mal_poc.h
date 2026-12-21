@@ -563,6 +563,10 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_STRING_CHAR_CODE_AT_CALL,
     /* Only portable plans of eval code carry it; see mal_poc_eval_declarations. */
     MAL_POC_RUNTIME_EVAL_DECLARATIONS,
+    MAL_POC_RUNTIME_IS_EVAL_INTRINSIC,
+    MAL_POC_RUNTIME_DIRECT_EVAL,
+    MAL_POC_RUNTIME_EVAL_MODULE_READ,
+    MAL_POC_RUNTIME_EVAL_MODULE_ASSIGN,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -599,6 +603,8 @@ bool mal_poc_portable_installer_available(const char *name);
  * that kind.
  */
 void mal_poc_eval_declarations(MalVm *vm, const MalValue *entries, int32_t count);
+typedef MalValue (*MalPocDirectEval)(MalVm *vm, MalValue text, MalValue layout, MalValue environment);
+void mal_poc_install_direct_eval(MalVm *vm, MalPocDirectEval eval);
 bool mal_poc_portable_roots_compatible(const MalVm *vm, bool precise);
 
 /* What the pack starts the VM with; `mal_poc_launch` may change it first. */

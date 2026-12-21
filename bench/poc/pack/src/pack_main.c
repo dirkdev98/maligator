@@ -4138,6 +4138,10 @@ static MalValue mal_poc_import_registered_module(MalVm *vm, MalValue specifier, 
     return mal_poc_import_request(vm, specifier, importer, MAL_VALUE_UNDEFINED, MAL_POC_IMPORT_EVALUATION);
 }
 
+void mal_poc_install_direct_eval(MalVm *vm, MalPocDirectEval eval) {
+    mal_poc_state_of(vm)->direct_eval = eval;
+}
+
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
     mal_poc_stress_effect(vm);
     switch (function) {
@@ -4151,6 +4155,34 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (function == MAL_POC_RUNTIME_CONSTRUCT_SPREAD)
             return mal_poc_completion_value(mal_vm_op_construct_spread(vm, operands[0], operands[2]));
         return mal_poc_completion_value(mal_vm_construct_value(vm, operands[0], operands + 2, count - 2));
+    case MAL_POC_RUNTIME_IS_EVAL_INTRINSIC:
+        if (count != 1) abort();
+        return mal_value_is_native_function_object(operands[0]) &&
+            operands[0] == vm->intrinsics[MAL_INTRINSIC_EVAL] ? MAL_VALUE_TRUE : MAL_VALUE_FALSE;
+    case MAL_POC_RUNTIME_DIRECT_EVAL: {
+        if (count != 4) abort();
+        MalPocDirectEval eval = mal_poc_state_of(vm)->direct_eval;
+        if (eval == nullptr) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE, "Runtime eval is disabled");
+            return MAL_VALUE_UNDEFINED;
+        }
+        MalValue text = operands[0];
+        if (operands[1] == MAL_VALUE_TRUE) {
+            if (!mal_value_is_array_object(text)) abort();
+            if (!mal_array_object_dense_get(mal_value_to_array_object(text), 0, &text))
+                text = MAL_VALUE_UNDEFINED;
+        }
+        return eval(vm, text, operands[2], operands[3]);
+    }
+    case MAL_POC_RUNTIME_EVAL_MODULE_READ:
+    case MAL_POC_RUNTIME_EVAL_MODULE_ASSIGN: {
+        bool read = function == MAL_POC_RUNTIME_EVAL_MODULE_READ;
+        if (count != (read ? 3 : 4)) abort();
+        const MalPocDefinition *definition = mal_poc_callee_definition(vm, operands[0]);
+        if (definition == nullptr) abort();
+        return mal_poc_module_binding(vm, definition, operands + 1,
+            read ? MAL_POC_MODULE_READ : MAL_POC_MODULE_ASSIGN);
+    }
     case MAL_POC_RUNTIME_CALL_SPREAD: {
         if (count != 4) abort();
         if (!mal_value_is_callable(operands[0])) {

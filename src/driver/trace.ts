@@ -78,7 +78,7 @@ export interface JobSpan {
 	readonly job: number;
 	readonly type: string;
 	readonly module: string;
-	readonly evalPolicy?: "compile-check";
+	readonly evalPolicy?: "compile-check" | true;
 	readonly generation: number;
 	/** The job whose reply made this one ready; following parents gives the dependency chain. */
 	readonly parent: number | undefined;
