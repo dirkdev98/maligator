@@ -987,9 +987,16 @@ try { console.log(main.live); } catch (error) { console.log(error.name); }`,
 			output: watched,
 			pack,
 		});
-		async function check(after: number) {
+		// A build still settling an earlier step's events can report after `after`;
+		// only one whose first event follows the change has read it. Both processes
+		// stamp events from the same wall clock.
+		const now = () => performance.timeOrigin + performance.now();
+		async function check(after: number, changedAt = 0) {
 			const message = await watcher.next(
-				(value) => value.type === "build" && value.ok === true,
+				(value) =>
+					value.type === "build" &&
+					value.ok === true &&
+					(value.trigger?.firstEventAt ?? 0) >= changedAt,
 				after,
 				15_000,
 			);
@@ -1011,17 +1018,20 @@ try { console.log(main.live); } catch (error) { console.log(error.name); }`,
 		try {
 			await check(0);
 			let after = watcher.messages.length;
+			let changedAt = now();
 			writeFileSync(
 				path.join(pkg, "next.json"),
 				'{"exports":{"./value":"./selected.mjs"}}',
 			);
 			renameSync(path.join(pkg, "next.json"), path.join(pkg, "package.json"));
-			await check(after);
+			await check(after, changedAt);
 			after = watcher.messages.length;
+			changedAt = now();
 			symlinkSync("third.mjs", `${selected}.new`);
 			renameSync(`${selected}.new`, selected);
-			await check(after);
+			await check(after, changedAt);
 			after = watcher.messages.length;
+			changedAt = now();
 			const nearer = path.join(directory, "feature/node_modules");
 			mkdirSync(nearer);
 			const ready = path.join(space.root, "ready");
@@ -1032,7 +1042,7 @@ try { console.log(main.live); } catch (error) { console.log(error.name); }`,
 			);
 			writeFileSync(path.join(ready, "value.mjs"), "export default 4;");
 			renameSync(ready, path.join(nearer, "sample"));
-			await check(after);
+			await check(after, changedAt);
 		} finally {
 			await watcher.quit();
 		}
