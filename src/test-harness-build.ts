@@ -16,6 +16,7 @@ import { PACK_TARGETS } from "./driver/pack.ts";
 import { FFI_NATIVE_LINK_REQUIRED } from "./ffi/module-contract.ts";
 import { prepareNativeFfi } from "./ffi/native.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
+import type { FixtureBuildResponse } from "./test-harness-measurement.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
 interface FixtureBuild {
@@ -27,6 +28,8 @@ interface FixtureBuild {
 	scriptGoal?: "sloppy" | "strict";
 	preciseRoots?: boolean;
 	profileEnabled?: boolean;
+	production?: boolean;
+	measure?: boolean;
 }
 
 function report(line: string): void {
@@ -45,6 +48,8 @@ try {
 		scriptGoal,
 		preciseRoots,
 		profileEnabled,
+		production,
+		measure,
 	} = JSON.parse(readFileSync(0, "utf8")) as FixtureBuild;
 	rejectUnsupportedConfiguration(config);
 	if (product === "portable" && Object.keys(config.ffi).length !== 0)
@@ -105,10 +110,11 @@ try {
 	if (testCommand.kind !== "test") throw new Error("expected fixture test defaults");
 	testCommand.profile = profileEnabled === true;
 	const entry = path.resolve(projectRoot, fixture);
-	await build({
+	const optimization = production ? "full" : "development";
+	const { mode, trace } = await build({
 		execution: resolveExecution(testCommand, config, {
 			compiled: product === "native",
-			optimization: "development",
+			optimization,
 			target: executionTarget(target),
 		}),
 		...(ffi === undefined ? {} : { ffi }),
@@ -124,8 +130,9 @@ try {
 		engine: config.engine,
 		store: compilerStoreDirectory(),
 		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
-		persistence: "full",
+		persistence: production ? "off" : "full",
 	});
+	let runner: string | undefined;
 	if (product === "portable") {
 		const fixtureEntry =
 			source === undefined
@@ -134,12 +141,23 @@ try {
 						path.resolve(import.meta.dirname, "../bench/poc/runner/fixture_entry.c"),
 						source,
 					);
-		const runner = runnerForImage(
-			prepareRunner(pack, fixtureEntry),
-			readFileSync(output),
-		);
-		process.stdout.write(`${runner}\n`);
+		runner = runnerForImage(prepareRunner(pack, fixtureEntry), readFileSync(output));
 	}
+	let measurement: FixtureBuildResponse["measurement"];
+	if (measure) {
+		const { user, system } = process.cpuUsage();
+		measurement = {
+			product,
+			target,
+			mode,
+			optimization,
+			cpuMs: (user + system) / 1000,
+			peakRssBytes: process.resourceUsage().maxRSS * 1024,
+			stages: trace.stages,
+		};
+	}
+	const response: FixtureBuildResponse = { runner, measurement };
+	process.stdout.write(`${JSON.stringify(response)}\n`);
 } catch (error) {
 	if (isCompileError(error)) {
 		for (const diagnostic of error.diagnostics) report(formatDiagnostic(diagnostic));

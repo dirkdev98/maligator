@@ -14,6 +14,7 @@ import {
 	renameSync,
 	lstatSync,
 	readlinkSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -159,7 +160,7 @@ function metricPolicy(
 ):
 	| { direction: "higher" | "lower"; thresholdPercent: number; minimumAbsolute?: number }
 	| undefined {
-	if (/(^|\.)samples\./.test(metricPath)) return undefined;
+	if (/(^|\.)samples\.|\.build\.stages\./.test(metricPath)) return undefined;
 	if (/(^|\.)node(?:\.|[A-Z])/.test(metricPath)) return undefined;
 	if (/(^|\.)mal(?:Completed)?Rps$/.test(metricPath))
 		return { direction: "higher", thresholdPercent: 0 };
@@ -373,7 +374,7 @@ function exportCandidate(
 		throw new Error("working source changed while capturing the benchmark candidate");
 	const dependencies = path.join(repository, "node_modules");
 	if (existsSync(dependencies)) {
-		cpSync(dependencies, path.join(candidate, "node_modules"), {
+		cpSync(realpathSync(dependencies), path.join(candidate, "node_modules"), {
 			recursive: true,
 			mode: constants.COPYFILE_FICLONE,
 			preserveTimestamps: true,

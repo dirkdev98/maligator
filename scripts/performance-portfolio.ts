@@ -105,7 +105,7 @@ export function portfolioExitCode(
 }
 
 interface Options {
-	readonly baseline: string;
+	readonly baseline?: string;
 	readonly families: ReadonlyArray<PortfolioFamilyId>;
 	readonly pairs: number;
 	readonly budgetSeconds: number;
@@ -113,9 +113,10 @@ interface Options {
 	readonly plan: boolean;
 }
 
-const HELP = `Usage: npm run bench:performance -- portfolio --baseline REF [options]
+const HELP = `Usage: npm run bench:performance -- portfolio [--baseline REF] [options]
 
 Options:
+  --baseline REF          Git baseline (required for measured runs)
   --family ID              select a family; repeatable (default: complete portfolio)
   --pairs N                alternating baseline/candidate pairs (default: 3)
   --budget-seconds N       whole portfolio budget (default: 6300)
@@ -286,7 +287,6 @@ function parseOptions(
 			throw new Error(`unknown portfolio option: ${option}`);
 		}
 	}
-	if (baseline === undefined) throw new Error("--baseline REF is required");
 	const families =
 		selected.length === 0 ? config.families.map(({ id }) => id) : [...new Set(selected)];
 	return { baseline, families, pairs, budgetSeconds, output, plan };
@@ -652,7 +652,7 @@ export async function runPortfolio(args: ReadonlyArray<string>): Promise<void> {
 				{
 					schema: 1,
 					portfolioVersion: config.version,
-					baseline: options.baseline,
+					baseline: options.baseline ?? null,
 					families: selected,
 					completePortfolio: selected.length === config.families.length,
 					pairs: options.pairs,
@@ -692,6 +692,7 @@ export async function runPortfolio(args: ReadonlyArray<string>): Promise<void> {
 		);
 		return;
 	}
+	if (options.baseline === undefined) throw new Error("--baseline REF is required");
 	if (existsSync(options.output))
 		throw new Error(`output already exists: ${options.output}`);
 	mkdirSync(path.join(options.output, "families"), { recursive: true });

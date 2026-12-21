@@ -14,6 +14,10 @@ import type {
 import type { ProgramProfileRequest } from "./native-profile.ts";
 import type { MaligatorIntlFeature } from "./public-api.d.ts";
 import type { NativeArtifacts } from "./runtime-build.ts";
+import type {
+	FixtureBuildMeasurement,
+	FixtureBuildResponse,
+} from "./test-harness-measurement.ts";
 import { recordTestTelemetry } from "./test-telemetry.ts";
 
 /** Entry-point C drivers linked with a fixture's program. */
@@ -146,7 +150,11 @@ function unsupported(feature: string): never {
 	throw new CompilerUnavailableError(`${feature} in the native test harness`);
 }
 
-function fixtureBuild(options: BuildOptions, product: "native" | "portable"): string {
+function fixtureBuild(
+	options: BuildOptions,
+	product: "native" | "portable",
+	measure = false,
+): { binaryPath: string; build?: FixtureBuildMeasurement } {
 	const mainFile =
 		options.mainFile === undefined ||
 		path.resolve(options.mainFile) === path.resolve(HOST_MAIN)
@@ -191,6 +199,7 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 		assertSafeOutputName(options.name, "native fixture name") +
 			(product === "portable" ? ".image" : ""),
 	);
+	const started = performance.now();
 	const result = spawnSync(
 		process.execPath,
 		[path.join(import.meta.dirname, "test-harness-build.ts")],
@@ -205,8 +214,11 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 				scriptGoal,
 				preciseRoots: options.nativeStackRoots === "precise",
 				profileEnabled: options.profileEnabled,
+				production: options.production,
+				measure,
 			}),
 			encoding: "utf8",
+			maxBuffer: 16 * 1024 * 1024,
 			timeout: 240_000,
 		},
 	);
@@ -215,12 +227,34 @@ function fixtureBuild(options: BuildOptions, product: "native" | "portable"): st
 		throw new Error(
 			`${options.fixture}: ${result.stderr.trim() || result.signal || result.status}`,
 		);
-	return product === "portable" ? portableLauncher(output, result.stdout.trim()) : output;
+	const wallMs = performance.now() - started;
+	const { runner, measurement } = JSON.parse(result.stdout) as FixtureBuildResponse;
+	if (product === "portable" && runner === undefined)
+		throw new Error(`${options.fixture}: portable build omitted its runner`);
+	return {
+		binaryPath: runner === undefined ? output : portableLauncher(output, runner),
+		...(measurement === undefined ? {} : { build: { ...measurement, wallMs } }),
+	};
 }
 
 /** Compile and link a fixture into a runnable binary. Returns the target path. */
 export function buildNativeBinary(options: BuildOptions): string {
-	return fixtureBuild(options, options.compiled === false ? "portable" : "native");
+	return fixtureBuild(options, options.compiled === false ? "portable" : "native")
+		.binaryPath;
+}
+
+/** Build a fixture and return the compiler subprocess's trace and resource usage. */
+export function buildMeasuredFixture(options: BuildOptions): {
+	binaryPath: string;
+	build: FixtureBuildMeasurement;
+} {
+	const { binaryPath, build } = fixtureBuild(
+		options,
+		options.compiled === false ? "portable" : "native",
+		true,
+	);
+	if (build === undefined) throw new Error("fixture build omitted its measurements");
+	return { binaryPath, build };
 }
 
 /** Compile a fixture for callers that may inspect the link's runtime artifacts. */
@@ -247,8 +281,8 @@ export function buildBackendPairFromOneProgramImage(
 	options: Omit<BuildOptions, "compiled">,
 ): BackendPairResult {
 	return {
-		compiled: fixtureBuild(options, "native"),
-		interpreted: fixtureBuild(options, "portable"),
+		compiled: fixtureBuild(options, "native").binaryPath,
+		interpreted: fixtureBuild(options, "portable").binaryPath,
 		get context(): never {
 			return unsupported("legacy build context inspection");
 		},

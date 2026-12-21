@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { maligatorBuildDirectory } from "../src/cache-root.ts";
 import {
 	formatOhaDuration,
 	parseCheckedOhaOutput,
@@ -114,6 +115,10 @@ async function runBuild(
 		1,
 		Math.min(1_800_000, Math.floor(deadline - performance.now())),
 	);
+	// Each snapshot builds with its own CLI. Older revisions publish an artifact
+	// manifest, while the new driver publishes an executable by name.
+	const namedBuild = existsSync(path.join(root, "src/driver/build.ts"));
+	const name = `bench-http-${path.basename(artifact)}`;
 	const child = spawn(
 		process.execPath,
 		[
@@ -123,8 +128,7 @@ async function runBuild(
 			"--production",
 			"--config",
 			config,
-			"--artifact",
-			artifact,
+			...(namedBuild ? ["--name", name] : ["--artifact", artifact]),
 		],
 		{
 			cwd: root,
@@ -157,6 +161,11 @@ async function runBuild(
 		interruption.assertActive();
 	} finally {
 		interruption.dispose();
+	}
+	if (namedBuild) {
+		const binary = path.join(maligatorBuildDirectory(root), "production", name);
+		if (!existsSync(binary)) throw new Error(`HTTP build omitted ${binary}`);
+		return binary;
 	}
 	const manifest = JSON.parse(
 		readFileSync(path.join(artifact, "artifact.json"), "utf8"),

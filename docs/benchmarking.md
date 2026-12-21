@@ -26,9 +26,19 @@ workstation.
 `bench:performance` is the public performance entrypoint. `gap` compiles each selected
 diagnostic case independently, so adding an unselected case does not grow or invalidate
 an existing case. Its reports under `.cache/performance/` include per-case compiler
-artifact identity, image counts, generated-object measurements, executable size, and
-cache outcomes. Use `--plan=json` before execution, `--category` or repeatable `--case`
+configuration, executable size, driver stages, subprocess wall time, process CPU
+time, and peak RSS. The CPU and RSS figures cover the compiler process and its
+threads. Tool subprocesses have their own resource usage. Use `--plan=json` before execution, `--category` or repeatable `--case`
 for focused work, and `--preset confirm --case ID` for deeper selected evidence.
+
+The JavaScript benchmark's compiled modes build native executables. Its interpreted
+modes run portable images. Open mode uses mutable primordials and realms, with eval
+disabled. Bench snapshots record the configuration and the build measurements for
+each mode. Use `--compare REF --mode MODE` to compare revisions with the same workload
+and named mode. Each revision builds with its own compiler, so inspect its recorded
+configuration when comparing across compiler generations. The full self-compile
+lane requires the native runtime to support the Node APIs used by the compiler
+CLI. Its plan reports when that prerequisite is unavailable.
 
 ### Executable size
 

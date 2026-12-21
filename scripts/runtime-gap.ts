@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { artifactFileDigest } from "../src/artifact-store.ts";
 import type { ResolvedBuildConfig } from "../src/build-config.ts";
 import { CommandProgress } from "../src/command-progress.ts";
+import type { FixtureBuildMeasurement } from "../src/test-harness-measurement.ts";
 import { resolvePathExecutable } from "../src/toolchain.ts";
 import {
 	PerformanceProcessInterruptedError,
@@ -87,12 +88,11 @@ interface ResourceSample {
 }
 
 interface RuntimeGapBuildEvidence {
-	readonly schema: 3;
+	readonly schema: 4;
 	readonly config: ResolvedBuildConfig;
 	readonly binaryPath: string;
-	readonly buildMs: number;
+	readonly measurement: FixtureBuildMeasurement;
 	readonly executableBytes: number;
-	readonly phases: ReadonlyArray<unknown>;
 }
 
 interface RuntimeGapFailure {
@@ -1296,11 +1296,16 @@ async function buildRuntimeGapCase(
 			readFileSync(output, "utf8"),
 		) as Partial<RuntimeGapBuildEvidence>;
 		if (
-			report.schema !== 3 ||
+			report.schema !== 4 ||
 			report.config === undefined ||
 			typeof report.binaryPath !== "string" ||
 			!existsSync(report.binaryPath) ||
-			typeof report.buildMs !== "number"
+			report.measurement?.optimization !== "full" ||
+			report.measurement.product !== "native" ||
+			!Number.isFinite(report.measurement.wallMs) ||
+			!Number.isFinite(report.measurement.cpuMs) ||
+			!Number.isFinite(report.measurement.peakRssBytes) ||
+			!Array.isArray(report.measurement.stages)
 		) {
 			throw new Error("runtime-gap build worker produced an invalid report");
 		}
@@ -1455,7 +1460,7 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 				(left.maligator.resource?.allocatedBytes ?? 0),
 		);
 		return {
-			schema: 4,
+			schema: 5,
 			status,
 			complete,
 			generatedAt: new Date().toISOString(),
@@ -1562,7 +1567,7 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 				path.dirname(options.output),
 				deadline,
 			);
-			preparationMs += build.buildMs;
+			preparationMs += build.measurement.wallMs;
 			results.push(
 				await measureKernel(
 					build.binaryPath,

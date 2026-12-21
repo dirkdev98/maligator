@@ -15,14 +15,9 @@ import { resolveBuildConfig } from "../src/build-config.ts";
 import type { ResolvedBuildConfig } from "../src/build-config.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import { CompilerUnavailableError } from "../src/compiler-unavailable.ts";
-import type {
-	NativeBuildCommandResourceEvent,
-	NativeBuildPhaseEvent,
-} from "../src/native-build-context.ts";
+import type { FixtureBuildMeasurement } from "../src/test-harness-measurement.ts";
 import {
-	buildBackendPairFromOneProgramImage,
-	buildNativeBinary,
-	HOST_MAIN,
+	buildMeasuredFixture,
 	resolveHarnessExecutionInvocation,
 } from "../src/test-harness.ts";
 import { persistBenchmarkBaseline, readBenchmarkBaseline } from "./bench-baseline.ts";
@@ -46,7 +41,7 @@ const JAVASCRIPT_WORKLOADS = {
 	"javascript-v2": { fixture: "bench/javascript-v2.mjs", id: "javascript-v2" },
 } as const;
 type JavascriptLane = keyof typeof JAVASCRIPT_WORKLOADS;
-const BENCHMARK_SCHEMA = 3;
+const BENCHMARK_SCHEMA = 4;
 const JAVASCRIPT_MODES = [
 	"closed-compiled",
 	"open-compiled",
@@ -57,9 +52,14 @@ type JavascriptMode = (typeof JAVASCRIPT_MODES)[number];
 type JavascriptWorld = "closed" | "open";
 type JavascriptBackend = "compiled" | "interpreted";
 
+const SELF_COMPILE_UNAVAILABLE = new CompilerUnavailableError(
+	"the self-compile benchmark",
+	"the compiler CLI uses Node APIs the native runtime does not provide",
+);
+
 const CLOSED_CONFIG = resolveBuildConfig({});
 const OPEN_CONFIG = resolveBuildConfig({
-	engine: { primordials: "mutable", eval: true, realms: true },
+	engine: { primordials: "mutable", realms: true },
 });
 const CLOSED_HTTP_CONFIG = resolveBuildConfig({});
 const CLOSED_EXPRESS_CONFIG = resolveBuildConfig({});
@@ -96,7 +96,7 @@ interface JavascriptModeMetrics extends JavascriptReferenceMetrics {
 	ratio: number;
 	balancedRatio?: number;
 	binaryBytes: number;
-	nativeBuild: NativeOutputBuildMetrics;
+	build: FixtureBuildMeasurement;
 	collections: number;
 	allocatedMb: number;
 	peakLiveKb: number;
@@ -108,15 +108,6 @@ interface JavascriptMetrics {
 	workload: string;
 	runs: number;
 	samples: Record<string, ReadonlyArray<JavascriptSample>>;
-	nativeBuild: {
-		mode: "production";
-		optimizationFlags: ReadonlyArray<string>;
-		lto: boolean;
-		strip: boolean;
-		compiler: string;
-		compilerVersion: string;
-		target: string;
-	};
 	phaseChecksums: Record<string, number>;
 	node: JavascriptReferenceMetrics;
 	modes: Partial<Record<JavascriptMode, JavascriptModeMetrics>>;
@@ -135,27 +126,15 @@ interface HttpMetrics {
 	runs: number;
 	bare: HttpComparisonMetrics & {
 		binaryBytes: number;
-		nativeBuild: NativeOutputBuildMetrics;
+		build: FixtureBuildMeasurement;
 		runtime: NativeRuntimeMetrics;
 	};
 	express: {
 		binaryBytes: number;
-		nativeBuild: NativeOutputBuildMetrics;
+		build: FixtureBuildMeasurement;
 		runtime: NativeRuntimeMetrics;
 		workloads: Record<string, HttpComparisonMetrics>;
 	};
-}
-
-interface NativeOutputBuildMetrics {
-	readonly phasesMs: Readonly<Record<string, number>>;
-	readonly totalMs: number;
-	readonly translationUnits: number;
-	readonly generatedCBytes: number;
-	readonly objectBytes: number;
-	readonly cCompilationMs: number;
-	readonly linkMs: number;
-	readonly stripMs: number;
-	readonly peakRssBytes?: number;
 }
 
 interface NativeRuntimeMetrics {
@@ -167,7 +146,7 @@ interface NativeRuntimeMetrics {
 }
 
 interface BenchmarkSnapshot {
-	schema: 3;
+	schema: typeof BENCHMARK_SCHEMA;
 	source?: {
 		readonly commit: string;
 		readonly dirty: boolean;
@@ -284,55 +263,6 @@ function geometricMean(values: ReadonlyArray<number>): number {
 
 function fileBytes(file: string): number {
 	return statSync(file).size;
-}
-
-function nativeBuildRecorder(): {
-	readonly observe: (event: NativeBuildPhaseEvent) => void;
-	readonly observeResource: (
-		event: NativeBuildCommandResourceEvent & { readonly subject: string },
-	) => void;
-	readonly metrics: (subject: string) => NativeOutputBuildMetrics;
-} {
-	const bySubject = new Map<string, Array<NativeBuildPhaseEvent>>();
-	const peakRssBySubject = new Map<string, number>();
-	return {
-		observe(event) {
-			if (event.subject === undefined) return;
-			const events = bySubject.get(event.subject) ?? [];
-			events.push(event);
-			bySubject.set(event.subject, events);
-		},
-		observeResource(event) {
-			if (event.peakRssBytes === undefined) return;
-			peakRssBySubject.set(
-				event.subject,
-				Math.max(peakRssBySubject.get(event.subject) ?? 0, event.peakRssBytes),
-			);
-		},
-		metrics(subject) {
-			const events = bySubject.get(subject) ?? [];
-			const phase = (name: NativeBuildPhaseEvent["phase"]): number =>
-				events
-					.filter((event) => event.phase === name)
-					.reduce((total, event) => total + event.durationMs, 0);
-			const generated = events.find((event) => event.phase === "write generated C");
-			const objects = events.find((event) => event.phase === "generated C objects");
-			const peakRssBytes = peakRssBySubject.get(subject);
-			return Object.freeze({
-				phasesMs: Object.freeze(
-					Object.fromEntries(events.map((event) => [event.phase, phase(event.phase)])),
-				),
-				totalMs: events.reduce((total, event) => total + event.durationMs, 0),
-				translationUnits: generated?.units ?? 0,
-				generatedCBytes: generated?.bytes ?? 0,
-				objectBytes: objects?.bytes ?? 0,
-				cCompilationMs: phase("generated C objects") + phase("generated C projection"),
-				linkMs: phase("link"),
-				stripMs: phase("strip"),
-				...(peakRssBytes === undefined ? {} : { peakRssBytes }),
-			});
-		},
-	};
 }
 
 function parseGcStat(stderr: string, field: string): number {
@@ -490,6 +420,14 @@ function javascriptRssMb(binary: string): number | undefined {
 	return bytes === undefined ? undefined : bytes / (1024 * 1024);
 }
 
+function benchmarkBuildEnvironment(
+	cacheDirectory: string | undefined,
+): NodeJS.ProcessEnv | undefined {
+	return cacheDirectory === undefined
+		? undefined
+		: { MALIGATOR_CACHE_DIR: cacheDirectory };
+}
+
 function benchJavascript(
 	lane: JavascriptLane,
 	runs: number,
@@ -498,52 +436,23 @@ function benchJavascript(
 ): JavascriptMetrics {
 	const workload = JAVASCRIPT_WORKLOADS[lane];
 	const subjectName = lane === "javascript" ? "bench-javascript" : "bench-javascript-v2";
-	const nativeBuild = nativeBuildRecorder();
-	const binaries: Partial<Record<JavascriptMode, string>> = {};
-	let nativeBuildContext:
-		| ReturnType<typeof buildBackendPairFromOneProgramImage>["context"]
-		| undefined;
-	if (selectedModes.some((mode) => mode.startsWith("closed-"))) {
-		const closed = buildBackendPairFromOneProgramImage({
-			fixture: workload.fixture,
-			name: `${subjectName}-closed`,
-			config: CLOSED_CONFIG,
-			production: true,
-			cacheDirectory: nativeCacheDirectory,
-			onNativeBuildPhase: nativeBuild.observe,
-			measureNativeBuildResources: true,
-			onNativeCommandResource: nativeBuild.observeResource,
-		});
-		binaries["closed-compiled"] = closed.compiled;
-		binaries["closed-interpreted"] = closed.interpreted;
-		nativeBuildContext = closed.context;
-	}
-	if (selectedModes.some((mode) => mode.startsWith("open-"))) {
-		const open = buildBackendPairFromOneProgramImage({
-			fixture: workload.fixture,
-			name: `${subjectName}-open`,
-			config: OPEN_CONFIG,
-			production: true,
-			cacheDirectory: nativeCacheDirectory,
-			onNativeBuildPhase: nativeBuild.observe,
-			measureNativeBuildResources: true,
-			onNativeCommandResource: nativeBuild.observeResource,
-		});
-		binaries["open-compiled"] = open.compiled;
-		binaries["open-interpreted"] = open.interpreted;
-		nativeBuildContext ??= open.context;
-	}
-	if (nativeBuildContext === undefined) {
-		throw new Error("JavaScript benchmark selected no native backend");
-	}
-	if (nativeBuildContext.plan.mode !== "production") {
-		throw new Error("JavaScript benchmark requires a production native build");
-	}
-	const binaryFor = (mode: JavascriptMode): string => {
-		const binary = binaries[mode];
-		if (binary === undefined) throw new Error(`JavaScript mode ${mode} was not built`);
-		return binary;
-	};
+	const builds = new Map(
+		selectedModes.map((mode) => {
+			const { world, backend } = modeParts(mode);
+			return [
+				mode,
+				buildMeasuredFixture({
+					fixture: workload.fixture,
+					name: `${subjectName}-${mode}`,
+					config: world === "closed" ? CLOSED_CONFIG : OPEN_CONFIG,
+					compiled: backend === "compiled",
+					production: true,
+					environment: benchmarkBuildEnvironment(nativeCacheDirectory),
+				}),
+			] as const;
+		}),
+	);
+	const binaryFor = (mode: JavascriptMode): string => builds.get(mode)!.binaryPath;
 	const subjects = [
 		{ label: "node", command: process.execPath, args: [workload.fixture] },
 		...selectedModes.map((mode) => ({ label: mode, command: binaryFor(mode), args: [] })),
@@ -611,7 +520,7 @@ function benchJavascript(
 					}
 				: {}),
 			binaryBytes: fileBytes(executable),
-			nativeBuild: nativeBuild.metrics(`${subjectName}-${world}-${backend}`),
+			build: builds.get(mode)!.build,
 			...javascriptGcMetrics(binary, mode, workload.id),
 			...(rssMb === undefined ? {} : { rssMb }),
 		};
@@ -620,15 +529,6 @@ function benchJavascript(
 		workload: workload.id,
 		runs,
 		samples: Object.fromEntries(samples),
-		nativeBuild: {
-			mode: "production",
-			optimizationFlags: ["-O2", "-g0", ...nativeBuildContext.plan.ltoFlags],
-			lto: nativeBuildContext.plan.lto,
-			strip: nativeBuildContext.plan.strip,
-			compiler: nativeBuildContext.toolchain.tools.cc.path,
-			compilerVersion: nativeBuildContext.toolchain.tools.cc.version,
-			target: nativeBuildContext.toolchain.rustTarget,
-		},
 		phaseChecksums: warmReference.checksums,
 		node,
 		modes,
@@ -786,27 +686,23 @@ async function benchHttp(
 	nativeCacheDirectory?: string,
 ): Promise<HttpMetrics> {
 	if (!ohaAvailable()) throw new Error("HTTP benchmark requires `oha`");
-	const nativeBuild = nativeBuildRecorder();
-	const bareBinary = buildNativeBinary({
+	const environment = benchmarkBuildEnvironment(nativeCacheDirectory);
+	const bareBuild = buildMeasuredFixture({
 		fixture: "bench/http/server_mal.js",
 		name: "bench-http-bare-closed",
-		mainFile: HOST_MAIN,
 		config: CLOSED_HTTP_CONFIG,
-		cacheDirectory: nativeCacheDirectory,
-		onNativeBuildPhase: nativeBuild.observe,
-		measureNativeBuildResources: true,
-		onNativeCommandResource: nativeBuild.observeResource,
+		production: true,
+		environment,
 	});
-	const expressBinary = buildNativeBinary({
+	const expressBuild = buildMeasuredFixture({
 		fixture: "bench/http/express-server.cjs",
 		name: "bench-http-express-closed",
-		mainFile: HOST_MAIN,
 		config: CLOSED_EXPRESS_CONFIG,
-		cacheDirectory: nativeCacheDirectory,
-		onNativeBuildPhase: nativeBuild.observe,
-		measureNativeBuildResources: true,
-		onNativeCommandResource: nativeBuild.observeResource,
+		production: true,
+		environment,
 	});
+	const bareBinary = bareBuild.binaryPath;
+	const expressBinary = expressBuild.binaryPath;
 	const bareMal = startMeasuredRuntimeProcess(bareBinary, [], process.env);
 	const bareNode = spawn(process.execPath, ["bench/http/server_node.js"], {
 		stdio: ["ignore", "pipe", "inherit"],
@@ -904,12 +800,12 @@ async function benchHttp(
 		bare: {
 			...bare,
 			binaryBytes: fileBytes(bareBinary),
-			nativeBuild: nativeBuild.metrics("bench-http-bare-closed"),
+			build: bareBuild.build,
 			runtime: bareRuntime,
 		},
 		express: {
 			binaryBytes: fileBytes(expressBinary),
-			nativeBuild: nativeBuild.metrics("bench-http-express-closed"),
+			build: expressBuild.build,
 			runtime: expressRuntime,
 			workloads,
 		},
@@ -993,7 +889,7 @@ Benchmark families:
 Default: javascript and http. --full adds javascript-v2 and self-compile.
 
 Options:
-  --full              Run all three benchmark families
+  --full              Run all benchmark families
   --mode MODE         Limit javascript to closed-compiled, closed-interpreted,
                       open-compiled, or open-interpreted
   --runs N            Paired/rotated sample count (default: 5)
@@ -1006,7 +902,7 @@ Options:
   --plan=json         Print selected work, including warmup and diagnostic stages, then exit
   --json-out PATH     Write the measured snapshot as JSON
   --native-cache-dir PATH
-                      Isolate native artifacts for build-cost measurements
+                      Isolate the runtime pack and compiler cache for build-cost measurements
   --checkpoint PATH   Run one resumable self-compile stage and save its state
   --update            Update selected sections in bench/baseline.json
   -h, --help          Show this help and exit
@@ -1206,6 +1102,9 @@ if (options.plan) {
 							warmupRounds: 1,
 							measuredRounds: snapshotRuns,
 						})),
+					...(requestedLanes.includes("self-compile")
+						? { selfCompileUnavailable: SELF_COMPILE_UNAVAILABLE.message }
+						: {}),
 					selfCompileStages: requestedLanes.includes("self-compile")
 						? selfCompileStages(snapshotRuns)
 						: [],
@@ -1258,15 +1157,13 @@ if (requestedLanes.length === 0) {
 	process.exit(0);
 }
 
-const savedBaseline = readBenchmarkBaseline<
-	{ schema?: unknown } & Record<string, unknown>
->(BASELINE_FILE);
-if (savedBaseline !== undefined && savedBaseline.schema !== BENCHMARK_SCHEMA) {
-	throw new Error(
-		`benchmark baseline schema ${String(savedBaseline.schema)} is not ${BENCHMARK_SCHEMA}`,
+const savedBaseline = readBenchmarkBaseline<BenchmarkSnapshot>(BASELINE_FILE);
+const baseline = savedBaseline?.schema === BENCHMARK_SCHEMA ? savedBaseline : undefined;
+if (savedBaseline !== undefined && baseline === undefined) {
+	console.log(
+		`Skipping benchmark baseline schema ${savedBaseline.schema} (expected ${BENCHMARK_SCHEMA}).`,
 	);
 }
-const baseline = savedBaseline as BenchmarkSnapshot | undefined;
 const progress = new CommandProgress("bench");
 
 const source = benchmarkSource();
@@ -1300,7 +1197,7 @@ const implementations: Record<string, () => void | Promise<void>> = {
 	},
 	// The lane measures the compiler compiling itself, so it needs the compiler too.
 	"self-compile": () => {
-		throw new CompilerUnavailableError("the self-compile benchmark");
+		throw SELF_COMPILE_UNAVAILABLE;
 	},
 };
 

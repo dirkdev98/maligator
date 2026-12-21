@@ -1,7 +1,6 @@
 import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import type { NativeBuildPhaseEvent } from "../src/native-build-context.ts";
-import { buildNativeBinaryResult } from "../src/test-harness.ts";
+import { buildMeasuredFixture } from "../src/test-harness.ts";
 import { runtimeGapBuildConfig } from "./runtime-gap-build-config.ts";
 import { runtimeGapFeatures } from "./runtime-gap-catalog.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
@@ -22,24 +21,20 @@ function main(args: ReadonlyArray<string>): void {
 	);
 	const binaryDirectory = path.join(path.dirname(output), "runtime-gap-binaries");
 	mkdirSync(binaryDirectory, { recursive: true });
-	const phases: Array<NativeBuildPhaseEvent> = [];
-	const startedAt = performance.now();
-	const result = buildNativeBinaryResult({
+	const result = buildMeasuredFixture({
 		fixture,
 		name,
 		config,
 		production: true,
 		outDir: binaryDirectory,
 		environment: cleanTestEnvironment(),
-		onNativeBuildPhase: (event) => phases.push(event),
 	});
 	const report = {
-		schema: 3,
+		schema: 4,
 		config,
 		binaryPath: result.binaryPath,
-		buildMs: performance.now() - startedAt,
+		measurement: result.build,
 		executableBytes: statSync(result.binaryPath).size,
-		phases,
 	};
 	mkdirSync(path.dirname(output), { recursive: true });
 	writeFileSync(`${output}.tmp`, `${JSON.stringify(report, undefined, "\t")}\n`);
