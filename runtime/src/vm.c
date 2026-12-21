@@ -6722,9 +6722,13 @@ MalCompletion mal_vm_construct_direct_with_target(
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return vm->completion;
     }
+    // The generic construct path sends every script function back here with its own
+    // index, so this must accept each index a function object can hold, including a
+    // registered plan's; the identity check below then proves that row is live.
     if (!mal_value_is_function_object(callee) ||
         expected_function_index < 0 ||
-        expected_function_index >= vm->runtime_image->function_count) {
+        (expected_function_index >= vm->runtime_image->function_count &&
+            !mal_vm_is_dynamic_function(expected_function_index))) {
         return mal_vm_construct_value_with_target(vm, callee, args, arg_count, new_target);
     }
 

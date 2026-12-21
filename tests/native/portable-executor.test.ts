@@ -45,6 +45,15 @@ globalThis.entry = function entry(choice) {
 };
 `;
 
+const constructs = `let calls = 0;
+class Probe {
+  constructor() {
+    this.count = ++calls;
+  }
+}
+globalThis.entry = () => new Probe().count;
+`;
+
 afterAll(removeProjects);
 
 function buildImage(source: string, precise: boolean) {
@@ -162,6 +171,13 @@ describe.skipIf(!buildsNative)("portable plans registered into a live VM", () =>
 			);
 			expect(sampleFrames(oracle)).toHaveLength(1);
 			expect(sampleFrames(output)).toEqual(sampleFrames(oracle));
+		}, 60000);
+
+		test(`a registered plan constructs its own class in each VM with ${mode} roots`, () => {
+			const plan = buildImage(constructs, precise);
+			expect(run(plan.image, ["isolation", plan.image])).toBe(
+				"surviving isolate called its plan\n",
+			);
 		}, 60000);
 
 		test(`a shared plan survives a second VM's teardown with ${mode} roots`, () => {
