@@ -61,7 +61,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --trace <file.json>      write the build trace as JSON
   --trace-brief            leave the family list out of the trace; listing reads the
                            record of every reused module
-  --trace-transport        measure exact message sizes; costs CPU, so not for timed runs
+  --trace-transport        measure exact message sizes with Node's V8 serializer; costs
+                           CPU, so not for timed runs (Node only)
 
   testing only:
   --precise-roots          publish exact roots at collection points
@@ -71,7 +72,9 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --perturb <seed>         shuffle job order and delay completions; output must not change
   --fault <name>           duplicate-late-reply, kill-worker (the first helper exits in its
                            second job), exhaust-worker-memory (the first helper allocates
-                           in its second job until it reaches its heap limit),
+                           in its second job until it reaches its heap limit; Node only),
+                           stop-in-dispatch (SIGSTOP once the first job is posted to a
+                           helper, to cancel the build while helpers hold work),
                            fail-record-write (the first record write fails halfway with
                            ENOSPC), stop-in-record-write (SIGSTOP halfway through the first
                            record write), fail-local-write (the first local record write,
@@ -93,6 +96,7 @@ const FAULTS = [
 	"duplicate-late-reply",
 	"kill-worker",
 	"exhaust-worker-memory",
+	"stop-in-dispatch",
 	"fail-record-write",
 	"stop-in-record-write",
 	"fail-local-write",
@@ -214,6 +218,14 @@ async function main(): Promise<number> {
 		import("./link.ts"),
 		import("../store/store.ts"),
 	]);
+	const unsupported = pool.unsupportedOnHost({
+		measureTransport: values["trace-transport"],
+		...(fault === undefined ? {} : { fault }),
+	});
+	if (unsupported !== undefined) {
+		process.stderr.write(`${unsupported}\n`);
+		return 2;
+	}
 	const budget = memoryMb === undefined ? {} : { memoryMb };
 	const schedule =
 		workers === "auto"

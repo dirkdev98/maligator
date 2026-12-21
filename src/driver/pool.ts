@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { availableParallelism, totalmem } from "node:os";
-import { deserialize, serialize } from "node:v8";
-import { Worker } from "node:worker_threads";
+import { helperHost } from "#driver/helper-host";
 import type { ModuleShape } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import { VerificationError } from "../compiler/verify.ts";
 import type { StagedSegments } from "../store/store.ts";
-import { workerCompileCacheEnvironment } from "./compile-cache.ts";
+import { describeError } from "./helper-host.ts";
+import type { HelperInbound, HelperOutbound, HelperThread } from "./helper-host.ts";
 import type { JobHandler } from "./job.ts";
 import type {
 	InitMessage,
@@ -15,7 +15,6 @@ import type {
 	JobRequest,
 	ModuleHandle,
 	ProductKind,
-	ReadyMessage,
 	ReleaseMessage,
 	ReplyEnvelope,
 	RequestEnvelope,
@@ -52,13 +51,14 @@ export function defaultMemoryBudgetMb(): number {
 
 /**
  * The JavaScript heap limit of every helper: an equal share of the budget, with one
- * share left to the coordinator, whose heap Node fixes at startup. A helper that
- * reaches it ends with `ERR_WORKER_OUT_OF_MEMORY` and is lost like any other, so its
- * jobs are retried once elsewhere. Without it each thread may grow to V8's default
+ * share left to the coordinator, whose heap Node fixes at startup. On Node, a helper
+ * that reaches it ends with `ERR_WORKER_OUT_OF_MEMORY` and is lost like any other, so
+ * its jobs are retried once elsewhere. Without it each thread may grow to V8's default
  * limit, which together exceed the machine, and the system kills the whole process
- * instead.
+ * instead. The native host cannot enforce it; `HelperHost.memory` records that in the
+ * trace.
  *
- * A thread's limit is not a hard bound. Buffers outside the JavaScript heap are not
+ * A Node thread's limit is not a hard bound. Buffers outside the JavaScript heap are not
  * counted. Node 26 lets a thread at its limit allocate 16 MB more while it stops it,
  * so one allocation larger than that, such as a big `Map` rehash, aborts the whole
  * process. A loop of `new Array(n).fill(x)` allocates in the old generation, outruns
@@ -79,12 +79,17 @@ export interface SchedulerOptions {
 	/**
 	 * Test-only fault: `duplicate-late-reply` goes to every helper; `kill-worker` and
 	 * `exhaust-worker-memory` only to the first one started, so the build has somewhere
-	 * left to retry what it loses.
+	 * left to retry what it loses. `stop-in-dispatch` stops the whole process with
+	 * SIGSTOP once the first job is posted to a helper, so a test can cancel the build
+	 * while helpers hold work.
 	 */
 	readonly fault?: SchedulerFault;
 	/** Test-only: the output whose encoder throws on every participant; see `JobHandler`. */
 	readonly refuse?: ProductKind;
-	/** Measures exact structured-clone sizes of every message; costs CPU, so off in timed runs. */
+	/**
+	 * Measures exact structured-clone sizes of every message; costs CPU, so off in
+	 * timed runs. Only a host with `HelperHost.measure` can.
+	 */
 	readonly measureTransport?: boolean;
 }
 
@@ -101,6 +106,7 @@ export const SCHEDULER_FAULTS = [
 	"duplicate-late-reply",
 	"kill-worker",
 	"exhaust-worker-memory",
+	"stop-in-dispatch",
 ] as const;
 export type SchedulerFault = (typeof SCHEDULER_FAULTS)[number];
 
@@ -149,7 +155,7 @@ type MutableSpan = { -readonly [K in keyof JobSpan]: JobSpan[K] };
 
 interface Helper {
 	readonly index: number;
-	readonly worker: Worker;
+	readonly thread: HelperThread;
 	readonly launch: WorkerLaunch;
 	ready: boolean;
 	exited: boolean;
@@ -240,6 +246,7 @@ export class Scheduler {
 	#nextJob = 0;
 	/** Helpers started by this scheduler, replacements included. */
 	#spawned = 0;
+	#stoppedInDispatch = false;
 	#random: () => number;
 
 	readonly #heapLimitMb: number;
@@ -247,6 +254,8 @@ export class Scheduler {
 	constructor(options: SchedulerOptions) {
 		this.#options = options;
 		this.#heapLimitMb = helperHeapLimitMb(options.policy);
+		const unsupported = unsupportedOnHost(options);
+		if (unsupported !== undefined) throw new Error(unsupported);
 		let state = (options.perturb ?? 0) >>> 0 || 0x9e3779b9;
 		this.#random = () => {
 			state = (Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x297a2d39) >>> 0;
@@ -268,7 +277,8 @@ export class Scheduler {
 		this.#generation++;
 		this.#workStarted = false;
 		this.#trace = trace;
-		trace.details.helperHeapLimitMb = this.#heapLimitMb;
+		if (helperHost.heapLimit) trace.details.helperHeapLimitMb = this.#heapLimitMb;
+		trace.details.helperMemory = helperHost.memory(this.#heapLimitMb);
 		for (const helper of this.#helpers) {
 			if (!helper.ready) continue;
 			trace.workers.push({ ...helper.launch, reused: true });
@@ -382,7 +392,7 @@ export class Scheduler {
 							return;
 						}
 						helper.closed = resolve;
-						helper.worker.postMessage({ close: true });
+						if (this.#post(helper, { close: true }) !== undefined) resolve();
 					}),
 			),
 		);
@@ -390,7 +400,8 @@ export class Scheduler {
 		if (trace) {
 			trace.details.workerTotals = this.#helpers.map((helper) => helper.totals);
 		}
-		await Promise.all(this.#helpers.map((helper) => helper.worker.terminate()));
+		// Joins every thread, also ones that failed to start or were lost.
+		await Promise.all(this.#helpers.map((helper) => helper.thread.terminate()));
 	}
 
 	#requireTrace(): Trace {
@@ -404,7 +415,31 @@ export class Scheduler {
 			return;
 		}
 		const helper = this.#helpers[participant - 1]!;
-		if (!helper.exited) helper.worker.postMessage(message);
+		if (helper.exited || this.#post(helper, message) === undefined) return;
+		// Its residency can no longer be managed, so the helper is lost like a failed
+		// one: its jobs fail now and are retried once elsewhere.
+		this.#failed(helper, "a release was not admitted");
+		void helper.thread.terminate();
+	}
+
+	/**
+	 * Admits a message to a helper, or records the host's refusal and returns its
+	 * reason. The caller decides what a refusal means for the message it sent.
+	 */
+	#post(helper: Helper, message: HelperInbound): string | undefined {
+		try {
+			helper.thread.post(message);
+			return undefined;
+		} catch (error) {
+			const reason = describeError(error);
+			const trace = this.#trace;
+			if (trace) {
+				trace.count("rejectedMessages");
+				const rejected = (trace.details.rejectedMessages ??= []) as Array<unknown>;
+				rejected.push({ to: helper.index, message: Object.keys(message)[0], reason });
+			}
+			return reason;
+		}
 	}
 
 	/** Whether helpers exist that will take work: then the coordinator keeps its jobs short. */
@@ -598,10 +633,15 @@ export class Scheduler {
 	#spawn(index = this.#helpers.length + 1): void {
 		const trace = this.#requireTrace();
 		const startMs = trace.now();
-		const worker = startWorker(this.#heapLimitMb);
+		// The host reports asynchronously, after `helper` below exists.
+		const thread = helperHost.start(this.#heapLimitMb, {
+			message: (message) => this.#message(helper, message),
+			failed: (cause) => this.#failed(helper, cause),
+			exited: (code) => this.#exited(helper, code),
+		});
 		const launch: WorkerLaunch = {
 			index,
-			threadId: worker.threadId,
+			threadId: thread.id,
 			startMs,
 			readyMs: undefined,
 			reused: false,
@@ -610,7 +650,7 @@ export class Scheduler {
 		trace.count("workerLaunches");
 		const helper: Helper = {
 			index,
-			worker,
+			thread,
 			launch,
 			ready: false,
 			exited: false,
@@ -626,6 +666,8 @@ export class Scheduler {
 		const fault = this.#options.fault;
 		const init: InitMessage = {
 			init: {
+				participant: index,
+				threadId: thread.id,
 				storeRoot: this.#options.storeRoot,
 				...(fault === "duplicate-late-reply" ||
 				((fault === "kill-worker" || fault === "exhaust-worker-memory") &&
@@ -636,63 +678,83 @@ export class Scheduler {
 			},
 		};
 		this.#spawned++;
-		worker.postMessage(init);
-		const becameReady = (at: number) => {
-			helper.ready = true;
-			launch.readyMs = toTraceMs(at);
-			// Jobs posted while it started up begin now, not when they were posted.
-			if (helper.inFlight.length > 0) helper.runningSince = launch.readyMs;
-			this.#pump();
-		};
-		worker.on(
-			"message",
-			(message: ReplyEnvelope | ShapeEnvelope | ReadyMessage | WorkerTotals) => {
-				if ("ready" in message) becameReady(message.at);
-				else if ("totals" in message) {
-					helper.totals = message;
-					helper.closed?.();
-				} else if ("shape" in message) {
-					this.#receiveShape(helper, message);
-				} else {
-					this.#receive(helper, message);
-				}
-			},
-		);
-		// Every job posted to the helper, or waiting for a module resident on it, is lost
-		// with it. The build decides whether to retry; the modules it held are gone.
-		const fail = (cause: string) => {
-			for (const job of [...this.#outstanding.values()]) {
-				if (job.participant !== index && job.placement.owner !== index) continue;
-				this.#outstanding.delete(job.identity.job);
-				job.reject(
-					new LostJob(
-						`job ${job.identity.job} for ${job.request.moduleId} was lost: worker ${index} ${cause}`,
-					),
+		if (this.#post(helper, init) !== undefined) {
+			// A helper that cannot be initialized never becomes ready; ending it reports
+			// its exit, which loses it like any other.
+			this.#failed(helper, "its init message was not admitted");
+			void thread.terminate();
+		}
+	}
+
+	#message(helper: Helper, message: HelperOutbound): void {
+		if ("ready" in message) {
+			if (message.participant !== helper.index || message.threadId !== helper.thread.id) {
+				this.#failed(
+					helper,
+					`answered as participant ${message.participant} on thread ${message.threadId}`,
 				);
+				void helper.thread.terminate();
+				return;
 			}
-			helper.pinned.length = 0;
-			helper.inFlight.length = 0;
-			this.#owned.delete(index);
-		};
-		worker.on("error", (error: Error) => {
-			// No job goes to it any more; its exit follows.
-			helper.ready = false;
-			helper.failure = error.message;
-			fail(`failed: ${error.message}`);
-		});
-		worker.on("exit", (code) => {
-			helper.ready = false;
-			helper.exited = true;
+			helper.ready = true;
+			helper.launch.readyMs = toTraceMs(message.at);
+			// Jobs posted while it started up begin now, not when they were posted.
+			if (helper.inFlight.length > 0) helper.runningSince = helper.launch.readyMs;
+			this.#pump();
+		} else if ("totals" in message) {
+			helper.totals = message;
 			helper.closed?.();
-			if (!this.#closing && this.#trace) {
-				this.#trace.count("workersLost");
-				const lost = (this.#trace.details.lostWorkers ??= []) as Array<unknown>;
-				lost.push({ index, cause: helper.failure ?? `exited with code ${code}` });
-				fail(`exited with code ${code}`);
-				// Unowned work no longer has these hands; the coordinator may now run it whole.
-				this.#pump();
-			}
+		} else if ("shape" in message) {
+			this.#receiveShape(helper, message);
+		} else {
+			this.#receive(helper, message);
+		}
+	}
+
+	/**
+	 * The thread failed, such as reaching its memory limit or failing to start. No job
+	 * goes to it any more, and its exit follows.
+	 */
+	#failed(helper: Helper, cause: string): void {
+		helper.ready = false;
+		helper.failure ??= cause;
+		this.#lose(helper, `failed: ${cause}`);
+	}
+
+	#exited(helper: Helper, code: number): void {
+		helper.ready = false;
+		helper.exited = true;
+		helper.closed?.();
+		if (this.#closing || !this.#trace) return;
+		this.#trace.count("workersLost");
+		const lost = (this.#trace.details.lostWorkers ??= []) as Array<unknown>;
+		lost.push({
+			index: helper.index,
+			cause: helper.failure ?? `exited with code ${code}`,
 		});
+		this.#lose(helper, `exited with code ${code}`);
+		// Unowned work no longer has these hands; the coordinator may now run it whole.
+		this.#pump();
+	}
+
+	/**
+	 * Every job posted to the helper, or waiting for a module resident on it, is lost
+	 * with it. The build decides whether to retry; the modules it held are gone.
+	 */
+	#lose(helper: Helper, cause: string): void {
+		const index = helper.index;
+		for (const job of [...this.#outstanding.values()]) {
+			if (job.participant !== index && job.placement.owner !== index) continue;
+			this.#outstanding.delete(job.identity.job);
+			job.reject(
+				new LostJob(
+					`job ${job.identity.job} for ${job.request.moduleId} was lost: worker ${index} ${cause}`,
+				),
+			);
+		}
+		helper.pinned.length = 0;
+		helper.inFlight.length = 0;
+		this.#owned.delete(index);
 	}
 
 	#postJob(helper: Helper, job: PendingJob): void {
@@ -707,16 +769,33 @@ export class Scheduler {
 			...(this.#options.perturb === undefined ? {} : { delayMs: this.#perturbDelayMs() }),
 		};
 		if (this.#options.measureTransport) {
-			const { bytes, ms } = codec(envelope);
+			const { bytes, ms } = helperHost.measure!(envelope);
 			job.span.requestBytes = bytes;
 			job.span.codecMs = ms;
 		}
 		const posting = trace.now();
-		helper.worker.postMessage(envelope);
+		const refused = this.#post(helper, envelope);
+		if (refused !== undefined) {
+			// Every participant's queue has the same limits, so the job fails with the
+			// host's reason instead of being retried elsewhere.
+			helper.inFlight.pop();
+			job.participant = undefined;
+			this.#outstanding.delete(job.identity.job);
+			job.reject(
+				new Error(
+					`job ${job.identity.job} for ${job.request.moduleId} was not admitted by worker ${helper.index}: ${refused}`,
+				),
+			);
+			return;
+		}
 		job.span.dispatchedMs = posting;
 		job.span.postMs = trace.now() - posting;
 		job.span.participant = helper.index;
-		job.span.threadId = helper.worker.threadId;
+		job.span.threadId = helper.thread.id;
+		if (this.#options.fault === "stop-in-dispatch" && !this.#stoppedInDispatch) {
+			this.#stoppedInDispatch = true;
+			process.kill(process.pid, "SIGSTOP");
+		}
 	}
 
 	/** A shape passes the same checks as a reply; only the first one per job is used. */
@@ -763,7 +842,7 @@ export class Scheduler {
 		helper.inFlight.shift();
 		helper.runningSince = toTraceMs(envelope.finishedAt);
 		if (this.#options.measureTransport) {
-			const { bytes, ms } = codec(envelope);
+			const { bytes, ms } = helperHost.measure!(envelope);
 			job!.span.replyBytes = bytes;
 			job!.span.codecMs = (job!.span.codecMs ?? 0) + ms;
 		}
@@ -911,21 +990,22 @@ function rejection(
 	return undefined;
 }
 
-function codec(message: unknown): { bytes: number; ms: number } {
-	const started = performance.now();
-	const bytes = serialize(message);
-	deserialize(bytes);
-	return { bytes: bytes.length, ms: performance.now() - started };
+/**
+ * Why this host's helpers cannot serve a build with these options: options that
+ * would measure or test a facility the host does not have.
+ */
+export function unsupportedOnHost(options: {
+	readonly measureTransport?: boolean;
+	readonly fault?: string;
+}): string | undefined {
+	if (options.measureTransport && !helperHost.measure)
+		return `--trace-transport measures Node's V8 structured-clone encoding, which the ${helperHost.name} host's worker transport does not use`;
+	if (options.fault === "exhaust-worker-memory" && !helperHost.heapLimit)
+		return `--fault exhaust-worker-memory needs a helper heap limit, which the ${helperHost.name} host does not enforce`;
+	return undefined;
 }
 
 /** Converts an epoch timestamp from any thread to the trace's clock. */
 function toTraceMs(epochMs: number): number {
 	return epochMs - performance.timeOrigin;
-}
-
-function startWorker(heapLimitMb: number): Worker {
-	return new Worker(new URL("./worker.ts", import.meta.url), {
-		resourceLimits: { maxOldGenerationSizeMb: heapLimitMb },
-		env: workerCompileCacheEnvironment(),
-	});
 }

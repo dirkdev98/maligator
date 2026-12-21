@@ -1,0 +1,204 @@
+import { spawnSync } from "node:child_process";
+import * as path from "node:path";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { canonicalRecords } from "../../bench/poc/scaling/determinism.ts";
+import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
+import { matchesOracle, oracle } from "../../bench/poc/scaling/harness.ts";
+import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
+import {
+	build,
+	buildsNative,
+	DRIVER_HOSTS,
+	driverFor,
+	executableDigest,
+	exited,
+	livePinJournals,
+	matchesNode,
+	preparedPack,
+	project,
+	removeProjects,
+	startBuild,
+	stopped,
+} from "./support.ts";
+import type { Project } from "./support.ts";
+
+afterAll(removeProjects);
+
+/** The same sources and output path in a new store, so records and executables compare. */
+function inNewStore(target: Project, name: string): Project {
+	return { ...target, store: path.join(target.root, `store-${name}`) };
+}
+
+/** Jobs per helper participant, the coordinator (participant 0) left out. */
+function helperJobs(
+	trace: TraceDocument,
+): Map<number, Array<{ start: number; end: number }>> {
+	const byHelper = new Map<number, Array<{ start: number; end: number }>>();
+	for (const job of trace.jobs) {
+		if (job.participant === undefined || job.participant === 0) continue;
+		const spans = byHelper.get(job.participant) ?? [];
+		spans.push({ start: job.startedMs!, end: job.finishedMs! });
+		byHelper.set(job.participant, spans);
+	}
+	return byHelper;
+}
+
+describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
+	"compiler helpers on the %s host",
+	(host) => {
+		let pack = "";
+		let driver: string | undefined;
+		beforeAll(() => {
+			pack = preparedPack();
+			driver = driverFor(host, pack);
+		}, 30 * 60_000);
+
+		test("the only helper compiles and emits every module when the coordinator does not compile", () => {
+			const target = project();
+			const reference = build(target, pack, ["--workers", "0"], driver);
+			expect(reference.status, reference.stderr).toBe(0);
+			const expected = {
+				records: canonicalRecords(target.store),
+				executable: executableDigest(target),
+			};
+
+			const copy = inNewStore(target, "helper");
+			const result = build(copy, pack, ["--workers", "1"], driver);
+			expect(result.status, result.stderr).toBe(0);
+			const trace = result.trace!;
+			const [helper] = trace.workerThreads;
+			expect(trace.workerThreads).toHaveLength(1);
+			expect(new Set(trace.jobs.map((job) => job.participant))).toEqual(new Set([1]));
+			expect(new Set(trace.families.map((family) => family.worker))).toEqual(
+				new Set([helper!.threadId]),
+			);
+			expect({
+				records: canonicalRecords(copy.store),
+				executable: executableDigest(copy),
+			}).toEqual(expected);
+			expect(matchesNode(copy)).toBe(true);
+		});
+
+		test("two helpers work at the same time on a wide graph and link the coordinator-only executable", () => {
+			const target = project({ leaves: 512, modules: 48 });
+			const reference = build(target, pack, ["--workers", "0"], driver);
+			expect(reference.status, reference.stderr).toBe(0);
+			const expected = executableDigest(target);
+
+			const copy = inNewStore(target, "helpers");
+			const result = build(copy, pack, ["--workers", "2"], driver);
+			expect(result.status, result.stderr).toBe(0);
+			const byHelper = helperJobs(result.trace!);
+			expect([...byHelper.keys()].sort()).toEqual([1, 2]);
+			const overlapping = byHelper
+				.get(1)!
+				.some((first) =>
+					byHelper
+						.get(2)!
+						.some((second) => first.start < second.end && second.start < first.end),
+				);
+			expect(overlapping).toBe(true);
+			expect(executableDigest(copy)).toBe(expected);
+			expect(matchesNode(copy)).toBe(true);
+		});
+
+		test("a build cancelled while helpers hold work keeps the previous executable, and the next build succeeds", async () => {
+			const target = project();
+			expect(build(target, pack, ["--workers", "2"], driver).status).toBe(0);
+			const before = executableDigest(target);
+			const previous = oracle(target.graph.entry, [["7"], ["-3"]]);
+			const leaf = target.graph.leaves.find((entry) => entry.file === "lib/m03.js")!;
+			const values = leafConstants(target.options, leaf);
+			values[0] = values[0]! + 1;
+			editLeaf(target.graph, leaf, values);
+
+			const cancelled = startBuild(
+				target,
+				pack,
+				["--workers", "2", "--fault", "stop-in-dispatch"],
+				driver,
+			);
+			await stopped(cancelled.child, 60_000);
+			cancelled.child.kill("SIGTERM");
+			cancelled.child.kill("SIGCONT");
+			expect((await exited(cancelled.child)).signal).toBe("SIGTERM");
+			expect(executableDigest(target)).toBe(before);
+			expect(matchesOracle(target.output, previous).ok).toBe(true);
+			expect(livePinJournals(target.store)).toEqual([]);
+
+			const next = build(target, pack, ["--workers", "2"], driver);
+			expect(next.status, next.stderr).toBe(0);
+			expect(matchesNode(target)).toBe(true);
+		});
+
+		test("the trace names the helper memory limits the host enforces and those it does not", () => {
+			const target = project();
+			const result = build(target, pack, ["--workers", "1"], driver);
+			expect(result.status, result.stderr).toBe(0);
+			const { helperHeapLimitMb, helperMemory } = result.trace!.details as {
+				helperHeapLimitMb?: number;
+				helperMemory: {
+					host: string;
+					enforced: Record<string, number>;
+					unenforced: Array<string>;
+				};
+			};
+			expect(helperMemory.host).toBe(host);
+			if (host === "node") {
+				expect(helperMemory.enforced).toEqual({
+					maxOldGenerationSizeMb: helperHeapLimitMb,
+				});
+			} else {
+				expect(helperHeapLimitMb).toBeUndefined();
+				expect(Object.keys(helperMemory.enforced).sort()).toEqual([
+					"maxMessageBytes",
+					"maxQueuedBytes",
+					"maxQueuedMessages",
+				]);
+				expect(helperMemory.unenforced.join("\n")).toMatch(/helper heap/);
+			}
+		});
+	},
+);
+
+describe.skipIf(!buildsNative)("compiler helpers on the native host", () => {
+	let pack = "";
+	let driver = "";
+	beforeAll(() => {
+		pack = preparedPack();
+		driver = driverFor("native", pack)!;
+	}, 30 * 60_000);
+
+	test.each([
+		[
+			["--trace-transport"],
+			/--trace-transport .* native host's worker transport does not use/,
+		],
+		[
+			["--fault", "exhaust-worker-memory"],
+			/exhaust-worker-memory .* native host does not enforce/,
+		],
+	])("%j is refused with its reason", (args, reason) => {
+		const target = project();
+		const result = spawnSync(
+			driver,
+			[
+				"build",
+				target.graph.entry,
+				"-o",
+				target.output,
+				"--pack",
+				pack,
+				"--store",
+				target.store,
+				"--workers",
+				"1",
+				...args,
+			],
+			{ encoding: "utf8" },
+		);
+		expect(result.status).toBe(2);
+		expect(result.stderr).toMatch(reason);
+		expect(executableDigest(target)).toBeUndefined();
+	});
+});

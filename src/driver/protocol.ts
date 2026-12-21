@@ -96,17 +96,28 @@ export interface ReleaseMessage {
 }
 
 /**
- * A helper's first message: the store its jobs write to and the test-only faults it
- * injects. Separate from the worker's startup, so helpers can load the compiler
- * before the build knows its store.
+ * A helper's first message: who it is, the store its jobs write to and the test-only
+ * faults it injects. Separate from the worker's startup, so helpers can load the
+ * compiler before the build knows its store. The identity travels here because the
+ * native host assigns `Worker.id` only once the thread exists, after its startup data
+ * was cloned.
  */
 export interface InitMessage {
 	readonly init: {
+		/** The helper's participant number in the scheduler, 1 and up. */
+		readonly participant: number;
+		/** The host's identity of the thread, which replies and emitted families carry. */
+		readonly threadId: number;
 		readonly storeRoot: string;
 		readonly fault?: string;
 		/** Test-only: the output whose encoder throws when a job enters it. */
 		readonly refuse?: ProductKind;
 	};
+}
+
+/** Asks a helper for its totals; it keeps running until the coordinator ends it. */
+export interface CloseMessage {
+	readonly close: true;
 }
 
 /** The output handle of one emitted family, whatever its output. */
@@ -223,9 +234,14 @@ export interface ReplyEnvelope {
 	readonly cpuUs: number;
 }
 
-/** A worker announces it has loaded the compiler and can take jobs. */
+/**
+ * A helper's answer to its init message: it loaded the compiler and can take jobs.
+ * Module startup alone does not make a helper ready; it echoes the identity it was
+ * given, so the coordinator knows the thread it started is the one answering.
+ */
 export interface ReadyMessage {
 	readonly ready: true;
+	readonly participant: number;
 	readonly threadId: number;
 	readonly at: number;
 }

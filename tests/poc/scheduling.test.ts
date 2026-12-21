@@ -5,6 +5,8 @@ import { callTargets, canonicalRecords } from "../../bench/poc/scaling/determini
 import {
 	build,
 	buildsNative,
+	DRIVER_HOSTS,
+	driverFor,
 	executableDigest,
 	hostTarget,
 	preparedPack,
@@ -23,9 +25,14 @@ function inNewStore(target: Project, name: string): Project {
 	return { ...target, store: path.join(target.root, `store-${name}`) };
 }
 
-/** What must not depend on job order, timing or worker count. */
-function outcome(target: Project, pack: string, args: ReadonlyArray<string>) {
-	const { status, trace } = build(target, pack, args);
+/** What must not depend on job order, timing, worker count or the driver's host. */
+function outcome(
+	target: Project,
+	pack: string,
+	args: ReadonlyArray<string>,
+	driver: string | undefined,
+) {
+	const { status, trace } = build(target, pack, args, driver);
 	return {
 		status,
 		diagnostics: trace!.diagnostics ?? [],
@@ -46,19 +53,21 @@ const PERTURBATIONS = [
 /** `callTargets` decodes arm64 Mach-O branches only. */
 const decodesCalls = hostTarget === "aarch64-apple-darwin";
 
-describe.skipIf(!buildsNative)("scheduling", () => {
+describe.skipIf(!buildsNative).each(DRIVER_HOSTS)("scheduling on the %s host", (host) => {
 	let pack = "";
+	let driver: string | undefined;
 	beforeAll(() => {
 		pack = preparedPack();
+		driver = driverFor(host, pack);
 	}, 30 * 60_000);
 
 	test("perturbed job order and worker counts reproduce records and the executable", () => {
 		const target = project({ variant: "cycle" });
-		const reference = outcome(target, pack, ["--workers", "0"]);
+		const reference = outcome(target, pack, ["--workers", "0"], driver);
 		expect(reference.status).toBe(0);
 		for (const [index, args] of PERTURBATIONS.entries()) {
 			const copy = inNewStore(target, String(index));
-			const { rejected: _rejected, ...observed } = outcome(copy, pack, args);
+			const { rejected: _rejected, ...observed } = outcome(copy, pack, args, driver);
 			const { rejected: _reference, ...expected } = reference;
 			expect(observed, args.join(" ")).toEqual(expected);
 		}
@@ -68,7 +77,7 @@ describe.skipIf(!buildsNative)("scheduling", () => {
 		"every call between compiled families lands on its callee",
 		() => {
 			const target = project({ variant: "cycle" });
-			const { status, trace } = build(target, pack, ["--workers", "0"]);
+			const { status, trace } = build(target, pack, ["--workers", "0"], driver);
 			expect(status).toBe(0);
 			const { calls, wrong } = callTargets(target.store, trace!, target.output);
 			expect(calls).toBeGreaterThan(0);
@@ -85,7 +94,7 @@ describe.skipIf(!buildsNative)("scheduling", () => {
 				readFileSync(file, "utf8").replace(/\n\treturn (t\d+);\n/, "\n\treturn $1 +;\n"),
 			);
 		}
-		const reference = outcome(target, pack, ["--workers", "0"]);
+		const reference = outcome(target, pack, ["--workers", "0"], driver);
 		expect(reference.status).toBe(1);
 		expect(
 			reference.diagnostics.map((entry) => (entry as { file: string }).file),
@@ -93,7 +102,7 @@ describe.skipIf(!buildsNative)("scheduling", () => {
 		expect(reference.executable).toBeUndefined();
 		for (const [index, args] of PERTURBATIONS.entries()) {
 			const copy = inNewStore(target, String(index));
-			expect(outcome(copy, pack, args).diagnostics, args.join(" ")).toEqual(
+			expect(outcome(copy, pack, args, driver).diagnostics, args.join(" ")).toEqual(
 				reference.diagnostics,
 			);
 		}
@@ -101,14 +110,14 @@ describe.skipIf(!buildsNative)("scheduling", () => {
 
 	test("duplicated late replies and shapes are rejected and do not change the executable", () => {
 		const target = project();
-		const reference = outcome(target, pack, ["--workers", "0"]);
+		const reference = outcome(target, pack, ["--workers", "0"], driver);
 		const copy = inNewStore(target, "faulted");
-		const faulted = outcome(copy, pack, [
-			"--workers",
-			"3",
-			"--fault",
-			"duplicate-late-reply",
-		]);
+		const faulted = outcome(
+			copy,
+			pack,
+			["--workers", "3", "--fault", "duplicate-late-reply"],
+			driver,
+		);
 		expect(faulted.rejected.length).toBeGreaterThan(0);
 		expect(new Set(faulted.rejected)).toEqual(
 			new Set(["no outstanding job", "shape: no outstanding job"]),

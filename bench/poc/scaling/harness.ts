@@ -55,6 +55,13 @@ export interface BuildRequest {
 	readonly pack: string;
 	readonly traceFile: string;
 	readonly args?: ReadonlyArray<string>;
+	/** A compiled driver executable to run instead of `src/driver/cli.ts` on Node. */
+	readonly driver?: string;
+}
+
+/** The command and leading arguments that start the driver of `request`. */
+function driverCommand(request: Pick<BuildRequest, "driver">): [string, Array<string>] {
+	return request.driver === undefined ? [process.execPath, [cli]] : [request.driver, []];
 }
 
 export interface CliBuild {
@@ -69,10 +76,11 @@ export interface CliBuild {
 export function cliBuild(request: BuildRequest): CliBuild {
 	rmSync(request.traceFile, { force: true });
 	const started = performance.now();
+	const [command, prefix] = driverCommand(request);
 	const result = spawnSync(
-		process.execPath,
+		command,
 		[
-			cli,
+			...prefix,
 			"build",
 			request.entry,
 			"-o",
@@ -220,10 +228,11 @@ export class WatchProcess {
 	#exited: Promise<number | null>;
 
 	constructor(request: Omit<BuildRequest, "traceFile">) {
+		const [command, prefix] = driverCommand(request);
 		this.#child = spawn(
-			process.execPath,
+			command,
 			[
-				cli,
+				...prefix,
 				"watch",
 				request.entry,
 				"-o",

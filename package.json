@@ -16,6 +16,16 @@
 		"maligator": "./src/index.ts"
 	},
 	"type": "module",
+	"imports": {
+		"#driver/helper-host": {
+			"maligator": "./src/driver/helper-host-native.ts",
+			"default": "./src/driver/helper-host-node.ts"
+		},
+		"#driver/helper-port": {
+			"maligator": "./src/driver/helper-port-native.ts",
+			"default": "./src/driver/helper-port-node.ts"
+		}
+	},
 	"exports": {
 		".": {
 			"types": "./src/public-api.d.ts",

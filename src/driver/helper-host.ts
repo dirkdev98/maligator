@@ -1,0 +1,108 @@
+import type {
+	CloseMessage,
+	InitMessage,
+	ReadyMessage,
+	ReleaseMessage,
+	ReplyEnvelope,
+	RequestEnvelope,
+	ShapeEnvelope,
+	WorkerTotals,
+} from "./protocol.ts";
+
+/**
+ * The transport between the scheduler and its helper threads, bound per host at
+ * bootstrap through the package's `#driver/helper-host` and `#driver/helper-port`
+ * imports: the `maligator` condition selects `maligator:workers`, every other host
+ * `node:worker_threads`. Neither binding imports the other host's modules, so each
+ * host starts without the other's implementation. Scheduling, the protocol and
+ * `JobHandler` are shared; only thread lifecycle, message admission and memory
+ * enforcement differ.
+ */
+
+/** What the coordinator posts to a helper. */
+export type HelperInbound = InitMessage | RequestEnvelope | ReleaseMessage | CloseMessage;
+
+/** What a helper posts to the coordinator. */
+export type HelperOutbound = ReadyMessage | ShapeEnvelope | ReplyEnvelope | WorkerTotals;
+
+/**
+ * Where a helper thread reports. `failed` may come before `exited`; `exited` comes
+ * once, after the host joined the thread, for a thread that failed to start too.
+ */
+export interface HelperEvents {
+	message(message: HelperOutbound): void;
+	failed(cause: string): void;
+	exited(code: number): void;
+}
+
+export interface HelperThread {
+	/** The host's identity of the thread: Node's `threadId`, the native `Worker.id`. */
+	readonly id: number;
+	/**
+	 * Admits a message to the helper's queue. Throws when the host refuses it, such as
+	 * a value it cannot clone or, on the native host, a message over the queue limits;
+	 * nothing is delivered then.
+	 */
+	post(message: HelperInbound): void;
+	/** Ends the thread and resolves once the host joined it; also after it exited. */
+	terminate(): Promise<void>;
+}
+
+/** How helper memory is bounded on a host, recorded in the build trace. */
+export interface HelperMemory {
+	readonly host: "node" | "native";
+	/** Limits the host enforces, by name. */
+	readonly enforced: Readonly<Record<string, number>>;
+	/** Limits the build asks for that this host does not enforce, and why. */
+	readonly unenforced: ReadonlyArray<string>;
+}
+
+export interface HelperHost {
+	readonly name: "node" | "native";
+	/**
+	 * Whether a helper that reaches `heapLimitMb` stops with an error and is lost
+	 * like any other, instead of growing until the system ends the whole process.
+	 */
+	readonly heapLimit: boolean;
+	start(heapLimitMb: number, events: HelperEvents): HelperThread;
+	memory(heapLimitMb: number): HelperMemory;
+	/**
+	 * Encodes and decodes a message with the host's transport codec, for exact
+	 * message sizes in the trace; absent where the codec is not reachable from
+	 * JavaScript.
+	 */
+	readonly measure?: (message: unknown) => {
+		readonly bytes: number;
+		readonly ms: number;
+	};
+}
+
+/** The helper's end of its channel to the coordinator. */
+export interface ParentPort {
+	listen(receive: (message: HelperInbound) => void): void;
+	/** Throws when the host refuses the message, as `HelperThread.post` does. */
+	post(message: HelperOutbound): void;
+}
+
+/**
+ * A helper whose thread the host refused to create. It reports the refusal and its
+ * exit like a thread that failed during startup, so the scheduler loses it the same
+ * way and needs no separate path.
+ */
+export function refusedHelper(error: unknown, events: HelperEvents): HelperThread {
+	queueMicrotask(() => {
+		events.failed(`failed to start: ${describeError(error)}`);
+		events.exited(1);
+	});
+	return {
+		id: 0,
+		post() {
+			throw new Error("the helper thread was never started");
+		},
+		terminate: () => Promise.resolve(),
+	};
+}
+
+export function describeError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}

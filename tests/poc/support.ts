@@ -124,6 +124,49 @@ const roots: Array<string> = [];
 
 export function removeProjects(): void {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	compiledDriver = undefined;
+}
+
+/**
+ * The hosts a driver test runs through: the TypeScript driver on Node, whose helpers
+ * are `node:worker_threads`, and the driver compiled to an executable, whose helpers
+ * are `maligator:workers`.
+ */
+export const DRIVER_HOSTS = ["node", "native"] as const;
+export type DriverHost = (typeof DRIVER_HOSTS)[number];
+
+let compiledDriver: string | undefined;
+
+/**
+ * The executable that runs the driver on `host`, or undefined for Node. The native
+ * driver is compiled by the Node-hosted one against `pack`, once per test file.
+ */
+export function driverFor(host: DriverHost, pack: string): string | undefined {
+	if (host === "node") return undefined;
+	if (compiledDriver !== undefined) return compiledDriver;
+	const root = scratchRoot();
+	const output = path.join(root, "maligator-driver");
+	const result = spawnSync(
+		process.execPath,
+		[
+			cli,
+			"build",
+			cli,
+			"-o",
+			output,
+			"--pack",
+			pack,
+			"--store",
+			path.join(root, "store"),
+			"--persist",
+			"off",
+		],
+		{ encoding: "utf8" },
+	);
+	if (result.status !== 0)
+		throw new Error(`compiling the driver failed (${result.status}):\n${result.stderr}`);
+	compiledDriver = output;
+	return output;
 }
 
 /** A temporary directory that `removeProjects` deletes, for fixtures that write their own sources. */
@@ -158,8 +201,10 @@ export function build(
 	target: Project,
 	pack: string,
 	args: ReadonlyArray<string> = [],
+	driver?: string,
 ): CliBuild {
 	return cliBuild({
+		...(driver === undefined ? {} : { driver }),
 		entry: target.graph.entry,
 		output: target.output,
 		store: target.store,
@@ -245,6 +290,23 @@ export function matchesNode(target: Project): boolean {
 	return matchesOracle(target.output, oracle(target.graph.entry, [["7"], ["-3"]])).ok;
 }
 
+/**
+ * Pin journals of processes that are still running. A build closes its journal when it
+ * ends; a killed build's journal stays behind but pins nothing once its process is gone.
+ */
+export function livePinJournals(store: string): Array<string> {
+	const directory = path.join(store, ".artifact-readers-v1");
+	if (!existsSync(directory)) return [];
+	return readdirSync(directory).filter((name) => {
+		try {
+			process.kill(Number(name.split("-", 1)[0]), 0);
+			return true;
+		} catch {
+			return false;
+		}
+	});
+}
+
 export function executableDigest(target: Project): string | undefined {
 	return existsSync(target.output) ? sha256(readFileSync(target.output)) : undefined;
 }
@@ -289,15 +351,16 @@ export function startBuild(
 	target: Project,
 	pack: string,
 	args: ReadonlyArray<string>,
+	driver?: string,
 ): { child: ChildProcess; traceFile: string } {
 	const traceFile = path.join(
 		target.root,
 		`trace-${Math.random().toString(36).slice(2)}.json`,
 	);
 	const child = spawn(
-		process.execPath,
+		driver ?? process.execPath,
 		[
-			cli,
+			...(driver === undefined ? [cli] : []),
 			"build",
 			target.graph.entry,
 			"-o",
