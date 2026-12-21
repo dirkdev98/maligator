@@ -146,27 +146,33 @@ setTimeout(() => {
 		},
 	);
 
-	it("fails when a watcher exits before its server answers", async () => {
+	it("fails a generation whose watcher exits before its server answers and starts it again for the next", async () => {
+		const runs = path.join(root, "watcher-runs.txt");
+		writeFileSync(runs, "");
+		const port = await freePort();
+		const script = `const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");
+if (fs.readFileSync(${JSON.stringify(runs)}, "utf8").split("\\n").length < 3) process.exit(4);
+require("node:http").createServer((_, response) => response.end()).listen(${port}, "127.0.0.1");`;
+		const tasks = producerTasks(
+			[
+				declare("restarted", {
+					watch: {
+						command: [process.execPath, "-e", script],
+						url: `http://127.0.0.1:${port}/`,
+					},
+				}),
+			],
+			"dev",
+		);
 		const watchers = new WatchProducers(() => {});
 		try {
-			await expect(
-				watchers.ensure(
-					producerTasks(
-						[
-							declare("crashed", {
-								watch: {
-									command: [process.execPath, "-e", "process.exit(4)"],
-									url: `http://127.0.0.1:${await freePort()}/`,
-								},
-							}),
-						],
-						"dev",
-					),
-				),
-			).rejects.toThrow(/stopped with exit code 4/);
+			await expect(watchers.ensure(tasks)).rejects.toThrow(/stopped with exit code 4/);
+			await watchers.ensure(tasks);
 		} finally {
 			await watchers.close();
 		}
+		expect(readFileSync(runs, "utf8")).toBe("run\nrun\n");
 	});
 
 	it("runs a failed build producer again for the next generation and a succeeded one once", async () => {

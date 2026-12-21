@@ -196,8 +196,15 @@ export class WatchProducers {
 			const key = JSON.stringify(task.producer);
 			let watcher = this.#running.get(key);
 			if (watcher === undefined) {
-				watcher = this.#start(task);
-				this.#running.set(key, watcher);
+				const started = this.#start(task);
+				this.#running.set(key, started);
+				// One that stopped, before or after its server answered, starts again for
+				// the next generation instead of handing it the same failure or outputs
+				// nothing updates anymore.
+				void started.exited.then(() => {
+					if (this.#running.get(key) === started) this.#running.delete(key);
+				});
+				watcher = started;
 			}
 			if (watcher.ready !== undefined) pending.push(watcher.ready);
 		}
