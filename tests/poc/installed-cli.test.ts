@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import {
-	copyFileSync,
 	cpSync,
 	mkdirSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -75,7 +75,10 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 			throw new Error(`building the CLI failed (${built.status}):\n${built.stderr}`);
 		installation = path.join(root, "installation");
 		mkdirSync(path.join(installation, "bin"), { recursive: true });
-		copyFileSync(built.stdout.trim(), path.join(installation, "bin/maligator"));
+		// A rename opens no descriptor. A copy written from this process could leak its
+		// write descriptor into a child another test thread forks meanwhile, and running
+		// the binary would then fail with ETXTBSY on Linux.
+		renameSync(built.stdout.trim(), path.join(installation, "bin/maligator"));
 		cpSync(path.dirname(pack), path.join(installation, PREBUILT_RUNTIME_DIRECTORY), {
 			recursive: true,
 		});
@@ -94,7 +97,7 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 		const env = Object.fromEntries(
 			Object.entries(process.env).filter(([name]) => !name.startsWith("MALIGATOR_")),
 		);
-		return spawnSync(executable, args, {
+		const result = spawnSync(executable, args, {
 			cwd,
 			env: {
 				...env,
@@ -103,6 +106,10 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 			},
 			encoding: "utf8",
 		});
+		if (result.error !== undefined) throw result.error;
+		if (result.signal !== null)
+			throw new Error(`${executable} stopped on ${result.signal}:\n${result.stderr}`);
+		return result;
 	}
 
 	test(
