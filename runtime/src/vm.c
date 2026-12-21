@@ -5832,7 +5832,7 @@ static MalValue mal_vm_call_bound_value(
     MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count);
 
 // Out of line so its callee roots stay out of the compiled front's frame.
-static __attribute__((noinline)) MalCompletion mal_vm_call_value_native(
+__attribute__((noinline)) MalCompletion mal_vm_call_native_prepared(
     MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count
 ) {
     MalValue value = mal_vm_call_native_value(vm, callee, this_value, args, arg_count);
@@ -5888,7 +5888,7 @@ __attribute__((noinline)) MalCompletion mal_vm_call_value(
     }
     // Native accessors, such as C library struct fields, need no bound resolution either.
     if (mal_value_is_native_function_object(callee))
-        return mal_vm_call_value_native(vm, callee, this_value, args, arg_count);
+        return mal_vm_call_native_prepared(vm, callee, this_value, args, arg_count);
     // A bound callback, such as `method.bind(receiver)` handed to a builtin, takes the
     // cached dispatch's bound tier, which merges a short prefix on the stack and enters
     // the target without the generic resolution.

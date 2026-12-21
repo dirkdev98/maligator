@@ -3627,6 +3627,18 @@ MalCompletion mal_vm_call_value(
 );
 
 /**
+ * Enter an already resolved native function for [[Call]]. The caller excludes
+ * pending throws. The VM owns the callee roots, realm and native frame.
+ */
+MalCompletion mal_vm_call_native_prepared(
+    MalVm *vm,
+    MalValue callee,
+    MalValue this_value,
+    const MalValue *args,
+    i32 arg_count
+);
+
+/**
  * Produce a native getter's result for `receiver` without calling it, as a host
  * library can for C struct fields. False leaves the read to the getter call, so a
  * reader declines anything whose getter could throw, allocate or run JavaScript.

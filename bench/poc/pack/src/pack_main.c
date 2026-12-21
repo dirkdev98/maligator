@@ -1088,8 +1088,21 @@ void mal_poc_direct_call_poll(MalVm *vm) {
 }
 
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
+    if (op == MAL_POC_STRICT_EQ || op == MAL_POC_STRICT_NE) {
+        bool equal = mal_ops_strict_equal_boxed(left, right);
+        return mal_value_new_boolean(equal == (op == MAL_POC_STRICT_EQ));
+    }
+    if (op == MAL_POC_ADD && mal_value_is_string(left) && mal_value_is_string(right)) {
+        return mal_vm_concat_strings_known(vm, mal_value_to_string(left), mal_value_to_string(right));
+    }
     if (op < 0 || op >= (int32_t) countof(binary_ops)) abort();
-    return mal_vm_binary_op(vm, binary_ops[op], left, right);
+    MalBinaryOp binary = binary_ops[op];
+    MalValue result;
+    if ((binary == MAL_BIN_EQ || binary == MAL_BIN_NEQ) &&
+        mal_vm_try_binary_equality_fast(binary, left, right, &result)) {
+        return result;
+    }
+    return mal_vm_binary_op(vm, binary, left, right);
 }
 
 MalValue mal_poc_negate(MalVm *vm, MalValue value) {
@@ -1200,14 +1213,19 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
 #endif
         }
     }
-    MalValue result;
-    if (mal_value_is_array_object(receiver) && mal_value_is_native_function_object(callee) &&
-        vm->completion.kind != MAL_COMPLETION_THROW) {
-        if (callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP] &&
-            mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &result)) {
-            return result;
+    if (mal_value_is_native_function_object(callee)) {
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+        if (mal_value_is_array_object(receiver)) {
+            MalValue result;
+            if (callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP] &&
+                mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &result)) {
+                return result;
+            }
+            if (mal_vm_array_push_try(vm, callee, receiver, args, (u32) count, &result)) return result;
         }
-        if (mal_vm_array_push_try(vm, callee, receiver, args, (u32) count, &result)) return result;
+#if !(MAL_PROFILE && MAL_PERF_STATS)
+        return mal_poc_completion_value(mal_vm_call_native_prepared(vm, callee, receiver, args, count));
+#endif
     }
     return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
 }
