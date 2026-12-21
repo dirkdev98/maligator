@@ -148,7 +148,7 @@ export interface PreparedLibraries {
 	/** Contracts, headers, sources and resolved library files that invalidate native hosts. */
 	readonly dependencies: ReadonlyArray<string>;
 	readonly dependencyDigests: ReadonlyArray<readonly [string, string]>;
-	/** Changes whenever a binding, header, source, or linker input changes. */
+	/** Identifies the prepared modules and their ordered native build inputs. */
 	readonly identity: string;
 }
 
@@ -187,10 +187,13 @@ export function prepareLibraries(
 	const identity = artifactIdentity({
 		producer: ffiProducerIdentity("ffi-binding", 1),
 		libraries: libraries.map((entry) => ({
+			module: entry.unit.specifier,
 			facts: entry.contract.facts,
 			headers: entry.contract.headers,
 			target: entry.model.target,
 			compileArguments: entry.library.compileArguments,
+			// The dependency set loses the source order the linker sees.
+			sources: entry.library.sources,
 			linkInputs: entry.library.linkInputs,
 		})),
 		files: dependencyDigests,
