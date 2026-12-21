@@ -5,6 +5,7 @@ import { Worker } from "node:worker_threads";
 import type { ModuleShape } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import { VerificationError } from "../compiler/verify.ts";
+import type { StagedSegments } from "../store/store.ts";
 import { workerCompileCacheEnvironment } from "./compile-cache.ts";
 import type { JobHandler } from "./job.ts";
 import type {
@@ -71,6 +72,7 @@ export function helperHeapLimitMb(policy: SchedulePolicy): number {
 
 export interface SchedulerOptions {
 	readonly storeRoot: string;
+	readonly staged?: StagedSegments;
 	readonly policy: SchedulePolicy;
 	/** Seed for test-only perturbation of job order and completion timing. */
 	readonly perturb?: number;
@@ -773,7 +775,12 @@ export class Scheduler {
 		const trace = this.#requireTrace();
 		if (!this.#handler) {
 			const { JobHandler } = await import("./job.ts");
-			this.#handler = new JobHandler(this.#options.storeRoot, 0, this.#options.refuse);
+			this.#handler = new JobHandler(
+				this.#options.storeRoot,
+				0,
+				this.#options.refuse,
+				this.#options.staged,
+			);
 		}
 		job.participant = 0;
 		job.span.participant = 0;

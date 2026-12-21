@@ -843,31 +843,6 @@ export interface Relocation {
 	readonly kind: "branch26" | "page21" | "pageoff12" | "pointer64";
 }
 
-type LabelFixup =
-	| { readonly at: number; readonly label: number; readonly kind: "b" }
-	| {
-			readonly at: number;
-			readonly label: number;
-			readonly kind: "bcond";
-			readonly cond: Condition;
-	  }
-	| {
-			readonly at: number;
-			readonly label: number;
-			readonly kind: "tbz" | "tbnz";
-			readonly reg: Register;
-			readonly bit: number;
-	  }
-	| {
-			readonly at: number;
-			readonly label: number;
-			readonly kind: "cbz" | "cbnz";
-			readonly reg: Register;
-			/** The 64-bit form, testing all of x<reg>. */
-			readonly wide: boolean;
-	  };
-
-/** Collects instructions, binds local labels and records relocations. */
 /** `constantWords` for x0, per constant; a family repeats the same few constants. */
 const constantSequences = new Map<bigint, ReadonlyArray<number>>();
 
@@ -1007,7 +982,8 @@ export class Assembler {
 	#words = new Uint32Array(256);
 	#size = 0;
 	#labels: Array<number> = [];
-	#fixups: Array<LabelFixup> = [];
+	// Operation index, target label and displacement width for each local branch.
+	#fixups: Array<number> = [];
 	#relocations: Array<Relocation> = [];
 
 	get offset(): number {
@@ -1024,7 +1000,15 @@ export class Assembler {
 	}
 
 	emit(...words: ReadonlyArray<number>): void {
-		for (const word of words) this.#push(word);
+		const end = this.#size + words.length;
+		if (end > this.#words.length) {
+			const grown = new Uint32Array(Math.max(2 * this.#words.length, end));
+			grown.set(this.#words);
+			this.#words = grown;
+		}
+		for (let index = 0; index < words.length; index++)
+			this.#words[this.#size + index] = words[index]!;
+		this.#size = end;
 	}
 
 	label(): number {
@@ -1037,15 +1021,18 @@ export class Assembler {
 		this.#labels[label] = this.#size;
 	}
 
+	#branch(word: number, label: number, width: 14 | 19 | 26): void {
+		this.#fixups.push(this.#size, label, width);
+		this.#push(word);
+	}
+
 	b(label: number): void {
-		this.#fixups.push({ at: this.#size, label, kind: "b" });
-		this.#push(0);
+		this.#branch(0x14000000, label, 26);
 	}
 
 	/** B.cond to a nearby label (within 1 MiB). */
 	bcond(cond: Condition, label: number): void {
-		this.#fixups.push({ at: this.#size, label, kind: "bcond", cond });
-		this.#push(0);
+		this.#branch(0x54000000 | cond, label, 19);
 	}
 
 	/** A conditional branch to any label of the function: B.<inverse> over a B. */
@@ -1056,38 +1043,41 @@ export class Assembler {
 
 	/** TBZ <reg>, #bit, label (within 32 KiB); bits 32-63 test the x register. */
 	tbz(reg: Register, bit: number, label: number): void {
-		this.#fixups.push({ at: this.#size, label, kind: "tbz", reg, bit });
-		this.#push(0);
+		this.#testBit(0x36000000, reg, bit, label);
 	}
 
 	/** TBNZ <reg>, #bit, label (within 32 KiB); bits 32-63 test the x register. */
 	tbnz(reg: Register, bit: number, label: number): void {
-		this.#fixups.push({ at: this.#size, label, kind: "tbnz", reg, bit });
-		this.#push(0);
+		this.#testBit(0x37000000, reg, bit, label);
+	}
+
+	#testBit(opcode: number, reg: Register, bit: number, label: number): void {
+		unsigned(bit, 6, "test bit");
+		this.#branch(
+			opcode | ((bit >> 5) << 31) | ((bit & 31) << 19) | register(reg),
+			label,
+			14,
+		);
 	}
 
 	/** CBZ w<reg>, label (within 1 MiB). */
 	cbzW(reg: Register, label: number): void {
-		this.#fixups.push({ at: this.#size, label, kind: "cbz", reg, wide: false });
-		this.#push(0);
+		this.#branch(0x34000000 | register(reg), label, 19);
 	}
 
 	/** CBNZ w<reg>, label (within 1 MiB). */
 	cbnzW(reg: Register, label: number): void {
-		this.#fixups.push({ at: this.#size, label, kind: "cbnz", reg, wide: false });
-		this.#push(0);
+		this.#branch(0x35000000 | register(reg), label, 19);
 	}
 
 	/** CBZ x<reg>, label (within 1 MiB). */
 	cbz(reg: Register, label: number): void {
-		this.#fixups.push({ at: this.#size, label, kind: "cbz", reg, wide: true });
-		this.#push(0);
+		this.#branch(0xb4000000 | register(reg), label, 19);
 	}
 
 	/** CBNZ x<reg>, label (within 1 MiB). */
 	cbnz(reg: Register, label: number): void {
-		this.#fixups.push({ at: this.#size, label, kind: "cbnz", reg, wide: true });
-		this.#push(0);
+		this.#branch(0xb5000000 | register(reg), label, 19);
 	}
 
 	/** BL to an external symbol; the linker fills the displacement. */
@@ -1129,46 +1119,20 @@ export class Assembler {
 	}
 
 	finish(): { code: Uint8Array; relocations: ReadonlyArray<Relocation> } {
-		for (const fixup of this.#fixups) {
-			const target = this.#labels[fixup.label];
-			if (target === undefined || target < 0) fail(`unbound label ${fixup.label}`);
-			const delta = target - fixup.at;
-			let word: number;
-			switch (fixup.kind) {
-				case "b":
-					if (!(delta >= -(2 ** 25) && delta < 2 ** 25)) fail(`b displacement ${delta}`);
-					word = 0x14000000 | (delta & 0x3ffffff);
-					break;
-				case "bcond":
-					if (!(delta >= -(2 ** 18) && delta < 2 ** 18))
-						fail(`b.cond displacement ${delta}`);
-					word = 0x54000000 | ((delta & 0x7ffff) << 5) | fixup.cond;
-					break;
-				case "cbz":
-				case "cbnz":
-					if (!(delta >= -(2 ** 18) && delta < 2 ** 18))
-						fail(`${fixup.kind} displacement ${delta}`);
-					word =
-						(fixup.kind === "cbz" ? 0x34000000 : 0x35000000) |
-						(fixup.wide ? 0x80000000 : 0) |
-						((delta & 0x7ffff) << 5) |
-						register(fixup.reg);
-					break;
-				case "tbz":
-				case "tbnz":
-					if (!(delta >= -(2 ** 13) && delta < 2 ** 13))
-						fail(`${fixup.kind} displacement ${delta}`);
-					unsigned(fixup.bit, 6, `${fixup.kind} bit`);
-					word =
-						(fixup.kind === "tbz" ? 0x36000000 : 0x37000000) |
-						((fixup.bit >> 5) << 31) |
-						((fixup.bit & 31) << 19) |
-						((delta & 0x3fff) << 5) |
-						register(fixup.reg);
-					break;
-			}
-			this.#words[fixup.at] = word;
+		for (let index = 0; index < this.#fixups.length; index += 3) {
+			const at = this.#fixups[index]!;
+			const label = this.#fixups[index + 1]!;
+			const width = this.#fixups[index + 2]!;
+			const target = this.#labels[label];
+			if (target === undefined || target < 0) fail(`unbound label ${label}`);
+			const delta = target - at;
+			const limit = 1 << (width - 1);
+			if (delta < -limit || delta >= limit) fail(`branch displacement ${delta}`);
+			const shift = width === 26 ? 0 : 5;
+			const mask = (limit * 2 - 1) << shift;
+			this.#words[at] = (this.#words[at]! & ~mask) | ((delta << shift) & mask);
 		}
+
 		// The words become the code in place; the assembler is done with them.
 		const code = new Uint8Array(this.#words.buffer, 0, this.#size * 4);
 		if (!LITTLE_ENDIAN) {

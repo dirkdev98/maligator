@@ -108,6 +108,7 @@ import {
 	sameIdentity,
 	segmentPayload,
 	sha256,
+	StagedSegments,
 	Store,
 	STORE_FAULTS,
 	unchangedSince,
@@ -709,9 +710,10 @@ export class BuildSession {
 		return this.#scratch;
 	}
 
-	scheduler(options: BuildOptions): Scheduler {
+	scheduler(options: BuildOptions, staged?: StagedSegments): Scheduler {
 		this.#scheduler ??= new Scheduler({
 			storeRoot: this.storeRoot(options),
+			...(staged === undefined ? {} : { staged }),
 			policy: options.schedule,
 			...(options.perturb === undefined ? {} : { perturb: options.perturb }),
 			...selectFault(SCHEDULER_FAULTS, options.fault),
@@ -753,15 +755,27 @@ export async function build(
 	let store: Store | undefined;
 	let published = false;
 	try {
-		store = new Store(active.storeRoot(options), {
-			...selectFault(STORE_FAULTS, options.fault),
-			pinBuild: persist === "full",
-		});
-		const durable = persist === "full" ? store : undefined;
-		const scheduler = active.scheduler(options);
+		const makeStore = (staged?: StagedSegments) =>
+			new Store(active.storeRoot(options), {
+				...selectFault(STORE_FAULTS, options.fault),
+				pinBuild: persist === "full",
+				...(staged === undefined ? {} : { staged }),
+			});
+		const durable = persist === "full" ? (store = makeStore()) : undefined;
 		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
 		const producer = trace.stage("identity", compilerIdentity);
 		const product = productOf(options, trace, durable);
+		const staged =
+			ownSession &&
+			persist === "off" &&
+			options.schedule.helpers === 0 &&
+			options.link !== "standalone" &&
+			product.kind === "native" &&
+			product.pack.target === "aarch64-apple-darwin"
+				? new StagedSegments()
+				: undefined;
+		store ??= makeStore(staged);
+		const scheduler = active.scheduler(options, staged);
 		const primordialCompiler = product.request.mutablePrimordials
 			? recordKey(producer, "primordials", "mutable")
 			: producer;
@@ -1120,7 +1134,7 @@ class BuildRun {
 	/** Segments read and verified by this build, with their identity before the read. */
 	readonly #segments = new Map<
 		string,
-		{ readonly bytes: Uint8Array; readonly identity: FileIdentity } | null
+		{ readonly bytes: Uint8Array; readonly identity?: FileIdentity } | null
 	>();
 	readonly #freshSegments = new Map<string, number>();
 	/** Identities of the segments this build's jobs wrote or compared. */
@@ -3227,7 +3241,9 @@ class BuildRun {
 		if (native.kind !== "native") throw new Error("a portable build links nothing");
 		enterOutput(options, "native", "linker");
 		const modules = [...this.#modules()];
-		const inputs = modules.map((node) => store.segmentPath(node.bucket!.archive));
+		const inputs = trace.stage("link-archives", () =>
+			store.linkArchives(modules.map((node) => node.bucket!.archive)),
+		);
 		if (this.#assetTable !== undefined) {
 			if (options.link === "standalone")
 				throw new BuildConfigError("embedded assets require --link linker");
@@ -3743,7 +3759,7 @@ class BuildRun {
 		else this.#archiveIdentities.delete(archive);
 	}
 
-	#segment(digest: string): { bytes: Uint8Array; identity: FileIdentity } | undefined {
+	#segment(digest: string): { bytes: Uint8Array; identity?: FileIdentity } | undefined {
 		let segment = this.#segments.get(digest);
 		if (segment === undefined) {
 			segment = this.#c.store.verifiedSegment(digest) ?? null;

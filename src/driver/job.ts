@@ -8,6 +8,7 @@ import type { AnalyzedModule, FamilyInputs, ModuleShape } from "../compiler/comp
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
 import { VerificationError } from "../compiler/verify.ts";
+import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store, StoreFullError } from "../store/store.ts";
 import type {
 	FamilyOutput,
@@ -42,8 +43,13 @@ export class JobHandler {
 	 * `refuse` is test-only: entering that output's encoder throws, so a build for the
 	 * other output proves it did no work for this one.
 	 */
-	constructor(storeRoot: string, threadId: number, refuse?: ProductKind) {
-		this.#store = new Store(storeRoot);
+	constructor(
+		storeRoot: string,
+		threadId: number,
+		refuse?: ProductKind,
+		staged?: StagedSegments,
+	) {
+		this.#store = new Store(storeRoot, staged === undefined ? {} : { staged });
 		this.#threadId = threadId;
 		this.#refuse = refuse;
 	}
@@ -158,9 +164,9 @@ export class JobHandler {
 				threadId: this.#threadId,
 				...(request.type === "compile" ? { outline: module.outline } : {}),
 				emitted,
-				...(stored
-					? { segment: { digest: stored.segment, identity: stored.identity } }
-					: {}),
+				...(stored?.identity === undefined
+					? {}
+					: { segment: { digest: stored.segment, identity: stored.identity } }),
 				pending,
 				stats,
 			};

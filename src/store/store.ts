@@ -9,6 +9,7 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	writeFileSync,
 	writeSync,
 } from "node:fs";
 import type { BigIntStats } from "node:fs";
@@ -90,12 +91,11 @@ export interface SegmentEntry {
 
 export interface StoredSegment {
 	readonly segment: string;
-	readonly path: string;
 	readonly entries: ReadonlyArray<SegmentEntry>;
 	readonly size: number;
 	readonly written: boolean;
-	/** Taken right after the store wrote the file or compared its bytes. */
-	readonly identity: FileIdentity;
+	/** Taken after publishing or comparing a segment stored on disk. */
+	readonly identity?: FileIdentity;
 }
 
 /**
@@ -228,6 +228,30 @@ export const STORE_FAULTS = [
 ] as const;
 export type StoreFault = (typeof STORE_FAULTS)[number];
 
+/** One native link's fresh archive bytes, shared by its jobs on the coordinator. */
+export class StagedSegments {
+	readonly #contents = new Map<string, Uint8Array>();
+	#bytes = 0;
+
+	get(digest: string): Uint8Array | undefined {
+		return this.#contents.get(digest);
+	}
+
+	/** Beyond this budget the store writes the segment to disk immediately. */
+	put(digest: string, bytes: Uint8Array): boolean {
+		const held = this.#contents.get(digest);
+		if (held !== undefined) {
+			if (Buffer.compare(held, bytes) !== 0)
+				throw new Error(`segment ${digest} has different staged bytes`);
+			return true;
+		}
+		if (this.#bytes + bytes.length > 16 * 1024 * 1024) return false;
+		this.#contents.set(digest, bytes);
+		this.#bytes += bytes.length;
+		return true;
+	}
+}
+
 export class Store {
 	readonly root: string;
 	readonly counters: StoreCounters = {
@@ -253,16 +277,22 @@ export class Store {
 		temporariesReclaimed: 0,
 	};
 	readonly #directories = new Set<string>();
+	readonly #staged: StagedSegments | undefined;
 	#fault: StoreFault | undefined;
 	readonly pins: string | undefined;
 	jobBytesWritten = 0;
 
 	constructor(
 		root: string,
-		options: { readonly fault?: StoreFault; readonly pinBuild?: boolean } = {},
+		options: {
+			readonly fault?: StoreFault;
+			readonly pinBuild?: boolean;
+			readonly staged?: StagedSegments;
+		} = {},
 	) {
 		this.root = path.resolve(root);
 		this.#fault = options.fault;
+		this.#staged = options.staged;
 		if (options.pinBuild) {
 			try {
 				this.pins = beginCompilerStorePins(this.root);
@@ -325,13 +355,9 @@ export class Store {
 	putSegment(payloads: ReadonlyArray<Uint8Array>, pins = this.pins): StoredSegment {
 		const encoded = encodeSegment(payloads);
 		const segment = sha256(encoded.bytes);
+		const base = { segment, entries: encoded.entries, size: encoded.bytes.length };
+		if (this.#staged?.put(segment, encoded.bytes)) return { ...base, written: false };
 		const file = this.#pin(this.#immutablePath("segments", segment), pins);
-		const base = {
-			segment,
-			path: file,
-			entries: encoded.entries,
-			size: encoded.bytes.length,
-		};
 		const held = this.#holds(file, encoded.bytes);
 		if (held) {
 			this.counters.segmentHits++;
@@ -343,6 +369,39 @@ export class Store {
 		return { ...base, written: true, identity };
 	}
 
+	/**
+	 * The system linker indexes one concatenation of consecutive staged archives.
+	 * The graph has already checked that every family defines unique symbols. Keep
+	 * module and member order, and leave spilled archives in their original place.
+	 */
+	linkArchives(digests: ReadonlyArray<string>): Array<string> {
+		const staged = this.#staged;
+		if (staged === undefined) return digests.map((digest) => this.segmentPath(digest));
+		const inputs: Array<string> = [];
+		let parts: Array<Uint8Array> = [];
+		const flush = () => {
+			if (parts.length === 0) return;
+			const file = path.join(this.root, `link-${inputs.length}.a`);
+			try {
+				writeFileSync(file, Buffer.concat(parts), { flag: "wx" });
+			} catch (error) {
+				throw storeWriteError(this.root, error);
+			}
+			inputs.push(file);
+			parts = [];
+		};
+		for (const digest of digests) {
+			const bytes = staged.get(digest);
+			if (bytes === undefined) {
+				flush();
+				inputs.push(this.segmentPath(digest));
+			} else
+				parts.push(parts.length === 0 ? bytes : bytes.subarray(ARCHIVE_MAGIC.length));
+		}
+		flush();
+		return inputs;
+	}
+
 	/** Reads and verifies a whole segment. A damaged segment is removed and reported missing. */
 	readSegment(digest: string): Uint8Array | undefined {
 		return this.verifiedSegment(digest)?.bytes;
@@ -351,7 +410,9 @@ export class Store {
 	/** Reads a segment with the identity its file had when the verified bytes were read. */
 	verifiedSegment(
 		digest: string,
-	): { bytes: Uint8Array; identity: FileIdentity } | undefined {
+	): { bytes: Uint8Array; identity?: FileIdentity } | undefined {
+		const staged = this.#staged?.get(digest);
+		if (staged !== undefined) return { bytes: staged };
 		const verified = this.#readVerified(this.segmentPath(digest), digest);
 		if (verified) {
 			this.counters.segmentReads++;
