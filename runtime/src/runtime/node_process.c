@@ -1076,6 +1076,49 @@ static MalValue mal_process_stdio_columns(
     return mal_value_from_i32(dimensions.ws_col);
 }
 
+static MAL_ISOLATE_LOCAL MalProcessStdinFactory mal_process_stdin_factory;
+
+void mal_process_set_stdin_factory(MalProcessStdinFactory factory) {
+    mal_process_stdin_factory = factory;
+}
+
+static MalValue mal_process_build_stdio(MalVm *vm, int fd);
+
+/* Like Node, process.stdin is built on its first read; slot 0 keeps it. */
+static MalValue mal_process_get_stdin(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    MalValue roots[] = {callee, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalNativeFunctionObject *getter = mal_value_to_native_function_object(roots[0]);
+    roots[1] = mal_native_function_object_get_slot(getter, 0);
+    if (mal_value_is_undefined(roots[1]) && mal_process_stdin_factory != nullptr) {
+        roots[1] = mal_process_stdin_factory(vm);
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_undefined(roots[1])) {
+        roots[1] = mal_process_build_stdio(vm, STDIN_FILENO);
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_native_function_object_set_slot(getter, 0, roots[1]);
+    }
+    mal_gc_unroot(&root);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[1];
+}
+
+/* Bindings snapshot `process` when node:process installs, as Node's builtin ESM facade
+ * reads every export, but module export never runs accessors, so read stdin here. */
+static void mal_process_bind_stdin(MalVm *vm, const MalHostInstallSlot *slots, i32 count) {
+    for (i32 i = 0; i < count && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
+        if (strcmp(slots[i].name, "stdin") != 0) continue;
+        MalValue value;
+        if (mal_vm_get_property(vm, mal_process_object(vm),
+                mal_intrinsic_string_key(vm, (const byte *) "stdin"), &value)) {
+            vm->globals[slots[i].slot] = value;
+        }
+    }
+}
+
 static MalValue mal_process_build_stdio(MalVm *vm, int fd) {
     const MalPropertyFlags flags =
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
@@ -1775,10 +1818,14 @@ static MalValue mal_process_load_env_file(
 
 void mal_host_install_process(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    if (mal_node_module_install_cached(vm, "node:process", slots, count)) return;
+    if (mal_node_module_install_cached(vm, "node:process", slots, count)) {
+        mal_process_bind_stdin(vm, slots, count);
+        return;
+    }
     MalValue cached = vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE];
     if (!mal_value_is_undefined(cached)) {
         mal_node_module_publish(vm, "node:process", slots, count, cached);
+        mal_process_bind_stdin(vm, slots, count);
         return;
     }
     // Materialize the realm's EventEmitter first so `process` can inherit from it
@@ -1888,10 +1935,18 @@ void mal_host_install_process(
     mal_intrinsic_define_data(
         vm, process, (const byte *) "stderr", stderr_value, data_flags);
     mal_gc_unroot(&stderr_root);
-    MalValue stdin_value = mal_process_build_stdio(vm, STDIN_FILENO);
+    MalValue stdin_roots[] = {mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan stdin_root;
-    mal_gc_root(&stdin_root, &stdin_value, 1);
-    mal_intrinsic_define_data(vm, process, (const byte *) "stdin", stdin_value, data_flags);
+    mal_gc_root(&stdin_root, stdin_roots, countof(stdin_roots));
+    stdin_roots[1] = mal_value_from_native_function_object(
+        mal_native_function_object_new_with_slots_arity(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, (const byte *) "get stdin"), 0,
+            mal_process_get_stdin, stdin_roots, 1));
+    MalPropertyDesc stdin_descriptor = mal_intrinsic_accessor_desc(stdin_roots[1],
+        mal_value_new_undefined(), MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_object_define_own(process, mal_intrinsic_string_key(vm, (const byte *) "stdin"),
+        &stdin_descriptor);
     mal_gc_unroot(&stdin_root);
 
     // Version guards and feature probes in packages select their Node 26 paths.
@@ -2093,5 +2148,6 @@ void mal_host_install_process(
     vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE] = process_val;
     mal_node_install_warning_listener(vm, process_val);
     mal_node_module_publish(vm, "node:process", slots, count, process_val);
+    mal_process_bind_stdin(vm, slots, count);
     mal_gc_unroot(&root);
 }

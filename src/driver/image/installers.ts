@@ -18,6 +18,8 @@ function hostGlobals(installer: string): Array<string> {
 	);
 }
 
+const STDIN_IMPORT = hostImportKey("node:process", "stdin");
+
 const hostInstallers = new Set(HOST_IMPORTS.map(({ installer }) => installer));
 hostInstallers.delete("process");
 hostInstallers.delete("workers");
@@ -91,9 +93,16 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "fetch_client", requires: ["json"], deferredInPortableRunner: true },
 	{ name: "websocket", deferredInPortableRunner: true },
 	{ name: "crypto", requires: ["map", "set"], deferredInPortableRunner: true },
+	// Ahead of `process`, whose node:process bindings read stdin as they install.
+	{
+		name: "process_stdin",
+		globals: [STDIN_IMPORT],
+		requires: ["process"],
+		deferredInPortableRunner: true,
+	},
 	{
 		name: "process",
-		globals: ["process", ...hostGlobals("process")],
+		globals: ["process", ...hostGlobals("process").filter((key) => key !== STDIN_IMPORT)],
 	},
 	{ name: "node_buffer_global", globals: ["Buffer"], deferredInPortableRunner: true },
 	{

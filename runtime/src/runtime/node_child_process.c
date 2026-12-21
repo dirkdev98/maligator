@@ -1054,6 +1054,8 @@ static MalValue mal_node_exec_file(
 #define MAL_NCP_READ_CHUNK (64 * 1024)
 
 typedef struct MalNodeChildPipe {
+    MalVm *vm;
+    // Null for process.stdin, which reads a descriptor the process inherited.
     struct MalNodeChild *child;
     MalOp op;
     MalValue stream;
@@ -1068,7 +1070,10 @@ typedef struct MalNodeChildPipe {
     int fd;
     int index;
     bool readable;
+    // Not armed until the stream's next _read.
     bool paused;
+    // Closing leaves the descriptor open, as libuv never closes stdio.
+    bool inherited;
     bool queued;
     bool ending;
     struct MalNodeChildPipe *ready_next;
@@ -1112,6 +1117,7 @@ static MAL_ISOLATE_LOCAL MalNodeChild *mal_node_ready_children;
 static MAL_ISOLATE_LOCAL MalNodeChild *mal_node_ready_children_tail;
 static MAL_ISOLATE_LOCAL MalNodeChildPipe *mal_node_ready_pipes;
 static MAL_ISOLATE_LOCAL MalNodeChildPipe *mal_node_ready_pipes_tail;
+static MAL_ISOLATE_LOCAL MalNodeChildPipe *mal_node_stdin;
 static MAL_ISOLATE_LOCAL MalValue mal_node_child_prototype;
 static MAL_ISOLATE_LOCAL bool mal_node_child_roots_installed;
 
@@ -1190,7 +1196,7 @@ static void mal_node_pipe_close_fd(MalVm *vm, MalNodeChildPipe *pipe) {
     mal_node_pipe_unqueue(pipe);
     if (pipe->fd < 0) return;
     (void) mal_reactor_cancel_op(&mal_host(vm)->reactor, &pipe->op);
-    close(pipe->fd);
+    if (!pipe->inherited) close(pipe->fd);
     pipe->fd = -1;
     free(pipe->pending);
     pipe->pending = nullptr;
@@ -1221,6 +1227,11 @@ static void mal_node_child_unlink(MalNodeChild *child) {
 }
 
 static void mal_node_child_cleanup(MalVm *vm) {
+    if (mal_node_stdin != nullptr) {
+        mal_node_pipe_close_fd(vm, mal_node_stdin);
+        free(mal_node_stdin);
+        mal_node_stdin = nullptr;
+    }
     MalNodeChild **link = &mal_node_children;
     while (*link != nullptr) {
         MalNodeChild *child = *link;
@@ -1233,6 +1244,7 @@ static void mal_node_child_cleanup(MalVm *vm) {
 static void mal_node_child_scan_roots(MalVm *vm, void *data) {
     (void) data;
     mal_gc_mark_value(mal_node_child_prototype);
+    if (mal_node_stdin != nullptr) mal_gc_mark_value(mal_node_stdin->stream);
     for (MalNodeChild *child = mal_node_children; child != nullptr; child = child->next) {
         if (child->vm != vm) continue;
         mal_gc_mark_value(child->object);
@@ -1251,6 +1263,14 @@ static MalNodeChild *mal_node_child_find(MalVm *vm, MalValue object) {
         if (child->vm == vm && child->object == object) return child;
     }
     return nullptr;
+}
+
+/* A pipe by the values its hooks close over: a child's object and pipe index, or an
+ * undefined owner for process.stdin. Null once the child was released. */
+static MalNodeChildPipe *mal_node_pipe_find(MalVm *vm, MalValue owner, int index) {
+    if (mal_value_is_undefined(owner)) return mal_node_stdin;
+    MalNodeChild *child = mal_node_child_find(vm, owner);
+    return child != nullptr ? &child->pipes[index] : nullptr;
 }
 
 static void mal_node_child_emit(MalVm *vm, MalValue object, const char *event,
@@ -1315,9 +1335,10 @@ static MalValue mal_node_exec_output(MalVm *vm, MalNodeChildPipe *pipe, MalValue
 static void mal_node_pipe_read(MalVm *vm, MalNodeChildPipe *pipe) {
     MalNodeChild *child = pipe->child;
     if (pipe->fd < 0) return;
+    bool capture = child != nullptr && child->exec;
     byte *bytes;
     usize capacity = MAL_NCP_READ_CHUNK;
-    if (child->exec) {
+    if (capture) {
         if (pipe->captured_cap - pipe->captured_len < MAL_NCP_READ_CHUNK) {
             usize grown = pipe->captured_cap * 2 > pipe->captured_len + MAL_NCP_READ_CHUNK
                 ? pipe->captured_cap * 2 : pipe->captured_len + MAL_NCP_READ_CHUNK;
@@ -1334,16 +1355,17 @@ static void mal_node_pipe_read(MalVm *vm, MalNodeChildPipe *pipe) {
     ssize_t count;
     do { count = read(pipe->fd, bytes, capacity); } while (count < 0 && errno == EINTR);
     if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-        if (!child->exec) free(bytes);
+        if (!capture) free(bytes);
         (void) mal_node_pipe_arm(vm, pipe);
         return;
     }
-    MalValue roots[] = {pipe->stream, mal_value_new_undefined(), child->object};
+    MalValue roots[] = {pipe->stream, mal_value_new_undefined(),
+        child != nullptr ? child->object : mal_value_new_undefined()};
     int index = pipe->index;
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (count > 0) {
-        if (child->exec) {
+        if (capture) {
             pipe->captured_len += (usize) count;
             if (child->max_buffer > 0 && pipe->captured_len > child->max_buffer && !child->buffer_exceeded) {
                 pipe->captured_len = child->max_buffer;
@@ -1357,16 +1379,17 @@ static void mal_node_pipe_read(MalVm *vm, MalNodeChildPipe *pipe) {
         } else {
             roots[1] = mal_node_buffer_from_owned_bytes(vm, bytes, (usize) count);
             bool paused = !mal_node_stream_push_chunk(vm, roots[0], roots[1]);
-            // A data listener may destroy both readables and release the child.
-            child = mal_node_child_find(vm, roots[2]);
-            if (child != nullptr) {
-                pipe = &child->pipes[index];
+            // A data listener may destroy both readables and release the child. Reading
+            // on below the high-water mark also outlasts a pause() from that listener,
+            // as Node's maybeReadMore restarts a stdin its 'pause' handler stopped.
+            pipe = mal_node_pipe_find(vm, roots[2], index);
+            if (pipe != nullptr) {
                 pipe->paused = paused;
                 if (!paused && pipe->fd >= 0) (void) mal_node_pipe_arm(vm, pipe);
             }
         }
     } else {
-        if (!child->exec) free(bytes);
+        if (!capture) free(bytes);
         mal_node_pipe_close_fd(vm, pipe);
         mal_node_stream_push_chunk(vm, roots[0], mal_value_new_null());
     }
@@ -1439,7 +1462,7 @@ static bool mal_node_child_process_drain(MalVm *vm) {
         return true;
     }
     MalNodeChildPipe *pipe = mal_node_ready_pipes;
-    while (pipe != nullptr && pipe->child->vm != vm) pipe = pipe->ready_next;
+    while (pipe != nullptr && pipe->vm != vm) pipe = pipe->ready_next;
     if (pipe == nullptr) return false;
     mal_node_pipe_unqueue(pipe);
     if (pipe->readable) {
@@ -1454,9 +1477,8 @@ static bool mal_node_child_process_drain(MalVm *vm) {
 
 static MalNodeChildPipe *mal_node_pipe_from_callee(MalVm *vm, MalValue callee) {
     MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
-    MalNodeChild *child = mal_node_child_find(vm, mal_native_function_object_get_slot(function, 0));
-    if (child == nullptr) return nullptr;
-    return &child->pipes[mal_value_to_i32(mal_native_function_object_get_slot(function, 1))];
+    return mal_node_pipe_find(vm, mal_native_function_object_get_slot(function, 0),
+        mal_value_to_i32(mal_native_function_object_get_slot(function, 1)));
 }
 
 static MalValue mal_node_pipe_read_hook(
@@ -1569,6 +1591,27 @@ static MalValue mal_node_pipe_close_listener(
     return mal_value_new_undefined();
 }
 
+/* Node's stdin stops reading once paused, so a paused stdin no longer keeps the process
+ * alive; the stream's next _read arms it again. */
+static MalValue mal_node_stdin_pause_listener(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    MalNodeChildPipe *pipe = mal_node_pipe_from_callee(vm, callee);
+    if (pipe == nullptr || pipe->fd < 0 || pipe->paused) return mal_value_new_undefined();
+    (void) mal_reactor_cancel_op(&mal_host(vm)->reactor, &pipe->op);
+    mal_node_pipe_unqueue(pipe);
+    pipe->paused = true;
+    // The _read in flight never pushes, so Readable would not call _read again: a pending
+    // read holds both flags until its push.
+    MalValue state;
+    if (mal_vm_get_property(vm, pipe->stream, mal_ncp_name_key(vm, "_readableState"), &state)
+        && mal_value_is_object(state)) {
+        mal_node_stream_state_set(vm, state, "_malReading", mal_value_new_boolean(false));
+        mal_node_stream_state_set(vm, state, "reading", mal_value_new_boolean(false));
+    }
+    return mal_value_new_undefined();
+}
+
 static MalValue mal_ncp_slot_function(MalVm *vm, const char *name, i32 arity,
     MalNativeFunctionCallback callback, MalValue *slots, i32 count) {
     return mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
@@ -1576,11 +1619,16 @@ static MalValue mal_ncp_slot_function(MalVm *vm, const char *name, i32 arity,
         mal_intrinsic_ascii(vm, (const byte *) name), arity, callback, slots, count));
 }
 
-/* Wraps one parent channel end in a host-backed Readable or Writable. */
-static bool mal_node_pipe_stream(MalVm *vm, MalNodeChild *child, int index) {
-    MalNodeChildPipe *pipe = &child->pipes[index];
-    MalValue roots[] = {child->object, mal_value_from_i32(index),
-        mal_value_from_object(mal_intrinsic_new_object(vm)), mal_value_new_undefined(), mal_value_new_undefined()};
+/*
+ * Wraps one parent channel end in a host-backed Readable or Writable. A child's
+ * readable reads from the start; stdin waits for its first _read, so a program that
+ * never consumes it does not hold the process open.
+ */
+static bool mal_node_pipe_stream(MalVm *vm, MalNodeChildPipe *pipe) {
+    MalNodeChild *child = pipe->child;
+    MalValue roots[] = {child != nullptr ? child->object : mal_value_new_undefined(),
+        mal_value_from_i32(pipe->index), mal_value_from_object(mal_intrinsic_new_object(vm)),
+        mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     static const struct { const char *name; i32 arity; MalNativeFunctionCallback callback; } readable[] = {
@@ -1603,14 +1651,18 @@ static bool mal_node_pipe_stream(MalVm *vm, MalNodeChild *child, int index) {
         mal_object_set(mal_value_to_object(roots[4]), mal_ncp_name_key(vm,
             pipe->readable ? "_malAutoDestroyAfterEnd" : "_malAutoDestroyAfterFinish"), mal_value_new_boolean(true));
         if (pipe->readable) {
-            child->open_readables++;
-            MalValue listen[2] = {mal_ncp_string(vm, "close"), mal_value_new_undefined()};
+            if (child != nullptr) child->open_readables++;
+            MalValue listen[2] = {mal_ncp_string(vm, child != nullptr ? "close" : "pause"),
+                mal_value_new_undefined()};
             MalRootSpan listen_root;
             mal_gc_root(&listen_root, listen, 2);
-            listen[1] = mal_ncp_slot_function(vm, "onclose", 0, mal_node_pipe_close_listener, roots, 2);
+            listen[1] = child != nullptr
+                ? mal_ncp_slot_function(vm, "onclose", 0, mal_node_pipe_close_listener, roots, 2)
+                : mal_ncp_slot_function(vm, "onpause", 0, mal_node_stdin_pause_listener, roots, 2);
             mal_ncp_call_method(vm, roots[4], "on", listen, 2);
             mal_gc_unroot(&listen_root);
-            ok = vm->completion.kind != MAL_COMPLETION_THROW && mal_node_pipe_arm(vm, pipe);
+            ok = vm->completion.kind != MAL_COMPLETION_THROW
+                && (child == nullptr || mal_node_pipe_arm(vm, pipe));
         }
     }
     mal_gc_unroot(&root);
@@ -2012,7 +2064,7 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
     child->kill_signal = async->kill_signal;
     child->exit_watch.referenced = true;
     for (int i = 0; i < 3; i++) {
-        child->pipes[i] = (MalNodeChildPipe) {.child = child, .fd = -1, .index = i, .readable = i != 0,
+        child->pipes[i] = (MalNodeChildPipe) {.vm = vm, .child = child, .fd = -1, .index = i, .readable = i != 0,
             .stream = mal_value_new_undefined(), .write_callback = mal_value_new_undefined(),
             .final_callback = mal_value_new_undefined()};
     }
@@ -2034,7 +2086,7 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
     for (int i = 0; i < 3; i++) {
         child->pipes[i].fd = child->process.stdio[i];
         child->process.stdio[i] = -1;
-        if (child->pipes[i].fd >= 0 && !mal_node_pipe_stream(vm, child, i)) {
+        if (child->pipes[i].fd >= 0 && !mal_node_pipe_stream(vm, &child->pipes[i])) {
             if (vm->completion.kind != MAL_COMPLETION_THROW) {
                 mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Could not watch child stdio");
             }
@@ -2158,6 +2210,38 @@ static MalValue mal_node_exec_promisified(
     return result;
 }
 
+static void mal_node_child_install_hooks(void) {
+    if (mal_node_child_roots_installed) return;
+    mal_gc_register_root_source(mal_node_child_scan_roots, nullptr);
+    mal_ipc_register_child_drain(mal_node_child_process_drain);
+    mal_node_child_roots_installed = true;
+}
+
+MalValue mal_node_stdin_pipe_readable(MalVm *vm) {
+    if (mal_node_stdin != nullptr) return mal_node_stdin->stream;
+    mal_host_install_node_stream(vm, nullptr, 0, nullptr);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    MalNodeChildPipe *pipe = malloc(sizeof(*pipe));
+    if (pipe == nullptr || !mal_vm_register_runtime_cleanup(vm, mal_node_child_cleanup)) {
+        free(pipe);
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    mal_node_child_install_hooks();
+    *pipe = (MalNodeChildPipe) {.vm = vm, .fd = STDIN_FILENO, .readable = true, .paused = true,
+        .inherited = true, .stream = mal_value_new_undefined(),
+        .write_callback = mal_value_new_undefined(), .final_callback = mal_value_new_undefined()};
+    mal_node_stdin = pipe;
+    if (!mal_node_pipe_stream(vm, pipe)) {
+        mal_node_stdin = nullptr;
+        free(pipe);
+        return mal_value_new_undefined();
+    }
+    mal_object_set(mal_value_to_object(pipe->stream), mal_ncp_name_key(vm, "fd"),
+        mal_value_from_i32(STDIN_FILENO));
+    return pipe->stream;
+}
+
 void mal_host_install_node_child_process(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch
 ) {
@@ -2171,11 +2255,7 @@ void mal_host_install_node_child_process(
     mal_gc_root(&root, roots, countof(roots));
     mal_node_child_prototype = mal_value_from_object(mal_object_new(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE])));
-    if (!mal_node_child_roots_installed) {
-        mal_gc_register_root_source(mal_node_child_scan_roots, nullptr);
-        mal_ipc_register_child_drain(mal_node_child_process_drain);
-        mal_node_child_roots_installed = true;
-    }
+    mal_node_child_install_hooks();
     MalObject *prototype = mal_value_to_object(mal_node_child_prototype);
     mal_intrinsic_define_method_n(vm, prototype, (const byte *) "kill", 1, mal_node_child_kill);
     mal_intrinsic_define_method_n(vm, prototype, (const byte *) "ref", 0, mal_node_child_ref);

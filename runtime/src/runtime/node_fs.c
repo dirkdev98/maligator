@@ -9008,6 +9008,33 @@ done:
     return result;
 }
 
+MalValue mal_node_fs_descriptor_read_stream(MalVm *vm, int fd) {
+    if (!node_fs_ensure_operations(vm)) return mal_value_new_undefined();
+    mal_host_install_node_stream(vm, nullptr, 0, nullptr);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    node_fs_add_stream_export(vm, &node_fs_read_stream);
+    MalValue roots[] = {node_fs_stream_export_prototype(vm, &node_fs_read_stream),
+        mal_value_new_null(), mal_value_from_object(mal_intrinsic_new_object(vm)),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_undefined();
+    if (mal_value_is_undefined(roots[0])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "The node:fs stream exports were replaced before a descriptor stream used them");
+    } else {
+        node_fs_stream_set(vm, roots[2], "fd", mal_value_from_i32(fd));
+        node_fs_stream_set(vm, roots[2], "autoClose", mal_value_new_boolean(false));
+        roots[3] = node_fs_make_fn_slot(vm,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            node_fs_read_stream.name, 2, node_fs_read_stream.create, roots[0]);
+        result = node_fs_read_stream.create(vm, mal_value_new_undefined(), roots + 1, 2,
+            mal_value_new_undefined(), roots[3]);
+    }
+    mal_gc_unroot(&root);
+    return result;
+}
+
 void mal_host_install_node_fs_read_stream(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     if (!node_fs_ensure_operations(vm)) return;

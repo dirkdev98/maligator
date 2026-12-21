@@ -39,6 +39,10 @@ export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<st
 			return both;
 		case "normalize":
 			return normalizationOnly;
+		// A read of process.stdin under any receiver; a computed key reaches only the
+		// plain emitter process has without the row.
+		case "stdin":
+			return ["process_stdin"];
 		case "RegExp":
 		case "match":
 		case "matchAll":

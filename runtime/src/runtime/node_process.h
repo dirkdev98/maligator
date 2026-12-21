@@ -20,6 +20,7 @@
  *   - exit(code), plus pid/kill for child-signal propagation.
  *   - platform/arch metadata used by native toolchain diagnostics.
  *   - stdout/stderr stream-like objects with fd, isTTY, and write().
+ *   - stdin, built on first read; see mal_process_set_stdin_factory.
  *   - the whole EventEmitter surface, inherited from %EventEmitter.prototype%
  *     (`process instanceof EventEmitter`), carrying `beforeExit` and the
  *     SIGINT / SIGTERM signal events.
@@ -31,6 +32,15 @@
  */
 void mal_host_install_process(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
+
+/*
+ * Builds process.stdin, or returns undefined to keep the plain EventEmitter with `fd`
+ * and `isTTY` that `process` has without one. node:process links no stream code: the
+ * installer of a program that can read `stdin` registers the factory, before
+ * node:process installs, since node:process bindings read stdin when they install.
+ */
+typedef MalValue (*MalProcessStdinFactory)(MalVm *vm);
+void mal_process_set_stdin_factory(MalProcessStdinFactory factory);
 
 /*
  * Runs the `process` listeners of one pending OS signal now, exactly as the event
