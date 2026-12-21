@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 61;
+export const PACK_ABI_VERSION = 62;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -47,6 +47,10 @@ export const HELPERS = {
 	string: "_mal_poc_string",
 	toString: "_mal_poc_to_string",
 	runtime: "_mal_poc_runtime",
+	getIterator: "_mal_poc_get_iterator",
+	iteratorStep: "_mal_poc_iterator_step",
+	iteratorClose: "_mal_poc_iterator_close",
+	iteratorCloseQuietly: "_mal_poc_iterator_close_quietly",
 	assetHandle: "_mal_poc_asset_handle",
 	moduleBinding: "_mal_poc_module_binding",
 	functionValue: "_mal_poc_function_value",
@@ -54,6 +58,16 @@ export const HELPERS = {
 	generatorComplete: "_mal_poc_generator_complete",
 	resume: "_mal_poc_resume",
 } as const;
+
+export function directIteratorHelper(name: string) {
+	switch (name) {
+		case "getIterator":
+		case "iteratorStep":
+		case "iteratorClose":
+		case "iteratorCloseQuietly":
+			return name;
+	}
+}
 
 /** Native callbacks whose identity licenses a generated Number kernel. */
 export const MATH_CALLBACKS = {
@@ -125,6 +139,12 @@ export const STRING_CLASS = -6;
 
 /** `offsetof(MalEnv, slots)`: where a capture vector's first slot lives. */
 export const CAPTURE_SLOTS_OFFSET = 24;
+
+/** Iterator records are private MalEnv vectors. The flag word distinguishes an active Array cursor. */
+export const ITERATOR_RECORD_COUNT_OFFSET = 20;
+export const DEFERRED_ITERATOR_RECORD_SLOTS = 3;
+export const ACTIVE_ARRAY_CURSOR = Value.int32Tag;
+export const EXHAUSTED_ARRAY_CURSOR = Value.int32Tag | 2n;
 
 /**
  * `offsetof(MalVm, completion.kind)`, a byte that is `MAL_COMPLETION_THROW` exactly

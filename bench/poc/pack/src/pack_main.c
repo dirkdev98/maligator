@@ -100,6 +100,7 @@ static_assert(sizeof(((MalTypedArrayObject *) nullptr)->byte_offset) == 4, "mal_
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->length) == 4, "mal_poc.h typed array length size");
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->fixed_element_bounds) == 1, "mal_poc.h typed array fixed_element_bounds size");
 static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.h capture slots");
+static_assert(MAL_POC_ITERATOR_RECORD_COUNT_OFFSET == offsetof(MalEnv, slot_count), "mal_poc.h iterator record count");
 #if MAL_REALMS
 static_assert(22224 == offsetof(MalVm, intrinsics), "realm VM intrinsics pointer offset");
 static_assert(32 == offsetof(MalRealm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]) - offsetof(MalRealm, intrinsics),
@@ -1728,41 +1729,54 @@ static MalValue mal_poc_completion_value(MalCompletion completion) {
  * GetIterator over an Array, or over a flat String, whose iteration protector holds
  * creates no %ArrayIterator% or %StringIterator%, since nothing can observe one
  * before a close. Its record has three slots instead: the source, the cursor's index
- * and the cursor's flags. Steps use the intrinsic `next` GetIterator would have
- * captured, so a later change to the prototype doesn't reach them, and a close
+ * and the cursor's flags. The index uses an unsigned int32 payload while it fits;
+ * it never crosses the JavaScript value boundary. Steps use the intrinsic `next`
+ * captured at acquisition, and a close
  * creates the iterator only when an inherited `return` could see it. A record that
  * has to hand out its iterator materializes it into slots 0 and 1 and empties slot 2.
  */
 enum {
+    MAL_POC_DEFERRED_ARRAY = 0,
     MAL_POC_DEFERRED_STRING = 1,
     MAL_POC_DEFERRED_DONE = 2,
 };
 
+static_assert(MAL_POC_ACTIVE_ARRAY_CURSOR == (MAL_VALUE_INT32 | MAL_POC_DEFERRED_ARRAY),
+    "mal_poc.h active array cursor");
+static_assert(MAL_POC_EXHAUSTED_ARRAY_CURSOR == (MAL_VALUE_INT32 | MAL_POC_DEFERRED_ARRAY | MAL_POC_DEFERRED_DONE),
+    "mal_poc.h exhausted array cursor");
+
 static MalEnv *mal_poc_record_env(MalValue record) {
     MalEnv *env = (MalEnv *) mal_value_to_heap(record);
-    if (env->header.type != MAL_HEAP_ENV || (env->slot_count != 2 && env->slot_count != 3))
+    if (env->header.type != MAL_HEAP_ENV || (env->slot_count != 2 && env->slot_count != MAL_POC_DEFERRED_ITERATOR_RECORD_SLOTS))
         abort();
     return env;
 }
 
 static bool mal_poc_record_deferred(MalEnv *env) {
-    return env->slot_count == 3 && !mal_value_is_empty(mal_env_slot_load(env, 2));
+    return env->slot_count == MAL_POC_DEFERRED_ITERATOR_RECORD_SLOTS && !mal_value_is_empty(mal_env_slot_load(env, 2));
 }
 
 static MalDeferredValuesCursor mal_poc_cursor_of(MalEnv *env) {
     i32 flags = mal_value_to_i32(mal_env_slot_load(env, 2));
+    MalValue index = mal_env_slot_load(env, 1);
     return (MalDeferredValuesCursor) {
-        .index = (u64) mal_value_to_f64(mal_env_slot_load(env, 1)),
+        .index = mal_value_is_int32(index) ? (u32) mal_value_to_i32(index) : (u64) mal_value_to_f64(index),
         .active = true,
         .done = (flags & MAL_POC_DEFERRED_DONE) != 0,
         .string = (flags & MAL_POC_DEFERRED_STRING) != 0,
     };
 }
 
+static void mal_poc_cursor_store_index(MalEnv *env, u64 index) {
+    MalValue value = index <= UINT32_MAX ? mal_value_from_i32((i32) (u32) index) : mal_value_from_f64((f64) index);
+    mal_env_slot_store(env, 1, value);
+}
+
 static void mal_poc_cursor_store(MalEnv *env, const MalDeferredValuesCursor *cursor) {
-    mal_env_slot_store(env, 1, mal_value_from_f64((f64) cursor->index));
+    mal_poc_cursor_store_index(env, cursor->index);
     mal_env_slot_store(env, 2, mal_value_from_i32(
-        (cursor->string ? MAL_POC_DEFERRED_STRING : 0) | (cursor->done ? MAL_POC_DEFERRED_DONE : 0)));
+        (cursor->string ? MAL_POC_DEFERRED_STRING : MAL_POC_DEFERRED_ARRAY) | (cursor->done ? MAL_POC_DEFERRED_DONE : 0)));
 }
 
 static MalIteratorRecord mal_poc_record_of(MalValue record) {
@@ -1834,7 +1848,7 @@ static void mal_poc_not_iterable(MalVm *vm, MalValue name) {
     }
 }
 
-static MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name, bool async) {
+static MalValue mal_poc_get_iterator_record(MalVm *vm, MalValue iterable, MalValue name, bool async) {
     MalIteratorRecord record = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, (MalValue *) &record, 2);
@@ -1842,7 +1856,7 @@ static MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name
     MalDeferredValuesCursor cursor;
     if (!async && mal_vm_deferred_values_begin(vm, iterable, &cursor)) {
         record.iterator = iterable;
-        MalEnv *env = mal_env_new(vm, nullptr, -1, 3);
+        MalEnv *env = mal_env_new(vm, nullptr, -1, MAL_POC_DEFERRED_ITERATOR_RECORD_SLOTS);
         mal_env_slot_store(env, 0, record.iterator);
         mal_poc_cursor_store(env, &cursor);
         mal_gc_unroot(&span);
@@ -1858,6 +1872,11 @@ static MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name
     }
     mal_gc_unroot(&span);
     return result;
+}
+
+MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name) {
+    mal_poc_stress_effect(vm);
+    return mal_poc_get_iterator_record(vm, iterable, name, false);
 }
 
 static MalValue mal_poc_iterator_invoke(
@@ -1883,21 +1902,40 @@ static MalValue mal_poc_iterator_invoke(
     return mal_poc_invoke_method(vm, record.next_method, record.iterator, &sent, pass_value ? 1 : 0);
 }
 
-static MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
+static __attribute__((noinline)) MalValue mal_poc_deferred_step_slow(
+    MalVm *vm, MalValue record, MalValue source, MalDeferredValuesCursor *cursor) {
+    // A getter or a string allocation can collect.
+    MalValue roots[3] = {record, source, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 3);
+    bool done = false;
+    bool stepped = cursor->string
+        ? mal_vm_deferred_string_values_step(vm, roots[1], cursor, &roots[2], &done)
+        : mal_vm_deferred_array_values_get(vm, roots[1], cursor->index++, &roots[2]);
+    if (stepped) mal_poc_cursor_store(mal_poc_record_env(roots[0]), cursor);
+    MalValue value = roots[2];
+    mal_gc_unroot(&span);
+    if (!stepped) return MAL_VALUE_UNDEFINED;
+    return done ? MAL_VALUE_EMPTY : value;
+}
+
+MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
+    mal_poc_stress_effect(vm);
     MalEnv *env = mal_poc_record_env(record_value);
     if (mal_poc_record_deferred(env)) {
         MalDeferredValuesCursor cursor = mal_poc_cursor_of(env);
-        // An element getter may collect; the record keeps the source and holds the cursor.
-        MalValue roots[3] = {record_value, mal_env_slot_load(env, 0), MAL_VALUE_UNDEFINED};
-        MalRootSpan roots_span;
-        mal_gc_root(&roots_span, roots, 3);
-        bool done = false;
-        bool stepped = mal_vm_deferred_values_step(vm, roots[1], &cursor, &roots[2], &done);
-        if (stepped) mal_poc_cursor_store(mal_poc_record_env(roots[0]), &cursor);
-        MalValue value = roots[2];
-        mal_gc_unroot(&roots_span);
-        if (!stepped) return MAL_VALUE_UNDEFINED;
-        return done ? MAL_VALUE_EMPTY : value;
+        MalValue source = mal_env_slot_load(env, 0);
+        MalValue value;
+        bool done;
+        if (!mal_vm_deferred_values_try_step(vm, source, &cursor, &value, &done))
+            return mal_poc_deferred_step_slow(vm, record_value, source, &cursor);
+        if (done) {
+            mal_env_slot_store(env, 2, mal_value_from_i32(
+                MAL_POC_DEFERRED_DONE | (cursor.string ? MAL_POC_DEFERRED_STRING : 0)));
+            return MAL_VALUE_EMPTY;
+        }
+        mal_poc_cursor_store_index(env, cursor.index);
+        return value;
     }
     MalIteratorRecord record = mal_poc_record_of(record_value);
     MalRootSpan span;
@@ -1911,9 +1949,14 @@ static MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
 }
 
 /* IteratorClose for a normal completion, or a quiet one that discards what `return` does. */
-static void mal_poc_iterator_close(MalVm *vm, MalValue record_value, bool normal) {
+static void mal_poc_iterator_close_record(MalVm *vm, MalValue record_value, bool normal) {
     MalEnv *env = mal_poc_record_env(record_value);
     if (mal_poc_record_deferred(env)) {
+        i32 flags = mal_value_to_i32(mal_env_slot_load(env, 2));
+        if ((flags & MAL_POC_DEFERRED_STRING) != 0
+            ? mal_vm_string_iteration_intact(vm)
+            : mal_vm_array_iteration_intact(vm))
+            return;
         MalDeferredValuesCursor cursor = mal_poc_cursor_of(env);
         MalValue source = mal_env_slot_load(env, 0);
         MalRootSpan span;
@@ -1932,11 +1975,19 @@ static void mal_poc_iterator_close(MalVm *vm, MalValue record_value, bool normal
     mal_gc_unroot(&span);
 }
 
-static void mal_poc_iterator_close_quietly(MalVm *vm, MalValue record_value) {
-    mal_poc_iterator_close(vm, record_value, false);
+MalValue mal_poc_iterator_close(MalVm *vm, MalValue record_value) {
+    mal_poc_stress_effect(vm);
+    mal_poc_iterator_close_record(vm, record_value, true);
+    return MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_poc_iterator_close_quietly(MalVm *vm, MalValue record_value) {
+    mal_poc_stress_effect(vm);
+    mal_poc_iterator_close_record(vm, record_value, false);
     // A termination is no exception the close may discard.
     if (!mal_gc_terminating())
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+    return MAL_VALUE_UNDEFINED;
 }
 
 /* Every value `iterable` yields, appended to `array`. */
@@ -3244,20 +3295,6 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 3 || !mal_value_is_array_object(operands[0])) abort();
         mal_poc_array_spread(vm, operands[0], operands[1], operands[2]);
         return MAL_VALUE_UNDEFINED;
-    case MAL_POC_RUNTIME_GET_ITERATOR:
-        if (count != 2) abort();
-        return mal_poc_get_iterator(vm, operands[0], operands[1], false);
-    case MAL_POC_RUNTIME_ITERATOR_STEP:
-        if (count != 1) abort();
-        return mal_poc_iterator_step(vm, operands[0]);
-    case MAL_POC_RUNTIME_ITERATOR_CLOSE:
-        if (count != 1) abort();
-        mal_poc_iterator_close(vm, operands[0], true);
-        return MAL_VALUE_UNDEFINED;
-    case MAL_POC_RUNTIME_ITERATOR_CLOSE_QUIETLY:
-        if (count != 1) abort();
-        mal_poc_iterator_close_quietly(vm, operands[0]);
-        return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_REQUIRE_DESTRUCTURABLE:
         if (count != 3) abort();
         mal_poc_require_destructurable(vm, operands[0], operands[1], operands[2]);
@@ -3555,7 +3592,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
             mal_value_to_array_object(operands[1]));
         return operands[0];
     case MAL_POC_RUNTIME_GET_ASYNC_ITERATOR:
-        return mal_poc_get_iterator(vm, operands[0], MAL_VALUE_UNDEFINED, true);
+        return mal_poc_get_iterator_record(vm, operands[0], MAL_VALUE_UNDEFINED, true);
     case MAL_POC_RUNTIME_ITERATOR_INVOKE:
         return mal_poc_iterator_invoke(vm, operands[0], operands[1], operands[2], operands[3] == MAL_VALUE_TRUE);
     case MAL_POC_RUNTIME_ITERATOR_RESULT:

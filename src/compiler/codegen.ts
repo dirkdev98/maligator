@@ -27,6 +27,7 @@ import {
 	AwaitWord,
 	ARRAY_BUFFER_SHARED_MEMORY_OFFSET,
 	ARRAY_DENSE_COUNT_OFFSET,
+	ACTIVE_ARRAY_CURSOR,
 	ARRAY_ELEMENTS_OFFSET,
 	ARRAY_FLAGS_OFFSET,
 	ARRAY_WRITABLE_FLAG,
@@ -38,7 +39,10 @@ import {
 	CACHE_SLOT_OFFSET,
 	CAPTURE_SLOTS_OFFSET,
 	COMPLETION_THROW,
+	DEFERRED_ITERATOR_RECORD_SLOTS,
 	DefinitionField,
+	directIteratorHelper,
+	EXHAUSTED_ARRAY_CURSOR,
 	FRAME_RECORD_SIZE,
 	FrameRecord,
 	FRAMES_SYMBOL,
@@ -47,6 +51,7 @@ import {
 	HeapType,
 	HELPERS,
 	INT32_CLASS,
+	ITERATOR_RECORD_COUNT_OFFSET,
 	int32Of,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_FLAGS_OFFSET,
@@ -1373,13 +1378,22 @@ function emit(
 	};
 
 	const callRuntime = (index: number, code: number, start: number, count: number) => {
-		storeArguments(start, count);
-		asm.movInt32(1, code);
-		asm.emit(movSp(2, SP));
-		asm.movInt32(3, count);
-		callHelper(
-			RUNTIME[code]?.name === "assetHandle" ? HELPERS.assetHandle : HELPERS.runtime,
-		);
+		const name = RUNTIME[code]!.name;
+		const direct = directIteratorHelper(name);
+		if (direct !== undefined) {
+			for (let argument = 0; argument < count; argument++) {
+				const to = argument + 1;
+				const from = readBoxed(ir.operands[start + argument]!, to);
+				if (from !== to) asm.emit(mov(to, from));
+			}
+			callHelper(HELPERS[direct]);
+		} else {
+			storeArguments(start, count);
+			asm.movInt32(1, code);
+			asm.emit(movSp(2, SP));
+			asm.movInt32(3, count);
+			callHelper(name === "assetHandle" ? HELPERS.assetHandle : HELPERS.runtime);
+		}
 		resultBoxed(index, 0);
 		checkException();
 	};
@@ -2769,6 +2783,57 @@ function emit(
 		ir.op[object] !== Op.Object;
 
 	/**
+	 * The active Array record remembers the intrinsic next from acquisition. Re-read
+	 * length and elements on each step because the loop can mutate either.
+	 */
+	const emitIteratorStep = (
+		index: number,
+		code: number,
+		start: number,
+		count: number,
+	) => {
+		const miss = asm.label();
+		const exhausted = asm.label();
+		const done = asm.label();
+		const record = readBoxed(ir.operands[start]!, T0);
+		asm.emit(
+			andImm(T0, record, Value.payload),
+			ldrW(WORD, T0, ITERATOR_RECORD_COUNT_OFFSET),
+			cmpWImm(WORD, DEFERRED_ITERATOR_RECORD_SLOTS),
+		);
+		branchTo(Cond.NE, miss);
+		asm.emit(ldr(WORD, T0, CAPTURE_SLOTS_OFFSET + 16));
+		asm.movConstant(TAG, ACTIVE_ARRAY_CURSOR);
+		asm.emit(cmp(WORD, TAG));
+		branchTo(Cond.NE, miss);
+		asm.emit(
+			ldr(CELL, T0, CAPTURE_SLOTS_OFFSET),
+			ldr(T2, T0, CAPTURE_SLOTS_OFFSET + 8),
+			andImm(CELL, CELL, Value.payload),
+			ldrW(WORD, CELL, ARRAY_LENGTH_OFFSET),
+			cmpW(T2, WORD),
+		);
+		branchTo(Cond.HS, exhausted);
+		denseElement(T2, miss);
+		// The unsigned index stays in range because it was below a u32 length.
+		// Both cursor writes store immediates, so tracing needs no release store.
+		asm.emit(addImm(T2, T2, 1), str(T2, T0, CAPTURE_SLOTS_OFFSET + 8));
+		resultBoxed(index, LOADED);
+		asm.bind(done);
+		later(() => {
+			asm.bind(exhausted);
+			asm.movConstant(WORD, EXHAUSTED_ARRAY_CURSOR);
+			asm.emit(str(WORD, T0, CAPTURE_SLOTS_OFFSET + 16));
+			asm.movConstant(LOADED, Value.empty);
+			resultBoxed(index, LOADED);
+			asm.b(done);
+			asm.bind(miss);
+			callRuntime(index, code, start, count);
+			asm.b(done);
+		});
+	};
+
+	/**
 	 * x<WORD> = the current base of a fixed, writable, unshared view, with kind
 	 * in w<ROW>. Keep the boxed receiver in its original location for the slow
 	 * path. Only leaf instructions may run between checking and using the bytes.
@@ -3392,6 +3457,10 @@ function emit(
 				return;
 			case Op.Runtime: {
 				const name = RUNTIME[a]!.name;
+				if (name === "iteratorStep") {
+					emitIteratorStep(index, a, b, c);
+					return;
+				}
 				if (name !== "rawCell" && name !== "readCell") {
 					callRuntime(index, a, b, c);
 					return;

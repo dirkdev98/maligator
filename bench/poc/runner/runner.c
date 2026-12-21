@@ -1193,14 +1193,30 @@ static __attribute__((noinline)) MalValue execute(
                 result = mal_poc_module_binding(vm, data->definition, list, family->op[index] - MAL_OP_MODULE_READ);
                 break;
             case MAL_OP_RUNTIME:
-                gather(list, values, family->operands, b, c);
+                switch (a) {
+                case MAL_POC_RUNTIME_GET_ITERATOR:
+                    result = mal_poc_get_iterator(vm, values[family->operands[b]], values[family->operands[b + 1]]);
+                    break;
+                case MAL_POC_RUNTIME_ITERATOR_STEP:
+                    result = mal_poc_iterator_step(vm, values[family->operands[b]]);
+                    break;
+                case MAL_POC_RUNTIME_ITERATOR_CLOSE:
+                    result = mal_poc_iterator_close(vm, values[family->operands[b]]);
+                    break;
+                case MAL_POC_RUNTIME_ITERATOR_CLOSE_QUIETLY:
+                    result = mal_poc_iterator_close_quietly(vm, values[family->operands[b]]);
+                    break;
+                default:
+                    gather(list, values, family->operands, b, c);
 #if MAL_RUNNER_ASSETS
-                if (a == MAL_POC_RUNTIME_ASSET_HANDLE) {
-                    result = mal_poc_asset_handle(vm, a, list, c);
+                    if (a == MAL_POC_RUNTIME_ASSET_HANDLE) {
+                        result = mal_poc_asset_handle(vm, a, list, c);
+                        break;
+                    }
+#endif
+                    result = mal_poc_runtime(vm, a, list, c);
                     break;
                 }
-#endif
-                result = mal_poc_runtime(vm, a, list, c);
                 break;
             case MAL_OP_REST:
                 result = mal_poc_array_new(vm, a < argc ? args + a : nullptr, a < argc ? argc - a : 0);

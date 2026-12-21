@@ -5,6 +5,7 @@ import {
 	CAPTURE_SLOTS_OFFSET,
 	COMPLETION_THROW,
 	DefinitionField,
+	directIteratorHelper,
 	FRAME_RECORD_SIZE,
 	FrameRecord,
 	FRAMES_SYMBOL,
@@ -1390,14 +1391,23 @@ export function generateX64(
 				callHelper("moduleBinding");
 				helperResult(value);
 				return;
-			case Op.Runtime:
-				storeArguments(b, c);
-				asm.movImm(RSI, BigInt(a));
-				asm.lea(RDX, at(vectorBase));
-				asm.movImm(RCX, BigInt(c));
-				callHelper(RUNTIME[a]?.name === "assetHandle" ? "assetHandle" : "runtime");
+			case Op.Runtime: {
+				const name = RUNTIME[a]!.name;
+				const direct = directIteratorHelper(name);
+				if (direct !== undefined) {
+					loadBoxed(RSI, ir.operands[b]!);
+					if (c === 2) loadBoxed(RDX, ir.operands[b + 1]!);
+					callHelper(direct);
+				} else {
+					storeArguments(b, c);
+					asm.movImm(RSI, BigInt(a));
+					asm.lea(RDX, at(vectorBase));
+					asm.movImm(RCX, BigInt(c));
+					callHelper(name === "assetHandle" ? "assetHandle" : "runtime");
+				}
 				helperResult(value);
 				return;
+			}
 			case Op.Rest: {
 				const counted = asm.label();
 				asm.load(64, RSI, at(argsSlot));

@@ -61,6 +61,10 @@ static inline MalValue mal_poc_int32(int32_t value) {
 
 /* Where a capture vector's first slot lives: offsetof(MalEnv, slots). */
 #define MAL_POC_CAPTURE_SLOTS_OFFSET 24
+#define MAL_POC_ITERATOR_RECORD_COUNT_OFFSET 20
+#define MAL_POC_DEFERRED_ITERATOR_RECORD_SLOTS 3
+#define MAL_POC_ACTIVE_ARRAY_CURSOR MAL_POC_INT32_TAG
+#define MAL_POC_EXHAUSTED_ARRAY_CURSOR (MAL_POC_INT32_TAG | 2)
 
 /*
  * offsetof(MalVm, completion.kind): a byte that equals MAL_POC_COMPLETION_THROW
@@ -772,6 +776,10 @@ typedef enum MalPocModuleOperation {
 
 /* The slot is one's complement for a var binding, which starts as undefined. */
 MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const MalValue *operands, int32_t operation);
+MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name);
+MalValue mal_poc_iterator_step(MalVm *vm, MalValue record);
+MalValue mal_poc_iterator_close(MalVm *vm, MalValue record);
+MalValue mal_poc_iterator_close_quietly(MalVm *vm, MalValue record);
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 /* This helper lives in the optional assets installer so unrelated executables never link it. */
 bool mal_poc_prepare_assets(void);
