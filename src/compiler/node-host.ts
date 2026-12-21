@@ -38,8 +38,9 @@ interface NodeHostModule {
 	readonly named: ReadonlyArray<string>;
 	readonly needsHost?: boolean;
 	readonly deferredInPortableRunner?: boolean;
+	/** Rows whose intrinsics the module's native code uses even when the program never names them. */
 	readonly intrinsicInstallers?: ReadonlyArray<
-		"json" | "map" | "set" | "timers" | "workers"
+		"date" | "json" | "map" | "set" | "timers" | "workers"
 	>;
 	readonly webFetch?: boolean;
 	readonly webStreams?: boolean;
@@ -245,18 +246,18 @@ const nodeModulesBeforeWorkers: ReadonlyArray<NodeHostModule> = [
 	}),
 	nativeModule("node:crypto", {
 		needsHost: true,
-		intrinsicInstallers: ["map", "set"],
+		intrinsicInstallers: ["date", "map", "set"],
 		webStreams: true,
 	}),
 	nativeModule("node:fs", {
 		needsHost: true,
-		intrinsicInstallers: ["set"],
+		intrinsicInstallers: ["date", "set"],
 		webFetch: true,
 		webURL: true,
 	}),
 	nativeModule("node:fs/promises", {
 		needsHost: true,
-		intrinsicInstallers: ["set"],
+		intrinsicInstallers: ["date", "set"],
 		webFetch: true,
 		webURL: true,
 	}),
