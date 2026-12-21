@@ -12,10 +12,21 @@ export function detectCommonJSExports(
 	if (file.endsWith(".json")) return { exports: [], reexports: [] };
 	try {
 		return parse(source());
-	} catch {
-		// The lexer is advisory. Full parsing reports syntax errors during compilation.
+	} catch (error) {
+		// Discovery is advisory: compiling the module reports the syntax it rejects.
+		// Any other failure means the lexer cannot run on this host, which must not
+		// pass for a module without named exports.
+		if (!isSyntaxRejection(error)) throw error;
 		return { exports: [], reexports: [] };
 	}
+}
+
+/** The lexer and the TypeScript stripper reject source with a plain `Error` or a `SyntaxError`. */
+function isSyntaxRejection(error: unknown): boolean {
+	return (
+		error instanceof SyntaxError ||
+		(error instanceof Error && Object.getPrototypeOf(error) === Error.prototype)
+	);
 }
 
 export function isCommonJSNamedExport(name: string): boolean {
