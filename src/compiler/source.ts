@@ -2826,6 +2826,45 @@ function closureNames(node: unknown, names: Set<string>, inClosure = false): voi
 	}
 }
 
+/** Writes are tracked by name, so shadowed writes conservatively keep a cell. */
+function parameterWrites(body: ESTree.Node | null | undefined): Set<string> {
+	const writes = new Set<string>();
+	const add = (target: ESTree.Node): void => {
+		if (target.type === "VariableDeclaration") {
+			if (target.kind === "var")
+				for (const { id } of target.declarations)
+					for (const name of boundNames(id)) writes.add(name);
+		} else if (
+			target.type === "Identifier" ||
+			target.type === "ArrayPattern" ||
+			target.type === "ObjectPattern"
+		) {
+			for (const name of boundNames(target)) writes.add(name);
+		}
+	};
+	walkSyntax(body, (node) => {
+		switch (node.type) {
+			case "FunctionDeclaration":
+				if (node.id) writes.add(node.id.name);
+				break;
+			case "VariableDeclaration":
+				add(node);
+				break;
+			case "AssignmentExpression":
+				add(node.left);
+				break;
+			case "ForInStatement":
+			case "ForOfStatement":
+				if (node.left.type !== "VariableDeclaration") add(node.left);
+				break;
+			case "UpdateExpression":
+				add(node.argument);
+				break;
+		}
+	});
+	return writes;
+}
+
 function hasStrictDirective(statements: ReadonlyArray<ESTree.Node>): boolean {
 	for (const statement of statements) {
 		if (statement.type !== "ExpressionStatement" || !("directive" in statement))
@@ -3200,7 +3239,18 @@ class FamilyLowering {
 		}
 		if (constructor?.constructorKind === "base")
 			this.#initializeInstance(constructor, this.#this(node.start ?? 0));
-		if (this.#receiver && !this.#strict) {
+		// Only `this`, `super` and a direct eval observe the receiver, and none of them
+		// can be spelled with escapes, so a function without the text needs no boxing.
+		// Boxing still happens once when the receiver can escape through an arrow.
+		const source = this.#context.text.slice(node.start, node.end);
+		if (
+			this.#receiver &&
+			!this.#strict &&
+			(source.length === 0 ||
+				source.includes("this") ||
+				source.includes("super") ||
+				source.includes("eval"))
+		) {
 			this.#declare("<receiver>", "const", false);
 			this.#initialize(
 				"<receiver>",
@@ -3373,10 +3423,18 @@ class FamilyLowering {
 	): void {
 		const { params } = node;
 		const needsArguments = this.#receiver && this.#usesArguments(node);
-		const mapped =
-			needsArguments &&
-			!this.#strict &&
-			params.every((param) => param.type === "Identifier");
+		const simple = params.every((param) => param.type === "Identifier");
+		const mapped = needsArguments && !this.#strict && simple;
+		// With a simple list no closure can run until all formals have their values.
+		// Unmapped formals with no later writers can be captured directly. A direct
+		// eval could write any of them.
+		const writes =
+			simple &&
+			!mapped &&
+			params.some(({ name }) => this.#capturedNames.has(name)) &&
+			!this.#context.text.slice(node.start, node.end).includes("eval")
+				? parameterWrites(node.body)
+				: undefined;
 		const bindings = this.#scopes.at(-1)!;
 		const formals = params.map((param, index) => {
 			const position = param.start ?? 0;
@@ -3389,7 +3447,11 @@ class FamilyLowering {
 						: param;
 			for (const name of boundNames(target))
 				if (!bindings.has(name))
-					this.#declare(name, "param", mapped || this.#capturedNames.has(name));
+					this.#declare(
+						name,
+						"param",
+						mapped || (this.#capturedNames.has(name) && (writes?.has(name) ?? true)),
+					);
 			return {
 				target,
 				argument: this.builder.emit(rest ? Op.Rest : Op.Param, position, index),
