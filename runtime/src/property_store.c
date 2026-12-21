@@ -8,11 +8,6 @@
 #include "./perf_stats.h"
 #include "./profile.h"
 
-typedef struct MalPropertyAccessors {
-    MalValue getter;
-    MalValue setter;
-} MalPropertyAccessors;
-
 static_assert(MAL_PROPERTY_INTERNAL_FLAGS <= UINT8_MAX,
               "property flags no longer fit in a table entry");
 static_assert(sizeof(MalPropertyAccessors) == 16,

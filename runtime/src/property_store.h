@@ -36,6 +36,11 @@ static inline bool mal_property_flags_locked_primordial(MalPropertyFlags flags) 
     return MAL_PRIMORDIALS_LOCKED && (flags & MAL_PROPERTY_PRIMORDIAL) != 0;
 }
 
+typedef struct MalPropertyAccessors {
+    MalValue getter;
+    MalValue setter;
+} MalPropertyAccessors;
+
 /**
  * JS-flavored property descriptor payload stored over a table entry.
  */

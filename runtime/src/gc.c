@@ -1884,16 +1884,21 @@ static void mal_gc_trace_table_in(MalGcThreadContext *ctx, MalTable *table) {
     if (table == nullptr) {
         return;
     }
-    MalTableIter iter;
-    mal_table_iter_init(&iter, table, MAL_TABLE_ITER_STORAGE);
-    MalKey key;
-    void *entry;
-    while (mal_table_iter_next(&iter, &key, &entry)) {
-        mal_gc_mark_value_in(ctx, key.value);
-        MalPropertyDesc desc = mal_property_entry_desc(table, entry);
-        mal_gc_mark_value_in(ctx, desc.value);
-        mal_gc_mark_value_in(ctx, desc.getter);
-        mal_gc_mark_value_in(ctx, desc.setter);
+    // A parked mutator leaves the rows stable. Only accessors own a sidecar,
+    // so the collector can visit the stored edges without decoding a descriptor.
+    for (u32 i = 0; i < table->entry_count; ++i) {
+        const MalTableEntry *row = &table->entries[i];
+        u64 key = row->key;
+        u64 kind = key & MAL_TABLE_KIND_MASK;
+        if (kind == 0) continue;
+        if (kind != MAL_TABLE_INDEX) mal_gc_mark_value_in(ctx, mal_table_key_value(key));
+        if (key & ((u64) MAL_PROPERTY_ACCESSOR << MAL_TABLE_FLAGS_SHIFT)) {
+            const MalPropertyAccessors *accessors = row->payload.data;
+            mal_gc_mark_value_in(ctx, accessors->getter);
+            mal_gc_mark_value_in(ctx, accessors->setter);
+        } else {
+            mal_gc_mark_value_in(ctx, row->payload.value);
+        }
     }
 }
 

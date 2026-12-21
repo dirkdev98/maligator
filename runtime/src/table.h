@@ -16,6 +16,15 @@ typedef struct MalSymbol MalSymbol;
 #define MAL_TABLE_FLAGS_SHIFT 50
 #define MAL_TABLE_FLAGS_MASK (UINT64_C(0x7f) << MAL_TABLE_FLAGS_SHIFT)
 
+static inline MalValue mal_table_key_value(u64 key) {
+    switch (key & MAL_TABLE_KIND_MASK) {
+        case MAL_TABLE_INDEX: return mal_value_from_u32((u32) key);
+        case MAL_TABLE_STRING: return MAL_VALUE_STRING | (key & MAKS_PTR);
+        case MAL_TABLE_SYMBOL: return MAL_VALUE_SYMBOL | (key & MAKS_PTR);
+        default: return MAL_VALUE_EMPTY;
+    }
+}
+
 typedef struct MalTableEntry {
     // Kind zero is dead; ownership survives deletion until the RAW sidecar is freed.
     u64 key;
