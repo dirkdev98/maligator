@@ -1,11 +1,4 @@
 /**
- * Cache identity of this stripper's erasure behavior. Bump it whenever a change
- * can produce different output for source that already stripped successfully;
- * the compiler includes it in the producer identity of every record.
- */
-export const TYPE_STRIPPER_IDENTITY = "compact-type-strip-v12";
-
-/**
  * Erase types in place: every type span becomes spaces, so the result has the
  * same UTF-16 length, line breaks, and column positions as the input and needs no
  * source map. Throws on syntax outside the strip-only contract.

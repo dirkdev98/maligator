@@ -49,7 +49,7 @@ describe.skipIf(!buildsNative)("R11 record integrity", () => {
 		pack = preparedPack();
 	}, 30 * 60_000);
 
-	test("a change to the TypeScript erasure version invalidates warm records", () => {
+	test("a build by another compiler reuses no warm records", () => {
 		const target = sourceProject({
 			"main.js": 'import { answer } from "./answer.ts"; console.log(answer);',
 			"answer.ts": "export const answer: number = 42;",
@@ -60,18 +60,19 @@ describe.skipIf(!buildsNative)("R11 record integrity", () => {
 		expect(warm.status, warm.stderr).toBe(0);
 		expect(warm.trace!.counters.parses).toBe(0);
 
-		// Change the loaded version without changing the source bytes the producer hashes.
-		const hook = path.join(target.root, "strip-version.mjs");
+		// Report another compiler identity, as a compiled driver does, without changing
+		// the source bytes the producer hashes.
+		const hook = path.join(target.root, "compiler-identity.mjs");
 		writeFileSync(
 			hook,
 			`import { registerHooks } from "node:module";
 registerHooks({
 	load(url, context, nextLoad) {
 		const entry = nextLoad(url, context);
-		if (!url.endsWith("/compiler/compact-type-strip.ts")) return entry;
+		if (!url.endsWith("/driver/embedded-node.ts")) return entry;
 		const source = String(entry.source).replace(
-			/(export const TYPE_STRIPPER_IDENTITY = "[^"]+)/,
-			"$1-test",
+			/(embeddedCompilerIdentity: string \\| undefined = )undefined/,
+			'$1"another compiler"',
 		);
 		return { ...entry, source };
 	},

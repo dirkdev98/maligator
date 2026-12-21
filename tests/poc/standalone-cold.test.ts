@@ -41,7 +41,9 @@ const LINKER_LOOKUP =
 			}
 		: {
 				programs: ["ld.lld"],
-				failure: /ld\.lld is not on PATH; linking for x86_64-unknown-linux-gnu needs it/,
+				failure: new RegExp(
+					`ld\\.lld is not on PATH; linking for ${hostTarget} needs it`,
+				),
 			};
 
 interface BuildTrace {

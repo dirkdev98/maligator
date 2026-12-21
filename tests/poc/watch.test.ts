@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import type { WatchMessage } from "../../bench/poc/scaling/harness.ts";
+import { isLinuxPackTarget } from "../../src/driver/pack.ts";
 import {
 	build,
 	buildsNative,
@@ -56,10 +57,9 @@ async function withWatch(
 }
 
 /** Link arguments that change the executable's bytes but not what it does. */
-const RELAYOUT =
-	hostTarget === "x86_64-unknown-linux-gnu"
-		? ["--build-id=sha1"]
-		: ["-headerpad", "0x8000"];
+const RELAYOUT = isLinuxPackTarget(hostTarget)
+	? ["--build-id=sha1"]
+	: ["-headerpad", "0x8000"];
 
 describe.skipIf(!buildsNative)("watch", () => {
 	let pack = "";

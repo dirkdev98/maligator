@@ -1,20 +1,16 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { embeddedCompilerIdentity } from "#driver/embedded";
-import { TYPE_STRIPPER_IDENTITY } from "../compiler/compact-type-strip.ts";
 import { sha256 } from "../store/store.ts";
+import { Packages, PackageResolutionError, RealPaths } from "./resolve.ts";
 
-const require = createRequire(import.meta.url);
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 let identity: string | undefined;
 
 /**
  * The producer identity in every record key: the bytes of every first-party module
- * the compiler, driver and store load, the parsers' bytes and the TypeScript erasure
- * version. Keys change when any of those inputs change, so the build discards older
- * producer records.
+ * the compiler, driver and store load, and the parsers' bytes. Keys change when any
+ * of those inputs change, so the build discards older producer records.
  * A compiled driver returns the identity its build embedded, that of the sources it
  * was compiled from, since an installed copy has none to hash. On Node it is computed
  * once per process: a resident watch session keeps running the code it loaded, so
@@ -27,21 +23,41 @@ export function compilerIdentity(): string {
 }
 
 /**
- * The identity a compiled driver built from this checkout embeds: that of the sources
- * on disk now, which it is compiled from. Only the checkout this compiler hashes can
- * be identified, so `importer`, the module that embeds it, must belong to it.
+ * The root of the Maligator checkout `file` belongs to: the directory of the nearest
+ * package.json that names a package, when that package is `maligator`. Unnamed
+ * package.json files only set a module type, so the search passes them.
  */
-export function checkoutCompilerIdentity(importer: string): string {
-	const relative = path.relative(repositoryRoot, importer);
-	if (
-		relative === ".." ||
-		relative.startsWith(`..${path.sep}`) ||
-		path.isAbsolute(relative)
-	)
-		throw new Error(
-			`only the Maligator sources at ${repositoryRoot} can embed this compiler's identity`,
-		);
-	return hashCompilerSources();
+export function compilerCheckout(file: string): string | undefined {
+	for (let directory = path.dirname(file); ;) {
+		const name = packageName(directory);
+		if (name !== undefined) return name === "maligator" ? directory : undefined;
+		const parent = path.dirname(directory);
+		if (parent === directory) return undefined;
+		directory = parent;
+	}
+}
+
+function packageName(directory: string): string | undefined {
+	const file = path.join(directory, "package.json");
+	let text: string;
+	try {
+		text = readFileSync(file, "utf8");
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return undefined;
+		throw error;
+	}
+	let manifest: unknown;
+	try {
+		manifest = JSON.parse(text);
+	} catch {
+		throw new Error(`invalid package.json ${file}`);
+	}
+	const name =
+		typeof manifest === "object" && manifest !== null
+			? (manifest as { name?: unknown }).name
+			: undefined;
+	return typeof name === "string" ? name : undefined;
 }
 
 /**
@@ -53,16 +69,24 @@ export function checkoutCompilerIdentity(importer: string): string {
 const MODULE_SPECIFIER = /\b(?:from|import)\s*\(?\s*(["'`])([.#][^"'`\n]*)\1/g;
 
 /**
- * The compiler identity of the sources on disk now, for a long-running tool that
- * notices edits. The hashed modules are the compiler, driver and store directories
- * and everything they import, so a shared contract they load outside those
- * directories cannot fall out of the key. Compiler code names its modules with
+ * The compiler identity of `checkout` as its sources on disk define it
+ * now, the value that checkout's `compilerIdentity()` computes on Node. A compiled
+ * driver embeds the one of the checkout it was compiled from, and a long-running tool
+ * uses it to notice edits. The hashed modules are the compiler, driver and store
+ * directories and everything they import, so a shared contract they load outside
+ * those directories cannot fall out of the key. Compiler code names its modules with
  * literal specifiers; a computed one would escape this walk.
+ * Package imports and the parsers resolve from the checkout with Node's conditions, never
+ * from the running compiler, so any compiler hashes a checkout alike.
  */
-export function hashCompilerSources(): string {
+export function hashCompilerSources(checkout = repositoryRoot): string {
+	// Resolutions return real paths, so the walk must start from one too.
+	const root = realpathSync(checkout);
+	const inputs = diskInputs();
+	const imports = new Packages(["node"], "import");
 	const sources = new Set(
 		["compiler", "driver", "store"].flatMap((directory) => {
-			const absolute = path.join(repositoryRoot, "src", directory);
+			const absolute = path.join(root, "src", directory);
 			return readdirSync(absolute, { recursive: true, encoding: "utf8" })
 				.filter((file) => file.endsWith(".ts"))
 				.map((file) => path.join(absolute, file));
@@ -72,9 +96,9 @@ export function hashCompilerSources(): string {
 	// Set iteration visits the files added during the loop, so this walks the closure.
 	for (const file of sources) {
 		const bytes = readFileSync(file);
-		digests.set(path.relative(repositoryRoot, file), sha256(bytes));
+		digests.set(path.relative(root, file), sha256(bytes));
 		for (const [, , specifier] of bytes.toString("utf8").matchAll(MODULE_SPECIFIER)) {
-			const target = specifierPath(file, specifier!);
+			const target = specifierPath(file, specifier!, imports, inputs);
 			if (
 				target !== undefined &&
 				!sources.has(target) &&
@@ -84,26 +108,52 @@ export function hashCompilerSources(): string {
 		}
 	}
 	const parts = [...digests.keys()].sort().flatMap((file) => [file, digests.get(file)!]);
-	parts.push(
-		"cjs-module-lexer",
-		sha256(readFileSync(require.resolve("cjs-module-lexer"))),
-		"meriyah",
-		sha256(readFileSync(fileURLToPath(import.meta.resolve("meriyah")))),
-		TYPE_STRIPPER_IDENTITY,
-	);
+	// The compiler requires cjs-module-lexer's CommonJS entry and imports meriyah.
+	const manifest = path.join(root, "package.json");
+	for (const [name, packages] of [
+		["cjs-module-lexer", new Packages(["node"], "require")],
+		["meriyah", imports],
+	] as const) {
+		const entry = packages.resolve(manifest, name, inputs);
+		if (entry === undefined) throw new Error(`cannot find ${name} from ${root}`);
+		parts.push(name, sha256(readFileSync(entry)));
+	}
 	return sha256(parts.join("\n"));
+}
+
+/** The file system as the package resolver reads it, for one consistent pass. */
+function diskInputs() {
+	const paths = new RealPaths();
+	return {
+		resolve: (file: string) => paths.resolve(file),
+		read(file: string): { bytes: Uint8Array | null } {
+			try {
+				return { bytes: readFileSync(file) };
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR")
+					return { bytes: null };
+				throw error;
+			}
+		},
+	};
 }
 
 /**
  * The path a specifier names, or undefined for a package import that does not resolve.
  * A matched mention that is no import may still name a missing file or a directory.
  */
-function specifierPath(importer: string, specifier: string): string | undefined {
+function specifierPath(
+	importer: string,
+	specifier: string,
+	packages: Packages,
+	inputs: ReturnType<typeof diskInputs>,
+): string | undefined {
 	if (!specifier.startsWith("#")) return path.resolve(path.dirname(importer), specifier);
-	// Package imports resolve the same from every module of this package.
 	try {
-		return fileURLToPath(import.meta.resolve(specifier));
-	} catch {
-		return undefined;
+		return packages.resolve(importer, specifier, inputs);
+	} catch (error) {
+		if (error instanceof PackageResolutionError) return undefined;
+		throw error;
 	}
 }

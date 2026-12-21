@@ -129,7 +129,7 @@ import {
 	observeLiveAsset,
 	resolveAsset,
 } from "./assets.ts";
-import { checkoutCompilerIdentity, compilerIdentity } from "./identity.ts";
+import { compilerCheckout, compilerIdentity, hashCompilerSources } from "./identity.ts";
 import { PatchDeclined, PublishedImage, verifiedDigest } from "./image/image.ts";
 import type { FamilyChange } from "./image/image.ts";
 import {
@@ -1273,6 +1273,24 @@ class BuildRun {
 	readonly #failures: Array<unknown> = [];
 	readonly #diagnostics: Array<Diagnostic> = [];
 	readonly #importErrors = new Map<string, string>();
+	/**
+	 * Each module that imports `maligator:compiler-identity`, by id: the Maligator
+	 * checkout it belongs to and where it imports it. The generated module describes
+	 * one checkout.
+	 */
+	readonly #identityImporters = new Map<
+		string,
+		{
+			readonly checkout: string;
+			readonly at: {
+				readonly file: string;
+				readonly line: number;
+				readonly column: number;
+			};
+		}
+	>();
+	/** The compiler identity of each checkout in `#identityImporters`. */
+	readonly #checkoutIdentities = new Map<string, string>();
 	/** Whether discovery has placed each early error in the static graph or a dynamic load. */
 	#linksPrepared = false;
 	readonly #packages: Packages;
@@ -1818,6 +1836,8 @@ class BuildRun {
 		this.#cyclic = new Set();
 		this.#deferred.clear();
 		this.#importErrors.clear();
+		this.#identityImporters.clear();
+		this.#checkoutIdentities.clear();
 		this.#linksPrepared = false;
 		this.#observations = undefined;
 		this.#resolutions = undefined;
@@ -1905,9 +1925,8 @@ class BuildRun {
 			id === PROCESS_MODULE
 				? { source: this.#processSource() }
 				: id === COMPILER_IDENTITY_MODULE
-					? this.#compilerIdentitySource(at)
+					? this.#compilerIdentitySource(at.id)
 					: this.#c.options.ffi?.modules.get(id);
-		if (generated === null) return;
 		const asset = this.#assetSource(id);
 		let observed =
 			asset ??
@@ -2196,30 +2215,16 @@ class BuildRun {
 
 	/**
 	 * The identity of the Maligator sources being compiled, which their compiled driver
-	 * reports instead of hashing a checkout it may not have; null after a diagnostic.
+	 * reports instead of hashing a checkout it may not have. It describes the checkout
+	 * of the importer discovery reached first; `#checkIdentityImporters` rejects the
+	 * build when another importer belongs to a different one.
 	 */
-	#compilerIdentitySource(at: {
-		id: string;
-		line: number;
-		column: number;
-	}): { source: Uint8Array } | null {
-		let identity: string;
-		try {
-			identity = checkoutCompilerIdentity(
-				this.#nodes.get(at.id)?.path ?? path.join(this.#rootDirectory, at.id),
-			);
-		} catch (error) {
-			this.#diagnostics.push({
-				file: at.id,
-				line: at.line,
-				column: at.column,
-				message: `cannot embed the compiler identity: ${error instanceof Error ? error.message : String(error)}`,
-			});
-			return null;
-		}
+	#compilerIdentitySource(importer: string): { source: Uint8Array } {
+		// `#locate` hashes the checkout of every importer before discovery visits this.
+		const { checkout } = this.#identityImporters.get(importer)!;
 		return {
 			source: new TextEncoder().encode(
-				`export const compilerIdentity = ${JSON.stringify(identity)};`,
+				`export const compilerIdentity = ${JSON.stringify(this.#checkoutIdentities.get(checkout)!)};`,
 			),
 		};
 	}
@@ -2277,7 +2282,24 @@ class BuildRun {
 			return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
 		}
 		if (at.specifier === PROCESS_MODULE) return PROCESS_MODULE;
-		if (at.specifier === COMPILER_IDENTITY_MODULE) return COMPILER_IDENTITY_MODULE;
+		if (at.specifier === COMPILER_IDENTITY_MODULE) {
+			const site = { file: at.id, line: at.line, column: at.column };
+			try {
+				const checkout = compilerCheckout(node.path);
+				if (checkout === undefined)
+					throw new Error("the importing module belongs to no Maligator checkout");
+				if (!this.#checkoutIdentities.has(checkout))
+					this.#checkoutIdentities.set(checkout, hashCompilerSources(checkout));
+				this.#identityImporters.set(node.id, { checkout, at: site });
+			} catch (error) {
+				this.#diagnostics.push({
+					...site,
+					message: `cannot embed the compiler identity: ${error instanceof Error ? error.message : String(error)}`,
+				});
+				return undefined;
+			}
+			return COMPILER_IDENTITY_MODULE;
+		}
 		const data = /^\0data:(json|text|bytes):([^]*)$/u.exec(at.specifier);
 		if (data !== null) {
 			const requested = data[2]!;
@@ -3155,12 +3177,31 @@ class BuildRun {
 				this.#rethrow();
 				if (discovered || this.#work.size > 0) continue;
 				if (this.#workerRoleChanged) return;
+				this.#checkIdentityImporters();
 				this.#prepareDynamicLinks();
 				this.#rethrow();
 			}
 			if (this.#deferred.size === 0) return;
 			this.#resolveDeferred();
 		}
+	}
+
+	/**
+	 * Rejects a program whose modules from different checkouts import
+	 * `maligator:compiler-identity`, which describes one checkout. Every importer gets the
+	 * diagnostic, so it does not depend on which one discovery reached first.
+	 */
+	#checkIdentityImporters(): void {
+		const checkouts = new Set(
+			[...this.#identityImporters.values()].map(({ checkout }) => checkout),
+		);
+		if (checkouts.size < 2) return;
+		const named = [...checkouts].sort().join(", ");
+		for (const { at } of this.#identityImporters.values())
+			this.#diagnostics.push({
+				...at,
+				message: `${COMPILER_IDENTITY_MODULE} describes one Maligator checkout, but modules of ${named} import it`,
+			});
 	}
 
 	/** Throws the build's diagnostics, each once, in file and position order. */
@@ -4941,9 +4982,8 @@ const TIMESTAMP_MARGIN_NS = 1_000_000_000n;
 
 /**
  * An input's bytes, or null when nothing readable is at that path, with its identity
- * before the read. A library source a compiled driver embeds is read from the driver,
- * also where its build-time path exists, so the sources it compiles into programs
- * are its own.
+ * before the read. A library source that a compiled driver serves from its own copy
+ * (`embeddedLibrarySource`) has no file identity; its digest stands for it.
  */
 function readInputState(file: string): InputState {
 	const takenNs = BigInt(Date.now()) * 1_000_000n - TIMESTAMP_MARGIN_NS;

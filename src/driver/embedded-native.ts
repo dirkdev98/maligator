@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { embedDirectory } from "maligator:assets";
 import type { EmbeddedFile } from "maligator:assets";
@@ -32,13 +33,18 @@ let libraryFiles: Map<string, EmbeddedFile> | undefined;
 
 /**
  * The embedded library source at `file`, by the path it had when this driver was
- * built. Programs then get the module ids the Node-hosted driver gives them, so both
- * build the same executable.
+ * built, once the checkout it was built from is gone. Programs then get the module ids
+ * the Node-hosted driver gives them, so both build the same executable.
+ * While that source directory exists, the driver reads it as the Node-hosted driver
+ * does: a self-build of an edited checkout embeds the edited library, and no path has
+ * two contents in one build. The directory is checked once per process.
  */
 export function embeddedLibrarySource(file: string): EmbeddedFile | undefined {
 	if (!file.startsWith(libraryRoot)) return undefined;
-	libraryFiles ??= new Map(
-		librarySources.files().map((member) => [libraryRoot + member.path, member]),
-	);
+	libraryFiles ??= existsSync(libraryRoot)
+		? new Map()
+		: new Map(
+				librarySources.files().map((member) => [libraryRoot + member.path, member]),
+			);
 	return libraryFiles.get(file);
 }
