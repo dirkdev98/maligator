@@ -6,11 +6,44 @@
 
 #include <stdlib.h>
 
+typedef struct MalPocFunctionSource {
+    void *binding;
+    void (*release_binding)(void *);
+    MalValue text;
+    i32 function;
+} MalPocFunctionSource;
+
 static void mal_poc_mark_portable(MalDynamicCode *code) {
     MalPocIsolateState *state = code->state;
     mal_gc_mark_values(state->function_values, code->image.function_count);
     mal_gc_mark_values(state->evaluations, 2 * code->image.function_count);
     mal_gc_mark_values(state->cells, state->cell_count);
+    MalPocFunctionSource *source = state->owner;
+    mal_gc_mark_values(&source->text, 1);
+}
+
+static void release_portable_owner(void *owner) {
+    MalPocFunctionSource *source = owner;
+    source->release_binding(source->binding);
+    free(source);
+}
+
+void mal_poc_set_function_source(MalVm *vm, i32 function, MalValue text) {
+    MalDynamicCode *code = mal_vm_dynamic_code(vm, function);
+    if (code == nullptr || code->mark_state != mal_poc_mark_portable) abort();
+    MalPocIsolateState *state = code->state;
+    MalPocFunctionSource *source = state->owner;
+    source->function = function;
+    source->text = text;
+    mal_gc_card(&code->header, text);
+}
+
+MalValue mal_poc_function_source(MalVm *vm, i32 function) {
+    MalDynamicCode *code = mal_vm_dynamic_code(vm, function);
+    if (code == nullptr || code->mark_state != mal_poc_mark_portable) return MAL_VALUE_UNDEFINED;
+    MalPocIsolateState *state = code->state;
+    const MalPocFunctionSource *source = state->owner;
+    return source->function == function ? source->text : MAL_VALUE_UNDEFINED;
 }
 
 static void mal_poc_release_portable(MalDynamicCode *code) {
@@ -123,8 +156,13 @@ bool mal_poc_register_portable(
     state->evaluations = calloc(2 * (usize) count, sizeof(MalValue));
     if (functions == nullptr || files == nullptr || entries == nullptr || source == nullptr ||
         metadata == nullptr || state->evaluations == nullptr) abort();
-    state->owner = owner;
-    state->release_owner = release;
+    MalPocFunctionSource *function_source = malloc(sizeof *function_source);
+    if (function_source == nullptr) abort();
+    *function_source = (MalPocFunctionSource) {
+        .binding = owner, .release_binding = release, .text = MAL_VALUE_UNDEFINED, .function = -1,
+    };
+    state->owner = function_source;
+    state->release_owner = release_portable_owner;
     MalDynamicCode *code = mal_heap_alloc(&vm->heap, sizeof *code, MAL_HEAP_DYNAMIC_CODE);
     code->image = (MalRuntimeImage) {
         .functions = functions, .function_count = count, .files = files, .file_count = count,

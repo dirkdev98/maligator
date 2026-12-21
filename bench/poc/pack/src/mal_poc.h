@@ -605,6 +605,8 @@ void mal_poc_eval_declarations(MalVm *vm, MalValue flags, const MalValue *entrie
 typedef MalValue (*MalPocDirectEval)(MalVm *vm, MalValue text, MalValue layout, MalValue environment);
 void mal_poc_install_direct_eval(MalVm *vm, MalPocDirectEval eval);
 bool mal_poc_portable_roots_compatible(const MalVm *vm, bool precise);
+void mal_poc_set_function_source(MalVm *vm, int32_t function, MalValue text);
+MalValue mal_poc_function_source(MalVm *vm, int32_t function);
 
 /* What the pack starts the VM with; `mal_poc_launch` may change it first. */
 typedef struct MalPocLaunch {

@@ -1,3 +1,4 @@
+import { isParseError, parseScript } from "meriyah";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
@@ -18,14 +19,29 @@ export interface DynamicSourcePolicy {
  * TypeScript erasure and entry resolution, and `origin` only names it in
  * diagnostics and stack frames.
  */
+export type DynamicFunctionPrefix =
+	| "function"
+	| "function*"
+	| "async function"
+	| "async function*";
+
 type DynamicSourceRequest = {
-	readonly text: string;
-	readonly goal: "script";
 	readonly origin: string;
 	readonly policy: DynamicSourcePolicy;
 } & (
-	| { readonly context: "indirect-eval" }
-	| { readonly context: "direct-eval"; readonly layout: EvalScopeLayout }
+	| { readonly goal: "script"; readonly text: string; readonly context: "indirect-eval" }
+	| {
+			readonly goal: "script";
+			readonly text: string;
+			readonly context: "direct-eval";
+			readonly layout: EvalScopeLayout;
+	  }
+	| {
+			readonly goal: "function";
+			readonly prefix: DynamicFunctionPrefix;
+			readonly parameters: string;
+			readonly body: string;
+	  }
 );
 
 export type DynamicSourceResult =
@@ -35,6 +51,7 @@ export type DynamicSourceResult =
 			readonly image: Uint8Array;
 			/** Global names the code reads or writes, which the runtime resolves at execution. */
 			readonly globals: ReadonlyArray<string>;
+			readonly functionSource?: string;
 	  }
 	| { readonly kind: "rejected"; readonly diagnostics: ReadonlyArray<Diagnostic> };
 
@@ -45,12 +62,26 @@ export type DynamicSourceResult =
 export function compileDynamicSource(request: DynamicSourceRequest): DynamicSourceResult {
 	const { policy } = request;
 	let module;
+	let functionSource: string | undefined;
 	try {
-		module = analyzeModule(request.origin, "entry", request.text, {
+		let text;
+		if (request.goal === "function") {
+			const { prefix, parameters, body } = request;
+			const head = `${prefix} anonymous(`;
+			checkFunctionFragment(request.origin, head, parameters, "");
+			checkFunctionFragment(request.origin, head, "", body);
+			functionSource = `${head}${parameters}\n) {\n${body}\n}`;
+			text = `(${functionSource})`;
+		} else text = request.text;
+		const layout =
+			request.goal === "script" && request.context === "direct-eval"
+				? request.layout
+				: undefined;
+		module = analyzeModule(request.origin, "entry", text, {
 			digest: fingerprint,
-			script:
-				request.context === "direct-eval" && request.layout.strict ? "strict" : "sloppy",
-			evalCode: request.context === "direct-eval" ? request.layout : true,
+			script: layout?.strict ? "strict" : "sloppy",
+			evalCode: layout ?? true,
+			...(request.goal === "function" ? { dynamicFunction: true } : {}),
 			...(policy.mutablePrimordials ? { mutablePrimordials: true } : {}),
 		});
 	} catch (error) {
@@ -78,7 +109,55 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 		// reads it, so the image claims no installers of its own.
 		image: assembleImage(records, "", [], policy.mutablePrimordials, policy.realms),
 		globals: [...globals].sort(),
+		...(functionSource !== undefined ? { functionSource } : {}),
 	};
+}
+
+function checkFunctionFragment(
+	origin: string,
+	head: string,
+	parameters: string,
+	body: string,
+) {
+	const beforeBody = `(${head}${parameters}\n) `;
+	const text = `${beforeBody}{\n${body}\n})`;
+	let line = 1;
+	let column = 1;
+	let message = "a dynamic function fragment crossed its grammar boundary";
+	try {
+		const { body: statements } = parseScript(text, {
+			ranges: true,
+			webcompat: true,
+			lexical: true,
+		});
+		const [statement] = statements;
+		const expression = statement?.type === "ExpressionStatement" && statement.expression;
+		// Completing the other fragment with empty grammar is sufficient only if
+		// the parser uses the generated delimiters.
+		if (
+			statements.length === 1 &&
+			expression &&
+			expression.type === "FunctionExpression" &&
+			expression.start === 1 &&
+			expression.body?.start === beforeBody.length &&
+			expression.body.end === text.length - 1
+		)
+			return;
+	} catch (error) {
+		if (!isParseError(error)) throw error;
+		line = error.loc.start.line;
+		column = error.loc.start.column + 1;
+		message = error.description;
+	}
+	throw new CompileError([
+		{
+			file: origin,
+			line,
+			column,
+			earlyError: { phase: "parse", name: "SyntaxError" },
+			message,
+		},
+	]);
 }
 
 /**

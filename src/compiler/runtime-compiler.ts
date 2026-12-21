@@ -1,4 +1,5 @@
 import { compileDynamicSource } from "./dynamic-source.ts";
+import type { DynamicFunctionPrefix } from "./dynamic-source.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
 
 /**
@@ -12,9 +13,8 @@ declare global {
 }
 
 /**
- * Returns the image of eval's code, or the name and message of the
- * error eval throws instead: `SyntaxError` when the text is not a valid Script,
- * `EvalError` when it uses what eval does not run yet.
+ * Returns a verified image, paired with the original source for a dynamic
+ * function, or the name and message of a compilation error.
  */
 __malRuntimeCompiler = (
 	text: string,
@@ -22,20 +22,30 @@ __malRuntimeCompiler = (
 	realms: boolean,
 	preciseRoots: boolean,
 	layout: string | undefined,
-): Uint8Array | [string, string] => {
-	const result = compileDynamicSource({
-		text,
-		goal: "script",
-		...(layout === undefined
-			? { context: "indirect-eval" as const }
-			: {
-					context: "direct-eval" as const,
-					layout: JSON.parse(layout) as EvalScopeLayout,
-				}),
-		origin: "eval",
-		policy: { mutablePrimordials, realms, preciseRoots },
-	});
-	if (result.kind === "image") return result.image;
+	prefix: DynamicFunctionPrefix | undefined,
+	parameters: string,
+): Uint8Array | [Uint8Array | string, string] => {
+	const policy = { mutablePrimordials, realms, preciseRoots };
+	const result = compileDynamicSource(
+		prefix === undefined
+			? {
+					text,
+					goal: "script",
+					...(layout === undefined
+						? { context: "indirect-eval" as const }
+						: {
+								context: "direct-eval" as const,
+								layout: JSON.parse(layout) as EvalScopeLayout,
+							}),
+					origin: "eval",
+					policy,
+				}
+			: { body: text, goal: "function", prefix, parameters, origin: "Function", policy },
+	);
+	if (result.kind === "image")
+		return result.functionSource === undefined
+			? result.image
+			: [result.image, result.functionSource];
 	const [first] = result.diagnostics;
 	const syntax = result.diagnostics.every(
 		({ earlyError }) => earlyError?.name === "SyntaxError",

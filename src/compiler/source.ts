@@ -119,6 +119,7 @@ export interface AnalyzeOptions {
 	 * completion value. A direct eval carries the caller's static layout.
 	 */
 	readonly evalCode?: true | EvalScopeLayout;
+	readonly dynamicFunction?: true;
 	/**
 	 * Family summaries of an earlier revision of the module. A declaration whose
 	 * identity matches one of theirs takes its summaries from there, and its body is
@@ -323,6 +324,7 @@ interface ModuleContext {
 	readonly mutablePrimordials: boolean;
 	readonly script: boolean;
 	readonly evalCode: boolean;
+	readonly dynamicFunction: ESTree.FunctionExpression | undefined;
 	readonly evalSites: WeakSet<ESTree.CallExpression> | undefined;
 	readonly containsEval: WeakSet<ESTree.Node> | undefined;
 	readonly evalOwners: WeakSet<ESTree.Node> | undefined;
@@ -686,6 +688,17 @@ export function analyzeModule(
 	}
 
 	lap("parse");
+	let dynamicFunction: ESTree.FunctionExpression | undefined;
+	if (options.dynamicFunction) {
+		const [statement] = program.body;
+		if (
+			program.body.length !== 1 ||
+			statement?.type !== "ExpressionStatement" ||
+			statement.expression.type !== "FunctionExpression"
+		)
+			throw new Error("expected a single dynamic function expression");
+		dynamicFunction = statement.expression;
+	}
 	const commonJS = options.commonJS
 		? commonJSDeclarations(program, options.commonJS)
 		: undefined;
@@ -1727,6 +1740,7 @@ export function analyzeModule(
 				mutablePrimordials: options.mutablePrimordials === true,
 				script,
 				evalCode,
+				dynamicFunction,
 				evalSites: dynamicSites?.sites,
 				containsEval: dynamicSites?.contains,
 				evalOwners: dynamicSites?.owners,
@@ -3863,7 +3877,12 @@ class FamilyLowering {
 			((this.#outer && this.#outer.#strict) ??
 				(this.#context.strict && this.name !== COMMONJS_WRAPPER)) ||
 			(node.body?.type === "BlockStatement" && hasStrictDirective(node.body.body));
-		if (node.type === "FunctionExpression" && node.id) {
+		// CreateDynamicFunction sets a display name without a named expression's self binding.
+		if (
+			node.type === "FunctionExpression" &&
+			node.id &&
+			node !== this.#context.dynamicFunction
+		) {
 			this.#declare(node.id.name, "const").functionName = true;
 			const position = node.start ?? 0;
 			const self = this.owner

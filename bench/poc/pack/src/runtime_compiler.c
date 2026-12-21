@@ -4,8 +4,10 @@
 
 #include "array_object.h"
 #include "ascii.h"
+#include "checked_size.h"
 #include "gc.h"
 #include "intrinsics.h"
+#include "object_ops.h"
 #include "typed_array_object.h"
 #include "vm_ops.h"
 
@@ -148,16 +150,19 @@ static bool start_compiler(MalVm *vm) {
  * compiler runs no code of the caller, so a failure inside it becomes an EvalError
  * of the caller's realm instead of leaking an object of the private one.
  */
-static MalPortablePlan *compile_eval_code(MalVm *vm, MalValue text, MalValue layout) {
+static MalPortablePlan *compile_code(MalVm *vm, MalValue text, MalValue layout,
+    const MalValue *function, MalValue *function_source) {
     if (isolate_compiler.vm != vm && !start_compiler(vm)) return nullptr;
     MalRealm *caller = vm->current_realm;
-    MalValue roots[7] = {
+    MalValue roots[] = {
         MAL_VALUE_UNDEFINED,
         text,
         MAL_RUNNER_MUTABLE_PRIMORDIALS ? MAL_VALUE_TRUE : MAL_VALUE_FALSE,
         MAL_RUNNER_REALMS ? MAL_VALUE_TRUE : MAL_VALUE_FALSE,
         vm->runtime_image->conservative_stack_roots ? MAL_VALUE_FALSE : MAL_VALUE_TRUE,
         layout,
+        function != nullptr ? function[0] : MAL_VALUE_UNDEFINED,
+        function != nullptr ? function[1] : MAL_VALUE_UNDEFINED,
         MAL_VALUE_UNDEFINED,
     };
     MalRootSpan span;
@@ -166,35 +171,42 @@ static MalPortablePlan *compile_eval_code(MalVm *vm, MalValue text, MalValue lay
     MalCompletion result = {.kind = MAL_COMPLETION_THROW};
     if (mal_vm_get_property(vm, mal_realm_global(isolate_compiler.realm),
             mal_intrinsic_string_key(vm, compiler_binding), &roots[0]))
-        result = mal_vm_call_value(vm, roots[0], MAL_VALUE_UNDEFINED, roots + 1, 5);
+        result = mal_vm_call_value(vm, roots[0], MAL_VALUE_UNDEFINED, roots + 1, 7);
     mal_realm_switch(vm, caller);
     MalPortablePlan *plan = nullptr;
     if (result.kind != MAL_COMPLETION_NORMAL) {
         compiler_failed(vm, "the runtime compiler failed");
-    } else if (mal_value_is_typed_array_object(result.value)) {
+    } else {
+        roots[8] = result.value;
+        MalValue image = result.value;
+        if (mal_value_is_array_object(result.value)) {
+            MalArrayObject *pair = mal_value_to_array_object(result.value);
+            MalValue detail;
+            if (!mal_array_object_dense_get(pair, 0, &image) ||
+                !mal_array_object_dense_get(pair, 1, &detail) || !mal_value_is_string(detail)) {
+                fail(vm, "the runtime compiler returned an invalid response");
+                goto done;
+            }
+            if (mal_value_is_string(image)) {
+                mal_vm_throw_error_value(vm,
+                    mal_string_equals_ascii(mal_value_to_string(image), "SyntaxError")
+                        ? MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE : MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE,
+                    detail);
+                goto done;
+            }
+            if (function_source != nullptr) *function_source = detail;
+        }
         MalTypedArraySpan bytes;
-        if (!mal_typed_array_object_fixed_span(mal_value_to_typed_array_object(result.value), &bytes))
+        if ((function_source != nullptr && !mal_value_is_string(*function_source)) ||
+            !mal_value_is_typed_array_object(image) ||
+            !mal_typed_array_object_fixed_span(mal_value_to_typed_array_object(image), &bytes)) {
             fail(vm, "the runtime compiler returned no image");
-        else {
+        } else {
             const char *error = mal_portable_plan_load(bytes.data, bytes.length, &plan);
             if (error != nullptr) fail(vm, error);
         }
-    } else {
-        roots[6] = result.value;
-        MalValue name;
-        MalValue message;
-        if (!mal_value_is_array_object(roots[6]) ||
-            !mal_array_object_dense_get(mal_value_to_array_object(roots[6]), 0, &name) ||
-            !mal_array_object_dense_get(mal_value_to_array_object(roots[6]), 1, &message) ||
-            !mal_value_is_string(name) || !mal_value_is_string(message))
-            fail(vm, "the runtime compiler returned no image");
-        else
-            mal_vm_throw_error_value(vm,
-                mal_string_equals_ascii(mal_value_to_string(name), "SyntaxError")
-                    ? MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE
-                    : MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE,
-                message);
     }
+done:
     mal_gc_unroot(&span);
     return plan;
 }
@@ -205,7 +217,7 @@ static MalValue perform_eval(MalVm *vm, MalValue text, MalValue layout, MalValue
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
     mal_gc_native_rooted_begin(vm);
-    MalPortablePlan *plan = compile_eval_code(vm, roots[0], roots[1]);
+    MalPortablePlan *plan = compile_code(vm, roots[0], roots[1], nullptr, nullptr);
     MalValue result = MAL_VALUE_UNDEFINED;
     if (plan != nullptr) {
         MalPortableBinding *binding;
@@ -218,6 +230,118 @@ static MalValue perform_eval(MalVm *vm, MalValue text, MalValue layout, MalValue
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&span);
     return result;
+}
+
+static const struct {
+    MalIntrinsic constructor;
+    MalIntrinsic fallback;
+    const char *prefix;
+} dynamic_functions[] = {
+    {MAL_INTRINSIC_FUNCTION_CONSTRUCTOR, MAL_INTRINSIC_FUNCTION_PROTOTYPE, "function"},
+    {MAL_INTRINSIC_GENERATOR_FUNCTION_CONSTRUCTOR, MAL_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE, "function*"},
+    {MAL_INTRINSIC_ASYNC_FUNCTION_CONSTRUCTOR, MAL_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE, "async function"},
+    {MAL_INTRINSIC_ASYNC_GENERATOR_FUNCTION_CONSTRUCTOR, MAL_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE, "async function*"},
+};
+
+static MalValue join_parameters(MalVm *vm, const MalValue *parts, i32 count) {
+    if (count == 0) return mal_value_from_string(mal_intrinsic_ascii(vm, ""));
+    if (count == 1) return parts[0];
+    usize length = (usize) count - 1;
+    for (i32 i = 0; i < count; i++) {
+        if (!mal_checked_size_add(length, mal_string_length(mal_value_to_string(parts[i])),
+                MAL_STRING_MAX_CODE_UNITS, &length)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
+            return MAL_VALUE_UNDEFINED;
+        }
+    }
+    c16 *units = mal_heap_alloc_raw(&vm->heap, length * sizeof *units);
+    usize offset = 0;
+    for (i32 i = 0; i < count; i++) {
+        if (i > 0) units[offset++] = ',';
+        MalString *part = mal_value_to_string(parts[i]);
+        usize length = mal_string_length(part);
+        mal_string_copy_range_to(part, 0, length, units + offset);
+        offset += length;
+    }
+    return mal_value_from_string(mal_string_new_owned(&vm->heap, units, length));
+}
+
+static MalValue create_dynamic_function(MalVm *vm, MalValue this_value, const MalValue *args,
+    i32 count, MalValue new_target, MalValue callee) {
+    (void) this_value;
+    usize kind = 0;
+    while (vm->intrinsics[dynamic_functions[kind].constructor] != callee) {
+        if (++kind == countof(dynamic_functions)) abort();
+    }
+    MalValue roots[] = {
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        mal_value_is_undefined(new_target) ? callee : new_target,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+    };
+    MalValue local_parts[8] = {0};
+    MalValue *parts = count <= countof(local_parts) ? local_parts : calloc((usize) count, sizeof *parts);
+    if (parts == nullptr) {
+        fail(vm, "out of memory");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalRootSpan root_span, arg_span, part_span;
+    mal_gc_root(&arg_span, (MalValue *) args, count);
+    mal_gc_root(&part_span, parts, count);
+    mal_gc_root(&root_span, roots, countof(roots));
+    mal_gc_native_rooted_begin(vm);
+    MalValue value = MAL_VALUE_UNDEFINED;
+    for (i32 i = 0; i < count; i++) {
+        MalString *part;
+        if (!mal_vm_to_string(vm, args[i], &part)) goto done;
+        parts[i] = mal_value_from_string(part);
+    }
+    roots[0] = mal_value_from_string(mal_intrinsic_ascii(vm, dynamic_functions[kind].prefix));
+    roots[1] = join_parameters(vm, parts, count > 0 ? count - 1 : 0);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    roots[2] = count > 0 ? parts[count - 1] : mal_value_from_string(mal_intrinsic_ascii(vm, ""));
+    MalPortablePlan *plan = compile_code(vm, roots[2], MAL_VALUE_UNDEFINED, roots, &roots[4]);
+    if (plan == nullptr) goto done;
+    MalObject *prototype;
+    if (!mal_vm_get_prototype_from_constructor(vm, roots[3], dynamic_functions[kind].fallback, &prototype)) {
+        mal_portable_plan_release(plan);
+        goto done;
+    }
+    roots[5] = mal_value_from_object(prototype);
+    MalPortableBinding *binding;
+    const char *error = mal_portable_register(vm, plan, &binding, &roots[6]);
+    mal_portable_plan_release(plan);
+    if (error != nullptr) {
+        fail(vm, error);
+        goto done;
+    }
+    roots[7] = mal_portable_run(vm, binding);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    if (!mal_value_is_function_object(roots[7])) {
+        fail(vm, "the runtime compiler returned no function");
+        goto done;
+    }
+    MalFunctionObject *function = mal_value_to_function_object(roots[7]);
+    mal_object_set_prototype(&function->object, mal_value_to_object(roots[5]));
+    mal_poc_set_function_source(vm, function->function_index, roots[4]);
+    value = roots[7];
+done:
+    mal_gc_native_rooted_end(vm);
+    mal_gc_unroot(&root_span);
+    mal_gc_unroot(&part_span);
+    mal_gc_unroot(&arg_span);
+    if (parts != local_parts) free(parts);
+    return value;
+}
+
+static _Thread_local MalNativeFunctionCallback ordinary_function_to_string;
+
+static MalValue function_to_string(MalVm *vm, MalValue this_value, const MalValue *args,
+    i32 count, MalValue new_target, MalValue callee) {
+    if (mal_value_is_function_object(this_value)) {
+        MalValue source = mal_poc_function_source(vm, mal_value_to_function_object(this_value)->function_index);
+        if (!mal_value_is_undefined(source)) return source;
+    }
+    return ordinary_function_to_string(vm, this_value, args, count, new_target, callee);
 }
 
 /* The native call convention enters the intrinsic's realm before indirect eval. */
@@ -242,6 +366,20 @@ static void install_eval(
     MalValue eval = vm->intrinsics[MAL_INTRINSIC_EVAL];
     if (!mal_value_is_native_function_object(eval)) abort();
     mal_value_to_native_function_object(eval)->callback = indirect_eval;
+    for (usize kind = 0; kind < countof(dynamic_functions); kind++) {
+        MalValue constructor = vm->intrinsics[dynamic_functions[kind].constructor];
+        if (!mal_value_is_native_function_object(constructor)) abort();
+        mal_value_to_native_function_object(constructor)->callback = create_dynamic_function;
+    }
+    MalValue to_string;
+    if (!mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE],
+            mal_intrinsic_string_key(vm, (const byte *) "toString"), &to_string) ||
+        !mal_value_is_native_function_object(to_string)) abort();
+    MalNativeFunctionObject *method = mal_value_to_native_function_object(to_string);
+    if (method->callback != function_to_string) {
+        ordinary_function_to_string = method->callback;
+        method->callback = function_to_string;
+    }
     mal_poc_install_direct_eval(vm, perform_eval);
 }
 

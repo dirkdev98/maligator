@@ -244,19 +244,101 @@ show("after surrogate pair", () => position("'😀', new Error('x')"));
 show("later line", () => position("'é';\\n 'ü', new Error('x')"));
 `;
 
-/** The indirect eval half of tests/local/eval-replaced-globals.mjs. */
+const DYNAMIC_SCOPE = `globalThis.__mg = 12;
+function build() {
+	let __mg = 2;
+	return Function("p", "return p + __mg");
+}
+const a = build(), b = build();
+console.log(a(3), a !== b, a.prototype !== b.prototype);
+globalThis.__mg = 20;
+console.log(a(3), b(3));
+const c = new Function("return [typeof __mg, typeof anonymous]");
+delete globalThis.__mg;
+console.log(...c());
+`;
+
+const DYNAMIC_CONVERSION = `const log = [];
+const mark = s => ({ toString() { log.push(s); return s } });
+for (let i = 0; i < 2; i++) Function(mark("x"), mark("return x"));
+console.log(log.join("|"));
+log.length = 0;
+const stop = { toString() { log.push("stop"); throw 42 } };
+try { Function(stop, mark("return 3")) } catch (e) { console.log(e, log.join("|")) }
+log.length = 0;
+try { new Function(mark("x"), stop) } catch (e) { console.log(e, log.join("|")) }
+`;
+
+const DYNAMIC_GRAMMAR = `function syntax(...args) {
+	try { Function(...args) } catch (e) { console.log(e.name) }
+}
+syntax("a", "a", "'use strict'; return a");
+syntax("/*", "*/ ) {");
+syntax("x) { return x }/*", "*/");
+console.log(Function("a", "a", "return a")(1, 2));
+console.log(Function("x/*", "*/", "return x")(5));
+console.log(Function("x// comment", "return x")(7));
+`;
+
+const DYNAMIC_PROTOTYPE = `function Other() {}
+const proto = {};
+let lookups = 0;
+const target = new Proxy(Other, { get(t, key) {
+	if (key === "prototype") { lookups++; return proto }
+	return Reflect.get(t, key);
+} });
+const f = Reflect.construct(Function, ["x", "this.x = x"], target);
+console.log(Object.getPrototypeOf(f) === proto, new f(4).x, lookups, f.prototype.constructor === f);
+try { Reflect.construct(Function, ["("], target) } catch (e) { console.log(e.name, lookups) }
+Other.prototype = 0;
+console.log(Object.getPrototypeOf(Reflect.construct(Function, [], Other)) === Function.prototype);
+`;
+
+const DYNAMIC_KINDS = `const G = (function*() {}).constructor;
+const A = (async function() {}).constructor;
+const AG = (async function*() {}).constructor;
+const g = G("x", "const a = yield x; return a");
+const a = new A("x", "return (await x) + 1");
+const ag = AG("x", "const a = yield await x; return await a");
+const f = Function("x", "y = 4", "...rest", "return x + y + rest.length");
+for (const [ctor, fn] of [[Function, f], [G, g], [A, a], [AG, ag]]) {
+	console.log(fn.name, fn.length, Object.getPrototypeOf(fn) === ctor.prototype,
+		Object.hasOwn(fn, "prototype"), JSON.stringify(Function.prototype.toString.call(fn)));
+}
+for (const fn of [g, a, ag]) {
+	try { new fn() } catch (e) { console.log(e.name) }
+}
+for (const [ctor, name] of [[G, "yield"], [A, "await"], [AG, "yield"]]) {
+	try { ctor(name, "return 1") } catch (e) { console.log(e.name) }
+}
+const iterator = g(9);
+console.log(JSON.stringify([iterator.next(), iterator.next(10)]));
+async function run() {
+	console.log(await a(Promise.resolve(3)), await A("return await 8")());
+	const iterator = ag(11);
+	console.log(JSON.stringify([await iterator.next(), await iterator.next(Promise.resolve(12))]));
+	console.log(JSON.stringify(new G("yield 13")().next()), JSON.stringify(await new AG("yield 14")().next()));
+}
+run().catch((e) => { console.error(e); process.exitCode = 1 });
+`;
+
+/** Replaced primordials are visible to dynamic code in tests/local/eval-replaced-globals.mjs. */
 const REPLACED_GLOBALS = `const realm = globalThis;
 const indirectEval = eval;
+const make = Function;
 const names = ["Number", "Object", "Array", "String", "Map", "Set", "Math", "Reflect", "globalThis"];
 const originals = names.map((name) => realm[name]);
 let result;
+let constructed;
 try {
 	for (const name of names) realm[name] = null;
 	result = indirectEval("[1 + 2, Number, Object, Array, String, Map, Set, Math, Reflect, globalThis]");
+	constructed = make("return [2 + 3, Number, Object, Array, String, Map, Set, Math, Reflect, globalThis]")();
 } finally {
 	for (let index = 0; index < names.length; index++) realm[names[index]] = originals[index];
 }
 console.log(result[0], result.length, result.slice(1).every((value) => value === null));
+console.log(constructed[0], constructed.length, constructed.slice(1).every((value) => value === null));
 let reads = 0;
 Object.defineProperty(realm, "Number", {
 	configurable: true,
@@ -359,6 +441,58 @@ describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
 			expect(run.stdout).toBe(node(target, CASE_1_ARGS));
 			expect(run.temporaryFiles).toEqual([]);
 		}, 120_000);
+
+		test.each([
+			[
+				"case 8 creates fresh functions that observe the constructor global",
+				DYNAMIC_SCOPE,
+				"15 true true\n23 23\nundefined undefined\n",
+			],
+			[
+				"case 9 converts parameters before the body, even for repeated source",
+				DYNAMIC_CONVERSION,
+				"x|return x|x|return x\n42 stop\n42 x|stop\n",
+			],
+			[
+				"checks the parameter list and body separately and jointly",
+				DYNAMIC_GRAMMAR,
+				"SyntaxError\nSyntaxError\nSyntaxError\n2\n5\n7\n",
+			],
+			[
+				"gets the prototype from newTarget once, after syntax checks",
+				DYNAMIC_PROTOTYPE,
+				"true 4 1 true\nSyntaxError 1\ntrue\n",
+			],
+			[
+				"creates ordinary, generator and async functions with their source and call contracts",
+				DYNAMIC_KINDS,
+				undefined,
+			],
+		] as const)(
+			"%s",
+			async (_label, source, expected) => {
+				const target = await evalScript(packs.locked, source);
+				const run = runIsolated(target);
+				expect(run.status, run.stderr).toBe(0);
+				if (expected !== undefined) expect(run.stdout).toBe(expected);
+				expect(run.stdout).toBe(nodeScript(target));
+				expect(run.temporaryFiles).toEqual([]);
+			},
+			120_000,
+		);
+
+		test.each([{ precise: false }, { precise: true }])(
+			"retains a dynamic function and its source across collection (precise roots = $precise)",
+			({ precise }) => {
+				const source = `const f = Function("x", "return x + 1");
+console.log(f(8), JSON.stringify(f.toString()));`;
+				const target = evalProgram(packs.locked, "locked", source, precise);
+				const run = runIsolated(target, [], true);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout).toBe(node(target));
+			},
+			600_000,
+		);
 
 		test("the compiler and the code it emits survive a collection at every allocation", () => {
 			const target = evalProgram(packs.locked, "locked", CASE_1);
@@ -477,7 +611,7 @@ console.log(eval("this.marker"), eval("arguments[0]") === exports,
 			const target = evalProgram(packs.mutable, "mutable", REPLACED_GLOBALS);
 			const run = runIsolated(target);
 			expect(run.status, run.stderr).toBe(0);
-			expect(run.stdout).toBe("3 10 true\ntrue 0 18 1\n");
+			expect(run.stdout).toBe("3 10 true\n5 10 true\ntrue 0 18 1\n");
 			expect(run.stdout).toBe(node(target));
 		}, 120_000);
 	},
