@@ -1225,13 +1225,18 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_general(
     u32 execution_flags = 0;
     usize length = mal_string_length(s);
     const MalRegExpEngine *engine = mal_regexp_require_engine();
-    int32_t ngroups = subject.latin1
-        ? engine->exec_latin1(
+    int32_t ngroups;
+    if (subject.latin1) {
+        bool dependent = s->storage == MAL_STRING_STORAGE_DEPENDENT;
+        ngroups = engine->exec_latin1(
             matcher, subject.latin1_units, length, start, s,
-            vm->heap.identity, vm->heap.epoch, caps, caps_cap, &execution_flags)
-        : engine->exec_utf16(
+            dependent ? s->parent : s, dependent ? s->slice_offset : 0,
+            vm->heap.identity, vm->heap.epoch, caps, caps_cap, &execution_flags);
+    } else {
+        ngroups = engine->exec_utf16(
             matcher, (const uint16_t *) subject.utf16_units, length, start, s,
             vm->heap.identity, vm->heap.epoch, caps, caps_cap, &execution_flags);
+    }
     if ((execution_flags & MAL_REGEXP_EXEC_FAST) == 0) {
         i64 scratch_delta = engine->scratch_delta(matcher);
         if (scratch_delta > 0) mal_heap_charge_external(&vm->heap, (usize) scratch_delta);

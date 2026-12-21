@@ -225,6 +225,11 @@ control separate rather than subtracting it from Express timings. Runs warm 10,0
 requests before timing; alternate repeated production runs and compare identical
 response oracles. `EXPRESS_DURATION_MS` extends a run for physical stack sampling.
 
+For Markdown CLI profiles, build [md2html.mjs](../bench/markdown/md2html.mjs)
+with `maligator build --production`. Run the same script with Node.js or Bun
+and pass the same render count as the first argument on each runtime. Compare
+the HTML checksum and front-matter fields before comparing timings.
+
 Inspect all planned work before a time-sensitive experiment:
 
 ```sh

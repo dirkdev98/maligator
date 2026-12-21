@@ -76,3 +76,12 @@ backreferences rather than upstream's alternation. Only one of the groups can ha
 matched, and an unmatched group's backreference matches empty, so the
 concatenation matches that group's text. The alternation let an earlier, unmatched
 group's empty match win.
+
+# Lazy single-character repetition
+
+Upstream finds how far a lazy single-character loop such as `[^]*?` or `.*?` could
+reach before it tries the continuation, which scans the rest of the subject even
+when the continuation matches a few characters later. The local backend records
+the loop's position and its remaining count instead, and each backtrack matches one
+more body character with the loop's own matcher. A body that stops matching ends the
+loop's alternatives, and a surrogate pair advances as one character in Unicode mode.

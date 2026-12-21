@@ -1,0 +1,43 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
+import {
+	buildBackendPairFromOneProgramImage,
+	runToStdout,
+} from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
+const fixture = "tests/local/regexp-lazy-quantifier.mjs";
+const expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
+
+describe("lazy RegExp repetition", () => {
+	const outDir = mkdtempSync(join(tmpdir(), "mal-regexp-lazy-quantifier-"));
+	const outputs: Array<Record<string, unknown>> = [];
+	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+
+	beforeAll(() => {
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "regexp-lazy-quantifier",
+			outDir,
+			config: resolveBuildConfig({
+				engine: {
+					eval: false,
+					realms: false,
+					regexp: true,
+					intl: { enabled: false },
+					temporal: false,
+				},
+			}),
+		});
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			outputs.push(JSON.parse(runToStdout(binary)) as Record<string, unknown>);
+		}
+	});
+
+	it.each(Object.entries(expected))("matches Node for %s", (key, result) => {
+		for (const output of outputs) expect(output[key]).toEqual(result);
+	});
+});

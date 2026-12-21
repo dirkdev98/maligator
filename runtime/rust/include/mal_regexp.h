@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /* Bump with regexp.rs when the ownership or execution contract changes. */
-#define MAL_REGEXP_ABI_VERSION 16u
+#define MAL_REGEXP_ABI_VERSION 17u
 
 /* Returns the ABI version compiled into the linked archive. */
 uint32_t mal_regexp_abi_version(void);
@@ -83,9 +83,13 @@ int32_t mal_regexp_exec(void *handle, const uint16_t *subject, size_t subject_le
 
 /* mal_regexp_exec over compact Latin-1 bytes, one byte per UTF-16 code unit.
  * The subject string itself is never widened: ASCII text is matched in place
- * and other subjects through a widened copy cached for the same identity. */
+ * and other subjects through a widened copy cached for the same identity.
+ * backing_identity identifies the immutable backing cell, and backing_offset
+ * is the subject's first code unit within that cell. A flat subject uses its
+ * own identity and offset zero. The two identities share the heap epoch. */
 int32_t mal_regexp_exec_latin1(void *handle, const uint8_t *subject, size_t subject_len,
                                size_t start, const void *subject_identity,
+                               const void *backing_identity, size_t backing_offset,
                                uint64_t heap_identity, uint32_t heap_epoch,
                                int32_t *caps_out, int32_t caps_cap,
                                uint32_t *execution_flags_out);

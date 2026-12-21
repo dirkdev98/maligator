@@ -28,7 +28,7 @@ use regress::{AsciiMatches, AsciiScratch, Flags, Match, Regex, WideScratch};
 use crate::ffi::{nullable_slice, nullable_u16_slice};
 
 /// Ownership and execution contract mirrored by `mal_regexp.h`.
-pub const MAL_REGEXP_ABI_VERSION: u32 = 16;
+pub const MAL_REGEXP_ABI_VERSION: u32 = 17;
 
 const EXEC_ASCII: u32 = 1 << 0;
 const EXEC_CACHE_HIT: u32 = 1 << 1;
@@ -2356,6 +2356,7 @@ struct CompiledPattern {
     accounted_scratch_bytes: usize,
     subject_cache: Option<SubjectCache>,
     result_memo: Option<ResultMemo>,
+    latin1_ascii_range: Option<Latin1AsciiRange>,
     last: Option<Match>,
     fast_last_groups: i32,
     fast_last_captures: [i32; FAST_CAPTURE_SLOTS],
@@ -2426,11 +2427,21 @@ impl CompiledPattern {
             accounted_scratch_bytes: 0,
             subject_cache: None,
             result_memo: None,
+            latin1_ascii_range: None,
             last: None,
             fast_last_groups: 0,
             fast_last_captures: [-1; FAST_CAPTURE_SLOTS],
         }
     }
+}
+
+// Dependent substrings have distinct identities but share immutable code units.
+struct Latin1AsciiRange {
+    heap_identity: u64,
+    heap_epoch: u32,
+    backing_identity: usize,
+    start: usize,
+    end: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3334,6 +3345,8 @@ pub unsafe extern "C" fn mal_regexp_exec_latin1(
     subject_len: usize,
     start: usize,
     subject_identity: *const core::ffi::c_void,
+    backing_identity: *const core::ffi::c_void,
+    backing_offset: usize,
     heap_identity: u64,
     heap_epoch: u32,
     caps_out: *mut i32,
@@ -3361,6 +3374,8 @@ pub unsafe extern "C" fn mal_regexp_exec_latin1(
             subject_len,
             start,
             subject_identity,
+            backing_identity,
+            backing_offset,
             heap_identity,
             heap_epoch,
             caps_out,
@@ -3377,6 +3392,8 @@ unsafe fn exec_latin1_general(
     subject_len: usize,
     start: usize,
     subject_identity: *const core::ffi::c_void,
+    backing_identity: *const core::ffi::c_void,
+    backing_offset: usize,
     heap_identity: u64,
     heap_epoch: u32,
     caps_out: *mut i32,
@@ -3440,6 +3457,28 @@ unsafe fn exec_latin1_general(
         }) {
             wide = None;
         }
+        let backing_identity = backing_identity as usize;
+        let backing_end = backing_offset + subject_len;
+        let ascii = cp.ascii_eligible
+            && (cp.latin1_ascii_range.as_ref().is_some_and(|range| {
+                range.heap_identity == heap_identity
+                    && range.heap_epoch == heap_epoch
+                    && range.backing_identity == backing_identity
+                    && range.start <= backing_offset
+                    && range.end >= backing_end
+            }) || {
+                let ascii = subj.is_ascii();
+                if ascii && !memoized {
+                    cp.latin1_ascii_range = Some(Latin1AsciiRange {
+                        heap_identity,
+                        heap_epoch,
+                        backing_identity,
+                        start: backing_offset,
+                        end: backing_end,
+                    });
+                }
+                ascii
+            });
         cp.subject_cache = Some(SubjectCache {
             heap_identity,
             heap_epoch,
@@ -3447,7 +3486,7 @@ unsafe fn exec_latin1_general(
             encoding: SubjectEncoding::Latin1,
             classified: true,
             ascii: None,
-            latin1_ascii: cp.ascii_eligible && subj.is_ascii(),
+            latin1_ascii: ascii,
             wide,
             continuation: None,
         });
@@ -3762,6 +3801,8 @@ mod tests {
                     bytes.len(),
                     0,
                     bytes.as_ptr().cast(),
+                    bytes.as_ptr().cast(),
+                    0,
                     1,
                     0,
                     captures.as_mut_ptr(),
@@ -3852,6 +3893,8 @@ mod tests {
                             latin1.len(),
                             start,
                             latin1.as_ptr().cast(),
+                            latin1.as_ptr().cast(),
+                            0,
                             1,
                             0,
                             caps.as_mut_ptr(),
@@ -3891,6 +3934,8 @@ mod tests {
                     text.len(),
                     0,
                     text.as_ptr().cast(),
+                    text.as_ptr().cast(),
+                    0,
                     1,
                     index as u32,
                     captures.as_mut_ptr(),
@@ -3927,6 +3972,8 @@ mod tests {
                         text.len(),
                         0,
                         text.as_ptr().cast(),
+                        text.as_ptr().cast(),
+                        0,
                         1,
                         epoch,
                         captures.as_mut_ptr(),
@@ -4955,6 +5002,8 @@ mod tests {
                 subject.len(),
                 0,
                 identity as *const core::ffi::c_void,
+                identity as *const core::ffi::c_void,
+                0,
                 11,
                 epoch,
                 caps.as_mut_ptr(),
