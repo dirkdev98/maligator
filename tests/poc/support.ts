@@ -13,7 +13,11 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { prepareLinuxPack, preparePack } from "../../bench/poc/pack/prepare.ts";
+import {
+	linuxPackCompiler,
+	prepareLinuxPack,
+	preparePack,
+} from "../../bench/poc/pack/prepare.ts";
 import type { PreparePackOptions } from "../../bench/poc/pack/prepare.ts";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
 import type { GeneratedGraph, GraphOptions } from "../../bench/poc/scaling/graph.ts";
@@ -83,6 +87,22 @@ export function preparedPack(): string {
 	if (hostTarget === "x86_64-unknown-linux-gnu")
 		return process.env.MALIGATOR_POC_PACK ?? prepareLinuxPack().packJson;
 	return resolvePack(undefined);
+}
+
+/**
+ * `environment` for a Linux C compile into a fresh `MALIGATOR_CACHE_DIR`, sharing
+ * the pack's pinned Zig and the default cache's Zig global cache. Without them, Zig
+ * rebuilds the target's libc for every such compile, about 30 s each.
+ */
+export function withSharedZigCache(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	if (hostTarget !== "x86_64-unknown-linux-gnu") return environment;
+	return {
+		...environment,
+		ZIG: linuxPackCompiler(hostTarget, process.env).tools.zig?.path,
+		ZIG_GLOBAL_CACHE_DIR:
+			process.env.ZIG_GLOBAL_CACHE_DIR ??
+			path.join(maligatorCacheDirectory(undefined, process.env), "zig", "global"),
+	};
 }
 
 /** Prepares the host target's pack from the current checkout, or reuses it. */

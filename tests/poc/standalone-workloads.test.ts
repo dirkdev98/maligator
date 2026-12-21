@@ -12,7 +12,13 @@ import {
 } from "../../src/driver/standalone/template.ts";
 import { SPAWN_LOG } from "../fixtures/standalone-cold/spawn-trace.ts";
 import type { SpawnLogEntry } from "../fixtures/standalone-cold/spawn-trace.ts";
-import { buildsNative, preparedPack, removeProjects, scratchRoot } from "./support.ts";
+import {
+	buildsNative,
+	preparedPack,
+	removeProjects,
+	scratchRoot,
+	withSharedZigCache,
+} from "./support.ts";
 
 const repository = path.resolve(import.meta.dirname, "../..");
 const cli = path.join(repository, "src/driver/cli.ts");
@@ -90,7 +96,10 @@ describe.skipIf(!buildsNative)(
 				MALIGATOR_CACHE_MAINTENANCE: "off",
 				NODE_OPTIONS: `--import=${preload}`,
 			};
-			preparation = { ...process.env, MALIGATOR_CACHE_DIR: isolated.MALIGATOR_CACHE_DIR };
+			preparation = withSharedZigCache({
+				...process.env,
+				MALIGATOR_CACHE_DIR: isolated.MALIGATOR_CACHE_DIR,
+			});
 		}, 20 * 60_000);
 
 		const build = (

@@ -2,14 +2,12 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { linuxPackCompiler } from "../../bench/poc/pack/prepare.ts";
-import { maligatorCacheDirectory } from "../../src/cache-root.ts";
 import {
 	buildsNative,
-	hostTarget,
 	preparedPack,
 	removeProjects,
 	scratchRoot,
+	withSharedZigCache,
 } from "./support.ts";
 
 const cli = path.resolve(import.meta.dirname, "../../src/index.ts");
@@ -60,20 +58,10 @@ afterAll(removeProjects);
 
 describe.skipIf(!buildsNative)("FFI executable publication", () => {
 	let pack: string;
-	const environment = { ...process.env };
+	let environment: NodeJS.ProcessEnv;
 	beforeAll(() => {
 		pack = preparedPack();
-		if (hostTarget === "x86_64-unknown-linux-gnu") {
-			// Every build gets a fresh artifact cache, but keeps the pack's pinned compiler
-			// and Zig's global cache: without it, Zig rebuilds the target's libc for every
-			// build, about 30 s each.
-			environment.ZIG = linuxPackCompiler(hostTarget, environment).tools.zig?.path;
-			environment.ZIG_GLOBAL_CACHE_DIR ??= path.join(
-				maligatorCacheDirectory(undefined, environment),
-				"zig",
-				"global",
-			);
-		}
+		environment = withSharedZigCache(process.env);
 	}, 20 * 60_000);
 
 	function build(root: string, cache: string) {
