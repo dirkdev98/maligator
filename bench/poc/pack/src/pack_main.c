@@ -112,6 +112,13 @@ static_assert(sizeof(((MalTypedArrayObject *) nullptr)->kind) == 4, "mal_poc.h t
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->byte_offset) == 4, "mal_poc.h typed array byte_offset size");
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->length) == 4, "mal_poc.h typed array length size");
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->fixed_element_bounds) == 1, "mal_poc.h typed array fixed_element_bounds size");
+static_assert(MAL_POC_VM_ISOLATE_OFFSET == offsetof(MalVm, isolate), "mal_poc.h VM isolate");
+static_assert(MAL_POC_ISOLATE_MARKING_OFFSET == offsetof(MalIsolateLocals, gc_marking_active),
+    "mal_poc.h isolate marking");
+static_assert(MAL_POC_HEAP_MARK_OFFSET == offsetof(MalHeapHeader, mark), "mal_poc.h heap mark");
+static_assert(MAL_POC_HEAP_DIRTY_OFFSET == offsetof(MalHeapHeader, dirty), "mal_poc.h heap dirty");
+static_assert(MAL_POC_HEAP_OLD == MAL_MARK_OLD, "mal_poc.h old heap mark");
+static_assert(MAL_POC_HEAP_REMEMBERED == MAL_REMEMBERED_FULL, "mal_poc.h remembered heap state");
 static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.h capture slots");
 static_assert(MAL_POC_ITERATOR_RECORD_COUNT_OFFSET == offsetof(MalEnv, slot_count), "mal_poc.h iterator record count");
 #if MAL_REALMS
@@ -2264,49 +2271,43 @@ static void mal_poc_bad_class_heritage(MalVm *vm, MalValue value, bool prototype
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
 }
 
-static MalEnv *mal_poc_cell(MalValue value) {
+static MalEnv *mal_poc_context(MalValue value) {
     if (!mal_value_is_heap_type(value, MAL_HEAP_ENV)) abort();
-    MalEnv *cell = (MalEnv *) mal_value_to_heap(value);
-    if (cell->slot_count != 1) abort();
-    return cell;
+    return (MalEnv *) mal_value_to_heap(value);
 }
 
-/*
- * The cell stays the same across all closures of a binding. The capture vector
- * holds its boxed environment so the collector follows it to its current value.
- */
-static MalValue mal_poc_cell_holding(MalVm *vm, MalValue value) {
-    return mal_value_from_heap(&mal_env_new_detached(vm, 1, value)->header);
+static i32 mal_poc_context_slot(MalEnv *context, MalValue index) {
+    if (!mal_value_is_int32(index)) abort();
+    i32 slot = mal_value_to_i32(index);
+    if (slot < 0 || slot >= context->slot_count) abort();
+    return slot;
 }
 
-static void mal_poc_cell_assign(MalVm *vm, MalValue cell, MalValue value, MalValue name) {
-    MalEnv *env = mal_poc_cell(cell);
-    if (mal_env_slot_load(env, 0) == MAL_VALUE_EMPTY) mal_poc_throw_uninitialized(vm, name);
-    else mal_poc_captures_store(vm, env, 0, value);
+static MalValue mal_poc_context_allocate(MalVm *vm, MalValue count) {
+    if (!mal_value_is_int32(count) || mal_value_to_i32(count) <= 0) abort();
+    return mal_value_from_heap(&mal_env_new_detached(vm, mal_value_to_i32(count), MAL_VALUE_EMPTY)->header);
 }
 
-// Called directly, the cell operations take the stress safepoint that the runtime
-// dispatch takes before them.
-MalValue mal_poc_new_cell(MalVm *vm) {
+static MalValue mal_poc_context_clone(MalVm *vm, MalValue value) {
+    MalEnv *source = mal_poc_context(value);
+    MalEnv *copy = mal_env_new_detached(vm, source->slot_count, MAL_VALUE_EMPTY);
+    // Every overwritten slot is empty, so only the generational barrier is needed.
+    for (i32 slot = 0; slot < source->slot_count; slot++) {
+        MalValue item = mal_env_slot_load(source, slot);
+        mal_env_slot_store(copy, slot, item);
+        mal_gc_card(&copy->header, item);
+    }
+    return mal_value_from_heap(&copy->header);
+}
+
+MalValue mal_poc_new_context(MalVm *vm, MalValue count) {
     mal_poc_stress_effect(vm);
-    return mal_poc_cell_holding(vm, MAL_VALUE_EMPTY);
+    return mal_poc_context_allocate(vm, count);
 }
 
-MalValue mal_poc_copy_cell(MalVm *vm, MalValue cell) {
+MalValue mal_poc_copy_context(MalVm *vm, MalValue context) {
     mal_poc_stress_effect(vm);
-    return mal_poc_cell_holding(vm, mal_env_slot_load(mal_poc_cell(cell), 0));
-}
-
-MalValue mal_poc_initialize_cell(MalVm *vm, MalValue cell, MalValue value) {
-    mal_poc_stress_effect(vm);
-    mal_poc_captures_store(vm, mal_poc_cell(cell), 0, value);
-    return MAL_VALUE_UNDEFINED;
-}
-
-MalValue mal_poc_assign_cell(MalVm *vm, MalValue cell, MalValue value, MalValue name) {
-    mal_poc_stress_effect(vm);
-    mal_poc_cell_assign(vm, cell, value, name);
-    return MAL_VALUE_UNDEFINED;
+    return mal_poc_context_clone(vm, context);
 }
 
 /*
@@ -4116,29 +4117,32 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_HAS_PRIVATE:
         if (count != 2) abort();
         return mal_vm_op_has_private(vm, operands[0], operands[1]);
-    case MAL_POC_RUNTIME_NEW_CELL:
-        if (count != 0) abort();
-        return mal_poc_cell_holding(vm, MAL_VALUE_EMPTY);
-    case MAL_POC_RUNTIME_RAW_CELL:
+    case MAL_POC_RUNTIME_NEW_CONTEXT:
         if (count != 1) abort();
-        return mal_env_slot_load(mal_poc_cell(operands[0]), 0);
-    case MAL_POC_RUNTIME_READ_CELL: {
-        if (count != 2) abort();
-        MalValue value = mal_env_slot_load(mal_poc_cell(operands[0]), 0);
-        if (value == MAL_VALUE_EMPTY) mal_poc_throw_uninitialized(vm, operands[1]);
+        return mal_poc_context_allocate(vm, operands[0]);
+    case MAL_POC_RUNTIME_COPY_CONTEXT:
+        if (count != 1) abort();
+        return mal_poc_context_clone(vm, operands[0]);
+    case MAL_POC_RUNTIME_RAW_CONTEXT:
+    case MAL_POC_RUNTIME_READ_CONTEXT: {
+        if (count != (function == MAL_POC_RUNTIME_READ_CONTEXT ? 3 : 2)) abort();
+        MalEnv *context = mal_poc_context(operands[0]);
+        i32 slot = mal_poc_context_slot(context, operands[1]);
+        MalValue value = mal_env_slot_load(context, slot);
+        if (function == MAL_POC_RUNTIME_READ_CONTEXT && value == MAL_VALUE_EMPTY)
+            mal_poc_throw_uninitialized(vm, operands[2]);
         return value;
     }
-    case MAL_POC_RUNTIME_INITIALIZE_CELL:
-        if (count != 2) abort();
-        mal_poc_captures_store(vm, mal_poc_cell(operands[0]), 0, operands[1]);
+    case MAL_POC_RUNTIME_INITIALIZE_CONTEXT:
+    case MAL_POC_RUNTIME_ASSIGN_CONTEXT: {
+        if (count != (function == MAL_POC_RUNTIME_ASSIGN_CONTEXT ? 4 : 3)) abort();
+        MalEnv *context = mal_poc_context(operands[0]);
+        i32 slot = mal_poc_context_slot(context, operands[1]);
+        if (function == MAL_POC_RUNTIME_ASSIGN_CONTEXT && mal_env_slot_load(context, slot) == MAL_VALUE_EMPTY)
+            mal_poc_throw_uninitialized(vm, operands[3]);
+        else mal_poc_captures_store(vm, context, slot, operands[2]);
         return MAL_VALUE_UNDEFINED;
-    case MAL_POC_RUNTIME_ASSIGN_CELL:
-        if (count != 3) abort();
-        mal_poc_cell_assign(vm, operands[0], operands[1], operands[2]);
-        return MAL_VALUE_UNDEFINED;
-    case MAL_POC_RUNTIME_COPY_CELL:
-        if (count != 1) abort();
-        return mal_poc_cell_holding(vm, mal_env_slot_load(mal_poc_cell(operands[0]), 0));
+    }
     case MAL_POC_RUNTIME_BIGINT_LITERAL: {
         if (count != 1 || !mal_value_is_string(operands[0])) abort();
         MalString *text = mal_value_to_string(operands[0]);
@@ -4360,16 +4364,17 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
             (const byte *) "Assignment to constant variable.");
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_BIND_THIS: {
-        if (count != 2) abort();
-        MalEnv *cell = mal_poc_cell(operands[0]);
+        if (count != 3) abort();
+        MalEnv *context = mal_poc_context(operands[0]);
+        i32 slot = mal_poc_context_slot(context, operands[1]);
         // BindThisValue checks the binding once the parent constructor returns: an
         // arrow that ran super() during that constructor has bound it already.
-        if (mal_env_slot_load(cell, 0) != MAL_VALUE_EMPTY) {
+        if (mal_env_slot_load(context, slot) != MAL_VALUE_EMPTY) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
                 (const byte *) "Super constructor may only be called once");
             return MAL_VALUE_UNDEFINED;
         }
-        mal_poc_captures_store(vm, cell, 0, operands[1]);
+        mal_poc_captures_store(vm, context, slot, operands[2]);
         return MAL_VALUE_UNDEFINED;
     }
     case MAL_POC_RUNTIME_ARGUMENTS_OBJECT: {

@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 69;
+export const PACK_ABI_VERSION = 70;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -51,10 +51,8 @@ export const HELPERS = {
 	iteratorStep: "_mal_poc_iterator_step",
 	iteratorClose: "_mal_poc_iterator_close",
 	iteratorCloseQuietly: "_mal_poc_iterator_close_quietly",
-	newCell: "_mal_poc_new_cell",
-	copyCell: "_mal_poc_copy_cell",
-	initializeCell: "_mal_poc_initialize_cell",
-	assignCell: "_mal_poc_assign_cell",
+	newContext: "_mal_poc_new_context",
+	copyContext: "_mal_poc_copy_context",
 	assetHandle: "_mal_poc_asset_handle",
 	moduleBinding: "_mal_poc_module_binding",
 	functionValue: "_mal_poc_function_value",
@@ -73,10 +71,8 @@ export function directRuntimeHelper(name: string) {
 		case "iteratorStep":
 		case "iteratorClose":
 		case "iteratorCloseQuietly":
-		case "newCell":
-		case "copyCell":
-		case "initializeCell":
-		case "assignCell":
+		case "newContext":
+		case "copyContext":
 			return name;
 	}
 }
@@ -148,6 +144,14 @@ export const INT32_CLASS = -8;
 export const STATIC_CLASS_HIGH = 0xfff9;
 /** `value >> 48` (arithmetic) of a string. */
 export const STRING_CLASS = -6;
+
+/** Capture stores check the isolate's SATB flag and the heap's remembered set. */
+export const VM_ISOLATE_OFFSET = 16;
+export const ISOLATE_MARKING_OFFSET = 60;
+export const HEAP_MARK_OFFSET = 2;
+export const HEAP_DIRTY_OFFSET = 3;
+export const HEAP_OLD = 1;
+export const HEAP_REMEMBERED = 1;
 
 /** `offsetof(MalEnv, slots)`: where a capture vector's first slot lives. */
 export const CAPTURE_SLOTS_OFFSET = 24;

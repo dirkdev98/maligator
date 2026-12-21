@@ -480,6 +480,12 @@ interface WithReference {
 
 const WITH_OBJECT = "<with object>";
 
+interface BindingContext {
+	readonly binding: Binding;
+	readonly count: number;
+	slots: number;
+}
+
 interface Binding {
 	functionName?: boolean;
 	readonly name: string;
@@ -488,7 +494,7 @@ interface Binding {
 	readonly key: string;
 	readonly owner: string;
 	readonly kind: "const" | "let" | "param";
-	readonly cell: boolean;
+	storage: { readonly context: BindingContext; readonly slot: number } | undefined;
 	initialized: boolean;
 	privateKind?: "method" | "accessor";
 }
@@ -3100,6 +3106,7 @@ class FamilyLowering {
 	readonly #context: ModuleContext;
 	readonly #outer: FamilyLowering | undefined;
 	readonly #scopes: Array<Map<string, Binding>> = [];
+	readonly #scopeContexts = new WeakMap<Map<string, Binding>, BindingContext>();
 	/**
 	 * The statements `break` and `continue` may leave, innermost last: loops, and
 	 * `switch` statements, which only `break` targets.
@@ -3549,6 +3556,7 @@ class FamilyLowering {
 						name,
 						"param",
 						mapped || (this.#capturedNames.has(name) && (writes?.has(name) ?? true)),
+						mapped,
 					);
 			return {
 				target,
@@ -3654,6 +3662,7 @@ class FamilyLowering {
 		name: string,
 		kind: Binding["kind"],
 		cell = this.#capturedNames.has(name),
+		indirectArgument = false,
 	): Binding {
 		const declared = (this.#declarations.get(name) ?? 0) + 1;
 		this.#declarations.set(name, declared);
@@ -3664,12 +3673,24 @@ class FamilyLowering {
 			key,
 			owner: this.name,
 			kind,
-			cell,
+			storage: undefined,
 			initialized: false,
 		};
 		this.#ordinals.set(key, this.#ordinals.size);
-		this.#scopes[this.#scopes.length - 1]!.set(name, binding);
-		if (cell) this.builder.write(binding.variable, this.#runtime("newCell", 0, []));
+		const scope = this.#scopes.at(-1)!;
+		scope.set(name, binding);
+		if (cell) {
+			// Mapped arguments refer to slot zero of each parameter's environment.
+			let context = indirectArgument ? undefined : this.#scopeContexts.get(scope);
+			if (!context) {
+				const count = this.builder.number(1, 0);
+				context = { binding, count, slots: 0 };
+				this.builder.write(binding.variable, this.#runtime("newContext", 0, [count]));
+				if (!indirectArgument) this.#scopeContexts.set(scope, context);
+			}
+			binding.storage = { context, slot: context.slots++ };
+			this.builder.setNumber(context.count, context.slots);
+		}
 		return binding;
 	}
 
@@ -3866,23 +3887,19 @@ class FamilyLowering {
 			case "ForStatement": {
 				this.#scopes.push(new Map());
 				const { init, test, update: step } = statement;
-				const lets: Array<Binding> = [];
 				const kind =
 					init?.type === "VariableDeclaration" ? lexicalKind(init.kind) : undefined;
 				if (init?.type === "VariableDeclaration" && kind) {
-					for (const declarator of init.declarations) {
-						for (const name of boundNames(declarator.id)) {
-							const binding = this.#declare(name, kind);
-							if (kind === "let") lets.push(binding);
-						}
-					}
+					for (const declarator of init.declarations)
+						for (const name of boundNames(declarator.id)) this.#declare(name, kind);
 				}
-				const copied = lets.filter((binding) => binding.cell);
+				const context =
+					kind === "let" ? this.#scopeContexts.get(this.#scopes.at(-1)!) : undefined;
 				const nextIteration = () => {
-					for (const binding of copied) {
-						const cell = builder.read(binding.variable, position);
-						builder.write(binding.variable, this.#runtime("copyCell", position, [cell]));
-					}
+					if (!context) return;
+					const variable = context.binding.variable;
+					const prior = builder.read(variable, position);
+					builder.write(variable, this.#runtime("copyContext", position, [prior]));
 				};
 				this.#resourceScope(
 					init?.type === "VariableDeclaration" ? init.kind : undefined,
@@ -5275,8 +5292,8 @@ class FamilyLowering {
 		}
 		if (!binding) throw new Error(`${this.name}: \`${name}\` was not declared`);
 		binding.initialized = true;
-		if (binding.cell)
-			this.#runtime("initializeCell", 0, [this.builder.read(binding.variable, 0), value]);
+		if (binding.storage)
+			this.#runtime("initializeContext", 0, this.#contextOperands(binding, 0, value));
 		else this.builder.write(binding.variable, value);
 	}
 
@@ -5285,26 +5302,36 @@ class FamilyLowering {
 			if (this.#strict) this.#runtime("assignConstant", position, []);
 			return;
 		}
-		if (!binding.cell && !binding.initialized) {
+		if (!binding.storage && !binding.initialized) {
 			this.#runtime("uninitialized", position, [this.#bindingName(binding, position)]);
 			return;
 		}
 		if (binding.kind === "const") {
-			if (binding.cell) this.#readBinding(binding, position);
+			if (binding.storage) this.#readBinding(binding, position);
 			this.#runtime("assignConstant", position, []);
 			return;
 		}
-		if (binding.cell) {
-			const cell = this.#rawBinding(binding, position);
-			if (binding.name === "this")
-				this.#runtime("initializeCell", position, [cell, value]);
-			else
-				this.#runtime("assignCell", position, [
-					cell,
-					value,
-					this.#bindingName(binding, position),
-				]);
+		if (binding.storage) {
+			const operands = this.#contextOperands(binding, position, value);
+			if (binding.name === "this") this.#runtime("initializeContext", position, operands);
+			else {
+				operands.push(this.#bindingName(binding, position));
+				this.#runtime("assignContext", position, operands);
+			}
 		} else this.builder.write(binding.variable, value);
+	}
+
+	#contextOperands(
+		binding: Binding,
+		position: number,
+		...values: Array<number>
+	): Array<number> {
+		if (!binding.storage) throw new Error(`${binding.name} has no context slot`);
+		return [
+			this.#rawBinding(binding, position),
+			this.builder.number(binding.storage.slot, position),
+			...values,
+		];
 	}
 
 	#bindingName(binding: Binding, position: number): number {
@@ -5322,6 +5349,7 @@ class FamilyLowering {
 	}
 
 	#rawBinding(binding: Binding, position: number): number {
+		binding = binding.storage?.context.binding ?? binding;
 		if (binding.owner === this.name) return this.builder.read(binding.variable, position);
 		this.captures.add(binding);
 		return this.builder.emit(
@@ -5332,14 +5360,17 @@ class FamilyLowering {
 	}
 
 	#readBinding(binding: Binding, position: number): number {
-		if (!binding.cell && !binding.initialized)
+		if (!binding.storage && !binding.initialized)
 			return this.#runtime("uninitialized", position, [
 				this.#bindingName(binding, position),
 			]);
-		const value = this.#rawBinding(binding, position);
-		return binding.cell
-			? this.#runtime("readCell", position, [value, this.#bindingName(binding, position)])
-			: value;
+		return binding.storage
+			? this.#runtime(
+					"readContext",
+					position,
+					this.#contextOperands(binding, position, this.#bindingName(binding, position)),
+				)
+			: this.#rawBinding(binding, position);
 	}
 
 	#expression(
@@ -6025,8 +6056,9 @@ class FamilyLowering {
 	}
 
 	#thisRaw(position: number, binding = this.#capturedReceiver()): number {
-		const value = this.#rawBinding(binding, position);
-		return binding.cell ? this.#runtime("rawCell", position, [value]) : value;
+		return binding.storage
+			? this.#runtime("rawContext", position, this.#contextOperands(binding, position))
+			: this.#rawBinding(binding, position);
 	}
 
 	#this(position: number): number {
@@ -6047,12 +6079,8 @@ class FamilyLowering {
 				: absent;
 		}
 		const binding = outer.#staticReceiverBinding ?? outer.#capturedReceiver();
-		const value = this.#rawBinding(binding, position);
-		return binding.cell
-			? this.#runtime("requireThis", position, [
-					this.#runtime("rawCell", position, [value]),
-				])
-			: value;
+		const value = this.#thisRaw(position, binding);
+		return binding.storage ? this.#runtime("requireThis", position, [value]) : value;
 	}
 
 	#lexicalReceiver(): FamilyLowering | undefined {
@@ -6095,7 +6123,7 @@ class FamilyLowering {
 			owner: this.name,
 			variable: this.builder.newVariable(),
 			kind: "const",
-			cell: false,
+			storage: undefined,
 			initialized: true,
 		};
 		this.#ordinals.set(binding.key, this.#ordinals.size);
@@ -6119,7 +6147,7 @@ class FamilyLowering {
 			key: "this",
 			owner: this.name,
 			kind: "const",
-			cell: false,
+			storage: undefined,
 			initialized: true,
 		};
 		builder.writeAtEntry(binding.variable, builder.atEntry(Op.This, 0));
@@ -6974,8 +7002,12 @@ class FamilyLowering {
 		);
 		// An arrow can run super() while the parent constructor runs, so a captured
 		// receiver is checked when that constructor returns, not when this call began.
-		if (receiver.cell)
-			this.#runtime("bindThis", position, [this.#rawBinding(receiver, position), result]);
+		if (receiver.storage)
+			this.#runtime(
+				"bindThis",
+				position,
+				this.#contextOperands(receiver, position, result),
+			);
 		else this.#assign(receiver, result);
 		this.#initializeInstance(constructor, result, owner);
 		return result;

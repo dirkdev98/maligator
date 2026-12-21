@@ -304,6 +304,11 @@ export function str(t: Register, n: Register, offset: number): number {
 	);
 }
 
+/** STLR x<t>, [x<n>] publishes an atomic value to concurrent readers. */
+export function stlr(t: Register, n: Register): number {
+	return (0xc89ffc00 | (register(n) << 5) | register(t)) >>> 0;
+}
+
 /** LDR x<t>, [x<n>, #offset] with an unsigned, 8-byte scaled offset. */
 export function ldr(t: Register, n: Register, offset: number): number {
 	if (offset % 8 !== 0) fail(`ldr offset ${offset}`);

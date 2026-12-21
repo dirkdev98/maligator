@@ -59,6 +59,14 @@ static inline MalValue mal_poc_int32(int32_t value) {
     return MAL_POC_INT32_TAG | (uint32_t) value;
 }
 
+/* The native capture store's fast-path inputs. */
+#define MAL_POC_VM_ISOLATE_OFFSET 16
+#define MAL_POC_ISOLATE_MARKING_OFFSET 60
+#define MAL_POC_HEAP_MARK_OFFSET 2
+#define MAL_POC_HEAP_DIRTY_OFFSET 3
+#define MAL_POC_HEAP_OLD 1
+#define MAL_POC_HEAP_REMEMBERED 1
+
 /* Where a capture vector's first slot lives: offsetof(MalEnv, slots). */
 #define MAL_POC_CAPTURE_SLOTS_OFFSET 24
 #define MAL_POC_ITERATOR_RECORD_COUNT_OFFSET 20
@@ -457,12 +465,12 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_LOAD_PRIVATE,
     MAL_POC_RUNTIME_STORE_PRIVATE,
     MAL_POC_RUNTIME_HAS_PRIVATE,
-    MAL_POC_RUNTIME_NEW_CELL,
-    MAL_POC_RUNTIME_RAW_CELL,
-    MAL_POC_RUNTIME_READ_CELL,
-    MAL_POC_RUNTIME_INITIALIZE_CELL,
-    MAL_POC_RUNTIME_ASSIGN_CELL,
-    MAL_POC_RUNTIME_COPY_CELL,
+    MAL_POC_RUNTIME_NEW_CONTEXT,
+    MAL_POC_RUNTIME_RAW_CONTEXT,
+    MAL_POC_RUNTIME_READ_CONTEXT,
+    MAL_POC_RUNTIME_INITIALIZE_CONTEXT,
+    MAL_POC_RUNTIME_ASSIGN_CONTEXT,
+    MAL_POC_RUNTIME_COPY_CONTEXT,
     MAL_POC_RUNTIME_BIGINT_LITERAL,
     MAL_POC_RUNTIME_LITERAL_DEFINE,
     MAL_POC_RUNTIME_LITERAL_PROTO,
@@ -699,15 +707,13 @@ MalEnv *mal_poc_captures_new(MalVm *vm, int32_t count);
 /** Stores into a capture vector slot with the collector's write barrier. Never throws. */
 void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue value);
 /*
- * The `newCell`, `copyCell`, `initializeCell` and `assignCell` runtime operations,
+ * The `newContext`, `copyContext`, `initializeContext` and `assignContext` runtime operations,
  * which generated code calls directly: a captured binding's cell, uninitialized or
  * holding another cell's value, and its initialization and assignment, which throws
  * a ReferenceError naming `name` while the binding is uninitialized.
  */
-MalValue mal_poc_new_cell(MalVm *vm);
-MalValue mal_poc_copy_cell(MalVm *vm, MalValue cell);
-MalValue mal_poc_initialize_cell(MalVm *vm, MalValue cell, MalValue value);
-MalValue mal_poc_assign_cell(MalVm *vm, MalValue cell, MalValue value, MalValue name);
+MalValue mal_poc_new_context(MalVm *vm, MalValue count);
+MalValue mal_poc_copy_context(MalVm *vm, MalValue context);
 /** A closure of `definition`, whose code reads `captures` as its environment. */
 MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalEnv *captures);
 /**

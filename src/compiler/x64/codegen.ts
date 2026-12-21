@@ -3,6 +3,12 @@ import {
 	BinaryCode,
 	boxNumber,
 	CAPTURE_SLOTS_OFFSET,
+	HEAP_DIRTY_OFFSET,
+	HEAP_MARK_OFFSET,
+	HEAP_OLD,
+	HEAP_REMEMBERED,
+	ISOLATE_MARKING_OFFSET,
+	VM_ISOLATE_OFFSET,
 	COMPLETION_THROW,
 	DefinitionField,
 	directRuntimeHelper,
@@ -514,6 +520,28 @@ export function generateX64(
 	const helperResult = (value: number) => {
 		storeResult(value, RAX);
 		checkException();
+	};
+
+	// Aligned x86 stores have release ordering. The SATB flag belongs to the mutator,
+	// which cannot start a collection between the check and the store.
+	const storeCapture = (owner: Gpr, value: Gpr, slot: number, slow: number) => {
+		const store = asm.label();
+		asm.load(64, TAG, memory(VM, VM_ISOLATE_OFFSET));
+		asm.aluImm("cmp", 8, memory(TAG, ISOLATE_MARKING_OFFSET), 0);
+		asm.jcc(Cc.ne, slow);
+		asm.testImm(8, memory(owner, HEAP_MARK_OFFSET), HEAP_OLD);
+		asm.jcc(Cc.e, store);
+		asm.aluImm("cmp", 8, memory(owner, HEAP_DIRTY_OFFSET), HEAP_REMEMBERED);
+		asm.jcc(Cc.e, store);
+		asm.movImm(TAG, Value.heapLow);
+		asm.alu("cmp", 64, value, TAG);
+		asm.jcc(Cc.b, store);
+		asm.movImm(TAG, Value.payload);
+		asm.alu("and", 64, TAG, value);
+		asm.testImm(8, memory(TAG, HEAP_MARK_OFFSET), HEAP_OLD);
+		asm.jcc(Cc.e, slow);
+		asm.bind(store);
+		asm.mov(64, memory(owner, CAPTURE_SLOTS_OFFSET + 8 * slot), value);
 	};
 
 	/** Branches to `notInt32` unless `reg` holds an int32. */
@@ -1324,8 +1352,14 @@ export function generateX64(
 				if (vector < 0) return;
 				loadBoxed(RCX, b);
 				loadBoxed(RSI, c);
+				const slow = asm.label();
+				const done = asm.label();
+				storeCapture(RSI, RCX, vector, slow);
+				asm.jmp(done);
+				asm.bind(slow);
 				asm.movImm(RDX, BigInt(vector));
 				callHelper("captureStore");
+				asm.bind(done);
 				return;
 			}
 			case Op.ConstantRead:
@@ -1425,6 +1459,43 @@ export function generateX64(
 					asm.jcc(Cc.ne, materialized);
 					asm.jmp(done);
 					asm.bind(materialized);
+				}
+				const read = name === "rawContext" || name === "readContext";
+				const write = name === "initializeContext" || name === "assignContext";
+				const slotValue = ir.operands[b + 1]!;
+				if ((read || write) && ir.op[slotValue] === Op.Number) {
+					const index = constantNumber(slotValue);
+					const offset = CAPTURE_SLOTS_OFFSET + 8 * index;
+					const tdz = name === "readContext" || name === "assignContext";
+					const miss = tdz ? asm.label() : -1;
+					loadBoxed(RSI, ir.operands[b]!);
+					asm.movImm(TAG, Value.payload);
+					asm.alu("and", 64, RSI, TAG);
+					if (read || tdz) asm.load(64, RAX, memory(RSI, offset));
+					if (tdz) {
+						asm.movImm(TAG, Value.empty);
+						asm.alu("cmp", 64, RAX, TAG);
+						asm.jcc(Cc.e, miss);
+					}
+					if (write) {
+						const slow = asm.label();
+						const stored = asm.label();
+						loadBoxed(RCX, ir.operands[b + 2]!);
+						storeCapture(RSI, RCX, index, slow);
+						asm.jmp(stored);
+						asm.bind(slow);
+						asm.movImm(RDX, BigInt(index));
+						callHelper("captureStore");
+						asm.bind(stored);
+						if (located[value] !== 0) asm.movImm(RAX, Value.undefined);
+					}
+					asm.jmp(done);
+					if (tdz) asm.bind(miss);
+					else {
+						asm.bind(done);
+						storeResult(value, RAX);
+						return;
+					}
 				}
 				const direct = directRuntimeHelper(name);
 				if (direct !== undefined) {

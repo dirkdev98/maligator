@@ -38,6 +38,12 @@ import {
 	CACHE_SHAPE_OFFSET,
 	CACHE_SLOT_OFFSET,
 	CAPTURE_SLOTS_OFFSET,
+	HEAP_DIRTY_OFFSET,
+	HEAP_MARK_OFFSET,
+	HEAP_OLD,
+	HEAP_REMEMBERED,
+	ISOLATE_MARKING_OFFSET,
+	VM_ISOLATE_OFFSET,
 	COMPLETION_THROW,
 	DEFERRED_ITERATOR_RECORD_SLOTS,
 	DefinitionField,
@@ -148,6 +154,7 @@ import {
 	LR,
 	ldpPost,
 	ldr,
+	stlr,
 	ldrb,
 	ldrD,
 	ldrFloatIndexed,
@@ -1436,6 +1443,54 @@ function emit(
 		}
 		resultBoxed(index, 0);
 		checkException();
+	};
+
+	// Both scope contexts and capture vectors have atomic MalEnv slots. The mutator
+	// owns the SATB flag, so no collection can start between this check and the store.
+	const storeCapture = (owner: Register, value: Register, slot: number, slow: number) => {
+		const store = asm.label();
+		asm.emit(
+			ldr(TAG, VM, VM_ISOLATE_OFFSET),
+			ldrb(TAG, TAG, ISOLATE_MARKING_OFFSET),
+			cmpWImm(TAG, 0),
+		);
+		branchTo(Cond.NE, slow);
+		asm.emit(ldrb(TAG, owner, HEAP_MARK_OFFSET), tstWImm(TAG, HEAP_OLD));
+		branchTo(Cond.EQ, store);
+		asm.emit(ldrb(TAG, owner, HEAP_DIRTY_OFFSET), cmpWImm(TAG, HEAP_REMEMBERED));
+		branchTo(Cond.EQ, store);
+		asm.movConstant(TAG, Value.heapLow);
+		asm.emit(cmp(value, TAG));
+		branchTo(Cond.LO, store);
+		asm.emit(
+			andImm(TAG, value, Value.payload),
+			ldrb(TAG, TAG, HEAP_MARK_OFFSET),
+			tstWImm(TAG, HEAP_OLD),
+		);
+		branchTo(Cond.EQ, slow);
+		asm.bind(store);
+		const offset = CAPTURE_SLOTS_OFFSET + slot * 8;
+		let base = owner;
+		if (offset >= 4096) {
+			asm.emit(addImmHigh(TAG, base, offset >> 12));
+			base = TAG;
+		}
+		asm.emit(addImm(TAG, base, offset & 4095), stlr(value, TAG));
+	};
+
+	const slowCaptureStore = (
+		owner: number,
+		value: number,
+		slot: number,
+		boxed: boolean,
+	) => {
+		const item = readBoxed(value, 3);
+		if (item !== 3) asm.emit(mov(3, item));
+		const env = readBoxed(owner, 1);
+		if (boxed) asm.emit(andImm(1, env, Value.payload));
+		else if (env !== 1) asm.emit(mov(1, env));
+		asm.movInt32(2, slot);
+		callHelper(HELPERS.captureStore);
 	};
 
 	/**
@@ -3391,12 +3446,18 @@ function emit(
 				// A binding no live closure reads has no slot, and its stores vanish.
 				const vector = inputs.layout.indexOf(ir.bindings[a]!);
 				if (vector < 0) return;
-				const value = readBoxed(b, 3);
-				if (value !== 3) asm.emit(mov(3, value));
-				const captures = readBoxed(ir.c[index]!, 1);
-				if (captures !== 1) asm.emit(mov(1, captures));
-				asm.movInt32(2, vector);
-				callHelper(HELPERS.captureStore);
+				const captures = ir.c[index]!;
+				const item = readBoxed(b, T2);
+				const owner = readBoxed(captures, T1);
+				const slow = asm.label();
+				const done = asm.label();
+				storeCapture(owner, item, vector, slow);
+				asm.bind(done);
+				later(() => {
+					asm.bind(slow);
+					slowCaptureStore(captures, b, vector, false);
+					asm.b(done);
+				});
 				return;
 			}
 			case Op.ConstantRead:
@@ -3526,33 +3587,54 @@ function emit(
 					emitIteratorStep(index, a, b, c);
 					return;
 				}
-				if (name !== "rawCell" && name !== "readCell") {
+				const read = name === "rawContext" || name === "readContext";
+				const write = name === "initializeContext" || name === "assignContext";
+				const slotValue = ir.operands[b + 1]!;
+				const slot =
+					(read || write) && ir.op[slotValue] === Op.Number
+						? constantNumber(slotValue)
+						: -1;
+				const offset = CAPTURE_SLOTS_OFFSET + slot * 8;
+				if (slot < 0 || offset > DIRECT_OFFSET) {
 					callRuntime(index, a, b, c);
 					return;
 				}
-				// These operands are compiler-created lexical cells. The mutator is
-				// their only writer, so a relaxed load matches the pack's cell read.
-				const cell = readBoxed(ir.operands[b]!, T0);
-				asm.emit(
-					andImm(TAG, cell, Value.payload),
-					ldr(LOADED, TAG, CAPTURE_SLOTS_OFFSET),
-				);
-				if (name === "rawCell") {
-					resultBoxed(index, LOADED);
-					return;
-				}
-				const miss = asm.label();
+				const context = ir.operands[b]!;
+				const owner = readBoxed(context, T1);
+				asm.emit(andImm(T1, owner, Value.payload));
+				const tdz = name === "readContext" || name === "assignContext";
+				const miss = tdz ? asm.label() : -1;
 				const done = asm.label();
-				asm.movConstant(TAG, Value.empty);
-				asm.emit(cmp(LOADED, TAG));
-				branchTo(Cond.EQ, miss);
-				resultBoxed(index, LOADED);
+				if (read || tdz) asm.emit(ldr(LOADED, T1, offset));
+				if (tdz) {
+					asm.movConstant(TAG, Value.empty);
+					asm.emit(cmp(LOADED, TAG));
+					branchTo(Cond.EQ, miss);
+				}
+				if (write) {
+					const value = ir.operands[b + 2]!;
+					const item = readBoxed(value, T2);
+					const slow = asm.label();
+					const stored = asm.label();
+					storeCapture(T1, item, slot, slow);
+					asm.bind(stored);
+					later(() => {
+						asm.bind(slow);
+						slowCaptureStore(context, value, slot, true);
+						asm.b(stored);
+					});
+					if (locationOf(index) !== NO_LOCATION) {
+						asm.movConstant(LOADED, Value.undefined);
+						resultBoxed(index, LOADED);
+					}
+				} else resultBoxed(index, LOADED);
 				asm.bind(done);
-				later(() => {
-					asm.bind(miss);
-					callRuntime(index, a, b, c);
-					asm.b(done);
-				});
+				if (tdz)
+					later(() => {
+						asm.bind(miss);
+						callRuntime(index, a, b, c);
+						asm.b(done);
+					});
 				return;
 			}
 			case Op.Rest: {

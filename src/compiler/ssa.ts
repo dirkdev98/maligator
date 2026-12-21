@@ -149,6 +149,12 @@ export class SsaBuilder {
 		return this.emit(Op.Number, position, this.#graph.constants.length - 1);
 	}
 
+	/** Completes a layout size whose slot count is discovered during lowering. */
+	setNumber(instruction: number, value: number): void {
+		if (this.#graph.op[instruction] !== Op.Number) throw new Error("expected a number");
+		this.#graph.constants[this.#graph.a[instruction]!] = value;
+	}
+
 	operandList(values: ReadonlyArray<number>): number {
 		const operands = this.#graph.operands;
 		const start = operands.length;
