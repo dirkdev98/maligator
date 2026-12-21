@@ -21,7 +21,7 @@ import type {
 
 type UnplacedOutput = FamilyOutput extends infer Output
 	? Output extends unknown
-		? Omit<Output, "segment" | "offset">
+		? Omit<Output, "object" | "segment" | "offset">
 		: never
 	: never;
 
@@ -145,11 +145,10 @@ export class JobHandler {
 				stats.segmentWrites++;
 				stats.bytesWritten += stored.size;
 			}
-			const emitted: Array<FamilyOutput> = families.map((family, index) => ({
-				...family.output,
-				segment: stored!.segment,
-				offset: stored!.entries[index]!.offset,
-			}));
+			const emitted: Array<FamilyOutput> = families.map(({ output }, index) => {
+				const { digest, offset } = stored!.entries[index]!;
+				return { ...output, object: digest, segment: stored!.segment, offset };
+			});
 			stats.emitMs = performance.now() - started;
 			stats.bodyLoads = module.work.declarations - before.declarations;
 			stats.lowerings = module.work.families - before.families;
@@ -224,7 +223,6 @@ export class JobHandler {
 					kind: "portable",
 					name,
 					symbol: family.symbol,
-					object: sha256(family.record),
 					objectSize: family.record.length,
 					origin: family.origin,
 					defines: family.defines,
@@ -241,7 +239,6 @@ export class JobHandler {
 				kind: "native",
 				name,
 				symbol: family.symbol,
-				object: sha256(family.object),
 				objectSize: family.object.length,
 				origin: family.origin,
 				text: sha256(family.text),

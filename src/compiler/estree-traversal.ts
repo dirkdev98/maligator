@@ -14,13 +14,18 @@ export function traverseEstree(
 		key: string | number | null,
 	): void => {
 		if (Array.isArray(value)) {
-			for (const [index, item] of value.entries()) walk(item, parent, index);
+			for (let index = 0; index < value.length; index++)
+				walk(value[index], parent, index);
 			return;
 		}
 		if (value === null || typeof value !== "object" || !("type" in value)) return;
 		const node = value as ESTree.Node;
 		if (visit(node, { parent, key }) === false) return;
-		for (const [childKey, child] of Object.entries(node)) walk(child, node, childKey);
+		const fields = node as unknown as Record<string, unknown>;
+		for (const childKey of Object.keys(node)) {
+			const child = fields[childKey];
+			if (child !== null && typeof child === "object") walk(child, node, childKey);
+		}
 	};
 	walk(root, null, null);
 }

@@ -1152,9 +1152,8 @@ export function analyzeModule(
 		const declaration = declarationOf(statement);
 		if (declaration === null || statement.type === "ImportDeclaration") continue;
 		const names = new Set<string>();
-		const containsClosure = { found: false };
-		collectNames(declaration, names, writes, containsClosure);
-		if (!containsClosure.found) closureFree.add(declaration);
+		if (!collectNames(declaration, names, writes, closureFree, true))
+			closureFree.add(declaration);
 		namesOf.set(declaration, names);
 	}
 	const scriptDeclarations = script ? scriptBindings() : undefined;
@@ -2013,7 +2012,9 @@ export function analyzeModule(
 		for (const { node } of functions)
 			for (const name of namesOf.get(node)!) mentioned.add(name);
 		for (const { node } of functionDeclarators) collectNames(node.init, mentioned);
-		for (const statement of body) closureNames(statement, mentioned);
+		for (const statement of body)
+			if (statement.type === "FunctionDeclaration" || !closureFree.has(statement))
+				closureNames(statement, mentioned);
 		for (const statement of body) {
 			walkSyntax(
 				statement,
@@ -2776,8 +2777,12 @@ function walkSyntax(
 		return;
 	visit(syntax);
 	ancestors?.push(syntax);
-	for (const child of Object.values(syntax))
-		walkSyntax(child, visit, moduleOnly, ancestors);
+	const fields = syntax as unknown as Record<string, unknown>;
+	for (const key of Object.keys(syntax)) {
+		const child = fields[key];
+		if (child !== null && typeof child === "object")
+			walkSyntax(child, visit, moduleOnly, ancestors);
+	}
 	ancestors?.pop();
 }
 
@@ -2808,35 +2813,31 @@ function awaitsOutsideFunctions(node: unknown): boolean {
 	return false;
 }
 
-/** Adds the name of every identifier in a syntax tree, whatever role it plays there. */
+/**
+ * Collects identifier names regardless of their syntactic role. The same walk
+ * can certify which functions do not need a nested-closure search.
+ */
 function collectNames(
 	node: unknown,
 	names: Set<string>,
 	writes?: Set<string>,
-	containsClosure?: { found: boolean },
-	root = true,
-): void {
+	closureFree?: WeakSet<ESTree.Node>,
+	declarationRoot = false,
+): boolean {
 	if (Array.isArray(node)) {
-		for (const child of node) collectNames(child, names, writes, containsClosure, false);
-		return;
+		let hasClosure = false;
+		for (const child of node)
+			if (collectNames(child, names, writes, closureFree)) hasClosure = true;
+		return hasClosure;
 	}
-	if (node === null || typeof node !== "object") return;
+	if (node === null || typeof node !== "object") return false;
 	const fields = node as Record<string, unknown>;
 	const type = fields.type;
 	if (type === "Identifier" && typeof fields.name === "string") {
 		names.add(fields.name);
-		return;
+		return false;
 	}
-	if (type === "Literal") return;
-	if (
-		containsClosure &&
-		!containsClosure.found &&
-		(type === "ArrowFunctionExpression" ||
-			type === "FunctionExpression" ||
-			(type === "FunctionDeclaration" && !root) ||
-			(type === "PropertyDefinition" && fields.static === false && fields.value !== null))
-	)
-		containsClosure.found = true;
+	if (type === "Literal") return false;
 	if (writes !== undefined) {
 		const target =
 			type === "AssignmentExpression" ||
@@ -2853,12 +2854,30 @@ function collectNames(
 				for (const name of boundNames(pattern)) writes.add(name);
 		}
 	}
+	let hasNestedClosure = false;
 	for (const key in fields) {
 		if (key === "loc" || key === "range") continue;
 		const value = fields[key];
-		if (value !== null && typeof value === "object")
-			collectNames(value, names, writes, containsClosure, false);
+		if (
+			value !== null &&
+			typeof value === "object" &&
+			collectNames(value, names, writes, closureFree)
+		)
+			hasNestedClosure = true;
 	}
+	if (closureFree === undefined) return false;
+	const isFunction =
+		type === "ArrowFunctionExpression" ||
+		type === "FunctionExpression" ||
+		type === "FunctionDeclaration";
+	// Lowering a function scans its parameters and body for closures. The name
+	// walk already visited those subtrees, including parameter defaults.
+	if (isFunction && !hasNestedClosure) closureFree.add(node as ESTree.Node);
+	return (
+		hasNestedClosure ||
+		(isFunction && (type !== "FunctionDeclaration" || !declarationRoot)) ||
+		(type === "PropertyDefinition" && fields.static === false && fields.value !== null)
+	);
 }
 
 /**
