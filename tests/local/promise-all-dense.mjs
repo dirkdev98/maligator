@@ -293,8 +293,12 @@ const cases = {
 				return Promise;
 			},
 		});
-		const values = await Promise.all([Promise.resolve(1), Promise.resolve(2)]);
-		return { values, events: [...events] };
+		const result = Promise.all([Promise.resolve(1), Promise.resolve(2)]);
+		// Engines differ from the specification's single read in how often `await`
+		// itself reads `constructor`; V8 reads it again for a promise that a builtin
+		// created. The observation covers `Promise.all` alone.
+		const observed = [...events];
+		return { values: await result, events: observed };
 	},
 	async replacedIterator() {
 		const events = [],
