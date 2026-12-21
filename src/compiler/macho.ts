@@ -125,7 +125,7 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		stringLength += name.length + 1;
 	}
 	const strings = new Uint8Array(stringLength);
-	encodedNames.forEach((name, index) => strings.set(name, stringIndex[index]!));
+	encodedNames.forEach((name, index) => strings.set(name, stringIndex[index]));
 
 	const segmentCommandSize = 72 + 80 * sections.length;
 	const commandsSize = segmentCommandSize + 24 + 24 + 80;
