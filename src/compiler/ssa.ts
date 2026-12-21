@@ -36,6 +36,10 @@ export class SsaBuilder {
 	readonly #incomplete: Array<Map<number, number>> = [];
 	readonly #forward: Array<number> = [];
 	readonly #phiBlock = new Map<number, number>();
+	/** Blocks with one predecessor that a walk waits in, innermost last. */
+	readonly #waitingChain: Array<number> = [];
+	/** Joins a walk waits in, innermost last. Walks never nest, so every read shares both. */
+	readonly #waitingJoins: Array<WaitingJoin> = [];
 	readonly #calleeKeys = new Map<string, number>();
 	readonly #bindingKeys = new Map<string, number>();
 	readonly #constantKeys = new Map<string, number>();
@@ -231,23 +235,75 @@ export class SsaBuilder {
 	#read(variable: number, block: number, position: number): number {
 		const known = this.#definitions[block]!.get(variable);
 		if (known !== undefined) return this.#find(known);
-		let value: number;
-		const edges = this.#graph.edges[block]!;
-		if (!this.#sealed[block]) {
-			value = this.#phi(block, position);
-			this.#incomplete[block]!.set(variable, value);
-		} else if (edges.length === 0) {
-			// Only an unreachable block reads a variable no predecessor defined.
-			value = this.#leading(block, Op.Undefined, position);
-		} else if (edges.length === 1) {
-			value = this.#read(variable, edges[0]!.from, position);
-		} else {
-			value = this.#phi(block, position);
-			this.#definitions[block]!.set(variable, value);
-			value = this.#addPhiInputs(variable, value);
+		return this.#walk(variable, block, position);
+	}
+
+	/**
+	 * Resolves `variable` at the end of `block`, then hands the value to the blocks
+	 * waiting for it. Every operation that may throw in a protected body ends a block,
+	 * so a long body is a chain of as many blocks; the walk keeps its own stack rather
+	 * than recursing per block. A block with one predecessor waits for the value at
+	 * that predecessor's end, and a join waits for its phi's inputs one edge at a
+	 * time. Reads, phis and collapses happen in the order of Braun et al.'s recursive
+	 * formulation, so the family comes out as that formulation builds it.
+	 */
+	#walk(variable: number, block: number, position: number): number {
+		const definitions = this.#definitions;
+		const chain = this.#waitingChain;
+		const joins = this.#waitingJoins;
+		let at = block;
+		for (;;) {
+			let value = definitions[at]!.get(variable);
+			if (value !== undefined) value = this.#find(value);
+			else if (!this.#sealed[at]) {
+				value = this.#phi(at, position);
+				this.#incomplete[at]!.set(variable, value);
+				definitions[at]!.set(variable, value);
+			} else {
+				const edges = this.#graph.edges[at]!;
+				if (edges.length === 1) {
+					chain.push(at);
+					at = edges[0]!.from;
+					continue;
+				}
+				if (edges.length > 1) {
+					const phi = this.#phi(at, position);
+					definitions[at]!.set(variable, phi);
+					this.#waitForInputs(at, phi, true);
+					at = edges[0]!.from;
+					continue;
+				}
+				// Only an unreachable block reads a variable no predecessor defined.
+				value = this.#leading(at, Op.Undefined, position);
+				definitions[at]!.set(variable, value);
+			}
+			for (;;) {
+				const join = joins.length === 0 ? undefined : joins[joins.length - 1]!;
+				const below = join === undefined ? 0 : join.below;
+				while (chain.length > below) definitions[chain.pop()!]!.set(variable, value);
+				if (join === undefined) return value;
+				join.inputs.push(value);
+				if (join.inputs.length < join.edges.length) {
+					at = join.edges[join.inputs.length]!.from;
+					break;
+				}
+				joins.pop();
+				value = this.#collapse(join.phi);
+				if (join.define) definitions[join.block]!.set(variable, value);
+			}
 		}
-		this.#definitions[block]!.set(variable, value);
-		return value;
+	}
+
+	/** Makes the join `block` wait for the inputs of `phi`, which has none yet. */
+	#waitForInputs(block: number, phi: number, define: boolean): void {
+		this.#waitingJoins.push({
+			block,
+			phi,
+			edges: this.#graph.edges[block]!,
+			inputs: this.#graph.phiInputs.get(phi)!,
+			below: this.#waitingChain.length,
+			define,
+		});
 	}
 
 	#phi(block: number, position: number): number {
@@ -276,10 +332,12 @@ export class SsaBuilder {
 
 	#addPhiInputs(variable: number, phi: number): number {
 		const block = this.#phiBlock.get(phi)!;
-		const inputs = this.#graph.phiInputs.get(phi)!;
-		for (const edge of this.#graph.edges[block]!)
-			inputs.push(this.#read(variable, edge.from, this.#graph.position[phi]!));
-		return this.#collapse(phi);
+		const edges = this.#graph.edges[block]!;
+		if (edges.length === 0) return this.#collapse(phi);
+		// The read that made the phi recorded it as the join's value; its forwarding
+		// carries a collapse to that read's users.
+		this.#waitForInputs(block, phi, false);
+		return this.#walk(variable, edges[0]!.from, this.#graph.position[phi]!);
 	}
 
 	/** Forwards a phi whose inputs are one value besides itself to that value. */
@@ -340,6 +398,20 @@ export class SsaBuilder {
 		}
 		return compact(graph, (value) => this.#find(value));
 	}
+}
+
+/**
+ * A join waiting for the value at the end of each predecessor, in edge order, which
+ * becomes its phi's next input. `define` records the collapsed phi as the join's
+ * value. The chain blocks above `below` started waiting after the join did.
+ */
+interface WaitingJoin {
+	readonly block: number;
+	readonly phi: number;
+	readonly edges: ReadonlyArray<{ readonly from: number }>;
+	readonly inputs: Array<number>;
+	readonly below: number;
+	readonly define: boolean;
 }
 
 function intern<T>(

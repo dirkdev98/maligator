@@ -336,6 +336,7 @@ interface HeadModule {
 	readonly path: string;
 	readonly role: ModuleRole;
 	readonly commonJS?: true;
+	readonly topLevelAwait?: true;
 	readonly digest: string;
 	/** In source order, so that link order follows them. */
 	readonly imports: ReadonlyArray<ImportUse>;
@@ -360,7 +361,7 @@ interface HeadModule {
  * reopen only the modules that consume what changed.
  */
 interface ProductHead {
-	readonly schema: 8;
+	readonly schema: 9;
 	readonly assetDigest?: string;
 	readonly complexExports?: boolean;
 	/** A module reads a namespace or requires an ES module, which the entry's launcher populates. */
@@ -1026,7 +1027,7 @@ function primordialOptions(policy: PrimordialPolicy | undefined) {
 
 function readHead(store: Store | undefined, key: string): StoredHead | undefined {
 	const head = store?.getRecord<ProductHead>("product", key);
-	if (head?.schema !== 8) return undefined;
+	if (head?.schema !== 9) return undefined;
 	return { head, identities: store!.getLocal<Identities>("identities", key) };
 }
 
@@ -1285,14 +1286,22 @@ class BuildRun {
 			previous.workers ||
 			dirty.some(({ id }) => id.startsWith("maligator:data:")) ||
 			previous.namespaces ||
-			previous.commonJS ||
-			previous.topLevelAwait
+			previous.commonJS
 		) {
 			trace.details.rediscoverBecause = previous.commonJS
 				? "CommonJS inputs changed"
 				: previous.namespaces
 					? "module namespace inputs changed"
 					: "module graph inputs changed";
+			return await this.#rediscover();
+		}
+		// With top-level await, the entry's launcher evaluates the program through a
+		// table of every module's record, which only a solve over every outline gives.
+		// This build solves none, so it may not plan the launcher again; any other edit
+		// leaves the table as it was.
+		const entry = previous.modules.at(-1)!.id;
+		if (previous.topLevelAwait && dirty.some(({ id }) => id === entry)) {
+			trace.details.rediscoverBecause = `${entry} evaluates modules that await at top level`;
 			return await this.#rediscover();
 		}
 		this.#rootDirectory = previous.root;
@@ -1325,8 +1334,9 @@ class BuildRun {
 			if (node.outline!.workerRequests || node.outline!.nodeWorkers)
 				return await this.#rediscover();
 			const before = node.prior!.imports;
-			if (node.outline!.topLevelAwait) {
-				trace.details.rediscoverBecause = `${node.id} awaits at top level`;
+			// Whether any module awaits at top level decides how the program evaluates.
+			if (node.outline!.topLevelAwait !== node.prior!.topLevelAwait) {
+				trace.details.rediscoverBecause = `${node.id} ${node.outline!.topLevelAwait ? "awaits" : "no longer awaits"} at top level`;
 				return await this.#rediscover();
 			}
 			if (
@@ -1372,24 +1382,27 @@ class BuildRun {
 			this.#refreshConstants(previous, edited, reopen),
 		);
 		if (changedFacts === undefined) return await this.#rediscover();
+		for (const node of edited) {
+			for (const name of [MODULE_BODY, MODULE_INSTANTIATE]) {
+				if (
+					this.#hasPriorFamily(node.prior!, name) !== this.#hasFamily(node.outline!, name)
+				)
+					reopen.add(entry);
+			}
+		}
+		for (const binding of changedFacts) {
+			for (const position of own(previous.index.readers, binding) ?? [])
+				reopen.add(previous.modules[position]!.id);
+		}
+		for (const node of edited) reopen.delete(node.id);
+		if (previous.topLevelAwait && reopen.has(entry)) {
+			trace.details.rediscoverBecause = `${entry} evaluates modules that await at top level`;
+			return await this.#rediscover();
+		}
 		// A failed constant fails the build at the next drain; resolving first also
 		// reports what its importers do wrong, as a clean build would.
 		await trace.stageAsync("emit", async () => {
 			for (const node of edited) this.#resolve(node);
-			for (const node of edited) {
-				for (const name of [MODULE_BODY, MODULE_INSTANTIATE]) {
-					if (
-						this.#hasPriorFamily(node.prior!, name) !==
-						this.#hasFamily(node.outline!, name)
-					)
-						reopen.add(previous.modules.at(-1)!.id);
-				}
-			}
-			for (const binding of changedFacts) {
-				for (const position of own(previous.index.readers, binding) ?? [])
-					reopen.add(previous.modules[position]!.id);
-			}
-			for (const node of edited) reopen.delete(node.id);
 			for (const id of reopen) this.#reopen(this.#node(id));
 			await this.#drain();
 		});
@@ -3853,11 +3866,17 @@ class BuildRun {
 			index = graphIndex(modules);
 		}
 		const head: ProductHead = {
-			schema: 8,
+			schema: 9,
 			...(this.#assetDigest === undefined ? {} : { assetDigest: this.#assetDigest }),
 			...(modules.some((module) => module.commonJS) ? { commonJS: true } : {}),
 			...(this.#program?.workers ? { workers: true } : {}),
-			...(this.#program && usesTopLevelAwait(this.#program)
+			// A build on the previous head's graph has no program facts, and refused every
+			// edit that changes whether a module awaits at top level.
+			...((
+				this.#headGraph
+					? this.#base!.topLevelAwait
+					: this.#program && usesTopLevelAwait(this.#program)
+			)
 				? { topLevelAwait: true }
 				: {}),
 			...(this.#program &&
@@ -3922,6 +3941,9 @@ class BuildRun {
 			role: node.role,
 			...(node.script ? { script: node.script } : {}),
 			...(node.commonJS ? { commonJS: true } : {}),
+			...((node.outline ? node.outline.topLevelAwait : node.prior!.topLevelAwait)
+				? { topLevelAwait: true }
+				: {}),
 			digest: node.digest,
 			imports: this.#importUses(node),
 			exports: node.exports ?? node.prior!.exports,

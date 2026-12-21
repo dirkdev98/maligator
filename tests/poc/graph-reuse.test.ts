@@ -27,6 +27,18 @@ function pair(): Project {
 	});
 }
 
+/** `pair` with an entry that awaits its input at top level. */
+function awaitingPair(): Project {
+	const target = pair();
+	rewrite(
+		target,
+		"main.js",
+		"const n = Number(process.argv[2])",
+		"const n = await Promise.resolve(Number(process.argv[2]))",
+	);
+	return target;
+}
+
 /** `lib.js` exports `C0` to `C3`; importer `i` reads `C<i>`, and the entry calls every reader. */
 function readers(): Project {
 	const files: Record<string, string> = {
@@ -188,6 +200,77 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 			modulesReopened: 0,
 			nodesCreated: 1,
 		});
+		expectCorrect(target, pack);
+	});
+
+	test("with an awaiting entry, a private edit keeps the graph, and the next entry edit rebuilds it", () => {
+		const target = awaitingPair();
+		traced(target, pack);
+		rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
+		expect(graph(traced(target, pack))).toEqual({
+			mode: "built",
+			emitted: ["lib/b.js#leaf"],
+			modulesReopened: 0,
+			nodesCreated: 1,
+			importEdgesCopied: 0,
+			linkOrderEntries: 0,
+			indexRebuilds: 0,
+			indexUpdates: 0,
+			rediscoverBecause: null,
+		});
+		expectCorrect(target, pack);
+
+		// The launcher's module table comes from a solve over every module.
+		rewrite(target, "main.js", "console.log(a(n), b(n))", "console.log(b(n), a(n))");
+		expect(graph(traced(target, pack))).toMatchObject({
+			nodesCreated: 3,
+			rediscoverBecause: "main.js evaluates modules that await at top level",
+		});
+		expectCorrect(target, pack);
+	});
+
+	test("with an awaiting entry, a dependency that gains a body rebuilds the graph", () => {
+		const target = awaitingPair();
+		traced(target, pack);
+		rewrite(
+			target,
+			"lib/a.js",
+			"export function a",
+			'console.log("a")\nexport function a',
+		);
+		expect(traced(target, pack).details.rediscoverBecause).toBe(
+			"main.js evaluates modules that await at top level",
+		);
+		expectCorrect(target, pack);
+	});
+
+	test("a dependency that starts or stops awaiting at top level rebuilds the graph, which edits in between keep", () => {
+		const target = pair();
+		traced(target, pack);
+		rewrite(
+			target,
+			"lib/a.js",
+			"export function a",
+			'console.log(await Promise.resolve("a"))\nexport function a',
+		);
+		expect(traced(target, pack).details.rediscoverBecause).toBe(
+			"lib/a.js awaits at top level",
+		);
+		expectCorrect(target, pack);
+
+		rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
+		expect(graph(traced(target, pack))).toMatchObject({
+			emitted: ["lib/b.js#leaf"],
+			nodesCreated: 1,
+			rediscoverBecause: null,
+		});
+		expectCorrect(target, pack);
+
+		// The program no longer evaluates through module records.
+		rewrite(target, "lib/a.js", 'await Promise.resolve("a")', '"a"');
+		expect(traced(target, pack).details.rediscoverBecause).toBe(
+			"lib/a.js no longer awaits at top level",
+		);
 		expectCorrect(target, pack);
 	});
 

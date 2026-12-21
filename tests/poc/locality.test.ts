@@ -246,47 +246,60 @@ describe.skipIf(!buildsNative)("R10 edit work as the module graph grows", () => 
 		pack = preparedPack();
 	}, 30 * 60_000);
 
-	test("a private leaf edit reads, orders and emits as much at 8, 32 and 128 modules and equals a clean build", () => {
-		// The normal command lists no families; the trace only reports its counters.
-		const brief = ["--trace-brief"];
-		const runs = [8, 32, 128].map((modules) => {
-			const target = project({ modules, leaves: 4 * modules });
-			const cold = traced(target, pack, brief);
-			const leaf = target.graph.leaves.find((entry) => entry.file === EDITED)!;
-			const values = leafConstants(target.options, leaf);
-			values[0] = values[0]! + 1;
-			editLeaf(target.graph, leaf, values);
-			const edit = traced(target, pack, brief);
-			expect(matchesNode(target)).toBe(true);
+	// An entry that awaits at top level evaluates the program through module records,
+	// which an edit that keeps every module's imports and body leaves as they were.
+	test.each(["a synchronous", "an awaiting"])(
+		"with %s entry, a private leaf edit reads, orders and emits as much at 8, 32 and 128 modules and equals a clean build",
+		(entry) => {
+			// The normal command lists no families; the trace only reports its counters.
+			const brief = ["--trace-brief"];
+			const runs = [8, 32, 128].map((modules) => {
+				const target = project({ modules, leaves: 4 * modules });
+				if (entry === "an awaiting")
+					rewrite(target, "main.js", (text) =>
+						text.replace(
+							"const n = Number(process.argv[2]);",
+							"const n = await Promise.resolve(Number(process.argv[2]));",
+						),
+					);
+				const cold = traced(target, pack, brief);
+				const leaf = target.graph.leaves.find((entry) => entry.file === EDITED)!;
+				const values = leafConstants(target.options, leaf);
+				values[0] = values[0]! + 1;
+				editLeaf(target.graph, leaf, values);
+				const edit = traced(target, pack, brief);
+				expect(matchesNode(target)).toBe(true);
 
-			const clean = cleanCopy(target);
-			expect(build(clean, pack).status).toBe(0);
-			expect(executableDigest(target)).toBe(executableDigest(clean));
-			return { cold: graphWork(cold), edit: { ...graphWork(edit), ...editWork(edit) } };
-		});
-		expect(runs.map((run) => run.edit)).toEqual(runs.map(() => runs[0]!.edit));
-		// The edited module is the one node; the graph, its order and its index are the previous head's.
-		expect(runs[0]!.edit).toEqual({
-			nodesCreated: 1,
-			importEdgesCopied: 0,
-			linkOrderSteps: 0,
-			linkOrderEntries: 0,
-			indexRebuilds: 0,
-			indexUpdates: 0,
-			moduleVisits: 0,
-			bodyOpens: 1,
-			moduleRecordReads: 1,
-			emissions: 1,
-		});
-		// The same counters grow with a cold build's graph, so the edit's stay put by reusing it.
-		for (const counter of [
-			"nodesCreated",
-			"linkOrderSteps",
-			"linkOrderEntries",
-		] as const) {
-			const cold = runs.map((run) => run.cold[counter]);
-			expect(cold).toEqual([...cold].sort((left, right) => left - right));
-			expect(new Set(cold).size).toBe(cold.length);
-		}
-	}, 180_000);
+				const clean = cleanCopy(target);
+				expect(build(clean, pack).status).toBe(0);
+				expect(executableDigest(target)).toBe(executableDigest(clean));
+				return { cold: graphWork(cold), edit: { ...graphWork(edit), ...editWork(edit) } };
+			});
+			expect(runs.map((run) => run.edit)).toEqual(runs.map(() => runs[0]!.edit));
+			// The edited module is the one node; the graph, its order and its index are the previous head's.
+			expect(runs[0]!.edit).toEqual({
+				nodesCreated: 1,
+				importEdgesCopied: 0,
+				linkOrderSteps: 0,
+				linkOrderEntries: 0,
+				indexRebuilds: 0,
+				indexUpdates: 0,
+				moduleVisits: 0,
+				bodyOpens: 1,
+				moduleRecordReads: 1,
+				emissions: 1,
+			});
+			// The same counters grow with a cold build's graph, so the edit's stay put by reusing it.
+			for (const counter of [
+				"nodesCreated",
+				"linkOrderSteps",
+				"linkOrderEntries",
+			] as const) {
+				const cold = runs.map((run) => run.cold[counter]);
+				expect(cold).toEqual([...cold].sort((left, right) => left - right));
+				expect(new Set(cold).size).toBe(cold.length);
+			}
+		},
+		180_000,
+	);
 });

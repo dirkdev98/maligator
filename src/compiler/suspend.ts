@@ -276,23 +276,7 @@ function repair(
 	/** The new phis, by the block that holds each. */
 	const phis = new Map<number, number>();
 	const entering = new Map<number, Map<number, number>>();
-	const atEnd = (value: number, block: number): number =>
-		home[value] === block
-			? value
-			: (definitions.get(value)!.get(block) ?? atEntry(value, block));
-	const atEntry = (value: number, block: number): number => {
-		let known = entering.get(value);
-		if (!known) entering.set(value, (known = new Map<number, number>()));
-		const found = known.get(block);
-		if (found !== undefined) return found;
-		const incoming = predecessors[block]!;
-		if (incoming.length === 0)
-			fail(`v${value} is undefined on a path into block ${block}`);
-		if (incoming.length === 1) {
-			const reaching = atEnd(value, incoming[0]!.from);
-			known.set(block, reaching);
-			return reaching;
-		}
+	const newPhi = (value: number, block: number): number => {
 		graph.op.push(Op.Phi);
 		graph.a.push(0);
 		graph.b.push(0);
@@ -304,12 +288,58 @@ function repair(
 		while (at < body.length && graph.op[body[at]!] === Op.Phi) at++;
 		body.splice(at, 0, phi);
 		phis.set(phi, block);
-		known.set(block, phi);
-		graph.phiInputs.set(
-			phi,
-			incoming.map((edge) => atEnd(value, edge.from)),
-		);
+		graph.phiInputs.set(phi, []);
 		return phi;
+	};
+	// The blocks a walk waits in, innermost last, with each one's new phi or -1 when
+	// it has one predecessor. A phi's inputs so far count the edges it has taken.
+	const waitingBlocks: Array<number> = [];
+	const waitingPhis: Array<number> = [];
+	/**
+	 * The definition of `value` that reaches the end of `block`. Every operation that
+	 * may throw in a protected body ends a block, so a long body is a chain of as many
+	 * blocks; the walk keeps its own stack rather than recursing per block. A block
+	 * with one predecessor waits for the value at that predecessor's end, and a join
+	 * waits for its new phi's inputs one edge at a time. The phi is the join's entry
+	 * value before its inputs are known, which ends a walk around a loop.
+	 */
+	const atEnd = (value: number, block: number): number => {
+		let known = entering.get(value);
+		if (!known) entering.set(value, (known = new Map<number, number>()));
+		const redefined = definitions.get(value)!;
+		let at = block;
+		for (;;) {
+			let reaching = home[value] === at ? value : (redefined.get(at) ?? known.get(at));
+			if (reaching === undefined) {
+				const incoming = predecessors[at]!;
+				if (incoming.length === 0)
+					fail(`v${value} is undefined on a path into block ${at}`);
+				const phi = incoming.length === 1 ? -1 : newPhi(value, at);
+				if (phi >= 0) known.set(at, phi);
+				waitingBlocks.push(at);
+				waitingPhis.push(phi);
+				at = incoming[0]!.from;
+				continue;
+			}
+			for (;;) {
+				const top = waitingBlocks.length - 1;
+				if (top < 0) return reaching;
+				const waiting = waitingBlocks[top]!;
+				const phi = waitingPhis[top]!;
+				if (phi >= 0) {
+					const inputs = graph.phiInputs.get(phi)!;
+					inputs.push(reaching);
+					const incoming = predecessors[waiting]!;
+					if (inputs.length < incoming.length) {
+						at = incoming[inputs.length]!.from;
+						break;
+					}
+					reaching = phi;
+				} else known.set(waiting, reaching);
+				waitingBlocks.pop();
+				waitingPhis.pop();
+			}
+		}
 	};
 
 	for (let block = 0; block < blockCount; block++) {
