@@ -7,7 +7,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { buildNativeBinary, HOST_MAIN, STRESS_ENV } from "../../src/test-harness.ts";
+import {
+	buildNativeBinary,
+	HOST_MAIN,
+	resolveHarnessExecutionInvocation,
+	STRESS_ENV,
+} from "../../src/test-harness.ts";
 
 const fixture = "tests/local/node-http-transport-socket.cjs";
 const directory = mkdtempSync(join(tmpdir(), "mal-transport-"));
@@ -103,7 +108,8 @@ it.each([
 		expect(oracle.stdout.trim()).toBe(expected);
 		for (const binary of binaries) {
 			for (const stress of [{}, STRESS_ENV]) {
-				const actual = await exec(binary, [], {
+				const invocation = resolveHarnessExecutionInvocation(binary);
+				const actual = await exec(invocation.executable, invocation.args, {
 					env: { ...env, ...stress },
 					timeout: 8000,
 				});

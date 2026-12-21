@@ -11,6 +11,7 @@ import {
 	assertResultPass,
 	buildNativeBinary,
 	HOST_MAIN,
+	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -124,10 +125,11 @@ async function run(binary: string, secure: boolean, stress = false, ttl = false)
 	if (otherAddress === null || typeof otherAddress === "string")
 		throw new Error("missing other origin");
 	try {
+		const invocation = resolveHarnessExecutionInvocation(binary);
 		const stdout = await new Promise<string>((yes, no) => {
 			execFile(
-				binary,
-				[],
+				invocation.executable,
+				invocation.args,
 				{
 					timeout: 12000,
 					encoding: "utf8",

@@ -5,7 +5,12 @@ import * as path from "node:path";
 import { createServer } from "node:tls";
 import type { TLSSocket } from "node:tls";
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildNativeBinary, HOST_MAIN, STRESS_ENV } from "../../src/test-harness.ts";
+import {
+	buildNativeBinary,
+	HOST_MAIN,
+	resolveHarnessExecutionInvocation,
+	STRESS_ENV,
+} from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-tls-"));
 const ca = readFileSync("tests/fixtures/tls/localhost-cert.pem", "utf8");
@@ -36,10 +41,11 @@ async function run(
 	if (address === null || typeof address === "string")
 		throw new Error("missing TLS port");
 	try {
+		const invocation = resolveHarnessExecutionInvocation(binary);
 		return await new Promise<string>((resolve, reject) => {
 			execFile(
-				binary,
-				args,
+				invocation.executable,
+				[...invocation.args, ...args],
 				{
 					encoding: "utf8",
 					env: {
