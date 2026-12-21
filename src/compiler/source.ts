@@ -3956,8 +3956,15 @@ class FamilyLowering {
 						position,
 					);
 				return;
-			default:
-				this.#reject(statement, `unsupported statement ${statement.type}`);
+			// No debugger attaches to a native executable, so the statement has no effect.
+			case "DebuggerStatement":
+				return;
+			default: {
+				// Every statement type the parser declares is handled; one a newer parser
+				// adds still stops the build rather than lowering to nothing.
+				const unknown = statement as ESTree.Node;
+				this.#reject(unknown, `unsupported statement ${unknown.type}`);
+			}
 		}
 	}
 
@@ -4334,10 +4341,6 @@ class FamilyLowering {
 		const position = node.start ?? 0;
 		const { handler, finalizer } = node;
 		const param = handler?.param ?? null;
-		if (param !== null && param.type !== "Identifier") {
-			this.#reject(param, `unsupported catch binding pattern ${param.type}`);
-			return;
-		}
 		const cleanup: FinallyProtection | undefined = finalizer
 			? {
 					kind: "finally",
@@ -4377,8 +4380,17 @@ class FamilyLowering {
 			builder.switchTo(rescue.entry);
 			this.#scopes.push(new Map());
 			if (param !== null) {
-				this.#declare(param.name, "let");
-				this.#initialize(param.name, builder.read(rescue.thrown, position));
+				const thrown = builder.read(rescue.thrown, position);
+				for (const name of boundNames(param)) this.#declare(name, "let");
+				// Binding runs under the outer protection, so a throw from a default
+				// value or a non-object thrown value leaves this try statement. V8 reads
+				// the thrown value's properties as a nested pattern would, and names it
+				// `.catch` when an empty pattern requires an object.
+				this.#bind(param, thrown, {
+					text: ".catch",
+					nested: true,
+					at: param.start ?? position,
+				});
 			}
 			this.#block(handler.body.body);
 			this.#scopes.pop();

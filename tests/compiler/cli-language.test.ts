@@ -1221,16 +1221,33 @@ console.log(g(Number(process.argv[2])), C)
 		);
 	});
 
-	test("a destructuring catch binding fails the build with a diagnostic", () => {
-		const space = workspace(
-			program("try { console.log(1) } catch ({ message }) { console.log(message) }\n"),
+	test("a destructuring catch binding takes defaults, rests and closures as Node does, and a null or undefined throw leaves the try with a TypeError", () => {
+		buildMatchingNode(
+			program(`const tries = [
+  () => { throw new RangeError("range") },
+  () => { throw { code: 7, detail: [1, 2, 3] } },
+  () => { throw ["a", "b"] },
+  () => { throw null },
+]
+const closures = []
+for (const run of tries) {
+  try {
+    try { run() } catch ({ message = "none", code = message.length, detail: [first, ...rest] = [] }) {
+      closures.push(() => \`\${message}:\${code}:\${first}:\${rest.join("+")}\`)
+      console.log(message, code, first, rest.length)
+    }
+  } catch (outer) {
+    console.log(outer.constructor.name)
+  }
+}
+try { throw ["x", "y", "z"] } catch ([head, , tail]) { console.log(head, tail) }
+try { try { throw undefined } catch ({}) {} } catch (outer) { console.log(outer.message) }
+debugger
+console.log(closures.map((read) => read()).join(" | "))
+`),
+			pack,
+			[[]],
 		);
-		const built = build(space, pack);
-		expect(built.status).toBe(1);
-		expect(built.stderr).toContain(
-			"main.js:1:31: unsupported catch binding pattern ObjectPattern",
-		);
-		expect(existsSync(space.output)).toBe(false);
 	});
 
 	test("a __proto__ accessor defines an own property instead of the prototype", () => {
