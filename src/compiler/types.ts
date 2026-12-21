@@ -78,6 +78,7 @@ const RUNTIME_TYPES: Readonly<
 	evaluateModule: Type.undefined,
 	importModule: Type.object,
 	importRegisteredModule: Type.object,
+	importModuleRequest: Type.object,
 	objectSpread: Type.undefined,
 	privateAccessorGet: ANY,
 	privateAccessorSet: Type.undefined,

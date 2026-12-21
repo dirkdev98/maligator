@@ -533,6 +533,7 @@ typedef enum MalPocRuntimeFunction {
     /* Sloppy `delete name` of a name no declaration in scope binds. */
     MAL_POC_RUNTIME_DELETE_GLOBAL,
     MAL_POC_RUNTIME_HAS_MODULE_NAMESPACE,
+    MAL_POC_RUNTIME_IMPORT_MODULE_REQUEST,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 

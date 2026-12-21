@@ -351,7 +351,10 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					body.push(specifier);
 					let module = operation(Op.Undefined, position, 0);
 					body.push(module);
-					if (imported.module !== undefined) {
+					if (imported.error !== undefined) {
+						module = operation(Op.String, position, graph.names.push(imported.error) - 1);
+						body.push(module);
+					} else if (imported.module !== undefined) {
 						const key = operation(
 							Op.String,
 							position,
@@ -497,25 +500,46 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					const files: Array<number> = [];
 					const aliases: Array<number> = [];
 					const string = (text: string) => value(Op.String, graph.names.push(text) - 1);
+					const importErrors = new Map(
+						inputs.moduleGraph.flatMap(({ filename, importError }) =>
+							filename !== undefined && importError !== undefined
+								? [[filename, importError] as const]
+								: [],
+						),
+					);
 					const loaded = array(
 						inputs.moduleGraph.flatMap(
 							(
-								{ namespace, deferredNamespace, builtinNames, filename, packageAliases },
+								{
+									namespace,
+									deferredNamespace,
+									builtinNames,
+									filename,
+									importAliases,
+									importError,
+								},
 								module,
 							) => {
 								const exports =
-									namespace === undefined
+									namespace === undefined || importError !== undefined
 										? undefined
 										: namespaceOf(namespace, "moduleNamespace");
-								if (filename !== undefined && exports !== undefined) {
+								if (filename !== undefined) {
 									const path = string(moduleFile(filename));
-									files.push(path, exports);
-									for (const [specifier, target] of packageAliases ?? [])
+									const registered =
+										importError === undefined ? exports : string(importError);
+									if (registered !== undefined && !filename.startsWith("maligator:data:"))
+										files.push(path, registered);
+									for (const [specifier, target] of importAliases ?? []) {
+										const error = importErrors.get(target);
 										aliases.push(
 											path,
 											string(specifier),
-											namespaceOf(target, "moduleNamespace"),
+											error === undefined
+												? namespaceOf(target, "moduleNamespace")
+												: string(error),
 										);
+									}
 								}
 								return [
 									...(exports === undefined
@@ -528,7 +552,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 													exports,
 												]),
 											]),
-									...(deferredNamespace === undefined
+									...(deferredNamespace === undefined || importError !== undefined
 										? []
 										: [
 												namespaceOf(deferredNamespace, "deferredNamespace"),

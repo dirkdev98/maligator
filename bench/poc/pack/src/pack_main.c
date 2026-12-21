@@ -3242,7 +3242,7 @@ static bool mal_poc_install_module_files(MalVm *vm, MalValue index) {
         MalValue importer, specifier, ns;
         if (!mal_array_object_dense_get(packages, at, &importer) || !mal_value_is_string(importer) ||
             !mal_array_object_dense_get(packages, at + 1, &specifier) || !mal_value_is_string(specifier) ||
-            !mal_array_object_dense_get(packages, at + 2, &ns) || !mal_value_is_module_namespace_object(ns))
+            !mal_array_object_dense_get(packages, at + 2, &ns) || (!mal_value_is_module_namespace_object(ns) && !mal_value_is_string(ns)))
             return false;
     }
     MalArrayObject *keys = mal_value_to_array_object(conditions);
@@ -3259,7 +3259,7 @@ static bool mal_poc_install_module_files(MalVm *vm, MalValue index) {
     for (u32 index = 0; index < entries->length; index += 2) {
         MalValue id, ns;
         if (!mal_array_object_dense_get(entries, index, &id) || !mal_value_is_string(id) ||
-            !mal_array_object_dense_get(entries, index + 1, &ns) || !mal_value_is_module_namespace_object(ns))
+            !mal_array_object_dense_get(entries, index + 1, &ns) || (!mal_value_is_module_namespace_object(ns) && !mal_value_is_string(ns)))
             return false;
         usize length = 0;
         byte *encoded = mal_poc_utf8(vm, id, &length);
@@ -3361,10 +3361,15 @@ __attribute__((visibility("hidden"))) int mal_poc_module_graph_status(MalVm *vm,
     return 13;
 }
 
-enum { MAL_POC_IMPORT_PROMISE, MAL_POC_IMPORT_SPECIFIER, MAL_POC_IMPORT_NAMESPACE,
-    MAL_POC_IMPORT_INITIALIZERS, MAL_POC_IMPORT_IMPORTER, MAL_POC_IMPORT_FIELDS };
+typedef enum MalPocImportPhase {
+    MAL_POC_IMPORT_EVALUATION, MAL_POC_IMPORT_SOURCE, MAL_POC_IMPORT_DEFER,
+} MalPocImportPhase;
 
-/* Settles a dynamic import from its module's evaluation: slot 0 is the import job, slot 1 whether evaluation failed. */
+enum { MAL_POC_IMPORT_PROMISE, MAL_POC_IMPORT_SPECIFIER, MAL_POC_IMPORT_NAMESPACE,
+    MAL_POC_IMPORT_INITIALIZERS, MAL_POC_IMPORT_IMPORTER, MAL_POC_IMPORT_PHASE,
+    MAL_POC_IMPORT_JSON, MAL_POC_IMPORT_PENDING, MAL_POC_IMPORT_FIELDS };
+
+/* Both evaluation and deferred imports wait for their outstanding module promises. */
 static MalValue mal_poc_import_evaluated(MalVm *vm, MalValue receiver, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) receiver;
@@ -3375,41 +3380,74 @@ static MalValue mal_poc_import_evaluated(MalVm *vm, MalValue receiver, const Mal
     bool failed = mal_value_to_boolean(mal_native_function_object_get_slot(function, 1));
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
-    const MalValue *fields = mal_value_to_array_object(roots[0])->elements;
-    mal_promise_settle_direct(vm, fields[MAL_POC_IMPORT_PROMISE],
-        vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], failed,
-        failed ? roots[1] : fields[MAL_POC_IMPORT_NAMESPACE]);
+    MalArrayObject *job = mal_value_to_array_object(roots[0]);
+    i32 pending = mal_value_to_i32(job->elements[MAL_POC_IMPORT_PENDING]);
+    if (pending > 0) {
+        pending = failed ? 0 : pending - 1;
+        mal_array_object_store(job, mal_key_index(MAL_POC_IMPORT_PENDING), mal_value_from_i32(pending));
+        if (pending == 0)
+            mal_promise_settle_direct(vm, job->elements[MAL_POC_IMPORT_PROMISE],
+                vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], failed,
+                failed ? roots[1] : job->elements[MAL_POC_IMPORT_NAMESPACE]);
+    }
     mal_gc_unroot(&span);
     return MAL_VALUE_UNDEFINED;
 }
 
-/*
- * A dynamic import in a program with top-level await settles once its module and
- * what that imports have evaluated, top-level awaits included. It evaluates the
- * record of the module whose namespace the job carries as a root, as Evaluate()
- * does, so an evaluated module settles it with the promise of its cycle's root.
- */
-static void mal_poc_import_through_graph(MalVm *vm, MalValue job) {
+static MalValue mal_poc_import_deferred_namespace(MalVm *vm, i32 module) {
+    MalArrayObject *loaded = mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_LOADED]);
+    for (u32 index = 0; index < loaded->length; index += 2) {
+        MalValue candidate = loaded->elements[index];
+        MalValue at = loaded->elements[index + 1];
+        if (mal_value_is_module_namespace_object(candidate) && mal_value_is_int32(at) &&
+            mal_value_to_i32(at) == module && mal_value_to_module_namespace_object(candidate)->deferred)
+            return candidate;
+    }
+    return MAL_VALUE_UNDEFINED;
+}
+
+/* FinishLoadingImportedModule waits only for asynchronous dependencies of a deferred import. */
+static bool mal_poc_import_through_graph(MalVm *vm, MalValue job, i32 module, bool defer) {
     MalValue roots[4] = {job, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
-    MalValue namespace = mal_value_to_array_object(job)->elements[MAL_POC_IMPORT_NAMESPACE];
-    i32 module = mal_poc_loaded_module(vm, namespace);
-    if (module < 0) mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module graph");
-    else roots[1] = mal_poc_module_evaluate(vm, module, -1);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+    i32 one = module;
+    i32 *list = &one;
+    i32 length = 1;
+    if (defer) {
+        MalArrayObject *modules = mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_MODULES]);
+        i32 count = (i32) (modules->length / 2);
+        list = calloc((usize) count, sizeof *list);
+        u8 *listed = calloc((usize) count, sizeof *listed);
+        if (list == nullptr || listed == nullptr) abort();
+        length = 0;
+        mal_poc_gather_async(vm, modules, module, list, listed, &length);
+        free(listed);
+    }
+    mal_array_object_store(mal_value_to_array_object(job), mal_key_index(MAL_POC_IMPORT_PENDING),
+        mal_value_from_i32(length));
+    if (length > 0) {
         for (i32 failed = 0; failed < 2; failed++) {
             MalValue slots[2] = {roots[0], mal_value_new_boolean(failed != 0)};
             roots[2 + failed] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
                 &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
                 mal_intrinsic_ascii(vm, ""), mal_poc_import_evaluated, slots, 2));
         }
-        mal_promise_perform_then(vm, roots[1], roots[2], roots[3], MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+        mal_gc_native_rooted_begin(vm);
+        for (i32 index = 0; index < length; index++) {
+            roots[1] = mal_poc_module_evaluate(vm, list[index], -1);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+            mal_promise_perform_then(vm, roots[1], roots[2], roots[3], MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+        }
+        mal_gc_native_rooted_end(vm);
     }
+    if (defer) free(list);
     mal_gc_unroot(&span);
+    return length > 0 && vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
 static MalValue mal_poc_resolve_import(MalVm *vm, MalValue specifier, MalValue importer, bool *evaluate);
+static MalValue mal_poc_import_alias(MalVm *vm, MalValue specifier, MalValue importer, bool json);
 
 static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool rejected) {
     (void) data;
@@ -3418,13 +3456,46 @@ static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool re
     const MalValue *fields = job->elements;
     MalValue ns = fields[MAL_POC_IMPORT_NAMESPACE];
     bool evaluate = !mal_value_is_undefined(fields[MAL_POC_IMPORT_INITIALIZERS]);
+    i32 phase = mal_value_to_i32(fields[MAL_POC_IMPORT_PHASE]);
     if (!mal_value_is_undefined(fields[MAL_POC_IMPORT_IMPORTER])) {
-        ns = mal_poc_resolve_import(vm, fields[MAL_POC_IMPORT_SPECIFIER],
-            fields[MAL_POC_IMPORT_IMPORTER], &evaluate);
-        if (!mal_value_is_undefined(ns))
-            mal_array_object_store(job, mal_key_index(MAL_POC_IMPORT_NAMESPACE), ns);
+        MalValue specifier = fields[MAL_POC_IMPORT_SPECIFIER];
+        MalValue importer = fields[MAL_POC_IMPORT_IMPORTER];
+        bool json = mal_value_to_boolean(fields[MAL_POC_IMPORT_JSON]);
+        MalValue data = mal_poc_import_alias(vm, specifier, importer, true);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto settle;
+        if (!mal_value_is_undefined(data)) {
+            if (!json) {
+                mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                    "JSON module requires an import attribute of type json", "ERR_IMPORT_ATTRIBUTE_MISSING");
+                goto settle;
+            }
+            ns = data;
+            evaluate = true;
+        } else {
+            ns = mal_poc_resolve_import(vm, specifier, importer, &evaluate);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto settle;
+            if (json && !mal_value_is_undefined(ns)) {
+                mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                    "Module is not a JSON module", "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE");
+                goto settle;
+            }
+        }
+        mal_array_object_store(job, mal_key_index(MAL_POC_IMPORT_NAMESPACE), ns);
     }
-    if (vm->completion.kind == MAL_COMPLETION_THROW) goto settle;
+    if (mal_value_is_string(ns)) {
+        usize length;
+        byte *message = mal_poc_utf8(vm, ns, &length);
+        if (message != nullptr) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, (const char *) message);
+            free(message);
+        }
+        goto settle;
+    }
+    if (phase == MAL_POC_IMPORT_SOURCE && !mal_value_is_undefined(ns)) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE,
+            "Source phase imports require a WebAssembly module", "ERR_SOURCE_PHASE_NOT_DEFINED");
+        goto settle;
+    }
     if (mal_value_is_undefined(ns)) {
         MalValue specifier = fields[MAL_POC_IMPORT_SPECIFIER];
         usize length = 0;
@@ -3437,8 +3508,15 @@ static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool re
         }
     } else if (evaluate) {
         if (mal_poc_module_graph(vm)) {
-            mal_poc_import_through_graph(vm, argument);
-            if (vm->completion.kind != MAL_COMPLETION_THROW || mal_gc_terminating()) return;
+            i32 module = mal_poc_loaded_module(vm, ns);
+            if (phase == MAL_POC_IMPORT_DEFER && module >= 0) {
+                ns = mal_poc_import_deferred_namespace(vm, module);
+                mal_array_object_store(job, mal_key_index(MAL_POC_IMPORT_NAMESPACE), ns);
+            }
+            if (module < 0 || mal_value_is_undefined(ns))
+                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module graph");
+            else if (mal_poc_import_through_graph(vm, argument, module, phase == MAL_POC_IMPORT_DEFER))
+                return;
         } else {
             MalArrayObject *initializers = mal_value_to_array_object(fields[MAL_POC_IMPORT_INITIALIZERS]);
             for (u32 index = 0; index < initializers->length; index++) {
@@ -3470,15 +3548,18 @@ static void mal_poc_schedule_import(MalVm *vm, void *data, MalValue argument, bo
     mal_vm_enqueue_host_job(vm, mal_poc_run_import, nullptr, false, argument);
 }
 
-static MalValue mal_poc_import_module(MalVm *vm, const MalValue *operands, MalValue importer) {
+static MalValue mal_poc_queue_import(MalVm *vm, const MalValue *operands, MalValue importer,
+    i32 phase, bool json) {
     if (!mal_value_is_string(operands[0]) ||
         (!mal_value_is_undefined(operands[2]) && !mal_value_is_array_object(operands[2])) ||
-        (!mal_value_is_undefined(operands[1]) && !mal_value_is_module_namespace_object(operands[1]))) {
+        (!mal_value_is_undefined(operands[1]) && !mal_value_is_string(operands[1]) &&
+         !mal_value_is_module_namespace_object(operands[1]))) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid dynamic import metadata");
         return MAL_VALUE_UNDEFINED;
     }
     MalValue fields[MAL_POC_IMPORT_FIELDS] = {
         MAL_VALUE_UNDEFINED, operands[0], operands[1], operands[2], importer,
+        mal_value_from_i32(phase), mal_value_new_boolean(json), mal_value_from_i32(0),
     };
     MalRootSpan root;
     mal_gc_root(&root, fields, countof(fields));
@@ -3494,6 +3575,10 @@ static MalValue mal_poc_import_module(MalVm *vm, const MalValue *operands, MalVa
     }
     mal_gc_unroot(&root);
     return fields[MAL_POC_IMPORT_PROMISE];
+}
+
+static MalValue mal_poc_import_module(MalVm *vm, const MalValue *operands, MalValue importer) {
+    return mal_poc_queue_import(vm, operands, importer, MAL_POC_IMPORT_EVALUATION, false);
 }
 
 const MalPocDefinition *mal_poc_worker_entry(i32 function) {
@@ -3540,16 +3625,40 @@ static MalValue mal_poc_lookup_module_file(MalVm *vm, MalValue map, const char *
     return found.present ? found.desc.value : MAL_VALUE_UNDEFINED;
 }
 
+static MalValue mal_poc_import_alias(MalVm *vm, MalValue specifier, MalValue importer, bool json) {
+    if (!mal_poc_module_graph(vm)) return MAL_VALUE_UNDEFINED;
+    MalValue table = vm->globals[MAL_POC_GRAPH_ALIASES];
+    if (!mal_value_is_array_object(table)) return MAL_VALUE_UNDEFINED;
+    MalArrayObject *aliases = mal_value_to_array_object(table);
+    const char prefix[] = "\0data:json:";
+    MalString *requested = mal_value_to_string(specifier);
+    for (u32 at = 0; at < aliases->length; at += 3) {
+        if (!mal_string_equals(mal_value_to_string(importer), mal_value_to_string(aliases->elements[at])))
+            continue;
+        MalString *alias = mal_value_to_string(aliases->elements[at + 1]);
+        if (!json) {
+            if (mal_string_length(alias) > 0 && mal_string_code_unit_at(alias, 0) != 0 &&
+                mal_string_equals(requested, alias)) return aliases->elements[at + 2];
+            continue;
+        }
+        usize prefix_length = sizeof prefix - 1;
+        if (mal_string_length(alias) != prefix_length + mal_string_length(requested)) continue;
+        usize unit = 0;
+        while (unit < prefix_length && mal_string_code_unit_at(alias, unit) == (c16) prefix[unit]) unit++;
+        if (unit != prefix_length) continue;
+        while (unit < mal_string_length(alias) &&
+            mal_string_code_unit_at(alias, unit) == mal_string_code_unit_at(requested, unit - prefix_length)) unit++;
+        if (unit == mal_string_length(alias)) return aliases->elements[at + 2];
+    }
+    return MAL_VALUE_UNDEFINED;
+}
+
 static MalValue mal_poc_import_image_file(MalVm *vm, MalValue specifier, MalValue importer) {
     if (!mal_poc_module_graph(vm)) return MAL_VALUE_UNDEFINED;
     MalValue map = vm->globals[MAL_POC_GRAPH_FILES];
     if (!mal_value_is_object(map)) return MAL_VALUE_UNDEFINED;
-    MalArrayObject *aliases = mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_ALIASES]);
-    for (u32 at = 0; at < aliases->length; at += 3) {
-        if (mal_string_equals(mal_value_to_string(importer), mal_value_to_string(aliases->elements[at])) &&
-            mal_string_equals(mal_value_to_string(specifier), mal_value_to_string(aliases->elements[at + 1])))
-            return aliases->elements[at + 2];
-    }
+    MalValue alias = mal_poc_import_alias(vm, specifier, importer, false);
+    if (!mal_value_is_undefined(alias)) return alias;
     MalPocImportPathResolver resolve = atomic_load_explicit(&import_path_resolver, memory_order_relaxed);
     if (resolve == nullptr) return MAL_VALUE_UNDEFINED;
     usize length = 0;
@@ -3623,22 +3732,84 @@ static MalValue mal_poc_resolve_import(MalVm *vm, MalValue specifier, MalValue i
     return ns;
 }
 
-static MalValue mal_poc_import_registered_module(MalVm *vm, MalValue specifier, MalValue importer) {
-    MalString *name;
-    if (!mal_vm_to_string(vm, specifier, &name)) {
-        if (mal_gc_terminating()) return MAL_VALUE_UNDEFINED;
-        MalValue roots[2] = {mal_poc_catch(vm), MAL_VALUE_UNDEFINED};
-        MalRootSpan root;
-        mal_gc_root(&root, roots, countof(roots));
-        MalValue resolve, reject;
-        mal_promise_new_direct_capability(vm, &roots[1], &resolve, &reject);
-        if (vm->completion.kind != MAL_COMPLETION_THROW)
-            mal_promise_settle_direct(vm, roots[1], vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], true, roots[0]);
-        mal_gc_unroot(&root);
-        return roots[1];
+static bool mal_poc_get_import_attributes(MalVm *vm, MalValue options, bool *json) {
+    if (mal_value_is_undefined(options)) return true;
+    MalValue roots[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    bool ok = false;
+    bool unsupported = false;
+    bool invalid_value = false;
+    if (!mal_value_is_object(options)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Import options must be an object");
+        goto done;
     }
-    MalValue operands[3] = {mal_value_from_string(name), MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
-    return mal_poc_import_module(vm, operands, importer);
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "with"), &roots[0]))
+        goto done;
+    if (mal_value_is_undefined(roots[0])) {
+        ok = true;
+        goto done;
+    }
+    if (!mal_value_is_object(roots[0])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Import attributes must be an object");
+        goto done;
+    }
+    if (!mal_vm_own_property_keys(vm, roots[0], &roots[1])) goto done;
+    MalArrayObject *keys = mal_value_to_array_object(roots[1]);
+    for (u32 index = 0; index < keys->length; index++) {
+        MalValue name;
+        if (!mal_array_object_dense_get(keys, index, &name) || !mal_value_is_string(name)) continue;
+        MalKey key;
+        if (!mal_vm_value_to_property_key(vm, name, &key)) goto done;
+        bool present;
+        MalPropertyDesc property;
+        if (!mal_vm_get_own_property(vm, roots[0], key, &present, &property)) goto done;
+        if (!present || !(property.flags & MAL_PROPERTY_ENUMERABLE)) continue;
+        if (!mal_vm_get_property(vm, roots[0], key, &roots[2])) goto done;
+        if (!mal_value_is_string(roots[2])) invalid_value = true;
+        else if (mal_string_equals_ascii(mal_value_to_string(name), "type") &&
+            mal_string_equals_ascii(mal_value_to_string(roots[2]), "json"))
+            *json = true;
+        else unsupported = true;
+    }
+    if (invalid_value)
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Import attribute values must be strings");
+    else if (unsupported)
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Unsupported import attribute", "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED");
+    else ok = true;
+done:
+    mal_gc_unroot(&span);
+    return ok;
+}
+
+static MalValue mal_poc_import_request(MalVm *vm, MalValue specifier, MalValue importer,
+    MalValue options, i32 phase) {
+    MalValue roots[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalString *name;
+    bool json = false;
+    if (mal_vm_to_string(vm, specifier, &name)) {
+        roots[0] = mal_value_from_string(name);
+        if (mal_poc_get_import_attributes(vm, options, &json)) {
+            MalValue operands[3] = {roots[0], MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+            roots[2] = mal_poc_queue_import(vm, operands, importer, phase, json);
+        }
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW && !mal_gc_terminating()) {
+        roots[1] = mal_poc_catch(vm);
+        MalValue resolve, reject;
+        mal_promise_new_direct_capability(vm, &roots[2], &resolve, &reject);
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_promise_settle_direct(vm, roots[2], vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], true, roots[1]);
+    }
+    mal_gc_unroot(&span);
+    return roots[2];
+}
+
+static MalValue mal_poc_import_registered_module(MalVm *vm, MalValue specifier, MalValue importer) {
+    return mal_poc_import_request(vm, specifier, importer, MAL_VALUE_UNDEFINED, MAL_POC_IMPORT_EVALUATION);
 }
 
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
@@ -4079,6 +4250,10 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         mal_gc_unroot(&span);
         return mal_value_from_object(&object->object);
     }
+    case MAL_POC_RUNTIME_IMPORT_MODULE_REQUEST:
+        if (count != 4 || !mal_value_is_string(operands[2]) || !mal_value_is_int32(operands[3])) abort();
+        return mal_poc_import_request(vm, operands[0], operands[2], operands[1],
+            mal_value_to_i32(operands[3]));
     case MAL_POC_RUNTIME_IMPORT_REGISTERED_MODULE:
         if (count != 2 || !mal_value_is_string(operands[1])) abort();
         return mal_poc_import_registered_module(vm, operands[0], operands[1]);

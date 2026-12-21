@@ -1,6 +1,12 @@
 import { execFile } from "node:child_process";
 import { on } from "node:events";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { parentPort, workerData } from "node:worker_threads";
@@ -78,6 +84,20 @@ function stageTest(
 		scriptGoals[helper] = "sloppy";
 		return `import "./harness-${index}.js";`;
 	});
+	// Test262 may compute its fixture specifiers. An untaken import registers
+	// each sibling fixture in the image without evaluating it as a harness file.
+	const fixtures = file.frontmatter.features?.includes("dynamic-import")
+		? readdirSync(path.dirname(test))
+				.filter((name) => name.endsWith("_FIXTURE.js"))
+				.sort()
+				.map((name) => {
+					const relative = path.relative(
+						options.directory,
+						path.join(path.dirname(test), name),
+					);
+					return `if (false) import(${JSON.stringify(relative)});`;
+				})
+		: [];
 	const entry = path.join(options.directory, "entry.mjs");
 	writeFileSync(
 		entry,
@@ -85,6 +105,7 @@ function stageTest(
 			...imports,
 			'import "./start.mjs";',
 			`import ${JSON.stringify(path.relative(options.directory, test))};`,
+			...fixtures,
 		].join("\n"),
 	);
 	return { entry, scriptGoals };

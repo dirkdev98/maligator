@@ -247,6 +247,7 @@ export interface ModuleOutline {
 	/** The body awaits outside any function, so evaluating it returns a promise. */
 	readonly topLevelAwait?: true;
 	readonly computedImports?: true;
+	readonly computedDefer?: true;
 	readonly families: ReadonlyArray<FamilySummary>;
 }
 
@@ -301,6 +302,7 @@ interface ModuleContext {
 	readonly id: string;
 	readonly ffiLibrary: string | undefined;
 	readonly assetModule: boolean;
+	readonly jsonDataModule: boolean;
 	readonly mutablePrimordials: boolean;
 	readonly script: boolean;
 	readonly strict: boolean;
@@ -421,8 +423,8 @@ interface PatternSource {
 	readonly at: number;
 }
 
-/** meriyah's `Features.ImportDefer`, a const enum its declarations do not export. */
-const IMPORT_DEFER_FEATURE = 2;
+/** Meriyah's internal phase bits avoid enabling unrelated syntax via `next`. */
+const IMPORT_PHASE_FEATURES = 2 | 4;
 
 /**
  * How control reaches a `finally` block, which it resumes once the block completes
@@ -562,12 +564,17 @@ export function analyzeModule(
 	let text = isTypeScript(id) ? stripTypes(id, input) : input;
 	const json = options.commonJS === true && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
-	const reject = (node: ESTree._Node, message: string): void => {
+	const reject = (
+		node: ESTree._Node,
+		message: string,
+		earlyError?: Diagnostic["earlyError"],
+	): void => {
 		diagnostics.push({
 			file: id,
 			line: node.loc?.start.line ?? 0,
 			column: (node.loc?.start.column ?? 0) + 1,
 			message,
+			...(earlyError ? { earlyError } : {}),
 		});
 	};
 
@@ -575,7 +582,12 @@ export function analyzeModule(
 	let program: ESTree.Program;
 	try {
 		// `lexical` reports the redeclaration early errors, which Node raises as well.
-		const parseOptions = { loc: true, ranges: true, lexical: true };
+		const parseOptions = {
+			loc: true,
+			ranges: true,
+			lexical: true,
+			features: IMPORT_PHASE_FEATURES,
+		};
 		if (json)
 			program = {
 				type: "Program",
@@ -597,14 +609,11 @@ export function analyzeModule(
 				impliedStrict: options.script === "strict",
 			});
 		else {
-			// `import defer` sits behind meriyah's internal feature bits: its public
-			// `next` option also enables decorators and `import source`, which Node rejects.
-			const moduleOptions = { ...parseOptions, features: IMPORT_DEFER_FEATURE };
-			program = parseModule(text, moduleOptions);
+			program = parseModule(text, parseOptions);
 			const transformed = transformEmbedDeclarations(text, id, program);
 			if (transformed !== text) {
 				text = transformed;
-				program = parseModule(text, moduleOptions);
+				program = parseModule(text, parseOptions);
 			}
 		}
 	} catch (error) {
@@ -754,20 +763,38 @@ export function analyzeModule(
 		}
 	}
 	let computedImports = false;
-	// Static imports do not need the syntax walk that discovers dynamic edges.
-	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*\(/u.test(text))
+	let computedDefer = false;
+	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*[.(]/u.test(text))
 		walkSyntax(statements, (node) => {
-			if (node.type !== "ImportExpression" || node.options || node.phase) return;
-			if (node.source.type !== "Literal" || typeof node.source.value !== "string") {
+			if (node.type !== "ImportExpression") return;
+			const literal =
+				node.source.type === "Literal" && typeof node.source.value === "string"
+					? node.source.value
+					: undefined;
+			const defer = node.phase === "defer";
+			if (
+				literal === undefined ||
+				node.options ||
+				node.phase ||
+				literal.endsWith(".json")
+			)
 				computedImports = true;
+			if (literal === undefined) {
+				computedDefer ||= defer;
 				for (const specifier of sourceNodeModuleIds) recordSourceBuiltin(specifier, node);
 				return;
 			}
-			const specifier = canonicalHostSpecifier(node.source.value);
-			if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0)
-				recordImport(node, specifier, [], true, true);
-			else if (specifier === "node:worker_threads" || specifier.startsWith("maligator:"))
+			const specifier = canonicalHostSpecifier(literal);
+			if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0) {
+				recordImport(node, specifier, [], true, true, defer);
+				if (node.options || literal.endsWith(".json"))
+					recordImport(node, `\0data:json:${specifier}`, [], true, true, defer);
+			} else if (
+				specifier === "node:worker_threads" ||
+				specifier.startsWith("maligator:")
+			) {
 				hostInitializers.add(specifier);
+			}
 		});
 	const workerRequests: Array<WorkerRequest> = [];
 	if (
@@ -1444,6 +1471,7 @@ export function analyzeModule(
 			: {}),
 		...(options.commonJS ? { commonJS: true as const } : {}),
 		...(computedImports ? { computedImports: true as const } : {}),
+		...(computedDefer ? { computedDefer: true as const } : {}),
 		...(topLevelAwait ? { topLevelAwait: true as const } : {}),
 	};
 	options.onShape?.(shape);
@@ -1610,6 +1638,7 @@ export function analyzeModule(
 			const context: ModuleContext = {
 				id,
 				assetModule: id.startsWith(EMBED_MODULE_PREFIX),
+				jsonDataModule: id.startsWith("maligator:data:json:"),
 				ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
 				mutablePrimordials: options.mutablePrimordials === true,
 				script,
@@ -1716,6 +1745,13 @@ export function analyzeModule(
 	function collectImport(statement: ESTree.ImportDeclaration): void {
 		const specifier = importSpecifier(statement);
 		const deferred = statement.phase === "defer";
+		if (statement.phase === "source") {
+			reject(statement, "Source phase imports require a WebAssembly module", {
+				phase: "resolution",
+				name: "SyntaxError",
+			});
+			return;
+		}
 		if (HOST_IMPORTS.some((entry) => entry.specifier === specifier)) {
 			if (deferred) {
 				reject(
@@ -1858,6 +1894,7 @@ export function analyzeModule(
 			statement.source?.type === "Literal" ? String(statement.source.value) : specifier;
 		const relative = requested.startsWith("./") || requested.startsWith("../");
 		if (
+			dynamic ||
 			data !== undefined ||
 			sourceNodeModule(specifier) !== undefined ||
 			isPlatformSourceModule(specifier) ||
@@ -2193,7 +2230,11 @@ export function analyzeModule(
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "importMeta") {
 				importMeta = true;
 				useGlobal("import.meta", false);
-			} else if (op === Op.Runtime && RUNTIME[a]?.name === "importRegisteredModule") {
+			} else if (
+				op === Op.Runtime &&
+				(RUNTIME[a]?.name === "importRegisteredModule" ||
+					RUNTIME[a]?.name === "importModuleRequest")
+			) {
 				useGlobal("import.meta", false);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "jsonModule") {
 				useGlobal("JSON", false);
@@ -2308,18 +2349,14 @@ export function detectsModuleSyntax(id: string, input: string): boolean {
 		// Compiling the module reports the TypeScript it cannot strip.
 		return false;
 	}
+	const moduleOptions = { lexical: true, features: IMPORT_PHASE_FEATURES };
+	const scriptOptions = { ...moduleOptions, webcompat: true, globalReturn: true };
 	try {
-		const script = parseScript(text, {
-			lexical: true,
-			webcompat: true,
-			globalReturn: true,
-		});
+		const script = parseScript(text, scriptOptions);
 		if (!script.body.some(redeclaresWrapperParameter)) return false;
 	} catch (error) {
 		if (!isParseError(error)) throw error;
 	}
-	// As in `analyzeModule`: `features` enables `import defer`, which meriyah's option type omits.
-	const moduleOptions = { lexical: true, features: IMPORT_DEFER_FEATURE };
 	try {
 		parseModule(text, moduleOptions);
 		return true;
@@ -5403,21 +5440,30 @@ class FamilyLowering {
 			case "CallExpression":
 				return this.#call(node);
 			case "ImportExpression": {
-				if (node.phase === "defer")
-					return this.#reject(node, "unsupported `import.defer()`");
-				if (node.options || node.phase)
-					return this.#reject(node, "unsupported dynamic import attributes or phase");
-				if (node.source.type !== "Literal" || typeof node.source.value !== "string")
+				const literal =
+					node.source.type === "Literal" && typeof node.source.value === "string"
+						? node.source.value
+						: undefined;
+				if (node.options || node.phase || literal?.endsWith(".json"))
+					return this.#runtime("importModuleRequest", position, [
+						this.#expression(node.source),
+						node.options
+							? this.#expression(node.options)
+							: builder.emit(Op.Undefined, position),
+						this.#string(node, moduleFile(this.#context.id)),
+						builder.number(
+							node.phase === "source" ? 1 : node.phase === "defer" ? 2 : 0,
+							position,
+						),
+					]);
+				if (literal === undefined)
 					return this.#runtime("importRegisteredModule", position, [
 						this.#expression(node.source),
 						this.#string(node, moduleFile(this.#context.id)),
 					]);
-				const slot = hostImportSlot(
-					canonicalHostSpecifier(node.source.value),
-					NODE_HOST_NAMESPACE,
-				);
+				const slot = hostImportSlot(canonicalHostSpecifier(literal), NODE_HOST_NAMESPACE);
 				if (slot >= 0) {
-					const specifier = this.#string(node, node.source.value);
+					const specifier = this.#string(node, literal);
 					const namespace = this.#runtime("hostRead", position, [
 						builder.number(slot, position),
 					]);
@@ -5431,7 +5477,7 @@ class FamilyLowering {
 					Op.ConstantRead,
 					position,
 					builder.constantRef({
-						specifier: canonicalHostSpecifier(node.source.value),
+						specifier: canonicalHostSpecifier(literal),
 						name: "",
 						dynamic: true,
 					}),
@@ -6919,6 +6965,8 @@ class FamilyLowering {
 			!this.#lookup(callee.name) &&
 			!this.#outerBinding(callee.name)
 		) {
+			if (this.#context.jsonDataModule && callee.name === "__maligator_json")
+				return this.#runtime("jsonModule", position, this.#values(node.arguments));
 			if (this.#context.assetModule && callee.name === "__maligator_asset")
 				return this.#runtime("assetHandle", position, this.#values(node.arguments));
 			const library = this.#context.ffiLibrary;

@@ -194,16 +194,17 @@ describe.skipIf(!buildsNative)("native two-function build", () => {
 	});
 });
 
-test("unsupported syntax is rejected with its location and produces no executable", () => {
+test("a syntax error in a static dependency fails the build even if it is also imported dynamically", () => {
 	const space = workspace();
 	const pack = runtimelessPack(space, DARWIN);
 	writeFileSync(
 		path.join(space.source, "left.js"),
-		'export function left(n) { import.defer("./right.js"); return n }\n',
+		'export function left(n) { import("./right.js"); return n }\n',
 	);
+	writeFileSync(path.join(space.source, "right.js"), "export const right = ;\n");
 	const { status, stderr, trace } = build(space, pack);
 	expect(status).toBe(1);
-	expect(stderr).toContain("left.js:1:27: unsupported `import.defer()`");
+	expect(stderr).toMatch(/^right\.js:1:\d+: syntax error/m);
 	expect(trace.counters.linkJobs).toBe(0);
 	expect(existsSync(space.output)).toBe(false);
 });

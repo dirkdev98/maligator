@@ -269,16 +269,16 @@ if (args[0] === "--standalone") {
 	);
 
 	test(
-		"build reports an unsupported construct with the compiler's location and writes no executable",
+		"build reports a syntax error with the compiler's location and writes no executable",
 		() => {
 			const root = projectWith({
 				"main.mjs": 'import { first } from "./lib/numbers.mjs";\nconsole.log(first);\n',
-				"lib/numbers.mjs": 'export const first = 1;\nimport.defer("./numbers.mjs");\n',
+				"lib/numbers.mjs": "export const first = 1;\nimport.defer();\n",
 			});
 			const result = maligator(root, ["build", "main.mjs"]);
 			expect(result.status).toBe(1);
 			expect(result.stdout).toBe("");
-			expect(result.stderr).toMatch(/^lib\/numbers\.mjs:2:1: /m);
+			expect(result.stderr).toMatch(/^lib\/numbers\.mjs:2:14: syntax error/m);
 			expect(buildOutputs(root)).toEqual([]);
 		},
 		BUILD_TIMEOUT_MS,

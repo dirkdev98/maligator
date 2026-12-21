@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /*
  * The smallest image the VM starts from: one native entry row that calls the
@@ -73,10 +74,11 @@ static const MalBuiltinMemberList *selected_member_lists[MAL_BUILTIN_MEMBER_GROU
 /*
  * The host installs of the selected rows, in table order and each installer once.
  */
+static MalHostInstall *selected_installs;
 #ifdef MAL_POC_TEST262
 // The conformance realm exposes the full language surface, without selecting
 // components from the globals a particular test happens to read statically.
-static MalHostInstall selected_installs[] = {
+static const MalHostInstall test262_installs[] = {
     {.installer = mal_host_install_intrinsic_bigint},
     {.installer = mal_host_install_intrinsic_map},
     {.installer = mal_host_install_intrinsic_set},
@@ -104,10 +106,9 @@ static MalHostInstall selected_installs[] = {
 };
 extern const MalPocInstaller mal_poc_installer_math;
 extern const MalPocInstaller mal_poc_installer_json;
+extern const MalPocInstaller mal_poc_installer_import_meta;
 extern const MalPocInstaller mal_poc_installer_map;
 extern const MalPocInstaller mal_poc_installer_set;
-#else
-static MalHostInstall *selected_installs;
 #endif
 
 [[noreturn]] static void mal_poc_reject_installer(i32 row, const char *problem) {
@@ -115,7 +116,6 @@ static MalHostInstall *selected_installs;
     abort();
 }
 
-#ifndef MAL_POC_TEST262
 static void mal_poc_select_installs(i32 row, const MalPocInstaller *installer, i32 *count) {
     for (i32 index = 0; index < installer->installer_count; index++) {
         MalHostInstaller install = installer->installers[index];
@@ -126,8 +126,6 @@ static void mal_poc_select_installs(i32 row, const MalPocInstaller *installer, i
         selected_installs[(*count)++] = (MalHostInstall) {.installer = install};
     }
 }
-
-#endif
 
 static void mal_poc_select_members(i32 row, const MalPocInstaller *installer) {
     for (i32 index = 0; index < installer->member_count; index++) {
@@ -147,6 +145,16 @@ static void mal_poc_resolve_installer_table(void) {
     mal_poc_select_members(1, &mal_poc_installer_json);
     mal_poc_select_members(2, &mal_poc_installer_map);
     mal_poc_select_members(3, &mal_poc_installer_set);
+    // JSON module parsing and computed imports also need the pack's host hooks.
+    i32 count = countof(test262_installs);
+    selected_installs = calloc((usize) count + (usize) mal_poc_installer_json.installer_count +
+        (usize) mal_poc_installer_import_meta.installer_count, sizeof *selected_installs);
+    if (selected_installs == nullptr) abort();
+    memcpy(selected_installs, test262_installs, sizeof test262_installs);
+    mal_poc_select_installs(1, &mal_poc_installer_json, &count);
+    mal_poc_select_installs(4, &mal_poc_installer_import_meta, &count);
+    mal_runtime_image.host_installs = selected_installs;
+    mal_runtime_image.host_install_count = count;
 #else
     if (mal_poc_installer_count < 0) mal_poc_reject_installer(0, "count is negative");
     /*
@@ -200,8 +208,4 @@ MalRuntimeImage mal_runtime_image = {
     .builtin_member_lists = selected_member_lists,
     .conservative_stack_roots = true,
     .initialize_generated_data = mal_poc_initialize_image,
-#ifdef MAL_POC_TEST262
-    .host_install_count = countof(selected_installs),
-    .host_installs = selected_installs,
-#endif
 };

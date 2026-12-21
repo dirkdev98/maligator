@@ -276,6 +276,7 @@ export interface ProgramFacts {
 	readonly commonJS: boolean;
 	readonly dynamic: boolean;
 	readonly computedImports: boolean;
+	readonly importErrors: ReadonlyMap<string, string>;
 	readonly workers: boolean;
 	readonly cyclic: ReadonlySet<string>;
 	readonly resolve: ImportResolver;
@@ -646,6 +647,32 @@ function constantProblem(
 	return { graph, definitions, dependencies, visits: () => visits, diagnose };
 }
 
+/** Named imports and indirect exports must identify one binding before evaluation. */
+export function moduleLinkDiagnostics(
+	scope: ExportScope,
+	module: ModuleOutline,
+): Array<Diagnostic> {
+	const diagnostics: Array<Diagnostic> = [];
+	for (const record of module.imports) {
+		for (const name of record.names) {
+			const { kind } = readTarget(scope, module, record.specifier, name);
+			if (kind === "missing" || kind === "ambiguous") {
+				diagnostics.push({
+					file: module.id,
+					line: record.line,
+					column: record.column,
+					earlyError: { phase: "resolution", name: "SyntaxError" },
+					message:
+						kind === "ambiguous"
+							? `${JSON.stringify(record.specifier)} has conflicting star exports for \`${name}\``
+							: `${JSON.stringify(record.specifier)} has no export \`${name}\``,
+				});
+			}
+		}
+	}
+	return diagnostics;
+}
+
 /**
  * Solves the facts of a whole program from its outlines. With a previous solution
  * only the constants whose definition or evaluation position changed are
@@ -656,6 +683,7 @@ export function solveProgram(
 	outlines: ReadonlyMap<string, ModuleOutline>,
 	resolve: ImportResolver,
 	previous?: ProgramFacts,
+	importErrors: ReadonlyMap<string, string> = new Map(),
 ): ProgramFacts {
 	const evaluation = evaluationOrder(entry, outlines, resolve, true, true);
 	let commonJS = false;
@@ -727,22 +755,7 @@ export function solveProgram(
 		: solveFacts(graph);
 	const diagnostics = problem.diagnose(constants);
 	for (const module of outlines.values()) {
-		for (const record of module.imports) {
-			for (const name of record.names) {
-				const { kind } = readTarget(scope, module, record.specifier, name);
-				if (kind === "missing" || kind === "ambiguous") {
-					diagnostics.push({
-						file: module.id,
-						line: record.line,
-						column: record.column,
-						message:
-							kind === "ambiguous"
-								? `${JSON.stringify(record.specifier)} has conflicting star exports for \`${name}\``
-								: `${JSON.stringify(record.specifier)} has no export \`${name}\``,
-					});
-				}
-			}
-		}
+		diagnostics.push(...moduleLinkDiagnostics(scope, module));
 		for (const family of module.families)
 			diagnostics.push(...familyDiagnostics(scope, module, family));
 	}
@@ -753,6 +766,7 @@ export function solveProgram(
 		commonJS,
 		dynamic,
 		computedImports,
+		importErrors,
 		workers,
 		cyclic,
 		resolve,
@@ -1008,6 +1022,7 @@ export interface FamilyInputs {
 	readonly dynamicImports?: ReadonlyArray<{
 		readonly specifier: string;
 		readonly module?: string;
+		readonly error?: string;
 		readonly initializers: ReadonlyArray<string>;
 	}>;
 	readonly trackedEvaluation?: ReadonlyArray<string>;
@@ -1132,7 +1147,8 @@ export interface ModuleGraphEntry {
 	readonly namespace?: string;
 	readonly builtinNames?: ReadonlyArray<string>;
 	readonly filename?: string;
-	readonly packageAliases?: ReadonlyArray<readonly [specifier: string, target: string]>;
+	readonly importAliases?: ReadonlyArray<readonly [specifier: string, target: string]>;
+	readonly importError?: string;
 	/** The id of a module an `import defer` loads, whose deferred namespace evaluates its record. */
 	readonly deferredNamespace?: string;
 }
@@ -1206,8 +1222,12 @@ export function moduleGraph(
 	const importers = new Map<string, Array<string>>();
 	const loaded = new Set<string>();
 	const deferred = new Set<string>();
+	const computedDefer = [...program.outlines.values()].some(
+		(outline) => outline.computedDefer,
+	);
 	for (const id of program.evaluation.keys()) {
 		const role = program.outlines.get(id)?.role;
+		if (computedDefer) deferred.add(id);
 		if (
 			program.computedImports ||
 			role === "worker" ||
@@ -1251,21 +1271,24 @@ export function moduleGraph(
 		),
 	];
 	const index = new Map(modules.map((id, at) => [id, at]));
-	const packageAliases = (id: string) => {
+	const importAliases = (id: string) => {
 		const outline = program.outlines.get(id);
 		if (!outline?.computedImports) return [];
-		return outline.imports.flatMap((record) => {
+		const aliases = new Map<string, string>();
+		for (const record of outline.imports) {
 			if (
 				record.require !== undefined ||
 				record.resolveOnly ||
-				/^(?:[./\0]|[^/]+:)/u.test(record.specifier)
+				(!record.dynamic &&
+					/^(?:[./\0]|[^/]+:)/u.test(record.specifier) &&
+					!record.specifier.startsWith("\0data:json:"))
 			)
-				return [];
+				continue;
 			const target = program.resolve(id, record.specifier);
-			return target !== undefined && index.has(target)
-				? [[record.specifier, target] as const]
-				: [];
-		});
+			if (target !== undefined && index.has(target))
+				aliases.set(record.specifier, target);
+		}
+		return [...aliases];
 	};
 	return modules.map((id) => ({
 		...(hasBody(id)
@@ -1283,7 +1306,11 @@ export function moduleGraph(
 		}),
 		...(loaded.has(id) ? { namespace: id } : {}),
 		...(program.computedImports
-			? { filename: id, packageAliases: packageAliases(id) }
+			? {
+					filename: id,
+					importAliases: importAliases(id),
+					importError: program.importErrors.get(id),
+				}
 			: {}),
 		...(program.outlines.get(id)?.sourceBuiltin === undefined
 			? {}
@@ -1395,6 +1422,8 @@ export function dynamicImportInputs(
 		if (!dynamic || specifier === null) return [];
 		const id = program.resolve(node.id, specifier);
 		if (id === undefined) return [{ specifier, initializers: [] }];
+		const error = program.importErrors.get(id);
+		if (error !== undefined) return [{ specifier, error, initializers: [] }];
 		// Through module records, the import evaluates the record that its module's
 		// namespace finds in the launcher's module graph, instead of running bodies.
 		if (usesModuleRecords(program)) return [{ specifier, module: id, initializers: [] }];
@@ -1422,10 +1451,15 @@ export function namespaceInputs(
 	};
 	const requested = new Map<string, { module: string; deferred: boolean }>();
 	const request = (module: string, deferred: boolean) => {
+		if (program.importErrors.has(module)) return;
 		const key = `${deferred ? "defer" : "evaluation"}:${module}`;
 		if (!requested.has(key)) requested.set(key, { module, deferred });
 	};
+	const computedDefer = [...program.outlines.values()].some(
+		(outline) => outline.computedDefer,
+	);
 	for (const outline of program.outlines.values()) {
+		if (computedDefer) request(outline.id, true);
 		if (
 			program.computedImports ||
 			outline.role === "worker" ||

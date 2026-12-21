@@ -47,6 +47,7 @@ import {
 	familyDiagnostics,
 	initializesImports,
 	moduleInitializers,
+	moduleLinkDiagnostics,
 	namespaceInputs,
 	omitInitializer,
 	resolveExport,
@@ -1027,6 +1028,7 @@ function readHead(store: Store | undefined, key: string): StoredHead | undefined
 }
 
 interface Node {
+	parseErrors?: ReadonlyArray<Diagnostic>;
 	readonly id: string;
 	readonly path: string;
 	readonly role: ModuleRole;
@@ -1095,6 +1097,7 @@ class BuildRun {
 	readonly #work = new Set<Promise<void>>();
 	readonly #failures: Array<unknown> = [];
 	readonly #diagnostics: Array<Diagnostic> = [];
+	readonly #importErrors = new Map<string, string>();
 	readonly #packages: Packages;
 	readonly #requiredPackages: Packages;
 	/** Segments read and verified by this build, with their identity before the read. */
@@ -1270,6 +1273,7 @@ class BuildRun {
 		const { trace } = this.#c;
 		if (
 			previous.workers ||
+			dirty.some(({ id }) => id.startsWith("maligator:data:")) ||
 			previous.namespaces ||
 			previous.commonJS ||
 			previous.topLevelAwait
@@ -1584,6 +1588,7 @@ class BuildRun {
 		this.#program = undefined;
 		this.#cyclic = new Set();
 		this.#deferred.clear();
+		this.#importErrors.clear();
 		this.#observations = undefined;
 		this.#resolutions = undefined;
 		this.#base = undefined;
@@ -1678,7 +1683,7 @@ class BuildRun {
 				type === "bytes"
 					? `Uint8Array.fromBase64(${JSON.stringify(bytes.toString("base64"))})`
 					: type === "json"
-						? `JSON.parse(${JSON.stringify(bytes.toString("utf8").replace(/^\uFEFF/u, ""))})`
+						? `__maligator_json(${JSON.stringify(bytes.toString("utf8").replace(/^\uFEFF/u, ""))})`
 						: JSON.stringify(bytes.toString("utf8"));
 			const module = new TextEncoder().encode(`export default ${value};`);
 			observed = { bytes: module, digest: sha256(module) };
@@ -1960,13 +1965,20 @@ class BuildRun {
 		const data = /^\0data:(json|text|bytes):([^]*)$/u.exec(at.specifier);
 		if (data !== null) {
 			const requested = data[2]!;
-			const relative = requested.startsWith("./") || requested.startsWith("../");
-			const candidate = relative
-				? importCandidate(node.path, requested)
-				: this.#packages.resolve(node.path, requested, this.#observer);
+			let candidate: string | undefined;
+			try {
+				candidate =
+					requested.startsWith("./") || requested.startsWith("../")
+						? importCandidate(node.path, requested)
+						: this.#packages.resolve(node.path, requested, this.#observer);
+			} catch (error) {
+				if (!optional || !(error instanceof PackageResolutionError)) throw error;
+				return undefined;
+			}
 			const file =
 				candidate === undefined ? null : this.#observer.resolve(candidate).real;
-			if (file === null) {
+			if (file === null || (optional && data[1] === "json" && !file.endsWith(".json"))) {
+				if (optional) return undefined;
 				this.#diagnostics.push({
 					...at,
 					file: at.id,
@@ -2007,7 +2019,8 @@ class BuildRun {
 			let message = `cannot find module ${JSON.stringify(at.specifier)}`;
 			try {
 				const file = this.#packages.resolve(node.path, at.specifier, this.#observer);
-				if (file !== undefined) return moduleId(this.#rootDirectory, file);
+				if (file !== undefined && (!optional || /\.(?:[cm]?js|m?ts)$/u.test(file)))
+					return moduleId(this.#rootDirectory, file);
 			} catch (error) {
 				if (!(error instanceof PackageResolutionError)) throw error;
 				message += `: ${error.message}`;
@@ -2033,7 +2046,11 @@ class BuildRun {
 			return undefined;
 		}
 		const named = this.#observer.resolve(candidate);
-		if (optional && named.kind !== "file") return undefined;
+		if (
+			optional &&
+			(named.kind !== "file" || !/\.(?:[cm]?js|m?ts)$/u.test(named.real ?? candidate))
+		)
+			return undefined;
 		return moduleId(this.#rootDirectory, named.real ?? candidate);
 	}
 
@@ -2091,15 +2108,44 @@ class BuildRun {
 						this.#failures.push(error);
 					}
 				},
-			).then((result) => {
-				node.owner = result.participant;
-				for (const family of result.reply.emitted) node.emitted.set(family.name, family);
-				if (node.outline === undefined) {
-					node.changed = true;
-					this.#adoptOutline(node, result.reply.outline!, shaped);
-				}
-				request.afterOutline?.();
-			}),
+			).then(
+				(result) => {
+					node.owner = result.participant;
+					for (const family of result.reply.emitted)
+						node.emitted.set(family.name, family);
+					if (node.outline === undefined) {
+						node.changed = true;
+						this.#adoptOutline(node, result.reply.outline!, shaped);
+					}
+					request.afterOutline?.();
+				},
+				(error: unknown) => {
+					if (
+						this.#observations !== undefined ||
+						node.outline !== undefined ||
+						!(error instanceof CompileError) ||
+						!error.diagnostics.every(
+							({ earlyError }) => earlyError?.name === "SyntaxError",
+						)
+					)
+						throw error;
+					// Discovery decides whether an early error belongs to the entry's
+					// static graph or to a separate dynamic load.
+					node.parseErrors = error.diagnostics;
+					this.#adoptOutline(
+						node,
+						{
+							id: node.id,
+							role: node.role,
+							imports: [],
+							exports: [],
+							constants: [],
+							families: [],
+						},
+						shaped,
+					);
+				},
+			),
 		);
 	}
 
@@ -2133,6 +2179,53 @@ class BuildRun {
 		this.#resolve(node);
 	}
 
+	#prepareDynamicLinks(): void {
+		const nodes = [...this.#nodes.values()];
+		const dynamic = nodes.some(
+			({ outline }) =>
+				outline?.computedImports || outline?.imports.some((record) => record.dynamic),
+		);
+		if (!dynamic) {
+			for (const node of nodes) this.#diagnostics.push(...(node.parseErrors ?? []));
+			return;
+		}
+		const importers = new Map<string, Array<string>>();
+		const failed = new Map<string, ReadonlyArray<Diagnostic>>();
+		for (const node of nodes) {
+			if (node.parseErrors) failed.set(node.id, node.parseErrors);
+			for (const record of node.outline!.imports) {
+				if (record.dynamicOnly || record.resolveOnly) continue;
+				const target = this.#importTarget(node.id, record.specifier);
+				if (target === undefined) continue;
+				const parents = importers.get(target) ?? [];
+				if (!importers.has(target)) importers.set(target, parents);
+				parents.push(node.id);
+			}
+		}
+		const propagate = () => {
+			for (const [id, errors] of failed)
+				for (const importer of importers.get(id) ?? [])
+					if (!failed.has(importer)) failed.set(importer, errors);
+		};
+		propagate();
+		for (const node of nodes) {
+			if (failed.has(node.id)) continue;
+			const errors = moduleLinkDiagnostics(this.#exportScope(), node.outline!);
+			if (errors.length > 0) failed.set(node.id, errors);
+		}
+		propagate();
+		for (const [id, errors] of failed) {
+			const node = this.#nodes.get(id)!;
+			if (node.role !== "dependency") {
+				this.#diagnostics.push(...errors);
+				continue;
+			}
+			this.#importErrors.set(id, errors[0]!.message);
+			node.families = [];
+			node.resolving = true;
+		}
+	}
+
 	/**
 	 * Decides every family of a module once the interfaces it reads are known: a
 	 * family emitted in this build, a record with an equal key, or a new emission on
@@ -2161,25 +2254,7 @@ class BuildRun {
 		node.resolving = true;
 		const { trace, compiler, options } = this.#c;
 		const output = this.#c.product.request;
-		const diagnostics: Array<Diagnostic> = [];
-		for (const record of node.outline.imports) {
-			const imported = this.#importTarget(node.id, record.specifier)!;
-			for (const name of record.names) {
-				const found = resolveExport(this.#exportScope(), imported, name);
-				if (!found || found === "ambiguous") {
-					diagnostics.push({
-						file: node.id,
-						line: record.line,
-						column: record.column,
-						earlyError: { phase: "resolution", name: "SyntaxError" },
-						message:
-							found === "ambiguous"
-								? `${JSON.stringify(record.specifier)} has conflicting star exports for \`${name}\``
-								: `${JSON.stringify(record.specifier)} has no export \`${name}\``,
-					});
-				}
-			}
-		}
+		const diagnostics = moduleLinkDiagnostics(this.#exportScope(), node.outline);
 		const scope = {
 			exportsOf: (id: string) => this.#exportsOf(id),
 			resolve: this.#resolver,
@@ -2187,6 +2262,11 @@ class BuildRun {
 		for (const summary of node.outline.families)
 			diagnostics.push(...familyDiagnostics(scope, node.outline, summary));
 		if (diagnostics.length > 0) {
+			if (this.#observations === undefined && this.#constants === undefined) {
+				node.resolving = false;
+				this.#deferred.add(node);
+				return;
+			}
 			this.#diagnostics.push(...diagnostics);
 			return;
 		}
@@ -2414,6 +2494,7 @@ class BuildRun {
 			outline.role === "pool" ||
 			outline.role === "entry-worker" ||
 			outline.commonJS ||
+			outline.computedImports ||
 			outline.constants.length > 0 ||
 			outline.families.some((family) => family.initializesImports) ||
 			// A created require may load an ES module, which the entry's launcher prepares.
@@ -2551,8 +2632,24 @@ class BuildRun {
 		const nodes = [...this.#nodes.values()];
 		const program = solveProgram(
 			nodes.find((node) => isEntryRole(node.role))!.id,
-			new Map(nodes.map((node) => [node.id, node.outline!])),
+			new Map(
+				nodes.map((node) => [
+					node.id,
+					this.#importErrors.has(node.id)
+						? {
+								id: node.id,
+								role: node.role,
+								imports: [],
+								exports: [],
+								constants: [],
+								families: [],
+							}
+						: node.outline!,
+				]),
+			),
 			this.#resolver,
+			undefined,
+			this.#importErrors,
 		);
 		this.#program = program;
 		this.#cyclic = new Set(program.cyclic);
@@ -2718,6 +2815,8 @@ class BuildRun {
 				this.#rethrow();
 				if (discovered || this.#work.size > 0) continue;
 				if (this.#workerRoleChanged) return;
+				this.#prepareDynamicLinks();
+				this.#rethrow();
 			}
 			if (this.#deferred.size === 0) return;
 			this.#resolveDeferred();
@@ -3626,7 +3725,13 @@ class BuildRun {
 		if (options.persistence === "off") return;
 		const records: Array<{ kind: string; key: string; value: unknown }> = [];
 		for (const node of this.#nodes.values()) {
-			if (!node.changed || !node.outline || !node.families) continue;
+			if (
+				!node.changed ||
+				!node.outline ||
+				!node.families ||
+				this.#importErrors.has(node.id)
+			)
+				continue;
 			const current = node.families.map((family) => family.state);
 			const keys = new Set(current.map((family) => family.key));
 			const older = (this.#moduleRecord(node)?.families ?? []).filter(
@@ -3689,6 +3794,7 @@ class BuildRun {
 			([...this.#program.outlines.values()].some((outline) =>
 				outline.imports.some((entry) => entry.namespace),
 			) ||
+				this.#program.computedImports ||
 				requiresModules(this.#program))
 				? { namespaces: true }
 				: {}),

@@ -409,6 +409,7 @@ export const RUNTIME = [
 	/** Sloppy `delete name` of a free identifier, which a global lexical binding refuses. */
 	{ name: "deleteGlobal", operands: 1 },
 	{ name: "hasModuleNamespace", operands: 1 },
+	{ name: "importModuleRequest", operands: 4 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
