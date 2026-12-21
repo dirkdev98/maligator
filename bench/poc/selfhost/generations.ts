@@ -46,6 +46,8 @@ import { captureRunManifest, repositoryRoot, writeResult } from "../manifest.ts"
 import { callTargets, canonicalRecords } from "../scaling/determinism.ts";
 import { resolvePack } from "../scaling/harness.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
+import { linkedObjects } from "./link-provenance.ts";
+import { generationSource } from "./matrix.ts";
 
 const ENTRIES = ["driver", "cli"] as const;
 type EntryName = (typeof ENTRIES)[number];
@@ -54,12 +56,19 @@ type Generation = (typeof GENERATIONS)[number];
 
 const { values } = parseArgs({
 	options: {
+		help: { type: "boolean" },
 		pack: { type: "string" },
 		work: { type: "string", default: path.join(".cache", "poc", "selfhost-generations") },
 		helpers: { type: "string", default: "2" },
 		entry: { type: "string", multiple: true },
 	},
 });
+if (values.help) {
+	process.stdout.write(
+		"Usage: node bench/poc/selfhost/generations.ts [--pack pack.json] [--work dir] [--helpers 1|2] [--entry driver] [--entry cli]\n",
+	);
+	process.exit(0);
+}
 if (process.platform !== "darwin" || process.arch !== "arm64")
 	throw new Error(
 		"the generations run on Darwin arm64: they rely on sandbox-exec, its kernel log reports and /usr/bin/time -l",
@@ -137,24 +146,6 @@ const stubs = path.join(work, "path-stubs");
 mkdirSync(stubs);
 for (const name of STUBS) {
 	writeFileSync(path.join(stubs, name), "#!/bin/sh\nexit 127\n", { mode: 0o755 });
-}
-
-/** Every file under `src/` and the package manifest: the frozen tree the builds read. */
-function sourceFingerprint(): { files: number; sha256: string } {
-	const listed: Array<string> = [];
-	const walk = (directory: string) => {
-		for (const name of readdirSync(directory).sort()) {
-			const file = path.join(directory, name);
-			if (statSync(file).isDirectory()) walk(file);
-			else listed.push(file);
-		}
-	};
-	walk(path.join(repository, "src"));
-	listed.push(path.join(repository, "package.json"));
-	const hash = createHash("sha256");
-	for (const file of listed)
-		hash.update(`${path.relative(repository, file)}\0${fileDigest(file)}\n`);
-	return { files: listed.length, sha256: hash.digest("hex") };
 }
 
 /** The application and the invalid input every generation builds. */
@@ -675,7 +666,10 @@ interface Stage {
 	readonly status: number | null;
 	readonly stderrTail: string;
 	readonly rusage: Rusage;
-	readonly executable?: ReturnType<typeof executableFacts>;
+	readonly executable?: ReturnType<typeof executableFacts> & { readonly path: string };
+	readonly linkedObjects:
+		| ReturnType<typeof linkedObjects>
+		| { readonly unavailable: string };
 	readonly records?: string;
 	readonly declaredInputs?: ReturnType<typeof declaredInputs>;
 	readonly callTargets?: ReturnType<typeof callTargets>;
@@ -808,7 +802,18 @@ function buildStage(
 			status: run.status,
 			stderrTail: run.stderr.slice(-2000),
 			rusage: run.rusage,
-			...(built ? { executable: executableFacts(command.output) } : {}),
+			...(output === undefined
+				? {}
+				: { executable: { ...executableFacts(output), path: output } }),
+			linkedObjects:
+				trace === undefined || !built
+					? {
+							unavailable:
+								entry === "cli"
+									? "The public CLI does not expose a build trace"
+									: "Build did not produce a trace and executable",
+						}
+					: linkedObjects(trace, command.store, pack),
 			...(configuration.persist === "full"
 				? {
 						records: canonicalRecords(command.store, { unkeyed: ["product"] }),
@@ -908,7 +913,11 @@ function compareGenerations(stages: ReadonlyArray<Stage>) {
 }
 
 /** The conditions a chain must meet; each is a named boolean in the result. */
-function verdicts(stages: ReadonlyArray<Stage>) {
+function verdicts(
+	stages: ReadonlyArray<Stage>,
+	entry: EntryName,
+	configuration: Configuration,
+) {
 	const native = stages.filter((stage) => stage.producer.kind === "native");
 	const digests = new Set(stages.map((stage) => stage.executable?.sha256));
 	const records = new Set(stages.map((stage) => stage.records));
@@ -935,6 +944,33 @@ function verdicts(stages: ReadonlyArray<Stage>) {
 		),
 		declaredInputsIdentical: inputs.size === 1,
 		traceModulesIdentical: modules.size === 1,
+		...(entry === "driver"
+			? {
+					linkedObjectsAttributed: stages.every(
+						({ linkedObjects }) =>
+							"generated" in linkedObjects &&
+							linkedObjects.generated.length > 0 &&
+							linkedObjects.unlinkedFamilies.length === 0 &&
+							linkedObjects.generated.every(
+								(object) =>
+									object.job !== undefined &&
+									(object.objectVerified || configuration.persist === "off"),
+							),
+					),
+					nativeHelpersSuppliedGeneratedObjects:
+						configuration.helpers === 0 ||
+						native.every(
+							(stage) =>
+								stage.helperHost.host === "native" &&
+								stage.helperHost.threads === configuration.helpers &&
+								"generated" in stage.linkedObjects &&
+								stage.linkedObjects.generated.length > 0 &&
+								stage.linkedObjects.generated.every(
+									(object) => object.supplier === "helper",
+								),
+						),
+				}
+			: {}),
 	};
 }
 
@@ -958,7 +994,7 @@ function chain(entry: EntryName, configuration: Configuration) {
 		configuration,
 		stages,
 		comparisons: compareGenerations(stages),
-		verdicts: verdicts(stages),
+		verdicts: verdicts(stages, entry, configuration),
 	};
 }
 
@@ -1091,7 +1127,7 @@ function behaviour(entry: EntryName, producers: ReadonlyArray<[string, Producer]
 	};
 }
 
-const frozen = sourceFingerprint();
+const frozen = generationSource(repository);
 const manifest = captureRunManifest(
 	"selfhost",
 	{
@@ -1156,7 +1192,7 @@ function exclusionControls() {
 }
 const controls = exclusionControls();
 
-const after = sourceFingerprint();
+const after = generationSource(repository);
 if (after.sha256 !== frozen.sha256)
 	throw new Error("the source tree changed during the run; its results are not evidence");
 

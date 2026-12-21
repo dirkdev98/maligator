@@ -224,16 +224,27 @@ export interface WatchMessage {
 /** Drives a resident `watch` process through its JSON lines and stdin commands. */
 export class WatchProcess {
 	readonly #child: ReturnType<typeof spawn>;
+	readonly #measured: boolean;
 	readonly #messages: Array<WatchMessage> = [];
 	readonly #waiters: Array<() => void> = [];
 	#stderr = "";
 	#exited: Promise<number | null>;
 
-	constructor(request: Omit<BuildRequest, "traceFile">) {
-		const [command, prefix] = driverCommand(request);
+	constructor(
+		request: Omit<BuildRequest, "traceFile"> & {
+			nodeCli?: string;
+			measureResources?: boolean;
+		},
+	) {
+		const [command, prefix] =
+			request.nodeCli === undefined
+				? driverCommand(request)
+				: [process.execPath, [request.nodeCli]];
+		const measured = (this.#measured = request.measureResources === true);
 		this.#child = spawn(
-			command,
+			measured ? "/usr/bin/time" : command,
 			[
+				...(measured ? ["-lp", command] : []),
 				...prefix,
 				"watch",
 				request.entry,
@@ -245,7 +256,7 @@ export class WatchProcess {
 				request.store,
 				...(request.args ?? []),
 			],
-			{ stdio: ["pipe", "pipe", "pipe"] },
+			{ stdio: ["pipe", "pipe", "pipe"], detached: measured },
 		);
 		createInterface({ input: this.#child.stdout! }).on("line", (line) => {
 			this.#messages.push(JSON.parse(line) as WatchMessage);
@@ -255,11 +266,19 @@ export class WatchProcess {
 			this.#stderr += chunk.toString();
 		});
 		this.#exited = new Promise((resolve) => {
-			this.#child.on("exit", (code) => {
+			this.#child.on("close", (code) => {
 				resolve(code);
 				for (const wake of this.#waiters.splice(0)) wake();
 			});
 		});
+	}
+
+	get stderr(): string {
+		return this.#stderr;
+	}
+
+	get exitCode(): number | null {
+		return this.#child.exitCode;
 	}
 
 	get messages(): ReadonlyArray<WatchMessage> {
@@ -312,12 +331,21 @@ export class WatchProcess {
 	}
 
 	async quit(timeoutMs?: number): Promise<number | null> {
-		if (this.#child.exitCode === null && this.#child.signalCode === null)
+		if (
+			this.#child.exitCode === null &&
+			this.#child.signalCode === null &&
+			!this.#child.stdin!.destroyed
+		)
 			this.#child.stdin!.end("quit\n");
 		const timer =
 			timeoutMs === undefined
 				? undefined
-				: setTimeout(() => this.#child.kill("SIGKILL"), timeoutMs);
+				: setTimeout(() => {
+						if (this.#child.exitCode !== null || this.#child.signalCode !== null) return;
+						if (this.#measured && this.#child.pid !== undefined)
+							process.kill(-this.#child.pid, "SIGKILL");
+						else this.#child.kill("SIGKILL");
+					}, timeoutMs);
 		try {
 			return await this.#exited;
 		} finally {

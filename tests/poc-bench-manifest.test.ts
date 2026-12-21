@@ -1,5 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -11,7 +12,15 @@ import {
 	validateRunManifest,
 	withPortablePaths,
 } from "../bench/poc/manifest.ts";
+import { linkedObjects } from "../bench/poc/selfhost/link-provenance.ts";
+import {
+	generationIdentity,
+	interval,
+	ratioSummary,
+	treeIdentity,
+} from "../bench/poc/selfhost/matrix.ts";
 import { maligatorCacheBaseDirectory } from "../src/cache-root.ts";
+import { encodeSegment } from "../src/store/store.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "mal-poc-manifest-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -122,5 +131,157 @@ describe("power state", () => {
 	test("low power mode is recorded when pmset reports it", () => {
 		expect(parsePower("", " lowpowermode         1\n").lowPowerMode).toBe(true);
 		expect(parsePower("", " lowpowermode         0\n").lowPowerMode).toBe(false);
+	});
+});
+
+describe("self-host matrix", () => {
+	test("an exported compiler input pins its revision and TypeScript bytes", () => {
+		const directory = path.join(root, "compiler-input");
+		mkdirSync(path.join(directory, "src"), { recursive: true });
+		writeFileSync(path.join(directory, ".maligator-revision"), "fictional-revision\n");
+		const file = path.join(directory, "src", "entry.ts");
+		writeFileSync(file, "export const example: number = 1;");
+		const before = treeIdentity(directory, undefined, true);
+		writeFileSync(file, "export const example: number = 2;");
+		expect(before).toMatchObject({ revision: "fictional-revision", files: 1 });
+		expect(treeIdentity(directory, undefined, true).sha256).not.toBe(before.sha256);
+	});
+
+	test("the Node control comparison takes the median of matched ratios", () => {
+		const { ratio } = ratioSummary([1, 200, 300], [1, 100, 100]);
+		expect(ratio?.median).toBe(2);
+	});
+
+	test("a repeatable slowdown below five percent can clear identical-run noise", () => {
+		const noise = interval([0.998, 1, 1, 1.001, 1.002]);
+		expect(
+			ratioSummary([102, 102, 102, 102, 102], [100, 100, 100, 100, 100], [noise]),
+		).toMatchObject({ slower: true, outsideNoise: true });
+	});
+
+	test("a slowdown inside the identical-run envelope stays within noise", () => {
+		const noise = interval([0.98, 1, 1, 1.03, 1.05]);
+		expect(
+			ratioSummary([102, 102, 102, 102, 102], [100, 100, 100, 100, 100], [noise]),
+		).toMatchObject({ slower: true, outsideNoise: false });
+	});
+
+	test.runIf(process.platform === "darwin" && process.arch === "arm64")(
+		"the plan counts the selected three-arm matrix without starting a driver",
+		() => {
+			const directory = path.join(root, "plan-input");
+			mkdirSync(path.join(directory, "src", "driver"), { recursive: true });
+			writeFileSync(path.join(directory, "package.json"), "{}");
+			writeFileSync(path.join(directory, "package-lock.json"), "{}");
+			writeFileSync(
+				path.join(directory, "src", "driver", "cli.ts"),
+				"throw new Error('plan executed a build');",
+			);
+			const plan = spawnSync(
+				process.execPath,
+				[
+					path.join(repositoryRoot, "bench/poc/selfhost/hosts.ts"),
+					"--plan=json",
+					"--pairs",
+					"1",
+					"--workloads",
+					"compiler",
+					"--cases",
+					"off",
+					"--slots",
+					"1",
+					"--compiler-input",
+					directory,
+					"--compiler-input-revision",
+					"fictional-input",
+					"--node-control",
+					directory,
+					"--node-control-revision",
+					"fictional-control",
+				],
+				{ encoding: "utf8" },
+			);
+			expect(plan.status, plan.stderr).toBe(0);
+			expect(JSON.parse(plan.stdout)).toMatchObject({
+				arms: ["node", "native", "control"],
+				compilerInput: { mode: "fixed", revision: "fictional-input" },
+				nodeControl: { revision: "fictional-control" },
+				duration: {
+					minSeconds: 66,
+					cells: [{ workload: "compiler", case: "off", slot: 1 }],
+				},
+			});
+		},
+	);
+
+	test("a generation digest pin rejects an override that differs from verified C", () => {
+		const sha256 = "a".repeat(64);
+		const denial = { status: 71, stderr: "Operation not permitted" };
+		const file = writeJson("generations.json", {
+			data: {
+				source: { sha256 },
+				pack: { sha256 },
+				controls: { node: denial, nodeThroughPath: denial, clang: denial },
+				entries: [
+					{
+						entry: "driver",
+						configurationsAgree: true,
+						behaviour: {
+							help: { identical: true },
+							invalidInput: { rejectedByEveryProducer: true },
+							application: { everyBuildMatchesNode: true },
+						},
+						chains: [
+							{
+								configuration: { name: "native-helpers" },
+								stages: [
+									{ generation: "A", status: 0 },
+									{ generation: "B", status: 0 },
+									{ generation: "C", status: 0, executable: { sha256 } },
+								],
+								verdicts: { allBuilt: true },
+							},
+						],
+					},
+				],
+			},
+		});
+		expect(() => generationIdentity(file, "b".repeat(64))).toThrow(
+			/differs from generation C/,
+		);
+	});
+
+	test("link evidence attributes an archive member to the helper that emitted it", () => {
+		const bytes = Buffer.from("fictional object bytes");
+		const archive = encodeSegment([bytes]);
+		const object = archive.entries[0]!.digest;
+		const relative = "segments/fictional/archive";
+		const file = path.join(root, relative);
+		mkdirSync(path.dirname(file), { recursive: true });
+		writeFileSync(file, archive.bytes);
+		const trace = {
+			families: [
+				{
+					kind: "native",
+					id: "app.ts#main",
+					object,
+					objectSize: bytes.length,
+					worker: 2,
+				},
+			],
+			jobs: [{ type: "emit", job: 17, module: "app.ts", receivedMs: 1, participant: 2 }],
+			launches: [{ purpose: "link", status: 0, argv: ["ld", file] }],
+		} satisfies Parameters<typeof linkedObjects>[0];
+		expect(linkedObjects(trace, root, "/fictional/pack.json").generated).toEqual([
+			{
+				archive: relative,
+				family: "app.ts#main",
+				object,
+				participant: 2,
+				supplier: "helper",
+				job: 17,
+				objectVerified: true,
+			},
+		]);
 	});
 });

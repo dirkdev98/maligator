@@ -1,6 +1,7 @@
 // Usage: nice -n 15 node bench/poc/selfhost/hosts.ts [--smoke] [--pairs n] [--series name] [--pack pack.json] [--native-driver exe] [--workloads startup,compiler,express,markdown] [--slots 1,2,4,8,auto] [--cases off,full,unchanged,recovery,edit,watch,public]
 import assert from "node:assert/strict";
 import {
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -9,6 +10,7 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { loadavg } from "node:os";
@@ -25,7 +27,6 @@ import {
 	resultDirectory,
 	validateRunManifest,
 } from "../manifest.ts";
-import { DEFAULT_GRAPH, editLeaf, leafConstants, writeGraph } from "../scaling/graph.ts";
 import {
 	cli,
 	epochNow,
@@ -36,6 +37,15 @@ import {
 } from "../scaling/harness.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
 import { expressControl } from "./hosts-express.ts";
+import {
+	estimateMatrix,
+	generationIdentity,
+	generationSource,
+	interval,
+	ratioSummary,
+	shaFile,
+	treeIdentity,
+} from "./matrix.ts";
 
 const cases = [
 	"off",
@@ -48,7 +58,7 @@ const cases = [
 ] as const;
 const workloads = ["startup", "compiler", "express", "markdown"] as const;
 const hosts = ["node", "native"] as const;
-type Host = (typeof hosts)[number];
+type Host = (typeof hosts)[number] | "control";
 type Workload = (typeof workloads)[number];
 type BuildCase = Exclude<(typeof cases)[number], "watch" | "public">;
 type Slot = 1 | 2 | 4 | 8 | "auto";
@@ -65,6 +75,14 @@ const { values } = parseArgs({
 		series: { type: "string" },
 		pack: { type: "string" },
 		"native-driver": { type: "string" },
+		"native-driver-sha256": { type: "string" },
+		generations: { type: "string" },
+		"application-input": { type: "string" },
+		"compiler-input": { type: "string" },
+		"compiler-input-revision": { type: "string" },
+		"node-control": { type: "string" },
+		"node-control-revision": { type: "string" },
+		results: { type: "string" },
 		scratch: { type: "string" },
 		revision: { type: "string" },
 		workloads: { type: "string" },
@@ -75,7 +93,9 @@ const { values } = parseArgs({
 if (values.help) {
 	process.stdout.write(`${usage}\n`);
 	process.stdout.write(
-		"--scratch <dir> sets the temporary root. --revision <sha> identifies an exported snapshot. --plan=json shows the selection.\n" +
+		"--compiler-input <dir> freezes the compiler workload. --application-input <dir> freezes Express and Markdown. --node-control <dir> adds a pinned Node driver. Supply their revisions with --compiler-input-revision and --node-control-revision or .maligator-revision files.\n" +
+			"--native-driver-sha256 <hex> or --generations <file> verifies the supplied driver against generation C. --results <dir> sets the result directory.\n" +
+			"--scratch <dir> sets the temporary root. --revision <sha> identifies an exported snapshot. --plan=json shows the selection.\n" +
 			"--pairs <n> runs exactly n interleaved pairs per cell without identical-run controls or diagnostics, on any power source, and marks the run indicative. --series <name> names the result files (default hosts).\n",
 	);
 	process.exit(0);
@@ -126,10 +146,82 @@ const maxPairs = fixedPairs ?? (smoke ? 2 : 15);
 const watchEdits = smoke ? 3 : 200;
 const recordBudget = 1.15;
 const regressionFlag = 1.05;
+const applicationRoot = realpathSync(values["application-input"] ?? repositoryRoot);
+const compilerInputRoot = realpathSync(values["compiler-input"] ?? repositoryRoot);
+const controlRoot =
+	values["node-control"] === undefined ? undefined : realpathSync(values["node-control"]);
+const controlCli =
+	controlRoot === undefined ? undefined : path.join(controlRoot, "src/driver/cli.ts");
+const arms: ReadonlyArray<Host> = controlCli ? [...hosts, "control"] : hosts;
+const compilerInput = {
+	mode: values["compiler-input"] === undefined ? "current-tree" : "fixed",
+	...treeIdentity(
+		compilerInputRoot,
+		values["compiler-input-revision"] ??
+			(values["compiler-input"] === undefined ? values.revision : undefined),
+		true,
+	),
+};
+const applicationInput = {
+	directory: applicationRoot,
+	lockfileSha256: shaFile(path.join(applicationRoot, "package-lock.json")),
+};
+const nodeControl =
+	controlRoot === undefined
+		? null
+		: treeIdentity(controlRoot, values["node-control-revision"]);
+if (controlCli)
+	assert(existsSync(controlCli), `Missing Node control driver: ${controlCli}`);
+for (const identity of [compilerInput, nodeControl]) {
+	if (identity && identity.directory !== repositoryRoot)
+		assert(
+			identity.revision !== "unknown",
+			`Supply the revision for ${identity.directory} with a revision flag or .maligator-revision`,
+		);
+}
+const nativeIdentity = generationIdentity(
+	values.generations,
+	values["native-driver-sha256"],
+);
+assert(
+	nativeIdentity.expected === undefined || values["native-driver"],
+	"Digest verification requires --native-driver",
+);
+assert(
+	existsSync(path.join(compilerInputRoot, "src/driver/cli.ts")),
+	"Compiler input has no driver entry",
+);
 if (values.plan !== undefined) {
 	assert.equal(values.plan, "json", "Use --plan=json");
+	const selection = {
+		workloads: selectedWorkloads,
+		cases: selectedCases,
+		slots,
+		arms,
+		controlPairs,
+		minPairs,
+		maxPairs,
+		watchEdits,
+	};
 	process.stdout.write(
-		`${JSON.stringify({ smoke, indicative, series, workloads: selectedWorkloads, cases: selectedCases, slots, controlPairs, minPairs, maxPairs, watchEdits }, null, 2)}\n`,
+		`${JSON.stringify(
+			{
+				smoke,
+				indicative,
+				series,
+				...selection,
+				compilerInput,
+				applicationInput,
+				nodeControl,
+				nativeDriver: { path: values["native-driver"] ?? null, ...nativeIdentity },
+				publicUnavailableSlots: selectedCases.includes("public")
+					? slots.filter((slot) => slot !== 1 && slot !== 2)
+					: [],
+				duration: estimateMatrix(selection),
+			},
+			null,
+			2,
+		)}\n`,
 	);
 	process.exit(0);
 }
@@ -140,25 +232,27 @@ const scratchRoot = path.resolve(
 mkdirSync(scratchRoot, { recursive: true });
 const scratch = mkdtempSync(path.join(realpathSync(scratchRoot), "run-"));
 
+class CommandFailure extends Error {
+	readonly command: CommandRecord;
+	constructor(command: CommandRecord) {
+		super(
+			`${command.label}: ${command.error ?? command.signal ?? command.status}\n${command.stderr}\n${command.stdout}`,
+		);
+		this.command = command;
+	}
+}
+
 function checked(
 	label: string,
 	argv: ReadonlyArray<string>,
 	options?: Parameters<typeof runCommand>[2],
 ) {
 	const command = runCommand(label, argv, { timeoutMs: 120_000, nice: true, ...options });
-	assert.equal(
-		command.status,
-		0,
-		`${label}: ${command.error ?? command.signal ?? command.status}\n${command.stderr}\n${command.stdout}`,
-	);
+	if (command.status !== 0) throw new CommandFailure(command);
 	return command;
 }
 
-function shaFile(file: string) {
-	return sha256(readFileSync(file));
-}
-
-function osSample(command: CommandRecord) {
+function osSample(command: Pick<CommandRecord, "stderr" | "wallMs">) {
 	const number = (pattern: RegExp) => {
 		const match = pattern.exec(command.stderr)?.[1];
 		return match === undefined ? null : Number(match);
@@ -209,6 +303,11 @@ let executable: string;
 let manifest: ReturnType<typeof captureRunManifest> | undefined;
 const warnings: Array<string> = [];
 
+function hostCommand(host: Host): ReadonlyArray<string> {
+	if (host === "native") return [executable];
+	return [node, host === "control" ? controlCli! : cli];
+}
+
 function buildArgs(
 	host: Host,
 	run: Build,
@@ -216,7 +315,7 @@ function buildArgs(
 	extra: ReadonlyArray<string> = [],
 ) {
 	return [
-		...(host === "node" ? [node, cli] : [executable]),
+		...hostCommand(host),
 		"build",
 		run.entry,
 		"-o",
@@ -264,12 +363,7 @@ function workChecks(kind: BuildCase, trace: TraceDocument) {
 		};
 	if (kind === "recovery")
 		return { zeroEmissions: c.emissions === 0, relinked: c.linkJobs === 1 };
-	if (kind === "edit")
-		return {
-			oneAffectedFamily: [c.emissions, c.lowerings, c.objectsChanged].every(
-				(n) => n === 1,
-			),
-		};
+	if (kind === "edit") return { rebuilt: (c.emissions ?? 0) > 0 };
 	return {};
 }
 
@@ -447,9 +541,9 @@ function audit(run: Build) {
 
 const inputArgs = ["7"];
 const entryPaths = {
-	compiler: path.join(repositoryRoot, "src/driver/cli.ts"),
-	express: path.join(repositoryRoot, "bench/http/express-server.cjs"),
-	markdown: path.join(repositoryRoot, "bench/markdown/md2html.mjs"),
+	compiler: path.join(compilerInputRoot, "src/driver/cli.ts"),
+	express: path.join(applicationRoot, "bench/http/express-server.cjs"),
+	markdown: path.join(applicationRoot, "bench/markdown/md2html.mjs"),
 };
 const traceFile = path.join(scratch, "trace.json");
 
@@ -469,21 +563,60 @@ function startupEntry() {
 	return entry;
 }
 
-function withEditFixture() {
-	const options = DEFAULT_GRAPH;
-	const graph = writeGraph(path.join(scratch, "edit"), options);
-	const leaf = graph.leaves[0]!;
-	const file = path.join(graph.root, leaf.file);
-	const original = readFileSync(file);
-	const numbers = leafConstants(options, leaf);
-	numbers[0] = numbers[0]! + 1;
+function copyInput(workload: Workload, entry: string) {
+	const root = path.join(scratch, `changed-${workload}`);
+	const source = workload === "compiler" ? compilerInputRoot : applicationRoot;
+	const copy = (relative: string) => {
+		const to = path.join(root, relative);
+		mkdirSync(path.dirname(to), { recursive: true });
+		cpSync(path.join(source, relative), to, { recursive: true });
+	};
+	const file = {
+		startup: "main.js",
+		compiler: "src/driver/cli.ts",
+		express: "tests/fixtures/express-5/app.js",
+		markdown: "bench/markdown/md2html.mjs",
+	}[workload];
+	if (workload === "startup") cpSync(path.dirname(entry), root, { recursive: true });
+	else {
+		copy("package.json");
+		if (workload === "compiler") copy("src");
+		else {
+			copy(path.relative(source, entry));
+			if (workload === "express") copy("tests/fixtures/express-5");
+		}
+		symlinkSync(
+			realpathSync(path.join(source, "node_modules")),
+			path.join(root, "node_modules"),
+		);
+	}
+	const target = path.join(root, file);
+	const original = readFileSync(target, "utf8");
+	const token = {
+		startup: 'greet("compiler")',
+		compiler: "usage:",
+		express: '.push("handler")',
+		markdown: "author: Mira Vale",
+	}[workload];
+	assert(original.includes(token), `No edit target in ${file}`);
 	return {
-		entry: graph.entry,
-		change: () => {
-			editLeaf(graph, leaf, numbers);
+		entry:
+			workload === "startup" ? target : path.join(root, path.relative(source, entry)),
+		file,
+		change: (index = 1) => {
+			const replacement = {
+				startup: `greet("compiler ${index}")`,
+				compiler: `usage ${index}:`,
+				express: `.push("handler ${index}")`,
+				markdown: `author: Mira Vale ${index}`,
+			}[workload];
+			writeFileSync(
+				target,
+				original.replace(token, () => replacement),
+			);
 		},
 		restore: () => {
-			writeFileSync(file, original);
+			writeFileSync(target, original);
 		},
 	};
 }
@@ -494,7 +627,7 @@ function trial(
 	kind: BuildCase,
 	expected: Product,
 	mode: "timed" | "trace" | "transport",
-	edit?: ReturnType<typeof withEditFixture>,
+	edit?: ReturnType<typeof copyInput>,
 ) {
 	cleanState(run);
 	edit?.restore();
@@ -504,12 +637,13 @@ function trial(
 	const loadBefore = loadavg()[0];
 	if (mode === "timed") {
 		const sample = timed(`${kind} ${host}`, buildArgs(host, run, persistence(kind)));
+		const observed = product(run.output);
 		assert.deepEqual(
-			product(run.output),
+			observed,
 			expected,
 			`${kind} ${host}: timed output differs from clean`,
 		);
-		return { ...sample, trace: undefined, checks: {}, loadBefore };
+		return { ...sample, product: observed, trace: undefined, checks: {}, loadBefore };
 	}
 	rmSync(traceFile, { force: true });
 	const args = ["--trace", traceFile];
@@ -527,8 +661,9 @@ function trial(
 			trace.timings.published !== undefined,
 		"Missing build marks",
 	);
+	const observed = product(run.output);
 	assert.deepEqual(
-		product(run.output),
+		observed,
 		expected,
 		`${kind} ${host}: replay output differs from clean`,
 	);
@@ -542,6 +677,7 @@ function trial(
 	}
 	return {
 		command,
+		product: observed,
 		resources: undefined,
 		trace: summarizeTrace(trace),
 		checks,
@@ -553,10 +689,12 @@ type Trial = ReturnType<typeof trial>;
 type Pair = {
 	readonly node: Trial;
 	readonly native: Trial;
+	readonly control?: Trial;
 	readonly order: ReadonlyArray<Host>;
 };
 type SlotSamples = {
 	readonly slots: Slot;
+	controlUnavailable?: string;
 	readonly controls: Array<{
 		host: Host;
 		untraced: [Trial, Trial];
@@ -565,27 +703,6 @@ type SlotSamples = {
 	readonly timed: Array<Pair>;
 	readonly traced: Array<Pair>;
 };
-
-// Resampling ratios by pair keeps the temporal pairing and avoids a ratio of independent medians.
-function interval(ratios: ReadonlyArray<number>) {
-	if (!ratios.length || !ratios.every((value) => Number.isFinite(value) && value > 0))
-		return null;
-	let state = 0x45a143c1;
-	const boot = Array.from({ length: 10_000 }, () =>
-		median(
-			ratios.map(() => {
-				state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-				return ratios[Math.floor((state / 2 ** 32) * ratios.length)]!;
-			}),
-		),
-	);
-	return {
-		pairs: ratios.length,
-		median: median(ratios),
-		low: percentile(boot, 0.025),
-		high: percentile(boot, 0.975),
-	};
-}
 
 function paired(pairs: ReadonlyArray<Pair>, value: (trial: Trial) => number) {
 	return interval(pairs.map((pair) => value(pair.native) / value(pair.node)));
@@ -604,6 +721,127 @@ function classify(value: ReturnType<typeof interval>, threshold: number) {
 	if (value.high <= threshold) return "at-or-below";
 	if (value.low > threshold) return "above";
 	return "inconclusive";
+}
+
+type Metric = "recordsMs" | "publicationMs" | "exitMs" | "treeCpuMs" | "peakRssBytes";
+type Metrics = Record<Metric, number>;
+type Series = Partial<Record<Host, ReadonlyArray<Metrics>>>;
+const metricNames: ReadonlyArray<Metric> = [
+	"recordsMs",
+	"publicationMs",
+	"exitMs",
+	"treeCpuMs",
+	"peakRssBytes",
+];
+const rss = (trial: Trial) => trial.resources!.maxRssBytes ?? NaN;
+
+function summarizeCell(
+	label: string,
+	slot: Slot,
+	series: Series,
+	one: Series,
+	noise: Partial<Record<Host, Partial<Record<Metric, ReturnType<typeof interval>>>>>,
+	controlUnavailable?: string,
+) {
+	const medians: Partial<Record<Host, Record<string, number | null>>> = {};
+	const scaling: Partial<Record<Host, Record<string, ReturnType<typeof interval>>>> = {};
+	const comparisons: Record<string, Record<string, ReturnType<typeof ratioSummary>>> = {};
+	const format = (r: ReturnType<typeof interval>) =>
+		r === null
+			? "n/a"
+			: `${r.median.toFixed(3)} [${r.low.toFixed(3)}, ${r.high.toFixed(3)}]`;
+	process.stdout.write(`${label}  slots=${slot}\n`);
+	for (const host of arms) {
+		const samples = series[host];
+		if (!samples?.length) continue;
+		const baseline = one[host];
+		medians[host] = Object.fromEntries(
+			metricNames.map((metric) => {
+				const value = median(samples.map((sample) => sample[metric]));
+				return [metric, Number.isFinite(value) ? value : null];
+			}),
+		);
+		scaling[host] = Object.fromEntries(
+			metricNames
+				.filter((metric) => metric !== "peakRssBytes")
+				.map((metric) => [
+					metric === "treeCpuMs" ? "treeCpuRatio" : metric.replace(/Ms$/, "Speedup"),
+					baseline === undefined || samples.length !== baseline.length
+						? null
+						: interval(
+								samples.map((sample, index) =>
+									metric === "treeCpuMs"
+										? sample[metric] / baseline[index]![metric]
+										: baseline[index]![metric] / sample[metric],
+								),
+							),
+				]),
+		);
+		const absolutes = Object.entries(medians[host])
+			.map(([key, value]) => `${key}=${value?.toFixed(1) ?? "n/a"}`)
+			.join(" ");
+		const scale = Object.entries(scaling[host])
+			.map(([key, value]) => `${key}=${value?.median.toFixed(2) ?? "n/a"}`)
+			.join(" ");
+		process.stdout.write(`  ${host} ${absolutes} ${scale}\n`);
+	}
+	if (controlUnavailable)
+		process.stdout.write(`  control unavailable: ${controlUnavailable.split("\n")[0]}\n`);
+	for (const [left, right] of [
+		["native", "node"],
+		["node", "control"],
+	] as const) {
+		const a = series[left];
+		const b = series[right];
+		if (!a?.length || !b?.length) continue;
+		const metrics = Object.fromEntries(
+			metricNames.map((metric) => [
+				metric,
+				ratioSummary(
+					a.map((sample) => sample[metric]),
+					b.map((sample) => sample[metric]),
+					[noise[left]?.[metric] ?? null, noise[right]?.[metric] ?? null],
+				),
+			]),
+		);
+		comparisons[`${left}/${right}`] = metrics;
+		const line = Object.entries(metrics)
+			.map(([metric, result]) => {
+				const flag =
+					left === "node" && result.slower
+						? result.outsideNoise && !indicative
+							? " slowdown outside noise"
+							: " slower"
+						: "";
+				return `${metric}=${format(result.ratio)}${flag}`;
+			})
+			.join(" ");
+		process.stdout.write(`  ${left}/${right} ${line}\n`);
+	}
+	return { medians, scaling, comparisons, controlUnavailable };
+}
+
+function buildMetrics(timed: Trial, traced: Trial): Metrics {
+	return {
+		recordsMs: records(traced),
+		publicationMs: publication(traced),
+		exitMs: exit(timed),
+		treeCpuMs: cpu(timed),
+		peakRssBytes: rss(timed),
+	};
+}
+
+function buildSeries(samples: SlotSamples): Series {
+	return Object.fromEntries(
+		arms.flatMap((host) => {
+			const values = samples.timed.flatMap((pair, index) => {
+				const elapsed = pair[host];
+				const traced = samples.traced[index]![host];
+				return elapsed && traced ? [buildMetrics(elapsed, traced)] : [];
+			});
+			return values.length ? [[host, values]] : [];
+		}),
+	);
 }
 
 function compareSlots(samples: SlotSamples, one: SlotSamples, label: string) {
@@ -659,23 +897,36 @@ function compareSlots(samples: SlotSamples, one: SlotSamples, label: string) {
 	const flagged =
 		(throughRecords?.median ?? 0) > regressionFlag ||
 		(wall?.median ?? 0) > regressionFlag;
-	const format = (r: ReturnType<typeof interval>) =>
-		r === null
-			? "n/a"
-			: `${r.median.toFixed(3)} [${r.low.toFixed(3)}, ${r.high.toFixed(3)}]`;
-	process.stdout.write(
-		`${label.padEnd(19)} ${samples.slots}  ${format(throughRecords)}  ${format(wall)}  ${b4}${flagged ? "  >5% flag" : ""}\n`,
+	const noise = Object.fromEntries(
+		arms.map((host) => {
+			const controls = samples.controls.filter((control) => control.host === host);
+			return [
+				host,
+				Object.fromEntries(
+					metricNames.map((metric) => [
+						metric,
+						interval(
+							controls.map(
+								({ untraced: [a, b], traced: [c, d] }) =>
+									buildMetrics(b, d)[metric] / buildMetrics(a, c)[metric],
+							),
+						),
+					]),
+				),
+			];
+		}),
 	);
-	for (const host of hosts) {
-		const at = (pick: (trial: Trial) => number, pairs: ReadonlyArray<Pair>) =>
-			median(pairs.map((pair) => pick(pair[host]))).toFixed(0);
-		const ratio = (value: ReturnType<typeof interval>) =>
-			value?.median.toFixed(2) ?? "n/a";
-		const scale = scaling[host]!;
-		process.stdout.write(
-			`  ${host.padEnd(6)} records ${at(records, samples.traced)} ms  publication ${at(publication, samples.traced)} ms  exit ${at(exit, samples.timed)} ms  CPU ${at(cpu, samples.timed)} ms  speedup ${ratio(scale.recordsSpeedup)}/${ratio(scale.publicationSpeedup)}/${ratio(scale.exitSpeedup)}  CPU ratio ${ratio(scale.treeCpuRatio)}\n`,
-		);
-	}
+	const summary = summarizeCell(
+		label,
+		samples.slots,
+		buildSeries(samples),
+		buildSeries(one),
+		noise,
+		samples.controlUnavailable,
+	);
+	process.stdout.write(
+		`  native records budget=${b4}${flagged ? "  >5% native gap" : ""}\n`,
+	);
 	return {
 		wall,
 		throughRecords,
@@ -684,7 +935,14 @@ function compareSlots(samples: SlotSamples, one: SlotSamples, label: string) {
 		flagged,
 		scaling,
 		stageWallDifferencesMs,
+		identicalRunNoise: noise,
+		summary,
 	};
+}
+
+function rotate<T>(items: ReadonlyArray<T>, index: number) {
+	const first = index % items.length;
+	return [...items.slice(first), ...items.slice(0, first)];
 }
 
 function writeCase(name: string, data: unknown) {
@@ -705,7 +963,10 @@ function writeCase(name: string, data: unknown) {
 		return JSON.parse(portable) as unknown;
 	};
 	const metadata = validateRunManifest(encode(manifest));
-	const directory = resultDirectory(metadata.experiment);
+	const directory =
+		values.results === undefined
+			? resultDirectory(metadata.experiment)
+			: path.resolve(values.results);
 	const stamp = metadata.startedAt.replaceAll(":", "-").replace(/\.\d+Z$/, "Z");
 	const file = path.join(
 		directory,
@@ -773,56 +1034,99 @@ console.log(JSON.stringify({ ms, cpu: process.cpuUsage(cpu), outputCodeUnits: ou
 	};
 }
 
-function compare(
-	workload: Workload | "private",
+async function compare(
+	workload: Workload,
 	base: Build,
 	kind: BuildCase,
 	graph: ReturnType<typeof audit>,
-	edit?: ReturnType<typeof withEditFixture>,
+	edit?: ReturnType<typeof copyInput>,
 ) {
 	let expected = graph.clean;
-	if (edit) {
+	if (kind === "edit" && edit) {
 		edit.change();
 		cleanState(base);
 		checked("clean edited oracle", buildArgs("node", base, "off"));
 		expected = product(base.output);
 		edit.restore();
 	}
+	let controlExpected: Product | undefined;
+	let controlOutput: Awaited<ReturnType<typeof programOutput>> | undefined;
+	let controlFailure: string | undefined;
+	if (controlCli) {
+		cleanState(base);
+		if (kind === "edit") edit?.change();
+		try {
+			checked("clean control oracle", buildArgs("control", base, "off"));
+			controlExpected = product(base.output);
+			controlOutput = await verifyProgram(
+				workload,
+				[base.output],
+				await programOutput(workload, [node, base.entry]),
+			);
+		} catch (error) {
+			if (
+				!(error instanceof CommandFailure) ||
+				error.command.label !== "clean control oracle"
+			)
+				throw error;
+			controlFailure = error.message;
+		} finally {
+			edit?.restore();
+		}
+	}
 	const samples = slots.map((count): SlotSamples => ({
 		slots: count,
+		controlUnavailable: controlFailure,
 		controls: [],
 		timed: [],
 		traced: [],
 	}));
+	const sample = (host: Host, run: Build, mode: "timed" | "trace") =>
+		trial(host, run, kind, host === "control" ? controlExpected! : expected, mode, edit);
 	for (const set of samples) {
 		const run = { ...base, slots: set.slots };
-		for (const host of hosts) {
+		if (controlExpected) {
+			try {
+				sample("control", run, "trace");
+			} catch (error) {
+				if (!(error instanceof CommandFailure)) throw error;
+				set.controlUnavailable = error.message;
+			}
+		}
+		for (const host of arms) {
+			if (host === "control" && set.controlUnavailable) continue;
 			for (let i = 0; i < controlPairs; i++) {
-				const untraced = () => trial(host, run, kind, expected, "timed", edit);
-				const traced = () => trial(host, run, kind, expected, "trace", edit);
 				set.controls.push({
 					host,
-					untraced: [untraced(), untraced()],
-					traced: [traced(), traced()],
+					untraced: [sample(host, run, "timed"), sample(host, run, "timed")],
+					traced: [sample(host, run, "trace"), sample(host, run, "trace")],
 				});
 			}
 		}
 	}
-	const modePair = (run: Build, order: ReadonlyArray<Host>, mode: "timed" | "trace") => {
-		const first = trial(order[0]!, run, kind, expected, mode, edit);
-		const second = trial(order[1]!, run, kind, expected, mode, edit);
+	const modePair = (
+		run: Build,
+		order: ReadonlyArray<Host>,
+		mode: "timed" | "trace",
+	): Pair => {
+		const observations = Object.fromEntries(
+			order.map((host) => [host, sample(host, run, mode)]),
+		);
 		return {
 			order,
-			...(order[0] === "node"
-				? { node: first, native: second }
-				: { node: second, native: first }),
+			node: observations.node!,
+			native: observations.native!,
+			control: observations.control,
 		};
 	};
 	for (let i = 0; i < maxPairs; i++) {
-		const order = i % 2 === 0 ? hosts : hosts.toReversed();
 		const series = i % 2 === 0 ? samples : samples.toReversed();
 		for (const set of series) {
 			const run = { ...base, slots: set.slots };
+			const order = rotate(
+				arms.filter((host) => host !== "control" || !set.controlUnavailable),
+				i,
+			);
 			set.timed.push(modePair(run, order, "timed"));
 			set.traced.push(modePair(run, order, "trace"));
 		}
@@ -839,20 +1143,6 @@ function compare(
 	const label = `${workload}-${kind}`;
 	const comparisons = samples.map((set) => ({
 		slots: set.slots,
-		identicalRunNoise: Object.fromEntries(
-			hosts.map((host) => {
-				const controls = set.controls.filter((control) => control.host === host);
-				return [
-					host,
-					{
-						exit: interval(controls.map(({ untraced: [a, b] }) => exit(b) / exit(a))),
-						records: interval(
-							controls.map(({ traced: [a, b] }) => records(b) / records(a)),
-						),
-					},
-				];
-			}),
-		),
 		...compareSlots(set, samples[0]!, label),
 	}));
 	const transport = indicative
@@ -867,6 +1157,9 @@ function compare(
 		workload,
 		kind,
 		checkedCleanProduct: expected,
+		controlCleanProduct: controlExpected,
+		controlProgramOutput: controlOutput,
+		editFile: kind === "edit" ? edit?.file : undefined,
 		graph,
 		archiveStaging:
 			kind === "off"
@@ -886,136 +1179,195 @@ function compare(
 	});
 }
 
-async function watchReplay() {
-	const placement = "development";
-	const options = { ...DEFAULT_GRAPH, leaves: 4096 };
-	const results = [];
-	for (const count of slots) {
-		for (const workload of ["equal-size", "growth"] as const) {
-			for (const host of hosts) {
-				const root = path.join(scratch, "watch-source");
-				rmSync(root, { force: true, recursive: true });
-				const graph = writeGraph(root, options);
-				const inputHashes = graph.files.map((file) => ({
-					file,
-					digest: shaFile(path.join(root, file)),
-				}));
-				const output = path.join(scratch, "app");
-				const store = path.join(scratch, "store");
-				cleanState({ entry: graph.entry, output, store, slots: count });
-				const args = [
-					"--link",
-					"linker",
-					"--placement",
-					placement,
-					"--persist",
-					"full",
-					...workerFlags(count),
-				];
-				const watch = new WatchProcess({
-					entry: graph.entry,
-					output,
-					store,
-					pack,
-					args,
-					...(host === "native" ? { driver: executable } : {}),
-				});
-				const edits = [];
-				try {
-					let generation = 0;
-					const nextPublication = async (after: number) => {
-						const report = await watch.next(
-							(message) =>
-								message.type === "build" && (message.generation ?? 0) > generation,
-							after,
-							30_000,
-						);
-						assert(
-							report?.ok &&
-								report.publishedAt !== undefined &&
-								report.generation !== undefined,
-							`Missing or failed watch generation on ${host} (${count}): ${JSON.stringify(report)}`,
-						);
-						generation = report.generation;
-						return report;
-					};
-					const verify = () => {
-						const expected = checked("watch source oracle", [
-							node,
-							graph.entry,
-							...inputArgs,
-						]).stdout;
-						const actual = checked("watch published oracle", [
-							output,
-							...inputArgs,
-						]).stdout;
-						assert.equal(
-							actual,
-							expected,
-							`Stale or incorrect watch generation ${generation}`,
-						);
-						return sha256(actual);
-					};
-					await nextPublication(0);
-					verify();
-					// Use a distinct leaf for each edit, including the first omitted warmup generation.
-					for (let index = 0; index <= watchEdits; index++) {
-						const after = watch.messages.length;
-						const leaf = graph.leaves[(index * 257) % graph.leaves.length]!;
-						const constants = leafConstants(options, leaf);
-						const offset = constants[0]!;
-						if (workload === "growth") constants.push(1 + (index % 9));
-						else
-							constants[0] = offset < 10 ? (offset + 1) % 10 : 10 + ((offset - 9) % 90);
-						const file = path.join(root, leaf.file);
-						editLeaf(graph, leaf, constants);
-						const writtenAt = epochNow();
-						const report = await nextPublication(after);
-						const wallMs = report.publishedAt! - writtenAt;
-						assert(wallMs >= 0, "Watch publication preceded the completed write");
-						const digest = verify();
-						if (index > 0)
-							edits.push({
-								...report,
-								writtenAt,
-								wallMs,
-								file: leaf.file,
-								leaf: leaf.name,
-								constants,
-								digest,
-								inputDigest: shaFile(file),
-								deliveryMs:
-									report.trigger === undefined
-										? null
-										: report.trigger.firstEventAt - writtenAt,
-								rescan: report.trigger?.reason === "rescan",
-								fullLink: (report.counters?.linkJobs ?? 0) > 0,
-								copyFallback: (report.counters?.cloneFallbacks ?? 0) > 0,
-							});
-					}
-				} finally {
-					assert.equal(await watch.quit(10_000), 0, `Failed to stop ${host} watch`);
-				}
-				const times = edits.map((edit) => edit.wallMs);
-				const summary = {
-					medianMs: median(times),
-					p95Ms: percentile(times, 0.95),
-					maxMs: Math.max(...times),
-					fallbackCount: edits.filter(
-						(edit) => edit.fullLink || edit.rescan || edit.copyFallback,
-					).length,
-					linkFallbacks: edits.filter((edit) => edit.fullLink).length,
-					notificationFallbacks: edits.filter((edit) => edit.rescan).length,
-					copyFallbacks: edits.filter((edit) => edit.copyFallback).length,
-				};
-				process.stdout.write(
-					`watch ${host} ${count} ${workload}  ${summary.medianMs.toFixed(1)} ms median  ${summary.p95Ms.toFixed(1)} ms p95  ${summary.fallbackCount} fallbacks\n`,
+async function watchReplay(workload: Workload, base: Build) {
+	const edit = copyInput(workload, base.entry);
+	const run = { ...base, entry: edit.entry };
+	const reference = [await programOutput(workload, [node, run.entry])];
+	for (let index = 1; index <= watchEdits + 1; index++) {
+		edit.change(index);
+		reference.push(await programOutput(workload, [node, run.entry]));
+	}
+	edit.restore();
+	const sample = async (host: Host, slot: Slot) => {
+		cleanState(run);
+		edit.restore();
+		const watch = new WatchProcess({
+			...run,
+			pack,
+			args: [
+				"--link",
+				"linker",
+				"--placement",
+				"development",
+				"--persist",
+				"full",
+				...workerFlags(slot),
+			],
+			...(host === "native" ? { driver: executable } : {}),
+			...(host === "control" ? { nodeCli: controlCli! } : {}),
+			measureResources: true,
+		});
+		const started = performance.now();
+		const edits = [];
+		let initialProduct: Product | undefined;
+		let lastProduct: Product | undefined;
+		let unavailable: string | undefined;
+		try {
+			const initial = await watch.next((message) => message.type === "build", 0, 30_000);
+			if (
+				!initial &&
+				host === "control" &&
+				watch.exitCode !== null &&
+				watch.exitCode !== 0
+			) {
+				unavailable = `watch exited ${watch.exitCode}: ${watch.stderr}`;
+			} else {
+				assert(
+					initial?.ok,
+					`Missing or failed initial watch build on ${host} (${slot}): ${JSON.stringify(initial)}\n${watch.stderr}`,
 				);
-				results.push({ count, workload, host, inputHashes, args, edits, summary });
+				initialProduct = product(run.output);
+				await verifyProgram(workload, [run.output], reference[0]!);
+				for (let index = 1; index <= watchEdits + 1; index++) {
+					const after = watch.messages.length;
+					edit.change(index);
+					const writtenAt = epochNow();
+					const report = await watch.build(after);
+					assert(
+						report.ok && report.publishedAt !== undefined,
+						`Watch build failed on ${host} (${slot})`,
+					);
+					const publicationMs = report.publishedAt - writtenAt;
+					assert(publicationMs >= 0, "Watch publication preceded the completed write");
+					const timings = report.timings as
+						| { buildThroughRecordsMs?: number }
+						| undefined;
+					const recordsMs = timings?.buildThroughRecordsMs;
+					assert(recordsMs !== undefined, "Watch build lacks its records mark");
+					const output = await verifyProgram(workload, [run.output], reference[index]!);
+					if (index > 1)
+						edits.push({
+							generation: report.generation,
+							recordsMs,
+							publicationMs,
+							output,
+							fullLink: (report.counters?.linkJobs ?? 0) > 0,
+							rescan: report.trigger?.reason === "rescan",
+						});
+				}
+				lastProduct = product(run.output);
+			}
+		} finally {
+			const status = await watch.quit(10_000);
+			if (!unavailable)
+				assert.equal(status, 0, `Failed to stop ${host} watch: ${watch.stderr}`);
+		}
+		const resources = osSample({
+			stderr: watch.stderr,
+			wallMs: performance.now() - started,
+		});
+		const metrics: Metrics = {
+			recordsMs: median(edits.map((sample) => sample.recordsMs)),
+			publicationMs: median(edits.map((sample) => sample.publicationMs)),
+			exitMs: resources.wallMs,
+			treeCpuMs: resources.treeCpuMs ?? NaN,
+			peakRssBytes: resources.maxRssBytes ?? NaN,
+		};
+		return { host, metrics, resources, initialProduct, lastProduct, edits, unavailable };
+	};
+	type WatchSample = Awaited<ReturnType<typeof sample>>;
+	const cells = slots.map((slot) => ({
+		slot,
+		controlUnavailable: undefined as string | undefined,
+		series: {} as Partial<Record<Host, Array<WatchSample>>>,
+		controls: {} as Partial<Record<Host, Array<[WatchSample, WatchSample]>>>,
+		order: [] as Array<ReadonlyArray<Host>>,
+	}));
+	try {
+		for (const cell of cells) {
+			for (const host of arms) {
+				for (let i = 0; i < controlPairs; i++) {
+					const first = await sample(host, cell.slot);
+					if (first.unavailable) {
+						cell.controlUnavailable = first.unavailable;
+						break;
+					}
+					const second = await sample(host, cell.slot);
+					if (second.unavailable) throw new Error(second.unavailable);
+					(cell.controls[host] ??= []).push([first, second]);
+				}
 			}
 		}
+		for (let i = 0; i < minPairs; i++) {
+			for (const cell of i % 2 === 0 ? cells : cells.toReversed()) {
+				const order = rotate(
+					arms.filter((host) => host !== "control" || !cell.controlUnavailable),
+					i,
+				);
+				const completed: Array<Host> = [];
+				for (const host of order) {
+					const result = await sample(host, cell.slot);
+					if (result.unavailable) {
+						assert(
+							host === "control" &&
+								!cell.series.control?.length &&
+								!cell.controls.control?.length,
+							result.unavailable,
+						);
+						cell.controlUnavailable = result.unavailable;
+					} else {
+						(cell.series[host] ??= []).push(result);
+						completed.push(host);
+					}
+				}
+				cell.order.push(completed);
+			}
+		}
+		const metricsOf = (cell: (typeof cells)[number]): Series =>
+			Object.fromEntries(
+				Object.entries(cell.series).map(([host, samples]) => [
+					host,
+					samples.map((result) => result.metrics),
+				]),
+			);
+		const one = metricsOf(cells[0]!);
+		const summaries = cells.map((cell) => {
+			const noise = Object.fromEntries(
+				Object.entries(cell.controls).map(([host, pairs]) => [
+					host,
+					Object.fromEntries(
+						metricNames.map((metric) => [
+							metric,
+							interval(pairs.map(([a, b]) => b.metrics[metric] / a.metrics[metric])),
+						]),
+					),
+				]),
+			);
+			return {
+				slot: cell.slot,
+				identicalRunNoise: noise,
+				...summarizeCell(
+					`${workload}-watch`,
+					cell.slot,
+					metricsOf(cell),
+					one,
+					noise,
+					cell.controlUnavailable,
+				),
+			};
+		});
+		writeCase(`${workload}-watch`, {
+			workload,
+			watchEdits,
+			editFile: edit.file,
+			cells,
+			summaries,
+			metrics:
+				"Records measure build start to records; publication measures completed write to publication. Exit, CPU and peak RSS are for the resident session including its initial build and oracle waits. Each paired sample is one session.",
+		});
+	} finally {
+		rmSync(path.join(scratch, `changed-${workload}`), { recursive: true, force: true });
 	}
-	writeCase("watch", { options, placement, watchEdits, results });
 }
 
 function publicCli(workload: Workload, entry: string) {
@@ -1027,7 +1379,7 @@ function publicCli(workload: Workload, entry: string) {
 	mkdirSync(root, { recursive: true });
 	for (const persist of ["off", "full"]) {
 		let expected: Product | undefined;
-		for (const count of [1, 2, 3]) {
+		for (const count of slots.filter((slot) => slot === 1 || slot === 2)) {
 			const argv = [
 				node,
 				path.join(repositoryRoot, "src/index.ts"),
@@ -1054,47 +1406,92 @@ function publicCli(workload: Workload, entry: string) {
 				);
 				return { ...sample, product: observed };
 			});
-			rows.push({ count, persist, trials });
+			const valuesOf = (runs: typeof trials) => ({
+				recordsMs: null,
+				publicationMs: median(
+					runs.map((run) =>
+						Number(
+							/ in (\d+) ms \(\d+ compiler helpers?/.exec(run.command.stderr)?.[1] ?? NaN,
+						),
+					),
+				),
+				exitMs: median(runs.map((run) => run.resources.wallMs)),
+				treeCpuMs: median(runs.map((run) => run.resources.treeCpuMs ?? NaN)),
+				peakRssBytes: median(runs.map((run) => run.resources.maxRssBytes ?? NaN)),
+			});
+			const absolute = valuesOf(trials);
+			const one = valuesOf(
+				rows.find((row) => row.persist === persist && row.count === 1)?.trials ?? trials,
+			);
+			const scaling = {
+				publicationSpeedup: one.publicationMs / absolute.publicationMs,
+				exitSpeedup: one.exitMs / absolute.exitMs,
+				treeCpuRatio: absolute.treeCpuMs / one.treeCpuMs,
+			};
+			rows.push({ count, persist, trials, medians: absolute, scaling });
+			process.stdout.write(
+				`${workload}-public  node  ${persist}  slots=${count}  ${JSON.stringify({ ...absolute, ...scaling })}\n`,
+			);
 		}
 	}
-	writeCase(`${workload}-public`, { workload, rows });
+	const unavailable = slots
+		.filter((slot) => slot !== 1 && slot !== 2)
+		.map((slot) => ({
+			slot,
+			reason: "Public CLI caps production compile concurrency at three participants",
+		}));
+	for (const { slot, reason } of unavailable)
+		process.stdout.write(
+			`${workload}-public  node  slots=${slot}  unavailable: ${reason}\n`,
+		);
+	writeCase(`${workload}-public`, {
+		workload,
+		arm: "node",
+		rows,
+		unavailable,
+		metrics:
+			"Public CLI publication is measured from build start. It does not expose a through-records mark.",
+	});
+}
+
+async function programOutput(workload: Workload, command: ReadonlyArray<string>) {
+	if (workload === "express") {
+		const result = await expressControl(command);
+		return { status: result.status, sha256: result.responseSha256 };
+	}
+	const argv =
+		workload === "compiler" ? ["--help"] : workload === "markdown" ? ["1"] : inputArgs;
+	const result = checked(`${workload} output`, [...command, ...argv]);
+	return { status: result.status, sha256: sha256(result.stdout) };
+}
+
+async function verifyProgram(
+	workload: Workload,
+	command: ReadonlyArray<string>,
+	reference: Awaited<ReturnType<typeof programOutput>>,
+) {
+	const observed = await programOutput(workload, command);
+	assert.deepEqual(
+		observed,
+		reference,
+		`Wrong ${workload} program output: ${command.join(" ")}`,
+	);
+	return observed;
 }
 
 async function applicationControl(workload: Workload, run: Build) {
+	const source = await programOutput(workload, [node, run.entry]);
 	const result = [];
-	const expressSource =
-		workload === "express" ? await expressControl([node, run.entry]) : undefined;
 	for (const host of hosts) {
 		cleanState(run);
 		checked(`runnable application ${host}`, buildArgs(host, run, "off"));
-		if (workload === "express") {
-			const observed = await expressControl([run.output]);
-			assert.equal(
-				observed.responseSha256,
-				expressSource!.responseSha256,
-				`Wrong Express response on ${host}`,
-			);
-			result.push({ host, ...observed });
-		} else {
-			const argv =
-				workload === "compiler"
-					? ["--help"]
-					: workload === "markdown"
-						? ["1"]
-						: inputArgs;
-			const command = checked(`application ${host}`, [run.output, ...argv]);
-			if (workload !== "compiler") {
-				const expected = checked("application source oracle", [node, run.entry, ...argv]);
-				assert.equal(
-					command.stdout,
-					expected.stdout,
-					`Wrong ${workload} output on ${host}`,
-				);
-			}
-			result.push({ host, command });
-		}
+		result.push({
+			host,
+			product: product(run.output),
+			output: await verifyProgram(workload, [run.output], source),
+		});
 	}
-	writeCase(`${workload}-application`, { expressSource, result });
+	writeCase(`${workload}-application`, { source, result });
 }
 
 try {
@@ -1119,12 +1516,30 @@ try {
 		indicative || powerContext() === "ac",
 		"Run the full matrix on AC power, or select --smoke or --pairs.",
 	);
+	executable = path.resolve(values["native-driver"] ?? path.join(scratch, "driver"));
+	if (nativeIdentity.expected !== undefined)
+		assert.equal(
+			shaFile(executable),
+			nativeIdentity.expected,
+			"Native driver SHA-256 differs from generation C",
+		);
 	const packStart = performance.now();
 	pack = realpathSync(path.resolve(resolvePack(values.pack)));
 	const packResolutionMs = performance.now() - packStart;
-	executable = path.resolve(values["native-driver"] ?? path.join(scratch, "driver"));
+	if (nativeIdentity.generation) {
+		assert.equal(
+			shaFile(pack),
+			nativeIdentity.generation.packSha256,
+			"Runtime pack differs from the generation chain",
+		);
+		assert.equal(
+			generationSource(repositoryRoot).sha256,
+			nativeIdentity.generation.sourceSha256,
+			"Candidate sources differ from the generation chain",
+		);
+	}
 	const bootstrap: Build = {
-		entry: entryPaths.compiler,
+		entry: cli,
 		store: path.join(scratch, "bootstrap"),
 		output: executable,
 		slots: 1,
@@ -1145,7 +1560,20 @@ try {
 			controlPairs,
 			minPairs,
 			maxPairs,
+			arms,
+			compilerInput,
+			applicationInput,
+			nodeControl:
+				nodeControl === null
+					? null
+					: {
+							...nodeControl,
+							cli: controlCli,
+							pack: { path: pack, sha256: shaFile(pack) },
+						},
 			nativeDriver: {
+				...nativeIdentity,
+				digestCheck: nativeIdentity.expected === undefined ? "skipped" : "passed",
 				product: product(executable),
 				command: nativeBuild,
 				supplied: nativeBuild === undefined,
@@ -1175,9 +1603,6 @@ try {
 		...captured,
 		...(values.revision === undefined ? {} : { revision: values.revision, dirty: [] }),
 	};
-	process.stdout.write(
-		"Workload/case        Slots  Native/Node records [95%]    Native/Node exit [95%]       B4\n",
-	);
 	const entries = { startup: startupEntry(), ...entryPaths };
 	for (const workload of selectedWorkloads) {
 		const base: Build = {
@@ -1187,8 +1612,7 @@ try {
 			slots: 1,
 		};
 		const buildCases = selectedCases.filter(
-			(item): item is BuildCase =>
-				item !== "edit" && item !== "watch" && item !== "public",
+			(item): item is BuildCase => item !== "watch" && item !== "public",
 		);
 		if (buildCases.length) {
 			const graph = audit(base);
@@ -1197,25 +1621,47 @@ try {
 					graph.graph.workerEntries.includes("src/driver/worker.ts"),
 					"Compiler graph lacks the native worker entry",
 				);
-			for (const kind of buildCases) compare(workload, base, kind, graph);
+			for (const kind of buildCases) {
+				const edit =
+					kind === "edit" || (kind === "recovery" && workload === "compiler")
+						? copyInput(workload, base.entry)
+						: undefined;
+				const run = edit ? { ...base, entry: edit.entry } : base;
+				try {
+					await compare(workload, run, kind, edit ? audit(run) : graph, edit);
+				} finally {
+					if (edit)
+						rmSync(path.join(scratch, `changed-${workload}`), {
+							recursive: true,
+							force: true,
+						});
+				}
+			}
 			await applicationControl(workload, base);
 		}
+		if (selectedCases.includes("watch")) await watchReplay(workload, base);
 	}
-	if (selectedCases.includes("edit")) {
-		const edit = withEditFixture();
-		const base: Build = {
-			entry: edit.entry,
-			output: path.join(scratch, "app"),
-			store: path.join(scratch, "store"),
-			slots: 1,
-		};
-		const graph = audit(base);
-		compare("private", base, "edit", graph, edit);
-	}
-	if (selectedCases.includes("watch")) await watchReplay();
 	if (selectedCases.includes("public")) {
 		for (const workload of selectedWorkloads) publicCli(workload, entries[workload]);
 	}
+	if (nativeIdentity.generation)
+		assert.equal(
+			generationSource(repositoryRoot).sha256,
+			nativeIdentity.generation.sourceSha256,
+			"Candidate sources changed during the matrix",
+		);
+	if (values["compiler-input"] !== undefined)
+		assert.equal(
+			treeIdentity(compilerInputRoot, compilerInput.revision, true).sha256,
+			compilerInput.sha256,
+			"Fixed compiler input changed during the matrix",
+		);
+	if (nodeControl)
+		assert.equal(
+			treeIdentity(nodeControl.directory, nodeControl.revision).sha256,
+			nodeControl.sha256,
+			"Node control tree changed during the matrix",
+		);
 	process.stdout.write(
 		`End context: ${powerContext()}, load ${loadavg()[0]!.toFixed(2)}\n`,
 	);
