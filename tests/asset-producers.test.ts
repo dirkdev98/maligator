@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, describe, expect, it } from "vitest";
 import {
 	canonicalEmbedDeclaration,
+	CommandProducers,
 	WatchProducers,
 	producerTasks,
 	runBuildProducers,
@@ -166,5 +167,28 @@ setTimeout(() => {
 		} finally {
 			await watchers.close();
 		}
+	});
+
+	it("runs a failed build producer again for the next generation and a succeeded one once", async () => {
+		const runs = path.join(root, "generation-runs.txt");
+		const output = path.join(root, "generation.txt");
+		writeFileSync(runs, "");
+		const script = `const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");
+if (fs.readFileSync(${JSON.stringify(runs)}, "utf8").split("\\n").length < 3) process.exit(3);
+fs.writeFileSync(${JSON.stringify(output)}, "fresh");`;
+		const declaration = declare("generation.txt", {
+			build: { command: [process.execPath, "-e", script] },
+		});
+		const producers = new CommandProducers("dev", () => {});
+		try {
+			await expect(producers.prepare([declaration])).rejects.toThrow(BuildConfigError);
+			await producers.prepare([declaration]);
+			await producers.prepare([declaration]);
+		} finally {
+			await producers.close();
+		}
+		expect(readFileSync(output, "utf8")).toBe("fresh");
+		expect(readFileSync(runs, "utf8")).toBe("run\nrun\n");
 	});
 });

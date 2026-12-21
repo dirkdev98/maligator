@@ -296,14 +296,18 @@ export class CommandProducers {
 	async prepare(declarations: ReadonlyArray<EmbedDeclaration>): Promise<void> {
 		if (this.#closed) return;
 		const tasks = producerTasks(declarations, this.#command);
-		const builds = tasks.filter((task) => {
-			if (task.mode !== "build") return false;
+		const builds = new Map<string, ProducerTask>();
+		for (const task of tasks) {
 			const key = JSON.stringify(task.producer);
-			if (this.#built.has(key)) return false;
+			if (task.mode === "build" && !this.#built.has(key)) builds.set(key, task);
+		}
+		// A producer counts as built only once it succeeded: one that failed, or never
+		// ran after an earlier failure, runs again for the next generation instead of
+		// letting it launch on a stale payload.
+		for (const [key, task] of builds) {
+			runBuildProducers([task], this.#log);
 			this.#built.add(key);
-			return true;
-		});
-		runBuildProducers(builds, this.#log);
+		}
 		await this.#watchers.ensure(tasks);
 	}
 
