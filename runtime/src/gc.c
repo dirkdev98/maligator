@@ -5407,6 +5407,16 @@ static void gc_safepoint_step(MalVm *vm) {
         mal_gc_print_stats_now();
         if (g_gc->census_enabled) mal_gc_print_census(vm, "signal");
     }
+    if (mal_heap_over_limit(&vm->heap) && !mal_gc_termination) {
+        // A fresh major retires unused cursor cells and reclaims floating garbage
+        // from an in-flight cycle before we judge the surviving heap.
+        mal_gc_collect_pause(vm);
+        if (mal_heap_over_limit(&vm->heap)) {
+            vm->heap.heap_limit_exceeded = true;
+            mal_gc_request_termination(mal_gc_current_termination_target(), mal_gc_current_poll_target());
+        }
+        return;
+    }
     mal_gc_incremental_safepoint(vm);
 }
 

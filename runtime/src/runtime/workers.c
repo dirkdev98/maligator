@@ -1045,6 +1045,7 @@ struct WorkerThread {
     u64 data_bytes;
     // `data` is [workerData, environmentData] for a Node worker with inherited environment data.
     bool data_has_environment;
+    usize max_heap_bytes;
     MalSharedWaitInterrupt *interrupt;
     pthread_t thread;
     pthread_mutex_t mutex;
@@ -1069,6 +1070,7 @@ struct WorkerThread {
     // Written by the worker thread before its exit post.
     int exit_code;
     WorkerReason reason;
+    bool heap_limit_exceeded;
     MalSerializedValue *error;
 };
 
@@ -3439,7 +3441,7 @@ u32 mal_workers_thread_id(void) {
 }
 
 static bool worker_termination_check(MalVm *vm) {
-    (void) vm;
+    if (!mal_gc_terminating() && mal_heap_over_limit(&vm->heap)) mal_gc_safepoint(vm);
     return mal_gc_terminating() || g_startup_rejected;
 }
 
@@ -3638,6 +3640,7 @@ static void *worker_thread_main(void *arg) {
         worker_thread_finish(thread);
         return nullptr;
     }
+    vm->heap.max_heap_bytes = thread->max_heap_bytes;
     // The worker image's install table applies its host personality.
     mal_atomics_async_install(vm, false);
     mal_atomics_set_agent(true, thread->interrupt);
@@ -3707,9 +3710,14 @@ static void *worker_thread_main(void *arg) {
             mal_host_run_event_loop(vm);
         }
     }
+    worker_termination_check(vm);
     MalPromiseObject *entry = mal_value_is_promise_object(vm->entry_async_promise)
         ? mal_value_to_promise_object(vm->entry_async_promise) : nullptr;
-    if (g_exit_requested) {
+    if (vm->heap.heap_limit_exceeded) {
+        thread->heap_limit_exceeded = true;
+        thread->exit_code = 1;
+        thread->reason = REASON_ERROR;
+    } else if (g_exit_requested) {
         thread->exit_code = g_exit_code;
         thread->reason = REASON_COMPLETED;
     } else if (atomic_load_explicit(&thread->terminate_requested, memory_order_acquire)) {
@@ -3829,8 +3837,20 @@ static bool worker_finish(MalVm *vm, WorkerRecord *worker) {
     PortRecord *port = port_record(roots[5]);
     if (port != nullptr && port->endpoint != nullptr) port_close_record(vm, port);
     // A thrown undefined is still an error; only a missing snapshot means none.
-    bool has_error = thread->error != nullptr;
-    if (has_error && !mal_deserialize_take(vm, thread->error, nullptr, &roots[1])) {
+    bool has_error = thread->heap_limit_exceeded || thread->error != nullptr;
+    if (thread->heap_limit_exceeded) {
+        // A heap-limit exit has no worker stack to capture. Build the error in
+        // the parent so the exhausted isolate can go straight to teardown.
+        MalObject *error = mal_object_new(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_PROTOTYPE]));
+        error->has_error_data = true;
+        roots[1] = mal_value_from_object(error);
+        mal_intrinsic_define_data(vm, error, "message",
+            str_value(vm, "Worker terminated after reaching its heap memory limit"),
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_intrinsic_define_data(vm, error, "code", str_value(vm, "ERR_WORKER_OUT_OF_MEMORY"),
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    } else if (has_error && !mal_deserialize_take(vm, thread->error, nullptr, &roots[1])) {
         roots[1] = vm->completion.value;
         vm->completion.kind = MAL_COMPLETION_NORMAL;
     }
@@ -4633,6 +4653,22 @@ static bool node_options_supported(MalVm *vm, MalValue options) {
     return true;
 }
 
+static bool worker_heap_limit(MalVm *vm, MalValue options, usize *out) {
+    MalValue value;
+    if (!get_named(vm, options, "maxHeapBytes", &value)) return false;
+    if (mal_value_is_undefined(value)) return true;
+    f64 bytes = mal_value_is_int32(value) ? (f64) mal_value_to_i32(value)
+        : mal_value_is_f64(value) ? mal_value_to_f64(value) : -1;
+    if (!(bytes >= 1 && bytes <= 9007199254740991.0 && bytes < (f64) SIZE_MAX) ||
+        (f64) (usize) bytes != bytes) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+            "maxHeapBytes must be a positive safe integer within the address space");
+        return false;
+    }
+    *out = (usize) bytes;
+    return true;
+}
+
 static MalValue worker_construct_entry(MalVm *vm, const MalValue *args, i32 argc, bool node,
     MalWorkerDomain *domain, const MalWorkerEntry *entry, ApplicationLaunch *application) {
     Isolate *iso = g_isolate;
@@ -4643,12 +4679,13 @@ static MalValue worker_construct_entry(MalVm *vm, const MalValue *args, i32 argc
     MalValue env = mal_value_new_undefined();
     u32 max_count;
     u64 max_bytes, max_message;
+    usize max_heap_bytes = 0;
     if (!option_named(vm, options, node ? "workerData" : "data", nullptr, &data) ||
         !option_named(vm, options, node ? "transferList" : "transfer", nullptr, &transfer) ||
         !get_named(vm, options, "name", &name) || !get_named(vm, options, "env", &env) ||
         !queue_limits(vm, options, node ? POST_NODE : POST_TRANSACTIONAL,
             &max_count, &max_bytes, &max_message) ||
-        (node && !node_options_supported(vm, options))) {
+        !(node ? node_options_supported(vm, options) : worker_heap_limit(vm, options, &max_heap_bytes))) {
         return mal_value_new_undefined();
     }
     if (application != nullptr && !mal_value_is_undefined(name) && !mal_value_is_string(name)) {
@@ -4754,6 +4791,7 @@ static MalValue worker_construct_entry(MalVm *vm, const MalValue *args, i32 argc
     thread->data = snapshot;
     thread->data_bytes = charged ? data_bytes : 0;
     thread->data_has_environment = with_environment;
+    thread->max_heap_bytes = max_heap_bytes;
     thread->interrupt = interrupt;
     thread->parent = iso->owner;
     owner_retain(iso->owner);

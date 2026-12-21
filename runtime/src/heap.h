@@ -176,18 +176,8 @@ typedef struct MalHeap {
     usize next_gc_at;
     /** Backing-store occupancy that requests collection ahead of the allocation clock. */
     usize next_array_buffer_gc_at;
-    /** Poison reclaimed payloads when verification is enabled. */
-    bool poison_on_free;
-    /** Without the collector's finalizers, every dead cell reaches the sweep's finalizer. */
-    bool finalize_every_dead_cell;
-    /** GC helpers may trace objects and arrays while the mutator runs: new spare slots
-     * must hold readable values. Off without helper threads or with
-     * MAL_GC_CONCURRENT_OBJECTS=0. */
-    bool concurrent_objects;
-    /** A concurrent batch may be reading objects and arrays right now; structural
-     * changes to old ones go through mal_heap_layout_begin, and the storage they
-     * release through mal_heap_free_storage_raw. */
-    bool layout_readers;
+    /** Zero leaves the isolate uncapped. */
+    usize max_heap_bytes;
     /** Layout brackets begun on any cell. A cell's version has four bits, so a helper
      * read that spans 16 brackets cannot trust it; see mal_heap_layout_begin. */
     u64 layout_epoch;
@@ -200,10 +190,23 @@ typedef struct MalHeap {
     /** Bytes of managed cells that survived the last sweep; sizes the next
      * auto-collection trigger. Zero until the first collection. */
     usize live_bytes;
-    bool gc_stats;
     u64 minor_cells_inspected;
     u64 minor_blocks_inspected;
     u64 deferred_blocks_swept;
+    bool heap_limit_exceeded;
+    /** Poison reclaimed payloads when verification is enabled. */
+    bool poison_on_free;
+    /** Without the collector's finalizers, every dead cell reaches the sweep's finalizer. */
+    bool finalize_every_dead_cell;
+    /** GC helpers may trace objects and arrays while the mutator runs: new spare slots
+     * must hold readable values. Off without helper threads or with
+     * MAL_GC_CONCURRENT_OBJECTS=0. */
+    bool concurrent_objects;
+    /** A concurrent batch may be reading objects and arrays right now; structural
+     * changes to old ones go through mal_heap_layout_begin, and the storage they
+     * release through mal_heap_free_storage_raw. */
+    bool layout_readers;
+    bool gc_stats;
     /** Flipped at each major start; matching cells survived the current major. */
     u8 mark_color;
     /** Fresh cells remain live while an incremental sweep is in flight. Changed only
@@ -326,6 +329,12 @@ typedef struct MalHeap {
     MalRealm *current_realm;
 #endif
 } MalHeap;
+
+static inline bool mal_heap_over_limit(const MalHeap *heap) {
+    return heap->max_heap_bytes != 0 &&
+        heap->current_usage.managed_owned_bytes + heap->current_usage.raw_owned_bytes +
+            heap->current_usage.array_buffer_bytes > heap->max_heap_bytes;
+}
 
 /** Mutator-only capacity sample: RAW includes class slack; block reserves include
  * headers, and chunk mappings exclude LOS allocations and resident memory. */

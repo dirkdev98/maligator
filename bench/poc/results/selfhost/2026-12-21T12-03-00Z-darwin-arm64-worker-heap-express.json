@@ -1,0 +1,233 @@
+{
+	"schema": 1,
+	"workload": "express",
+	"indicative": true,
+	"environment": {
+		"os": "darwin",
+		"release": "27.2.0",
+		"arch": "arm64",
+		"power": [
+			"ac",
+			"ac"
+		],
+		"nice": 15,
+		"node": "v26.13.0"
+	},
+	"source": {
+		"entrySha256": "90dbc7d5432655afc6b38a241eb4dc94029f2fa8898530a9f6eb4b0a66bb1af9",
+		"lockfileSha256": "4a2515c813cae437cee2709fb497a1ae9a36207a986ba5eb1bd0c10251a0ec2c"
+	},
+	"control": {
+		"revision": "ee551107adae1c37d72b3aa6fcdc700ed93d74f2 plus worker-delivery",
+		"packId": "e365a5f3f9ee6e2b40668104d5780fc6d5a0e219d54a32440e6892024888c9c1",
+		"binarySha256": "d42be7a840c2cf52bac220cccba128f5e1b157a3d4b5aecbbeac39a56c67aa8f"
+	},
+	"limit": {
+		"revision": "worker-heap patch on the control",
+		"packId": "1d7d6b2dbc5882bad6ce7961754c423150c918a8b8dc3e7ad86a5d65af3e9750",
+		"binarySha256": "8de24fc90ae6afeb60240d9594ab0e493f151d634bd9c3e574ef5aaead2d4787"
+	},
+	"plan": {
+		"entry": "bench/http/express-server.cjs",
+		"flags": [
+			"--workers",
+			"7",
+			"--coordinator-compiles",
+			"--persist",
+			"off",
+			"--memory",
+			"4096",
+			"--link",
+			"linker",
+			"--placement",
+			"production"
+		]
+	},
+	"order": [
+		[
+			"control",
+			"limit"
+		],
+		[
+			"limit",
+			"control"
+		],
+		[
+			"control",
+			"limit"
+		]
+	],
+	"pairs": [
+		{
+			"control": {
+				"exitCode": 0,
+				"loadBefore": [
+					21.0029296875,
+					12.005859375,
+					8.3583984375
+				],
+				"wallSeconds": 1.47,
+				"userSeconds": 2.29,
+				"systemSeconds": 0.3,
+				"instructionsRetired": 26701394443,
+				"maxRssBytes": 384466944,
+				"product": {
+					"bytes": 30232496,
+					"sha256": "9668ef578eddc6219499210edf95f994a517fc0ecacca657df7ab66705b4415e"
+				}
+			},
+			"limit": {
+				"exitCode": 0,
+				"loadBefore": [
+					21.0029296875,
+					12.005859375,
+					8.3583984375
+				],
+				"wallSeconds": 1.4,
+				"userSeconds": 2.4,
+				"systemSeconds": 0.31,
+				"instructionsRetired": 26740531427,
+				"maxRssBytes": 396247040,
+				"product": {
+					"bytes": 30232496,
+					"sha256": "9668ef578eddc6219499210edf95f994a517fc0ecacca657df7ab66705b4415e"
+				}
+			}
+		},
+		{
+			"limit": {
+				"exitCode": 0,
+				"loadBefore": [
+					21.0029296875,
+					12.005859375,
+					8.3583984375
+				],
+				"wallSeconds": 1.89,
+				"userSeconds": 2.52,
+				"systemSeconds": 0.32,
+				"instructionsRetired": 26752215752,
+				"maxRssBytes": 370458624,
+				"product": {
+					"bytes": 30232496,
+					"sha256": "9668ef578eddc6219499210edf95f994a517fc0ecacca657df7ab66705b4415e"
+				}
+			},
+			"control": {
+				"exitCode": 0,
+				"loadBefore": [
+					22.04345703125,
+					12.37060546875,
+					8.50830078125
+				],
+				"wallSeconds": 1.55,
+				"userSeconds": 2.42,
+				"systemSeconds": 0.33,
+				"instructionsRetired": 26764135610,
+				"maxRssBytes": 372408320,
+				"product": {
+					"bytes": 30232496,
+					"sha256": "9668ef578eddc6219499210edf95f994a517fc0ecacca657df7ab66705b4415e"
+				}
+			}
+		},
+		{
+			"control": {
+				"exitCode": 0,
+				"loadBefore": [
+					22.04345703125,
+					12.37060546875,
+					8.50830078125
+				],
+				"wallSeconds": 0.69,
+				"userSeconds": 2.23,
+				"systemSeconds": 0.27,
+				"instructionsRetired": 26636969675,
+				"maxRssBytes": 391249920,
+				"product": {
+					"bytes": 30232496,
+					"sha256": "9668ef578eddc6219499210edf95f994a517fc0ecacca657df7ab66705b4415e"
+				}
+			},
+			"limit": {
+				"exitCode": 0,
+				"loadBefore": [
+					22.04345703125,
+					12.37060546875,
+					8.50830078125
+				],
+				"wallSeconds": 0.82,
+				"userSeconds": 2.34,
+				"systemSeconds": 0.31,
+				"instructionsRetired": 26710711579,
+				"maxRssBytes": 390283264,
+				"product": {
+					"bytes": 30232496,
+					"sha256": "9668ef578eddc6219499210edf95f994a517fc0ecacca657df7ab66705b4415e"
+				}
+			}
+		}
+	],
+	"details": {
+		"matchingProduct": {
+			"bytes": 30232496,
+			"sha256": "9668ef578eddc6219499210edf95f994a517fc0ecacca657df7ab66705b4415e"
+		},
+		"audits": {
+			"control": {
+				"helpersLaunched": 7,
+				"helperReadyMs": [
+					7.461115234375001,
+					7.091489265625,
+					4.91196192187499,
+					6.778863296874988,
+					6.866263687500009,
+					8.077180671874999,
+					8.947611343749998
+				],
+				"helperMemoryLimits": {
+					"maxQueuedMessages": 16384,
+					"maxQueuedBytes": 268435456,
+					"maxMessageBytes": 134217728
+				},
+				"product": {
+					"bytes": 30232496,
+					"sha256": "9668ef578eddc6219499210edf95f994a517fc0ecacca657df7ab66705b4415e"
+				}
+			},
+			"limit": {
+				"helpersLaunched": 7,
+				"helperReadyMs": [
+					5.104331062499995,
+					6.475119156250003,
+					8.742892578125009,
+					9.067998046875005,
+					8.732744156249993,
+					6.7433007968749905,
+					10.089304687500004
+				],
+				"helperMemoryLimits": {
+					"maxQueuedMessages": 16384,
+					"maxQueuedBytes": 268435456,
+					"maxMessageBytes": 134217728,
+					"maxHeapBytes": 536870912
+				},
+				"product": {
+					"bytes": 30232496,
+					"sha256": "9668ef578eddc6219499210edf95f994a517fc0ecacca657df7ab66705b4415e"
+				}
+			}
+		},
+		"productPackId": "e365a5f3f9ee6e2b40668104d5780fc6d5a0e219d54a32440e6892024888c9c1",
+		"measurement": "Build tree CPU and instructions from Darwin time; timed runs omit tracing"
+	},
+	"median": {
+		"control": {
+			"treeCpuMs": 2590,
+			"instructionsRetired": 26701394443
+		},
+		"limit": {
+			"treeCpuMs": 2710,
+			"instructionsRetired": 26740531427
+		}
+	}
+}

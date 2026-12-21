@@ -219,6 +219,8 @@ declare module "maligator:workers" {
 		data?: unknown;
 		/** Values moved as part of startup-data admission. */
 		transfer?: ReadonlyArray<Transferable>;
+		/** Positive safe integer in bytes for the isolate heap. Omit for no limit. */
+		maxHeapBytes?: number;
 		/** Positive safe integer, at most 4294967295; defaults to 4096 messages per endpoint. */
 		maxQueuedMessages?: number;
 		/** Positive safe integer in bytes; defaults to 67108864 (64 MiB) per endpoint. */

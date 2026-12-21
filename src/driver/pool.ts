@@ -51,12 +51,12 @@ export function defaultMemoryBudgetMb(): number {
 
 /**
  * The JavaScript heap limit of every helper: an equal share of the budget, with one
- * share left to the coordinator, whose heap Node fixes at startup. On Node, a helper
- * that reaches it ends with `ERR_WORKER_OUT_OF_MEMORY` and is lost like any other, so
- * its jobs are retried once elsewhere. Without it each thread may grow to V8's default
- * limit, which together exceed the machine, and the system kills the whole process
- * instead. The native host cannot enforce it; `HelperHost.memory` records that in the
- * trace.
+ * share left to the coordinator, whose heap Node fixes at startup. A helper that
+ * reaches it ends with `ERR_WORKER_OUT_OF_MEMORY` and is lost like any other, so its
+ * jobs are retried once elsewhere. Without it each thread may grow until the threads
+ * together exceed the machine, and the system kills the whole process instead. Each
+ * host counts different memory against the limit; `HelperHost.memory` records in the
+ * trace what its limit leaves out.
  *
  * A Node thread's limit is not a hard bound. Buffers outside the JavaScript heap are not
  * counted. Node 26 lets a thread at its limit allocate 16 MB more while it stops it,

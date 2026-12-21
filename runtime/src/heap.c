@@ -63,7 +63,8 @@ static inline void mal_heap_sweep_mark_store(MalHeapHeader *header, u8 mark) {
 
 /* Poll only requests mutator service; it does not publish heap or worker data. */
 static inline void mal_heap_maybe_trigger_gc(const MalHeap *heap) {
-    if (heap->bytes_allocated >= heap->next_gc_at) mal_isolate_request_poll(mal_isolate_locals());
+    if (heap->bytes_allocated >= heap->next_gc_at || mal_heap_over_limit(heap))
+        mal_isolate_request_poll(mal_isolate_locals());
 }
 
 void mal_heap_charge_external(MalHeap *heap, usize bytes) {
@@ -795,6 +796,8 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     heap->current_usage = (MalHeapCurrentUsage) {0};
     heap->next_gc_at = (usize) -1;
     heap->next_array_buffer_gc_at = SIZE_MAX;
+    heap->max_heap_bytes = 0;
+    heap->heap_limit_exceeded = false;
     heap->poison_on_free = false;
     heap->finalize_every_dead_cell = true;
     heap->concurrent_objects = false;
@@ -905,6 +908,8 @@ void mal_heap_free(MalHeap *heap) {
     heap->current_usage = (MalHeapCurrentUsage) {0};
     heap->next_gc_at = (usize) -1;
     heap->next_array_buffer_gc_at = SIZE_MAX;
+    heap->max_heap_bytes = 0;
+    heap->heap_limit_exceeded = false;
     heap->poison_on_free = false;
     heap->finalize_every_dead_cell = true;
     heap->live_bytes = 0;
@@ -1032,7 +1037,8 @@ MalHeapCurrentUsage mal_heap_current_usage(const MalHeap *heap) {
 void mal_heap_array_buffer_acquire(MalHeap *heap, usize bytes) {
     if (bytes > SIZE_MAX - heap->current_usage.array_buffer_bytes) abort();
     heap->current_usage.array_buffer_bytes += bytes;
-    if (heap->current_usage.array_buffer_bytes >= heap->next_array_buffer_gc_at)
+    if (heap->current_usage.array_buffer_bytes >= heap->next_array_buffer_gc_at ||
+        mal_heap_over_limit(heap))
         mal_isolate_request_poll(mal_isolate_locals());
 }
 

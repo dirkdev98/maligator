@@ -197,13 +197,15 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 					maxOldGenerationSizeMb: helperHeapLimitMb,
 				});
 			} else {
-				expect(helperHeapLimitMb).toBeUndefined();
+				expect(helperHeapLimitMb).toBeGreaterThan(0);
+				expect(helperMemory.enforced.maxHeapBytes).toBe(helperHeapLimitMb! * 2 ** 20);
 				expect(Object.keys(helperMemory.enforced).sort()).toEqual([
+					"maxHeapBytes",
 					"maxMessageBytes",
 					"maxQueuedBytes",
 					"maxQueuedMessages",
 				]);
-				expect(helperMemory.unenforced.join("\n")).toMatch(/helper heap/);
+				expect(helperMemory.unenforced.join("\n")).toMatch(/shared backing stores/);
 			}
 		});
 	},
@@ -217,16 +219,7 @@ describe.skipIf(!buildsNative)("compiler helpers on the native host", () => {
 		driver = driverFor("native", pack)!;
 	}, 30 * 60_000);
 
-	test.each([
-		[
-			["--trace-transport"],
-			/--trace-transport .* native host's worker transport does not use/,
-		],
-		[
-			["--fault", "exhaust-worker-memory"],
-			/exhaust-worker-memory .* native host does not enforce/,
-		],
-	])("%j is refused with its reason", (args, reason) => {
+	test("refuses Node transport tracing on the native host", () => {
 		const target = project();
 		const result = spawnSync(
 			driver,
@@ -241,12 +234,14 @@ describe.skipIf(!buildsNative)("compiler helpers on the native host", () => {
 				target.store,
 				"--workers",
 				"1",
-				...args,
+				"--trace-transport",
 			],
 			{ encoding: "utf8" },
 		);
 		expect(result.status).toBe(2);
-		expect(result.stderr).toMatch(reason);
+		expect(result.stderr).toMatch(
+			/--trace-transport .* native host's worker transport does not use/,
+		);
 		expect(executableDigest(target)).toBeUndefined();
 	});
 });

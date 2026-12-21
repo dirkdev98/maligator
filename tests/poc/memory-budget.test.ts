@@ -4,6 +4,8 @@ import { canonicalRecords } from "../../bench/poc/scaling/determinism.ts";
 import {
 	build,
 	buildsNative,
+	DRIVER_HOSTS,
+	driverFor,
 	executableDigest,
 	matchesNode,
 	preparedPack,
@@ -23,38 +25,51 @@ function lostToMemory(trace: { details: Record<string, unknown> }): Array<unknow
 	);
 }
 
-describe.skipIf(!buildsNative)("R08 memory pressure", () => {
-	let pack = "";
-	beforeAll(() => {
-		pack = preparedPack();
-	}, 30 * 60_000);
+describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
+	"memory pressure on the %s host",
+	(host) => {
+		let pack = "";
+		let driver: string | undefined;
+		beforeAll(() => {
+			pack = preparedPack();
+			driver = driverFor(host, pack);
+		}, 30 * 60_000);
 
-	test("a helper that outgrows its share of the budget is lost and its jobs run again, within the budget", () => {
-		const target = project();
-		const reference = build(target, pack, ["--workers", "0"]);
-		expect(reference.status, reference.stderr).toBe(0);
-		const expected = {
-			records: canonicalRecords(target.store),
-			executable: executableDigest(target),
-		};
+		test("a helper that outgrows its share of the budget is lost and its jobs run again, within the budget", () => {
+			const target = project();
+			const reference = build(target, pack, ["--workers", "0"], driver);
+			expect(reference.status, reference.stderr).toBe(0);
+			const expected = {
+				records: canonicalRecords(target.store),
+				executable: executableDigest(target),
+			};
 
-		const copy: Project = { ...target, store: path.join(target.root, "store-pressure") };
-		const result = build(copy, pack, [
-			"--workers",
-			"2",
-			"--memory",
-			String(BUDGET_MIB),
-			"--fault",
-			"exhaust-worker-memory",
-		]);
-		expect(result.status, result.stderr).toBe(0);
-		expect(lostToMemory(result.trace!)).toHaveLength(1);
-		expect(result.trace!.counters.jobsRetried).toBeGreaterThan(0);
-		expect(result.trace!.resources.maxRSS * 1024).toBeLessThan(BUDGET_MIB * 2 ** 20);
-		expect({
-			records: canonicalRecords(copy.store),
-			executable: executableDigest(copy),
-		}).toEqual(expected);
-		expect(matchesNode(copy)).toBe(true);
-	});
-});
+			const copy: Project = {
+				...target,
+				store: path.join(target.root, "store-pressure"),
+			};
+			const result = build(
+				copy,
+				pack,
+				[
+					"--workers",
+					"2",
+					"--memory",
+					String(BUDGET_MIB),
+					"--fault",
+					"exhaust-worker-memory",
+				],
+				driver,
+			);
+			expect(result.status, result.stderr).toBe(0);
+			expect(lostToMemory(result.trace!)).toHaveLength(1);
+			expect(result.trace!.counters.jobsRetried).toBeGreaterThan(0);
+			expect(result.trace!.resources.maxRSS * 1024).toBeLessThan(BUDGET_MIB * 2 ** 20);
+			expect({
+				records: canonicalRecords(copy.store),
+				executable: executableDigest(copy),
+			}).toEqual(expected);
+			expect(matchesNode(copy)).toBe(true);
+		});
+	},
+);

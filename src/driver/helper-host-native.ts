@@ -32,14 +32,17 @@ const QUEUE_LIMITS = {
  */
 export const helperHost: HelperHost = {
 	name: "native",
-	heapLimit: false,
+	heapLimit: true,
 	startupUs: 5_000,
 	warmsUp: false,
 	automaticHelpers: 7,
-	start(_heapLimitMb: number, events: HelperEvents): HelperThread {
+	start(heapLimitMb: number, events: HelperEvents): HelperThread {
 		let worker: Worker<HelperInbound, HelperOutbound>;
 		try {
-			worker = new Worker<HelperInbound, HelperOutbound>(entry, QUEUE_LIMITS);
+			worker = new Worker<HelperInbound, HelperOutbound>(entry, {
+				...QUEUE_LIMITS,
+				maxHeapBytes: heapLimitMb * 2 ** 20,
+			});
 		} catch (error) {
 			return refusedHelper(error, events);
 		}
@@ -71,9 +74,9 @@ export const helperHost: HelperHost = {
 	},
 	memory: (heapLimitMb) => ({
 		host: "native",
-		enforced: { ...QUEUE_LIMITS },
+		enforced: { ...QUEUE_LIMITS, maxHeapBytes: heapLimitMb * 2 ** 20 },
 		unenforced: [
-			`helper heap (${heapLimitMb} MiB each from the memory budget): the runtime's collector has no per-isolate cap, and a bounded message queue does not bound a worker heap`,
+			"shared backing stores, native allocations outside the isolate heap, and thread stacks",
 		],
 	}),
 };
