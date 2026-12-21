@@ -157,17 +157,35 @@ function family(source: string) {
 }
 
 /**
+ * How many times longer `stage` takes on a body of `count * 8` joins than on one of
+ * `count`, timing the stage alone. Near-linear work grows about eightfold and
+ * quadratic work about sixty-fourfold. CI runners take up to ten times as long as a
+ * laptop on these bodies, so a ratio holds where a fixed bound does not.
+ */
+function growth(stage: (count: number) => () => void, count: number): number {
+	const time = (joinCount: number) => {
+		const run = stage(joinCount);
+		const started = performance.now();
+		run();
+		return performance.now() - started;
+	};
+	time(count);
+	return time(count * 8) / time(count);
+}
+
+/**
  * Lowering the awaits rewrites the reads of `x` and `base` that follow them, and each
  * join leaves a phi that forwards to the one before it. Following those forwards from
- * every read without shortening them took most of a minute at this size.
+ * every read without shortening them took most of a minute at 16,384 joins.
  */
-test("an async body of 16,384 joins between awaits plans in well under five seconds", () => {
-	const { module, inputs } = family(`export async function main(n) {
+test("planning an async body of joins between awaits grows near-linearly with its length", () => {
+	const planning = (count: number) => {
+		const { module, inputs } = family(`export async function main(n) {
   const base = n * 2
   let x = n
   try {
     await null
-${joins(16_384)}
+${joins(count)}
   } finally {
     console.log(base, x)
   }
@@ -175,31 +193,37 @@ ${joins(16_384)}
   console.log(base + x)
 }
 `);
-	const started = performance.now();
-	planFamily(module, "main", inputs);
-	expect(performance.now() - started).toBeLessThan(5_000);
+		return () => planFamily(module, "main", inputs);
+	};
+	expect(growth(planning, 2_048)).toBeLessThan(24);
 }, 180_000);
 
 /**
  * Each exceptional edge passes the current `x` to the handler, and those edges are
  * laid out after the body, so every phi of `x` keeps a register until the end. A
  * register's holders were all tested for overlap against each value placed after
- * them: half a minute at this size.
+ * them: half a minute at 32,768 joins.
  */
-test("a protected body of 32,768 joins is emitted in well under six seconds", () => {
-	const { module, inputs } = family(`export function main(n) {
+test("emitting a protected body of joins grows near-linearly with its length", () => {
+	const emission = (count: number) => {
+		const { module, inputs } = family(`export function main(n) {
   let x = n
   try {
-${joins(32_768)}
+${joins(count)}
   } finally {
     console.log(x)
   }
 }
 `);
-	const started = performance.now();
-	emitFamily(module, "main", inputs, { arch: "arm64", minimumOs: "15.0", sdk: "15.0" });
-	expect(performance.now() - started).toBeLessThan(6_000);
-}, 180_000);
+		return () =>
+			emitFamily(module, "main", inputs, {
+				arch: "arm64",
+				minimumOs: "15.0",
+				sdk: "15.0",
+			});
+	};
+	expect(growth(emission, 4_096)).toBeLessThan(24);
+}, 240_000);
 
 describe.skipIf(!buildsNative)("bodies of thousands of statements", () => {
 	let pack = "";
