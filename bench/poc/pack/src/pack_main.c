@@ -1482,17 +1482,12 @@ void mal_poc_set_global_sloppy(MalVm *vm, const MalPocName *name, MalPocSite *si
     mal_poc_store_global_slow(vm, global, name, site, value, false);
 }
 
-MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
+static __attribute__((noinline)) MalValue mal_poc_get_slow(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
     MalInlineCache *cache = mal_poc_cache(site);
-    MalTableEntry *row = mal_poc_global_data_row(object, cache);
-    if (row != nullptr) return row->payload.value;
     if (cache->mode == MAL_IC_MODE_GLOBAL_DATA) *cache = (MalInlineCache) {0};
-    MalValue out;
-    if (cache->mode == MAL_IC_MODE_INHERITED_VALUE &&
-        mal_vm_inherited_value_row_try_load(vm, object, cache, &out)) return out;
-    if (mal_vm_watched_own_value_try_load_static(vm, object, cache, &out)) return out;
-    // The site owns one name, and the generated caller publishes its roots before this helper.
-    // A held getter row can call immediately without converting the key or probing the stub.
+    // The generated caller publishes its roots before this helper can run a getter.
     MalValue getter;
     if (cache->mode == MAL_IC_MODE_INHERITED_GETTER &&
         mal_vm_inherited_accessor_row_holds(object, cache->key, cache, &getter) &&
@@ -1501,12 +1496,69 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
         MalCompletion completion = mal_vm_call_value(vm, getter, object, nullptr, 0);
         return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
     }
-    if (mal_vm_property_try_load_static(vm, object, cache, &out)) return out;
+    MalStaticPropertyProbeResult result =
+        mal_vm_property_try_load_static_remaining(vm, object, mal_vm_as_object(object), cache);
+    if (result.hit) return result.value;
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return MAL_VALUE_UNDEFINED;
-    row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, false);
+    MalTableEntry *row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, false);
     if (row != nullptr) return row->payload.value;
     return mal_vm_op_load_property_ic(vm, object, key, cache);
+}
+
+MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
+    MalInlineCache *cache = mal_poc_cache(site);
+    MalValue out;
+    switch (cache->mode) {
+        case MAL_IC_MODE_SHAPE: {
+            const bool callable = (object & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE;
+            const MalObject *own = callable ? (const MalObject *) mal_value_to_heap(object)
+                                            : mal_vm_as_object(object);
+            if (own == nullptr) break;
+            if (own->shape == cache->shape) {
+                mal_perf_ic_load_mono_hit();
+                if (callable) MAL_PERF_COUNT(ic_load_callable_shape_hits);
+                return mal_object_field_load_shaped(own, cache->slot);
+            }
+            if (mal_vm_object_try_load_slot_key(own, cache, &out)) {
+                if (callable) MAL_PERF_COUNT(ic_load_callable_shape_hits);
+                return out;
+            }
+            break;
+        }
+        case MAL_IC_MODE_STRING_LENGTH:
+            if (mal_value_is_string(object)) {
+                mal_perf_ic_load_string_length_hit();
+                return mal_value_from_i32((i32) mal_value_to_string(object)->length);
+            }
+            break;
+        case MAL_IC_MODE_ARRAY_LENGTH:
+            if (mal_value_is_heap_type(object, MAL_HEAP_ARRAY_OBJECT)) {
+                mal_perf_ic_load_array_length_hit();
+                return mal_value_from_u32(((const MalArrayObject *) mal_value_to_heap(object))->length);
+            }
+            break;
+        case MAL_IC_MODE_PRIMITIVE_VALUE:
+            if (mal_vm_primitive_value_row_try_load(vm, object, cache, &out)) return out;
+            break;
+        case MAL_IC_MODE_INHERITED_VALUE:
+            if (mal_vm_inherited_value_row_try_load(vm, object, cache, &out)) return out;
+            break;
+        case MAL_IC_MODE_WATCHED_VALUE:
+            if (mal_vm_watched_own_value_try_load_static(vm, object, cache, &out)) return out;
+            break;
+        case MAL_IC_MODE_FUNCTION_METADATA:
+            if (mal_vm_function_metadata_try_load(object, cache, &out)) return out;
+            break;
+        case MAL_IC_MODE_GLOBAL_DATA: {
+            MalTableEntry *row = mal_poc_global_data_row(object, cache);
+            if (row != nullptr) return row->payload.value;
+            break;
+        }
+        default:
+            break;
+    }
+    return mal_poc_get_slow(vm, object, name, site);
 }
 
 static inline void mal_poc_store_named(
