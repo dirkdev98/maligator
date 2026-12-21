@@ -60,7 +60,7 @@ static MAL_ISOLATE_LOCAL u64 g_loaded_instruction_data_count = 0;
 static MalShape **mal_vm_ensure_literal_shape_cache(
     MalVm *vm, i32 function_index
 ) {
-    const MalFunction *function = &vm->runtime_image->functions[function_index];
+    const MalFunction *function = mal_vm_function(vm, function_index);
     if (function->literal_shape_count > 0
         && vm->literal_shape_cache[function_index] == nullptr) {
         vm->literal_shape_cache[function_index] = calloc(
@@ -142,7 +142,7 @@ static void mal_vm_seed_function_known_own_slot_ics(
 
 void mal_vm_ensure_function_caches(MalVm *vm, i32 function_index) {
     MalPropertyCachePool *pool = &vm->property_cache[function_index];
-    const MalFunction *function = &vm->runtime_image->functions[function_index];
+    const MalFunction *function = mal_vm_function(vm, function_index);
     i32 property_count = function->property_ic_count;
     bool created_property_cache = false;
     if (property_count > 0 && pool->sites == nullptr) {
@@ -513,7 +513,7 @@ static MalEnv *mal_env_new_storage(
 static bool mal_env_inherits_compact_parent(MalVm *vm, MalEnv *parent, i32 function_index) {
     return function_index >= 0
         ? function_index < vm->runtime_image->function_count &&
-            vm->runtime_image->functions[function_index].closure_captures != nullptr
+            mal_vm_function(vm, function_index)->closure_captures != nullptr
         : parent != nullptr && (mal_env_is_single_owner(parent) || parent->compact_parent ||
             mal_env_is_capture_display(parent));
 }
@@ -606,6 +606,9 @@ static uptr mal_vm_compute_stack_top(void) {
 /** Phase 1: establish allocation-safe engine state before adopting a program. */
 static void mal_vm_init_engine_state(MalVm *vm) {
     vm->compiled_state = nullptr;
+    vm->dynamic_functions = nullptr;
+    vm->dynamic_function_count = 0;
+    vm->dynamic_function_capacity = 0;
     vm->literal_cache_count = 0;
     vm->literal_cache_cursor = 0;
     vm->data_view_accessor_hint = 0;
@@ -1188,7 +1191,7 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
     slot->loaded = true;
 
     i32 function_index = vm->runtime_image->cjs_module_function_indices[id];
-    const MalFunction *function = &vm->runtime_image->functions[function_index];
+    const MalFunction *function = mal_vm_function(vm, function_index);
     if (function->compiled != nullptr) {
         mal_vm_ensure_function_caches(vm, function_index);
         function->compiled(
@@ -1317,7 +1320,7 @@ void mal_vm_free(MalVm *vm) {
         for (i32 i = 0; i < vm->runtime_image->function_count; i++) {
             MalPropertyCachePool *pool = &vm->property_cache[i];
             if (pool->sites != nullptr) {
-                for (i32 j = 0; j < vm->runtime_image->functions[i].property_ic_count; j++) {
+                for (i32 j = 0; j < mal_vm_function(vm, i)->property_ic_count; j++) {
                     mal_object_unregister_prototype_cache(&pool->sites[j]);
                 }
             }
@@ -1426,6 +1429,7 @@ void mal_vm_free(MalVm *vm) {
     // so a teardown leaves no shutdown leak (mal_heap_free only munmaps the
     // chunks + frees LOS records; it does not run per-cell finalizers).
     mal_gc_finalize_all(vm);
+    free(vm->dynamic_functions);
 #if !MAL_REALMS
     mal_closure_metadata_pool_free(&vm->closure_metadata);
 #endif
@@ -1864,6 +1868,58 @@ static bool mal_vm_materialize_source_positions(MalVm *vm) {
     return true;
 }
 
+bool mal_vm_publish_dynamic_code(MalVm *vm, MalDynamicCode *code) {
+    i32 width = code->image.function_count;
+    if (width <= 0 || code->first != 0) abort();
+    i32 start = 0;
+    for (i32 slot = 0; slot < vm->dynamic_function_count && slot - start < width;) {
+        MalDynamicCode *existing = vm->dynamic_functions[slot];
+        if (existing == nullptr) {
+            slot++;
+        } else {
+            i32 used = existing->image.function_count;
+            if (existing->first != MAL_DYNAMIC_FUNCTION_BASE + slot ||
+                used <= 0 || used > vm->dynamic_function_count - slot) abort();
+            slot += used;
+            start = slot;
+        }
+    }
+    if (width > MAL_DYNAMIC_FUNCTION_BASE - start) return false;
+    i32 end = start + width;
+    if (end > vm->dynamic_function_capacity) {
+        i32 capacity = mal_vm_grown_capacity(vm->dynamic_function_capacity, end);
+        MalDynamicCode **slots = realloc(vm->dynamic_functions, (usize) capacity * sizeof(*slots));
+        if (slots == nullptr) return false;
+        vm->dynamic_functions = slots;
+        vm->dynamic_function_capacity = capacity;
+    }
+    code->first = MAL_DYNAMIC_FUNCTION_BASE + start;
+    for (i32 i = start; i < end; i++) vm->dynamic_functions[i] = code;
+    if (end > vm->dynamic_function_count) vm->dynamic_function_count = end;
+    return true;
+}
+
+void mal_vm_reclaim_dynamic_code(MalVm *vm, MalDynamicCode *code) {
+    if (code->first >= MAL_DYNAMIC_FUNCTION_BASE) {
+        i32 start = code->first - MAL_DYNAMIC_FUNCTION_BASE;
+        i32 width = code->image.function_count;
+        if (width <= 0 || width > vm->dynamic_function_count - start) abort();
+        for (i32 i = start; i < start + width; i++) {
+            if (vm->dynamic_functions[i] != code) abort();
+            vm->dynamic_functions[i] = nullptr;
+        }
+        while (vm->dynamic_function_count > 0 &&
+            vm->dynamic_functions[vm->dynamic_function_count - 1] == nullptr)
+            vm->dynamic_function_count--;
+        if (vm->dynamic_function_count == 0) {
+            free(vm->dynamic_functions);
+            vm->dynamic_functions = nullptr;
+            vm->dynamic_function_capacity = 0;
+        }
+    }
+    if (code->release != nullptr) code->release(code);
+}
+
 i32 mal_vm_splice_runtime_image(MalVm *vm, const MalRuntimeImage *loaded) {
     if (loaded->native_function_rows) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -2210,7 +2266,7 @@ i32 mal_vm_splice_runtime_image(MalVm *vm, const MalRuntimeImage *loaded) {
     // fiber frame before later splice work can collect; the current fiber's saved
     // slice is stale while its live slice resides in the VM.
     for (i32 i = 0; i < vm->frame_count; i++) {
-        vm->frames[i].function = &functions[vm->frames[i].function_index];
+        vm->frames[i].function = mal_vm_function(vm, vm->frames[i].function_index);
     }
     for (MalFiber *fiber = vm->fibers_head; fiber != nullptr; fiber = fiber->next) {
         if (fiber == vm->current_fiber || fiber->state == MAL_FIBER_FINISHED) {
@@ -2218,7 +2274,7 @@ i32 mal_vm_splice_runtime_image(MalVm *vm, const MalRuntimeImage *loaded) {
         }
         for (i32 i = 0; i < fiber->exec.frame_count; i++) {
             MalVmFrame *frame = &fiber->exec.frames[i];
-            frame->function = &functions[frame->function_index];
+            frame->function = mal_vm_function(vm, frame->function_index);
         }
     }
 
@@ -2269,7 +2325,7 @@ MalCallable *mal_vm_create_callable(MalVm *vm, i32 function_index) {
     MalCallable *callable = malloc(sizeof(MalCallable));
 
     callable->vm = vm;
-    callable->function = &vm->runtime_image->functions[function_index];
+    callable->function = mal_vm_function(vm, function_index);
     callable->function_index = function_index;
     // mal_vm_run pushes a fresh activation; this handle only carries the
     // function pointer, so it needs no register/argument storage of its own.
@@ -2614,7 +2670,7 @@ bool mal_vm_push_function_frame(
     i32 return_register,
     i32 caller_frame_index
 ) {
-    const MalFunction *function = &vm->runtime_image->functions[function_index];
+    const MalFunction *function = mal_vm_function(vm, function_index);
     i32 register_count = function->register_count;
     i32 param_count = function->parameter_count;
     bool wants_args = arg_count > 0 && arg_count <= function->argument_retention_limit;
@@ -4224,7 +4280,7 @@ void mal_vm_interpret(
 
                 MalFunctionObject *closure = mal_value_to_function_object(callee);
                 i32 function_index = mal_function_object_function_index(closure);
-                const MalFunction *function = &vm->runtime_image->functions[function_index];
+                const MalFunction *function = mal_vm_function(vm, function_index);
                 i32 base = vm->value_stack_size;
                 i32 available = vm->value_stack_capacity - base;
                 i32 arg_count = call_data[0];
@@ -4781,7 +4837,7 @@ void mal_vm_run_image_entry(MalVm *vm, MalCallable *callable, bool module_entry)
 
 void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable) {
     i32 entry_index = callable->function_index;
-    const MalFunction *entry = &vm->runtime_image->functions[entry_index];
+    const MalFunction *entry = mal_vm_function(vm, entry_index);
     if (entry->compiled != nullptr) {
         mal_vm_ensure_function_caches(vm, entry_index);
         // Native-backend entry: invoke directly (no interpreter frame). It returns
@@ -4804,7 +4860,7 @@ void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable) {
             // Runtime eval can splice functions into the live program and move
             // its function table. The index is stable; a pointer cached across the
             // compiled call is not.
-            entry = &vm->runtime_image->functions[entry_index];
+            entry = mal_vm_function(vm, entry_index);
             // A compiled async entry (a top-level-await module) returns its result
             // promise; record it so a rejected module evaluation fails the run,
             // mirroring mal_async_function_start's caller-less branch.
@@ -4851,7 +4907,7 @@ void mal_vm_resume_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_valu
     MalVmFrame *suspended = &activation->frame;
     // Re-resolve in case a runtime-eval splice moved the function table while
     // this coroutine was suspended (function_index is the source of truth).
-    const MalFunction *function = &vm->live_runtime_image.functions[suspended->function_index];
+    const MalFunction *function = mal_vm_function(vm, suspended->function_index);
 
     // SATB resume seam (concurrent cycle): a suspended coroutine's frame is heap
     // state; resuming migrates it to root state.
@@ -5350,7 +5406,7 @@ static bool mal_stack_capture_full(const MalStackCapture *capture) {
  * `skipped` receives how many precede them.
  */
 static i32 mal_stack_capture_shown(MalStackCapture *capture, i32 function_index, i32 pos_id, i32 *skipped) {
-    const MalRuntimeImage *image = capture->vm->runtime_image;
+    const MalRuntimeImage *image = mal_vm_function_image(capture->vm, function_index);
     i32 logical = 0;
     i32 through_skip = 0;
     for (i32 guard = 0; guard < 100000; guard++) {
@@ -5491,7 +5547,7 @@ static bool mal_stack_capture_async(MalStackCapture *capture) {
         MalVmFrame *parent_frame = &mal_coroutine_activation(parent)->frame;
         // Runtime eval can move the function table while the awaiter is suspended.
         const MalFunction *function =
-            &vm->live_runtime_image.functions[parent_frame->function_index];
+            mal_vm_function(vm, parent_frame->function_index);
         // The awaiter is suspended at its `await`; ip - 1 is that await's site.
         MalStackFrameRecord record = {
             .function_index = parent_frame->function_index,
@@ -5668,12 +5724,13 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
             i32 guard = 0;
             while (guard++ < 100000) {
                 MalSourcePos position;
-                bool have_pos = mal_image_source_position(vm->runtime_image, pos_id, &position);
+                const MalRuntimeImage *image = mal_vm_function_image(vm, record->function_index);
+                bool have_pos = mal_image_source_position(image, pos_id, &position);
                 const MalSourcePos *pos = have_pos ? &position : nullptr;
                 bool inlined = pos != nullptr && pos->inlined_function_index >= 0 &&
-                    pos->inlined_function_index < vm->runtime_image->function_count;
+                    pos->inlined_function_index < image->function_count;
                 i32 function_index = inlined ? pos->inlined_function_index : record->function_index;
-                const MalFunction *function = &vm->runtime_image->functions[function_index];
+                const MalFunction *function = mal_vm_function(vm, function_index);
 
                 if (logical_index++ < trace->frame_skip) {
                     if (!inlined) {
@@ -5693,7 +5750,9 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
 
                 mal_stack_buf_push_ascii(&buf, "\n    at ");
 
-                const MalString *name = function->name_string_index >= 0 &&
+                const MalString *name = mal_vm_is_dynamic_function(function_index)
+                    ? mal_vm_dynamic_function_name(vm, function_index)
+                    : function->name_string_index >= 0 &&
                         function->name_string_index < vm->runtime_image->string_constant_count
                     ? mal_vm_string_constant(vm, function->name_string_index)
                     : nullptr;
@@ -5703,11 +5762,11 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
                     mal_stack_buf_push_ascii(&buf, "<anonymous>");
                 }
 
-                bool have_file = function->file_index >= 0 && function->file_index < vm->runtime_image->file_count;
+                bool have_file = function->file_index >= 0 && function->file_index < image->file_count;
                 if (have_file || have_pos) {
                     mal_stack_buf_push_ascii(&buf, " (");
                     if (have_file) {
-                        mal_stack_buf_push_ascii(&buf, vm->runtime_image->files[function->file_index]);
+                        mal_stack_buf_push_ascii(&buf, image->files[function->file_index]);
                     }
                     if (have_pos) {
                         mal_stack_buf_push_ascii(&buf, ":");
@@ -5763,7 +5822,7 @@ MalValue mal_vm_interpret_function(
     // (the same slot a top-level-await entry uses). Capture and restore it so the
     // promise — not the body's undefined — is returned, and the real entry promise
     // is preserved across the call.
-    const MalFunction *function = &vm->runtime_image->functions[function_index];
+    const MalFunction *function = mal_vm_function(vm, function_index);
     bool returns_promise = function->kind == MAL_FUNCTION_KIND_ASYNC;
     MalValue saved_entry_async_promise = vm->entry_async_promise;
     MalRootSpan entry_promise_root;
@@ -5942,7 +6001,7 @@ __attribute__((noinline)) MalCompletion mal_vm_call_value(
         MalFunctionObject *function_object = mal_value_to_function_object(callee);
         i32 function_index = mal_function_object_function_index(function_object);
         if (function_index >= 0 && function_index < vm->runtime_image->function_count) {
-            const MalFunction *function = &vm->runtime_image->functions[function_index];
+            const MalFunction *function = mal_vm_function(vm, function_index);
             if (function->compiled != nullptr && !function->is_class_constructor &&
                 (function->strict || mal_value_is_object(this_value))
 #if MAL_REALMS
@@ -6052,7 +6111,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
             : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
     } else if (mal_value_is_function_object(resolution.callee)) {
         i32 function_index = mal_function_object_function_index(mal_value_to_function_object(resolution.callee));
-        const MalFunction *function = &vm->runtime_image->functions[function_index];
+        const MalFunction *function = mal_vm_function(vm, function_index);
         MalEnv *env = mal_value_to_function_object(resolution.callee)->creation_env;
 
         if (!mal_vm_require_ordinary_call_target(vm, function)) {
@@ -6310,7 +6369,7 @@ __attribute__((noinline)) static MalValue mal_vm_call_compiled_bound_this(
 }
 
 void mal_vm_refresh_call_entry(MalVm *vm, i32 function_index) {
-    const MalFunction *function = &vm->runtime_image->functions[function_index];
+    const MalFunction *function = mal_vm_function(vm, function_index);
     vm->call_entries[function_index] = function->strict && !function->is_class_constructor
         ? function->compiled : nullptr;
 }
@@ -6375,7 +6434,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
         i32 function_index = mal_function_object_function_index(function_object);
 #if MAL_REALMS || (MAL_PROFILE && MAL_PERF_STATS)
         if (function_index >= 0 && function_index < vm->runtime_image->function_count) {
-            const MalFunction *function = &vm->runtime_image->functions[function_index];
+            const MalFunction *function = mal_vm_function(vm, function_index);
             if (function->compiled != nullptr && !function->is_class_constructor) {
                 MAL_PERF_COUNT(call_cache_compiled_dispatches);
 #if MAL_PROFILE && MAL_PERF_STATS
@@ -6407,7 +6466,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
                     vm, this_value, args, arg_count, mal_value_new_undefined(),
                     function_object->creation_env, callee, nullptr);
             }
-            const MalFunction *function = &vm->runtime_image->functions[function_index];
+            const MalFunction *function = mal_vm_function(vm, function_index);
             if (function->compiled == nullptr && !function->is_class_constructor) {
                 MalValue value = mal_vm_call_interpreted(vm, function_index, function, callee,
                     function_object->creation_env, this_value, args, arg_count);
@@ -6439,7 +6498,7 @@ bool mal_vm_prepare_builtin_callback(MalVm *vm, MalValue callback, MalExactScrip
     // A realm stamp must share this VM's function-index space, not merely be callable.
     if (!mal_vm_owns_realm(vm, closure->realm)) return false;
 #endif
-    const MalFunction *function = &vm->runtime_image->functions[index];
+    const MalFunction *function = mal_vm_function(vm, index);
     if (function->kind != MAL_FUNCTION_KIND_NORMAL ||
         function->is_class_constructor || function->compiled == nullptr) return false;
     *exact = (MalExactScriptCall) {
@@ -6493,7 +6552,7 @@ MalCompletion mal_vm_call_exact_script(
         return vm->completion;
     }
     MalFunctionObject *function_object = mal_value_to_function_object(callee);
-    const MalFunction *function = &vm->runtime_image->functions[function_index];
+    const MalFunction *function = mal_vm_function(vm, function_index);
     MalEnv *env = function_object->creation_env;
     MalCompletion completion;
 
@@ -6644,7 +6703,7 @@ static inline u8 construct_receiver_capacity(
     // supply an unrelated target, so the base constructor's own reserve still matters.
     if (new_target == callee || !mal_value_is_function_object(new_target)) return capacity;
     i32 index = mal_function_object_function_index(mal_value_to_function_object(new_target));
-    u8 target_capacity = vm->runtime_image->functions[index].constructor_slot_reserve;
+    u8 target_capacity = mal_vm_function(vm, index)->constructor_slot_reserve;
     return target_capacity > capacity ? target_capacity : capacity;
 }
 
@@ -6675,7 +6734,7 @@ MalCompletion mal_vm_construct_direct_with_target(
         return mal_vm_construct_value_with_target(vm, callee, args, arg_count, new_target);
     }
 
-    const MalFunction *function = &vm->runtime_image->functions[function_index];
+    const MalFunction *function = mal_vm_function(vm, function_index);
     if (function->kind != MAL_FUNCTION_KIND_NORMAL || !function->has_prototype) {
         return mal_vm_construct_general(vm, callee, args, arg_count, new_target, nullptr);
     }
@@ -6715,7 +6774,7 @@ MalCompletion mal_vm_construct_direct_with_target(
             // Direct eval may splice a program and reallocate the function table
             // while the compiled constructor runs. The stable index survives; the
             // pre-call pointer does not.
-            function = &vm->runtime_image->functions[function_index];
+            function = mal_vm_function(vm, function_index);
 #if MAL_REALMS
             mal_vm_realm_switch_to(vm, saved_realm);
 #endif
@@ -6928,7 +6987,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
         mal_gc_unroot(&native_root);
     } else if (mal_value_is_function_object(resolution.callee)) {
         i32 function_index = mal_function_object_function_index(mal_value_to_function_object(resolution.callee));
-        const MalFunction *function = &vm->runtime_image->functions[function_index];
+        const MalFunction *function = mal_vm_function(vm, function_index);
         if (function->kind != MAL_FUNCTION_KIND_NORMAL || !function->has_prototype) {
             // Not a constructor: generators/async (non-normal kind) and, among
             // normal-kind functions, methods/getters/setters/arrows (which own no
@@ -6983,7 +7042,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                     // Direct eval may splice a program and reallocate the function table
                     // while the compiled constructor runs. The stable index survives; the
                     // pre-call pointer does not.
-                    function = &vm->runtime_image->functions[function_index];
+                    function = mal_vm_function(vm, function_index);
 #if MAL_REALMS
                     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
@@ -7137,9 +7196,9 @@ MalString *mal_vm_callable_name(MalVm *vm, MalValue callee) {
     }
 
     if (mal_value_is_function_object(callee)) {
-        i32 name_index = vm->runtime_image->functions[
-            mal_function_object_function_index(mal_value_to_function_object(callee))
-        ].name_string_index;
+        i32 index = mal_function_object_function_index(mal_value_to_function_object(callee));
+        if (mal_vm_is_dynamic_function(index)) return mal_vm_dynamic_function_name(vm, index);
+        i32 name_index = mal_vm_function(vm, index)->name_string_index;
 
         if (name_index >= 0 && name_index < vm->runtime_image->string_constant_count) {
             return mal_vm_string_constant(vm, name_index);
@@ -7171,7 +7230,7 @@ static void mal_vm_materialize_precompiled_literal_shapes(
             || descriptor->key_count > MAL_SHAPE_MAX_INLINE_SLOTS) {
             continue;
         }
-        const MalFunction *function = &vm->runtime_image->functions[function_index];
+        const MalFunction *function = mal_vm_function(vm, function_index);
         if (descriptor->shape_cache_index >= function->literal_shape_count) continue;
         MalShape **row = vm->literal_shape_cache[function_index];
         if (row != nullptr && row[descriptor->shape_cache_index] != nullptr) continue;

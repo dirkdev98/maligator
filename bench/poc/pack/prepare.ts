@@ -484,6 +484,9 @@ const packSources = [
 	"mal_poc.h",
 	"pack_installers.h",
 	"pack_main.c",
+	"pack_state.h",
+	"portable_executor.h",
+	"pack_dynamic.c",
 	"pack_image.c",
 	"pack_default_installers.c",
 	...new Set(installerSources.map(({ source }) => source)),
@@ -535,6 +538,10 @@ function stagePack(store: string, identity: string): string {
 	writeFileSync(
 		path.join(staging, "include", "mal_poc.h"),
 		readFileSync(path.join(sourceDirectory, "mal_poc.h")),
+	);
+	writeFileSync(
+		path.join(staging, "include", "portable_executor.h"),
+		readFileSync(path.join(sourceDirectory, "portable_executor.h")),
 	);
 	writeFileSync(
 		path.join(staging, "include", "gc_root_frame.h"),
@@ -590,6 +597,7 @@ function compileShim(
 	};
 	archive("libmal_poc_image.a", [
 		["pack_image.c", "pack_image.o"],
+		["pack_dynamic.c", "pack_dynamic.o"],
 		["pack_default_installers.c", "pack_default_installers.o"],
 	]);
 	archive(

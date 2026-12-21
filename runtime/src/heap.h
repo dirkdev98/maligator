@@ -588,6 +588,9 @@ typedef enum MalHeapType : u8 {
     /** A decoded node:crypto asymmetric key, held privately by its KeyObject or CryptoKey. */
     MAL_HEAP_NODE_CRYPTO_KEY_OBJECT,
 
+    MAL_HEAP_DYNAMIC_CODE,
+    MAL_HEAP_DYNAMIC_STACK,
+
     /**
      * Sentinel: number of distinct heap types. Must stay last. Sizes the baked
      * per-type GC metadata table. Not a usable type tag.

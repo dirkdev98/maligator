@@ -1,0 +1,25 @@
+#pragma once
+
+#include "mal_poc.h"
+#include "vm.h"
+
+typedef struct MalPocIsolateState {
+    void *owner;
+    void (*release_owner)(void *);
+    MalLineEntry *positions;
+    MalValue *evaluations;
+    /* What mal_poc_function_value created, by function index. */
+    MalValue *function_values;
+    /* Module cells, addressed through the owner's definition index. */
+    MalValue **module_cells;
+    MalValue *cells;
+    i32 cell_count;
+    /* Every definition's state block, in one allocation. */
+    byte *storage;
+    void *blocks[];
+} MalPocIsolateState;
+
+MalPocIsolateState *mal_poc_allocate_state(MalPocDefinition **rows, i32 first, i32 end);
+const char *mal_poc_row_file(const MalPocDefinition *row);
+char *mal_poc_file_url(const char *root, const char *file, usize file_length);
+const MalPocPosition *mal_poc_row_positions(const MalPocDefinition *row, bool launched);

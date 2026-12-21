@@ -1,0 +1,134 @@
+#include "pack_installers.h"
+#include "pack_state.h"
+
+#include "gc.h"
+
+#include <stdlib.h>
+
+static void mal_poc_mark_portable(MalDynamicCode *code) {
+    MalPocIsolateState *state = code->state;
+    mal_gc_mark_values(state->function_values, code->image.function_count);
+    mal_gc_mark_values(state->evaluations, 2 * code->image.function_count);
+    mal_gc_mark_values(state->cells, state->cell_count);
+}
+
+static void mal_poc_release_portable(MalDynamicCode *code) {
+    MalPocIsolateState *state = code->state;
+    for (i32 i = 0; i < code->image.function_count; i++) {
+        const MalPocDefinition *row = code->definitions[i];
+        MalPocSite *sites = state->blocks[i];
+        for (i32 site = 0; site < row->site_count; site++)
+            mal_object_unregister_prototype_cache(sites[site].cache);
+        free((void *) code->image.files[i]);
+        MalClosureMetadata *metadata = &code->metadata[i];
+        if (metadata->named != metadata) free(metadata->named);
+    }
+    free(state->positions);
+    free(state->evaluations);
+    free(state->module_cells);
+    free(state->cells);
+    free(state->function_values);
+    free(state->storage);
+    state->release_owner(state->owner);
+    free(state);
+    free(code->metadata);
+    free((void *) code->image.functions);
+    free((void *) code->image.files);
+    free((void *) code->image.source_positions);
+}
+
+bool mal_poc_portable_installer_available(const char *name) {
+    for (i32 i = 0; i < mal_poc_installer_count; i++) {
+        if (strcmp(mal_poc_installer_rows[i]->name, name) == 0) return true;
+    }
+    return false;
+}
+
+bool mal_poc_portable_roots_compatible(const MalVm *vm, bool precise) {
+    return precise || vm->runtime_image->conservative_stack_roots;
+}
+
+bool mal_poc_register_portable(
+    MalVm *vm, MalPocDefinition **rows, i32 count, const char *source_root,
+    bool precise, void *owner, void (*release)(void *), MalValue *registration, void ***blocks
+) {
+    if (!mal_poc_portable_roots_compatible(vm, precise)) return false;
+    i32 positions = 0;
+    for (i32 i = 0; i < count; i++) positions += rows[i]->position_count;
+    MalFunction *functions = calloc((usize) count, sizeof *functions);
+    const char **files = calloc((usize) count, sizeof *files);
+    MalLineEntry *entries = calloc((usize) positions + 1, sizeof *entries);
+    MalSourcePos *source = calloc((usize) positions + 1, sizeof *source);
+    MalClosureMetadata *metadata = calloc((usize) count, sizeof *metadata);
+    MalPocIsolateState *state = mal_poc_allocate_state(rows, 0, count);
+    state->positions = entries;
+    state->evaluations = calloc(2 * (usize) count, sizeof(MalValue));
+    if (functions == nullptr || files == nullptr || entries == nullptr || source == nullptr ||
+        metadata == nullptr || state->evaluations == nullptr) abort();
+    state->owner = owner;
+    state->release_owner = release;
+    MalDynamicCode *code = mal_heap_alloc(&vm->heap, sizeof *code, MAL_HEAP_DYNAMIC_CODE);
+    code->image = (MalRuntimeImage) {
+        .functions = functions, .function_count = count, .files = files, .file_count = count,
+        .source_positions = source, .source_position_count = positions,
+    };
+    code->metadata = metadata;
+    code->definitions = (const void *const *) rows;
+    code->state = state;
+    code->mark_state = mal_poc_mark_portable;
+    code->release = mal_poc_release_portable;
+    MalValue root = mal_value_from_heap(&code->header);
+    MalRootSpan span;
+    mal_gc_root(&span, &root, 1);
+    if (!mal_vm_publish_dynamic_code(vm, code)) {
+        mal_gc_unroot(&span);
+        return false;
+    }
+    i32 position = 0;
+    for (i32 i = 0; i < count; i++) {
+        MalPocDefinition *row = rows[i];
+        row->function = code->first + i;
+        files[i] = mal_poc_file_url(source_root, mal_poc_row_file(row), (usize) row->file_length);
+        const MalPocPosition *table = mal_poc_row_positions(row, true);
+        MalLineEntry *line_entries = &entries[position];
+        for (i32 j = 0; j < row->position_count; j++, position++) {
+            source[position] = (MalSourcePos) {
+                .line = row->line + table[j].line,
+                .column = (table[j].line == 0 ? row->column : 0) + table[j].column - 1,
+                .inlined_function_index = -1,
+                .caller_pos_id = -1,
+            };
+            entries[position] = (MalLineEntry) {.pos_id = position};
+        }
+        functions[i] = (MalFunction) {
+            .compiled = (MalCompiledFunction) row->entry,
+            .positions = line_entries,
+            .name_string_index = -1,
+            .kind = row->flags & MAL_POC_DEFINITION_GENERATOR
+                ? (row->flags & MAL_POC_DEFINITION_ASYNC
+                    ? MAL_FUNCTION_KIND_ASYNC_GENERATOR : MAL_FUNCTION_KIND_GENERATOR)
+                : (row->flags & MAL_POC_DEFINITION_ASYNC
+                    ? MAL_FUNCTION_KIND_ASYNC : MAL_FUNCTION_KIND_NORMAL),
+            .parameter_count = row->parameter_count,
+            .length = row->length,
+            .closure_capture_owner_count = -1,
+            .argument_retention_limit = -1,
+            .file_index = i,
+            .position_count = row->position_count,
+            .strict = true,
+            .has_prototype = (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_GENERATOR)) != 0,
+            .is_class_constructor = (row->flags & MAL_POC_DEFINITION_CLASS) != 0,
+            .is_derived_constructor = (row->flags & MAL_POC_DEFINITION_DERIVED) != 0,
+        };
+        MalString *name = row->flags & MAL_POC_DEFINITION_WIDE_NAME
+            ? mal_string_new_copy(&vm->heap, (const c16 *) (row + 1), (usize) row->name_length)
+            : mal_string_new_latin1_copy(&vm->heap, (const u8 *) (row + 1), (usize) row->name_length);
+        MalValue value = mal_value_from_string(name);
+        metadata[i].values[MAL_FUNCTION_NAME_SLOT] = value;
+        mal_gc_card(&code->header, value);
+    }
+    *blocks = state->blocks;
+    *registration = root;
+    mal_gc_unroot(&span);
+    return true;
+}

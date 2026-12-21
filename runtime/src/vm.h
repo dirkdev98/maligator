@@ -1805,6 +1805,11 @@ typedef struct MalStackTrace {
     MalStackFrameRecord frames[];
 } MalStackTrace;
 
+typedef struct MalDynamicStack {
+    MalHeapHeader header;
+    MalStackTrace *trace;
+} MalDynamicStack;
+
 // Opaque loaded runtime image (vm_load.h); the VM retains the ones it splices
 // for `eval` so their arenas outlive the spliced functions.
 typedef struct MalLoadedRuntimeImage MalLoadedRuntimeImage;
@@ -2125,6 +2130,20 @@ typedef struct MalJobQueue {
     /** The last job the latest collection's root scan reached, until it leaves the queue. */
     struct MalJob *rooted;
 } MalJobQueue;
+
+/* Dynamic rows have stable storage while the startup and splice table can move. */
+#define MAL_DYNAMIC_FUNCTION_BASE (1 << 30)
+
+typedef struct MalDynamicCode {
+    MalHeapHeader header;
+    i32 first;
+    MalRuntimeImage image;
+    MalClosureMetadata *metadata;
+    const void *const *definitions;
+    void *state;
+    void (*mark_state)(struct MalDynamicCode *);
+    void (*release)(struct MalDynamicCode *);
+} MalDynamicCode;
 
 typedef struct MalVm {
     // Generated code reaches these on every call and throw check; leading the struct
@@ -2782,7 +2801,41 @@ typedef struct MalVm {
      */
     i32 profile_current_site_id;
 #endif
+    MalDynamicCode **dynamic_functions;
+    i32 dynamic_function_count;
+    i32 dynamic_function_capacity;
 } MalVm;
+
+static inline bool mal_vm_is_dynamic_function(i32 index) {
+    return index >= MAL_DYNAMIC_FUNCTION_BASE;
+}
+
+static inline MalDynamicCode *mal_vm_dynamic_code(const MalVm *vm, i32 index) {
+    u32 slot = (u32) index - MAL_DYNAMIC_FUNCTION_BASE;
+    return slot < (u32) vm->dynamic_function_count ? vm->dynamic_functions[slot] : nullptr;
+}
+
+static inline const MalFunction *mal_vm_function(const MalVm *vm, i32 index) {
+    if (__builtin_expect(mal_vm_is_dynamic_function(index), 0)) {
+        const MalDynamicCode *code = mal_vm_dynamic_code(vm, index);
+        return &code->image.functions[index - code->first];
+    }
+    return &vm->runtime_image->functions[index];
+}
+
+static inline const MalRuntimeImage *mal_vm_function_image(const MalVm *vm, i32 index) {
+    if (__builtin_expect(mal_vm_is_dynamic_function(index), 0))
+        return &mal_vm_dynamic_code(vm, index)->image;
+    return vm->runtime_image;
+}
+
+static inline MalString *mal_vm_dynamic_function_name(const MalVm *vm, i32 index) {
+    const MalDynamicCode *code = mal_vm_dynamic_code(vm, index);
+    return mal_value_to_string(code->metadata[index - code->first].values[MAL_FUNCTION_NAME_SLOT]);
+}
+
+bool mal_vm_publish_dynamic_code(MalVm *vm, MalDynamicCode *code);
+void mal_vm_reclaim_dynamic_code(MalVm *vm, MalDynamicCode *code);
 
 static inline MalString *mal_vm_cached_code_unit(MalVm *vm, c16 unit) {
     if (unit <= UINT8_MAX) return vm->code_unit_strings[unit];
@@ -3198,7 +3251,7 @@ static inline i32 mal_function_position_entry_id(const MalFunction *function, i3
 
 static inline i32 mal_vm_native_frame_pos_id(const MalVm *vm, const MalNativeFrame *frame) {
     return mal_function_position_entry_id(
-        &vm->runtime_image->functions[frame->function_index], frame->position_entry - 1);
+        mal_vm_function(vm, frame->function_index), frame->position_entry - 1);
 }
 
 static inline void mal_vm_leave_compiled(MalVm *vm) {
@@ -3768,7 +3821,7 @@ static inline MalCompletion mal_vm_call_host_callback(MalVm *vm, MalValue callee
     scope->terminal_argument = 0;
     i32 index = vm->completion.kind == MAL_COMPLETION_THROW ? -1 : mal_vm_compiled_call_index(vm, callee);
 #if !MAL_REALMS && !MAL_PROFILE
-    if (index >= 0 && vm->call_entries[index] != nullptr && vm->runtime_image->functions[index].kind == MAL_FUNCTION_KIND_NORMAL) {
+    if (index >= 0 && vm->call_entries[index] != nullptr && mal_vm_function(vm, index)->kind == MAL_FUNCTION_KIND_NORMAL) {
         MalValue value = vm->call_entries[index](vm, receiver, args, argc, MAL_VALUE_UNDEFINED,
             mal_value_to_function_object(callee)->creation_env, callee, scope);
         return vm->completion.kind == MAL_COMPLETION_THROW ? vm->completion
@@ -4010,7 +4063,7 @@ mal_vm_call_exact_script_compiled_callback(
 
     MalValue value = exact->compiled_callback(
         vm,
-        mal_vm_callee_this(vm, &vm->runtime_image->functions[exact->function_index], this_value),
+        mal_vm_callee_this(vm, mal_vm_function(vm, exact->function_index), this_value),
         args,
         arg_count,
         MAL_VALUE_UNDEFINED,
@@ -4061,7 +4114,7 @@ static inline __attribute__((always_inline)) bool mal_vm_call_numeric_reduce_cal
 #endif
     MAL_PERF_COUNT(array_iteration_numeric_reduce_calls);
     *result = exact->numeric_reduce_callback(
-        vm, mal_vm_callee_this(vm, &vm->runtime_image->functions[exact->function_index], MAL_VALUE_UNDEFINED),
+        vm, mal_vm_callee_this(vm, mal_vm_function(vm, exact->function_index), MAL_VALUE_UNDEFINED),
         accumulator, value, index, receiver, exact->env, exact->callee);
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
@@ -4087,7 +4140,7 @@ mal_vm_call_function_call_direct_compiled(
         expected_function_index >= 0 &&
         expected_function_index < vm->runtime_image->function_count &&
         mal_function_object_function_index(mal_value_to_function_object(target)) == expected_function_index &&
-        !vm->runtime_image->functions[expected_function_index].is_class_constructor) {
+        !mal_vm_function(vm, expected_function_index)->is_class_constructor) {
         const MalExactScriptCall exact = {
             .callee = target,
             .function_index = expected_function_index,

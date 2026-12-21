@@ -43,7 +43,7 @@ MalAsyncFunctionState *mal_async_function_state_new(MalVm *vm) {
 void mal_async_function_release_frame(MalVm *vm, MalAsyncFunctionState *state) {
     MalVmFrame *frame = &state->activation.frame;
     if (mal_gc_marking_active && frame->function != nullptr) {
-        frame->function = &vm->live_runtime_image.functions[frame->function_index];
+        frame->function = mal_vm_function(vm, frame->function_index);
         mal_gc_satb_shade_frame(frame);
     }
     if (frame->registers != state->registers) {

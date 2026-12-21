@@ -1379,6 +1379,8 @@ static const char *const mal_gc_census_type_names[MAL_HEAP_TYPE_COUNT] = {
     [MAL_HEAP_ASYNC_LOCAL_STORAGE_STATE] = "async_local_storage_state",
     [MAL_HEAP_ASYNC_RESOURCE_STATE] = "async_resource_state",
     [MAL_HEAP_ASYNC_RUN_SCOPE_STATE] = "async_run_scope_state",
+    [MAL_HEAP_DYNAMIC_CODE] = "dynamic_code",
+    [MAL_HEAP_DYNAMIC_STACK] = "dynamic_stack",
     [MAL_HEAP_STRING_CURSOR] = "string_cursor",
     [MAL_HEAP_WEAK_MAP_OBJECT] = "weak_map",
     [MAL_HEAP_WEAK_SET_OBJECT] = "weak_set",
@@ -2087,7 +2089,11 @@ static void mal_gc_trace_coroutine_frame_in(
     // Completion releases the buffers; an eval splice can move a suspended function.
     if (state == MAL_GENERATOR_COMPLETED) return;
     if (frame->function != nullptr) {
-        frame->function = &ctx->vm->live_runtime_image.functions[frame->function_index];
+        if (mal_vm_is_dynamic_function(frame->function_index)) {
+            MalDynamicCode *code = mal_vm_dynamic_code(ctx->vm, frame->function_index);
+            mal_gc_shade_in(ctx, &code->header);
+        }
+        frame->function = mal_vm_function(ctx->vm, frame->function_index);
     }
     // The active interpreter owns the advancing safepoint row, not this snapshot.
     if (state == MAL_GENERATOR_EXECUTING && !frame->is_compiled) {
@@ -2295,6 +2301,23 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
     }
 #endif
     switch (cell->type) {
+        case MAL_HEAP_DYNAMIC_STACK: {
+            const MalStackTrace *trace = ((MalDynamicStack *) cell)->trace;
+            for (; trace != nullptr; trace = trace->async_parent) {
+                for (i32 i = 0; i < trace->frame_count; i++) {
+                    MalDynamicCode *code = mal_vm_dynamic_code(ctx->vm, trace->frames[i].function_index);
+                    if (code != nullptr) mal_gc_shade_in(ctx, &code->header);
+                }
+            }
+            return;
+        }
+        case MAL_HEAP_DYNAMIC_CODE: {
+            MalDynamicCode *code = (MalDynamicCode *) cell;
+            if (code->mark_state != nullptr) code->mark_state(code);
+            for (i32 i = 0; i < code->image.function_count; i++)
+                mal_gc_mark_value_in(ctx, code->metadata[i].values[MAL_FUNCTION_NAME_SLOT]);
+            return;
+        }
         case MAL_HEAP_STRING: {
             MalString *string = (MalString *) cell;
             if (string->storage == MAL_STRING_STORAGE_DEPENDENT) {
@@ -2459,7 +2482,12 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
             break;
         }
         case MAL_HEAP_FUNCTION_OBJECT: {
-            MalEnv *env = ((MalFunctionObject *) cell)->creation_env;
+            MalFunctionObject *function = (MalFunctionObject *) cell;
+            if (mal_vm_is_dynamic_function(function->function_index)) {
+                MalDynamicCode *code = mal_vm_dynamic_code(ctx->vm, function->function_index);
+                mal_gc_shade_in(ctx, &code->header);
+            }
+            MalEnv *env = function->creation_env;
             if (env != nullptr && !mal_env_is_single_owner(env) &&
                     mal_env_is_capture_display(env)) {
                 // Fallback closures can borrow a display coallocated in another function.
@@ -3119,6 +3147,12 @@ static void mal_gc_scan_roots(MalVm *vm) {
 
 static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *cell) {
     switch (cell->type) {
+        case MAL_HEAP_DYNAMIC_STACK:
+            mal_vm_free_stack_trace(((MalDynamicStack *) cell)->trace);
+            return;
+        case MAL_HEAP_DYNAMIC_CODE:
+            mal_vm_reclaim_dynamic_code(g_gc_vm, (MalDynamicCode *) cell);
+            return;
         case MAL_HEAP_STRING: {
             MalString *string = (MalString *) cell;
             if (string->storage == MAL_STRING_STORAGE_PREPARED_UTF8) {

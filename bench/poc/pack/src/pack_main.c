@@ -1,5 +1,6 @@
 #include "builtin_bigint.h"
 #include "mal_poc.h"
+#include "pack_state.h"
 #include "pack_installers.h"
 
 #include <errno.h>
@@ -304,7 +305,7 @@ static usize mal_poc_name_bytes(const MalPocDefinition *row) {
 }
 
 /* The row's file, after its padded name. */
-static const char *mal_poc_row_file(const MalPocDefinition *row) {
+const char *mal_poc_row_file(const MalPocDefinition *row) {
     return (const char *) (row + 1) + mal_poc_padded(mal_poc_name_bytes(row));
 }
 
@@ -400,7 +401,7 @@ enum {
  */
 static char *program_source_root;
 
-static char *mal_poc_file_url(const char *root, const char *file, usize file_length) {
+char *mal_poc_file_url(const char *root, const char *file, usize file_length) {
     static const char scheme[] = "file:///";
     usize root_length = strlen(root);
     while (file_length >= 3 && memcmp(file, "../", 3) == 0 && root_length > sizeof scheme - 1) {
@@ -449,7 +450,7 @@ static char *mal_poc_entry_path(const char *url) {
  * A linked row's table follows its function's code. A launch row has no code of its
  * own to follow, so its table follows the row.
  */
-static const MalPocPosition *mal_poc_row_positions(const MalPocDefinition *row, bool launched) {
+const MalPocPosition *mal_poc_row_positions(const MalPocDefinition *row, bool launched) {
     const byte *base = launched ? (const byte *) row : (const byte *) row->entry;
     return (const MalPocPosition *) (base + row->positions);
 }
@@ -829,18 +830,6 @@ static bool mal_poc_stack_depths_equal(const MalPocStackDepths *before, const Ma
  * `blocks`, which generated code indexes by function index, so the record is found
  * from the VM alone and `blocks` comes last.
  */
-typedef struct MalPocIsolateState {
-    /* What mal_poc_function_value created, by function index. */
-    MalValue *function_values;
-    /* Module cells, addressed through the owner's definition index. */
-    MalValue **module_cells;
-    MalValue *cells;
-    i32 cell_count;
-    /* Every definition's state block, in one allocation. */
-    byte *storage;
-    void *blocks[];
-} MalPocIsolateState;
-
 /* What the pack's isolate API keeps besides the VM, which carries the state. */
 struct MalPocIsolate {
     MalVm vm;
@@ -857,6 +846,25 @@ static MalPocIsolateState *mal_poc_state_of(MalVm *vm) {
         abort();
     }
     return (MalPocIsolateState *) ((byte *) vm->compiled_state - offsetof(MalPocIsolateState, blocks));
+}
+
+static const MalPocDefinition *mal_poc_definition_at(MalVm *vm, i32 index) {
+    if (mal_vm_is_dynamic_function(index)) {
+        MalDynamicCode *code = mal_vm_dynamic_code(vm, index);
+        return code != nullptr ? code->definitions[index - code->first] : nullptr;
+    }
+    return (u32) index - 1 < (u32) definition_row_count ? definition_rows[index] : nullptr;
+}
+
+static MalPocIsolateState *mal_poc_function_state(MalVm *vm, i32 *index, MalHeapHeader **owner) {
+    if (mal_vm_is_dynamic_function(*index)) {
+        MalDynamicCode *code = mal_vm_dynamic_code(vm, *index);
+        *index -= code->first;
+        *owner = &code->header;
+        return code->state;
+    }
+    *owner = nullptr;
+    return mal_poc_state_of(vm);
 }
 
 /*
@@ -898,39 +906,43 @@ static usize mal_poc_block_bytes(const MalPocDefinition *row) {
     return (usize) row->site_count * sizeof(MalPocSite) + (usize) row->key_count * sizeof(MalValue);
 }
 
-static void mal_poc_initialize_isolate(MalVm *vm) {
-    usize functions = (usize) definition_row_count + 1;
-    MalPocIsolateState *state = calloc(1, sizeof *state + functions * sizeof(void *));
+MalPocIsolateState *mal_poc_allocate_state(MalPocDefinition **rows, i32 first, i32 end) {
+    MalPocIsolateState *state = calloc(1, sizeof *state + (usize) end * sizeof(void *));
     if (state == nullptr) abort();
     usize bytes = 0;
-    for (i32 function = 1; function <= definition_row_count; function++)
-        bytes += mal_poc_block_bytes(definition_rows[function]);
+    usize cell_count = 0;
+    for (i32 function = first; function < end; function++) {
+        bytes += mal_poc_block_bytes(rows[function]);
+        cell_count += (usize) mal_poc_module_cells(rows[function]);
+    }
+    if (cell_count > INT32_MAX) abort();
     state->storage = bytes > 0 ? calloc(1, bytes) : nullptr;
     if (bytes > 0 && state->storage == nullptr) abort();
     byte *block = state->storage;
-    for (i32 function = 1; function <= definition_row_count; function++) {
-        usize block_bytes = mal_poc_block_bytes(definition_rows[function]);
+    for (i32 function = first; function < end; function++) {
+        usize block_bytes = mal_poc_block_bytes(rows[function]);
         state->blocks[function] = block_bytes > 0 ? block : nullptr;
-        block += block_bytes;
+        if (block_bytes > 0) block += block_bytes;
     }
-    state->function_values = calloc(functions, sizeof *state->function_values);
+    state->function_values = calloc((usize) end, sizeof *state->function_values);
     if (state->function_values == nullptr) abort();
-    usize cell_count = 0;
-    for (i32 function = 1; function <= definition_row_count; function++)
-        cell_count += (usize) mal_poc_module_cells(definition_rows[function]);
-    if (cell_count > INT32_MAX) abort();
     if (cell_count > 0) {
-        state->module_cells = calloc(functions, sizeof *state->module_cells);
+        state->module_cells = calloc((usize) end, sizeof *state->module_cells);
         state->cells = malloc(cell_count * sizeof *state->cells);
         if (state->module_cells == nullptr || state->cells == nullptr) abort();
         MalValue *cell = state->cells;
-        for (i32 function = 1; function <= definition_row_count; function++) {
-            i32 count = mal_poc_module_cells(definition_rows[function]);
+        for (i32 function = first; function < end; function++) {
+            i32 count = mal_poc_module_cells(rows[function]);
             if (count > 0) state->module_cells[function] = cell;
             for (i32 slot = 0; slot < count; slot++) *cell++ = MAL_VALUE_EMPTY;
         }
         state->cell_count = (i32) cell_count;
     }
+    return state;
+}
+
+static void mal_poc_initialize_isolate(MalVm *vm) {
+    MalPocIsolateState *state = mal_poc_allocate_state(definition_rows, 1, definition_row_count + 1);
     vm->compiled_state = state->blocks;
     mal_gc_register_root_source(mal_poc_mark_isolate_state, nullptr);
     if (!mal_vm_register_runtime_cleanup(vm, mal_poc_isolate_cleanup)) abort();
@@ -1338,14 +1350,13 @@ void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue 
 MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalEnv *captures) {
     mal_poc_stress_effect(vm);
     i32 function = definition->function;
-    if (function < 1 || function > definition_row_count || definition_rows[function] != definition) abort();
+    if (mal_poc_definition_at(vm, function) != definition) abort();
     return mal_vm_op_create_function(vm, function, captures);
 }
 
 const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee) {
-    (void) vm;
     if (!mal_value_is_function_object(callee)) return nullptr;
-    return mal_poc_function_definition(mal_value_to_function_object(callee));
+    return mal_poc_definition_at(vm, mal_function_object_function_index(mal_value_to_function_object(callee)));
 }
 
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
@@ -1924,12 +1935,14 @@ MalValue mal_poc_to_string(MalVm *vm, MalValue value) {
 
 MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition) {
     i32 function = definition->function;
-    if (function < 1 || function > definition_row_count || definition_rows[function] != definition) abort();
-    MalValue *values = mal_poc_state_of(vm)->function_values;
+    if (mal_poc_definition_at(vm, function) != definition) abort();
+    MalHeapHeader *owner;
+    MalValue *values = mal_poc_function_state(vm, &function, &owner)->function_values;
     if (values[function] == 0) {
-        MalValue created = mal_vm_op_create_function(vm, function, nullptr);
+        MalValue created = mal_vm_op_create_function(vm, definition->function, nullptr);
         mal_poc_require_memory(vm, "creating a function object");
         values[function] = created;
+        mal_gc_card(owner, created);
     }
     return values[function];
 }
@@ -2354,18 +2367,27 @@ MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const Ma
     bool var = slot < 0;
     if (var) slot = ~slot;
     if (slot >= mal_poc_module_cells(row)) abort();
-    MalValue *cell = &mal_poc_state_of(vm)->module_cells[row->function][slot];
+    i32 index = row->function;
+    MalHeapHeader *owner;
+    MalPocIsolateState *state = mal_poc_function_state(vm, &index, &owner);
+    MalValue *cell = &state->module_cells[index][slot];
     switch (operation) {
     case MAL_POC_MODULE_READ:
         if (*cell != MAL_VALUE_EMPTY) return *cell;
         if (!var) mal_poc_throw_uninitialized(vm, operands[1]);
         break;
     case MAL_POC_MODULE_INITIALIZE:
+        if (owner != nullptr) mal_gc_write_barrier(*cell);
         *cell = operands[1];
+        mal_gc_card(owner, *cell);
         break;
     case MAL_POC_MODULE_ASSIGN:
         if (*cell == MAL_VALUE_EMPTY && !var) mal_poc_throw_uninitialized(vm, operands[1]);
-        else *cell = operands[2];
+        else {
+            if (owner != nullptr) mal_gc_write_barrier(*cell);
+            *cell = operands[2];
+            mal_gc_card(owner, *cell);
+        }
         break;
     default:
         abort();
@@ -2963,6 +2985,25 @@ static void mal_poc_evaluate_module(MalVm *vm, MalValue body) {
         return;
     }
     i32 function = mal_function_object_function_index(mal_value_to_function_object(body));
+    if (mal_vm_is_dynamic_function(function)) {
+        MalHeapHeader *owner;
+        MalPocIsolateState *state = mal_poc_function_state(vm, &function, &owner);
+        MalValue *status = &state->evaluations[2 * function];
+        if (*status == mal_value_from_i32(MAL_POC_EVAL_FAILED)) {
+            mal_poc_throw(vm, status[1]);
+        } else if (*status == 0) {
+            *status = mal_value_from_i32(MAL_POC_EVAL_RUNNING);
+            MalCompletion result = mal_vm_call_value(vm, body, MAL_VALUE_UNDEFINED, nullptr, 0);
+            if (result.kind == MAL_COMPLETION_THROW) {
+                status[1] = result.value;
+                mal_gc_card(owner, result.value);
+                *status = mal_value_from_i32(MAL_POC_EVAL_FAILED);
+            } else {
+                *status = mal_value_from_i32(MAL_POC_EVAL_FINISHED);
+            }
+        }
+        return;
+    }
     if (function < 1 || function > definition_row_count) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module body");
         return;

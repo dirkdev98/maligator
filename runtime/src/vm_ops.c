@@ -726,7 +726,7 @@ static bool mal_vm_script_function_has_prototype(MalVm *vm, MalValue value) {
         return false;
     }
     i32 index = mal_function_object_function_index(mal_value_to_function_object(value));
-    const MalFunction *function = &vm->runtime_image->functions[index];
+    const MalFunction *function = mal_vm_function(vm, index);
     return function->has_prototype && function->kind != MAL_FUNCTION_KIND_ASYNC;
 }
 
@@ -2490,7 +2490,7 @@ static bool mal_vm_capture_chain_is_complete(MalEnv *env, const i32 *owners, i32
 }
 
 bool mal_vm_closure_chain_has_owners(MalVm *vm, i32 function_index, MalEnv *creation_env) {
-    const MalFunction *definition = &vm->runtime_image->functions[function_index];
+    const MalFunction *definition = mal_vm_function(vm, function_index);
     if (definition->closure_captures == nullptr) return false;
     const i32 *owners = definition->closure_captures->owners;
     MalEnv *env = creation_env;
@@ -2547,7 +2547,7 @@ static i32 mal_vm_closure_snapshot_count(const MalVm *vm, const MalClosureCaptur
     if (value_count == 0) return 0;
     i32 owner = layout->values[0].owner_function_index;
     if (owner < 0 || owner >= vm->runtime_image->function_count ||
-            vm->runtime_image->functions[owner].captured_count <= value_count + 1) {
+            mal_vm_function(vm, owner)->captured_count <= value_count + 1) {
         return 0;
     }
     for (i32 i = 1; i < value_count; i++) {
@@ -2623,6 +2623,11 @@ static inline __attribute__((always_inline)) MalClosureMetadataPool *mal_vm_clos
 static inline __attribute__((always_inline)) MalClosureMetadata *mal_vm_closure_metadata_row(
     MalVm *vm, i32 function_index
 ) {
+    if (__builtin_expect(mal_vm_is_dynamic_function(function_index), 0)) {
+        MalDynamicCode *code = mal_vm_dynamic_code(vm, function_index);
+        MalClosureMetadata *row = &code->metadata[function_index - code->first];
+        return row->storage.fields != nullptr ? row : nullptr;
+    }
     usize page_index = (u32) function_index / MAL_CLOSURE_METADATA_PAGE_SIZE;
     usize slot = (u32) function_index % MAL_CLOSURE_METADATA_PAGE_SIZE;
     MalClosureMetadataPool *pool = mal_vm_closure_metadata_pool(vm);
@@ -2647,25 +2652,34 @@ static __attribute__((noinline)) MalClosureMetadata *mal_vm_init_closure_metadat
             true);
         assert(vm->closure_metadata_shape->inline_count == 2);
     }
-    usize page_index = (u32) function_index / MAL_CLOSURE_METADATA_PAGE_SIZE;
-    usize slot = (u32) function_index % MAL_CLOSURE_METADATA_PAGE_SIZE;
-    MalClosureMetadataPool *pool = mal_vm_closure_metadata_pool(vm);
-    if (page_index >= pool->page_count) {
-        usize count = ((usize) vm->function_capacity + MAL_CLOSURE_METADATA_PAGE_SIZE - 1)
-            / MAL_CLOSURE_METADATA_PAGE_SIZE;
-        MalClosureMetadata **pages = realloc(pool->pages, sizeof(*pages) * count);
-        if (pages == nullptr) abort();
-        memset(pages + pool->page_count, 0, sizeof(*pages) * (count - pool->page_count));
-        pool->pages = pages;
-        pool->page_count = count;
+    MalClosureMetadata *row;
+    if (mal_vm_is_dynamic_function(function_index)) {
+        MalDynamicCode *code = mal_vm_dynamic_code(vm, function_index);
+        row = &code->metadata[function_index - code->first];
+    } else {
+        usize page_index = (u32) function_index / MAL_CLOSURE_METADATA_PAGE_SIZE;
+        usize slot = (u32) function_index % MAL_CLOSURE_METADATA_PAGE_SIZE;
+        MalClosureMetadataPool *pool = mal_vm_closure_metadata_pool(vm);
+        if (page_index >= pool->page_count) {
+            usize count = ((usize) vm->function_capacity + MAL_CLOSURE_METADATA_PAGE_SIZE - 1)
+                / MAL_CLOSURE_METADATA_PAGE_SIZE;
+            MalClosureMetadata **pages = realloc(pool->pages, sizeof(*pages) * count);
+            if (pages == nullptr) abort();
+            memset(pages + pool->page_count, 0, sizeof(*pages) * (count - pool->page_count));
+            pool->pages = pages;
+            pool->page_count = count;
+        }
+        MalClosureMetadata *page = pool->pages[page_index];
+        if (page == nullptr) {
+            page = calloc(MAL_CLOSURE_METADATA_PAGE_SIZE, sizeof(*page));
+            if (page == nullptr) abort();
+            pool->pages[page_index] = page;
+        }
+        row = &page[slot];
     }
-    MalClosureMetadata *page = pool->pages[page_index];
-    if (page == nullptr) {
-        page = calloc(MAL_CLOSURE_METADATA_PAGE_SIZE, sizeof(*page));
-        if (page == nullptr) abort();
-        pool->pages[page_index] = page;
-    }
-    MalString *name = definition->name_string_index >= 0 &&
+    MalString *name = mal_vm_is_dynamic_function(function_index)
+        ? mal_vm_dynamic_function_name(vm, function_index)
+        : definition->name_string_index >= 0 &&
             definition->name_string_index < vm->runtime_image->string_constant_count
         ? mal_vm_string_constant(vm, definition->name_string_index)
         : mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY);
@@ -2689,12 +2703,12 @@ static __attribute__((noinline)) MalClosureMetadata *mal_vm_init_closure_metadat
     MalObject *prototype = mal_value_to_object(vm->intrinsics[prototype_slot]);
     // Each realm installs the intrinsic once before its script closures can borrow it.
     mal_object_mark_as_prototype(prototype);
-    page[slot] = (MalClosureMetadata) {
+    *row = (MalClosureMetadata) {
         .values = {mal_value_from_i32(definition->length), mal_value_from_string(name)},
-        .storage = {.prototype = prototype, .fields = page[slot].values},
+        .storage = {.prototype = prototype, .fields = row->values},
     };
-    mal_vm_plan_closure_captures(vm, definition, &page[slot]);
-    return &page[slot];
+    mal_vm_plan_closure_captures(vm, definition, row);
+    return row;
 }
 
 static inline __attribute__((always_inline)) MalClosureMetadata *mal_vm_closure_metadata(
@@ -2749,7 +2763,7 @@ static inline __attribute__((always_inline)) void mal_vm_link_owner_vector(
 static __attribute__((noinline)) MalValue mal_vm_create_function(
     MalVm *vm, i32 function_index, MalEnv *creation_env
 ) {
-    const MalFunction *definition = &vm->runtime_image->functions[function_index];
+    const MalFunction *definition = mal_vm_function(vm, function_index);
     const MalClosureCaptureLayout *layout = definition->closure_captures;
     i32 capture_count = layout != nullptr
         ? definition->closure_capture_owner_count : -1;
@@ -2916,7 +2930,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_fill_frame_copy(
 static __attribute__((noinline)) MalValue mal_vm_create_function_from_frame_slow(
     MalVm *vm, i32 function_index, const MalValue *values
 ) {
-    const MalFunction *definition = &vm->runtime_image->functions[function_index];
+    const MalFunction *definition = mal_vm_function(vm, function_index);
     const MalClosureCaptureLayout *layout = definition->closure_captures;
     assert(layout != nullptr && layout->values != nullptr);
     i32 value_count = layout->value_count;
@@ -3296,7 +3310,7 @@ static bool mal_vm_try_interp_call_targets(
         return false;
     }
 
-    const MalFunction *function = &vm->runtime_image->functions[expected_function_index];
+    const MalFunction *function = mal_vm_function(vm, expected_function_index);
     if (function->compiled != nullptr || function->is_class_constructor) {
         i32 caller_frame_index = vm->frame_count - 1;
         MalCompletion completion = mal_vm_call_exact_script(
@@ -3340,7 +3354,7 @@ static bool mal_vm_try_interp_construct_exact(
     if (mal_function_object_function_index(function_object) != expected_function_index) {
         return false;
     }
-    const MalFunction *function = &vm->runtime_image->functions[expected_function_index];
+    const MalFunction *function = mal_vm_function(vm, expected_function_index);
     if (function->compiled != nullptr) {
         i32 caller_frame_index = vm->frame_count - 1;
         MalCompletion completion = mal_vm_construct_direct(
@@ -4315,8 +4329,8 @@ static void mal_vm_fill_interp_call_cache(
     }
     i32 function_index = mal_function_object_function_index(mal_value_to_function_object(callee));
     if (function_index < 0 || function_index >= vm->runtime_image->function_count ||
-        vm->runtime_image->functions[function_index].compiled != nullptr ||
-        vm->runtime_image->functions[function_index].is_class_constructor) {
+        mal_vm_function(vm, function_index)->compiled != nullptr ||
+        mal_vm_function(vm, function_index)->is_class_constructor) {
         return;
     }
 
@@ -4415,7 +4429,7 @@ static void mal_vm_call_dispatch(MalVm *vm, MalValue callee, MalValue this_value
         mal_vm_remarshal_bound_args(vm, base, &resolution);
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
             i32 function_index = mal_function_object_function_index(mal_value_to_function_object(resolution.callee));
-            const MalFunction *function = &vm->runtime_image->functions[function_index];
+            const MalFunction *function = mal_vm_function(vm, function_index);
             MalEnv *env = mal_value_to_function_object(resolution.callee)->creation_env;
 
 #if MAL_REALMS
@@ -4504,7 +4518,7 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
         vm->value_stack_size = base;
     } else if (mal_value_is_function_object(resolution.callee)) {
         i32 callee_index = mal_function_object_function_index(mal_value_to_function_object(resolution.callee));
-        const MalFunction *callee_fn = &vm->runtime_image->functions[callee_index];
+        const MalFunction *callee_fn = mal_vm_function(vm, callee_index);
         if (callee_fn->kind != MAL_FUNCTION_KIND_NORMAL || !callee_fn->has_prototype) {
             // Not a constructor: generators/async (non-normal kind) and, among
             // normal-kind functions, methods/getters/setters/arrows (no prototype).
@@ -4520,7 +4534,7 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
             return;
         }
 
-        const MalFunction *function = &vm->runtime_image->functions[callee_index];
+        const MalFunction *function = mal_vm_function(vm, callee_index);
 
 #if MAL_REALMS
         // Enter the constructor's realm BEFORE allocating the default `this`, so a
@@ -5580,7 +5594,7 @@ static MalValue mal_vm_rest_forward_state(
     if ((flags & MAL_REST_FORWARD_ARGUMENTS_OBJECT) == 0)
         return mal_create_rest_arguments(vm, args, arg_count, start);
     bool mapped = (flags & MAL_REST_FORWARD_MAPPED) != 0;
-    const MalFunction *owner = mapped ? &vm->runtime_image->functions[owner_index] : nullptr;
+    const MalFunction *owner = mapped ? mal_vm_function(vm, owner_index) : nullptr;
     return mal_create_arguments_object(vm, args, arg_count, owner_callee,
         owner_env, owner_index, mapped, mapped ? owner->mapped_argument_count : 0,
         mapped ? owner->mapped_argument_slots : nullptr);
@@ -5601,7 +5615,7 @@ MalCompletion mal_vm_op_call_rest_arguments(
     bool apply = (flags & MAL_REST_FORWARD_APPLY) != 0;
     bool construct = (flags & MAL_REST_FORWARD_CONSTRUCT) != 0;
     bool mapped = (flags & MAL_REST_FORWARD_MAPPED) != 0;
-    const MalFunction *owner = mapped ? &vm->runtime_image->functions[owner_index] : nullptr;
+    const MalFunction *owner = mapped ? mal_vm_function(vm, owner_index) : nullptr;
     bool mapped_values = mapped && owner->mapped_argument_count > 0;
     MalEnv *parameter_env = mapped_values ? mal_vm_capture_owner(owner_env, owner_index) : nullptr;
     i32 count = arg_count > start ? arg_count - start : 0;
@@ -5670,7 +5684,7 @@ void mal_op_call_rest_arguments(MalCallable *callable, const MalInstruction *ins
     bool construct = (flags & MAL_REST_FORWARD_CONSTRUCT) != 0;
     bool mapped = (flags & MAL_REST_FORWARD_MAPPED) != 0;
     MalValue owner_callee = data[4] < 0 ? MAL_VALUE_UNDEFINED : callable->registers[data[4]];
-    const MalFunction *owner = mapped ? &vm->runtime_image->functions[callable->function_index] : nullptr;
+    const MalFunction *owner = mapped ? mal_vm_function(vm, callable->function_index) : nullptr;
     bool mapped_values = mapped && owner->mapped_argument_count > 0;
     MalEnv *parameter_env = mapped_values ? mal_vm_capture_owner(callable->env, callable->function_index) : nullptr;
     MalValue *state = &callable->registers[data[3]];
@@ -6675,7 +6689,7 @@ static bool mal_vm_function_is_generator(MalVm *vm, MalValue function_value) {
     }
 
     i32 index = mal_function_object_function_index(mal_value_to_function_object(function_value));
-    return vm->runtime_image->functions[index].kind == MAL_FUNCTION_KIND_GENERATOR;
+    return mal_vm_function(vm, index)->kind == MAL_FUNCTION_KIND_GENERATOR;
 }
 
 /**
@@ -6702,7 +6716,7 @@ MalValue mal_vm_function_prototype(MalVm *vm, MalValue function_value) {
     u8 lazy_keys = 0;
     if (function_object != nullptr) {
         i32 index = mal_function_object_function_index(function_object);
-        const MalFunction *definition = &vm->runtime_image->functions[index];
+        const MalFunction *definition = mal_vm_function(vm, index);
         kind = definition->kind;
         is_class_constructor = definition->is_class_constructor;
         if (!is_class_constructor && definition->has_prototype && kind != MAL_FUNCTION_KIND_ASYNC) {
@@ -6811,7 +6825,7 @@ static bool mal_vm_resolve_synthetic_property(MalVm *vm, MalValue object_value, 
             // no `prototype`; async (non-generator) functions likewise. Only
             // constructors and generators materialize one.
             i32 function_index = mal_function_object_function_index(mal_value_to_function_object(object_value));
-            const MalFunction *fn = &vm->runtime_image->functions[function_index];
+            const MalFunction *fn = mal_vm_function(vm, function_index);
             if (fn->has_prototype && fn->kind != MAL_FUNCTION_KIND_ASYNC) {
                 *value_out = mal_vm_function_prototype(vm, object_value);
                 return true;
@@ -7803,7 +7817,7 @@ bool mal_vm_is_constructor(MalVm *vm, MalValue value) {
     }
     if (mal_value_is_function_object(value)) {
         i32 index = mal_function_object_function_index(mal_value_to_function_object(value));
-        const MalFunction *fn = &vm->runtime_image->functions[index];
+        const MalFunction *fn = mal_vm_function(vm, index);
         // A normal function or class constructor is a constructor; a
         // method/getter/setter/arrow (normal kind, no `prototype`) is not.
         return fn->kind == MAL_FUNCTION_KIND_NORMAL && fn->has_prototype;
@@ -8437,7 +8451,7 @@ static bool mal_vm_method_shares_constructor_scopes(
     MalEnv *env = method->creation_env;
     if (env == nullptr || env == constructor->creation_env) return true;
     const MalFunction *definition =
-        &vm->runtime_image->functions[mal_function_object_function_index(method)];
+        mal_vm_function(vm, mal_function_object_function_index(method));
     const MalClosureCaptureLayout *layout = definition->closure_captures;
     if (layout == nullptr || constructor->creation_env == nullptr) return false;
     for (i32 index = 0; index < definition->closure_capture_owner_count; index++) {
@@ -12702,7 +12716,7 @@ MalGeneratorObject *mal_vm_op_generator_start_compiled(
     }
     generator->activation.frame.vm = vm;
     generator->activation.frame.function_index = function_index;
-    generator->activation.frame.function = &vm->live_runtime_image.functions[function_index];
+    generator->activation.frame.function = mal_vm_function(vm, function_index);
     generator->activation.frame.compiled_register_count = register_count;
     generator->activation.frame.compiled_suspend_position_entry = 0;
     generator->activation.frame.is_compiled = true;
@@ -12886,7 +12900,7 @@ MalAsyncFunctionState *mal_vm_op_async_suspend_compiled(
 
     state->activation.frame.vm = vm;
     state->activation.frame.function_index = function_index;
-    state->activation.frame.function = &vm->live_runtime_image.functions[function_index];
+    state->activation.frame.function = mal_vm_function(vm, function_index);
     state->activation.frame.registers = registers;
     state->activation.frame.compiled_register_count = register_count;
     state->activation.frame.compiled_suspend_position_entry = 0;

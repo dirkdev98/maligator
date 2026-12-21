@@ -32,6 +32,7 @@ import { sha256 } from "../../../src/store/store.ts";
 import { pinnedZigDownload } from "../../../src/toolchain-fetch.ts";
 
 const runnerSource = path.join(import.meta.dirname, "runner.c");
+const executorSource = path.join(import.meta.dirname, "../pack/src/portable_executor.c");
 const fullRunnerName = "runner-full";
 
 const deferredInstallers = new Set([
@@ -86,6 +87,8 @@ export function prepareRunner(
 			pack.linkArgs,
 			pack.target === "aarch64-apple-darwin" ? [pack.minimumOs, pack.sdk] : [],
 			sha256(readFileSync(runnerSource)),
+			sha256(readFileSync(executorSource)),
+			sha256(readFileSync(import.meta.filename)),
 			header,
 			fullHeader,
 			toolchain.version,
@@ -105,26 +108,50 @@ export function prepareRunner(
 	function compile(name: string, header: string) {
 		writeFileSync(path.join(staging, "portable_ops.h"), header);
 		const object = path.join(staging, "runner.o");
-		execFileSync(
-			toolchain.cc,
-			[
-				...toolchain.target,
-				...(fixtureEntry === undefined ? [] : ["-DMAL_RUNNER_FIXTURE"]),
-				"-std=c2x",
-				"-O2",
-				"-Wall",
-				"-Wextra",
-				"-I",
-				include,
-				"-I",
-				staging,
-				"-c",
-				runnerSource,
-				"-o",
-				object,
-			],
-			{ stdio: ["ignore", "pipe", "pipe"] },
-		);
+		const executor = path.join(staging, "portable_executor.o");
+		const archive = path.join(staging, "libmal_portable_executor.a");
+		const sanitizerFlags =
+			pack.sanitizer === "ubsan"
+				? ["-fsanitize=undefined", "-fno-sanitize-recover=all"]
+				: pack.sanitizer === "asan"
+					? [
+							"-fsanitize=undefined",
+							"-fno-sanitize-recover=all",
+							"-Xclang",
+							"-fsanitize=address",
+							"-Xclang",
+							"-fsanitize-address-use-after-return=never",
+						]
+					: [];
+		for (const [source, output] of [
+			[runnerSource, object],
+			[executorSource, executor],
+		] as const) {
+			execFileSync(
+				toolchain.cc,
+				[
+					...toolchain.target,
+					...(fixtureEntry === undefined ? [] : ["-DMAL_RUNNER_FIXTURE"]),
+					"-std=c2x",
+					"-O2",
+					"-Wall",
+					...sanitizerFlags,
+					"-Wextra",
+					"-I",
+					include,
+					"-I",
+					staging,
+					"-c",
+					source,
+					"-o",
+					output,
+				],
+				{ stdio: ["ignore", "pipe", "pipe"] },
+			);
+		}
+		execFileSync("ar", ["rcs", archive, executor], {
+			env: { ...process.env, ZERO_AR_DATE: "1" },
+		});
 		execFileSync(
 			toolchain.ld,
 			[
@@ -132,12 +159,15 @@ export function prepareRunner(
 				path.join(staging, name),
 				object,
 				...(fixtureEntry === undefined ? [] : [entry]),
+				archive,
 				...pack.linkInputs,
 				...pack.linkArgs,
 			],
 			{ stdio: ["ignore", "pipe", "pipe"] },
 		);
 		rmSync(object);
+		rmSync(executor);
+		rmSync(archive);
 	}
 	try {
 		if (fixtureEntry !== undefined) writeFileSync(entry, fixtureEntry);

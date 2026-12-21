@@ -585,6 +585,13 @@ typedef enum MalPocScriptDeclaration {
 /** The application's entry, called once after the VM and its host installs are ready. */
 MalValue mal_app_main(MalVm *vm);
 
+/* A live portable binding can be held by publishing owner as a GC root. */
+bool mal_poc_register_portable(
+    MalVm *vm, MalPocDefinition **rows, int32_t count, const char *source_root,
+    bool precise, void *owner, void (*release)(void *), MalValue *registration, void ***blocks);
+bool mal_poc_portable_installer_available(const char *name);
+bool mal_poc_portable_roots_compatible(const MalVm *vm, bool precise);
+
 /* What the pack starts the VM with; `mal_poc_launch` may change it first. */
 typedef struct MalPocLaunch {
     /*
