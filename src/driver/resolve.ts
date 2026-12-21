@@ -500,7 +500,10 @@ export class RealPaths {
 	#entry(file: string): { target: string } | "file" | "directory" | "other" | "missing" {
 		this.lookups++;
 		try {
-			const stat = lstatSync(file);
+			// Resolution probes many paths that do not exist; an ENOENT exception per miss
+			// costs more than the lookup itself.
+			const stat = lstatSync(file, { throwIfNoEntry: false });
+			if (stat === undefined) return "missing";
 			if (stat.isSymbolicLink()) return { target: readlinkSync(file) };
 			if (stat.isDirectory()) return "directory";
 			return stat.isFile() ? "file" : "other";

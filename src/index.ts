@@ -1,7 +1,16 @@
 #!/usr/bin/env node
 
-import { developmentInstallation, runCli } from "./cli-commands.ts";
-import { stripDefinitionTypes } from "./definition-module.ts";
+import { enableCompileCache } from "node:module";
+
+// Loading the CLI and the compiler costs every command tens of milliseconds, most of
+// it Node's type stripping; Node's compile cache keeps both the stripped source and
+// the bytecode across processes. The CLI is imported only once it is enabled, so the
+// cache covers every module a command reaches.
+enableCompileCache();
+
+const [{ developmentInstallation, runCli }, { stripDefinitionTypes }] = await Promise.all(
+	[import("./cli-commands.ts"), import("./definition-module.ts")],
+);
 
 await runCli(process.argv.slice(2), {
 	stripTypes: stripDefinitionTypes,
