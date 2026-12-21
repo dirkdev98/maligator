@@ -3,6 +3,7 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { linuxPackCompiler } from "../../bench/poc/pack/prepare.ts";
+import { maligatorCacheDirectory } from "../../src/cache-root.ts";
 import {
 	buildsNative,
 	hostTarget,
@@ -63,8 +64,15 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 	beforeAll(() => {
 		pack = preparedPack();
 		if (hostTarget === "x86_64-unknown-linux-gnu") {
-			// Isolate the artifact cache without losing the pack's pinned compiler.
+			// Every build gets a fresh artifact cache, but keeps the pack's pinned compiler
+			// and Zig's global cache: without it, Zig rebuilds the target's libc for every
+			// build, about 30 s each.
 			environment.ZIG = linuxPackCompiler(hostTarget, environment).tools.zig?.path;
+			environment.ZIG_GLOBAL_CACHE_DIR ??= path.join(
+				maligatorCacheDirectory(undefined, environment),
+				"zig",
+				"global",
+			);
 		}
 	}, 20 * 60_000);
 
