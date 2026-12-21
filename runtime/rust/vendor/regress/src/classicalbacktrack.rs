@@ -478,37 +478,25 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         end_group: CaptureGroupID,
         negate: bool,
     ) -> bool {
-        // Copy capture groups, because if the match fails (or if we are inverted)
-        // we need to restore these.
         let range = (start_group as usize)..(end_group as usize);
-        // TODO: consider retaining storage here?
-        // Temporarily defeat backtracking.
         let saved_groups = self.s.groups.iat(range.clone()).to_vec();
 
-        // Start with an "empty" backtrack stack.
-        // TODO: consider using a stack-allocated array.
-        let mut saved_bts = vec![BacktrackInsn::Exhausted];
-        core::mem::swap(&mut self.bts, &mut saved_bts);
-
-        // Enter into the lookaround's instruction stream.
+        // Assertions are atomic. A sentinel isolates their alternatives even
+        // when they run in the same vector as the enclosing alternatives.
+        self.bts.push(BacktrackInsn::Exhausted);
         let matched = self.try_at_pos(*input, ip, pos, Dir::new()).is_some();
+        self.pop_backtrack();
 
-        // Put back our bts.
-        core::mem::swap(&mut self.bts, &mut saved_bts);
-
-        // If we are a positive lookahead that successfully matched, retain the
-        // capture groups (but we need to set up backtracking). Otherwise restore
-        // them.
         if matched && !negate {
-            for (idx, cg) in saved_groups.iter().enumerate() {
-                debug_assert!(idx + (start_group as usize) < MAX_CAPTURE_GROUPS);
+            for (idx, data) in range.zip(saved_groups) {
+                debug_assert!(idx < MAX_CAPTURE_GROUPS);
                 self.push_backtrack(BacktrackInsn::SetCaptureGroup {
-                    id: (idx as CaptureGroupID) + start_group,
-                    data: *cg,
+                    id: idx as CaptureGroupID,
+                    data,
                 });
             }
         } else {
-            self.s.groups.splice(range, saved_groups);
+            self.s.groups[range].copy_from_slice(&saved_groups);
         }
         matched != negate
     }
@@ -523,8 +511,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         dir: Dir,
     ) -> bool {
         loop {
-            // We always have a single Exhausted instruction backstopping our stack,
-            // so we do not need to check for empty bts.
+            // The current match has an Exhausted sentinel below its alternatives.
             debug_assert!(!self.bts.is_empty(), "Backtrack stack should not be empty");
             let bt = match self.bts.last_mut() {
                 Some(bt) => bt,
@@ -649,10 +636,8 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         mut pos: Input::Position,
         dir: Dir,
     ) -> Option<Input::Position> {
-        debug_assert!(
-            self.bts.len() == 1,
-            "Should be only initial exhausted backtrack insn"
-        );
+        let stack_start = self.bts.len();
+        debug_assert!(matches!(self.bts.last(), Some(BacktrackInsn::Exhausted)));
         // TODO: we are inconsistent about passing Input by reference or value.
         let input = &inp;
         let re = self.re;
@@ -982,8 +967,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     }
 
                     Insn::Goal => {
-                        // Keep all but the initial give-up bts.
-                        self.bts.truncate(1);
+                        self.bts.truncate(stack_start);
                         return Some(pos);
                     }
 
@@ -999,7 +983,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 continue 'nextinsn;
             } else {
                 // We have exhausted the backtracking stack.
-                debug_assert!(self.bts.len() == 1, "Should have exhausted backtrack stack");
+                debug_assert_eq!(self.bts.len(), stack_start);
                 return None;
             }
         }

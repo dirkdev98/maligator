@@ -85,3 +85,11 @@ when the continuation matches a few characters later. The local backend records
 the loop's position and its remaining count instead, and each backtrack matches one
 more body character with the loop's own matcher. A body that stops matching ends the
 loop's alternatives, and a surrogate pair advances as one character in Unicode mode.
+
+# Lookaround backtracking
+
+Nested assertions use the matcher's existing backtrack allocation. Each
+assertion pushes an exhaustion sentinel that prevents it from backtracking into
+the enclosing match. Returning from the assertion discards its alternatives.
+A successful positive assertion gives the enclosing match undo entries for
+its captures, so backtracking past the assertion still restores them.
