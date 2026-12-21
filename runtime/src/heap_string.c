@@ -933,8 +933,8 @@ MalString *mal_string_try_copy_int32_parts(MalHeap *heap, const MalValue *values
     return mal_string_copy_numbered_parts(heap, parts, values, (usize) count, length, flat_latin1);
 }
 
-bool mal_string_new_parts_checked(
-    MalHeap *heap, MalString *const *parts, usize count, MalString **out
+static bool mal_string_build_parts(
+    MalHeap *heap, MalString *const *parts, usize count, bool template, MalString **out
 ) {
     if (count == 0 || parts == nullptr || out == nullptr) abort();
     usize length = 0, nonempty_count = 0;
@@ -954,9 +954,11 @@ bool mal_string_new_parts_checked(
         *out = nonempty;
         return true;
     }
-    if (length >= MAL_STRING_PARTS_ROPE_MIN_LENGTH) {
-        // Large templates can share their pieces like repeat and concatenation;
-        // copying their logical length would destroy rope-based construction.
+    if (length >= MAL_STRING_PARTS_ROPE_MIN_LENGTH ||
+            (template && length > MAL_STRING_SHORT_CONCAT_MAX)) {
+        // Append buffers suit medium results, but can materialize the full
+        // logical length of a large rope that a template otherwise shares.
+        bool append = template && length < MAL_STRING_PARTS_ROPE_MIN_LENGTH;
         MalValue rooted = mal_value_from_string(parts[0]);
         MalRootSpan span;
         mal_gc_root(&span, &rooted, 1);
@@ -964,7 +966,11 @@ bool mal_string_new_parts_checked(
         for (usize i = 0; i < count; i++) {
             if (parts[i]->length == 0) continue;
             if (result == nullptr) result = parts[i];
-            else if (!mal_string_new_cons_checked(heap, result, parts[i], &result)) abort();
+            else {
+                bool joined = append ? mal_string_append_checked(heap, result, parts[i], &result)
+                    : mal_string_new_cons_checked(heap, result, parts[i], &result);
+                if (!joined) abort();
+            }
             rooted = mal_value_from_string(result);
         }
         mal_gc_unroot(&span);
@@ -1012,6 +1018,18 @@ bool mal_string_new_parts_checked(
         *out = mal_string_new_utf16_owned(heap, units, length);
     }
     return true;
+}
+
+bool mal_string_new_parts_checked(
+    MalHeap *heap, MalString *const *parts, usize count, MalString **out
+) {
+    return mal_string_build_parts(heap, parts, count, false, out);
+}
+
+bool mal_string_new_template_parts_checked(
+    MalHeap *heap, MalString *const *parts, usize count, MalString **out
+) {
+    return mal_string_build_parts(heap, parts, count, true, out);
 }
 
 MalString *mal_string_new_utf16_owned(MalHeap *heap, const c16 *units, usize length) {
@@ -1434,7 +1452,7 @@ bool mal_string_append_checked(MalHeap *heap, MalString *left, MalString *right,
     if (!mal_checked_size_add(left->length, right->length, MAL_STRING_MAX_CODE_UNITS, &length)) {
         return false;
     }
-    if (length > 4 && length <= 2 * MAL_STRING_INLINE_LATIN1_CODE_UNITS &&
+    if (length > 4 && length <= MAL_STRING_SHORT_CONCAT_MAX &&
         left->latin1 && right->latin1 &&
         left->storage < MAL_STRING_STORAGE_DEPENDENT && right->storage < MAL_STRING_STORAGE_DEPENDENT) {
         MAL_STRING_CONCAT_TAIL mal_string_new_inline_latin1_concat(heap, left, right, out);

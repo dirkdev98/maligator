@@ -1366,6 +1366,36 @@ function emit(
 			commitGeneral(value, to);
 		}
 	};
+	const emitStringConversion = (index: number, input: number, keepNumber: boolean) => {
+		const from = readBoxed(input, T0);
+		const type = current.types[input]!;
+		if (
+			type === Type.string ||
+			(keepNumber && (type & ~(Type.string | Type.number)) === 0)
+		) {
+			resultBoxed(index, from);
+			return;
+		}
+		const slow = asm.label();
+		const done = asm.label();
+		asm.emit(asr(TAG, from, 48), cmnImm(TAG, -STRING_CLASS));
+		if (keepNumber) {
+			const ready = asm.label();
+			branchTo(Cond.EQ, ready);
+			requireNumber(from, slow);
+			asm.bind(ready);
+		} else branchTo(Cond.NE, slow);
+		resultBoxed(index, from);
+		asm.bind(done);
+		later(() => {
+			asm.bind(slow);
+			if (from !== 1) asm.emit(mov(1, from));
+			callHelper(HELPERS.toString);
+			resultBoxed(index, 0);
+			checkException();
+			asm.b(done);
+		});
+	};
 	/** x<to> = true or false from a condition already in the flags. */
 	const booleanFromFlags = (to: Register, cond: Condition) => {
 		asm.emit(cset(TAG, cond));
@@ -3401,27 +3431,9 @@ function emit(
 				});
 				return;
 			}
-			case Op.ToString: {
-				const from = readBoxed(a, T0);
-				if (current.types[a] === Type.string) {
-					resultBoxed(index, from);
-					return;
-				}
-				const slow = asm.label();
-				const done = asm.label();
-				asm.emit(asr(TAG, from, 48), cmnImm(TAG, -STRING_CLASS));
-				branchTo(Cond.NE, slow);
-				resultBoxed(index, from);
-				asm.bind(done);
-				later(() => {
-					asm.bind(slow);
-					if (from !== 1) asm.emit(mov(1, from));
-					callHelper(HELPERS.toString);
-					helperResult();
-					asm.b(done);
-				});
+			case Op.ToString:
+				emitStringConversion(index, a, false);
 				return;
-			}
 			case Op.IsEmpty: {
 				const from = readBoxed(a, T0);
 				const to = defGeneral(index);
@@ -3457,6 +3469,10 @@ function emit(
 				return;
 			case Op.Runtime: {
 				const name = RUNTIME[a]!.name;
+				if (name === "templatePart") {
+					emitStringConversion(index, ir.operands[b]!, true);
+					return;
+				}
 				if (name === "iteratorStep") {
 					emitIteratorStep(index, a, b, c);
 					return;

@@ -487,19 +487,20 @@ static __attribute__((noinline)) bool mal_ops_add_utf16_int32(
     return true;
 }
 
-MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, i32 count) {
+MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, i32 count, bool compact) {
     usize length = 0;
+    usize limit = compact ? MAL_STRING_SHORT_CONCAT_MAX : MAL_STRING_CELL_LATIN1_CODE_UNITS;
     for (i32 i = 0; i < count; i++) {
         if (mal_value_is_int32(parts[i])) {
             length += mal_number_int32_decimal_length(mal_value_to_i32(parts[i]));
         } else if (mal_value_is_string(parts[i])) {
             const MalString *string = mal_value_to_string(parts[i]);
             if (!string->latin1 || string->storage >= MAL_STRING_STORAGE_DEPENDENT)
-                return mal_string_try_copy_int32_parts(heap, parts, count);
+                return compact ? nullptr : mal_string_try_copy_int32_parts(heap, parts, count);
             length += string->length;
         } else return nullptr;
-        if (length > MAL_STRING_CELL_LATIN1_CODE_UNITS)
-            return mal_string_try_copy_int32_parts(heap, parts, count);
+        if (length > limit)
+            return compact ? nullptr : mal_string_try_copy_int32_parts(heap, parts, count);
     }
     MalString *result = mal_string_new_latin1_cell(heap, length);
     u8 *cursor = mal_string_inline_latin1(result) + length;
@@ -518,7 +519,7 @@ MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, 
     return result;
 }
 
-MalString *mal_ops_try_concat_number_parts(MalHeap *heap, const MalValue *parts, i32 count) {
+MalString *mal_ops_try_concat_number_parts(MalHeap *heap, const MalValue *parts, i32 count, usize limit) {
     // Formatting forward into the stack sizes the result before its single allocation.
     u8 text[MAL_STRING_CELL_LATIN1_CODE_UNITS + MAL_NUMBER_ASCII_CAPACITY];
     usize length = 0;
@@ -528,14 +529,14 @@ MalString *mal_ops_try_concat_number_parts(MalHeap *heap, const MalValue *parts,
         } else if (mal_value_is_string(parts[i])) {
             const MalString *string = mal_value_to_string(parts[i]);
             if (!string->latin1 || string->storage >= MAL_STRING_STORAGE_DEPENDENT ||
-                string->length > MAL_STRING_CELL_LATIN1_CODE_UNITS - length)
+                string->length > limit - length)
                 return nullptr;
             const u8 *units = string->storage == MAL_STRING_STORAGE_INLINE
                 ? mal_string_inline_latin1(string) : string->latin1_units;
             memcpy(text + length, units, string->length);
             length += string->length;
         } else return nullptr;
-        if (length > MAL_STRING_CELL_LATIN1_CODE_UNITS) return nullptr;
+        if (length > limit) return nullptr;
     }
     MalString *result = mal_string_new_latin1_cell(heap, length);
     memcpy(mal_string_inline_latin1(result), text, length);

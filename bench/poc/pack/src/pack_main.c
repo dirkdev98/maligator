@@ -4394,6 +4394,19 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         mal_vm_op_async_complete_compiled(vm, mal_value_to_promise_object(operands[0])->async_owner,
             operands[0], function == MAL_POC_RUNTIME_ASYNC_REJECT, operands[1]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_TEMPLATE_PART:
+        if (count != 1) abort();
+        return mal_ops_is_number(operands[0]) ? operands[0] : mal_poc_to_string(vm, operands[0]);
+    case MAL_POC_RUNTIME_TEMPLATE_LENGTH:
+        if (count != 3 || !mal_value_is_int32(operands[2])) abort();
+        return mal_vm_string_concat_length(vm, operands[0], operands[1], (u32) mal_value_to_i32(operands[2]));
+    case MAL_POC_RUNTIME_TEMPLATE_CONCAT: {
+        if (count < 2 || count > MAL_STRING_CONCAT_MAX_INPUTS) abort();
+        MalValue parts[MAL_STRING_CONCAT_MAX_INPUTS];
+        // The slow helper roots and may replace temporary operands during formatting.
+        memcpy(parts, operands, (usize) count * sizeof(*parts));
+        return mal_vm_concat_strings(vm, parts, count, true);
+    }
     default:
         abort();
     }

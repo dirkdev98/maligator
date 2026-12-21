@@ -122,6 +122,9 @@ const RUNTIME_TYPES: Readonly<
 	scriptDeclarations: Type.undefined,
 	deleteGlobal: Type.boolean,
 	hasModuleNamespace: Type.boolean,
+	templatePart: Type.string | Type.number,
+	templateLength: Type.number,
+	templateConcat: Type.string,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

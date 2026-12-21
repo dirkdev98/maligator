@@ -29,6 +29,10 @@ const TOP = 0;
 const CONSTANT = 1;
 const BOTTOM = 2;
 
+// Match the native string index limit and Number formatter's buffer.
+const MAX_STRING_LENGTH = 0x7fff_ffff;
+const MAX_NUMBER_TEXT_LENGTH = 32;
+
 /**
  * Sparse conditional constant propagation followed by dead-code removal, in one
  * forward pass over executable blocks and one backward liveness sweep. A branch on a
@@ -159,6 +163,34 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 					if (state[first] === CONSTANT && state[unit] === CONSTANT)
 						lower(index, CONSTANT, Number(value[first]) + Number(value[unit]));
 					else lower(index, BOTTOM);
+				} else if (name === "templatePart") {
+					if (state[first] === CONSTANT) {
+						const part = value[first];
+						lower(index, CONSTANT, typeof part === "number" ? part : String(part));
+					} else if (state[first] === BOTTOM) lower(index, BOTTOM);
+				} else if (name === "templateLength" || name === "templateConcat") {
+					const start = ir.b[index]!;
+					const inputs = ir.operands.subarray(start, start + ir.c[index]!);
+					if (inputs.some((input) => state[input] === BOTTOM)) lower(index, BOTTOM);
+					else if (inputs.every((input) => state[input] === CONSTANT)) {
+						if (name === "templateLength") {
+							const length =
+								Number(value[first]) +
+								String(value[inputs[1]!]).length +
+								Number(value[inputs[2]!]);
+							if (length <= MAX_STRING_LENGTH) lower(index, CONSTANT, length);
+							else lower(index, BOTTOM);
+						} else {
+							const parts = Array.from(inputs, (input) => String(value[input]));
+							try {
+								lower(index, CONSTANT, parts.join(""));
+							} catch (error) {
+								// The compiler host may have a lower string limit than the runtime.
+								if (!(error instanceof RangeError)) throw error;
+								lower(index, BOTTOM);
+							}
+						}
+					}
 				} else lower(index, BOTTOM);
 				return;
 			}
@@ -238,6 +270,33 @@ function rewrite(
 
 	const primitive = primitiveValues(ir, block, reachable, liveIncoming);
 	const types = inferTypes(ir, indexPhis(ir), false);
+	// A numeric substitution needs no prefix check if all preceding parts are bounded.
+	const templateLengthBounds = new Map<number, number>();
+	for (let index = 0; index < ir.length; index++) {
+		if (ir.op[index] !== Op.Runtime || RUNTIME[ir.a[index]!]!.name !== "templateLength")
+			continue;
+		const start = ir.b[index]!;
+		const prefix = ir.operands[start]!;
+		const part = ir.operands[start + 1]!;
+		const quasi = ir.operands[start + 2]!;
+		const prefixBound =
+			state[prefix] === CONSTANT
+				? Number(value[prefix])
+				: templateLengthBounds.get(prefix);
+		if (prefixBound === undefined || state[quasi] !== CONSTANT) continue;
+		const partType =
+			ir.op[part] === Op.Runtime && RUNTIME[ir.a[part]!]!.name === "templatePart"
+				? types[ir.operands[ir.b[part]!]!]!
+				: types[part]!;
+		const partBound =
+			state[part] === CONSTANT
+				? String(value[part]).length
+				: partType === Type.number
+					? MAX_NUMBER_TEXT_LENGTH
+					: MAX_STRING_LENGTH;
+		const bound = prefixBound + partBound + Number(value[quasi]);
+		if (bound <= MAX_STRING_LENGTH) templateLengthBounds.set(index, bound);
+	}
 	const hasEffect = (index: number): boolean => {
 		const op = ir.op[index]!;
 		switch (op) {
@@ -254,8 +313,14 @@ function rewrite(
 				return true;
 			case Op.Runtime: {
 				const name = RUNTIME[ir.a[index]!]!.name;
+				if (name === "templateLength")
+					return state[index] !== CONSTANT && !templateLengthBounds.has(index);
 				return (
-					state[index] !== CONSTANT || (name !== "toNumeric" && name !== "numericUpdate")
+					state[index] !== CONSTANT ||
+					(name !== "toNumeric" &&
+						name !== "numericUpdate" &&
+						name !== "templatePart" &&
+						name !== "templateConcat")
 				);
 			}
 			case Op.ConstantRead:
@@ -400,8 +465,13 @@ function rewrite(
 			if (types[ir.a[index]!] === Type.number) forward[index] = find(ir.a[index]!);
 		} else {
 			const name = RUNTIME[ir.a[index]!]!.name;
-			if (name !== "toNumeric" && name !== "numericUpdate") continue;
 			const input = ir.operands[ir.b[index]!]!;
+			if (name === "templatePart") {
+				if ((types[input]! & ~(Type.number | Type.string)) === 0)
+					forward[index] = find(input);
+				continue;
+			}
+			if (name !== "toNumeric" && name !== "numericUpdate") continue;
 			if (types[input] !== Type.number) continue;
 			if (name === "toNumeric") forward[index] = find(input);
 			else {

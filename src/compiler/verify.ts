@@ -24,6 +24,7 @@ import {
 	LAST_OP,
 	MATH_INTRINSICS,
 	RUNTIME,
+	STRING_CONCAT_MAX_INPUTS,
 	mayThrow,
 	Op,
 	Suspension,
@@ -193,6 +194,8 @@ export function verifySsa(ir: FamilyIr): void {
 				const operands = RUNTIME[a]?.operands;
 				if (operands === undefined || (operands < 0 ? c < -operands : c !== operands))
 					fail(`v${index}: runtime operation ${a} with ${c} operands`);
+				if (RUNTIME[a]?.name === "templateConcat" && c > STRING_CONCAT_MAX_INPUTS)
+					fail(`v${index}: template concatenation with ${c} operands`);
 				break;
 			}
 			case Op.ConstantRead:

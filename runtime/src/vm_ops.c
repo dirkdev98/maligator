@@ -206,7 +206,7 @@ MalValue mal_vm_string_concat_length_slow(
     return mal_ops_number_value((f64) length);
 }
 
-static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 count) {
+static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 count, bool template) {
     usize length = 0;
     bool integers = false, converted = false;
     // A fused chain must raise a prefix length error before converting a later part.
@@ -227,7 +227,7 @@ static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 coun
             return nullptr;
     }
     if (integers && converted) {
-        MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, parts, count);
+        MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, parts, count, template);
         if (flat != nullptr) return flat;
     }
     // A rope keeps real heap strings as children, including its integer leaves.
@@ -238,10 +238,12 @@ static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 coun
         strings[i] = mal_value_to_string(parts[i]);
     }
     MalString *result;
-    return mal_string_new_parts_checked(&vm->heap, strings, (usize) count, &result) ? result : nullptr;
+    bool built = template ? mal_string_new_template_parts_checked(&vm->heap, strings, (usize) count, &result)
+        : mal_string_new_parts_checked(&vm->heap, strings, (usize) count, &result);
+    return built ? result : nullptr;
 }
 
-MalValue mal_vm_concat_strings(MalVm *vm, MalValue *parts, i32 count) {
+MalValue mal_vm_concat_strings(MalVm *vm, MalValue *parts, i32 count, bool template) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     if (count < 2 || count > MAL_STRING_CONCAT_MAX_INPUTS || parts == nullptr) abort();
     MalRootSpan span;
@@ -254,16 +256,20 @@ MalValue mal_vm_concat_strings(MalVm *vm, MalValue *parts, i32 count) {
             continue;
         }
         if (mal_value_is_int32(parts[i]))
-            result = mal_ops_try_concat_int32_parts(&vm->heap, parts, count);
+            result = mal_ops_try_concat_int32_parts(&vm->heap, parts, count, template);
         if (result == nullptr && mal_ops_is_number(parts[i]))
-            result = mal_ops_try_concat_number_parts(&vm->heap, parts, count);
+            result = mal_ops_try_concat_number_parts(&vm->heap, parts, count,
+                template ? MAL_STRING_SHORT_CONCAT_MAX : MAL_STRING_CELL_LATIN1_CODE_UNITS);
         if (result != nullptr) break;
-        result = mal_vm_concat_mixed_parts(vm, parts, count);
+        result = mal_vm_concat_mixed_parts(vm, parts, count, template);
         if (result == nullptr) goto overflow;
         break;
     }
-    if (result == nullptr && !mal_string_new_parts_checked(&vm->heap, strings, (usize) count, &result))
-        goto overflow;
+    if (result == nullptr) {
+        bool built = template ? mal_string_new_template_parts_checked(&vm->heap, strings, (usize) count, &result)
+            : mal_string_new_parts_checked(&vm->heap, strings, (usize) count, &result);
+        if (!built) goto overflow;
+    }
     mal_gc_unroot(&span);
     return mal_value_from_string(result);
 overflow:
@@ -11662,7 +11668,7 @@ void mal_op_concat_strings(MalCallable *callable, const MalInstruction *instruct
     const i32 *data = mal_op_instruction_data(callable, instruction->as.concat_strings.data_offset);
     MalValue parts[MAL_STRING_CONCAT_MAX_INPUTS];
     for (i32 i = 0; i < data[0]; i++) parts[i] = callable->registers[data[i + 1]];
-    callable->registers[instruction->as.concat_strings.dst] = mal_vm_concat_strings(callable->vm, parts, data[0]);
+    callable->registers[instruction->as.concat_strings.dst] = mal_vm_concat_strings(callable->vm, parts, data[0], false);
 }
 
 void mal_op_prepared_string_compare(MalCallable *callable, const MalInstruction *instruction) {

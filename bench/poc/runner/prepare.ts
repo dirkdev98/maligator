@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { Value } from "../../../src/compiler/abi.ts";
 import { ENTRY_SYMBOL } from "../../../src/compiler/graph.ts";
-import { Op, RUNTIME } from "../../../src/compiler/ir.ts";
+import { Op, RUNTIME, STRING_CONCAT_MAX_INPUTS } from "../../../src/compiler/ir.ts";
 import { NODE_HOST_MODULES } from "../../../src/compiler/node-host.ts";
 import {
 	portableImageHeader,
@@ -249,6 +249,7 @@ function operationsHeader(
 		`#define MAL_RUNNER_INSTALLER_COUNT ${installers.length}`,
 		`#define MAL_RUNNER_IMAGE_INSTALLERS { ${[...linkedRows, "nullptr"].join(", ")} }`,
 		`#define MAL_RUNNER_LINKED_INSTALLER_COUNT ${linkedRows.length}`,
+		`#define MAL_RUNNER_TEMPLATE_CONCAT_MAX_INPUTS ${STRING_CONCAT_MAX_INPUTS}`,
 		`#define MAL_RUNNER_RUNTIME_ARITIES { ${RUNTIME.map(({ operands }) => operands).join(", ")} }`,
 	);
 	if (deferred.size > 0)

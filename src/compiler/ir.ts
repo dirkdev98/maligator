@@ -255,6 +255,9 @@ export const MATH_INTRINSICS = [
 	{ name: "min", arity: -1 },
 ] as const;
 
+// Match the native concatenation helper's bounded scratch space.
+export const STRING_CONCAT_MAX_INPUTS = 64;
+
 /**
  * The operations `Runtime` performs, by index, as `MalPocRuntimeFunction` in the
  * pack's `mal_poc.h` numbers them. Negative arities encode a minimum operand count.
@@ -410,6 +413,12 @@ export const RUNTIME = [
 	{ name: "deleteGlobal", operands: 1 },
 	{ name: "hasModuleNamespace", operands: 1 },
 	{ name: "importModuleRequest", operands: 4 },
+	/** Converts a substitution with the string hint and leaves Numbers in their unformatted form. */
+	{ name: "templatePart", operands: 1 },
+	/** Checks the prefix length after a substitution and its following quasi. */
+	{ name: "templateLength", operands: 3 },
+	/** Builds text from already coerced String or Number parts. */
+	{ name: "templateConcat", operands: -2 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

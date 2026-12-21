@@ -522,6 +522,31 @@ export function generateX64(
 		asm.alu("cmp", 64, reg, TAG);
 		asm.jcc(Cc.ae, notNumber);
 	};
+	const emitStringConversion = (value: number, input: number, keepNumber: boolean) => {
+		const type = types[input]!;
+		loadBoxed(RSI, input);
+		asm.mov(64, RAX, RSI);
+		if (
+			type !== Type.string &&
+			(!keepNumber || (type & ~(Type.string | Type.number)) !== 0)
+		) {
+			const done = asm.label();
+			asm.mov(64, TAG, RSI);
+			asm.shift("sar", 64, TAG, 48);
+			asm.aluImm("cmp", 32, TAG, STRING_CLASS);
+			asm.jcc(Cc.e, done);
+			if (keepNumber) {
+				const slow = asm.label();
+				requireNumber(RSI, slow);
+				asm.jmp(done);
+				asm.bind(slow);
+			}
+			callHelper("toString");
+			checkException();
+			asm.bind(done);
+		}
+		storeResult(value, RAX);
+	};
 	/** xmm = the Number boxed in `reg`, an int32 or a double. */
 	const unbox = (xmm: Xmm, reg: Gpr) => {
 		const double = asm.label();
@@ -1342,22 +1367,9 @@ export function generateX64(
 				storeResult(value, RAX);
 				return;
 			}
-			case Op.ToString: {
-				const done = asm.label();
-				loadBoxed(RSI, a);
-				asm.mov(64, RAX, RSI);
-				if (types[a] !== Type.string) {
-					asm.mov(64, TAG, RSI);
-					asm.shift("sar", 64, TAG, 48);
-					asm.aluImm("cmp", 32, TAG, STRING_CLASS);
-					asm.jcc(Cc.e, done);
-					callHelper("toString");
-					checkException();
-				}
-				asm.bind(done);
-				storeResult(value, RAX);
+			case Op.ToString:
+				emitStringConversion(value, a, false);
 				return;
-			}
 			case Op.IsEmpty:
 				if (located[value] === 0) return;
 				booleanFrom(value, (truthy, falsy) => {
@@ -1393,6 +1405,10 @@ export function generateX64(
 				return;
 			case Op.Runtime: {
 				const name = RUNTIME[a]!.name;
+				if (name === "templatePart") {
+					emitStringConversion(value, ir.operands[b]!, true);
+					return;
+				}
 				const direct = directIteratorHelper(name);
 				if (direct !== undefined) {
 					loadBoxed(RSI, ir.operands[b]!);

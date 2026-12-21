@@ -34,6 +34,7 @@ import {
 	ResumeMode,
 	Suspension,
 	RUNTIME,
+	STRING_CONCAT_MAX_INPUTS,
 	runtime,
 } from "./ir.ts";
 import type {
@@ -5877,20 +5878,49 @@ class FamilyLowering {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const [head, ...spans] = node.quasis;
-		let result =
-			head!.value.cooked !== "" || node.expressions.length === 0
-				? this.#string(head!, head!.value.cooked ?? "")
-				: undefined;
-		const append = (part: number) => {
-			result = result === undefined ? part : builder.emit(Op.Add, position, result, part);
-		};
+		const headText = head!.value.cooked ?? "";
+		if (node.expressions.length === 0) return this.#string(head!, headText);
+		if (
+			node.expressions.length === 1 &&
+			headText === "" &&
+			spans[0]!.value.cooked === ""
+		) {
+			const expression = node.expressions[0]!;
+			return builder.emit(
+				Op.ToString,
+				expression.start ?? position,
+				this.#expression(expression),
+			);
+		}
+
+		const parts = headText === "" ? [] : [this.#string(head!, headText)];
+		let prefixLength = builder.number(headText.length, position);
 		node.expressions.forEach((expression, index) => {
-			const value = this.#expression(expression);
-			append(builder.emit(Op.ToString, expression.start ?? position, value));
-			const text = spans[index]!.value.cooked ?? "";
-			if (text !== "") append(this.#string(spans[index]!, text));
+			const part = this.#runtime("templatePart", expression.start ?? position, [
+				this.#expression(expression),
+			]);
+			const quasi = spans[index]!;
+			const text = quasi.value.cooked ?? "";
+			// A prefix can overflow before evaluation reaches the next substitution.
+			if (index + 1 < node.expressions.length)
+				prefixLength = this.#runtime("templateLength", position, [
+					prefixLength,
+					part,
+					builder.number(text.length, position),
+				]);
+			parts.push(part);
+			if (text !== "") parts.push(this.#string(quasi, text));
+			// Only unusually large templates need to collapse a group early.
+			if (
+				parts.length >= STRING_CONCAT_MAX_INPUTS - 1 &&
+				index + 1 < node.expressions.length
+			) {
+				const prefix = this.#runtime("templateConcat", position, parts);
+				parts.length = 0;
+				parts.push(prefix);
+			}
 		});
-		return result!;
+		return this.#runtime("templateConcat", position, parts);
 	}
 
 	#cachedSite(binding: ModuleCell, position: number, create: () => number): number {

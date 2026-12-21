@@ -452,6 +452,8 @@ static const char *prepare_operation(
                    ? nullptr : "a module binding is out of range";
     case MAL_OP_RUNTIME: {
         if (a < 0 || a >= MAL_POC_RUNTIME_FUNCTION_COUNT) return "a runtime operation is unknown";
+        if (a == MAL_POC_RUNTIME_TEMPLATE_CONCAT && c > MAL_RUNNER_TEMPLATE_CONCAT_MAX_INPUTS)
+            return "a template concatenation has too many operands";
         int8_t expected = runtime_arities[a];
         return (expected < 0 ? c >= -expected : c == expected)
                    ? nullptr : "a runtime operation has the wrong number of operands";

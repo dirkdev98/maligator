@@ -80,6 +80,7 @@ static_assert(sizeof(MalString) == 32, "MalString must fit its 32-byte cell");
 static_assert(offsetof(MalString, code_units) == 16, "string payload must follow its cached hash");
 #define MAL_STRING_INLINE_CODE_UNITS ((usize) 8)
 #define MAL_STRING_INLINE_LATIN1_CODE_UNITS ((usize) 16)
+#define MAL_STRING_SHORT_CONCAT_MAX (2 * MAL_STRING_INLINE_LATIN1_CODE_UNITS)
 /**
  * A Latin-1 string copied or assembled up to this length keeps its units in its own
  * cell, past the struct's payload, so it needs no side buffer or finalizer; one adopting
@@ -180,6 +181,11 @@ MalString *mal_string_try_copy_int32_parts(MalHeap *heap, const MalValue *parts,
 
 // Parts must remain rooted; overflow returns before allocation, and a sole nonempty part may be reused.
 bool mal_string_new_parts_checked(MalHeap *heap, MalString *const *parts, usize count, MalString **out);
+
+/** Builds a template while keeping larger substitutions shareable for subsequent appends. */
+bool mal_string_new_template_parts_checked(
+    MalHeap *heap, MalString *const *parts, usize count, MalString **out
+);
 
 /**
  * Allocate a string that TAKES OWNERSHIP of an existing heap-raw buffer (one
