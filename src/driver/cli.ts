@@ -1,16 +1,16 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { enableCompileCache } from "node:module";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { compilerStoreDirectory } from "../cache-root.ts";
 import type { BuildOptions } from "./build.ts";
+import { enableDriverCompileCache } from "./compile-cache.ts";
 import { PACK_TARGETS } from "./pack.ts";
 
 // Taken before the driver loads, so the trace separates Node startup from module loading.
 const cliStartMs = performance.now();
 // Parsing and compiling the driver and compiler costs every process and every worker
 // thread tens of milliseconds; Node's bytecode cache makes that a one-time cost.
-enableCompileCache();
+enableDriverCompileCache();
 
 const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
        node src/driver/cli.ts watch <entry> -o <exe> [options]

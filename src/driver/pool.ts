@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { getCompileCacheDir } from "node:module";
 import { availableParallelism, totalmem } from "node:os";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import type { ModuleShape } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import { VerificationError } from "../compiler/verify.ts";
+import { workerCompileCacheEnvironment } from "./compile-cache.ts";
 import type { JobHandler } from "./job.ts";
 import type {
 	InitMessage,
@@ -917,14 +917,8 @@ function toTraceMs(epochMs: number): number {
 }
 
 function startWorker(heapLimitMb: number): Worker {
-	const cacheDirectory = getCompileCacheDir();
 	return new Worker(new URL("./worker.ts", import.meta.url), {
 		resourceLimits: { maxOldGenerationSizeMb: heapLimitMb },
-		// A worker is a fresh isolate that parses and compiles the whole compiler again.
-		// Node enables the bytecode cache for a worker only from its environment at
-		// startup, which also covers the worker's own entry module.
-		env: cacheDirectory
-			? { ...process.env, NODE_COMPILE_CACHE: cacheDirectory }
-			: process.env,
+		env: workerCompileCacheEnvironment(),
 	});
 }

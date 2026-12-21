@@ -1,0 +1,3771 @@
+{
+  "schema": 1,
+  "capturedUtc": "2026-12-21T05-15-35Z",
+  "baseCommit": "6301e04b8710150b4656f0104d7ecb96950a72b8",
+  "retainedSourceChanges": [
+    "src/driver/cli.ts",
+    "src/driver/compile-cache.ts",
+    "src/driver/pool.ts",
+    "src/index.ts"
+  ],
+  "host": {
+    "model": "Mac15,6",
+    "macOS": "27.2.1",
+    "node": "v26.13.0",
+    "architecture": "arm64",
+    "platform": "darwin",
+    "performanceCores": 5,
+    "efficiencyCores": 6,
+    "power": "AC",
+    "indicative": true
+  },
+  "workload": "bench/http/express-server.cjs",
+  "budget": {
+    "throughRecordsMs": 250,
+    "throughPublicationMs": 500,
+    "fourSlotCpuMultiplier": 1.15
+  },
+  "method": {
+    "command": "node src/driver/cli.ts build <common-fixture-root>/bench/http/express-server.cjs -o <fresh-output> --pack <pack.json> --store <fresh-store> --persist off --workers <0|3> [--coordinator-compiles] --trace <trace.json> --trace-brief",
+    "pack": {
+      "identity": "7899a1a6157310fc0832a743d1aa1dc5779c3b2c03daa25c7e253185b3bbea8e",
+      "abi": 70,
+      "profiling": false,
+      "perfStats": false,
+      "sanitizer": "none",
+      "realms": false
+    },
+    "cold": "Every run uses a fresh Maligator cache and store with persistence off and a fresh output. OS file caches may be warm. The host was in use during measurements.",
+    "placement": "Three interleaved rounds per arm and slot count after warming each archive’s private Node compile cache in both layouts. Both compiler archives read the same base Express fixture by absolute entry path so the embedded source root also matches. Order is the array order.",
+    "seeded": "Three fresh Node compile-cache roots per arm. Each first runs a one-slot build, then a four-slot build with that cache. Arm order alternates. The one-slot seed itself starts with no Node cache.",
+    "process": "Darwin /usr/bin/time -lp measures process-tree instructions, user+system CPU (10 ms display resolution per field) and peak RSS. Driver trace measures wall from the Node process time origin, Node build CPU (all Node threads, buildStart to records) and CPU measured in job handlers.",
+    "diagnostics": "The transport rows enable trace-transport. Profile rows add per-isolate V8 CPU profiles and diagnostic preload that measures worker startup and CPU outside handlers. Diagnostic rows are excluded from primary timings.",
+    "hardware": "A diagnostic Node-API addon reads Darwin proc_pidinfo PROC_PIDTHREADCOUNTS on the calling thread, with a JS preload to sample coordinator marks and helper ready, job start/reply, and close. Close falls after publication. Hardware layout is [P instructions, P cycles, P CPU us, E instructions, E cycles, E CPU us]. No lost workers in published diagnostics.",
+    "priority": "Short two-round AB/BA baseline comparisons at normal priority and nice 15, with and without hardware attribution. Main results use nice 15.",
+    "parity": "cmp -s succeeded against the fully warmed base one-slot executable for every recorded run and the default/disabled Node cache smoke builds."
+  },
+  "fullyWarmSamples": [
+    {
+      "name": "0-base-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1355.106667,
+      "publicationMs": 1534.65925,
+      "instructions": 18084477954,
+      "resourceCpuMs": 3210.0,
+      "peakRssBytes": 338493440,
+      "nodeCpuThroughRecordsMs": 2781.103,
+      "nodeCpuThroughPublicationMs": 2845.551,
+      "buildCpuThroughRecordsMs": 2678.4410000000003,
+      "coordinatorCpuThroughRecordsMs": 1282.188,
+      "jobCpuMs": 1090.525,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 1090525,
+          "analyzeWallMs": 633.2010369999996,
+          "emitWallMs": 492.30973700000015,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "0-src-1",
+      "arm": "src",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1382.763375,
+      "publicationMs": 1586.973167,
+      "instructions": 18191453481,
+      "resourceCpuMs": 3190.0,
+      "peakRssBytes": 346570752,
+      "nodeCpuThroughRecordsMs": 2809.042,
+      "nodeCpuThroughPublicationMs": 2856.242,
+      "buildCpuThroughRecordsMs": 2701.859,
+      "coordinatorCpuThroughRecordsMs": 1290.838,
+      "jobCpuMs": 1093.067,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 1093067,
+          "analyzeWallMs": 619.5120800000002,
+          "emitWallMs": 523.2327070000024,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "0-src-4",
+      "arm": "src",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 902.939959,
+      "publicationMs": 1147.935584,
+      "instructions": 24868484800,
+      "resourceCpuMs": 4060.0000000000005,
+      "peakRssBytes": 507133952,
+      "nodeCpuThroughRecordsMs": 3653.324,
+      "nodeCpuThroughPublicationMs": 3695.36,
+      "buildCpuThroughRecordsMs": 3536.08,
+      "coordinatorCpuThroughRecordsMs": 627.316,
+      "jobCpuMs": 1587.409,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 45.461623046875005
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 34.39572753125
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 33.273588859374996
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 122,
+          "cpuUs": 365867,
+          "analyzeWallMs": 241.1249169999998,
+          "emitWallMs": 303.7889579999992,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 72,
+          "cpuUs": 457880,
+          "analyzeWallMs": 333.7259580000002,
+          "emitWallMs": 311.50858300000004,
+          "requestPostWallMs": 1.4702089999998122,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 42,
+          "cpuUs": 378437,
+          "analyzeWallMs": 317.7880410000001,
+          "emitWallMs": 268.12741900000003,
+          "requestPostWallMs": 0.8637500000001239,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 60,
+          "cpuUs": 385225,
+          "analyzeWallMs": 309.878457,
+          "emitWallMs": 243.07158499999997,
+          "requestPostWallMs": 0.9513329999996358,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "0-base-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 891.491375,
+      "publicationMs": 1102.788791,
+      "instructions": 25203248127,
+      "resourceCpuMs": 4110.0,
+      "peakRssBytes": 669974528,
+      "nodeCpuThroughRecordsMs": 3698.426,
+      "nodeCpuThroughPublicationMs": 3729.793,
+      "buildCpuThroughRecordsMs": 3586.297,
+      "coordinatorCpuThroughRecordsMs": 609.956,
+      "jobCpuMs": 1567.689,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 43.695162124999996
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 38.433342781250005
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 38.58155079687501
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 162,
+          "cpuUs": 368774,
+          "analyzeWallMs": 235.86783299999973,
+          "emitWallMs": 311.84708600000016,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 36,
+          "cpuUs": 420830,
+          "analyzeWallMs": 336.997833,
+          "emitWallMs": 339.718125,
+          "requestPostWallMs": 1.0708770000000385,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 40,
+          "cpuUs": 394179,
+          "analyzeWallMs": 324.94108299999994,
+          "emitWallMs": 282.46241900000007,
+          "requestPostWallMs": 0.7724539999998115,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 58,
+          "cpuUs": 383906,
+          "analyzeWallMs": 300.629413,
+          "emitWallMs": 308.82124800000014,
+          "requestPostWallMs": 1.5069099999996354,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "1-base-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 853.312291,
+      "publicationMs": 1057.420958,
+      "instructions": 24752329828,
+      "resourceCpuMs": 4080.0,
+      "peakRssBytes": 552239104,
+      "nodeCpuThroughRecordsMs": 3694.252,
+      "nodeCpuThroughPublicationMs": 3723.673,
+      "buildCpuThroughRecordsMs": 3584.671,
+      "coordinatorCpuThroughRecordsMs": 602.338,
+      "jobCpuMs": 1553.828,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 44.805020515625
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 30.673492203124994
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 65.365638671875
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 114,
+          "cpuUs": 345728,
+          "analyzeWallMs": 185.17345900000015,
+          "emitWallMs": 239.89999699999933,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 78,
+          "cpuUs": 397020,
+          "analyzeWallMs": 309.2997930000001,
+          "emitWallMs": 288.0264980000003,
+          "requestPostWallMs": 3.447382999999718,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 40,
+          "cpuUs": 413325,
+          "analyzeWallMs": 333.0952109999998,
+          "emitWallMs": 293.9178300000001,
+          "requestPostWallMs": 0.9500800000000424,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 64,
+          "cpuUs": 397755,
+          "analyzeWallMs": 283.0336659999999,
+          "emitWallMs": 277.9451700000001,
+          "requestPostWallMs": 11.924537999999984,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "1-src-4",
+      "arm": "src",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 823.75075,
+      "publicationMs": 1048.443958,
+      "instructions": 24642208264,
+      "resourceCpuMs": 4100.000000000001,
+      "peakRssBytes": 556761088,
+      "nodeCpuThroughRecordsMs": 3692.076,
+      "nodeCpuThroughPublicationMs": 3728.872,
+      "buildCpuThroughRecordsMs": 3599.46,
+      "coordinatorCpuThroughRecordsMs": 596.498,
+      "jobCpuMs": 1552.963,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 43.998587890625004
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 41.474833984374996
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 51.946620124999995
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 140,
+          "cpuUs": 360089,
+          "analyzeWallMs": 211.0674170000001,
+          "emitWallMs": 251.99383399999917,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 52,
+          "cpuUs": 410135,
+          "analyzeWallMs": 301.51479300000005,
+          "emitWallMs": 271.76066799999984,
+          "requestPostWallMs": 1.4726240000001525,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 58,
+          "cpuUs": 372317,
+          "analyzeWallMs": 289.42383199999983,
+          "emitWallMs": 204.70199499999998,
+          "requestPostWallMs": 1.1849120000003097,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 46,
+          "cpuUs": 410422,
+          "analyzeWallMs": 315.61233200000004,
+          "emitWallMs": 274.8524600000002,
+          "requestPostWallMs": 0.9484579999995617,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "1-src-1",
+      "arm": "src",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1326.10025,
+      "publicationMs": 1526.035208,
+      "instructions": 18568366515,
+      "resourceCpuMs": 3220.0,
+      "peakRssBytes": 359776256,
+      "nodeCpuThroughRecordsMs": 2806.259,
+      "nodeCpuThroughPublicationMs": 2880.127,
+      "buildCpuThroughRecordsMs": 2695.61,
+      "coordinatorCpuThroughRecordsMs": 1256.491,
+      "jobCpuMs": 1058.57,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 1058570,
+          "analyzeWallMs": 624.7060439999997,
+          "emitWallMs": 479.2636650000014,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "1-base-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1326.686208,
+      "publicationMs": 1543.029166,
+      "instructions": 18286110058,
+      "resourceCpuMs": 3130.0,
+      "peakRssBytes": 336904192,
+      "nodeCpuThroughRecordsMs": 2736.485,
+      "nodeCpuThroughPublicationMs": 2781.633,
+      "buildCpuThroughRecordsMs": 2623.896,
+      "coordinatorCpuThroughRecordsMs": 1241.324,
+      "jobCpuMs": 1045.387,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 1045387,
+          "analyzeWallMs": 577.3784959999995,
+          "emitWallMs": 511.27521099999854,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "2-base-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1008.345958,
+      "publicationMs": 1155.2625,
+      "instructions": 18168506188,
+      "resourceCpuMs": 2690.0000000000005,
+      "peakRssBytes": 345260032,
+      "nodeCpuThroughRecordsMs": 2316.559,
+      "nodeCpuThroughPublicationMs": 2373.408,
+      "buildCpuThroughRecordsMs": 2197.969,
+      "coordinatorCpuThroughRecordsMs": 990.312,
+      "jobCpuMs": 794.232,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 794232,
+          "analyzeWallMs": 501.8453339999997,
+          "emitWallMs": 306.8118380000001,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "2-src-1",
+      "arm": "src",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 912.392417,
+      "publicationMs": 1070.60625,
+      "instructions": 18525263004,
+      "resourceCpuMs": 2520.0,
+      "peakRssBytes": 342147072,
+      "nodeCpuThroughRecordsMs": 2135.896,
+      "nodeCpuThroughPublicationMs": 2200.652,
+      "buildCpuThroughRecordsMs": 2027.8880000000001,
+      "coordinatorCpuThroughRecordsMs": 905.072,
+      "jobCpuMs": 741.171,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 741171,
+          "analyzeWallMs": 427.13557900000006,
+          "emitWallMs": 320.70417199999963,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "2-src-4",
+      "arm": "src",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 612.856666,
+      "publicationMs": 787.210041,
+      "instructions": 24968435990,
+      "resourceCpuMs": 3730.0,
+      "peakRssBytes": 602832896,
+      "nodeCpuThroughRecordsMs": 3353.782,
+      "nodeCpuThroughPublicationMs": 3411.819,
+      "buildCpuThroughRecordsMs": 3269.405,
+      "coordinatorCpuThroughRecordsMs": 529.182,
+      "jobCpuMs": 1438.961,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 38.465936531249994
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 33.758473640625
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 33.831625984374995
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 124,
+          "cpuUs": 324352,
+          "analyzeWallMs": 162.01595799999984,
+          "emitWallMs": 173.92037499999984,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 34,
+          "cpuUs": 379034,
+          "analyzeWallMs": 267.53725099999997,
+          "emitWallMs": 185.0087889999999,
+          "requestPostWallMs": 0.8472919999998538,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 74,
+          "cpuUs": 354805,
+          "analyzeWallMs": 220.8700800000001,
+          "emitWallMs": 202.5266669999996,
+          "requestPostWallMs": 1.4670419999999638,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 64,
+          "cpuUs": 380770,
+          "analyzeWallMs": 232.2182059999999,
+          "emitWallMs": 185.4843780000002,
+          "requestPostWallMs": 1.1521250000000975,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    },
+    {
+      "name": "2-base-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 623.853459,
+      "publicationMs": 798.061167,
+      "instructions": 24794970176,
+      "resourceCpuMs": 3750.0,
+      "peakRssBytes": 696270848,
+      "nodeCpuThroughRecordsMs": 3377.748,
+      "nodeCpuThroughPublicationMs": 3411.475,
+      "buildCpuThroughRecordsMs": 3296.52,
+      "coordinatorCpuThroughRecordsMs": 526.531,
+      "jobCpuMs": 1436.803,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 43.53410154687499
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 36.041974609375
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 36.497567375
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 114,
+          "cpuUs": 295388,
+          "analyzeWallMs": 166.29491400000035,
+          "emitWallMs": 174.75325399999986,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 62,
+          "cpuUs": 416332,
+          "analyzeWallMs": 257.4235399999999,
+          "emitWallMs": 220.60083700000007,
+          "requestPostWallMs": 1.5875439999997667,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 66,
+          "cpuUs": 380232,
+          "analyzeWallMs": 233.42545900000013,
+          "emitWallMs": 182.85837799999982,
+          "requestPostWallMs": 1.3342440000000408,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 54,
+          "cpuUs": 344851,
+          "analyzeWallMs": 232.65646099999998,
+          "emitWallMs": 146.35887900000054,
+          "requestPostWallMs": 1.0920030000000622,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ]
+    }
+  ],
+  "coordinatorSeededSamples": [
+    {
+      "name": "0-base-seed",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1354.217417,
+      "publicationMs": 1555.446459,
+      "instructions": 20535522632,
+      "resourceCpuMs": 3409.9999999999995,
+      "peakRssBytes": 365133824,
+      "nodeCpuThroughRecordsMs": 3010.751,
+      "nodeCpuThroughPublicationMs": 3069.403,
+      "buildCpuThroughRecordsMs": 2615.856,
+      "coordinatorCpuThroughRecordsMs": 1316.589,
+      "jobCpuMs": 1004.563,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "0-base-parallel",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 966.923459,
+      "publicationMs": 1126.436167,
+      "instructions": 29084911087,
+      "resourceCpuMs": 4510.0,
+      "peakRssBytes": 621182976,
+      "nodeCpuThroughRecordsMs": 4067.839,
+      "nodeCpuThroughPublicationMs": 4104.247,
+      "buildCpuThroughRecordsMs": 3970.538,
+      "coordinatorCpuThroughRecordsMs": 624.435,
+      "jobCpuMs": 1518.828,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 162.77246190625
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 168.23861326562502
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 159.30859765625002
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "0-src-seed",
+      "arm": "src",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1381.057708,
+      "publicationMs": 1552.285375,
+      "instructions": 20678192983,
+      "resourceCpuMs": 3180.0,
+      "peakRssBytes": 343785472,
+      "nodeCpuThroughRecordsMs": 2757.716,
+      "nodeCpuThroughPublicationMs": 2815.991,
+      "buildCpuThroughRecordsMs": 2364.9249999999997,
+      "coordinatorCpuThroughRecordsMs": 1267.119,
+      "jobCpuMs": 958.056,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "0-src-parallel",
+      "arm": "src",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 794.871542,
+      "publicationMs": 950.477333,
+      "instructions": 25627578943,
+      "resourceCpuMs": 4120.0,
+      "peakRssBytes": 625557504,
+      "nodeCpuThroughRecordsMs": 3696.138,
+      "nodeCpuThroughPublicationMs": 3740.681,
+      "buildCpuThroughRecordsMs": 3599.27,
+      "coordinatorCpuThroughRecordsMs": 564.111,
+      "jobCpuMs": 1558.477,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 71.91678221875
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 86.253264640625
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 74.817758796875
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "1-src-seed",
+      "arm": "src",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1460.71975,
+      "publicationMs": 1618.466417,
+      "instructions": 20510291012,
+      "resourceCpuMs": 3530.0000000000005,
+      "peakRssBytes": 354910208,
+      "nodeCpuThroughRecordsMs": 3078.988,
+      "nodeCpuThroughPublicationMs": 3144.708,
+      "buildCpuThroughRecordsMs": 2661.419,
+      "coordinatorCpuThroughRecordsMs": 1400.395,
+      "jobCpuMs": 1067.153,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "1-src-parallel",
+      "arm": "src",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 852.883875,
+      "publicationMs": 1011.972667,
+      "instructions": 25292116325,
+      "resourceCpuMs": 4090.0,
+      "peakRssBytes": 661897216,
+      "nodeCpuThroughRecordsMs": 3649.098,
+      "nodeCpuThroughPublicationMs": 3680.263,
+      "buildCpuThroughRecordsMs": 3535.33,
+      "coordinatorCpuThroughRecordsMs": 607.562,
+      "jobCpuMs": 1521.346,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 73.457029296875
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 63.004315421875006
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 59.377963875000006
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "1-base-seed",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1540.74825,
+      "publicationMs": 1696.032083,
+      "instructions": 20179906390,
+      "resourceCpuMs": 3550.0000000000005,
+      "peakRssBytes": 339591168,
+      "nodeCpuThroughRecordsMs": 3099.699,
+      "nodeCpuThroughPublicationMs": 3178.831,
+      "buildCpuThroughRecordsMs": 2661.851,
+      "coordinatorCpuThroughRecordsMs": 1440.058,
+      "jobCpuMs": 1106.361,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "1-base-parallel",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 1080.729625,
+      "publicationMs": 1253.675917,
+      "instructions": 29894324239,
+      "resourceCpuMs": 4729.999999999999,
+      "peakRssBytes": 611237888,
+      "nodeCpuThroughRecordsMs": 4264.414,
+      "nodeCpuThroughPublicationMs": 4295.386,
+      "buildCpuThroughRecordsMs": 4156.852,
+      "coordinatorCpuThroughRecordsMs": 672.167,
+      "jobCpuMs": 1567.601,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 185.289595703125
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 167.324807609375
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 166.53639060937502
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "2-base-seed",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1496.968208,
+      "publicationMs": 1679.814292,
+      "instructions": 20894490886,
+      "resourceCpuMs": 3599.9999999999995,
+      "peakRssBytes": 357908480,
+      "nodeCpuThroughRecordsMs": 3165.941,
+      "nodeCpuThroughPublicationMs": 3220.41,
+      "buildCpuThroughRecordsMs": 2741.3199999999997,
+      "coordinatorCpuThroughRecordsMs": 1424.129,
+      "jobCpuMs": 1084.341,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "2-base-parallel",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 1070.633458,
+      "publicationMs": 1248.898417,
+      "instructions": 28559784578,
+      "resourceCpuMs": 4689.999999999999,
+      "peakRssBytes": 607633408,
+      "nodeCpuThroughRecordsMs": 4194.559,
+      "nodeCpuThroughPublicationMs": 4267.631,
+      "buildCpuThroughRecordsMs": 4101.777,
+      "coordinatorCpuThroughRecordsMs": 604.139,
+      "jobCpuMs": 1545.378,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 163.943973625
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 170.855521484375
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 174.739254890625
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "2-src-seed",
+      "arm": "src",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1451.26775,
+      "publicationMs": 1615.996041,
+      "instructions": 20170426278,
+      "resourceCpuMs": 3440.0,
+      "peakRssBytes": 337526784,
+      "nodeCpuThroughRecordsMs": 3035.462,
+      "nodeCpuThroughPublicationMs": 3085.143,
+      "buildCpuThroughRecordsMs": 2635.217,
+      "coordinatorCpuThroughRecordsMs": 1365.819,
+      "jobCpuMs": 1054.883,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "2-src-parallel",
+      "arm": "src",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 995.937125,
+      "publicationMs": 1159.937125,
+      "instructions": 25758516207,
+      "resourceCpuMs": 4120.0,
+      "peakRssBytes": 617054208,
+      "nodeCpuThroughRecordsMs": 3733.371,
+      "nodeCpuThroughPublicationMs": 3762.944,
+      "buildCpuThroughRecordsMs": 3628.922,
+      "coordinatorCpuThroughRecordsMs": 588.583,
+      "jobCpuMs": 1520.089,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 68.670531234375
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 75.2020234375
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 69.425859359375
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    }
+  ],
+  "prioritySamples": [
+    {
+      "name": "0-15-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 710.993333,
+      "publicationMs": 797.078375,
+      "instructions": 18745720934,
+      "resourceCpuMs": 1990.0,
+      "peakRssBytes": 329744384,
+      "nodeCpuThroughRecordsMs": 1672.71,
+      "nodeCpuThroughPublicationMs": 1703.826,
+      "buildCpuThroughRecordsMs": 1609.453,
+      "coordinatorCpuThroughRecordsMs": 718.477,
+      "jobCpuMs": 606.418,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "0-15-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 495.899875,
+      "publicationMs": 626.758292,
+      "instructions": 25055173532,
+      "resourceCpuMs": 3350.0,
+      "peakRssBytes": 610680832,
+      "nodeCpuThroughRecordsMs": 3028.058,
+      "nodeCpuThroughPublicationMs": 3055.695,
+      "buildCpuThroughRecordsMs": 2962.315,
+      "coordinatorCpuThroughRecordsMs": 480.967,
+      "jobCpuMs": 1303.286,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 26.726211921875006
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 25.017954093750006
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 24.827996093750002
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "0-0-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 0,
+      "recordsMs": 614.852333,
+      "publicationMs": 772.376375,
+      "instructions": 25803715380,
+      "resourceCpuMs": 3860.0,
+      "peakRssBytes": 586661888,
+      "nodeCpuThroughRecordsMs": 3513.157,
+      "nodeCpuThroughPublicationMs": 3537.47,
+      "buildCpuThroughRecordsMs": 3447.924,
+      "coordinatorCpuThroughRecordsMs": 522.029,
+      "jobCpuMs": 1511.736,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 24.991436531250002
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 24.202081046874994
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 23.979811531249993
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "0-0-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 0,
+      "recordsMs": 774.939708,
+      "publicationMs": 936.38875,
+      "instructions": 18450828975,
+      "resourceCpuMs": 2210.0,
+      "peakRssBytes": 335527936,
+      "nodeCpuThroughRecordsMs": 1847.879,
+      "nodeCpuThroughPublicationMs": 1903.974,
+      "buildCpuThroughRecordsMs": 1778.5939999999998,
+      "coordinatorCpuThroughRecordsMs": 771.567,
+      "jobCpuMs": 647.552,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "1-0-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 0,
+      "recordsMs": 829.602333,
+      "publicationMs": 976.459791,
+      "instructions": 18699075347,
+      "resourceCpuMs": 2370.0,
+      "peakRssBytes": 367165440,
+      "nodeCpuThroughRecordsMs": 2029.097,
+      "nodeCpuThroughPublicationMs": 2074.437,
+      "buildCpuThroughRecordsMs": 1948.064,
+      "coordinatorCpuThroughRecordsMs": 824.085,
+      "jobCpuMs": 693.404,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "1-0-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 0,
+      "recordsMs": 514.07725,
+      "publicationMs": 658.493375,
+      "instructions": 25451700264,
+      "resourceCpuMs": 3559.9999999999995,
+      "peakRssBytes": 658079744,
+      "nodeCpuThroughRecordsMs": 3220.84,
+      "nodeCpuThroughPublicationMs": 3246.984,
+      "buildCpuThroughRecordsMs": 3155.301,
+      "coordinatorCpuThroughRecordsMs": 493.847,
+      "jobCpuMs": 1371.546,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 26.869588859375
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 25.1468359375
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 24.97091209375
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "1-15-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 486.965625,
+      "publicationMs": 617.70325,
+      "instructions": 25479422448,
+      "resourceCpuMs": 3420.0,
+      "peakRssBytes": 626049024,
+      "nodeCpuThroughRecordsMs": 3051.51,
+      "nodeCpuThroughPublicationMs": 3119.153,
+      "buildCpuThroughRecordsMs": 2986.088,
+      "coordinatorCpuThroughRecordsMs": 462.062,
+      "jobCpuMs": 1324.297,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 25.133358406249997
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 24.321016609374993
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 24.204932609375007
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "1-15-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 711.80075,
+      "publicationMs": 839.356375,
+      "instructions": 18509646577,
+      "resourceCpuMs": 1980.0,
+      "peakRssBytes": 324386816,
+      "nodeCpuThroughRecordsMs": 1648.258,
+      "nodeCpuThroughPublicationMs": 1685.781,
+      "buildCpuThroughRecordsMs": 1582.605,
+      "coordinatorCpuThroughRecordsMs": 717.2,
+      "jobCpuMs": 603.938,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    }
+  ],
+  "diagnosticSamples": [
+    {
+      "name": "base-profile-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 934.387542,
+      "publicationMs": 1065.692083,
+      "instructions": 20087137074,
+      "resourceCpuMs": 2430.0,
+      "peakRssBytes": 340049920,
+      "nodeCpuThroughRecordsMs": 2053.486,
+      "nodeCpuThroughPublicationMs": 2123.374,
+      "buildCpuThroughRecordsMs": 1966.5159999999998,
+      "coordinatorCpuThroughRecordsMs": 920.901,
+      "jobCpuMs": 775.995,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 775995,
+          "analyzeWallMs": 431.8366660000004,
+          "emitWallMs": 353.89583300000004,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "helperAccounting": []
+    },
+    {
+      "name": "base-profile-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 691.751083,
+      "publicationMs": 852.341167,
+      "instructions": 28581841386,
+      "resourceCpuMs": 4370.0,
+      "peakRssBytes": 584630272,
+      "nodeCpuThroughRecordsMs": 3957.482,
+      "nodeCpuThroughPublicationMs": 4017.301,
+      "buildCpuThroughRecordsMs": 3865.418,
+      "coordinatorCpuThroughRecordsMs": 597.368,
+      "jobCpuMs": 1701.602,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 46.7066748125
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 44.323435546875004
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 46.397652343749996
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 150,
+          "cpuUs": 372133,
+          "analyzeWallMs": 197.6337910000001,
+          "emitWallMs": 202.3101619999997,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 64,
+          "cpuUs": 447175,
+          "analyzeWallMs": 268.90187400000013,
+          "emitWallMs": 221.1328339999999,
+          "requestPostWallMs": 1.456750999999926,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 50,
+          "cpuUs": 434997,
+          "analyzeWallMs": 261.0928329999998,
+          "emitWallMs": 215.6404160000002,
+          "requestPostWallMs": 1.1199189999999817,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 32,
+          "cpuUs": 447297,
+          "analyzeWallMs": 265.19291499999986,
+          "emitWallMs": 223.37479300000012,
+          "requestPostWallMs": 0.6204590000002099,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "helperAccounting": [
+        {
+          "thread": 1,
+          "startupUs": 43929,
+          "closeUs": 506347,
+          "shapePostUs": 793,
+          "replyPostUs": 3233,
+          "shapes": 32,
+          "replies": 64
+        },
+        {
+          "thread": 2,
+          "startupUs": 40334,
+          "closeUs": 490254,
+          "shapePostUs": 754,
+          "replyPostUs": 4467,
+          "shapes": 25,
+          "replies": 50
+        },
+        {
+          "thread": 3,
+          "startupUs": 45544,
+          "closeUs": 510931,
+          "shapePostUs": 392,
+          "replyPostUs": 2833,
+          "shapes": 16,
+          "replies": 32
+        }
+      ]
+    },
+    {
+      "name": "base-transport",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 591.273125,
+      "publicationMs": 719.446167,
+      "instructions": 25093220145,
+      "resourceCpuMs": 3670.0,
+      "peakRssBytes": 602128384,
+      "nodeCpuThroughRecordsMs": 3352.949,
+      "nodeCpuThroughPublicationMs": 3372.655,
+      "buildCpuThroughRecordsMs": 3271.62,
+      "coordinatorCpuThroughRecordsMs": 530.876,
+      "jobCpuMs": 1432.471,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 29.563953124999998
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 26.379780265625
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 26.085186531250002
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 130,
+          "cpuUs": 314480,
+          "analyzeWallMs": 153.83574599999992,
+          "emitWallMs": 177.0805409999997,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 72,
+          "cpuUs": 368750,
+          "analyzeWallMs": 220.2323770000001,
+          "emitWallMs": 167.16078499999992,
+          "requestPostWallMs": 1.2290009999999114,
+          "requestBytes": 642752,
+          "replyBytes": 963143,
+          "codecWallMs": 7.096328999999983
+        },
+        {
+          "thread": 2,
+          "jobs": 32,
+          "cpuUs": 376870,
+          "analyzeWallMs": 237.35604000000006,
+          "emitWallMs": 168.69345699999988,
+          "requestPostWallMs": 0.4421249999999901,
+          "requestBytes": 222952,
+          "replyBytes": 553265,
+          "codecWallMs": 3.462373999999741
+        },
+        {
+          "thread": 3,
+          "jobs": 62,
+          "cpuUs": 372371,
+          "analyzeWallMs": 223.51779200000004,
+          "emitWallMs": 192.80637499999978,
+          "requestPostWallMs": 0.7132510000000565,
+          "requestBytes": 257026,
+          "replyBytes": 606947,
+          "codecWallMs": 4.194578000000007
+        }
+      ],
+      "helperAccounting": [
+        {
+          "thread": 1,
+          "startupUs": 27594,
+          "closeUs": 403419,
+          "shapePostUs": 685,
+          "replyPostUs": 2336,
+          "shapes": 36,
+          "replies": 72
+        },
+        {
+          "thread": 2,
+          "startupUs": 25519,
+          "closeUs": 406535,
+          "shapePostUs": 391,
+          "replyPostUs": 1505,
+          "shapes": 16,
+          "replies": 32
+        },
+        {
+          "thread": 3,
+          "startupUs": 25607,
+          "closeUs": 405660,
+          "shapePostUs": 503,
+          "replyPostUs": 1909,
+          "shapes": 31,
+          "replies": 62
+        }
+      ]
+    },
+    {
+      "name": "src-profile-1",
+      "arm": "src",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 922.246167,
+      "publicationMs": 1050.955792,
+      "instructions": 19926646544,
+      "resourceCpuMs": 2420.0,
+      "peakRssBytes": 337526784,
+      "nodeCpuThroughRecordsMs": 2050.35,
+      "nodeCpuThroughPublicationMs": 2099.218,
+      "buildCpuThroughRecordsMs": 1959.445,
+      "coordinatorCpuThroughRecordsMs": 917.053,
+      "jobCpuMs": 766.5,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 766500,
+          "analyzeWallMs": 427.74338099999983,
+          "emitWallMs": 348.99688800000024,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "helperAccounting": []
+    },
+    {
+      "name": "src-profile-4",
+      "arm": "src",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 720.678958,
+      "publicationMs": 846.314291,
+      "instructions": 28329477519,
+      "resourceCpuMs": 4260.0,
+      "peakRssBytes": 604864512,
+      "nodeCpuThroughRecordsMs": 3867.308,
+      "nodeCpuThroughPublicationMs": 3924.427,
+      "buildCpuThroughRecordsMs": 3772.669,
+      "coordinatorCpuThroughRecordsMs": 587.731,
+      "jobCpuMs": 1667.691,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 42.347859390625004
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 41.13361328125001
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 40.782774421875004
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 128,
+          "cpuUs": 351123,
+          "analyzeWallMs": 188.03620499999994,
+          "emitWallMs": 223.9442939999999,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 48,
+          "cpuUs": 478271,
+          "analyzeWallMs": 293.4856300000001,
+          "emitWallMs": 258.5483370000003,
+          "requestPostWallMs": 0.9530859999999848,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 70,
+          "cpuUs": 431536,
+          "analyzeWallMs": 273.05775500000016,
+          "emitWallMs": 236.61012600000004,
+          "requestPostWallMs": 1.3755029999999238,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 50,
+          "cpuUs": 406761,
+          "analyzeWallMs": 264.3186660000001,
+          "emitWallMs": 224.86854499999987,
+          "requestPostWallMs": 1.3435389999996517,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "helperAccounting": [
+        {
+          "thread": 1,
+          "startupUs": 40437,
+          "closeUs": 529871,
+          "shapePostUs": 512,
+          "replyPostUs": 2458,
+          "shapes": 24,
+          "replies": 48
+        },
+        {
+          "thread": 2,
+          "startupUs": 40419,
+          "closeUs": 490376,
+          "shapePostUs": 890,
+          "replyPostUs": 3806,
+          "shapes": 35,
+          "replies": 70
+        },
+        {
+          "thread": 3,
+          "startupUs": 40126,
+          "closeUs": 460642,
+          "shapePostUs": 527,
+          "replyPostUs": 2394,
+          "shapes": 25,
+          "replies": 50
+        }
+      ]
+    },
+    {
+      "name": "src-transport",
+      "arm": "src",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 512.953208,
+      "publicationMs": 615.741916,
+      "instructions": 24649147296,
+      "resourceCpuMs": 3470.0,
+      "peakRssBytes": 612548608,
+      "nodeCpuThroughRecordsMs": 3155.001,
+      "nodeCpuThroughPublicationMs": 3173.433,
+      "buildCpuThroughRecordsMs": 3080.909,
+      "coordinatorCpuThroughRecordsMs": 496.431,
+      "jobCpuMs": 1365.59,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 27.516028328125003
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 25.801636718750004
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 25.475466796874997
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 126,
+          "cpuUs": 300841,
+          "analyzeWallMs": 155.71567099999982,
+          "emitWallMs": 147.81833600000022,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 58,
+          "cpuUs": 376541,
+          "analyzeWallMs": 216.23208200000005,
+          "emitWallMs": 161.5370460000001,
+          "requestPostWallMs": 0.6950039999999262,
+          "requestBytes": 484075,
+          "replyBytes": 806809,
+          "codecWallMs": 5.000993000000349
+        },
+        {
+          "thread": 2,
+          "jobs": 38,
+          "cpuUs": 347740,
+          "analyzeWallMs": 206.29462599999997,
+          "emitWallMs": 146.80471099999997,
+          "requestPostWallMs": 0.5350770000000722,
+          "requestBytes": 281870,
+          "replyBytes": 547336,
+          "codecWallMs": 3.4935430000001872
+        },
+        {
+          "thread": 3,
+          "jobs": 74,
+          "cpuUs": 340468,
+          "analyzeWallMs": 200.222876,
+          "emitWallMs": 142.5906699999998,
+          "requestPostWallMs": 0.7454959999999033,
+          "requestBytes": 349042,
+          "replyBytes": 741166,
+          "codecWallMs": 4.324663000000442
+        }
+      ],
+      "helperAccounting": [
+        {
+          "thread": 1,
+          "startupUs": 25311,
+          "closeUs": 407757,
+          "shapePostUs": 635,
+          "replyPostUs": 2237,
+          "shapes": 29,
+          "replies": 58
+        },
+        {
+          "thread": 2,
+          "startupUs": 25192,
+          "closeUs": 383263,
+          "shapePostUs": 354,
+          "replyPostUs": 1406,
+          "shapes": 19,
+          "replies": 38
+        },
+        {
+          "thread": 3,
+          "startupUs": 24759,
+          "closeUs": 378677,
+          "shapePostUs": 751,
+          "replyPostUs": 2061,
+          "shapes": 37,
+          "replies": 74
+        }
+      ]
+    }
+  ],
+  "hardwareSamples": [
+    {
+      "name": "0-base-1-15",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 874.565125,
+      "publicationMs": 1012.8895,
+      "instructions": 18482237109,
+      "resourceCpuMs": 2310.0,
+      "peakRssBytes": 351666176,
+      "nodeCpuThroughRecordsMs": 1971.2,
+      "nodeCpuThroughPublicationMs": 2015.694,
+      "buildCpuThroughRecordsMs": 1877.8980000000001,
+      "coordinatorCpuThroughRecordsMs": 837.053,
+      "jobCpuMs": 685.909,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 685909,
+          "analyzeWallMs": 400.4674110000004,
+          "emitWallMs": 291.312913,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          9181997416,
+          2774346476,
+          776259,
+          254864645,
+          161125900,
+          60801.041666666664
+        ],
+        "published": [
+          9311963141,
+          2822349162,
+          789684.0416666666,
+          273983313,
+          178294831,
+          67218.125
+        ]
+      },
+      "helperCounters": []
+    },
+    {
+      "name": "0-base-4-15",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 608.957875,
+      "publicationMs": 717.708542,
+      "instructions": 24931921607,
+      "resourceCpuMs": 3650.0,
+      "peakRssBytes": 581844992,
+      "nodeCpuThroughRecordsMs": 3311.858,
+      "nodeCpuThroughPublicationMs": 3342.846,
+      "buildCpuThroughRecordsMs": 3229.107,
+      "coordinatorCpuThroughRecordsMs": 490.336,
+      "jobCpuMs": 1446.739,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 48.66065234375
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 46.885653328125
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 47.502708015625004
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 122,
+          "cpuUs": 293200,
+          "analyzeWallMs": 163.00279500000016,
+          "emitWallMs": 170.81579999999934,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 86,
+          "cpuUs": 382854,
+          "analyzeWallMs": 235.18383499999968,
+          "emitWallMs": 192.0925019999998,
+          "requestPostWallMs": 1.8218309999999747,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 36,
+          "cpuUs": 389390,
+          "analyzeWallMs": 246.65183200000007,
+          "emitWallMs": 210.46366600000007,
+          "requestPostWallMs": 0.6426300000000822,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 52,
+          "cpuUs": 381295,
+          "analyzeWallMs": 240.00846000000018,
+          "emitWallMs": 192.52062700000047,
+          "requestPostWallMs": 0.9113770000000443,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          3389030217,
+          1219037216,
+          340565.5416666667,
+          585154453,
+          395725333,
+          149776.04166666666
+        ],
+        "published": [
+          3540503436,
+          1278486260,
+          357199.375,
+          585154453,
+          395725333,
+          149776.04166666666
+        ]
+      },
+      "helperCounters": [
+        {
+          "thread": 1,
+          "ready": [
+            249605927,
+            102362690,
+            28634.625,
+            4558005,
+            5369365,
+            2035.5
+          ],
+          "close": [
+            3220769535,
+            991219212,
+            277209.0416666667,
+            701897634,
+            384027412,
+            145471.20833333334
+          ],
+          "jobCounters": [
+            2940821511,
+            872338221,
+            243951.33333333308,
+            690388472,
+            370785007,
+            140452.3333333333
+          ]
+        },
+        {
+          "thread": 2,
+          "ready": [
+            248667793,
+            102861246,
+            28771.833333333332,
+            4694472,
+            5496734,
+            2069.791666666667
+          ],
+          "close": [
+            2668027697,
+            982090203,
+            274648.875,
+            675209448,
+            397328876,
+            150492.91666666666
+          ],
+          "jobCounters": [
+            2402642413,
+            869381911,
+            243120.74999999983,
+            667201084,
+            388384291,
+            147119.5
+          ]
+        },
+        {
+          "thread": 3,
+          "ready": [
+            191269140,
+            80851950,
+            22617.416666666668,
+            56445906,
+            29200157,
+            10985.833333333334
+          ],
+          "close": [
+            2736757864,
+            1020903967,
+            285491.8333333333,
+            629076687,
+            361096522,
+            136704.33333333334
+          ],
+          "jobCounters": [
+            2520208961,
+            925229467,
+            258729.0833333333,
+            566871165,
+            326230537,
+            123571.91666666664
+          ]
+        }
+      ]
+    },
+    {
+      "name": "0-src-4-15",
+      "arm": "src",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 597.657375,
+      "publicationMs": 727.781209,
+      "instructions": 24580193112,
+      "resourceCpuMs": 3530.0,
+      "peakRssBytes": 579649536,
+      "nodeCpuThroughRecordsMs": 3199.379,
+      "nodeCpuThroughPublicationMs": 3222.057,
+      "buildCpuThroughRecordsMs": 3115.826,
+      "coordinatorCpuThroughRecordsMs": 529.411,
+      "jobCpuMs": 1390.521,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 39.69636328125
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 35.57162889062501
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 31.147083984375
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 132,
+          "cpuUs": 315662,
+          "analyzeWallMs": 158.30291399999984,
+          "emitWallMs": 163.33812800000007,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 46,
+          "cpuUs": 369296,
+          "analyzeWallMs": 229.2252109999999,
+          "emitWallMs": 159.23912300000015,
+          "requestPostWallMs": 1.242084999999932,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 50,
+          "cpuUs": 357118,
+          "analyzeWallMs": 216.71945800000012,
+          "emitWallMs": 170.19604599999994,
+          "requestPostWallMs": 0.8554570000002002,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 68,
+          "cpuUs": 348445,
+          "analyzeWallMs": 219.77012800000017,
+          "emitWallMs": 147.87483000000046,
+          "requestPostWallMs": 1.1029130000001999,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          3265294108,
+          1181064328,
+          329886.9166666667,
+          872402685,
+          527034422,
+          199530.66666666666
+        ],
+        "published": [
+          3414843228,
+          1238215084,
+          345823.4166666667,
+          872435602,
+          527081795,
+          199548.33333333334
+        ]
+      },
+      "helperCounters": [
+        {
+          "thread": 1,
+          "ready": [
+            199711384,
+            72555349,
+            20309.75,
+            39454841,
+            28534203,
+            10816.583333333334
+          ],
+          "close": [
+            3440584545,
+            1017779260,
+            284791.875,
+            607451883,
+            323410301,
+            122495.25
+          ],
+          "jobCounters": [
+            3210747399,
+            929689654,
+            260136.625,
+            563550116,
+            290771470,
+            110121.04166666669
+          ]
+        },
+        {
+          "thread": 2,
+          "ready": [
+            172690651,
+            68340737,
+            19125.375,
+            72498893,
+            39109349,
+            14759.833333333334
+          ],
+          "close": [
+            2764675089,
+            846099986,
+            236701.54166666666,
+            799652979,
+            424768360,
+            160827.875
+          ],
+          "jobCounters": [
+            2574217014,
+            766637289,
+            214460.00000000006,
+            721700317,
+            379629484,
+            143786.8333333333
+          ]
+        },
+        {
+          "thread": 3,
+          "ready": [
+            226750584,
+            83319307,
+            23299.291666666668,
+            14679045,
+            11238602,
+            4248
+          ],
+          "close": [
+            2886705483,
+            1013668569,
+            283518.9583333333,
+            479040994,
+            267742148,
+            101400.25
+          ],
+          "jobCounters": [
+            2607888134,
+            911468937,
+            254935.33333333352,
+            458995453,
+            250074169,
+            94711.58333333333
+          ]
+        }
+      ]
+    },
+    {
+      "name": "0-src-1-15",
+      "arm": "src",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 819.578375,
+      "publicationMs": 949.295125,
+      "instructions": 18773802728,
+      "resourceCpuMs": 2280.0,
+      "peakRssBytes": 344195072,
+      "nodeCpuThroughRecordsMs": 1920.416,
+      "nodeCpuThroughPublicationMs": 1974.893,
+      "buildCpuThroughRecordsMs": 1845.23,
+      "coordinatorCpuThroughRecordsMs": 808.491,
+      "jobCpuMs": 676.044,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 676044,
+          "analyzeWallMs": 387.55641499999996,
+          "emitWallMs": 293.9497450000012,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          9339940192,
+          2743584794,
+          766798.2083333334,
+          165953458,
+          111143161,
+          41702.958333333336
+        ],
+        "published": [
+          9487979466,
+          2800832435,
+          782788.625,
+          167791592,
+          113198347,
+          42465
+        ]
+      },
+      "helperCounters": []
+    },
+    {
+      "name": "0-base-4-0",
+      "arm": "base",
+      "slots": 4,
+      "priority": 0,
+      "recordsMs": 516.406417,
+      "publicationMs": 646.809959,
+      "instructions": 25326672368,
+      "resourceCpuMs": 3560.0,
+      "peakRssBytes": 621658112,
+      "nodeCpuThroughRecordsMs": 3232.929,
+      "nodeCpuThroughPublicationMs": 3256.075,
+      "buildCpuThroughRecordsMs": 3164.9610000000002,
+      "coordinatorCpuThroughRecordsMs": 494.516,
+      "jobCpuMs": 1404.899,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 28.282543937499995
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 26.558770499999994
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 26.336565421874994
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 140,
+          "cpuUs": 322382,
+          "analyzeWallMs": 156.07541800000024,
+          "emitWallMs": 168.21492599999974,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 62,
+          "cpuUs": 378280,
+          "analyzeWallMs": 202.86233400000012,
+          "emitWallMs": 178.6948390000002,
+          "requestPostWallMs": 0.9205840000000904,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 44,
+          "cpuUs": 358596,
+          "analyzeWallMs": 200.21829699999992,
+          "emitWallMs": 160.460751,
+          "requestPostWallMs": 0.7135849999998527,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 50,
+          "cpuUs": 345641,
+          "analyzeWallMs": 197.71342100000004,
+          "emitWallMs": 150.17679000000007,
+          "requestPostWallMs": 0.7143350000000908,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          3649216800,
+          1254274880,
+          349393.7083333333,
+          633690185,
+          384396099,
+          145128.79166666666
+        ],
+        "published": [
+          3801583517,
+          1310793487,
+          365120.3333333333,
+          633701481,
+          384409353,
+          145133.625
+        ]
+      },
+      "helperCounters": [
+        {
+          "thread": 1,
+          "ready": [
+            239067352,
+            86121893,
+            24129.5,
+            6738259,
+            5362297,
+            2031
+          ],
+          "close": [
+            3492392801,
+            1022430552,
+            286012.5833333333,
+            660643124,
+            330536997,
+            124942.875
+          ],
+          "jobCounters": [
+            3225048055,
+            921545552,
+            257747.20833333326,
+            650116240,
+            321420872,
+            121487.70833333334
+          ]
+        },
+        {
+          "thread": 2,
+          "ready": [
+            243731953,
+            87808324,
+            24601.625,
+            2961434,
+            2818296,
+            1067.25
+          ],
+          "close": [
+            2624127079,
+            966553158,
+            270397.8333333333,
+            605813816,
+            313945352,
+            118804.08333333333
+          ],
+          "jobCounters": [
+            2362812490,
+            868721206,
+            242987.6666666667,
+            599180829,
+            307710971,
+            116447.20833333334
+          ]
+        },
+        {
+          "thread": 3,
+          "ready": [
+            243426812,
+            87096211,
+            24400.5,
+            3426371,
+            3431848,
+            1294.3333333333333
+          ],
+          "close": [
+            2570316280,
+            940322839,
+            263061.3333333334,
+            577713697,
+            310210986,
+            117400.08333333333
+          ],
+          "jobCounters": [
+            2291350749,
+            835024578,
+            233570.16666666692,
+            566099036,
+            298916558,
+            113136.49999999999
+          ]
+        }
+      ]
+    },
+    {
+      "name": "0-base-1-0",
+      "arm": "base",
+      "slots": 1,
+      "priority": 0,
+      "recordsMs": 861.894458,
+      "publicationMs": 1000.035583,
+      "instructions": 18253759599,
+      "resourceCpuMs": 2330.0,
+      "peakRssBytes": 328138752,
+      "nodeCpuThroughRecordsMs": 1974.69,
+      "nodeCpuThroughPublicationMs": 2031.428,
+      "buildCpuThroughRecordsMs": 1899.3700000000001,
+      "coordinatorCpuThroughRecordsMs": 850.482,
+      "jobCpuMs": 714.796,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 714796,
+          "analyzeWallMs": 407.5636659999999,
+          "emitWallMs": 313.60333499999984,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          9035271256,
+          2739940147,
+          766142.5416666666,
+          392639363,
+          223203066,
+          84346.16666666667
+        ],
+        "published": [
+          9185835570,
+          2796788772,
+          782017,
+          392702031,
+          223348685,
+          84401.58333333333
+        ]
+      },
+      "helperCounters": []
+    },
+    {
+      "name": "1-base-1-0",
+      "arm": "base",
+      "slots": 1,
+      "priority": 0,
+      "recordsMs": 814.913375,
+      "publicationMs": 950.892417,
+      "instructions": 18399330452,
+      "resourceCpuMs": 2239.9999999999995,
+      "peakRssBytes": 332169216,
+      "nodeCpuThroughRecordsMs": 1887.86,
+      "nodeCpuThroughPublicationMs": 1936.569,
+      "buildCpuThroughRecordsMs": 1811.665,
+      "coordinatorCpuThroughRecordsMs": 802.43,
+      "jobCpuMs": 672.813,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 672813,
+          "analyzeWallMs": 389.07020899999947,
+          "emitWallMs": 289.3452410000002,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          9288170180,
+          2754269987,
+          769628.0416666666,
+          132320906,
+          87136550,
+          32808.75
+        ],
+        "published": [
+          9437803685,
+          2813209263,
+          786121.2916666666,
+          132402375,
+          87272490,
+          32859.70833333333
+        ]
+      },
+      "helperCounters": []
+    },
+    {
+      "name": "1-base-4-0",
+      "arm": "base",
+      "slots": 4,
+      "priority": 0,
+      "recordsMs": 577.188208,
+      "publicationMs": 690.910291,
+      "instructions": 25279811652,
+      "resourceCpuMs": 3640.0,
+      "peakRssBytes": 623017984,
+      "nodeCpuThroughRecordsMs": 3300.208,
+      "nodeCpuThroughPublicationMs": 3321.867,
+      "buildCpuThroughRecordsMs": 3220.8830000000003,
+      "coordinatorCpuThroughRecordsMs": 518.743,
+      "jobCpuMs": 1403.109,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 28.473214859375005
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 29.928220703125007
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 26.093389656249997
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 140,
+          "cpuUs": 300364,
+          "analyzeWallMs": 154.06841799999975,
+          "emitWallMs": 168.65679399999996,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 38,
+          "cpuUs": 381096,
+          "analyzeWallMs": 234.95183400000002,
+          "emitWallMs": 174.5925410000003,
+          "requestPostWallMs": 3.2393730000000147,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 68,
+          "cpuUs": 366804,
+          "analyzeWallMs": 216.71371000000013,
+          "emitWallMs": 175.1866720000002,
+          "requestPostWallMs": 1.2002510000002218,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 50,
+          "cpuUs": 354845,
+          "analyzeWallMs": 219.82433599999996,
+          "emitWallMs": 154.706375,
+          "requestPostWallMs": 1.0505800000001813,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          3593713247,
+          1278449237,
+          357264.1666666667,
+          676590354,
+          427182873,
+          161485.33333333334
+        ],
+        "published": [
+          3742998350,
+          1333252962,
+          372546.375,
+          676637150,
+          427282576,
+          161523.16666666666
+        ]
+      },
+      "helperCounters": [
+        {
+          "thread": 1,
+          "ready": [
+            238970792,
+            85509899,
+            23912.333333333332,
+            7348563,
+            6274323,
+            2361.875
+          ],
+          "close": [
+            3159173075,
+            931808410,
+            260698.58333333334,
+            797080515,
+            404319317,
+            153121.29166666666
+          ],
+          "jobCounters": [
+            2904944397,
+            837492994,
+            234317.37500000003,
+            781053681,
+            390097851,
+            147748.83333333328
+          ]
+        },
+        {
+          "thread": 2,
+          "ready": [
+            170846170,
+            64655722,
+            18125.375,
+            65563005,
+            28428629,
+            10701.25
+          ],
+          "close": [
+            2817301058,
+            846320939,
+            236777.66666666666,
+            834870746,
+            444769667,
+            168382.04166666666
+          ],
+          "jobCounters": [
+            2620522459,
+            767497035,
+            214673.99999999997,
+            760023379,
+            406043769,
+            153779.45833333337
+          ]
+        },
+        {
+          "thread": 3,
+          "ready": [
+            248828157,
+            86675585,
+            24237.833333333332,
+            6099022,
+            3628891,
+            1363.6666666666667
+          ],
+          "close": [
+            2753547711,
+            958382821,
+            268000.2916666666,
+            583820919,
+            326157206,
+            123520.20833333333
+          ],
+          "jobCounters": [
+            2403080451,
+            840570622,
+            235054.95833333363,
+            574135859,
+            318731664,
+            120718.79166666666
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1-src-1-15",
+      "arm": "src",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 752.538,
+      "publicationMs": 895.43325,
+      "instructions": 18212172029,
+      "resourceCpuMs": 2120.0,
+      "peakRssBytes": 334659584,
+      "nodeCpuThroughRecordsMs": 1762.765,
+      "nodeCpuThroughPublicationMs": 1812.6,
+      "buildCpuThroughRecordsMs": 1686.103,
+      "coordinatorCpuThroughRecordsMs": 756.417,
+      "jobCpuMs": 628.989,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 628989,
+          "analyzeWallMs": 357.7212110000004,
+          "emitWallMs": 274.13663000000025,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          9287660661,
+          2662601784,
+          742635.0416666666,
+          57205547,
+          37427501,
+          13789.5
+        ],
+        "published": [
+          9429341786,
+          2720269483,
+          758774.75,
+          63903224,
+          42751371,
+          15795.791666666666
+        ]
+      },
+      "helperCounters": []
+    },
+    {
+      "name": "1-src-4-15",
+      "arm": "src",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 568.116,
+      "publicationMs": 713.42525,
+      "instructions": 25262629987,
+      "resourceCpuMs": 3710.0,
+      "peakRssBytes": 595771392,
+      "nodeCpuThroughRecordsMs": 3358.127,
+      "nodeCpuThroughPublicationMs": 3400.256,
+      "buildCpuThroughRecordsMs": 3282.076,
+      "coordinatorCpuThroughRecordsMs": 510.375,
+      "jobCpuMs": 1431.398,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 29.480341796874995
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 29.498339828124998
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 26.120486328124997
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 132,
+          "cpuUs": 304997,
+          "analyzeWallMs": 154.55021100000013,
+          "emitWallMs": 160.63187699999946,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 58,
+          "cpuUs": 418603,
+          "analyzeWallMs": 244.2313339999998,
+          "emitWallMs": 190.21707799999996,
+          "requestPostWallMs": 1.5483329999998858,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 46,
+          "cpuUs": 360280,
+          "analyzeWallMs": 229.64595999999997,
+          "emitWallMs": 151.80862400000018,
+          "requestPostWallMs": 0.9652089999998594,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 60,
+          "cpuUs": 347518,
+          "analyzeWallMs": 222.102752,
+          "emitWallMs": 145.40857899999992,
+          "requestPostWallMs": 1.0647529999998966,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          3295698301,
+          1153709889,
+          322346.6666666667,
+          729360767,
+          496499758,
+          188034.04166666666
+        ],
+        "published": [
+          3449980316,
+          1214746651,
+          339392.5,
+          730364928,
+          497740364,
+          188493.83333333334
+        ]
+      },
+      "helperCounters": [
+        {
+          "thread": 1,
+          "ready": [
+            223520980,
+            80867911,
+            22614.5,
+            15770631,
+            12747124,
+            4800.875
+          ],
+          "close": [
+            3800811014,
+            1111101478,
+            310721.9166666667,
+            711333043,
+            378711734,
+            143447.58333333334
+          ],
+          "jobCounters": [
+            3546623116,
+            1014227917,
+            283627.5833333334,
+            687827851,
+            359214616,
+            136089.58333333334
+          ]
+        },
+        {
+          "thread": 2,
+          "ready": [
+            171841565,
+            66636964,
+            18638.833333333332,
+            64722114,
+            26230520,
+            9862.541666666666
+          ],
+          "close": [
+            2576849795,
+            963203930,
+            269356.9166666667,
+            632995580,
+            338410092,
+            128101.75
+          ],
+          "jobCounters": [
+            2352893293,
+            874300473,
+            244487.83333333334,
+            565030172,
+            308091822,
+            116690.20833333334
+          ]
+        },
+        {
+          "thread": 3,
+          "ready": [
+            233956958,
+            86255590,
+            24120.166666666668,
+            8445929,
+            4119078,
+            1551.0416666666667
+          ],
+          "close": [
+            2689877460,
+            977851719,
+            273444.1666666667,
+            569094715,
+            316808598,
+            120039.04166666667
+          ],
+          "jobCounters": [
+            2281187174,
+            839637610,
+            234794.12500000006,
+            546231481,
+            300887263,
+            114016.49999999999
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1-base-4-15",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 557.934708,
+      "publicationMs": 699.452083,
+      "instructions": 26358125765,
+      "resourceCpuMs": 3750.0,
+      "peakRssBytes": 613777408,
+      "nodeCpuThroughRecordsMs": 3304.894,
+      "nodeCpuThroughPublicationMs": 3423.109,
+      "buildCpuThroughRecordsMs": 3228.4069999999997,
+      "coordinatorCpuThroughRecordsMs": 498.105,
+      "jobCpuMs": 1421.68,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 34.23324315625
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 31.664206046874995
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 31.206872078125002
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 138,
+          "cpuUs": 296625,
+          "analyzeWallMs": 149.49904000000015,
+          "emitWallMs": 154.5154170000002,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 1,
+          "jobs": 42,
+          "cpuUs": 365752,
+          "analyzeWallMs": 237.13495999999986,
+          "emitWallMs": 154.786462,
+          "requestPostWallMs": 2.616297000000131,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 2,
+          "jobs": 76,
+          "cpuUs": 382217,
+          "analyzeWallMs": 220.22037699999998,
+          "emitWallMs": 174.80095500000033,
+          "requestPostWallMs": 1.2364120000002714,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        },
+        {
+          "thread": 3,
+          "jobs": 40,
+          "cpuUs": 377086,
+          "analyzeWallMs": 228.21179300000006,
+          "emitWallMs": 176.85270699999984,
+          "requestPostWallMs": 0.7928760000003052,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          3331615347,
+          1187793906,
+          332103.25,
+          687242597,
+          438300972,
+          166008.20833333334
+        ],
+        "published": [
+          3482245990,
+          1246988217,
+          348662.9166666667,
+          692112779,
+          444033650,
+          168179.95833333334
+        ]
+      },
+      "helperCounters": [
+        {
+          "thread": 1,
+          "ready": [
+            229520595,
+            83855249,
+            23507.791666666668,
+            25949323,
+            16326117,
+            6185.916666666667
+          ],
+          "close": [
+            3275435269,
+            953163509,
+            266851.8333333334,
+            720229280,
+            359714374,
+            136255.91666666666
+          ],
+          "jobCounters": [
+            3013779568,
+            852836272,
+            238726.12500000017,
+            688567699,
+            337671704,
+            127904.12500000001
+          ]
+        },
+        {
+          "thread": 2,
+          "ready": [
+            227323231,
+            83999320,
+            23489.416666666668,
+            18978437,
+            15253546,
+            5776.375
+          ],
+          "close": [
+            3518355582,
+            1049563895,
+            293510.4583333333,
+            724196634,
+            384609449,
+            145684.20833333334
+          ],
+          "jobCounters": [
+            3021444900,
+            872070800,
+            243872.91666666674,
+            703987507,
+            367775194,
+            139309.04166666666
+          ]
+        },
+        {
+          "thread": 3,
+          "ready": [
+            203050779,
+            76268367,
+            21327.541666666668,
+            39955082,
+            23682636,
+            8955.083333333334
+          ],
+          "close": [
+            2859398884,
+            1024516320,
+            286498.5416666667,
+            660185521,
+            362275639,
+            137215.83333333334
+          ],
+          "jobCounters": [
+            2541846041,
+            898878204,
+            251364.3333333334,
+            615215045,
+            334272372,
+            126622.91666666669
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1-base-1-15",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 794.189416,
+      "publicationMs": 938.682041,
+      "instructions": 18206912326,
+      "resourceCpuMs": 2240.0,
+      "peakRssBytes": 359038976,
+      "nodeCpuThroughRecordsMs": 1887.108,
+      "nodeCpuThroughPublicationMs": 1935.023,
+      "buildCpuThroughRecordsMs": 1806.777,
+      "coordinatorCpuThroughRecordsMs": 795.346,
+      "jobCpuMs": 663.501,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      },
+      "participants": [
+        {
+          "thread": 0,
+          "jobs": 296,
+          "cpuUs": 663501,
+          "analyzeWallMs": 379.9404060000001,
+          "emitWallMs": 283.3453379999996,
+          "requestPostWallMs": 0,
+          "requestBytes": 0,
+          "replyBytes": 0,
+          "codecWallMs": 0
+        }
+      ],
+      "coordinatorCounters": {
+        "records": [
+          9277774037,
+          2755922872,
+          770328.0416666666,
+          96446870,
+          66469659,
+          25024.125
+        ],
+        "published": [
+          9426005317,
+          2811840416,
+          785921.2916666666,
+          96457626,
+          66487739,
+          25030.958333333332
+        ]
+      },
+      "helperCounters": []
+    }
+  ],
+  "v8TierScreen": [
+    {
+      "name": "max-opt=1-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1974.658083,
+      "publicationMs": 2073.439917,
+      "instructions": 32270086870,
+      "resourceCpuMs": 2450.0,
+      "peakRssBytes": 286998528,
+      "nodeCpuThroughRecordsMs": 2129.515,
+      "nodeCpuThroughPublicationMs": 2149.618,
+      "buildCpuThroughRecordsMs": 1804.904,
+      "coordinatorCpuThroughRecordsMs": 1905.357,
+      "jobCpuMs": 1631.626,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "max-opt=1-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 1030.236333,
+      "publicationMs": 1128.961666,
+      "instructions": 36829304430,
+      "resourceCpuMs": 4050.0,
+      "peakRssBytes": 512557056,
+      "nodeCpuThroughRecordsMs": 3667.337,
+      "nodeCpuThroughPublicationMs": 3687.023,
+      "buildCpuThroughRecordsMs": 3590.845,
+      "coordinatorCpuThroughRecordsMs": 726.517,
+      "jobCpuMs": 2570.364,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 131.86913184374998
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 169.334087890625
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 168.90329103125
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "max-opt=2-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1110.680208,
+      "publicationMs": 1262.469625,
+      "instructions": 18344917894,
+      "resourceCpuMs": 2380.0000000000005,
+      "peakRssBytes": 345047040,
+      "nodeCpuThroughRecordsMs": 2041.282,
+      "nodeCpuThroughPublicationMs": 2065.184,
+      "buildCpuThroughRecordsMs": 1685.2269999999999,
+      "coordinatorCpuThroughRecordsMs": 1102.451,
+      "jobCpuMs": 834.754,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "max-opt=2-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 707.259916,
+      "publicationMs": 822.589208,
+      "instructions": 27304231084,
+      "resourceCpuMs": 3980.0,
+      "peakRssBytes": 668172288,
+      "nodeCpuThroughRecordsMs": 3584.096,
+      "nodeCpuThroughPublicationMs": 3609.507,
+      "buildCpuThroughRecordsMs": 3505.511,
+      "coordinatorCpuThroughRecordsMs": 515.888,
+      "jobCpuMs": 1480.707,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 117.706632828125
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 121.296025390625
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 121.3892734375
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "max-opt=3-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1005.293583,
+      "publicationMs": 1201.959833,
+      "instructions": 20717758881,
+      "resourceCpuMs": 2719.9999999999995,
+      "peakRssBytes": 343146496,
+      "nodeCpuThroughRecordsMs": 2312.3,
+      "nodeCpuThroughPublicationMs": 2373.221,
+      "buildCpuThroughRecordsMs": 1979.2780000000002,
+      "coordinatorCpuThroughRecordsMs": 993.691,
+      "jobCpuMs": 722.093,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "max-opt=3-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 669.167792,
+      "publicationMs": 868.958542,
+      "instructions": 29821568601,
+      "resourceCpuMs": 4390.0,
+      "peakRssBytes": 687095808,
+      "nodeCpuThroughRecordsMs": 3929.238,
+      "nodeCpuThroughPublicationMs": 4006.242,
+      "buildCpuThroughRecordsMs": 3843.595,
+      "coordinatorCpuThroughRecordsMs": 534.242,
+      "jobCpuMs": 1537.114,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 113.694673828125
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 119.5447705
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 112.94589646875
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "no-concurrent-recompilation-1",
+      "arm": "base",
+      "slots": 1,
+      "priority": 15,
+      "recordsMs": 1650.826458,
+      "publicationMs": 1823.987167,
+      "instructions": 17984599964,
+      "resourceCpuMs": 2090.0,
+      "peakRssBytes": 297779200,
+      "nodeCpuThroughRecordsMs": 1762.78,
+      "nodeCpuThroughPublicationMs": 1780.645,
+      "buildCpuThroughRecordsMs": 1683.908,
+      "coordinatorCpuThroughRecordsMs": 1617.056,
+      "jobCpuMs": 1470.172,
+      "byteIdentical": true,
+      "workers": [],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    },
+    {
+      "name": "no-concurrent-recompilation-4",
+      "arm": "base",
+      "slots": 4,
+      "priority": 15,
+      "recordsMs": 873.235708,
+      "publicationMs": 1066.369583,
+      "instructions": 25009601503,
+      "resourceCpuMs": 3570.0,
+      "peakRssBytes": 473841664,
+      "nodeCpuThroughRecordsMs": 3231.43,
+      "nodeCpuThroughPublicationMs": 3263.241,
+      "buildCpuThroughRecordsMs": 3159.546,
+      "coordinatorCpuThroughRecordsMs": 809.443,
+      "jobCpuMs": 2565.28,
+      "byteIdentical": true,
+      "workers": [
+        {
+          "index": 1,
+          "readyAfterLaunchMs": 54.4368886875
+        },
+        {
+          "index": 2,
+          "readyAfterLaunchMs": 51.749584
+        },
+        {
+          "index": 3,
+          "readyAfterLaunchMs": 51.266623046875
+        }
+      ],
+      "work": {
+        "jobs": 296,
+        "parses": 148,
+        "bodyLoads": 297,
+        "lowerings": 1297,
+        "emissions": 1297,
+        "segmentWrites": 148,
+        "jobsRetried": 0
+      }
+    }
+  ]
+}
