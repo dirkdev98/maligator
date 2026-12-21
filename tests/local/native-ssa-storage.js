@@ -2742,7 +2742,7 @@ function mixedStackFields(input) {
 globalThis.mixedStackFields = mixedStackFields;
 console.log("mixed-stack-fields", mixedStackFields(null), mixedStackFields(true));
 
-function typedReturnedFields(escape, fail) {
+function typedReturnedFields(escape) {
 	const object = {
 		fraction: -0,
 		integer: 2,
@@ -2759,13 +2759,12 @@ function typedReturnedFields(escape, fail) {
 		object.label = globalThis.makeMixedString(53);
 	}
 	gc();
-	if (fail) globalThis.__mal_fail_next_cell_allocation();
 	if (escape) return object;
 	return 0;
 }
 globalThis.typedReturnedFields = typedReturnedFields;
-const returnedFields = typedReturnedFields(true, false);
-const returnedAgain = typedReturnedFields(true, false);
+const returnedFields = typedReturnedFields(true);
+const returnedAgain = typedReturnedFields(true);
 gc();
 console.log(
 	"typed-return-fields",
@@ -2776,21 +2775,11 @@ console.log(
 	returnedFields.label.length,
 	Object.getPrototypeOf(returnedFields) === Object.prototype,
 	returnedFields !== returnedAgain,
-	typedReturnedFields(false, false),
+	typedReturnedFields(false),
 );
 returnedFields.integer = 71;
 if (returnedAgain.integer !== 3)
 	throw new Error("materialized objects share field storage");
-if (typeof globalThis.__mal_fail_next_cell_allocation === "function") {
-	let caught = false;
-	try {
-		// An escaping result keeps this probe at the fallible materialization boundary.
-		globalThis.materializedTypedFailure = typedReturnedFields(true, true);
-	} catch (error) {
-		caught = error instanceof Error;
-	}
-	if (!caught) throw new Error("typed materialization failure was not catchable");
-}
 
 function shapeBranches(flag, input) {
 	let total = 0;

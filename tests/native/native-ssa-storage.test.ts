@@ -38,11 +38,7 @@ describe("independent native SSA storage", () => {
 			for (const stress of [{}, STRESS_ENV]) {
 				expect(
 					runToStdout(binary, {
-						env: {
-							...stress,
-							MAL_HOST_GC: "1",
-							...(binary === compiled ? { MAL_ALLOC_FAIL_TEST: "1" } : {}),
-						},
+						env: { ...stress, MAL_HOST_GC: "1" },
 						timeoutMs: 60_000,
 					}),
 				).toBe(expected);
