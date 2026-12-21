@@ -1288,41 +1288,56 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 }
 
 /**
- * Rest arrays used only for fixed index reads need storage only when an index is
- * missing. One arity check covers every read: a missing index may invoke an inherited
- * getter with the rest array as receiver and let that getter mutate or retain it.
+ * Fixed own-property reads from a rest array or an unmapped arguments object
+ * can use the incoming vector. If any index is absent, materialize once: an
+ * inherited getter can retain the receiver and change subsequent reads.
  */
-export function restReadLimits(
+export function argumentVectorReads(
 	ir: FamilyIr,
 	{ users, userStart }: FamilyIndex,
 ): ReadonlyMap<number, number> {
-	const limits = new Map<number, number>();
-	if (ir.async || ir.generator) return limits;
+	const minimumCounts = new Map<number, number>();
+	if (ir.async || ir.generator) return minimumCounts;
 	for (let rest = 0; rest < ir.length; rest++) {
 		if (ir.op[rest] !== Op.Rest) continue;
-		let last = -1;
-		for (let at = userStart[rest]!; at < userStart[rest + 1]!; at++) {
+		let producer = rest;
+		const onlyUser = userStart[rest + 1]! - userStart[rest]! === 1;
+		const user = users[userStart[rest]!]!;
+		if (
+			onlyUser &&
+			ir.op[user] === Op.Runtime &&
+			RUNTIME[ir.a[user]!]!.name === "argumentsObject" &&
+			ir.c[user] === 3 &&
+			ir.operands[ir.b[user]!] === rest
+		) {
+			const mapped = ir.operands[ir.b[user]! + 1]!;
+			if (ir.a[rest] !== 0 || ir.op[mapped] !== Op.Boolean || ir.a[mapped] !== 0)
+				continue;
+			producer = user;
+		}
+		const base = ir.a[rest]!;
+		let minimum = 0;
+		const end = userStart[producer + 1]!;
+		let at = userStart[producer]!;
+		if (at === end) continue;
+		for (; at < end; at++) {
 			const use = users[at]!;
 			const key = ir.b[use]!;
-			if (
-				ir.op[use] !== Op.GetElement ||
-				ir.a[use] !== rest ||
-				ir.op[key] !== Op.Number
-			) {
-				last = -1;
-				break;
-			}
+			if (ir.a[use] !== producer) break;
+			if (producer !== rest && ir.op[use] === Op.GetNamed && ir.names[key] === "length")
+				continue;
+			if (ir.op[use] !== Op.GetElement || ir.op[key] !== Op.Number) break;
 			const offset = ir.constants[ir.a[key]!]!;
-			const argument = ir.a[rest]! + offset;
-			if (!Number.isInteger(offset) || offset < 0 || argument > 0xfff) {
-				last = -1;
-				break;
-			}
-			last = Math.max(last, argument);
+			const count = base + offset + 1;
+			if (!Number.isInteger(offset) || offset < 0 || count > 0xfff) break;
+			minimum = Math.max(minimum, count);
 		}
-		if (last >= 0) limits.set(rest, last);
+		if (at === end) {
+			minimumCounts.set(rest, minimum);
+			minimumCounts.set(producer, minimum);
+		}
 	}
-	return limits;
+	return minimumCounts;
 }
 
 /** A readable listing for diagnostics and tests. */

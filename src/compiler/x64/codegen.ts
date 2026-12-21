@@ -34,6 +34,7 @@ import {
 import { CodegenLimit, positionTableBytes } from "../codegen.ts";
 import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
+	argumentVectorReads,
 	definesValue,
 	GlobalRead,
 	GlobalWrite,
@@ -44,7 +45,6 @@ import {
 	isModuleBinding,
 	Op,
 	RUNTIME,
-	restReadLimits,
 	Suspension,
 	positionRow,
 	successors,
@@ -226,7 +226,7 @@ export function generateX64(
 	features: X64Features,
 ): X64Function {
 	const index = indexFamily(ir);
-	const restLimits = restReadLimits(ir, index);
+	const vectorReads = argumentVectorReads(ir, index);
 	const { userStart } = index;
 	const types = inferTypes(ir, index, false);
 	const fused = new Uint8Array(ir.length);
@@ -334,7 +334,7 @@ export function generateX64(
 					entryState,
 					region: (producer) => regionBase + regions.get(producer)!,
 				},
-				restLimits,
+				vectorReads,
 			)
 		: undefined;
 	let rootCapacity = 0;
@@ -1416,6 +1416,16 @@ export function generateX64(
 					emitStringConversion(value, ir.operands[b]!, true);
 					return;
 				}
+				const done = asm.label();
+				if (vectorReads.has(value)) {
+					const materialized = asm.label();
+					loadBoxed(RAX, ir.operands[b]!);
+					asm.movImm(TAG, Value.undefined);
+					asm.alu("cmp", 64, RAX, TAG);
+					asm.jcc(Cc.ne, materialized);
+					asm.jmp(done);
+					asm.bind(materialized);
+				}
 				const direct = directIteratorHelper(name);
 				if (direct !== undefined) {
 					loadBoxed(RSI, ir.operands[b]!);
@@ -1428,16 +1438,18 @@ export function generateX64(
 					asm.movImm(RCX, BigInt(c));
 					callHelper(name === "assetHandle" ? "assetHandle" : "runtime");
 				}
-				helperResult(value);
+				checkException();
+				asm.bind(done);
+				storeResult(value, RAX);
 				return;
 			}
 			case Op.Rest: {
-				const limit = restLimits.get(value);
+				const limit = vectorReads.get(value);
 				const done = asm.label();
 				if (limit !== undefined) {
 					const materialize = asm.label();
 					asm.aluImm("cmp", 32, at(argcSlot), limit);
-					asm.jcc(Cc.le, materialize);
+					asm.jcc(Cc.l, materialize);
 					asm.movImm(RAX, Value.undefined);
 					asm.jmp(done);
 					asm.bind(materialize);
@@ -1475,13 +1487,27 @@ export function generateX64(
 				callHelper(b === GlobalWrite.sloppy ? "setGlobalSloppy" : "setGlobal");
 				checkException();
 				return;
-			case Op.GetNamed:
+			case Op.GetNamed: {
+				const done = asm.label();
 				loadBoxed(RSI, a);
+				if (vectorReads.has(a)) {
+					const materialized = asm.label();
+					asm.movImm(RAX, Value.undefined);
+					asm.alu("cmp", 64, RSI, RAX);
+					asm.jcc(Cc.ne, materialized);
+					asm.load(32, RAX, at(argcSlot));
+					boxInt32(RAX);
+					asm.jmp(done);
+					asm.bind(materialized);
+				}
 				asm.leaSymbol(RDX, SITES, siteOf(value));
 				stateAddress(RCX, stateOf(value));
 				callHelper("getNamed");
-				helperResult(value);
+				checkException();
+				asm.bind(done);
+				storeResult(value, RAX);
 				return;
+			}
 			case Op.SetNamed:
 			case Op.SetNamedSloppy:
 				loadBoxed(RSI, a);
@@ -1494,13 +1520,14 @@ export function generateX64(
 			case Op.GetElement: {
 				const done = asm.label();
 				loadBoxed(RSI, a);
-				if (restLimits.has(a)) {
+				if (vectorReads.has(a)) {
 					const materialized = asm.label();
 					asm.movImm(RAX, Value.undefined);
 					asm.alu("cmp", 64, RSI, RAX);
 					asm.jcc(Cc.ne, materialized);
 					asm.load(64, RCX, at(argsSlot));
-					asm.load(64, RAX, memory(RCX, 8 * (ir.a[a]! + ir.constants[ir.a[b]!]!)));
+					const base = ir.op[a] === Op.Rest ? ir.a[a]! : 0;
+					asm.load(64, RAX, memory(RCX, 8 * (base + ir.constants[ir.a[b]!]!)));
 					asm.jmp(done);
 					asm.bind(materialized);
 				}

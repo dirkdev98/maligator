@@ -197,6 +197,7 @@ import {
 import type { Condition, FRegister, Register, Relocation } from "./arm64.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
+	argumentVectorReads,
 	definesValue,
 	GlobalRead,
 	GlobalWrite,
@@ -211,7 +212,6 @@ import {
 	indexFamily,
 	positionRow,
 	RUNTIME,
-	restReadLimits,
 	successors,
 } from "./ir.ts";
 import type { FamilyIndex, FamilyIr, PositionTable } from "./ir.ts";
@@ -856,7 +856,7 @@ function emit(
 	const heapType = realms ? RealmHeapType : HeapType;
 	scratch.reset();
 	const body = analyzeBody(ir, scratch);
-	const restLimits = restReadLimits(ir, body.index);
+	const vectorReads = argumentVectorReads(ir, body.index);
 	const { first, doubles, generic, live, ...allocation } = planVersions(
 		ir,
 		body,
@@ -976,7 +976,7 @@ function emit(
 					entryState: enterStateSlot,
 					region: (producer) => regionBase + regions.get(producer)!,
 				},
-				restLimits,
+				vectorReads,
 			)
 		: undefined;
 	let rootCapacity = 0;
@@ -3476,6 +3476,22 @@ function emit(
 				return;
 			case Op.Runtime: {
 				const name = RUNTIME[a]!.name;
+				if (vectorReads.has(index)) {
+					const actual = readBoxed(ir.operands[b]!, T0);
+					const materialized = asm.label();
+					const done = asm.label();
+					asm.movConstant(TAG, Value.undefined);
+					asm.emit(cmp(actual, TAG));
+					branchTo(Cond.NE, materialized);
+					commitGeneral(index, TAG);
+					asm.bind(done);
+					later(() => {
+						asm.bind(materialized);
+						callRuntime(index, a, b, c);
+						asm.b(done);
+					});
+					return;
+				}
 				if (name === "templatePart") {
 					emitStringConversion(index, ir.operands[b]!, true);
 					return;
@@ -3514,7 +3530,7 @@ function emit(
 				return;
 			}
 			case Op.Rest: {
-				const limit = restLimits.get(index);
+				const limit = vectorReads.get(index);
 				const allocate = () => {
 					const counted = asm.label();
 					load(1, argsSlot);
@@ -3535,7 +3551,7 @@ function emit(
 					const done = asm.label();
 					load(TAG, argcSlot);
 					asm.emit(cmpWImm(TAG, limit));
-					branchTo(Cond.LE, materialize);
+					branchTo(Cond.LT, materialize);
 					asm.movConstant(LOADED, Value.undefined);
 					commitGeneral(index, LOADED);
 					asm.bind(done);
@@ -3597,6 +3613,17 @@ function emit(
 				const miss = asm.label();
 				const done = asm.label();
 				const name = ir.names[b]!;
+				if (vectorReads.has(a)) {
+					const materialized = asm.label();
+					asm.movConstant(TAG, Value.undefined);
+					asm.emit(cmp(object, TAG));
+					branchTo(Cond.NE, materialized);
+					load(LOADED, argcSlot);
+					boxInt32(LOADED, LOADED);
+					commitGeneral(index, LOADED);
+					asm.b(done);
+					asm.bind(materialized);
+				}
 				const arrayMethod = name === "push" || name === "pop";
 				const mathMember = ir.op[a] === Op.Global && ir.names[ir.a[a]!] === "Math";
 				const specialized = arrayMethod || mathMember || name === "length";
@@ -3668,13 +3695,14 @@ function emit(
 				const object = readBoxed(a, 1);
 				const miss = asm.label();
 				const done = asm.label();
-				if (restLimits.has(a)) {
+				if (vectorReads.has(a)) {
 					const materialized = asm.label();
 					asm.movConstant(TAG, Value.undefined);
 					asm.emit(cmp(object, TAG));
 					branchTo(Cond.NE, materialized);
 					load(CELL, argsSlot);
-					asm.emit(ldr(LOADED, CELL, (ir.a[a]! + constantNumber(b)) * 8));
+					const base = ir.op[a] === Op.Rest ? ir.a[a]! : 0;
+					asm.emit(ldr(LOADED, CELL, (base + constantNumber(b)) * 8));
 					commitGeneral(index, LOADED);
 					asm.b(done);
 					asm.bind(materialized);

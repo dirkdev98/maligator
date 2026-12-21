@@ -1527,8 +1527,15 @@ static __attribute__((noinline)) MalValue mal_poc_get_slow(
         MalCompletion completion = mal_vm_call_value(vm, getter, object, nullptr, 0);
         return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
     }
+    const MalObject *own = mal_vm_as_object(object);
+    MalValue inherited;
+    // A polymorphic method site often misses its local row. The registered
+    // alternatives still guard prototype identity and own-property shadowing.
+    if (cache->mode == MAL_IC_MODE_INHERITED_VALUE && own != nullptr &&
+        cache->poly_count > 0 && vm->inherited_property_stub != nullptr &&
+        mal_vm_inherited_stub_value_try_load(vm, own, cache->key, &inherited)) return inherited;
     MalStaticPropertyProbeResult result =
-        mal_vm_property_try_load_static_remaining(vm, object, mal_vm_as_object(object), cache);
+        mal_vm_property_try_load_static_remaining(vm, object, own, cache);
     if (result.hit) return result.value;
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return MAL_VALUE_UNDEFINED;
