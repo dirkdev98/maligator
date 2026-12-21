@@ -116,13 +116,16 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		.sort(compare);
 	const names = [...defined.map((symbol) => symbol.name), ...undefinedNames];
 	const symbolIndex = new Map(names.map((name, index) => [name, index]));
-	const strings: Array<number> = [0];
-	const stringIndex: Array<number> = [];
 	const encoder = new TextEncoder();
-	for (const name of names) {
-		stringIndex.push(strings.length);
-		strings.push(...encoder.encode(name), 0);
+	const encodedNames = names.map((name) => encoder.encode(name));
+	const stringIndex: Array<number> = [];
+	let stringLength = 1;
+	for (const name of encodedNames) {
+		stringIndex.push(stringLength);
+		stringLength += name.length + 1;
 	}
+	const strings = new Uint8Array(stringLength);
+	encodedNames.forEach((name, index) => strings.set(name, stringIndex[index]!));
 
 	const segmentCommandSize = 72 + 80 * sections.length;
 	const commandsSize = segmentCommandSize + 24 + 24 + 80;
@@ -143,7 +146,7 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 	});
 	const symbolOffset = relocationOffset;
 	const stringOffset = symbolOffset + names.length * 16;
-	const stringSize = align(strings.length, 8);
+	const stringSize = align(stringLength, 8);
 	const bytes = new Uint8Array(stringOffset + stringSize);
 	const view = new DataView(bytes.buffer);
 	const u32 = (at: number, ...values: ReadonlyArray<number>) => {
