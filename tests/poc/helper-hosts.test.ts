@@ -179,6 +179,31 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			expect(matchesNode(target)).toBe(true);
 		});
 
+		test("--workers auto starts every helper it may once a wide graph's queued work outweighs their startup and warm-up", () => {
+			const target = project({ leaves: 2048, modules: 64, terms: 8 });
+			const result = build(target, pack, ["--workers", "auto"], driver);
+			expect(result.status, result.stderr).toBe(0);
+			const { schedule } = result.trace!.details as {
+				schedule: { helpers: number; spawn: string };
+			};
+			expect(schedule.spawn).toBe("on-demand");
+			expect(result.trace!.counters.workerLaunches).toBe(schedule.helpers);
+			expect(matchesNode(target)).toBe(true);
+		});
+
+		test("--workers auto starts no helper for a two-module program", () => {
+			const target = sourceProject({
+				"lib.js":
+					"export function total(values) {\n\treturn values.reduce((sum, value) => sum + value, 0);\n}\n",
+				"main.js":
+					'import { total } from "./lib.js";\nconsole.log(total(process.argv.slice(2).map(Number)));\n',
+			});
+			const result = build(target, pack, ["--workers", "auto"], driver);
+			expect(result.status, result.stderr).toBe(0);
+			expect(result.trace!.counters.workerLaunches).toBe(0);
+			expect(matchesNode(target)).toBe(true);
+		});
+
 		test("the trace names the helper memory limits the host enforces and those it does not", () => {
 			const target = project();
 			const result = build(target, pack, ["--workers", "1"], driver);

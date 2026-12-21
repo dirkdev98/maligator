@@ -34,7 +34,7 @@ export const helperHost: HelperHost = {
 	name: "native",
 	heapLimit: true,
 	startupUs: 5_000,
-	warmsUp: false,
+	warmupUs: 0,
 	automaticHelpers: 7,
 	start(heapLimitMb: number, events: HelperEvents): HelperThread {
 		let worker: Worker<HelperInbound, HelperOutbound>;

@@ -278,6 +278,9 @@ export class Scheduler {
 		this.#generation++;
 		this.#workStarted = false;
 		this.#trace = trace;
+		// `--workers auto` resolves its helper limit from the host and the machine.
+		const { helpers, coordinatorCompiles, spawn } = this.#options.policy;
+		trace.details.schedule = { helpers, coordinatorCompiles, spawn };
 		if (helperHost.heapLimit) trace.details.helperHeapLimitMb = this.#heapLimitMb;
 		trace.details.helperMemory = helperHost.memory(this.#heapLimitMb);
 		for (const helper of this.#helpers) {
@@ -476,7 +479,7 @@ export class Scheduler {
 		// then stay on it, instead of each link paying for a message and a cold helper
 		// isolate. Where helpers run at full speed from their first job, the coordinator
 		// takes only what no helper wants; see `#coordinatorTakes`.
-		const coordinatorFirst = helperHost.warmsUp;
+		const coordinatorFirst = helperHost.warmupUs > 0;
 		if (coordinatorFirst && coordinatorFree && this.#coordinatorNext.length === 0) {
 			const job = this.#takeForCoordinator();
 			if (job) this.#coordinatorNext.push(job);
@@ -564,7 +567,7 @@ export class Scheduler {
 	 */
 	#coordinatorTakes(): boolean {
 		if (!this.#options.policy.coordinatorCompiles) return false;
-		if (helperHost.warmsUp || !this.#helpersAvailable()) return true;
+		if (helperHost.warmupUs > 0 || !this.#helpersAvailable()) return true;
 		return this.#helpers.every((helper) => !accepting(helper) || !wantsWork(helper, 1));
 	}
 
@@ -642,11 +645,18 @@ export class Scheduler {
 			largest = Math.max(largest, job.placement.costUs);
 		}
 		// Helpers pay off only when the work they could take, beyond the one job that
-		// bounds the build anyway, outweighs starting them.
-		const shareable = total - largest;
-		const startupUs = helperHost.startupUs;
-		if (shareable < 2 * startupUs) return;
-		const wanted = Math.min(policy.helpers, Math.floor(shareable / (2 * startupUs)));
+		// bounds the build anyway, outweighs starting them. Startup is measured real
+		// time, and jobs take several times their estimate, most of all in compiled
+		// code, so the queue is judged at the coordinator's pace: the real time it would
+		// take the coordinator alone. Helpers that warm up start only once the queue
+		// also outlasts a warm-up, which they pay in parallel; their number is bounded
+		// by `automaticHelpers`, which already prices each helper's warm-up CPU.
+		const shareableUs = (total - largest) * (this.#coordinatorPace.value ?? 1);
+		if (shareableUs < 2 * (helperHost.startupUs + helperHost.warmupUs)) return;
+		const wanted = Math.min(
+			policy.helpers,
+			Math.floor(shareableUs / (2 * helperHost.startupUs)),
+		);
 		this.#spawnUpTo(wanted);
 	}
 

@@ -501,10 +501,20 @@ export const HOST_IMPORTS = [
 	),
 ] as const;
 
+/**
+ * Slots by specifier, then imported name. Export resolution asks for the slot of every
+ * module it visits, most of them not host modules, so a scan of the table per question
+ * would dominate the serial work of a large build's coordinator.
+ */
+const hostImportSlots = new Map<string, Map<string, number>>();
+for (const [slot, { specifier, imported }] of HOST_IMPORTS.entries()) {
+	let names = hostImportSlots.get(specifier);
+	if (!names) hostImportSlots.set(specifier, (names = new Map<string, number>()));
+	if (!names.has(imported)) names.set(imported, slot);
+}
+
 export function hostImportSlot(specifier: string, imported: string): number {
-	return HOST_IMPORTS.findIndex(
-		(entry) => entry.specifier === specifier && entry.imported === imported,
-	);
+	return hostImportSlots.get(specifier)?.get(imported) ?? -1;
 }
 
 export function hostImportKey(specifier: string, imported: string): string {

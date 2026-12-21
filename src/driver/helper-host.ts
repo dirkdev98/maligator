@@ -70,11 +70,13 @@ export interface HelperHost {
 	 */
 	readonly startupUs: number;
 	/**
-	 * Whether a new helper runs its first jobs several times slower than the
-	 * coordinator while its JIT warms up. Only then does the coordinator keep work an
+	 * Measured CPU a new helper spends warming up its own copy of the compiler, during
+	 * which its jobs run several times slower than the coordinator's; zero where
+	 * helpers run compiled code from their first job. On-demand spawning waits for a
+	 * queue that outlasts it, and where it is not zero the coordinator keeps work an
 	 * idle helper could start, since its warm isolate finishes sooner.
 	 */
-	readonly warmsUp: boolean;
+	readonly warmupUs: number;
 	/**
 	 * Helpers `--workers auto` starts at most. Each Node helper warms up its own copy
 	 * of the compiler, which costs more CPU than a fifth participant saves; a native

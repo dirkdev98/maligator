@@ -1,4 +1,4 @@
-// Usage: nice -n 15 node bench/poc/selfhost/hosts.ts [--smoke] [--pairs n] [--series name] [--pack pack.json] [--native-driver exe] [--workloads startup,compiler,express,markdown] [--slots 1,2,4,8] [--cases off,full,unchanged,recovery,edit,watch,public]
+// Usage: nice -n 15 node bench/poc/selfhost/hosts.ts [--smoke] [--pairs n] [--series name] [--pack pack.json] [--native-driver exe] [--workloads startup,compiler,express,markdown] [--slots 1,2,4,8,auto] [--cases off,full,unchanged,recovery,edit,watch,public]
 import assert from "node:assert/strict";
 import {
 	existsSync,
@@ -51,7 +51,7 @@ const hosts = ["node", "native"] as const;
 type Host = (typeof hosts)[number];
 type Workload = (typeof workloads)[number];
 type BuildCase = Exclude<(typeof cases)[number], "watch" | "public">;
-type Slot = 1 | 2 | 4 | 8;
+type Slot = 1 | 2 | 4 | 8 | "auto";
 
 const usage = readFileSync(new URL(import.meta.url), "utf8")
 	.split("\n")[0]!
@@ -115,7 +115,10 @@ const slots = select(values.slots ?? (smoke ? "1,4" : "1,2,4,8"), [
 	"2",
 	"4",
 	"8",
-]).map((slot) => Number(slot) as Slot);
+	"auto",
+]).map((slot): Slot =>
+	slot === "auto" ? slot : (Number(slot) as Exclude<Slot, "auto">),
+);
 assert(slots.includes(1), "Include one slot for the scaling control.");
 const controlPairs = fixedPairs !== undefined ? 0 : smoke ? 1 : 5;
 const minPairs = fixedPairs ?? (smoke ? 2 : 5);
@@ -188,6 +191,7 @@ function timed(
 }
 
 function workerFlags(slots: Slot) {
+	if (slots === "auto") return ["--workers", "auto"];
 	return slots === 1
 		? ["--workers", "0"]
 		: ["--workers", String(slots - 1), "--coordinator-compiles"];
@@ -854,7 +858,7 @@ function compare(
 	const transport = indicative
 		? []
 		: slots
-				.filter((count) => count > 1)
+				.filter((count) => count !== 1)
 				.map((count) =>
 					trial("node", { ...base, slots: count }, kind, expected, "transport", edit),
 				);

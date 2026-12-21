@@ -14,7 +14,8 @@ export const helperHost: HelperHost = {
 	name: "node",
 	heapLimit: true,
 	startupUs: 30_000,
-	warmsUp: true,
+	// 450 to 550 ms CPU per helper building Express, from about 2.5 to 3 G instructions.
+	warmupUs: 500_000,
 	automaticHelpers: 3,
 	start(heapLimitMb: number, events: HelperEvents): HelperThread {
 		let worker: Worker;

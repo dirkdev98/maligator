@@ -1763,7 +1763,7 @@ export function analyzeModule(
 			});
 			return;
 		}
-		if (HOST_IMPORTS.some((entry) => entry.specifier === specifier)) {
+		if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0) {
 			if (deferred) {
 				reject(
 					statement,
@@ -1828,7 +1828,7 @@ export function analyzeModule(
 		specifier: string,
 		names: ReadonlyArray<string>,
 	): boolean {
-		if (!HOST_IMPORTS.some((entry) => entry.specifier === specifier)) return false;
+		if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0) return false;
 		hostInitializers.add(specifier);
 		if ((statement.attributes?.length ?? 0) > 0)
 			reject(statement, "unsupported import attributes");
