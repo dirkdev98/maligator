@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	closeSync,
+	mkdirSync,
 	mkdtempSync,
 	openSync,
 	readFileSync,
@@ -1575,7 +1576,8 @@ function observeHeaderDirectory(directory: string) {
 interface HeaderDirectorySnapshot {
 	readonly versions: Map<string, string | undefined>;
 	readonly visited: Set<string>;
-	readonly scratch: string;
+	/** Real paths of directories the analysis itself writes, which the guard skips. */
+	readonly unguarded: ReadonlySet<string>;
 	entries: number;
 }
 
@@ -1585,7 +1587,7 @@ function snapshotDirectoryTree(
 ): boolean {
 	// A broad shared search tree can cost more to guard than parsing its selected headers.
 	if (snapshot.visited.size >= 4096) return false;
-	const { versions, visited, scratch } = snapshot;
+	const { versions, visited, unguarded } = snapshot;
 	try {
 		const before = observeHeaderDirectory(directory);
 		if (versions.has(directory) && versions.get(directory) !== before?.version)
@@ -1599,7 +1601,7 @@ function snapshotDirectoryTree(
 		}
 		if (!before.isDirectory) return true;
 		const real = realpathSync(directory);
-		if (real === scratch) {
+		if (unguarded.has(real)) {
 			versions.delete(directory);
 			return true;
 		}
@@ -1628,6 +1630,21 @@ function snapshotDirectoryTree(
 	}
 }
 
+/**
+ * Zig's cc driver writes its caches while it preprocesses, and a project may keep
+ * them under an include directory. Creating them first keeps their parents
+ * unchanged during analysis, so the header guard can skip just these trees.
+ */
+function compilerCacheDirectories(input: CExtractionInput): Array<string> {
+	if (!input.compiler.version.startsWith("zig cc ")) return [];
+	return [input.environment.ZIG_LOCAL_CACHE_DIR, input.environment.ZIG_GLOBAL_CACHE_DIR]
+		.filter((cache): cache is string => cache !== undefined && cache !== "")
+		.map((cache) => {
+			mkdirSync(cache, { recursive: true });
+			return realpathSync(cache);
+		});
+}
+
 /** Clang resolves includes before cache lookup, including absent and shadowed headers. */
 export function withCHeaders<Result>(
 	input: CExtractionInput,
@@ -1647,7 +1664,7 @@ export function withCHeaders<Result>(
 		const snapshot: HeaderDirectorySnapshot = {
 			versions: directories,
 			visited: new Set(),
-			scratch: realpathSync(directory),
+			unguarded: new Set([realpathSync(directory), ...compilerCacheDirectories(input)]),
 			entries: 0,
 		};
 		const guarded = searchDirectories.every((root) =>
