@@ -1,7 +1,9 @@
 #include "vm.h"
+#include "host.h"
 #include "test262_host.h"
 #include "perf_stats.h"
 #include "profile.h"
+#include "web_host_timer.h"
 
 #include <stdlib.h> // getenv
 
@@ -14,8 +16,7 @@ int main(int argc, char **argv) {
     mal_vm_init(&vm, &mal_runtime_image);
 
     // Fill any reached host built-in / `process` global slots before execution.
-    // A no-op for test262 (no node surface), kept uniform with the other entries;
-    // the launch context is still constructed so the call site matches the ABI.
+    // An installer may attach the host event loop, which the teardown releases.
     MalHostLaunchContext launch = {.argc = argc, .argv = argv};
     mal_vm_run_host_installs(&vm, &launch);
     if (getenv("MAL_TEST262") != nullptr) {
@@ -36,6 +37,12 @@ int main(int argc, char **argv) {
     if (getenv("MAL_GC_AT_EXIT") != nullptr) {
         mal_gc_collect(&vm);
         mal_vm_free_callable(callable);
+        // A program's host installers may attach the event loop lazily; it is torn
+        // down before the VM, as the host entry does.
+        if (mal_host(&vm) != nullptr) {
+            mal_host_timers_free(&vm);
+            mal_host_detach(&vm);
+        }
         mal_vm_free(&vm);
     }
 
