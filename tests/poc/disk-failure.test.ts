@@ -122,4 +122,15 @@ describe.skipIf(!buildsNative)("R11 disk failure", () => {
 		expect(damaged).toEqual([]);
 		recoversOnHealthyDisk(target, pack);
 	});
+
+	test("a store that fills after publication still reports the published build as a success", () => {
+		const target = project();
+		expect(build(target, pack).status).toBe(0);
+		editFirstLeaf(target, "lib/m03.js");
+		const filled = build(target, pack, ["--fault", "fail-local-write"]);
+		expect(filled.status, filled.stderr).toBe(0);
+		expect(String(filled.trace!.details.identitiesNotRecorded)).toContain("ENOSPC");
+		expect(matchesNode(target)).toBe(true);
+		expect(build(target, pack).trace!.mode).toBe("unchanged");
+	});
 });

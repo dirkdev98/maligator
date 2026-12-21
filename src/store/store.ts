@@ -214,12 +214,18 @@ const DIGEST = /^[0-9a-f]{64}$/;
 const TICK_WAIT_MS = 20;
 
 /**
- * Test-only faults of the store's first record write, halfway through its bytes:
- * `fail-record-write` fails it with ENOSPC, the way a full disk ends a write, and
- * `stop-in-record-write` stops the process with SIGSTOP, so a test can race the
- * writer or kill it mid-write.
+ * Test-only faults of the store's first shared record write, halfway through its
+ * bytes: `fail-record-write` fails it with ENOSPC, the way a full disk ends a write,
+ * and `stop-in-record-write` stops the process with SIGSTOP, so a test can race the
+ * writer or kill it mid-write. `fail-local-write` fails the first local record write
+ * with ENOSPC instead; a build with a trusted pack writes that one, the product's
+ * file identities, only after it published.
  */
-export const STORE_FAULTS = ["fail-record-write", "stop-in-record-write"] as const;
+export const STORE_FAULTS = [
+	"fail-record-write",
+	"stop-in-record-write",
+	"fail-local-write",
+] as const;
 export type StoreFault = (typeof STORE_FAULTS)[number];
 
 export class Store {
@@ -486,7 +492,10 @@ export class Store {
 		};
 		const json = JSON.stringify(envelope);
 		const bytes = new TextEncoder().encode(`${sha256(json)}\n${json}`);
-		const fault = area === "records" ? this.#fault : undefined;
+		const fault =
+			(this.#fault === "fail-local-write") === (area === "local")
+				? this.#fault
+				: undefined;
 		if (fault !== undefined) this.#fault = undefined;
 		const { writtenNs } = this.#atomicWrite(
 			this.#pin(this.#recordPath(area, kind, key)),
@@ -633,7 +642,7 @@ export class Store {
 				written += writeSync(descriptor, bytes, written, end - written);
 				if (written !== half) continue;
 				if (fault === "stop-in-record-write") process.kill(process.pid, "SIGSTOP");
-				if (fault === "fail-record-write") {
+				if (fault === "fail-record-write" || fault === "fail-local-write") {
 					const error: NodeJS.ErrnoException = new Error("simulated full disk");
 					error.code = "ENOSPC";
 					throw error;

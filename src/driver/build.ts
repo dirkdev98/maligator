@@ -109,7 +109,6 @@ import {
 	segmentPayload,
 	sha256,
 	Store,
-	StoreFullError,
 	STORE_FAULTS,
 	unchangedSince,
 } from "../store/store.ts";
@@ -3975,8 +3974,9 @@ class BuildRun {
 	 * them where the store's clock gets there in time, so the next build can trust the
 	 * product it just published; see `unchangedSince` and `Store.putLocal`. They only
 	 * save that build the hashing. They can be dropped because the committed head
-	 * still vouches for the product by digest. A full store is reported even when
-	 * the product has already been published.
+	 * still vouches for the product by digest. A failed write, a full store included,
+	 * is recorded in the trace instead of failing the build: the product is already
+	 * published, and a failed build must leave the previous product in place.
 	 */
 	#recordIdentities(
 		head: ProductHead,
@@ -4001,7 +4001,6 @@ class BuildRun {
 			const writtenNs = durable.putLocal("identities", productKey, value, changed);
 			this.committed = { head, identities: { value, writtenNs } };
 		} catch (error) {
-			if (error instanceof StoreFullError) throw error;
 			trace.details.identitiesNotRecorded =
 				error instanceof Error ? error.message : String(error);
 			this.committed = { head, identities: undefined };

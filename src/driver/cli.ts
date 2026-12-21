@@ -72,7 +72,9 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            in its second job until it reaches its heap limit),
                            fail-record-write (the first record write fails halfway with
                            ENOSPC), stop-in-record-write (SIGSTOP halfway through the first
-                           record write), stop-before-publish (SIGSTOP once linked, to
+                           record write), fail-local-write (the first local record write,
+                           after publication, fails halfway with ENOSPC),
+                           stop-before-publish (SIGSTOP once linked, to
                            race or cancel the build), kill-before-publish,
                            kill-after-publish, refuse-native-output or
                            refuse-portable-output (that output's encoder, pack reader,
@@ -91,6 +93,7 @@ const FAULTS = [
 	"exhaust-worker-memory",
 	"fail-record-write",
 	"stop-in-record-write",
+	"fail-local-write",
 	"stop-before-publish",
 	"kill-before-publish",
 	"kill-after-publish",
