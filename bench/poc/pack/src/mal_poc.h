@@ -89,8 +89,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
 /*
  * offsetof(MalVm, compiled_state): the isolate's array of definition state blocks,
  * indexed by the function index the pack wrote into each definition row. A row's
- * block holds its MalPocDefinition `site_count` sites, then `key_count` key words,
- * every byte zero when the isolate starts; a row without either has a null block.
+ * block holds its MalPocDefinition `site_count` sites, then `key_count` state words
+ * for cached names and literal shapes. All bytes start at zero.
  * The pack fills the array before the isolate runs any code and frees it with the
  * VM, so a function loads its block from the VM it runs on, once per entry.
  */
@@ -242,8 +242,7 @@ typedef struct MalPocDefinition {
     /*
      * The function's state block in each isolate (see
      * MAL_POC_VM_COMPILED_STATE_OFFSET): `site_count` MalPocSite rows, then
-     * `key_count` words, each the interned string of one name the function uses,
-     * zero before the isolate first interns it.
+     * `key_count` words for cached names and literal shapes.
      */
     int32_t site_count;
     int32_t key_count;
@@ -361,14 +360,19 @@ typedef struct MalPocLiteralEntry {
 } MalPocLiteralEntry;
 
 /*
- * The definitions of one object literal, applied in order, one per value. The
- * interned names of its entries live in the isolate's key words, one per entry.
+ * The definitions of one object literal, applied in order, one per value.
  */
 typedef struct MalPocLiteral {
     int32_t count;
     int32_t reserved;
     MalPocLiteralEntry entries[];
 } MalPocLiteral;
+
+/* Per-isolate state for a nonempty literal. Shapes belong to the same heap. */
+typedef struct MalPocLiteralState {
+    struct MalShape *shape;
+    MalValue keys[];
+} MalPocLiteralState;
 
 typedef enum MalPocBinaryOp {
     MAL_POC_ADD,
@@ -739,11 +743,10 @@ void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalVal
  */
 MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key);
 /**
- * A new object with `literal`'s definitions applied in order, entry i to values[i],
- * interning entry i's name into the calling isolate's keys[i] on first use.
+ * A new object with `literal`'s definitions applied in order, entry i to values[i].
  */
 MalValue mal_poc_object_new(
-    MalVm *vm, const MalPocLiteral *literal, MalValue *keys, const MalValue *values, int32_t count);
+    MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, int32_t count);
 /** `callee(...args)` with `receiver` as `this`. */
 MalValue mal_poc_call_method(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count);

@@ -2,6 +2,7 @@ import {
 	KEY_SIZE,
 	LITERAL_ENTRY_SIZE,
 	LITERAL_HEADER_SIZE,
+	LITERAL_STATE_SIZE,
 	LiteralKind,
 	NAME_SIZE,
 	SITE_SIZE,
@@ -24,10 +25,10 @@ export interface SiteLayout {
 	readonly offsets: ReadonlyMap<number, number>;
 	/**
 	 * The state block offset of each such operation's first site or key: the sites,
-	 * in operation order, then the keys of object literal entries and strings.
+	 * in operation order, then the literal state and interned string keys.
 	 */
 	readonly state: ReadonlyMap<number, number>;
-	/** The `MalPocSite` rows and interned-key words of the family's state block. */
+	/** The `MalPocSite` rows and literal state words of the family's state block. */
 	readonly siteCount: number;
 	readonly keyCount: number;
 }
@@ -83,7 +84,7 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 				});
 		});
 		size += LITERAL_HEADER_SIZE + literal.length * LITERAL_ENTRY_SIZE;
-		keyCount += literal.length;
+		if (literal.length > 0) keyCount += LITERAL_STATE_SIZE / KEY_SIZE + literal.length;
 	}
 	// One row and key per distinct string: the key caches the interned string, which
 	// every operation producing that text may share.

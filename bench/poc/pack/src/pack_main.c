@@ -206,6 +206,7 @@ static_assert(sizeof(MalPocSite) == 88, "mal_poc.h site size");
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
 static_assert(sizeof(MalPocLiteral) == 8, "mal_poc.h literal header size");
 static_assert(sizeof(MalPocLiteralEntry) == 16, "mal_poc.h literal entry size");
+static_assert(sizeof(MalPocLiteralState) == sizeof(MalValue), "mal_poc.h literal state size");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 
 /*
@@ -1643,12 +1644,33 @@ MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key) {
     return mal_vm_op_to_property_key(vm, object, key);
 }
 
-MalValue mal_poc_object_new(
-    MalVm *vm, const MalPocLiteral *literal, MalValue *keys, const MalValue *values, int32_t count) {
-    mal_poc_stress_effect(vm);
-    if (count != literal->count) abort();
-    // A field for every entry keeps the object's fields compact, the layout property
-    // hits in generated code read directly; growing an empty object externalizes them.
+static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
+    MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state
+) {
+    MalShape *root = mal_shape_root(&vm->heap);
+    MalShape *shape = root;
+    // The empty shape records that this site needs ordered definitions. Index
+    // keys and redefinitions use the ordinary descriptor and enumeration paths.
+    if (literal->count > MAL_SHAPE_MAX_INLINE_SLOTS) return state->shape = root;
+    for (i32 index = 0; index < literal->count; index++) {
+        const MalPocLiteralEntry *entry = &literal->entries[index];
+        if (entry->kind != MAL_POC_LITERAL_DATA) return state->shape = root;
+        MalValue value = mal_poc_name_key(vm, &entry->name, &state->keys[index]);
+        if (value == 0) return nullptr;
+        MalKey key;
+        if (!mal_vm_value_to_property_key(vm, value, &key)) return nullptr;
+        if (key.kind != MAL_KEY_STRING ||
+            mal_shape_find(shape, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0)
+            return state->shape = root;
+        shape = mal_shape_add_property(
+            shape, key, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    }
+    return state->shape = shape;
+}
+
+static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
+    MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, i32 count
+) {
     MalObject *created = mal_object_try_new_reserved(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
         (u8) (count < MAL_SHAPE_MAX_INLINE_SLOTS ? count : MAL_SHAPE_MAX_INLINE_SLOTS));
@@ -1665,7 +1687,7 @@ MalValue mal_poc_object_new(
             mal_vm_op_set_prototype(vm, object, values[index], true);
             continue;
         }
-        MalValue key = mal_poc_name_key(vm, &entry->name, &keys[index]);
+        MalValue key = mal_poc_name_key(vm, &entry->name, &state->keys[index]);
         if (key == 0) break;
         if (entry->kind == MAL_POC_LITERAL_DATA) {
             mal_vm_op_define_property(vm, object, key, values[index], true, true, true);
@@ -1676,6 +1698,22 @@ MalValue mal_poc_object_new(
     }
     mal_gc_unroot(&span);
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : object;
+}
+
+MalValue mal_poc_object_new(
+    MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, i32 count
+) {
+    mal_poc_stress_effect(vm);
+    if (count != literal->count) abort();
+    if (count == 0) return mal_vm_op_create_object(vm);
+    MalShape *shape = state->shape;
+    if (__builtin_expect(shape == nullptr, 0)) {
+        shape = mal_poc_resolve_literal_shape(vm, literal, state);
+        if (shape == nullptr) return MAL_VALUE_UNDEFINED;
+    }
+    if (__builtin_expect(shape->inline_count != 0, 1))
+        return mal_vm_create_object_shaped(vm, shape, values, (u32) count);
+    return mal_poc_object_new_by_definition(vm, literal, state, values, count);
 }
 
 MalValue mal_poc_call_method(

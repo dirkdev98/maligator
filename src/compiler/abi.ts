@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 67;
+export const PACK_ABI_VERSION = 68;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -501,6 +501,8 @@ export const SITE_SYMBOL = "_mal_poc_sites";
 export const NAME_SIZE = 8;
 /** `MalPocLiteral`'s header: the entry count and padding. */
 export const LITERAL_HEADER_SIZE = 8;
+/** `MalPocLiteralState`'s shape pointer, followed by one key word per entry. */
+export const LITERAL_STATE_SIZE = 8;
 /** `MalPocLiteralEntry`: a name, then the definition kind and padding. */
 export const LITERAL_ENTRY_SIZE = 16;
 /**
