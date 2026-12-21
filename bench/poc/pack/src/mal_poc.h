@@ -756,7 +756,7 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
 void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 /** `object[key]`. */
-MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key);
+MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
 /** `object[key] = value` in strict code. */
 void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value);
 void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value);

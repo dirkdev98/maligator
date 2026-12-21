@@ -1665,7 +1665,7 @@ void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalP
     mal_poc_store_named(vm, object, name, site, value, false);
 }
 
-MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key) {
+MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
     MalArrayObject *array = mal_vm_as_array(object);
     MalValue out;
     if (array != nullptr && mal_vm_array_try_get_value_index(array, key, &out)) return out;
@@ -1676,6 +1676,9 @@ MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key) {
         if (index >= 0 && (u32) index < string->length)
             return mal_vm_string_index_value(vm, string, (u32) index);
     }
+    // The keyed cache admits stable names. Coercing keys stay on the generic path
+    // so converting them and looking up the result happen within the same rooted operation.
+    if (mal_value_is_string(key)) return mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
     return mal_vm_op_load_property(vm, object, key);
 }
 

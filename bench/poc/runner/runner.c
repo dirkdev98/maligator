@@ -475,6 +475,7 @@ static void state_of(const Family *family, int32_t index, int32_t *sites, int32_
     case MAL_OP_GLOBAL:
     case MAL_OP_SET_GLOBAL:
     case MAL_OP_GET_NAMED:
+    case MAL_OP_GET_ELEMENT:
     case MAL_OP_SET_NAMED:
     case MAL_OP_SET_NAMED_SLOPPY:
         *sites = 1;
@@ -1258,7 +1259,7 @@ static __attribute__((noinline)) MalValue execute(
                 mal_poc_set_sloppy(vm, values[a], data->name, site_at(state, data->state), values[c]);
                 break;
             case MAL_OP_GET_ELEMENT:
-                result = mal_poc_get_element(vm, values[a], values[b]);
+                result = mal_poc_get_element(vm, values[a], values[b], site_at(state, data->state));
                 break;
             case MAL_OP_SET_ELEMENT:
                 mal_poc_set_element(vm, values[a], values[b], values[c]);

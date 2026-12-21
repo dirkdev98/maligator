@@ -3916,6 +3916,7 @@ function emit(
 					asm.bind(miss);
 					if (object !== 1) asm.emit(mov(1, object));
 					boxedKey(key);
+					stateAddress(3, sites.state.get(index)!);
 					callHelper(HELPERS.getElement);
 					helperResult();
 					asm.b(done);

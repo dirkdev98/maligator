@@ -1661,6 +1661,7 @@ export function generateX64(
 					asm.bind(materialized);
 				}
 				loadBoxed(RDX, b);
+				stateAddress(RCX, stateOf(value));
 				callHelper("getElement");
 				checkException();
 				asm.bind(done);
