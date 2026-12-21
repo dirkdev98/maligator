@@ -43,6 +43,9 @@ export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<st
 		// plain emitter process has without the row.
 		case "stdin":
 			return ["process_stdin"];
+		// tty.ReadStream under any receiver, fs.ReadStream included.
+		case "ReadStream":
+			return ["tty_read_stream"];
 		case "RegExp":
 		case "match":
 		case "matchAll":

@@ -11,6 +11,8 @@
 #include "node_fs.h"
 #include "node_process.h"
 #include "node_stream.h"
+#include "node_tty.h"
+#include "node_tty_reading.h"
 #include "object.h"
 #include "workers.h"
 
@@ -54,13 +56,23 @@ static MalValue mal_process_stdin_open(MalVm *vm) {
     if (mal_workers_is_worker()) return mal_process_stdin_empty(vm);
     struct stat info;
     if (fstat(STDIN_FILENO, &info) != 0) return mal_process_stdin_empty(vm);
-    if (isatty(STDIN_FILENO) == 1) return mal_value_new_undefined();
-    if (S_ISFIFO(info.st_mode) || S_ISSOCK(info.st_mode)) return mal_node_stdin_pipe_readable(vm);
-    return mal_node_fs_descriptor_read_stream(vm, STDIN_FILENO);
+    if (isatty(STDIN_FILENO) == 1) return mal_node_tty_read_stream(vm, STDIN_FILENO);
+    if (!S_ISFIFO(info.st_mode) && !S_ISSOCK(info.st_mode)) {
+        return mal_node_fs_descriptor_read_stream(vm, STDIN_FILENO);
+    }
+    MalValue stream = mal_node_fd_readable(vm, STDIN_FILENO, false, mal_value_new_undefined(), -1);
+    if (!mal_value_is_undefined(stream)) {
+        MalRootSpan root;
+        mal_gc_root(&root, &stream, 1);
+        mal_object_set(mal_value_to_object(stream), mal_intrinsic_string_key(vm, (const byte *) "fd"),
+            mal_value_from_i32(STDIN_FILENO));
+        mal_gc_unroot(&root);
+    }
+    return stream;
 }
 
 void mal_host_install_process_stdin(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
-    (void) vm; (void) slots; (void) count; (void) launch;
+    mal_host_install_node_tty_reading(vm, slots, count, launch);
     mal_process_set_stdin_factory(mal_process_stdin_open);
 }

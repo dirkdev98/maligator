@@ -175,6 +175,49 @@ void mal_host_signal_unlisten(MalReactor *reactor, MalHostSignal signal) {
     atomic_store_explicit(&mal_host_signal_pending[signal], 0, memory_order_release);
 }
 
+typedef void (*MalHostSignalExitHook)(void);
+static _Atomic(MalHostSignalExitHook) mal_host_signal_exit_hook;
+
+static void mal_host_signal_exit_handler(int signo) {
+    MalHostSignalExitHook hook =
+        atomic_load_explicit(&mal_host_signal_exit_hook, memory_order_acquire);
+    if (hook != nullptr) hook();
+    // SA_RESETHAND restored the default action; the signal stays blocked until this
+    // handler returns, and then that action ends the process.
+    raise(signo);
+}
+
+static bool mal_host_signal_is_default(const struct sigaction *action) {
+    return (action->sa_flags & SA_SIGINFO) == 0 && action->sa_handler == SIG_DFL;
+}
+
+void mal_host_signal_before_default_exit(void (*hook)(void)) {
+    MalHostSignalExitHook none = nullptr;
+    if (hook == nullptr || !atomic_compare_exchange_strong_explicit(&mal_host_signal_exit_hook,
+            &none, hook, memory_order_acq_rel, memory_order_acquire)) return;
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = mal_host_signal_exit_handler;
+    sigfillset(&action.sa_mask);
+    action.sa_flags = SA_RESETHAND;
+    static const MalHostSignal exiting[] = {MAL_HOST_SIGNAL_INT, MAL_HOST_SIGNAL_TERM};
+    for (usize i = 0; i < countof(exiting); i++) {
+        MalHostSignal signal = exiting[i];
+        if (mal_host_signal_installed[signal]) {
+            // A listener's handler is in place; unlisten restores this one instead.
+            if (mal_host_signal_is_default(&mal_host_signal_previous[signal])) {
+                mal_host_signal_previous[signal] = action;
+            }
+            continue;
+        }
+        struct sigaction current;
+        int number = mal_host_signal_number(signal);
+        if (sigaction(number, nullptr, &current) == 0 && mal_host_signal_is_default(&current)) {
+            (void) sigaction(number, &action, nullptr);
+        }
+    }
+}
+
 bool mal_host_signal_take(MalReactor *reactor, MalHostSignal signal) {
     if (reactor != atomic_load_explicit(&mal_host_signal_reactor, memory_order_acquire)
         || signal < 0 || signal >= MAL_HOST_SIGNAL_COUNT) {

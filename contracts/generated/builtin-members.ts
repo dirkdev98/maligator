@@ -977,6 +977,7 @@ export const NATIVE_BUILTIN_MEMBER_NAMES: ReadonlyArray<string> = [
 	"search",
 	"set",
 	"setPrototypeOf",
+	"shift",
 	"sign",
 	"signal",
 	"size",

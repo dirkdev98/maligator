@@ -13,8 +13,17 @@ void mal_host_install_node_child_process(
 );
 
 /*
- * process.stdin over the pipe or socket the process inherited on fd 0, built like a
- * child's stdout: a Readable that reads only on demand, stops reading when paused and
- * leaves the descriptor open when it ends or is destroyed. One per isolate.
+ * A Readable over a descriptor no child owns, such as process.stdin, built like a
+ * child's stdout: it reads only on demand, so a program that never consumes it does
+ * not hold the process open, and stops reading when paused. An `owned` descriptor is
+ * closed when the stream ends or is destroyed, or when building it fails; any other
+ * stays open, as libuv never closes stdio. `new_target` is the constructor whose
+ * prototype the stream gets, undefined for Readable, and a negative
+ * `high_water_mark` keeps Readable's default.
  */
-MalValue mal_node_stdin_pipe_readable(MalVm *vm);
+MalValue mal_node_fd_readable(
+    MalVm *vm, int fd, bool owned, MalValue new_target, i32 high_water_mark);
+
+/* ref() and unref() of such a stream: whether its pending read keeps the event loop
+ * alive. A stream that no longer reads ignores it. */
+void mal_node_fd_readable_set_referenced(MalVm *vm, MalValue stream, bool referenced);

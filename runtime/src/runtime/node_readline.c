@@ -8,11 +8,13 @@
 #include <time.h>
 
 #include "array_object.h"
+#include "ascii.h"
 #include "builtin_data_view.h"
 #include "builtin_promise.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
+#include "host.h"
 #include "intrinsics.h"
 #include "microtask.h"
 #include "node_events.h"
@@ -22,6 +24,7 @@
 #include "utf8.h"
 #include "value_ops.h"
 #include "vm_ops.h"
+#include "web_host_timer.h"
 
 #define RL_VISIBLE \
     (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
@@ -30,6 +33,9 @@
 // A private module cache entry, which the builtin resolver does not list.
 #define RL_BASE_ID "internal/readline/interface"
 #define RL_ITERATOR_HIGH_WATER 1024
+#define RL_KEYPRESS_KEY "maligator.readline.keypress"
+// Node's ESCAPE_CODE_TIMEOUT: how long a lone ESC waits to start a sequence.
+#define RL_ESCAPE_CODE_TIMEOUT 500.0
 
 /* Slots of the native function that carries an interface's private state. */
 enum {
@@ -413,9 +419,11 @@ static usize rl_utf8_sequence_length(u8 lead) {
     return lead < 0x80 ? 1 : (lead & 0xe0) == 0xc0 ? 2 : (lead & 0xf0) == 0xe0 ? 3 : (lead & 0xf8) == 0xf0 ? 4 : 1;
 }
 
-/* StringDecoder-style UTF-8: an incomplete trailing sequence waits for the next chunk. */
-static MalString *rl_decode(MalVm *vm, MalNativeFunctionObject *state, const byte *bytes, usize length) {
-    u32 carry = (u32) mal_value_to_i32(rl_slot(state, RL_CARRY));
+/* StringDecoder-style UTF-8: an incomplete trailing sequence waits for the next chunk,
+ * in slot `carry_slot`. */
+static MalString *rl_decode(
+    MalVm *vm, MalNativeFunctionObject *state, i32 carry_slot, const byte *bytes, usize length) {
+    u32 carry = (u32) mal_value_to_i32(rl_slot(state, carry_slot));
     usize carried = carry >> 24;
     byte joined_storage[256];
     byte *joined = nullptr;
@@ -440,10 +448,35 @@ static MalString *rl_decode(MalVm *vm, MalNativeFunctionObject *state, const byt
     }
     u32 next_carry = (u32) keep << 24;
     for (usize i = 0; i < keep; i++) next_carry |= (u32) (u8) bytes[length - keep + i] << (8 * (2 - i));
-    rl_store(state, RL_CARRY, mal_value_from_i32((i32) next_carry));
+    rl_store(state, carry_slot, mal_value_from_i32((i32) next_carry));
     MalString *string = mal_string_from_utf8(&vm->heap, bytes, length - keep);
     if (joined != nullptr && joined != joined_storage) free(joined);
     if (string == nullptr) mal_vm_throw_allocation_error(vm);
+    return string;
+}
+
+/* A 'data' chunk as text: a string as is, bytes through rl_decode. Null for anything else
+ * or after a throw. */
+static MalString *rl_chunk_text(MalVm *vm, MalNativeFunctionObject *state, i32 carry_slot, MalValue chunk) {
+    if (mal_value_is_string(chunk)) return mal_value_to_string(chunk);
+    MalBufferSourceSpan span;
+    if (mal_buffer_source_span(chunk, &span) != MAL_BUFFER_SOURCE_SPAN_OK) return nullptr;
+    byte *copy = nullptr;
+    const byte *bytes = span.data;
+    if (span.shared && span.length > 0) {
+        copy = malloc(span.length);
+        if (copy == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return nullptr;
+        }
+        mal_buffer_source_span_read(&span, 0, copy, span.length);
+        bytes = copy;
+    }
+    MalRootSpan root;
+    mal_gc_root(&root, &chunk, 1);
+    MalString *string = rl_decode(vm, state, carry_slot, bytes, span.length);
+    free(copy);
+    mal_gc_unroot(&root);
     return string;
 }
 
@@ -452,30 +485,8 @@ static MalValue rl_on_data(
     (void) receiver, (void) new_target;
     MalNativeFunctionObject *state = mal_value_to_native_function_object(
         mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
-    MalValue chunk = argc > 0 ? args[0] : mal_value_new_undefined();
-    if (mal_value_is_string(chunk)) {
-        rl_normal_write(vm, state, mal_value_to_string(chunk));
-        return mal_value_new_undefined();
-    }
-    MalBufferSourceSpan span;
-    if (mal_buffer_source_span(chunk, &span) != MAL_BUFFER_SOURCE_SPAN_OK) return mal_value_new_undefined();
-    byte *copy = nullptr;
-    const byte *bytes = span.data;
-    if (span.shared && span.length > 0) {
-        copy = malloc(span.length);
-        if (copy == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            return mal_value_new_undefined();
-        }
-        mal_buffer_source_span_read(&span, 0, copy, span.length);
-        bytes = copy;
-    }
-    MalRootSpan root;
-    mal_gc_root(&root, &chunk, 1);
-    MalString *string = rl_decode(vm, state, bytes, span.length);
-    free(copy);
+    MalString *string = rl_chunk_text(vm, state, RL_CARRY, argc > 0 ? args[0] : mal_value_new_undefined());
     if (string != nullptr) rl_normal_write(vm, state, string);
-    mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }
 
@@ -567,6 +578,7 @@ static MalValue rl_construct(MalVm *vm, MalValue prototype, const MalValue *args
     MalValue completer = argc > 2 ? args[2] : mal_value_new_undefined();
     MalValue terminal = argc > 3 ? args[3] : mal_value_new_undefined();
     f64 crlf_delay = RL_MIN_CRLF_DELAY;
+    f64 escape_code_timeout = RL_ESCAPE_CODE_TIMEOUT;
     roots[PROMPT] = rl_ascii(vm, "> ");
     MalValue nested_input = rl_get(vm, roots[INPUT], "input");
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto failed;
@@ -583,6 +595,18 @@ static MalValue rl_construct(MalVm *vm, MalValue prototype, const MalValue *args
             crlf_delay = mal_ops_number_as_f64(roots[TEMP]);
         }
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto failed;
+        roots[TEMP] = rl_get(vm, roots[OPTIONS], "escapeCodeTimeout");
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto failed;
+        if (!mal_value_is_undefined(roots[TEMP])) {
+            if (!mal_ops_is_number(roots[TEMP]) || !isfinite(mal_ops_number_as_f64(roots[TEMP]))) {
+                // Node reports the default it keeps, not the rejected value.
+                mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                    "The property 'input.escapeCodeTimeout' is invalid. Received 500",
+                    "ERR_INVALID_ARG_VALUE");
+                goto failed;
+            }
+            escape_code_timeout = mal_ops_number_as_f64(roots[TEMP]);
+        }
     }
     if (!mal_value_is_undefined(completer) && !mal_value_is_callable(completer)) {
         mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -624,6 +648,7 @@ static MalValue rl_construct(MalVm *vm, MalValue prototype, const MalValue *args
     rl_set(vm, roots[SELF], "history", mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0)));
     rl_set(vm, roots[SELF], "historySize", mal_value_from_i32(30));
     rl_set(vm, roots[SELF], "crlfDelay", mal_value_from_f64(crlf_delay));
+    rl_set(vm, roots[SELF], "escapeCodeTimeout", mal_value_from_f64(escape_code_timeout));
     rl_set(vm, roots[SELF], "completer", completer);
     rl_set(vm, roots[SELF], "input", roots[INPUT]);
     rl_set(vm, roots[SELF], "output", roots[OUTPUT]);
@@ -1109,10 +1134,499 @@ static MalValue rl_move_cursor(
     return rl_write_sequence(vm, stream, sequence, callback);
 }
 
-/* Keypress parsing for raw-mode TTYs is not implemented; marking the stream keeps callers working. */
+/*
+ * readline.emitKeypressEvents. Node decodes keys with its emitKeys generator, which
+ * takes one character per yield; here a parser reruns over the characters of the key
+ * in progress, which the generator would hold across its yields. A character is one
+ * code point, as Node's string iterator yields them, and the timeout after a trailing
+ * ESC adds Node's empty character, which ends any sequence.
+ */
+enum {
+    RL_KEYS_STREAM,
+    RL_KEYS_IFACE,
+    // UTF-8 bytes of a character split across chunks, as rl_decode keeps them.
+    RL_KEYS_CARRY,
+    // The characters of the key in progress.
+    RL_KEYS_PENDING,
+    RL_KEYS_ESCAPE_TIMEOUT,
+    // The id of the pending escape timer, or undefined.
+    RL_KEYS_TIMER,
+    RL_KEYS_NEW_LISTENER,
+    RL_KEYS_SLOTS,
+};
+
+// The longest key, ESC ESC [ [ 1 2 3 ; 4 and one more, of surrogate pairs at worst.
+#define RL_KEY_UNITS 24
+
+typedef struct RlKey {
+    c16 sequence[RL_KEY_UNITS];
+    usize sequence_length;
+    c16 code[RL_KEY_UNITS];
+    usize code_length;
+    bool has_code;
+    // A static name, else `name_unit` when `name_is_unit`; neither means undefined.
+    const char *name;
+    bool name_is_unit;
+    c16 name_unit;
+    bool escaped;
+    bool ctrl;
+    bool meta;
+    bool shift;
+} RlKey;
+
+typedef struct RlKeyReader {
+    const c16 *units;
+    usize length;
+    usize at;
+    // The escape timeout's empty character follows the units.
+    bool timeout;
+    RlKey *key;
+} RlKeyReader;
+
+/* One character of the input; `length` 0 is the escape timeout's empty one. */
+typedef struct RlKeyChar {
+    const c16 *units;
+    usize length;
+} RlKeyChar;
+
+static bool rl_unit_is_digit(c16 unit) {
+    return unit >= '0' && unit <= '9';
+}
+
+static bool rl_unit_is_letter(c16 unit) {
+    return (unit >= 'A' && unit <= 'Z') || (unit >= 'a' && unit <= 'z');
+}
+
+static usize rl_char_length_at(const c16 *units, usize length, usize at) {
+    return at + 1 < length && units[at] >= 0xd800 && units[at] <= 0xdbff
+            && units[at + 1] >= 0xdc00 && units[at + 1] <= 0xdfff
+        ? 2 : 1;
+}
+
+static bool rl_key_is(RlKeyChar ch, c16 unit) {
+    return ch.length == 1 && ch.units[0] == unit;
+}
+
+static bool rl_key_is_digit(RlKeyChar ch) {
+    return ch.length == 1 && rl_unit_is_digit(ch.units[0]);
+}
+
+static void rl_key_append(c16 *buffer, usize *length, const c16 *units, usize count) {
+    for (usize i = 0; i < count && *length < RL_KEY_UNITS; i++) buffer[(*length)++] = units[i];
+}
+
+/* The generator's `s += (ch = yield)`: false once the input runs out. */
+static bool rl_key_next(RlKeyReader *reader, RlKeyChar *ch) {
+    if (reader->at == reader->length) {
+        if (!reader->timeout) return false;
+        reader->timeout = false;
+        *ch = (RlKeyChar) {.units = reader->units + reader->at, .length = 0};
+        return true;
+    }
+    usize width = rl_char_length_at(reader->units, reader->length, reader->at);
+    *ch = (RlKeyChar) {.units = reader->units + reader->at, .length = width};
+    reader->at += width;
+    rl_key_append(reader->key->sequence, &reader->key->sequence_length, ch->units, width);
+    return true;
+}
+
+#define RL_KEY_READ(reader, ch) \
+    do { \
+        if (!rl_key_next((reader), &(ch))) return false; \
+    } while (0)
+
+/* Node's two command patterns, /^(?:(\d\d?)(?:;(\d))?([~^$])|(\d{3}~))$/ and then
+ * /^((\d;)?(\d))?([A-Za-z])$/, appending the code they give; returns the modifier. */
+static i32 rl_key_command(RlKey *key, const c16 *command, usize length) {
+    usize digits = 0;
+    while (digits < 2 && digits < length && rl_unit_is_digit(command[digits])) digits++;
+    if (digits > 0) {
+        usize at = digits;
+        i32 modifier = 0;
+        if (at + 1 < length && command[at] == ';' && rl_unit_is_digit(command[at + 1])) {
+            modifier = command[at + 1] - '0' - 1;
+            at += 2;
+        }
+        if (at + 1 == length && (command[at] == '~' || command[at] == '^' || command[at] == '$')) {
+            rl_key_append(key->code, &key->code_length, command, digits);
+            rl_key_append(key->code, &key->code_length, command + at, 1);
+            return modifier;
+        }
+    }
+    if (length == 4 && rl_unit_is_digit(command[0]) && rl_unit_is_digit(command[1])
+        && rl_unit_is_digit(command[2]) && command[3] == '~') {
+        rl_key_append(key->code, &key->code_length, command, length);
+        return 0;
+    }
+    if (length > 0 && rl_unit_is_letter(command[length - 1])) {
+        const c16 *letter = command + length - 1;
+        i32 modifier = -2;
+        if (length == 1) modifier = 0;
+        else if (length == 2 && rl_unit_is_digit(command[0])) modifier = command[0] - '0' - 1;
+        else if (length == 4 && rl_unit_is_digit(command[0]) && command[1] == ';' && rl_unit_is_digit(command[2])) {
+            modifier = command[2] - '0' - 1;
+        }
+        if (modifier != -2) {
+            rl_key_append(key->code, &key->code_length, letter, 1);
+            return modifier;
+        }
+    }
+    rl_key_append(key->code, &key->code_length, command, length);
+    return 0;
+}
+
+enum { RL_KEY_SHIFT = 1, RL_KEY_CTRL = 2 };
+
+static void rl_key_name_code(RlKey *key) {
+    static const struct {
+        const char *code;
+        const char *name;
+        u8 flags;
+    } codes[] = {
+        {"[P", "f1", 0}, {"[Q", "f2", 0}, {"[R", "f3", 0}, {"[S", "f4", 0},
+        {"OP", "f1", 0}, {"OQ", "f2", 0}, {"OR", "f3", 0}, {"OS", "f4", 0},
+        {"[11~", "f1", 0}, {"[12~", "f2", 0}, {"[13~", "f3", 0}, {"[14~", "f4", 0},
+        {"[200~", "paste-start", 0}, {"[201~", "paste-end", 0},
+        {"[[A", "f1", 0}, {"[[B", "f2", 0}, {"[[C", "f3", 0}, {"[[D", "f4", 0}, {"[[E", "f5", 0},
+        {"[15~", "f5", 0}, {"[17~", "f6", 0}, {"[18~", "f7", 0}, {"[19~", "f8", 0},
+        {"[20~", "f9", 0}, {"[21~", "f10", 0}, {"[23~", "f11", 0}, {"[24~", "f12", 0},
+        {"[A", "up", 0}, {"[B", "down", 0}, {"[C", "right", 0}, {"[D", "left", 0},
+        {"[E", "clear", 0}, {"[F", "end", 0}, {"[H", "home", 0},
+        {"OA", "up", 0}, {"OB", "down", 0}, {"OC", "right", 0}, {"OD", "left", 0},
+        {"OE", "clear", 0}, {"OF", "end", 0}, {"OH", "home", 0},
+        {"[1~", "home", 0}, {"[2~", "insert", 0}, {"[3~", "delete", 0}, {"[4~", "end", 0},
+        {"[5~", "pageup", 0}, {"[6~", "pagedown", 0},
+        {"[[5~", "pageup", 0}, {"[[6~", "pagedown", 0},
+        {"[7~", "home", 0}, {"[8~", "end", 0},
+        {"[a", "up", RL_KEY_SHIFT}, {"[b", "down", RL_KEY_SHIFT}, {"[c", "right", RL_KEY_SHIFT},
+        {"[d", "left", RL_KEY_SHIFT}, {"[e", "clear", RL_KEY_SHIFT},
+        {"[2$", "insert", RL_KEY_SHIFT}, {"[3$", "delete", RL_KEY_SHIFT}, {"[5$", "pageup", RL_KEY_SHIFT},
+        {"[6$", "pagedown", RL_KEY_SHIFT}, {"[7$", "home", RL_KEY_SHIFT}, {"[8$", "end", RL_KEY_SHIFT},
+        {"Oa", "up", RL_KEY_CTRL}, {"Ob", "down", RL_KEY_CTRL}, {"Oc", "right", RL_KEY_CTRL},
+        {"Od", "left", RL_KEY_CTRL}, {"Oe", "clear", RL_KEY_CTRL},
+        {"[2^", "insert", RL_KEY_CTRL}, {"[3^", "delete", RL_KEY_CTRL}, {"[5^", "pageup", RL_KEY_CTRL},
+        {"[6^", "pagedown", RL_KEY_CTRL}, {"[7^", "home", RL_KEY_CTRL}, {"[8^", "end", RL_KEY_CTRL},
+        {"[Z", "tab", RL_KEY_SHIFT},
+    };
+    for (usize i = 0; i < countof(codes); i++) {
+        const char *code = codes[i].code;
+        usize length = strlen(code);
+        if (length != key->code_length) continue;
+        usize at = 0;
+        while (at < length && key->code[at] == (c16) code[at]) at++;
+        if (at < length) continue;
+        key->name = codes[i].name;
+        if (codes[i].flags & RL_KEY_SHIFT) key->shift = true;
+        if (codes[i].flags & RL_KEY_CTRL) key->ctrl = true;
+        return;
+    }
+    // Node's switch defaults to the string, not the value.
+    key->name = "undefined";
+}
+
+/* ESC O letter, ESC O modifier letter, or ESC [ with Node's command patterns. */
+static bool rl_key_parse_sequence(RlKeyReader *reader, RlKeyChar ch) {
+    RlKey *key = reader->key;
+    i32 modifier = 0;
+    key->has_code = true;
+    rl_key_append(key->code, &key->code_length, ch.units, ch.length);
+    if (rl_key_is(ch, 'O')) {
+        RL_KEY_READ(reader, ch);
+        if (rl_key_is_digit(ch)) {
+            modifier = ch.units[0] - '0' - 1;
+            RL_KEY_READ(reader, ch);
+        }
+        rl_key_append(key->code, &key->code_length, ch.units, ch.length);
+    } else {
+        RL_KEY_READ(reader, ch);
+        if (rl_key_is(ch, '[')) {
+            rl_key_append(key->code, &key->code_length, ch.units, ch.length);
+            RL_KEY_READ(reader, ch);
+        }
+        // The command starts at the sequence's last code unit, even when an empty
+        // character or a surrogate pair ended it.
+        usize command = key->sequence_length - 1;
+        if (rl_key_is_digit(ch)) {
+            RL_KEY_READ(reader, ch);
+            if (rl_key_is_digit(ch)) {
+                RL_KEY_READ(reader, ch);
+                if (rl_key_is_digit(ch)) RL_KEY_READ(reader, ch);
+            }
+        }
+        if (rl_key_is(ch, ';')) {
+            RL_KEY_READ(reader, ch);
+            if (rl_key_is_digit(ch)) RL_KEY_READ(reader, ch);
+        }
+        modifier = rl_key_command(key, key->sequence + command, key->sequence_length - command);
+    }
+    key->ctrl = (modifier & 4) != 0;
+    key->meta = (modifier & 10) != 0;
+    key->shift = (modifier & 1) != 0;
+    rl_key_name_code(key);
+    return true;
+}
+
+static void rl_key_name_char(RlKey *key, RlKeyChar ch) {
+    c16 unit = ch.length > 0 ? ch.units[0] : 0;
+    const char *named = nullptr;
+    if (ch.length == 1) {
+        switch (unit) {
+            case '\r': named = "return"; break;
+            case '\n': named = "enter"; break;
+            case '\t': named = "tab"; break;
+            case '\b':
+            case 0x7f: named = "backspace"; break;
+            case 0x1b: named = "escape"; break;
+            case ' ': named = "space"; break;
+            default: break;
+        }
+    }
+    if (named != nullptr) {
+        key->name = named;
+        key->meta = key->escaped;
+    } else if (!key->escaped && (ch.length == 0 || (ch.length == 1 && unit <= 0x1a))) {
+        // Ctrl and a letter; the empty character compares below "\x1a" too.
+        key->name_is_unit = true;
+        key->name_unit = ch.length == 0 ? 0 : (c16) (unit + 'a' - 1);
+        key->ctrl = true;
+    } else if (ch.length == 1 && (rl_unit_is_digit(unit) || rl_unit_is_letter(unit))) {
+        bool upper = unit >= 'A' && unit <= 'Z';
+        key->name_is_unit = true;
+        key->name_unit = upper ? (c16) (unit + 'a' - 'A') : unit;
+        key->shift = upper;
+        key->meta = key->escaped;
+    } else if (key->escaped) {
+        // The escape timeout ended a lone ESC.
+        key->name = ch.length == 0 ? "escape" : nullptr;
+        key->meta = true;
+    }
+}
+
+/* Node's emitKeys loop body; false while the key needs more input. */
+static bool rl_key_parse(RlKeyReader *reader) {
+    RlKey *key = reader->key;
+    RlKeyChar ch;
+    RL_KEY_READ(reader, ch);
+    if (rl_key_is(ch, 0x1b)) {
+        key->escaped = true;
+        RL_KEY_READ(reader, ch);
+        if (rl_key_is(ch, 0x1b)) RL_KEY_READ(reader, ch);
+    }
+    if (key->escaped && (rl_key_is(ch, 'O') || rl_key_is(ch, '['))) return rl_key_parse_sequence(reader, ch);
+    rl_key_name_char(key, ch);
+    return true;
+}
+
+#undef RL_KEY_READ
+
+static MalValue rl_key_units_value(MalVm *vm, const c16 *units, usize length) {
+    MalString *string = mal_string_new_copy(&vm->heap, units, length);
+    if (string == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    return mal_value_from_string(string);
+}
+
+/* Emits 'keypress' for a parsed key as Node does: a named key or any escape sequence
+ * with the text only when not escaped, a single unnamed character with its text, and
+ * nothing for a broken sequence. */
+static void rl_key_emit(MalVm *vm, MalValue stream, const RlKey *key) {
+    bool named = key->name != nullptr || key->name_is_unit;
+    bool with_text;
+    if (key->sequence_length != 0 && (named || key->escaped)) {
+        with_text = !key->escaped;
+    } else if (rl_char_length_at(key->sequence, key->sequence_length, 0) == key->sequence_length) {
+        with_text = true;
+    } else {
+        return;
+    }
+    enum { STREAM, EVENT, TEXT, KEY, VALUE, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT] = {stream, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[EVENT] = rl_ascii(vm, "keypress");
+    roots[KEY] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    roots[VALUE] = rl_key_units_value(vm, key->sequence, key->sequence_length);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    if (with_text) roots[TEXT] = roots[VALUE];
+    rl_set(vm, roots[KEY], "sequence", roots[VALUE]);
+    roots[VALUE] = key->name_is_unit ? rl_key_units_value(vm, &key->name_unit, 1)
+        : key->name != nullptr ? rl_ascii(vm, key->name) : mal_value_new_undefined();
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    rl_set(vm, roots[KEY], "name", roots[VALUE]);
+    rl_set(vm, roots[KEY], "ctrl", mal_value_new_boolean(key->ctrl));
+    rl_set(vm, roots[KEY], "meta", mal_value_new_boolean(key->meta));
+    rl_set(vm, roots[KEY], "shift", mal_value_new_boolean(key->shift));
+    if (key->has_code) {
+        roots[VALUE] = rl_key_units_value(vm, key->code, key->code_length);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        rl_set(vm, roots[KEY], "code", roots[VALUE]);
+    }
+    rl_call_method(vm, roots[STREAM], "emit", roots + EVENT, 3);
+done:
+    mal_gc_unroot(&root);
+}
+
+/* Feeds one character to the key in progress, or the escape timeout's empty one when
+ * `units` is null, and emits the key it completes. */
+static void rl_keys_feed(MalVm *vm, MalNativeFunctionObject *state, const c16 *units, usize length) {
+    MalString *pending = mal_value_to_string(rl_slot(state, RL_KEYS_PENDING));
+    usize held = mal_string_length(pending);
+    c16 input[RL_KEY_UNITS];
+    if (held + length > countof(input)) held = 0;
+    for (usize i = 0; i < held; i++) input[i] = mal_string_code_unit_at(pending, i);
+    for (usize i = 0; i < length; i++) input[held + i] = units[i];
+    RlKey key = {0};
+    RlKeyReader reader = {.units = input, .length = held + length, .timeout = units == nullptr, .key = &key};
+    if (!rl_key_parse(&reader)) {
+        MalValue rest = rl_key_units_value(vm, input, held + length);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) rl_store(state, RL_KEYS_PENDING, rest);
+        return;
+    }
+    // The next key starts afresh, also when a 'keypress' listener throws, as Node then
+    // restarts its generator.
+    rl_store(state, RL_KEYS_PENDING, mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "")));
+    rl_key_emit(vm, rl_slot(state, RL_KEYS_STREAM), &key);
+}
+
+static void rl_keys_clear_timer(MalVm *vm, MalNativeFunctionObject *state) {
+    MalValue timer = rl_slot(state, RL_KEYS_TIMER);
+    if (mal_value_is_undefined(timer)) return;
+    rl_store(state, RL_KEYS_TIMER, mal_value_new_undefined());
+    mal_host_clear_timeout(vm, (i64) mal_ops_number_as_f64(timer));
+}
+
+static MalValue rl_keys_on_escape_timeout(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver, (void) args, (void) argc, (void) new_target;
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+    rl_store(state, RL_KEYS_TIMER, mal_value_new_undefined());
+    rl_keys_feed(vm, state, nullptr, 0);
+    return mal_value_new_undefined();
+}
+
+static void rl_keys_arm_timer(MalVm *vm, MalValue data_listener) {
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(data_listener);
+    if (mal_host(vm) == nullptr) return;
+    f64 delay = mal_ops_number_as_f64(rl_slot(state, RL_KEYS_ESCAPE_TIMEOUT));
+    // setTimeout's own clamp.
+    if (!(delay >= 1 && delay <= 2147483647.0)) delay = 1;
+    MalValue callback = rl_new_listener(vm, data_listener, rl_keys_on_escape_timeout);
+    MalRootSpan root;
+    mal_gc_root(&root, &callback, 1);
+    i64 id = mal_host_set_timeout(vm, callback, (i64) delay, nullptr, 0);
+    if (id != 0) rl_store(state, RL_KEYS_TIMER, mal_value_from_f64((f64) id));
+    mal_gc_unroot(&root);
+}
+
+static MalValue rl_keys_on_data(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver, (void) new_target;
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(callee);
+    enum { CALLEE, STREAM, TEXT, TEMP, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT] = {callee, rl_slot(state, RL_KEYS_STREAM), mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_node_events_listener_count(vm, roots[STREAM], "keypress") == 0) {
+        // Nobody listens: stop decoding until a 'keypress' listener arrives.
+        roots[TEMP] = rl_ascii(vm, "data");
+        MalValue data_args[] = {roots[TEMP], roots[CALLEE]};
+        rl_call_method(vm, roots[STREAM], "removeListener", data_args, 2);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        roots[TEMP] = rl_ascii(vm, "newListener");
+        MalValue listen_args[] = {roots[TEMP], rl_slot(state, RL_KEYS_NEW_LISTENER)};
+        rl_call_method(vm, roots[STREAM], "on", listen_args, 2);
+        goto done;
+    }
+    MalString *text = rl_chunk_text(vm, state, RL_KEYS_CARRY, argc > 0 ? args[0] : mal_value_new_undefined());
+    if (text == nullptr || mal_string_length(text) == 0) goto done;
+    roots[TEXT] = mal_value_from_string(text);
+    rl_keys_clear_timer(vm, state);
+    MalValue iface = rl_slot(state, RL_KEYS_IFACE);
+    if (mal_value_is_object(iface)) rl_set(vm, iface, "isCompletionEnabled", mal_value_new_boolean(false));
+    usize length = mal_string_length(text);
+    for (usize at = 0; at < length && vm->completion.kind != MAL_COMPLETION_THROW;) {
+        c16 units[2] = {mal_string_code_unit_at(text, at), 0};
+        if (at + 1 < length) units[1] = mal_string_code_unit_at(text, at + 1);
+        usize width = rl_char_length_at(units, at + 1 < length ? 2 : 1, 0);
+        bool last = at + width == length;
+        at += width;
+        iface = rl_slot(state, RL_KEYS_IFACE);
+        if (last && mal_value_is_object(iface)) rl_set(vm, iface, "isCompletionEnabled", mal_value_new_boolean(true));
+        rl_keys_feed(vm, state, units, width);
+        if (last && width == 1 && units[0] == 0x1b && vm->completion.kind != MAL_COMPLETION_THROW) {
+            rl_keys_arm_timer(vm, roots[CALLEE]);
+        }
+    }
+done:
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+static MalValue rl_keys_on_new_listener(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver, (void) new_target;
+    if (argc == 0 || !mal_value_is_string(args[0]) || !mal_string_equals_ascii(mal_value_to_string(args[0]), "keypress")) {
+        return mal_value_new_undefined();
+    }
+    enum { CALLEE, DATA, STREAM, EVENT, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT] = {callee, mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0),
+        mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[STREAM] = rl_slot(mal_value_to_native_function_object(roots[DATA]), RL_KEYS_STREAM);
+    roots[EVENT] = rl_ascii(vm, "data");
+    MalValue data_args[] = {roots[EVENT], roots[DATA]};
+    rl_call_method(vm, roots[STREAM], "on", data_args, 2);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        roots[EVENT] = rl_ascii(vm, "newListener");
+        MalValue listen_args[] = {roots[EVENT], roots[CALLEE]};
+        rl_call_method(vm, roots[STREAM], "removeListener", listen_args, 2);
+    }
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
 static MalValue rl_emit_keypress_events(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) vm, (void) self, (void) args, (void) argc, (void) nt, (void) callee;
+    (void) self, (void) nt, (void) callee;
+    enum { STREAM, IFACE, STATE, TEMP, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT] = {argc > 0 ? args[0] : mal_value_new_undefined(),
+        argc > 1 ? args[1] : mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalKey decoder = mal_key_from_value(mal_node_registered_symbol(vm, RL_KEYPRESS_KEY));
+    if (!mal_vm_get_property(vm, roots[STREAM], decoder, &roots[TEMP]) || mal_value_is_truthy(roots[TEMP])) goto done;
+    f64 escape_code_timeout = RL_ESCAPE_CODE_TIMEOUT;
+    if (!mal_value_is_undefined(roots[IFACE])) {
+        if (!mal_vm_get_property(vm, roots[IFACE],
+                mal_intrinsic_string_key(vm, (const byte *) "escapeCodeTimeout"), &roots[TEMP])) goto done;
+        if (mal_ops_is_number(roots[TEMP])) escape_code_timeout = mal_ops_number_as_f64(roots[TEMP]);
+    }
+    MalValue slots[RL_KEYS_SLOTS];
+    for (usize i = 0; i < countof(slots); i++) slots[i] = mal_value_new_undefined();
+    slots[RL_KEYS_STREAM] = roots[STREAM];
+    slots[RL_KEYS_IFACE] = roots[IFACE];
+    slots[RL_KEYS_CARRY] = mal_value_from_i32(0);
+    slots[RL_KEYS_PENDING] = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) ""));
+    slots[RL_KEYS_ESCAPE_TIMEOUT] = mal_value_from_f64(escape_code_timeout);
+    roots[STATE] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, (const byte *) "onData"), 1, rl_keys_on_data, slots, RL_KEYS_SLOTS));
+    roots[TEMP] = rl_new_listener(vm, roots[STATE], rl_keys_on_new_listener);
+    rl_store(mal_value_to_native_function_object(roots[STATE]), RL_KEYS_NEW_LISTENER, roots[TEMP]);
+    if (!mal_vm_set_property(vm, roots[STREAM], decoder, roots[STATE], roots[STREAM])) goto done;
+    bool listening = mal_node_events_listener_count(vm, roots[STREAM], "keypress") > 0;
+    roots[TEMP] = rl_ascii(vm, listening ? "data" : "newListener");
+    MalValue listen_args[] = {roots[TEMP], listening ? roots[STATE]
+        : rl_slot(mal_value_to_native_function_object(roots[STATE]), RL_KEYS_NEW_LISTENER)};
+    rl_call_method(vm, roots[STREAM], "on", listen_args, 2);
+done:
+    mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }
 

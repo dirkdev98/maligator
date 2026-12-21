@@ -19,6 +19,7 @@ function hostGlobals(installer: string): Array<string> {
 }
 
 const STDIN_IMPORT = hostImportKey("node:process", "stdin");
+const TTY_READ_STREAM_IMPORT = hostImportKey("node:tty", "ReadStream");
 
 const hostInstallers = new Set(HOST_IMPORTS.map(({ installer }) => installer));
 hostInstallers.delete("process");
@@ -93,6 +94,15 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "fetch_client", requires: ["json"], deferredInPortableRunner: true },
 	{ name: "websocket", deferredInPortableRunner: true },
 	{ name: "crypto", requires: ["map", "set"], deferredInPortableRunner: true },
+	// Ahead of node:tty, which builds ReadStream.prototype on Readable.prototype once
+	// this row has said how a ReadStream reads.
+	{
+		name: "tty_read_stream",
+		globals: [TTY_READ_STREAM_IMPORT],
+		requires: ["node_tty"],
+		importOnly: true,
+		deferredInPortableRunner: true,
+	},
 	// Ahead of `process`, whose node:process bindings read stdin as they install.
 	{
 		name: "process_stdin",
@@ -118,7 +128,7 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	},
 	...[...hostInstallers].map((name) => ({
 		name,
-		globals: hostGlobals(name),
+		globals: hostGlobals(name).filter((key) => key !== TTY_READ_STREAM_IMPORT),
 		importOnly: true,
 	})),
 	...PLATFORM_HOST_MODULES.map((module) => ({

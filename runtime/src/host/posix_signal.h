@@ -54,3 +54,12 @@ bool mal_host_signal_take(MalReactor *reactor, MalHostSignal signal);
 
 /** Restore every bridged disposition and drop the reactor reference (teardown). */
 void mal_host_signal_reset(MalReactor *reactor);
+
+/**
+ * Run `hook` before SIGINT or SIGTERM ends the process with its default action and
+ * then take that action, as Node's SignalExit restores the terminal first. Where a
+ * listener holds the signal, the hook takes effect once the last listener goes; an
+ * ignored or otherwise handled signal keeps its disposition. The first hook stays;
+ * `hook` must be async-signal-safe. Main thread only.
+ */
+void mal_host_signal_before_default_exit(void (*hook)(void));

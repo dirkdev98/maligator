@@ -2,8 +2,9 @@
 #include "runtime/node_process_stdin.h"
 
 /*
- * The streams behind process.stdin, for programs that can read `stdin`. The row runs
- * before `process`, whose node:process bindings read stdin as they install.
+ * The streams behind process.stdin, for programs that can read `stdin`; on a
+ * terminal that is a tty.ReadStream. The row runs before `process`, whose
+ * node:process bindings read stdin as they install.
  */
 static const MalHostInstaller installers[] = {mal_host_install_process_stdin};
 
