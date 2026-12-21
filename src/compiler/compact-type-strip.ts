@@ -11,29 +11,28 @@ export const TYPE_STRIPPER_IDENTITY = "compact-type-strip-v11";
  * source map. Throws on syntax outside the strip-only contract.
  */
 export function stripCompactTypes(source: string, filePath = "<typescript>"): string {
-	const code = lexicalCodeMask(source, filePath);
-	const output = source.split("");
-	let words = scanWords(source, code);
+	const code = scanSyntax(source, filePath);
+	const output = new Uint16Array(source.length);
 
-	blankAmbientDeclarations(source, code, output, words, filePath);
-	blankTypeOnlyNamespaces(source, code, output, words, filePath);
-	words = maskErased(source, code, output, words);
-	rejectUnsupported(source, code, words, filePath);
-	blankTopLevelTypeDeclarations(source, code, output, words, filePath);
-	words = maskErased(source, code, output, words);
-	blankInlineTypeSpecifiers(source, code, output, words, filePath);
-	blankClassSyntax(source, code, output, words, filePath);
-	blankGenericSyntax(source, code, output, words, filePath);
-	blankVariableAnnotations(source, code, output, words, filePath);
-	blankFunctionAnnotations(source, code, output, words, filePath);
-	blankCatchAnnotations(source, code, output, words, filePath);
+	blankAmbientDeclarations(source, code, output, filePath);
+	blankTypeOnlyNamespaces(source, code, output, filePath);
+	maskErased(source, code, output);
+	rejectUnsupported(source, code, filePath);
+	blankTopLevelTypeDeclarations(source, code, output, filePath);
+	maskErased(source, code, output);
+	blankInlineTypeSpecifiers(source, code, output, filePath);
+	blankClassSyntax(source, code, output, filePath);
+	blankGenericSyntax(source, code, output, filePath);
+	blankVariableAnnotations(source, code, output, filePath);
+	blankFunctionAnnotations(source, code, output, filePath);
+	blankCatchAnnotations(source, code, output, filePath);
 	blankMethodAnnotations(source, code, output, filePath);
 	blankArrowAnnotations(source, code, output, filePath);
-	blankTypeAssertions(source, code, output, words, filePath);
+	blankTypeAssertions(source, code, output, filePath);
 	blankNonNullAssertions(source, code, output);
 	rejectAngleBracketAssertions(source, code, output, filePath);
 
-	return output.join("");
+	return renderOutput(source, output);
 }
 
 interface Word {
@@ -42,23 +41,88 @@ interface Word {
 	end: number;
 }
 
-/**
- * Turn whole erased declarations into trivia. The later passes recognize
- * annotations and statements by their tokens, and would otherwise read the
- * contents of an erased `declare` or type declaration as live code.
- */
-function maskErased(
-	source: string,
-	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
-): Array<Word> {
-	for (let i = 0; i < source.length; i++) {
-		if (code[i] && output[i] !== source[i]) code[i] = false;
-	}
-	anglePairs.delete(code);
-	return words.filter((word) => code[word.start]);
+interface IndexedWord extends Word {
+	index: number;
 }
+
+const syntaxKeywords = new Set([
+	"declare",
+	"namespace",
+	"module",
+	"enum",
+	"import",
+	"export",
+	"type",
+	"interface",
+	"class",
+	"function",
+	"const",
+	"let",
+	"var",
+	"catch",
+	"as",
+	"satisfies",
+]);
+
+const maxKeywordLength = new Uint8Array(128);
+for (const keyword of syntaxKeywords) {
+	const first = keyword.charCodeAt(0);
+	maxKeywordLength[first] = Math.max(maxKeywordLength[first]!, keyword.length);
+}
+
+/** Whole erased declarations are trivia for the passes that follow them. */
+function maskErased(source: string, code: CodeMask, output: Uint16Array): void {
+	if (code.declarations.length === 0) return;
+	for (let span = 0; span < code.declarations.length; span += 2) {
+		const end = code.declarations[span + 1]!;
+		for (let i = code.declarations[span]!; i < end; i++) {
+			const unit = output[i]!;
+			if (unit !== 0 && unit !== source.charCodeAt(i)) code.live[i] = masked;
+		}
+	}
+	code.declarations.length = 0;
+	code.anglePairs = undefined;
+}
+
+function renderOutput(source: string, output: Uint16Array): string {
+	let result = "";
+	let copied = 0;
+	for (let i = 0; i < output.length;) {
+		const unit = output[i]!;
+		if (unit === 0) {
+			i++;
+			continue;
+		}
+		result += source.slice(copied, i);
+		let end = i + 1;
+		while (output[end] === unit) end++;
+		result += String.fromCharCode(unit).repeat(end - i);
+		i = end;
+		copied = end;
+	}
+	return result + source.slice(copied);
+}
+
+const regexPrefixWords = new Set([
+	"await",
+	"case",
+	"delete",
+	"do",
+	"else",
+	"in",
+	"instanceof",
+	"new",
+	"of",
+	"return",
+	"throw",
+	"typeof",
+	"void",
+	"yield",
+]);
+
+const controlWords = new Set(["if", "for", "while", "switch", "catch", "with"]);
+
+const methodModifiers = new Set(["async", "get", "set"]);
 
 const expressionPrefixWords = new Set([
 	"await",
@@ -134,80 +198,128 @@ const nonAsciiIdentifierPart = /^[\p{ID_Continue}\uD800-\uDFFF]$/u;
  * surrogate pair count. Outside literals and comments, a backslash only begins
  * a Unicode escape inside an identifier.
  */
+const identifierStart = 1;
+const identifierDigit = 2;
+const asciiIdentifiers = new Uint8Array(128);
+asciiIdentifiers.fill(identifierStart, 65, 91);
+asciiIdentifiers.fill(identifierStart, 97, 123);
+asciiIdentifiers.fill(identifierDigit, 48, 58);
+asciiIdentifiers[36] = identifierStart; // $
+asciiIdentifiers[92] = identifierStart; // backslash
+asciiIdentifiers[95] = identifierStart; // _
+
+function isIdentifierStartAt(
+	source: string,
+	i: number,
+	unit = source.charCodeAt(i),
+): boolean {
+	return unit < 0x80
+		? asciiIdentifiers[unit] === identifierStart
+		: isIdentifierStart(source[i]);
+}
+
+function isIdentifierPartAt(source: string, i: number): boolean {
+	const unit = source.charCodeAt(i);
+	return unit < 0x80 ? asciiIdentifiers[unit] !== 0 : isIdentifierPart(source[i]);
+}
+
 function isIdentifierStart(char: string | undefined): boolean {
 	if (char === undefined) return false;
-	if (char < "\x80") {
-		return (
-			(char >= "a" && char <= "z") ||
-			(char >= "A" && char <= "Z") ||
-			char === "_" ||
-			char === "$" ||
-			char === "\\"
-		);
-	}
-	return nonAsciiIdentifierStart.test(char);
+	const unit = char.charCodeAt(0);
+	return unit < 0x80
+		? asciiIdentifiers[unit] === identifierStart
+		: nonAsciiIdentifierStart.test(char);
 }
 
 function isIdentifierPart(char: string | undefined): boolean {
 	if (char === undefined) return false;
-	if (char < "\x80") return isIdentifierStart(char) || (char >= "0" && char <= "9");
+	const unit = char.charCodeAt(0);
+	if (unit < 0x80) return asciiIdentifiers[unit] !== 0;
 	return char === "\u200C" || char === "\u200D" || nonAsciiIdentifierPart.test(char);
 }
 
-type CodeMask = Array<boolean> & { readonly templateEnds: Map<number, number> };
+const masked = 0;
+const whitespace = 1;
+const token = 2;
 
-function lexicalCodeMask(source: string, filePath: string): CodeMask {
-	const code = Object.assign(new Array<boolean>(source.length).fill(true), {
-		templateEnds: new Map<number, number>(),
-	});
-	const regexPrefixWords = new Set([
-		"await",
-		"case",
-		"delete",
-		"do",
-		"else",
-		"in",
-		"instanceof",
-		"new",
-		"of",
-		"return",
-		"throw",
-		"typeof",
-		"void",
-		"yield",
-	]);
+interface CodeMask {
+	// Keep every word's offsets so declaration lookahead can skip erased words.
+	// Only the words that can start a syntax scan need text and a record.
+	readonly wordRanges: Array<number>;
+	readonly syntaxWords: Array<IndexedWord>;
+	readonly live: Uint8Array;
+	readonly templateEnds: Map<number, number>;
+	readonly declarations: Array<number>;
+	// These indexes keep their original offsets when a declaration becomes trivia.
+	readonly angleSites: Array<number>;
+	readonly delimiters: Array<number>;
+	readonly lessThan: Array<number>;
+	/** A generic arrow can move its opening parenthesis onto the `<`. */
+	readonly methodOpens: Array<number>;
+	readonly arrows: Array<number>;
+	readonly bangs: Array<number>;
+	readonly decorators: Array<number>;
+	anglePairs: Map<number, number> | undefined;
+}
+
+const slash = 0x2f;
+const asterisk = 0x2a;
+const backslash = 0x5c;
+const doubleQuote = 0x22;
+const singleQuote = 0x27;
+const backtick = 0x60;
+const dollar = 0x24;
+const openBrace = 0x7b;
+const closeBrace = 0x7d;
+
+function scanSyntax(source: string, filePath: string): CodeMask {
+	const live = new Uint8Array(source.length);
+	const code: CodeMask = {
+		wordRanges: [],
+		syntaxWords: [],
+		live,
+		templateEnds: new Map(),
+		declarations: [],
+		angleSites: [],
+		delimiters: [],
+		lessThan: [],
+		methodOpens: [],
+		arrows: [],
+		bangs: [],
+		decorators: [],
+		anglePairs: undefined,
+	};
 	const markComment = (start: number): number => {
-		let i = start;
-		code[i++] = false;
-		code[i++] = false;
-		if (source[start + 1] === "/") {
-			while (i < source.length && !isLineBreak(source[i]!)) code[i++] = false;
+		let i = start + 2;
+		if (source.charCodeAt(start + 1) === slash) {
+			while (i < source.length && !isLineBreakUnit(source.charCodeAt(i))) i++;
 			return i;
 		}
-		while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
-			code[i++] = false;
+		while (
+			i < source.length &&
+			!(source.charCodeAt(i) === asterisk && source.charCodeAt(i + 1) === slash)
+		) {
+			i++;
 		}
 		if (i >= source.length) fail(filePath, start, "unterminated block comments");
-		code[i++] = false;
-		code[i++] = false;
-		return i;
+		return i + 2;
 	};
 	const markQuoted = (start: number): number => {
-		const quote = source[start]!;
+		const quote = source.charCodeAt(start);
 		let i = start;
 		// Keep the opening quote visible to the syntax scanners while masking the
 		// literal body. Type positions may consist entirely of literal types (for
 		// example `role: "admin" | "teacher"`), so treating the whole token as
 		// trivia made annotation scanners report an empty type.
-		code[i++] = true;
+		live[i++] = token;
 		while (i < source.length) {
-			code[i] = false;
-			if (source[i] === "\\") {
-				i++;
-				if (i < source.length) code[i++] = false;
+			const unit = source.charCodeAt(i);
+			if (unit === backslash) {
+				i += 2;
 				continue;
 			}
-			if (source[i++] === quote) return i;
+			i++;
+			if (unit === quote) return i;
 		}
 		fail(filePath, start, "unterminated strings");
 	};
@@ -223,13 +335,13 @@ function lexicalCodeMask(source: string, filePath: string): CodeMask {
 			rawPrevious--;
 		if (
 			rawPrevious >= 0 &&
-			!code[rawPrevious] &&
+			!live[rawPrevious] &&
 			(source[rawPrevious] === '"' ||
 				source[rawPrevious] === "'" ||
 				source[rawPrevious] === "`")
 		)
 			return false;
-		const previous = previousCodeIndex(source, code, position - 1);
+		const previous = previousCodeIndex(code, position - 1);
 		if (previous < 0) return true;
 		if (source[previous] === ">" && closesAssertionGeneric(source, code, previous)) {
 			return false;
@@ -237,8 +349,7 @@ function lexicalCodeMask(source: string, filePath: string): CodeMask {
 		// A postfix `!` is a non-null assertion, so `value! / 2` divides.
 		if (source[previous] === "!") {
 			let operand = previous;
-			while (source[operand] === "!")
-				operand = previousCodeIndex(source, code, operand - 1);
+			while (source[operand] === "!") operand = previousCodeIndex(code, operand - 1);
 			const word = wordAtPreviousCode(source, code, operand + 1);
 			return !(
 				source[operand] === ")" ||
@@ -256,103 +367,111 @@ function lexicalCodeMask(source: string, filePath: string): CodeMask {
 		return beforePrevious?.text !== "as" && beforePrevious?.text !== "satisfies";
 	};
 	const markRegex = (start: number): number => {
-		let i = start;
+		let i = start + 1;
 		let inClass = false;
-		code[i++] = false;
 		while (i < source.length) {
-			code[i] = false;
-			if (source[i] === "\\") {
-				i++;
-				if (i < source.length) code[i++] = false;
+			const unit = source.charCodeAt(i);
+			if (unit === backslash) {
+				i += 2;
 				continue;
 			}
-			if (source[i] === "[") inClass = true;
-			else if (source[i] === "]") inClass = false;
-			else if (source[i] === "/" && !inClass) {
+			if (unit === 91 /* '[' */) inClass = true;
+			else if (unit === 93 /* ']' */) inClass = false;
+			else if (unit === slash && !inClass) {
 				i++;
-				while (i < source.length && isIdentifierPart(source[i])) code[i++] = false;
+				while (i < source.length && isIdentifierPartAt(source, i)) i++;
 				return i;
 			}
-			if (source[i] === "\n" || source[i] === "\r")
+			if (unit === 10 /* '\n' */ || unit === 13 /* '\r' */)
 				fail(filePath, start, "unterminated regular expressions");
 			i++;
 		}
 		fail(filePath, start, "unterminated regular expressions");
 	};
-	const markTemplateExpression = (start: number): number => {
-		let depth = 1;
-		let i = start;
-		while (i < source.length) {
-			const char = source[i]!;
-			const next = source[i + 1];
-			if (char === "/" && (next === "/" || next === "*")) {
-				i = markComment(i);
-				continue;
-			}
-			if (char === "/" && canStartRegex(i)) {
-				i = markRegex(i);
-				continue;
-			}
-			if (char === '"' || char === "'") {
-				i = markQuoted(i);
-				continue;
-			}
-			if (char === "`") {
-				i = markTemplate(i);
-				continue;
-			}
-			if (char === "{") depth++;
-			else if (char === "}" && --depth === 0) return i + 1;
-			i++;
-		}
-		fail(filePath, start, "unterminated template expressions");
-	};
 	function markTemplate(start: number): number {
 		let i = start;
-		code[i++] = true;
+		live[i++] = token;
 		while (i < source.length) {
-			code[i] = false;
-			if (source[i] === "\\") {
-				i++;
-				if (i < source.length) code[i++] = false;
+			const unit = source.charCodeAt(i);
+			if (unit === backslash) {
+				i += 2;
 				continue;
 			}
-			if (source[i] === "`") {
-				code[i] = false;
+			if (unit === backtick) {
 				code.templateEnds.set(start, i + 1);
 				return i + 1;
 			}
-			if (source[i] === "$" && source[i + 1] === "{") {
-				code[i++] = true;
-				code[i++] = true;
-				i = markTemplateExpression(i);
+			if (unit === dollar && source.charCodeAt(i + 1) === openBrace) {
+				live[i++] = token;
+				live[i++] = token;
+				code.wordRanges.push(i - 2, i - 1);
+				indexPunctuation(code, source, i - 1, openBrace);
+				i = scanCode(i, true);
 				continue;
 			}
 			i++;
 		}
 		fail(filePath, start, "unterminated templates");
 	}
-	let i = 0;
-	// A leading hashbang is host trivia, not code; `#!/usr/bin/env node` would
-	// otherwise lex as a regular expression.
-	if (source.startsWith("#!")) {
-		while (i < source.length && !isLineBreak(source[i]!)) code[i++] = false;
-	}
-	while (i < source.length) {
-		const char = source[i]!;
-		const next = source[i + 1];
-		if (char === "/" && (next === "/" || next === "*")) {
-			i = markComment(i);
-		} else if (char === "/" && canStartRegex(i)) {
-			i = markRegex(i);
-		} else if (char === '"' || char === "'") {
-			i = markQuoted(i);
-		} else if (char === "`") {
-			i = markTemplate(i);
-		} else {
-			i++;
+	function scanCode(start: number, templateExpression: boolean): number {
+		let depth = 1;
+		let i = start;
+		while (i < source.length) {
+			const unit = source.charCodeAt(i);
+			if (unit === 32 || (unit >= 9 && unit <= 13)) {
+				live[i++] = whitespace;
+				continue;
+			}
+			if (unit === slash) {
+				const next = source.charCodeAt(i + 1);
+				if (next === slash || next === asterisk) {
+					i = markComment(i);
+					continue;
+				}
+				if (canStartRegex(i)) {
+					i = markRegex(i);
+					continue;
+				}
+			} else if (unit === doubleQuote || unit === singleQuote) {
+				i = markQuoted(i);
+				continue;
+			} else if (unit === backtick) {
+				i = markTemplate(i);
+				continue;
+			} else if (isIdentifierStartAt(source, i, unit)) {
+				const wordStart = i;
+				live[i++] = token;
+				while (i < source.length && isIdentifierPartAt(source, i)) live[i++] = token;
+				const length = i - wordStart;
+				if (length <= maxKeywordLength[unit]!) {
+					const text = source.slice(wordStart, i);
+					if (syntaxKeywords.has(text))
+						code.syntaxWords.push({
+							text,
+							start: wordStart,
+							end: i,
+							index: code.wordRanges.length,
+						});
+				}
+				code.wordRanges.push(wordStart, i);
+				continue;
+			}
+			live[i] = unit >= 0x80 && isWhitespaceUnit(unit) ? whitespace : token;
+			indexPunctuation(code, source, i++, unit);
+			if (templateExpression) {
+				if (unit === openBrace) depth++;
+				else if (unit === closeBrace && --depth === 0) return i;
+			}
 		}
+		if (templateExpression) fail(filePath, start, "unterminated template expressions");
+		return i;
 	}
+
+	let start = 0;
+	if (source.startsWith("#!")) {
+		while (start < source.length && !isLineBreakUnit(source.charCodeAt(start))) start++;
+	}
+	scanCode(start, false);
 	return code;
 }
 
@@ -368,7 +487,7 @@ function closesAssertionGeneric(source: string, code: CodeMask, close: number): 
 	let brackets = 0;
 	let open = -1;
 	for (let i = close; i >= 0; i--) {
-		if (!code[i]) continue;
+		if (!code.live[i]) continue;
 		const char = source[i]!;
 		if (char === ">" && source[i - 1] !== "=") angles++;
 		else if (char === "<" && --angles === 0) {
@@ -392,87 +511,120 @@ function closesAssertionGeneric(source: string, code: CodeMask, close: number): 
 			cursor = word.start;
 			continue;
 		}
-		const previous = previousCodeIndex(source, code, cursor - 1);
+		const previous = previousCodeIndex(code, cursor - 1);
 		if (source[previous] !== ".") return false;
 		cursor = previous;
 	}
 	return false;
 }
 
-function scanWords(source: string, code: CodeMask): Array<Word> {
-	const words: Array<Word> = [];
-	let i = 0;
-	while (i < source.length) {
-		if (!code[i] || !isIdentifierStart(source[i])) {
-			i++;
-			continue;
-		}
-		const start = i++;
-		while (i < source.length && code[i] && isIdentifierPart(source[i])) i++;
-		words.push({ text: source.slice(start, i), start, end: i });
+function indexPunctuation(code: CodeMask, source: string, i: number, unit: number): void {
+	switch (unit) {
+		case 40: // (
+			code.methodOpens.push(i);
+			code.delimiters.push(i);
+			code.angleSites.push(i);
+			break;
+		case 41: // )
+		case 91: // [
+		case 93: // ]
+		case 123: // {
+		case 125: // }
+			code.delimiters.push(i);
+			code.angleSites.push(i);
+			break;
+		case 60: // <
+			code.lessThan.push(i);
+			code.methodOpens.push(i);
+			code.angleSites.push(i);
+			break;
+		case 62: // >
+		case 59: // ;
+			code.angleSites.push(i);
+			break;
+		case 61: // =
+			if (source.charCodeAt(i + 1) === 62) code.arrows.push(i);
+			break;
+		case 33: // !
+			code.bangs.push(i);
+			break;
+		case 64: // @
+			code.decorators.push(i);
+			break;
 	}
-	return words;
 }
 
-function rejectUnsupported(
+function adjacentWord(
 	source: string,
 	code: CodeMask,
-	words: Array<Word>,
-	filePath: string,
-): void {
-	for (let wi = 0; wi < words.length; wi++) {
-		const word = words[wi]!;
-		const enumStart = words[wi - 1]?.text === "const" ? words[wi - 1]!.start : word.start;
-		if (word.text === "enum" && isDeclarationPosition(source, code, enumStart)) {
-			const name = wordAt(source, code, nextCodeIndex(source, code, word.end));
-			if (name && source[nextCodeIndex(source, code, name.end)] === "{") {
-				unsupported(enumStart, "enum");
+	index: number,
+	distance: number,
+): Word | undefined {
+	const step = distance < 0 ? -2 : 2;
+	let remaining = Math.abs(distance);
+	for (let i = index + step; i >= 0 && i < code.wordRanges.length; i += step) {
+		const start = code.wordRanges[i]!;
+		if (!code.live[start] || --remaining !== 0) continue;
+		const end = code.wordRanges[i + 1]!;
+		return { start, end, text: source.slice(start, end) };
+	}
+	return undefined;
+}
+
+function rejectUnsupported(source: string, code: CodeMask, filePath: string): void {
+	for (const word of code.syntaxWords) {
+		if (!code.live[word.start]) continue;
+		if (word.text === "enum") {
+			const previous = adjacentWord(source, code, word.index, -1);
+			const enumStart = previous?.text === "const" ? previous.start : word.start;
+			if (isDeclarationPosition(source, code, enumStart)) {
+				const name = wordAt(source, code, nextCodeIndex(code, word.end));
+				if (name && source[nextCodeIndex(code, name.end)] === "{") {
+					unsupported(enumStart, "enum");
+				}
 			}
 		}
 		if (word.text === "import") {
-			const immediate = nextCodeIndex(source, code, word.end);
+			const immediate = nextCodeIndex(code, word.end);
 			if (!isIdentifierStart(source[immediate])) continue;
-			const binding = words[wi + 1];
-			if (binding && source[nextCodeIndex(source, code, binding.end)] === "=") {
+			const binding = adjacentWord(source, code, word.index, 1);
+			if (binding && source[nextCodeIndex(code, binding.end)] === "=") {
 				unsupported(word.start, "import equals declaration");
 			}
 		}
 		if (
 			word.text === "export" &&
-			source[nextCodeIndex(source, code, word.end)] === "=" &&
-			!isClassBodyMember(source, code, words, word.start)
+			source[nextCodeIndex(code, word.end)] === "=" &&
+			!isClassBodyMember(source, code, word.start)
 		) {
 			unsupported(word.start, "export assignment");
 		}
 	}
 
-	for (let i = 0; i < source.length; i++) {
-		if (!code[i]) continue;
-		if (source[i] === "@") fail(filePath, i, "decorators");
-		if (source[i] === "?" && source[nextCodeIndex(source, code, i + 1)] === ":") continue;
+	for (const i of code.decorators) {
+		if (code.live[i]) fail(filePath, i, "decorators");
 	}
 }
 
 function blankAmbientDeclarations(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
-	for (let wi = 0; wi < words.length; wi++) {
-		const word = words[wi]!;
+	for (const word of code.syntaxWords) {
+		if (!code.live[word.start]) continue;
 		if (word.text !== "declare") continue;
 		// Class member modifiers such as `public` may precede `declare`.
 		const modifierStart = classMemberModifiersStart(source, code, word.start);
 		if (!isDeclarationPosition(source, code, modifierStart)) continue;
-		const immediate = nextCodeIndex(source, code, word.end);
+		const immediate = nextCodeIndex(code, word.end);
 		if ("(:=;?!<,}".includes(source[immediate]!)) continue;
-		const declaration = words[wi + 1];
+		const declaration = adjacentWord(source, code, word.index, 1);
 		if (!declaration) fail(filePath, word.start, "malformed declare syntax");
 		const keyword =
 			declaration.text === "const" || declaration.text === "abstract"
-				? (words[wi + 2] ?? declaration)
+				? (adjacentWord(source, code, word.index, 2) ?? declaration)
 				: declaration;
 		const bodylessModule =
 			declaration.text === "module" ? bodylessModuleEnd(source, code, declaration) : -1;
@@ -492,10 +644,10 @@ function blankAmbientDeclarations(
 					: findCodeChar(source, code, "{", keyword.end);
 			if (open < 0) fail(filePath, word.start, "malformed ambient declarations");
 			const close = matching(source, code, open, "{", "}", filePath);
-			const semicolon = nextCodeIndex(source, code, close + 1);
+			const semicolon = nextCodeIndex(code, close + 1);
 			end = source[semicolon] === ";" ? semicolon + 1 : close + 1;
 		} else if (declaration.text === "type") {
-			const name = wordAt(source, code, nextCodeIndex(source, code, declaration.end));
+			const name = wordAt(source, code, nextCodeIndex(code, declaration.end));
 			if (!name) fail(filePath, word.start, "malformed ambient declarations");
 			end = typeAliasEnd(source, code, name, filePath);
 		} else if (declaration.text === "interface") {
@@ -513,10 +665,10 @@ function blankAmbientDeclarations(
 
 /** End of `module "name";`, or -1 when the module has a body. */
 function bodylessModuleEnd(source: string, code: CodeMask, module: Word): number {
-	const name = nextCodeIndex(source, code, module.end);
+	const name = nextCodeIndex(code, module.end);
 	if (source[name] !== '"' && source[name] !== "'") return -1;
 	const nameEnd = literalEnd(source, name);
-	const next = nextCodeIndex(source, code, nameEnd);
+	const next = nextCodeIndex(code, nameEnd);
 	if (source[next] === "{") return -1;
 	return source[next] === ";" ? next + 1 : nameEnd;
 }
@@ -536,7 +688,7 @@ function signatureEnd(
 	let i = first.start;
 	for (;;) {
 		const previousEnd = i;
-		i = nextCodeIndex(source, code, i);
+		i = nextCodeIndex(code, i);
 		const char = source[i];
 		if (char === undefined) return i;
 		if (char === ";") return i + 1;
@@ -569,13 +721,9 @@ function typeAliasEnd(
 	name: Word,
 	filePath: string,
 ): number {
-	let equals = nextCodeIndex(source, code, name.end);
+	let equals = nextCodeIndex(code, name.end);
 	if (source[equals] === "<") {
-		equals = nextCodeIndex(
-			source,
-			code,
-			matching(source, code, equals, "<", ">", filePath) + 1,
-		);
+		equals = nextCodeIndex(code, matching(source, code, equals, "<", ">", filePath) + 1);
 	}
 	if (source[equals] !== "=") fail(filePath, name.start, "malformed type aliases");
 	const end = findTypeEnd(source, code, equals + 1, [";"], filePath);
@@ -584,11 +732,11 @@ function typeAliasEnd(
 
 /** Whether `name` begins `type Name<Parameters> =`, the shape of a type alias. */
 function startsTypeAlias(source: string, code: CodeMask, name: Word): boolean {
-	let next = nextCodeIndex(source, code, name.end);
+	let next = nextCodeIndex(code, name.end);
 	if (source[next] === "<") {
 		const close = matchingOrMinusOne(source, code, next, "<", ">");
 		if (close < 0) return false;
-		next = nextCodeIndex(source, code, close + 1);
+		next = nextCodeIndex(code, close + 1);
 	}
 	return source[next] === "=" && source[next + 1] !== "=" && source[next + 1] !== ">";
 }
@@ -596,17 +744,17 @@ function startsTypeAlias(source: string, code: CodeMask, name: Word): boolean {
 function blankTypeOnlyNamespaces(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
-	for (const word of words) {
+	for (const word of code.syntaxWords) {
+		if (!code.live[word.start]) continue;
 		if (
 			(word.text !== "namespace" && word.text !== "module") ||
 			!isDeclarationPosition(source, code, word.start)
 		)
 			continue;
-		const immediate = nextCodeIndex(source, code, word.end);
+		const immediate = nextCodeIndex(code, word.end);
 		if (
 			!isIdentifierStart(source[immediate]) &&
 			source[immediate] !== '"' &&
@@ -623,7 +771,7 @@ function blankTypeOnlyNamespaces(
 		if (!onlyTriviaAndSemicolons(strippedBody)) {
 			unsupported(declarationStart(source, code, word), "namespace declaration");
 		}
-		const semicolon = nextCodeIndex(source, code, close + 1);
+		const semicolon = nextCodeIndex(code, close + 1);
 		blankTypeDeclaration(
 			output,
 			source,
@@ -665,7 +813,7 @@ function isDeclarationPosition(
 	code: CodeMask,
 	position: number,
 ): boolean {
-	const previous = previousCodeIndex(source, code, position - 1);
+	const previous = previousCodeIndex(code, position - 1);
 	if (previous < 0) return true;
 	if (source[previous] === ";" || source[previous] === "{" || source[previous] === "}")
 		return true;
@@ -674,7 +822,7 @@ function isDeclarationPosition(
 	// A line break ends a statement that cannot continue with an identifier, and a
 	// contextual keyword only declares when its operand follows on the same line.
 	const word = wordAt(source, code, position);
-	const next = word === undefined ? -1 : nextCodeIndex(source, code, word.end);
+	const next = word === undefined ? -1 : nextCodeIndex(code, word.end);
 	return (
 		next >= 0 &&
 		hasLineBreak(source, previous, position) &&
@@ -683,15 +831,10 @@ function isDeclarationPosition(
 	);
 }
 
-function isClassBodyMember(
-	source: string,
-	code: CodeMask,
-	words: Array<Word>,
-	position: number,
-): boolean {
+function isClassBodyMember(source: string, code: CodeMask, position: number): boolean {
 	let depth = 0;
 	let bodyOpen = -1;
-	for (let i = previousCodeIndex(source, code, position - 1); i >= 0; i--) {
+	for (let i = previousCodeIndex(code, position - 1); i >= 0; i--) {
 		if (source[i] === "}") depth++;
 		else if (source[i] === "{") {
 			if (depth === 0) {
@@ -703,16 +846,20 @@ function isClassBodyMember(
 	}
 	if (bodyOpen < 0) return false;
 	let classWord: Word | undefined;
-	for (let wi = words.length - 1; wi >= 0; wi--) {
-		const candidate = words[wi]!;
-		if (candidate.text === "class" && candidate.end <= bodyOpen) {
+	for (let wi = code.syntaxWords.length - 1; wi >= 0; wi--) {
+		const candidate = code.syntaxWords[wi]!;
+		if (
+			candidate.text === "class" &&
+			code.live[candidate.start] &&
+			candidate.end <= bodyOpen
+		) {
 			classWord = candidate;
 			break;
 		}
 	}
 	if (!classWord) return false;
 	for (let i = classWord.end; i < bodyOpen; i++) {
-		if (code[i] && (source[i] === ";" || source[i] === "{" || source[i] === "}")) {
+		if (code.live[i] && (source[i] === ";" || source[i] === "{" || source[i] === "}")) {
 			return false;
 		}
 	}
@@ -724,21 +871,21 @@ function isClassBodyMember(
  * walk back to the list's `{` only crosses specifier names and commas.
  */
 function renamesSpecifier(source: string, code: CodeMask, as: Word): boolean {
-	let i = previousCodeIndex(source, code, as.start - 1);
+	let i = previousCodeIndex(code, as.start - 1);
 	while (source[i] !== "{") {
 		if (source[i] === "," || source[i] === '"' || source[i] === "'") {
-			i = previousCodeIndex(source, code, i - 1);
+			i = previousCodeIndex(code, i - 1);
 			continue;
 		}
 		const name = wordAtPreviousCode(source, code, i + 1);
 		if (name === undefined) return false;
-		i = previousCodeIndex(source, code, name.start - 1);
+		i = previousCodeIndex(code, name.start - 1);
 	}
 	let keyword = wordAtPreviousCode(source, code, i);
 	if (keyword?.text === "type") keyword = wordAtPreviousCode(source, code, keyword.start);
 	if (keyword?.text === "import" || keyword?.text === "export") return true;
 	// `import name, { a as b } from "module"`
-	const comma = previousCodeIndex(source, code, i - 1);
+	const comma = previousCodeIndex(code, i - 1);
 	if (source[comma] !== ",") return false;
 	const binding = wordAtPreviousCode(source, code, comma);
 	return (
@@ -750,27 +897,40 @@ function renamesSpecifier(source: string, code: CodeMask, as: Word): boolean {
 function blankTopLevelTypeDeclarations(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
 	let depth = 0;
-	for (let wi = 0; wi < words.length; wi++) {
-		const word = words[wi]!;
-		for (let i = wi === 0 ? 0 : words[wi - 1]!.end; i < word.start; i++) {
-			if (!code[i]) continue;
-			if (source[i] === "{" || source[i] === "(" || source[i] === "[") depth++;
-			if (source[i] === "}" || source[i] === ")" || source[i] === "]") depth--;
+	let delimiter = 0;
+	for (const word of code.syntaxWords) {
+		if (!code.live[word.start]) continue;
+		if (
+			word.text !== "type" &&
+			word.text !== "interface" &&
+			word.text !== "import" &&
+			word.text !== "export"
+		)
+			continue;
+		while (
+			delimiter < code.delimiters.length &&
+			code.delimiters[delimiter]! < word.start
+		) {
+			const i = code.delimiters[delimiter++]!;
+			if (!code.live[i]) continue;
+			const unit = source.charCodeAt(i);
+			depth += unit === 123 || unit === 40 || unit === 91 ? 1 : -1;
 		}
-		if (output[word.start] !== source[word.start]) continue;
+		if (output[word.start] && output[word.start] !== source.charCodeAt(word.start))
+			continue;
 		if (depth !== 0) {
+			if (word.text !== "type" && word.text !== "interface") continue;
 			// Type aliases and interfaces are also erasable block-level declarations.
 			// Restrict the compact recognizer to statement boundaries so ordinary
 			// runtime uses of contextual names such as `type` remain untouched.
-			const before = previousCodeIndex(source, code, word.start - 1);
+			const before = previousCodeIndex(code, word.start - 1);
 			if (!"{;}".includes(source[before]!)) continue;
 			if (word.text === "type") {
-				const name = wordAt(source, code, nextCodeIndex(source, code, word.end));
+				const name = wordAt(source, code, nextCodeIndex(code, word.end));
 				if (name && startsTypeAlias(source, code, name)) {
 					blankTypeDeclaration(
 						output,
@@ -781,12 +941,12 @@ function blankTopLevelTypeDeclarations(
 					);
 				}
 			} else if (word.text === "interface") {
-				const name = wordAt(source, code, nextCodeIndex(source, code, word.end));
+				const name = wordAt(source, code, nextCodeIndex(code, word.end));
 				if (name === undefined) continue;
 				const open = findCodeChar(source, code, "{", name.end);
 				if (open < 0 || hasStatementBoundary(source, code, name.end, open)) continue;
 				const close = matching(source, code, open, "{", "}", filePath);
-				const semicolon = nextCodeIndex(source, code, close + 1);
+				const semicolon = nextCodeIndex(code, close + 1);
 				blankTypeDeclaration(
 					output,
 					source,
@@ -799,17 +959,17 @@ function blankTopLevelTypeDeclarations(
 		}
 
 		const start = word.start;
-		const next = words[wi + 1];
+		const next = adjacentWord(source, code, word.index, 1);
 		if (
 			word.text === "import" &&
 			next?.text === "type" &&
-			nextCodeIndex(source, code, word.end) === next.start
+			nextCodeIndex(code, word.end) === next.start
 		) {
-			const afterType = nextCodeIndex(source, code, next.end);
+			const afterType = nextCodeIndex(code, next.end);
 			if (source[afterType] === "{") {
 				const close = matching(source, code, afterType, "{", "}", filePath);
 				validateNamedTypeSpecifiers(source, code, afterType, close, filePath);
-				const from = wordAt(source, code, nextCodeIndex(source, code, close + 1));
+				const from = wordAt(source, code, nextCodeIndex(code, close + 1));
 				if (from?.text !== "from") {
 					fail(filePath, word.start, "import type declarations without 'from'");
 				}
@@ -824,18 +984,17 @@ function blankTopLevelTypeDeclarations(
 			let binding = wordAt(source, code, afterType);
 			if (
 				binding?.text === "from" &&
-				!wordAt(source, code, nextCodeIndex(source, code, binding.end))
+				!wordAt(source, code, nextCodeIndex(code, binding.end))
 			)
 				continue;
 			if (source[afterType] === "*") {
-				const as = wordAt(source, code, nextCodeIndex(source, code, afterType + 1));
+				const as = wordAt(source, code, nextCodeIndex(code, afterType + 1));
 				binding =
 					as?.text === "as"
-						? wordAt(source, code, nextCodeIndex(source, code, as.end))
+						? wordAt(source, code, nextCodeIndex(code, as.end))
 						: undefined;
 			}
-			const from =
-				binding && wordAt(source, code, nextCodeIndex(source, code, binding.end));
+			const from = binding && wordAt(source, code, nextCodeIndex(code, binding.end));
 			if (from?.text !== "from")
 				fail(filePath, word.start, "malformed import type declarations");
 			const end = moduleSpecifierStatementEnd(source, code, from.end, filePath);
@@ -846,19 +1005,14 @@ function blankTopLevelTypeDeclarations(
 		if (
 			word.text === "export" &&
 			next?.text === "type" &&
-			nextCodeIndex(source, code, word.end) === next.start
+			nextCodeIndex(code, word.end) === next.start
 		) {
-			const afterType = nextCodeIndex(source, code, next.end);
+			const afterType = nextCodeIndex(code, next.end);
 			if (source[afterType] === "*") {
-				let from = wordAt(source, code, nextCodeIndex(source, code, afterType + 1));
+				let from = wordAt(source, code, nextCodeIndex(code, afterType + 1));
 				if (from?.text === "as") {
-					const namespace = moduleNameAt(
-						source,
-						code,
-						nextCodeIndex(source, code, from.end),
-					);
-					from =
-						namespace && wordAt(source, code, nextCodeIndex(source, code, namespace.end));
+					const namespace = moduleNameAt(source, code, nextCodeIndex(code, from.end));
+					from = namespace && wordAt(source, code, nextCodeIndex(code, namespace.end));
 				}
 				if (from?.text !== "from") {
 					fail(filePath, word.start, "export type star declarations without 'from'");
@@ -875,7 +1029,7 @@ function blankTopLevelTypeDeclarations(
 			if (source[afterType] === "{") {
 				const close = matching(source, code, afterType, "{", "}", filePath);
 				validateNamedTypeSpecifiers(source, code, afterType, close, filePath);
-				const afterClose = nextCodeIndex(source, code, close + 1);
+				const afterClose = nextCodeIndex(code, close + 1);
 				const from = wordAt(source, code, afterClose);
 				let end: number;
 				if (from?.text === "from") {
@@ -908,20 +1062,22 @@ function blankTopLevelTypeDeclarations(
 			fail(filePath, word.start, "malformed export type declarations");
 		}
 		const exported =
-			word.text === "export" && next?.text === "default" ? words[wi + 2] : next;
+			word.text === "export" && next?.text === "default"
+				? adjacentWord(source, code, word.index, 2)
+				: next;
 		if (
 			word.text === "export" &&
 			exported?.text === "interface" &&
-			wordAt(source, code, nextCodeIndex(source, code, exported.end)) !== undefined
+			wordAt(source, code, nextCodeIndex(code, exported.end)) !== undefined
 		) {
-			const name = wordAt(source, code, nextCodeIndex(source, code, exported.end));
+			const name = wordAt(source, code, nextCodeIndex(code, exported.end));
 			if (!name) fail(filePath, word.start, "malformed interface declarations");
 			const open = findInterfaceBody(source, code, name.end);
 			if (open < 0) {
 				fail(filePath, word.start, "malformed interface declarations");
 			}
 			const close = matching(source, code, open, "{", "}", filePath);
-			const semicolon = nextCodeIndex(source, code, close + 1);
+			const semicolon = nextCodeIndex(code, close + 1);
 			blankTypeDeclaration(
 				output,
 				source,
@@ -933,7 +1089,7 @@ function blankTopLevelTypeDeclarations(
 		}
 
 		if (word.text === "type") {
-			const name = wordAt(source, code, nextCodeIndex(source, code, word.end));
+			const name = wordAt(source, code, nextCodeIndex(code, word.end));
 			if (name && startsTypeAlias(source, code, name)) {
 				blankTypeDeclaration(
 					output,
@@ -946,12 +1102,12 @@ function blankTopLevelTypeDeclarations(
 			continue;
 		}
 		if (word.text === "interface") {
-			const name = wordAt(source, code, nextCodeIndex(source, code, word.end));
+			const name = wordAt(source, code, nextCodeIndex(code, word.end));
 			if (!name) continue;
 			const open = findInterfaceBody(source, code, name.end);
 			if (open < 0) continue;
 			const close = matching(source, code, open, "{", "}", filePath);
-			const semicolon = nextCodeIndex(source, code, close + 1);
+			const semicolon = nextCodeIndex(code, close + 1);
 			blankTypeDeclaration(
 				output,
 				source,
@@ -976,7 +1132,7 @@ function findInterfaceBody(source: string, code: CodeMask, start: number): numbe
 	const balanced = (): boolean =>
 		angles === 0 && brackets === 0 && parentheses === 0 && braces === 0;
 	for (let i = start; i < source.length; i++) {
-		if (!code[i]) continue;
+		if (!code.live[i]) continue;
 		const char = source[i]!;
 		if (char === "{") {
 			if (balanced()) return i;
@@ -999,17 +1155,29 @@ function findInterfaceBody(source: string, code: CodeMask, start: number): numbe
  * statement. A needless terminator can end a directive prologue.
  */
 function blankTypeDeclaration(
-	output: Array<string>,
+	output: Uint16Array,
 	source: string,
 	code: CodeMask,
 	start: number,
 	end: number,
 ): void {
 	blank(output, source, start, end);
-	const previous = previousCodeIndex(source, code, start - 1);
+	// A blanked high surrogate can also replace a low surrogate at the span's edge.
+	const finalUnit = source.charCodeAt(end - 1);
+	const followingUnit = source.charCodeAt(end);
+	code.declarations.push(
+		start,
+		finalUnit >= 0xd800 &&
+			finalUnit <= 0xdbff &&
+			followingUnit >= 0xdc00 &&
+			followingUnit <= 0xdfff
+			? end + 1
+			: end,
+	);
+	const previous = previousCodeIndex(code, start - 1);
 	const next = nextSyntaxIndex(source, code, end);
 	if (previous >= 0 && source[previous] !== ";" && "([`+-/".includes(source[next] ?? ";"))
-		output[start] = ";";
+		output[start] = 59;
 }
 
 /** Index after the string literal that opens at `quote`. */
@@ -1021,19 +1189,31 @@ function literalEnd(source: string, quote: number): number {
 	return end + 1;
 }
 
-function isLineBreak(char: string): boolean {
-	return char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029";
+function isLineBreakUnit(unit: number): boolean {
+	return unit === 10 || unit === 13 || unit === 0x2028 || unit === 0x2029;
+}
+
+function isWhitespaceUnit(unit: number): boolean {
+	return unit < 0x80
+		? unit === 32 || (unit >= 9 && unit <= 13)
+		: unit === 0xa0 ||
+				unit === 0x1680 ||
+				(unit >= 0x2000 && unit <= 0x200a) ||
+				unit === 0x2028 ||
+				unit === 0x2029 ||
+				unit === 0x202f ||
+				unit === 0x205f ||
+				unit === 0x3000 ||
+				unit === 0xfeff;
 }
 
 function isWhitespace(char: string): boolean {
-	return char < "\x80"
-		? char === " " || (char >= "\t" && char <= "\r")
-		: /\s/u.test(char);
+	return char !== undefined && isWhitespaceUnit(char.charCodeAt(0));
 }
 
 function hasLineBreak(source: string, start: number, end: number): boolean {
 	for (let i = start; i < end; i++) {
-		if (isLineBreak(source[i]!)) return true;
+		if (isLineBreakUnit(source.charCodeAt(i))) return true;
 	}
 	return false;
 }
@@ -1045,7 +1225,7 @@ function hasStatementBoundary(
 	end: number,
 ): boolean {
 	for (let i = start; i < end; i++) {
-		if (code[i] && (source[i] === ";" || source[i] === "{" || source[i] === "}"))
+		if (code.live[i] && (source[i] === ";" || source[i] === "{" || source[i] === "}"))
 			return true;
 	}
 	return false;
@@ -1068,61 +1248,56 @@ function moduleNameAt(source: string, code: CodeMask, start: number): Word | und
 function blankInlineTypeSpecifiers(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
-	for (let wi = 0; wi < words.length; wi++) {
-		const word = words[wi]!;
+	for (const word of code.syntaxWords) {
+		if (!code.live[word.start]) continue;
 		if (word.text !== "import" && word.text !== "export") continue;
-		let open = nextCodeIndex(source, code, word.end);
+		let open = nextCodeIndex(code, word.end);
 		if (word.text === "import" && source[open] !== "{") {
 			const defaultBinding = wordAt(source, code, open);
 			if (defaultBinding === undefined) continue;
-			const comma = nextCodeIndex(source, code, defaultBinding.end);
+			const comma = nextCodeIndex(code, defaultBinding.end);
 			if (source[comma] !== ",") continue;
-			open = nextCodeIndex(source, code, comma + 1);
+			open = nextCodeIndex(code, comma + 1);
 		}
 		if (source[open] !== "{") continue;
 		const close = matching(source, code, open, "{", "}", filePath);
-		let i = nextCodeIndex(source, code, open + 1);
+		let i = nextCodeIndex(code, open + 1);
 		while (i < close) {
 			const specifier = moduleNameAt(source, code, i);
 			if (!specifier) fail(filePath, i, "malformed named import or export specifiers");
 			if (specifier.text === "type") {
-				let end = nextCodeIndex(source, code, specifier.end);
+				let end = nextCodeIndex(code, specifier.end);
 				const imported = moduleNameAt(source, code, end);
 				if (!imported) {
 					if (source[end] === "," || source[end] === "}") {
-						i = source[end] === "," ? nextCodeIndex(source, code, end + 1) : end;
+						i = source[end] === "," ? nextCodeIndex(code, end + 1) : end;
 						continue;
 					}
 					fail(filePath, i, "malformed inline type specifiers");
 				}
-				end = nextCodeIndex(source, code, imported.end);
+				end = nextCodeIndex(code, imported.end);
 				const asWord = wordAt(source, code, end);
 				if (asWord?.text === "as") {
-					const alias = moduleNameAt(
-						source,
-						code,
-						nextCodeIndex(source, code, asWord.end),
-					);
+					const alias = moduleNameAt(source, code, nextCodeIndex(code, asWord.end));
 					if (!alias) fail(filePath, end, "malformed inline type specifiers");
-					end = nextCodeIndex(source, code, alias.end);
+					end = nextCodeIndex(code, alias.end);
 				}
 				if (source[end] === ",") end++;
 				blank(output, source, specifier.start, end);
-				i = nextCodeIndex(source, code, end);
+				i = nextCodeIndex(code, end);
 				continue;
 			}
-			i = nextCodeIndex(source, code, specifier.end);
+			i = nextCodeIndex(code, specifier.end);
 			const asWord = wordAt(source, code, i);
 			if (asWord?.text === "as") {
-				const alias = moduleNameAt(source, code, nextCodeIndex(source, code, asWord.end));
+				const alias = moduleNameAt(source, code, nextCodeIndex(code, asWord.end));
 				if (!alias) fail(filePath, i, "malformed named import or export specifiers");
-				i = nextCodeIndex(source, code, alias.end);
+				i = nextCodeIndex(code, alias.end);
 			}
-			if (source[i] === ",") i = nextCodeIndex(source, code, i + 1);
+			if (source[i] === ",") i = nextCodeIndex(code, i + 1);
 			else if (i < close)
 				fail(filePath, i, "malformed named import or export specifiers");
 		}
@@ -1132,8 +1307,7 @@ function blankInlineTypeSpecifiers(
 function blankClassSyntax(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
 	const modifiers = new Set([
@@ -1144,28 +1318,28 @@ function blankClassSyntax(
 		"abstract",
 		"override",
 	]);
-	for (const classWord of words) {
+	for (const classWord of code.syntaxWords) {
+		if (!code.live[classWord.start]) continue;
 		if (classWord.text !== "class") continue;
 		const beforeClass = wordAtPreviousCode(source, code, classWord.start);
 		if (beforeClass?.text === "abstract") {
 			blank(output, source, beforeClass.start, beforeClass.end);
 		}
 
-		if (source[previousCodeIndex(source, code, classWord.start - 1)] === ".") continue;
-		let header = nextCodeIndex(source, code, classWord.end);
+		if (source[previousCodeIndex(code, classWord.start - 1)] === ".") continue;
+		let header = nextCodeIndex(code, classWord.end);
 		// A class expression may omit its name.
 		const name = wordAt(source, code, header);
 		if (name !== undefined && name.text !== "extends" && name.text !== "implements")
-			header = nextCodeIndex(source, code, name.end);
+			header = nextCodeIndex(code, name.end);
 		else if (name === undefined && source[header] !== "{" && source[header] !== "<")
 			continue;
 		if (source[header] === "<") {
 			const close = matching(source, code, header, "<", ">", filePath);
 			// `class<T>() {}` is a generic method named `class`.
-			if (name === undefined && source[nextCodeIndex(source, code, close + 1)] === "(")
-				continue;
+			if (name === undefined && source[nextCodeIndex(code, close + 1)] === "(") continue;
 			blank(output, source, header, close + 1);
-			header = nextCodeIndex(source, code, close + 1);
+			header = nextCodeIndex(code, close + 1);
 		}
 		// Heritage type arguments may contain object types.
 		let bodyOpen = findInterfaceBody(source, code, header);
@@ -1173,7 +1347,7 @@ function blankClassSyntax(
 		if (bodyOpen < 0) fail(filePath, classWord.start, "malformed classes");
 		const bodyClose = matching(source, code, bodyOpen, "{", "}", filePath);
 		for (let open = header; open < bodyOpen; open++) {
-			if (!code[open] || source[open] !== "<") continue;
+			if (!code.live[open] || source[open] !== "<") continue;
 			const close = matchingOrMinusOne(source, code, open, "<", ">");
 			if (close < 0 || close >= bodyOpen) {
 				fail(filePath, open, "malformed generic class heritage");
@@ -1192,7 +1366,7 @@ function blankClassSyntax(
 function blankClassMembers(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
+	output: Uint16Array,
 	bodyOpen: number,
 	bodyClose: number,
 	modifiers: Set<string>,
@@ -1202,14 +1376,14 @@ function blankClassMembers(
 	let parentheses = 0;
 	let brackets = 0;
 	for (let i = bodyOpen + 1; i < bodyClose; i++) {
-		if (!code[i]) continue;
+		if (!code.live[i]) continue;
 		let char = source[i]!;
 		const atMemberLevel = braces === 0 && parentheses === 0 && brackets === 0;
 		let genericOpen = -1;
 		let keyStart = -1;
 		let optionalMark = -1;
 		if (atMemberLevel && (char === "<" || char === "(")) {
-			optionalMark = previousCodeIndex(source, code, i - 1);
+			optionalMark = previousCodeIndex(code, i - 1);
 			if (source[optionalMark] !== "?" || source[optionalMark - 1] === "?")
 				optionalMark = -1;
 		}
@@ -1218,7 +1392,7 @@ function blankClassMembers(
 			const genericClose =
 				keyStart < 0 ? -1 : matchingOrMinusOne(source, code, i, "<", ">");
 			if (genericClose >= 0) {
-				const parameters = nextCodeIndex(source, code, genericClose + 1);
+				const parameters = nextCodeIndex(code, genericClose + 1);
 				if (source[parameters] === "(") {
 					genericOpen = i;
 					i = parameters;
@@ -1229,7 +1403,7 @@ function blankClassMembers(
 		if (atMemberLevel && char === "[" && isIndexSignature(source, code, i)) {
 			const start = classMemberModifiersStart(source, code, i);
 			const close = matching(source, code, i, "[", "]", filePath);
-			const colon = nextCodeIndex(source, code, close + 1);
+			const colon = nextCodeIndex(code, close + 1);
 			const end = findTypeEnd(source, code, colon + 1, [";", ","], filePath);
 			blank(output, source, start, source[end] === ";" ? end + 1 : end);
 			i = end - 1;
@@ -1252,7 +1426,7 @@ function blankClassMembers(
 				continue;
 			}
 			const close = matching(source, code, i, "(", ")", filePath);
-			const after = nextCodeIndex(source, code, close + 1);
+			const after = nextCodeIndex(code, close + 1);
 			let memberEnd = after;
 			if (source[after] === ":") {
 				memberEnd = findTypeEnd(source, code, after + 1, ["{", ";"], filePath);
@@ -1291,7 +1465,7 @@ function blankClassMembers(
 
 		if (isIdentifierStart(char)) {
 			const word = wordAt(source, code, i)!;
-			const afterWord = nextCodeIndex(source, code, word.end);
+			const afterWord = nextCodeIndex(code, word.end);
 			const usedAsMemberName = "(<:=;?!,".includes(source[afterWord]!);
 			if (usedAsMemberName) {
 				i = word.end - 1;
@@ -1314,7 +1488,7 @@ function blankClassMembers(
 		// An optional field marker; expressions never put `:`, `=`, `;` or `}`
 		// directly after a `?` that does not belong to `??`.
 		if (char === "?" && source[i - 1] !== "?" && source[i + 1] !== "?") {
-			const after = nextCodeIndex(source, code, i + 1);
+			const after = nextCodeIndex(code, i + 1);
 			if (
 				source[after] === ":" ||
 				source[after] === ";" ||
@@ -1325,7 +1499,7 @@ function blankClassMembers(
 				continue;
 			}
 		}
-		if (char === "!" && source[nextCodeIndex(source, code, i + 1)] === ":") {
+		if (char === "!" && source[nextCodeIndex(code, i + 1)] === ":") {
 			blank(output, source, i, i + 1);
 			continue;
 		}
@@ -1334,16 +1508,16 @@ function blankClassMembers(
 			blank(output, source, i, trailingTriviaStart(source, code, i, end));
 			// Without its annotation, a field named like a modifier would apply to
 			// the member on the next line, so it needs its own terminator.
-			let keyEnd = previousCodeIndex(source, code, i - 1);
+			let keyEnd = previousCodeIndex(code, i - 1);
 			if (source[keyEnd] === "?" || source[keyEnd] === "!")
-				keyEnd = previousCodeIndex(source, code, keyEnd - 1);
+				keyEnd = previousCodeIndex(code, keyEnd - 1);
 			const key = wordAtPreviousCode(source, code, keyEnd + 1);
 			if (
 				key !== undefined &&
 				(key.text === "get" || key.text === "set" || key.text === "static") &&
-				!"=;}".includes(source[nextCodeIndex(source, code, end)] ?? "}")
+				!"=;}".includes(source[nextCodeIndex(code, end)] ?? "}")
 			)
-				output[i] = ";";
+				output[i] = 59;
 			i = end - 1;
 			continue;
 		}
@@ -1369,7 +1543,7 @@ const classMemberModifiers = new Set([
 function classMemberModifiersStart(source: string, code: CodeMask, key: number): number {
 	let start = key;
 	for (;;) {
-		const previous = previousCodeIndex(source, code, start - 1);
+		const previous = previousCodeIndex(code, start - 1);
 		if (
 			source[previous] === "*" ||
 			(source[previous] === "#" && previous === start - 1)
@@ -1393,12 +1567,15 @@ function classMemberModifiersStart(source: string, code: CodeMask, key: number):
 function startsClassMember(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
+	output: Uint16Array,
 	bodyOpen: number,
 	start: number,
 ): boolean {
 	let previous = start - 1;
-	while (previous > bodyOpen && (!code[previous] || /\s/u.test(output[previous]!)))
+	while (
+		previous > bodyOpen &&
+		(!code.live[previous] || isWhitespaceUnit(outputUnit(output, source, previous)))
+	)
 		previous--;
 	if (previous === bodyOpen || source[previous] === ";" || source[previous] === "}")
 		return true;
@@ -1410,8 +1587,8 @@ function startsClassMember(
 
 /** Whether the `[` at `open` starts an index signature such as `[key: string]: T`. */
 function isIndexSignature(source: string, code: CodeMask, open: number): boolean {
-	const name = wordAt(source, code, nextCodeIndex(source, code, open + 1));
-	return name !== undefined && source[nextCodeIndex(source, code, name.end)] === ":";
+	const name = wordAt(source, code, nextCodeIndex(code, open + 1));
+	return name !== undefined && source[nextCodeIndex(code, name.end)] === ":";
 }
 
 function findWordInRange(
@@ -1422,7 +1599,7 @@ function findWordInRange(
 	text: string,
 ): Word | undefined {
 	for (let i = start; i < end; i++) {
-		if (!code[i] || !isIdentifierStart(source[i])) continue;
+		if (!code.live[i] || !isIdentifierStart(source[i])) continue;
 		const word = wordAt(source, code, i)!;
 		if (word.text === text) return word;
 		i = word.end - 1;
@@ -1435,27 +1612,32 @@ function wordAtPreviousCode(
 	code: CodeMask,
 	position: number,
 ): Word | undefined {
-	const end = previousCodeIndex(source, code, position - 1) + 1;
-	if (end <= 0 || !isIdentifierPart(source[end - 1])) return undefined;
-	let start = end - 1;
-	while (start > 0 && code[start - 1] && isIdentifierPart(source[start - 1])) start--;
-	return { text: source.slice(start, end), start, end };
+	const end = previousCodeIndex(code, position - 1) + 1;
+	const start = previousWordStart(source, code, end - 1);
+	return start < 0 ? undefined : { text: source.slice(start, end), start, end };
+}
+
+function previousWordStart(source: string, code: CodeMask, last: number): number {
+	if (last < 0 || !isIdentifierPartAt(source, last)) return -1;
+	let start = last;
+	while (start > 0 && code.live[start - 1] && isIdentifierPartAt(source, start - 1))
+		start--;
+	return start;
 }
 
 function blankGenericSyntax(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
 	const containsExpressionSyntax = (open: number, close: number): boolean => {
 		let braces = 0;
 		for (let index = open + 1; index < close; index++) {
-			if (!code[index]) continue;
+			if (!code.live[index]) continue;
 			// Types admit unions and intersections, but never runtime short-circuit operators.
 			if (
-				code[index + 1] &&
+				code.live[index + 1] &&
 				(source[index] === "|" || source[index] === "&" || source[index] === "?") &&
 				source[index + 1] === source[index]
 			)
@@ -1467,29 +1649,30 @@ function blankGenericSyntax(
 		return false;
 	};
 	const functionGenerics = new Set<number>();
-	for (let wi = 0; wi < words.length; wi++) {
-		const word = words[wi]!;
+	for (const word of code.syntaxWords) {
+		if (!code.live[word.start]) continue;
 		if (word.text !== "function") continue;
 		// `entry.function < limit` compares a member; it opens no generic list.
-		if (source[previousCodeIndex(source, code, word.start - 1)] === ".") continue;
-		let i = nextCodeIndex(source, code, word.end);
-		if (source[i] === "*") i = nextCodeIndex(source, code, i + 1);
+		if (source[previousCodeIndex(code, word.start - 1)] === ".") continue;
+		let i = nextCodeIndex(code, word.end);
+		if (source[i] === "*") i = nextCodeIndex(code, i + 1);
 		const name = wordAt(source, code, i);
-		if (name !== undefined) i = nextCodeIndex(source, code, name.end);
+		if (name !== undefined) i = nextCodeIndex(code, name.end);
 		if (source[i] !== "<") continue;
 		functionGenerics.add(i);
 		const close = matching(source, code, i, "<", ">", filePath);
-		const parametersOpen = nextCodeIndex(source, code, close + 1);
+		const parametersOpen = nextCodeIndex(code, close + 1);
 		if (source[parametersOpen] !== "(") {
 			fail(filePath, i, "malformed generic functions");
 		}
 		blank(output, source, i, close + 1);
 	}
 
-	for (let open = 0; open < source.length; open++) {
-		if (!code[open] || source[open] !== "<") continue;
+	let skipThrough = -1;
+	for (const open of code.lessThan) {
+		if (open <= skipThrough || !code.live[open]) continue;
 		if (functionGenerics.has(open)) continue;
-		const before = previousCodeIndex(source, code, open - 1);
+		const before = previousCodeIndex(code, open - 1);
 		if (
 			!isIdentifierPart(source[before]) &&
 			source[before] !== ")" &&
@@ -1499,7 +1682,7 @@ function blankGenericSyntax(
 			continue;
 		const close = matchingOrMinusOne(source, code, open, "<", ">");
 		if (close < 0 || containsExpressionSyntax(open, close)) continue;
-		const after = nextCodeIndex(source, code, close + 1);
+		const after = nextCodeIndex(code, close + 1);
 		// As in TypeScript, a line break after `>` also ends type arguments.
 		const instantiationExpressionFollower =
 			after >= source.length ||
@@ -1507,14 +1690,15 @@ function blankGenericSyntax(
 			hasLineBreak(source, close + 1, after);
 		if (!instantiationExpressionFollower) continue;
 		blank(output, source, open, close + 1);
-		open = close;
+		skipThrough = close;
 	}
 
-	for (let open = 0; open < source.length; open++) {
-		if (!code[open] || source[open] !== "<") continue;
+	skipThrough = -1;
+	for (const open of code.lessThan) {
+		if (open <= skipThrough || !code.live[open]) continue;
 		const close = matchingOrMinusOne(source, code, open, "<", ">");
 		if (close < 0 || containsExpressionSyntax(open, close)) continue;
-		const parametersOpen = nextCodeIndex(source, code, close + 1);
+		const parametersOpen = nextCodeIndex(code, close + 1);
 		if (source[parametersOpen] !== "(") continue;
 		const parametersClose = matching(source, code, parametersOpen, "(", ")", filePath);
 		const after = findArrowAfterParameters(source, code, parametersClose);
@@ -1526,10 +1710,10 @@ function blankGenericSyntax(
 			!hasLineBreak(source, prefix.end, open) &&
 			hasLineBreak(source, open, close)
 		) {
-			output[open] = "(";
-			output[parametersOpen] = " ";
+			output[open] = 40;
+			output[parametersOpen] = 32;
 		}
-		open = close;
+		skipThrough = close;
 	}
 }
 
@@ -1538,7 +1722,7 @@ function findArrowAfterParameters(
 	code: CodeMask,
 	parametersClose: number,
 ): number {
-	let i = nextCodeIndex(source, code, parametersClose + 1);
+	let i = nextCodeIndex(code, parametersClose + 1);
 	if (source[i] === "=" && source[i + 1] === ">") return i;
 	if (source[i] !== ":") return -1;
 	let parentheses = 0;
@@ -1548,7 +1732,7 @@ function findArrowAfterParameters(
 	let lastToken = -1;
 	for (i++; i < source.length - 1; i++) {
 		const char = source[i]!;
-		if (!code[i] || char === " " || char === "\t" || char === "\n" || char === "\r")
+		if (!code.live[i] || char === " " || char === "\t" || char === "\n" || char === "\r")
 			continue;
 		const topLevel = parentheses === 0 && brackets === 0 && braces === 0 && angles === 0;
 		if (topLevel && char === "=" && source[i + 1] === ">") return i;
@@ -1585,9 +1769,9 @@ function findArrowAfterParameters(
 }
 
 function wordAt(source: string, code: CodeMask, start: number): Word | undefined {
-	if (!code[start] || !isIdentifierStart(source[start])) return undefined;
+	if (!code.live[start] || !isIdentifierStartAt(source, start)) return undefined;
 	let end = start + 1;
-	while (end < source.length && code[end] && isIdentifierPart(source[end])) end++;
+	while (end < source.length && code.live[end] && isIdentifierPartAt(source, end)) end++;
 	return { text: source.slice(start, end), start, end };
 }
 
@@ -1598,34 +1782,34 @@ function validateNamedTypeSpecifiers(
 	close: number,
 	filePath: string,
 ): void {
-	let i = nextCodeIndex(source, code, open + 1);
+	let i = nextCodeIndex(code, open + 1);
 	let expectName = true;
 	let sawAlias = false;
 	while (i < close) {
 		if (expectName) {
 			const name = wordAt(source, code, i);
 			if (!name) fail(filePath, i, "malformed named type specifiers");
-			i = nextCodeIndex(source, code, name.end);
+			i = nextCodeIndex(code, name.end);
 			expectName = false;
 			continue;
 		}
 		if (source[i] === ",") {
-			i = nextCodeIndex(source, code, i + 1);
+			i = nextCodeIndex(code, i + 1);
 			expectName = true;
 			sawAlias = false;
 			continue;
 		}
 		const asWord = wordAt(source, code, i);
 		if (asWord?.text === "as" && !sawAlias) {
-			const alias = wordAt(source, code, nextCodeIndex(source, code, asWord.end));
+			const alias = wordAt(source, code, nextCodeIndex(code, asWord.end));
 			if (!alias) fail(filePath, i, "malformed named type specifiers");
-			i = nextCodeIndex(source, code, alias.end);
+			i = nextCodeIndex(code, alias.end);
 			sawAlias = true;
 			continue;
 		}
 		fail(filePath, i, "malformed named type specifiers");
 	}
-	if (expectName && i !== nextCodeIndex(source, code, open + 1)) {
+	if (expectName && i !== nextCodeIndex(code, open + 1)) {
 		// A trailing comma is valid; an empty list is also valid.
 		return;
 	}
@@ -1643,15 +1827,15 @@ function moduleSpecifierStatementEnd(
 		fail(filePath, start, "type declarations without a string specifier");
 	}
 	let end = literalEnd(source, specifier);
-	let next = nextCodeIndex(source, code, end);
+	let next = nextCodeIndex(code, end);
 	const attributes = wordAt(source, code, next);
-	const attributesOpen = attributes && nextCodeIndex(source, code, attributes.end);
+	const attributesOpen = attributes && nextCodeIndex(code, attributes.end);
 	if (
 		(attributes?.text === "with" || attributes?.text === "assert") &&
 		source[attributesOpen!] === "{"
 	) {
 		end = matching(source, code, attributesOpen!, "{", "}", filePath) + 1;
-		next = nextCodeIndex(source, code, end);
+		next = nextCodeIndex(code, end);
 	}
 	if (source[next] === ";") return next + 1;
 	// Without a `;`, the declaration ends where automatic semicolon insertion ends it.
@@ -1663,14 +1847,14 @@ function moduleSpecifierStatementEnd(
 function blankVariableAnnotations(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
-	for (const word of words) {
+	for (const word of code.syntaxWords) {
+		if (!code.live[word.start]) continue;
 		if (word.text !== "const" && word.text !== "let" && word.text !== "var") continue;
-		const before = previousCodeIndex(source, code, word.start - 1);
-		const after = nextCodeIndex(source, code, word.end);
+		const before = previousCodeIndex(code, word.start - 1);
+		const after = nextCodeIndex(code, word.end);
 		if (
 			source[before] === "." ||
 			source[before] === "#" ||
@@ -1688,10 +1872,7 @@ function blankVariableAnnotations(
 		// `const` is also an erasable modifier on a TypeScript type parameter.
 		// Treating `<const Value>` as a declaration starts an annotation scan in the
 		// middle of the generic arrow and can erase its complete implementation.
-		if (
-			word.text === "const" &&
-			source[previousCodeIndex(source, code, word.start - 1)] === "<"
-		)
+		if (word.text === "const" && source[previousCodeIndex(code, word.start - 1)] === "<")
 			continue;
 		let i = word.end;
 		let nested = 0;
@@ -1700,7 +1881,13 @@ function blankVariableAnnotations(
 		let lastToken = -1;
 		while (i < source.length) {
 			const char = source[i]!;
-			if (!code[i] || char === " " || char === "\t" || char === "\n" || char === "\r") {
+			if (
+				!code.live[i] ||
+				char === " " ||
+				char === "\t" ||
+				char === "\n" ||
+				char === "\r"
+			) {
 				i++;
 				continue;
 			}
@@ -1741,7 +1928,7 @@ function blankVariableAnnotations(
 			if (nested === 0 && angles === 0 && char === ":" && !initialized) {
 				const end = findTypeEnd(source, code, i + 1, ["=", ",", ";"], filePath);
 				blank(output, source, i, trailingTriviaStart(source, code, i, end));
-				lastToken = previousCodeIndex(source, code, end - 1);
+				lastToken = previousCodeIndex(code, end - 1);
 				i = end;
 				continue;
 			}
@@ -1784,27 +1971,26 @@ function endsOperand(source: string, code: CodeMask, last: number): boolean {
 function blankFunctionAnnotations(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
-	for (const word of words) {
+	for (const word of code.syntaxWords) {
+		if (!code.live[word.start]) continue;
 		if (word.text !== "function") continue;
-		const immediate = nextCodeIndex(source, code, word.end);
+		const immediate = nextCodeIndex(code, word.end);
 		if (":=;?!,".includes(source[immediate]!)) continue;
 		// `base.function` is a member name, not a declaration.
-		if (source[previousCodeIndex(source, code, word.start - 1)] === ".") continue;
+		if (source[previousCodeIndex(code, word.start - 1)] === ".") continue;
 		if (source[immediate] === "(") {
-			const previous = previousCodeIndex(source, code, word.start - 1);
+			const previous = previousCodeIndex(code, word.start - 1);
 			if ("{,;}".includes(source[previous]!)) continue;
 		}
 		let header = immediate;
-		if (source[header] === "*") header = nextCodeIndex(source, code, header + 1);
+		if (source[header] === "*") header = nextCodeIndex(code, header + 1);
 		const name = wordAt(source, code, header);
-		if (name !== undefined) header = nextCodeIndex(source, code, name.end);
+		if (name !== undefined) header = nextCodeIndex(code, name.end);
 		if (source[header] === "<") {
 			header = nextCodeIndex(
-				source,
 				code,
 				matching(source, code, header, "<", ">", filePath) + 1,
 			);
@@ -1813,7 +1999,7 @@ function blankFunctionAnnotations(
 		if (open < 0) fail(filePath, word.start, "generic or malformed functions");
 		const close = matching(source, code, open, "(", ")", filePath);
 		blankParameterAnnotations(source, code, output, open, close, filePath);
-		const after = nextCodeIndex(source, code, close + 1);
+		const after = nextCodeIndex(code, close + 1);
 		let end = after;
 		if (source[after] === ":") {
 			end = findTypeEnd(source, code, after + 1, ["{", ";"], filePath);
@@ -1838,15 +2024,15 @@ function blankFunctionAnnotations(
 function blankCatchAnnotations(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
-	for (const word of words) {
+	for (const word of code.syntaxWords) {
+		if (!code.live[word.start]) continue;
 		if (word.text !== "catch") continue;
-		const previous = previousCodeIndex(source, code, word.start - 1);
+		const previous = previousCodeIndex(code, word.start - 1);
 		if (source[previous] !== "}") continue;
-		const open = nextCodeIndex(source, code, word.end);
+		const open = nextCodeIndex(code, word.end);
 		if (source[open] !== "(") continue;
 		const close = matching(source, code, open, "(", ")", filePath);
 		blankParameterAnnotations(source, code, output, open, close, filePath);
@@ -1874,7 +2060,7 @@ function parameterListHasAnnotation(
 	let nested = 0;
 	let initialized = false;
 	for (let i = open + 1; i < close; i++) {
-		if (!code[i]) continue;
+		if (!code.live[i]) continue;
 		const char = source[i]!;
 		if (char === "(" || char === "[" || char === "{") nested++;
 		else if (char === ")" || char === "]" || char === "}") nested--;
@@ -1885,7 +2071,7 @@ function parameterListHasAnnotation(
 			nested === 0 &&
 			!initialized &&
 			char === "?" &&
-			",)".includes(source[nextCodeIndex(source, code, i + 1)]!)
+			",)".includes(source[nextCodeIndex(code, i + 1)]!)
 		) {
 			return true;
 		}
@@ -1894,25 +2080,38 @@ function parameterListHasAnnotation(
 }
 
 function methodKeyStart(source: string, code: CodeMask, end: number): number {
-	const last = previousCodeIndex(source, code, end - 1);
+	const last = previousCodeIndex(code, end - 1);
 	const char = source[last];
 	if (char === "'" || char === '"') return last;
 	if (char === "]") return matchingBackwardOrMinusOne(source, code, last, "[", "]");
-	const word = wordAtPreviousCode(source, code, end);
-	const identifier = word !== undefined && isIdentifierStart(source[word.start]);
-	if (identifier && source[word.start - 1] !== ".") return word.start;
-	if (word === undefined && char !== ".") return -1;
+	const wordStart = previousWordStart(source, code, last);
+	const identifier = wordStart >= 0 && isIdentifierStartAt(source, wordStart);
+	if (identifier && source[wordStart - 1] !== ".") return wordStart;
+	if (wordStart < 0 && char !== ".") return -1;
 
 	// Decimal points and signed exponents can split a numeric key across word boundaries.
 	let start = last;
-	while (start >= 0 && code[start] && /[\w.+-]/u.test(source[start]!)) start--;
-	const numeric = source.slice(start + 1, last + 1);
-	return /^(?:[0-9]|\.[0-9])/u.test(numeric) &&
-		!Number.isNaN(Number(numeric.replaceAll("_", "")))
-		? start + 1
-		: identifier
-			? word.start
-			: -1;
+	while (start >= 0 && code.live[start]) {
+		const unit = source.charCodeAt(start);
+		const lower = unit | 32;
+		if (
+			(lower < 97 || lower > 122) &&
+			(unit < 48 || unit > 57) &&
+			unit !== 95 &&
+			unit !== 46 &&
+			unit !== 43 &&
+			unit !== 45
+		)
+			break;
+		start--;
+	}
+	const numericStart = source.charCodeAt(start + 1);
+	const firstDigit = numericStart === 46 ? source.charCodeAt(start + 2) : numericStart;
+	if (firstDigit >= 48 && firstDigit <= 57) {
+		const numeric = source.slice(start + 1, last + 1);
+		if (!Number.isNaN(Number(numeric.replaceAll("_", "")))) return start + 1;
+	}
+	return identifier ? wordStart : -1;
 }
 
 /**
@@ -1923,42 +2122,41 @@ function methodKeyStart(source: string, code: CodeMask, end: number): number {
 function blankMethodAnnotations(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
-	const controlWords = new Set(["if", "for", "while", "switch", "catch", "with"]);
-	const methodModifiers = new Set(["async", "get", "set"]);
-	for (let open = 0; open < source.length; open++) {
-		if (!code[open] || output[open] !== "(") continue;
-		const beforeParameters = previousCodeIndex(source, code, open - 1);
+	let skipThrough = -1;
+	for (const open of code.methodOpens) {
+		if (
+			open <= skipThrough ||
+			!code.live[open] ||
+			outputUnit(output, source, open) !== 40
+		)
+			continue;
+		const beforeParameters = previousCodeIndex(code, open - 1);
 		let genericOpen = -1;
 		if (source[beforeParameters] === ">" && source[beforeParameters - 1] !== "=") {
 			genericOpen = matchingBackwardOrMinusOne(source, code, beforeParameters, "<", ">");
 			if (genericOpen < 0) continue;
 		}
-		let declarationStart = methodKeyStart(
-			source,
-			code,
-			genericOpen < 0 ? open : genericOpen,
-		);
-		if (declarationStart < 0) continue;
-		const name = wordAt(source, code, declarationStart);
-		if (name !== undefined && controlWords.has(name.text)) continue;
-		let beforeDeclaration = previousCodeIndex(source, code, declarationStart - 1);
-		if (source[beforeDeclaration] === "*") {
-			declarationStart = beforeDeclaration;
-			beforeDeclaration = previousCodeIndex(source, code, beforeDeclaration - 1);
-		}
-		const modifier = wordAtPreviousCode(source, code, declarationStart);
-		if (modifier !== undefined && methodModifiers.has(modifier.text)) {
-			declarationStart = modifier.start;
-			beforeDeclaration = previousCodeIndex(source, code, declarationStart - 1);
-		}
+		const keyStart = methodKeyStart(source, code, genericOpen < 0 ? open : genericOpen);
+		if (keyStart < 0) continue;
+		let beforeDeclaration = previousCodeIndex(code, keyStart - 1);
+		if (source[beforeDeclaration] === "*")
+			beforeDeclaration = previousCodeIndex(code, beforeDeclaration - 1);
+		const modifierStart = previousWordStart(source, code, beforeDeclaration);
+		if (
+			modifierStart >= 0 &&
+			methodModifiers.has(source.slice(modifierStart, beforeDeclaration + 1))
+		)
+			beforeDeclaration = previousCodeIndex(code, modifierStart - 1);
 		// Calls followed by a ternary `:` otherwise look like a method return
 		// annotation. A method name must begin an object/class member.
 		if (!"{,;}".includes(source[beforeDeclaration]!)) continue;
+		const name = wordAt(source, code, keyStart);
+		if (name !== undefined && controlWords.has(name.text)) continue;
 		const close = matching(source, code, open, "(", ")", filePath);
-		const after = nextCodeIndex(source, code, close + 1);
+		const after = nextCodeIndex(code, close + 1);
 		let returnTypeEnd = -1;
 		if (source[after] === ":") {
 			returnTypeEnd = findTypeEnd(source, code, after + 1, ["{", ";"], filePath);
@@ -1968,7 +2166,7 @@ function blankMethodAnnotations(
 		// the runtime `=>` token is never consumed as part of the return type.
 		const end = returnTypeEnd < 0 ? after : returnTypeEnd;
 		if (source[end] === "=" && source[end + 1] === ">") {
-			open = close;
+			skipThrough = close;
 			continue;
 		}
 		if (source[end] !== "{") continue;
@@ -1991,22 +2189,21 @@ function blankMethodAnnotations(
 				after,
 				trailingTriviaStart(source, code, after, returnTypeEnd),
 			);
-		open = close;
+		skipThrough = close;
 	}
 }
 
 function blankTypeAssertions(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
-	words: Array<Word>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
 	let blankedUntil = 0;
-	for (let wi = 0; wi < words.length; wi++) {
-		const word = words[wi]!;
+	for (const word of code.syntaxWords) {
+		if (!code.live[word.start]) continue;
 		if (word.start < blankedUntil) continue;
-		if (output[word.start] === " ") continue;
+		if (output[word.start] === 32) continue;
 		if (
 			(word.text !== "as" && word.text !== "satisfies") ||
 			renamesSpecifier(source, code, word) ||
@@ -2016,27 +2213,27 @@ function blankTypeAssertions(
 		const end = findAssertionEnd(source, code, word.end, filePath);
 		// A line break after the type ended the statement; without the type, the
 		// next line would continue the operand.
-		const next = nextCodeIndex(source, code, end);
+		const next = nextCodeIndex(code, end);
 		const typeEnd = trailingTriviaStart(source, code, word.start, end);
 		blank(output, source, word.start, typeEnd);
 		if (hasLineBreak(source, typeEnd, next) && "([`".includes(source[next] ?? ";"))
-			output[word.start] = ";";
+			output[word.start] = 59;
 		blankedUntil = end;
 	}
 }
 
 function isTypeAssertionOperator(source: string, code: CodeMask, word: Word): boolean {
-	const previous = previousCodeIndex(source, code, word.start - 1);
+	const previous = previousCodeIndex(code, word.start - 1);
 	const previousWord = wordAtPreviousCode(source, code, word.start);
 	if (source[previous] === "!") {
-		const operand = previousCodeIndex(source, code, previous - 1);
+		const operand = previousCodeIndex(code, previous - 1);
 		if (!isIdentifierPart(source[operand]) && !")]".includes(source[operand]!))
 			return false;
 	}
 	if (
 		previousWord &&
 		expressionPrefixWords.has(previousWord.text) &&
-		source[previousCodeIndex(source, code, previousWord.start - 1)] !== "."
+		source[previousCodeIndex(code, previousWord.start - 1)] !== "."
 	) {
 		const beforePrevious = wordAtPreviousCode(source, code, previousWord.start);
 		if (beforePrevious?.text !== "as" && beforePrevious?.text !== "satisfies") {
@@ -2054,7 +2251,7 @@ function isTypeAssertionOperator(source: string, code: CodeMask, word: Word): bo
 		return false;
 	}
 
-	const next = nextCodeIndex(source, code, word.end);
+	const next = nextCodeIndex(code, word.end);
 	let rawNext = word.end;
 	while (rawNext < source.length && /\s/u.test(source[rawNext]!)) rawNext++;
 	return (
@@ -2082,13 +2279,13 @@ function findAssertionEnd(
 	let sawType = source[rawStart] === "`";
 	let expectsOperand = true;
 	let lineBreak = false;
-	for (let i = nextCodeIndex(source, code, start); i < source.length; i++) {
+	for (let i = nextCodeIndex(code, start); i < source.length; i++) {
 		const char = source[i]!;
 		if (char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029") {
 			lineBreak = true;
 			continue;
 		}
-		if (!code[i] || char === " " || char === "\t") continue;
+		if (!code.live[i] || char === " " || char === "\t") continue;
 		const afterLineBreak = lineBreak;
 		lineBreak = false;
 		const topLevel = parentheses === 0 && brackets === 0 && braces === 0 && angles === 0;
@@ -2112,14 +2309,14 @@ function findAssertionEnd(
 			}
 		}
 		if (topLevel && !sawType && char === "-") {
-			const next = nextCodeIndex(source, code, i + 1);
+			const next = nextCodeIndex(code, i + 1);
 			if (source[next] !== undefined && source[next] >= "0" && source[next] <= "9") {
 				sawType = true;
 				continue;
 			}
 		}
-		const previous = previousCodeIndex(source, code, i - 1);
-		const next = nextCodeIndex(source, code, i + 1);
+		const previous = previousCodeIndex(code, i - 1);
+		const next = nextCodeIndex(code, i + 1);
 		if (
 			topLevel &&
 			sawType &&
@@ -2141,7 +2338,7 @@ function findAssertionEnd(
 			const candidate = wordAt(source, code, i)!;
 			if (candidate.text === "extends") pendingConditional++;
 			expectsOperand = TYPE_OPERAND_WORDS.has(candidate.text);
-			const beforeCandidate = previousCodeIndex(source, code, i - 1);
+			const beforeCandidate = previousCodeIndex(code, i - 1);
 			if (
 				sawType &&
 				(">)]}\"'`0123456789".includes(source[beforeCandidate]!) ||
@@ -2241,14 +2438,22 @@ const operandPrefixWords = new Set([
 function rejectAngleBracketAssertions(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
-	for (let i = 0; i < source.length; i++) {
-		if (!code[i] || output[i] !== "<" || source[i + 1] === "<" || source[i + 1] === "=")
+	for (const i of code.lessThan) {
+		if (
+			!code.live[i] ||
+			output[i] !== 0 ||
+			source[i + 1] === "<" ||
+			source[i + 1] === "="
+		)
 			continue;
 		let previous = i - 1;
-		while (previous >= 0 && (!code[previous] || /\s/u.test(output[previous]!)))
+		while (
+			previous >= 0 &&
+			(!code.live[previous] || isWhitespaceUnit(outputUnit(output, source, previous)))
+		)
 			previous--;
 		if (operandFollows(source, code, output, previous))
 			fail(filePath, i, "angle-bracket type assertions");
@@ -2259,11 +2464,11 @@ function rejectAngleBracketAssertions(
 function operandFollows(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
+	output: Uint16Array,
 	last: number,
 ): boolean {
-	const char = output[last];
-	if (char === undefined) return true;
+	if (last < 0) return true;
+	const char = String.fromCharCode(outputUnit(output, source, last));
 	if (isIdentifierPart(char))
 		return operandPrefixWords.has(wordAtPreviousCode(source, code, last + 1)?.text ?? "");
 	if (char === ">") return source[last - 1] === "=";
@@ -2275,12 +2480,12 @@ function operandFollows(
 function blankNonNullAssertions(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
+	output: Uint16Array,
 ): void {
-	for (let i = 0; i < source.length; i++) {
-		if (!code[i] || source[i] !== "!" || source[i + 1] === "=" || source[i - 1] === "!")
-			continue;
-		const before = previousCodeIndex(source, code, i - 1);
+	for (const bang of code.bangs) {
+		let i = bang;
+		if (!code.live[i] || source[i + 1] === "=" || source[i - 1] === "!") continue;
+		const before = previousCodeIndex(code, i - 1);
 		const precedingWord = isIdentifierPart(source[before])
 			? wordAtPreviousCode(source, code, i)
 			: undefined;
@@ -2303,11 +2508,11 @@ function blankNonNullAssertions(
 function blankArrowAnnotations(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
+	output: Uint16Array,
 	filePath: string,
 ): void {
-	for (let arrow = 0; arrow < source.length - 1; arrow++) {
-		if (!code[arrow] || output[arrow] !== "=" || output[arrow + 1] !== ">") continue;
+	for (const arrow of code.arrows) {
+		if (!code.live[arrow] || output[arrow] !== 0 || output[arrow + 1] !== 0) continue;
 		const head = findParenthesizedArrowHead(source, code, arrow, filePath);
 		if (head !== undefined) {
 			const open = matchingBackward(
@@ -2325,8 +2530,8 @@ function blankArrowAnnotations(
 					fail(filePath, arrow, "a line break before the arrow");
 				if (hasLineBreak(source, head.parametersClose, typeEnd)) {
 					// The erased return annotation cannot leave a line break before `=>`.
-					output[head.parametersClose] = " ";
-					output[typeEnd - 1] = ")";
+					output[head.parametersClose] = 32;
+					output[typeEnd - 1] = 41;
 				}
 			}
 			blankParameterAnnotations(
@@ -2348,11 +2553,11 @@ function findParenthesizedArrowHead(
 	arrow: number,
 	filePath: string,
 ): { parametersClose: number; returnColon?: number } | undefined {
-	const before = previousCodeIndex(source, code, arrow - 1);
+	const before = previousCodeIndex(code, arrow - 1);
 	if (source[before] === ")") {
 		// `(x): (() => T) => body` ends its return type, not its parameters, in `)`.
 		const open = matchingBackward(source, code, before, "(", ")", filePath);
-		const colon = previousCodeIndex(source, code, open - 1);
+		const colon = previousCodeIndex(code, open - 1);
 		return (
 			returnAnnotatedHead(source, code, colon, arrow, filePath) ?? {
 				parametersClose: before,
@@ -2366,12 +2571,12 @@ function findParenthesizedArrowHead(
 	let brackets = 0;
 	let braces = 0;
 	let angles = 0;
-	for (let i = before; i >= 0; i = previousCodeIndex(source, code, i - 1)) {
+	for (let i = before; i >= 0; i = previousCodeIndex(code, i - 1)) {
 		const char = source[i]!;
 		const topLevel = parentheses === 0 && brackets === 0 && braces === 0 && angles === 0;
-		if (char === ">" && source[previousCodeIndex(source, code, i - 1)] === "=") {
+		if (char === ">" && source[previousCodeIndex(code, i - 1)] === "=") {
 			if (topLevel) return undefined;
-			i = previousCodeIndex(source, code, i - 1);
+			i = previousCodeIndex(code, i - 1);
 			continue;
 		}
 		if (char === ")") parentheses++;
@@ -2424,15 +2629,15 @@ function returnAnnotatedHead(
 	filePath: string,
 ): { parametersClose: number; returnColon: number } | undefined {
 	if (colon < 0 || source[colon] !== ":") return undefined;
-	const parametersClose = previousCodeIndex(source, code, colon - 1);
+	const parametersClose = previousCodeIndex(code, colon - 1);
 	if (source[parametersClose] !== ")") return undefined;
 	const open = matchingBackward(source, code, parametersClose, "(", ")", filePath);
-	let prefix = previousCodeIndex(source, code, open - 1);
+	let prefix = previousCodeIndex(code, open - 1);
 	// Type parameters sit between an arrow's parameters and what precedes the arrow.
 	if (source[prefix] === ">" && source[prefix - 1] !== "=") {
 		const typeParameters = matchingBackwardOrMinusOne(source, code, prefix, "<", ">");
 		if (typeParameters < 0) return undefined;
-		prefix = previousCodeIndex(source, code, typeParameters - 1);
+		prefix = previousCodeIndex(code, typeParameters - 1);
 	}
 	const head = { parametersClose, returnColon: colon };
 	if (prefix < 0) return head;
@@ -2483,11 +2688,11 @@ function conditionalContinuesAfter(
 		const char = source[i]!;
 		// A line that opens a statement ends the expression an automatic semicolon closed.
 		if (depth === 0 && char === "\n") {
-			const next = nextCodeIndex(source, code, i + 1);
+			const next = nextCodeIndex(code, i + 1);
 			const word = next < source.length ? wordAt(source, code, next) : undefined;
 			if (word !== undefined && STATEMENT_WORDS.has(word.text)) return false;
 		}
-		if (!code[i]) continue;
+		if (!code.live[i]) continue;
 		if (char === "(" || char === "[" || char === "{") depth++;
 		else if (char === ")" || char === "]" || char === "}") {
 			if (depth === 0) return false;
@@ -2521,7 +2726,7 @@ const parameterPropertyModifiers = new Set([
 function blankParameterAnnotations(
 	source: string,
 	code: CodeMask,
-	output: Array<string>,
+	output: Uint16Array,
 	open: number,
 	close: number,
 	filePath: string,
@@ -2529,23 +2734,23 @@ function blankParameterAnnotations(
 ): void {
 	let nested = 0;
 	let initialized = false;
-	let atParameter = nextCodeIndex(source, code, open + 1);
+	let atParameter = nextCodeIndex(code, open + 1);
 	for (let i = open + 1; i < close; i++) {
-		if (!code[i]) continue;
+		if (!code.live[i]) continue;
 		const char = source[i]!;
 		if (nested === 0 && !initialized && isIdentifierStart(char)) {
 			const word = wordAt(source, code, i)!;
 			if (constructor && i === atParameter) {
 				let binding = word;
 				while (parameterPropertyModifiers.has(binding.text)) {
-					const next = wordAt(source, code, nextCodeIndex(source, code, binding.end));
+					const next = wordAt(source, code, nextCodeIndex(code, binding.end));
 					if (next === undefined) break;
 					binding = next;
 				}
 				if (binding !== word) unsupported(binding.start, "parameter property");
 			}
 			if (word.text === "this") {
-				const colon = nextCodeIndex(source, code, word.end);
+				const colon = nextCodeIndex(code, word.end);
 				if (source[colon] === ":") {
 					const end = findTypeEnd(source, code, colon + 1, [",", ")"], filePath);
 					blank(output, source, word.start, source[end] === "," ? end + 1 : end);
@@ -2560,11 +2765,7 @@ function blankParameterAnnotations(
 		if (char === ")" || char === "]" || char === "}") nested--;
 		if (nested === 0 && initialized && char === "<") {
 			const end = matchingOrMinusOne(source, code, i, "<", ">");
-			if (
-				end > i &&
-				end < close &&
-				source[nextCodeIndex(source, code, end + 1)] === "("
-			) {
+			if (end > i && end < close && source[nextCodeIndex(code, end + 1)] === "(") {
 				i = end;
 				continue;
 			}
@@ -2572,10 +2773,10 @@ function blankParameterAnnotations(
 		if (nested === 0 && char === "=" && source[i + 1] !== ">") initialized = true;
 		if (nested === 0 && char === ",") {
 			initialized = false;
-			atParameter = nextCodeIndex(source, code, i + 1);
+			atParameter = nextCodeIndex(code, i + 1);
 		}
 		if (nested === 0 && !initialized && char === "?") {
-			const after = nextCodeIndex(source, code, i + 1);
+			const after = nextCodeIndex(code, i + 1);
 			if (":,)".includes(source[after]!)) blank(output, source, i, i + 1);
 		}
 		if (nested === 0 && !initialized && char === ":") {
@@ -2612,7 +2813,7 @@ function findTypeEnd(
 			lineBreak = true;
 			continue;
 		}
-		if (!code[i] || char === " " || char === "\t") continue;
+		if (!code.live[i] || char === " " || char === "\t") continue;
 		const afterLineBreak = lineBreak;
 		const previousTokenEnd = tokenEnd;
 		lineBreak = false;
@@ -2622,8 +2823,7 @@ function findTypeEnd(
 		// as in `(x: number) => void`; after any other operand it is the arrow of
 		// the function this annotation belongs to.
 		if (char === "=" && source[i + 1] === ">") {
-			if (topLevel && sawType && source[previousCodeIndex(source, code, i - 1)] !== ")")
-				return i;
+			if (topLevel && sawType && source[previousCodeIndex(code, i - 1)] !== ")") return i;
 			if (topLevel) expectsType = true;
 			i++;
 			continue;
@@ -2644,7 +2844,7 @@ function findTypeEnd(
 			angles === 0 &&
 			delimiters.includes(char) &&
 			// A template interpolation opens part of the type, not the function body.
-			!(char === "{" && source[i - 1] === "$" && code[i - 1]) &&
+			!(char === "{" && source[i - 1] === "$" && code.live[i - 1]) &&
 			!(char === "=" && source[i + 1] === ">")
 		) {
 			if (!sawType || expectsType) fail(filePath, i, "incomplete type annotations");
@@ -2727,13 +2927,13 @@ function trailingTriviaStart(
 	let last = start;
 	while (i < end) {
 		const char = source[i]!;
-		if (code[i] && (char === '"' || char === "'")) {
+		if (code.live[i] && (char === '"' || char === "'")) {
 			i = literalEnd(source, i);
 			last = i;
-		} else if (code[i] && char === "`") {
+		} else if (code.live[i] && char === "`") {
 			i = code.templateEnds.get(i)!;
 			last = i;
-		} else if (code[i] && !isWhitespace(char)) {
+		} else if (code.live[i] && !isWhitespace(char)) {
 			last = ++i;
 		} else {
 			i++;
@@ -2742,34 +2942,39 @@ function trailingTriviaStart(
 	return last;
 }
 
-function blank(output: Array<string>, source: string, start: number, end: number): void {
+function outputUnit(output: Uint16Array, source: string, i: number): number {
+	return output[i] || source.charCodeAt(i);
+}
+
+function blank(output: Uint16Array, source: string, start: number, end: number): void {
 	for (let i = start; i < end; i++) {
-		const char = source[i]!;
-		if (isWhitespace(char)) continue;
+		const unit = source.charCodeAt(i);
+		if (isWhitespaceUnit(unit)) continue;
 		// SWC preserves both UTF-8 byte positions and UTF-16 columns with spaces of
 		// the same encoding width. A surrogate pair needs two UTF-16 code units.
-		const unit = source.charCodeAt(i);
 		if (unit >= 0xd800 && unit <= 0xdbff) {
 			const low = source.charCodeAt(i + 1);
 			if (low >= 0xdc00 && low <= 0xdfff) {
-				output[i++] = " ";
-				output[i] = "\uFEFF";
+				output[i++] = 32;
+				output[i] = 0xfeff;
 				continue;
 			}
 		}
-		output[i] = unit < 0x80 ? " " : unit < 0x800 ? "\u00A0" : "\u2002";
+		output[i] = unit < 0x80 ? 32 : unit < 0x800 ? 0xa0 : 0x2002;
 	}
 }
 
-function nextCodeIndex(source: string, code: CodeMask, start: number): number {
+function nextCodeIndex(code: CodeMask, start: number): number {
+	const live = code.live;
 	let i = start;
-	while (i < source.length && (!code[i] || isWhitespace(source[i]!))) i++;
+	while (i < live.length && live[i] !== token) i++;
 	return i;
 }
 
-function previousCodeIndex(source: string, code: CodeMask, start: number): number {
+function previousCodeIndex(code: CodeMask, start: number): number {
+	const live = code.live;
 	let i = start;
-	while (i >= 0 && (!code[i] || isWhitespace(source[i]!))) i--;
+	while (i >= 0 && live[i] !== token) i--;
 	return i;
 }
 
@@ -2781,9 +2986,9 @@ function nextSyntaxIndex(source: string, code: CodeMask, start: number): number 
 			i++;
 			continue;
 		}
-		if (code[i] || (char === "/" && source[i + 1] !== "/" && source[i + 1] !== "*"))
+		if (code.live[i] || (char === "/" && source[i + 1] !== "/" && source[i + 1] !== "*"))
 			return i;
-		while (i < source.length && !code[i]) i++;
+		while (i < source.length && !code.live[i]) i++;
 	}
 	return i;
 }
@@ -2794,7 +2999,8 @@ function findCodeChar(
 	char: string,
 	start: number,
 ): number {
-	for (let i = start; i < source.length; i++) if (code[i] && source[i] === char) return i;
+	for (let i = start; i < source.length; i++)
+		if (code.live[i] && source[i] === char) return i;
 	return -1;
 }
 
@@ -2809,7 +3015,7 @@ function findStatementEnd(
 	let braces = 0;
 	let angles = 0;
 	for (let i = start; i < source.length; i++) {
-		if (!code[i]) continue;
+		if (!code.live[i]) continue;
 		const char = source[i]!;
 		if (char === "(") parentheses++;
 		else if (char === ")" && parentheses > 0) parentheses--;
@@ -2855,22 +3061,19 @@ function matchingOrMinusOne(
 	if (open === "<") return anglePartnerOrMinusOne(source, code, start);
 	let depth = 0;
 	for (let i = start; i < source.length; i++) {
-		if (!code[i]) continue;
+		if (!code.live[i]) continue;
 		if (source[i] === open) depth++;
 		if (source[i] === close && --depth === 0) return i;
 	}
 	return -1;
 }
 
-/** Each code mask's pairs of `<` and `>`, in both directions; `maskErased` invalidates it. */
-const anglePairs = new WeakMap<Array<boolean>, Map<number, number>>();
-
 /** The `>` closing the type list that opens at a `<`, or the `<` opening the one a `>` closes; -1 if none. */
 function anglePartnerOrMinusOne(source: string, code: CodeMask, angle: number): number {
-	let pairs = anglePairs.get(code);
+	let pairs = code.anglePairs;
 	if (pairs === undefined) {
 		pairs = pairAngles(source, code);
-		anglePairs.set(code, pairs);
+		code.anglePairs = pairs;
 	}
 	return pairs.get(angle) ?? -1;
 }
@@ -2887,14 +3090,14 @@ function pairAngles(source: string, code: CodeMask): Map<number, number> {
 	const opens: Array<number> = [];
 	const depths: Array<number> = [];
 	let depth = 0;
-	for (let i = 0; i < source.length; i++) {
-		if (!code[i]) continue;
+	for (const i of code.angleSites) {
+		if (!code.live[i]) continue;
 		const char = source[i]!;
 		if (char === "<") {
 			opens.push(i);
 			depths.push(depth);
 		} else if (char === ">" && source[i - 1] !== "=") {
-			if (depths.at(-1) === depth) {
+			if (depths[depths.length - 1] === depth) {
 				const open = opens.pop()!;
 				depths.pop();
 				pairs.set(open, i);
@@ -2904,7 +3107,10 @@ function pairAngles(source: string, code: CodeMask): Map<number, number> {
 			depth++;
 		} else if (char === ")" || char === "]" || char === "}" || char === ";") {
 			if (char !== ";") depth--;
-			while (depths.length > 0 && depths.at(-1)! >= depth + (char === ";" ? 0 : 1)) {
+			while (
+				depths.length > 0 &&
+				depths[depths.length - 1]! >= depth + (char === ";" ? 0 : 1)
+			) {
 				opens.pop();
 				depths.pop();
 			}
@@ -2936,7 +3142,7 @@ function matchingBackwardOrMinusOne(
 	if (open === "<") return anglePartnerOrMinusOne(source, code, start);
 	let depth = 0;
 	for (let i = start; i >= 0; i--) {
-		if (!code[i]) continue;
+		if (!code.live[i]) continue;
 		if (source[i] === close && !(open === "<" && close === ">" && source[i - 1] === "="))
 			depth++;
 		if (source[i] === open && --depth === 0) return i;
