@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
-import { analyzeModule } from "../../src/compiler/compile.ts";
+import {
+	analyzeModule,
+	emitFamily,
+	localInputs,
+	planFamily,
+} from "../../src/compiler/compile.ts";
 import { verifySsa } from "../../src/compiler/verify.ts";
 import { buildsNative, preparedPack } from "../poc/support.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
@@ -143,6 +148,58 @@ ${joins(16_384)}
 	verifySsa(ir);
 	expect(performance.now() - started).toBeLessThan(1_000);
 }, 120_000);
+
+/** `main` of a module holding `source`, with the inputs its own module provides. */
+function family(source: string) {
+	const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
+	const summary = module.outline.families.find((entry) => entry.name === "main")!;
+	return { module, inputs: localInputs(module.outline, summary) };
+}
+
+/**
+ * Lowering the awaits rewrites the reads of `x` and `base` that follow them, and each
+ * join leaves a phi that forwards to the one before it. Following those forwards from
+ * every read without shortening them took most of a minute at this size.
+ */
+test("an async body of 16,384 joins between awaits plans in well under five seconds", () => {
+	const { module, inputs } = family(`export async function main(n) {
+  const base = n * 2
+  let x = n
+  try {
+    await null
+${joins(16_384)}
+  } finally {
+    console.log(base, x)
+  }
+  await null
+  console.log(base + x)
+}
+`);
+	const started = performance.now();
+	planFamily(module, "main", inputs);
+	expect(performance.now() - started).toBeLessThan(5_000);
+}, 180_000);
+
+/**
+ * Each exceptional edge passes the current `x` to the handler, and those edges are
+ * laid out after the body, so every phi of `x` keeps a register until the end. A
+ * register's holders were all tested for overlap against each value placed after
+ * them: half a minute at this size.
+ */
+test("a protected body of 32,768 joins is emitted in well under six seconds", () => {
+	const { module, inputs } = family(`export function main(n) {
+  let x = n
+  try {
+${joins(32_768)}
+  } finally {
+    console.log(x)
+  }
+}
+`);
+	const started = performance.now();
+	emitFamily(module, "main", inputs, { arch: "arm64", minimumOs: "15.0", sdk: "15.0" });
+	expect(performance.now() - started).toBeLessThan(6_000);
+}, 180_000);
 
 describe.skipIf(!buildsNative)("bodies of thousands of statements", () => {
 	let pack = "";

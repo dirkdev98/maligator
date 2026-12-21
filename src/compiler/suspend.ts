@@ -265,13 +265,19 @@ function repair(
 	});
 
 	const forward = new Map<number, number>();
+	// Joins in a row collapse into a chain of phis that each forward to the previous
+	// one, so every lookup repoints its path at the end of the chain. Without that,
+	// reads after N joins cost N steps each.
 	const find = (value: number): number => {
-		let next = forward.get(value);
-		while (next !== undefined) {
+		let root = value;
+		for (let next = forward.get(root); next !== undefined; next = forward.get(root))
+			root = next;
+		while (value !== root) {
+			const next = forward.get(value)!;
+			forward.set(value, root);
 			value = next;
-			next = forward.get(value);
 		}
-		return value;
+		return root;
 	};
 	/** The new phis, by the block that holds each. */
 	const phis = new Map<number, number>();

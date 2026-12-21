@@ -283,11 +283,21 @@ export function allocate(
 		if (item < count) location[item] = at;
 		else shadow[item - count] = at;
 	};
+	// Values are placed in definition order, at `position`, where all their ranges
+	// start, so a holder's ranges that end before it can never overlap again. Each
+	// value keeps a cursor past those: one live across a long body has a range per
+	// block, and merging from its first range on every test is quadratic.
+	let position = 0;
+	const unexpired = alloc.int32(count);
+	unexpired.set(rangeIndex.subarray(0, count));
+	/** Whether `left`, starting at `position`, and the earlier `right` share a position. */
 	const overlaps = (left: number, right: number) => {
 		let i = rangeIndex[left]!;
 		const iEnd = rangeIndex[left + 1]!;
-		let j = rangeIndex[right]!;
+		let j = unexpired[right]!;
 		const jEnd = rangeIndex[right + 1]!;
+		while (j < jEnd && ranges[j + 1]! < position) j += 2;
+		unexpired[right] = j;
 		while (i < iEnd && j < jEnd) {
 			if (ranges[i + 1]! < ranges[j]!) i += 2;
 			else if (ranges[j + 1]! < ranges[i]!) j += 2;
@@ -368,26 +378,39 @@ export function allocate(
 	}
 
 	// The items holding each register, per class. Items share a register when their
-	// ranges do not overlap; one whose ranges all ended is dropped when next seen.
-	const holders: Array<Array<Array<number> | undefined>> = [[], [], []];
-	let position = 0;
-	const registerOf = (at: number) => (at >= DOUBLE_BASE ? at - DOUBLE_BASE : at);
-	const isFree = (
-		held: Array<Array<number> | undefined>,
-		register: number,
-		value: number,
-	) => {
-		const list = held[register];
-		if (!list) return true;
-		let kept = 0;
-		let free = true;
-		for (const other of list) {
-			if (end[valueOf(other)]! < position) continue;
-			list[kept++] = other;
-			if (free && overlaps(value, valueOf(other))) free = false;
+	// ranges do not overlap. A holder whose next range starts after the value being
+	// placed ends cannot overlap it, so only the top of each heap is tested: every
+	// value a handler reads can keep a range at the far end of a long protected body,
+	// and testing those against each value placed in between would be quadratic.
+	const holders: Array<Array<Holders | undefined>> = [[], [], []];
+	const tested: Array<number> = [];
+	const found: Array<number> = [];
+	/**
+	 * Collects the holders in `heap` that overlap `value` into `found`, stopping at
+	 * the first unless `all`, and drops holders whose ranges all ended. With `evict`,
+	 * the holders found leave the heap.
+	 */
+	const conflicts = (heap: Holders, value: number, all: boolean, evict: boolean) => {
+		found.length = 0;
+		const last = end[value]!;
+		while (heap.key.length > 0 && heap.key[0]! <= last) {
+			const item = popHolder(heap);
+			const other = valueOf(item);
+			if (end[other]! < position) continue;
+			const overlapping = overlaps(value, other);
+			if (overlapping) found.push(item);
+			if (!overlapping || !evict) tested.push(item);
+			if (overlapping && !all) break;
 		}
-		list.length = kept;
-		return free;
+		// Testing moved each holder's cursor, so its key only grows.
+		for (const item of tested) pushHolder(heap, ranges[unexpired[valueOf(item)]!]!, item);
+		tested.length = 0;
+		return found.length;
+	};
+	const registerOf = (at: number) => (at >= DOUBLE_BASE ? at - DOUBLE_BASE : at);
+	const isFree = (held: Array<Holders | undefined>, register: number, value: number) => {
+		const heap = held[register];
+		return heap === undefined || conflicts(heap, value, false, false) === 0;
 	};
 	const assign = (item: number, kind: number, calls: boolean) => {
 		const value = valueOf(item);
@@ -435,8 +458,10 @@ export function allocate(
 			let bestWeight = Infinity;
 			for (const register of candidates) {
 				let total = 0;
-				for (const other of held[register] ?? [])
-					if (overlaps(value, valueOf(other))) total += weight[valueOf(other)]!;
+				const heap = held[register];
+				const overlapping = heap === undefined ? 0 : conflicts(heap, value, true, false);
+				for (let entry = 0; entry < overlapping; entry++)
+					total += weight[valueOf(found[entry]!)]!;
 				if (total < bestWeight) {
 					best = register;
 					bestWeight = total;
@@ -444,16 +469,17 @@ export function allocate(
 			}
 			if (best >= 0 && bestWeight < weight[value]!) {
 				chosen = best;
-				held[best] = held[best]!.filter((other) => {
-					if (!overlaps(value, valueOf(other))) return true;
-					setPlace(other, IN_SLOT);
-					return false;
-				});
+				const evicted = conflicts(held[best]!, value, true, true);
+				for (let entry = 0; entry < evicted; entry++) setPlace(found[entry]!, IN_SLOT);
 			}
 		}
 		if (chosen < 0) setPlace(item, IN_SLOT);
 		else {
-			(held[chosen] ??= []).push(item);
+			pushHolder(
+				(held[chosen] ??= { key: [], item: [] }),
+				ranges[unexpired[value]!]!,
+				item,
+			);
 			const at = kind === RegClass.double ? DOUBLE_BASE + chosen : chosen;
 			setPlace(item, at);
 			if (groupPlace[home]! < 0) groupPlace[home] = at;
@@ -498,6 +524,53 @@ export function allocate(
 			(register) => ((savedDouble >>> register) & 1) !== 0,
 		),
 	};
+}
+
+/**
+ * The items holding one register: a binary min-heap on where each one's remaining
+ * ranges start, or on an earlier position its ranges have since moved past.
+ */
+interface Holders {
+	readonly key: Array<number>;
+	readonly item: Array<number>;
+}
+
+function pushHolder(heap: Holders, key: number, item: number): void {
+	const { key: keys, item: items } = heap;
+	let at = keys.length;
+	keys.push(key);
+	items.push(item);
+	while (at > 0) {
+		const parent = (at - 1) >> 1;
+		if (keys[parent]! <= key) break;
+		keys[at] = keys[parent]!;
+		items[at] = items[parent]!;
+		at = parent;
+	}
+	keys[at] = key;
+	items[at] = item;
+}
+
+function popHolder(heap: Holders): number {
+	const { key: keys, item: items } = heap;
+	const top = items[0]!;
+	const key = keys.pop()!;
+	const item = items.pop()!;
+	const size = keys.length;
+	if (size === 0) return top;
+	let at = 0;
+	for (;;) {
+		let child = 2 * at + 1;
+		if (child >= size) break;
+		if (child + 1 < size && keys[child + 1]! < keys[child]!) child++;
+		if (keys[child]! >= key) break;
+		keys[at] = keys[child]!;
+		items[at] = items[child]!;
+		at = child;
+	}
+	keys[at] = key;
+	items[at] = item;
+	return top;
 }
 
 /**
