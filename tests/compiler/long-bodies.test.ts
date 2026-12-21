@@ -125,30 +125,6 @@ function run(command: string, args: ReadonlyArray<string>) {
 	return { stdout: result.stdout, status: result.status };
 }
 
-/**
- * The handler of a protected body has a predecessor for every block that may throw,
- * at the end of a dominator chain as long as the body. Dominators computed by
- * walking each predecessor's chain take quadratic time there: seconds at this size.
- */
-test("a protected body of 16,384 joins verifies in well under a second", () => {
-	const source = `export async function main(n) {
-  let x = n
-  try {
-    await null
-${joins(16_384)}
-  } finally {
-    console.log(x)
-  }
-}
-`;
-	const ir = analyzeModule("main.js", "dependency", source, { digest: sha256 }).family(
-		"main",
-	);
-	const started = performance.now();
-	verifySsa(ir);
-	expect(performance.now() - started).toBeLessThan(1_000);
-}, 120_000);
-
 /** `main` of a module holding `source`, with the inputs its own module provides. */
 function family(source: string) {
 	const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
@@ -172,6 +148,33 @@ function growth(stage: (count: number) => () => void, count: number): number {
 	time(count);
 	return time(count * 8) / time(count);
 }
+
+/**
+ * The handler of a protected body has a predecessor for every block that may throw,
+ * at the end of a dominator chain as long as the body. Dominators computed by
+ * walking each predecessor's chain take quadratic time there: seconds at 16,384 joins.
+ */
+test("verifying a protected body of joins grows near-linearly with its length", () => {
+	const verification = (count: number) => {
+		const ir = analyzeModule(
+			"main.js",
+			"dependency",
+			`export async function main(n) {
+  let x = n
+  try {
+    await null
+${joins(count)}
+  } finally {
+    console.log(x)
+  }
+}
+`,
+			{ digest: sha256 },
+		).family("main");
+		return () => verifySsa(ir);
+	};
+	expect(growth(verification, 2_048)).toBeLessThan(24);
+}, 120_000);
 
 /**
  * Lowering the awaits rewrites the reads of `x` and `base` that follow them, and each
