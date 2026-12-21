@@ -1195,7 +1195,10 @@ export function analyzeModule(
 		for (const name of scriptDeclarations?.vars ?? []) declared.add(name);
 		for (const name of scriptDeclarations?.functions ?? []) declared.add(name);
 		for (const { name } of scriptDeclarations?.blockVars ?? []) declared.add(name);
-		checkDynamicCompilation(statements, declared, strict, reject);
+		// Script instantiation keeps only the last declaration, but the audit covers
+		// discarded bodies too. The CommonJS wrapper gets strictness from its own body.
+		const auditBody = script && !commonJS ? program.body : statements;
+		checkDynamicCompilation(auditBody, declared, !commonJS && strict, reject);
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 	}
 	for (const { node } of script ? [] : functions) {

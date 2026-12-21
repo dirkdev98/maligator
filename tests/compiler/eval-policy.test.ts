@@ -20,3 +20,15 @@ test("accepts a binding named eval that shadows the intrinsic in a sloppy script
 		check("function ordinary(eval) { return eval(1); } ordinary(x => x);", "sloppy"),
 	).not.toThrow();
 });
+
+test("reports a global eval call in a superseded Script declaration", () => {
+	expect(() =>
+		check('function f() { return eval("2"); } function f() { return 1; }', "sloppy"),
+	).toThrow('engine.eval is "compile-check": eval');
+});
+
+test("resolves parameters inside the superseded Script declaration", () => {
+	expect(() =>
+		check('function f(eval) { return eval("2"); } function f() { return 1; }', "sloppy"),
+	).not.toThrow();
+});

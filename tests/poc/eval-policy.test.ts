@@ -48,6 +48,7 @@ for (const compile of [
 const DISABLED_OUTPUT = "5\nEvalError\nEvalError\nEvalError\nEvalError\n";
 const STATIC_DIAGNOSTIC = 'engine.eval is "compile-check": eval';
 const MISSING_COMPONENT = "does not provide a compatible runtime compiler component";
+const BLOCK_FUNCTION = "if (true) { function Function(x) { return x + 1; } }";
 const CASE_1 = `const run = (0, eval);
 try {
 	console.log(run("1; if (true) { 6 * 7 }"));
@@ -85,6 +86,44 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			packIdentity = readPackManifest(pack).identity;
 			driver = driverFor(host, pack);
 		}, 30 * 60_000);
+
+		test.each([
+			{ name: "Function", nested: false },
+			{ name: "eval", nested: false },
+			{ name: "Function", nested: true },
+			{ name: "eval", nested: true },
+		])(
+			"accepts sloppy CommonJS block function $name (nested = $nested)",
+			({ name, nested }) => {
+				const body = `${BLOCK_FUNCTION.replace("Function", name)} console.log(${name}(6));`;
+				const target = sourceProject({
+					"main.js": 'import "./block.cjs";',
+					"block.cjs": nested ? `function run() { ${body} } run();` : body,
+				});
+				const config = path.join(target.graph.root, "maligator.build.ts");
+				writeConfig(config, "compile-check");
+				const result = build(
+					target,
+					pack,
+					["--config", config, "--workers", "0"],
+					driver,
+				);
+				expect(result.status, result.stderr).toBe(0);
+				expect(outputs(target)).toEqual({ product: "7\n", node: "7\n" });
+			},
+		);
+
+		test("reports the global call outside a strict CommonJS block function's scope", () => {
+			const target = sourceProject({
+				"main.js": 'import "./block.cjs";',
+				"block.cjs": `"use strict"; ${BLOCK_FUNCTION} console.log(Function(6));`,
+			});
+			const config = path.join(target.graph.root, "maligator.build.ts");
+			writeConfig(config, "compile-check");
+			const result = build(target, pack, ["--config", config, "--workers", "0"], driver);
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain('engine.eval is "compile-check": Function');
+		});
 
 		test("a previously successful build cannot bypass compile-check or enable runtime compilation", () => {
 			const target = sourceProject(DORMANT_SITE);
