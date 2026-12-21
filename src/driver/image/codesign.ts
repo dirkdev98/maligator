@@ -123,33 +123,33 @@ export function adHocSignatureSize(
 	return Math.ceil(length / 8) * 8;
 }
 
-/** The hash of every page of `code` a signature with `traits` covers. */
-export function pageHashes(code: Uint8Array, traits: SignatureTraits): Array<Buffer> {
-	const pageSize = 2 ** traits.pageShift;
-	return Array.from({ length: Math.ceil(code.length / pageSize) }, (_, page) =>
-		pageHash(
-			code.subarray(page * pageSize, Math.min((page + 1) * pageSize, code.length)),
-		),
-	);
-}
-
-/**
- * The ad hoc signature `ld` writes for `code`, the bytes before the signature:
- * a SuperBlob with one CodeDirectory naming `identifier` and hashing every page,
- * zero-padded to `adHocSignatureSize`. `hashes` are `pageHashes(code, traits)`,
- * for a caller that already has them.
- */
+/** The ad hoc signature `ld` writes for `code`, with SHA-256 for each code page. */
 export function adHocSignature(
 	code: Uint8Array,
 	identifier: string,
 	traits: SignatureTraits,
-	hashes: ReadonlyArray<Uint8Array> = pageHashes(code, traits),
 ): Uint8Array {
-	const pages = hashes.length;
+	const pageSize = 2 ** traits.pageShift;
+	const hashes = new Uint8Array(HASH_SIZE * Math.ceil(code.length / pageSize));
+	for (let at = 0, slot = 0; at < code.length; at += pageSize, slot += HASH_SIZE)
+		hashes.set(pageHash(code.subarray(at, at + pageSize)), slot);
+	return signatureWithPageHashes(code.length, identifier, traits, hashes);
+}
+
+/** Builds the CodeDirectory from consecutive SHA-256 slots in file page order. */
+export function signatureWithPageHashes(
+	codeLimit: number,
+	identifier: string,
+	traits: SignatureTraits,
+	hashes: Uint8Array,
+): Uint8Array {
+	const pages = Math.ceil(codeLimit / 2 ** traits.pageShift);
+	if (hashes.length !== HASH_SIZE * pages)
+		throw new Error("invalid code signature slot count");
 	const name = Buffer.from(`${identifier}\0`);
 	const hashOffset = CODEDIRECTORY_HEADER + name.length;
 	const directoryLength = hashOffset + HASH_SIZE * pages;
-	const blob = new Uint8Array(adHocSignatureSize(code.length, identifier, traits));
+	const blob = new Uint8Array(adHocSignatureSize(codeLimit, identifier, traits));
 	const view = new DataView(blob.buffer);
 	view.setUint32(0, SUPERBLOB_MAGIC);
 	view.setUint32(4, SUPERBLOB_HEADER + directoryLength);
@@ -165,7 +165,7 @@ export function adHocSignature(
 	view.setUint32(cd + 20, CODEDIRECTORY_HEADER);
 	view.setUint32(cd + 24, 0);
 	view.setUint32(cd + 28, pages);
-	view.setUint32(cd + 32, code.length);
+	view.setUint32(cd + 32, codeLimit);
 	blob[cd + 36] = HASH_SIZE;
 	blob[cd + 37] = HASH_SHA256;
 	blob[cd + 38] = 0;
@@ -174,6 +174,6 @@ export function adHocSignature(
 	view.setBigUint64(cd + 72, traits.execSegmentLimit);
 	view.setBigUint64(cd + 80, traits.execSegmentFlags);
 	blob.set(name, cd + CODEDIRECTORY_HEADER);
-	hashes.forEach((hash, page) => blob.set(hash, cd + hashOffset + HASH_SIZE * page));
+	blob.set(hashes, cd + hashOffset);
 	return blob;
 }

@@ -253,10 +253,17 @@ export function objectEnd(bytes: Uint8Array): number {
 		const kind = view.getUint32(at, true);
 		if (kind === LoadCommand.segment64)
 			for (let s = 0; s < view.getUint32(at + 64, true); s++) {
-				const section = sectionAt(bytes, at + 72 + 80 * s, 0);
-				if (section.type !== SectionType.zerofill)
-					end = Math.max(end, section.offset + section.size);
-				end = Math.max(end, section.relocationOffset + 8 * section.relocationCount);
+				const section = at + 72 + 80 * s;
+				if ((view.getUint32(section + 64, true) & 0xff) !== SectionType.zerofill)
+					end = Math.max(
+						end,
+						view.getUint32(section + 48, true) +
+							Number(view.getBigUint64(section + 40, true)),
+					);
+				end = Math.max(
+					end,
+					view.getUint32(section + 56, true) + 8 * view.getUint32(section + 60, true),
+				);
 			}
 		else if (kind === LoadCommand.symtab)
 			end = Math.max(
@@ -526,22 +533,20 @@ export interface Nlist {
 	readonly value: number;
 }
 
-export function readNlist(bytes: Uint8Array, at: number): Nlist {
-	const view = viewOf(bytes);
+export function readNlist(view: DataView, at: number): Nlist {
 	return {
 		name: view.getUint32(at, true),
-		type: bytes[at + 4]!,
-		section: bytes[at + 5]!,
+		type: view.getUint8(at + 4),
+		section: view.getUint8(at + 5),
 		desc: view.getUint16(at + 6, true),
 		value: Number(view.getBigUint64(at + 8, true)),
 	};
 }
 
-export function writeNlist(bytes: Uint8Array, at: number, entry: Nlist): void {
-	const view = viewOf(bytes);
+export function writeNlist(view: DataView, at: number, entry: Nlist): void {
 	view.setUint32(at, entry.name, true);
-	bytes[at + 4] = entry.type;
-	bytes[at + 5] = entry.section;
+	view.setUint8(at + 4, entry.type);
+	view.setUint8(at + 5, entry.section);
 	view.setUint16(at + 6, entry.desc, true);
 	view.setBigUint64(at + 8, BigInt(entry.value), true);
 }
@@ -818,8 +823,9 @@ export function buildExportTrie(exports: ReadonlyArray<Export>): Uint8Array {
 				node.terminal = terminal;
 				break;
 			}
-			const child = node.children.find((candidate) => candidate.edge[0] === rest[0]);
-			if (child === undefined) {
+			// Keys arrive in order, so only the last edge can share the next key's prefix.
+			const child = node.children.at(-1);
+			if (child === undefined || child.edge[0] !== rest[0]) {
 				const leaf: TrieNode = { terminal, children: [], offset: 0 };
 				node.children.push({ edge: rest, node: leaf });
 				break;
@@ -878,21 +884,25 @@ export function buildExportTrie(exports: ReadonlyArray<Export>): Uint8Array {
 	}
 	const out = new Uint8Array(alignTo(end, 8));
 	const put = (at: number, value: number) => {
-		let next = at;
-		for (const byte of uleb(value)) out[next++] = byte;
-		return next;
+		while (value >= 128) {
+			out[at++] = (value % 128) | 0x80;
+			value = Math.floor(value / 128);
+		}
+		out[at++] = value;
+		return at;
 	};
 	for (const node of order) {
 		if (node.children.length > 255)
 			throw new Error("an export trie node has too many edges");
-		const terminal = node.terminal ?? new Uint8Array(0);
-		let at = put(node.offset, terminal.length);
-		out.set(terminal, at);
-		at += terminal.length;
+		let at = put(node.offset, node.terminal?.length ?? 0);
+		if (node.terminal !== undefined) {
+			out.set(node.terminal, at);
+			at += node.terminal.length;
+		}
 		out[at++] = node.children.length;
 		for (const child of node.children) {
-			out.set(Buffer.from(child.edge, "latin1"), at);
-			at += child.edge.length;
+			for (let index = 0; index < child.edge.length; index++)
+				out[at++] = child.edge.charCodeAt(index);
 			out[at++] = 0;
 			at = put(at, child.node.offset);
 		}

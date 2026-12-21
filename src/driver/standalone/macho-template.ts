@@ -12,7 +12,7 @@ import {
 import { ENTRY_SYMBOL } from "../../compiler/graph.ts";
 import { writeObject } from "../../compiler/macho.ts";
 import { adrpTarget, blTarget, isAddImm, isAdrp } from "../image/arm64.ts";
-import { readCodeDirectory } from "../image/codesign.ts";
+import { pagesMatch, readCodeDirectory } from "../image/codesign.ts";
 import {
 	INSTALLER_COUNT_SYMBOL,
 	INSTALLER_ROWS_OFFSET,
@@ -385,7 +385,9 @@ function deriveMachOTemplate(
 	const signature = raw.subarray(executable.codeSignature.offset);
 	const directory = readCodeDirectory(signature, executable.codeSignature.offset);
 	if (typeof directory === "string")
-		fail(`has a code signature ld does not write: ${directory}`);
+		return fail(`has a code signature ld does not write: ${directory}`);
+	if (text.fileOffset % directory.pageSize !== 0 || !pagesMatch(raw, directory))
+		fail("has a misaligned application segment or invalid code signature page hashes");
 
 	const applicationEnd = data.address + data.vmSize;
 	const inApplication = (address: number) =>

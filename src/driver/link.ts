@@ -30,6 +30,7 @@ import {
 } from "./image/installers.ts";
 import { DEFAULT_PLACEMENT, planText } from "./image/placement.ts";
 import type { RuntimePack } from "./pack.ts";
+import { stageMachOExecutable } from "./standalone/macho-writer.ts";
 import { StandaloneRejection, writeStandaloneExecutable } from "./standalone/writer.ts";
 import { launch, launchAsync } from "./tools.ts";
 import type { Trace } from "./trace.ts";
@@ -550,27 +551,29 @@ function writeStandalone(trace: Trace, request: LinkRequest): Promise<PublishedP
 		throw new StandaloneRejection(
 			"additional native link arguments require --link linker",
 		);
-	return publish(trace, request, (staged) =>
-		trace.stage("link", () => {
-			trace.count("linkJobs");
-			const written = writeStandaloneExecutable({
-				pack: request.pack,
-				inputs: request.inputs,
-				order: request.order,
-				sourceRoot: request.sourceRoot,
-				installers: request.installers,
-				identifier: path.basename(staged),
-				...(request.ffiTemplate === undefined
-					? {}
-					: { ffiTemplate: request.ffiTemplate }),
+	return publish(trace, request, (staged) => {
+		const standalone = {
+			pack: request.pack,
+			inputs: request.inputs,
+			order: request.order,
+			sourceRoot: request.sourceRoot,
+			installers: request.installers,
+			identifier: path.basename(staged),
+			...(request.ffiTemplate === undefined ? {} : { ffiTemplate: request.ffiTemplate }),
+		};
+		trace.count("linkJobs");
+		if (request.pack.target === "aarch64-apple-darwin")
+			return trace.stageAsync("link", async () => {
+				trace.details.standalone = await stageMachOExecutable(standalone, staged);
+				return productDigest(staged);
 			});
+		return trace.stage("link", () => {
+			const written = writeStandaloneExecutable(standalone);
 			trace.details.standalone = written.report;
 			writeFileSync(staged, written.bytes, { mode: 0o755 });
-			return request.pack.target === "aarch64-apple-darwin"
-				? productDigest(staged)
-				: sha256(written.bytes);
-		}),
-	);
+			return sha256(written.bytes);
+		});
+	});
 }
 
 /**

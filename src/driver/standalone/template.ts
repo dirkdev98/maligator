@@ -104,7 +104,7 @@ import type { ApplicationSymbol, Capacities, RegionRole } from "./stub.ts";
  */
 
 /** Changes whenever the template layout or record changes meaning. */
-export const STANDALONE_WRITER_VERSION = 4;
+export const STANDALONE_WRITER_VERSION = 5;
 const TEMPLATE_RECORD_SCHEMA = 1;
 const TEMPLATE_KIND = "standalone-template";
 

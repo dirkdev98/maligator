@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { open } from "node:fs/promises";
 import {
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
@@ -8,11 +9,13 @@ import {
 import { ENTRY_SYMBOL } from "../../compiler/graph.ts";
 import { encodeAddLow, encodeAdrp, isAddImm } from "../image/arm64.ts";
 import {
-	adHocSignature,
+	signatureWithPageHashes,
 	adHocSignatureSize,
+	PAGE_HASH_SIZE,
 	pageHash,
-	pageHashes,
+	readCodeDirectory,
 	signatureTraits,
+	slotOf,
 } from "../image/codesign.ts";
 import { INSTALLER_ROWS_OFFSET, installerTable } from "../image/installers.ts";
 import {
@@ -78,10 +81,42 @@ export function writeMachOExecutable(request: StandaloneRequest): {
 	readonly bytes: Uint8Array;
 	readonly report: StandaloneReport;
 } {
+	const { prefix, tail, report } = assembleMachO(request);
+	const bytes = new Uint8Array(prefix.length + tail.length);
+	bytes.set(prefix);
+	bytes.set(tail, prefix.length);
+	return { bytes, report };
+}
+
+/** Writes into a private staging path that the caller will publish by rename. */
+export async function stageMachOExecutable(
+	request: StandaloneRequest,
+	staged: string,
+): Promise<StandaloneReport> {
+	const { prefix, tail, report } = assembleMachO(request);
+	const file = await open(staged, "wx", 0o755);
+	try {
+		const buffers = [prefix, tail];
+		for (let position = 0; buffers.length > 0;) {
+			const { bytesWritten } = await file.writev(buffers, position);
+			if (bytesWritten === 0) throw new Error(`could not write ${staged}`);
+			position += bytesWritten;
+			let remaining = bytesWritten;
+			while (buffers.length > 0 && remaining >= buffers[0]!.length)
+				remaining -= buffers.shift()!.length;
+			if (remaining > 0) buffers[0] = buffers[0]!.subarray(remaining);
+		}
+	} finally {
+		await file.close();
+	}
+	return report;
+}
+
+function assembleMachO(request: StandaloneRequest) {
 	const { pack } = request;
 	const application = readApplication(request.inputs);
 	const layout = layOut(application, request.order, request.installers);
-	const template = selectTemplate(
+	const prepared = selectTemplate(
 		preparedTemplates(
 			pack,
 			request.templates ?? standaloneTemplateRoot(),
@@ -92,6 +127,7 @@ export function writeMachOExecutable(request: StandaloneRequest): {
 		pack.identity,
 		request.ffiTemplate,
 	);
+	const template = loadTemplate(prepared);
 	const root = encodeName(`${request.sourceRoot}\0`);
 	const written = writeExecutable(
 		template,
@@ -101,7 +137,8 @@ export function writeMachOExecutable(request: StandaloneRequest): {
 		request.identifier,
 	);
 	return {
-		bytes: written.bytes,
+		prefix: written.prefix,
+		tail: written.tail,
 		report: {
 			template: template.record.id,
 			installers: layout.installers,
@@ -223,22 +260,21 @@ function readObject(member: {
 	for (const [role, section] of sections) {
 		const list = relocationsOf(object, section);
 		const view = viewOf(object.bytes);
+		const location = (relocation: MachRelocation) =>
+			`${section.segment},${section.name}+0x${relocation.address.toString(16)}`;
 		for (const relocation of list) {
-			const where = `${section.segment},${section.name}+0x${relocation.address.toString(16)}`;
 			const width = 2 ** relocation.length;
 			if (relocation.address < 0 || relocation.address + width > section.size)
-				reject(`relocation at ${where} lies outside its section`);
+				reject(`relocation at ${location(relocation)} lies outside its section`);
 			const symbol = relocation.external ? object.symbols[relocation.symbol] : undefined;
-			const expected = expectedForm(role, relocation, () =>
-				view.getUint32(section.offset + relocation.address, true),
-			);
+			const expected = expectedForm(role, relocation, view, section.offset);
 			if (
 				symbol === undefined ||
 				(symbol.type & SymbolType.stab) !== 0 ||
 				expected !== undefined
 			)
 				reject(
-					`relocation ${relocationName(relocation)} at ${where}${symbol === undefined ? "" : ` against ${symbol.name}`} is not one the standalone writer applies${expected ? ` (${expected})` : ""}; ${LINKER_HINT}`,
+					`relocation ${relocationName(relocation)} at ${location(relocation)}${symbol === undefined ? "" : ` against ${symbol.name}`} is not one the standalone writer applies${expected ? ` (${expected})` : ""}; ${LINKER_HINT}`,
 				);
 		}
 		relocations.set(role, list);
@@ -251,7 +287,8 @@ function readObject(member: {
 function expectedForm(
 	role: ContentRole,
 	relocation: MachRelocation,
-	instruction: () => number,
+	view: DataView,
+	sectionOffset: number,
 ): string | undefined {
 	if (!relocation.external) return "it names a section, not a symbol";
 	if (role !== "code")
@@ -266,7 +303,9 @@ function expectedForm(
 			return relocation.pcRelative && relocation.length === 2 ? undefined : "malformed";
 		case Arm64Relocation.pageoff12:
 			if (relocation.pcRelative || relocation.length !== 2) return "malformed";
-			return isAddImm(instruction()) ? undefined : "only an ADD completes a page address";
+			return isAddImm(view.getUint32(sectionOffset + relocation.address, true))
+				? undefined
+				: "only an ADD completes a page address";
 		default:
 			return "code takes branches and page addresses only";
 	}
@@ -414,7 +453,7 @@ function selectTemplate(
 	layout: Layout,
 	packIdentity: string,
 	ffiTemplate: string | undefined,
-): LoadedTemplate {
+): PreparedTemplate<MachOTemplateRecord> {
 	const wanted = layout.installers.toSorted().join(",");
 	const matching = templates.filter(
 		(template): template is PreparedTemplate<MachOTemplateRecord> =>
@@ -434,7 +473,7 @@ function selectTemplate(
 		const missing = [...application.imports].find(
 			([name]) => template.record.imports[name] === undefined,
 		);
-		if (missing === undefined) return loadTemplate(template);
+		if (missing === undefined) return template;
 		reason = `${missing[1].label} references ${missing[0]}, which neither the application defines nor the runtime template exports`;
 	}
 	throw new StandaloneRejection(reason);
@@ -456,32 +495,47 @@ function writeExecutable(
 	layout: Layout,
 	root: Uint8Array,
 	identifier: string,
-): { readonly bytes: Uint8Array; readonly rebases: number } {
+) {
 	const { bytes: source, record } = template;
 	const facts: TemplateLayout | string = templateLayout(source);
 	if (typeof facts === "string") throw new Error(`the prepared template ${facts}`);
 	const { executable, text, data, linkedit } = facts;
-	const { base } = executable;
-	const templateSymbols = Array.from({ length: executable.symtab.count }, (_, index) =>
-		readNlist(source, executable.symtab.symbols + 16 * index),
-	);
-	const text8 = Buffer.from(source.buffer, source.byteOffset, source.byteLength);
-	const nameOf = (entry: Nlist) => {
-		const at = executable.symtab.strings + entry.name;
-		return text8.toString("utf8", at, text8.indexOf(0, at));
+	const { base, dysymtab } = executable;
+	const signature = source.subarray(executable.codeSignature.offset);
+	const directory = readCodeDirectory(signature, executable.codeSignature.offset);
+	if (typeof directory === "string")
+		throw new Error(`the prepared template's signature: ${directory}`);
+	const traits = signatureTraits(signature);
+	const { pageSize: hashedPage } = directory;
+	if (text.fileOffset % hashedPage !== 0 || text.fileOffset > directory.codeLimit)
+		throw new Error(
+			"the prepared template's runtime does not end on a signed page boundary",
+		);
+	const dirtyPages = new Set<number>();
+	const markDirty = (at: number, length: number) => {
+		for (
+			let page = Math.floor(at / hashedPage);
+			page <= Math.floor((at + length - 1) / hashedPage);
+			page++
+		)
+			dirtyPages.add(page);
 	};
+	const sourceView = viewOf(source);
+	const text8 = Buffer.from(source.buffer, source.byteOffset, source.byteLength);
+	const templateSymbols = Array.from({ length: dysymtab.externalCount }, (_, index) => {
+		const entry = readNlist(
+			sourceView,
+			executable.symtab.symbols + 16 * (dysymtab.externals + index),
+		);
+		const at = executable.symtab.strings + entry.name;
+		return { entry, name: text8.toString("utf8", at, text8.indexOf(0, at)) };
+	});
 
 	// Application names may not reuse a runtime definition.
-	const { dysymtab } = executable;
-	const stubSymbols = new Map<string, ApplicationSymbol>(
-		(Object.entries(MACHO_APPLICATION_SYMBOLS) as Array<[ApplicationSymbol, string]>).map(
-			([role, name]) => [name, role],
-		),
-	);
-	const reserved = new Set<string>();
-	for (let index = dysymtab.externals; index < dysymtab.undefineds; index++)
-		reserved.add(nameOf(templateSymbols[index]!));
-	for (const name of stubSymbols.keys()) reserved.add(name);
+	const reserved = new Set([
+		...templateSymbols.map(({ name }) => name),
+		...Object.values(MACHO_APPLICATION_SYMBOLS),
+	]);
 	reserved.delete(ENTRY_SYMBOL);
 	for (const [name, object] of application.definitions)
 		if (reserved.has(name))
@@ -500,24 +554,24 @@ function writeExecutable(
 	const baseOf = (object: ApplicationObject, role: ContentRole) =>
 		(role === "code" ? codeAddress : dataAddress) +
 		layout.offsets.get(object)!.get(role)!;
-	const addressOf = (object: ApplicationObject, symbol: MachSymbol): number => {
-		if ((symbol.type & SymbolType.typeMask) === SymbolType.section) {
-			const role = object.roles.get(symbol.section)!;
-			return baseOf(object, role) + symbol.value - object.sections.get(role)!.address;
-		}
-		const owner = application.definitions.get(symbol.name);
-		if (owner !== undefined)
-			return addressOf(
-				owner,
-				owner.object.symbols.find(
-					(candidate) =>
-						candidate.name === symbol.name &&
-						(candidate.type & SymbolType.typeMask) === SymbolType.section &&
-						(candidate.type & SymbolType.external) !== 0,
-				)!,
-			);
-		return record.imports[symbol.name]!;
+	const sectionAddress = (object: ApplicationObject, symbol: MachSymbol): number => {
+		const role = object.roles.get(symbol.section)!;
+		return baseOf(object, role) + symbol.value - object.sections.get(role)!.address;
 	};
+	const definitionAddresses = new Map<string, number>();
+	for (const object of application.objects)
+		for (const symbol of object.object.symbols)
+			if (
+				(symbol.type & SymbolType.typeMask) === SymbolType.section &&
+				(symbol.type & SymbolType.external) !== 0 &&
+				application.definitions.get(symbol.name) === object &&
+				!definitionAddresses.has(symbol.name)
+			)
+				definitionAddresses.set(symbol.name, sectionAddress(object, symbol));
+	const addressOf = (object: ApplicationObject, symbol: MachSymbol) =>
+		(symbol.type & SymbolType.typeMask) === SymbolType.section
+			? sectionAddress(object, symbol)
+			: (definitionAddresses.get(symbol.name) ?? record.imports[symbol.name]!);
 
 	const codeView = viewOf(layout.code);
 	const segmentData = new Uint8Array(dataSize);
@@ -531,7 +585,6 @@ function writeExecutable(
 				const symbol = object.object.symbols[relocation.symbol]!;
 				const target = addressOf(object, symbol);
 				const at = sectionBase + relocation.address;
-				const where = `${object.label}: ${section.segment},${section.name}+0x${relocation.address.toString(16)}`;
 				if (relocation.type === Arm64Relocation.unsigned) {
 					const offset = at - dataAddress;
 					rebases.push({
@@ -548,10 +601,12 @@ function writeExecutable(
 						: relocation.type === Arm64Relocation.page21
 							? encodeAdrp(word, at, target)
 							: encodeAddLow(word, target);
-				if (encoded === undefined)
+				if (encoded === undefined) {
+					const where = `${object.label}: ${section.segment},${section.name}+0x${relocation.address.toString(16)}`;
 					throw new StandaloneRejection(
 						`${where} does not reach ${symbol.name} within ${relocation.type === Arm64Relocation.branch26 ? "128 MiB" : "4 GiB"}`,
 					);
+				}
 				codeView.setUint32(local, encoded, true);
 			}
 		}
@@ -594,12 +649,8 @@ function writeExecutable(
 		installerCount: dataAddress + layout.table,
 		installerRows: dataAddress + layout.table + INSTALLER_ROWS_OFFSET,
 	};
-	const out = new Uint8Array(linkeditFileOffset);
-	out.set(source.subarray(0, text.fileOffset));
-	out.set(layout.code, text.fileOffset);
-	out.set(root, text.fileOffset + rootAddress - text.address);
-	out.set(segmentData, dataFileOffset);
-	const outView = viewOf(out);
+	const prefix = source.subarray(0, text.fileOffset);
+	const outView = viewOf(prefix);
 	const runtimeOffset = (address: number, length: number) => {
 		const segment = executable.segments.find(
 			(candidate) =>
@@ -608,7 +659,10 @@ function writeExecutable(
 				address >= candidate.address &&
 				address + length <= candidate.address + candidate.fileSize,
 		);
-		if (segment === undefined)
+		if (
+			segment === undefined ||
+			segment.fileOffset + address - segment.address + length > prefix.length
+		)
 			throw new Error(
 				`the prepared template has a site at unmapped 0x${address.toString(16)}`,
 			);
@@ -625,6 +679,7 @@ function writeExecutable(
 					`the prepared template binds its site at 0x${site.at.toString(16)}`,
 				);
 			outView.setBigUint64(at, (raw & ~TARGET_MASK) | BigInt(value - base), true);
+			markDirty(at, 8);
 			continue;
 		}
 		const at = runtimeOffset(site.at, 4);
@@ -640,6 +695,7 @@ function writeExecutable(
 				`the runtime's reference to ${name} at 0x${site.at.toString(16)} does not reach it at 0x${value.toString(16)}`,
 			);
 		outView.setUint32(at, encoded, true);
+		markDirty(at, 4);
 	}
 
 	// Exports: the stub's placeholders move, the application's externals join.
@@ -739,20 +795,17 @@ function writeExecutable(
 			})),
 	);
 	const definitions = [
-		...templateSymbols
-			.slice(dysymtab.externals, dysymtab.undefineds)
-			.map((entry, index) => {
-				const name = nameOf(entry);
-				const address = moved.get(name);
-				return {
-					old: dysymtab.externals + index,
-					name,
-					entry: address === undefined ? entry : { ...entry, value: address },
-				};
-			}),
+		...templateSymbols.map(({ entry, name }, index) => {
+			const address = moved.get(name);
+			return {
+				old: dysymtab.externals + index,
+				name: encodeName(name),
+				entry: address === undefined ? entry : { ...entry, value: address },
+			};
+		}),
 		...externals.map(({ object, symbol, address }) => ({
 			old: -1,
-			name: symbol.name,
+			name: encodeName(symbol.name),
 			entry: {
 				name: addString(symbol.name),
 				type: SymbolType.section | SymbolType.external,
@@ -761,9 +814,7 @@ function writeExecutable(
 				value: address,
 			},
 		})),
-	].sort((left, right) =>
-		Buffer.compare(Buffer.from(left.name), Buffer.from(right.name)),
-	);
+	].sort((left, right) => Buffer.compare(left.name, right.name));
 	const localCount = dysymtab.localCount + locals.length;
 	const undefinedStart = localCount + definitions.length;
 	const newIndex = new Map<number, number>(
@@ -777,11 +828,12 @@ function writeExecutable(
 			executable.symtab.symbols + 16 * dysymtab.localCount,
 		),
 	);
+	const symtabView = viewOf(symtab);
 	locals.forEach((entry, index) =>
-		writeNlist(symtab, 16 * (dysymtab.localCount + index), entry),
+		writeNlist(symtabView, 16 * (dysymtab.localCount + index), entry),
 	);
 	definitions.forEach(({ entry }, index) =>
-		writeNlist(symtab, 16 * (localCount + index), entry),
+		writeNlist(symtabView, 16 * (localCount + index), entry),
 	);
 	symtab.set(
 		source.subarray(
@@ -794,7 +846,7 @@ function writeExecutable(
 	const indirectView = viewOf(indirect);
 	const INDIRECT_FLAGS = 0xc0000000;
 	for (let index = 0; index < dysymtab.indirectCount; index++) {
-		const old = viewOf(source).getUint32(dysymtab.indirect + 4 * index, true);
+		const old = sourceView.getUint32(dysymtab.indirect + 4 * index, true);
 		const remapped =
 			(old & INDIRECT_FLAGS) !== 0
 				? old
@@ -830,16 +882,23 @@ function writeExecutable(
 		strings: place(stringTable, 8),
 	};
 	const signatureAt = alignTo(cursor, 16);
-	const traits = signatureTraits(source.subarray(executable.codeSignature.offset));
 	const signatureSize = adHocSignatureSize(signatureAt, identifier, traits);
 	const fileSize = signatureAt + signatureSize;
-	const bytes = new Uint8Array(fileSize);
-	bytes.set(out);
-	for (const piece of Object.values(pieces)) bytes.set(piece.bytes, piece.at);
-	const view = viewOf(bytes);
+	const tail = new Uint8Array(fileSize - prefix.length);
+	tail.set(layout.code);
+	tail.set(root, rootAddress - text.address);
+	tail.set(segmentData, dataFileOffset - prefix.length);
+	for (const piece of Object.values(pieces))
+		tail.set(piece.bytes, piece.at - prefix.length);
 
-	const u32 = (at: number, value: number) => view.setUint32(at, value, true);
-	const u64 = (at: number, value: number) => view.setBigUint64(at, BigInt(value), true);
+	const u32 = (at: number, value: number) => {
+		outView.setUint32(at, value, true);
+		markDirty(at, 4);
+	};
+	const u64 = (at: number, value: number) => {
+		outView.setBigUint64(at, BigInt(value), true);
+		markDirty(at, 8);
+	};
 	const segment = (
 		command: number,
 		address: number,
@@ -898,22 +957,32 @@ function writeExecutable(
 	// A new identity for new contents, in the form `ld` gives it: MD5-based, version
 	// 3. It digests the page hashes the signature needs anyway, taken with the UUID
 	// zeroed, so only the pages holding it are hashed twice.
-	bytes.fill(0, executable.uuid, executable.uuid + 16);
-	const code = bytes.subarray(0, signatureAt);
-	const hashes = pageHashes(code, traits);
-	const uuid = createHash("md5").update(Buffer.concat(hashes)).digest();
+	prefix.fill(0, executable.uuid, executable.uuid + 16);
+	markDirty(executable.uuid, 16);
+	const runtimePages = prefix.length / hashedPage;
+	const code = tail.subarray(0, signatureAt - prefix.length);
+	const hashRuntimePage = (page: number) =>
+		pageHash(prefix.subarray(page * hashedPage, (page + 1) * hashedPage));
+	// Preparation verifies these slots, and the image digest binds them
+	// together with the runtime bytes. Only pages in place with no writes reuse one.
+	const pages = Math.ceil(signatureAt / hashedPage);
+	const hashes = new Uint8Array(pages * PAGE_HASH_SIZE);
+	hashes.set(signature.subarray(directory.slots, slotOf(directory, runtimePages)));
+	for (const page of dirtyPages) hashes.set(hashRuntimePage(page), page * PAGE_HASH_SIZE);
+	for (let page = runtimePages; page < pages; page++) {
+		const at = (page - runtimePages) * hashedPage;
+		hashes.set(pageHash(code.subarray(at, at + hashedPage)), page * PAGE_HASH_SIZE);
+	}
+	const uuid = createHash("md5").update(hashes).digest();
 	uuid[6] = (uuid[6]! & 0x0f) | 0x30;
 	uuid[8] = (uuid[8]! & 0x3f) | 0x80;
-	bytes.set(uuid, executable.uuid);
-	const hashedPage = 2 ** traits.pageShift;
+	prefix.set(uuid, executable.uuid);
 	for (
 		let page = Math.floor(executable.uuid / hashedPage);
 		page <= Math.floor((executable.uuid + 15) / hashedPage);
 		page++
 	)
-		hashes[page] = pageHash(
-			code.subarray(page * hashedPage, Math.min((page + 1) * hashedPage, signatureAt)),
-		);
-	bytes.set(adHocSignature(code, identifier, traits, hashes), signatureAt);
-	return { bytes, rebases: rebases.length };
+		hashes.set(hashRuntimePage(page), page * PAGE_HASH_SIZE);
+	tail.set(signatureWithPageHashes(signatureAt, identifier, traits, hashes), code.length);
+	return { prefix, tail, rebases: rebases.length };
 }
