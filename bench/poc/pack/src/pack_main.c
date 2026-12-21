@@ -72,6 +72,12 @@ static_assert(MAL_POC_OBJECT_FLAGS_OFFSET == offsetof(MalObject, header) + sizeo
 static_assert(
     MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET == sizeof(MalObject) + sizeof(void *), "mal_poc.h compact fields");
 static_assert(MAL_OBJECT_COMPACT == 0, "mal_poc.h compact storage kind");
+static_assert(((MAL_OBJECT_EMBEDDED << 14) & MAL_POC_OBJECT_EXTERNAL_STORAGE) == 0,
+    "generated code tells embedded from external storage by the external bit");
+static_assert(MAL_POC_OBJECT_STORAGE_OFFSET == sizeof(MalObject), "mal_poc.h object storage word");
+static_assert(MAL_POC_STORAGE_FIELDS_OFFSET == offsetof(MalObjectStorage, fields), "mal_poc.h storage fields");
+static_assert(MAL_POC_STRING_LENGTH_OFFSET == offsetof(MalString, length), "mal_poc.h string length");
+static_assert(sizeof(((MalString *) nullptr)->length) == 4, "mal_poc.h string length size");
 static_assert(MAL_POC_SITE_CACHE_OFFSET == offsetof(MalPocSite, cache), "mal_poc.h site cache offset");
 static_assert(MAL_POC_CACHE_SHAPE_OFFSET == offsetof(MalInlineCache, shape), "mal_poc.h cache shape");
 static_assert(MAL_POC_CACHE_SLOT_OFFSET == offsetof(MalInlineCache, slot), "mal_poc.h cache slot");
@@ -1249,10 +1255,7 @@ MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t 
 }
 
 static MalEnv *mal_poc_new_captures(MalVm *vm, int32_t count) {
-    // A negative scope id marks a synthetic scope that no bytecode capture op matches.
-    MalEnv *env = mal_env_new(vm, nullptr, -1, count);
-    for (int32_t slot = 0; slot < count; slot++) mal_env_slot_store(env, slot, MAL_VALUE_UNDEFINED);
-    return env;
+    return mal_env_new_detached(vm, count, MAL_VALUE_UNDEFINED);
 }
 
 MalEnv *mal_poc_captures_new(MalVm *vm, int32_t count) {
@@ -2272,14 +2275,38 @@ static MalEnv *mal_poc_cell(MalValue value) {
  * The cell stays the same across all closures of a binding. The capture vector
  * holds its boxed environment so the collector follows it to its current value.
  */
-static MalValue mal_poc_new_cell(MalVm *vm, MalValue value) {
-    MalEnv *cell = mal_env_new(vm, nullptr, -1, 1);
-    if (cell == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return MAL_VALUE_UNDEFINED;
-    }
-    mal_env_slot_store(cell, 0, value);
-    return mal_value_from_heap(&cell->header);
+static MalValue mal_poc_cell_holding(MalVm *vm, MalValue value) {
+    return mal_value_from_heap(&mal_env_new_detached(vm, 1, value)->header);
+}
+
+static void mal_poc_cell_assign(MalVm *vm, MalValue cell, MalValue value, MalValue name) {
+    MalEnv *env = mal_poc_cell(cell);
+    if (mal_env_slot_load(env, 0) == MAL_VALUE_EMPTY) mal_poc_throw_uninitialized(vm, name);
+    else mal_poc_captures_store(vm, env, 0, value);
+}
+
+// Called directly, the cell operations take the stress safepoint that the runtime
+// dispatch takes before them.
+MalValue mal_poc_new_cell(MalVm *vm) {
+    mal_poc_stress_effect(vm);
+    return mal_poc_cell_holding(vm, MAL_VALUE_EMPTY);
+}
+
+MalValue mal_poc_copy_cell(MalVm *vm, MalValue cell) {
+    mal_poc_stress_effect(vm);
+    return mal_poc_cell_holding(vm, mal_env_slot_load(mal_poc_cell(cell), 0));
+}
+
+MalValue mal_poc_initialize_cell(MalVm *vm, MalValue cell, MalValue value) {
+    mal_poc_stress_effect(vm);
+    mal_poc_captures_store(vm, mal_poc_cell(cell), 0, value);
+    return MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_poc_assign_cell(MalVm *vm, MalValue cell, MalValue value, MalValue name) {
+    mal_poc_stress_effect(vm);
+    mal_poc_cell_assign(vm, cell, value, name);
+    return MAL_VALUE_UNDEFINED;
 }
 
 /*
@@ -4091,7 +4118,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return mal_vm_op_has_private(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_NEW_CELL:
         if (count != 0) abort();
-        return mal_poc_new_cell(vm, MAL_VALUE_EMPTY);
+        return mal_poc_cell_holding(vm, MAL_VALUE_EMPTY);
     case MAL_POC_RUNTIME_RAW_CELL:
         if (count != 1) abort();
         return mal_env_slot_load(mal_poc_cell(operands[0]), 0);
@@ -4105,18 +4132,13 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 2) abort();
         mal_poc_captures_store(vm, mal_poc_cell(operands[0]), 0, operands[1]);
         return MAL_VALUE_UNDEFINED;
-    case MAL_POC_RUNTIME_ASSIGN_CELL: {
+    case MAL_POC_RUNTIME_ASSIGN_CELL:
         if (count != 3) abort();
-        MalEnv *cell = mal_poc_cell(operands[0]);
-        if (mal_env_slot_load(cell, 0) == MAL_VALUE_EMPTY)
-            mal_poc_throw_uninitialized(vm, operands[2]);
-        else
-            mal_poc_captures_store(vm, cell, 0, operands[1]);
+        mal_poc_cell_assign(vm, operands[0], operands[1], operands[2]);
         return MAL_VALUE_UNDEFINED;
-    }
     case MAL_POC_RUNTIME_COPY_CELL:
         if (count != 1) abort();
-        return mal_poc_new_cell(vm, mal_env_slot_load(mal_poc_cell(operands[0]), 0));
+        return mal_poc_cell_holding(vm, mal_env_slot_load(mal_poc_cell(operands[0]), 0));
     case MAL_POC_RUNTIME_BIGINT_LITERAL: {
         if (count != 1 || !mal_value_is_string(operands[0])) abort();
         MalString *text = mal_value_to_string(operands[0]);

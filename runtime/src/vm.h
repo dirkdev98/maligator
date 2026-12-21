@@ -3527,6 +3527,38 @@ static inline __attribute__((always_inline)) MalEnv *mal_env_new_block(
     return env;
 }
 
+/**
+ * A parentless environment of compiled code, such as a lexical cell or a closure's
+ * capture vector, with every slot holding `value`. Its negative scope id matches no
+ * bytecode capture operation. Same collection contract as mal_env_new; a heap
+ * `value` must stay rooted until the call returns.
+ */
+static inline __attribute__((always_inline)) MalEnv *mal_env_new_detached(
+    MalVm *vm, i32 count, MalValue value
+) {
+    MalEnv *env = mal_heap_alloc_uninitialized(
+        &vm->heap, sizeof(MalEnv) + sizeof(MalValue) * (usize) count, MAL_HEAP_ENV);
+    env->parent = nullptr;
+    env->function_index = -1;
+    env->slot_count = count;
+    env->compact_parent = false;
+    env->compact_chain_length = 0;
+    for (i32 i = 0; i < count; i++) {
+#if defined(__wasi__)
+        env->slots[i] = value;
+#else
+        // Clang turns a loop of plain stores into a memset_pattern16 call, which costs
+        // more than the few stores of a cell or a typical capture vector; it leaves
+        // atomic ones alone. Relaxed stores compile to the same plain stores.
+        atomic_store_explicit(&env->slots[i], value, memory_order_relaxed);
+#endif
+    }
+    MAL_PERF_COUNT(scope_environments);
+    // A cell allocated black during marking is old and may now hold a young value.
+    if (mal_value_is_heap(value)) mal_gc_remember_if_old(&env->header);
+    return env;
+}
+
 // Native entries with a certified closure layout already know the parent policy.
 MalEnv *mal_env_new_compact(MalVm *vm, MalEnv *parent, i32 function_index, i32 count);
 /**

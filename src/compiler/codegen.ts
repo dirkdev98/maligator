@@ -41,7 +41,7 @@ import {
 	COMPLETION_THROW,
 	DEFERRED_ITERATOR_RECORD_SLOTS,
 	DefinitionField,
-	directIteratorHelper,
+	directRuntimeHelper,
 	EXHAUSTED_ARRAY_CURSOR,
 	FRAME_RECORD_SIZE,
 	FrameRecord,
@@ -58,6 +58,7 @@ import {
 	OBJECT_PROTOTYPE_FLAG,
 	OBJECT_SHAPE_OFFSET,
 	OBJECT_STORAGE_MASK,
+	OBJECT_STORAGE_OFFSET,
 	SEMANTIC_EPOCH_INITIAL,
 	NAME_SIZE,
 	SITE_CACHE_OFFSET,
@@ -67,7 +68,9 @@ import {
 	UnaryCode,
 	SITE_SYMBOL,
 	STATIC_CLASS_HIGH,
+	STORAGE_FIELDS_OFFSET,
 	STRING_CLASS,
+	STRING_LENGTH_OFFSET,
 	TYPED_ARRAY_BUFFER_OFFSET,
 	TYPED_ARRAY_BYTE_OFFSET,
 	TYPED_ARRAY_FIXED_BOUNDS_OFFSET,
@@ -1416,7 +1419,7 @@ function emit(
 
 	const callRuntime = (index: number, code: number, start: number, count: number) => {
 		const name = RUNTIME[code]!.name;
-		const direct = directIteratorHelper(name);
+		const direct = directRuntimeHelper(name);
 		if (direct !== undefined) {
 			for (let argument = 0; argument < count; argument++) {
 				const to = argument + 1;
@@ -2706,6 +2709,8 @@ function emit(
 	const ROW = 5;
 	const WORD = 6;
 	const LOADED = 7;
+	const mayBeString = (value: number) =>
+		current.rep[value] === BOXED && (current.types[value]! & Type.string) !== 0;
 	/** Values that may be a heap reference, which a store hit can't take without a barrier. */
 	const mayBeHeap = (value: number) =>
 		current.rep[value] === BOXED &&
@@ -2734,8 +2739,9 @@ function emit(
 	 * x<CELL> = the address of the own data field a named access's site caches for the
 	 * object in x<object>, less `OBJECT_COMPACT_FIELDS_OFFSET`; otherwise branches to
 	 * `miss`. This is the runtime's monomorphic hit, `mal_vm_property_try_load_static`
-	 * or `mal_vm_object_try_store_static`, for compact storage only; a store also
-	 * needs an object that is no prototype.
+	 * or `mal_vm_object_try_store_static`; a store also needs an object that is no
+	 * prototype. Objects that outgrew their cell keep their fields behind a storage
+	 * record, which the out-of-line half follows.
 	 */
 	const namedField = (
 		object: Register,
@@ -2759,13 +2765,33 @@ function emit(
 			cmp(TAG, WORD),
 		);
 		branchTo(Cond.NE, miss);
-		asm.emit(ldrh(TAG, CELL, OBJECT_FLAGS_OFFSET), tstWImm(TAG, OBJECT_STORAGE_MASK));
-		branchTo(Cond.NE, miss);
+		asm.emit(ldrh(TAG, CELL, OBJECT_FLAGS_OFFSET));
 		if (store) {
 			asm.emit(tstWImm(TAG, OBJECT_PROTOTYPE_FLAG));
 			branchTo(Cond.NE, miss);
 		}
+		const stored = asm.label();
+		const fields = asm.label();
+		asm.emit(tstWImm(TAG, OBJECT_STORAGE_MASK));
+		branchTo(Cond.NE, stored);
+		asm.bind(fields);
 		asm.emit(ldrb(TAG, ROW, at + CACHE_SLOT_OFFSET), addLsl(CELL, CELL, TAG, 3));
+		later(() => {
+			// A shape with fields never sits on deferred storage, which leaves embedded
+			// storage, whose record begins after the prefix, and external storage,
+			// which points at its record there.
+			const record = asm.label();
+			asm.bind(stored);
+			asm.emit(addImm(CELL, CELL, OBJECT_STORAGE_OFFSET));
+			asm.tbz(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), record);
+			asm.emit(ldr(CELL, CELL, 0));
+			asm.bind(record);
+			asm.emit(
+				ldr(CELL, CELL, STORAGE_FIELDS_OFFSET),
+				subImm(CELL, CELL, OBJECT_COMPACT_FIELDS_OFFSET),
+			);
+			asm.b(fields);
+		});
 	};
 	/**
 	 * A register whose low word holds an element access's key as an array index, when
@@ -3640,8 +3666,23 @@ function emit(
 					emitCachedMathMember(object, stateOffset, miss);
 					commitGeneral(index, LOADED);
 				} else if (name === "length") {
+					// A string's length is its own property, which no prototype can shadow.
+					const measured = asm.label();
+					if (mayBeString(a)) {
+						const array = asm.label();
+						asm.emit(asr(TAG, object, 48), cmnImm(TAG, -STRING_CLASS));
+						asm.bcond(Cond.NE, array);
+						asm.emit(
+							andImm(CELL, object, Value.payload),
+							ldrW(LOADED, CELL, STRING_LENGTH_OFFSET),
+						);
+						asm.b(measured);
+						asm.bind(array);
+					}
 					requireCell(CELL, object, heapType.array, miss);
-					asm.emit(ldrW(LOADED, CELL, ARRAY_LENGTH_OFFSET), cmpWImm(LOADED, 0));
+					asm.emit(ldrW(LOADED, CELL, ARRAY_LENGTH_OFFSET));
+					asm.bind(measured);
+					asm.emit(cmpWImm(LOADED, 0));
 					branchTo(Cond.MI, miss);
 					boxInt32(LOADED, LOADED);
 					commitGeneral(index, LOADED);

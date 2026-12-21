@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 68;
+export const PACK_ABI_VERSION = 69;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -51,6 +51,10 @@ export const HELPERS = {
 	iteratorStep: "_mal_poc_iterator_step",
 	iteratorClose: "_mal_poc_iterator_close",
 	iteratorCloseQuietly: "_mal_poc_iterator_close_quietly",
+	newCell: "_mal_poc_new_cell",
+	copyCell: "_mal_poc_copy_cell",
+	initializeCell: "_mal_poc_initialize_cell",
+	assignCell: "_mal_poc_assign_cell",
 	assetHandle: "_mal_poc_asset_handle",
 	moduleBinding: "_mal_poc_module_binding",
 	functionValue: "_mal_poc_function_value",
@@ -59,12 +63,20 @@ export const HELPERS = {
 	resume: "_mal_poc_resume",
 } as const;
 
-export function directIteratorHelper(name: string) {
+/**
+ * The helper generated code calls for a `Runtime` operation instead of the pack's
+ * `runtime` dispatch, with the operands in the argument registers after the VM.
+ */
+export function directRuntimeHelper(name: string) {
 	switch (name) {
 		case "getIterator":
 		case "iteratorStep":
 		case "iteratorClose":
 		case "iteratorCloseQuietly":
+		case "newCell":
+		case "copyCell":
+		case "initializeCell":
+		case "assignCell":
 			return name;
 	}
 }
@@ -239,6 +251,15 @@ export const OBJECT_EXTERNAL_STORAGE = 2 << 14;
 export const OBJECT_SHAPE_OFFSET = 8;
 /** A compact object's first field, after the object and its prototype word. */
 export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
+/**
+ * The word after the object prefix: external storage's `MalObjectStorage` pointer,
+ * or where embedded storage begins. Either storage points at its fields
+ * `STORAGE_FIELDS_OFFSET` into it.
+ */
+export const OBJECT_STORAGE_OFFSET = 16;
+export const STORAGE_FIELDS_OFFSET = 8;
+/** `MalString`'s u32 length in UTF-16 code units. */
+export const STRING_LENGTH_OFFSET = 4;
 /** The `MalInlineCache` inside a `MalPocSite`, and the fields of a monomorphic row. */
 export const SITE_CACHE_OFFSET = 8;
 export const CACHE_SHAPE_OFFSET = 0;

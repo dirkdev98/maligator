@@ -5,7 +5,7 @@ import {
 	CAPTURE_SLOTS_OFFSET,
 	COMPLETION_THROW,
 	DefinitionField,
-	directIteratorHelper,
+	directRuntimeHelper,
 	FRAME_RECORD_SIZE,
 	FrameRecord,
 	FRAMES_SYMBOL,
@@ -1426,10 +1426,13 @@ export function generateX64(
 					asm.jmp(done);
 					asm.bind(materialized);
 				}
-				const direct = directIteratorHelper(name);
+				const direct = directRuntimeHelper(name);
 				if (direct !== undefined) {
-					loadBoxed(RSI, ir.operands[b]!);
-					if (c === 2) loadBoxed(RDX, ir.operands[b + 1]!);
+					const registers = [RSI, RDX, RCX] as const;
+					if (c > registers.length)
+						throw new Error(`${ir.name}: v${value} passes ${c} operands to ${name}`);
+					for (let operand = 0; operand < c; operand++)
+						loadBoxed(registers[operand]!, ir.operands[b + operand]!);
 					callHelper(direct);
 				} else {
 					storeArguments(b, c);

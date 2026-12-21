@@ -124,6 +124,9 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_OBJECT_EXTERNAL_STORAGE (2u << 14)
 #define MAL_POC_OBJECT_SHAPE_OFFSET 8
 #define MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET 24
+#define MAL_POC_OBJECT_STORAGE_OFFSET 16
+#define MAL_POC_STORAGE_FIELDS_OFFSET 8
+#define MAL_POC_STRING_LENGTH_OFFSET 4
 #define MAL_POC_ARRAY_ELEMENTS_OFFSET 24
 #define MAL_POC_ARRAY_DENSE_COUNT_OFFSET 40
 #define MAL_POC_ARRAY_FLAGS_OFFSET 44
@@ -695,6 +698,16 @@ MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t 
 MalEnv *mal_poc_captures_new(MalVm *vm, int32_t count);
 /** Stores into a capture vector slot with the collector's write barrier. Never throws. */
 void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue value);
+/*
+ * The `newCell`, `copyCell`, `initializeCell` and `assignCell` runtime operations,
+ * which generated code calls directly: a captured binding's cell, uninitialized or
+ * holding another cell's value, and its initialization and assignment, which throws
+ * a ReferenceError naming `name` while the binding is uninitialized.
+ */
+MalValue mal_poc_new_cell(MalVm *vm);
+MalValue mal_poc_copy_cell(MalVm *vm, MalValue cell);
+MalValue mal_poc_initialize_cell(MalVm *vm, MalValue cell, MalValue value);
+MalValue mal_poc_assign_cell(MalVm *vm, MalValue cell, MalValue value, MalValue name);
 /** A closure of `definition`, whose code reads `captures` as its environment. */
 MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalEnv *captures);
 /**
