@@ -1,6 +1,7 @@
 import type { Diagnostic } from "./diagnostics.ts";
 import {
 	COMMONJS_WRAPPER,
+	ENTRY_LAUNCHER,
 	familySymbol,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
@@ -1093,7 +1094,8 @@ export function familyInputs(
 		summary.requires || summary.createdRequires
 			? commonJSInputs(outline, program.resolve, (id) => program.outlines.get(id))
 			: {};
-	if (!summary.initializesImports) return { ...inputs, ...dynamic, ...required };
+	if (!initializesImports(program, summary))
+		return { ...inputs, ...dynamic, ...required };
 	return {
 		...inputs,
 		...dynamic,
@@ -1112,7 +1114,7 @@ export interface ModuleGraphEntry {
 	 * module, or the bitwise complement of one an `import defer` loads.
 	 */
 	readonly requests: ReadonlyArray<number>;
-	/** The id of a module a dynamic import loads, whose namespace finds its record. */
+	/** The id of a module a dynamic import or `require` loads, whose namespace finds its record. */
 	readonly namespace?: string;
 	readonly builtinNames?: ReadonlyArray<string>;
 	/** The id of a module an `import defer` loads, whose deferred namespace evaluates its record. */
@@ -1126,9 +1128,34 @@ export function usesTopLevelAwait(program: ProgramFacts): boolean {
 }
 
 /**
+ * Whether a family is the launcher that prepares the program's modules before the
+ * entry runs: for the entry's own imports, and for an ES module some `require`
+ * loads, whose record and namespace a `createRequire` in an entry without other
+ * imports needs too.
+ */
+export function initializesImports(
+	program: ProgramFacts,
+	summary: FamilySummary,
+): boolean {
+	return (
+		summary.initializesImports === true ||
+		(summary.name === ENTRY_LAUNCHER && requiresModules(program))
+	);
+}
+
+/** Whether some `require` of the program loads an ES module. */
+export function requiresModules(program: ProgramFacts): boolean {
+	for (const outline of program.outlines.values())
+		for (const record of outline.imports)
+			if (requiredESModule(program, outline.id, record) !== undefined) return true;
+	return false;
+}
+
+/**
  * Whether the program evaluates through module records: top-level await suspends
- * importers, a worker starts from its entry's record, and an `import defer`
- * evaluates its module whenever it is first read.
+ * importers, a worker starts from its entry's record, an `import defer` evaluates
+ * its module whenever it is first read, and `require` evaluates an ES module
+ * synchronously the first time it loads it, as Node's EvaluateModuleSync does.
  */
 export function usesModuleRecords(program: ProgramFacts): boolean {
 	if (program.workers) return true;

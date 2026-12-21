@@ -30,7 +30,7 @@ import type {
 	ModuleShape,
 	TargetOptions,
 } from "../compiler/compile.ts";
-import { moduleFile } from "../compiler/compile.ts";
+import { detectsModuleSyntax, moduleFile } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import {
@@ -45,12 +45,14 @@ import {
 	dynamicImportInputs,
 	evaluationInputs,
 	familyDiagnostics,
+	initializesImports,
 	moduleInitializers,
 	namespaceInputs,
 	omitInitializer,
 	resolveExport,
 	resolvedInputs,
 	refreshConstants,
+	requiresModules,
 	sameDefinition,
 	sameFact,
 	solveProgram,
@@ -356,6 +358,7 @@ interface ProductHead {
 	readonly schema: 7;
 	readonly assetDigest?: string;
 	readonly complexExports?: boolean;
+	/** A module reads a namespace or requires an ES module, which the entry's launcher populates. */
 	readonly namespaces?: true;
 	readonly commonJS?: true;
 	readonly workers?: true;
@@ -1284,6 +1287,14 @@ class BuildRun {
 			const observed = this.#observer.peek(prior.path);
 			if (observed.bytes === null || observed.digest === null)
 				return await this.#rediscover();
+			// An edit adds or removes the module syntax that decides an untyped file's format.
+			if (
+				/\.[jt]s$/.test(prior.path) &&
+				this.#loadsCommonJS(prior.path, observed.bytes) !== (prior.commonJS === true)
+			) {
+				trace.details.rediscoverBecause = `${prior.id} changed module format`;
+				return await this.#rediscover();
+			}
 			edited.push(this.#createNode(prior.id, prior.path, prior.role, observed, prior));
 		}
 		trace.details.dirtyModules = edited.map((node) => node.id);
@@ -1688,9 +1699,7 @@ class BuildRun {
 			(data === null &&
 				!generated &&
 				!asset &&
-				this.#c.options.scriptGoals === undefined &&
-				(file.endsWith(".cjs") ||
-					(!alwaysModule(file) && !packageScope(file, this.#observer).module)));
+				this.#loadsCommonJS(file, observed.bytes));
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
 		const prior =
 			previous?.role === role && (previous.commonJS === true) === commonJS
@@ -1707,6 +1716,20 @@ class BuildRun {
 		this.#compile(node, {
 			want: prior || (role !== "dependency" && role !== "entry") ? [] : null,
 		});
+	}
+
+	/**
+	 * Whether a source file loads as CommonJS. A Script-goal build has none; otherwise
+	 * Node decides by extension, then by the package's `type`, and in a package without
+	 * one by whether the file has module syntax.
+	 */
+	#loadsCommonJS(file: string, bytes: Uint8Array): boolean {
+		if (this.#c.options.scriptGoals !== undefined) return false;
+		if (file.endsWith(".cjs")) return true;
+		if (alwaysModule(file)) return false;
+		const { type } = packageScope(file, this.#observer);
+		if (type !== undefined) return type === "commonjs";
+		return !detectsModuleSyntax(file, new TextDecoder().decode(bytes));
 	}
 
 	/**
@@ -2368,7 +2391,10 @@ class BuildRun {
 			outline.role === "entry-worker" ||
 			outline.commonJS ||
 			outline.constants.length > 0 ||
-			outline.families.some((family) => family.initializesImports)
+			outline.families.some((family) => family.initializesImports) ||
+			// A created require may load an ES module, which the entry's launcher prepares.
+			(isEntryRole(outline.role) &&
+				outline.imports.some((record) => record.createdRequireBase !== undefined))
 		)
 			return true;
 		for (const { module } of node.imports!)
@@ -2450,7 +2476,11 @@ class BuildRun {
 				: {};
 		const aliases =
 			summary.name === MODULE_BODY ? this.#workerAliases.get(node.id) : undefined;
-		if (!summary.initializesImports)
+		if (
+			this.#program
+				? !initializesImports(this.#program, summary)
+				: !summary.initializesImports
+		)
 			return {
 				...inputs,
 				...dynamic,
@@ -3627,9 +3657,10 @@ class BuildRun {
 				? { topLevelAwait: true }
 				: {}),
 			...(this.#program &&
-			[...this.#program.outlines.values()].some((outline) =>
+			([...this.#program.outlines.values()].some((outline) =>
 				outline.imports.some((entry) => entry.namespace),
-			)
+			) ||
+				requiresModules(this.#program))
 				? { namespaces: true }
 				: {}),
 			...(this.#base?.complexExports ||
@@ -4386,17 +4417,17 @@ function alwaysModule(file: string): boolean {
 }
 
 /**
- * Finds the governing package.json of a file and requires ESM. Every probed
- * candidate, present or absent, becomes an observation of the product.
+ * Finds the governing package.json of a file and the module `type` it sets, if it
+ * sets one Node knows. Every probed candidate, present or absent, becomes an
+ * observation of the product.
  */
 function packageScope(
 	file: string,
 	observer: Observer,
-): { root: string; module: boolean } {
+): { root: string; type?: "module" | "commonjs" } {
 	let directory = path.dirname(file);
 	for (;;) {
-		if (path.basename(directory) === "node_modules")
-			return { root: path.dirname(file), module: false };
+		if (path.basename(directory) === "node_modules") return { root: path.dirname(file) };
 		const manifest = path.join(directory, "package.json");
 		const candidate = observer.read(manifest);
 		if (candidate.bytes !== null) {
@@ -4415,10 +4446,12 @@ function packageScope(
 					},
 				]);
 			}
-			return { root: directory, module: type === "module" };
+			return type === "module" || type === "commonjs"
+				? { root: directory, type }
+				: { root: directory };
 		}
 		const parent = path.dirname(directory);
-		if (parent === directory) return { root: path.dirname(file), module: false };
+		if (parent === directory) return { root: path.dirname(file) };
 		directory = parent;
 	}
 }

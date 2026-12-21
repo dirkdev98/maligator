@@ -190,4 +190,16 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		});
 		expectCorrect(target, pack);
 	});
+
+	test("an untyped file that loses its last export is rebuilt as CommonJS", () => {
+		const target = sourceProject({
+			"package.json": "{}\n",
+			"side.js": "export {}\nconsole.log(typeof require)\n",
+			"main.js": 'import "./side.js"\nconsole.log(process.argv[2])\n',
+		});
+		traced(target, pack);
+		rewrite(target, "side.js", "export {}\n", "");
+		traced(target, pack);
+		expectCorrect(target, pack);
+	});
 });

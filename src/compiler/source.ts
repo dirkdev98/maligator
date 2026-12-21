@@ -2251,6 +2251,71 @@ export function isTypeScript(id: string): boolean {
 	return id.endsWith(".ts") || id.endsWith(".mts");
 }
 
+/** The parameters of Node's CommonJS wrapper, which a top-level lexical declaration cannot repeat. */
+const COMMONJS_WRAPPER_PARAMETERS = new Set([
+	"exports",
+	"require",
+	"module",
+	"__filename",
+	"__dirname",
+]);
+
+/**
+ * Whether Node's syntax detection runs a module whose package sets no `type` as an
+ * ES module: compiling it as CommonJS fails on syntax that only a module accepts,
+ * and it parses as a module. That syntax is an import or export declaration,
+ * `import.meta`, top-level `await`, or a top-level lexical declaration of a
+ * CommonJS wrapper parameter.
+ */
+export function detectsModuleSyntax(id: string, input: string): boolean {
+	// Every such form spells one of these words, so most CommonJS skips both parses.
+	if (
+		!/\b(?:import|export|await)\b/.test(input) &&
+		!/\b(?:let|const|class)\b[^;=]*?\b(?:exports|require|module|__filename|__dirname)\b/.test(
+			input,
+		)
+	)
+		return false;
+	let text: string;
+	try {
+		text = isTypeScript(id) ? stripTypeScriptTypes(input, { mode: "strip" }) : input;
+	} catch {
+		// Compiling the module reports the TypeScript it cannot strip.
+		return false;
+	}
+	try {
+		const script = parseScript(text, {
+			lexical: true,
+			webcompat: true,
+			globalReturn: true,
+		});
+		if (!script.body.some(redeclaresWrapperParameter)) return false;
+	} catch (error) {
+		if (!isParseError(error)) throw error;
+	}
+	// As in `analyzeModule`: `features` enables `import defer`, which meriyah's option type omits.
+	const moduleOptions = { lexical: true, features: IMPORT_DEFER_FEATURE };
+	try {
+		parseModule(text, moduleOptions);
+		return true;
+	} catch (error) {
+		if (!isParseError(error)) throw error;
+		return false;
+	}
+}
+
+function redeclaresWrapperParameter(statement: ESTree.Program["body"][number]): boolean {
+	if (statement.type === "ClassDeclaration")
+		return COMMONJS_WRAPPER_PARAMETERS.has(statement.id?.name ?? "");
+	return (
+		statement.type === "VariableDeclaration" &&
+		statement.kind !== "var" &&
+		statement.declarations.some((declarator) =>
+			boundNames(declarator.id).some((name) => COMMONJS_WRAPPER_PARAMETERS.has(name)),
+		)
+	);
+}
+
 /**
  * The module with its TypeScript types blanked out, as Node runs a `.ts` file.
  * Syntax that strip mode cannot erase, such as an enum or a parameter property, is

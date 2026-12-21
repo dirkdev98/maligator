@@ -38,7 +38,7 @@ import { elfSymbol } from "./x64/elf.ts";
  * and return bytes; file access, hashing, threads and storage stay with the host.
  */
 
-export { analyzeModule } from "./source.ts";
+export { analyzeModule, detectsModuleSyntax } from "./source.ts";
 export type {
 	AnalyzedModule,
 	AnalyzeOptions,

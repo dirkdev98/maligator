@@ -1921,11 +1921,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       module's ahead-of-time image. Invalid package import targets, configurations and
       wildcard captures still differ from Node in their error codes or messages.
 
-- [ ] modules: Node's syntax detection also runs an ambiguous file as ESM when a
-      top-level `const` or `let` redeclares a CommonJS wrapper name (`require`,
-      `module`, `exports`, `__filename`, `__dirname`). Maligator parses CommonJS
-      without that wrapper, so such a file stays CommonJS.
-
 - [ ] primordials: name `engine.primordials: "mutable"` in the "Cannot define
       locked primordial property" error. Locked primordials stay closed to new keys,
       so polyfills such as reflect-metadata only run with mutable primordials.

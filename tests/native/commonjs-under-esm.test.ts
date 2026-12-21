@@ -25,7 +25,7 @@ beforeAll(() => {
 	});
 });
 it.each(["compiled", "interpreted"] as const)(
-	"preserves lazy require evaluation and module identity under an ES entry with %s execution",
+	"requires ES modules from CommonJS as Node does under an ES entry with %s execution",
 	(backend) => {
 		const environments = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
 			(key) => process.env[key] === "1",

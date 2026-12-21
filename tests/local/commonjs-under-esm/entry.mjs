@@ -11,6 +11,7 @@ first.increment();
 const imported = await import("./target.mjs");
 console.log("live", first.value, imported.value, first.increment === imported.increment);
 console.log("default", first.default.label);
+console.log("facade", first.__esModule, first === imported, Object.keys(first).join(","));
 globalThis.mixedRequireFailure = { label: "failure" };
 for (let i = 0; i < 2; i++) {
 	try {
@@ -24,4 +25,13 @@ try {
 } catch (error) {
 	console.log("import failure", error === globalThis.mixedRequireFailure);
 }
+for (let i = 0; i < 2; i++) {
+	try {
+		bridge.async();
+	} catch (error) {
+		console.log("top-level await", error.code);
+	}
+}
+const custom = bridge.custom();
+console.log("module.exports", custom.label, custom === bridge.custom());
 console.log("final", globalThis.mixedRequireEvents.join(","));
