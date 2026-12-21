@@ -1,0 +1,182 @@
+{
+	"manifest": {
+		"schema": 2,
+		"experiment": "selfhost",
+		"command": [
+			"~/.nvm/versions/node/v26.13.0/bin/node",
+			"<repo>/bench/poc/selfhost/hosts.ts",
+			"--smoke",
+			"--scratch",
+			"..<tmp>",
+			"--revision",
+			"77088021ecdb892bd75f3a88b07437c440c15d15",
+			"--pack",
+			"<pack>"
+		],
+		"startedAt": "2026-12-21T10:43:49.184Z",
+		"revision": "77088021ecdb892bd75f3a88b07437c440c15d15",
+		"dirty": [],
+		"compiler": "6f78466b63f938bab2dac5bbcf8a7cdd29bd4c0a138598ebe3ea3e3c957a1ce8",
+		"toolchain": {
+			"node": "v26.13.0",
+			"v8": "14.6.202.34-node.40",
+			"sdk": {
+				"version": "27.3",
+				"path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk"
+			},
+			"linker": {
+				"path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+				"version": "@(#)PROGRAM:ld PROJECT:ld-27200"
+			},
+			"pack": {
+				"path": "<pack>",
+				"sha256": "b724903a21fd17932d442af3becdb44e08aa057f6859c68d26e2e582642feedf",
+				"identity": "08a639337d8664b9ca7b4cbff0c370c03cc7716150e3d4ea959130de39f321f3",
+				"abiVersion": 75,
+				"minimumOs": "15.0",
+				"sdkVersion": "27.3"
+			}
+		},
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os": "Darwin 27.2.0",
+			"osVersion": "27.2.1",
+			"osBuild": "26B131",
+			"model": "Mac15,6",
+			"cpu": "Apple M3 Pro",
+			"cores": 11,
+			"performanceCores": 5,
+			"efficiencyCores": 6,
+			"memoryBytes": 19327352832,
+			"load": [
+				3.8369140625,
+				4.60888671875,
+				5.61474609375
+			]
+		},
+		"power": {
+			"context": "battery",
+			"batteryPercent": 57,
+			"batteryState": "discharging",
+			"lowPowerMode": false
+		},
+		"extra": {
+			"smoke": true,
+			"indicative": true,
+			"selectedWorkloads": [
+				"startup",
+				"compiler"
+			],
+			"selectedCases": [
+				"off"
+			],
+			"slots": [
+				1,
+				4
+			],
+			"controlPairs": 1,
+			"minPairs": 2,
+			"maxPairs": 2,
+			"nativeDriver": {
+				"product": {
+					"sha256": "2cc9266af0c2438fc03b9ab1d6002a2af4c3c0c20796c0b47aaead47a3028a0c",
+					"bytes": 47078280
+				},
+				"command": {
+					"label": "native driver bootstrap",
+					"argv": [
+						"/usr/bin/nice",
+						"-n",
+						"15",
+						"~/.nvm/versions/node/v26.13.0/bin/node",
+						"<repo>/src/driver/cli.ts",
+						"build",
+						"<repo>/src/driver/cli.ts",
+						"-o",
+						"<native-driver>",
+						"--pack",
+						"<pack>",
+						"--store",
+						"<scratch>/bootstrap",
+						"--link",
+						"linker",
+						"--placement",
+						"production",
+						"--persist",
+						"off",
+						"--workers",
+						"0"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 4327.810042,
+					"stdout": "",
+					"stderr": "built: <native-driver> (5157 emitted, 1 linked) in 4291 ms\n"
+				},
+				"supplied": false
+			},
+			"nodeCompileCache": "disabled",
+			"gcPolicy": "default on each host with ambient MAL_* overrides cleared",
+			"packResolutionMs": 0.06441600000000136,
+			"lockfileSha256": "4a2515c813cae437cee2709fb497a1ae9a36207a986ba5eb1bd0c10251a0ec2c",
+			"link": "linker",
+			"placement": "production for fresh builds, development for resident watch",
+			"counters": {
+				"wall": "Trace-free spawn-to-exit wall, separate process-origin records and publication in traced pairs",
+				"cpu": "Darwin time user+sys for the waited build tree, rounded to centiseconds. Per-stage CPU covers the compiler process including helpers.",
+				"rss": "Darwin time maximum resident set size, not a simultaneous sum across child processes",
+				"instructions": "Darwin time counter as reported by the OS, no stage attribution",
+				"transport": "Queue and transport/reply span estimates overlap with other participants. Codec sizes and times require a separate Node diagnostic. Exact native clone bytes and codec timing are unavailable.",
+				"cache": "Restart/recovery traces omit family listing. Edit traces list families after publication, charging additional record reads.",
+				"erasure": "Driver does not mark its shared eraser separately. The isolated Node diagnostic reads inputs before the clock."
+			}
+		}
+	},
+	"data": {
+		"result": [
+			{
+				"host": "node",
+				"command": {
+					"label": "application node",
+					"argv": [
+						"/usr/bin/nice",
+						"-n",
+						"15",
+						"<scratch>/app",
+						"7"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 6.400958000000173,
+					"stdout": "hello from the compiler\ntotal of 3, 5, 8, 13 is 29\n",
+					"stderr": ""
+				}
+			},
+			{
+				"host": "native",
+				"command": {
+					"label": "application native",
+					"argv": [
+						"/usr/bin/nice",
+						"-n",
+						"15",
+						"<scratch>/app",
+						"7"
+					],
+					"cwd": ".",
+					"env": {},
+					"status": 0,
+					"signal": null,
+					"wallMs": 5.816917000000103,
+					"stdout": "hello from the compiler\ntotal of 3, 5, 8, 13 is 29\n",
+					"stderr": ""
+				}
+			}
+		]
+	}
+}

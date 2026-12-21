@@ -252,12 +252,12 @@ export class WatchProcess {
 		this.#child.stderr!.on("data", (chunk: Buffer) => {
 			this.#stderr += chunk.toString();
 		});
-		this.#exited = new Promise((resolve) =>
+		this.#exited = new Promise((resolve) => {
 			this.#child.on("exit", (code) => {
 				resolve(code);
 				for (const wake of this.#waiters.splice(0)) wake();
-			}),
-		);
+			});
+		});
 	}
 
 	get messages(): ReadonlyArray<WatchMessage> {
@@ -309,9 +309,18 @@ export class WatchProcess {
 		if (!ack) throw new Error(`watch did not acknowledge ${command}:\n${this.#stderr}`);
 	}
 
-	async quit(): Promise<number | null> {
-		if (this.#child.exitCode === null) this.#child.stdin!.end("quit\n");
-		return await this.#exited;
+	async quit(timeoutMs?: number): Promise<number | null> {
+		if (this.#child.exitCode === null && this.#child.signalCode === null)
+			this.#child.stdin!.end("quit\n");
+		const timer =
+			timeoutMs === undefined
+				? undefined
+				: setTimeout(() => this.#child.kill("SIGKILL"), timeoutMs);
+		try {
+			return await this.#exited;
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 }
 
