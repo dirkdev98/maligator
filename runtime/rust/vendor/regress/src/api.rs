@@ -5,9 +5,10 @@ pub use crate::classicalbacktrack::WideScratch;
 use crate::emit;
 use crate::exec;
 use crate::indexing;
-use crate::insn::CompiledRegex;
+use crate::insn::{CompiledRegex, StartPredicate};
 use crate::optimizer;
 use crate::parse;
+use crate::quickcheck::NO_QUICK_CHECK;
 use crate::types::{GroupNames, MAX_CAPTURE_GROUPS};
 
 #[cfg(feature = "utf16")]
@@ -616,6 +617,70 @@ impl Regex {
         let found = matches.next();
         *scratch = WideScratch::from_bound(matches.into_producer().into_scratch(), maximum);
         found
+    }
+
+    /// Whether a search of Latin-1 code units from `start` certainly finds no
+    /// match. A false answer means the search must run.
+    ///
+    /// Only a search that tries a single position can be ruled out: one with
+    /// `at_start_only`, or one for a pattern whose every match starts at the
+    /// start of the subject. Such a search fails past the start of an anchored
+    /// pattern, and wherever the first characters rule out the whole program,
+    /// without building a matcher.
+    pub fn rejects_search_latin1(&self, text: &[u8], start: usize, at_start_only: bool) -> bool {
+        self.rejects_single_start(start, at_start_only, || {
+            (
+                text.get(start).map(|&b| u32::from(b)),
+                text.get(start + 1).map(|&b| u32::from(b)),
+            )
+        })
+    }
+
+    /// `rejects_search_latin1` for UTF-16 code units, read as code points in
+    /// Unicode mode.
+    #[cfg(feature = "utf16")]
+    pub fn rejects_search_utf16(&self, text: &[u16], start: usize, at_start_only: bool) -> bool {
+        let unicode = self.cr.flags.unicode;
+        self.rejects_single_start(start, at_start_only, || {
+            // A code point and the offset after it.
+            let next = |at: usize| -> Option<(u32, usize)> {
+                let unit = u32::from(*text.get(at)?);
+                if unicode && (0xD800..=0xDBFF).contains(&unit) {
+                    if let Some(&low) = text.get(at + 1) {
+                        if (0xDC00..=0xDFFF).contains(&low) {
+                            let cp = 0x10000 + ((unit - 0xD800) << 10) + (u32::from(low) - 0xDC00);
+                            return Some((cp, at + 2));
+                        }
+                    }
+                }
+                Some((unit, at + 1))
+            };
+            match next(start) {
+                Some((first, after)) => (Some(first), next(after).map(|(second, _)| second)),
+                None => (None, None),
+            }
+        })
+    }
+
+    fn rejects_single_start(
+        &self,
+        start: usize,
+        at_start_only: bool,
+        chars: impl FnOnce() -> (Option<u32>, Option<u32>),
+    ) -> bool {
+        let anchored = matches!(self.cr.start_pred, StartPredicate::StartAnchored);
+        if !anchored && !at_start_only {
+            return false;
+        }
+        // A non-multiline `^` begins every match, which only position 0 satisfies.
+        if anchored && start != 0 {
+            return true;
+        }
+        if self.cr.start_check == NO_QUICK_CHECK {
+            return false;
+        }
+        let (first, second) = chars();
+        !self.cr.quick_checks[self.cr.start_check as usize].admits_chars(first, || second)
     }
 
     /// Returns an iterator for matches found in 'text' starting at index `start`.

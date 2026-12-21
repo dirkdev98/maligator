@@ -5,6 +5,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 use crate::api;
 use crate::bytesearch::{AsciiBitmap, ByteArraySet, ByteBitmap};
+use crate::quickcheck::{QuickCheck, QuickCheckId};
 use crate::types::{BracketContents, CaptureGroupID, LoopID};
 extern crate memchr;
 use memchr::memmem;
@@ -26,6 +27,10 @@ pub struct LoopFields {
     pub max_iters: usize,
     pub greedy: bool,
     pub exit: JumpTarget,
+    /// Admits the positions where an iteration may begin.
+    pub body_check: QuickCheckId,
+    /// Admits the positions where the loop may be left.
+    pub exit_check: QuickCheckId,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +73,8 @@ pub enum Insn {
         min_iters: usize,
         max_iters: usize,
         greedy: bool,
+        /// Admits the positions where the instruction after the body may match.
+        continuation_check: QuickCheckId,
     },
 
     /// Set the IP to a new value.
@@ -79,6 +86,8 @@ pub enum Insn {
     /// If it fails to match, jump to secondary.
     Alt {
         secondary: JumpTarget,
+        primary_check: QuickCheckId,
+        secondary_check: QuickCheckId,
     },
 
     /// Enter a capture group.
@@ -109,6 +118,8 @@ pub enum Insn {
         start_group: CaptureGroupID,
         end_group: CaptureGroupID,
         continuation: JumpTarget,
+        /// Admits the positions where the body may match.
+        body_check: QuickCheckId,
     },
 
     /// Perform a lookbehind assertion.
@@ -243,4 +254,10 @@ pub struct CompiledRegex {
 
     // Flags controlling matching.
     pub flags: api::Flags,
+
+    // Quick checks, indexed by the instructions that carry them.
+    pub quick_checks: Vec<QuickCheck>,
+
+    // The quick check of the program entry, for searches that try one position.
+    pub start_check: QuickCheckId,
 }

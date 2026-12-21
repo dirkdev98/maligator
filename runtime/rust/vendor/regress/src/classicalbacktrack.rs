@@ -11,6 +11,7 @@ use crate::insn::{InnerLiteral, StartPredicate};
 use crate::matchers;
 use crate::matchers::CharProperties;
 use crate::position::PositionType;
+use crate::quickcheck::{NO_QUICK_CHECK, QuickCheck, QuickCheckId};
 use crate::scm;
 use crate::scm::SingleCharMatcher;
 use crate::types::{CaptureGroupID, GroupData, LoopData, LoopID, IP, MAX_CAPTURE_GROUPS};
@@ -162,6 +163,105 @@ impl WideScratch {
     }
 }
 
+/// Whether the quick check `id`, if any, admits a forward match at `pos`.
+#[inline(always)]
+fn check_admits<Input: InputIndexer>(
+    re: &CompiledRegex,
+    id: QuickCheckId,
+    input: &Input,
+    pos: Input::Position,
+) -> bool {
+    id == NO_QUICK_CHECK || re.quick_checks.iat(id as usize).admits(input, pos)
+}
+
+/// The quick check of a single-character loop's continuation.
+#[inline(always)]
+fn continuation_check(re: &CompiledRegex, loop_ip: IP) -> Option<&QuickCheck> {
+    match re.insns.iat(loop_ip) {
+        &Insn::Loop1CharBody {
+            continuation_check, ..
+        } if continuation_check != NO_QUICK_CHECK => {
+            Some(re.quick_checks.iat(continuation_check as usize))
+        }
+        Insn::Loop1CharBody { .. } => None,
+        _ => rs_unreachable!("Expected a single-character loop"),
+    }
+}
+
+/// An operation over the matcher of a single-character instruction, so that
+/// loops over many characters dispatch on the instruction only once.
+trait ScmOperation<Input: InputIndexer, Dir: Direction> {
+    type Output;
+    fn run<Scm: SingleCharMatcher<Input, Dir>>(
+        self,
+        input: &Input,
+        dir: Dir,
+        scm: Scm,
+    ) -> Self::Output;
+}
+
+/// Match a single-character loop body between `min` and `max` times, as
+/// `run_scm_loop_impl` does.
+struct DriveScmLoop<Position> {
+    pos: Position,
+    min: usize,
+    max: usize,
+}
+
+impl<Input: InputIndexer, Dir: Direction> ScmOperation<Input, Dir>
+    for DriveScmLoop<Input::Position>
+{
+    type Output = Option<(Input::Position, Input::Position)>;
+    #[inline(always)]
+    fn run<Scm: SingleCharMatcher<Input, Dir>>(
+        self,
+        input: &Input,
+        dir: Dir,
+        scm: Scm,
+    ) -> Self::Output {
+        MatchAttempter::<Input>::run_scm_loop_impl(input, self.pos, self.min, self.max, dir, scm)
+    }
+}
+
+/// Advance a lazy single-character loop to the next position its continuation's
+/// quick check admits. Unless `step_first`, `pos` itself is a candidate. The
+/// output is that position and the iterations left there, or None if the body
+/// stops matching or the iterations run out first.
+struct AdvanceLazyScmLoop<'c, Position> {
+    pos: Position,
+    remaining: usize,
+    check: &'c QuickCheck,
+    step_first: bool,
+}
+
+impl<Input: InputIndexer, Dir: Direction> ScmOperation<Input, Dir>
+    for AdvanceLazyScmLoop<'_, Input::Position>
+{
+    type Output = Option<(Input::Position, usize)>;
+    #[inline(always)]
+    fn run<Scm: SingleCharMatcher<Input, Dir>>(
+        self,
+        input: &Input,
+        dir: Dir,
+        scm: Scm,
+    ) -> Self::Output {
+        let mut pos = self.pos;
+        let mut remaining = self.remaining;
+        if !self.step_first && self.check.admits(input, pos) {
+            return Some((pos, remaining));
+        }
+        loop {
+            if remaining == 0 || !scm.matches(input, dir, &mut pos) {
+                return None;
+            }
+            remaining -= 1;
+            if self.check.admits(input, pos) {
+                return Some((pos, remaining));
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     re: &'a CompiledRegex,
@@ -233,16 +333,27 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         loop_fields: &LoopFields,
         loop_data: &mut LoopData<Input::Position>,
     ) {
-        bts.push(BacktrackInsn::SetLoopData {
-            id: loop_fields.loop_id,
-            data: *loop_data,
-        });
+        // Backtracking runs no instruction between two adjacent undo entries, so
+        // when the newest one already restores this loop, the state this entry
+        // would restore is never observed. Iterations that leave no alternative
+        // then grow the stack by nothing.
+        let restored = matches!(
+            bts.last(),
+            Some(BacktrackInsn::SetLoopData { id, .. }) if *id == loop_fields.loop_id
+        );
+        if !restored {
+            bts.push(BacktrackInsn::SetLoopData {
+                id: loop_fields.loop_id,
+                data: *loop_data,
+            });
+        }
         loop_data.iters += 1;
         loop_data.entry = pos;
     }
 
-    fn run_loop(
+    fn run_loop<Dir: Direction>(
         &mut self,
+        input: &Input,
         loop_fields: &'a LoopFields,
         pos: Input::Position,
         ip: IP,
@@ -250,8 +361,15 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         let loop_data = &mut self.s.loops[loop_fields.loop_id as usize];
         let iteration = loop_data.iters;
 
-        let do_taken = iteration < loop_fields.max_iters;
-        let do_not_taken = iteration >= loop_fields.min_iters;
+        let mut do_taken = iteration < loop_fields.max_iters;
+        let mut do_not_taken = iteration >= loop_fields.min_iters;
+        // An arm whose quick check rejects this position would fail at once, so
+        // it is neither taken nor left for backtracking.
+        if Dir::FORWARD {
+            do_taken = do_taken && check_admits(self.re, loop_fields.body_check, input, pos);
+            do_not_taken =
+                do_not_taken && check_admits(self.re, loop_fields.exit_check, input, pos);
+        }
 
         let loop_taken_ip = ip + 1;
         let loop_not_taken_ip = loop_fields.exit as IP;
@@ -345,8 +463,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         Some((min_pos, max_pos))
     }
 
-    // Helper function to extract the duplicated match blocks that handle different instruction types
-    // with different matcher functions. This significantly reduces code duplication and compile times.
+    // Drive the single-character loop at `ip` between `min` and `max` times.
     fn with_scm_loop_impl<Dir: Direction>(
         re: &CompiledRegex,
         input: &Input,
@@ -356,68 +473,49 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         dir: Dir,
         ip: IP,
     ) -> Option<(Input::Position, Input::Position)> {
-        match re.insns.iat(ip + 1) {
+        Self::with_scm(re, input, dir, ip + 1, DriveScmLoop { pos, min, max })?
+    }
+
+    // Run `op` with the matcher of the single-character instruction at `ip`.
+    // This extracts the duplicated match blocks that handle different instruction
+    // types with different matcher functions, which significantly reduces code
+    // duplication and compile times. Returns None for a character the input
+    // cannot hold.
+    fn with_scm<Dir: Direction, Op: ScmOperation<Input, Dir>>(
+        re: &CompiledRegex,
+        input: &Input,
+        dir: Dir,
+        ip: IP,
+        op: Op,
+    ) -> Option<Op::Output> {
+        Some(match re.insns.iat(ip) {
             &Insn::Char(c) => {
                 let c = <<Input as InputIndexer>::Element as ElementType>::try_from(c)?;
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::Char { c })
+                op.run(input, dir, scm::Char { c })
             }
             &Insn::Bracket(idx) => {
                 let bc = &re.brackets[idx];
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::Bracket { bc })
+                op.run(input, dir, scm::Bracket { bc })
             }
-            Insn::AsciiBracket(bitmap) => Self::run_scm_loop_impl(
-                input,
-                pos,
-                min,
-                max,
-                dir,
-                scm::MatchByteSet { bytes: bitmap },
-            ),
-            Insn::MatchAny => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchAny::new())
+            Insn::AsciiBracket(bitmap) => op.run(input, dir, scm::MatchByteSet { bytes: bitmap }),
+            Insn::MatchAny => op.run(input, dir, scm::MatchAny::new()),
+            Insn::MatchAnyExceptLineTerminator => {
+                op.run(input, dir, scm::MatchAnyExceptLineTerminator::new())
             }
-            Insn::MatchAnyExceptLineTerminator => Self::run_scm_loop_impl(
-                input,
-                pos,
-                min,
-                max,
-                dir,
-                scm::MatchAnyExceptLineTerminator::new(),
-            ),
-            Insn::CharSet(chars) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::CharSet { chars })
-            }
-            &Insn::ByteSet2(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteArraySet(bytes))
-            }
-            &Insn::ByteSet3(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteArraySet(bytes))
-            }
-            &Insn::ByteSet4(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteArraySet(bytes))
-            }
-            Insn::ByteSeq1(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
-            }
-            Insn::ByteSeq2(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
-            }
-            Insn::ByteSeq3(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
-            }
-            Insn::ByteSeq4(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
-            }
-            Insn::ByteSeq5(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
-            }
-            Insn::ByteSeq6(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
-            }
+            Insn::CharSet(chars) => op.run(input, dir, scm::CharSet { chars }),
+            &Insn::ByteSet2(bytes) => op.run(input, dir, scm::MatchByteArraySet(bytes)),
+            &Insn::ByteSet3(bytes) => op.run(input, dir, scm::MatchByteArraySet(bytes)),
+            &Insn::ByteSet4(bytes) => op.run(input, dir, scm::MatchByteArraySet(bytes)),
+            Insn::ByteSeq1(bytes) => op.run(input, dir, scm::MatchByteSeq(bytes)),
+            Insn::ByteSeq2(bytes) => op.run(input, dir, scm::MatchByteSeq(bytes)),
+            Insn::ByteSeq3(bytes) => op.run(input, dir, scm::MatchByteSeq(bytes)),
+            Insn::ByteSeq4(bytes) => op.run(input, dir, scm::MatchByteSeq(bytes)),
+            Insn::ByteSeq5(bytes) => op.run(input, dir, scm::MatchByteSeq(bytes)),
+            Insn::ByteSeq6(bytes) => op.run(input, dir, scm::MatchByteSeq(bytes)),
             _ => {
-                unreachable!("Missing SCM: {:?}", re.insns.iat(ip + 1));
+                unreachable!("Missing SCM: {:?}", re.insns.iat(ip));
             }
-        }
+        })
     }
 
     // Given that ip points at a loop whose body matches exactly one character, run
@@ -437,9 +535,17 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         greedy: bool,
     ) -> Option<IP> {
         let continuation = ip + 2;
+        let check = if Dir::FORWARD {
+            continuation_check(self.re, ip)
+        } else {
+            None
+        };
         if greedy {
-            let (min_pos, max_pos) =
+            let (min_pos, mut max_pos) =
                 Self::with_scm_loop_impl(self.re, input, *pos, min, max, dir, ip)?;
+            if let Some(check) = check {
+                max_pos = Self::retreat_greedy(input, check, min_pos, max_pos)?;
+            }
             if min_pos != max_pos {
                 self.bts.push(BacktrackInsn::GreedyLoop1Char {
                     continuation,
@@ -451,17 +557,47 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         } else {
             // The continuation may succeed close to the start of a long subject.
             // Test each optional character only if the continuation fails.
-            let (min_pos, _) = Self::with_scm_loop_impl(self.re, input, *pos, min, min, dir, ip)?;
-            if min < max {
+            let (mut next, _) = Self::with_scm_loop_impl(self.re, input, *pos, min, min, dir, ip)?;
+            let mut remaining = max - min;
+            if let Some(check) = check {
+                let advance = AdvanceLazyScmLoop {
+                    pos: next,
+                    remaining,
+                    check,
+                    step_first: false,
+                };
+                (next, remaining) = Self::with_scm(self.re, input, dir, ip + 1, advance)??;
+            }
+            if remaining > 0 {
                 self.bts.push(BacktrackInsn::NonGreedyLoop1Char {
                     continuation,
-                    pos: min_pos,
-                    remaining: max - min,
+                    pos: next,
+                    remaining,
                 });
             }
-            *pos = min_pos;
+            *pos = next;
         }
         Some(continuation)
+    }
+
+    /// The last position from `max` back to `min` that `check` admits, or None.
+    /// Every position between them ends a run of matched loop characters.
+    #[inline(always)]
+    fn retreat_greedy(
+        input: &Input,
+        check: &QuickCheck,
+        min: Input::Position,
+        mut max: Input::Position,
+    ) -> Option<Input::Position> {
+        loop {
+            if check.admits(input, max) {
+                return Some(max);
+            }
+            if max == min {
+                return None;
+            }
+            max = input.next_left_pos(max)?;
+        }
     }
 
     // Run a lookaround instruction, which is either forwards or backwards
@@ -590,12 +726,22 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     } else {
                         input.next_right_pos(*max)
                     };
-                    if let Some(newmax) = newmax {
-                        *pos = newmax;
-                        *max = newmax;
-                    } else {
+                    let Some(mut newmax) = newmax else {
                         rs_unreachable!("Should always be able to advance since min != max")
+                    };
+                    if Dir::FORWARD {
+                        if let Some(check) = continuation_check(self.re, *continuation - 2) {
+                            match Self::retreat_greedy(input, check, *min, newmax) {
+                                Some(admitted) => newmax = admitted,
+                                None => {
+                                    self.bts.pop();
+                                    continue;
+                                }
+                            }
+                        }
                     }
+                    *pos = newmax;
+                    *max = newmax;
                     *ip = *continuation;
                     return true;
                 }
@@ -605,22 +751,34 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     pos: loop_pos,
                     remaining,
                 } => {
-                    if *remaining != 0 {
-                        if let Some((next, _)) = Self::with_scm_loop_impl(
-                            self.re,
-                            input,
-                            *loop_pos,
-                            1,
-                            1,
-                            dir,
-                            *continuation - 2,
-                        ) {
-                            *remaining -= 1;
-                            *loop_pos = next;
-                            *pos = next;
-                            *ip = *continuation;
-                            return true;
+                    let loop_ip = *continuation - 2;
+                    let check = if Dir::FORWARD {
+                        continuation_check(self.re, loop_ip)
+                    } else {
+                        None
+                    };
+                    let advanced = match check {
+                        Some(check) => {
+                            let advance = AdvanceLazyScmLoop {
+                                pos: *loop_pos,
+                                remaining: *remaining,
+                                check,
+                                step_first: true,
+                            };
+                            Self::with_scm(self.re, input, dir, loop_ip + 1, advance).flatten()
                         }
+                        None if *remaining != 0 => {
+                            Self::with_scm_loop_impl(self.re, input, *loop_pos, 1, 1, dir, loop_ip)
+                                .map(|(next, _)| (next, *remaining - 1))
+                        }
+                        None => None,
+                    };
+                    if let Some((next, left)) = advanced {
+                        *remaining = left;
+                        *loop_pos = next;
+                        *pos = next;
+                        *ip = *continuation;
+                        return true;
                     }
                     self.bts.pop();
                 }
@@ -878,15 +1036,22 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         start_group,
                         end_group,
                         continuation,
+                        body_check,
                     } => {
-                        if self.run_lookaround::<Forward>(
-                            input,
-                            ip + 1,
-                            pos,
-                            start_group,
-                            end_group,
-                            negate,
-                        ) {
+                        // The body always runs forwards, whatever this assertion's direction.
+                        let holds = if check_admits(re, body_check, input, pos) {
+                            self.run_lookaround::<Forward>(
+                                input,
+                                ip + 1,
+                                pos,
+                                start_group,
+                                end_group,
+                                negate,
+                            )
+                        } else {
+                            negate
+                        };
+                        if holds {
                             ip = continuation as IP;
                             continue 'nextinsn;
                         } else {
@@ -915,18 +1080,30 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         }
                     }
 
-                    &Insn::Alt { secondary } => {
-                        self.push_backtrack(BacktrackInsn::SetPosition {
-                            ip: secondary as IP,
-                            pos,
-                        });
+                    &Insn::Alt {
+                        secondary,
+                        primary_check,
+                        secondary_check,
+                    } => {
+                        // A branch whose quick check rejects this position would
+                        // fail at once: skip it, or leave no alternative for it.
+                        if Dir::FORWARD && !check_admits(re, primary_check, input, pos) {
+                            ip = secondary as IP;
+                            continue 'nextinsn;
+                        }
+                        if !Dir::FORWARD || check_admits(re, secondary_check, input, pos) {
+                            self.push_backtrack(BacktrackInsn::SetPosition {
+                                ip: secondary as IP,
+                                pos,
+                            });
+                        }
                         next_or_bt!(true);
                     }
 
                     Insn::EnterLoop(fields) => {
                         // Entering a loop, not re-entering it.
                         self.s.loops.mat(fields.loop_id as usize).iters = 0;
-                        match self.run_loop(fields, pos, ip) {
+                        match self.run_loop::<Dir>(input, fields, pos, ip) {
                             Some(next_ip) => {
                                 ip = next_ip;
                                 continue 'nextinsn;
@@ -939,7 +1116,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
                     &Insn::LoopAgain { begin } => {
                         let act = match re.insns.iat(begin as IP) {
-                            Insn::EnterLoop(fields) => self.run_loop(fields, pos, begin as IP),
+                            Insn::EnterLoop(fields) => {
+                                self.run_loop::<Dir>(input, fields, pos, begin as IP)
+                            }
                             _ => rs_unreachable!("EnterLoop should always refer to loop field"),
                         };
                         match act {
@@ -955,6 +1134,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         min_iters,
                         max_iters,
                         greedy,
+                        ..
                     } => {
                         if let Some(next_ip) = self
                             .run_scm_loop(input, dir, &mut pos, min_iters, max_iters, ip, greedy)

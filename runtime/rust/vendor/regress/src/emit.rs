@@ -6,6 +6,7 @@ use crate::ir;
 use crate::ir::Node;
 #[cfg(not(feature = "utf16"))]
 use crate::literal::lower_code_point_sequence;
+use crate::quickcheck::{self, NO_QUICK_CHECK};
 use crate::startpredicate;
 use crate::types::{BracketContents, CaptureGroupID, LoopID};
 #[cfg(feature = "utf16")]
@@ -149,14 +150,18 @@ impl Emitter {
         // Iterate over all alternatives but the last.
         for cps in priors.iter() {
             // Start with an alt jumping to the next string.
-            let alt_idx = self.emit_insn_offset(Insn::Alt { secondary: 0 });
+            let alt_idx = self.emit_insn_offset(Insn::Alt {
+                secondary: 0,
+                primary_check: NO_QUICK_CHECK,
+                secondary_check: NO_QUICK_CHECK,
+            });
             self.emit_code_point_sequence(cps, icase);
             // On success, jump past the remaining alternatives.
             // On failure, the Alt resumes at the next alternative.
             jump_fixups.push(self.emit_insn_offset(Insn::Jump { target: 0 }));
             let next = self.next_offset(); // where the next alternative starts
             match self.get_insn(alt_idx) {
-                Insn::Alt { secondary } => *secondary = next,
+                Insn::Alt { secondary, .. } => *secondary = next,
                 _ => unreachable!("Instruction should be Alt"),
             }
         }
@@ -272,7 +277,7 @@ impl Emitter {
                     let exit = self.next_offset();
                     // Fix up our jump targets.
                     match self.get_insn(alt_instruction_index) {
-                        Insn::Alt { secondary } => *secondary = right_branch_index,
+                        Insn::Alt { secondary, .. } => *secondary = right_branch_index,
                         _ => panic!("Should be an Alt instruction"),
                     }
                     match self.get_insn(jump_instruction_index) {
@@ -293,7 +298,11 @@ impl Emitter {
                     Node::Alt(left, right) => {
                         // Alternation is followed by the primary branch and has a jump to secondary
                         // branch. After primary branch, jump to the continuation.
-                        let alt_insn = self.emit_insn_offset(Insn::Alt { secondary: 0 });
+                        let alt_insn = self.emit_insn_offset(Insn::Alt {
+                            secondary: 0,
+                            primary_check: NO_QUICK_CHECK,
+                            secondary_check: NO_QUICK_CHECK,
+                        });
                         stack.push(Emitter::NodeAltMiddle {
                             alt_instruction_index: alt_insn,
                             right_node: right,
@@ -336,6 +345,8 @@ impl Emitter {
                             max_iters: quant.max.unwrap_or(usize::MAX),
                             greedy: quant.greedy,
                             exit: 0,
+                            body_check: NO_QUICK_CHECK,
+                            exit_check: NO_QUICK_CHECK,
                         }));
                         self.result.loops += 1;
                         // Emit a sequence of ResetCaptureGroup for any contained groups.
@@ -352,6 +363,7 @@ impl Emitter {
                             min_iters: quant.min,
                             max_iters: quant.max.unwrap_or(usize::MAX),
                             greedy: quant.greedy,
+                            continuation_check: NO_QUICK_CHECK,
                         });
                         stack.push(Emitter::Node(loopee));
                     }
@@ -383,6 +395,7 @@ impl Emitter {
                                 start_group: *start_group,
                                 end_group: *end_group,
                                 continuation: 0,
+                                body_check: NO_QUICK_CHECK,
                             })
                         };
                         let prev_in_lookbehind = self.in_lookbehind;
@@ -463,10 +476,15 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
             group_names: None,
             flags: n.flags,
             start_pred: startpredicate::predicate_for_re(n),
+            quick_checks: Vec::new(),
+            start_check: NO_QUICK_CHECK,
         },
     };
     emitter.emit_node(&n.node);
     let mut result = emitter.result;
+    if !result.flags.no_opt {
+        quickcheck::annotate(&mut result);
+    }
     debug_assert!(
         result.group_names.is_none(),
         "Group names should not be set"

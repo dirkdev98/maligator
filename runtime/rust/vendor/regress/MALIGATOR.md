@@ -93,3 +93,51 @@ assertion pushes an exhaustion sentinel that prevents it from backtracking into
 the enclosing match. Returning from the assertion discards its alternatives.
 A successful positive assertion gives the enclosing match undo entries for
 its captures, so backtracking past the assertion still restores them.
+
+# Quick checks
+
+The backtracker tries alternatives, lookaheads and loop exits whose first
+characters cannot match the subject; marked's inline-text rule tries its whole
+set of stop conditions after each character it consumes. After emission, the
+local backend gives the instructions that branch a quick check in the style of
+V8's irregexp: up to eight prefixes, each a class for the next character and one
+for the character after it. An alternative, a loop body or exit, a lookahead body and the
+continuation of a single-character loop each test their check before the matcher
+pushes or runs them, and skip the work when no prefix admits the position. A
+greedy single-character loop retreats straight to the last position its
+continuation admits, and a lazy one advances to the first.
+
+The analysis follows the instructions, so a class is as case-aware as the matcher
+that emitted it. Classes are exact for ASCII, and every other character is one
+member, so a check never rejects a non-ASCII character a branch could match.
+Captures, `^`, word boundaries, lookbehinds and negative lookaheads are
+transparent; `$` admits only the end of input, or a line terminator with the `m`
+flag; a positive lookahead intersects its body with what follows it.
+Backreferences, cycles along the current path and exhausted analysis fuel admit
+anything. A check that admits most ASCII pairs is dropped because testing it costs
+more than it saves. Checks only apply to instructions that read forwards, so the
+instructions a lookbehind runs backwards keep none.
+
+A pattern with no start predicate gets one from the same analysis when that
+limits its first character to at most half of ASCII, plus possibly every
+non-ASCII character. Non-ASCII
+characters map to every UTF-8 lead byte, as the wide searches map them, so a byte
+search never stops inside a character.
+
+# Single-position searches
+
+`Regex::rejects_search_latin1` and `rejects_search_utf16` tell the runtime that a
+sticky search, or a search of a pattern anchored with `^` outside multiline mode,
+cannot match without running the matcher. Such a search tries only one position:
+the anchored pattern fails outright past the start, and otherwise the pattern's
+entry check decides on the first two characters. The UTF-16 form reads surrogate
+pairs as one character in Unicode mode, as the matcher does.
+
+# Loop state undo entries
+
+Entering a loop saves the loop's iteration count and entry position for
+backtracking. When the most recent backtrack entry already saves the same loop,
+backtracking restores the older state right after the newer one, so the newer
+state is never observed and the backend skips its push. A loop whose iterations
+leave no alternative, such as one whose exit check rejects every position it
+passes, then keeps one entry instead of one per iteration.

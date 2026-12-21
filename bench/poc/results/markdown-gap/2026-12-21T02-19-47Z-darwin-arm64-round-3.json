@@ -1,0 +1,260 @@
+{
+	"timestampUtc": "2026-12-21T02-19-47Z",
+	"assessment": "indicative",
+	"baseCommit": "c0830331a7456ff76baf54780ae0f76355911d70",
+	"host": {
+		"system": "Darwin",
+		"release": "27.2.1",
+		"arch": "arm64",
+		"power": "AC",
+		"nice": 15
+	},
+	"versions": {
+		"node": "v26.13.0",
+		"bun": "1.5.0"
+	},
+	"workload": {
+		"script": "bench/markdown/md2html.mjs",
+		"renders": 20,
+		"marked": "18.2.0",
+		"yaml": "2.9.1"
+	},
+	"markdownPairs": [
+		{
+			"pair": 1,
+			"order": [
+				"base",
+				"candidate"
+			],
+			"samples": {
+				"base": {
+					"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+					"wallSeconds": 2.22,
+					"cycles": 7335482636,
+					"instructions": 32954196594,
+					"maxRssBytes": 68894720,
+					"timeOutput": "        2.22 real         2.09 user         0.04 sys\n            68894720  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                3995  page reclaims\n                 393  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   1  voluntary context switches\n                8368  involuntary context switches\n         32954196594  instructions retired\n          7335482636  cycles elapsed\n            62489056  peak memory footprint"
+				},
+				"candidate": {
+					"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+					"wallSeconds": 1.56,
+					"cycles": 5240580255,
+					"instructions": 24942796485,
+					"maxRssBytes": 92471296,
+					"timeOutput": "        1.56 real         1.48 user         0.03 sys\n            92471296  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                5430  page reclaims\n                 396  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                4838  involuntary context switches\n         24942796485  instructions retired\n          5240580255  cycles elapsed\n            84902368  peak memory footprint"
+				}
+			}
+		},
+		{
+			"pair": 2,
+			"order": [
+				"candidate",
+				"base"
+			],
+			"samples": {
+				"candidate": {
+					"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+					"wallSeconds": 1.66,
+					"cycles": 5415517723,
+					"instructions": 24925132597,
+					"maxRssBytes": 92176384,
+					"timeOutput": "        1.66 real         1.56 user         0.03 sys\n            92176384  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                5787  page reclaims\n                  23  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                6051  involuntary context switches\n         24925132597  instructions retired\n          5415517723  cycles elapsed\n            85524936  peak memory footprint"
+				},
+				"base": {
+					"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+					"wallSeconds": 2.05,
+					"cycles": 7011508346,
+					"instructions": 32852871477,
+					"maxRssBytes": 71598080,
+					"timeOutput": "        2.05 real         2.00 user         0.02 sys\n            71598080  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                4529  page reclaims\n                  23  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                1861  involuntary context switches\n         32852871477  instructions retired\n          7011508346  cycles elapsed\n            65192416  peak memory footprint"
+				}
+			}
+		},
+		{
+			"pair": 3,
+			"order": [
+				"base",
+				"candidate"
+			],
+			"samples": {
+				"base": {
+					"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+					"wallSeconds": 2.08,
+					"cycles": 7053155828,
+					"instructions": 32860051427,
+					"maxRssBytes": 72761344,
+					"timeOutput": "        2.08 real         2.02 user         0.02 sys\n            72761344  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                4599  page reclaims\n                  23  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2583  involuntary context switches\n         32860051427  instructions retired\n          7053155828  cycles elapsed\n            66355680  peak memory footprint"
+				},
+				"candidate": {
+					"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+					"wallSeconds": 1.45,
+					"cycles": 5060888032,
+					"instructions": 24871723917,
+					"maxRssBytes": 92160000,
+					"timeOutput": "        1.45 real         1.44 user         0.01 sys\n            92160000  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                5784  page reclaims\n                  23  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                1141  involuntary context switches\n         24871723917  instructions retired\n          5060888032  cycles elapsed\n            84918752  peak memory footprint"
+				}
+			}
+		}
+	],
+	"markdownControls": {
+		"node": [
+			{
+				"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+				"wallSeconds": 0.65,
+				"cycles": 2711708758,
+				"instructions": 7880679534,
+				"maxRssBytes": 206536704,
+				"timeOutput": "        0.65 real         0.82 user         0.05 sys\n           206536704  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n               12867  page reclaims\n                  78  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                 142  voluntary context switches\n                2074  involuntary context switches\n          7880679534  instructions retired\n          2711708758  cycles elapsed\n           173070392  peak memory footprint"
+			},
+			{
+				"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+				"wallSeconds": 0.55,
+				"cycles": 2583164888,
+				"instructions": 7848775389,
+				"maxRssBytes": 209764352,
+				"timeOutput": "        0.55 real         0.76 user         0.04 sys\n           209764352  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n               13051  page reclaims\n                  77  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2456  involuntary context switches\n          7848775389  instructions retired\n          2583164888  cycles elapsed\n           176527992  peak memory footprint"
+			},
+			{
+				"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+				"wallSeconds": 0.6,
+				"cycles": 2684505487,
+				"instructions": 7871581000,
+				"maxRssBytes": 193085440,
+				"timeOutput": "        0.60 real         0.81 user         0.04 sys\n           193085440  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n               11993  page reclaims\n                  77  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2062  involuntary context switches\n          7871581000  instructions retired\n          2684505487  cycles elapsed\n           158076968  peak memory footprint"
+			}
+		],
+		"bun": [
+			{
+				"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+				"wallSeconds": 0.55,
+				"cycles": 2452933983,
+				"instructions": 6425605406,
+				"maxRssBytes": 88571904,
+				"timeOutput": "        0.55 real         0.70 user         0.07 sys\n            88571904  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                5538  page reclaims\n                1252  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                  89  voluntary context switches\n                5311  involuntary context switches\n          6425605406  instructions retired\n          2452933983  cycles elapsed\n            67699480  peak memory footprint"
+			},
+			{
+				"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+				"wallSeconds": 0.49,
+				"cycles": 2442545460,
+				"instructions": 6359019311,
+				"maxRssBytes": 93159424,
+				"timeOutput": "        0.49 real         0.74 user         0.04 sys\n            93159424  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                6952  page reclaims\n                  56  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   3  voluntary context switches\n                5032  involuntary context switches\n          6359019311  instructions retired\n          2442545460  cycles elapsed\n            69681920  peak memory footprint"
+			},
+			{
+				"output": "e8f8b525 The Lantern Coast Mira Vale 3",
+				"wallSeconds": 0.46,
+				"cycles": 2369081779,
+				"instructions": 6382321993,
+				"maxRssBytes": 88129536,
+				"timeOutput": "        0.46 real         0.69 user         0.06 sys\n            88129536  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                6656  page reclaims\n                  55  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                6293  involuntary context switches\n          6382321993  instructions retired\n          2369081779  cycles elapsed\n            66847488  peak memory footprint"
+			}
+		]
+	},
+	"express": {
+		"script": "bench/http/express-in-process.cjs",
+		"requests": 20000,
+		"mode": "parsed",
+		"samples": {
+			"base": {
+				"output": "{\"mode\":\"parsed\",\"control\":false,\"completed\":20000,\"checksum\":5994000,\"oracles\":[{\"url\":\"/users/a%20b?search=teeth&tag=one&tag=two\",\"status\":200,\"body\":\"{\\\"id\\\":\\\"a b\\\",\\\"query\\\":{\\\"search\\\":\\\"teeth\\\",\\\"tag\\\":[\\\"one\\\",\\\"two\\\"]}}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"59\",\"etag\":\"W/\\\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\\\"\"}},{\"url\":\"/middleware\",\"status\":200,\"body\":\"{\\\"order\\\":[\\\"application\\\",\\\"route\\\",\\\"async\\\",\\\"handler\\\"]}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"51\",\"etag\":\"W/\\\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\\\"\"}},{\"url\":\"/cookie\",\"status\":302,\"body\":\"Found. Redirecting to /redirect-target\",\"headers\":{\"set-cookie\":\"wave=zero; Path=/; HttpOnly; SameSite=Lax\",\"location\":\"/redirect-target\",\"vary\":\"Accept\",\"content-type\":\"text/plain; charset=utf-8\",\"content-length\":\"38\"}},{\"url\":\"/redirect-target\",\"status\":200,\"body\":\"redirected\",\"headers\":{\"content-type\":\"text/html; charset=utf-8\",\"content-length\":\"10\",\"etag\":\"W/\\\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\\\"\"}},{\"url\":\"/missing\",\"status\":404,\"body\":\"{\\\"error\\\":\\\"Not found: GET /missing\\\"}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"35\",\"etag\":\"W/\\\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\\\"\"}},{\"url\":\"/async-error\",\"status\":500,\"body\":\"{\\\"error\\\":\\\"wave-0 async rejection\\\"}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"34\",\"etag\":\"W/\\\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\\\"\"}},{\"url\":\"/json\",\"status\":201,\"body\":\"{\\\"body\\\":{\\\"enabled\\\":true,\\\"count\\\":2}}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"35\",\"etag\":\"W/\\\"23-9ReylsKAYIWWUZy9NkChQSOOims\\\"\"}},{\"url\":\"/form\",\"status\":200,\"body\":\"{\\\"body\\\":{\\\"name\\\":\\\"Maligator\\\",\\\"role\\\":\\\"runtime\\\"}}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"46\",\"etag\":\"W/\\\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\\\"\"}}],\"elapsedMs\":397.054417,\"requestsPerSecond\":50370.929383213486}",
+				"wallSeconds": 0.71,
+				"cycles": 2272787030,
+				"instructions": 8238557354,
+				"maxRssBytes": 31604736,
+				"timeOutput": "        0.71 real         0.65 user         0.01 sys\n            31604736  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                1511  page reclaims\n                 606  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                1851  involuntary context switches\n          8238557354  instructions retired\n          2272787030  cycles elapsed\n            22184368  peak memory footprint"
+			},
+			"candidate": {
+				"output": "{\"mode\":\"parsed\",\"control\":false,\"completed\":20000,\"checksum\":5994000,\"oracles\":[{\"url\":\"/users/a%20b?search=teeth&tag=one&tag=two\",\"status\":200,\"body\":\"{\\\"id\\\":\\\"a b\\\",\\\"query\\\":{\\\"search\\\":\\\"teeth\\\",\\\"tag\\\":[\\\"one\\\",\\\"two\\\"]}}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"59\",\"etag\":\"W/\\\"3b-jftz2Z4niLOQUwp1HF5WfnENZXU\\\"\"}},{\"url\":\"/middleware\",\"status\":200,\"body\":\"{\\\"order\\\":[\\\"application\\\",\\\"route\\\",\\\"async\\\",\\\"handler\\\"]}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"51\",\"etag\":\"W/\\\"33-Ffg3Rybzkc+C/8nX7ltzApLHYmE\\\"\"}},{\"url\":\"/cookie\",\"status\":302,\"body\":\"Found. Redirecting to /redirect-target\",\"headers\":{\"set-cookie\":\"wave=zero; Path=/; HttpOnly; SameSite=Lax\",\"location\":\"/redirect-target\",\"vary\":\"Accept\",\"content-type\":\"text/plain; charset=utf-8\",\"content-length\":\"38\"}},{\"url\":\"/redirect-target\",\"status\":200,\"body\":\"redirected\",\"headers\":{\"content-type\":\"text/html; charset=utf-8\",\"content-length\":\"10\",\"etag\":\"W/\\\"a-N6h6tSyPlT4tVn5innn2HYn3BBk\\\"\"}},{\"url\":\"/missing\",\"status\":404,\"body\":\"{\\\"error\\\":\\\"Not found: GET /missing\\\"}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"35\",\"etag\":\"W/\\\"23-Kb1vb9DRX07JG0iYltf2olWPMBs\\\"\"}},{\"url\":\"/async-error\",\"status\":500,\"body\":\"{\\\"error\\\":\\\"wave-0 async rejection\\\"}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"34\",\"etag\":\"W/\\\"22-7HbNi4WreOFftRiZCOl1Wq7cjPU\\\"\"}},{\"url\":\"/json\",\"status\":201,\"body\":\"{\\\"body\\\":{\\\"enabled\\\":true,\\\"count\\\":2}}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"35\",\"etag\":\"W/\\\"23-9ReylsKAYIWWUZy9NkChQSOOims\\\"\"}},{\"url\":\"/form\",\"status\":200,\"body\":\"{\\\"body\\\":{\\\"name\\\":\\\"Maligator\\\",\\\"role\\\":\\\"runtime\\\"}}\",\"headers\":{\"content-type\":\"application/json; charset=utf-8\",\"content-length\":\"46\",\"etag\":\"W/\\\"2e-6m7VhCAEWh65ABna09Zy21LDNy4\\\"\"}}],\"elapsedMs\":401.62495800000005,\"requestsPerSecond\":49797.70206412321}",
+				"wallSeconds": 0.65,
+				"cycles": 2154223517,
+				"instructions": 8245553636,
+				"maxRssBytes": 32096256,
+				"timeOutput": "        0.65 real         0.59 user         0.02 sys\n            32096256  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                1540  page reclaims\n                 609  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   1  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2012  involuntary context switches\n          8245553636  instructions retired\n          2154223517  cycles elapsed\n            22643144  peak memory footprint"
+			}
+		}
+	},
+	"profile": {
+		"tool": "macOS sample",
+		"seconds": 5,
+		"intervalMs": 1,
+		"renders": 160,
+		"base": {
+			"mainThread": 3672,
+			"exclusive": {
+				"RegExp": 1482,
+				"property access": 516,
+				"string and memory": 369,
+				"binary and compare ops": 348,
+				"call dispatch": 311,
+				"generated JavaScript": 269,
+				"other": 260,
+				"GC": 117
+			},
+			"regexpCallers": {
+				"inlineText": 512,
+				"lheading": 151,
+				"_23n": 97,
+				"_23r": 58,
+				"emStrong": 29,
+				"paragraph": 25,
+				"tag": 23,
+				"url": 20,
+				"fences": 20,
+				"reflink": 14,
+				"blockquote": 14,
+				"table": 14,
+				"link": 11,
+				"br": 10,
+				"heading": 10,
+				"del": 9,
+				"codespan": 9,
+				"P": 9,
+				"autolink": 8,
+				"space": 8
+			},
+			"inclusive": {
+				"regexp_builtin_exec_at": 1395,
+				"regexp_matcher_exec_general": 1361,
+				"mal_regexp_exec_fast": 11,
+				"regress next_match": 1015,
+				"regress try_at_pos": 982
+			}
+		},
+		"candidate": {
+			"mainThread": 3766,
+			"exclusive": {
+				"RegExp": 851,
+				"property access": 670,
+				"binary and compare ops": 537,
+				"call dispatch": 451,
+				"string and memory": 423,
+				"other": 367,
+				"generated JavaScript": 354,
+				"GC": 113
+			},
+			"regexpCallers": {
+				"lheading": 129,
+				"inlineText": 127,
+				"_23n": 29,
+				"_23r": 24,
+				"paragraph": 19,
+				"emStrong": 17,
+				"table": 17,
+				"url": 16,
+				"link": 14,
+				"P": 11,
+				"blockquote": 9,
+				"space": 9,
+				"fences": 6,
+				"heading": 2
+			},
+			"inclusive": {
+				"regexp_builtin_exec_at": 704,
+				"regexp_matcher_exec_general": 595,
+				"mal_regexp_exec_fast": 44,
+				"regress next_match": 409,
+				"regress try_at_pos": 372
+			}
+		}
+	}
+}

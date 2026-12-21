@@ -3103,11 +3103,22 @@ fn preferred_exec<U: SubjectUnit>(
     (plan.capture_count + 1) as i32
 }
 
+/// A general search that `Regex::rejects_search_*` ruled out finds no match. Like
+/// a general execution without one, it leaves no match to copy captures from.
+fn general_search_rejected(cp: &mut CompiledPattern) -> i32 {
+    cp.last = None;
+    cp.fast_last_groups = 0;
+    0
+}
+
 /// Runs the allocation-free plan, if the pattern has one, from a `start` the caller
 /// has bounded by the subject length. `caps_out` holds `FAST_CAPTURE_SLOTS` slots,
 /// which every plan's groups fit. Unlike `mal_regexp_exec`, this entry takes no
 /// subject identity, reports no execution flags and retains no scratch, so a hit
-/// reaches the plan walk through one out-of-line call.
+/// reaches the plan walk through one out-of-line call. A pattern without a plan
+/// still answers here when its engine rules out the only position the search
+/// would try: most anchored rules of a tokenizer fail on their first characters,
+/// and the general entry's subject caches, scratch and memo cost more than that.
 #[no_mangle]
 pub unsafe extern "C" fn mal_regexp_exec_fast(
     handle: *mut core::ffi::c_void,
@@ -3123,11 +3134,13 @@ pub unsafe extern "C" fn mal_regexp_exec_fast(
     let subj = unsafe { nullable_u16_slice(subject, subject_len) };
     let start = code_point_start(cp.unicode_mode, subj, start);
     if cp.fast.is_none() {
-        return if cp.preferred.is_some() {
-            preferred_exec(cp, subj, start, caps_out)
-        } else {
-            EXEC_NO_FAST_PLAN
-        };
+        if cp.preferred.is_some() {
+            return preferred_exec(cp, subj, start, caps_out);
+        }
+        if cp.re.rejects_search_utf16(subj, start, cp.sticky) {
+            return general_search_rejected(cp);
+        }
+        return EXEC_NO_FAST_PLAN;
     }
     if fast_rejects_one_position(cp, subj, start) {
         return 0;
@@ -3150,11 +3163,13 @@ pub unsafe extern "C" fn mal_regexp_exec_fast_latin1(
     debug_assert!(start <= subject_len);
     let subj = unsafe { nullable_slice(subject, subject_len) };
     if cp.fast.is_none() {
-        return if cp.preferred.is_some() {
-            preferred_exec(cp, subj, start, caps_out)
-        } else {
-            EXEC_NO_FAST_PLAN
-        };
+        if cp.preferred.is_some() {
+            return preferred_exec(cp, subj, start, caps_out);
+        }
+        if cp.re.rejects_search_latin1(subj, start, cp.sticky) {
+            return general_search_rejected(cp);
+        }
+        return EXEC_NO_FAST_PLAN;
     }
     if fast_rejects_one_position(cp, subj, start) {
         return 0;

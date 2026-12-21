@@ -183,7 +183,7 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
             StateMatch::Continue
         }
 
-        &Insn::Alt { secondary } => {
+        &Insn::Alt { secondary, .. } => {
             let mut left = s.clone();
             left.ip += 1;
             s.ip = secondary as usize;
@@ -248,6 +248,7 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
             start_group: _,
             end_group: _,
             continuation,
+            ..
         } => {
             // Enter into the lookaround's instruction stream.
             s.ip += 1;
@@ -295,6 +296,7 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
             min_iters,
             max_iters,
             greedy,
+            ..
         } => {
             let loop_ip = s.ip;
             let continuation = loop_ip + 2;

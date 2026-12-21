@@ -186,6 +186,7 @@ mod matchers;
 mod optimizer;
 mod parse;
 mod position;
+mod quickcheck;
 mod scm;
 mod startpredicate;
 mod types;

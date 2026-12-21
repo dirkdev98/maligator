@@ -103,7 +103,8 @@ int32_t mal_regexp_exec_latin1(void *handle, const uint8_t *subject, size_t subj
  * greater than subject_len, into MAL_REGEXP_FAST_CAPTURE_SLOTS slots. Returns the
  * group count, 0 on no match, or MAL_REGEXP_EXEC_NO_FAST_PLAN; the plan retains no
  * scratch and needs no subject identity. A trial whose greedy path fails may
- * decline even if the same pattern handled an earlier subject. */
+ * decline even if the same pattern handled an earlier subject. A pattern without
+ * a plan returns 0 when the engine rules out the only position its search tries. */
 int32_t mal_regexp_exec_fast(void *handle, const uint16_t *subject, size_t subject_len,
                              size_t start, int32_t *caps_out);
 int32_t mal_regexp_exec_fast_latin1(void *handle, const uint8_t *subject,
