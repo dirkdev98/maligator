@@ -109,6 +109,13 @@ it, in `lib/libmal_runtime_compiler.a`. Only an internal build with
 compiler revision prepared. The component compiles eval code in a private realm of
 the running process, so it needs a realms-enabled pack.
 
+Each isolate keeps the plans it compiled, so a repeated `eval` or `Function` with the
+same source and context binds a cached plan instead of compiling again. The cache
+holds at most 64 plans and 4 MiB, or 1/16 of the heap limit when that is smaller,
+and it drops its plans when the heap runs over its limit. `MAL_EVAL_PLAN_CACHE=off`
+disables it, a number sets the plan limit, and `MAL_EVAL_PLAN_CACHE_STATS=1` prints
+its counters as JSON on stderr when the isolate ends.
+
 The x86-64 Linux sanitizer pack compiles runtime C with Zig and links Clang's
 compiler-rt ASan+UBSan runtime statically. Install the x86-64 Linux compiler-rt
 archives alongside Clang. When preparing the pack on macOS, set

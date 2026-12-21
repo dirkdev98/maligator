@@ -76,6 +76,8 @@ typedef struct MalRuntimeSourceHooks {
         MalDynamicFunctionKind kind, MalValue new_target, MalValue constructor);
     /** The text a dynamic function was compiled from, or undefined. */
     MalValue (*function_source)(MalVm *vm, i32 function);
+    /** Releases what the host keeps only for reuse, before the heap is judged over its limit. */
+    void (*trim)(MalVm *vm);
 } MalRuntimeSourceHooks;
 
 /**

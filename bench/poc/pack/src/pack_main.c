@@ -936,7 +936,9 @@ MalPocIsolateState *mal_poc_allocate_state(MalPocDefinition **rows, i32 first, i
     }
     state->function_values = calloc((usize) end, sizeof *state->function_values);
     if (state->function_values == nullptr) abort();
+    state->bytes = sizeof *state + (usize) end * (sizeof(void *) + sizeof *state->function_values) + bytes;
     if (cell_count > 0) {
+        state->bytes += (usize) end * sizeof *state->module_cells + cell_count * sizeof *state->cells;
         state->module_cells = calloc((usize) end, sizeof *state->module_cells);
         state->cells = malloc(cell_count * sizeof *state->cells);
         if (state->module_cells == nullptr || state->cells == nullptr) abort();

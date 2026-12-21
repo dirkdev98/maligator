@@ -17,7 +17,7 @@
     if (!(condition)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); abort(); } \
 } while (false)
 
-static MalPortablePlan *load(const char *file, const char **error) {
+static MalPortablePlan *load(const char *file, MalVm *owner, const char **error) {
     FILE *stream = fopen(file, "rb");
     REQUIRE(stream != nullptr && fseek(stream, 0, SEEK_END) == 0);
     long size = ftell(stream);
@@ -26,17 +26,21 @@ static MalPortablePlan *load(const char *file, const char **error) {
     REQUIRE(bytes != nullptr && fread(bytes, 1, (size_t) size, stream) == (size_t) size);
     fclose(stream);
     MalPortablePlan *plan;
-    *error = mal_portable_plan_load(bytes, (size_t) size, &plan);
+    *error = mal_portable_plan_load(bytes, (size_t) size, owner, &plan);
     free(bytes);
     return plan;
 }
 
-static MalPortablePlan *load_plan(const char *file) {
+static MalPortablePlan *load_owned(const char *file, MalVm *owner) {
     const char *error;
-    MalPortablePlan *plan = load(file, &error);
+    MalPortablePlan *plan = load(file, owner, &error);
     if (error != nullptr) fprintf(stderr, "%s: %s\n", file, error);
     REQUIRE(error == nullptr && plan != nullptr);
     return plan;
+}
+
+static MalPortablePlan *load_plan(const char *file) {
+    return load_owned(file, nullptr);
 }
 
 static MalValue global(MalVm *vm) {
@@ -99,7 +103,7 @@ static void reentry(MalVm *vm, const char *a_file, const char *b_file, char **in
     const char *expected[] = {"another version", "primordials policies", "reaches no function", "truncated"};
     for (i32 i = 0; i < (i32) countof(expected); i++) {
         const char *error;
-        REQUIRE(load(invalid[i], &error) == nullptr);
+        REQUIRE(load(invalid[i], nullptr, &error) == nullptr);
         REQUIRE(error != nullptr && strstr(error, expected[i]) != nullptr);
         REQUIRE(vm->dynamic_function_count == before && !mal_poc_exception_pending(vm));
     }
@@ -229,6 +233,58 @@ static void lifetime(MalVm *vm, const char *file, const char *other_file) {
     REQUIRE(peak_occupied > retained_occupied && peak_span <= 16 && rss_growth < 32 * 1024 * 1024);
 }
 
+static usize external_bytes(const MalVm *vm) {
+    return vm->heap.current_usage.array_buffer_bytes;
+}
+
+/* Closures leave the plan through these frames only, so no stale stack word keeps one alive. */
+static MalValue shared_closures[2];
+
+static __attribute__((noinline)) void share_closure(MalVm *vm, MalPortablePlan *plan, u32 index) {
+    shared_closures[index] = start_lifetime(vm, plan, 0);
+}
+
+static __attribute__((noinline)) void drop_closure(MalVm *vm, u32 index) {
+    shared_closures[index] = MAL_VALUE_UNDEFINED;
+    mal_gc_collect(vm);
+}
+
+static __attribute__((noinline)) void call_closure(MalVm *vm, u32 index) {
+    print(invoke(vm, shared_closures[index], MAL_VALUE_UNDEFINED, nullptr, 0));
+}
+
+/*
+ * A plan an isolate loads counts toward its budget from its load to its last
+ * reference, once however many registrations share it, and each registration counts
+ * on its own until it is reclaimed. Releasing the loader's reference, as a cache does
+ * on eviction, leaves the plan charged while a closure still runs it.
+ */
+static void accounting(MalVm *vm, const char *file) {
+    shared_closures[0] = shared_closures[1] = MAL_VALUE_UNDEFINED;
+    MalRootSpan span;
+    mal_gc_root(&span, shared_closures, countof(shared_closures));
+    mal_gc_collect(vm);
+    usize baseline = external_bytes(vm);
+    MalPortablePlan *plan = load_owned(file, vm);
+    usize plan_bytes = external_bytes(vm) - baseline;
+    REQUIRE(plan_bytes > 0 && plan_bytes == mal_portable_plan_bytes(plan));
+    share_closure(vm, plan, 0);
+    usize first = external_bytes(vm) - baseline - plan_bytes;
+    share_closure(vm, plan, 1);
+    usize second = external_bytes(vm) - baseline - plan_bytes - first;
+    REQUIRE(first > 0 && second == first);
+    mal_portable_plan_release(plan);
+    mal_gc_collect(vm);
+    REQUIRE(external_bytes(vm) == baseline + plan_bytes + first + second);
+    drop_closure(vm, 0);
+    REQUIRE(external_bytes(vm) == baseline + plan_bytes + second);
+    call_closure(vm, 1);
+    drop_closure(vm, 1);
+    REQUIRE(external_bytes(vm) == baseline);
+    printf("plan %zu bytes, registration %zu bytes\n", plan_bytes, first);
+    mal_gc_unroot(&span);
+}
+
 typedef struct Child {
     MalPortablePlan *plan;
     char **argv;
@@ -274,6 +330,7 @@ int mal_poc_run_fixture_main(int argc, char **argv) {
     if (argc == 9 && strcmp(argv[1], "reentry") == 0) reentry(vm, argv[2], argv[3], argv + 4);
     else if (argc == 4 && strcmp(argv[1], "lifetime") == 0) lifetime(vm, argv[2], argv[3]);
     else if (argc == 3 && strcmp(argv[1], "isolation") == 0) isolation(vm, argv[2], argv);
+    else if (argc == 3 && strcmp(argv[1], "accounting") == 0) accounting(vm, argv[2]);
     else REQUIRE(false);
     mal_poc_isolate_free(isolate);
     return 0;

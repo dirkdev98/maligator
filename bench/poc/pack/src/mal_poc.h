@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -608,10 +609,27 @@ MalValue mal_poc_portable_importer(MalVm *vm, int32_t function);
 void mal_poc_set_portable_importer(MalValue registration, MalValue importer);
 /* Identifies the realm a portable binding belongs to; null in a pack without realms. */
 const void *mal_poc_current_realm(const MalVm *vm);
-/* A live portable binding can be held by publishing owner as a GC root. */
+/*
+ * A live portable binding can be held by publishing owner as a GC root. The
+ * registration counts `owner_bytes` and its own state toward the VM's heap budget
+ * until the collector reclaims it, and traces the binding's `string_count` strings.
+ */
 bool mal_poc_register_portable(
     MalVm *vm, MalPocDefinition **rows, int32_t count, const char *source_root,
-    bool precise, void *owner, void (*release)(void *), MalValue *registration, void ***blocks);
+    bool precise, void *owner, void (*release)(void *), size_t owner_bytes,
+    MalValue *strings, int32_t string_count, MalValue *registration, void ***blocks);
+/*
+ * Runtime-compiled code reads strings and names through these. They reuse an atom
+ * the isolate already has but intern nothing, since atoms outlive the code: a string
+ * constant stays in its registration's `*slot`, and a name without an atom gets an
+ * uncached lookup.
+ */
+MalValue mal_poc_dynamic_string(MalVm *vm, MalValue registration, const MalPocName *name, MalValue *slot);
+MalValue mal_poc_dynamic_global(MalVm *vm, const MalPocName *name, MalPocSite *site, bool typeof_read);
+MalValue mal_poc_dynamic_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site);
+/* Native memory the VM owns outside its heap, counted toward its budget and allocation clock. */
+void mal_poc_charge_external(MalVm *vm, size_t bytes);
+void mal_poc_release_external(MalVm *vm, size_t bytes);
 bool mal_poc_portable_installer_available(const char *name);
 /*
  * Global EvalDeclarationInstantiation. Each entry holds a declaration kind,

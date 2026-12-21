@@ -1,7 +1,45 @@
 diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/meriyah.cjs
 --- a/node_modules/meriyah/dist/meriyah.cjs
 +++ b/node_modules/meriyah/dist/meriyah.cjs
-@@ -3037,11 +3037,13 @@
+@@ -2743,7 +2743,7 @@
+ class PrivateScope {
+     parser;
+     parent;
+-    refs = Object.create(null);
++    refs = new Map();
+     privateIdentifiers = new Map();
+     constructor(parser, parent) {
+         this.parser = parser;
+@@ -2762,18 +2762,23 @@
+         privateIdentifiers.set(name, this.hasPrivateIdentifier(name) ? value | focusKind : focusKind);
+     }
+     addPrivateIdentifierRef(name) {
+-        this.refs[name] ??= [];
+-        this.refs[name].push(this.parser.tokenStart);
++        let refs = this.refs.get(name);
++        if (refs === undefined)
++            this.refs.set(name, (refs = []));
++        refs.push(this.parser.tokenStart);
+     }
+     validatePrivateIdentifierRefs() {
+-        for (const name in this.refs) {
++        for (const [name, refs] of this.refs) {
+             if (this.hasPrivateIdentifier(name))
+                 continue;
+             if (this.parent) {
+-                (this.parent.refs[name] ??= []).push(...this.refs[name]);
++                let parentRefs = this.parent.refs.get(name);
++                if (parentRefs === undefined)
++                    this.parent.refs.set(name, (parentRefs = []));
++                parentRefs.push(...refs);
+             }
+             else {
+-                const { index, line, column } = this.refs[name][0];
++                const { index, line, column } = refs[0];
+                 throw new ParseError({ index, line, column }, { index: index + name.length, line, column: column + name.length }, 4, name);
+             }
+         }
+@@ -3037,11 +3042,13 @@
          }
          return undefined;
      }
@@ -20,7 +58,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
      }
  }
  function pushComment(comments, options) {
-@@ -3109,7 +3111,22 @@
+@@ -3109,7 +3116,22 @@
          }
      }
      else {
@@ -44,7 +82,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
      }
      return parser.finishNode({
          type: 'Program',
-@@ -3117,7 +3134,7 @@
+@@ -3117,7 +3139,7 @@
          body,
      }, { index: 0, line: 1, column: 0 }, parser.currentLocation);
  }
@@ -53,7 +91,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
      nextToken(parser, context | 32 | 262144);
      const statements = [];
      while (parser.getToken() === 134283267) {
-@@ -3133,10 +3150,10 @@
+@@ -3133,10 +3155,10 @@
                  throw new ParseError(parser.tokenStart, parser.currentLocation, 15);
              }
          }
@@ -66,7 +104,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
      }
      return statements;
  }
-@@ -3298,11 +3315,11 @@
+@@ -3298,11 +3320,11 @@
      }
      return parseExpressionStatement(parser, context, expression, tokenStart);
  }
@@ -80,7 +118,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
      }
      consume(parser, context | 32, 1074790415);
      return parser.finishNode({
-@@ -3391,15 +3408,15 @@
+@@ -3391,15 +3413,15 @@
      }
      return parseExpressionStatement(parser, context, expr, start);
  }
@@ -100,7 +138,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
              }
          }
          matchOrInsertSemicolon(parser, context | 32);
-@@ -3635,8 +3652,8 @@
+@@ -3635,8 +3657,8 @@
      }, start);
  }
  function parseStaticBlock(parser, context, scope, privateScope, start) {
@@ -111,7 +149,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
          4096 |
          1024 |
          4 |
-@@ -3648,7 +3665,7 @@
+@@ -3648,7 +3670,7 @@
              2048 |
              524288 |
              65536;
@@ -120,7 +158,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
  }
  function parseDoWhileStatement(parser, context, scope, privateScope, labels) {
      const start = parser.tokenStart;
-@@ -4317,7 +4334,7 @@
+@@ -4317,7 +4339,7 @@
          }
          else if (imported.type === 'Identifier') {
              validateBindingIdentifier(parser, context, 16, token, 0);
@@ -129,7 +167,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
          }
          else {
              parser.report(25, KeywordDescTable[77932 & 255]);
-@@ -4472,7 +4489,7 @@
+@@ -4472,7 +4494,7 @@
                          tmpExportedNames.push(parser.tokenValue);
                          tmpExportedBindings.push(parser.tokenValue);
                      }
@@ -138,7 +176,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
                  }
                  specifiers.push(parser.finishNode({
                      type: 'ExportSpecifier',
-@@ -4828,7 +4845,7 @@
+@@ -4828,7 +4850,7 @@
                  }
                  functionScope?.reportScopeError();
              }
@@ -147,7 +185,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
          }
          if (context & 1) {
              if (funcNameToken) {
-@@ -6008,7 +6025,7 @@
+@@ -6008,7 +6030,7 @@
                                  (parser.destructible & 128 ? 128 : 0);
                          value = parser.finishNode({
                              type: 'AssignmentPattern',
@@ -156,7 +194,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
                              right,
                          }, tokenStart);
                      }
-@@ -6016,7 +6033,7 @@
+@@ -6016,7 +6038,7 @@
                          destructible |=
                              ((token & 255) === (209006 & 255) ? 128 : 0) |
                                  (token === -2147483527 ? 16 : 0);
@@ -168,7 +206,45 @@ diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/m
 diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/meriyah.mjs
 --- a/node_modules/meriyah/dist/meriyah.mjs
 +++ b/node_modules/meriyah/dist/meriyah.mjs
-@@ -3035,11 +3035,13 @@
+@@ -2741,7 +2741,7 @@
+ class PrivateScope {
+     parser;
+     parent;
+-    refs = Object.create(null);
++    refs = new Map();
+     privateIdentifiers = new Map();
+     constructor(parser, parent) {
+         this.parser = parser;
+@@ -2760,18 +2760,23 @@
+         privateIdentifiers.set(name, this.hasPrivateIdentifier(name) ? value | focusKind : focusKind);
+     }
+     addPrivateIdentifierRef(name) {
+-        this.refs[name] ??= [];
+-        this.refs[name].push(this.parser.tokenStart);
++        let refs = this.refs.get(name);
++        if (refs === undefined)
++            this.refs.set(name, (refs = []));
++        refs.push(this.parser.tokenStart);
+     }
+     validatePrivateIdentifierRefs() {
+-        for (const name in this.refs) {
++        for (const [name, refs] of this.refs) {
+             if (this.hasPrivateIdentifier(name))
+                 continue;
+             if (this.parent) {
+-                (this.parent.refs[name] ??= []).push(...this.refs[name]);
++                let parentRefs = this.parent.refs.get(name);
++                if (parentRefs === undefined)
++                    this.parent.refs.set(name, (parentRefs = []));
++                parentRefs.push(...refs);
+             }
+             else {
+-                const { index, line, column } = this.refs[name][0];
++                const { index, line, column } = refs[0];
+                 throw new ParseError({ index, line, column }, { index: index + name.length, line, column: column + name.length }, 4, name);
+             }
+         }
+@@ -3035,11 +3040,13 @@
          }
          return undefined;
      }
@@ -187,7 +263,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
      }
  }
  function pushComment(comments, options) {
-@@ -3107,7 +3109,22 @@
+@@ -3107,7 +3114,22 @@
          }
      }
      else {
@@ -211,7 +287,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
      }
      return parser.finishNode({
          type: 'Program',
-@@ -3115,7 +3132,7 @@
+@@ -3115,7 +3137,7 @@
          body,
      }, { index: 0, line: 1, column: 0 }, parser.currentLocation);
  }
@@ -220,7 +296,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
      nextToken(parser, context | 32 | 262144);
      const statements = [];
      while (parser.getToken() === 134283267) {
-@@ -3131,10 +3148,10 @@
+@@ -3131,10 +3153,10 @@
                  throw new ParseError(parser.tokenStart, parser.currentLocation, 15);
              }
          }
@@ -233,7 +309,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
      }
      return statements;
  }
-@@ -3296,11 +3313,11 @@
+@@ -3296,11 +3318,11 @@
      }
      return parseExpressionStatement(parser, context, expression, tokenStart);
  }
@@ -247,7 +323,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
      }
      consume(parser, context | 32, 1074790415);
      return parser.finishNode({
-@@ -3389,15 +3406,15 @@
+@@ -3389,15 +3411,15 @@
      }
      return parseExpressionStatement(parser, context, expr, start);
  }
@@ -267,7 +343,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
              }
          }
          matchOrInsertSemicolon(parser, context | 32);
-@@ -3633,8 +3650,8 @@
+@@ -3633,8 +3655,8 @@
      }, start);
  }
  function parseStaticBlock(parser, context, scope, privateScope, start) {
@@ -278,7 +354,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
          4096 |
          1024 |
          4 |
-@@ -3646,7 +3663,7 @@
+@@ -3646,7 +3668,7 @@
              2048 |
              524288 |
              65536;
@@ -287,7 +363,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
  }
  function parseDoWhileStatement(parser, context, scope, privateScope, labels) {
      const start = parser.tokenStart;
-@@ -4315,7 +4332,7 @@
+@@ -4315,7 +4337,7 @@
          }
          else if (imported.type === 'Identifier') {
              validateBindingIdentifier(parser, context, 16, token, 0);
@@ -296,7 +372,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
          }
          else {
              parser.report(25, KeywordDescTable[77932 & 255]);
-@@ -4470,7 +4487,7 @@
+@@ -4470,7 +4492,7 @@
                          tmpExportedNames.push(parser.tokenValue);
                          tmpExportedBindings.push(parser.tokenValue);
                      }
@@ -305,7 +381,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
                  }
                  specifiers.push(parser.finishNode({
                      type: 'ExportSpecifier',
-@@ -4826,7 +4843,7 @@
+@@ -4826,7 +4848,7 @@
                  }
                  functionScope?.reportScopeError();
              }
@@ -314,7 +390,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
          }
          if (context & 1) {
              if (funcNameToken) {
-@@ -6006,7 +6023,7 @@
+@@ -6006,7 +6028,7 @@
                                  (parser.destructible & 128 ? 128 : 0);
                          value = parser.finishNode({
                              type: 'AssignmentPattern',
@@ -323,7 +399,7 @@ diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/m
                              right,
                          }, tokenStart);
                      }
-@@ -6014,7 +6031,7 @@
+@@ -6014,7 +6036,7 @@
                          destructible |=
                              ((token & 255) === (209006 & 255) ? 128 : 0) |
                                  (token === -2147483527 ? 16 : 0);

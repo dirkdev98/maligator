@@ -24,6 +24,7 @@
 #include "./async_function.h"
 #include "./bound_function_object.h"
 #include "./builtin_error.h"
+#include "./builtin_eval.h"
 #include "./builtin_async_generator.h"
 #include "./builtin_data_view.h"
 #include "./builtin_finalization_registry.h"
@@ -5451,6 +5452,9 @@ static void gc_safepoint_step(MalVm *vm) {
         if (g_gc->census_enabled) mal_gc_print_census(vm, "signal");
     }
     if (mal_heap_over_limit(&vm->heap) && !mal_gc_termination) {
+#if MAL_REALMS
+        if (vm->runtime_source != nullptr) vm->runtime_source->trim(vm);
+#endif
         // A fresh major retires unused cursor cells and reclaims floating garbage
         // from an in-flight cycle before we judge the surviving heap.
         mal_gc_collect_pause(vm);

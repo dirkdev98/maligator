@@ -2812,6 +2812,8 @@ typedef struct MalVm {
 #if MAL_REALMS
     const struct MalRuntimeSourceHooks *runtime_source;
     MalRealm *runtime_compiler_realm;
+    /* Plans the runtime compiler keeps for reuse in this isolate. */
+    struct MalRuntimePlanCache *runtime_plan_cache;
 #endif
 } MalVm;
 

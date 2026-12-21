@@ -99,7 +99,7 @@ void mal_poc_launch(MalPocLaunch *launch) {
         exit(2);
     }
     MalPortablePlan *plan;
-    const char *error = mal_portable_plan_load(bytes, size, &plan);
+    const char *error = mal_portable_plan_load(bytes, size, nullptr, &plan);
     free(bytes);
     if (error != nullptr) {
         fprintf(stderr, "maligator runner: %s: %s\n", path, error);

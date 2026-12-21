@@ -16,30 +16,49 @@ typedef struct Family Family;
 
 typedef struct Allocation {
     struct Allocation *next;
+    size_t capacity;
     size_t available;
     alignas(max_align_t) uint8_t bytes[];
 } Allocation;
 
-static void *allocate(Allocation **arena, size_t count, size_t size) {
+/* What `count` elements of `size` bytes take in an arena, or 0 when that overflows. */
+static size_t arena_bytes(size_t count, size_t size) {
     if (count == 0) count = 1;
     const size_t alignment = alignof(max_align_t);
-    if (count > (SIZE_MAX - sizeof(Allocation) - alignment) / size) return nullptr;
-    size_t bytes = (count * size + alignment - 1) & ~(alignment - 1);
+    if (count > (SIZE_MAX - sizeof(Allocation) - alignment) / size) return 0;
+    return (count * size + alignment - 1) & ~(alignment - 1);
+}
+
+/* Adds a zeroed block of `capacity` bytes, which allocations then carve from its end. */
+static Allocation *add_block(Allocation **arena, size_t capacity) {
+    Allocation *block = malloc(sizeof(*block) + capacity);
+    if (block == nullptr) return nullptr;
+    block->next = *arena;
+    block->capacity = capacity;
+    block->available = capacity;
+    *arena = block;
+    memset(block->bytes, 0, capacity);
+    return block;
+}
+
+static void *allocate(Allocation **arena, size_t count, size_t size) {
+    size_t bytes = arena_bytes(count, size);
+    if (bytes == 0) return nullptr;
     Allocation *block = *arena;
     if (block == nullptr || block->available < bytes) {
-        size_t capacity = bytes > 16384 ? bytes : 16384;
-        block = malloc(sizeof(*block) + capacity);
-        if (block == nullptr) return nullptr;
-        block->next = *arena;
-        block->available = capacity;
-        *arena = block;
         // A large allocation must leave the following bump cursor similarly aligned.
-        memset(block->bytes, 0, capacity);
-        block->available -= bytes;
-        return block->bytes + block->available;
+        block = add_block(arena, bytes > 16384 ? bytes : 16384);
+        if (block == nullptr) return nullptr;
     }
     block->available -= bytes;
     return block->bytes + block->available;
+}
+
+/* The memory an arena holds, headers included. */
+static size_t arena_size(const Allocation *block) {
+    size_t total = 0;
+    for (; block != nullptr; block = block->next) total += sizeof(*block) + block->capacity;
+    return total;
 }
 
 static void release_allocations(Allocation *block) {
@@ -71,6 +90,8 @@ typedef struct Operation {
      * literal's entries or a string's name.
      */
     int32_t state;
+    /* String: its slot among a registration's collectable strings, or -1 when it stays interned. */
+    int32_t string;
     /* Call: resolved once every family of the image is read. */
     const Family *callee;
     /* Closure, FunctionValue and module bindings resolve to a local family. */
@@ -125,9 +146,15 @@ struct Family {
 
 struct MalPortablePlan {
     _Atomic uint32_t references;
+    /* The isolate whose budget holds the plan until its last reference, or null for the process. */
+    MalVm *owner;
+    /* The plan's own memory, charged to its owner. */
+    size_t bytes;
     Allocation *arena;
     Family *families;
     uint32_t count;
+    /* The string constants a registration keeps collectable. */
+    uint32_t strings;
     const Family *entry;
     char *source_root;
     const uint8_t *assets;
@@ -139,11 +166,15 @@ struct MalPortablePlan {
 struct MalPortableBinding {
     MalPortablePlan *plan;
     MalVm *vm;
+    /* The binding's own memory, which its registration charges. */
+    size_t bytes;
     const void *realm;
     MalValue owner;
     void **blocks;
     Allocation *arena;
     MalPocDefinition **rows;
+    /* A registration's string constants, which its owner traces; null without a VM. */
+    MalValue *strings;
 };
 
 static const char *const installer_names[] = MAL_RUNNER_INSTALLER_NAMES;
@@ -502,6 +533,72 @@ static void state_of(const Family *family, int32_t index, int32_t *sites, int32_
     }
 }
 
+/* Whether a runtime operation reads its operand at `position` only as a value or as message text. */
+static bool reads_value(int32_t function, int32_t position) {
+    switch (function) {
+    case MAL_POC_RUNTIME_DIRECT_EVAL:
+    case MAL_POC_RUNTIME_TEMPLATE_PART:
+    case MAL_POC_RUNTIME_TEMPLATE_LENGTH:
+    case MAL_POC_RUNTIME_TEMPLATE_CONCAT:
+    case MAL_POC_RUNTIME_CONSTRUCT:
+    case MAL_POC_RUNTIME_CONSTRUCT_SPREAD:
+    case MAL_POC_RUNTIME_CALL_SPREAD:
+    case MAL_POC_RUNTIME_UNINITIALIZED:
+    case MAL_POC_RUNTIME_READ_CONTEXT:
+        return true;
+    case MAL_POC_RUNTIME_INITIALIZE_CONTEXT:
+    case MAL_POC_RUNTIME_ASSIGN_CONTEXT:
+        // The stored value, which a context passes on like a capture.
+        return position != 2;
+    default:
+        return false;
+    }
+}
+
+/*
+ * Numbers the strings a registration may keep collectable. A registration is
+ * reclaimed but an atom never is, so a string stays interned only where it can
+ * reach an operation that takes it as a property key or binding name without
+ * converting it: a runtime operand read as more than a value or message, or a block
+ * parameter, capture, module binding or suspension it could flow through.
+ */
+static const char *number_strings(Family *family, uint32_t *count) {
+    bool *interned = calloc(family->length > 0 ? family->length : 1, sizeof *interned);
+    if (interned == nullptr) return "out of memory";
+    for (uint32_t index = 0; index < family->length; index++) {
+        int32_t b = family->b[index];
+        int32_t c = family->c[index];
+        switch (family->op[index]) {
+        case MAL_OP_RUNTIME:
+            for (int32_t entry = b; entry < b + c; entry++) {
+                if (!reads_value(family->a[index], entry - b)) interned[family->operands[entry]] = true;
+            }
+            break;
+        case MAL_OP_JUMP:
+        case MAL_OP_SUSPEND:
+        case MAL_OP_MODULE_READ:
+        case MAL_OP_MODULE_INITIALIZE:
+        case MAL_OP_MODULE_ASSIGN:
+            for (int32_t entry = b; entry < b + c; entry++) interned[family->operands[entry]] = true;
+            break;
+        case MAL_OP_CAPTURE_STORE:
+            interned[b] = true;
+            break;
+        default:
+            break;
+        }
+    }
+    const char *error = nullptr;
+    for (uint32_t index = 0; index < family->length && error == nullptr; index++) {
+        if (family->op[index] != MAL_OP_STRING) continue;
+        if (interned[index]) family->data[index].string = -1;
+        else if (*count == INT32_MAX) error = "an image has too many strings";
+        else family->data[index].string = (int32_t) (*count)++;
+    }
+    free(interned);
+    return error;
+}
+
 /*
  * Gives every operation its state offset, sites first and key words after them as
  * the pack lays out a block, and records the block's counts in the family's row.
@@ -822,6 +919,7 @@ static const char *load_image(const uint8_t *bytes, size_t size, MalPortablePlan
         family->index = index;
         family->arena = &image->arena;
         const char *error = read_family(&reader, family, &callees[index], &closures[index]);
+        if (error == nullptr) error = number_strings(family, &image->strings);
         if (error != nullptr) return error;
         by_symbol[index] = family;
         const MalPocDefinition *row = &family->definition->row;
@@ -1200,7 +1298,9 @@ static __attribute__((noinline)) MalValue execute(
                 runtime = false;
                 break;
             case MAL_OP_STRING:
-                result = mal_poc_string(vm, data->name, (MalValue *) (state + data->state));
+                result = binding->strings != nullptr && data->string >= 0
+                    ? mal_poc_dynamic_string(vm, binding->owner, data->name, &binding->strings[data->string])
+                    : mal_poc_string(vm, data->name, (MalValue *) (state + data->state));
                 runtime = false;
                 break;
             case MAL_OP_TO_STRING:
@@ -1271,15 +1371,20 @@ static __attribute__((noinline)) MalValue execute(
                 runtime = false;
                 break;
             case MAL_OP_GLOBAL:
-                result = b == 1 ? mal_poc_global_typeof(vm, data->name, site_at(state, data->state))
-                                : mal_poc_global(vm, data->name, site_at(state, data->state));
+                if (binding->vm != nullptr)
+                    result = mal_poc_dynamic_global(vm, data->name, site_at(state, data->state), b == 1);
+                else
+                    result = b == 1 ? mal_poc_global_typeof(vm, data->name, site_at(state, data->state))
+                                    : mal_poc_global(vm, data->name, site_at(state, data->state));
                 break;
             case MAL_OP_SET_GLOBAL:
                 if (b == 1) mal_poc_set_global_sloppy(vm, data->name, site_at(state, data->state), values[c]);
                 else mal_poc_set_global(vm, data->name, site_at(state, data->state), values[c]);
                 break;
             case MAL_OP_GET_NAMED:
-                result = mal_poc_get(vm, values[a], data->name, site_at(state, data->state));
+                result = binding->vm != nullptr
+                    ? mal_poc_dynamic_get(vm, values[a], data->name, site_at(state, data->state))
+                    : mal_poc_get(vm, values[a], data->name, site_at(state, data->state));
                 break;
             case MAL_OP_SET_NAMED:
                 mal_poc_set(vm, values[a], data->name, site_at(state, data->state), values[c]);
@@ -1452,22 +1557,38 @@ static MalValue closure_entry(
     return result;
 }
 
-const char *mal_portable_plan_load(const uint8_t *bytes, size_t size, MalPortablePlan **plan) {
+const char *mal_portable_plan_load(
+    const uint8_t *bytes, size_t size, MalVm *owner, MalPortablePlan **plan) {
     *plan = nullptr;
     if (bytes == nullptr || size > PTRDIFF_MAX) return "invalid image buffer";
     MalPortablePlan *image = calloc(1, sizeof *image);
     if (image == nullptr) return "out of memory";
     atomic_init(&image->references, 1);
     const char *error = load_image(bytes, size, image);
-    if (error != nullptr) mal_portable_plan_release(image);
-    else *plan = image;
-    return error;
+    if (error != nullptr) {
+        mal_portable_plan_release(image);
+        return error;
+    }
+    image->bytes = sizeof *image + arena_size(image->arena);
+    image->owner = owner;
+    if (owner != nullptr) mal_poc_charge_external(owner, image->bytes);
+    *plan = image;
+    return nullptr;
+}
+
+void mal_portable_plan_retain(MalPortablePlan *plan) {
+    atomic_fetch_add_explicit(&plan->references, 1, memory_order_relaxed);
 }
 
 void mal_portable_plan_release(MalPortablePlan *plan) {
     if (atomic_fetch_sub_explicit(&plan->references, 1, memory_order_acq_rel) != 1) return;
+    if (plan->owner != nullptr) mal_poc_release_external(plan->owner, plan->bytes);
     release_allocations(plan->arena);
     free(plan);
+}
+
+size_t mal_portable_plan_bytes(const MalPortablePlan *plan) {
+    return plan->bytes;
 }
 
 bool mal_portable_plan_installer(const MalPortablePlan *plan, uint32_t index) {
@@ -1491,7 +1612,24 @@ static MalPortableBinding *bind_plan(MalPortablePlan *plan, MalVm *vm) {
     binding->plan = plan;
     binding->vm = vm;
     if (vm != nullptr) binding->realm = mal_poc_current_realm(vm);
-    atomic_fetch_add_explicit(&plan->references, 1, memory_order_relaxed);
+    mal_portable_plan_retain(plan);
+    // Every registration copies the rows, so their block is sized to fit them exactly.
+    size_t rows = arena_bytes(plan->count, sizeof(*binding->rows));
+    for (uint32_t i = 0; i < plan->count && rows != 0; i++) {
+        size_t definition = arena_bytes(1, offsetof(Definition, row) + plan->families[i].definition_size);
+        rows = definition == 0 || definition > SIZE_MAX - rows ? 0 : rows + definition;
+    }
+    size_t strings = 0;
+    if (vm != nullptr && plan->strings > 0 && rows != 0) {
+        strings = arena_bytes(plan->strings, sizeof(MalValue));
+        rows = strings == 0 || strings > SIZE_MAX - rows ? 0 : rows + strings;
+    }
+    if (rows == 0 || add_block(&binding->arena, rows) == nullptr) {
+        release_binding(binding);
+        return nullptr;
+    }
+    binding->bytes = sizeof *binding + arena_size(binding->arena);
+    if (strings > 0) binding->strings = allocate(&binding->arena, plan->strings, sizeof(MalValue));
     binding->rows = allocate(&binding->arena, plan->count, sizeof(*binding->rows));
     if (binding->rows != nullptr) {
         for (uint32_t i = 0; i < plan->count; i++) {
@@ -1532,10 +1670,13 @@ const char *mal_portable_register(
     }
     if (!mal_poc_portable_roots_compatible(vm, plan->precise))
         return "the plan requires conservative roots";
+    // Its owner's budget holds the plan, so the plan's last reference must stay in that isolate.
+    if (plan->owner != nullptr && plan->owner != vm) return "the plan belongs to another isolate";
     MalPortableBinding *created = bind_plan(plan, vm);
     if (created == nullptr) return "out of memory";
     if (!mal_poc_register_portable(vm, created->rows, (int32_t) plan->count,
-            plan->source_root, plan->precise, created, release_binding, &created->owner, &created->blocks))
+            plan->source_root, plan->precise, created, release_binding, created->bytes,
+            created->strings, (int32_t) plan->strings, &created->owner, &created->blocks))
         return "cannot reserve the plan's function rows";
     *binding = created;
     *registration = created->owner;

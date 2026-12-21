@@ -55,7 +55,6 @@ export type DynamicSourceResult =
 			readonly image: Uint8Array;
 			/** Global names the code reads or writes, which the runtime resolves at execution. */
 			readonly globals: ReadonlyArray<string>;
-			readonly functionSource?: string;
 	  }
 	| { readonly kind: "rejected"; readonly diagnostics: ReadonlyArray<Diagnostic> };
 
@@ -66,7 +65,6 @@ export type DynamicSourceResult =
 export function compileDynamicSource(request: DynamicSourceRequest): DynamicSourceResult {
 	const { policy } = request;
 	let module;
-	let functionSource: string | undefined;
 	try {
 		let text;
 		if (request.goal === "function") {
@@ -74,8 +72,7 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 			const head = `${prefix} anonymous(`;
 			checkFunctionFragment(request.origin, head, parameters, "");
 			checkFunctionFragment(request.origin, head, "", body);
-			functionSource = `${head}${parameters}\n) {\n${body}\n}`;
-			text = `(${functionSource})`;
+			text = `(${head}${parameters}\n) {\n${body}\n})`;
 		} else text = request.text;
 		const layout =
 			request.goal === "script" && request.context === "direct-eval"
@@ -115,7 +112,6 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 		// reads it, so the image claims no installers of its own.
 		image: assembleImage(records, "", [], policy.mutablePrimordials, policy.realms),
 		globals: [...globals].sort(),
-		...(functionSource !== undefined ? { functionSource } : {}),
 	};
 }
 

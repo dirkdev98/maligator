@@ -173,6 +173,13 @@ describe.skipIf(!buildsNative)("portable plans registered into a live VM", () =>
 			expect(sampleFrames(output)).toEqual(sampleFrames(oracle));
 		}, 60000);
 
+		test(`an isolate's plan counts once until its last closure is reclaimed with ${mode} roots`, () => {
+			const plan = buildImage(lifetime, precise);
+			expect(run(plan.image, ["accounting", plan.image])).toMatch(
+				/^kept\nplan \d+ bytes, registration \d+ bytes\n$/,
+			);
+		}, 60000);
+
 		test(`a registered plan constructs its own class in each VM with ${mode} roots`, () => {
 			const plan = buildImage(constructs, precise);
 			expect(run(plan.image, ["isolation", plan.image])).toBe(

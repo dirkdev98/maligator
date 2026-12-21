@@ -104,6 +104,8 @@ typedef struct MalHeapCurrentUsage {
     usize raw_owned_bytes;
     usize managed_large_bytes;
     usize chunk_mapped_bytes;
+    /** Native backing stores that heap cells own: ArrayBuffer data, and the plans and
+     * registrations of code compiled while the program runs. */
     usize array_buffer_bytes;
 } MalHeapCurrentUsage;
 

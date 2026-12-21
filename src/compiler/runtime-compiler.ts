@@ -13,8 +13,8 @@ declare global {
 }
 
 /**
- * Returns a verified image, paired with the original source for a dynamic
- * function, or the name and message of a compilation error.
+ * Returns a verified image, or the name and message of a compilation error. The
+ * result depends on these arguments alone, so the runtime reuses it for an equal call.
  */
 __malRuntimeCompiler = (
 	text: string,
@@ -25,7 +25,7 @@ __malRuntimeCompiler = (
 	prefix: DynamicFunctionPrefix | undefined,
 	parameters: string,
 	script: boolean,
-): Uint8Array | [Uint8Array | string, string] => {
+): Uint8Array | [string, string] => {
 	const policy = { mutablePrimordials, realms, preciseRoots };
 	const result = compileDynamicSource(
 		prefix === undefined
@@ -52,10 +52,7 @@ __malRuntimeCompiler = (
 					policy,
 				},
 	);
-	if (result.kind === "image")
-		return result.functionSource === undefined
-			? result.image
-			: [result.image, result.functionSource];
+	if (result.kind === "image") return result.image;
 	// The specification reports an early error whatever else the compiler cannot compile.
 	const early = result.diagnostics.find(
 		({ earlyError }) => earlyError?.name === "SyntaxError",

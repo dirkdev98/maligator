@@ -7,9 +7,18 @@
 typedef struct MalPortablePlan MalPortablePlan;
 typedef struct MalPortableBinding MalPortableBinding;
 
-/* Decodes and links an image once. The result owns everything it reads at execution. */
-const char *mal_portable_plan_load(const uint8_t *bytes, size_t size, MalPortablePlan **plan);
+/*
+ * Decodes and links an image once. The result owns everything it reads at execution.
+ * A plan with an `owner` counts toward that isolate's heap budget until its last
+ * reference is released, and registers only there; a null owner leaves a plan the
+ * process shares uncharged.
+ */
+const char *mal_portable_plan_load(
+    const uint8_t *bytes, size_t size, MalVm *owner, MalPortablePlan **plan);
+void mal_portable_plan_retain(MalPortablePlan *plan);
 void mal_portable_plan_release(MalPortablePlan *plan);
+/* The memory a loaded plan holds, which its owner is charged. */
+size_t mal_portable_plan_bytes(const MalPortablePlan *plan);
 bool mal_portable_plan_installer(const MalPortablePlan *plan, uint32_t index);
 const uint8_t *mal_portable_plan_assets(const MalPortablePlan *plan);
 

@@ -991,6 +991,7 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
     // mal_realm_new links only after all active root slots are safe to scan.
     vm->runtime_source = nullptr;
     vm->runtime_compiler_realm = nullptr;
+    vm->runtime_plan_cache = nullptr;
     vm->realms = nullptr;
     vm->initial_realm = mal_realm_new(vm);
     // Enter the initial realm: sets both VM aliases and primes heap.current_realm.

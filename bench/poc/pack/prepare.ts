@@ -620,7 +620,12 @@ function compileShim(
 	);
 }
 
-const runtimeCompilerSources = ["portable_executor.c", "runtime_compiler.c"];
+const runtimeCompilerSources = [
+	"portable_executor.c",
+	"runtime_compiler.c",
+	"runtime_plan_cache.c",
+];
+const runtimeCompilerHeaders = ["runtime_plan_cache.h"];
 const runtimeCompilerEntry = path.join(
 	repositoryRoot,
 	"src",
@@ -635,7 +640,7 @@ const runtimeCompilerEntry = path.join(
 function runtimeCompilerDigests() {
 	return {
 		compiler: compilerIdentity(),
-		sources: runtimeCompilerSources.map((name) => [
+		sources: [...runtimeCompilerSources, ...runtimeCompilerHeaders].map((name) => [
 			name,
 			sha256(readFileSync(path.join(sourceDirectory, name))),
 		]),

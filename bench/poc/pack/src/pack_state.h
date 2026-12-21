@@ -17,6 +17,8 @@ typedef struct MalPocIsolateState {
     i32 cell_count;
     /* Every definition's state block, in one allocation. */
     byte *storage;
+    /* What this struct and the arrays it owns allocated. */
+    usize bytes;
     void *blocks[];
 } MalPocIsolateState;
 

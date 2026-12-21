@@ -2,8 +2,11 @@
 #include "pack_state.h"
 
 #include "gc.h"
+#include "gc_process.h"
+#include "utf8.h"
 #include "vm_ops.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 
 typedef struct MalPocFunctionSource {
@@ -12,6 +15,11 @@ typedef struct MalPocFunctionSource {
     MalValue text;
     MalValue importer;
     i32 function;
+    MalVm *vm;
+    /* What the registration counts toward the VM's budget until it is reclaimed. */
+    usize charged;
+    MalValue *strings;
+    i32 string_count;
 } MalPocFunctionSource;
 
 static void mal_poc_mark_portable(MalDynamicCode *code) {
@@ -22,12 +30,25 @@ static void mal_poc_mark_portable(MalDynamicCode *code) {
     MalPocFunctionSource *source = state->owner;
     mal_gc_mark_values(&source->text, 1);
     mal_gc_mark_values(&source->importer, 1);
+    mal_gc_mark_values(source->strings, source->string_count);
 }
 
 static void release_portable_owner(void *owner) {
     MalPocFunctionSource *source = owner;
+    mal_poc_release_external(source->vm, source->charged);
     source->release_binding(source->binding);
     free(source);
+}
+
+/* Runtime-compiled code is a backing store like an ArrayBuffer's: its cells' finalizers free it. */
+void mal_poc_charge_external(MalVm *vm, size_t bytes) {
+    mal_heap_charge_external(&vm->heap, bytes);
+    mal_heap_array_buffer_acquire(&vm->heap, bytes);
+}
+
+void mal_poc_release_external(MalVm *vm, size_t bytes) {
+    mal_heap_array_buffer_release(&vm->heap, bytes);
+    mal_gc_process_release(bytes);
 }
 
 void mal_poc_set_function_source(MalVm *vm, i32 function, MalValue text) {
@@ -166,7 +187,8 @@ bool mal_poc_portable_roots_compatible(const MalVm *vm, bool precise) {
 
 bool mal_poc_register_portable(
     MalVm *vm, MalPocDefinition **rows, i32 count, const char *source_root,
-    bool precise, void *owner, void (*release)(void *), MalValue *registration, void ***blocks
+    bool precise, void *owner, void (*release)(void *), usize owner_bytes,
+    MalValue *strings, i32 string_count, MalValue *registration, void ***blocks
 ) {
     if (!mal_poc_portable_roots_compatible(vm, precise)) return false;
     i32 positions = 0;
@@ -185,7 +207,8 @@ bool mal_poc_register_portable(
     if (function_source == nullptr) abort();
     *function_source = (MalPocFunctionSource) {
         .binding = owner, .release_binding = release, .text = MAL_VALUE_UNDEFINED,
-        .importer = MAL_VALUE_UNDEFINED, .function = -1,
+        .importer = MAL_VALUE_UNDEFINED, .function = -1, .vm = vm,
+        .strings = strings, .string_count = string_count,
     };
     state->owner = function_source;
     state->release_owner = release_portable_owner;
@@ -206,11 +229,16 @@ bool mal_poc_register_portable(
         mal_gc_unroot(&span);
         return false;
     }
+    // A cached plan registers without compiling, so only these charges pace collection then.
+    usize charged = owner_bytes + state->bytes + sizeof *function_source +
+        (usize) count * (sizeof *functions + sizeof *files + sizeof *metadata + 2 * sizeof(MalValue)) +
+        ((usize) positions + 1) * (sizeof *entries + sizeof *source);
     i32 position = 0;
     for (i32 i = 0; i < count; i++) {
         MalPocDefinition *row = rows[i];
         row->function = code->first + i;
         files[i] = mal_poc_file_url(source_root, mal_poc_row_file(row), (usize) row->file_length);
+        charged += strlen(files[i]) + 1;
         const MalPocPosition *table = mal_poc_row_positions(row, true);
         MalLineEntry *line_entries = &entries[position];
         for (i32 j = 0; j < row->position_count; j++, position++) {
@@ -249,8 +277,82 @@ bool mal_poc_register_portable(
         metadata[i].values[MAL_FUNCTION_NAME_SLOT] = value;
         mal_gc_card(&code->header, value);
     }
+    function_source->charged = charged;
+    mal_poc_charge_external(vm, charged);
     *blocks = state->blocks;
     *registration = root;
     mal_gc_unroot(&span);
     return true;
+}
+
+/* The atom of `name` when the isolate has one, else a fresh string; 0 with a pending throw. */
+static MalValue query_name(MalVm *vm, const MalPocName *name) {
+    MalString *string = mal_string_from_utf8(
+        &vm->heap, (const byte *) name + name->offset, (usize) name->length);
+    if (string == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return 0;
+    }
+    return mal_value_from_string(mal_property_query_string(vm, string));
+}
+
+static bool is_atom(MalValue key) {
+    return mal_value_to_string(key)->property_atom;
+}
+
+MalValue mal_poc_dynamic_string(MalVm *vm, MalValue registration, const MalPocName *name, MalValue *slot) {
+    if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
+    if (*slot != 0) return *slot;
+    MalValue value = query_name(vm, name);
+    if (value == 0) {
+        fprintf(stderr, "mal_poc: out of memory creating a string\n");
+        abort();
+    }
+    *slot = value;
+    mal_gc_card(mal_value_to_heap(registration), value);
+    return value;
+}
+
+MalValue mal_poc_dynamic_global(MalVm *vm, const MalPocName *name, MalPocSite *site, bool typeof_read) {
+    if (site->key == 0) {
+        MalValue key = query_name(vm, name);
+        if (key == 0) return MAL_VALUE_UNDEFINED;
+        if (!is_atom(key)) {
+            // Declarations intern their names, so only an exotic object on the global
+            // object's prototype chain can answer for a name without an atom.
+            MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+            MalRootSpan span;
+            mal_gc_root(&span, &key, 1);
+            MalValue value = MAL_VALUE_UNDEFINED;
+            MalKey property;
+            if (mal_vm_to_property_query(vm, key, &property)) {
+                if (mal_vm_has_property(vm, global, property))
+                    mal_vm_get_property(vm, global, property, &value);
+                else if (!typeof_read && vm->completion.kind != MAL_COMPLETION_THROW) {
+                    char message[256];
+                    snprintf(message, sizeof message, "%.*s is not defined", (int) name->length,
+                        (const char *) name + name->offset);
+                    mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
+                }
+            }
+            mal_gc_unroot(&span);
+            return value;
+        }
+        site->key = key;
+    }
+    return typeof_read ? mal_poc_global_typeof(vm, name, site) : mal_poc_global(vm, name, site);
+}
+
+MalValue mal_poc_dynamic_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
+    if (site->key == 0) {
+        MalRootSpan span;
+        mal_gc_root(&span, &object, 1);
+        MalValue key = query_name(vm, name);
+        mal_gc_unroot(&span);
+        if (key == 0) return MAL_VALUE_UNDEFINED;
+        // An uncached read: a site's caches hold their key untraced.
+        if (!is_atom(key)) return mal_vm_op_load_property(vm, object, key);
+        site->key = key;
+    }
+    return mal_poc_get(vm, object, name, site);
 }
