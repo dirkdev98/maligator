@@ -736,7 +736,7 @@ static bool util_prefix_is_plain(const UtilNames *names, const char *fallback) {
 static bool util_is_class(MalVm *vm, MalValue function) {
     if (!mal_value_is_function_object(function)) return false;
     i32 index = mal_function_object_function_index(mal_value_to_function_object(function));
-    return index >= 0 && index < vm->runtime_image->function_count
+    return index >= 0
         && mal_vm_function(vm, index)->is_class_constructor;
 }
 
@@ -747,7 +747,7 @@ static const char *util_function_type(MalVm *vm, MalValue function) {
     }
     if (!mal_value_is_function_object(function)) return "Function";
     i32 index = mal_function_object_function_index(mal_value_to_function_object(function));
-    if (index < 0 || index >= vm->runtime_image->function_count) return "Function";
+    if (index < 0) return "Function";
     switch (mal_vm_function(vm, index)->kind) {
         case MAL_FUNCTION_KIND_GENERATOR: return "GeneratorFunction";
         case MAL_FUNCTION_KIND_ASYNC: return "AsyncFunction";

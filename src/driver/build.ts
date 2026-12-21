@@ -2911,6 +2911,7 @@ class BuildRun {
 								.filter(isCommonJSNamedExport),
 						}
 					: {}),
+				...(node.script === undefined ? {} : { script: node.script }),
 				digest: node.prior.digest,
 			});
 		}

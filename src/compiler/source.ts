@@ -1702,6 +1702,7 @@ export function analyzeModule(
 					kind,
 					name,
 					exported,
+					strict,
 					slices,
 					layout,
 					bindings,
@@ -5122,6 +5123,7 @@ class FamilyLowering {
 				this.#completion === undefined
 					? undefined
 					: builder.read(this.#completion, position);
+			this.#completeWith(undefined, position);
 			this.#block(finalizer.body);
 			if (interrupted !== undefined) this.#completeWith(interrupted, position);
 			this.#dispatch(cleanup, after, position);
@@ -5411,8 +5413,9 @@ class FamilyLowering {
 								)
 							: this.builder.emit(Op.Undefined, declarator.start ?? 0);
 				this.#registerResource(statement.kind, value, declarator.start ?? 0);
-				if (functionVar) this.#assign(this.#variables!.get(target.name)!, value);
-				else if (scriptVar) this.#assignIdentifier(target, value, declarator.start ?? 0);
+				// Annex B lets a catch parameter shadow a hoisted var during initialization.
+				if (functionVar || scriptVar)
+					this.#assignIdentifier(target, value, declarator.start ?? 0);
 				else this.#initialize(target.name, value);
 			} else if (init) {
 				const value = this.#expression(init);
@@ -5422,11 +5425,7 @@ class FamilyLowering {
 					text: renderedValue(init),
 					nested: false,
 					at: tokenAt(this.#context.text, equals + 1, "", false),
-					...(dynamicVar || (scriptVar && !functionVar)
-						? { assignment: true }
-						: functionVar
-							? { variables: this.#variables }
-							: {}),
+					...(dynamicVar || scriptVar || functionVar ? { assignment: true } : {}),
 				});
 			} else {
 				this.#reject(
@@ -7675,7 +7674,7 @@ class FamilyLowering {
 		return ctor;
 	}
 
-	/** A class static block is a var scope of its own, as a function body is. */
+	/** A class static block has a variable scope and completion of its own. */
 	#staticBlock(block: ESTree.StaticBlock): void {
 		const outer = this.#variables;
 		const variables = new Map<string, Binding>();
@@ -7695,7 +7694,10 @@ class FamilyLowering {
 			true,
 		);
 		this.#variables = variables;
+		const completion = this.#completion;
+		this.#completion = undefined;
 		this.#block(block.body);
+		this.#completion = completion;
 		this.#variables = outer;
 		this.#scopes.pop();
 	}

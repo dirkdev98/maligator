@@ -430,7 +430,7 @@ static MalValue util_types_function_kind(
             mal_value_to_native_function_object(args[0]));
     } else if (argc > 0 && mal_value_is_function_object(args[0])) {
         i32 index = mal_function_object_function_index(mal_value_to_function_object(args[0]));
-        if (index >= 0 && index < vm->runtime_image->function_count) {
+        if (index >= 0) {
             MalFunctionKind kind = mal_vm_function(vm, index)->kind;
             matches = kind == MAL_FUNCTION_KIND_ASYNC_GENERATOR
                 || kind == (async ? MAL_FUNCTION_KIND_ASYNC : MAL_FUNCTION_KIND_GENERATOR);

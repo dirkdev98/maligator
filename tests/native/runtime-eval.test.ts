@@ -3,7 +3,9 @@ import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { build as buildApplication } from "../../src/driver/build.ts";
+import type { Persistence } from "../../src/driver/build.ts";
 import type { PrimordialPolicy } from "../../src/driver/pack.ts";
+import { Trace } from "../../src/driver/trace.ts";
 import {
 	buildEvalProject,
 	evalProgram,
@@ -468,20 +470,33 @@ afterAll(removeProjects);
 
 async function evalScript(pack: string, source: string): Promise<Project> {
 	const target = sourceProject({ "main.js": source });
+	await buildEvalScript(target, pack, "off");
+	return target;
+}
+
+async function buildEvalScript(
+	target: Project,
+	pack: string,
+	persistence: Persistence,
+	trace?: Trace,
+): Promise<void> {
 	const config = path.join(target.root, "eval.config.mjs");
 	writeFileSync(config, "export default { engine: { eval: true } };\n");
-	await buildApplication({
-		entry: target.graph.entry,
-		output: target.output,
-		store: target.store,
-		pack,
-		config,
-		realms: true,
-		scriptGoals: { [realpathSync(target.graph.entry)]: "sloppy" },
-		persistence: "off",
-		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
-	});
-	return target;
+	await buildApplication(
+		{
+			entry: target.graph.entry,
+			output: target.output,
+			store: target.store,
+			pack,
+			config,
+			realms: true,
+			scriptGoals: { [realpathSync(target.graph.entry)]: "sloppy" },
+			persistence,
+			listFamilies: trace !== undefined,
+			schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+		},
+		trace,
+	);
 }
 
 function nodeScript(target: Project): string {
@@ -519,8 +534,11 @@ function runIsolated(target: Project, args: ReadonlyArray<string> = [], stress =
 }
 
 function node(target: Project, args: ReadonlyArray<string> = []): string {
-	return spawnSync(process.execPath, [target.graph.entry, ...args], { encoding: "utf8" })
-		.stdout;
+	const reference = spawnSync(process.execPath, [target.graph.entry, ...args], {
+		encoding: "utf8",
+	});
+	expect(reference.status, reference.stderr).toBe(0);
+	return reference.stdout;
 }
 
 describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
@@ -585,6 +603,45 @@ describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
 			120_000,
 		);
 
+		test("util.types identifies a dynamically compiled async function", () => {
+			const target = evalProgram(
+				packs.locked,
+				"locked",
+				`import { types } from "node:util";
+console.log(types.isAsyncFunction((0, eval)("(async () => {})")));
+`,
+			);
+			const run = runIsolated(target);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe(node(target));
+		}, 120_000);
+
+		test("util.inspect identifies a dynamically compiled class", () => {
+			const target = evalProgram(
+				packs.locked,
+				"locked",
+				`import { inspect } from "node:util";
+console.log(inspect((0, eval)("(class A {})")));
+`,
+			);
+			const run = runIsolated(target);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe(node(target));
+		}, 120_000);
+
+		test("util.inspect identifies a dynamically compiled generator", () => {
+			const target = evalProgram(
+				packs.locked,
+				"locked",
+				`import { inspect } from "node:util";
+console.log(inspect((0, eval)("(function* steps() {})")));
+`,
+			);
+			const run = runIsolated(target);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe(node(target));
+		}, 120_000);
+
 		test.each([{ precise: false }, { precise: true }])(
 			"retains a dynamic function and its source across collection (precise roots = $precise)",
 			({ precise }) => {
@@ -612,6 +669,59 @@ console.log(f(8), JSON.stringify(f.toString()));`;
 			expect(run.stdout).toBe('[[4,"undefined"],"undefined"]\n');
 			expect(run.stdout).toBe(nodeScript(target));
 		});
+
+		test("an incremental Script build updates eval's inherited strictness", async () => {
+			const source = `function run() {
+	eval("var local = 1");
+	return typeof local;
+}
+console.log(run());
+`;
+			const strictSource = `"use strict";\n${source}`;
+			const target = sourceProject({ "main.js": strictSource });
+			await buildEvalScript(target, packs.locked, "full");
+			const strict = runIsolated(target);
+			expect(strict.status, strict.stderr).toBe(0);
+			expect(strict.stdout).toBe(nodeScript(target));
+
+			writeFileSync(target.graph.entry, `${strictSource}// unrelated edit\n`);
+			const control = new Trace();
+			await buildEvalScript(target, packs.locked, "full", control);
+			expect(control.families).toContainEqual(
+				expect.objectContaining({ id: "main.js#run", action: "reused-record" }),
+			);
+
+			writeFileSync(target.graph.entry, source);
+			await buildEvalScript(target, packs.locked, "full");
+			const sloppy = runIsolated(target);
+			expect(sloppy.status, sloppy.stderr).toBe(0);
+			expect(sloppy.stdout).toBe(nodeScript(target));
+		}, 120_000);
+
+		test.each(["var caught = 2;", "var [caught] = [2];"])(
+			"initializes the catch parameter for %s in ordinary and dynamic functions",
+			async (declaration) => {
+				const body = `let inside;
+try { throw 1; } catch (caught) {
+	${declaration}
+	inside = caught;
+}
+return [inside, String(caught)];
+`;
+				const target = await evalScript(
+					packs.locked,
+					`
+function ordinary() { ${body} }
+console.log(JSON.stringify(ordinary()));
+console.log(JSON.stringify(Function(${JSON.stringify(body)})()));
+`,
+				);
+				const run = runIsolated(target);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout).toBe(nodeScript(target));
+			},
+			120_000,
+		);
 
 		test("instantiates declarations before execution and retains deletable bindings", async () => {
 			const target = await evalScript(packs.locked, DECLARATION_RECORD);
@@ -729,6 +839,44 @@ console.log(eval("this.marker"), eval("arguments[0]") === exports,
 
 		test("eval code completes, declares, throws and locates like Node's indirect eval", () => {
 			const target = evalProgram(packs.locked, "locked", SEMANTICS);
+			const run = runIsolated(target);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe(node(target));
+		}, 120_000);
+
+		test.each([
+			["break", `do { try { 39 } finally { break; } } while (false)`],
+			["labeled break", `a: { 1; try { 2 } finally { break a; } }`],
+			["break with a value", `a: { try { 39 } finally { 7; break a; } }`],
+			["continue", `var i = 0; do { try { 39 } finally { continue; } } while (i++ < 1)`],
+		])(
+			"eval uses the completion value of %s from finally",
+			(_kind, source) => {
+				const target = evalProgram(
+					packs.locked,
+					"locked",
+					`
+console.log((0, eval)(${JSON.stringify(source)}));
+`,
+				);
+				const run = runIsolated(target);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout).toBe(node(target));
+			},
+			120_000,
+		);
+
+		test("eval preserves the enclosing completion value across a class static block", () => {
+			const target = evalProgram(
+				packs.locked,
+				"locked",
+				`
+console.log(eval("1; class C { static { 2 } }"));
+console.log(eval("class C { static { 2 } }"));
+console.log(eval("7; class C { static { if (0) {} } }"));
+console.log(eval("7; let q = class { static { 2 } };"));
+`,
+			);
 			const run = runIsolated(target);
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout).toBe(node(target));
