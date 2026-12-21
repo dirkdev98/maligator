@@ -1,3 +1,4 @@
+import type { EvalPolicy } from "../build-config-values.ts";
 import type {
 	FamilyInputs,
 	FamilySummary,
@@ -27,7 +28,10 @@ export type ProductKind = "native" | "portable";
 export type OutputRequest = (
 	| { readonly kind: "native"; readonly target: TargetOptions }
 	| { readonly kind: "portable"; readonly preciseRoots?: true; readonly realms?: true }
-) & { readonly mutablePrimordials?: true };
+) & {
+	readonly mutablePrimordials?: true;
+	readonly evalPolicy?: Extract<EvalPolicy, "compile-check">;
+};
 
 export interface CompileRequest {
 	readonly type: "compile";

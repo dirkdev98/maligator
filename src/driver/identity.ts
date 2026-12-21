@@ -27,6 +27,9 @@ function hashSources(): string {
 		"contracts/runtime/host-modules.ts",
 		"src/assets.ts",
 		"src/asset-producers.ts",
+		"src/build-config.ts",
+		"src/build-config-values.ts",
+		"src/definition-module.ts",
 		"src/file-tree.ts",
 	].flatMap((file) => [file, sha256(readFileSync(path.resolve(sourceRoot, "..", file)))]);
 	for (const directory of ["compiler", "driver", "store"]) {

@@ -210,13 +210,24 @@ export interface FfiCallbackReach {
 	readonly withoutCallbacks: Readonly<Record<string, FfiDirectEntry>>;
 }
 
+export type EvalPolicy = false | "compile-check" | true;
+
+export function assertEvalRegexp(policy: EvalPolicy, regexp: boolean): void {
+	if (policy === true && !regexp) {
+		throw new BuildConfigError(
+			"The embedded compiler runs in the application's isolate and needs the RegExp engine. " +
+				'With `engine.regexp: false`, set `engine.eval` to `false` or `"compile-check"`.',
+		);
+	}
+}
+
 export interface ResolvedBuildConfig {
 	entry: string | undefined;
 	outputName: string | undefined;
 	modules: { aliases: Record<string, string>; conditions: Array<string> };
 	engine: {
 		primordials: "locked" | "mutable";
-		eval: boolean | "compile-check";
+		eval: EvalPolicy;
 		realms: boolean;
 		regexp: boolean;
 		temporal: boolean;
@@ -237,12 +248,7 @@ export const DEFAULT_EXPORT_CONDITIONS: ReadonlyArray<string> = ["maligator", "n
 export function resolveBuildConfig(config: MaligatorBuildConfig): ResolvedBuildConfig {
 	const evalPolicy = config.engine?.eval ?? false;
 	const regexp = config.engine?.regexp ?? true;
-	if (evalPolicy === true && !regexp) {
-		throw new BuildConfigError(
-			"The embedded compiler runs in the application's isolate and needs the RegExp engine. " +
-				'With `engine.regexp: false`, set `engine.eval` to `false` or `"compile-check"`.',
-		);
-	}
+	assertEvalRegexp(evalPolicy, regexp);
 	return {
 		entry: config.entry,
 		outputName: config.outputName,

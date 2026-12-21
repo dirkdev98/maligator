@@ -1,5 +1,6 @@
 import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
+import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
@@ -104,6 +105,7 @@ export interface AnalyzeOptions {
 	readonly digest: (bytes: Uint8Array) => string;
 	readonly profile?: StageProfile;
 	readonly mutablePrimordials?: boolean;
+	readonly evalPolicy?: Extract<EvalPolicy, "compile-check">;
 	readonly commonJS?: ReadonlyArray<string>;
 	readonly script?: "sloppy" | "strict";
 	/**
@@ -1159,6 +1161,14 @@ export function analyzeModule(
 	}
 	const scriptDeclarations = script ? scriptBindings() : undefined;
 	if (!script) shareModuleState();
+	if (options.evalPolicy === "compile-check") {
+		const declared = new Set(scope.keys());
+		for (const name of scriptDeclarations?.vars ?? []) declared.add(name);
+		for (const name of scriptDeclarations?.functions ?? []) declared.add(name);
+		for (const { name } of scriptDeclarations?.blockVars ?? []) declared.add(name);
+		checkDynamicCompilation(statements, declared, strict, reject);
+		if (diagnostics.length > 0) throw new CompileError(diagnostics);
+	}
 	for (const { node } of script ? [] : functions) {
 		const name = node.id!.name;
 		const binding = scope.get(name);
@@ -2760,6 +2770,143 @@ function walkSyntax(
 			walkSyntax(child, visit, moduleOnly, ancestors);
 	}
 	ancestors?.pop();
+}
+
+/**
+ * The option audits calls through the named global bindings. A value obtained
+ * through an alias, a property or a constructor prototype still reaches the
+ * disabled runtime gate.
+ */
+function checkDynamicCompilation(
+	statements: Readonly<ESTree.Program["body"]>,
+	moduleBindings: ReadonlySet<string>,
+	strict: boolean,
+	reject: (node: ESTree._Node, message: string) => void,
+): void {
+	const ancestors: Array<ESTree.Node> = [];
+	const locals = new WeakMap<ESTree.Node, ReadonlySet<string>>();
+	const functionVars = new WeakMap<ESTree.Node, ReadonlySet<string>>();
+	const strictFunction = new WeakMap<ESTree.Node, boolean>();
+	const isFunction = (
+		node: ESTree.Node,
+	): node is
+		| ESTree.FunctionDeclaration
+		| ESTree.FunctionExpression
+		| ESTree.ArrowFunctionExpression =>
+		node.type === "FunctionDeclaration" ||
+		node.type === "FunctionExpression" ||
+		node.type === "ArrowFunctionExpression";
+	const lexical = (body: ReadonlyArray<ESTree.Statement>) =>
+		body.flatMap((statement) => {
+			const declaration = declaredFunction(statement);
+			return declaration?.id ? [declaration.id.name] : lexicalNames(statement);
+		});
+	function localBindings(node: ESTree.Node): ReadonlySet<string> {
+		const cached = locals.get(node);
+		if (cached !== undefined) return cached;
+		const names = new Set<string>();
+		const add = (bindings: Iterable<string>) => {
+			for (const name of bindings) names.add(name);
+		};
+		switch (node.type) {
+			case "FunctionDeclaration":
+			case "FunctionExpression":
+			case "ArrowFunctionExpression":
+				add(node.params.flatMap(boundNames));
+				if (node.type !== "ArrowFunctionExpression" && node.id) names.add(node.id.name);
+				break;
+			case "ClassDeclaration":
+			case "ClassExpression":
+				if (node.id) names.add(node.id.name);
+				break;
+			case "BlockStatement":
+			case "StaticBlock":
+				add(lexical(node.body));
+				if (node.type === "StaticBlock") add(varNames(node.body));
+				break;
+			case "SwitchStatement":
+				for (const branch of node.cases) add(lexical(branch.consequent));
+				break;
+			case "CatchClause":
+				if (node.param) add(boundNames(node.param));
+				break;
+			case "ForStatement":
+			case "ForOfStatement":
+			case "ForInStatement": {
+				const binding = node.type === "ForStatement" ? node.init : node.left;
+				if (binding?.type === "VariableDeclaration") add(lexicalNames(binding));
+				break;
+			}
+		}
+		locals.set(node, names);
+		return names;
+	}
+	function varNames(body: ReadonlyArray<ESTree.Statement>): Set<string> {
+		const names = new Set<string>();
+		walkSyntax(
+			body,
+			(node) => {
+				if (node.type === "VariableDeclaration" && node.kind === "var")
+					for (const { id } of node.declarations)
+						for (const name of boundNames(id)) names.add(name);
+			},
+			true,
+		);
+		return names;
+	}
+	walkSyntax(
+		statements,
+		(node) => {
+			if (!strict && isFunction(node)) {
+				const inherited = ancestors.some(
+					(parent) => parent.type === "ClassBody" || strictFunction.get(parent) === true,
+				);
+				strictFunction.set(
+					node,
+					inherited ||
+						(node.body?.type === "BlockStatement" && hasStrictDirective(node.body.body)),
+				);
+			}
+			if (node.type !== "CallExpression" && node.type !== "NewExpression") return;
+			const { callee } = node;
+			if (callee.type !== "Identifier") return;
+			const { name } = callee;
+			if (name !== "Function" && (name !== "eval" || node.type !== "CallExpression"))
+				return;
+			if (moduleBindings.has(name)) return;
+			for (const [index, parent] of ancestors.entries()) {
+				const child = ancestors[index + 1] ?? node;
+				if (parent.type === "WithStatement" && child === parent.body) return;
+				if (parent.type === "SwitchStatement" && child === parent.discriminant) continue;
+				if (localBindings(parent).has(name)) return;
+				if (
+					isFunction(parent) &&
+					child === parent.body &&
+					parent.body.type === "BlockStatement"
+				) {
+					let names = functionVars.get(parent);
+					if (names === undefined) {
+						const vars = varNames(parent.body.body);
+						if (!strict && strictFunction.get(parent) !== true) {
+							for (const declaration of annexBFunctions(
+								parent.body.body,
+								localBindings(parent),
+							))
+								vars.add(declaration.id!.name);
+						}
+						functionVars.set(parent, (names = vars));
+					}
+					if (names.has(name)) return;
+				}
+			}
+			reject(
+				callee,
+				`dynamic code is rejected by your build config (engine.eval is "compile-check": ${name})`,
+			);
+		},
+		false,
+		ancestors,
+	);
 }
 
 /** Whether a statement awaits outside any function, as top-level await does. */

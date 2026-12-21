@@ -1,0 +1,2701 @@
+{
+  "schema": 1,
+  "revision": "9bf2088b089cf3e1fd97505cbc95b0798f8f146e",
+  "platform": "darwin-arm64",
+  "timestampUtc": "2026-12-21T13-35-09Z",
+  "nodeVersion": "v26.13.0",
+  "nativeDriverSha256": {
+    "base": "90c807d216e4d5b3955aabbee1a91421b33b7834729767cdfe04184b412d2a57",
+    "candidate": "792bf9303acadec4d03a9df6d8d2e5817e6f2961c8eb0761009a0627cdeb2901"
+  },
+  "packIdentity": "128827aac2cf643c71ab752201dd3968469bdc6d288e3c24067258cb934157d4",
+  "packManifestSha256": "a4646605080578b13efbe665e5da0d94a39db5b0150714389eb8d54092922d21",
+  "inputs": {
+    "startup": "83a3a75c671308086cd8d213f233b598526a0afe7761357cbe0ebf559233be85",
+    "express": "182d0d676f95ebf98a74e4117bf33cb54ba54fde1a8f327b87465b944fef3193",
+    "startupLibrary": "f3eedd9c07dae075feb3816e697b77be375afc55547e3bcf4881d0af4ae03f08",
+    "compileCheckConfig": "9ac5544494ce4526c2651ebae2b48e2dc8ac3b2ec82e184ab9740e71d337da01"
+  },
+  "method": {
+    "workers": 0,
+    "persist": "off",
+    "nodeCompileCache": "disabled",
+    "trace": false,
+    "pairs": 5,
+    "baselineNoisePairs": 3,
+    "priority": 15,
+    "indicative": true,
+    "compileCheckControl": "Baseline has no internal policy entry. It builds the same clean input with its default options.",
+    "wall": "Monotonic process launch through exit, via Darwin time -l.",
+    "treeCpu": "Delta of wait-accounted child user and system CPU, including tools.",
+    "peakRss": "Darwin time -l maximum resident set size.",
+    "instructions": "Darwin time -l instructions retired.",
+    "bootstrap": "Percentile interval on resampled paired ratios. Five pairs give a coarse interval."
+  },
+  "groups": [
+    {
+      "host": "node",
+      "workload": "startup",
+      "policy": "off",
+      "samples": [
+        {
+          "pair": 1,
+          "loadBefore": [
+            4.5166015625,
+            4.541015625,
+            4.400390625
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 566.966209,
+            "treeCpuMs": 751.0320000000004,
+            "peakRssBytes": 168984576,
+            "instructionsRetired": 3550590058,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 424.25425,
+            "treeCpuMs": 701.1649999999994,
+            "peakRssBytes": 169476096,
+            "instructionsRetired": 3524414213,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 2,
+          "loadBefore": [
+            5.59619140625,
+            4.76416015625,
+            4.47998046875
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 399.940375,
+            "treeCpuMs": 710.542,
+            "peakRssBytes": 169607168,
+            "instructionsRetired": 3539136039,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "base": {
+            "wallMs": 309.35775,
+            "treeCpuMs": 633.8460000000005,
+            "peakRssBytes": 173096960,
+            "instructionsRetired": 3535255281,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 3,
+          "loadBefore": [
+            5.59619140625,
+            4.76416015625,
+            4.47998046875
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 295.999833,
+            "treeCpuMs": 625.4350000000002,
+            "peakRssBytes": 174751744,
+            "instructionsRetired": 3566372922,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 298.87425,
+            "treeCpuMs": 608.7960000000006,
+            "peakRssBytes": 171180032,
+            "instructionsRetired": 3535834424,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 4,
+          "loadBefore": [
+            5.59619140625,
+            4.76416015625,
+            4.47998046875
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 305.370125,
+            "treeCpuMs": 617.5249999999995,
+            "peakRssBytes": 172834816,
+            "instructionsRetired": 3586102729,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "base": {
+            "wallMs": 292.048667,
+            "treeCpuMs": 579.607,
+            "peakRssBytes": 173228032,
+            "instructionsRetired": 3532995050,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 5,
+          "loadBefore": [
+            5.59619140625,
+            4.76416015625,
+            4.47998046875
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 287.004,
+            "treeCpuMs": 578.1680000000011,
+            "peakRssBytes": 170147840,
+            "instructionsRetired": 3510802270,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 277.772166,
+            "treeCpuMs": 548.5960000000011,
+            "peakRssBytes": 174030848,
+            "instructionsRetired": 3506946155,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        }
+      ],
+      "summary": {
+        "wallMs": {
+          "baseMedian": 295.999833,
+          "candidateMedian": 305.370125,
+          "pairedRatio": 1.0097108737220133,
+          "range": [
+            0.7482884222470478,
+            1.292808649532782
+          ],
+          "bootstrap95": [
+            0.7482884222470478,
+            1.292808649532782
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 625.4350000000002,
+          "candidateMedian": 617.5249999999995,
+          "pairedRatio": 0.9733961163030538,
+          "range": [
+            0.9336020302730097,
+            1.1210010002429605
+          ],
+          "bootstrap95": [
+            0.9336020302730097,
+            1.1210010002429605
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 173096960,
+          "candidateMedian": 171180032,
+          "pairedRatio": 0.99773006715218,
+          "range": [
+            0.979561222576411,
+            1.0228213769860375
+          ],
+          "bootstrap95": [
+            0.979561222576411,
+            1.0228213769860375
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 3535255281,
+          "candidateMedian": 3535834424,
+          "pairedRatio": 0.9989016427860519,
+          "range": [
+            0.99143709907295,
+            1.015031914352668
+          ],
+          "bootstrap95": [
+            0.99143709907295,
+            1.015031914352668
+          ]
+        }
+      },
+      "baselineNoise": [
+        {
+          "base": {
+            "wallMs": 298.518042,
+            "treeCpuMs": 591.033,
+            "peakRssBytes": 170901504,
+            "instructionsRetired": 3581641329,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 293.466166,
+            "treeCpuMs": 553.678,
+            "peakRssBytes": 172146688,
+            "instructionsRetired": 3591872674,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "base": {
+            "wallMs": 300.631667,
+            "treeCpuMs": 550.2750000000002,
+            "peakRssBytes": 170459136,
+            "instructionsRetired": 3537825653,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 481.674667,
+            "treeCpuMs": 650.8219999999999,
+            "peakRssBytes": 168804352,
+            "instructionsRetired": 3567916411,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "base": {
+            "wallMs": 630.262875,
+            "treeCpuMs": 740.2910000000002,
+            "peakRssBytes": 168509440,
+            "instructionsRetired": 3549205643,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 484.071459,
+            "treeCpuMs": 763.1619999999997,
+            "peakRssBytes": 171425792,
+            "instructionsRetired": 3591529762,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        }
+      ],
+      "noiseSummary": {
+        "wallMs": {
+          "baseMedian": 300.631667,
+          "candidateMedian": 481.674667,
+          "pairedRatio": 0.9830768151695166,
+          "range": [
+            0.768046918517928,
+            1.6022086821612176
+          ],
+          "bootstrap95": [
+            0.768046918517928,
+            1.6022086821612176
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 591.033,
+          "candidateMedian": 650.8219999999999,
+          "pairedRatio": 1.0308946076610408,
+          "range": [
+            0.9367970993159435,
+            1.1827213665894318
+          ],
+          "bootstrap95": [
+            0.9367970993159435,
+            1.1827213665894318
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 170459136,
+          "candidateMedian": 171425792,
+          "pairedRatio": 1.0072859744990892,
+          "range": [
+            0.9902921953094963,
+            1.0173067574137094
+          ],
+          "bootstrap95": [
+            0.9902921953094963,
+            1.0173067574137094
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 3549205643,
+          "candidateMedian": 3591529762,
+          "pairedRatio": 1.0085054383543417,
+          "range": [
+            1.0028566079236239,
+            1.0119249554005063
+          ],
+          "bootstrap95": [
+            1.0028566079236239,
+            1.0119249554005063
+          ]
+        }
+      },
+      "comparable": true
+    },
+    {
+      "host": "node",
+      "workload": "startup",
+      "policy": "compile-check",
+      "samples": [
+        {
+          "pair": 1,
+          "loadBefore": [
+            5.59619140625,
+            4.76416015625,
+            4.47998046875
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 277.753708,
+            "treeCpuMs": 555.6439999999986,
+            "peakRssBytes": 171655168,
+            "instructionsRetired": 3527994918,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 280.83825,
+            "treeCpuMs": 563.116,
+            "peakRssBytes": 173834240,
+            "instructionsRetired": 3578987123,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 2,
+          "loadBefore": [
+            5.59619140625,
+            4.76416015625,
+            4.47998046875
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 285.956416,
+            "treeCpuMs": 579.1769999999996,
+            "peakRssBytes": 172441600,
+            "instructionsRetired": 3620830924,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "base": {
+            "wallMs": 276.000542,
+            "treeCpuMs": 552.8169999999997,
+            "peakRssBytes": 171442176,
+            "instructionsRetired": 3530722729,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 3,
+          "loadBefore": [
+            5.59619140625,
+            4.76416015625,
+            4.47998046875
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 277.289416,
+            "treeCpuMs": 562.0620000000016,
+            "peakRssBytes": 171622400,
+            "instructionsRetired": 3562067195,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 278.293167,
+            "treeCpuMs": 561.017000000001,
+            "peakRssBytes": 174440448,
+            "instructionsRetired": 3608148834,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 4,
+          "loadBefore": [
+            5.54833984375,
+            4.76806640625,
+            4.48291015625
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 297.785125,
+            "treeCpuMs": 586.4839999999991,
+            "peakRssBytes": 175095808,
+            "instructionsRetired": 3636819358,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "base": {
+            "wallMs": 319.523375,
+            "treeCpuMs": 625.8930000000003,
+            "peakRssBytes": 170016768,
+            "instructionsRetired": 3535683545,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 5,
+          "loadBefore": [
+            5.54833984375,
+            4.76806640625,
+            4.48291015625
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 322.916833,
+            "treeCpuMs": 617.1709999999993,
+            "peakRssBytes": 171802624,
+            "instructionsRetired": 3520999082,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 318.347917,
+            "treeCpuMs": 630.2880000000006,
+            "peakRssBytes": 173015040,
+            "instructionsRetired": 3626420453,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        }
+      ],
+      "summary": {
+        "wallMs": {
+          "baseMedian": 277.753708,
+          "candidateMedian": 285.956416,
+          "pairedRatio": 1.0036198676980876,
+          "range": [
+            0.931966636243749,
+            1.0360719364094582
+          ],
+          "bootstrap95": [
+            0.931966636243749,
+            1.0360719364094582
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 562.0620000000016,
+          "candidateMedian": 579.1769999999996,
+          "pairedRatio": 1.0134474591645035,
+          "range": [
+            0.9370355635867454,
+            1.0476830488208573
+          ],
+          "bootstrap95": [
+            0.9370355635867454,
+            1.0476830488208573
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 171622400,
+          "candidateMedian": 173834240,
+          "pairedRatio": 1.0126944736088574,
+          "range": [
+            1.005829510703364,
+            1.0298737592753204
+          ],
+          "bootstrap95": [
+            1.005829510703364,
+            1.0298737592753204
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 3530722729,
+          "candidateMedian": 3620830924,
+          "pairedRatio": 1.0255211756674876,
+          "range": [
+            1.0129367685889485,
+            1.0299407550370954
+          ],
+          "bootstrap95": [
+            1.0129367685889485,
+            1.0299407550370954
+          ]
+        }
+      },
+      "baselineNoise": [
+        {
+          "base": {
+            "wallMs": 298.518042,
+            "treeCpuMs": 591.033,
+            "peakRssBytes": 170901504,
+            "instructionsRetired": 3581641329,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 293.466166,
+            "treeCpuMs": 553.678,
+            "peakRssBytes": 172146688,
+            "instructionsRetired": 3591872674,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "base": {
+            "wallMs": 300.631667,
+            "treeCpuMs": 550.2750000000002,
+            "peakRssBytes": 170459136,
+            "instructionsRetired": 3537825653,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 481.674667,
+            "treeCpuMs": 650.8219999999999,
+            "peakRssBytes": 168804352,
+            "instructionsRetired": 3567916411,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "base": {
+            "wallMs": 630.262875,
+            "treeCpuMs": 740.2910000000002,
+            "peakRssBytes": 168509440,
+            "instructionsRetired": 3549205643,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 484.071459,
+            "treeCpuMs": 763.1619999999997,
+            "peakRssBytes": 171425792,
+            "instructionsRetired": 3591529762,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        }
+      ],
+      "noiseSummary": {
+        "wallMs": {
+          "baseMedian": 300.631667,
+          "candidateMedian": 481.674667,
+          "pairedRatio": 0.9830768151695166,
+          "range": [
+            0.768046918517928,
+            1.6022086821612176
+          ],
+          "bootstrap95": [
+            0.768046918517928,
+            1.6022086821612176
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 591.033,
+          "candidateMedian": 650.8219999999999,
+          "pairedRatio": 1.0308946076610408,
+          "range": [
+            0.9367970993159435,
+            1.1827213665894318
+          ],
+          "bootstrap95": [
+            0.9367970993159435,
+            1.1827213665894318
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 170459136,
+          "candidateMedian": 171425792,
+          "pairedRatio": 1.0072859744990892,
+          "range": [
+            0.9902921953094963,
+            1.0173067574137094
+          ],
+          "bootstrap95": [
+            0.9902921953094963,
+            1.0173067574137094
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 3549205643,
+          "candidateMedian": 3591529762,
+          "pairedRatio": 1.0085054383543417,
+          "range": [
+            1.0028566079236239,
+            1.0119249554005063
+          ],
+          "bootstrap95": [
+            1.0028566079236239,
+            1.0119249554005063
+          ]
+        }
+      },
+      "comparable": true
+    },
+    {
+      "host": "node",
+      "workload": "express",
+      "policy": "off",
+      "samples": [
+        {
+          "pair": 1,
+          "loadBefore": [
+            5.74462890625,
+            4.8212890625,
+            4.50341796875
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 947.44175,
+            "treeCpuMs": 2249.554000000002,
+            "peakRssBytes": 347930624,
+            "instructionsRetired": 20404624688,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 973.998375,
+            "treeCpuMs": 2337.474999999999,
+            "peakRssBytes": 350814208,
+            "instructionsRetired": 20450083567,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 2,
+          "loadBefore": [
+            6.1650390625,
+            4.923828125,
+            4.541015625
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 1231.405584,
+            "treeCpuMs": 2962.5869999999995,
+            "peakRssBytes": 392314880,
+            "instructionsRetired": 20148475709,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "base": {
+            "wallMs": 1196.86475,
+            "treeCpuMs": 2878.7770000000073,
+            "peakRssBytes": 372998144,
+            "instructionsRetired": 20895157546,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 3,
+          "loadBefore": [
+            6.1650390625,
+            4.923828125,
+            4.541015625
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 1596.8095,
+            "treeCpuMs": 3586.4999999999964,
+            "peakRssBytes": 373473280,
+            "instructionsRetired": 20420544234,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1507.024542,
+            "treeCpuMs": 3562.924000000002,
+            "peakRssBytes": 357203968,
+            "instructionsRetired": 20520122012,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 4,
+          "loadBefore": [
+            6.6318359375,
+            5.041015625,
+            4.58447265625
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 1481.5555,
+            "treeCpuMs": 3473.504,
+            "peakRssBytes": 361201664,
+            "instructionsRetired": 20387072478,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "base": {
+            "wallMs": 1547.255042,
+            "treeCpuMs": 3494.1399999999953,
+            "peakRssBytes": 380190720,
+            "instructionsRetired": 20413297040,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 5,
+          "loadBefore": [
+            6.6318359375,
+            5.041015625,
+            4.58447265625
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 1443.164917,
+            "treeCpuMs": 3448.187999999999,
+            "peakRssBytes": 383533056,
+            "instructionsRetired": 20506546003,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1464.819541,
+            "treeCpuMs": 3412.5750000000003,
+            "peakRssBytes": 367706112,
+            "instructionsRetired": 20164999470,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        }
+      ],
+      "summary": {
+        "wallMs": {
+          "baseMedian": 1443.164917,
+          "candidateMedian": 1464.819541,
+          "pairedRatio": 1.0150049545584956,
+          "range": [
+            0.9437722796614124,
+            1.028859429605559
+          ],
+          "bootstrap95": [
+            0.9437722796614124,
+            1.028859429605559
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 3448.187999999999,
+          "candidateMedian": 3412.5750000000003,
+          "pairedRatio": 0.9940941118558514,
+          "range": [
+            0.9896719668417154,
+            1.0390837472672347
+          ],
+          "bootstrap95": [
+            0.9896719668417154,
+            1.0390837472672347
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 373473280,
+          "candidateMedian": 361201664,
+          "pairedRatio": 0.9587338203255158,
+          "range": [
+            0.9500538677009265,
+            1.0517877536677502
+          ],
+          "bootstrap95": [
+            0.9500538677009265,
+            1.0517877536677502
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 20420544234,
+          "candidateMedian": 20387072478,
+          "pairedRatio": 0.9987153196297192,
+          "range": [
+            0.9642653167196177,
+            1.0048763527974052
+          ],
+          "bootstrap95": [
+            0.9642653167196177,
+            1.0048763527974052
+          ]
+        }
+      },
+      "baselineNoise": [
+        {
+          "base": {
+            "wallMs": 1136.758958,
+            "treeCpuMs": 2811.712,
+            "peakRssBytes": 352665600,
+            "instructionsRetired": 20322071403,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1053.405833,
+            "treeCpuMs": 2550.8570000000013,
+            "peakRssBytes": 359825408,
+            "instructionsRetired": 20621100864,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "base": {
+            "wallMs": 1038.00225,
+            "treeCpuMs": 2507.641000000003,
+            "peakRssBytes": 365346816,
+            "instructionsRetired": 20135946730,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1239.603583,
+            "treeCpuMs": 2814.3860000000004,
+            "peakRssBytes": 357908480,
+            "instructionsRetired": 20448647522,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "base": {
+            "wallMs": 992.062834,
+            "treeCpuMs": 2364.3809999999994,
+            "peakRssBytes": 378748928,
+            "instructionsRetired": 19825052542,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 987.1205,
+            "treeCpuMs": 2422.056999999998,
+            "peakRssBytes": 364691456,
+            "instructionsRetired": 20773421803,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        }
+      ],
+      "noiseSummary": {
+        "wallMs": {
+          "baseMedian": 1038.00225,
+          "candidateMedian": 1053.405833,
+          "pairedRatio": 0.9950181240233822,
+          "range": [
+            0.9266747586078843,
+            1.194220516381347
+          ],
+          "bootstrap95": [
+            0.9266747586078843,
+            1.194220516381347
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 2507.641000000003,
+          "candidateMedian": 2550.8570000000013,
+          "pairedRatio": 1.0243936996617713,
+          "range": [
+            0.9072255622197442,
+            1.122324128533549
+          ],
+          "bootstrap95": [
+            0.9072255622197442,
+            1.122324128533549
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 365346816,
+          "candidateMedian": 359825408,
+          "pairedRatio": 0.9796403426162609,
+          "range": [
+            0.9628844573257775,
+            1.020301974448316
+          ],
+          "bootstrap95": [
+            0.9628844573257775,
+            1.020301974448316
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 20135946730,
+          "candidateMedian": 20621100864,
+          "pairedRatio": 1.0155294804954025,
+          "range": [
+            1.0147145167965435,
+            1.0478369103431555
+          ],
+          "bootstrap95": [
+            1.0147145167965435,
+            1.0478369103431555
+          ]
+        }
+      },
+      "comparable": true
+    },
+    {
+      "host": "node",
+      "workload": "express",
+      "policy": "compile-check",
+      "samples": [
+        {
+          "pair": 1,
+          "loadBefore": [
+            7.54296875,
+            5.47802734375,
+            4.76953125
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 993.940458,
+            "treeCpuMs": 2188.759,
+            "peakRssBytes": 367001600,
+            "instructionsRetired": 20090373311,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 569.919,
+            "treeCpuMs": 1231.4959999999999,
+            "peakRssBytes": 321454080,
+            "instructionsRetired": 13471348373,
+            "exit": 1,
+            "productSha256": null,
+            "productBytes": null,
+            "diagnosticModules": [
+              "depd/index.js",
+              "function-bind/implementation.js"
+            ]
+          }
+        },
+        {
+          "pair": 2,
+          "loadBefore": [
+            7.54296875,
+            5.47802734375,
+            4.76953125
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 577.70675,
+            "treeCpuMs": 1253.996,
+            "peakRssBytes": 321454080,
+            "instructionsRetired": 13461961720,
+            "exit": 1,
+            "productSha256": null,
+            "productBytes": null,
+            "diagnosticModules": [
+              "depd/index.js",
+              "function-bind/implementation.js"
+            ]
+          },
+          "base": {
+            "wallMs": 899.670125,
+            "treeCpuMs": 2121.8539999999994,
+            "peakRssBytes": 354172928,
+            "instructionsRetired": 20076930116,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 3,
+          "loadBefore": [
+            7.54296875,
+            5.47802734375,
+            4.76953125
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 905.123125,
+            "treeCpuMs": 2121.5710000000004,
+            "peakRssBytes": 365117440,
+            "instructionsRetired": 19962723784,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 571.511625,
+            "treeCpuMs": 1240.9430000000004,
+            "peakRssBytes": 311115776,
+            "instructionsRetired": 13434099858,
+            "exit": 1,
+            "productSha256": null,
+            "productBytes": null,
+            "diagnosticModules": [
+              "depd/index.js",
+              "function-bind/implementation.js"
+            ]
+          }
+        },
+        {
+          "pair": 4,
+          "loadBefore": [
+            7.3388671875,
+            5.4697265625,
+            4.7705078125
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 562.501541,
+            "treeCpuMs": 1226.141,
+            "peakRssBytes": 311214080,
+            "instructionsRetired": 13438347959,
+            "exit": 1,
+            "productSha256": null,
+            "productBytes": null,
+            "diagnosticModules": [
+              "depd/index.js",
+              "function-bind/implementation.js"
+            ]
+          },
+          "base": {
+            "wallMs": 891.53675,
+            "treeCpuMs": 2123.453,
+            "peakRssBytes": 346701824,
+            "instructionsRetired": 20400455869,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 5,
+          "loadBefore": [
+            7.3388671875,
+            5.4697265625,
+            4.7705078125
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 897.288584,
+            "treeCpuMs": 2114.4979999999996,
+            "peakRssBytes": 346210304,
+            "instructionsRetired": 20399138070,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 582.793917,
+            "treeCpuMs": 1271.3919999999985,
+            "peakRssBytes": 321667072,
+            "instructionsRetired": 13506980840,
+            "exit": 1,
+            "productSha256": null,
+            "productBytes": null,
+            "diagnosticModules": [
+              "depd/index.js",
+              "function-bind/implementation.js"
+            ]
+          }
+        }
+      ],
+      "summary": {
+        "wallMs": {
+          "baseMedian": 899.670125,
+          "candidateMedian": 571.511625,
+          "pairedRatio": 0.6314186536776419,
+          "range": [
+            0.5733935020079441,
+            0.6495055519395753
+          ],
+          "bootstrap95": [
+            0.5733935020079441,
+            0.6495055519395753
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 2121.8539999999994,
+          "candidateMedian": 1240.9430000000004,
+          "pairedRatio": 0.5849170261094256,
+          "range": [
+            0.5626457732441077,
+            0.6012736829261597
+          ],
+          "bootstrap95": [
+            0.5626457732441077,
+            0.6012736829261597
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 354172928,
+          "candidateMedian": 321454080,
+          "pairedRatio": 0.8976418883795662,
+          "range": [
+            0.8520978236481939,
+            0.9291088921489754
+          ],
+          "bootstrap95": [
+            0.8520978236481939,
+            0.9291088921489754
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 20090373311,
+          "candidateMedian": 13461961720,
+          "pairedRatio": 0.6705189310427343,
+          "range": [
+            0.6587278267355076,
+            0.6729592616398042
+          ],
+          "bootstrap95": [
+            0.6587278267355076,
+            0.6729592616398042
+          ]
+        }
+      },
+      "baselineNoise": [
+        {
+          "base": {
+            "wallMs": 1136.758958,
+            "treeCpuMs": 2811.712,
+            "peakRssBytes": 352665600,
+            "instructionsRetired": 20322071403,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1053.405833,
+            "treeCpuMs": 2550.8570000000013,
+            "peakRssBytes": 359825408,
+            "instructionsRetired": 20621100864,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "base": {
+            "wallMs": 1038.00225,
+            "treeCpuMs": 2507.641000000003,
+            "peakRssBytes": 365346816,
+            "instructionsRetired": 20135946730,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1239.603583,
+            "treeCpuMs": 2814.3860000000004,
+            "peakRssBytes": 357908480,
+            "instructionsRetired": 20448647522,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "base": {
+            "wallMs": 992.062834,
+            "treeCpuMs": 2364.3809999999994,
+            "peakRssBytes": 378748928,
+            "instructionsRetired": 19825052542,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 987.1205,
+            "treeCpuMs": 2422.056999999998,
+            "peakRssBytes": 364691456,
+            "instructionsRetired": 20773421803,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        }
+      ],
+      "noiseSummary": {
+        "wallMs": {
+          "baseMedian": 1038.00225,
+          "candidateMedian": 1053.405833,
+          "pairedRatio": 0.9950181240233822,
+          "range": [
+            0.9266747586078843,
+            1.194220516381347
+          ],
+          "bootstrap95": [
+            0.9266747586078843,
+            1.194220516381347
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 2507.641000000003,
+          "candidateMedian": 2550.8570000000013,
+          "pairedRatio": 1.0243936996617713,
+          "range": [
+            0.9072255622197442,
+            1.122324128533549
+          ],
+          "bootstrap95": [
+            0.9072255622197442,
+            1.122324128533549
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 365346816,
+          "candidateMedian": 359825408,
+          "pairedRatio": 0.9796403426162609,
+          "range": [
+            0.9628844573257775,
+            1.020301974448316
+          ],
+          "bootstrap95": [
+            0.9628844573257775,
+            1.020301974448316
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 20135946730,
+          "candidateMedian": 20621100864,
+          "pairedRatio": 1.0155294804954025,
+          "range": [
+            1.0147145167965435,
+            1.0478369103431555
+          ],
+          "bootstrap95": [
+            1.0147145167965435,
+            1.0478369103431555
+          ]
+        }
+      },
+      "comparable": false
+    },
+    {
+      "host": "native",
+      "workload": "startup",
+      "policy": "off",
+      "samples": [
+        {
+          "pair": 1,
+          "loadBefore": [
+            7.3388671875,
+            5.4697265625,
+            4.7705078125
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 94.97775,
+            "treeCpuMs": 184.48399999999964,
+            "peakRssBytes": 100089856,
+            "instructionsRetired": 384313790,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 106.545041,
+            "treeCpuMs": 211.4179999999992,
+            "peakRssBytes": 100892672,
+            "instructionsRetired": 460941897,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 2,
+          "loadBefore": [
+            7.3388671875,
+            5.4697265625,
+            4.7705078125
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 92.974875,
+            "treeCpuMs": 188.2040000000007,
+            "peakRssBytes": 101269504,
+            "instructionsRetired": 386523420,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "base": {
+            "wallMs": 93.111042,
+            "treeCpuMs": 187.01800000000014,
+            "peakRssBytes": 100679680,
+            "instructionsRetired": 384259909,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 3,
+          "loadBefore": [
+            7.0712890625,
+            5.4453125,
+            4.765625
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 100.513917,
+            "treeCpuMs": 203.36700000000207,
+            "peakRssBytes": 101203968,
+            "instructionsRetired": 386210880,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 91.579083,
+            "treeCpuMs": 192.17800000000085,
+            "peakRssBytes": 101974016,
+            "instructionsRetired": 384701865,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 4,
+          "loadBefore": [
+            7.0712890625,
+            5.4453125,
+            4.765625
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 90.857791,
+            "treeCpuMs": 190.47499999999928,
+            "peakRssBytes": 100073472,
+            "instructionsRetired": 384791513,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "base": {
+            "wallMs": 90.793666,
+            "treeCpuMs": 194.23900000000404,
+            "peakRssBytes": 101023744,
+            "instructionsRetired": 382999211,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 5,
+          "loadBefore": [
+            7.0712890625,
+            5.4453125,
+            4.765625
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 92.40775,
+            "treeCpuMs": 191.72299999999655,
+            "peakRssBytes": 100597760,
+            "instructionsRetired": 382690097,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 92.4125,
+            "treeCpuMs": 186.5669999999995,
+            "peakRssBytes": 100843520,
+            "instructionsRetired": 384872205,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        }
+      ],
+      "summary": {
+        "wallMs": {
+          "baseMedian": 93.111042,
+          "candidateMedian": 92.4125,
+          "pairedRatio": 1.0000514026150404,
+          "range": [
+            0.9111084885886995,
+            1.1217894822734797
+          ],
+          "bootstrap95": [
+            0.9111084885886995,
+            1.1217894822734797
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 191.72299999999655,
+          "candidateMedian": 190.47499999999928,
+          "pairedRatio": 0.980621811273716,
+          "range": [
+            0.9449812408109423,
+            1.1459964007718806
+          ],
+          "bootstrap95": [
+            0.9449812408109423,
+            1.1459964007718806
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 100679680,
+          "candidateMedian": 100892672,
+          "pairedRatio": 1.0058584214808788,
+          "range": [
+            0.990593577684074,
+            1.0080209526927484
+          ],
+          "bootstrap95": [
+            0.990593577684074,
+            1.0080209526927484
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 384259909,
+          "candidateMedian": 384872205,
+          "pairedRatio": 1.0057020236925545,
+          "range": [
+            0.9960927693181507,
+            1.199389428622897
+          ],
+          "bootstrap95": [
+            0.9960927693181507,
+            1.199389428622897
+          ]
+        }
+      },
+      "baselineNoise": [
+        {
+          "base": {
+            "wallMs": 108.941167,
+            "treeCpuMs": 202.23900000000162,
+            "peakRssBytes": 100040704,
+            "instructionsRetired": 467570387,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 90.048333,
+            "treeCpuMs": 190.4720000000012,
+            "peakRssBytes": 101957632,
+            "instructionsRetired": 384663928,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "base": {
+            "wallMs": 91.047458,
+            "treeCpuMs": 190.4550000000008,
+            "peakRssBytes": 100777984,
+            "instructionsRetired": 384760113,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 96.778542,
+            "treeCpuMs": 194.4390000000038,
+            "peakRssBytes": 101318656,
+            "instructionsRetired": 386553878,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "base": {
+            "wallMs": 91.779,
+            "treeCpuMs": 185.51799999999963,
+            "peakRssBytes": 100859904,
+            "instructionsRetired": 383201041,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 91.078333,
+            "treeCpuMs": 190.70799999999878,
+            "peakRssBytes": 100237312,
+            "instructionsRetired": 383765104,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        }
+      ],
+      "noiseSummary": {
+        "wallMs": {
+          "baseMedian": 91.779,
+          "candidateMedian": 91.078333,
+          "pairedRatio": 0.9923657154686802,
+          "range": [
+            0.826577642591253,
+            1.0629461176170343
+          ],
+          "bootstrap95": [
+            0.826577642591253,
+            1.0629461176170343
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 190.4550000000008,
+          "candidateMedian": 190.70799999999878,
+          "pairedRatio": 1.0209183271639126,
+          "range": [
+            0.9418163657850349,
+            1.0279757220323589
+          ],
+          "bootstrap95": [
+            0.9418163657850349,
+            1.0279757220323589
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 100777984,
+          "candidateMedian": 101318656,
+          "pairedRatio": 1.005364981303853,
+          "range": [
+            0.9938271604938271,
+            1.0191614805109728
+          ],
+          "bootstrap95": [
+            0.9938271604938271,
+            1.0191614805109728
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 384760113,
+          "candidateMedian": 384663928,
+          "pairedRatio": 1.0014719766901676,
+          "range": [
+            0.8226866771184121,
+            1.004662034705245
+          ],
+          "bootstrap95": [
+            0.8226866771184121,
+            1.004662034705245
+          ]
+        }
+      },
+      "comparable": true
+    },
+    {
+      "host": "native",
+      "workload": "startup",
+      "policy": "compile-check",
+      "samples": [
+        {
+          "pair": 1,
+          "loadBefore": [
+            7.0712890625,
+            5.4453125,
+            4.765625
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 91.37075,
+            "treeCpuMs": 189.25399999999982,
+            "peakRssBytes": 100483072,
+            "instructionsRetired": 383661397,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 92.470417,
+            "treeCpuMs": 189.51199999999545,
+            "peakRssBytes": 101548032,
+            "instructionsRetired": 388048538,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 2,
+          "loadBefore": [
+            7.0712890625,
+            5.4453125,
+            4.765625
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 90.943958,
+            "treeCpuMs": 186.80999999999682,
+            "peakRssBytes": 100843520,
+            "instructionsRetired": 386953191,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "base": {
+            "wallMs": 101.033125,
+            "treeCpuMs": 201.06799999999959,
+            "peakRssBytes": 100990976,
+            "instructionsRetired": 383679111,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 3,
+          "loadBefore": [
+            7.0712890625,
+            5.4453125,
+            4.765625
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 93.436625,
+            "treeCpuMs": 189.2750000000001,
+            "peakRssBytes": 101990400,
+            "instructionsRetired": 383401295,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 90.459708,
+            "treeCpuMs": 192.24599999999924,
+            "peakRssBytes": 99696640,
+            "instructionsRetired": 388036999,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 4,
+          "loadBefore": [
+            7.0712890625,
+            5.4453125,
+            4.765625
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 90.456667,
+            "treeCpuMs": 191.21199999999882,
+            "peakRssBytes": 101711872,
+            "instructionsRetired": 389009698,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "base": {
+            "wallMs": 89.720083,
+            "treeCpuMs": 189.93000000000148,
+            "peakRssBytes": 101515264,
+            "instructionsRetired": 385564898,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "pair": 5,
+          "loadBefore": [
+            7.0712890625,
+            5.4453125,
+            4.765625
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 92.079084,
+            "treeCpuMs": 181.843999999999,
+            "peakRssBytes": 99844096,
+            "instructionsRetired": 385711083,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 97.302791,
+            "treeCpuMs": 194.45599999999774,
+            "peakRssBytes": 100237312,
+            "instructionsRetired": 390199757,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        }
+      ],
+      "summary": {
+        "wallMs": {
+          "baseMedian": 92.079084,
+          "candidateMedian": 90.943958,
+          "pairedRatio": 1.0082098006975762,
+          "range": [
+            0.9001400085368041,
+            1.0567306577463347
+          ],
+          "bootstrap95": [
+            0.9001400085368041,
+            1.0567306577463347
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 189.2750000000001,
+          "candidateMedian": 191.21199999999882,
+          "pairedRatio": 1.0067498552098,
+          "range": [
+            0.9290886665207652,
+            1.0693561514264909
+          ],
+          "bootstrap95": [
+            0.9290886665207652,
+            1.0693561514264909
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 100990976,
+          "candidateMedian": 100843520,
+          "pairedRatio": 1.0019367333763718,
+          "range": [
+            0.9775100401606426,
+            1.01059840208707
+          ],
+          "bootstrap95": [
+            0.9775100401606426,
+            1.01059840208707
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 383679111,
+          "candidateMedian": 388048538,
+          "pairedRatio": 1.0114349294307554,
+          "range": [
+            1.008533380906421,
+            1.0120909972408936
+          ],
+          "bootstrap95": [
+            1.008533380906421,
+            1.0120909972408936
+          ]
+        }
+      },
+      "baselineNoise": [
+        {
+          "base": {
+            "wallMs": 108.941167,
+            "treeCpuMs": 202.23900000000162,
+            "peakRssBytes": 100040704,
+            "instructionsRetired": 467570387,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 90.048333,
+            "treeCpuMs": 190.4720000000012,
+            "peakRssBytes": 101957632,
+            "instructionsRetired": 384663928,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "base": {
+            "wallMs": 91.047458,
+            "treeCpuMs": 190.4550000000008,
+            "peakRssBytes": 100777984,
+            "instructionsRetired": 384760113,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 96.778542,
+            "treeCpuMs": 194.4390000000038,
+            "peakRssBytes": 101318656,
+            "instructionsRetired": 386553878,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        },
+        {
+          "base": {
+            "wallMs": 91.779,
+            "treeCpuMs": 185.51799999999963,
+            "peakRssBytes": 100859904,
+            "instructionsRetired": 383201041,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          },
+          "candidate": {
+            "wallMs": 91.078333,
+            "treeCpuMs": 190.70799999999878,
+            "peakRssBytes": 100237312,
+            "instructionsRetired": 383765104,
+            "exit": 0,
+            "productSha256": "59913c12195897a4b03c6860072dd54732f0281637d96138bfde0168d9ea4c2b",
+            "productBytes": 1920096
+          }
+        }
+      ],
+      "noiseSummary": {
+        "wallMs": {
+          "baseMedian": 91.779,
+          "candidateMedian": 91.078333,
+          "pairedRatio": 0.9923657154686802,
+          "range": [
+            0.826577642591253,
+            1.0629461176170343
+          ],
+          "bootstrap95": [
+            0.826577642591253,
+            1.0629461176170343
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 190.4550000000008,
+          "candidateMedian": 190.70799999999878,
+          "pairedRatio": 1.0209183271639126,
+          "range": [
+            0.9418163657850349,
+            1.0279757220323589
+          ],
+          "bootstrap95": [
+            0.9418163657850349,
+            1.0279757220323589
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 100777984,
+          "candidateMedian": 101318656,
+          "pairedRatio": 1.005364981303853,
+          "range": [
+            0.9938271604938271,
+            1.0191614805109728
+          ],
+          "bootstrap95": [
+            0.9938271604938271,
+            1.0191614805109728
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 384760113,
+          "candidateMedian": 384663928,
+          "pairedRatio": 1.0014719766901676,
+          "range": [
+            0.8226866771184121,
+            1.004662034705245
+          ],
+          "bootstrap95": [
+            0.8226866771184121,
+            1.004662034705245
+          ]
+        }
+      },
+      "comparable": true
+    },
+    {
+      "host": "native",
+      "workload": "express",
+      "policy": "off",
+      "samples": [
+        {
+          "pair": 1,
+          "loadBefore": [
+            6.73974609375,
+            5.42919921875,
+            4.767578125
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 1342.082334,
+            "treeCpuMs": 1533.9929999999993,
+            "peakRssBytes": 226131968,
+            "instructionsRetired": 24701453013,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1305.528667,
+            "treeCpuMs": 1487.6319999999982,
+            "peakRssBytes": 226590720,
+            "instructionsRetired": 24754242505,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 2,
+          "loadBefore": [
+            6.73974609375,
+            5.42919921875,
+            4.767578125
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 1303.706709,
+            "treeCpuMs": 1483.445000000001,
+            "peakRssBytes": 226295808,
+            "instructionsRetired": 24732198268,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "base": {
+            "wallMs": 1386.821334,
+            "treeCpuMs": 1579.2580000000055,
+            "peakRssBytes": 227622912,
+            "instructionsRetired": 24722748725,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 3,
+          "loadBefore": [
+            6.43994140625,
+            5.388671875,
+            4.7568359375
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 1331.923708,
+            "treeCpuMs": 1510.5139999999965,
+            "peakRssBytes": 227377152,
+            "instructionsRetired": 24753425453,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1328.567875,
+            "treeCpuMs": 1520.4899999999993,
+            "peakRssBytes": 226443264,
+            "instructionsRetired": 24747251165,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 4,
+          "loadBefore": [
+            6.43994140625,
+            5.388671875,
+            4.7568359375
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 1319.963,
+            "treeCpuMs": 1519.0940000000003,
+            "peakRssBytes": 227082240,
+            "instructionsRetired": 24689711969,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "base": {
+            "wallMs": 1368.984209,
+            "treeCpuMs": 1556.3109999999956,
+            "peakRssBytes": 227803136,
+            "instructionsRetired": 24742442210,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 5,
+          "loadBefore": [
+            6.083984375,
+            5.33203125,
+            4.740234375
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 1466.736833,
+            "treeCpuMs": 1569.6930000000054,
+            "peakRssBytes": 225918976,
+            "instructionsRetired": 24699098904,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1556.1575,
+            "treeCpuMs": 1641.9980000000041,
+            "peakRssBytes": 225722368,
+            "instructionsRetired": 24746807474,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        }
+      ],
+      "summary": {
+        "wallMs": {
+          "baseMedian": 1368.984209,
+          "candidateMedian": 1319.963,
+          "pairedRatio": 0.9727634690704453,
+          "range": [
+            0.9400682532332605,
+            1.0609657199492992
+          ],
+          "bootstrap95": [
+            0.9400682532332605,
+            1.0609657199492992
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 1556.3109999999956,
+          "candidateMedian": 1519.0940000000003,
+          "pairedRatio": 0.9760863991837136,
+          "range": [
+            0.9393303690720552,
+            1.0460631473797732
+          ],
+          "bootstrap95": [
+            0.9393303690720552,
+            1.0460631473797732
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 227377152,
+          "candidateMedian": 226443264,
+          "pairedRatio": 0.9968354430379747,
+          "range": [
+            0.9941697257611747,
+            1.0020286914939864
+          ],
+          "bootstrap95": [
+            0.9941697257611747,
+            1.0020286914939864
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 24722748725,
+          "candidateMedian": 24746807474,
+          "pairedRatio": 1.0003822205655655,
+          "range": [
+            0.9978688344282082,
+            1.002137100678742
+          ],
+          "bootstrap95": [
+            0.9978688344282082,
+            1.002137100678742
+          ]
+        }
+      },
+      "baselineNoise": [
+        {
+          "base": {
+            "wallMs": 1284.512792,
+            "treeCpuMs": 1480.4300000000042,
+            "peakRssBytes": 227311616,
+            "instructionsRetired": 24690840706,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1405.285125,
+            "treeCpuMs": 1582.5960000000005,
+            "peakRssBytes": 224362496,
+            "instructionsRetired": 24695096052,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "base": {
+            "wallMs": 1636.389459,
+            "treeCpuMs": 1802.4560000000008,
+            "peakRssBytes": 226983936,
+            "instructionsRetired": 24775392788,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1481.421959,
+            "treeCpuMs": 1681.8869999999956,
+            "peakRssBytes": 225787904,
+            "instructionsRetired": 24765941481,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "base": {
+            "wallMs": 1451.979334,
+            "treeCpuMs": 1636.6070000000002,
+            "peakRssBytes": 227622912,
+            "instructionsRetired": 24698336716,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1349.56525,
+            "treeCpuMs": 1537.799000000002,
+            "peakRssBytes": 227524608,
+            "instructionsRetired": 24723853691,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        }
+      ],
+      "noiseSummary": {
+        "wallMs": {
+          "baseMedian": 1451.979334,
+          "candidateMedian": 1405.285125,
+          "pairedRatio": 0.9294658804007468,
+          "range": [
+            0.9052991333159156,
+            1.094021899783463
+          ],
+          "bootstrap95": [
+            0.9052991333159156,
+            1.094021899783463
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 1636.6070000000002,
+          "candidateMedian": 1582.5960000000005,
+          "pairedRatio": 0.9396263122423415,
+          "range": [
+            0.9331084919687331,
+            1.0690110305789506
+          ],
+          "bootstrap95": [
+            0.9331084919687331,
+            1.0690110305789506
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 227311616,
+          "candidateMedian": 225787904,
+          "pairedRatio": 0.99473076367836,
+          "range": [
+            0.9870260919705924,
+            0.999568127834161
+          ],
+          "bootstrap95": [
+            0.9870260919705924,
+            0.999568127834161
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 24698336716,
+          "candidateMedian": 24723853691,
+          "pairedRatio": 1.0001723451238729,
+          "range": [
+            0.9996185203971992,
+            1.0010331454823624
+          ],
+          "bootstrap95": [
+            0.9996185203971992,
+            1.0010331454823624
+          ]
+        }
+      },
+      "comparable": true
+    },
+    {
+      "host": "native",
+      "workload": "express",
+      "policy": "compile-check",
+      "samples": [
+        {
+          "pair": 1,
+          "loadBefore": [
+            6.083984375,
+            5.33203125,
+            4.740234375
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 1420.463083,
+            "treeCpuMs": 1576.4389999999967,
+            "peakRssBytes": 228130816,
+            "instructionsRetired": 24736653487,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 790.6645,
+            "treeCpuMs": 785.559999999994,
+            "peakRssBytes": 184926208,
+            "instructionsRetired": 14075390488,
+            "exit": 1,
+            "productSha256": null,
+            "productBytes": null,
+            "diagnosticModules": [
+              "depd/index.js",
+              "function-bind/implementation.js"
+            ]
+          }
+        },
+        {
+          "pair": 2,
+          "loadBefore": [
+            5.8369140625,
+            5.29296875,
+            4.72998046875
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 834.936,
+            "treeCpuMs": 804.5049999999976,
+            "peakRssBytes": 185155584,
+            "instructionsRetired": 14081217696,
+            "exit": 1,
+            "productSha256": null,
+            "productBytes": null,
+            "diagnosticModules": [
+              "depd/index.js",
+              "function-bind/implementation.js"
+            ]
+          },
+          "base": {
+            "wallMs": 1336.93275,
+            "treeCpuMs": 1524.9470000000022,
+            "peakRssBytes": 224755712,
+            "instructionsRetired": 24720311007,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 3,
+          "loadBefore": [
+            5.8369140625,
+            5.29296875,
+            4.72998046875
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 1361.479458,
+            "treeCpuMs": 1560.1460000000018,
+            "peakRssBytes": 227278848,
+            "instructionsRetired": 24723189082,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 741.74225,
+            "treeCpuMs": 746.9869999999976,
+            "peakRssBytes": 184909824,
+            "instructionsRetired": 14037790260,
+            "exit": 1,
+            "productSha256": null,
+            "productBytes": null,
+            "diagnosticModules": [
+              "depd/index.js",
+              "function-bind/implementation.js"
+            ]
+          }
+        },
+        {
+          "pair": 4,
+          "loadBefore": [
+            5.689453125,
+            5.271484375,
+            4.7255859375
+          ],
+          "order": [
+            "candidate",
+            "base"
+          ],
+          "candidate": {
+            "wallMs": 729.455583,
+            "treeCpuMs": 731.8789999999984,
+            "peakRssBytes": 184647680,
+            "instructionsRetired": 14070221763,
+            "exit": 1,
+            "productSha256": null,
+            "productBytes": null,
+            "diagnosticModules": [
+              "depd/index.js",
+              "function-bind/implementation.js"
+            ]
+          },
+          "base": {
+            "wallMs": 1366.290667,
+            "treeCpuMs": 1555.4129999999998,
+            "peakRssBytes": 224804864,
+            "instructionsRetired": 24739487372,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "pair": 5,
+          "loadBefore": [
+            5.689453125,
+            5.271484375,
+            4.7255859375
+          ],
+          "order": [
+            "base",
+            "candidate"
+          ],
+          "base": {
+            "wallMs": 1318.067041,
+            "treeCpuMs": 1505.7420000000016,
+            "peakRssBytes": 224935936,
+            "instructionsRetired": 24720167740,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 723.492791,
+            "treeCpuMs": 730.8650000000006,
+            "peakRssBytes": 185008128,
+            "instructionsRetired": 14090186482,
+            "exit": 1,
+            "productSha256": null,
+            "productBytes": null,
+            "diagnosticModules": [
+              "depd/index.js",
+              "function-bind/implementation.js"
+            ]
+          }
+        }
+      ],
+      "summary": {
+        "wallMs": {
+          "baseMedian": 1361.479458,
+          "candidateMedian": 741.74225,
+          "pairedRatio": 0.5489043944616775,
+          "range": [
+            0.5338948736301367,
+            0.6245160798102972
+          ],
+          "bootstrap95": [
+            0.5338948736301367,
+            0.6245160798102972
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 1555.4129999999998,
+          "candidateMedian": 746.9869999999976,
+          "pairedRatio": 0.4853852784872839,
+          "range": [
+            0.4705367641906031,
+            0.5275625972574761
+          ],
+          "bootstrap95": [
+            0.4705367641906031,
+            0.5275625972574761
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 224935936,
+          "candidateMedian": 184926208,
+          "pairedRatio": 0.8213687049048903,
+          "range": [
+            0.8106147658718759,
+            0.8238081352966905
+          ],
+          "bootstrap95": [
+            0.8106147658718759,
+            0.8238081352966905
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 24723189082,
+          "candidateMedian": 14075390488,
+          "pairedRatio": 0.5690094860809334,
+          "range": [
+            0.5677985236225198,
+            0.569987494834046
+          ],
+          "bootstrap95": [
+            0.5677985236225198,
+            0.569987494834046
+          ]
+        }
+      },
+      "baselineNoise": [
+        {
+          "base": {
+            "wallMs": 1284.512792,
+            "treeCpuMs": 1480.4300000000042,
+            "peakRssBytes": 227311616,
+            "instructionsRetired": 24690840706,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1405.285125,
+            "treeCpuMs": 1582.5960000000005,
+            "peakRssBytes": 224362496,
+            "instructionsRetired": 24695096052,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "base": {
+            "wallMs": 1636.389459,
+            "treeCpuMs": 1802.4560000000008,
+            "peakRssBytes": 226983936,
+            "instructionsRetired": 24775392788,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1481.421959,
+            "treeCpuMs": 1681.8869999999956,
+            "peakRssBytes": 225787904,
+            "instructionsRetired": 24765941481,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        },
+        {
+          "base": {
+            "wallMs": 1451.979334,
+            "treeCpuMs": 1636.6070000000002,
+            "peakRssBytes": 227622912,
+            "instructionsRetired": 24698336716,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          },
+          "candidate": {
+            "wallMs": 1349.56525,
+            "treeCpuMs": 1537.799000000002,
+            "peakRssBytes": 227524608,
+            "instructionsRetired": 24723853691,
+            "exit": 0,
+            "productSha256": "d359a964cb7f2c956e026f468e0325ec55697584572d8471845dd4de770a3c22",
+            "productBytes": 30310880
+          }
+        }
+      ],
+      "noiseSummary": {
+        "wallMs": {
+          "baseMedian": 1451.979334,
+          "candidateMedian": 1405.285125,
+          "pairedRatio": 0.9294658804007468,
+          "range": [
+            0.9052991333159156,
+            1.094021899783463
+          ],
+          "bootstrap95": [
+            0.9052991333159156,
+            1.094021899783463
+          ]
+        },
+        "treeCpuMs": {
+          "baseMedian": 1636.6070000000002,
+          "candidateMedian": 1582.5960000000005,
+          "pairedRatio": 0.9396263122423415,
+          "range": [
+            0.9331084919687331,
+            1.0690110305789506
+          ],
+          "bootstrap95": [
+            0.9331084919687331,
+            1.0690110305789506
+          ]
+        },
+        "peakRssBytes": {
+          "baseMedian": 227311616,
+          "candidateMedian": 225787904,
+          "pairedRatio": 0.99473076367836,
+          "range": [
+            0.9870260919705924,
+            0.999568127834161
+          ],
+          "bootstrap95": [
+            0.9870260919705924,
+            0.999568127834161
+          ]
+        },
+        "instructionsRetired": {
+          "baseMedian": 24698336716,
+          "candidateMedian": 24723853691,
+          "pairedRatio": 1.0001723451238729,
+          "range": [
+            0.9996185203971992,
+            1.0010331454823624
+          ],
+          "bootstrap95": [
+            0.9996185203971992,
+            1.0010331454823624
+          ]
+        }
+      },
+      "comparable": false
+    }
+  ]
+}

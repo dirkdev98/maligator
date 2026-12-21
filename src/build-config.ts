@@ -138,9 +138,18 @@ export function loadBuildConfig(
 		return resolveBuildConfig({});
 	}
 
+	return parseBuildConfig(readFileSync(resolvedPath, "utf-8"), resolvedPath, stripTypes);
+}
+
+/** Resolve the configuration from the exact bytes a build observed. */
+export function parseBuildConfig(
+	source: string,
+	file: string,
+	stripTypes: BuildConfigTypeStripper = stripDefinitionTypes,
+): ResolvedBuildConfig {
 	const parsed = evaluateDefinitionModule(
-		readFileSync(resolvedPath, "utf-8"),
-		resolvedPath,
+		source,
+		file,
 		{ label: DEFAULT_CONFIG_NAME, helper: "defineBuild", noun: "configuration" },
 		stripTypes,
 	);

@@ -337,6 +337,9 @@ export class Scheduler {
 					job: request.job,
 					type: request.type,
 					module: request.moduleId,
+					...(request.output.evalPolicy === undefined
+						? {}
+						: { evalPolicy: request.output.evalPolicy }),
 					generation: this.#generation,
 					parent: placement.parent,
 					costUs: placement.costUs,

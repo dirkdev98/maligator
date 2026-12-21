@@ -1,3 +1,4 @@
+import type { EvalPolicy } from "../../build-config-values.ts";
 import { INTL_SERVICE_FEATURES } from "../../build-flags.ts";
 import { languageMemberInstallers } from "../../compiler/member-installers.ts";
 import type { LanguageMember } from "../../compiler/member-installers.ts";
@@ -205,6 +206,7 @@ export function mergeGlobals(
 
 /** Engine capabilities of an application linked against a general-purpose pack. */
 export interface EngineSelection {
+	readonly eval?: EvalPolicy;
 	readonly regexp: boolean;
 	readonly temporal: boolean;
 	readonly intl: { readonly enabled: boolean; readonly features: ReadonlyArray<string> };

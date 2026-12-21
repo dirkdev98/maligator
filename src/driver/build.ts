@@ -19,7 +19,12 @@ import { CommandProducers, producerTasks } from "../asset-producers.ts";
 import type { EmbedDeclaration, EmbedRequest } from "../asset-producers.ts";
 import { collectEmbeddedAssets } from "../assets.ts";
 import { BuildConfigError } from "../build-config-error.ts";
-import { DEFAULT_EXPORT_CONDITIONS, resolveBuildConfig } from "../build-config-values.ts";
+import {
+	assertEvalRegexp,
+	DEFAULT_EXPORT_CONDITIONS,
+	resolveBuildConfig,
+} from "../build-config-values.ts";
+import { CompilerUnavailableError } from "../compiler-unavailable.ts";
 import { definitionSymbol, stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
 import {
@@ -230,6 +235,8 @@ export interface BuildOptions {
 	readonly primordials?: PrimordialPolicy;
 	readonly realms?: boolean;
 	readonly engine?: EngineSelection;
+	/** Build configuration file for the internal driver, supplying engine policy and defaults for realms and primordials. */
+	readonly config?: string;
 	/** A fixture entry object linked with the compiled program and runtime pack. */
 	readonly entryObject?: Uint8Array;
 	/** Publish the live values at collecting boundaries. */
@@ -734,20 +741,51 @@ export class BuildSession {
 }
 
 export async function build(
-	options: BuildOptions,
+	request: BuildOptions,
 	trace = new Trace(),
 	session?: BuildSession,
 ): Promise<BuildOutcome> {
 	trace.mark("buildStart");
-	const output = path.resolve(options.output);
+	const output = path.resolve(request.output);
 	// Taken first, so every build of this destination that starts later supersedes this one.
 	const destination = trace.stage(
 		"request-destination",
 		() => new DestinationRequest(trace, output),
 	);
-	const persist = options.persistence;
 	const ownSession = session === undefined;
 	const active = session ?? new BuildSession();
+	let options = request;
+	let changedConfig: RunContext["changedConfig"];
+	const configPath = request.config;
+	try {
+		if (configPath !== undefined) {
+			const state = readInputState(configPath);
+			active.inputs.set(configPath, state);
+			changedConfig = () =>
+				unchangedInput(configPath, state) ||
+				readInputState(configPath).digest === state.digest
+					? undefined
+					: configPath;
+			if (state.bytes === null)
+				throw new BuildConfigError(`config file not found: ${configPath}`);
+			const { parseBuildConfig } = await import("../build-config.ts");
+			const { engine } = parseBuildConfig(
+				new TextDecoder().decode(state.bytes),
+				configPath,
+				stripCompactTypes,
+			);
+			options = {
+				...request,
+				engine,
+				primordials: request.primordials ?? engine.primordials,
+				realms: request.realms ?? engine.realms,
+			};
+		}
+	} catch (error) {
+		withdraw(trace, destination);
+		throw error;
+	}
+	const persist = options.persistence;
 	const ownProducers = options.assetProducers === undefined;
 	const assetProducers =
 		options.assetProducers ??
@@ -782,7 +820,7 @@ export async function build(
 			? recordKey(producer, "primordials", "mutable")
 			: producer;
 		const engine = options.engine;
-		const compiler =
+		const engineCompiler =
 			engine === undefined
 				? primordialCompiler
 				: recordKey(primordialCompiler, "engine", {
@@ -790,6 +828,10 @@ export async function build(
 						temporal: engine.temporal,
 						intl: engine.intl.enabled ? [...new Set(engine.intl.features)].sort() : false,
 					});
+		const compiler =
+			product.request.evalPolicy === "compile-check"
+				? recordKey(engineCompiler, "eval", product.request.evalPolicy)
+				: engineCompiler;
 		const entry = path.resolve(options.entry);
 		const productKey = recordKey(
 			compiler,
@@ -832,6 +874,7 @@ export async function build(
 			productKey,
 			destination,
 			previous,
+			changedConfig,
 		});
 		const outcome = await run.execute();
 		if (session && persist === "full") session.commit(productKey, run.committed);
@@ -900,6 +943,10 @@ function productOf(
 	store: Store | undefined,
 ): Product {
 	const kind = options.product ?? "native";
+	const evalPolicy = options.engine?.eval ?? false;
+	if (options.engine?.eval !== undefined) trace.details.evalPolicy = evalPolicy;
+	assertEvalRegexp(evalPolicy, options.engine?.regexp ?? true);
+	const evalCheck = evalPolicy === "compile-check" ? { evalPolicy } : {};
 	const { placement = "production" } = options;
 	if (options.ffi !== undefined && (kind === "portable" || placement !== "production"))
 		throw new Error(FFI_NATIVE_LINK_REQUIRED);
@@ -916,6 +963,11 @@ function productOf(
 	)
 		throw new Error("a fixture entry object requires a native production link");
 	if (kind === "portable") {
+		if (evalPolicy === true)
+			throw new CompilerUnavailableError(
+				"engine.eval: true",
+				"portable images have no runtime compiler component",
+			);
 		if (placement === "development")
 			throw new Error("development placement applies to native executables only");
 		if (options.allocation !== undefined)
@@ -927,13 +979,21 @@ function productOf(
 			request: {
 				kind,
 				...primordialOptions(options.primordials),
+				...evalCheck,
 				...(options.realms ? { realms: true } : {}),
 				...(options.preciseRoots ? { preciseRoots: true } : {}),
 			},
 			placement: "production",
 		};
 	}
-	if (options.pack === undefined) throw new Error("a native build needs a runtime pack");
+	if (options.pack === undefined) {
+		if (evalPolicy === true)
+			throw new CompilerUnavailableError(
+				"engine.eval: true",
+				"no prepared runtime pack with a runtime compiler component was provided",
+			);
+		throw new Error("a native build needs a runtime pack");
+	}
 	const file = options.pack;
 	enterOutput(options, "native", "runtime pack");
 	const { pack, changedFile: changedPackFile } = trace.stage("pack", () =>
@@ -957,7 +1017,19 @@ function productOf(
 	if (options.realms !== undefined && options.realms !== realms)
 		throw new Error(`${file} has realms=${realms}, expected realms=${options.realms}`);
 	const realmOption = realms ? { realms: true as const } : {};
-	const policy = primordialOptions(primordials);
+	if (options.engine?.eval !== undefined) trace.details.runtimePack = pack.identity;
+	if (evalPolicy === true) {
+		if (!pack.installers.includes("regexp"))
+			throw new CompilerUnavailableError(
+				"engine.eval: true",
+				`the ${pack.target} runtime pack lacks RegExp support required by the runtime compiler`,
+			);
+		throw new CompilerUnavailableError(
+			"engine.eval: true",
+			`the ${pack.target} runtime pack does not provide a compatible runtime compiler component`,
+		);
+	}
+	const policy = { ...primordialOptions(primordials), ...evalCheck };
 	if (pack.target !== "aarch64-apple-darwin" && placement === "development")
 		throw new Error("development placement patches arm64 Mach-O executables only");
 	if (pack.target === "x86_64-unknown-linux-gnu") {
@@ -1106,6 +1178,7 @@ interface RunContext {
 	readonly entry: string;
 	readonly output: string;
 	readonly productKey: string;
+	readonly changedConfig: (() => string | undefined) | undefined;
 	readonly destination: DestinationRequest;
 	readonly previous: StoredHead | undefined;
 }
@@ -1260,11 +1333,8 @@ class BuildRun {
 			) {
 				const verified = trace.stage("verify-product", () => this.#verifiedProduct());
 				if (verified) {
-					confirmUnchanged(
-						trace,
-						this.#c.destination,
-						verified.product,
-						() => this.#changedPackFile() ?? this.#c.options.ffi?.changedInput(),
+					confirmUnchanged(trace, this.#c.destination, verified.product, () =>
+						this.#changedExternalInput(),
 					);
 					const stored = this.#c.previous;
 					// A product whose bytes still match under a new identity, such as after a
@@ -2969,6 +3039,14 @@ class BuildRun {
 		}
 	}
 
+	#changedExternalInput(): string | undefined {
+		return (
+			this.#c.changedConfig?.() ??
+			this.#changedPackFile() ??
+			this.#c.options.ffi?.changedInput()
+		);
+	}
+
 	#changedPackFile(): string | undefined {
 		const { product, trace } = this.#c;
 		if (product.kind === "native")
@@ -3011,9 +3089,7 @@ class BuildRun {
 			changedInput: () =>
 				trace.stage("recheck-inputs", () =>
 					this.#changedInput(observations, resolutions),
-				) ??
-				this.#changedPackFile() ??
-				this.#c.options.ffi?.changedInput(),
+				) ?? this.#changedExternalInput(),
 			prepare: () => trace.stage("persist-modules", () => this.#persistModules()),
 			commit: (product) =>
 				trace.stage("persist", () =>

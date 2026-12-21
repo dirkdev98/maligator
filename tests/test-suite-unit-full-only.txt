@@ -49,6 +49,7 @@ tests/poc/incremental-correctness.test.ts
 tests/poc/worker-loss.test.ts
 tests/poc/helper-hosts.test.ts
 tests/poc/driver-hosts.test.ts
+tests/poc/eval-policy.test.ts
 tests/poc/self-build.test.ts
 tests/poc/disk-failure.test.ts
 tests/poc/cache-dir.test.ts

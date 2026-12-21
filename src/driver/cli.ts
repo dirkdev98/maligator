@@ -1,7 +1,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { BuildConfigError } from "../build-config-error.ts";
 import { compilerStoreDirectory } from "../cache-root.ts";
+import { CompilerUnavailableError } from "../compiler-unavailable.ts";
 import type { BuildOptions } from "./build.ts";
 import { enableDriverCompileCache } from "./compile-cache.ts";
 import { PACK_TARGETS } from "./pack.ts";
@@ -67,6 +69,7 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            CPU, so not for timed runs (Node only)
 
   testing only:
+  --config <file>     read engine, realm and primordial settings from a build configuration
   --precise-roots          publish exact roots at collection points
   --allocation <mode>      linear-scan (default) gives values registers; spill-only keeps
                            every value in its frame slot, the reference allocated code is
@@ -123,6 +126,7 @@ async function main(): Promise<number> {
 			primordials: { type: "string" },
 			realms: { type: "boolean" },
 			pack: { type: "string" },
+			config: { type: "string" },
 			target: { type: "string" },
 			store: { type: "string" },
 			workers: { type: "string", default: "auto" },
@@ -195,7 +199,12 @@ async function main(): Promise<number> {
 		process.stderr.write(`${usage}\n`);
 		return 2;
 	}
-	if (product === "native" && !pack && target !== "aarch64-unknown-linux-gnu") {
+	if (
+		product === "native" &&
+		!pack &&
+		values.config === undefined &&
+		target !== "aarch64-unknown-linux-gnu"
+	) {
 		process.stderr.write(
 			"no runtime pack: pass --pack <pack.json> or set MALIGATOR_POC_PACK\n",
 		);
@@ -238,8 +247,10 @@ async function main(): Promise<number> {
 					spawn: "eager" as const,
 					...budget,
 				};
+	const configPath = values.config;
 	const options: BuildOptions = {
 		entry,
+		...(configPath === undefined ? {} : { config: path.resolve(configPath) }),
 		output: values.output,
 		product,
 		...(primordials === undefined ? {} : { primordials }),
@@ -320,6 +331,9 @@ async function main(): Promise<number> {
 						rejectedReplies: trace.details.rejectedReplies,
 						publication: trace.details.publication,
 						patchDeclined: trace.details.patchDeclined,
+						evalPolicy: trace.details.evalPolicy,
+						runtimePack: trace.details.runtimePack,
+						jobs: configPath === undefined ? undefined : trace.jobs,
 					})}\n`,
 				);
 				if (values.trace) writeDocument(values.trace, document);
@@ -371,6 +385,8 @@ async function main(): Promise<number> {
 		// installed: outcomes the user acts on, not driver failures with a stack trace.
 		if (
 			error instanceof Superseded ||
+			error instanceof CompilerUnavailableError ||
+			error instanceof BuildConfigError ||
 			error instanceof StoreFullError ||
 			error instanceof LinkerUnavailable
 		) {
