@@ -162,6 +162,8 @@ import {
 	sameResolution,
 } from "./resolve.ts";
 import type { Resolution } from "./resolve.ts";
+import { StandaloneRejection } from "./standalone/application.ts";
+import type { StandaloneFfi } from "./standalone/ffi.ts";
 import { Trace } from "./trace.ts";
 
 /**
@@ -217,7 +219,7 @@ export interface BuildOptions {
 	readonly product?: ProductKind;
 	/** The runtime pack manifest; only a native build reads it. */
 	readonly pack?: string;
-	readonly ffi?: NativeFfi;
+	readonly ffi?: NativeFfi | StandaloneFfi;
 	readonly execution?: Execution;
 	/** A CLI command may keep its producers alive while the application runs. */
 	readonly assetProducers?: CommandProducers;
@@ -883,11 +885,15 @@ function productOf(
 ): Product {
 	const kind = options.product ?? "native";
 	const { placement = "production" } = options;
+	if (options.ffi !== undefined && (kind === "portable" || placement !== "production"))
+		throw new Error(FFI_NATIVE_LINK_REQUIRED);
 	if (
 		options.ffi !== undefined &&
-		(kind === "portable" || placement !== "production" || options.link === "standalone")
+		"template" in options.ffi !== (options.link === "standalone")
 	)
-		throw new Error(FFI_NATIVE_LINK_REQUIRED);
+		throw new StandaloneRejection(
+			"FFI standalone output requires a prepared FFI template; use --link linker for C sources compiled during the build",
+		);
 	if (
 		options.entryObject !== undefined &&
 		(kind !== "native" || placement !== "production" || options.link === "standalone")
@@ -3244,6 +3250,8 @@ class BuildRun {
 			path: options.link === "standalone" ? "standalone" : "link",
 			...(reserve === undefined ? {} : { reserve }),
 		};
+		const ffi = options.ffi;
+		const ffiTemplate = ffi && "template" in ffi ? ffi.template : undefined;
 		const publish = (
 			objects: ReadonlyArray<string>,
 			linkArgs: ReadonlyArray<string>,
@@ -3271,11 +3279,12 @@ class BuildRun {
 				store,
 				...(reserve === undefined ? {} : { reserve }),
 				...(options.link === undefined ? {} : { link: options.link }),
+				...(ffiTemplate === undefined ? {} : { ffiTemplate }),
 			});
-		const ffi = options.ffi;
-		const product = ffi
-			? await ffi.link(this.#ffiExports(ffi, modules), publish)
-			: await publish([], [], false);
+		const product =
+			ffi && "link" in ffi
+				? await ffi.link(this.#ffiExports(ffi, modules), publish)
+				: await publish([], [], ffi?.host ?? false);
 		// Modeled now, so the next edit's patch does not pay for it.
 		if (development) trace.stage("model-image", () => this.#openImage(product.digest));
 		return product;

@@ -1,0 +1,1050 @@
+{
+  "commit": "e0f0906b3636bf8b22d234f08ab66acb7556966c",
+  "timestampUtc": "2026-12-21T05-35-12Z",
+  "target": "aarch64-apple-darwin",
+  "indicative": true,
+  "machine": "Mac15,6",
+  "osVersion": "27.2.1",
+  "node": "v26.13.0",
+  "linker": "@(#)PROGRAM:ld PROJECT:ld-27200",
+  "bun": "1.5.0",
+  "workload": "bench/http/express-server.cjs",
+  "packAbi": 71,
+  "packIdentity": "0c7fbcdea2a9ea47da8e37068b915e706423fd13f647a5982941a7813bd0705d",
+  "packPreparationWallMs": 52460,
+  "power": "AC",
+  "method": "Three alternating pairs per slot count and state, one process per build under nice -n 15; cold fresh stores and --persist off, rebuilds use mode-specific fresh stores primed with --persist full; shared Node bytecode cache and warm filesystem. Records and publication are cumulative Node process times from the driver. HTTP parity against Node on every resulting image. Rebuilds edit one route handler in a private copy.",
+  "referenceStartupMs": {
+    "node": 64.9953749962151,
+    "bun": 176.68975004926324
+  },
+  "edit": "In the /redirect-target route handler, replace \"redirected\" with \"redirected after edit\".",
+  "rows": [
+    {
+      "cycle": 1,
+      "slots": 1,
+      "link": "linker",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 825.575083,
+      "publicationMs": 1031.740416,
+      "startupMs": 16.403041779994965,
+      "sizeBytes": 30214704,
+      "linkStageMs": 188.04670799999985,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.665624999999977
+        },
+        {
+          "purpose": "link",
+          "durationMs": 187.9392079999999
+        }
+      ],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 1,
+      "link": "standalone",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 754.55925,
+      "publicationMs": 921.531708,
+      "startupMs": 16.041208058595657,
+      "sizeBytes": 30215456,
+      "linkStageMs": 156.7890410000001,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 4,
+      "link": "linker",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 526.816917,
+      "publicationMs": 623.849125,
+      "startupMs": 16.05529198423028,
+      "sizeBytes": 30214704,
+      "linkStageMs": 79.42391599999996,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.25
+        },
+        {
+          "purpose": "link",
+          "durationMs": 79.32212499999991
+        }
+      ],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 4,
+      "link": "standalone",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 521.432375,
+      "publicationMs": 726.158666,
+      "startupMs": 16.232499852776527,
+      "sizeBytes": 30215456,
+      "linkStageMs": 193.54445800000008,
+      "launches": [],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 4,
+      "link": "standalone",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 520.245958,
+      "publicationMs": 746.808083,
+      "startupMs": 16.903292387723923,
+      "sizeBytes": 30215456,
+      "linkStageMs": 216.18933300000003,
+      "launches": [],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 4,
+      "link": "linker",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 536.399458,
+      "publicationMs": 679.439333,
+      "startupMs": 15.988833736628294,
+      "sizeBytes": 30214704,
+      "linkStageMs": 125.72404199999994,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.302165999999943
+        },
+        {
+          "purpose": "link",
+          "durationMs": 125.62562500000001
+        }
+      ],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 1,
+      "link": "standalone",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 752.98375,
+      "publicationMs": 969.525917,
+      "startupMs": 16.07862487435341,
+      "sizeBytes": 30215456,
+      "linkStageMs": 206.60175000000004,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 1,
+      "link": "linker",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 746.2705,
+      "publicationMs": 879.679833,
+      "startupMs": 16.031707637012005,
+      "sizeBytes": 30214704,
+      "linkStageMs": 116.11858399999994,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.424959000000058
+        },
+        {
+          "purpose": "link",
+          "durationMs": 116.03541700000005
+        }
+      ],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 1,
+      "link": "linker",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 748.692417,
+      "publicationMs": 890.904375,
+      "startupMs": 16.011958941817284,
+      "sizeBytes": 30214704,
+      "linkStageMs": 124.628375,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.43466699999999
+        },
+        {
+          "purpose": "link",
+          "durationMs": 124.52362499999992
+        }
+      ],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 1,
+      "link": "standalone",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 749.106667,
+      "publicationMs": 956.187125,
+      "startupMs": 17.84274959936738,
+      "sizeBytes": 30215456,
+      "linkStageMs": 196.77254200000004,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 4,
+      "link": "linker",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 537.721417,
+      "publicationMs": 686.627459,
+      "startupMs": 16.05087472125888,
+      "sizeBytes": 30214704,
+      "linkStageMs": 130.999458,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.590582999999924
+        },
+        {
+          "purpose": "link",
+          "durationMs": 130.89654199999995
+        }
+      ],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 4,
+      "link": "standalone",
+      "state": "cold",
+      "persistence": "off",
+      "buildMode": "built",
+      "recordsMs": 530.155417,
+      "publicationMs": 754.569959,
+      "startupMs": 16.10625023022294,
+      "sizeBytes": 30215456,
+      "linkStageMs": 213.23175000000003,
+      "launches": [],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 1,
+      "link": "linker",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 766.414375,
+      "publicationMs": 930.834833,
+      "startupMs": 15.97200008109212,
+      "sizeBytes": 30141824,
+      "linkStageMs": 137.21891700000003,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.232999999999947
+        },
+        {
+          "purpose": "link",
+          "durationMs": 137.11454100000003
+        }
+      ],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 1,
+      "link": "standalone",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 766.701458,
+      "publicationMs": 1026.396583,
+      "startupMs": 16.162124928086996,
+      "sizeBytes": 30142560,
+      "linkStageMs": 212.29095899999993,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 1,
+      "link": "linker",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 99.341,
+      "publicationMs": 99.347916,
+      "startupMs": 11.130374856293201,
+      "sizeBytes": 30141824,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 1,
+      "link": "standalone",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 93.474166,
+      "publicationMs": 93.480083,
+      "startupMs": 11.187207885086536,
+      "sizeBytes": 30142560,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 1,
+      "link": "linker",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 175.447542,
+      "publicationMs": 343.234334,
+      "startupMs": 15.978042036294937,
+      "sizeBytes": 30141824,
+      "linkStageMs": 144.552459,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.146708999999987
+        },
+        {
+          "purpose": "link",
+          "durationMs": 144.478209
+        }
+      ],
+      "helpersReady": 0,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 1,
+      "slots": 1,
+      "link": "standalone",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 178.9485,
+      "publicationMs": 403.562958,
+      "startupMs": 16.15491695702076,
+      "sizeBytes": 30142560,
+      "linkStageMs": 207.866,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 1,
+      "slots": 4,
+      "link": "linker",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 528.47225,
+      "publicationMs": 682.726042,
+      "startupMs": 17.161916941404343,
+      "sizeBytes": 30141824,
+      "linkStageMs": 126.196958,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.314957999999933
+        },
+        {
+          "purpose": "link",
+          "durationMs": 126.09283399999993
+        }
+      ],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 4,
+      "link": "standalone",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 524.008333,
+      "publicationMs": 750.0985,
+      "startupMs": 16.292292159050703,
+      "sizeBytes": 30142560,
+      "linkStageMs": 180.62804200000005,
+      "launches": [],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 4,
+      "link": "linker",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 95.909125,
+      "publicationMs": 95.91575,
+      "startupMs": 11.288249865174294,
+      "sizeBytes": 30141824,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 4,
+      "link": "standalone",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 93.496292,
+      "publicationMs": 93.503625,
+      "startupMs": 11.236417107284069,
+      "sizeBytes": 30142560,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 1,
+      "slots": 4,
+      "link": "linker",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 185.191916,
+      "publicationMs": 281.650041,
+      "startupMs": 15.84508316591382,
+      "sizeBytes": 30141824,
+      "linkStageMs": 72.53283400000001,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.335000000000008
+        },
+        {
+          "purpose": "link",
+          "durationMs": 72.43441699999997
+        }
+      ],
+      "helpersReady": 3,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 1,
+      "slots": 4,
+      "link": "standalone",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 189.881042,
+      "publicationMs": 376.336542,
+      "startupMs": 16.611916944384575,
+      "sizeBytes": 30142560,
+      "linkStageMs": 157.59029200000003,
+      "launches": [],
+      "helpersReady": 3,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 2,
+      "slots": 4,
+      "link": "standalone",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 543.7175,
+      "publicationMs": 788.934042,
+      "startupMs": 18.188707996159792,
+      "sizeBytes": 30142560,
+      "linkStageMs": 193.0541659999999,
+      "launches": [],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 4,
+      "link": "linker",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 723.552875,
+      "publicationMs": 939.599333,
+      "startupMs": 17.072541639208794,
+      "sizeBytes": 30141824,
+      "linkStageMs": 181.471042,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 5.869542000000024
+        },
+        {
+          "purpose": "link",
+          "durationMs": 181.338709
+        }
+      ],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 4,
+      "link": "standalone",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 126.375042,
+      "publicationMs": 126.380958,
+      "startupMs": 13.4770842269063,
+      "sizeBytes": 30142560,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 4,
+      "link": "linker",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 125.576208,
+      "publicationMs": 125.581916,
+      "startupMs": 15.074958093464375,
+      "sizeBytes": 30141824,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 4,
+      "link": "standalone",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 232.912666,
+      "publicationMs": 518.285375,
+      "startupMs": 17.751708161085844,
+      "sizeBytes": 30142560,
+      "linkStageMs": 263.954334,
+      "launches": [],
+      "helpersReady": 3,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 2,
+      "slots": 4,
+      "link": "linker",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 226.989791,
+      "publicationMs": 402.055875,
+      "startupMs": 16.626040916889906,
+      "sizeBytes": 30141824,
+      "linkStageMs": 142.922666,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 4.937250000000006
+        },
+        {
+          "purpose": "link",
+          "durationMs": 142.79991600000002
+        }
+      ],
+      "helpersReady": 3,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 2,
+      "slots": 1,
+      "link": "standalone",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 1413.60675,
+      "publicationMs": 1792.225333,
+      "startupMs": 23.505333345383406,
+      "sizeBytes": 30142560,
+      "linkStageMs": 298.37974999999983,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 1,
+      "link": "linker",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 1337.503709,
+      "publicationMs": 1492.939875,
+      "startupMs": 18.589959014207125,
+      "sizeBytes": 30141824,
+      "linkStageMs": 121.62875000000008,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 6.887709000000086
+        },
+        {
+          "purpose": "link",
+          "durationMs": 121.41687500000012
+        }
+      ],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 1,
+      "link": "standalone",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 165.613625,
+      "publicationMs": 165.620792,
+      "startupMs": 17.228707671165466,
+      "sizeBytes": 30142560,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 1,
+      "link": "linker",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 163.617167,
+      "publicationMs": 163.632917,
+      "startupMs": 17.85758277401328,
+      "sizeBytes": 30141824,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 2,
+      "slots": 1,
+      "link": "standalone",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 275.450208,
+      "publicationMs": 537.208791,
+      "startupMs": 18.695832695811987,
+      "sizeBytes": 30142560,
+      "linkStageMs": 237.55554199999995,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 2,
+      "slots": 1,
+      "link": "linker",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 264.13275,
+      "publicationMs": 485.058375,
+      "startupMs": 21.63124969229102,
+      "sizeBytes": 30141824,
+      "linkStageMs": 185.80650000000003,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 6.88900000000001
+        },
+        {
+          "purpose": "link",
+          "durationMs": 185.60816600000004
+        }
+      ],
+      "helpersReady": 0,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 3,
+      "slots": 1,
+      "link": "linker",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 1359.039209,
+      "publicationMs": 1577.64575,
+      "startupMs": 18.4651673771441,
+      "sizeBytes": 30141824,
+      "linkStageMs": 179.67687499999988,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 7.686999999999898
+        },
+        {
+          "purpose": "link",
+          "durationMs": 179.554083
+        }
+      ],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 1,
+      "link": "standalone",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 1413.941875,
+      "publicationMs": 1710.767959,
+      "startupMs": 22.132874932140112,
+      "sizeBytes": 30142560,
+      "linkStageMs": 210.25150000000008,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 1,
+      "link": "linker",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 169.3045,
+      "publicationMs": 169.319334,
+      "startupMs": 13.801874592900276,
+      "sizeBytes": 30141824,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 1,
+      "link": "standalone",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 158.794833,
+      "publicationMs": 158.801416,
+      "startupMs": 17.372332978993654,
+      "sizeBytes": 30142560,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 1,
+      "link": "linker",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 286.400458,
+      "publicationMs": 505.404625,
+      "startupMs": 18.124332651495934,
+      "sizeBytes": 30141824,
+      "linkStageMs": 182.797417,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 9.873291999999992
+        },
+        {
+          "purpose": "link",
+          "durationMs": 182.691916
+        }
+      ],
+      "helpersReady": 0,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 3,
+      "slots": 1,
+      "link": "standalone",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 297.885417,
+      "publicationMs": 546.159208,
+      "startupMs": 18.650082871317863,
+      "sizeBytes": 30142560,
+      "linkStageMs": 225.969875,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 3,
+      "slots": 4,
+      "link": "linker",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 883.394084,
+      "publicationMs": 1062.638417,
+      "startupMs": 25.29424987733364,
+      "sizeBytes": 30141824,
+      "linkStageMs": 142.05333300000007,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 6.733500000000049
+        },
+        {
+          "purpose": "link",
+          "durationMs": 141.95545800000002
+        }
+      ],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 4,
+      "link": "standalone",
+      "state": "prime",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 897.5735,
+      "publicationMs": 1347.7895,
+      "startupMs": 24.950250051915646,
+      "sizeBytes": 30142560,
+      "linkStageMs": 364.49116700000013,
+      "launches": [],
+      "helpersReady": 3,
+      "emitted": 1297,
+      "objectsChanged": 1297,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 4,
+      "link": "linker",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 169.883083,
+      "publicationMs": 169.890833,
+      "startupMs": 13.546166941523552,
+      "sizeBytes": 30141824,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 4,
+      "link": "standalone",
+      "state": "unchanged",
+      "persistence": "full",
+      "buildMode": "unchanged",
+      "recordsMs": 156.335875,
+      "publicationMs": 156.342,
+      "startupMs": 19.352583214640617,
+      "sizeBytes": 30142560,
+      "linkStageMs": 0,
+      "launches": [],
+      "helpersReady": 0,
+      "emitted": 0,
+      "objectsChanged": 0,
+      "responseDigest": "f9689b141fb4bd456c46bfd9d8dd5c3758496df596c822a7b0ed4e88f2c3c4ad"
+    },
+    {
+      "cycle": 3,
+      "slots": 4,
+      "link": "linker",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 286.243458,
+      "publicationMs": 495.610958,
+      "startupMs": 18.460082821547985,
+      "sizeBytes": 30141824,
+      "linkStageMs": 179.56070900000003,
+      "launches": [
+        {
+          "purpose": "find-linker",
+          "durationMs": 6.426625000000001
+        },
+        {
+          "purpose": "link",
+          "durationMs": 179.45608399999998
+        }
+      ],
+      "helpersReady": 3,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    },
+    {
+      "cycle": 3,
+      "slots": 4,
+      "link": "standalone",
+      "state": "oneFunctionEdit",
+      "persistence": "full",
+      "buildMode": "built",
+      "recordsMs": 270.9635,
+      "publicationMs": 557.694792,
+      "startupMs": 17.54437480121851,
+      "sizeBytes": 30142560,
+      "linkStageMs": 264.757583,
+      "launches": [],
+      "helpersReady": 3,
+      "emitted": 1,
+      "objectsChanged": 1,
+      "responseDigest": "033464a9a6b0ca69114981ba2112522a9d5a4f04f4565366a1bde89431d098d1"
+    }
+  ]
+}

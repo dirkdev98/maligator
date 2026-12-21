@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { readPack } from "../pack.ts";
+import { prepareFfiTemplate } from "./ffi.ts";
 import type { Capacities } from "./stub.ts";
 import { prepareStandaloneTemplate } from "./template.ts";
 
@@ -13,17 +14,20 @@ directory. A template already prepared for the pack is reused.
 
   --installers <a,b>  the installers a program written from it selects, exactly, in any
                       order; empty for none (default: every installer the pack carries)
+  --ffi-config <file> compile the configured FFI libraries into the template; pass
+                      the prepared template ID to build --ffi-template
   --code <MiB>        ELF: address space reserved for application code (default 64)
   --rodata <MiB>      ELF: address space for the rebuilt relocations and the source
                       root (default 8)
   --data <MiB>        ELF: address space for definition rows, property sites and the
                       installer table (default 8)`;
 
-function main(): number {
+async function main(): Promise<number> {
 	const { values } = parseArgs({
 		options: {
 			pack: { type: "string" },
 			installers: { type: "string" },
+			"ffi-config": { type: "string" },
 			code: { type: "string" },
 			rodata: { type: "string" },
 			data: { type: "string" },
@@ -49,12 +53,23 @@ function main(): number {
 		process.stderr.write(`${usage}\n`);
 		return 2;
 	}
-	const prepared = prepareStandaloneTemplate(readPack(path.resolve(values.pack)), {
+	const manifest = path.resolve(values.pack);
+	const pack = readPack(manifest);
+	const options = {
 		capacities,
 		...(values.installers === undefined
 			? {}
 			: { installers: values.installers.split(",").filter((name) => name !== "") }),
-	});
+	};
+	const prepared =
+		values["ffi-config"] === undefined
+			? prepareStandaloneTemplate(pack, options)
+			: await prepareFfiTemplate(
+					pack,
+					manifest,
+					path.resolve(values["ffi-config"]),
+					options,
+				);
 	process.stderr.write(
 		`${prepared.hit ? "reused" : "prepared"}: ${prepared.record.id}\n`,
 	);
@@ -62,4 +77,4 @@ function main(): number {
 	return 0;
 }
 
-process.exitCode = main();
+process.exitCode = await main();

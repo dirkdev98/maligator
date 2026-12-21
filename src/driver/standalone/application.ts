@@ -35,6 +35,8 @@ export interface StandaloneRequest {
 	readonly identifier: string;
 	/** Where prepared templates live; `standaloneTemplateRoot()` by default. */
 	readonly templates?: string;
+	/** A template that also provides the application's prepared native bindings. */
+	readonly ffiTemplate?: string;
 }
 
 export interface StandaloneReport {

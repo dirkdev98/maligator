@@ -104,7 +104,7 @@ import type { ApplicationSymbol, Capacities, RegionRole } from "./stub.ts";
  */
 
 /** Changes whenever the template layout or record changes meaning. */
-export const STANDALONE_WRITER_VERSION = 3;
+export const STANDALONE_WRITER_VERSION = 4;
 const TEMPLATE_RECORD_SCHEMA = 1;
 const TEMPLATE_KIND = "standalone-template";
 
@@ -169,12 +169,22 @@ export type TemplateSite =
 			readonly delta: number;
 	  };
 
+interface TemplateFfi {
+	readonly host: boolean;
+	readonly modules: ReadonlyArray<{
+		readonly id: string;
+		readonly source: string;
+		readonly exports: ReadonlyArray<string>;
+	}>;
+}
+
 interface TemplateIdentity {
 	readonly writer: typeof STANDALONE_WRITER_VERSION;
 	readonly id: string;
 	readonly pack: { readonly identity: string; readonly key: string };
 	/** The linker that derived the template; provenance only. */
 	readonly linker: string;
+	readonly ffi?: TemplateFfi;
 	readonly image: { readonly size: number; readonly sha256: string };
 	/** The fixed imports: every runtime symbol an application may reference, by address. */
 	readonly imports: Readonly<Record<string, number>>;
@@ -239,6 +249,11 @@ function packKey(pack: RuntimePack): string {
 export interface PrepareTemplateOptions {
 	/** Address space an ELF template reserves per region; a Mach-O template needs none. */
 	readonly capacities?: Partial<Capacities>;
+	/** Compiled bindings and native objects that preparation links into this template. */
+	readonly ffi?: TemplateFfi & {
+		readonly inputs: ReadonlyArray<string>;
+		readonly imports: ReadonlyArray<string>;
+	};
 	/** The fixed imports the template exports; every helper and the frame descriptor by default. */
 	readonly imports?: ReadonlyArray<string>;
 	/**
@@ -271,16 +286,29 @@ export function prepareStandaloneTemplate(
 		if (!Number.isSafeInteger(capacity) || capacity <= 0 || capacity > MAXIMUM_CAPACITY)
 			throw new Error(`the ${role} capacity must be between 1 byte and 256 MiB`);
 	const imports = [
-		...new Set(
-			options.imports ?? (format === "elf" ? fixedImports() : machOFixedImports()),
-		),
+		...new Set([
+			...(options.imports ?? (format === "elf" ? fixedImports() : machOFixedImports())),
+			...(options.ffi?.imports ?? []),
+		]),
 	].sort();
 	const installers = installerSet(pack, options.installers ?? pack.installers);
 	const key = packKey(pack);
-	const id =
-		format === "elf"
-			? recordKey(STANDALONE_WRITER_VERSION, key, capacities, imports, installers)
-			: recordKey(STANDALONE_WRITER_VERSION, key, format, imports, installers);
+	const native = options.ffi;
+	const ffi = native && { host: native.host, modules: native.modules };
+	const id = recordKey(
+		STANDALONE_WRITER_VERSION,
+		key,
+		format === "elf" ? capacities : format,
+		imports,
+		installers,
+		...(native === undefined
+			? []
+			: [ffi, native.inputs.map((file) => sha256(readFileSync(file)))]),
+	);
+	const templatePack =
+		native === undefined
+			? pack
+			: { ...pack, linkInputs: [...native.inputs, ...pack.linkInputs] };
 	const root = options.root ?? standaloneTemplateRoot(options.environment);
 	const directory = path.join(root, pack.identity, id);
 	const existing = readTemplateRecord(directory);
@@ -296,18 +324,26 @@ export function prepareStandaloneTemplate(
 	const scratch = mkdtempSync(path.join(os.tmpdir(), "mal-standalone-template-"));
 	try {
 		const environment = options.environment ?? process.env;
-		const identity: Pick<TemplateIdentity, "writer" | "id" | "pack"> = {
+		const identity: Pick<TemplateIdentity, "writer" | "id" | "pack" | "ffi"> = {
 			writer: STANDALONE_WRITER_VERSION,
 			id,
 			pack: { identity: pack.identity, key },
+			...(ffi === undefined ? {} : { ffi }),
 		};
 		let bytes: Uint8Array;
 		let record: TemplateRecord;
-		if (pack.target !== "aarch64-apple-darwin") {
-			const linked = linkElfTemplate(pack, capacities, imports, installers, scratch, {
-				linker: options.linker ?? "ld.lld",
-				environment,
-			});
+		if (templatePack.target !== "aarch64-apple-darwin") {
+			const linked = linkElfTemplate(
+				templatePack,
+				capacities,
+				imports,
+				installers,
+				scratch,
+				{
+					linker: options.linker ?? "ld.lld",
+					environment,
+				},
+			);
 			bytes = linked.elf;
 			record = {
 				...identity,
@@ -318,7 +354,7 @@ export function prepareStandaloneTemplate(
 				...linked.record,
 			};
 		} else {
-			const linked = linkMachOTemplate(pack, imports, installers, scratch, {
+			const linked = linkMachOTemplate(templatePack, imports, installers, scratch, {
 				...(options.linker === undefined ? {} : { linker: options.linker }),
 				environment,
 			});
@@ -423,6 +459,7 @@ export function installerSet(
 export function preparedTemplates(
 	pack: RuntimePack,
 	root: string,
+	ffiTemplate?: string,
 ): Array<PreparedTemplate> {
 	const packDirectory = path.join(root, pack.identity);
 	let entries: Array<string>;
@@ -437,7 +474,13 @@ export function preparedTemplates(
 	for (const entry of entries.sort()) {
 		const directory = path.join(packDirectory, entry);
 		const record = readTemplateRecord(directory);
-		if (record === undefined || record.id !== entry || record.pack.key !== key) continue;
+		if (
+			record === undefined ||
+			record.id !== entry ||
+			record.pack.key !== key ||
+			(record.ffi === undefined ? ffiTemplate !== undefined : ffiTemplate !== entry)
+		)
+			continue;
 		templates.push({ directory, record });
 	}
 	const size = ({ record }: PreparedTemplate) =>
@@ -486,7 +529,7 @@ function encodeTemplateRecord(record: TemplateRecord): Uint8Array {
 	return new TextEncoder().encode(`${sha256(json)}\n${json}`);
 }
 
-function readTemplateRecord(directory: string): TemplateRecord | undefined {
+export function readTemplateRecord(directory: string): TemplateRecord | undefined {
 	let bytes: Uint8Array;
 	try {
 		bytes = readFileSync(path.join(directory, "template.json"));

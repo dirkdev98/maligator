@@ -208,6 +208,7 @@ export interface LinkRequest extends Publication {
 	readonly reserve?: number;
 	/** `linker` when unset. */
 	readonly link?: LinkMode;
+	readonly ffiTemplate?: string;
 }
 
 export interface PublishedProduct {
@@ -545,6 +546,10 @@ function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> 
 function writeStandalone(trace: Trace, request: LinkRequest): Promise<PublishedProduct> {
 	if (request.reserve !== undefined)
 		throw new StandaloneRejection("standalone output reserves no text for patching");
+	if (request.linkArgs?.length)
+		throw new StandaloneRejection(
+			"additional native link arguments require --link linker",
+		);
 	return publish(trace, request, (staged) =>
 		trace.stage("link", () => {
 			trace.count("linkJobs");
@@ -555,6 +560,9 @@ function writeStandalone(trace: Trace, request: LinkRequest): Promise<PublishedP
 				sourceRoot: request.sourceRoot,
 				installers: request.installers,
 				identifier: path.basename(staged),
+				...(request.ffiTemplate === undefined
+					? {}
+					: { ffiTemplate: request.ffiTemplate }),
 			});
 			trace.details.standalone = written.report;
 			writeFileSync(staged, written.bytes, { mode: 0o755 });

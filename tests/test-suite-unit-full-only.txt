@@ -67,6 +67,7 @@ tests/poc/express.test.ts
 tests/poc/isolates.test.ts
 tests/poc/standalone-macho.test.ts
 tests/poc/standalone-cold.test.ts
+tests/poc/standalone-workloads.test.ts
 tests/poc/relocatable-pack.test.ts
 tests/poc/store-eviction.test.ts
 tests/poc/linux-arm64-portable.test.ts

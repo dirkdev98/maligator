@@ -461,8 +461,8 @@ function deriveMachOTemplate(
 		if (segment === text || segment === data) fail(`has fixups in ${segment.name}`);
 		const problem = walkChain(raw, segment, starts, (offset, value) => {
 			if (isBind(value)) return;
-			if ((value & (0xffn << 36n)) !== 0n)
-				fail(`has a rebase with high bits at file offset 0x${offset.toString(16)}`);
+			// The low bits identify the target segment. The writer preserves the
+			// high byte when it retargets a runtime pointer.
 			rebases.set(
 				segment.address + offset - segment.fileOffset,
 				executable.base + Number(value & ((1n << 36n) - 1n)),

@@ -50,6 +50,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            \`node src/driver/standalone/prepare.ts\` prepared for the
                            pack, runs no linker, and fails on any input outside the
                            template's fixed imports; native only
+  --ffi-template <id>      use the FFI bindings prepared by standalone/prepare.ts
+                           --ffi-config; requires build --link standalone
   --placement <mode>       production (build's default) links every change, so the
                            executable is byte-identical to a clean build's; development
                            links with free text and patches an edit that only changes
@@ -128,6 +130,7 @@ async function main(): Promise<number> {
 			allocation: { type: "string" },
 			"precise-roots": { type: "boolean", default: false },
 			link: { type: "string" },
+			"ffi-template": { type: "string" },
 			perturb: { type: "string" },
 			fault: { type: "string" },
 			help: { type: "boolean", short: "h" },
@@ -175,6 +178,8 @@ async function main(): Promise<number> {
 				values.target !== undefined ||
 				values.link !== undefined)) ||
 		(values.link !== undefined && link === undefined) ||
+		(values["ffi-template"] !== undefined &&
+			(command !== "build" || link !== "standalone" || !pack)) ||
 		(values.allocation !== undefined && allocation === undefined) ||
 		(values.target !== undefined && target === undefined) ||
 		placement === undefined ||
@@ -319,7 +324,12 @@ async function main(): Promise<number> {
 		writeDocument(values.trace, traceDocument(trace, extra));
 	};
 	try {
-		const outcome = await build(options, trace);
+		const ffiId = values["ffi-template"];
+		const ffi =
+			ffiId === undefined
+				? undefined
+				: (await import("./standalone/ffi.ts")).readStandaloneFfi(pack!, ffiId);
+		const outcome = await build(ffi === undefined ? options : { ...options, ffi }, trace);
 		writeTrace({ ok: true, mode: outcome.mode, product: outcome.product });
 		const { counters } = trace;
 		const work =

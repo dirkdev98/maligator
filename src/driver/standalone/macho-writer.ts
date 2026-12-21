@@ -82,10 +82,15 @@ export function writeMachOExecutable(request: StandaloneRequest): {
 	const application = readApplication(request.inputs);
 	const layout = layOut(application, request.order, request.installers);
 	const template = selectTemplate(
-		preparedTemplates(pack, request.templates ?? standaloneTemplateRoot()),
+		preparedTemplates(
+			pack,
+			request.templates ?? standaloneTemplateRoot(),
+			request.ffiTemplate,
+		),
 		application,
 		layout,
 		pack.identity,
+		request.ffiTemplate,
 	);
 	const root = encodeName(`${request.sourceRoot}\0`);
 	const written = writeExecutable(
@@ -408,6 +413,7 @@ function selectTemplate(
 	application: Application,
 	layout: Layout,
 	packIdentity: string,
+	ffiTemplate: string | undefined,
 ): LoadedTemplate {
 	const wanted = layout.installers.toSorted().join(",");
 	const matching = templates.filter(
@@ -415,6 +421,10 @@ function selectTemplate(
 			template.record.format === "macho" &&
 			Object.keys(template.record.installers).toSorted().join(",") === wanted,
 	);
+	if (matching.length === 0 && ffiTemplate !== undefined)
+		throw new StandaloneRejection(
+			`FFI template ${ffiTemplate} does not match this runtime pack and installer set (${layout.installers.join(", ") || "none"}); prepare it again with the required --installers`,
+		);
 	if (matching.length === 0)
 		throw new StandaloneRejection(
 			`no standalone template of runtime pack ${packIdentity} links exactly the installers this program selects (${layout.installers.join(", ") || "none"}); prepare one with \`node src/driver/standalone/prepare.ts --pack <pack.json> --installers ${layout.installers.join(",") || '""'}\``,

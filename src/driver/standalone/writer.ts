@@ -86,11 +86,16 @@ export function writeStandaloneExecutable(request: StandaloneRequest): {
 	const layout = layOut(application, request.order, request.installers, machine);
 	const root = new TextEncoder().encode(`${request.sourceRoot}\0`);
 	const template = selectTemplate(
-		preparedTemplates(pack, request.templates ?? standaloneTemplateRoot()),
+		preparedTemplates(
+			pack,
+			request.templates ?? standaloneTemplateRoot(),
+			request.ffiTemplate,
+		),
 		application,
 		layout,
 		root.length,
 		pack.identity,
+		request.ffiTemplate,
 		machine,
 	);
 	const codeBytes = layout.code.length;
@@ -352,6 +357,7 @@ function selectTemplate(
 	layout: Layout,
 	rootBytes: number,
 	packIdentity: string,
+	ffiTemplate: string | undefined,
 	machine: ElfMachine,
 ): LoadedTemplate {
 	const wanted = layout.installers.toSorted().join(",");
@@ -360,6 +366,10 @@ function selectTemplate(
 			template.record.format === "elf" &&
 			Object.keys(template.record.installers).toSorted().join(",") === wanted,
 	);
+	if (matching.length === 0 && ffiTemplate !== undefined)
+		throw new StandaloneRejection(
+			`FFI template ${ffiTemplate} does not match this runtime pack and installer set (${layout.installers.join(", ") || "none"}); prepare it again with the required --installers`,
+		);
 	if (matching.length === 0)
 		throw new StandaloneRejection(
 			`no standalone template of runtime pack ${packIdentity} links exactly the installers this program selects (${layout.installers.join(", ") || "none"}); prepare one with \`node src/driver/standalone/prepare.ts --pack <pack.json> --installers ${layout.installers.join(",") || '""'}\``,
