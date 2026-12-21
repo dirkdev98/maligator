@@ -49,9 +49,62 @@ static MAL_ISOLATE_LOCAL MalHostPollDrain mal_host_poll_drain;
 static MAL_ISOLATE_LOCAL MalHostIdleNotify mal_host_idle_notify;
 static MAL_ISOLATE_LOCAL MalHostExitNotify mal_host_exit_notify;
 static MAL_ISOLATE_LOCAL MalHostTerminationCheck mal_host_termination_check;
-// The previous turn's record can serve a timer with as many or fewer arguments.
+// A retired record can serve a timer with as many or fewer arguments.
 // Keep at most one record and bound its argument storage to the header size.
 static MAL_ISOLATE_LOCAL MalHostTimer *spare_timer;
+
+enum {
+    TIMEOUT_ID, TIMEOUT_CALLBACK, TIMEOUT_DELAY_REF, TIMEOUT_ARGS,
+};
+
+static MAL_ISOLATE_LOCAL struct {
+    MalVm *vm;
+    MalValue prototype;
+    MalValue keys[TIMEOUT_ARGS + 1];
+    MalValue detached_key;
+    // The heap's transition tree retains the private keys in these shapes.
+    MalShape *id_shape;
+    MalShape *shape;
+    MalShape *args_shape;
+} timeout_state;
+
+static inline bool timeout_has_schedule_shape(const MalObject *object) {
+    return object->shape == timeout_state.shape || object->shape == timeout_state.args_shape;
+}
+
+static MalValue *timeout_slot(MalObject *object, u32 index) {
+    if (timeout_has_schedule_shape(object)) {
+        if (index == TIMEOUT_ARGS && object->shape == timeout_state.shape) return nullptr;
+        return (MalValue *) mal_object_fields_nonempty(object) + index;
+    }
+    if (object->shape == timeout_state.id_shape) return nullptr;
+    return mal_object_private_value_slot(object, mal_value_to_symbol(timeout_state.keys[index]));
+}
+
+static void timeout_drop_callback(MalObject *object) {
+    if (object->shape == timeout_state.shape) {
+        mal_object_field_store_shaped(object, TIMEOUT_CALLBACK, MAL_VALUE_UNDEFINED);
+        return;
+    }
+    MalValue *callback = timeout_slot(object, TIMEOUT_CALLBACK);
+    if (callback == nullptr) return;
+    mal_gc_write_barrier(*callback);
+    *callback = MAL_VALUE_UNDEFINED;
+    MalValue *args = timeout_slot(object, TIMEOUT_ARGS);
+    if (args != nullptr) {
+        mal_gc_write_barrier(*args);
+        *args = MAL_VALUE_UNDEFINED;
+    }
+}
+
+// Normalized delays are positive i32s, so the sign can hold the ref bit.
+static void timeout_store_ref(MalValue handle, bool referenced) {
+    if (!mal_value_is_object(handle)) return;
+    MalValue *slot = timeout_slot(mal_value_to_object(handle), TIMEOUT_DELAY_REF);
+    if (slot == nullptr) return;
+    i32 delay_ref = mal_value_to_i32(*slot);
+    if ((delay_ref > 0) != referenced) *slot = mal_value_from_i32(-delay_ref);
+}
 
 void mal_host_schedule_check(MalHost *host, MalHostCheckJob *job, MalWaker waker) {
     job->waker = waker;
@@ -284,22 +337,38 @@ static MalHostTimer *mal_host_find_timer(MalVm *vm, i64 id) {
     return nullptr;
 }
 
-void mal_host_clear_timeout(MalVm *vm, i64 id) {
-    MalHost *host = mal_host(vm);
-    MalHostTimer *t = mal_host_find_timer(vm, id);
-    if (t == nullptr) return;
+static inline void mal_host_recycle_timer(MalHostTimer *timer) {
+    if (timer->arg_count <= sizeof(*timer) / sizeof(*timer->args)) {
+        MalHostTimer *previous = spare_timer;
+        spare_timer = timer;
+        timer = previous;
+    }
+    if (timer != nullptr) free(timer);
+}
+
+static inline void mal_host_cancel_timer(MalHost *host, MalHostTimer *t) {
     if (t->ready) {
         t->cancelled = true;
     } else {
         mal_reactor_cancel_timer(&host->reactor, &t->timer);
         mal_host_unlink_timer(host, t);
-        free(t);
+        mal_host_recycle_timer(t);
     }
+}
+
+void mal_host_clear_timeout(MalVm *vm, i64 id) {
+    MalHostTimer *timer = mal_host_find_timer(vm, id);
+    if (timer == nullptr) return;
+    if (mal_value_is_object(timer->handle))
+        timeout_drop_callback(mal_value_to_object(timer->handle));
+    mal_host_cancel_timer(mal_host(vm), timer);
 }
 
 void mal_host_timer_set_referenced(MalVm *vm, i64 id, bool referenced) {
     MalHostTimer *timer = mal_host_find_timer(vm, id);
-    if (timer != nullptr && !timer->cancelled) timer->referenced = referenced;
+    if (timer == nullptr || timer->cancelled) return;
+    timer->referenced = referenced;
+    timeout_store_ref(timer->handle, referenced);
 }
 
 /* Run one fired-but-not-run timer callback (a macrotask). Returns false when none
@@ -325,20 +394,15 @@ static bool mal_host_run_one_ready(MalVm *vm) {
         mal_host_call_timer(vm, execution, t->async_context, t->callback, t->args, t->arg_count);
         t->running = false;
         if ((t->repeating || t->refreshed) && !t->cancelled) {
-            // Rearm after the handler so timers it creates at the same delay run first.
+            if (t->repeating)
+                t->timer.deadline_ns = mal_reactor_now_ns() + t->delay_ms * 1000000;
             t->refreshed = false;
             t->ready = false;
-            t->timer.deadline_ns = mal_reactor_now_ns() + t->delay_ms * 1000000;
             t->timer.heap_index = -1;
             mal_reactor_add_timer(&host->reactor, &t->timer);
         } else {
             mal_host_unlink_timer(host, t);
-            if (t->arg_count <= sizeof(*t) / sizeof(*t->args)) {
-                MalHostTimer *previous = spare_timer;
-                spare_timer = t;
-                t = previous;
-            }
-            if (t != nullptr) free(t);
+            mal_host_recycle_timer(t);
         }
         return true;
     }
@@ -602,26 +666,13 @@ static MalHostTimer *mal_host_schedule_native(MalVm *vm, const MalValue *args, i
     return mal_host_add_timer(vm, args[0], delay, extra ? args + 2 : nullptr, extra, repeat, vm->async_next_id++);
 }
 
-/*
- * Node's Timeout objects. One prototype per VM carries the methods, and each object
- * records its timer id under a private symbol, which reflection can neither see nor
- * forge. The prototype and symbol live as long as the VM that created them.
- */
-static MAL_ISOLATE_LOCAL MalVm *timeout_vm;
-static MAL_ISOLATE_LOCAL MalValue timeout_prototype;
-static MAL_ISOLATE_LOCAL MalValue timeout_id_symbol;
-static MAL_ISOLATE_LOCAL MalValue timeout_detached_key;
-// The heap's transition tree interns this shape and retains its key.
-static MAL_ISOLATE_LOCAL MalShape *timeout_shape;
-
 /* Root source: pending timer callbacks + their args must survive until they run.
  * Registered with the engine so the collector roots them without knowing the type. */
 static void mal_host_timers_scan_roots(MalVm *vm, void *data) {
     (void) data;
-    if (vm == timeout_vm) {
-        mal_gc_mark_value(timeout_prototype);
-        mal_gc_mark_value(timeout_id_symbol);
-        mal_gc_mark_value(timeout_detached_key);
+    if (vm == timeout_state.vm) {
+        mal_gc_mark_value(timeout_state.prototype);
+        mal_gc_mark_value(timeout_state.detached_key);
     }
     MalHost *host = mal_host(vm);
     if (host == nullptr) return;
@@ -635,22 +686,21 @@ static void mal_host_timers_scan_roots(MalVm *vm, void *data) {
 }
 
 static MalKey timeout_id_key(void) {
-    return (MalKey) {.kind = MAL_KEY_SYMBOL, .value = timeout_id_symbol};
+    return (MalKey) {.kind = MAL_KEY_SYMBOL, .value = timeout_state.keys[TIMEOUT_ID]};
 }
 
 /* The timer id a Timeout object records, or 0 when `value` is not one. */
 static i64 timeout_id(MalVm *vm, MalValue value) {
-    if (vm != timeout_vm || !mal_value_is_object(value)) return 0;
+    if (vm != timeout_state.vm || !mal_value_is_object(value)) return 0;
     MalObject *object = mal_value_to_object(value);
-    // A Timeout nobody extended still has its allocation shape, whose only slot is the id.
-    if (object->shape == timeout_shape)
-        return (i64) mal_ops_number_as_f64(mal_object_field_load_shaped(object, 0));
+    if (timeout_has_schedule_shape(object) || object->shape == timeout_state.id_shape)
+        return (i64) mal_ops_number_as_f64(mal_object_field_load_shaped(object, TIMEOUT_ID));
     MalPropertyLookup id = mal_object_get_own(object, timeout_id_key());
     return id.present ? (i64) mal_ops_number_as_f64(id.desc.value) : 0;
 }
 
 /* The pending timer behind a Timeout receiver, or nullptr once it ran or was cleared. */
-static MalHostTimer *timeout_timer(MalVm *vm, MalValue self) {
+static inline __attribute__((always_inline)) MalHostTimer *timeout_timer(MalVm *vm, MalValue self) {
     i64 id = timeout_id(vm, self);
     MalHostTimer *timer = id == 0 ? nullptr : mal_host_find_timer(vm, id);
     return timer != nullptr && !timer->cancelled ? timer : nullptr;
@@ -659,8 +709,8 @@ static MalHostTimer *timeout_timer(MalVm *vm, MalValue self) {
 // A directly constructed Timeout can survive without a reactor entry until refresh().
 static MalArrayObject *timeout_detached(MalValue handle) {
     MalValue data;
-    if (!mal_value_is_symbol(timeout_detached_key) || !mal_value_is_object(handle) ||
-        !mal_object_get_private(mal_value_to_object(handle), mal_value_to_symbol(timeout_detached_key), &data))
+    if (!mal_value_is_symbol(timeout_state.detached_key) || !mal_value_is_object(handle) ||
+        !mal_object_get_private(mal_value_to_object(handle), mal_value_to_symbol(timeout_state.detached_key), &data))
         return nullptr;
     return mal_value_to_array_object(data);
 }
@@ -673,6 +723,7 @@ static bool timeout_detached_ref(MalArrayObject *detached) {
 static MalValue timeout_set_ref(MalVm *vm, MalValue handle, bool referenced) {
     MalHostTimer *timer = timeout_timer(vm, handle);
     if (timer != nullptr) timer->referenced = referenced;
+    if (vm == timeout_state.vm) timeout_store_ref(handle, referenced);
     MalArrayObject *detached = timeout_detached(handle);
     if (detached != nullptr)
         mal_array_object_store(detached, mal_key_index(1), mal_value_new_boolean(referenced));
@@ -696,8 +747,20 @@ static MalValue timeout_has_ref(
     (void) args; (void) argc; (void) nt; (void) callee;
     MalHostTimer *timer = timeout_timer(vm, self);
     if (timer != nullptr) return mal_value_new_boolean(timer->referenced);
+    if (vm == timeout_state.vm && mal_value_is_object(self)) {
+        MalObject *object = mal_value_to_object(self);
+        const MalValue *callback = timeout_slot(object, TIMEOUT_CALLBACK);
+        if (callback != nullptr)
+            return mal_value_new_boolean(!mal_value_is_undefined(*callback) &&
+                mal_value_to_i32(*timeout_slot(object, TIMEOUT_DELAY_REF)) > 0);
+    }
     MalArrayObject *detached = timeout_detached(self);
     return mal_value_new_boolean(detached != nullptr && timeout_detached_ref(detached));
+}
+
+static MalValue timeout_save_args(MalVm *vm, const MalHostTimer *timer) {
+    return mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), timer->args, (u32) timer->arg_count));
 }
 
 static __attribute__((cold, noinline)) void timeout_start_detached(MalVm *vm, MalValue handle, MalArrayObject *detached) {
@@ -727,6 +790,17 @@ static __attribute__((cold, noinline)) void timeout_start_detached(MalVm *vm, Ma
         timer->async_context = state->context;
         timer->referenced = timeout_detached_ref(detached);
         timer->handle = handle;
+        if (!timer->repeating) {
+            // A directly constructed one-shot acquires restart data on its first insertion.
+            MalObject *object = mal_value_to_object(handle);
+            mal_object_add_private(object, mal_key_from_value(timeout_state.keys[TIMEOUT_CALLBACK]), timer->callback);
+            mal_object_add_private(object, mal_key_from_value(timeout_state.keys[TIMEOUT_DELAY_REF]),
+                mal_value_from_i32((i32) (timer->referenced ? delay : -delay)));
+            if (count != 0) {
+                roots[1] = timeout_save_args(vm, timer);
+                mal_object_add_private(object, mal_key_from_value(timeout_state.keys[TIMEOUT_ARGS]), roots[1]);
+            }
+        }
     }
     mal_gc_unroot(&args_root);
     if (items != small) free(items);
@@ -734,37 +808,88 @@ done:
     mal_gc_unroot(&root);
 }
 
-/*
- * Restart a pending timer's delay from now; a one-shot timer whose callback is running
- * re-arms once it returns. A timer already queued to run keeps its turn.
- */
+static __attribute__((cold, noinline)) void timeout_restart(MalVm *vm, MalValue handle) {
+    MalObject *object = mal_value_to_object(handle);
+    const MalValue *callback = timeout_slot(object, TIMEOUT_CALLBACK);
+    if (callback == nullptr) {
+        MalArrayObject *detached = timeout_detached(handle);
+        if (detached != nullptr) timeout_start_detached(vm, handle, detached);
+        return;
+    }
+    if (mal_value_is_undefined(*callback)) return;
+    i32 delay_ref = mal_value_to_i32(*timeout_slot(object, TIMEOUT_DELAY_REF));
+    const MalValue *saved = timeout_slot(object, TIMEOUT_ARGS);
+    MalArrayObject *args = saved == nullptr ? nullptr : mal_value_to_array_object(*saved);
+    // Reactivation starts a fresh async resource in the caller's context.
+    MalHostTimer *timer = mal_host_add_timer(vm, *callback, abs(delay_ref),
+        args == nullptr ? nullptr : args->elements, args == nullptr ? 0 : (i32) args->dense_count,
+        false, vm->async_next_id++);
+    if (timer == nullptr) return;
+    timer->handle = handle;
+    timer->referenced = delay_ref > 0;
+    *timeout_slot(object, TIMEOUT_ID) = mal_value_from_f64((f64) timer->id);
+    if (vm->async_hook_flags & (1u << HOOK_INIT))
+        mal_async_emit_init(vm, "Timeout", (MalAsyncExecution) {(u64) timer->id, timer->trigger_async_id, handle});
+}
+
+static __attribute__((cold, noinline)) void timeout_refresh_ready(MalHost *host, MalHostTimer *timer) {
+    i64 deadline = mal_reactor_now_ns() + timer->delay_ms * 1000000;
+    if (timer->running) {
+        timer->timer.deadline_ns = deadline;
+        timer->refreshed = true;
+        return;
+    }
+    MalHostTimer *previous = nullptr;
+    MalHostTimer **link = &host->ready_timers;
+    while (*link != timer) {
+        previous = *link;
+        link = &previous->ready_next;
+    }
+    *link = timer->ready_next;
+    if (host->ready_timers_tail == timer) host->ready_timers_tail = previous;
+    timer->ready = false;
+    timer->timer.deadline_ns = deadline;
+    mal_reactor_add_timer(&host->reactor, &timer->timer);
+}
+
 static MalValue timeout_refresh(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) args; (void) argc; (void) nt; (void) callee;
     MalHostTimer *timer = timeout_timer(vm, self);
-    if (timer != nullptr && timer->running) {
-        timer->refreshed = true;
-    } else if (timer != nullptr && !timer->ready) {
+    if (timer == nullptr) {
+        if (vm == timeout_state.vm && mal_value_is_object(self)) timeout_restart(vm, self);
+    } else if (timer->ready) {
+        timeout_refresh_ready(mal_host(vm), timer);
+    } else {
         MalReactor *reactor = &mal_host(vm)->reactor;
         mal_reactor_cancel_timer(reactor, &timer->timer);
         timer->timer.deadline_ns = mal_reactor_now_ns() + timer->delay_ms * 1000000;
-        timer->timer.heap_index = -1;
         mal_reactor_add_timer(reactor, &timer->timer);
-    } else if (timer == nullptr) {
-        MalArrayObject *detached = timeout_detached(self);
-        if (detached != nullptr) timeout_start_detached(vm, self, detached);
     }
     return self;
+}
+
+static __attribute__((cold, noinline)) void timeout_clear_detached(MalVm *vm, MalValue handle) {
+    if (timeout_detached(handle) != nullptr) {
+        mal_vm_set_property(vm, handle, mal_intrinsic_string_key(vm, "_onTimeout"), mal_value_new_null(), handle);
+        mal_vm_set_property(vm, handle, mal_intrinsic_string_key(vm, "_destroyed"), mal_value_new_boolean(true), handle);
+    }
+}
+
+static inline void timeout_clear_handle(MalVm *vm, MalValue handle, i64 id) {
+    MalObject *object = mal_value_to_object(handle);
+    timeout_drop_callback(object);
+    MalHostTimer *timer = mal_host_find_timer(vm, id);
+    if (timer != nullptr) mal_host_cancel_timer(mal_host(vm), timer);
+    if (!timeout_has_schedule_shape(object) && object->shape != timeout_state.id_shape)
+        timeout_clear_detached(vm, handle);
 }
 
 static MalValue timeout_close(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) args; (void) argc; (void) nt; (void) callee;
-    mal_host_clear_timeout(vm, timeout_id(vm, self));
-    if (timeout_detached(self) != nullptr) {
-        mal_vm_set_property(vm, self, mal_intrinsic_string_key(vm, "_onTimeout"), mal_value_new_null(), self);
-        mal_vm_set_property(vm, self, mal_intrinsic_string_key(vm, "_destroyed"), mal_value_new_boolean(true), self);
-    }
+    i64 id = timeout_id(vm, self);
+    if (id != 0) timeout_clear_handle(vm, self, id);
     return self;
 }
 
@@ -781,12 +906,14 @@ static MalValue timeout_to_primitive(
 }
 
 static void timeout_runtime_cleanup(MalVm *vm) {
-    if (timeout_vm != vm) return;
-    timeout_vm = nullptr;
-    timeout_prototype = mal_value_new_undefined();
-    timeout_id_symbol = mal_value_new_undefined();
-    timeout_detached_key = MAL_VALUE_UNDEFINED;
-    timeout_shape = nullptr;
+    if (timeout_state.vm != vm) return;
+    timeout_state.vm = nullptr;
+    timeout_state.prototype = mal_value_new_undefined();
+    for (u32 i = 0; i < countof(timeout_state.keys); i++) timeout_state.keys[i] = MAL_VALUE_UNDEFINED;
+    timeout_state.id_shape = nullptr;
+    timeout_state.args_shape = nullptr;
+    timeout_state.detached_key = MAL_VALUE_UNDEFINED;
+    timeout_state.shape = nullptr;
 }
 
 static __attribute__((cold, noinline)) MalValue timeout_construct(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
@@ -808,15 +935,15 @@ static __attribute__((cold, noinline)) MalValue timeout_construct(MalVm *vm, Mal
     MalRootSpan slots_root;
     mal_gc_root(&slots_root, slots, countof(slots));
     MalValue numeric_id = mal_value_from_f64((f64) state->async_id);
-    MalValue value = mal_value_from_object(mal_object_new_shaped(&vm->heap, proto, timeout_shape, &numeric_id, 1));
+    MalValue value = mal_value_from_object(mal_object_new_shaped(&vm->heap, proto, timeout_state.id_shape, &numeric_id, 1));
     MalRootSpan root;
     mal_gc_root(&root, &value, 1);
-    if (!mal_value_is_symbol(timeout_detached_key))
-        timeout_detached_key = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    if (!mal_value_is_symbol(timeout_state.detached_key))
+        timeout_state.detached_key = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     slots[0] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), slots, countof(slots)));
     MalObject *timer = mal_value_to_object(value);
-    mal_object_add_private(timer, mal_key_from_value(timeout_detached_key), slots[0]);
+    mal_object_add_private(timer, mal_key_from_value(timeout_state.detached_key), slots[0]);
     static const char *const names[] = {
         "_idleTimeout", "_idlePrev", "_idleNext", "_idleStart", "_onTimeout", "_timerArgs", "_repeat", "_destroyed",
     };
@@ -838,11 +965,8 @@ static __attribute__((cold, noinline)) MalValue timeout_construct(MalVm *vm, Mal
 }
 
 static void timeout_prototype_install(MalVm *vm) {
-    if (timeout_vm == vm) return;
-    MalValue roots[] = {
-        mal_value_from_object(mal_intrinsic_new_object(vm)),
-        mal_value_from_symbol(mal_symbol_new_private(&vm->heap)),
-    };
+    if (timeout_state.vm == vm) return;
+    MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)), MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalObject *prototype = mal_value_to_object(roots[0]);
@@ -854,10 +978,18 @@ static void timeout_prototype_install(MalVm *vm) {
     mal_intrinsic_define_method_n(vm, prototype, "close", 0, timeout_close);
     mal_intrinsic_define_symbol_method(vm, prototype, MAL_INTRINSIC_SYMBOL_TO_PRIMITIVE,
         (const byte *) "[Symbol.toPrimitive]", timeout_to_primitive);
-    timeout_prototype = roots[0];
-    timeout_id_symbol = roots[1];
-    timeout_shape = mal_shape_add_property(mal_shape_root(&vm->heap), timeout_id_key(), MAL_PROPERTY_NONE);
-    timeout_vm = vm;
+    timeout_state.prototype = roots[0];
+    MalShape *shape = mal_shape_root(&vm->heap);
+    for (u32 i = 0; i < countof(timeout_state.keys); i++) {
+        roots[1] = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+        shape = mal_shape_add_property(shape, mal_key_from_value(roots[1]), MAL_PROPERTY_NONE);
+        timeout_state.keys[i] = roots[1];
+        assert(shape->inline_count == i + 1);
+        if (i == TIMEOUT_ID) timeout_state.id_shape = shape;
+        if (i == TIMEOUT_DELAY_REF) timeout_state.shape = shape;
+    }
+    timeout_state.args_shape = shape;
+    timeout_state.vm = vm;
     mal_gc_unroot(&root);
 }
 
@@ -865,9 +997,25 @@ static MalValue mal_host_schedule_handle(
     MalVm *vm, const MalValue *args, i32 argc, bool repeat) {
     MalHostTimer *timer = mal_host_schedule_native(vm, args, argc, repeat);
     if (timer == nullptr) return MAL_VALUE_UNDEFINED;
-    MalValue id_value = mal_value_from_f64((f64) timer->id);
-    timer->handle = mal_value_from_object(mal_object_new_shaped(
-        &vm->heap, mal_value_to_object(timeout_prototype), timeout_shape, &id_value, 1));
+    // Keep restart data in the handle's traced slots. Expiry only unlinks the host timer.
+    MalValue slots[] = {
+        mal_value_from_f64((f64) timer->id), timer->callback, mal_value_from_i32((i32) timer->delay_ms),
+        MAL_VALUE_UNDEFINED,
+    };
+    MalObject *prototype = mal_value_to_object(timeout_state.prototype);
+    MalObject *handle_object;
+    if (repeat) {
+        handle_object = mal_object_new_shaped(&vm->heap, prototype, timeout_state.id_shape, slots, 1);
+    } else if (timer->arg_count == 0) {
+        handle_object = mal_object_new_shaped(&vm->heap, prototype, timeout_state.shape, slots, TIMEOUT_ARGS);
+    } else {
+        slots[TIMEOUT_ARGS] = timeout_save_args(vm, timer);
+        MalRootSpan root;
+        mal_gc_root(&root, &slots[TIMEOUT_ARGS], 1);
+        handle_object = mal_object_new_shaped(&vm->heap, prototype, timeout_state.args_shape, slots, countof(slots));
+        mal_gc_unroot(&root);
+    }
+    timer->handle = mal_value_from_object(handle_object);
     MalValue handle = timer->handle;
     if (vm->async_hook_flags & (1u << HOOK_INIT))
         mal_async_emit_init(vm, "Timeout", (MalAsyncExecution) {(u64) timer->id, timer->trigger_async_id, handle});
@@ -892,7 +1040,7 @@ static MalValue mal_host_clear_timeout_native(
     (void) self; (void) nt; (void) callee;
     i64 id = arg_count >= 1 ? timeout_id(vm, args[0]) : 0;
     if (id != 0) {
-        timeout_close(vm, args[0], nullptr, 0, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+        timeout_clear_handle(vm, args[0], id);
         return mal_value_new_undefined();
     }
     if (arg_count >= 1) {
@@ -906,7 +1054,7 @@ static MalValue mal_host_clear_timeout_native(
 }
 
 void mal_host_timers_install(MalVm *vm, MalObject *global_this) {
-    if (timeout_vm == vm) return;
+    if (timeout_state.vm == vm) return;
     if (!mal_vm_register_runtime_cleanup(vm, timeout_runtime_cleanup)) {
         mal_vm_throw_allocation_error(vm);
         return;

@@ -120,6 +120,7 @@ tests/native/gc-weak-cleanup.test.ts
 tests/native/platform-execution.test.ts
 tests/native/node-async-hooks.test.ts
 tests/native/node-scheduling.test.ts
+tests/native/node-timeout-refresh.test.ts
 tests/native/node-child-process-lifecycle.test.ts
 tests/native/node-child-process-fd-stdio.test.ts
 tests/native/node-child-process-ipc.test.ts
