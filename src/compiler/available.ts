@@ -45,6 +45,13 @@ const FALSY = -2;
 const MAX_TRIED = 16;
 
 /**
+ * How many objects entering a phi may be asked for a name, per operation of the family.
+ * Many names read after many joins multiply however few facts are passed on; with this
+ * limit the walk stays linear, and small objects never get near it.
+ */
+const JOIN_LOOKUPS = 8;
+
+/**
  * Pure operations that call a helper where their operands do not rule it out. Their
  * results are kept across calls; the others take a few instructions, less than
  * saving a value around a call.
@@ -53,6 +60,10 @@ function callsHelper(op: number): boolean {
 	return (
 		op === Op.TypeOf || op === Op.ToString || op === Op.StrictEq || op === Op.StrictNe
 	);
+}
+
+function accessesName(op: number): boolean {
+	return op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy;
 }
 
 /**
@@ -139,19 +150,21 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 	 * after everything on the paths to it, so one table covers them all; a write in a
 	 * sibling arm only makes it more careful.
 	 */
-	const written: Array<number> = [];
+	let written: Array<number> = [];
 
 	const factValue = [0];
 	const factHome = [0];
 	const factSince = [0];
 	const olderFact = [0];
-	const learn = (key: number, value: number, home: number) => {
-		if (home < 0) return;
+	const record = (key: number, value: number, home: number, since: number) => {
 		factValue.push(value);
 		factHome.push(home);
-		factSince.push(tick);
+		factSince.push(since);
 		olderFact.push(newest[key]!);
 		newest[key] = factValue.length - 1;
+	};
+	const learn = (key: number, value: number, home: number) => {
+		if (home >= 0) record(key, value, home, tick);
 	};
 	/** The newest fact about `key` that holds in `block`, given when it last changed. */
 	const known = (key: number, block: number, changed: number): number => {
@@ -203,35 +216,38 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		return fact === 0 ? undefined : (factValue[fact] === TRUTHY) !== opposite;
 	};
 
-	/** The objects whose layout a literal gave, and the names it has. */
-	let layouts: Map<number, ReadonlyArray<number>> | undefined;
+	/**
+	 * When each object got its value whose layout can be known: one that a literal made,
+	 * or a phi that only such objects enter.
+	 */
+	let described: Map<number, number> | undefined;
+	/** The names the family reads or writes. No fact is kept about another one. */
 	let nameKeys: Map<string, number> | undefined;
-	const nameKey = (name: string): number => {
-		nameKeys ??= new Map();
-		let key = nameKeys.get(name);
-		if (key === undefined) {
-			nameKeys.set(name, (key = nameKeys.size));
-			written.push(0);
+	const collectNames = (): Map<string, number> => {
+		const keys = new Map<string, number>();
+		for (let index = 0; index < ir.length; index++) {
+			if (!accessesName(graph.op[index]!)) continue;
+			const name = graph.names[graph.b[index]!]!;
+			if (!keys.has(name)) keys.set(name, keys.size);
 		}
-		return key;
+		written = Array.from(keys, () => 0);
+		return keys;
 	};
 	const learnLiteral = (object: number, block: number) => {
 		const { userStart, users } = analysis.uses;
 		let accessed = false;
 		for (let use = userStart[object]!; use < userStart[object + 1]! && !accessed; use++) {
 			const user = ir.op[users[use]!]!;
-			accessed =
-				user === Op.GetNamed ||
-				user === Op.SetNamed ||
-				user === Op.SetNamedSloppy ||
-				user === Op.Jump;
+			accessed = accessesName(user) || user === Op.Jump;
 		}
 		const literal = graph.literals[graph.a[object]!]!;
 		if (!accessed || !literal.every(({ kind }) => kind === "data")) return;
-		const names = literal.map(({ name }) => nameKey(name));
-		(layouts ??= new Map()).set(object, names);
+		const names = (nameKeys ??= collectNames());
+		(described ??= new Map()).set(object, tick);
 		const home = homeOf(object, block);
-		names.forEach((name, field) => {
+		literal.forEach(({ name: text }, field) => {
+			const name = names.get(text);
+			if (name === undefined) return;
 			learn(intern(Key.layout, object, name), object, home);
 			learn(
 				intern(Key.slot, object, name),
@@ -240,30 +256,69 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 			);
 		});
 	};
-	/** A phi has the properties that every object entering it has at that edge. */
-	const learnPhi = (phi: number, block: number) => {
+	/**
+	 * A phi has the properties that every object entering it has at that edge. Passing
+	 * them all on would cost fields times joins, so the walk only notes that the phi may
+	 * have some, and an access asks for the one it needs.
+	 */
+	const describePhi = (phi: number, block: number) => {
 		const { phiStart, phiValues, phiJumps } = analysis.phis;
-		let common: ReadonlyArray<number> | undefined;
 		for (let entry = phiStart[phi]!; entry < phiStart[phi + 1]!; entry++) {
 			const from = analysis.blockOf[phiJumps[entry]!]!;
 			if (executable[from] === 0) continue;
-			const object = find(phiValues[entry]!);
-			const names = layouts!.get(object);
-			if (from >= block || names === undefined) return;
-			common = (common ?? names).filter(
-				(name) => known(intern(Key.layout, object, name), from, memoryAfter[from]!) !== 0,
-			);
+			if (from >= block || !described!.has(find(phiValues[entry]!))) return;
 		}
-		if (common === undefined || common.length === 0) return;
-		layouts!.set(phi, common);
-		for (const name of common) learn(intern(Key.layout, phi, name), phi, block);
+		described!.set(phi, tick);
+	};
+	let lookups = ir.length * JOIN_LOOKUPS;
+	/**
+	 * Answers whether a phi has `name`, after the phis that enter it. A chain of those
+	 * can be as long as the function, hence no recursion. Each phi is asked once per
+	 * name: a fact from before the first tick, which never holds, says no.
+	 */
+	const provePhi = (outermost: number, name: number) => {
+		const { phiStart, phiValues, phiJumps } = analysis.phis;
+		const asked: Array<number> = [];
+		const ask = (phi: number) => {
+			asked.push(phi);
+			record(intern(Key.layout, phi, name), phi, 0, -1);
+		};
+		ask(outermost);
+		for (const phi of asked)
+			for (let entry = phiStart[phi]!; entry < phiStart[phi + 1]!; entry++) {
+				if (executable[analysis.blockOf[phiJumps[entry]!]!] === 0) continue;
+				if (--lookups < 0) return;
+				const object = find(phiValues[entry]!);
+				if (graph.op[object] === Op.Phi && newest[intern(Key.layout, object, name)] === 0)
+					ask(object);
+			}
+		// Every object that enters a described phi comes before it.
+		asked.sort((left, right) => left - right);
+		for (const phi of asked) {
+			let every = true;
+			for (let entry = phiStart[phi]!; every && entry < phiStart[phi + 1]!; entry++) {
+				const from = analysis.blockOf[phiJumps[entry]!]!;
+				if (executable[from] === 0) continue;
+				const key = intern(Key.layout, find(phiValues[entry]!), name);
+				every = known(key, from, memoryAfter[from]!) !== 0;
+			}
+			if (every)
+				record(
+					intern(Key.layout, phi, name),
+					phi,
+					analysis.blockOf[phi]!,
+					described!.get(phi)!,
+				);
+		}
 	};
 
 	const access = (index: number, block: number): boolean => {
 		const object = find(graph.a[index]!);
-		if (layouts?.has(object) !== true) return false;
-		const name = nameKey(graph.names[graph.b[index]!]!);
-		if (known(intern(Key.layout, object, name), block, memory) === 0) return false;
+		if (described?.has(object) !== true) return false;
+		const name = nameKeys!.get(graph.names[graph.b[index]!]!)!;
+		const layout = intern(Key.layout, object, name);
+		if (newest[layout] === 0 && graph.op[object] === Op.Phi) provePhi(object, name);
+		if (known(layout, block, memory) === 0) return false;
 		const slot = intern(Key.slot, object, name);
 		if (graph.op[index] === Op.GetNamed) {
 			const changed = Math.max(memory, written[name]!);
@@ -361,7 +416,7 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 			const op = graph.op[index]!;
 			if (op === Op.Phi) {
 				if (cut) collapsePhi(index);
-				if (layouts !== undefined && find(index) === index) learnPhi(index, block);
+				if (described !== undefined && find(index) === index) describePhi(index, block);
 				continue;
 			}
 			let own = false;
@@ -373,8 +428,7 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 					continue;
 				}
 				learn(key, index, block);
-			} else if (op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy)
-				own = access(index, block);
+			} else if (accessesName(op)) own = access(index, block);
 			const found = rewriting.effectsOf(index, own);
 			effects[index] = found;
 			if ((found & Effect.reenters) !== 0) memory = ++tick;

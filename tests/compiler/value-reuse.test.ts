@@ -342,6 +342,85 @@ describe("a proven own data slot keeps its value until something can change it",
 		],
 	])("%s", check);
 
+	describe("where objects join", () => {
+		test.each<Case>([
+			[
+				"two reads of a name both have",
+				"export function f(g, c, a, b) { const q = c ? { x: a } : { x: b }; const s = [q.x, q.x]; g(q); return s }",
+				"GetNamed",
+				1,
+			],
+			[
+				"the same after a second join, with statements and another order of names",
+				"export function f(send, one, two, a) { let item = { key: a, other: 1 }; if (one) item = { other: 2, key: a }; if (two) item = { key: 3 }; const first = item.key; const second = item.key; send(item); return [first, second] }",
+				"GetNamed",
+				1,
+			],
+			[
+				"a name one of them lacks",
+				"export function f(g, c, a, b) { const q = c ? { x: a } : { y: b }; const s = [q.x, q.x]; g(q); return s }",
+				"GetNamed",
+				2,
+			],
+			[
+				"an object of unknown origin",
+				"export function f(g, c, a, b) { const q = c ? { x: a } : b; const s = [q.x, q.x]; g(q); return s }",
+				"GetNamed",
+				2,
+			],
+			[
+				"an unknown call between the join and its first read",
+				"export function f(g, c, a, b) { const q = c ? { x: a } : { x: b }; g(q); return [q.x, q.x] }",
+				"GetNamed",
+				2,
+			],
+			[
+				"an unknown call in one arm",
+				"export function f(g, c, a, b) { const p = { x: a }; const o = { x: b }; let q = p; if (c) { q = o; g(o) } return [q, q.x, q.x] }",
+				"GetNamed",
+				2,
+			],
+			[
+				"an unknown call between two joins",
+				"export function f(g, c, d, a, b) { let q = c ? { x: a } : { x: b }; g(q); if (d) q = { x: 1 }; return [q, q.x, q.x] }",
+				"GetNamed",
+				2,
+			],
+			[
+				"a loop that takes an object it gave away",
+				"export function f(g, a, b) { const o = { x: b }; let q = { x: a }; let s; do { s = [q.x, q.x]; g(o); q = o } while (s); return q }",
+				"GetNamed",
+				2,
+			],
+		])("%s", check);
+
+		/** `size` names are each read twice after `size` joins that take one of two objects. */
+		const chained = (size: number) => {
+			const each = (text: (at: number) => string) =>
+				Array.from({ length: size }, (_, at) => text(at));
+			const literal = (value: string) =>
+				`{ ${each((at) => `p${at}: ${value}`).join(", ")} }`;
+			return `export function f(g, a, b) {
+				const other = ${literal("b")};
+				let q = ${literal("a")};
+				${each((at) => `if (a === ${at}) q = other;`).join("\n")}
+				const s = [${each((at) => `q.p${at}, q.p${at}`).join(", ")}];
+				g(q, other);
+				return s;
+			}`;
+		};
+
+		test("small objects are followed through every join", () => {
+			expect(count(optimized(chained(8)), "GetNamed")).toBe(8);
+		});
+
+		test("names times joins beyond the work limit keep their ordinary reads", () => {
+			const left = count(optimized(chained(120)), "GetNamed");
+			expect(left).toBeGreaterThan(120);
+			expect(left).toBeLessThan(240);
+		});
+	});
+
 	test("a proven write that nothing in the function reads still happens", () => {
 		const source = "export function f(g, a, b) { const p = { x: a }; p.x = b; g(p) }";
 		expect(count(optimized(source), "SetNamed")).toBe(1);

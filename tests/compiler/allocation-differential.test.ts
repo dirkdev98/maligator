@@ -5798,6 +5798,33 @@ const given = (limit, change) => {
 const count = (state) => { state.step++ }
 console.log(join(n > 0, n), join(n <= 0, n), again(3), given(3, count))`,
 		],
+		[
+			"objects that joined change through an alias, a getter, a throw and a callback",
+			`const joined = (flag, between) => {
+	const first = { value: n, kind: "first" }
+	const second = { kind: "second", value: "other" }
+	let object = flag ? first : second
+	const before = [object.value, object.value]
+	first.value = "alias"
+	const written = [object.value, object.kind, object.value]
+	if (n < 0) object = { value: "third", kind: "third" }
+	try {
+		between(object)
+		return [before, written, object.value, object.value, object.kind]
+	} catch (error) {
+		return [before, written, error.message, object.value, object.value, object.kind]
+	}
+}
+let reads = 0
+const changes = [
+	() => {},
+	(object) => { object.value = "callback" },
+	(object) => Object.defineProperty(object, "value", { get: () => ++reads }),
+	(object) => { delete object.kind; throw new Error("after " + object.value) },
+	(object) => { joined(true, (inner) => { inner.value = object.value; object.value = "reentered" }) },
+]
+for (const change of changes) console.log(joined(true, change), joined(false, change), reads)`,
+		],
 	];
 	const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
 	const everywhere = (files: string | Record<string, string>, entry?: string) => {
@@ -5807,6 +5834,23 @@ console.log(join(n > 0, n), join(n <= 0, n), again(3), given(3, count))`,
 
 	test.each(cases)("%s", (_, source) => {
 		everywhere(n + source);
+	});
+
+	test("one of 400 fields is read after each of 400 joins", () => {
+		const each = (text: (at: number) => string) =>
+			Array.from({ length: 400 }, (_, at) => text(at)).join(", ");
+		const literal = `{ ${each((at) => `p${at}: a`)} }`;
+		agreeWithNode(
+			`const f = (a) => {
+	const x = ${literal}
+	const y = ${literal}
+	return [${each((at) => `(a === ${at} ? x : y).p0`)}]
+}
+const found = f(Number(process.argv[2]))
+console.log(found.length, found.every((value) => value === 3))`,
+			undefined,
+			[["3"]],
+		);
 	});
 
 	test("sloppy arguments alias their parameters", () => {
