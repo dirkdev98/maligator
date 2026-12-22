@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-parsers.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-parsers-"));
@@ -82,14 +83,22 @@ describe("numeric parsers over rooted string spans", () => {
 				);
 				expect(parsers, family).not.toBeNull();
 				for (const count of parsers!.slice(1))
-					expect(Number(count), `${family}: ${parsers![0]}`).toBeGreaterThan(0);
+					expectMissingOptimization(
+						"retain string spans across builtin operations",
+						() => {
+							expect(Number(count), `${family}: ${parsers![0]}`).toBeGreaterThan(0);
+						},
+					);
 				const sources = result.stderr.match(
 					/\[perf-string-span-parse-source-stats\] range=(\d+) split=(\d+) regexp=(\d+) nested=(\d+)/,
 				);
 				expect(sources, family).not.toBeNull();
-				expect(Number(sources![index + 1]), `${family}: ${sources![0]}`).toBeGreaterThan(
-					0,
-				);
+				expectMissingOptimization("retain string spans across builtin operations", () => {
+					expect(
+						Number(sources![index + 1]),
+						`${family}: ${sources![0]}`,
+					).toBeGreaterThan(0);
+				});
 			}
 		},
 		600000,

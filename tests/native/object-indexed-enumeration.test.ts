@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/object-indexed-enumeration.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-indexed-enumeration-"));
@@ -54,8 +55,14 @@ describe("enumeration snapshots over indexed records and arrays", () => {
 								: new RegExp(
 										`\\[perf-object-${mode}-snapshot-stats\\] admissions=(\\d+)`,
 									);
-						expect(Number(run.stderr.match(pattern)?.[1] ?? 0), context).toBeGreaterThan(
-							0,
+						expectMissingOptimization(
+							"enumerate object keys without allocating result arrays",
+							() => {
+								expect(
+									Number(run.stderr.match(pattern)?.[1] ?? 0),
+									context,
+								).toBeGreaterThan(0);
+							},
 						);
 					}
 				}

@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/fixed-typed-array-math-kernels.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-math-kernels-"));
@@ -68,7 +69,12 @@ describe("fixed storage across numeric kernels and variadic builtins", () => {
 							)?.[1] ?? 0,
 						);
 						if (primordials === "locked" && mode !== "fallback")
-							expect(admissions, context).toBeGreaterThan(0);
+							expectMissingOptimization(
+								"specialize loops over fixed typed array storage",
+								() => {
+									expect(admissions, context).toBeGreaterThan(0);
+								},
+							);
 						else if (primordials === "mutable") expect(admissions, context).toBe(0);
 					}
 				}

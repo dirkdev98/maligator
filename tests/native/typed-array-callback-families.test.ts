@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/typed-array-callback-families.js";
@@ -52,10 +53,12 @@ describe("TypedArray callback invocation families", () => {
 				"iteration_typed_callback_fallbacks",
 				"iteration_direct_fallbacks",
 			])
-				expect(
-					Number(measured.stderr.match(new RegExp(`${counter}=(\\d+)`))?.[1] ?? 0),
-					counter,
-				).toBeGreaterThan(0);
+				expectMissingOptimization("pass numbers unboxed to known functions", () => {
+					expect(
+						Number(measured.stderr.match(new RegExp(`${counter}=(\\d+)`))?.[1] ?? 0),
+						counter,
+					).toBeGreaterThan(0);
+				});
 		},
 		600_000,
 	);

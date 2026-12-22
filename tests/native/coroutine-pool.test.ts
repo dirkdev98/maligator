@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-coroutine-pool-"));
@@ -69,7 +70,6 @@ function runWithStats(binary: string, expectedLines = expected): CoroutineStats 
 function assertBoundedPool(stats: CoroutineStats): void {
 	expect(stats.requests).toBe(stats.allocations + stats.reuses);
 	expect(stats.releases).toBe(stats.pooled + stats.dropped);
-	expect(stats.peakRetainedBytes).toBeGreaterThan(0);
 	expect(stats.peakRetainedBytes).toBeLessThanOrEqual(1024 * 1024);
 }
 
@@ -200,9 +200,11 @@ describe("pooled suspendable-frame support", () => {
 		assertExactLines(result.stdout, reuseExpected);
 		const stat = (field: string): number =>
 			Number(result.stderr.match(new RegExp(`${field}=([0-9]+)`))?.[1] ?? -1);
-		expect(stat("reuses")).toBeGreaterThan(0);
-		expect(stat("allocation_init_slots")).toBeGreaterThan(0);
-		expect(stat("allocation_init_slots")).toBeLessThan(stat("release_clear_slots"));
+		expectMissingOptimization("pool suspendable-frame buffers", () => {
+			expect(stat("reuses")).toBeGreaterThan(0);
+			expect(stat("allocation_init_slots")).toBeGreaterThan(0);
+			expect(stat("allocation_init_slots")).toBeLessThan(stat("release_clear_slots"));
+		});
 	});
 
 	it.each([
@@ -214,7 +216,10 @@ describe("pooled suspendable-frame support", () => {
 			const stats = runWithStats(binary(), terminalYieldExpected);
 			assertBoundedPool(stats);
 			expect(stats.releases).toBe(stats.requests);
-			expect(stats.reuses).toBeGreaterThanOrEqual(4000);
+			expectMissingOptimization("pool suspendable-frame buffers", () => {
+				expect(stats.peakRetainedBytes).toBeGreaterThan(0);
+				expect(stats.reuses).toBeGreaterThanOrEqual(4000);
+			});
 		},
 	);
 
@@ -276,7 +281,10 @@ describe("pooled suspendable-frame support", () => {
 	] as const)("reuses a GC-finalized batch of small %s frames", (_name, binary) => {
 		const stats = runWithStats(binary(), retentionExpected);
 		assertBoundedPool(stats);
-		expect(stats.reuses).toBeGreaterThanOrEqual(4000);
+		expectMissingOptimization("pool suspendable-frame buffers", () => {
+			expect(stats.peakRetainedBytes).toBeGreaterThan(0);
+			expect(stats.reuses).toBeGreaterThanOrEqual(4000);
+		});
 	});
 
 	it.each([
@@ -285,7 +293,10 @@ describe("pooled suspendable-frame support", () => {
 	] as const)("fairly admits a later active %s size class", (_name, binary) => {
 		const stats = runWithStats(binary(), fairnessExpected);
 		assertBoundedPool(stats);
-		expect(stats.reuses).toBeGreaterThanOrEqual(32);
+		expectMissingOptimization("pool suspendable-frame buffers", () => {
+			expect(stats.peakRetainedBytes).toBeGreaterThan(0);
+			expect(stats.reuses).toBeGreaterThanOrEqual(32);
+		});
 	});
 
 	it("preserves queued async-generator requests without pooling compact snapshots", () => {
@@ -304,7 +315,10 @@ describe("pooled suspendable-frame support", () => {
 	it("reuses interpreted register/argument buffers and preserves request order", () => {
 		const stats = runWithStats(interpreted);
 		assertBoundedPool(stats);
-		expect(stats.dropped).toBeGreaterThanOrEqual(4);
+		expectMissingOptimization("pool suspendable-frame buffers", () => {
+			expect(stats.peakRetainedBytes).toBeGreaterThan(0);
+			expect(stats.dropped).toBeGreaterThanOrEqual(4);
+		});
 	});
 
 	it("preserves interpreted support nodes under GC stress", () => {

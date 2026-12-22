@@ -46,7 +46,7 @@ function observe(
 	expect(Number(counter![1]), context).toBe(nominations);
 	if (nominations > 0)
 		expect(
-			Number(run.stderr.match(/iteration_exact_compiled_callback_calls=(\d+)/)?.[1] ?? 0),
+			Number(run.stderr.match(/iteration_exact_callback_calls=(\d+)/)?.[1] ?? 0),
 			context,
 		).toBeGreaterThan(0);
 }
@@ -77,7 +77,7 @@ describe("captured Set algebra has callback contracts", () => {
 				["abrupt", 4],
 				["acquisition", 0],
 				["fallbacks", 0],
-				["outer", 0],
+				["outer", 1],
 			] as const) {
 				const env = { SET_ALGEBRA_KIND: kind };
 				const expected = oracle(fixture, env);
@@ -88,7 +88,7 @@ describe("captured Set algebra has callback contracts", () => {
 					observe(
 						target,
 						expected,
-						backend === "compiled" ? nominations : 0,
+						nominations,
 						env,
 						`${primordials} ${kind} ${backend}`,
 					);
@@ -116,7 +116,7 @@ describe("captured Set algebra has callback contracts", () => {
 			observe(
 				built.binaryPath,
 				expected,
-				compiled ? 2 : 0,
+				2,
 				{ MAL_TEST262: "1" },
 				`realms compiled=${compiled}`,
 			);

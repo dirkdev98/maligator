@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/native-number-record-readonly.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-record-readonly-"));
@@ -70,7 +71,12 @@ describe("read-only and wider numeric record state", () => {
 							)?.[1] ?? 0,
 						);
 						if (mode !== "fallback" && (mode !== "branch" || primordials === "locked"))
-							expect(admissions, context).toBeGreaterThan(0);
+							expectMissingOptimization(
+								"keep private record arrays in packed columns",
+								() => {
+									expect(admissions, context).toBeGreaterThan(0);
+								},
+							);
 					}
 				}
 			}

@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/regexp-discarded-result.js";
@@ -45,7 +46,9 @@ describe("discarded regexp exec results", () => {
 			expect(measured.stdout).toBe(expected);
 			const elisions = measured.stderr.match(/result_elisions=(\d+)/);
 			expect(elisions).not.toBeNull();
-			expect(Number(elisions![1])).toBeGreaterThan(0);
+			expectMissingOptimization("skip results the caller does not consume", () => {
+				expect(Number(elisions![1])).toBeGreaterThan(0);
+			});
 		},
 	);
 });

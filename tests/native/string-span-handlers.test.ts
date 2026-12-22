@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-handlers.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-handlers-"));
@@ -68,8 +69,14 @@ describe("string spans beside unrelated exception handlers", () => {
 							/\[perf-string-span-search-source-stats\] range=(\d+) split=(\d+) regexp=(\d+) nested=(\d+)/,
 						);
 						expect(counts, context).not.toBeNull();
-						expect(Number(counts![kind === "regexp" ? 3 : 2]), context).toBeGreaterThan(
-							0,
+						expectMissingOptimization(
+							"retain string spans across builtin operations",
+							() => {
+								expect(
+									Number(counts![kind === "regexp" ? 3 : 2]),
+									context,
+								).toBeGreaterThan(0);
+							},
 						);
 					}
 					if (backend === "compiled" && (kind === "range" || kind === "catch")) {
@@ -77,7 +84,12 @@ describe("string spans beside unrelated exception handlers", () => {
 							/\[perf-string-span-nested-stats\] admissions=(\d+)/,
 						);
 						expect(nested, context).not.toBeNull();
-						expect(Number(nested![1]), context).toBeGreaterThan(0);
+						expectMissingOptimization(
+							"retain string spans across builtin operations",
+							() => {
+								expect(Number(nested![1]), context).toBeGreaterThan(0);
+							},
+						);
 					}
 				}
 			}

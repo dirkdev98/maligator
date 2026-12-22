@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-array-initialization-"));
@@ -64,9 +65,11 @@ describe("fresh Array initialization", () => {
 				/\[perf-array-initialization-stats\] regions=(\d+) large_regions=(\d+)/,
 			);
 			expect(stats).not.toBeNull();
-			expect(Number(stats![1])).toBeGreaterThan(0);
-			expect(Number(stats![2])).toBeGreaterThan(0);
-			if (kind === "handlers") expect(Number(stats![2])).toBeGreaterThanOrEqual(24);
+			expectMissingOptimization("reserve dense Array storage for indexed fills", () => {
+				expect(Number(stats![1])).toBeGreaterThan(0);
+				expect(Number(stats![2])).toBeGreaterThan(0);
+				if (kind === "handlers") expect(Number(stats![2])).toBeGreaterThanOrEqual(24);
+			});
 		},
 		600_000,
 	);

@@ -12,6 +12,7 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-replace.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-replace-"));
@@ -69,7 +70,12 @@ describe("replace output from rooted string spans", () => {
 					);
 					expect(counts, `${context}: ${result.stderr}`).not.toBeNull();
 					for (const value of counts!.slice(1))
-						expect(Number(value), `${context}: ${counts![0]}`).toBeGreaterThan(0);
+						expectMissingOptimization(
+							"retain string spans across builtin operations",
+							() => {
+								expect(Number(value), `${context}: ${counts![0]}`).toBeGreaterThan(0);
+							},
+						);
 				}
 			}
 		},

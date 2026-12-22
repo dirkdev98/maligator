@@ -21,6 +21,7 @@ beforeAll(() => {
 		fixture: FIXTURE,
 		name: "crypto-jobs",
 		mainFile: HOST_MAIN,
+		evalEnabled: true,
 		outDir,
 	});
 });

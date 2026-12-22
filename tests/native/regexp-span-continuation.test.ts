@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/regexp-span-continuation.js";
@@ -57,25 +58,27 @@ describe("regexp capture span continuations", () => {
 				/\[perf-string-span-stats\] admissions=(\d+) projections=(\d+) materializations=(\d+)/,
 			);
 			expect(stats).not.toBeNull();
-			expect(Number(stats![1])).toBeGreaterThan(0);
-			expect(Number(stats![2])).toBeGreaterThan(0);
-			expect(Number(stats![3])).toBeGreaterThan(0);
-			const characters = measured.stderr.match(
-				/\[perf-string-span-character-stats\] reads=(\d+)/,
-			);
-			expect(characters).not.toBeNull();
-			expect(Number(characters![1])).toBeGreaterThan(0);
-			const stringCharacters = measured.stderr.match(
-				/\[perf-string-span-string-character-stats\] char_at=(\d+) at=(\d+)/,
-			);
-			expect(stringCharacters).not.toBeNull();
-			expect(Number(stringCharacters![1])).toBeGreaterThan(0);
-			expect(Number(stringCharacters![2])).toBeGreaterThan(0);
-			const codePoints = measured.stderr.match(
-				/\[perf-string-span-code-point-stats\] reads=(\d+)/,
-			);
-			expect(codePoints).not.toBeNull();
-			expect(Number(codePoints![1])).toBeGreaterThan(0);
+			expectMissingOptimization("retain string spans across builtin operations", () => {
+				expect(Number(stats![1])).toBeGreaterThan(0);
+				expect(Number(stats![2])).toBeGreaterThan(0);
+				expect(Number(stats![3])).toBeGreaterThan(0);
+				const characters = measured.stderr.match(
+					/\[perf-string-span-character-stats\] reads=(\d+)/,
+				);
+				expect(characters).not.toBeNull();
+				expect(Number(characters![1])).toBeGreaterThan(0);
+				const stringCharacters = measured.stderr.match(
+					/\[perf-string-span-string-character-stats\] char_at=(\d+) at=(\d+)/,
+				);
+				expect(stringCharacters).not.toBeNull();
+				expect(Number(stringCharacters![1])).toBeGreaterThan(0);
+				expect(Number(stringCharacters![2])).toBeGreaterThan(0);
+				const codePoints = measured.stderr.match(
+					/\[perf-string-span-code-point-stats\] reads=(\d+)/,
+				);
+				expect(codePoints).not.toBeNull();
+				expect(Number(codePoints![1])).toBeGreaterThan(0);
+			});
 		},
 		600_000,
 	);

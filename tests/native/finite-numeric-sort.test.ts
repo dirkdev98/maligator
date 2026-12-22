@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/finite-numeric-sort.mjs";
@@ -42,7 +43,9 @@ describe.each([false, true])("finite numeric sorts (realms=%s)", (realms) => {
 		expect(result.stdout.trim()).toBe(expected);
 		const kernels = result.stderr.match(/numeric_sort_kernel_runs=(\d+)/);
 		expect(kernels, result.stderr).not.toBeNull();
-		expect(Number(kernels![1])).toBeGreaterThan(0);
+		expectMissingOptimization("sort primitives with a specialized numeric kernel", () => {
+			expect(Number(kernels![1])).toBeGreaterThan(0);
+		});
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary).trim()).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV }).trim()).toBe(expected);

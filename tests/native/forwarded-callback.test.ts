@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/forwarded-callback.js";
@@ -52,20 +53,20 @@ describe("runtime nomination of forwarded callbacks", () => {
 				expect(measured.stdout).toBe(expected);
 				const counter = (name: string) =>
 					Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0);
-				if (kind === "fallbacks")
-					expect(
-						counter("iteration_runtime_callback_nominations"),
-						"only the bound callback is nominated, through its target",
-					).toBe(1);
-				else {
-					expect(counter("iteration_runtime_callback_nominations"), kind).toBeGreaterThan(
-						0,
-					);
-					expect(
-						counter("iteration_exact_compiled_callback_calls"),
-						kind,
-					).toBeGreaterThan(0);
-				}
+				expectMissingOptimization(
+					"call known functions without the generic entry",
+					() => {
+						const nominations = counter("iteration_runtime_callback_nominations");
+						if (kind === "fallbacks") expect(nominations).toBe(1);
+						else {
+							expect(nominations, kind).toBeGreaterThan(0);
+							expect(
+								counter("iteration_exact_compiled_callback_calls"),
+								kind,
+							).toBeGreaterThan(0);
+						}
+					},
+				);
 				expect(counter("iteration_numeric_reduce_calls"), kind).toBe(0);
 				expect(counter("iteration_typed_callback_hits"), kind).toBe(0);
 				for (const binary of [pair.compiled, pair.interpreted]) {

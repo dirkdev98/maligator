@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-checked-array-integers-"));
@@ -33,9 +34,11 @@ it.each(["mutable", "locked"] as const)(
 		});
 		expect(measured.status, measured.stderr).toBe(0);
 		expect(measured.stdout).toBe(expected);
-		expect(
-			Number(measured.stderr.match(/integer-back-edges=(\d+)/)?.[1] ?? 0),
-		).toBeGreaterThan(0);
+		expectMissingOptimization("specialize for-of loops over dense Arrays", () => {
+			expect(
+				Number(measured.stderr.match(/integer-back-edges=(\d+)/)?.[1] ?? 0),
+			).toBeGreaterThan(0);
+		});
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 	},

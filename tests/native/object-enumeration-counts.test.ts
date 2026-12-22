@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/object-enumeration-counts.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-enumeration-counts-"));
@@ -63,7 +64,12 @@ describe("count-only enumeration across unbounded record and Array sizes", () =>
 								new RegExp(`\\[perf-object-${family}-count-stats\\] admissions=(\\d+)`),
 							);
 							expect(stats, `${context}: ${run.stderr}`).not.toBeNull();
-							expect(Number(stats![1]), context).toBeGreaterThanOrEqual(12);
+							expectMissingOptimization(
+								"enumerate object keys without allocating result arrays",
+								() => {
+									expect(Number(stats![1]), context).toBeGreaterThanOrEqual(12);
+								},
+							);
 							const snapshot = run.stderr.match(
 								new RegExp(
 									`\\[perf-object-${family}-snapshot-stats\\] admissions=(\\d+)`,

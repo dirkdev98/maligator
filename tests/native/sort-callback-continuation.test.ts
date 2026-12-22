@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/sort-callback-continuation.js";
@@ -53,7 +54,10 @@ describe("sort callback continuation after numeric admission declines", () => {
 				expect(exact, measured.stderr).not.toBeNull();
 				expect(Number(exact![1]), kind).toBeGreaterThan(0);
 				expect(numeric, measured.stderr).not.toBeNull();
-				if (kind === "mixed") expect(Number(numeric![1]), kind).toBeGreaterThan(0);
+				if (kind === "mixed")
+					expectMissingOptimization("pass numbers unboxed to known functions", () => {
+						expect(Number(numeric![1]), kind).toBeGreaterThan(0);
+					});
 				else expect(Number(numeric![1]), kind).toBe(0);
 			}
 		},

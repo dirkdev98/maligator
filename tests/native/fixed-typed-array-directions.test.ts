@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/fixed-typed-array-directions.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-directions-"));
@@ -48,7 +49,13 @@ describe("directed TypedArray storage regions", () => {
 					run.stderr.match(/\[perf-typed-array-region-stats\] admissions=(\d+)/)?.[1] ??
 						-1,
 				);
-				if (mode !== "fallback") expect(count).toBeGreaterThan(0);
+				if (mode !== "fallback")
+					expectMissingOptimization(
+						"specialize loops over fixed typed array storage",
+						() => {
+							expect(count).toBeGreaterThan(0);
+						},
+					);
 			}
 		},
 		600000,

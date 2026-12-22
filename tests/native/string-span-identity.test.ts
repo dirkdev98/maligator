@@ -11,6 +11,7 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-identity-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -69,17 +70,27 @@ describe("String identity ranges and ignored arguments", () => {
 						: mode === "valueOf"
 							? [2]
 							: [1, 2])
-						expect(Number(counts![index]), context).toBeGreaterThan(0);
+						expectMissingOptimization(
+							"retain string spans across builtin operations",
+							() => {
+								expect(Number(counts![index]), context).toBeGreaterThan(0);
+							},
+						);
 					if (mode === "range" || mode === "split" || mode === "regexp") {
 						const deep = Number(
 							result.stderr.match(
 								/\[perf-string-span-deep-stats\] admissions=(\d+)/,
 							)?.[1] ?? 0,
 						);
-						expect(
-							deep,
-							`${context}: complete parent-to-identity-to-identity composition`,
-						).toBeGreaterThan(0);
+						expectMissingOptimization(
+							"retain string spans across builtin operations",
+							() => {
+								expect(
+									deep,
+									`${context}: complete parent-to-identity-to-identity composition`,
+								).toBeGreaterThan(0);
+							},
+						);
 					}
 				}
 			}

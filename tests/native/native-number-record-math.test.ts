@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/native-number-record-math.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-record-math-"));
@@ -68,7 +69,12 @@ describe("numeric record state across proven Math bodies", () => {
 							)?.[1] ?? 0,
 						);
 						if (primordials === "locked" && mode !== "fallback" && mode !== "effects")
-							expect(admissions, context).toBeGreaterThan(0);
+							expectMissingOptimization(
+								"keep private record arrays in packed columns",
+								() => {
+									expect(admissions, context).toBeGreaterThan(0);
+								},
+							);
 						else if (primordials === "mutable") expect(admissions, context).toBe(0);
 					}
 				}

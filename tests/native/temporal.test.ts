@@ -1,7 +1,7 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	assertResultPass,
 	buildNativeBinaryResult,
@@ -12,6 +12,8 @@ import {
 import type { BuildNativeBinaryResult } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-temporal-"));
+
+afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe("engine.temporal", () => {
 	let enabled: BuildNativeBinaryResult;
@@ -34,8 +36,8 @@ describe("engine.temporal", () => {
 		});
 	});
 
-	it("links both policies against one C runtime archive", () => {
-		expect(enabled.artifacts.c.runtime).toBe(disabled.artifacts.c.runtime);
+	it("links both policies against one runtime pack", () => {
+		expect(enabled.pack).toBe(disabled.pack);
 	});
 
 	it("runs Duration through temporal_rs", () => {

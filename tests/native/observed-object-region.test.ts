@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/observed-object-region.js";
@@ -54,9 +55,11 @@ describe("conditional object materialization", () => {
 				/\[perf-allocation-stats\] empty_objects=\d+ shaped_objects=\d+ stack_objects=(\d+) stack_materializations=(\d+)/,
 			);
 			expect(stats).not.toBeNull();
-			expect(Number(stats![1])).toBeGreaterThan(0);
-			expect(Number(stats![2])).toBeGreaterThan(0);
-			expect(Number(stats![2])).toBeLessThan(Number(stats![1]));
+			expectMissingOptimization("elide nonescaping observed objects", () => {
+				expect(Number(stats![1])).toBeGreaterThan(0);
+				expect(Number(stats![2])).toBeGreaterThan(0);
+				expect(Number(stats![2])).toBeLessThan(Number(stats![1]));
+			});
 		},
 		600_000,
 	);

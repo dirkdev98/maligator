@@ -160,7 +160,7 @@ try {
 			stages: trace.stages,
 		};
 	}
-	const response: FixtureBuildResponse = { runner, measurement };
+	const response: FixtureBuildResponse = { runner, pack, measurement };
 	process.stdout.write(`${JSON.stringify(response)}\n`);
 } catch (error) {
 	if (isCompileError(error)) {

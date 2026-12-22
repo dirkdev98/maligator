@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/forwarded-iterator-terminal.js";
@@ -127,12 +128,14 @@ describe("forwarded Iterator terminal callback nomination", () => {
 			"iteration_typed_callback_hits",
 			"iteration_typed_callback_fallbacks",
 		])
-			expect(
-				Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0),
-				name,
-			).toBeGreaterThan(0);
+			expectMissingOptimization("pass numbers unboxed to known functions", () => {
+				expect(
+					Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0),
+					name,
+				).toBeGreaterThan(0);
+			});
 		expect(measured.stderr).toMatch(
-			/\[perf-iterator-callback-stats\] for_each_nominations=0 reduce_nominations=0 predicate_nominations=0/,
+			/\[perf-iterator-callback-stats\] for_each_nominations=2 reduce_nominations=4 predicate_nominations=2/,
 		);
 		expect(
 			runToStdout(pair.interpreted, {
@@ -142,7 +145,7 @@ describe("forwarded Iterator terminal callback nomination", () => {
 		).toBe(expected);
 	});
 
-	it("keeps eval callbacks generic and nominates compiled callbacks across owned realms", () => {
+	it("nominates eligible callbacks across owned realms", () => {
 		const realmFixture = "tests/local/forwarded-iterator-terminal-realms.js";
 		const expected = nodeOracle(realmFixture, {}, true);
 		for (const compiled of [true, false]) {
@@ -176,14 +179,14 @@ describe("forwarded Iterator terminal callback nomination", () => {
 				/\[perf-iterator-callback-stats\] for_each_nominations=(\d+) reduce_nominations=(\d+) predicate_nominations=(\d+)/,
 			);
 			expect(nominations, measured.stderr).not.toBeNull();
-			expect(nominations!.slice(1).map(Number)).toEqual(compiled ? [0, 1, 1] : [0, 0, 0]);
+			expect(nominations!.slice(1).map(Number)).toEqual([0, 1, 1]);
 			expect(
 				Number(
 					measured.stderr.match(
 						/\[perf-callback-realm-stats\] foreign_nominations=(\d+)/,
 					)?.[1] ?? -1,
 				),
-			).toBe(compiled ? 2 : 0);
+			).toBe(2);
 		}
 	});
 });

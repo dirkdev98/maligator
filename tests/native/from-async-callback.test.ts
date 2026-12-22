@@ -49,7 +49,7 @@ function observe(
 	expect(counter!.slice(1).map(Number), context).toEqual(counts);
 	if (counts[1] > 0)
 		expect(
-			Number(run.stderr.match(/iteration_exact_compiled_callback_calls=(\d+)/)?.[1] ?? 0),
+			Number(run.stderr.match(/iteration_exact_callback_calls=(\d+)/)?.[1] ?? 0),
 			context,
 		).toBeGreaterThan(0);
 }
@@ -103,7 +103,7 @@ describe("retained Array.fromAsync callback contracts", () => {
 					observe(
 						target,
 						expected,
-						backend === "compiled" ? [nominations, resumes] : [0, 0],
+						[nominations, resumes],
 						env,
 						`${primordials} ${kind} ${backend}`,
 					);
@@ -130,7 +130,7 @@ describe("retained Array.fromAsync callback contracts", () => {
 			observe(
 				built.binaryPath,
 				expected,
-				compiled ? [1, 3] : [0, 0],
+				[1, 3],
 				{ MAL_TEST262: "1" },
 				`realms compiled=${compiled}`,
 			);

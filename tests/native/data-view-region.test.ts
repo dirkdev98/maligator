@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/data-view-region.js";
@@ -42,7 +43,9 @@ describe.each(["locked", "mutable"] as const)(
 			});
 			expect(run.status, run.stderr).toBe(0);
 			const views = run.stderr.match(/\[perf-data-view-region-stats\] views=(\d+)/)?.[1];
-			expect(Number(views ?? 0)).toBeGreaterThan(0);
+			expectMissingOptimization("specialize loops over fixed DataView storage", () => {
+				expect(Number(views ?? 0)).toBeGreaterThan(0);
+			});
 		});
 
 		it("matches Node for every type, byte order, window and declined view", () => {

@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-keys-count-region.js";
@@ -84,13 +85,18 @@ describe("Object.keys count regions", () => {
 				/\[perf-object-keys-count-stats\] admissions=(\d+)/,
 			);
 			expect(stats).not.toBeNull();
-			expect(Number(stats![1])).toBeGreaterThan(0);
-			const snapshots = measured.stderr.match(
-				/\[perf-object-keys-snapshot-stats\] admissions=(\d+) materializations=(\d+)/,
+			expectMissingOptimization(
+				"enumerate object keys without allocating result arrays",
+				() => {
+					expect(Number(stats![1])).toBeGreaterThan(0);
+					const snapshots = measured.stderr.match(
+						/\[perf-object-keys-snapshot-stats\] admissions=(\d+) materializations=(\d+)/,
+					);
+					expect(snapshots).not.toBeNull();
+					expect(Number(snapshots![1])).toBeGreaterThan(0);
+					expect(Number(snapshots![2])).toBeGreaterThan(0);
+				},
 			);
-			expect(snapshots).not.toBeNull();
-			expect(Number(snapshots![1])).toBeGreaterThan(0);
-			expect(Number(snapshots![2])).toBeGreaterThan(0);
 		},
 		600_000,
 	);

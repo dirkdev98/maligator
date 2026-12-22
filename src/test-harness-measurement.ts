@@ -16,6 +16,7 @@ export interface FixtureBuildMeasurement {
 }
 
 export interface FixtureBuildResponse {
+	readonly pack: string;
 	readonly runner?: string;
 	readonly measurement?: Omit<FixtureBuildMeasurement, "wallMs">;
 }

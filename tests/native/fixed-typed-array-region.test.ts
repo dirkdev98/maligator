@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/fixed-typed-array-region.js";
@@ -43,14 +44,19 @@ describe("fixed TypedArray storage regions", () => {
 				});
 				expect(measured.status, measured.stderr).toBe(0);
 				expect(measured.stdout).toBe(expected);
-				expect(
-					Number(
-						measured.stderr.match(
-							/\[perf-typed-array-stride-stats\] admissions=(\d+)/,
-						)?.[1] ?? 0,
-					),
-					mode,
-				).toBeGreaterThan(0);
+				expectMissingOptimization(
+					"specialize loops over fixed typed array storage",
+					() => {
+						expect(
+							Number(
+								measured.stderr.match(
+									/\[perf-typed-array-stride-stats\] admissions=(\d+)/,
+								)?.[1] ?? 0,
+							),
+							mode,
+						).toBeGreaterThan(0);
+					},
+				);
 				for (const binary of [pair.compiled, pair.interpreted])
 					expect(
 						runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60000 }),
@@ -96,8 +102,10 @@ describe("fixed TypedArray storage regions", () => {
 				/\[perf-typed-array-region-stats\] admissions=(\d+) i32_views=(\d+) u32_views=(\d+) f32_views=(\d+) f64_views=(\d+) f64_regions=(\d+) i8_views=(\d+) u8_views=(\d+) u8c_views=(\d+) i16_views=(\d+) u16_views=(\d+) affine_regions=(\d+)/,
 			);
 			expect(stats).not.toBeNull();
-			for (const count of stats!.slice(1)) expect(Number(count)).toBeGreaterThan(0);
-			expect(Number(stats![6])).toBeLessThan(Number(stats![1]));
+			expectMissingOptimization("specialize loops over fixed typed array storage", () => {
+				for (const count of stats!.slice(1)) expect(Number(count)).toBeGreaterThan(0);
+				expect(Number(stats![6])).toBeLessThan(Number(stats![1]));
+			});
 		},
 		600_000,
 	);

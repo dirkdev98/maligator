@@ -47,7 +47,7 @@ function observe(
 	expect(counts!.slice(1).map(Number), context).toEqual(counters);
 	if (counters.slice(0, 4).some((count) => count > 0)) {
 		expect(
-			Number(run.stderr.match(/iteration_exact_compiled_callback_calls=(\d+)/)?.[1] ?? 0),
+			Number(run.stderr.match(/iteration_exact_callback_calls=(\d+)/)?.[1] ?? 0),
 			context,
 		).toBeGreaterThan(0);
 	}
@@ -77,7 +77,7 @@ describe("rooted collection constructor callback contracts", () => {
 				["pairs", [1, 0, 0, 0], 10],
 				["abrupt", [1, 0, 0, 0], 0],
 				["fallbacks", [0, 0, 0, 0], 0],
-				["outer", [0, 0, 0, 0], 0],
+				["outer", [1, 0, 1, 0], 0],
 				["acquisition", [0, 0, 0, 0], 0],
 			] as const) {
 				const env = { CONSTRUCTOR_KIND: kind };
@@ -89,7 +89,7 @@ describe("rooted collection constructor callback contracts", () => {
 					observe(
 						binary,
 						expected,
-						[...nominations.map((count) => (backend === "compiled" ? count : 0)), pairs],
+						[...nominations, pairs],
 						env,
 						`${primordials} ${kind} ${backend}`,
 					);
@@ -120,7 +120,7 @@ describe("rooted collection constructor callback contracts", () => {
 				observe(
 					built.binaryPath,
 					expected,
-					[compiled ? 1 : 0, 0, 0, 0, 0],
+					[1, 0, 0, 0, 0],
 					{ MAL_TEST262: "1" },
 					`realms ${primordials} compiled=${compiled}`,
 				);

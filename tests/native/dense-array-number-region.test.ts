@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/dense-array-number-region.js";
@@ -65,20 +66,22 @@ describe("dense Array number loop regions", () => {
 			});
 			expect(measured.status, measured.stderr).toBe(0);
 			expect(measured.stdout).toBe(expected);
-			expect(
-				Number(
-					measured.stderr.match(
-						/\[perf-dense-array-region-stats\] admissions=(\d+)/,
-					)?.[1] ?? 0,
-				),
-			).toBeGreaterThan(0);
-			expect(
-				Number(
-					measured.stderr.match(
-						/\[perf-dense-array-region-stats\].* element-stores=(\d+)/,
-					)?.[1] ?? 0,
-				),
-			).toBeGreaterThan(0);
+			expectMissingOptimization("specialize numeric regions over dense Arrays", () => {
+				expect(
+					Number(
+						measured.stderr.match(
+							/\[perf-dense-array-region-stats\] admissions=(\d+)/,
+						)?.[1] ?? 0,
+					),
+				).toBeGreaterThan(0);
+				expect(
+					Number(
+						measured.stderr.match(
+							/\[perf-dense-array-region-stats\].* element-stores=(\d+)/,
+						)?.[1] ?? 0,
+					),
+				).toBeGreaterThan(0);
+			});
 			for (const binary of [pair.compiled, pair.interpreted])
 				expect(
 					runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60000 }),

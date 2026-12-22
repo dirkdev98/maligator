@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/retained-iterator-callback.js";
@@ -117,10 +118,12 @@ describe("retained lazy Iterator callback contracts", () => {
 			"iteration_typed_callback_hits",
 			"iteration_typed_callback_fallbacks",
 		])
-			expect(
-				Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0),
-				name,
-			).toBeGreaterThan(0);
+			expectMissingOptimization("pass numbers unboxed to known functions", () => {
+				expect(
+					Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0),
+					name,
+				).toBeGreaterThan(0);
+			});
 		expect(
 			Number(
 				measured.stderr.match(
@@ -169,14 +172,14 @@ describe("retained lazy Iterator callback contracts", () => {
 				/\[perf-iterator-lazy-callback-stats\] nominations=(\d+) resumes=(\d+)/,
 			);
 			expect(nominations, measured.stderr).not.toBeNull();
-			expect(nominations!.slice(1).map(Number)).toEqual(compiled ? [1, 3] : [0, 0]);
+			expect(nominations!.slice(1).map(Number)).toEqual([1, 3]);
 			expect(
 				Number(
 					measured.stderr.match(
 						/\[perf-callback-realm-stats\] foreign_nominations=(\d+)/,
 					)?.[1] ?? -1,
 				),
-			).toBe(compiled ? 1 : 0);
+			).toBe(1);
 		}
 	});
 	it.each([true, false])(

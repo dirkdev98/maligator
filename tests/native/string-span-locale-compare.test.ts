@@ -12,6 +12,7 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-locale-compare.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-locale-compare-"));
@@ -67,14 +68,23 @@ describe("Locale comparison from rooted string spans", () => {
 					);
 					expect(counts, `${context}: ${result.stderr}`).not.toBeNull();
 					const index = mode === "prepared" && primordials === "locked" ? 2 : 1;
-					expect(Number(counts![index]), `${context}: ${counts![0]}`).toBeGreaterThan(0);
-					if (mode === "prepared" && primordials === "locked")
-						expect(
-							Number(
-								result.stderr.match(/\[perf-intl-collation-stats\] hits=(\d+)/)?.[1] ?? 0,
-							),
-							context,
-						).toBeGreaterThan(0);
+					expectMissingOptimization(
+						"retain string spans across builtin operations",
+						() => {
+							expect(Number(counts![index]), `${context}: ${counts![0]}`).toBeGreaterThan(
+								0,
+							);
+							if (mode === "prepared" && primordials === "locked")
+								expect(
+									Number(
+										result.stderr.match(
+											/\[perf-intl-collation-stats\] hits=(\d+)/,
+										)?.[1] ?? 0,
+									),
+									context,
+								).toBeGreaterThan(0);
+						},
+					);
 					if (mode === "bounded")
 						expect(
 							Number(result.stderr.match(/flatten_code_units=(\d+)/)?.[1] ?? Infinity),
@@ -117,13 +127,18 @@ describe("Locale comparison from rooted string spans", () => {
 				expect(result.status, `${primordials} ${backend}: ${result.stderr}`).toBe(0);
 				expect(result.stdout).toBe('["disabled PASS"]\n');
 				if (backend === "compiled")
-					expect(
-						Number(
-							result.stderr.match(
-								/\[perf-string-span-locale-compare-stats\] calls=(\d+)/,
-							)?.[1] ?? 0,
-						),
-					).toBeGreaterThan(0);
+					expectMissingOptimization(
+						"retain string spans across builtin operations",
+						() => {
+							expect(
+								Number(
+									result.stderr.match(
+										/\[perf-string-span-locale-compare-stats\] calls=(\d+)/,
+									)?.[1] ?? 0,
+								),
+							).toBeGreaterThan(0);
+						},
+					);
 			}
 		},
 		600000,

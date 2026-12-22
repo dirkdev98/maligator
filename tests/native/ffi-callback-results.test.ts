@@ -36,7 +36,12 @@ describe("native callback result lifetimes", () => {
 						"--production",
 						...(backend === "interpreted" ? ["--no-compiled"] : []),
 					],
-					{ cwd: project, env: process.env, encoding: "utf8", timeout: 240_000 },
+					{
+						cwd: project,
+						env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
+						encoding: "utf8",
+						timeout: 240_000,
+					},
 				);
 				expect(built.status, built.stderr || built.stdout).toBe(0);
 				const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {

@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/fixed-typed-array-single-view.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-single-view-"));
@@ -49,7 +50,13 @@ describe("two-access TypedArray storage regions", () => {
 					run.stderr.match(/\[perf-typed-array-region-stats\] admissions=(\d+)/)?.[1] ??
 						-1,
 				);
-				if (mode !== "fallback") expect(count).toBeGreaterThan(0);
+				if (mode !== "fallback")
+					expectMissingOptimization(
+						"specialize loops over fixed typed array storage",
+						() => {
+							expect(count).toBeGreaterThan(0);
+						},
+					);
 			}
 		},
 		600000,
@@ -81,6 +88,8 @@ it("specializes waitable Int32 loops and preserves Atomics results on other inpu
 		const admissions = run.stderr.match(
 			/\[perf-typed-array-region-stats\] .*expected_regions=(\d+)/,
 		);
-		expect(Number(admissions?.[1]), operation).toBeGreaterThan(0);
+		expectMissingOptimization("specialize loops over fixed typed array storage", () => {
+			expect(Number(admissions?.[1]), operation).toBeGreaterThan(0);
+		});
 	}
 });

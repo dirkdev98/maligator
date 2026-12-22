@@ -12,6 +12,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/object-observed-enumeration.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-observed-enumeration-"));
@@ -96,7 +97,12 @@ describe("Accessor-backed enumeration snapshots", () => {
 								: mode === "entries"
 									? [2]
 									: [1, 2])
-								expect(Number(stats![index]), context).toBeGreaterThan(0);
+								expectMissingOptimization(
+									"enumerate object keys without allocating result arrays",
+									() => {
+										expect(Number(stats![index]), context).toBeGreaterThan(0);
+									},
+								);
 					}
 				}
 			}

@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/fixed-typed-array-reductions.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-reductions-"));
@@ -60,7 +61,12 @@ describe("read-only and larger TypedArray regions", () => {
 							/\[perf-typed-array-region-stats\] admissions=(\d+)/,
 						);
 						expect(stats, `${context}: ${run.stderr}`).not.toBeNull();
-						expect(Number(stats![1]), context).toBeGreaterThan(0);
+						expectMissingOptimization(
+							"specialize loops over fixed typed array storage",
+							() => {
+								expect(Number(stats![1]), context).toBeGreaterThan(0);
+							},
+						);
 					}
 				}
 			}

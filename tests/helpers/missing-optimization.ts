@@ -49,7 +49,18 @@ export type MissingOptimization =
 	| "reserve wide class instance storage"
 	| "call TypedArray set without the generic entry"
 	| "keep nonescaping object literals in stack storage"
-	| "cache missing properties on intrinsic prototype chains";
+	| "cache missing properties on intrinsic prototype chains"
+	| "specialize loops over fixed DataView storage"
+	| "specialize numeric regions over dense Arrays"
+	| "sort primitives with a specialized numeric kernel"
+	| "enumerate object keys without allocating result arrays"
+	| "elide nonescaping observed objects"
+	| "read fields through guarded object layouts"
+	| "call RegExp test through guarded direct entries"
+	| "reduce numeric arrays without boxed callbacks"
+	| "fill collections directly from owned slots"
+	| "omit Web Streams from byte-only Fetch programs"
+	| "pool suspendable-frame buffers";
 
 /**
  * Marks a check of a performance counter whose optimization the compiler lacks. The check

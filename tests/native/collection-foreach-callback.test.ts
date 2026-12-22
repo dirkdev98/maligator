@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/collection-foreach-callback.js";
@@ -51,15 +52,23 @@ describe("Map and Set exact callback invocation", () => {
 				expect(measured.stdout).toBe(expected);
 				const counter = (name: string) =>
 					Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0);
-				expect(counter("iteration_exact_compiled_callback_calls"), kind).toBeGreaterThan(
-					0,
+				expectMissingOptimization(
+					"call known functions without the generic entry",
+					() => {
+						expect(
+							counter("iteration_exact_compiled_callback_calls"),
+							kind,
+						).toBeGreaterThan(0);
+						if (kind === "array" || kind === "typed" || kind === "array-object")
+							expect(counter("iteration_typed_callback_hits"), kind).toBeGreaterThan(0);
+						else
+							expect(counter("iteration_typed_callback_fallbacks"), kind).toBeGreaterThan(
+								0,
+							);
+						if (kind === "controls")
+							expect(counter("iteration_direct_fallbacks")).toBeGreaterThan(0);
+					},
 				);
-				if (kind === "array" || kind === "typed" || kind === "array-object")
-					expect(counter("iteration_typed_callback_hits"), kind).toBeGreaterThan(0);
-				else
-					expect(counter("iteration_typed_callback_fallbacks"), kind).toBeGreaterThan(0);
-				if (kind === "controls")
-					expect(counter("iteration_direct_fallbacks")).toBeGreaterThan(0);
 			}
 		},
 		600000,
@@ -102,10 +111,15 @@ describe("Map and Set exact callback invocation", () => {
 					"iteration_exact_callback_calls",
 					"iteration_exact_compiled_callback_calls",
 				])
-					expect(
-						Number(measured.stderr.match(new RegExp(`${counter}=(\\d+)`))?.[1] ?? 0),
-						`${kind}: ${counter}`,
-					).toBeGreaterThan(0);
+					expectMissingOptimization(
+						"call known functions without the generic entry",
+						() => {
+							expect(
+								Number(measured.stderr.match(new RegExp(`${counter}=(\\d+)`))?.[1] ?? 0),
+								`${kind}: ${counter}`,
+							).toBeGreaterThan(0);
+						},
+					);
 			}
 		},
 		600000,

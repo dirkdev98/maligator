@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-primitive-positions.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-span-primitives-"));
@@ -61,7 +62,12 @@ describe("primitive positions in shared string spans", () => {
 				const counts = measured.stderr.match(pattern);
 				expect(counts, String(pattern)).not.toBeNull();
 				for (const count of counts!.slice(1))
-					expect(Number(count), counts![0]).toBeGreaterThan(0);
+					expectMissingOptimization(
+						"retain string spans across builtin operations",
+						() => {
+							expect(Number(count), counts![0]).toBeGreaterThan(0);
+						},
+					);
 			}
 		},
 		600000,

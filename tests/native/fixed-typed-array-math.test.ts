@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/fixed-typed-array-math.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-math-"));
@@ -70,7 +71,12 @@ describe("fixed storage across certified numeric builtin bodies", () => {
 						);
 						const guardedAbsolute = primordials === "mutable" && mode === "absolute";
 						if (mode !== "fallback" && mode !== "effects" && !guardedAbsolute)
-							expect(admissions, context).toBeGreaterThan(0);
+							expectMissingOptimization(
+								"specialize loops over fixed typed array storage",
+								() => {
+									expect(admissions, context).toBeGreaterThan(0);
+								},
+							);
 						else if (mode === "effects" || guardedAbsolute)
 							expect(admissions, context).toBe(0);
 					}

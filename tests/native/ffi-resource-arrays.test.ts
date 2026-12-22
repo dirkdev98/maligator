@@ -27,7 +27,10 @@ it.each(["compiled", "interpreted"])(
 					cwd: directory,
 					encoding: "utf8",
 					timeout: 240_000,
-					env: ffiResourceArrayCompilerEnvironment(process.env),
+					env: ffiResourceArrayCompilerEnvironment({
+						...process.env,
+						MALIGATOR_RUNTIME_PACK: undefined,
+					}),
 				},
 			);
 			expect(

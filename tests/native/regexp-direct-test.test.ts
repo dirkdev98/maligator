@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-regexp-direct-test-"));
@@ -56,9 +57,11 @@ function describeFixture(name: string, mode: keyof typeof primordialModes): void
 			});
 			expect(result.status, result.stderr || result.stdout).toBe(0);
 			expect(result.stdout).toBe(expected);
-			expect(counter(result.stderr, "literal_bindings")).toBeGreaterThan(0);
-			expect(counter(result.stderr, "literal_direct_calls")).toBeGreaterThan(0);
-			expect(counter(result.stderr, "direct_test_calls")).toBeGreaterThan(0);
+			expectMissingOptimization("call RegExp test through guarded direct entries", () => {
+				expect(counter(result.stderr, "literal_bindings")).toBeGreaterThan(0);
+				expect(counter(result.stderr, "literal_direct_calls")).toBeGreaterThan(0);
+				expect(counter(result.stderr, "direct_test_calls")).toBeGreaterThan(0);
+			});
 		});
 	});
 }

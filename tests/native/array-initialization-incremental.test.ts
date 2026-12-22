@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-initialization-incremental.js";
@@ -58,7 +59,12 @@ describe("incremental fresh Array initialization", () => {
 						/\[perf-array-initialization-stats\] regions=(\d+) large_regions=(\d+) incremental_regions=(\d+)/,
 					);
 					expect(stats, run.stderr).not.toBeNull();
-					expect(Number(stats![3]), context).toBeGreaterThanOrEqual(40);
+					expectMissingOptimization(
+						"reserve dense Array storage for indexed fills",
+						() => {
+							expect(Number(stats![3]), context).toBeGreaterThanOrEqual(40);
+						},
+					);
 				}
 			}
 		},

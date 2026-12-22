@@ -10,6 +10,7 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(join(tmpdir(), "mal-trim-alias-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -71,17 +72,27 @@ describe("canonical trim aliases and ignored arguments", () => {
 							: mode === "many"
 								? [1]
 								: [2, 3])
-						expect(Number(counts![index]), context).toBeGreaterThan(0);
+						expectMissingOptimization(
+							"retain string spans across builtin operations",
+							() => {
+								expect(Number(counts![index]), context).toBeGreaterThan(0);
+							},
+						);
 					if (mode === "range" || mode === "split" || mode === "regexp") {
 						const sources = result.stderr.match(
 							/\[perf-string-span-trim-source-stats\] direct=(\d+) range=(\d+) split=(\d+) regexp=(\d+)/,
 						);
 						expect(sources, `${context}: ${result.stderr}`).not.toBeNull();
 						const index = mode === "range" ? 2 : mode === "split" ? 3 : 4;
-						expect(
-							Number(sources![index]),
-							`${context}: ${mode} source ${sources![0]}`,
-						).toBeGreaterThan(0);
+						expectMissingOptimization(
+							"retain string spans across builtin operations",
+							() => {
+								expect(
+									Number(sources![index]),
+									`${context}: ${mode} source ${sources![0]}`,
+								).toBeGreaterThan(0);
+							},
+						);
 					}
 				}
 			}

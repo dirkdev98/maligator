@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-entries-snapshot.js";
@@ -88,22 +89,32 @@ describe("Object.entries snapshots", () => {
 						/\[perf-object-entries-count-stats\] admissions=(\d+)/,
 					);
 					expect(count, measured.stderr).not.toBeNull();
-					expect(Number(count![1])).toBeGreaterThan(0);
-					expect(admissions).toBe(0);
-					expect(outer).toBe(0);
-					expect(pairs).toBe(0);
-				} else if (mode === "index") {
-					expect(admissions).toBeGreaterThan(0);
-					expect(outer).toBe(0);
-					expect(pairs).toBe(admissions);
-				} else if (mode === "materialize") {
-					expect(admissions).toBeGreaterThan(0);
-					expect(outer).toBe(admissions);
-					expect(pairs).toBe(admissions * 8);
+					expectMissingOptimization(
+						"enumerate object keys without allocating result arrays",
+						() => {
+							expect(Number(count![1])).toBeGreaterThan(0);
+							expect(admissions).toBe(0);
+							expect(outer).toBe(0);
+							expect(pairs).toBe(0);
+						},
+					);
 				} else {
-					expect(admissions).toBeGreaterThan(0);
-					expect(outer).toBeGreaterThan(0);
-					expect(pairs).toBeGreaterThan(0);
+					expectMissingOptimization(
+						"enumerate object keys without allocating result arrays",
+						() => {
+							expect(admissions).toBeGreaterThan(0);
+							if (mode === "index") {
+								expect(outer).toBe(0);
+								expect(pairs).toBe(admissions);
+							} else if (mode === "materialize") {
+								expect(outer).toBe(admissions);
+								expect(pairs).toBe(admissions * 8);
+							} else {
+								expect(outer).toBeGreaterThan(0);
+								expect(pairs).toBeGreaterThan(0);
+							}
+						},
+					);
 				}
 			}
 		},

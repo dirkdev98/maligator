@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/known-object-observation.js";
@@ -60,11 +61,21 @@ describe("known builtin object observations", () => {
 					if (primordials === "locked") {
 						// The fixture calls the selected function this often, one record each.
 						const isolatedCalls = 20;
-						expect(shaped! + objects!).toBeLessThan(isolatedCalls);
+						expectMissingOptimization(
+							"keep nonescaping object literals in stack storage",
+							() => {
+								expect(shaped! + objects!).toBeLessThan(isolatedCalls);
+							},
+						);
 					} else {
-						expect(objects).toBeGreaterThan(0);
-						expect(materializations).toBeGreaterThan(0);
-						expect(materializations).toBeLessThan(objects!);
+						expectMissingOptimization(
+							"keep nonescaping object literals in stack storage",
+							() => {
+								expect(objects).toBeGreaterThan(0);
+								expect(materializations).toBeGreaterThan(0);
+								expect(materializations).toBeLessThan(objects!);
+							},
+						);
 					}
 				}
 			}

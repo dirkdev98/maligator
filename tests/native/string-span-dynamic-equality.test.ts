@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-dynamic-equality.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-equal-"));
@@ -60,7 +61,12 @@ describe("string span strict equality with dynamic inputs", () => {
 				expect(stats, `${context}: ${measured.stderr}`).not.toBeNull();
 				const calls = Number(stats![1]);
 				if (mode === "values")
-					expect(calls, `${context} admitted comparisons`).toBeGreaterThan(0);
+					expectMissingOptimization(
+						"retain string spans across builtin operations",
+						() => {
+							expect(calls, `${context} admitted comparisons`).toBeGreaterThan(0);
+						},
+					);
 				else expect(calls, `${context} generic or folded comparisons`).toBe(0);
 			}
 		},

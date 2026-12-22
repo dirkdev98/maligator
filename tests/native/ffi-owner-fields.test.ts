@@ -20,7 +20,12 @@ it.each(["compiled", "interpreted"])(
 					"--production",
 					...(backend === "interpreted" ? ["--no-compiled"] : []),
 				],
-				{ cwd: directory, encoding: "utf8", timeout: 240_000 },
+				{
+					cwd: directory,
+					env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
+					encoding: "utf8",
+					timeout: 240_000,
+				},
 			);
 			expect(built.status, built.stderr || built.stdout).toBe(0);
 			const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {

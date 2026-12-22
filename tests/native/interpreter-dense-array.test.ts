@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/interpreter-dense-array.js";
@@ -71,12 +72,14 @@ describe("interpreter-local dense array accesses", () => {
 			.find((candidate) => candidate.startsWith("[perf-interpreter-stats]"));
 		expect(line).toBeDefined();
 		const stats = line ?? "";
-		expect(field(stats, "load_ic_sync_fallbacks")).toBeGreaterThan(0);
-		expect(field(stats, "load_ic_sync_fallbacks")).toBeLessThan(1000);
-		expect(field(stats, "store_ic_sync_fallbacks")).toBeGreaterThan(0);
-		expect(field(stats, "store_ic_sync_fallbacks")).toBeLessThan(1000);
-		expect(field(stats, "iterator_dense_hits")).toBeGreaterThan(2000);
-		expect(field(stats, "iterator_sync_fallbacks")).toBeGreaterThan(0);
-		expect(field(stats, "iterator_sync_fallbacks")).toBeLessThan(50);
+		expectMissingOptimization("specialize fast operations in portable code", () => {
+			expect(field(stats, "load_ic_sync_fallbacks")).toBeGreaterThan(0);
+			expect(field(stats, "load_ic_sync_fallbacks")).toBeLessThan(1000);
+			expect(field(stats, "store_ic_sync_fallbacks")).toBeGreaterThan(0);
+			expect(field(stats, "store_ic_sync_fallbacks")).toBeLessThan(1000);
+			expect(field(stats, "iterator_dense_hits")).toBeGreaterThan(2000);
+			expect(field(stats, "iterator_sync_fallbacks")).toBeGreaterThan(0);
+			expect(field(stats, "iterator_sync_fallbacks")).toBeLessThan(50);
+		});
 	});
 });

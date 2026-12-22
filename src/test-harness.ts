@@ -128,6 +128,8 @@ export interface BuildOptions {
 
 export interface BuildNativeBinaryResult {
 	readonly binaryPath: string;
+	/** The runtime pack manifest selected for this fixture. */
+	readonly pack: string;
 	/** The resolved native context the binary was linked under. */
 	readonly context: NativeBuildContext;
 	/** The runtime libraries and final link order the binary was linked with. */
@@ -168,7 +170,7 @@ function fixtureBuild(
 	options: BuildOptions,
 	product: "native" | "portable",
 	measure = false,
-): { binaryPath: string; build?: FixtureBuildMeasurement } {
+): { binaryPath: string; pack: string; build?: FixtureBuildMeasurement } {
 	if (options.entryGoal !== "script" && options.entryStrict !== undefined)
 		throw new Error(`${options.fixture}: entryStrict applies only to the Script goal`);
 	const scriptGoal =
@@ -246,11 +248,12 @@ function fixtureBuild(
 			`${options.fixture}: ${result.stderr.trim() || result.signal || result.status}`,
 		);
 	const wallMs = performance.now() - started;
-	const { runner, measurement } = JSON.parse(result.stdout) as FixtureBuildResponse;
+	const { runner, pack, measurement } = JSON.parse(result.stdout) as FixtureBuildResponse;
 	if (product === "portable" && runner === undefined)
 		throw new Error(`${options.fixture}: portable build omitted its runner`);
 	return {
 		binaryPath: runner === undefined ? output : portableLauncher(output, runner),
+		pack,
 		...(measurement === undefined ? {} : { build: { ...measurement, wallMs } }),
 	};
 }
@@ -275,10 +278,10 @@ export function buildMeasuredFixture(options: BuildOptions): {
 	return { binaryPath, build };
 }
 
-/** Compile a fixture for callers that may inspect the link's runtime artifacts. */
+/** Compile a fixture and return the runtime pack selected for it. */
 export function buildNativeBinaryResult(options: BuildOptions): BuildNativeBinaryResult {
 	return {
-		binaryPath: buildNativeBinary(options),
+		...fixtureBuild(options, options.compiled === false ? "portable" : "native"),
 		get context(): never {
 			return unsupported("legacy build context inspection");
 		},

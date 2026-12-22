@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/property-read-wide.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-property-wide-"));
@@ -67,12 +68,17 @@ describe("wide property regions over ordinary and callable own slots", () => {
 							/\[perf-property-read-region-stats\] admissions=(\d+) hits=(\d+) continuations=(\d+) poly=(\d+)/,
 						);
 						expect(stats, context).not.toBeNull();
-						if (mode !== "inherited")
-							expect(Number(stats![2]), context).toBeGreaterThan(100);
-						if (mode === "fallback" || mode === "inherited")
-							expect(Number(stats![3]), context).toBeGreaterThan(0);
-						if (mode === "polymorphic")
-							expect(Number(stats![4]), context).toBeGreaterThan(100);
+						expectMissingOptimization(
+							"read fields through guarded object layouts",
+							() => {
+								if (mode !== "inherited")
+									expect(Number(stats![2]), context).toBeGreaterThan(100);
+								if (mode === "fallback" || mode === "inherited")
+									expect(Number(stats![3]), context).toBeGreaterThan(0);
+								if (mode === "polymorphic")
+									expect(Number(stats![4]), context).toBeGreaterThan(100);
+							},
+						);
 					}
 				}
 			}

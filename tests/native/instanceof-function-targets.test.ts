@@ -24,6 +24,7 @@ describe("instanceof against function targets", () => {
 		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "instanceof-function-targets",
+			evalEnabled: true,
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});

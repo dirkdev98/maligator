@@ -30,7 +30,7 @@ describe("retained byte ranges in caller-owned C state", () => {
 				],
 				{
 					cwd: project,
-					env: process.env,
+					env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
 					encoding: "utf8",
 					timeout: 240_000,
 				},
@@ -61,7 +61,7 @@ describe("retained byte ranges in caller-owned C state", () => {
 				],
 				{
 					cwd: project,
-					env: process.env,
+					env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
 					encoding: "utf8",
 					timeout: 240_000,
 				},

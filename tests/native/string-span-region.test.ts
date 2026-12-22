@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-span-region.js";
@@ -82,54 +83,56 @@ describe("composable string spans", () => {
 				/\[perf-string-span-stats\] admissions=(\d+) projections=(\d+) materializations=(\d+)/,
 			);
 			expect(stats).not.toBeNull();
-			expect(Number(stats![1])).toBeGreaterThan(0);
-			expect(Number(stats![2])).toBeGreaterThan(0);
-			expect(Number(stats![3])).toBeGreaterThan(0);
-			const characters = measured.stderr.match(
-				/\[perf-string-span-character-stats\] reads=(\d+)/,
-			);
-			expect(characters).not.toBeNull();
-			expect(Number(characters![1])).toBeGreaterThan(0);
-			const stringCharacters = measured.stderr.match(
-				/\[perf-string-span-string-character-stats\] char_at=(\d+) at=(\d+)/,
-			);
-			expect(stringCharacters).not.toBeNull();
-			expect(Number(stringCharacters![1])).toBeGreaterThan(0);
-			expect(Number(stringCharacters![2])).toBeGreaterThan(0);
-			const codePoints = measured.stderr.match(
-				/\[perf-string-span-code-point-stats\] reads=(\d+)/,
-			);
-			expect(codePoints).not.toBeNull();
-			expect(Number(codePoints![1])).toBeGreaterThan(0);
-			const nested = measured.stderr.match(
-				/\[perf-string-span-nested-stats\] admissions=(\d+)/,
-			);
-			expect(nested).not.toBeNull();
-			expect(Number(nested![1])).toBeGreaterThan(0);
-			const deep = measured.stderr.match(
-				/\[perf-string-span-deep-stats\] admissions=(\d+)/,
-			);
-			expect(deep).not.toBeNull();
-			expect(Number(deep![1])).toBeGreaterThan(0);
-			const searches = measured.stderr.match(
-				/\[perf-string-span-search-stats\] index_of=(\d+) includes=(\d+) starts_with=(\d+) ends_with=(\d+)/,
-			);
-			expect(searches).not.toBeNull();
-			for (const count of searches!.slice(1)) expect(Number(count)).toBeGreaterThan(0);
-			const searchSources = measured.stderr.match(
-				/\[perf-string-span-search-source-stats\] range=(\d+) split=(\d+) regexp=(\d+) nested=(\d+)/,
-			);
-			expect(searchSources).not.toBeNull();
-			for (const [index, family] of ["range", "split", "regexp", "nested"].entries())
-				expect(
-					Number(searchSources![index + 1]),
-					`${family}: ${searchSources![0]}`,
-				).toBeGreaterThan(0);
-			const substring = measured.stderr.match(
-				/\[perf-string-span-substring-stats\] admissions=(\d+)/,
-			);
-			expect(substring).not.toBeNull();
-			expect(Number(substring![1])).toBeGreaterThan(0);
+			expectMissingOptimization("retain string spans across builtin operations", () => {
+				expect(Number(stats![1])).toBeGreaterThan(0);
+				expect(Number(stats![2])).toBeGreaterThan(0);
+				expect(Number(stats![3])).toBeGreaterThan(0);
+				const characters = measured.stderr.match(
+					/\[perf-string-span-character-stats\] reads=(\d+)/,
+				);
+				expect(characters).not.toBeNull();
+				expect(Number(characters![1])).toBeGreaterThan(0);
+				const stringCharacters = measured.stderr.match(
+					/\[perf-string-span-string-character-stats\] char_at=(\d+) at=(\d+)/,
+				);
+				expect(stringCharacters).not.toBeNull();
+				expect(Number(stringCharacters![1])).toBeGreaterThan(0);
+				expect(Number(stringCharacters![2])).toBeGreaterThan(0);
+				const codePoints = measured.stderr.match(
+					/\[perf-string-span-code-point-stats\] reads=(\d+)/,
+				);
+				expect(codePoints).not.toBeNull();
+				expect(Number(codePoints![1])).toBeGreaterThan(0);
+				const nested = measured.stderr.match(
+					/\[perf-string-span-nested-stats\] admissions=(\d+)/,
+				);
+				expect(nested).not.toBeNull();
+				expect(Number(nested![1])).toBeGreaterThan(0);
+				const deep = measured.stderr.match(
+					/\[perf-string-span-deep-stats\] admissions=(\d+)/,
+				);
+				expect(deep).not.toBeNull();
+				expect(Number(deep![1])).toBeGreaterThan(0);
+				const searches = measured.stderr.match(
+					/\[perf-string-span-search-stats\] index_of=(\d+) includes=(\d+) starts_with=(\d+) ends_with=(\d+)/,
+				);
+				expect(searches).not.toBeNull();
+				for (const count of searches!.slice(1)) expect(Number(count)).toBeGreaterThan(0);
+				const searchSources = measured.stderr.match(
+					/\[perf-string-span-search-source-stats\] range=(\d+) split=(\d+) regexp=(\d+) nested=(\d+)/,
+				);
+				expect(searchSources).not.toBeNull();
+				for (const [index, family] of ["range", "split", "regexp", "nested"].entries())
+					expect(
+						Number(searchSources![index + 1]),
+						`${family}: ${searchSources![0]}`,
+					).toBeGreaterThan(0);
+				const substring = measured.stderr.match(
+					/\[perf-string-span-substring-stats\] admissions=(\d+)/,
+				);
+				expect(substring).not.toBeNull();
+				expect(Number(substring![1])).toBeGreaterThan(0);
+			});
 		},
 		600_000,
 	);

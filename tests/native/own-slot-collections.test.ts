@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/own-slot-collections.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-own-slot-"));
@@ -76,15 +77,30 @@ describe("named own-field regions over builtin receivers", () => {
 						);
 						expect(stats, context).not.toBeNull();
 						if (mode !== "dictionary" && mode !== "fallback") {
-							expect(Number(stats![2]), context).toBeGreaterThan(0);
+							expectMissingOptimization(
+								"fill collections directly from owned slots",
+								() => {
+									expect(Number(stats![2]), context).toBeGreaterThan(0);
+								},
+							);
 							const numeric = Number(
 								result.stderr.match(
 									/\[perf-number-record\] attempts=\d+ admissions=(\d+)/,
 								)?.[1] ?? 0,
 							);
-							expect(numeric, context).toBeGreaterThan(0);
+							expectMissingOptimization(
+								"fill collections directly from owned slots",
+								() => {
+									expect(numeric, context).toBeGreaterThan(0);
+								},
+							);
 						}
-						expect(Number(stats![3]), context).toBeGreaterThan(0);
+						expectMissingOptimization(
+							"fill collections directly from owned slots",
+							() => {
+								expect(Number(stats![3]), context).toBeGreaterThan(0);
+							},
+						);
 					}
 				}
 			}

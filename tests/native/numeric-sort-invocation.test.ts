@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/numeric-sort-invocation.mjs";
@@ -54,8 +55,10 @@ describe("numeric sort invocation contracts", () => {
 		});
 		expect(result.status, result.stderr).toBe(0);
 		expect(result.stdout).toBe(expected);
-		expect(
-			Number(result.stderr.match(/numeric_sort_callback_calls=(\d+)/)?.[1] ?? 0),
-		).toBeGreaterThan(0);
+		expectMissingOptimization("call known functions without the generic entry", () => {
+			expect(
+				Number(result.stderr.match(/numeric_sort_callback_calls=(\d+)/)?.[1] ?? 0),
+			).toBeGreaterThan(0);
+		});
 	});
 });

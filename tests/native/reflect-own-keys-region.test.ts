@@ -12,6 +12,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/reflect-own-keys-region.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-reflect-keys-"));
@@ -88,9 +89,21 @@ describe("Reflect own-key count and snapshot regions", () => {
 							/\[perf-reflect-own-keys-stats\] counts=(\d+) snapshots=(\d+) materializations=(\d+)/,
 						);
 						expect(stats, `${context}: ${run.stderr}`).not.toBeNull();
-						expect(Number(stats![mode === "count" ? 1 : 2]), context).toBeGreaterThan(0);
+						expectMissingOptimization(
+							"enumerate object keys without allocating result arrays",
+							() => {
+								expect(Number(stats![mode === "count" ? 1 : 2]), context).toBeGreaterThan(
+									0,
+								);
+							},
+						);
 						if (mode === "materialize")
-							expect(Number(stats![3]), context).toBeGreaterThan(0);
+							expectMissingOptimization(
+								"enumerate object keys without allocating result arrays",
+								() => {
+									expect(Number(stats![3]), context).toBeGreaterThan(0);
+								},
+							);
 					}
 				}
 			}

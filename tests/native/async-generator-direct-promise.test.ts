@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, STRESS_ENV } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-async-generator-direct-promise-"));
+afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const expected = "async-generator-direct-promise PASS";
 // The fixture explicitly collects twice while all 65 requests are pending.
 // Periodic stress still moves collections across surrounding safepoints without
@@ -25,7 +26,7 @@ function run(binary: string, env: NodeJS.ProcessEnv = {}, timeout = 120_000): st
 	// ShadowRealm evaluation retains the Node globals, so the unhandled marker
 	// rejection exits 1 as it does in Node.
 	expect(result.status, result.stderr).toBe(1);
-	expect(result.stdout.trim()).toBe(expected);
+	expect(result.stdout.trim(), result.stderr).toBe(expected);
 	expect(result.stderr).toContain(
 		"Uncaught (in promise) Error: async-generator-direct-unhandled-marker",
 	);
@@ -43,18 +44,24 @@ describe("direct async-generator request Promises", () => {
 		compiled = buildNativeBinary({
 			fixture: "tests/local/async-generator-direct-promise.js",
 			name: "async-generator-direct-promise",
+			evalEnabled: true,
+			realmsEnabled: true,
 			compiled: true,
 			outDir,
 		});
 		interpreted = buildNativeBinary({
 			fixture: "tests/local/async-generator-direct-promise.js",
 			name: "async-generator-direct-promise-ni",
+			evalEnabled: true,
+			realmsEnabled: true,
 			compiled: false,
 			outDir,
 		});
 		instrumented = buildNativeBinary({
 			fixture: "tests/local/async-generator-direct-promise.js",
 			name: "async-generator-direct-promise-perf",
+			evalEnabled: true,
+			realmsEnabled: true,
 			compiled: true,
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
@@ -68,6 +75,7 @@ describe("direct async-generator request Promises", () => {
 		crossRealm = buildNativeBinary({
 			fixture: "tests/local/async-generator-cross-realm-request.js",
 			name: "async-generator-cross-realm-request",
+			evalEnabled: true,
 			compiled: true,
 			mainFile: "runtime/test262_main.c",
 			outDir,

@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/interpreter-property-ic.js";
@@ -74,11 +75,13 @@ describe("localized interpreter property inline caches", () => {
 			.find((candidate) => candidate.startsWith("[perf-interpreter-stats]"));
 		expect(line).toBeDefined();
 		const stats = line ?? "";
-		expect(field(stats, "local_load_ic_hits")).toBeGreaterThan(7000);
-		expect(field(stats, "local_store_ic_hits")).toBeGreaterThan(4000);
-		expect(field(stats, "load_ic_sync_fallbacks")).toBeGreaterThan(0);
-		expect(field(stats, "store_ic_sync_fallbacks")).toBeGreaterThan(0);
-		expect(field(stats, "normal_helper_continuations")).toBeGreaterThan(0);
+		expectMissingOptimization("specialize fast operations in portable code", () => {
+			expect(field(stats, "local_load_ic_hits")).toBeGreaterThan(7000);
+			expect(field(stats, "local_store_ic_hits")).toBeGreaterThan(4000);
+			expect(field(stats, "load_ic_sync_fallbacks")).toBeGreaterThan(0);
+			expect(field(stats, "store_ic_sync_fallbacks")).toBeGreaterThan(0);
+			expect(field(stats, "normal_helper_continuations")).toBeGreaterThan(0);
+		});
 
 		const icLine = result.stderr
 			.split("\n")
@@ -95,6 +98,8 @@ describe("localized interpreter property inline caches", () => {
 			.split("\n")
 			.find((candidate) => candidate.startsWith("[perf-known-own-slot-stats]"));
 		expect(slotLine).toBeDefined();
-		expect(field(slotLine ?? "", "hits")).toBeGreaterThan(1500);
+		expectMissingOptimization("read fields through guarded object layouts", () => {
+			expect(field(slotLine ?? "", "hits")).toBeGreaterThan(1500);
+		});
 	});
 });

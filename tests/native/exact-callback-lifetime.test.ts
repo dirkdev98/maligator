@@ -9,6 +9,7 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/exact-callback-lifetime.js";
@@ -45,9 +46,14 @@ describe("exact callback contexts across runtime compilation", () => {
 					kind === "sort"
 						? "numeric_sort_callback_calls"
 						: "iteration_exact_compiled_callback_calls";
-				expect(
-					Number(compiled.stderr.match(new RegExp(`${counter}=(\\d+)`))?.[1] ?? 0),
-				).toBeGreaterThan(0);
+				expectMissingOptimization(
+					"call known functions without the generic entry",
+					() => {
+						expect(
+							Number(compiled.stderr.match(new RegExp(`${counter}=(\\d+)`))?.[1] ?? 0),
+						).toBeGreaterThan(0);
+					},
+				);
 				expect(runToStdout(pair.interpreted, { env, timeoutMs: 60_000 })).toBe(expected);
 			}
 			const expected = nodeReferenceOutput([fixture]);

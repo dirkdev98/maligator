@@ -30,7 +30,12 @@ describe("foreign call effects", () => {
 						"--production",
 						...(backend === "interpreted" ? ["--no-compiled"] : []),
 					],
-					{ cwd, env: process.env, encoding: "utf8", timeout: 240_000 },
+					{
+						cwd,
+						env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
+						encoding: "utf8",
+						timeout: 240_000,
+					},
 				);
 				expect(built.status, built.stderr || built.stdout).toBe(0);
 				const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {

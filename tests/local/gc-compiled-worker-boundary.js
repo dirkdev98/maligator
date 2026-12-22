@@ -17,7 +17,10 @@ function mutateReceiver() {
 }
 function readReturnedToken(callback) {
 	const token = callback();
-	return token.marker === 101 ? token : undefined;
+	// The first loop poll can service the helper while the returned token is live.
+	let marker;
+	for (let step = 0; step < getterCalls; step++) marker = token.marker;
+	return marker === 101 ? token : undefined;
 }
 function middleGetter() {
 	if (armed) {
