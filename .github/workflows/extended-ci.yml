@@ -126,7 +126,7 @@ jobs:
         if: success() || failure()
         run: >-
           npm run test:wpt -- --canonical --test dom/abort/AbortSignal.any.js
-          --mode gc-stress --backend wire --policy complete
+          --mode gc-stress --backend interpreted --policy complete
 
       - name: Run GC helper races under ThreadSanitizer
         if: success() || failure()

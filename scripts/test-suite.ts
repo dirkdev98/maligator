@@ -670,7 +670,7 @@ const allSmokeCommands: Array<Command> = [
 		"--mode",
 		"normal",
 		"--backend",
-		"wire",
+		"interpreted",
 		...runnerPolicy,
 	]),
 ];
@@ -702,7 +702,7 @@ const checkMatrixCommands: Array<Command> = [
 		"--mode",
 		"normal",
 		"--backend",
-		"wire",
+		"interpreted",
 		...runnerPolicy,
 	]),
 ];
@@ -806,7 +806,7 @@ const fullCommands: Array<Command> = [
 		"--mode",
 		"gc-stress",
 		"--backend",
-		"wire",
+		"interpreted",
 		...runnerPolicy,
 	]),
 	...test262FullMatrix,

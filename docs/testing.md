@@ -167,7 +167,7 @@ dimensions with explicit `--backend` and `--mode` arguments.
 | Tier  | Command              | Policy                                 | Intended use                                                                                     |
 | ----- | -------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | Smoke | `npm run test:smoke` | Bail, 20s warm / 15m cold at 4 workers | Minimal compiler, packaged development, Test262, and WPT capability proof                        |
-| Check | `npm run test:check` | Bail                                   | All regular unit tests, curated wire/normal standards, and disjoint normal/UBSan native coverage |
+| Check | `npm run test:check` | Bail                                   | All regular unit tests, curated normal-mode standards, and disjoint normal/UBSan native coverage |
 | Full  | `npm run test:full`  | Bail, unbounded                        | Self-hosting, remaining partitioned native coverage, standards, collectors, and leaks            |
 
 Smoke and check own disjoint unit selections: the small

@@ -9,9 +9,9 @@ transport, missing subtest, stale expectation, unexpected failure, or
 unexpected pass.
 The command prints the retained report path; later selections preserve earlier reports.
 
-The repository smoke and check tiers run deterministic compiled/normal
-partitions of this corpus. The full tier runs the full compiled/normal selection
-and focused GC verification through the wire backend. See
+The repository smoke and check tiers run deterministic normal-mode
+partitions of this corpus on the portable image. The full tier runs the full
+compiled/normal selection and focused GC verification on the portable image. See
 [`docs/testing.md`](../../docs/testing.md) for tier and test-placement policy.
 
 The corpus is pinned to web-platform-tests/wpt revision
@@ -54,8 +54,9 @@ npm run test:wpt -- \
 
 Accepted modes are `normal` and `gc-stress`; accepted backends are `compiled`,
 `interpreted`, and `wire`. An explicitly requested mode that a selected manifest entry
-does not declare is an error. The interpreted native backend embeds bytecode in its
-executable; the wire backend loads a development image through the shared native runner.
+does not declare is an error. `compiled` links a native executable; `interpreted` builds
+a portable image and runs it through the runtime's image runner. No product exists for
+`wire`, so requesting it fails before anything is built.
 
 `--policy bail` stops after the first unexpected execution and writes a partial
 report. `--policy complete` is the default for the leaf runner and always writes
