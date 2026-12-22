@@ -539,8 +539,8 @@ npm run test:full:report
 `test262:report` runs the authoritative compiled/normal corpus without updating
 the committed baseline. `test:wpt:report` runs every currently curated WPT in
 compiled/normal mode. `test:wpt:matrix-report` remains an explicit diagnostic
-that requires normal and GC-stress execution on the compiled and interpreted
-backends; it is not part of the routine full gate. `test:full:report` completes
+that runs every mode a test declares, normal and GC stress, on the compiled and
+interpreted backends; it is not part of the routine full gate. `test:full:report` completes
 every full-gate stage even if an earlier stage fails. Test262 writes
 dimension-specific strict, sloppy, and combined reports and the raw inventory under
 `.cache/mal-build/test262*/`, or under `--report-dir <dir>`.

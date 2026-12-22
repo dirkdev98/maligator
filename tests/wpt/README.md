@@ -61,8 +61,8 @@ a portable image and runs it through the runtime's image runner. No product exis
 `--policy bail` stops after the first unexpected execution and writes a partial
 report. `--policy complete` is the default for the leaf runner and always writes
 the complete selected report. `npm run test:wpt:report` is the canonical
-compiled/normal coverage command. `npm run test:wpt:matrix-report` explicitly
-requests normal and GC-stress modes on compiled and interpreted backends. Both
+compiled/normal coverage command. `npm run test:wpt:matrix-report` runs each test in
+every mode it declares, on the compiled and interpreted backends. Both
 report commands use the committed pinned fixture and ignore ambient test/build
 dimensions; direct `npm run test:wpt` invocations retain `WPT_ROOT` support.
 
