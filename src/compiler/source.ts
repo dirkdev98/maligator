@@ -444,7 +444,6 @@ interface ClassFunction {
 /** What a destructuring pattern binds from. */
 interface PatternSource {
 	readonly assignment?: true;
-	readonly variables?: ReadonlyMap<string, Binding> | undefined;
 	/**
 	 * How V8 names the value in its TypeError for destructuring null or undefined:
 	 * the source text of a declaration's initializer, or undefined for none.
@@ -4754,7 +4753,7 @@ class FamilyLowering {
 	#withDefault(
 		value: number,
 		initializer: ESTree.Expression,
-		name: string,
+		name: string | undefined,
 		position: number,
 	): number {
 		const builder = this.builder;
@@ -5343,57 +5342,17 @@ class FamilyLowering {
 			this.#bind(target, value, { text: ".for", nested: false, at: position });
 			return;
 		}
-		if (
-			kind === "var" &&
-			(this.#withDepth > 0 || (this.kind === "module" && this.#context.evalCode))
-		) {
-			this.#assignPatternTarget(target, value, position);
-			return;
-		}
-		if (kind === "var" && target.type !== "Identifier") {
-			this.#bind(target, value, {
-				text: ".for",
-				nested: false,
-				at: position,
-				...(this.#variables ? { variables: this.#variables } : { assignment: true }),
-			});
-			return;
-		}
-		this.#assignPatternTarget(
-			target,
-			value,
-			position,
-			kind === "var" && this.#variables !== undefined,
-		);
+		this.#assignPatternTarget(target, value, position);
 	}
 
 	#assignPatternTarget(
 		target: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression,
 		value: number,
 		position: number,
-		ownVar = false,
 	): void {
-		if (target.type === "Identifier") {
-			const reference = this.#resolveEnvironment(target);
-			if (reference) {
-				this.#writeIdentifier(target, value, position, reference);
-				return;
-			}
-			const binding = ownVar
-				? this.#variables?.get(target.name)
-				: (this.#lookup(target.name) ?? this.#outerBinding(target.name));
-			const shared = this.#shared(target);
-			if (binding?.kind === "const" && !binding.functionName)
-				this.#runtime("assignConstant", position, []);
-			else if (binding) this.#assign(binding, value, position);
-			else if (shared?.mutable) this.#assignShared(target, shared, value, position);
-			else if (this.#context.evalBindings?.has(target.name)) {
-				this.#assignIdentifier(target, value, position);
-			} else if (this.#isGlobal(target.name)) {
-				if (this.#strict) this.#assignGlobal(target, value, position);
-				else this.#assignSloppyGlobal(target, value, position);
-			} else this.#runtime("assignConstant", position, []);
-		} else if (target.type === "MemberExpression") {
+		if (target.type === "Identifier")
+			this.#writeIdentifier(target, value, position, this.#resolveEnvironment(target));
+		else if (target.type === "MemberExpression") {
 			const member = this.#member(target);
 			if (member) this.#set(member, value, position);
 		} else
@@ -5922,8 +5881,6 @@ class FamilyLowering {
 		switch (target.type) {
 			case "Identifier":
 				if (source.assignment) this.#assignPatternTarget(target, value, source.at);
-				else if (source.variables)
-					this.#assign(source.variables.get(target.name)!, value);
 				else this.#initialize(target.name, value);
 				return;
 			case "MemberExpression":
@@ -5934,7 +5891,7 @@ class FamilyLowering {
 				this.#objectPattern(target, value, source);
 				return;
 			case "ArrayPattern":
-				if (!source.assignment && !source.variables && this.#simpleArrayPattern(target))
+				if (!source.assignment && this.#simpleArrayPattern(target))
 					this.#destructure(target, value, source.at);
 				else this.#arrayPattern(target, value, source);
 				return;
@@ -5965,7 +5922,7 @@ class FamilyLowering {
 			? this.#withDefault(
 					value,
 					initializer,
-					target.type === "Identifier" ? target.name : "",
+					target.type === "Identifier" ? this.#nameFor(initializer, target) : undefined,
 					position,
 				)
 			: value;
@@ -7066,6 +7023,8 @@ class FamilyLowering {
 	#deleteMember(node: ESTree.MemberExpression, position: number): number {
 		const { object, property } = node;
 		if (object.type === "Super") {
+			// The reference takes `this` before its key, though deleting it always fails.
+			this.#this(position);
 			if (node.computed) this.#expression(property);
 			return this.#runtime("deleteSuper", position, []);
 		}
@@ -7650,15 +7609,6 @@ class FamilyLowering {
 		);
 	}
 
-	/** The shared module binding `node` names, unless a local or captured one shadows it. */
-	#shared(
-		node: ESTree.Identifier,
-	): Extract<ModuleBinding, { kind: "state" }> | undefined {
-		if (this.#lookup(node.name) || this.#outerBinding(node.name)) return undefined;
-		const binding = this.#context.scope.get(node.name);
-		return binding?.kind === "state" ? binding : undefined;
-	}
-
 	/** Assigns a shared module binding, which throws while it is uninitialized. */
 	#assignShared(
 		node: ESTree.Identifier,
@@ -7765,7 +7715,7 @@ class FamilyLowering {
 			return this.#reject(node, `unsupported assignment operator \`${node.operator}\``);
 		const value =
 			op === undefined
-				? this.#expression(node.right, node.left.name)
+				? this.#expression(node.right, this.#nameFor(node.right, node.left))
 				: this.builder.emit(
 						op,
 						position,
@@ -7774,6 +7724,18 @@ class FamilyLowering {
 					);
 		this.#writeIdentifier(node.left, value, position, reference);
 		return value;
+	}
+
+	/**
+	 * The name an anonymous function or class takes from the `target` it is assigned
+	 * to. A parenthesized target is no IdentifierRef and names nothing.
+	 */
+	#nameFor(value: ESTree.Expression, target: ESTree.Identifier): string | undefined {
+		if (!isAnonymousFunction(value)) return undefined;
+		const { text } = this.#context;
+		return text[tokenAt(text, target.end ?? 0, "", false)] === ")"
+			? undefined
+			: target.name;
 	}
 
 	#logicalAssignment(
@@ -7785,7 +7747,7 @@ class FamilyLowering {
 	): number {
 		const current = this.#readIdentifier(target, reference);
 		return this.#logical(operator, current, position, () => {
-			const value = this.#expression(right, target.name);
+			const value = this.#expression(right, this.#nameFor(right, target));
 			this.#writeIdentifier(target, value, position, reference);
 			return value;
 		});
@@ -7960,9 +7922,11 @@ class FamilyLowering {
 		);
 	}
 
+	/** An anonymous class is named `inferred`, or by the property key `key` at run time. */
 	#class(
 		node: ESTree.ClassDeclaration | ESTree.ClassExpression,
 		inferred?: string,
+		key?: number,
 	): number {
 		// Classes are strict even when their definition is evaluated by sloppy code.
 		const strict = this.#strict;
@@ -8078,6 +8042,14 @@ class FamilyLowering {
 				defaultDerived,
 			},
 		);
+		// Static elements see the name and may redefine it, so it cannot wait for the
+		// definition under `key`. The property on the scratch object goes unused.
+		if (key !== undefined)
+			this.#runtime("defineMethod", position, [
+				this.#nullPrototypeObject(position),
+				key,
+				ctor,
+			]);
 		const prototype = builder.emit(
 			Op.GetNamed,
 			position,
@@ -8262,8 +8234,15 @@ class FamilyLowering {
 		for (const { node, key } of fields) {
 			const position = node.start ?? 0;
 			const name = this.#readClassKey(key, node);
+			if (key.type === "binding" && node.value && isAnonymousFunction(node.value)) {
+				this.#defineNamed(receiver, name, node.value, position);
+				continue;
+			}
 			const value = node.value
-				? this.#expression(node.value, key.type === "name" ? key.value : undefined)
+				? this.#expression(
+						node.value,
+						node.key.type === "PrivateIdentifier" ? `#${node.key.name}` : key.value,
+					)
 				: this.builder.emit(Op.Undefined, position);
 			this.#runtime(key.type === "private" ? "definePrivate" : "defineField", position, [
 				receiver,
@@ -8272,6 +8251,22 @@ class FamilyLowering {
 			]);
 		}
 		this.#initializingField = previous;
+	}
+
+	/** Defines a property whose computed key names `node`, an anonymous function or class. */
+	#defineNamed(
+		object: number,
+		key: number,
+		node: ESTree.Expression,
+		position: number,
+	): void {
+		const isClass = node.type === "ClassExpression";
+		this.#runtime("literalDefine", position, [
+			object,
+			key,
+			isClass ? this.#class(node, undefined, key) : this.#expression(node),
+			this.builder.number(isClass ? 0 : 3, position),
+		]);
 	}
 
 	#superHome(node: ESTree._Node): number {
@@ -9114,10 +9109,7 @@ class FamilyLowering {
 	 */
 	#readModifyWrite(member: Member, position: number): Member {
 		if (member.kind === "named" || member.kind === "private") return member;
-		const key =
-			member.kind === "super"
-				? this.#runtime("key", position, [member.key])
-				: this.builder.emit(Op.PropertyKey, position, member.object, member.key);
+		const key = this.builder.emit(Op.PropertyKey, position, member.object, member.key);
 		return { ...member, key };
 	}
 
@@ -9128,11 +9120,11 @@ class FamilyLowering {
 	): number {
 		const position = node.start ?? 0;
 		if (logical) {
-			const member = this.#member(target);
-			if (!member) return this.builder.emit(Op.Undefined, position);
-			// A computed reference retains the key value. GetValue and PutValue
-			// each convert it when they use it.
-			const current = this.#get(member, this.#readPosition(target));
+			const read = this.#readPosition(target);
+			const reference = this.#member(target);
+			if (!reference) return this.builder.emit(Op.Undefined, position);
+			const member = this.#readModifyWrite(reference, read);
+			const current = this.#get(member, read);
 			return this.#logical(logical, current, position, () => {
 				const value = this.#expression(node.right);
 				const write = this.#token(target.end, node.operator);
@@ -9361,20 +9353,15 @@ class FamilyLowering {
 				]);
 			} else if (name === "__proto__" && !property.shorthand) {
 				this.#runtime("literalProto", at, [object, this.#expression(value)]);
-			} else {
-				const data = this.#expression(value, name);
-				const anonymous =
-					property.computed &&
-					(value.type === "ArrowFunctionExpression" ||
-						((value.type === "ClassExpression" || value.type === "FunctionExpression") &&
-							!value.id));
+			} else if (property.computed && isAnonymousFunction(value))
+				this.#defineNamed(object, key, value, at);
+			else
 				this.#runtime("literalDefine", at, [
 					object,
 					key,
-					data,
-					builder.number(anonymous ? 3 : 0, at),
+					this.#expression(value, name),
+					builder.number(0, at),
 				]);
-			}
 		}
 		if (home !== undefined) this.#scopes.pop();
 		return object;
@@ -9399,6 +9386,14 @@ class FamilyLowering {
 		}
 		return name;
 	}
+}
+
+/** Whether evaluating `node` makes a function or class that takes its name from where it goes. */
+function isAnonymousFunction(node: ESTree.Expression): boolean {
+	return (
+		node.type === "ArrowFunctionExpression" ||
+		((node.type === "ClassExpression" || node.type === "FunctionExpression") && !node.id)
+	);
 }
 
 function isArrayIndex(name: string): boolean {

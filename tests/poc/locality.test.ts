@@ -217,6 +217,39 @@ describe.skipIf(!buildsNative)("R10 edit locality on 32 modules", () => {
 		expect(executableDigest(clean)).toBe(executableDigest(target));
 	});
 
+	test("an edit beside a loop whose closures each capture their iteration reuses the loop and its closures", () => {
+		const target = program({
+			"main.js": `function capture() {
+	const values = [];
+	for (let i = 0; i !== 3; ++i) values.push(() => i);
+	return values.map((read) => read()).join("");
+}
+function unrelated(x) {
+	const factor = 2;
+	return [x].map((value) => value * factor)[0];
+}
+console.log(Number(capture() + unrelated(Number(process.argv[2]))));
+`,
+		});
+		const cold = traced(target, pack);
+		expect(checksum(target.output)).toBe(1214);
+		rewrite(target, "main.js", (text) =>
+			text.replace("const factor = 2;", "const other = 1, factor = other + 2;"),
+		);
+		const edit = traced(target, pack);
+		expect(checksum(target.output)).toBe(1221);
+		const emitted = edit.families.filter((family) => family.action === "emitted");
+		expect(emitted.length).toBeGreaterThan(0);
+		expect(emitted.every(({ id }) => id.startsWith("main.js#unrelated"))).toBe(true);
+		expect(
+			changedObjects(cold, edit).some((id) => id.startsWith("main.js#capture")),
+		).toBe(false);
+
+		rewrite(target, "main.js", (text) => text.replace("let i", "var i"));
+		traced(target, pack);
+		expect(checksum(target.output)).toBe(33321);
+	});
+
 	test("declaring a name an unedited function resolved as a global re-lowers and re-emits that function", () => {
 		const target = program({
 			"main.js":
