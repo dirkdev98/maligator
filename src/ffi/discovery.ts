@@ -159,7 +159,7 @@ function compileArgumentsFromFlags(tokens: ReadonlyArray<string>): Array<string>
 	return result;
 }
 
-function sharedExtensions(platform: NodeJS.Platform): ReadonlyArray<string> {
+export function sharedExtensions(platform: NodeJS.Platform): ReadonlyArray<string> {
 	return platform === "darwin" ? [".dylib", ".tbd"] : [".so"];
 }
 

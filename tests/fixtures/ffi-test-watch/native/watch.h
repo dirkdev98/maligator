@@ -3,5 +3,5 @@
 #define WATCH_VALUE 1
 int watch_value(void);
 int watch_next(void);
-void watch_arm_exit(void);
+void watch_report(void);
 #endif

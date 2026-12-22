@@ -22,7 +22,9 @@ import type { ApplicationBuildContext } from "./application-build.ts";
 import { CommandProducers } from "./asset-producers.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
 import type { TestCommand } from "./cli.ts";
+import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildOptions, BuildSession } from "./driver/build.ts";
+import { FfiInputs } from "./ffi/inputs.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { discoverTestFiles } from "./testing/discovery.ts";
 import type { TestRunResult } from "./testing/protocol.ts";
@@ -267,16 +269,22 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 	};
 
 	try {
-		let ffi = await withApplicationBuildErrors(() =>
-			prepareApplicationFfi(request, pack),
-		);
+		let ffi: BuildOptions["ffi"];
+		let ffiInputs: FfiInputs | undefined;
+		const prepareFfi = async () => {
+			if (ffi !== undefined && ffi.changedInput() === undefined) return;
+			// A failed preparation has to leave no libraries behind, so that every run
+			// tries again, and its own inputs, so that the session waits for one to change.
+			ffi = undefined;
+			const inputs = (ffiInputs = new FfiInputs());
+			ffi = await withApplicationBuildErrors(() =>
+				prepareApplicationFfi(request, pack, inputs),
+			);
+		};
 		let failedFiles = new Set<string>();
 		const run = async (files: ReadonlyArray<string>, explicit = false) => {
 			const start = performance.now();
-			if (ffi?.changedInput() !== undefined)
-				ffi = await withApplicationBuildErrors(() =>
-					prepareApplicationFfi(request, pack),
-				);
+			await prepareFfi();
 			const groups = command.isolation === "file" ? files.map((file) => [file]) : [files];
 			const products = groups.map((group) => prepare(group, ffi));
 			const built = await scheduleTestJobs(
@@ -327,7 +335,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 				acceptEvent: (file) =>
 					!path.relative(projectRoot, file).split(path.sep).includes(".cache"),
 				extraChangedInputs: () => {
-					const changed = ffi?.changedInput();
+					const changed = ffiInputs?.changed();
 					return changed === undefined ? [] : [changed];
 				},
 				async rebuild(trigger, generation) {
@@ -351,6 +359,8 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 						return true;
 					} catch (error) {
 						if (controller.signal.aborted) return false;
+						// No edit makes the request supported, so waiting for one is pointless.
+						if (error instanceof CompilerUnavailableError) throw error;
 						if (error instanceof ApplicationBuildError && error.diagnostics.length > 0)
 							for (const diagnostic of error.diagnostics) report(diagnostic);
 						else

@@ -422,5 +422,7 @@ the selected target. Header snapshots and probes provide evidence for reviewing 
 contract; they do not establish the linked binary's ABI or every ownership rule.
 
 `maligator test` links the same native bindings as `run`. In `test --watch`, each
-rerun starts a fresh process. Edits to contracts, headers, sources, or resolved library
-files rebuild the bindings. Portable wire output rejects C libraries.
+rerun starts a fresh process, so C state starts over. Edits to contracts, headers,
+sources, or resolved library files rebuild the bindings, and so does a new header that
+comes earlier on the include path. When a library does not compile, the session reports
+it and waits for an edit. Portable wire output rejects C libraries.

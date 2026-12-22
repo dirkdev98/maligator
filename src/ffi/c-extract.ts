@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	closeSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	openSync,
@@ -63,7 +64,12 @@ export interface CExtractionInput {
 	/** Include directories and defines the library needs, as compiler arguments. */
 	readonly compileArguments: ReadonlyArray<string>;
 	readonly macroRoots?: ReadonlyArray<string>;
-	readonly onDependencies?: (files: ReadonlyArray<string>) => void;
+	/**
+	 * Receives the paths the result depends on as they are found, so before a failure
+	 * too: files read, directories searched, and places on the include path where a
+	 * header was looked for but missing.
+	 */
+	readonly onDependencies?: (paths: ReadonlyArray<string>) => void;
 }
 
 /** The C standard binding units compile with; headers must parse the same way. */
@@ -189,6 +195,8 @@ interface Preprocessed {
 
 const LINE_MARKER = /^# (\d+) "((?:[^"\\]|\\.)*)"((?: \d+)*)$/;
 const DEFINE = /^#define ([A-Za-z_]\w*)(\()?/;
+/** An include as `-dI` prints it, with macros in its operand expanded. */
+const INCLUDE = /^#(?:include|import) (?:"([^"]+)"|<([^>]+)>)/;
 
 function unescapeMarkerPath(text: string): string {
 	return text.replace(/\\(.)/g, "$1");
@@ -196,6 +204,36 @@ function unescapeMarkerPath(text: string): string {
 
 function isPseudoFile(file: string): boolean {
 	return file.startsWith("<") && file.endsWith(">");
+}
+
+/**
+ * Collects where Clang looked for each include before it found one, or everywhere it
+ * could have been when it is missing. The built-in directories come last and are not
+ * known here, but nobody adds headers to those during a session.
+ */
+function missingHeaderCollector(input: CExtractionInput) {
+	const missing = new Set<string>();
+	const searched = headerSearchArguments(input);
+	const ordered = (flags: ReadonlyArray<string>) =>
+		flags.flatMap((flag) =>
+			searched.filter((entry) => entry.flag === flag).map((entry) => entry.directory),
+		);
+	const quoted = ordered(["-iquote"]);
+	const angled = ordered(["-I", "-isystem", "-idirafter"]);
+	return {
+		missing,
+		include(includer: string, spelling: string, isQuoted: boolean): void {
+			const directories = isQuoted
+				? [path.dirname(includer), ...quoted, ...angled]
+				: angled;
+			for (const directory of directories) {
+				const candidate = path.resolve(directory, spelling);
+				if (missing.has(candidate)) continue;
+				if (existsSync(candidate)) return;
+				missing.add(candidate);
+			}
+		},
+	};
 }
 
 function preprocess(
@@ -206,13 +244,24 @@ function preprocess(
 ): Preprocessed {
 	const result = runCompiler(
 		input,
-		[FFI_C_STANDARD, "-E", "-dD", "-w", ...input.compileArguments, "-x", "c", probePath],
+		[
+			FFI_C_STANDARD,
+			"-E",
+			"-dD",
+			"-dI",
+			"-w",
+			...input.compileArguments,
+			"-x",
+			"c",
+			probePath,
+		],
 		scratchDirectory,
 	);
 	const stack: Array<string> = [];
 	const directIncludes: Array<string> = [];
 	const files = new Set<string>();
 	const macros = new Map<string, PreprocessedMacro>();
+	const headers = missingHeaderCollector(input);
 	let file = "";
 	let line = 0;
 	const identity = createHash("sha256");
@@ -275,11 +324,19 @@ function preprocess(
 			});
 		} else if (text.startsWith("#undef ")) {
 			macros.delete(text.slice("#undef ".length).trim());
+		} else {
+			const include = INCLUDE.exec(text);
+			if (include !== null)
+				headers.include(
+					path.resolve(cwd, file),
+					include[1] ?? include[2]!,
+					include[1] !== undefined,
+				);
 		}
 		line++;
 	}
 	files.delete(probePath);
-	input.onDependencies?.([...files].sort());
+	input.onDependencies?.([...files, ...headers.missing].sort());
 	if (result.status !== 0) {
 		throw new FfiError(`cannot preprocess the library headers:\n${result.stderr.trim()}`);
 	}
@@ -1534,8 +1591,10 @@ function headerVersion(file: string): CHeaderVersion {
 	}
 }
 
-export function headerSearchDirectories(input: CExtractionInput): Array<string> {
-	const directories: Array<string> = [];
+function headerSearchArguments(
+	input: CExtractionInput,
+): Array<{ readonly flag: string; readonly directory: string }> {
+	const searched: Array<{ flag: string; directory: string }> = [];
 	const flags = ["-isystem", "-iquote", "-idirafter", "-iframework", "-I", "-F"];
 	const args = [...(input.compiler.args ?? []), ...input.compileArguments];
 	for (let index = 0; index < args.length; index++) {
@@ -1544,17 +1603,25 @@ export function headerSearchDirectories(input: CExtractionInput): Array<string> 
 		if (flag === undefined) continue;
 		const directory = argument === flag ? args[++index] : argument.slice(flag.length);
 		if (directory !== undefined && directory.length > 0)
-			directories.push(path.resolve(directory));
+			searched.push({ flag, directory: path.resolve(directory) });
 	}
-	for (const name of ["CPATH", "C_INCLUDE_PATH"]) {
+	// Clang searches these after the arguments of the same kind.
+	for (const [name, flag] of [
+		["CPATH", "-I"],
+		["C_INCLUDE_PATH", "-isystem"],
+	] as const) {
 		const value = input.environment[name];
 		if (value !== undefined)
 			for (const directory of value.split(path.delimiter))
-				directories.push(path.resolve(directory));
+				searched.push({ flag, directory: path.resolve(directory) });
 	}
+	return searched;
+}
+
+export function headerSearchDirectories(input: CExtractionInput): Array<string> {
 	return [
 		...new Set([
-			...directories,
+			...headerSearchArguments(input).map(({ directory }) => directory),
 			...input.headers.filter(path.isAbsolute).map((header) => path.dirname(header)),
 		]),
 	];

@@ -16,10 +16,11 @@ import {
 } from "./binding-unit.ts";
 import type { BindingUnit } from "./binding-unit.ts";
 import { FFI_C_STANDARD, extractCSourceDependencies } from "./c-extract.ts";
+import type { CExtractionInput } from "./c-extract.ts";
 import type { CModel } from "./c-model.ts";
 import { loadLibraryContract } from "./contract.ts";
 import type { LibraryContract } from "./contract.ts";
-import { resolveLibrary } from "./discovery.ts";
+import { resolveLibrary, sharedExtensions } from "./discovery.ts";
 import type { LinkInput, ResolvedLibrary } from "./discovery.ts";
 import { FfiError } from "./ffi-error.ts";
 import { macroFactRoots } from "./macros.ts";
@@ -55,7 +56,7 @@ export interface LibraryPreparation {
 	readonly environment: NodeJS.ProcessEnv;
 	readonly platform: NodeJS.Platform;
 	readonly cross: boolean;
-	readonly onDependencies?: (files: ReadonlyArray<string>) => void;
+	readonly onDependencies?: CExtractionInput["onDependencies"];
 }
 
 export function prepareLibrary(
@@ -82,6 +83,13 @@ export function prepareLibrary(
 			...find.includeDirs,
 			...find.libraryDirs,
 			...find.sources,
+			...find.libraryDirs.flatMap((directory) =>
+				find.libraries.flatMap((library) =>
+					[".a", ...sharedExtensions(preparation.platform)].map((extension) =>
+						path.join(directory, `lib${library}${extension}`),
+					),
+				),
+			),
 			...contract.headers.flatMap((header) =>
 				path.isAbsolute(header)
 					? [header]
@@ -145,9 +153,8 @@ export interface PreparedLibraries {
 	>;
 	/** The host modules the frontend resolves `maligator:ffi/<name>` to. */
 	readonly modules: ReadonlyArray<FfiModule>;
-	/** Contracts, headers, sources and resolved library files that invalidate native hosts. */
+	/** Contracts, headers, sources and resolved library files the bindings are built from. */
 	readonly dependencies: ReadonlyArray<string>;
-	readonly dependencyDigests: ReadonlyArray<readonly [string, string]>;
 	/** Identifies the prepared modules and their ordered native build inputs. */
 	readonly identity: string;
 }
@@ -181,9 +188,6 @@ export function prepareLibraries(
 			]),
 		),
 	].sort();
-	const dependencyDigests = dependencies.map(
-		(file) => [file, artifactDigest(readFileSync(file))] as const,
-	);
 	const identity = artifactIdentity({
 		producer: ffiProducerIdentity("ffi-binding", 1),
 		libraries: libraries.map((entry) => ({
@@ -196,7 +200,7 @@ export function prepareLibraries(
 			sources: entry.library.sources,
 			linkInputs: entry.library.linkInputs,
 		})),
-		files: dependencyDigests,
+		files: dependencies.map((file) => [file, artifactDigest(readFileSync(file))]),
 	});
 	return {
 		libraries,
@@ -218,7 +222,6 @@ export function prepareLibraries(
 				: {}),
 		})),
 		dependencies,
-		dependencyDigests,
 		identity,
 	};
 }

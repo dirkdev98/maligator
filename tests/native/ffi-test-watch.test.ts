@@ -102,7 +102,12 @@ function passes(output: string): number {
 	return [...output.matchAll(/Test watch generation \d+: passed\n/g)].length;
 }
 
-describe("C libraries in persistent test watch", () => {
+/** The process of each test executable that called `watch_report`. */
+function processes(output: string): Array<number> {
+	return [...output.matchAll(/ffi watch pid (\d+)\n/g)].map((match) => Number(match[1]));
+}
+
+describe("C libraries in test watch", () => {
 	it("delivers a large diagnostic and recovers on the next edit", async () => {
 		const project = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-large-diagnostic-"));
 		cpSync(fixture, project, { recursive: true });
@@ -138,32 +143,21 @@ import { expect, test } from "maligator:test";
 test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 			);
 			await session.until((output) => passes(output) >= 1);
-			expect(await session.stop(), "native diagnostic host stopped cleanly").toBe(0);
+			expect(await session.stop(), "stopped cleanly").toBe(0);
 		} finally {
 			await session.stop();
 			rmSync(project, { recursive: true, force: true });
 		}
 	}, 300_000);
-	it("keeps file isolates fresh in a shared native host", async () => {
+	it("gives each isolated test file its own C state", async () => {
 		const project = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-test-watch-isolates-"));
 		cpSync(fixture, project, { recursive: true });
-		writeFileSync(
-			path.join(project, "tests/other.test.ts"),
-			'import { watch_value } from "maligator:ffi/watch";\nimport { expect, test } from "maligator:test";\nlet calls = 0;\ntest("reads native state in a fresh file isolate", () => { expect(++calls).toBe(1); expect(watch_value()).toBe(1); });\n',
-		);
+		const tests = path.join(project, "tests");
+		cpSync(path.join(tests, "native.test.ts"), path.join(tests, "other.test.ts"));
 		const session = watch(project, {}, ["--isolate", "--concurrency", "2"]);
 		try {
 			await session.until((output) => passes(output) >= 1);
-			const testFile = path.join(project, "tests/native.test.ts");
-			writeFileSync(
-				testFile,
-				readFileSync(testFile, "utf8").replace(
-					"expect(watch_next()).toBe(1)",
-					"expect(watch_next()).toBe(2)",
-				),
-			);
-			await session.until((output) => passes(output) >= 2);
-			expect(session.output).not.toContain("ffi watch host retired");
+			expect(new Set(processes(session.output)).size).toBe(2);
 			expect(await session.stop(), session.output).toBe(0);
 		} finally {
 			await session.stop();
@@ -184,7 +178,7 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 		try {
 			await session.until((output) => passes(output) >= 1);
 			writeFileSync(header, "#define WATCH_PRIVATE_VALUE 2\n");
-			await session.until((output) => output.includes("ffi watch host value 2"));
+			await session.until((output) => output.includes("ffi watch value 2"));
 			const testFile = path.join(project, "tests/native.test.ts");
 			writeFileSync(
 				testFile,
@@ -237,7 +231,7 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 		try {
 			await session.until((output) => passes(output) >= 1);
 			writeFileSync(path.join(early, "pkg/value.h"), "#define WATCH_VALUE 2\n");
-			await session.until((output) => output.includes("ffi watch host value 2"));
+			await session.until((output) => output.includes("ffi watch value 2"));
 			const testFile = path.join(project, "tests/native.test.ts");
 			writeFileSync(
 				testFile,
@@ -254,7 +248,7 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 			rmSync(external, { recursive: true, force: true });
 		}
 	}, 300_000);
-	it("reuses native state for JavaScript reruns and replaces it after native edits", async () => {
+	it("starts C state over on every rerun and rebuilds after C source edits", async () => {
 		const project = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-test-watch-"));
 		cpSync(fixture, project, { recursive: true });
 		const session = watch(project);
@@ -262,12 +256,8 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 			await session.until((output) => passes(output) >= 1);
 			const testFile = path.join(project, "tests/native.test.ts");
 			const initial = readFileSync(testFile, "utf8");
-			writeFileSync(
-				testFile,
-				initial.replace("expect(watch_next()).toBe(1)", "expect(watch_next()).toBe(2)"),
-			);
+			writeFileSync(testFile, `${initial}\nvoid 1;\n`);
 			await session.until((output) => passes(output) >= 2);
-			expect(session.output).not.toContain("ffi watch host retired");
 			const source = path.join(project, "native/watch.c");
 			writeFileSync(
 				source,
@@ -284,40 +274,50 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 				),
 			);
 			await session.until((output) => passes(output) >= 3);
-			expect(session.output).toContain("ffi watch host retired");
 			expect(await session.stop("SIGINT"), session.output).toBe(0);
-			expect([...session.output.matchAll(/ffi watch host retired/g)]).toHaveLength(2);
-			const status = session.output
-				.split("\n")
-				.filter((line) => line.startsWith("Test session "))
-				.at(-1)!;
-			const snapshot = JSON.parse(status.slice("Test session ".length)) as {
-				resources: { loadedImages: number; runningApplications: number };
-			};
-			expect(snapshot.resources).toMatchObject({
-				loadedImages: 0,
-				runningApplications: 0,
-			});
 		} finally {
 			await session.stop();
 			rmSync(project, { recursive: true, force: true });
 		}
 	}, 300_000);
-	it("recovers a crashed native host on the next edit", async () => {
+	it("reports a crash in C and recovers on the next edit", async () => {
 		const project = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-test-watch-crash-"));
 		cpSync(fixture, project, { recursive: true });
+		const source = path.join(project, "native/watch.c");
+		const valid = readFileSync(source, "utf8");
+		writeFileSync(
+			source,
+			`#include <signal.h>\n${valid.replace("return ++counter;", "raise(SIGKILL); return 0;")}`,
+		);
 		const session = watch(project);
 		try {
+			await session.until((output) =>
+				output.includes("Test watch generation 1: failed\n"),
+			);
+			expect(session.output).toContain("test executable exited with signal SIGKILL");
+			writeFileSync(source, valid);
 			await session.until((output) => passes(output) >= 1);
-			const pid = Number(/ffi watch host pid (\d+)/.exec(session.output)?.[1]);
-			expect(pid).toBeGreaterThan(0);
-			process.kill(pid, "SIGKILL");
-			const testFile = path.join(project, "tests/native.test.ts");
-			writeFileSync(testFile, `${readFileSync(testFile, "utf8")}\nvoid 1;\n`);
-			await session.until((output) => passes(output) >= 2);
-			const next = [...session.output.matchAll(/ffi watch host pid (\d+)/g)].at(-1);
-			expect(Number(next?.[1])).not.toBe(pid);
 			expect(await session.stop(), session.output).toBe(0);
+		} finally {
+			await session.stop();
+			rmSync(project, { recursive: true, force: true });
+		}
+	}, 300_000);
+	it("leaves no test process behind when stopped during a C call", async () => {
+		const project = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-test-watch-stop-"));
+		cpSync(fixture, project, { recursive: true });
+		const source = path.join(project, "native/watch.c");
+		writeFileSync(
+			source,
+			readFileSync(source, "utf8").replace("return ++counter;", "for (;;) pause();"),
+		);
+		const session = watch(project);
+		try {
+			await session.until((output) => output.includes("ffi watch value 1\n"));
+			const [pid] = processes(session.output);
+			expect(() => process.kill(pid!, 0)).not.toThrow();
+			expect(await session.stop(), session.output).toBe(0);
+			expect(() => process.kill(pid!, 0)).toThrow("ESRCH");
 		} finally {
 			await session.stop();
 			rmSync(project, { recursive: true, force: true });

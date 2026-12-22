@@ -483,4 +483,30 @@ DECLARE_RECORD(MacroRecord);
 		).toThrow("cannot preprocess");
 		expect(discovered.has(header)).toBe(true);
 	});
+	it("reports where a header would win over the one Clang used", () => {
+		const directory = project();
+		const [early, used, late] = ["early", "used", "late"].map((name) => {
+			const search = path.join(directory, name);
+			mkdirSync(search);
+			return search;
+		}) as [string, string, string];
+		writeFileSync(path.join(used, "nested.h"), "int nested_value(void);\n");
+		writeFileSync(path.join(directory, "cache.h"), "#include <nested.h>\n");
+		const request = input(directory);
+		const discovered = new Set<string>();
+		extractCModel({
+			...request,
+			compileArguments: [
+				...request.compileArguments,
+				// Clang searches `-I` directories before `-isystem` ones, whatever their order.
+				...["-isystem", late, `-I${early}`, `-I${used}`],
+			],
+			onDependencies(paths) {
+				for (const file of paths) discovered.add(file);
+			},
+		});
+		expect(discovered).toContain(path.join(early, "nested.h"));
+		expect(discovered).toContain(path.join(used, "nested.h"));
+		expect(discovered).not.toContain(path.join(late, "nested.h"));
+	});
 });

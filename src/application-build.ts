@@ -11,6 +11,7 @@ import type { BuildConfigTypeStripper } from "./definition-module.ts";
 import type { BuildOptions, BuildOutcome } from "./driver/build.ts";
 import type { PackSanitizer, PackTarget, PrimordialPolicy } from "./driver/pack.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
+import type { FfiInputs } from "./ffi/inputs.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
@@ -154,6 +155,7 @@ export async function applicationTarget(
 export async function prepareApplicationFfi(
 	request: ApplicationBuildContext,
 	pack: string,
+	inputs?: FfiInputs,
 ) {
 	const { config, projectRoot, runtimeDirectory, stripTypes, environment } = request;
 	if (Object.keys(config.ffi).length === 0) return undefined;
@@ -170,6 +172,7 @@ export async function prepareApplicationFfi(
 		pack,
 		stripTypes,
 		environment,
+		inputs,
 	);
 }
 

@@ -14,6 +14,7 @@ import {
 } from "../toolchain.ts";
 import type { LinkInput } from "./discovery.ts";
 import { FfiError } from "./ffi-error.ts";
+import { FfiInputs } from "./inputs.ts";
 import { nativeLibraryInputs, prepareLibraries } from "./library.ts";
 
 export interface NativeFfiModule {
@@ -35,7 +36,10 @@ export interface NativeFfi {
 	): Promise<T>;
 }
 
-/** Prepare C bindings for the same target and sanitizer as the executable. */
+/**
+ * Prepare C bindings for the same target and sanitizer as the executable. `inputs`
+ * receives what they depend on, also when preparing them fails.
+ */
 export async function prepareNativeFfi(
 	config: ResolvedBuildConfig,
 	projectRoot: string,
@@ -43,6 +47,7 @@ export async function prepareNativeFfi(
 	manifest: string,
 	stripTypes: BuildConfigTypeStripper,
 	env: NodeJS.ProcessEnv,
+	inputs = new FfiInputs(),
 ): Promise<NativeFfi | undefined> {
 	if (Object.keys(config.ffi).length === 0) return undefined;
 	const pack = readPackManifest(manifest);
@@ -79,6 +84,7 @@ export async function prepareNativeFfi(
 		environment,
 		platform,
 		cross: pack.target !== nativeRustTarget(process.platform, process.arch),
+		onDependencies: (paths) => inputs.observe(paths),
 	});
 	const modules = new Map(
 		prepared.libraries.map(({ unit }) => [
@@ -97,13 +103,10 @@ export async function prepareNativeFfi(
 		]),
 	);
 	const flags = ["-std=c2x", ...ccExtraFlags(undefined, environment, platform), "-fPIC"];
-	const dependencies = [
-		...prepared.dependencyDigests,
-		...["mal_ffi.h", "mal_ffi_api.h"].map((header) => {
-			const file = path.join(runtimeDirectory, "src/ffi", header);
-			return [file, artifactDigest(readFileSync(file))] as const;
-		}),
-	];
+	const runtimeHeaders = ["mal_ffi.h", "mal_ffi_api.h"].map((header) =>
+		path.join(runtimeDirectory, "src/ffi", header),
+	);
+	inputs.observe([...prepared.dependencies, ...runtimeHeaders]);
 	// The ELF link names glibc's versioned stubs directly. Reuse those inputs
 	// when a contract names the same system library by its unversioned -l name.
 	const systemLibraries = new Set(
@@ -120,22 +123,15 @@ export async function prepareNativeFfi(
 		compiler,
 		flags,
 		pack: pack.identity,
-		runtimeHeaders: dependencies.slice(prepared.dependencyDigests.length),
+		runtimeHeaders: runtimeHeaders.map((file) => [
+			file,
+			artifactDigest(readFileSync(file)),
+		]),
 	});
 	return {
 		identity,
 		modules,
-		changedInput() {
-			for (const [file, digest] of dependencies) {
-				try {
-					if (artifactDigest(readFileSync(file)) === digest) continue;
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-				}
-				return file;
-			}
-			return undefined;
-		},
+		changedInput: () => inputs.changed(),
 		async link(reached, publish) {
 			if (reached.size === 0) return await publish([], [], false);
 			const selected = new Map(
