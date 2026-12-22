@@ -74,10 +74,11 @@ that same context. The final linker returns a typed result containing the execut
 path, exact artifact bundle, and context, so callers such as size tracking cannot
 accidentally resolve and measure a different build.
 
-Applications that need the event loop link `host_main.c`. It applies the image's
-host installers and drives the loop. This includes applications with a Node or Web
-personality and applications that use workers or filesystem I/O without one.
-Synchronous applications can link the smaller `test262_main.c` driver.
+Applications start in the runtime pack's own `main`. It applies the host installers the
+program needs and drives the event loop when one of them attached it. A native test
+fixture can link a C driver from `runtime/` instead. Fixtures built with realms use
+`host_main.c`, which starts the program the same way and adds `$262` when
+`MAL_TEST262` is set.
 
 ## Cross builds
 

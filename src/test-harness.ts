@@ -23,7 +23,7 @@ import type {
 import { recordTestTelemetry } from "./test-telemetry.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
-/** Entry-point C drivers linked with a fixture's program. */
+/** Entry-point C drivers linked with a fixture's program; the default is the pack's own. */
 export const HOST_MAIN = "runtime/host_main.c";
 export const FIBER_MAIN = "runtime/fiber_test_main.c";
 export const REACTOR_MAIN = "runtime/reactor_test_main.c";
@@ -169,11 +169,6 @@ function fixtureBuild(
 	product: "native" | "portable",
 	measure = false,
 ): { binaryPath: string; build?: FixtureBuildMeasurement } {
-	const mainFile =
-		options.mainFile === undefined ||
-		path.resolve(options.mainFile) === path.resolve(HOST_MAIN)
-			? undefined
-			: options.mainFile;
 	if (options.entryGoal !== "script" && options.entryStrict !== undefined)
 		throw new Error(`${options.fixture}: entryStrict applies only to the Script goal`);
 	const scriptGoal =
@@ -205,6 +200,15 @@ function fixtureBuild(
 				intl: { enabled: options.intlEnabled ?? true, features: options.intlFeatures },
 			},
 		});
+	// The host main adds nothing to the pack's own without realms.
+	const hostMain =
+		options.mainFile === undefined ||
+		path.resolve(options.mainFile) === path.resolve(HOST_MAIN);
+	const mainFile = !hostMain
+		? options.mainFile
+		: config.engine.realms === true
+			? HOST_MAIN
+			: undefined;
 	const base = process.env.MAL_TEST_ARTIFACT_DIRECTORY ?? tmpdir();
 	const outDir = options.outDir ?? mkdtempSync(path.join(base, "mal-native-fixture-"));
 	mkdirSync(outDir, { recursive: true });

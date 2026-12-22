@@ -1422,6 +1422,8 @@ export function compilePackEntry(
 			...packIncludeArguments,
 			"-I",
 			path.join(path.dirname(manifest), "include"),
+			"-I",
+			path.join(runtimeDirectory, "vendor/llhttp/include"),
 			...extraArguments,
 			"-c",
 			source,
