@@ -1,5 +1,5 @@
 import { forEachValueOperand, mayThrow, Op, successors, Suspension } from "./ir.ts";
-import type { FamilyIndex, FamilyIr } from "./ir.ts";
+import type { FamilyIr, PhiIndex } from "./ir.ts";
 import type { Liveness } from "./regalloc.ts";
 
 /** Project allocation ranges onto the read positions at which a family may collect. */
@@ -31,7 +31,10 @@ export function liveRootCandidates(
 }
 
 /** Which SSA values hold raw MalEnv pointers, including loop-carried capture vectors. */
-export function captureVectors(ir: FamilyIr, index: FamilyIndex): Uint8Array {
+export function captureVectors(
+	ir: FamilyIr,
+	{ phiStart, phiValues }: PhiIndex,
+): Uint8Array {
 	const vectors = new Uint8Array(ir.length);
 	const pending: Array<number> = [];
 	for (let value = 0; value < ir.length; value++) {
@@ -42,8 +45,8 @@ export function captureVectors(ir: FamilyIr, index: FamilyIndex): Uint8Array {
 		const value = pending.pop()!;
 		if (vectors[value]) continue;
 		vectors[value] = 1;
-		for (let edge = index.phiStart[value]!; edge < index.phiStart[value + 1]!; edge++)
-			pending.push(index.phiValues[edge]!);
+		for (let edge = phiStart[value]!; edge < phiStart[value + 1]!; edge++)
+			pending.push(phiValues[edge]!);
 	}
 	return vectors;
 }

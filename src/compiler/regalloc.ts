@@ -1,5 +1,6 @@
+import type { FamilyAnalysis } from "./analysis.ts";
 import { Op } from "./ir.ts";
-import type { FamilyIndex, FamilyIr } from "./ir.ts";
+import type { FamilyIr } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 
@@ -79,7 +80,7 @@ export function liveAfter(live: Liveness, value: number, position: number): bool
 /** Live ranges of every value whose `regClass` is not `none`. */
 export function liveness(
 	ir: FamilyIr,
-	index: FamilyIndex,
+	analysis: FamilyAnalysis,
 	regClass: Uint8Array,
 	marked: Uint8Array | undefined,
 	alloc: Allocator = fresh,
@@ -87,7 +88,9 @@ export function liveness(
 	const count = ir.length;
 	const blocks = ir.blocks;
 	const blockStart = ir.blockStart;
-	const { blockOf, userStart, users, predecessorStart, predecessors } = index;
+	const { blockOf } = analysis;
+	const { userStart, users } = analysis.uses;
+	const { predecessorStart, predecessors } = analysis.predecessors;
 	const blockWeight = loopWeights(ir, predecessorStart, predecessors, alloc);
 
 	const end = alloc.int32(count).fill(-1);

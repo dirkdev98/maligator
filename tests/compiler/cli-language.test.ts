@@ -407,6 +407,24 @@ console.log(values, values.length, values[-1], values[10], values[n])
 		);
 	});
 
+	test("a character comparison of a proxy, getter, inherited index or lone surrogate behaves as in Node", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+const matches = (a, i) => (a[i] === "*" ? "star" : "*" !== a[i] ? "other" : "changed")
+const lone = (a, i) => a[i] === "\\ud83d"
+const log = []
+const proxy = new Proxy(["*"], { get(target, key) { log.push(key); return target[key] } })
+const once = { reads: 0, get 1() { return this.reads++ === 0 ? "*" : "?" } }
+console.log(matches("a*b", 1), matches("a*b", n), matches("a*b", 9), matches("a*b", 0.5))
+console.log(matches(proxy, 0), log.join(), matches(once, 1), once.reads)
+console.log(matches(Object.create({ 9: "*" }), 9), matches(["*"], "0"), matches([new String("*")], 0))
+console.log(lone("\\ud83d\\ude00", 0), lone("x", 0))
+try { matches(null, n) } catch (error) { console.log(error.constructor.name) }
+`),
+			pack,
+		);
+	});
+
 	test("Math calls cross the runtime boundary with Node's results", () => {
 		buildMatchingNode(
 			program(`const n = Number(process.argv[2])

@@ -1,11 +1,9 @@
+import { FamilyAnalysis } from "./analysis.ts";
 import {
-	blockOf,
 	compact,
 	definesValue,
 	forEachValueOperand,
 	GlobalRead,
-	indexFamily,
-	indexPhis,
 	isBinary,
 	isComparison,
 	isTerminator,
@@ -17,7 +15,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
-import { inferTypes, Type } from "./types.ts";
+import { Type } from "./types.ts";
 
 /** A compile-time JavaScript value: a primitive that is no symbol or BigInt. */
 export type ConstantValue = number | boolean | undefined | null | string;
@@ -36,25 +34,34 @@ const MAX_STRING_LENGTH = 0x7fff_ffff;
 const MAX_NUMBER_TEXT_LENGTH = 32;
 
 /**
+ * Folds and simplifies one family, then fuses the operations that have a combined
+ * form. Each pass asks the analysis of its own input, and one that changes nothing
+ * leaves that analysis to the next.
+ */
+export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr {
+	let analysis = FamilyAnalysis.begin(ir, "optimize");
+	for (const pass of [propagateConstants, fuseMathCalls, fuseCodeUnits])
+		analysis = analysis.replace(pass(analysis, options));
+	analysis.finish();
+	return analysis.ir;
+}
+
+/**
  * Sparse conditional constant propagation followed by dead-code removal, in one
  * forward pass over executable blocks and one backward liveness sweep. A branch on a
  * constant keeps only its taken edge, so `false ? a : 0` folds to 0 and the read of
  * `a` disappears with its block. Folding evaluates the operation with JavaScript's
  * own semantics, so NaN, -0 and coercions of booleans and undefined stay exact.
  */
-export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr {
-	const block = blockOf(ir);
+function propagateConstants(
+	analysis: FamilyAnalysis,
+	options: OptimizeOptions,
+): FamilyIr {
+	const { ir, blockOf: block } = analysis;
 	const state = new Uint8Array(ir.length);
 	const value = new Array<ConstantValue>(ir.length);
 	const executable = new Uint8Array(ir.blocks);
 
-	// Users of each value, and the jumps feeding each block's phis.
-	const users: Array<Array<number>> = Array.from({ length: ir.length }, () => []);
-	const incoming: Array<Array<number>> = Array.from({ length: ir.blocks }, () => []);
-	for (let index = 0; index < ir.length; index++) {
-		forEachValueOperand(ir, index, (operand) => users[operand]!.push(index));
-		if (ir.op[index] === Op.Jump) incoming[ir.a[index]!]!.push(index);
-	}
 	const phisOf = (target: number) => {
 		const phis: Array<number> = [];
 		for (
@@ -90,13 +97,12 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 		blockWork.push(target);
 	};
 	const evaluatePhi = (phi: number) => {
-		const target = block[phi]!;
-		const position = phi - ir.blockStart[target]!;
+		const { phiStart, phiValues, phiJumps } = analysis.phis;
 		let merged = TOP;
 		let mergedValue: ConstantValue;
-		for (const jump of incoming[target]!) {
-			if (executable[block[jump]!] === 0) continue;
-			const input = ir.operands[ir.b[jump]! + position]!;
+		for (let entry = phiStart[phi]!; entry < phiStart[phi + 1]!; entry++) {
+			if (executable[block[phiJumps[entry]!]!] === 0) continue;
+			const input = phiValues[entry]!;
 			const inputState = state[input]!;
 			if (inputState === TOP) continue;
 			if (inputState === BOTTOM) {
@@ -240,7 +246,9 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 		}
 		while (valueWork.length > 0 && blockWork.length === 0) {
 			const changed = valueWork.pop()!;
-			for (const user of users[changed]!) {
+			const { userStart, users } = analysis.uses;
+			for (let use = userStart[changed]!; use < userStart[changed + 1]!; use++) {
+				const user = users[use]!;
 				if (executable[block[user]!] === 0) continue;
 				if (ir.op[user] === Op.Jump) {
 					for (const phi of phisOf(ir.a[user]!)) evaluatePhi(phi);
@@ -249,35 +257,25 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 		}
 	}
 
-	return fuseCodeUnits(
-		fuseMathCalls(rewrite(ir, block, state, value, executable, phisOf, incoming, users)),
-	);
+	return rewrite(analysis, state, value, executable, phisOf);
 }
 
 function rewrite(
-	ir: FamilyIr,
-	block: Int32Array,
+	analysis: FamilyAnalysis,
 	state: Uint8Array,
 	value: ReadonlyArray<ConstantValue>,
 	executable: Uint8Array,
 	phisOf: (target: number) => Array<number>,
-	incoming: ReadonlyArray<ReadonlyArray<number>>,
-	users: ReadonlyArray<ReadonlyArray<number>>,
 ): FamilyIr {
+	const { ir, blockOf: block } = analysis;
 	const reachable = (index: number) => executable[block[index]!] === 1;
-	const liveIncoming = (target: number) =>
-		incoming[target]!.filter((jump) => executable[block[jump]!] === 1);
-	const argumentOf = (jump: number, position: number) =>
-		ir.operands[ir.b[jump]! + position]!;
+	const typeOf = (index: number) => analysis.types[index]!;
 
 	const primitive = primitiveValues(
-		ir,
-		block,
+		analysis,
 		(index) => state[index] === CONSTANT,
 		reachable,
-		liveIncoming,
 	);
-	const types = inferTypes(ir, indexPhis(ir), false);
 	// A numeric substitution needs no prefix check if all preceding parts are bounded.
 	const templateLengthBounds = new Map<number, number>();
 	for (let index = 0; index < ir.length; index++) {
@@ -292,14 +290,14 @@ function rewrite(
 				? Number(value[prefix])
 				: templateLengthBounds.get(prefix);
 		if (prefixBound === undefined || state[quasi] !== CONSTANT) continue;
-		const partType =
+		const source =
 			ir.op[part] === Op.Runtime && RUNTIME[ir.a[part]!]!.name === "templatePart"
-				? types[ir.operands[ir.b[part]!]!]!
-				: types[part]!;
+				? ir.operands[ir.b[part]!]!
+				: part;
 		const partBound =
 			state[part] === CONSTANT
 				? String(value[part]).length
-				: partType === Type.number
+				: typeOf(source) === Type.number
 					? MAX_NUMBER_TEXT_LENGTH
 					: MAX_STRING_LENGTH;
 		const bound = prefixBound + partBound + Number(value[quasi]);
@@ -372,7 +370,7 @@ function rewrite(
 				return (
 					op === Op.Add &&
 					state[index] !== CONSTANT &&
-					((types[left]! | types[right]!) & Type.string) !== 0
+					((typeOf(left) | typeOf(right)) & Type.string) !== 0
 				);
 			}
 		}
@@ -444,20 +442,24 @@ function rewrite(
 		changed = false;
 		for (let target = 0; target < ir.blocks; target++) {
 			if (executable[target] === 0) continue;
-			phisOf(target).forEach((phi, position) => {
-				if (graph.op[phi] !== Op.Phi || find(phi) !== phi) return;
+			for (const phi of phisOf(target)) {
+				if (graph.op[phi] !== Op.Phi || find(phi) !== phi) continue;
+				const { phiStart, phiValues, phiJumps } = analysis.phis;
+				const end = phiStart[phi + 1]!;
+				let entry = phiStart[phi]!;
 				let same = -1;
-				for (const jump of liveIncoming(target)) {
-					const input = find(argumentOf(jump, position));
+				for (; entry < end; entry++) {
+					if (!reachable(phiJumps[entry]!)) continue;
+					const input = find(phiValues[entry]!);
 					if (input === phi || input === same) continue;
-					if (same !== -1) return;
+					if (same !== -1) break;
 					same = input;
 				}
-				if (same !== -1) {
+				if (same !== -1 && entry === end) {
 					forward[phi] = same;
 					changed = true;
 				}
-			});
+			}
 		}
 	}
 
@@ -471,17 +473,17 @@ function rewrite(
 		)
 			continue;
 		if (op === Op.ToNumber) {
-			if (types[ir.a[index]!] === Type.number) forward[index] = find(ir.a[index]!);
+			if (typeOf(ir.a[index]!) === Type.number) forward[index] = find(ir.a[index]!);
 		} else {
 			const name = RUNTIME[ir.a[index]!]!.name;
 			const input = ir.operands[ir.b[index]!]!;
 			if (name === "templatePart") {
-				if ((types[input]! & ~(Type.number | Type.string)) === 0)
+				if ((typeOf(input) & ~(Type.number | Type.string)) === 0)
 					forward[index] = find(input);
 				continue;
 			}
 			if (name !== "toNumeric" && name !== "numericUpdate") continue;
-			if (types[input] !== Type.number) continue;
+			if (typeOf(input) !== Type.number) continue;
 			if (name === "toNumeric") forward[index] = find(input);
 			else {
 				graph.op[index] = Op.Add;
@@ -497,7 +499,8 @@ function rewrite(
 	// across calls, even if a field's value itself escapes.
 	for (let index = 0; index < ir.length; index++) {
 		if (!reachable(index) || ir.op[index] !== Op.Object) continue;
-		const reads = users[index]!;
+		const { userStart, users } = analysis.uses;
+		const reads = users.subarray(userStart[index], userStart[index + 1]);
 		if (reads.length === 0 || !reads.every((use) => ir.op[use] === Op.GetNamed)) continue;
 		const literal = ir.literals[ir.a[index]!]!;
 		if (literal.some(({ kind }) => kind !== "data")) continue;
@@ -538,9 +541,9 @@ function rewrite(
 		const op = graph.op[index]!;
 		if (op === Op.Jump) continue;
 		if (op === Op.Phi) {
-			const target = block[index]!;
-			const position = index - ir.blockStart[target]!;
-			for (const jump of liveIncoming(target)) markLive(argumentOf(jump, position));
+			const { phiStart, phiValues, phiJumps } = analysis.phis;
+			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+				if (reachable(phiJumps[entry]!)) markLive(phiValues[entry]!);
 			continue;
 		}
 		if (op === Op.Branch && state[ir.a[index]!] === CONSTANT) continue;
@@ -568,7 +571,8 @@ function rewrite(
 			} else if (op === Op.Jump) {
 				graph.b[index] = graph.operands.length;
 				phisOf(ir.a[index]!).forEach((phi, position) => {
-					if (keptPhi(phi)) graph.operands.push(find(argumentOf(index, position)));
+					if (keptPhi(phi))
+						graph.operands.push(find(ir.operands[ir.b[index]! + position]!));
 				});
 				graph.c[index] = graph.operands.length - graph.b[index]!;
 				body.push(index);
@@ -603,12 +607,11 @@ function rewrite(
  * BigInt result, and so does a phi when every input that reaches it is one.
  */
 function primitiveValues(
-	ir: FamilyIr,
-	block: Int32Array,
+	analysis: FamilyAnalysis,
 	isKnown: (index: number) => boolean,
 	reachable: (index: number) => boolean,
-	liveIncoming: (target: number) => ReadonlyArray<number>,
 ): Uint8Array {
+	const { ir } = analysis;
 	const primitive = new Uint8Array(ir.length);
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
@@ -640,9 +643,9 @@ function primitiveValues(
 			let operandsPrimitive = true;
 			if (op === Op.Phi) {
 				if (!reachable(index)) continue;
-				const position = index - ir.blockStart[block[index]!]!;
-				for (const jump of liveIncoming(block[index]!))
-					if (primitive[ir.operands[ir.b[jump]! + position]!] === 0) {
+				const { phiStart, phiValues, phiJumps } = analysis.phis;
+				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+					if (reachable(phiJumps[entry]!) && primitive[phiValues[entry]!] === 0) {
 						operandsPrimitive = false;
 						break;
 					}
@@ -669,25 +672,20 @@ function primitiveValues(
  * at the call instead, as the `MathCall` fallback does, is unobservable; JavaScript
  * reads the member before it evaluates the arguments.
  */
-function fuseMathCalls(ir: FamilyIr): FamilyIr {
+function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
+	const { ir } = analysis;
 	const mathName = ir.names.indexOf("Math");
 	if (mathName < 0 || !ir.op.includes(Op.CallMethod)) return ir;
-	const block = blockOf(ir);
-	const users = new Int32Array(ir.length);
-	const incoming: Array<Array<number>> = Array.from({ length: ir.blocks }, () => []);
-	for (let index = 0; index < ir.length; index++) {
-		forEachValueOperand(ir, index, (operand) => {
-			users[operand] = users[operand]! + 1;
-		});
-		if (ir.op[index] === Op.Jump) incoming[ir.a[index]!]!.push(index);
-	}
+	const block = analysis.blockOf;
+	const readCount = (value: number) => {
+		const { userStart } = analysis.uses;
+		return userStart[value + 1]! - userStart[value]!;
+	};
 	const primitive = primitiveValues(
-		ir,
-		block,
+		analysis,
 		// The rewrite before this left every constant as its own operation.
 		() => false,
 		() => true,
-		(target) => incoming[target]!,
 	);
 	const pure = (index: number): boolean => {
 		const op = ir.op[index]!;
@@ -727,8 +725,8 @@ function fuseMathCalls(ir: FamilyIr): FamilyIr {
 			ir.a[member] !== global ||
 			block[member] !== block[call] ||
 			block[global] !== block[call] ||
-			users[member] !== 1 ||
-			users[global] !== 2
+			readCount(member) !== 1 ||
+			readCount(global) !== 2
 		)
 			continue;
 		const name = ir.names[ir.b[member]!];
@@ -765,10 +763,11 @@ function fuseMathCalls(ir: FamilyIr): FamilyIr {
  * whose receiver cannot be a string or whose key cannot be a Number stay as they are,
  * and so does a comparison after a suspension, which saves the element but no unit.
  */
-function fuseCodeUnits(ir: FamilyIr): FamilyIr {
+function fuseCodeUnits(analysis: FamilyAnalysis): FamilyIr {
+	const { ir } = analysis;
 	if (!ir.op.includes(Op.GetElement)) return ir;
-	const types = inferTypes(ir, indexPhis(ir), false);
-	const suspends = ir.op.includes(Op.Await) ? suspensionBetween(ir) : undefined;
+	const awaits = ir.op.includes(Op.Await);
+	let suspends: ReturnType<typeof suspensionBetween> | undefined;
 	const comparisons = new Map<number, Array<{ index: number; unit: number }>>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
@@ -781,9 +780,9 @@ function fuseCodeUnits(ir: FamilyIr): FamilyIr {
 			if (
 				ir.op[read] !== Op.GetElement ||
 				unit === undefined ||
-				(types[ir.a[read]!]! & Type.string) === 0 ||
-				(types[ir.b[read]!]! & Type.number) === 0 ||
-				suspends?.(read, index)
+				(analysis.types[ir.a[read]!]! & Type.string) === 0 ||
+				(analysis.types[ir.b[read]!]! & Type.number) === 0 ||
+				(awaits && (suspends ??= suspensionBetween(analysis))(read, index))
 			)
 				continue;
 			const entry = { index, unit };
@@ -795,7 +794,7 @@ function fuseCodeUnits(ir: FamilyIr): FamilyIr {
 	}
 	if (comparisons.size === 0) return ir;
 
-	const block = blockOf(ir);
+	const block = analysis.blockOf;
 	const graph = toGraph(ir);
 	for (const [read, uses] of comparisons) {
 		const codeUnit = graph.op.push(Op.CodeUnit) - 1;
@@ -820,8 +819,11 @@ function fuseCodeUnits(ir: FamilyIr): FamilyIr {
 }
 
 /** Whether a path from `value` to its use at `user` passes a suspension. */
-function suspensionBetween(ir: FamilyIr): (value: number, user: number) => boolean {
-	const { blockOf, predecessorStart, predecessors } = indexFamily(ir);
+function suspensionBetween(
+	analysis: FamilyAnalysis,
+): (value: number, user: number) => boolean {
+	const { ir, blockOf } = analysis;
+	const { predecessorStart, predecessors } = analysis.predecessors;
 	const suspended = new Uint8Array(ir.blocks);
 	for (let index = 0; index < ir.length; index++)
 		if (ir.op[index] === Op.Await) suspended[blockOf[index]!] = 1;

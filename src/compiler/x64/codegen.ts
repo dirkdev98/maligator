@@ -38,6 +38,7 @@ import {
 	VM_ROOT_FRAME_HEAD_OFFSET,
 	VM_STACK_LIMIT_OFFSET,
 } from "../abi.ts";
+import { FamilyAnalysis } from "../analysis.ts";
 import { CodegenLimit, positionTableBytes } from "../codegen.ts";
 import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
@@ -46,7 +47,6 @@ import {
 	equalityImmediate,
 	GlobalRead,
 	GlobalWrite,
-	indexFamily,
 	isComparison,
 	literalCodeUnit,
 	MATH_INTRINSICS,
@@ -68,7 +68,7 @@ import {
 	liveRootCandidates,
 } from "../root-map.ts";
 import { layoutSites } from "../sites.ts";
-import { inferTypes, Type } from "../types.ts";
+import { Type } from "../types.ts";
 import {
 	Assembler,
 	Cc,
@@ -235,10 +235,10 @@ export function generateX64(
 	inputs: X64CodegenInputs,
 	features: X64Features,
 ): X64Function {
-	const index = indexFamily(ir);
-	const vectorReads = argumentVectorReads(ir, index);
-	const { userStart } = index;
-	const types = inferTypes(ir, index, false);
+	const analysis = FamilyAnalysis.begin(ir, "x64");
+	const { types } = analysis;
+	const { userStart } = analysis.uses;
+	const vectorReads = argumentVectorReads(ir, analysis.uses);
 	const fused = new Uint8Array(ir.length);
 	const located = new Uint8Array(ir.length);
 	for (let value = 0; value < ir.length; value++) {
@@ -324,12 +324,14 @@ export function generateX64(
 		? Array.from({ length: ir.length }, (_, value) => 2 * value)
 		: [];
 	const live = features.preciseRoots
-		? liveness(ir, index, located, undefined)
+		? liveness(ir, analysis, located, undefined)
 		: undefined;
 	const candidates = live
 		? exactRootCandidates(ir, located, liveRootCandidates(live, reads))
 		: undefined;
-	const rawVectors = features.preciseRoots ? captureVectors(ir, index) : undefined;
+	const rawVectors = features.preciseRoots
+		? captureVectors(ir, analysis.phis)
+		: undefined;
 	const entryState = invocationSlot + 16;
 	const implicitRoots = features.preciseRoots
 		? frameInputRoots(
@@ -2033,6 +2035,7 @@ export function generateX64(
 	epilogue();
 
 	const { code, relocations } = asm.finish();
+	analysis.finish();
 	// Table rows are read as int32 pairs, so the table starts aligned.
 	const codeSize =
 		Math.ceil(code.length / POSITION_TABLE_ALIGNMENT) * POSITION_TABLE_ALIGNMENT;

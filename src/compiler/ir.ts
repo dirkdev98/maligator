@@ -813,11 +813,10 @@ export function forEachValueOperand(
 	}
 }
 
-/**
- * Lookups derived from a family that several passes read, built once per family
- * instead of by each pass. Each list is a column with a start index per owner:
- * owner `k`'s entries run from `start[k]` up to, not including, `start[k + 1]`.
- */
+// Lookups derived from a family, which passes ask of its `FamilyAnalysis`. Each list
+// is a column with a start index per owner: owner `k`'s entries run from `start[k]`
+// up to, not including, `start[k + 1]`.
+
 export interface PhiIndex {
 	/** Per operation: for a phi, each value it receives and the jump that passes it. */
 	readonly phiStart: Int32Array;
@@ -825,11 +824,13 @@ export interface PhiIndex {
 	readonly phiJumps: Int32Array;
 }
 
-export interface FamilyIndex extends PhiIndex {
+export interface UseIndex {
 	/** Per value: the operations that read it, increasing, once per read. */
 	readonly userStart: Int32Array;
 	readonly users: Int32Array;
-	readonly blockOf: Int32Array;
+}
+
+export interface PredecessorIndex {
 	/** Per block: the block of each edge into it, so a branch with one target twice counts twice. */
 	readonly predecessorStart: Int32Array;
 	readonly predecessors: Int32Array;
@@ -867,7 +868,7 @@ export function indexPhis(ir: FamilyIr, alloc: Allocator = fresh): PhiIndex {
 	return { phiStart, phiValues, phiJumps };
 }
 
-export function indexFamily(ir: FamilyIr, alloc: Allocator = fresh): FamilyIndex {
+export function indexUses(ir: FamilyIr, alloc: Allocator = fresh): UseIndex {
 	const count = ir.length;
 	const { op, a, b, c, operands } = ir;
 	const userStart = alloc.int32(count + 2);
@@ -892,12 +893,16 @@ export function indexFamily(ir: FamilyIr, alloc: Allocator = fresh): FamilyIndex
 			for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++)
 				users[userStart[operands[entry]! + 1]!++] = index;
 	}
+	return { userStart, users };
+}
 
-	const blocks = ir.blocks;
-	const blockOf = alloc.int32(count);
+export function indexPredecessors(
+	ir: FamilyIr,
+	alloc: Allocator = fresh,
+): PredecessorIndex {
+	const { op, a, b, c, blocks } = ir;
 	const predecessorStart = alloc.int32(blocks + 2);
 	for (let block = 0; block < blocks; block++) {
-		blockOf.fill(block, ir.blockStart[block], ir.blockStart[block + 1]);
 		const last = ir.blockStart[block + 1]! - 1;
 		if (op[last] === Op.Jump) predecessorStart[a[last]! + 2]!++;
 		else if (op[last] === Op.Branch || op[last] === Op.Check) {
@@ -916,17 +921,7 @@ export function indexFamily(ir: FamilyIr, alloc: Allocator = fresh): FamilyIndex
 			predecessors[predecessorStart[c[last]! + 1]!++] = block;
 		}
 	}
-	const { phiStart, phiValues, phiJumps } = indexPhis(ir, alloc);
-	return {
-		phiStart,
-		phiValues,
-		phiJumps,
-		userStart,
-		users,
-		blockOf,
-		predecessorStart,
-		predecessors,
-	};
+	return { predecessorStart, predecessors };
 }
 
 export type OperandSlot = "a" | "b" | "c" | { readonly list: number };
@@ -950,8 +945,8 @@ export function successors(ir: FamilyIr, block: number): ReadonlyArray<number> {
 }
 
 /** The block of each operation. */
-export function blockOf(ir: FamilyIr): Int32Array {
-	const block = new Int32Array(ir.length);
+export function blockOf(ir: FamilyIr, alloc: Allocator = fresh): Int32Array {
+	const block = alloc.int32(ir.length);
 	for (let index = 0; index < ir.blocks; index++)
 		block.fill(index, ir.blockStart[index], ir.blockStart[index + 1]);
 	return block;
@@ -1397,7 +1392,7 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
  */
 export function argumentVectorReads(
 	ir: FamilyIr,
-	{ users, userStart }: FamilyIndex,
+	{ users, userStart }: UseIndex,
 ): ReadonlyMap<number, number> {
 	const minimumCounts = new Map<number, number>();
 	if (ir.async || ir.generator) return minimumCounts;

@@ -1,0 +1,453 @@
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { FamilyAnalysis, observeAnalyses } from "../../src/compiler/analysis.ts";
+import type { AnalysisReport, Question } from "../../src/compiler/analysis.ts";
+import { analyzeModule, emitFamily, localInputs } from "../../src/compiler/compile.ts";
+import type { AnalyzedModule } from "../../src/compiler/compile.ts";
+import {
+	canonicalBytes,
+	forEachValueOperand,
+	indexPhis,
+	Op,
+	OP_NAMES,
+} from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { optimize } from "../../src/compiler/optimize.ts";
+import { inferTypes, Type } from "../../src/compiler/types.ts";
+import { repositoryRoot, sha256 } from "./program.ts";
+
+const ARM64 = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
+
+afterEach(() => observeAnalyses(undefined));
+
+function lower(source: string): AnalyzedModule {
+	return analyzeModule("main.js", "dependency", source, { digest: sha256 });
+}
+
+function family(source: string, name = "f"): FamilyIr {
+	return lower(source).family(name);
+}
+
+function observed(run: () => void): Array<AnalysisReport> {
+	const reports: Array<AnalysisReport> = [];
+	observeAnalyses((report) => reports.push(report));
+	try {
+		run();
+	} finally {
+		observeAnalyses(undefined);
+	}
+	return reports;
+}
+
+function computations(
+	reports: ReadonlyArray<AnalysisReport>,
+	question: Question,
+): number {
+	return reports.reduce(
+		(total, report) => total + report.questions[question].computations,
+		0,
+	);
+}
+
+/** How often optimizing `f`, from its source on, solves types. */
+function optimizerSolves(source: string): number {
+	return computations(
+		observed(() => family(source)).filter(({ consumer }) => consumer === "optimize"),
+		"types",
+	);
+}
+
+function opNames(ir: FamilyIr): Array<string> {
+	return Array.from(ir.op, (op) => OP_NAMES[op]!);
+}
+
+/** The users of each value by a walk that knows nothing of the columns. */
+function walkedUses(ir: FamilyIr): Array<Array<number>> {
+	const uses = Array.from({ length: ir.length }, (): Array<number> => []);
+	for (let index = 0; index < ir.length; index++)
+		forEachValueOperand(ir, index, (value) => uses[value]!.push(index));
+	return uses;
+}
+
+/** Each phi's inputs and the jumps that pass them, read from the jumps in layout order. */
+function walkedPhis(ir: FamilyIr): Array<Array<[value: number, jump: number]>> {
+	const inputs = Array.from({ length: ir.length }, (): Array<[number, number]> => []);
+	for (let jump = 0; jump < ir.length; jump++)
+		if (ir.op[jump] === Op.Jump)
+			for (let entry = 0; entry < ir.c[jump]!; entry++)
+				inputs[ir.blockStart[ir.a[jump]!]! + entry]!.push([
+					ir.operands[ir.b[jump]! + entry]!,
+					jump,
+				]);
+	return inputs;
+}
+
+function columnUses(analysis: FamilyAnalysis): Array<Array<number>> {
+	const { userStart, users } = analysis.uses;
+	return Array.from({ length: analysis.ir.length }, (_, value) => [
+		...users.subarray(userStart[value], userStart[value + 1]),
+	]);
+}
+
+function columnPhis(analysis: FamilyAnalysis): Array<Array<[number, number]>> {
+	const { phiStart, phiValues, phiJumps } = analysis.phis;
+	return Array.from({ length: analysis.ir.length }, (_, value) =>
+		Array.from({ length: phiStart[value + 1]! - phiStart[value]! }, (__, entry) => [
+			phiValues[phiStart[value]! + entry]!,
+			phiJumps[phiStart[value]! + entry]!,
+		]),
+	);
+}
+
+/** `ir` with its first operation `from` replaced by one that reads `a`. */
+function replaced(ir: FamilyIr, from: number, to: number, a: number): FamilyIr {
+	const at = ir.op.indexOf(from);
+	const op = Uint8Array.from(ir.op);
+	const columnA = Int32Array.from(ir.a);
+	op[at] = to;
+	columnA[at] = a;
+	return { ...ir, op, a: columnA };
+}
+
+describe("types are solved on first use", () => {
+	test.each([
+		["an indexed read", "function f(a, i) { return a[i] }", 0],
+		[
+			"an indexed read through locals",
+			"function f(list, key) { const item = list[key]; return item }",
+			0,
+		],
+		["a read compared with two units", 'function f(a, i) { return a[i] === "**" }', 0],
+		[
+			"a read compared with an isolated surrogate",
+			'function f(a, i) { return a[i] === "\\ud83d" }',
+			0,
+		],
+		["a read compared loosely", 'function f(a, i) { return a[i] == "*" }', 0],
+		["a numeric conversion", "function f(x) { return +x }", 1],
+		["a numeric update", "function f(x) { x++; return x }", 1],
+		["a template", "function f(x) { return `<${x}>` }", 1],
+		["an unread concatenation", "function f(x) { typeof x + typeof f; return x }", 1],
+	])("%s", (_, source, solves) => {
+		expect(optimizerSolves(source)).toBe(solves);
+	});
+
+	test.each([
+		["with the literal last", 'function f(a, i) { return a[i] === "*" }', "UnitEq"],
+		["with the literal first", 'function f(a, i) { return "*" !== a[i] }', "UnitNe"],
+		[
+			"in a scanning loop",
+			'function f(text, n) { let i = 0; while (text[i] === " ") i = i + n; return i }',
+			"UnitEq",
+		],
+	])(
+		"a character comparison %s solves once and keeps the element read",
+		(_, source, test) => {
+			expect(optimizerSolves(source)).toBe(1);
+			expect(opNames(family(source))).toEqual(
+				expect.arrayContaining(["CodeUnit", "UnitElement", test]),
+			);
+		},
+	);
+});
+
+describe("one computation serves every reader of a revision", () => {
+	test("several conversions share the rewrite's solve", () => {
+		const [first] = observed(() =>
+			family("function f(x, y) { x++; y++; return `${+x}, ${+y}` }"),
+		);
+		expect(first!.questions.types.computations).toBe(1);
+		expect(first!.questions.types.requests).toBeGreaterThan(1);
+	});
+
+	test("a fusion that changes nothing leaves its columns to the next one", () => {
+		// `Math.hypot` is no intrinsic, so the `Math` pass asks and then declines.
+		const reports = observed(() =>
+			family('function f(a, i) { Math.hypot(i); return a[i] === "*" }'),
+		);
+		const asked = reports.find((report) => report.questions.types.computations > 0)!;
+		expect(asked.questions.blocks.requests).toBeGreaterThan(1);
+		for (const { questions } of reports)
+			for (const { computations: count } of Object.values(questions))
+				expect(count).toBeLessThanOrEqual(1);
+	});
+
+	test("arm64 solves generic types only for a body with a generic version", () => {
+		const emitted = (source: string) => {
+			const module = lower(source);
+			const summary = module.outline.families.find((entry) => entry.name === "f")!;
+			const reports = observed(() => {
+				emitFamily(module, "f", localInputs(module.outline, summary), ARM64);
+			});
+			return [
+				computations(reports, "speculativeTypes"),
+				computations(reports, "types"),
+				computations(reports, "uses"),
+			];
+		};
+		expect(emitted("export function f(x) { return x * 2 }")).toEqual([1, 0, 1]);
+		expect(emitted("export function f(x) { return Math.sqrt(x) * 2 }")).toEqual([
+			1, 1, 1,
+		]);
+	});
+});
+
+describe("answers belong to one revision and one assumption", () => {
+	test("a Math result is a Number only under the speculation, whichever is asked first", () => {
+		const ir = family("function f(x) { return Math.sqrt(x) }");
+		const call = ir.op.indexOf(Op.MathCall);
+		const speculativeFirst = FamilyAnalysis.begin(ir, "optimize");
+		expect(speculativeFirst.speculativeTypes[call]).toBe(Type.number);
+		expect(speculativeFirst.types[call]).not.toBe(Type.number);
+		speculativeFirst.finish();
+		const genericFirst = FamilyAnalysis.begin(ir, "optimize");
+		expect(genericFirst.types[call]).not.toBe(Type.number);
+		expect(genericFirst.speculativeTypes[call]).toBe(Type.number);
+		genericFirst.finish();
+	});
+
+	test("a rewritten operand gets its own answers at an equal operation count", () => {
+		const before = family("function f(x, y) { return x + x }");
+		const sum = before.op.indexOf(Op.Add);
+		const after = replaced(before, Op.Param, Op.Boolean, 1);
+		const analysis = FamilyAnalysis.begin(before, "optimize");
+		expect(analysis.types[sum]).not.toBe(Type.number);
+		const next = analysis.replace(after);
+		expect(next).not.toBe(analysis);
+		expect(next.types[sum]).toBe(Type.number);
+		next.finish();
+	});
+
+	test("a pass that returns its input keeps the analysis", () => {
+		const ir = family("function f(x) { return x + 1 }");
+		const analysis = FamilyAnalysis.begin(ir, "optimize");
+		const { uses } = analysis;
+		expect(analysis.replace(ir).uses).toBe(uses);
+		analysis.finish();
+	});
+});
+
+describe("ordered uses and phi inputs", () => {
+	const SHAPES = {
+		"a repeated operand": "function f(x) { return x + x }",
+		"an unused definition": "function f(x, y) { x(); return y }",
+		"a list that repeats a value": "function f(g, x) { return g(x, x, [x, x]) }",
+		"a loop":
+			"function f(n) { let a = 0; let b = 1; for (let i = 0; i < n; i = i + 1) { const t = a; a = b; b = t + b } return a }",
+		"a handler":
+			"function f(g, x) { let y = x; try { y = g(x); g(y) } catch (e) { return [e, y, y] } return y }",
+		"a suspension":
+			"async function f(g, x) { for (const y of x) { await g(y, x) } return x }",
+	};
+	const expectWalked = (ir: FamilyIr) => {
+		const analysis = FamilyAnalysis.begin(ir, "optimize");
+		expect(columnUses(analysis)).toEqual(walkedUses(ir));
+		expect(columnPhis(analysis)).toEqual(walkedPhis(ir));
+		analysis.finish();
+	};
+
+	test.each(Object.entries(SHAPES))(
+		"%s matches a walk over the operands",
+		(_, source) => {
+			expectWalked(family(source));
+		},
+	);
+
+	test("a repeated operand counts once per read", () => {
+		const ir = family(SHAPES["a repeated operand"]);
+		const sum = ir.op.indexOf(Op.Add);
+		const analysis = FamilyAnalysis.begin(ir, "optimize");
+		expect(columnUses(analysis)[ir.a[sum]!]).toEqual([sum, sum]);
+		analysis.finish();
+	});
+
+	test("an edge that never runs stays in the columns and out of the result", () => {
+		const foldedWithout = (source: string) => {
+			const never = replaced(family(source), Op.Param, Op.Boolean, 0);
+			expectWalked(never);
+			return optimize(never);
+		};
+		const forwarded = foldedWithout("function f(c, x, y) { return (c ? x : y) + 1 }");
+		expect(opNames(forwarded)).not.toContain("Phi");
+		expect(forwarded.a[forwarded.op.indexOf(Op.Param)]).toBe(2);
+		const folded = foldedWithout("function f(c, x) { return (c ? x : 1) + 1 }");
+		expect(opNames(folded)).not.toContain("Add");
+	});
+});
+
+describe("an ended analysis", () => {
+	const kept = family("function f(x, y) { return [x - y, x] }");
+	const swapped: FamilyIr = {
+		...kept,
+		a: Int32Array.from(kept.a, (a, index) =>
+			kept.op[index] === Op.Sub ? kept.b[index]! : a,
+		),
+	};
+	const retyped = replaced(swapped, Op.Param, Op.String, 0);
+
+	test("a cancelled family leaves nothing for an equally long one on the same scratch", () => {
+		const cancelled = FamilyAnalysis.begin(kept, "optimize");
+		const stale = {
+			uses: cancelled.uses.users,
+			types: cancelled.types,
+			blocks: cancelled.blockOf,
+		};
+		expect(retyped.length).toBe(kept.length);
+
+		const next = FamilyAnalysis.begin(retyped, "optimize");
+		expect(columnUses(next)).toEqual(walkedUses(retyped));
+		expect([...next.types]).toEqual([...inferTypes(retyped, indexPhis(retyped), false)]);
+		expect(stale.uses.buffer).toBe(next.uses.users.buffer);
+		for (const ask of [
+			() => cancelled.uses,
+			() => cancelled.phis,
+			() => cancelled.types,
+			() => cancelled.speculativeTypes,
+			() => cancelled.blockOf,
+			() => cancelled.predecessors,
+			() => cancelled.scratch,
+			() => cancelled.finish(),
+		])
+			expect(ask).toThrow("analysis of f was used after it ended");
+		next.finish();
+	});
+
+	test("ending zeroes the views it handed out", () => {
+		const analysis = FamilyAnalysis.begin(kept, "optimize");
+		const { types } = analysis;
+		expect(types.some((type) => type !== 0)).toBe(true);
+		analysis.finish();
+		expect(types.every((type) => type === 0)).toBe(true);
+	});
+
+	test("a family whose emission threw does not change the next one's object", () => {
+		const module = lower(
+			`export function f(a, b) { return () => a[b] === "*" ? a : b - 1 }`,
+		);
+		const closure = module.outline.families.find((entry) => entry.kind === "closure")!;
+		const inputs = localInputs(module.outline, closure);
+		const emit = (slots: typeof inputs.slots) =>
+			sha256(emitFamily(module, closure.name, { ...inputs, slots }, ARM64).object);
+		const before = emit(inputs.slots);
+		const reports = observed(() => {
+			expect(() => emit(inputs.slots.map(([name]) => [name, 5_000]))).toThrow(
+				"unsupported capture vector",
+			);
+			expect(emit(inputs.slots)).toBe(before);
+		});
+		expect(reports.map(({ ended }) => ended)).toEqual(["cancelled", "finished"]);
+	});
+
+	test("a far-branch retry computes its own answers", () => {
+		const module = lower(
+			`export function f(g, c) { if (c) { ${"g.a; ".repeat(12_000)} } return c }`,
+		);
+		const reports = observed(() => {
+			emitFamily(
+				module,
+				"f",
+				localInputs(module.outline, module.outline.families[0]!),
+				ARM64,
+			);
+		});
+		expect(reports.map(({ ended, rebuilt }) => [ended, rebuilt?.because])).toEqual([
+			["cancelled", undefined],
+			["finished", "cancelled"],
+		]);
+		expect(reports[1]!.questions).toEqual(reports[0]!.questions);
+	});
+});
+
+describe("diagnostics", () => {
+	test("a report counts one revision and names what ended it", () => {
+		const ir = family("function f(x) { return +x }");
+		const other = family("function g(x) { return [x] }", "g");
+		const reports = observed(() => {
+			const cancelled = FamilyAnalysis.begin(ir, "optimize");
+			void cancelled.types;
+			void cancelled.types;
+			const next = FamilyAnalysis.begin(other, "optimize");
+			void next.uses;
+			next.finish();
+		});
+		expect(reports.map(({ family, ended }) => [family, ended])).toEqual([
+			["f", "cancelled"],
+			["g", "finished"],
+		]);
+		expect(reports[0]!.questions.types).toMatchObject({
+			requests: 2,
+			computations: 1,
+			bytes: ir.length,
+		});
+		expect(reports[0]!.questions.types.visits % ir.length).toBe(0);
+		expect(reports[1]!.questions.types.requests).toBe(0);
+		expect(reports[1]!.questions.uses.computations).toBe(1);
+		expect(reports[1]!.rebuilt).toBeUndefined();
+	});
+
+	test("a rebuild names the first question asked again and what had ended its answer", () => {
+		const ir = family("function f(x) { return x + x }");
+		const reports = observed(() => {
+			const cancelled = FamilyAnalysis.begin(ir, "optimize");
+			void cancelled.uses;
+			const retry = FamilyAnalysis.begin(ir, "optimize");
+			void retry.types;
+			void retry.uses;
+			const rewritten = retry.replace(replaced(ir, Op.Param, Op.Boolean, 1));
+			void rewritten.types;
+			rewritten.finish();
+		});
+		expect(reports.map(({ rebuilt }) => rebuilt)).toEqual([
+			undefined,
+			{ question: "uses", because: "cancelled" },
+			{ question: "types", because: "replaced" },
+		]);
+	});
+});
+
+/**
+ * The solver and an operand walk as the oracle for every revision of real code: the
+ * lookups run on whatever the previous family left in the scratch.
+ */
+test.each([
+	"tests/fixtures/express-5/app.js",
+	"node_modules/marked/lib/marked.esm.js",
+	"node_modules/meriyah/dist/meriyah.mjs",
+])("every family of %s gets the answers of a fresh computation", (file) => {
+	const module = analyzeModule(
+		file,
+		"dependency",
+		readFileSync(path.join(repositoryRoot, file), "utf8"),
+		{ digest: sha256 },
+	);
+	let families = 0;
+	for (const { name } of module.outline.families) {
+		const ir = module.family(name);
+		const phis = indexPhis(ir);
+		const analysis = FamilyAnalysis.begin(ir, "optimize");
+		const agree =
+			JSON.stringify(columnUses(analysis)) === JSON.stringify(walkedUses(ir)) &&
+			JSON.stringify(columnPhis(analysis)) === JSON.stringify(walkedPhis(ir)) &&
+			Buffer.compare(analysis.speculativeTypes, inferTypes(ir, phis, true)) === 0 &&
+			Buffer.compare(analysis.types, inferTypes(ir, phis, false)) === 0;
+		if (families++ % 2 === 0) analysis.finish();
+		expect(agree, name).toBe(true);
+	}
+	expect(families).toBeGreaterThan(10);
+});
+
+test("optimizing after a cancelled optimization gives the canonical SSA of a clean one", () => {
+	const ir = family('function f(a, i, n) { i++; return a[i] === "*" ? `${n}` : +n }');
+	const clean = canonicalBytes(optimize(ir));
+	const broken = {
+		...ir,
+		names: new Proxy([], {
+			get: () => {
+				throw new Error("stop");
+			},
+		}),
+	};
+	expect(() => optimize(broken)).toThrow("stop");
+	expect(canonicalBytes(optimize(ir))).toEqual(clean);
+});

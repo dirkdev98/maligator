@@ -1,15 +1,15 @@
+import { FamilyAnalysis } from "./analysis.ts";
 import {
 	compact,
 	definesValue,
 	forEachValueOperand,
-	indexFamily,
 	Op,
 	runtime,
 	Suspension,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
-import { inferTypes, Type } from "./types.ts";
+import { Type } from "./types.ts";
 
 /**
  * Operations a resume block recomputes instead of saving: they read nothing a
@@ -46,9 +46,11 @@ const SCALAR = Type.number | Type.boolean | Type.undefined | Type.null;
  */
 export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 	if (!ir.op.includes(Op.Await)) return ir;
-	const family = indexFamily(ir);
-	const { blockOf, userStart, users, predecessorStart, predecessors } = family;
-	const types = inferTypes(ir, family, false);
+	const analysis = FamilyAnalysis.begin(ir, "suspend");
+	const { blockOf } = analysis;
+	const { userStart, users } = analysis.uses;
+	const { predecessorStart, predecessors } = analysis.predecessors;
+	const isScalar = (value: number) => (analysis.types[value]! & ~SCALAR) === 0;
 	const fail = (message: string): never => {
 		throw new Error(`${ir.name}: ${message}`);
 	};
@@ -125,13 +127,11 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 			else saved.push(value);
 		}
 		// Possible heap references first, so the traced prefix ends early.
-		saved.sort(
-			(left, right) =>
-				Number((types[left]! & ~SCALAR) === 0) - Number((types[right]! & ~SCALAR) === 0),
-		);
+		saved.sort((left, right) => Number(isScalar(left)) - Number(isScalar(right)));
 		return { at, exit, saved, recomputed };
 	});
 	const capacity = Math.max(...plans.map((plan) => plan.saved.length));
+	analysis.finish();
 
 	const graph = toGraph(ir);
 	const operation = (op: number, position: number, a = 0, b = 0, c = 0) => {

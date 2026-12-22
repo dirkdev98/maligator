@@ -101,6 +101,7 @@ import {
 	RealmHeapType,
 	VM_STACK_LIMIT_OFFSET,
 } from "./abi.ts";
+import { FamilyAnalysis } from "./analysis.ts";
 import {
 	addImm,
 	addImmHigh,
@@ -230,12 +231,11 @@ import {
 	Op,
 	pollsOnReturn,
 	Suspension,
-	indexFamily,
 	positionRow,
 	RUNTIME,
 	successors,
 } from "./ir.ts";
-import type { FamilyIndex, FamilyIr, PositionTable } from "./ir.ts";
+import type { FamilyIr, PositionTable } from "./ir.ts";
 import {
 	allocate,
 	DOUBLE_BASE,
@@ -252,10 +252,9 @@ import {
 	liveRootCandidates,
 	exactRootCandidates,
 } from "./root-map.ts";
-import { Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { layoutSites } from "./sites.ts";
-import { analyzeInt32, Hazard, inferInt32, inferTypes, Type } from "./types.ts";
+import { analyzeInt32, Hazard, inferInt32, Type } from "./types.ts";
 
 /**
  * Lowers one family to A64 for the runtime's `MalCompiledFunction` ABI (AAPCS64):
@@ -483,12 +482,12 @@ interface Body {
 	readonly fused: Uint8Array;
 	/** `RegClass.general` for each value that needs a location, else `RegClass.none`. */
 	readonly located: Uint8Array;
-	readonly index: FamilyIndex;
+	readonly analysis: FamilyAnalysis;
 }
 
-function analyzeBody(ir: FamilyIr, alloc: Allocator): Body {
-	const family = indexFamily(ir, alloc);
-	const { userStart, users } = family;
+function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
+	const { userStart, users } = analysis.uses;
+	const alloc = analysis.scratch;
 	const numericUse = alloc.uint8(ir.length);
 	const fused = alloc.uint8(ir.length);
 	const located = alloc.uint8(ir.length);
@@ -527,7 +526,7 @@ function analyzeBody(ir: FamilyIr, alloc: Allocator): Body {
 				? RegClass.none
 				: RegClass.general;
 	}
-	return { numericUse, fused, located, index: family };
+	return { numericUse, fused, located, analysis };
 }
 
 /** `DOUBLE` for a Number worth keeping unboxed, else `BOXED`. */
@@ -584,9 +583,10 @@ function planVersions(
 	alloc: Allocator,
 ): Versions {
 	const count = ir.length;
-	const types = inferTypes(ir, body.index, true, alloc);
-	const int32 = inferInt32(ir, body.index, alloc);
-	const { hazards, nonNegative } = analyzeInt32(ir, body.index, int32, alloc);
+	const { analysis } = body;
+	const types = analysis.speculativeTypes;
+	const int32 = inferInt32(ir, analysis.phis, alloc);
+	const { hazards, nonNegative } = analyzeInt32(ir, analysis, int32, alloc);
 	// A bitwise operator's helper returns a BigInt for an operand whose ToNumeric is
 	// one, which only an object or a BigInt can produce; `>>>` throws for it instead.
 	const mayBeBigInt = (value: number) =>
@@ -626,7 +626,7 @@ function planVersions(
 			if (doublesRep[value] === DOUBLE) shadowClass[value] = RegClass.double;
 		}
 	}
-	const live = liveness(ir, body.index, body.located, marked, alloc);
+	const live = liveness(ir, analysis, body.located, marked, alloc);
 	// Values live across an operation that calls in either version keep a
 	// callee-saved register in both; only the doubles version's `%` adds calls.
 	const allocation = allocate(
@@ -667,7 +667,7 @@ function planVersions(
 	const savedDouble = new Set(allocation.savedDouble);
 	let generic: Plan | undefined;
 	if (ir.op.includes(Op.MathCall)) {
-		const genericTypes = inferTypes(ir, body.index, false, alloc);
+		const genericTypes = analysis.types;
 		const rep = alloc.uint8(count);
 		for (let value = 0; value < count; value++)
 			rep[value] = unboxedRep(ir, body, genericTypes, value);
@@ -835,13 +835,6 @@ function truthinessCalls(type: number): boolean {
 	);
 }
 
-/**
- * The analysis arrays of the family being generated. Code generation never runs
- * user code or nests, so one buffer serves every family; none of it escapes
- * `generate`.
- */
-const scratch = new Scratch();
-
 export function generate(
 	ir: FamilyIr,
 	inputs: CodegenInputs,
@@ -889,9 +882,11 @@ function emit(
 	const baseline = options.baseline === true;
 	const realms = options.realms === true;
 	const heapType = realms ? RealmHeapType : HeapType;
-	scratch.reset();
-	const body = analyzeBody(ir, scratch);
-	const vectorReads = argumentVectorReads(ir, body.index);
+	// Begun per attempt, since a far-branch retry reuses the scratch of the failed one.
+	const analysis = FamilyAnalysis.begin(ir, "arm64");
+	const { scratch } = analysis;
+	const body = analyzeBody(ir, analysis);
+	const vectorReads = argumentVectorReads(ir, analysis.uses);
 	const { first, doubles, generic, live, ...allocation } = planVersions(
 		ir,
 		body,
@@ -996,7 +991,7 @@ function emit(
 				),
 			)
 		: undefined;
-	const rawVectors = options.preciseRoots ? captureVectors(ir, body.index) : undefined;
+	const rawVectors = options.preciseRoots ? captureVectors(ir, analysis.phis) : undefined;
 	const enterStateSlot = invocationSlot + 16;
 	const implicitRoots = options.preciseRoots
 		? frameInputRoots(
@@ -2845,7 +2840,7 @@ function emit(
 		const stack: Array<number> = [];
 		for (const exit of exits) {
 			if (exit.target !== doubles) continue;
-			const block = body.index.blockOf[exit.after + 1]!;
+			const block = analysis.blockOf[exit.after + 1]!;
 			if (region[block] === 1) continue;
 			region[block] = 1;
 			stack.push(block);
@@ -4407,6 +4402,7 @@ function emit(
 	epilogue();
 
 	const { code, relocations } = asm.finish();
+	analysis.finish();
 	const table = positionTableBytes(inputs.positions);
 	const text = new Uint8Array(code.length + table.length);
 	text.set(code);

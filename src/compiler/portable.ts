@@ -1,10 +1,11 @@
 import { DefinitionField } from "./abi.ts";
+import { FamilyAnalysis } from "./analysis.ts";
 import { positionTableBytes } from "./codegen.ts";
 import { definitionRow, planFamily, sourceFile } from "./compile.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { MODULE_BODY } from "./graph.ts";
 import { familySymbol } from "./graph.ts";
-import { definesValue, indexFamily, MATH_INTRINSICS, Op, positionRow } from "./ir.ts";
+import { definesValue, MATH_INTRINSICS, Op, positionRow } from "./ir.ts";
 import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
@@ -252,7 +253,9 @@ function writePortableRoots(out: Writer, ir: FamilyIr): void {
 		definesValue(op) ? RegClass.general : RegClass.none,
 	);
 	const reads = Array.from({ length: ir.length }, (_, index) => 2 * index);
-	const live = liveness(ir, indexFamily(ir), located, undefined);
+	const analysis = FamilyAnalysis.begin(ir, "portable");
+	const live = liveness(ir, analysis, located, undefined);
+	analysis.finish();
 	const rows = exactRootCandidates(ir, located, liveRootCandidates(live, reads));
 	const regions = new Map<number, number>();
 	let elements = ir.length + PortableRoot.elements;

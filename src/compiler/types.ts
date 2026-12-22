@@ -1,7 +1,8 @@
+import type { FamilyAnalysis } from "./analysis.ts";
 import { dominates, dominatorTree } from "./dominators.ts";
 import { isBitwise, isComparison, Op, RUNTIME, Suspension } from "./ir.ts";
 import type { RuntimeName } from "./ir.ts";
-import type { FamilyIndex, FamilyIr, PhiIndex } from "./ir.ts";
+import type { FamilyIr, PhiIndex, PredecessorIndex } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 
@@ -152,12 +153,16 @@ const NOT_NUMERIC_BIGINT = NUMBER_LIKE | Type.string;
  * With `speculate`, a `MathCall` is typed Number: code generation checks the
  * fallback call's result and leaves the speculative code when it is anything else.
  * Without it, the fallback's result may be any value.
+ *
+ * Passes read types from their `FamilyAnalysis`, which keeps the two answers apart
+ * and solves each at most once per revision. `work` counts the evaluated operations.
  */
 export function inferTypes(
 	ir: FamilyIr,
 	{ phiStart, phiValues }: PhiIndex,
 	speculate: boolean,
 	alloc: Allocator = fresh,
+	work?: { visits: number },
 ): Uint8Array {
 	const types = alloc.uint8(ir.length);
 	// A restored slot holds what its suspension saved there.
@@ -168,6 +173,7 @@ export function inferTypes(
 				suspensions[ir.a[index]! >>> Suspension.kindBits] = ir.b[index]! + 2;
 	for (let changed = true; changed;) {
 		changed = false;
+		if (work !== undefined) work.visits += ir.length;
 		for (let index = 0; index < ir.length; index++) {
 			let next = 0;
 			if (ir.op[index] === Op.Phi) {
@@ -290,7 +296,7 @@ export interface Int32Facts {
  */
 export function analyzeInt32(
 	ir: FamilyIr,
-	family: FamilyIndex,
+	analysis: FamilyAnalysis,
 	int32: Uint8Array,
 	alloc: Allocator = fresh,
 ): Int32Facts {
@@ -309,10 +315,10 @@ export function analyzeInt32(
 	if (operations === 0) return { hazards, nonNegative };
 	const low = alloc.float64(count).fill(Infinity);
 	const high = alloc.float64(count).fill(-Infinity);
-	const facts = branchFacts(ir, family, int32);
-	const block = family.blockOf;
+	const facts = branchFacts(ir, analysis.predecessors, int32);
+	const block = analysis.blockOf;
 	const tree = facts.size > 0 ? dominatorTree(ir, alloc) : undefined;
-	const { phiStart, phiValues, phiJumps } = family;
+	const { phiStart, phiValues, phiJumps } = analysis.phis;
 
 	// `bounds` and `exact` leave their result here instead of allocating a pair per call.
 	let boundMin = 0;
@@ -600,7 +606,7 @@ const mirrored: ReadonlyArray<Relation> = [
 /** What each branch on an int32 comparison says about its operands, per value. */
 function branchFacts(
 	ir: FamilyIr,
-	{ predecessorStart }: FamilyIndex,
+	{ predecessorStart }: PredecessorIndex,
 	int32: Uint8Array,
 ): Map<number, Array<BranchFact>> {
 	const facts = new Map<number, Array<BranchFact>>();
