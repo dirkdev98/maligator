@@ -342,6 +342,7 @@ interface ModuleContext {
 	readonly text: string;
 	readonly json: boolean;
 	readonly entry: boolean;
+	/** By the offset of the template literal: chained tags start at the same offset. */
 	readonly templates: ReadonlyMap<number, ModuleCell>;
 	readonly meta: ModuleCell | undefined;
 	readonly closureFree: WeakSet<ESTree.Node>;
@@ -416,6 +417,11 @@ type Member =
 			readonly receiver: number;
 			readonly key: number;
 	  };
+
+/** The `this` of a call through the member. */
+function receiverOf(member: Member): number {
+	return member.kind === "super" ? member.receiver : member.object;
+}
 
 type ClassKey =
 	| { readonly type: "name"; readonly value: string }
@@ -1272,7 +1278,7 @@ export function analyzeModule(
 	)
 		walkSyntax(statements, (node) => {
 			if (node.type === "TaggedTemplateExpression")
-				templates.set(node.start ?? 0, siteCell());
+				templates.set(node.quasi.start ?? 0, siteCell());
 			else if (node.type === "MetaProperty" && node.meta.name === "import")
 				meta ??= siteCell();
 		});
@@ -7331,34 +7337,23 @@ class FamilyLowering {
 		const { tag, quasi } = node;
 		let callee: number;
 		let receiver: number | undefined;
-		const memberValue = (member: Member) =>
-			member.kind === "super" ? member.receiver : member.object;
 		if (tag.type === "MemberExpression") {
 			const member = this.#member(tag);
 			if (!member) return builder.emit(Op.Undefined, position);
-			receiver = memberValue(member);
+			receiver = receiverOf(member);
 			callee = this.#get(member, this.#positionOf(tag));
 		} else if (
 			tag.type === "ChainExpression" &&
 			tag.expression.type === "MemberExpression"
-		) {
-			const target = tag.expression;
-			const object = builder.newVariable();
-			builder.write(object, builder.emit(Op.Undefined, position));
-			callee = this.#chain(tag, () => {
-				const member = this.#member(target);
-				if (!member) return builder.emit(Op.Undefined, position);
-				builder.write(object, memberValue(member));
-				return this.#get(member, this.#positionOf(target));
-			});
-			receiver = builder.read(object, position);
-		} else if (tag.type === "Identifier") {
+		)
+			({ callee, receiver } = this.#chainedMethod(tag, tag.expression));
+		else if (tag.type === "Identifier") {
 			const reference = this.#resolveEnvironment(tag);
 			receiver = reference?.receiver;
 			callee = this.#readIdentifier(tag, reference);
 		} else callee = this.#expression(tag);
 		const template = this.#cachedSite(
-			this.#context.templates.get(position)!,
+			this.#context.templates.get(quasi.start ?? 0)!,
 			position,
 			() => {
 				const strings = (kind: "cooked" | "raw") => {
@@ -7388,6 +7383,28 @@ class FamilyLowering {
 			[template, ...this.#values(quasi.expressions)],
 			position,
 		);
+	}
+
+	/**
+	 * The function and receiver of a parenthesized chain in callee position, as in
+	 * `(a?.b)()`. The parentheses end the chain, so a skipped link gives an undefined
+	 * function, but the reference the chain evaluates to keeps its base.
+	 */
+	#chainedMethod(
+		chain: ESTree.ChainExpression,
+		target: ESTree.MemberExpression,
+	): { callee: number; receiver: number } {
+		const builder = this.builder;
+		const position = chain.start ?? 0;
+		const receiver = builder.newVariable();
+		builder.write(receiver, builder.emit(Op.Undefined, position));
+		const callee = this.#chain(chain, () => {
+			const member = this.#member(target);
+			if (!member) return builder.emit(Op.Undefined, position);
+			builder.write(receiver, receiverOf(member));
+			return this.#get(member, this.#positionOf(target));
+		});
+		return { callee, receiver: builder.read(receiver, position) };
 	}
 
 	#sourceName(node: ESTree.Expression): number {
@@ -8848,9 +8865,17 @@ class FamilyLowering {
 						...this.#values(node.arguments),
 					]);
 			}
+			return this.#invoke(method, receiverOf(member), node.arguments, position, callee);
+		}
+		if (
+			callee.type === "ChainExpression" &&
+			callee.expression.type === "MemberExpression"
+		) {
+			const method = this.#chainedMethod(callee, callee.expression);
+			if (node.optional) this.#skipNullish(method.callee, position);
 			return this.#invoke(
-				method,
-				member.kind === "super" ? member.receiver : member.object,
+				method.callee,
+				method.receiver,
 				node.arguments,
 				position,
 				callee,
