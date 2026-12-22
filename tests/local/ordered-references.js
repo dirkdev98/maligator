@@ -117,6 +117,67 @@ observe("destructuring default runs between steps", () => {
 	const [a = note("default1", 1), b = note("default2", 2)] = steps;
 	return [a, b];
 });
+/** An endless iterator that calls `during` in each step and when it is closed. */
+const stepping = (during, value) => ({
+	[Symbol.iterator]: () => ({
+		next: () => (during("next"), { value, done: false }),
+		return: () => (during("return"), {}),
+	}),
+});
+const peek = (read) => {
+	try {
+		return read();
+	} catch (error) {
+		return error.name;
+	}
+};
+observe("a destructuring default is read before the next step changes it", () => {
+	let fallback = 0;
+	const [a = fallback, b = fallback] = stepping(() => fallback++);
+	return [a, b, fallback];
+});
+observe("a destructuring default is read before the iterator closes", () => {
+	let fallback = "before";
+	const change = (step) => step === "return" && (fallback = "after");
+	const read = () => {
+		const [a = fallback] = stepping(change);
+		return a;
+	};
+	return [read(), read()];
+});
+observe("a destructuring default that throws stops the steps", () => {
+	const [a = later, b] = stepping(note);
+	let later;
+	return [a, b];
+});
+observe("an earlier closure sees each destructured name once it is bound", () => {
+	const read = () => peek(() => a) + " " + peek(() => b);
+	const [a, b] = stepping((step) => note(step + " " + read()), 1);
+});
+observe("a hoisted function sees each destructured name once it is bound", () => {
+	const [a, b] = stepping((step) => note(step + " " + read()), 1);
+	function read() {
+		return peek(() => a) + " " + peek(() => b);
+	}
+});
+observe("a later closure in a loop keeps the names of its own iteration", () => {
+	const reads = [];
+	for (let round = 0; round < 2; round++) {
+		const [a] = stepping(() => note(reads.map((read) => read()).join(" ")), round);
+		reads.push(() => a);
+	}
+	return reads.map((read) => read());
+});
+var [moduleFirst, moduleSecond] = stepping(
+	(step) => moduleSteps(step + " " + moduleFirst + " " + moduleSecond),
+	1,
+);
+function moduleSteps(step) {
+	(moduleSteps.seen ??= []).push(step);
+}
+observe("a function sees each name of a top level pattern once it is bound", () =>
+	moduleSteps.seen.join(),
+);
 observe("destructuring default is skipped for a value", () => {
 	const { a = note("default", 1) } = { a: null };
 	return a;

@@ -2230,9 +2230,11 @@ export function analyzeModule(
 		for (const { node } of functions)
 			for (const name of namesOf.get(node)!) mentioned.add(name);
 		for (const { node } of functionDeclarators) collectNames(node.init, mentioned);
+		const captured = new Map<string, number>();
 		for (const statement of body)
 			if (statement.type === "FunctionDeclaration" || !closureFree.has(statement))
-				closureNames(statement, mentioned);
+				closureNames(statement, captured);
+		for (const name of captured.keys()) mentioned.add(name);
 		for (const statement of body) {
 			walkSyntax(
 				statement,
@@ -3844,23 +3846,29 @@ function collectNames(
 }
 
 /**
- * Names that a nested closure can resolve outside the closure. A name bound within
- * it cannot force an unrelated binding in the enclosing function into a heap cell.
+ * Adds the names that a nested closure can resolve outside the closure, with the
+ * position from which the first such closure can exist: 0 for a hoisted declaration,
+ * its start otherwise. A name bound within a closure cannot force an unrelated binding
+ * in the enclosing function into a heap cell.
  */
-function closureNames(root: ESTree.Node, names: Set<string>): void {
+function closureNames(root: ESTree.Node, names: Map<string, number>): void {
 	const parents = new Map<ESTree.Node, ESTree.Node>();
-	const enclosed = new Set<ESTree.Node>();
+	const enclosed = new Map<ESTree.Node, number>();
 	const references: Array<ESTree.Identifier> = [];
 	traverseEstree(root, (node, { parent }) => {
 		if (parent !== null) parents.set(node, parent);
+		const outer = parent === null ? undefined : enclosed.get(parent);
 		if (
 			node.type === "ArrowFunctionExpression" ||
 			node.type === "FunctionExpression" ||
 			node.type === "FunctionDeclaration" ||
-			(parent !== null && enclosed.has(parent)) ||
+			outer !== undefined ||
 			(parent?.type === "PropertyDefinition" && !parent.static && node === parent.value)
 		) {
-			enclosed.add(node);
+			enclosed.set(
+				node,
+				outer ?? (node.type === "FunctionDeclaration" ? 0 : (node.start ?? 0)),
+			);
 			if (
 				node.type === "Identifier" &&
 				!(
@@ -3879,7 +3887,8 @@ function closureNames(root: ESTree.Node, names: Set<string>): void {
 		}
 	});
 	for (const reference of references) {
-		if (names.has(reference.name)) continue;
+		const start = enclosed.get(reference)!;
+		if (names.get(reference.name)! <= start) continue;
 		const binding = bindingAt(parents, reference, reference.name);
 		// A function declaration's name is also bound in its surrounding scope.
 		// Its self-reference can observe a write to that binding.
@@ -3888,7 +3897,7 @@ function closureNames(root: ESTree.Node, names: Set<string>): void {
 			binding.type === "FunctionDeclaration" ||
 			!enclosed.has(binding)
 		)
-			names.add(reference.name);
+			names.set(reference.name, start);
 	}
 }
 
@@ -4128,7 +4137,8 @@ class FamilyLowering {
 	/** Inside an optional chain: the block a nullish optional link continues at. */
 	#chainExit: number | undefined;
 	#arrows = 0;
-	readonly #capturedNames = new Set<string>();
+	/** As `closureNames` collects them for this family. */
+	readonly #capturedNames = new Map<string, number>();
 	#strict = true;
 	#withDepth: number;
 	/**
@@ -6342,20 +6352,41 @@ class FamilyLowering {
 	}
 
 	/**
-	 * Whether `Destructure`, which steps the iterator before any default runs and holds
-	 * its elisions in the bits of a positive int32, binds it.
+	 * Whether `Destructure` binds it, which steps and closes the iterator before it binds
+	 * any name or runs any default, and holds its elisions in the bits of a positive
+	 * int32. The specification binds each name between two steps, so nothing the
+	 * iterator's code does may depend on a name or change a default.
 	 */
 	#simpleArrayPattern(pattern: ESTree.ArrayPattern): boolean {
+		const position = pattern.start ?? 0;
 		return pattern.elements.every((element, index) => {
 			if (element === null) return index < 31;
-			if (element.type === "Identifier") return true;
+			if (element.type === "Identifier")
+				return !this.#reachableBefore(element.name, position);
 			return (
 				element.type === "AssignmentPattern" &&
 				element.left.type === "Identifier" &&
+				!this.#reachableBefore(element.left.name, position) &&
 				element.right !== undefined &&
 				this.#iterationBlind(element.right)
 			);
 		});
+	}
+
+	/**
+	 * Whether other code can reach `name` before the pattern at `position` declares it:
+	 * through the shared module state, a direct eval, or a closure that already exists.
+	 * A binding of a loop's body is a new one in each iteration, so a closure written
+	 * after the pattern never holds the one the pattern declares.
+	 */
+	#reachableBefore(name: string, position: number): boolean {
+		const binding = this.#lookup(name);
+		if (binding === undefined) return true;
+		if (binding.storage === undefined) return false;
+		return (
+			this.#scopes.some((scope) => this.#evalScopes.has(scope)) ||
+			(this.#capturedNames.get(name) ?? 0) < position
+		);
 	}
 
 	/**
@@ -6692,11 +6723,8 @@ class FamilyLowering {
 	}
 
 	/**
-	 * Whether a destructuring default may run after the whole iteration. `Destructure`
-	 * steps and closes the iterator before any default runs, where the specification
-	 * runs each default between steps. That is unobservable when the default runs no
-	 * code and reads nothing the iterator's code can change: other code never assigns
-	 * a local or captured binding, nor a module binding outside the shared state.
+	 * Whether a destructuring default may run after the whole iteration: it runs no code,
+	 * cannot throw, and reads nothing the iterator's code can change.
 	 */
 	#iterationBlind(node: ESTree.Expression): boolean {
 		switch (node.type) {
@@ -6704,20 +6732,20 @@ class FamilyLowering {
 			case "ArrowFunctionExpression":
 				return true;
 			case "UnaryExpression":
-				return node.argument.type === "Literal";
+				// `+1n` throws.
+				return (
+					node.argument.type === "Literal" && typeof node.argument.value !== "bigint"
+				);
 			case "Identifier": {
 				if (this.#withDepth > 0 || this.#observesEvalVariables) {
 					const objects: Array<{ binding: Binding | number; object: boolean }> = [];
 					this.#collectEnvironmentObjects(node.name, objects);
 					if (objects.length > 0) return false;
 				}
-				const binding = this.#context.scope.get(node.name);
-				return (
-					node.name === "undefined" ||
-					this.#lookup(node.name) !== undefined ||
-					this.#outerBinding(node.name) !== undefined ||
-					(binding !== undefined && binding.kind !== "state")
-				);
+				const binding = this.#lookup(node.name);
+				return binding === undefined
+					? node.name === "undefined" && this.#isGlobal(node.name)
+					: binding.initialized && binding.storage === undefined;
 			}
 			default:
 				return false;

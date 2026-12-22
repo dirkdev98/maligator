@@ -1462,7 +1462,8 @@ export function generateX64(
 				loadBoxed(RSI, a);
 				asm.lea(RDX, at(regionBase + regions.get(value)!));
 				asm.movImm(RCX, BigInt(c));
-				callHelper("destructure");
+				if (b !== 0) asm.movImm(R8, BigInt(b));
+				callHelper(b === 0 ? "destructure" : "destructureSkipping");
 				checkException();
 				return;
 			case Op.Element:
