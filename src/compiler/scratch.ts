@@ -36,6 +36,11 @@ export class Scratch implements Allocator {
 	#used = 0;
 	#needed = 0;
 
+	/** Bytes handed out since the last reset, those that did not fit the buffer included. */
+	get bytes(): number {
+		return this.#needed;
+	}
+
 	reset(): void {
 		if (this.#needed > this.#buffer.byteLength && this.#buffer.byteLength < MAX_BUFFER) {
 			let size = this.#buffer.byteLength;

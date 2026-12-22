@@ -4,12 +4,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { FamilyAnalysis, observeAnalyses } from "../../src/compiler/analysis.ts";
 import type { AnalysisReport, Question } from "../../src/compiler/analysis.ts";
 import { analyzeModule, emitFamily, localInputs } from "../../src/compiler/compile.ts";
-import type {
-	AnalyzedModule,
-	FamilyInputs,
-	TargetOptions,
-} from "../../src/compiler/compile.ts";
-import { encodeConstant } from "../../src/compiler/facts.ts";
+import type { AnalyzedModule, TargetOptions } from "../../src/compiler/compile.ts";
 import {
 	canonicalBytes,
 	forEachValueOperand,
@@ -207,71 +202,76 @@ describe("one computation serves every reader of a revision", () => {
 });
 
 describe("a revision that reaches the next consumer unchanged keeps its answers", () => {
-	/** The reports on `f`, linked with the number its module imports and then emitted. */
-	const linkedAndEmitted = (source: string, target: TargetOptions = ARM64) => {
-		const module = lower(`import { scale } from "./scale.js"; ${source}`);
-		const summary = module.outline.families.find((entry) => entry.name === "f")!;
-		const inputs: FamilyInputs = {
-			...localInputs(module.outline, summary),
-			constants: [
-				{
-					specifier: "./scale.js",
-					name: "scale",
-					value: encodeConstant(3),
-					origin: "scale.js#scale",
-				},
-			],
-		};
-		return observed(() => {
-			emitFamily(module, "f", inputs, target);
-		});
+	const X64: TargetOptions = { arch: "x86-64", sse41: true };
+	const emit = (module: AnalyzedModule, name: string, target: TargetOptions) => {
+		const summary = module.outline.families.find((entry) => entry.name === name)!;
+		return sha256(
+			emitFamily(module, name, localInputs(module.outline, summary), target).object,
+		);
 	};
+	/** How often each question that two consumers of `ir` asked was computed. */
+	const sharedComputations = (reports: ReadonlyArray<AnalysisReport>, ir: FamilyIr) => {
+		const consumers = reports.filter((report) => report.ir === ir);
+		return QUESTIONS.filter(
+			(question) =>
+				consumers.filter((report) => report.questions[question].requests > 0).length > 1,
+		).map((question) => computations(consumers, question));
+	};
+	// `Math.hypot` is no intrinsic, so the last pass asks about `f` and then declines.
+	const SOURCE =
+		"export function f(x) { return Math.hypot(x + x) } export function g(x) { return [x] }";
 
 	test.each([
-		["arm64", ARM64],
-		["x64", { arch: "x86-64", sse41: true }],
-	] as const)("%s takes over what the optimizer asked about its result", (_, target) => {
-		// `Math.hypot` is no intrinsic, so the last pass asks and then declines.
-		const reports = linkedAndEmitted(
-			"export function f(x) { return Math.hypot(x * scale) }",
-			target,
-		);
-		const [optimized, emitted] = reports.slice(-2);
-		expect(optimized!.consumer).toBe("optimize");
-		expect(emitted!.operations).toBe(optimized!.operations);
-		const asked = (report: AnalysisReport) =>
-			QUESTIONS.filter((question) => report.questions[question].requests > 0);
-		const shared = asked(optimized!).filter((question) =>
-			asked(emitted!).includes(question),
-		);
+		["arm64", "f directly", ["f"], ARM64],
+		["arm64", "f after another family", ["g", "f"], ARM64],
+		["x64", "f directly", ["f"], X64],
+		["x64", "f after another family", ["g", "f"], X64],
+	] as const)("%s emits %s without asking again", (_, __, order, target) => {
+		let module!: AnalyzedModule;
+		const reports = observed(() => {
+			module = lower(SOURCE);
+			for (const name of order) emit(module, name, target);
+		});
+		const shared = sharedComputations(reports, module.family("f"));
 		expect(shared).not.toEqual([]);
-		for (const question of shared)
-			expect(computations([optimized!, emitted!], question), question).toBe(1);
+		expect(new Set(shared)).toEqual(new Set([1]));
+	});
+
+	test("what one family left does not change another family's object", () => {
+		const alone = emit(lower(SOURCE), "g", ARM64);
+		const module = lower(SOURCE);
+		emit(module, "f", ARM64);
+		expect(emit(module, "g", ARM64)).toBe(alone);
 	});
 
 	test("a backend asks again about SSA that a suspension rewrote", () => {
-		const reports = linkedAndEmitted(
-			"export async function f(g, x) { await g(x * scale); return x }",
-		);
-		const [suspended, emitted] = reports.slice(-2);
-		expect(suspended!.consumer).toBe("suspend");
-		expect(suspended!.questions.uses.requests).toBeGreaterThan(0);
-		expect(emitted!.questions.uses.computations).toBe(1);
+		let module!: AnalyzedModule;
+		const reports = observed(() => {
+			module = lower("export async function f(g, x) { await g(x); return x }");
+			emit(module, "f", ARM64);
+		});
+		const emitted = reports.at(-1)!;
+		expect(emitted.ir).not.toBe(module.family("f"));
+		expect(emitted.questions.uses.computations).toBe(1);
 	});
 
-	test("another family in between ends them", () => {
-		const ir = family("function f(x) { return x + x }");
-		const first = FamilyAnalysis.begin(ir, "optimize");
-		const { users } = first.uses;
-		first.finish();
-		FamilyAnalysis.begin(
-			family("function g(x) { return [x] }", "g"),
-			"optimize",
-		).finish();
-		expect(users.every((user) => user === 0)).toBe(true);
-		const again = FamilyAnalysis.begin(ir, "arm64");
-		expect(columnUses(again)).toEqual(walkedUses(ir));
-		again.finish();
+	test("a worker that keeps too many drops them and computes them again", () => {
+		const ir = family(`function f(g) { ${"g(1); ".repeat(4_000)} }`);
+		const ask = (of: FamilyIr) => {
+			const analysis = FamilyAnalysis.begin(of, "optimize");
+			const uses = columnUses(analysis);
+			analysis.handOver();
+			return uses;
+		};
+		const reports = observed(() => {
+			ask(ir);
+			for (let other = 0; other < 20; other++) ask({ ...ir });
+			expect(ask(ir)).toEqual(walkedUses(ir));
+		});
+		expect(reports.at(-1)!.rebuilt).toEqual({ question: "uses", because: "evicted" });
+		expect(Math.max(...reports.map(({ liveBytes }) => liveBytes))).toBeLessThan(
+			2 * 1024 * 1024,
+		);
 	});
 });
 
@@ -395,15 +395,20 @@ describe("an ended analysis", () => {
 		next.finish();
 	});
 
-	test("a finished consumer can't read on beside the next one", () => {
-		const finished = FamilyAnalysis.begin(kept, "optimize");
-		const { types } = finished;
-		finished.finish();
-		const next = FamilyAnalysis.begin(kept, "arm64");
-		expect(next.types).toBe(types);
-		expect(() => finished.types).toThrow("analysis of f was used after it ended");
-		next.finish();
-	});
+	test.each(["finish", "handOver"] as const)(
+		"%s zeroes the views it handed out",
+		(end) => {
+			const analysis = FamilyAnalysis.begin(kept, "optimize");
+			const { types } = analysis;
+			expect(types.some((type) => type !== 0)).toBe(true);
+			analysis[end]();
+			expect(types.every((type) => type === 0)).toBe(true);
+			expect(() => analysis.types).toThrow("analysis of f was used after it ended");
+			const next = FamilyAnalysis.begin(kept, "arm64");
+			expect([...next.types]).toEqual([...inferTypes(kept, indexPhis(kept), false)]);
+			next.finish();
+		},
+	);
 
 	test("a family whose emission threw does not change the next one's object", () => {
 		const module = lower(
@@ -455,7 +460,7 @@ describe("diagnostics", () => {
 			void next.uses;
 			next.finish();
 		});
-		expect(reports.map(({ family, ended }) => [family, ended])).toEqual([
+		expect(reports.map(({ ir: { name }, ended }) => [name, ended])).toEqual([
 			["f", "cancelled"],
 			["g", "finished"],
 		]);
@@ -468,6 +473,28 @@ describe("diagnostics", () => {
 		expect(reports[1]!.questions.types.requests).toBe(0);
 		expect(reports[1]!.questions.uses.computations).toBe(1);
 		expect(reports[1]!.rebuilt).toBeUndefined();
+	});
+
+	test("an observer never sees a family that another observer was following", () => {
+		const cancelled = family("function f(x) { return +x }");
+		const other = family("function g(x) { return [x] }", "g");
+		const earlier: Array<AnalysisReport> = [];
+		observeAnalyses((report) => earlier.push(report));
+		void FamilyAnalysis.begin(cancelled, "optimize").types;
+		const reports = observed(() => {
+			const next = FamilyAnalysis.begin(other, "optimize");
+			void next.uses;
+			next.finish();
+			const retry = FamilyAnalysis.begin(cancelled, "optimize");
+			void retry.types;
+			retry.finish();
+		});
+		expect(earlier).toEqual([]);
+		expect(reports.map(({ ir: { name }, rebuilt }) => [name, rebuilt])).toEqual([
+			["g", undefined],
+			["f", undefined],
+		]);
+		expect(reports[0]!.questions.types.requests).toBe(0);
 	});
 
 	test("a rebuild names the first question asked again and what had ended its answer", () => {
@@ -491,10 +518,12 @@ describe("diagnostics", () => {
 });
 
 /**
- * The solver and an operand walk as the oracle for every revision of real code: the
- * lookups run on whatever the previous family left in the scratch.
+ * The solver and an operand walk as the oracle for every revision of real code. The
+ * second round begins after every other family used the buffer.
  */
 test.each([
+	"node_modules/fresh/index.js",
+	"node_modules/send/index.js",
 	"tests/fixtures/express-5/app.js",
 	"node_modules/marked/lib/marked.esm.js",
 	"node_modules/meriyah/dist/meriyah.mjs",
@@ -505,24 +534,29 @@ test.each([
 		readFileSync(path.join(repositoryRoot, file), "utf8"),
 		{ digest: sha256 },
 	);
-	let families = 0;
-	for (const { name } of module.outline.families) {
-		const ir = module.family(name);
+	const irs = module.outline.families.map(({ name }) => module.family(name));
+	expect(irs.length).toBeGreaterThan(0);
+	const expectFresh = (analysis: FamilyAnalysis) => {
+		const { ir } = analysis;
 		const phis = indexPhis(ir);
-		const analysis = FamilyAnalysis.begin(ir, "optimize");
 		const agree =
 			JSON.stringify(columnUses(analysis)) === JSON.stringify(walkedUses(ir)) &&
 			JSON.stringify(columnPhis(analysis)) === JSON.stringify(walkedPhis(ir)) &&
 			Buffer.compare(analysis.speculativeTypes, inferTypes(ir, phis, true)) === 0 &&
 			Buffer.compare(analysis.types, inferTypes(ir, phis, false)) === 0;
-		expect(agree, name).toBe(true);
-		if (families++ % 2 === 0) continue;
-		analysis.finish();
-		const next = FamilyAnalysis.begin(ir, "arm64");
-		expect(columnUses(next), name).toEqual(walkedUses(ir));
-		expect(Buffer.compare(next.types, inferTypes(ir, phis, false)), name).toBe(0);
+		expect(agree, ir.name).toBe(true);
+	};
+	for (const [at, ir] of irs.entries()) {
+		const analysis = FamilyAnalysis.begin(ir, "optimize");
+		expectFresh(analysis);
+		// Every other family leaves its analysis unfinished, as a throw does.
+		if (at % 2 === 0) analysis.handOver();
 	}
-	expect(families).toBeGreaterThan(10);
+	for (const ir of irs) {
+		const analysis = FamilyAnalysis.begin(ir, "arm64");
+		expectFresh(analysis);
+		analysis.finish();
+	}
 });
 
 test("optimizing after a cancelled optimization gives the canonical SSA of a clean one", () => {

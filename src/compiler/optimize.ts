@@ -42,7 +42,7 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 	let analysis = FamilyAnalysis.begin(ir, "optimize");
 	for (const pass of [propagateConstants, fuseMathCalls, fuseCodeUnits])
 		analysis = analysis.replace(pass(analysis, options));
-	analysis.finish();
+	analysis.handOver();
 	return analysis.ir;
 }
 

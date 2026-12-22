@@ -19,10 +19,11 @@ export type Question =
 export type AnalysisConsumer = "optimize" | "suspend" | "arm64" | "x64" | "portable";
 
 /**
- * Why a revision's answers are gone while it was worked on: a pass replaced its IR, or
- * its consumer left it unfinished, as after a throw or a far-branch retry.
+ * Why a revision's answers are gone: a pass replaced its IR, its consumer left it
+ * unfinished, as after a throw or a far-branch retry, its last consumer was done, or
+ * the worker needed the room before the next consumer came.
  */
-export type AnswerLoss = "replaced" | "cancelled";
+export type AnswerLoss = "replaced" | "cancelled" | "finished" | "evicted";
 
 export interface QuestionCounts {
 	requests: number;
@@ -35,11 +36,13 @@ export interface QuestionCounts {
 
 /** What one consumer asked of a revision, reported to the observer when it is done. */
 export interface AnalysisReport {
-	readonly family: string;
+	/** The revision, whose identity joins what its consumers asked at different times. */
+	readonly ir: FamilyIr;
 	readonly consumer: AnalysisConsumer;
-	readonly operations: number;
 	readonly questions: Readonly<Record<Question, QuestionCounts>>;
-	readonly ended: AnswerLoss | "finished";
+	readonly ended: AnswerLoss | "handed over";
+	/** Bytes of columns this worker held when the consumer was done, waiting ones included. */
+	readonly liveBytes: number;
 	/** The first question computed again after its answer was lost, and to what. */
 	readonly rebuilt?: { readonly question: Question; readonly because: AnswerLoss };
 }
@@ -54,21 +57,25 @@ export function observeAnalyses(
 	observe: ((report: AnalysisReport) => void) | undefined,
 ): void {
 	observer = observe;
-	lastEnded = undefined;
-	dropKept();
+	losses = new WeakMap();
 }
 
-/** One analysis's counts, and why each answer its predecessors had is gone. */
+/** One analysis's counts, for the observer it began under. */
 interface Diary {
+	readonly observe: (report: AnalysisReport) => void;
 	readonly questions: Record<Question, QuestionCounts>;
+	/** Why each answer that earlier work on this family had is gone. */
 	readonly lost: Map<Question, AnswerLoss>;
 	rebuilt: AnalysisReport["rebuilt"];
 }
 
-/** The last analysis that ended under observation, to recognize a retry of its IR. */
-let lastEnded: { readonly ir: FamilyIr; readonly diary: Diary } | undefined;
+/** What revisions lost under this observer, however many families came in between. */
+let losses = new WeakMap<FamilyIr, ReadonlyMap<Question, AnswerLoss>>();
 
-function openDiary(previous: Diary | undefined): Diary {
+function openDiary(
+	observe: Diary["observe"],
+	lost: ReadonlyMap<Question, AnswerLoss> | undefined,
+): Diary {
 	const none = (): QuestionCounts => ({
 		requests: 0,
 		computations: 0,
@@ -76,6 +83,7 @@ function openDiary(previous: Diary | undefined): Diary {
 		bytes: 0,
 	});
 	return {
+		observe,
 		questions: {
 			phis: none(),
 			uses: none(),
@@ -84,7 +92,7 @@ function openDiary(previous: Diary | undefined): Diary {
 			types: none(),
 			speculativeTypes: none(),
 		},
-		lost: new Map(previous?.lost),
+		lost: new Map(lost),
 		rebuilt: undefined,
 	};
 }
@@ -105,13 +113,49 @@ interface Answers {
 	speculativeTypes?: Uint8Array;
 }
 
-/** What the last consumer computed, when it finished and no other revision began since. */
-let kept: { readonly ir: FamilyIr; readonly answers: Answers } | undefined;
+interface Waiting {
+	readonly answers: Answers;
+	readonly bytes: number;
+}
 
-function dropKept(): void {
-	if (kept === undefined) return;
-	kept = undefined;
-	buffer.reset();
+/**
+ * Bounds the columns that wait for a next consumer. Few revisions leave an optimizer
+ * unchanged after it asked about them, so a whole application stays far below this.
+ */
+const MAX_WAITING_BYTES = 1024 * 1024;
+
+/** The answers of revisions whose next consumer has not begun, as copies off the buffer. */
+let waiting = new WeakMap<FamilyIr, Waiting>();
+let waitingBytes = 0;
+
+function wait(ir: FamilyIr, answers: Answers): void {
+	let bytes = 0;
+	const copy = (value: unknown): unknown => {
+		if (ArrayBuffer.isView(value)) {
+			bytes += value.byteLength;
+			return (value as Int32Array).slice();
+		}
+		if (typeof value !== "object" || value === null) return value;
+		return Object.fromEntries(
+			Object.entries(value).map(([name, part]) => [name, copy(part)]),
+		);
+	};
+	const copied = copy(answers) as Answers;
+	if (bytes === 0 || bytes > MAX_WAITING_BYTES) return;
+	if (waitingBytes + bytes > MAX_WAITING_BYTES) {
+		waiting = new WeakMap();
+		waitingBytes = 0;
+	}
+	waiting.set(ir, { answers: copied, bytes });
+	waitingBytes += bytes;
+}
+
+function takeWaiting(ir: FamilyIr): Answers {
+	const found = waiting.get(ir);
+	if (found === undefined) return {};
+	waiting.delete(ir);
+	waitingBytes -= found.bytes;
+	return found.answers;
 }
 
 /**
@@ -120,14 +164,14 @@ function dropKept(): void {
  * instead of preparing answers they may not need. A revision is one `FamilyIr`
  * object: a rewritten family is another revision even with equal lengths and names.
  *
- * A revision ends when a pass replaces it, when a consumer leaves it unfinished, or
- * when the worker begins another one. Until then a finished consumer's answers go to
- * the revision's next consumer: a backend starts with what the optimizer computed
- * for the SSA it returned.
+ * An analysis ends when a pass replaces its revision, when its consumer finishes or
+ * hands over, and when the worker begins another one first. The optimizer hands over:
+ * a backend starts with what was computed about the SSA it returned, also when other
+ * families were compiled in between.
  *
- * The answers are views of a buffer that the worker's next revision reuses. Ending a
- * revision zeroes them. A consumer never stores them beyond its own work, and never
- * in a module's resident families, and its own requests throw once it has finished.
+ * The answers are views of a buffer that the worker's next analysis reuses. Ending an
+ * analysis zeroes them and makes further requests throw. A consumer never stores them
+ * beyond its own work, and never in a module's resident families.
  */
 export class FamilyAnalysis {
 	readonly ir: FamilyIr;
@@ -146,23 +190,19 @@ export class FamilyAnalysis {
 		this.#answers = answers;
 		if (observer !== undefined)
 			this.#diary = openDiary(
-				previous ?? (lastEnded?.ir === ir ? lastEnded.diary : undefined),
+				observer,
+				previous?.observe === observer ? previous.lost : losses.get(ir),
 			);
 	}
 
 	/**
-	 * Starts on `ir`, with the answers its last consumer left when that one finished.
-	 * Whatever analysis is still live on this worker ends. That is how a consumer that
-	 * threw gives up its views, so no consumer has to catch.
+	 * Starts on `ir`, with the answers an earlier consumer handed over. Whatever
+	 * analysis is still live on this worker ends. That is how a consumer that threw
+	 * gives up its views, so no consumer has to catch.
 	 */
 	static begin(ir: FamilyIr, consumer: AnalysisConsumer): FamilyAnalysis {
 		if (live !== undefined) live.#end("cancelled");
-		let answers: Answers = {};
-		if (kept?.ir === ir) {
-			({ answers } = kept);
-			kept = undefined;
-		} else dropKept();
-		live = new FamilyAnalysis(ir, consumer, answers, undefined);
+		live = new FamilyAnalysis(ir, consumer, takeWaiting(ir), undefined);
 		return live;
 	}
 
@@ -174,13 +214,16 @@ export class FamilyAnalysis {
 		return live;
 	}
 
-	/** Leaves the answers to the next consumer of this revision. */
+	/** Ends the analysis of a revision that no later consumer reads. */
 	finish(): void {
+		this.#end("finished");
+	}
+
+	/** Ends the analysis and leaves its answers to the revision's next consumer. */
+	handOver(): void {
 		this.#assertLive();
-		live = undefined;
-		kept = { ir: this.ir, answers: this.#answers };
-		this.#answers = {};
-		this.#report("finished");
+		wait(this.ir, this.#answers);
+		this.#end("handed over");
 	}
 
 	/** Zeroed arrays for the consumer's own columns, which end with this analysis. */
@@ -287,29 +330,27 @@ export class FamilyAnalysis {
 			throw new Error(`the analysis of ${this.ir.name} was used after it ended`);
 	}
 
-	#end(ended: AnswerLoss): void {
+	#end(ended: AnalysisReport["ended"]): void {
 		this.#assertLive();
 		live = undefined;
-		if (this.#diary !== undefined)
-			for (const question of Object.keys(this.#answers) as Array<Question>)
-				this.#diary.lost.set(question, ended);
+		const answered = Object.keys(this.#answers) as Array<Question>;
 		this.#answers = {};
+		const liveBytes = buffer.bytes + waitingBytes;
 		buffer.reset();
-		this.#report(ended);
-	}
-
-	#report(ended: AnalysisReport["ended"]): void {
 		const diary = this.#diary;
-		if (diary === undefined || observer === undefined) return;
+		if (diary === undefined || diary.observe !== observer) return;
+		// Handed over answers are only missed when they were evicted.
+		for (const question of answered)
+			diary.lost.set(question, ended === "handed over" ? "evicted" : ended);
+		losses.set(this.ir, diary.lost);
 		const { questions, rebuilt } = diary;
 		observer({
-			family: this.ir.name,
+			ir: this.ir,
 			consumer: this.#consumer,
-			operations: this.ir.length,
 			questions,
 			ended,
+			liveBytes,
 			...(rebuilt === undefined ? {} : { rebuilt }),
 		});
-		lastEnded = { ir: this.ir, diary };
 	}
 }
