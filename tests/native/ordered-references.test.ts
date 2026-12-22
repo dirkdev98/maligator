@@ -48,6 +48,16 @@ const CASES: ReadonlyArray<readonly [name: string, log: string, result: unknown]
 		"RangeError",
 	],
 	[
+		"a destructuring default converts through Symbol.toPrimitive between two yields",
+		"first,number,second,finally",
+		[7, 2],
+	],
+	[
+		"a throwing Symbol.toPrimitive in a destructuring default ends the generator",
+		"first,number,finally",
+		"RangeError",
+	],
+	[
 		"a destructuring default that throws stops the steps",
 		"next,return",
 		"ReferenceError",

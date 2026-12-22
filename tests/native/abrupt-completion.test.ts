@@ -183,6 +183,16 @@ const CASES: ReadonlyArray<OrderedCase> = [
 		"next,next,return",
 		[3, 3],
 	],
+	[
+		"a default converts through Symbol.toPrimitive between two yields",
+		"first,number,second,finally",
+		[7, 2],
+	],
+	[
+		"a throwing Symbol.toPrimitive in a default ends the generator once",
+		"first,number,finally",
+		"threw convert",
+	],
 	["await calls a thenable once in a job", "job,call", "value"],
 	[
 		"a combinator closes its input once when resolve throws",

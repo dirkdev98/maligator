@@ -271,6 +271,34 @@ await observe("a supplied value converts no RegExp literal of a default", (note)
 		},
 	),
 );
+/** `[a = +/x/, b]` from a generator, while `Symbol.toPrimitive` converts every regular expression. */
+function convertedFromGenerator(note, convert) {
+	const steps = function* () {
+		try {
+			note("first");
+			yield;
+			note("second");
+			yield 2;
+		} finally {
+			note("finally");
+		}
+	};
+	RegExp.prototype[Symbol.toPrimitive] = convert;
+	try {
+		const [a = +/x/, b] = steps();
+		return [a, b];
+	} finally {
+		delete RegExp.prototype[Symbol.toPrimitive];
+	}
+}
+await observe(
+	"a default converts through Symbol.toPrimitive between two yields",
+	(note) => convertedFromGenerator(note, (hint) => note(hint, 7)),
+);
+await observe(
+	"a throwing Symbol.toPrimitive in a default ends the generator once",
+	(note) => convertedFromGenerator(note, (hint) => fail(note(hint, "convert"))),
+);
 const helper = (source) => source[Symbol.iterator]();
 await observe("drop steps over items without reading them", (note) =>
 	Iterator.prototype.drop.call(helper(counting(note, { count: 3 })), 2).toArray(),
