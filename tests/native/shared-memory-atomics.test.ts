@@ -151,6 +151,21 @@ describe("structured clone and shared typed-array semantics", () => {
 				rmSync(outDir, { recursive: true, force: true });
 			}
 		});
+		it(`settles waitAsync in a program without timers (${compiled ? "native" : "interpreted"})`, () => {
+			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-wait-async-only-"));
+			try {
+				const binary = buildNativeBinary({
+					fixture: "tests/local/shared-memory-atomics/wait-async-only.mjs",
+					name: `wait-async-only-${compiled ? "native" : "interp"}`,
+					mainFile: HOST_MAIN,
+					outDir,
+					compiled,
+				});
+				expect(runToStdout(binary)).toBe("true 1\nok\n");
+			} finally {
+				rmSync(outDir, { recursive: true, force: true });
+			}
+		});
 	}
 });
 
