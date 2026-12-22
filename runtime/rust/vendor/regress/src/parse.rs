@@ -71,7 +71,7 @@ impl ClassSet {
         // Brackets match the input directly. Keeping complete simple-fold equivalence
         // classes makes set operations equivalent to operating on canonical characters.
         if icase {
-            cps = unicode::add_icase_code_points(cps);
+            cps = unicode::add_icase_code_points(cps, true);
         }
         Self {
             codepoints: if negate { cps.inverted() } else { cps },
@@ -220,33 +220,32 @@ fn codepoints_from_class_positive(ct: CharacterClassType) -> CodePointSet {
 }
 
 /// Returns code points for a character class, optionally inverted.
-fn codepoints_from_class(ct: CharacterClassType, positive: bool) -> CodePointSet {
-    let cps = codepoints_from_class_positive(ct);
+/// `\W` is the complement of the characters `\w` matches, which include their case
+/// equivalents, so the expansion comes before the inversion.
+fn codepoints_from_class(ct: CharacterClassType, positive: bool, flags: api::Flags) -> CodePointSet {
+    let mut cps = codepoints_from_class_positive(ct);
+    if flags.icase {
+        cps = unicode::add_icase_code_points(cps, flags.unicode);
+    }
     if positive { cps } else { cps.inverted() }
 }
 
 /// \return a Bracket for a given character escape (positive or negative).
-/// For icase mode, we expand the positive set first, then invert if needed.
-fn make_bracket_class(ct: CharacterClassType, positive: bool, icase: bool) -> ir::Node {
-    // Get the positive (non-inverted) set, perform any icase expansion, then maybe invert.
-    let mut cps = codepoints_from_class_positive(ct);
-    if icase {
-        cps = unicode::add_icase_code_points(cps);
-    }
-    if !positive {
-        cps = cps.inverted();
-    }
-    ir::Node::Bracket(BracketContents { invert: false, cps })
+fn make_bracket_class(ct: CharacterClassType, positive: bool, flags: api::Flags) -> ir::Node {
+    ir::Node::Bracket(BracketContents {
+        invert: false,
+        cps: codepoints_from_class(ct, positive, flags),
+    })
 }
 
-fn add_class_atom(bc: &mut BracketContents, atom: ClassAtom) {
+fn add_class_atom(bc: &mut BracketContents, atom: ClassAtom, flags: api::Flags) {
     match atom {
         ClassAtom::CodePoint(c) => bc.cps.add_one(c),
         ClassAtom::CharacterClass {
             class_type,
             positive,
         } => {
-            bc.cps.add_set(codepoints_from_class(class_type, positive));
+            bc.cps.add_set(codepoints_from_class(class_type, positive, flags));
         }
         ClassAtom::Range { iv, negate } => {
             if negate {
@@ -455,6 +454,7 @@ where
                                 invert: false,
                                 unicode_icase: self.flags.unicode && self.flags.icase,
                             });
+                            quantifier_allowed = false;
                         }
                         // Term :: Assertion :: \B
                         'B' => {
@@ -463,6 +463,7 @@ where
                                 invert: true,
                                 unicode_icase: self.flags.unicode && self.flags.icase,
                             });
+                            quantifier_allowed = false;
                         }
                         // Term :: Atom :: \ AtomEscape :: CharacterEscape :: c AsciiLetter
                         // Term :: ExtendedAtom :: \ [lookahead = c]
@@ -735,7 +736,8 @@ where
                 Some(']') => {
                     self.consume(']');
                     if self.flags.icase {
-                        result.cps = unicode::add_icase_code_points(result.cps);
+                        result.cps =
+                            unicode::add_icase_code_points(result.cps, self.flags.unicode);
                     }
                     return Ok(ir::Node::Bracket(result));
                 }
@@ -749,14 +751,14 @@ where
 
             // Check for a dash; we may have a range.
             if !self.try_consume('-') {
-                add_class_atom(&mut result, first);
+                add_class_atom(&mut result, first, self.flags);
                 continue;
             }
 
             let Some(second) = self.try_consume_bracket_class_atom()? else {
                 // No second atom. For example: [a-].
-                add_class_atom(&mut result, first);
-                add_class_atom(&mut result, ClassAtom::CodePoint(u32::from('-')));
+                add_class_atom(&mut result, first, self.flags);
+                add_class_atom(&mut result, ClassAtom::CodePoint(u32::from('-')), self.flags);
                 continue;
             };
 
@@ -781,9 +783,9 @@ where
             }
 
             // If it does not match a range treat as any match single characters.
-            add_class_atom(&mut result, first);
-            add_class_atom(&mut result, ClassAtom::CodePoint(u32::from('-')));
-            add_class_atom(&mut result, second);
+            add_class_atom(&mut result, first, self.flags);
+            add_class_atom(&mut result, ClassAtom::CodePoint(u32::from('-')), self.flags);
+            add_class_atom(&mut result, second, self.flags);
         }
     }
 
@@ -1068,7 +1070,8 @@ where
                     }
                     // ClassSetCharacter:: \b
                     0x62 /* b */ => {
-                        Ok(ClassSetCharacter(self.consume(cp)))
+                        self.consume(cp);
+                        Ok(ClassSetCharacter(u32::from('\x08')))
                     }
                     // ClassSetCharacter:: \ ClassSetReservedPunctuator
                     _ if Self::is_class_set_reserved_punctuator(cp) => Ok(ClassSetCharacter(self.consume(cp))),
@@ -1095,7 +1098,8 @@ where
                 match cp {
                     // \b
                     0x62 /* b */ => {
-                        Ok(self.consume(cp))
+                        self.consume(cp);
+                        Ok(u32::from('\x08'))
                     }
                     // \ ClassSetReservedPunctuator
                     _ if Self::is_class_set_reserved_punctuator(cp) => Ok(self.consume(cp)),
@@ -1309,7 +1313,7 @@ where
             }
             // CharacterEscape :: RegExpUnicodeEscapeSequence
             'u' => {
-                if let Some(c) = self.try_escape_unicode_sequence() {
+                if let Some(c) = self.try_escape_unicode_sequence(self.flags.unicode) {
                     Ok(c)
                 } else if !self.flags.unicode {
                     // CharacterEscape :: IdentityEscape :: SourceCharacterIdentityEscape
@@ -1372,7 +1376,7 @@ where
                 Ok(make_bracket_class(
                     CharacterClassType::Digits,
                     c == 'd' as u32,
-                    self.flags.icase,
+                    self.flags,
                 ))
             }
 
@@ -1381,7 +1385,7 @@ where
                 Ok(make_bracket_class(
                     CharacterClassType::Spaces,
                     c == 's' as u32,
-                    self.flags.icase,
+                    self.flags,
                 ))
             }
 
@@ -1390,7 +1394,7 @@ where
                 Ok(make_bracket_class(
                     CharacterClassType::Words,
                     c == 'w' as u32,
-                    self.flags.icase,
+                    self.flags,
                 ))
             }
 
@@ -1410,7 +1414,7 @@ where
                             cps = cps.inverted();
                         }
                         if self.flags.icase {
-                            cps = unicode::add_icase_code_points(cps);
+                            cps = unicode::add_icase_code_points(cps, true);
                         }
                         Ok(ir::Node::Bracket(BracketContents {
                             invert: negate && !invert_first,
@@ -1519,94 +1523,70 @@ where
         }
     }
 
+    /// The value of a Unicode escape after its `\u`. With `code_points`, as in Unicode
+    /// mode and in every group name, that includes `{…}` and an escaped surrogate pair;
+    /// otherwise an escape is one code unit.
     #[allow(clippy::branches_sharing_code)]
-    fn try_escape_unicode_sequence(&mut self) -> Option<u32> {
-        let mut orig_input = self.input.clone();
+    fn try_escape_unicode_sequence(&mut self, code_points: bool) -> Option<u32> {
+        let orig_input = self.input.clone();
 
         // Support \u{X..X} (Unicode CodePoint)
-        if self.try_consume('{') {
-            let mut s = String::new();
-            loop {
-                match self.next().and_then(char::from_u32) {
-                    Some('}') => break,
-                    Some(c) => s.push(c),
-                    None => {
-                        // Surrogates not supported in code point escapes.
-                        self.input = orig_input;
-                        return None;
-                    }
-                }
-            }
-
-            match u32::from_str_radix(&s, 16) {
-                Ok(u) => {
-                    if u > 0x10_FFFF {
-                        self.input = orig_input;
-                        None
-                    } else {
-                        Some(u)
-                    }
-                }
-                _ => {
-                    self.input = orig_input;
-                    None
-                }
-            }
-        } else {
-            // Hex4Digits
-            let mut s = String::new();
-            for _ in 0..4 {
-                if let Some(c) = self.next().and_then(char::from_u32) {
-                    s.push(c);
-                } else {
-                    // Surrogates are not hex digits.
+        if code_points && self.try_consume('{') {
+            let mut value: Option<u32> = None;
+            while let Some(digit) = self.try_consume_hex_digit() {
+                let next = value.unwrap_or(0) * 16 + digit;
+                if next > 0x10_FFFF {
                     self.input = orig_input;
                     return None;
                 }
+                value = Some(next);
             }
-            match u16::from_str_radix(&s, 16) {
-                Ok(u) => {
-                    if (0xD800..=0xDBFF).contains(&u) {
-                        // Found a high surrogate. Try to parse a low surrogate next
-                        // to see if we can rebuild the original `char`
-
-                        if !self.try_consume_str("\\u") {
-                            return Some(u as u32);
-                        }
-                        orig_input = self.input.clone();
-
-                        // A poor man's try block to handle the backtracking
-                        // in a single place instead of every time we want to return.
-                        // This allows us to use `?` within the inner block without returning
-                        // from the entire parent function.
-                        let result = (|| {
-                            let mut s = String::new();
-                            for _ in 0..4 {
-                                let c = self.next().and_then(char::from_u32)?;
-                                s.push(c);
-                            }
-
-                            let uu = u16::from_str_radix(&s, 16).ok()?;
-                            let ch = char::decode_utf16([u, uu]).next()?.ok()?;
-                            Some(u32::from(ch))
-                        })();
-
-                        result.or_else(|| {
-                            self.input = orig_input;
-                            Some(u as u32)
-                        })
-                    } else {
-                        // If `u` is not a surrogate or is a low surrogate we can directly return it,
-                        // since all paired low surrogates should have been handled above.
-                        Some(u as u32)
-                    }
-                }
-                _ => {
-                    self.input = orig_input;
-                    None
-                }
+            if value.is_none() || !self.try_consume('}') {
+                self.input = orig_input;
+                return None;
             }
+            return value;
         }
+
+        let Some(unit) = self.try_consume_hex4_digits() else {
+            self.input = orig_input;
+            return None;
+        };
+        // A lead surrogate forms one character with an escaped trail surrogate after it.
+        // Any other escape there is an atom of its own.
+        if code_points && (0xD800..=0xDBFF).contains(&unit) {
+            let after_lead = self.input.clone();
+            if self.try_consume_str("\\u")
+                && let Some(trail) = self.try_consume_hex4_digits()
+                && (0xDC00..=0xDFFF).contains(&trail)
+            {
+                return Some(0x1_0000 + ((unit - 0xD800) << 10) + (trail - 0xDC00));
+            }
+            self.input = after_lead;
+        }
+        Some(unit)
+    }
+
+    fn try_consume_hex_digit(&mut self) -> Option<u32> {
+        let digit = self.peek().and_then(char::from_u32)?.to_digit(16)?;
+        self.next();
+        Some(digit)
+    }
+
+    /// Consumes `Hex4Digits`; on failure the caller restores the input.
+    fn try_consume_hex4_digits(&mut self) -> Option<u32> {
+        (0..4).try_fold(0, |value, _| Some(value * 16 + self.try_consume_hex_digit()?))
+    }
+
+    /// The next character of a group name, which reads a surrogate pair as one
+    /// character in every mode.
+    fn next_group_name_char(&mut self) -> Option<char> {
+        let first = self.next()?;
+        if !(0xD800..=0xDBFF).contains(&first) {
+            return char::from_u32(first);
+        }
+        let trail = self.input.next_if(|c| (0xDC00..=0xDFFF).contains(c))?;
+        char::from_u32(0x1_0000 + ((first - 0xD800) << 10) + (trail - 0xDC00))
     }
 
     fn try_consume_named_capture_group_name(&mut self) -> Option<String> {
@@ -1617,9 +1597,9 @@ where
         let orig_input = self.input.clone();
         let mut group_name = String::new();
 
-        if let Some(mut c) = self.next().and_then(char::from_u32) {
+        if let Some(mut c) = self.next_group_name_char() {
             if c == '\\' && self.try_consume('u') {
-                if let Some(escaped) = self.try_escape_unicode_sequence().and_then(char::from_u32) {
+                if let Some(escaped) = self.try_escape_unicode_sequence(true).and_then(char::from_u32) {
                     c = escaped;
                 } else {
                     self.input = orig_input;
@@ -1639,10 +1619,10 @@ where
         }
 
         loop {
-            if let Some(mut c) = self.next().and_then(char::from_u32) {
+            if let Some(mut c) = self.next_group_name_char() {
                 if c == '\\' && self.try_consume('u') {
                     if let Some(escaped) =
-                        self.try_escape_unicode_sequence().and_then(char::from_u32)
+                        self.try_escape_unicode_sequence(true).and_then(char::from_u32)
                     {
                         c = escaped;
                     } else {

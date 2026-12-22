@@ -1,17 +1,28 @@
 use crate::{DeltaBlock, FoldPair, GenUnicode};
+use std::collections::HashSet;
 
 impl GenUnicode {
+    /// The table of `Canonicalize` outside Unicode mode: a character stays as it is when
+    /// its full uppercase mapping has several characters, or when a non-ASCII character
+    /// would become an ASCII one.
     pub(crate) fn generate_uppercase(&mut self) {
         let mut fold_pairs = Vec::new();
+        let expanding: HashSet<u32> = self
+            .special_case_mappings
+            .iter()
+            .filter(|mapping| mapping.conditions.is_empty() && mapping.uppercase.len() > 1)
+            .map(|mapping| mapping.codepoint.value())
+            .collect();
 
         for data in &self.data {
             let Some(uppercase) = data.simple_uppercase_mapping else {
                 continue;
             };
-            fold_pairs.push(FoldPair {
-                orig: data.codepoint.value(),
-                folded: uppercase.value(),
-            });
+            let (orig, folded) = (data.codepoint.value(), uppercase.value());
+            if expanding.contains(&orig) || (orig >= 0x80 && folded < 0x80) {
+                continue;
+            }
+            fold_pairs.push(FoldPair { orig, folded });
         }
 
         let mut delta_blocks: Vec<DeltaBlock> = Vec::new();

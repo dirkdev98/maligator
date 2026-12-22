@@ -488,26 +488,26 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         dir: Dir,
         ip: IP,
     ) -> Option<(Input::Position, Input::Position)> {
-        Self::with_scm(re, input, dir, ip + 1, DriveScmLoop { pos, min, max })?
+        Self::with_scm(re, input, dir, ip + 1, DriveScmLoop { pos, min, max })
     }
 
     // Run `op` with the matcher of the single-character instruction at `ip`.
     // This extracts the duplicated match blocks that handle different instruction
     // types with different matcher functions, which significantly reduces code
-    // duplication and compile times. Returns None for a character the input
-    // cannot hold.
+    // duplication and compile times.
     fn with_scm<Dir: Direction, Op: ScmOperation<Input, Dir>>(
         re: &CompiledRegex,
         input: &Input,
         dir: Dir,
         ip: IP,
         op: Op,
-    ) -> Option<Op::Output> {
-        Some(match re.insns.iat(ip) {
-            &Insn::Char(c) => {
-                let c = <<Input as InputIndexer>::Element as ElementType>::try_from(c)?;
-                op.run(input, dir, scm::Char { c })
-            }
+    ) -> Op::Output {
+        match re.insns.iat(ip) {
+            &Insn::Char(c) => match <<Input as InputIndexer>::Element as ElementType>::try_from(c) {
+                Some(c) => op.run(input, dir, scm::Char { c }),
+                // A loop over a character the input cannot hold still matches zero times.
+                None => op.run(input, dir, scm::Nothing),
+            },
             &Insn::Bracket(idx) => {
                 let bc = &re.brackets[idx];
                 op.run(input, dir, scm::Bracket { bc })
@@ -530,7 +530,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             _ => {
                 unreachable!("Missing SCM: {:?}", re.insns.iat(ip));
             }
-        })
+        }
     }
 
     // Given that ip points at a loop whose body matches exactly one character, run
@@ -589,7 +589,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     check,
                     step_first: false,
                 };
-                (next, remaining) = Self::with_scm(self.re, input, dir, ip + 1, advance)??;
+                (next, remaining) = Self::with_scm(self.re, input, dir, ip + 1, advance)?;
             }
             if remaining > 0 {
                 self.bts.push(BacktrackInsn::NonGreedyLoop1Char {
@@ -789,7 +789,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                                 check,
                                 step_first: true,
                             };
-                            Self::with_scm(self.re, input, dir, loop_ip + 1, advance).flatten()
+                            Self::with_scm(self.re, input, dir, loop_ip + 1, advance)
                         }
                         None if *remaining != 0 => {
                             Self::with_scm_loop_impl(self.re, input, *loop_pos, 1, 1, dir, loop_ip)

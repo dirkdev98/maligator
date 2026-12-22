@@ -2506,10 +2506,12 @@ pub extern "C" fn mal_regexp_abi_version() -> u32 {
     MAL_REGEXP_ABI_VERSION
 }
 
-/// Decode UTF-16 code units into Unicode code points, combining valid surrogate
-/// pairs and passing lone surrogates through as their raw scalar value. Mirrors
-/// how `Regex::with_flags` feeds `pattern.chars()` to the parser.
-fn utf16_to_codepoints(units: &[u16]) -> Vec<u32> {
+/// The characters of a pattern: code points in Unicode mode, with lone surrogates
+/// as they are, and code units otherwise.
+fn pattern_characters(units: &[u16], unicode_mode: bool) -> Vec<u32> {
+    if !unicode_mode {
+        return units.iter().copied().map(u32::from).collect();
+    }
     let mut out = Vec::with_capacity(units.len());
     let mut i = 0;
     while i < units.len() {
@@ -2572,8 +2574,8 @@ fn compile_pattern(units: &[u16], flags: u32) -> Option<CompiledPatternParts> {
         });
     }
 
-    let codepoints = utf16_to_codepoints(units);
-    let re = Arc::new(Regex::from_unicode(codepoints.into_iter(), regress).ok()?);
+    let characters = pattern_characters(units, unicode_mode);
+    let re = Arc::new(Regex::from_unicode(characters.into_iter(), regress).ok()?);
     let fast = compile_fast_pattern(units, semantic_flags).map(Arc::new);
     PATTERN_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -4863,21 +4865,15 @@ mod tests {
             let units = utf16(pattern);
             let fast = compile_fast_pattern(&units, flags)
                 .unwrap_or_else(|| panic!("{pattern} has no fast plan"));
+            let semantics = regress_flags(flags);
             let regex = Regex::from_unicode(
-                utf16_to_codepoints(&units).into_iter(),
-                regress_flags(flags),
+                pattern_characters(&units, semantics.unicode).into_iter(),
+                semantics,
             )
             .unwrap_or_else(|error| panic!("{pattern}: {error:?}"));
             let mut alphabet: Vec<u16> =
                 units.iter().copied().filter(|unit| *unit < 0x80).collect();
-            // regress lets KELVIN SIGN and LONG S match ASCII letters and \w under `i`
-            // without `u`; ECMAScript's Canonicalize keeps them apart, as V8 does.
-            alphabet.extend(
-                extras
-                    .iter()
-                    .map(|unit| *unit as u16)
-                    .filter(|unit| flags == 0 || !matches!(unit, 0x17f | 0x212a)),
-            );
+            alphabet.extend(extras.iter().map(|unit| *unit as u16));
             for round in 0..1200 {
                 let mut subject: Vec<u16> = if round % 2 == 0 {
                     utf16(seed)

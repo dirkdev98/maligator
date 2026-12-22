@@ -27,6 +27,15 @@ impl<Input: InputIndexer, Dir: Direction> SingleCharMatcher<Input, Dir> for Char
     }
 }
 
+/// Insn::Char for a character no element of the input can equal.
+pub struct Nothing;
+impl<Input: InputIndexer, Dir: Direction> SingleCharMatcher<Input, Dir> for Nothing {
+    #[inline(always)]
+    fn matches(&self, _input: &Input, _dir: Dir, _pos: &mut Input::Position) -> bool {
+        false
+    }
+}
+
 /// Insn::CharSet
 pub struct CharSet<'a> {
     pub chars: &'a [u32; MAX_CHAR_SET_LENGTH],

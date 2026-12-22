@@ -455,6 +455,10 @@ impl Regex {
     /// An Error may be returned if the syntax is invalid.
     /// This allows parsing regular expressions from exotic strings in
     /// other encodings, such as UTF-16 or UTF-32.
+    ///
+    /// Without a Unicode flag every item of a UTF-16 pattern is a character of its
+    /// own, so pass code units: a quantifier or class then applies to one half of a
+    /// surrogate pair, as ECMAScript requires.
     pub fn from_unicode<I, F>(pattern: I, flags: F) -> Result<Regex, Error>
     where
         I: Iterator<Item = u32> + Clone,

@@ -30,6 +30,26 @@ output uses a disposable directory outside the runtime's Rust source tree.
 The upstream MIT and Apache licenses apply to the backend; Unicode data uses the
 license in `runtime/vendor/unicode/LICENSE.txt`.
 
+The uppercase table follows `Canonicalize` outside Unicode mode, which upper-cases one
+code unit at a time: it leaves out a character whose full uppercase in
+`SpecialCasing.txt` has several characters, and a non-ASCII character whose uppercase
+is ASCII. Case expansion outside Unicode mode uses that table instead of upstream's
+simple case folding, so `/k/i` rejects U+212A while `/k/iu` accepts it.
+
+# Pattern syntax
+
+Outside Unicode mode the runtime hands the parser UTF-16 code units, so a quantifier
+or a class applies to one half of a surrogate pair. Group names still read a pair as
+one character. The parser differs from upstream in these rules:
+
+- `\u{…}` and an escaped surrogate pair are one character only in Unicode mode and in
+  group names. Escape digits are hexadecimal digits, without a sign.
+- An escape after a lead surrogate escape stays an atom of its own unless it is the
+  trail surrogate.
+- A quantifier after `\b` or `\B` is a syntax error.
+- `\b` in a `v` class is U+0008.
+- A negated class escape adds the case variants before it takes the complement.
+
 # Matcher allocation ownership
 
 The local backtracking backend can return empty stack, loop and capture-state
@@ -85,6 +105,11 @@ when the continuation matches a few characters later. The local backend records
 the loop's position and its remaining count instead, and each backtrack matches one
 more body character with the loop's own matcher. A body that stops matching ends the
 loop's alternatives, and a surrogate pair advances as one character in Unicode mode.
+
+# Characters an input cannot hold
+
+A single-character loop over a character that byte inputs cannot hold, such as `€?`
+on an ASCII subject, matches zero times. Upstream fails the whole match.
 
 # Lookaround backtracking
 
