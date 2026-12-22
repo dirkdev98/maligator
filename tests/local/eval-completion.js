@@ -35,6 +35,20 @@ check("empty statement preserves", "11; ;", 11);
 check("empty block preserves", "12; {}", 12);
 check("declaration preserves", "13; var retained", 13);
 
+check("empty source", "", undefined);
+check("comments", " /***/ // 1\u2028\t/*\n2 */", undefined);
+check("comment before code", "/* 1 */ // 2\r3", 3);
+check("comment before a literal", "/**/ /b/.source", "b");
+for (const source of ["/* 1", "/*/", "/"]) {
+	let thrown;
+	try {
+		(0, eval)(source);
+	} catch (error) {
+		thrown = error;
+	}
+	check("unterminated " + source, "0", thrown instanceof SyntaxError ? 0 : 1);
+}
+
 const firstDynamic = Function("return 21;");
 const secondDynamic = Function("return 21;");
 if (firstDynamic === secondDynamic || firstDynamic() !== secondDynamic()) {

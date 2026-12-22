@@ -287,9 +287,42 @@ static bool may_shadow_primordials(MalRuntimeGoal goal, const MalRealm *target) 
     return !MAL_RUNNER_MUTABLE_PRIMORDIALS && (goal == MAL_RUNTIME_GOAL_SCRIPT || target->context);
 }
 
+/*
+ * Whether a source holds only white space and comments, so that it runs nothing and
+ * completes with undefined. False leaves the decision to the compiler, which also takes
+ * the white space outside ASCII.
+ */
+static bool runs_nothing(MalString *source) {
+    usize length = mal_string_length(source);
+    usize at = 0;
+    while (at < length) {
+        c16 unit = mal_string_code_unit_at(source, at++);
+        if (unit == ' ' || (unit >= '\t' && unit <= '\r')) continue;
+        if (unit != '/' || at == length) return false;
+        unit = mal_string_code_unit_at(source, at++);
+        if (unit == '/') {
+            while (at < length) {
+                unit = mal_string_code_unit_at(source, at);
+                if (unit == '\n' || unit == '\r' || unit == 0x2028 || unit == 0x2029) break;
+                at++;
+            }
+        } else if (unit == '*') {
+            c16 previous = 0;
+            for (;;) {
+                if (at == length) return false;
+                unit = mal_string_code_unit_at(source, at++);
+                if (previous == '*' && unit == '/') break;
+                previous = unit;
+            }
+        } else return false;
+    }
+    return true;
+}
+
 static MalValue run_source(MalVm *vm, MalRuntimeGoal goal, MalValue text, MalValue layout,
     MalValue environment, MalRealm *target, MalScriptLoader loader, bool *syntax_error) {
     if (!mal_value_is_string(text)) return text;
+    if (runs_nothing(mal_value_to_string(text))) return MAL_VALUE_UNDEFINED;
     MalValue roots[] = {text, layout, environment, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
