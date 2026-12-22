@@ -10,6 +10,9 @@ export type LanguageMember = string | null;
 /** A console call whose first of several arguments may be a format string with `%j`. */
 export const CONSOLE_JSON_FORMAT = "console.%j";
 
+/** A read of `process` with a key known only at run time. */
+export const PROCESS_COMPUTED = "process.*";
+
 const regexpOnly = ["regexp"];
 const normalizationOnly = ["unicode_normalization"];
 const bigintOnly = ["bigint"];
@@ -64,7 +67,9 @@ export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<st
 		case "writeBigUint64BE":
 		case "bigint":
 			return bigintOnly;
+		// The value is a Set.
 		case "allowedNodeEnvironmentFlags":
+		case PROCESS_COMPUTED:
 			return ["set"];
 		case "toTemporalInstant":
 			return ["temporal"];

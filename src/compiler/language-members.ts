@@ -1,13 +1,19 @@
 import { forEachValueOperand, GlobalRead, Op, RUNTIME } from "./ir.ts";
 import type { FamilyIr, OperandSlot } from "./ir.ts";
-import { CONSOLE_JSON_FORMAT, languageMemberInstallers } from "./member-installers.ts";
+import {
+	CONSOLE_JSON_FORMAT,
+	languageMemberInstallers,
+	PROCESS_COMPUTED,
+} from "./member-installers.ts";
 import type { LanguageMember } from "./member-installers.ts";
+import { HOST_IMPORTS, NODE_HOST_NAMESPACE } from "./node-host.ts";
 
 /** Preserve engine reachability after optimization, including members obtained as values. */
 export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 	const members = new Set<LanguageMember>();
 	const conditional = new Map<number, string>();
 	const intl = new Set<number>();
+	const processes = new Set<number>();
 	const consoles = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
@@ -16,6 +22,7 @@ export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 		let name: LanguageMember | undefined;
 		if (op === Op.Global && ir.names[a] === "Intl" && b !== GlobalRead.typeof)
 			intl.add(index);
+		if (isProcess(ir, index)) processes.add(index);
 		if (op === Op.Global && ir.names[a] === "console" && b !== GlobalRead.typeof)
 			consoles.add(index);
 		if (op === Op.GetNamed || op === Op.SetNamed) name = ir.names[b]!;
@@ -52,31 +59,73 @@ export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 			});
 		}
 	}
-	if (intl.size > 0) {
-		for (let index = 0; index < ir.length; index++) {
-			forEachValueOperand(ir, index, (value, slot) => {
-				if (!intl.has(value)) return;
-				// A namespace passed as a value can be inspected with any key.
-				const op = ir.op[index]!;
-				const name =
-					slot !== "a"
-						? null
-						: op === Op.GetNamed || op === Op.SetNamed
-							? ir.names[ir.b[index]!]!
-							: op === Op.GetElement || op === Op.SetElement
-								? keyName(ir, ir.b[index]!)
-								: null;
-				if (name === null) members.add("Intl.*");
-				else if (
-					name !== undefined &&
-					languageMemberInstallers(`Intl.${name}`).length > 0
-				)
-					members.add(`Intl.${name}`);
-			});
-		}
-	}
+	for (const name of namespaceReads(ir, intl))
+		if (name === null) members.add("Intl.*");
+		else if (languageMemberInstallers(`Intl.${name}`).length > 0)
+			members.add(`Intl.${name}`);
+	// Named reads of `process` were recorded above.
+	if (namespaceReads(ir, processes, true).has(null)) members.add(PROCESS_COMPUTED);
 	if (consoles.size > 0 && mayFormatJson(ir, consoles)) members.add(CONSOLE_JSON_FORMAT);
 	return [...members];
+}
+
+/**
+ * Whether an instruction produces `process`: the global, an import of `node:process`, or
+ * a loader's result, which is any call whose only argument is a literal with its name.
+ */
+function isProcess(ir: FamilyIr, index: number): boolean {
+	const op = ir.op[index]!;
+	const a = ir.a[index]!;
+	const b = ir.b[index]!;
+	if (op === Op.Global) return ir.names[a] === "process" && b !== GlobalRead.typeof;
+	if (op === Op.CallValue || op === Op.CallMethod) {
+		const receivers = op === Op.CallMethod ? 1 : 0;
+		if (ir.c[index] !== receivers + 1) return false;
+		const name = keyName(ir, ir.operands[b + receivers]!);
+		return name === "process" || name === "node:process";
+	}
+	if (op !== Op.Runtime || RUNTIME[a]?.name !== "hostRead") return false;
+	const { specifier, imported } = HOST_IMPORTS[ir.constants[ir.a[ir.operands[b]!]!]!]!;
+	return (
+		specifier === "node:process" &&
+		(imported === "default" || imported === NODE_HOST_NAMESPACE)
+	);
+}
+
+/**
+ * The properties read or written on a namespace object. Null stands for any key: a
+ * computed one, or whatever the code that receives the object as a value asks for.
+ */
+function namespaceReads(
+	ir: FamilyIr,
+	namespaces: ReadonlySet<number>,
+	methodsIgnoreReceiver = false,
+): ReadonlySet<string | null> {
+	const names = new Set<string | null>();
+	if (namespaces.size === 0) return names;
+	for (let index = 0; index < ir.length; index++)
+		forEachValueOperand(ir, index, (value, slot) => {
+			if (!namespaces.has(value)) return;
+			const op = ir.op[index]!;
+			if (
+				slot === "a" &&
+				(op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy)
+			)
+				names.add(ir.names[ir.b[index]!]!);
+			else if (
+				slot === "a" &&
+				(op === Op.GetElement || op === Op.SetElement || op === Op.SetElementSloppy)
+			) {
+				const name = keyName(ir, ir.b[index]!);
+				if (name !== undefined) names.add(name);
+			} else if (
+				!methodsIgnoreReceiver ||
+				op !== Op.CallMethod ||
+				!isReceiver(ir, index, slot)
+			)
+				names.add(null);
+		});
+	return names;
 }
 
 /**

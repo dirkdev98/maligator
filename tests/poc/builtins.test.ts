@@ -341,6 +341,19 @@ console.log(statement.get().n.toString());
 			`console.log(process.allowedNodeEnvironmentFlags.has("-"));`,
 		],
 		[
+			"a member of process under a computed key",
+			`const name = ["allowed", "NodeEnvironmentFlags"].join("");
+console.log(process[name].has("-"), Reflect.get(process, name).has("-"));
+`,
+		],
+		[
+			"a member of a required process under a computed key",
+			`import { createRequire } from "node:module";
+const host = createRequire(import.meta.url)("process");
+console.log(host[["allowed", "NodeEnvironmentFlags"].join("")].has("-"));
+`,
+		],
+		[
 			"util.stripVTControlCharacters",
 			`import { stripVTControlCharacters } from "node:util";
 console.log(stripVTControlCharacters("\\u001b[31mred\\u001b[39m"));
@@ -367,6 +380,16 @@ print(["%", "j"].join(""));
 		const target = sourceProject({ "main.js": main });
 		expectProductMatchesNode(target, "native");
 		expectProductMatchesNode(target, "portable");
+	});
+
+	test("a computed key on another object links nothing for process", () => {
+		const target = sourceProject({
+			"main.js": `const table = { a: 1 };\nprocess.on("exit", () => console.log(table[process.argv[2]]));\n`,
+		});
+		const built = build(target, pack);
+		expect(built.status, built.stderr).toBe(0);
+		expect(built.trace?.details.installers).not.toContain("set");
+		expect(run(target.output, ["a"]).stdout).toBe("1\n");
 	});
 
 	test("a development rebuild installs the engine newly reached by a member read", () => {

@@ -3,6 +3,7 @@ import { INTL_SERVICE_FEATURES } from "../../build-flags.ts";
 import {
 	CONSOLE_JSON_FORMAT,
 	languageMemberInstallers,
+	PROCESS_COMPUTED,
 } from "../../compiler/member-installers.ts";
 import type { LanguageMember } from "../../compiler/member-installers.ts";
 import {
@@ -301,8 +302,9 @@ export function selectInstallers(
 					requirement,
 					id,
 					member === null ? "a computed property" : `the \`${member}\` member`,
-					// The format is unknown, so a pack without the row can still run the program.
-					member === CONSOLE_JSON_FORMAT,
+					// What the program asks for is unknown, so a pack without the row can still
+					// run it.
+					member === CONSOLE_JSON_FORMAT || member === PROCESS_COMPUTED,
 				);
 	}
 	if (selected.has("streams") && (selected.has("workers") || selected.has("basics")))
