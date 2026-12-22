@@ -1974,11 +1974,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       and per-isolate grant delivery. Make markAsUntransferable also prevent ArrayBuffer
       transfer and transferToFixedLength with the required detach error.
 
-- [ ] vm's SourceTextModule, SyntheticModule, measureMemory and DONT_CONTEXTIFY, and
-      a live contextified global (contexts copy the sandbox's own enumerable
-      properties in and changed globals back, so its prototype chain, getters and
-      deletions do not reach the script), plus collection of realms whose sandboxes
-      are gone.
+- [ ] vm's SourceTextModule, SyntheticModule, measureMemory and DONT_CONTEXTIFY, an
+      importModuleDynamically callback, and file specifiers for
+      USE_MAIN_CONTEXT_DEFAULT_LOADER, which reaches the linked built-in modules only.
+      Also the collection of realms whose contexts are gone, each of which keeps its
+      sandbox alive.
 
 - [ ] node:net: extend `BlockList` with bulk, CIDR, removal and JSON operations,
       and implement `SocketAddress`

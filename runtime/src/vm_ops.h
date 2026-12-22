@@ -5531,17 +5531,6 @@ void mal_vm_check_global_var_name(MalVm *vm, MalString *name);
 /** Adds the global lexical binding `name`, whose value `cell` holds. */
 void mal_vm_declare_global_lexical_cell(MalVm *vm, MalString *name, MalValue *cell, bool immutable);
 
-typedef enum MalGlobalDeclaration {
-    /* CanDeclareGlobalFunction, a TypeError when it fails. */
-    MAL_GLOBAL_DECLARATION_FUNCTION_CHECK,
-    /* CanDeclareGlobalVar, a TypeError when it fails. */
-    MAL_GLOBAL_DECLARATION_VAR_CHECK,
-    /* CreateGlobalVarBinding. */
-    MAL_GLOBAL_DECLARATION_VAR,
-    /* CreateGlobalFunctionBinding with the function object. */
-    MAL_GLOBAL_DECLARATION_FUNCTION,
-} MalGlobalDeclaration;
-
 /*
  * One GlobalDeclarationInstantiation step for the var or function `name`: a
  * SyntaxError when a global lexical binding has the name. A script's bindings are

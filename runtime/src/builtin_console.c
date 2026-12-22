@@ -281,6 +281,10 @@ static void console_emit(MalVm *vm, FILE *stream, MalTextBuffer *line) {
         console_write_stream(vm, instance_stream, string);
         return;
     }
+#if MAL_REALMS
+    // Node shows what the console of a node:vm context logs to an inspector only.
+    if (vm->current_realm->context) return;
+#endif
     usize byte_len;
     byte *bytes = mal_string_to_utf8(string, &byte_len);
     if (bytes != nullptr) {

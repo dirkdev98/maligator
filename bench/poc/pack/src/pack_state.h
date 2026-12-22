@@ -28,6 +28,11 @@ typedef struct MalPocIsolateState {
 } MalPocIsolateState;
 
 MalPocIsolateState *mal_poc_allocate_state(MalPocDefinition **rows, i32 first, i32 end);
+#if MAL_REALMS
+/** The global variable `key` in a node:vm context, or undefined with a ReferenceError unless `typeof` reads it. */
+MalValue mal_poc_load_context_global(
+    MalVm *vm, MalValue global, MalKey key, const MalPocName *name, bool typeof_read);
+#endif
 const char *mal_poc_row_file(const MalPocDefinition *row);
 char *mal_poc_file_url(const char *root, const char *file, usize file_length);
 const MalPocPosition *mal_poc_row_positions(const MalPocDefinition *row, bool launched);

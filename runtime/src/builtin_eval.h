@@ -41,6 +41,16 @@ typedef enum {
     MAL_DYNAMIC_FUNCTION_ASYNC_GENERATOR, // AsyncGeneratorFunction → (async function* anonymous ...)
 } MalDynamicFunctionKind;
 
+/** What a dynamic import resolves against in a script the embedder compiles. */
+typedef enum {
+    /** Nothing, so every import rejects. */
+    MAL_SCRIPT_LOADER_NONE,
+    /** The host's built-in modules only: the script has no location to resolve a path from. */
+    MAL_SCRIPT_LOADER_HOST,
+    /** The script that is running. */
+    MAL_SCRIPT_LOADER_CALLER,
+} MalScriptLoader;
+
 #if MAL_REALMS
 /** The collection interval `MAL_EVAL_GC_STRESS_INTERVAL` sets while the compiler runs, or 0. */
 i32 mal_eval_compiler_stress_interval(void);
@@ -51,16 +61,6 @@ typedef enum {
     MAL_SHADOW_REALM_EVAL_FAILURE_CALLER_POLICY,
     MAL_SHADOW_REALM_EVAL_FAILURE_SANITIZE,
 } MalShadowRealmEvalFailure;
-
-/** What a dynamic import resolves against in a script the embedder compiles. */
-typedef enum {
-    /** Nothing, so every import rejects. */
-    MAL_SCRIPT_LOADER_NONE,
-    /** The host's built-in modules only: the script has no location to resolve a path from. */
-    MAL_SCRIPT_LOADER_HOST,
-    /** The script that is running. */
-    MAL_SCRIPT_LOADER_CALLER,
-} MalScriptLoader;
 
 /**
  * Compiles source text at run time. A host that links the runtime compiler sets
@@ -78,7 +78,8 @@ typedef struct MalRuntimeSourceHooks {
     MalCompletion (*shadow)(MalVm *vm, MalRealm *caller, MalRealm *target, MalValue source,
         MalShadowRealmEvalFailure *failure_out);
     MalValue (*function)(MalVm *vm, const MalValue *args, i32 arg_count,
-        MalDynamicFunctionKind kind, MalValue new_target, MalValue constructor);
+        MalDynamicFunctionKind kind, MalValue new_target, MalValue constructor,
+        MalScriptLoader loader);
     /** The text a dynamic function was compiled from, or undefined. */
     MalValue (*function_source)(MalVm *vm, i32 function);
     /** Releases what the host keeps only for reuse, before the heap is judged over its limit. */

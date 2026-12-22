@@ -366,6 +366,11 @@ MalValue mal_poc_dynamic_global(MalVm *vm, const MalPocName *name, MalPocSite *s
             MalValue value = MAL_VALUE_UNDEFINED;
             MalKey property;
             if (mal_vm_to_property_query(vm, key, &property)) {
+#if MAL_REALMS
+                if (vm->current_realm->context)
+                    value = mal_poc_load_context_global(vm, global, property, name, typeof_read);
+                else
+#endif
                 if (mal_vm_has_property(vm, global, property))
                     mal_vm_get_property(vm, global, property, &value);
                 else if (!typeof_read && vm->completion.kind != MAL_COMPLETION_THROW) {

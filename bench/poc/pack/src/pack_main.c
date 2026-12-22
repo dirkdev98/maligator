@@ -33,6 +33,7 @@
 #include "microtask.h"
 #include "module_namespace_object.h"
 #include "promise_object.h"
+#include "proxy_object.h"
 #if MAL_PROFILE
 #include "profile.h"
 #include "runtime/mal_bridge.h"
@@ -1540,6 +1541,17 @@ static void mal_poc_global_lexical_assign(
     }
 }
 
+#if MAL_REALMS
+MalValue mal_poc_load_context_global(
+    MalVm *vm, MalValue global, MalKey key, const MalPocName *name, bool typeof_read
+) {
+    MalValue value;
+    if (mal_proxy_traps.load_binding(vm, mal_value_to_proxy_object(global), key, &value)) return value;
+    if (!typeof_read && vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, name);
+    return MAL_VALUE_UNDEFINED;
+}
+#endif
+
 static __attribute__((noinline)) MalValue mal_poc_load_global_slow(
     MalVm *vm, MalValue global, const MalPocName *name, MalPocSite *site, bool typeof_read
 ) {
@@ -1561,6 +1573,10 @@ static __attribute__((noinline)) MalValue mal_poc_load_global_slow(
 #endif
         return row->payload.value;
     }
+#if MAL_REALMS
+    if (vm->current_realm->context)
+        return mal_poc_load_context_global(vm, global, property, name, typeof_read);
+#endif
 
     // Only a missing binding throws; one whose value is undefined reads as undefined.
     if (!mal_vm_has_property(vm, global, property)) {
@@ -1610,6 +1626,16 @@ static __attribute__((noinline)) void mal_poc_store_global_slow(
         return;
     }
     // A strict assignment never creates a global: the binding must exist at the store.
+#if MAL_REALMS
+    if (strict && vm->current_realm->context) {
+        bool found = mal_proxy_traps.find_binding(vm, mal_value_to_proxy_object(global), property);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+        if (!found) {
+            mal_poc_throw_not_defined(vm, name);
+            return;
+        }
+    } else
+#endif
     if (strict && !mal_vm_has_property(vm, global, property)) {
         if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_throw_not_defined(vm, name);
         return;
@@ -4301,9 +4327,13 @@ static MalValue mal_poc_import_request(MalVm *vm, MalValue specifier, MalValue i
             importer = mal_poc_eval_importer(vm);
             if (mal_value_is_undefined(importer)) {
                 resolvable = false;
+                // A context has no loader of its own, so what one throws is the program's.
+                MalRealm *realm = vm->current_realm;
+                if (realm->context) mal_realm_switch(vm, vm->initial_realm);
                 mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                     "A dynamic import callback was not specified.",
                     "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING");
+                mal_realm_switch(vm, realm);
             }
         }
 #endif

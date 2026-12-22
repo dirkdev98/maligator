@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "array_object.h"
+#include "ascii.h"
 #include "builtin_eval.h"
 #include "function_object.h"
 #include "gc.h"
@@ -11,13 +12,15 @@
 #include "intrinsics.h"
 #include "node_buffer.h"
 #include "node_module.h"
+#include "node_vm_context.h"
 #include "object.h"
 #include "object_ops.h"
+#include "proxy_object.h"
 #include "value.h"
 #include "value_ops.h"
 #include "vm_ops.h"
 
-enum { VM_SLOT_CONTEXT_BRAND, VM_SLOT_SCRIPT_BRAND, VM_SLOT_COUNT };
+enum { VM_SLOT_CONTEXT_BRAND, VM_SLOT_SCRIPT_BRAND, VM_SLOT_DEFAULT_LOADER, VM_SLOT_COUNT };
 
 static MalValue vm_slot(MalValue callee, i32 slot) {
     return mal_native_function_object_get_slot(
@@ -40,8 +43,7 @@ static MalValue vm_private_state(MalValue object, MalValue brand) {
 }
 
 static void vm_define_private_state(MalValue object, MalValue brand, MalValue state) {
-    MalPropertyDesc desc = mal_intrinsic_data_desc(state, MAL_PROPERTY_NONE);
-    mal_object_define_own(mal_value_to_object(object), vm_brand_key(brand), &desc);
+    mal_object_add_private(mal_value_to_object(object), vm_brand_key(brand), state);
 }
 
 #if !MAL_REALMS
@@ -51,43 +53,69 @@ static void vm_throw_requires_realms(MalVm *vm) {
 #endif
 
 static bool vm_require_object(MalVm *vm, MalValue value) {
-    if (mal_value_is_object(value)) return true;
+    if (mal_value_is_object(value) && !mal_value_is_callable(value)) return true;
     mal_node_throw_invalid_arg_type(vm, "object", "of type object", value);
     return false;
 }
 
-// Compiles `code` as a script any realm can run any number of times: its checked source
-// text where the runtime compiler runs source, a spliced entry's number otherwise.
-// False with a pending throw, whose early errors belong to the calling realm.
-static bool vm_compile_code(MalVm *vm, MalValue code, MalValue *script) {
+/*
+ * What the `importModuleDynamically` option lets a script import. False with a pending
+ * throw. Node takes a callback only with a flag that this runtime does not have, and
+ * rejects every import() without it, so a callback gives the script no loader.
+ */
+static bool vm_script_loader(
+    MalVm *vm, MalValue options, MalValue callee, MalScriptLoader *loader
+) {
+    *loader = MAL_SCRIPT_LOADER_NONE;
+    if (!mal_value_is_object(options)) return true;
+    MalValue option;
+    if (!mal_vm_get_property(
+            vm, options, mal_intrinsic_string_key(vm, "importModuleDynamically"), &option)) return false;
+    if (option == vm_slot(callee, VM_SLOT_DEFAULT_LOADER)) *loader = MAL_SCRIPT_LOADER_HOST;
+    else if (!mal_value_is_undefined(option) && !mal_value_is_callable(option)) {
+        mal_node_throw_invalid_arg_type(
+            vm, "options.importModuleDynamically", "of type function", option);
+        return false;
+    }
+    return true;
+}
+
+// Replaces the rooted `code` with a script any realm can run any number of times: its
+// source text where the runtime compiler runs source, a spliced entry's number otherwise.
+// False with a pending throw. Only a `check` reports early errors before a run, in the
+// calling realm.
+static bool vm_compile_code(MalVm *vm, MalValue *code, bool check) {
     MalString *source = nullptr;
-    if (!mal_vm_to_string(vm, code, &source)) return false;
-    *script = mal_value_from_string(source);
+    if (!mal_vm_to_string(vm, *code, &source)) return false;
+    *code = mal_value_from_string(source);
 #if MAL_REALMS
     if (vm->runtime_source != nullptr) {
+        if (!check) return true;
         mal_gc_native_rooted_begin(vm);
-        bool compiled = vm->runtime_source->check_script(vm, *script);
+        bool compiled = vm->runtime_source->check_script(vm, *code);
         mal_gc_native_rooted_end(vm);
         return compiled;
     }
 #endif
-    i32 entry = mal_vm_compile_script(vm, *script);
+    (void) check;
+    i32 entry = mal_vm_compile_script(vm, *code);
     if (entry < 0) return false;
-    *script = mal_value_from_f64((f64) entry);
+    *code = mal_value_from_f64((f64) entry);
     return true;
 }
 
 // Runs a compiled script in the current realm.
-static MalValue vm_run_script(MalVm *vm, MalValue script) {
+static MalValue vm_run_script(MalVm *vm, MalValue script, MalScriptLoader loader) {
 #if MAL_REALMS
     if (mal_value_is_string(script)) {
         mal_gc_native_rooted_begin(vm);
-        MalValue result = vm->runtime_source->script(
-            vm, vm->current_realm, script, MAL_SCRIPT_LOADER_NONE).value;
+        MalValue result =
+            vm->runtime_source->script(vm, vm->current_realm, script, loader).value;
         mal_gc_native_rooted_end(vm);
         return result;
     }
 #endif
+    (void) loader;
     return mal_vm_run_script_entry(vm, (i32) mal_ops_number_as_f64(script));
 }
 
@@ -104,12 +132,42 @@ static MalValue node_vm_collect_garbage(
     return mal_value_new_undefined();
 }
 
+// Node names the global object after the class of its sandbox.
+static MalString *vm_class_name(MalVm *vm, MalValue sandbox) {
+    if (mal_value_is_proxy_object(sandbox)) return nullptr;
+    MalPropertyResolution constructor = mal_object_resolve_property(
+        mal_value_to_object(sandbox), mal_intrinsic_string_key(vm, "constructor"));
+    if (!constructor.found || !mal_value_is_callable(constructor.desc.value)) return nullptr;
+    MalString *name = mal_vm_callable_name(vm, constructor.desc.value);
+    return name == nullptr || mal_string_length(name) == 0 || mal_string_equals_ascii(name, "Object")
+        ? nullptr : name;
+}
+
+// Puts the sandbox in front of a new realm's global object.
 static void node_vm_install_context(MalVm *vm, void *data) {
-    (void) data;
-    if (!vm->node_v8_expose_gc) return;
+    const MalValue *sandbox = data;
     MalObject *global = mal_value_to_object(mal_realm_global(vm->current_realm));
-    mal_intrinsic_define_method_n(
-        vm, global, "gc", 0, node_vm_collect_garbage);
+    if (vm->node_v8_expose_gc)
+        mal_intrinsic_define_method_n(vm, global, "gc", 0, node_vm_collect_garbage);
+    MalString *class_name = vm_class_name(vm, *sandbox);
+    if (class_name != nullptr) {
+        MalPropertyDesc tag = mal_intrinsic_data_desc(mal_value_from_string(class_name),
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_object_define_own(
+            global, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &tag);
+    }
+    MalValue context = mal_node_vm_context_global_new(vm, mal_value_from_object(global), *sandbox);
+    vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS] = context;
+    vm->current_realm->context = true;
+    // As in Node, an object of the realm's own sits between the global object and
+    // %Object.prototype%.
+    mal_object_set_prototype(global, mal_intrinsic_new_object(vm));
+    // Written in place: no attribute changes, and the main realm keeps the fast paths
+    // that replacing a primordial binding would turn off.
+    MalPropertyLookup self = mal_object_get_own(global, mal_intrinsic_string_key(vm, "globalThis"));
+    if (self.entry == nullptr) abort();
+    mal_table_entry_set_value(mal_object_overflow(global), self.entry, context);
+    mal_gc_card(&global->header, context);
 }
 
 static MalRealm *vm_context_realm(MalVm *vm, MalValue callee, MalValue sandbox) {
@@ -121,15 +179,15 @@ static MalRealm *vm_context_realm(MalVm *vm, MalValue callee, MalValue sandbox) 
     return nullptr;
 }
 
-// The sandbox only references its realm's global; realms are VM-lifetime roots,
-// so the association never keeps the sandbox itself alive.
+// The realm's global object keeps the sandbox, which closures of the context still reach
+// once the program dropped it. A realm lives as long as its VM, and so does the sandbox.
 static MalRealm *vm_contextify(MalVm *vm, MalValue callee, MalValue sandbox) {
     MalRealm *existing = vm_context_realm(vm, callee, sandbox);
     if (existing != nullptr) return existing;
     MalValue roots[] = {sandbox, vm_slot(callee, VM_SLOT_CONTEXT_BRAND)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalRealm *realm = mal_realm_create(vm, node_vm_install_context, nullptr);
+    MalRealm *realm = mal_realm_create(vm, node_vm_install_context, &roots[0]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_gc_unroot(&root);
         return nullptr;
@@ -147,110 +205,25 @@ static MalRealm *vm_require_context(MalVm *vm, MalValue callee, MalValue value) 
     }
     return realm;
 }
-
-enum { SYNC_FROM, SYNC_TO, SYNC_SNAPSHOT, SYNC_KEYS, SYNC_KEY, SYNC_VALUE, SYNC_ROOT_COUNT };
-enum { RUN_RESULT = SYNC_ROOT_COUNT, RUN_SCRIPT, RUN_SANDBOX, RUN_ROOT_COUNT };
-
-static bool vm_copy_properties(MalVm *vm, MalValue *roots) {
-    if (!mal_vm_own_property_keys(vm, roots[SYNC_FROM], &roots[SYNC_KEYS])) return false;
-    MalArrayObject *keys = mal_value_to_array_object(roots[SYNC_KEYS]);
-    for (u32 i = 0; i < mal_array_object_length(keys); i++) {
-        mal_array_object_dense_get(keys, i, &roots[SYNC_KEY]);
-        MalKey key = mal_key_from_value(roots[SYNC_KEY]);
-        bool present;
-        MalPropertyDesc desc;
-        if (!mal_vm_get_own_property(vm, roots[SYNC_FROM], key, &present, &desc)) return false;
-        if (!present) continue;
-        if (mal_value_is_undefined(roots[SYNC_SNAPSHOT])) {
-            if (!(desc.flags & MAL_PROPERTY_ENUMERABLE)) continue;
-            if (!mal_vm_get_property(vm, roots[SYNC_FROM], key, &roots[SYNC_VALUE])) return false;
-        } else {
-            if (desc.flags & MAL_PROPERTY_ACCESSOR) continue;
-            MalPropertyLookup before =
-                mal_object_get_own(mal_value_to_object(roots[SYNC_SNAPSHOT]), key);
-            if (before.present && mal_ops_same_value(before.desc.value, desc.value)) continue;
-            roots[SYNC_VALUE] = desc.value;
-        }
-        mal_vm_set_property(vm, roots[SYNC_TO], key, roots[SYNC_VALUE], roots[SYNC_TO]);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
-    }
-    return true;
-}
-
-static bool vm_snapshot_data_properties(MalVm *vm, MalValue *roots) {
-    if (!mal_vm_own_property_keys(vm, roots[SYNC_FROM], &roots[SYNC_KEYS])) return false;
-    MalArrayObject *keys = mal_value_to_array_object(roots[SYNC_KEYS]);
-    for (u32 i = 0; i < mal_array_object_length(keys); i++) {
-        mal_array_object_dense_get(keys, i, &roots[SYNC_KEY]);
-        MalKey key = mal_key_from_value(roots[SYNC_KEY]);
-        bool present;
-        MalPropertyDesc desc;
-        if (!mal_vm_get_own_property(vm, roots[SYNC_FROM], key, &present, &desc)) return false;
-        if (!present || (desc.flags & MAL_PROPERTY_ACCESSOR)) continue;
-        MalPropertyDesc copy = mal_intrinsic_data_desc(desc.value, MAL_PROPERTY_NONE);
-        mal_object_define_own(mal_value_to_object(roots[SYNC_SNAPSHOT]), key, &copy);
-    }
-    return true;
-}
-
-// Approximates Node's contextified global, where the sandbox itself is the global
-// object: the sandbox's own enumerable properties are copied onto the realm global
-// before the run, and globals the run created or reassigned (compared against a
-// snapshot, so untouched built-ins stay out) are copied back afterwards, even when
-// the script throws. Getters, deletions and lexical declarations do not sync.
-static MalValue vm_run_in_context(MalVm *vm, MalRealm *realm, MalValue sandbox, MalValue script) {
-    MalValue roots[RUN_ROOT_COUNT];
-    for (i32 i = 0; i < RUN_ROOT_COUNT; i++) roots[i] = mal_value_new_undefined();
-    roots[RUN_SCRIPT] = script;
-    roots[RUN_SANDBOX] = sandbox;
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    MalValue result = mal_value_new_undefined();
-    MalValue global = mal_realm_global(realm);
-
-    roots[SYNC_FROM] = roots[RUN_SANDBOX];
-    roots[SYNC_TO] = global;
-    if (!vm_copy_properties(vm, roots)) goto done;
-    roots[SYNC_FROM] = global;
-    roots[SYNC_SNAPSHOT] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
-    if (!vm_snapshot_data_properties(vm, roots)) goto done;
-
-    MalRealm *caller_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, realm);
-    roots[RUN_RESULT] = vm_run_script(vm, roots[RUN_SCRIPT]);
-    mal_vm_realm_switch_to(vm, caller_realm);
-    MalCompletion run = vm->completion;
-    if (run.kind == MAL_COMPLETION_THROW) {
-        roots[RUN_RESULT] = run.value;
-        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    }
-
-    roots[SYNC_TO] = roots[RUN_SANDBOX];
-    if (!vm_copy_properties(vm, roots)) goto done;
-    if (run.kind == MAL_COMPLETION_THROW) {
-        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = roots[RUN_RESULT]};
-        goto done;
-    }
-    result = roots[RUN_RESULT];
-
-done:
-    mal_gc_unroot(&root);
-    return result;
-}
 #endif
 
 // `context` and `script` must be rooted by the caller.
 static MalValue vm_run_script_in_context_arg(
-    MalVm *vm, MalValue callee, MalValue context, MalValue script, bool create) {
+    MalVm *vm, MalValue callee, MalValue context, MalValue script, MalScriptLoader loader, bool create) {
 #if MAL_REALMS
     MalRealm *realm = create ? vm_contextify(vm, callee, context)
                              : vm_require_context(vm, callee, context);
     if (realm == nullptr) return mal_value_new_undefined();
-    return vm_run_in_context(vm, realm, context, script);
+    MalRealm *caller_realm = vm->current_realm;
+    mal_vm_realm_switch_to(vm, realm);
+    MalValue result = vm_run_script(vm, script, loader);
+    mal_vm_realm_switch_to(vm, caller_realm);
+    return result;
 #else
     (void) callee;
     (void) context;
     (void) script;
+    (void) loader;
     (void) create;
     vm_throw_requires_realms(vm);
     return mal_value_new_undefined();
@@ -266,44 +239,7 @@ static bool vm_new_context_object(MalVm *vm, MalValue *context) {
     return vm_require_object(vm, *context);
 }
 
-#if MAL_REALMS
-/* Runs a script in the current realm. Only the default loader's symbol gives it imports. */
-static MalValue vm_run_source(MalVm *vm, MalValue code, MalValue options, MalValue default_loader) {
-    MalValue roots[] = {code, options, default_loader, MAL_VALUE_UNDEFINED};
-    MalRootSpan span;
-    mal_gc_root(&span, roots, countof(roots));
-    MalValue result = MAL_VALUE_UNDEFINED;
-    MalString *source;
-    if (!mal_vm_to_string(vm, roots[0], &source)) goto done;
-    roots[0] = mal_value_from_string(source);
-    if (mal_value_is_object(roots[1]) && !mal_vm_get_property(vm, roots[1],
-            mal_intrinsic_string_key(vm, "importModuleDynamically"), &roots[3])) goto done;
-    MalScriptLoader loader = roots[3] == roots[2] ? MAL_SCRIPT_LOADER_HOST : MAL_SCRIPT_LOADER_NONE;
-    mal_gc_native_rooted_begin(vm);
-    result = vm->runtime_source->script(vm, vm->current_realm, roots[0], loader).value;
-    mal_gc_native_rooted_end(vm);
-done:
-    mal_gc_unroot(&span);
-    return result;
-}
-#endif
-
 static MalValue node_vm_run_in_this_context(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) receiver;
-    (void) new_target;
-#if MAL_REALMS
-    if (vm->runtime_source != nullptr)
-        return vm_run_source(vm, vm_arg(args, argc, 0), vm_arg(args, argc, 1),
-            vm_slot(callee, VM_SLOT_COUNT));
-#endif
-    MalValue script;
-    if (!vm_compile_code(vm, vm_arg(args, argc, 0), &script)) return mal_value_new_undefined();
-    return vm_run_script(vm, script);
-}
-
-static MalValue node_vm_run_in_context(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) receiver;
@@ -312,11 +248,29 @@ static MalValue node_vm_run_in_context(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
+    MalScriptLoader loader;
+    if (vm_script_loader(vm, roots[1], callee, &loader) && vm_compile_code(vm, &roots[0], false))
+        result = vm_run_script(vm, roots[0], loader);
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static MalValue node_vm_run_in_context(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) receiver;
+    (void) new_target;
+    MalValue roots[] = {vm_arg(args, argc, 0), vm_arg(args, argc, 1), vm_arg(args, argc, 2)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_undefined();
+    MalScriptLoader loader;
 #if MAL_REALMS
     if (vm_require_context(vm, callee, roots[1]) == nullptr) goto done;
 #endif
-    if (!vm_compile_code(vm, roots[0], &roots[0])) goto done;
-    result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], false);
+    if (!vm_script_loader(vm, roots[2], callee, &loader)) goto done;
+    if (!vm_compile_code(vm, &roots[0], false)) goto done;
+    result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], loader, false);
 done:
     mal_gc_unroot(&root);
     return result;
@@ -327,13 +281,15 @@ static MalValue node_vm_run_in_new_context(
     MalValue new_target, MalValue callee) {
     (void) receiver;
     (void) new_target;
-    MalValue roots[] = {vm_arg(args, argc, 0), vm_arg(args, argc, 1)};
+    MalValue roots[] = {vm_arg(args, argc, 0), vm_arg(args, argc, 1), vm_arg(args, argc, 2)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
+    MalScriptLoader loader;
     if (!vm_new_context_object(vm, &roots[1])) goto done;
-    if (!vm_compile_code(vm, roots[0], &roots[0])) goto done;
-    result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], true);
+    if (!vm_script_loader(vm, roots[2], callee, &loader)) goto done;
+    if (!vm_compile_code(vm, &roots[0], false)) goto done;
+    result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], loader, true);
 done:
     mal_gc_unroot(&root);
     return result;
@@ -419,6 +375,8 @@ static MalValue node_vm_compile_function(
     }
     pieces[param_count] = roots[0];
 
+    MalScriptLoader loader;
+    if (!vm_script_loader(vm, roots[2], callee, &loader)) goto done;
     if (mal_value_is_object(roots[2])
         && !mal_vm_get_property(
             vm, roots[2], mal_intrinsic_string_key(vm, "parsingContext"), &roots[3])) {
@@ -432,18 +390,21 @@ static MalValue node_vm_compile_function(
         if (realm == nullptr) goto done;
     }
     mal_vm_realm_switch_to(vm, realm);
+    MalValue constructor = vm->intrinsics[MAL_INTRINSIC_FUNCTION_CONSTRUCTOR];
+    result = vm->runtime_source != nullptr
+        ? vm->runtime_source->function(vm, pieces, (i32) param_count + 1,
+            MAL_DYNAMIC_FUNCTION_NORMAL, mal_value_new_undefined(), constructor, loader)
+        : mal_vm_construct_function(vm, pieces, (i32) param_count + 1,
+            MAL_DYNAMIC_FUNCTION_NORMAL, mal_value_new_undefined(), constructor);
+    mal_vm_realm_switch_to(vm, caller_realm);
 #else
-    (void) callee;
     if (!mal_value_is_undefined(roots[3])) {
         vm_throw_requires_realms(vm);
         goto done;
     }
-#endif
     result = mal_vm_construct_function(
         vm, pieces, (i32) param_count + 1, MAL_DYNAMIC_FUNCTION_NORMAL,
         mal_value_new_undefined(), vm->intrinsics[MAL_INTRINSIC_FUNCTION_CONSTRUCTOR]);
-#if MAL_REALMS
-    mal_vm_realm_switch_to(vm, caller_realm);
 #endif
 
 done:
@@ -462,33 +423,44 @@ static MalValue node_vm_script_constructor(
             "Class constructor Script cannot be invoked without 'new'");
         return mal_value_new_undefined();
     }
-    MalValue roots[] = {new_target, mal_value_new_undefined(), vm_arg(args, argc, 0)};
+    // The last two become the script's private state: what to run, and its loader.
+    MalValue roots[] = {
+        new_target, mal_value_new_undefined(), vm_arg(args, argc, 0), vm_arg(args, argc, 1)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    if (!vm_compile_code(vm, roots[2], &roots[2])) goto done;
+    MalScriptLoader loader;
+    if (!vm_script_loader(vm, roots[3], callee, &loader)) goto done;
+    roots[3] = mal_value_from_i32(loader);
+    if (!vm_compile_code(vm, &roots[2], true)) goto done;
     MalObject *prototype;
     if (!mal_vm_get_prototype_from_constructor(
             vm, roots[0], MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
         goto done;
     }
     roots[1] = mal_value_from_object(mal_object_new(&vm->heap, prototype));
-    vm_define_private_state(roots[1], vm_slot(callee, VM_SLOT_SCRIPT_BRAND), roots[2]);
+    MalValue state = mal_value_from_array_object(
+        mal_array_object_new_from_values(&vm->heap, nullptr, &roots[2], 2));
+    vm_define_private_state(roots[1], vm_slot(callee, VM_SLOT_SCRIPT_BRAND), state);
     result = roots[1];
 done:
     mal_gc_unroot(&root);
     return result;
 }
 
-/* The script a `vm.Script` holds, or undefined with a pending throw for another receiver. */
-static MalValue vm_script_of(MalVm *vm, MalValue receiver, MalValue callee, const char *method) {
-    MalValue script = vm_private_state(receiver, vm_slot(callee, VM_SLOT_SCRIPT_BRAND));
-    if (mal_value_is_undefined(script)) {
+/* What a `vm.Script` runs, or undefined with a pending throw for another receiver. */
+static MalValue vm_script_of(
+    MalVm *vm, MalValue receiver, MalValue callee, const char *method, MalScriptLoader *loader) {
+    MalValue state = vm_private_state(receiver, vm_slot(callee, VM_SLOT_SCRIPT_BRAND));
+    if (mal_value_is_undefined(state)) {
         char message[96];
         snprintf(message, sizeof message, "Script.prototype.%s called on an incompatible receiver", method);
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message);
+        return state;
     }
-    return script;
+    const MalValue *fields = mal_value_to_array_object(state)->elements;
+    *loader = (MalScriptLoader) mal_value_to_i32(fields[1]);
+    return fields[0];
 }
 
 static MalValue node_vm_script_run_in_this_context(
@@ -497,20 +469,22 @@ static MalValue node_vm_script_run_in_this_context(
     (void) args;
     (void) argc;
     (void) new_target;
-    MalValue script = vm_script_of(vm, receiver, callee, "runInThisContext");
+    MalScriptLoader loader;
+    MalValue script = vm_script_of(vm, receiver, callee, "runInThisContext", &loader);
     if (mal_value_is_undefined(script)) return script;
-    return vm_run_script(vm, script);
+    return vm_run_script(vm, script, loader);
 }
 
 static MalValue vm_script_run_in(MalVm *vm, MalValue receiver, MalValue context,
     MalValue callee, const char *method, bool create) {
-    MalValue roots[] = {vm_script_of(vm, receiver, callee, method), context};
+    MalScriptLoader loader;
+    MalValue roots[] = {vm_script_of(vm, receiver, callee, method, &loader), context};
     if (mal_value_is_undefined(roots[0])) return roots[0];
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     if (!create || vm_new_context_object(vm, &roots[1]))
-        result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], create);
+        result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], loader, create);
     mal_gc_unroot(&root);
     return result;
 }
@@ -535,7 +509,8 @@ static MalValue node_vm_script_create_cached_data(
     (void) args;
     (void) argc;
     (void) new_target;
-    if (mal_value_is_undefined(vm_script_of(vm, receiver, callee, "createCachedData"))) {
+    MalScriptLoader loader;
+    if (mal_value_is_undefined(vm_script_of(vm, receiver, callee, "createCachedData", &loader))) {
         return mal_value_new_undefined();
     }
     return mal_node_buffer_from_owned_bytes(vm, nullptr, 0);
@@ -555,6 +530,7 @@ enum {
     INSTALL_MODULE,
     INSTALL_CONTEXT_BRAND,
     INSTALL_SCRIPT_BRAND,
+    INSTALL_DEFAULT_LOADER,
     INSTALL_SCRIPT_CTOR,
     INSTALL_SCRIPT_PROTO,
     INSTALL_TEMP,
@@ -565,7 +541,8 @@ static MalValue vm_define_function(
     MalVm *vm, MalValue *roots, MalValue target, const char *name, i32 length,
     MalNativeFunctionCallback callback, i32 extra_slots) {
     MalValue slots[VM_SLOT_COUNT + 1] = {
-        roots[INSTALL_CONTEXT_BRAND], roots[INSTALL_SCRIPT_BRAND], roots[INSTALL_SCRIPT_CTOR]};
+        roots[INSTALL_CONTEXT_BRAND], roots[INSTALL_SCRIPT_BRAND],
+        roots[INSTALL_DEFAULT_LOADER], roots[INSTALL_SCRIPT_CTOR]};
     roots[INSTALL_TEMP] = mal_value_from_native_function_object(
         mal_native_function_object_new_with_slots_arity(
             &vm->heap,
@@ -580,6 +557,11 @@ static MalValue vm_define_function(
 static void vm_install_module(MalVm *vm, MalValue *roots) {
     roots[INSTALL_CONTEXT_BRAND] = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     roots[INSTALL_SCRIPT_BRAND] = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    roots[INSTALL_DEFAULT_LOADER] = mal_value_from_symbol(mal_symbol_new(
+        &vm->heap, mal_intrinsic_ascii(vm, "vm_dynamic_import_main_context_default")));
+#if MAL_REALMS
+    mal_node_vm_context_register();
+#endif
     roots[INSTALL_MODULE] = mal_value_from_object(mal_intrinsic_new_object(vm));
     MalValue module = roots[INSTALL_MODULE];
 
@@ -609,31 +591,18 @@ static void vm_install_module(MalVm *vm, MalValue *roots) {
     vm_define_function(vm, roots, module, "isContext", 1, node_vm_is_context, 0);
     vm_define_function(vm, roots, module, "runInContext", 3, node_vm_run_in_context, 0);
     vm_define_function(vm, roots, module, "runInNewContext", 3, node_vm_run_in_new_context, 0);
-    MalValue run_in_this_context = vm_define_function(
-        vm, roots, module, "runInThisContext", 2, node_vm_run_in_this_context, MAL_REALMS);
+    vm_define_function(vm, roots, module, "runInThisContext", 2, node_vm_run_in_this_context, 0);
 
     roots[INSTALL_TEMP] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
     MalValue constants = roots[INSTALL_TEMP];
     mal_intrinsic_define_data(vm, mal_value_to_object(module), (const byte *) "constants",
         constants, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE | MAL_PROPERTY_ENUMERABLE);
-    static const char *const constant_names[][2] = {
-        {"USE_MAIN_CONTEXT_DEFAULT_LOADER", "vm_dynamic_import_main_context_default"},
-        {"DONT_CONTEXTIFY", "vm_context_no_contextify"},
-    };
-    for (usize i = 0; i < countof(constant_names); i++) {
-        MalValue symbol = mal_value_from_symbol(mal_symbol_new(
-            &vm->heap, mal_intrinsic_ascii(vm, (const byte *) constant_names[i][1])));
-        mal_intrinsic_define_data(vm, mal_value_to_object(constants),
-            (const byte *) constant_names[i][0], symbol, MAL_PROPERTY_ENUMERABLE);
-#if MAL_REALMS
-        if (i == 0)
-            mal_native_function_object_set_slot(
-                mal_value_to_native_function_object(run_in_this_context), VM_SLOT_COUNT, symbol);
-#endif
-    }
-#if !MAL_REALMS
-    (void) run_in_this_context;
-#endif
+    mal_intrinsic_define_data(vm, mal_value_to_object(constants),
+        (const byte *) "USE_MAIN_CONTEXT_DEFAULT_LOADER", roots[INSTALL_DEFAULT_LOADER],
+        MAL_PROPERTY_ENUMERABLE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(constants),
+        (const byte *) "DONT_CONTEXTIFY", mal_value_from_symbol(mal_symbol_new(
+            &vm->heap, mal_intrinsic_ascii(vm, "vm_context_no_contextify"))), MAL_PROPERTY_ENUMERABLE);
 }
 
 void mal_host_install_node_vm(

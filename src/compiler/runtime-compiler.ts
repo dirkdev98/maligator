@@ -25,6 +25,7 @@ __malRuntimeCompiler = (
 	prefix: DynamicFunctionPrefix | undefined,
 	parameters: string,
 	script: boolean,
+	shadowedPrimordials: boolean,
 ): Uint8Array | [string, string] => {
 	const policy = { mutablePrimordials, realms, preciseRoots };
 	const result = compileDynamicSource(
@@ -42,6 +43,7 @@ __malRuntimeCompiler = (
 							}),
 					origin: script ? "script" : "eval",
 					policy,
+					shadowedPrimordials,
 				}
 			: {
 					body: text,
@@ -50,6 +52,7 @@ __malRuntimeCompiler = (
 					parameters,
 					origin: "Function",
 					policy,
+					shadowedPrimordials,
 				},
 	);
 	if (result.kind === "image") return result.image;

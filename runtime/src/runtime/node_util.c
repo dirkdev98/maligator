@@ -387,7 +387,7 @@ UTIL_TYPE_PREDICATE(is_symbol_object, mal_value_is_primitive_wrapper(value)
 UTIL_TYPE_PREDICATE(is_generator_object, mal_value_is_generator_object(value))
 UTIL_TYPE_PREDICATE(is_module_namespace_object,
     mal_value_is_module_namespace_object(value))
-UTIL_TYPE_PREDICATE(is_proxy, mal_value_is_proxy_object(value))
+UTIL_TYPE_PREDICATE(is_proxy, mal_value_is_proxy_object(value) && !mal_value_is_context_global(value))
 UTIL_TYPE_PREDICATE(is_external, false)
 UTIL_TYPE_PREDICATE(is_key_object, mal_node_key_object_brand != nullptr && mal_node_key_object_brand(value))
 UTIL_TYPE_PREDICATE(is_crypto_key, mal_node_crypto_key_brand != nullptr && mal_node_crypto_key_brand(value))

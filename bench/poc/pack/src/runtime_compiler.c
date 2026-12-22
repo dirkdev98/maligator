@@ -189,9 +189,10 @@ static MalPortablePlan *compile_in_realm(MalVm *vm, const MalRuntimeRequest *req
             : MAL_VALUE_UNDEFINED,
         request->parameters,
         mal_value_new_boolean(request->goal == MAL_RUNTIME_GOAL_SCRIPT),
+        mal_value_new_boolean(request->shadowed_primordials),
         MAL_VALUE_UNDEFINED,
     };
-    enum { ARGUMENTS = 8, RESULT };
+    enum { ARGUMENTS = 9, RESULT };
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
     mal_realm_switch(vm, vm->runtime_compiler_realm);
@@ -278,6 +279,14 @@ static MalValue importer_for(MalVm *vm, MalScriptLoader loader) {
     abort();
 }
 
+/*
+ * A context's sandbox can shadow every built-in, also where the program's own are locked.
+ * A script is compiled before it is known which realms run it.
+ */
+static bool may_shadow_primordials(MalRuntimeGoal goal, const MalRealm *target) {
+    return !MAL_RUNNER_MUTABLE_PRIMORDIALS && (goal == MAL_RUNTIME_GOAL_SCRIPT || target->context);
+}
+
 static MalValue run_source(MalVm *vm, MalRuntimeGoal goal, MalValue text, MalValue layout,
     MalValue environment, MalRealm *target, MalScriptLoader loader, bool *syntax_error) {
     if (!mal_value_is_string(text)) return text;
@@ -287,6 +296,7 @@ static MalValue run_source(MalVm *vm, MalRuntimeGoal goal, MalValue text, MalVal
     roots[4] = importer_for(vm, loader);
     MalRuntimeRequest request = {
         .goal = goal, .text = roots[0], .parameters = MAL_VALUE_UNDEFINED, .layout = roots[1],
+        .shadowed_primordials = may_shadow_primordials(goal, target),
     };
     MalPortablePlan *plan = vm->completion.kind == MAL_COMPLETION_THROW ? nullptr
         : compile_code(vm, &request, syntax_error);
@@ -342,6 +352,7 @@ static bool check_script(MalVm *vm, MalValue source) {
     MalRuntimeRequest request = {
         .goal = MAL_RUNTIME_GOAL_SCRIPT, .text = source,
         .parameters = MAL_VALUE_UNDEFINED, .layout = MAL_VALUE_UNDEFINED,
+        .shadowed_primordials = may_shadow_primordials(MAL_RUNTIME_GOAL_SCRIPT, vm->current_realm),
     };
     MalPortablePlan *plan = compile_code(vm, &request, nullptr);
     if (plan != nullptr) mal_portable_plan_release(plan);
@@ -406,7 +417,7 @@ static MalValue function_source(
 }
 
 static MalValue create_dynamic_function(MalVm *vm, const MalValue *args, i32 count,
-    MalDynamicFunctionKind kind, MalValue new_target, MalValue constructor) {
+    MalDynamicFunctionKind kind, MalValue new_target, MalValue constructor, MalScriptLoader loader) {
     enum { PARAMETERS, BODY, NEW_TARGET, SOURCE, PROTOTYPE, REGISTRATION, RESULT, IMPORTER, SLOTS };
     MalValue roots[SLOTS];
     for (i32 slot = 0; slot < SLOTS; slot++) roots[slot] = MAL_VALUE_UNDEFINED;
@@ -432,11 +443,12 @@ static MalValue create_dynamic_function(MalVm *vm, const MalValue *args, i32 cou
     roots[BODY] = count > 0 ? parts[count - 1] : mal_value_from_string(mal_intrinsic_ascii(vm, ""));
     roots[SOURCE] = function_source(vm, kind, roots[PARAMETERS], roots[BODY]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-    roots[IMPORTER] = mal_poc_eval_importer(vm);
+    roots[IMPORTER] = importer_for(vm, loader);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     MalRuntimeRequest request = {
         .goal = MAL_RUNTIME_GOAL_FUNCTION, .kind = kind, .text = roots[BODY],
         .parameters = roots[PARAMETERS], .layout = MAL_VALUE_UNDEFINED,
+        .shadowed_primordials = may_shadow_primordials(MAL_RUNTIME_GOAL_FUNCTION, vm->current_realm),
     };
     MalPortablePlan *plan = compile_code(vm, &request, nullptr);
     if (plan == nullptr) goto done;

@@ -36,6 +36,9 @@ typedef struct MalRuntimeRequest {
     /* Direct eval: the caller's scope layout, which also carries its strictness,
      * syntactic context and private names. Otherwise undefined. */
     MalValue layout;
+    /* The code may run where a global name means something else than the built-in it
+     * names, although the executable locks its own primordials. */
+    bool shadowed_primordials;
 } MalRuntimeRequest;
 
 /*

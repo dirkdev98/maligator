@@ -1846,6 +1846,17 @@ typedef struct {
     u32 generation;
 } MalGlobalEnvironment;
 
+typedef enum MalGlobalDeclaration {
+    /* CanDeclareGlobalFunction, a TypeError when it fails. */
+    MAL_GLOBAL_DECLARATION_FUNCTION_CHECK,
+    /* CanDeclareGlobalVar, a TypeError when it fails. */
+    MAL_GLOBAL_DECLARATION_VAR_CHECK,
+    /* CreateGlobalVarBinding. */
+    MAL_GLOBAL_DECLARATION_VAR,
+    /* CreateGlobalFunctionBinding with the function object. */
+    MAL_GLOBAL_DECLARATION_FUNCTION,
+} MalGlobalDeclaration;
+
 enum { MAL_CLOSURE_METADATA_PAGE_SIZE = 128 };
 
 /** Closures retain pointers into immutable rows, so directory growth leaves the pages in place. */
@@ -1873,6 +1884,8 @@ typedef struct MalRealm {
     MalClosureMetadataPool closure_metadata;
     /** A ShadowRealm's, which only primitives and wrapped callables may enter. */
     bool isolated;
+    /** A node:vm context's, whose global object is a context global over its sandbox. */
+    bool context;
     struct MalRealm *next;
 } MalRealm;
 

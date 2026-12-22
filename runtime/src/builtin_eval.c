@@ -385,7 +385,8 @@ MalValue mal_vm_construct_function(MalVm *vm, const MalValue *args, i32 arg_coun
                                     MalValue constructor) {
 #if MAL_REALMS
     if (vm->runtime_source != nullptr)
-        return vm->runtime_source->function(vm, args, arg_count, kind, new_target, constructor);
+        return vm->runtime_source->function(
+            vm, args, arg_count, kind, new_target, constructor, MAL_SCRIPT_LOADER_CALLER);
 #endif
     // CreateDynamicFunction: the last argument is the body, the rest are the
     // parameter list (each ToString'd, joined by ","). Assemble the source

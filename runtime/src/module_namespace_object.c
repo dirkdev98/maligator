@@ -9,7 +9,12 @@
 #include "vm.h"
 
 MalValue mal_module_namespace_read(MalVm *vm, const MalModuleNamespaceExport *entry) {
+#if MAL_REALMS
+    // Host installers fill the slots of the isolate's first realm, whichever realm reads.
+    if (entry->slot >= 0) return vm->initial_realm->globals[entry->slot];
+#else
     if (entry->slot >= 0) return vm->globals[entry->slot];
+#endif
     if (entry->cell == nullptr) return entry->value;
     MalValue value = *entry->cell;
     if (entry->hoisted && mal_value_is_empty(value)) return MAL_VALUE_UNDEFINED;

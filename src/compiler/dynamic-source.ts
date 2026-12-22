@@ -28,6 +28,8 @@ export type DynamicFunctionPrefix =
 type DynamicSourceRequest = {
 	readonly origin: string;
 	readonly policy: DynamicSourcePolicy;
+	/** The code may run in a `node:vm` context, whose sandbox can define any global. */
+	readonly shadowedPrimordials?: boolean;
 } & (
 	| {
 			readonly goal: "script";
@@ -85,7 +87,9 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 				? { runtimeScript: true }
 				: { evalCode: layout ?? true }),
 			...(request.goal === "function" ? { dynamicFunction: true } : {}),
-			...(policy.mutablePrimordials ? { mutablePrimordials: true } : {}),
+			...(policy.mutablePrimordials || request.shadowedPrimordials
+				? { mutablePrimordials: true }
+				: {}),
 		});
 	} catch (error) {
 		if (error instanceof CompileError)

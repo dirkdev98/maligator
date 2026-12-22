@@ -29,6 +29,7 @@ typedef struct Entry {
     u64 hash;
     MalRuntimeGoal goal;
     MalDynamicFunctionKind kind;
+    bool shadowed_primordials;
     KeyText text;
     KeyText parameters;
     KeyText layout;
@@ -133,7 +134,8 @@ static u64 string_hash(MalValue value) {
 }
 
 static u64 request_hash(const MalRuntimeRequest *request) {
-    u64 hash = ((u64) request->goal << 8 | (u64) request->kind) * 0x9E3779B97F4A7C15ULL;
+    u64 hash = ((u64) request->shadowed_primordials << 16 | (u64) request->goal << 8 |
+        (u64) request->kind) * 0x9E3779B97F4A7C15ULL;
     hash = mix(hash, string_hash(request->text));
     hash = mix(hash, string_hash(request->parameters));
     return mix(hash, string_hash(request->layout));
@@ -146,6 +148,7 @@ static bool text_matches(const KeyText *key, MalValue value) {
 
 static bool entry_matches(const Entry *entry, u64 hash, const MalRuntimeRequest *request) {
     return entry->hash == hash && entry->goal == request->goal &&
+        entry->shadowed_primordials == request->shadowed_primordials &&
         (request->goal != MAL_RUNTIME_GOAL_FUNCTION || entry->kind == request->kind) &&
         text_matches(&entry->text, request->text) &&
         text_matches(&entry->parameters, request->parameters) &&
@@ -256,7 +259,8 @@ void mal_runtime_plan_cache_compiled(
     Entry *entry = malloc(overhead);
     if (entry == nullptr) return;
     *entry = (Entry) {
-        .hash = hash, .goal = request->goal, .kind = request->kind, .plan = plan,
+        .hash = hash, .goal = request->goal, .kind = request->kind,
+        .shadowed_primordials = request->shadowed_primordials, .plan = plan,
         .overhead = overhead, .bytes = bytes,
     };
     u8 *at = (u8 *) (entry + 1);

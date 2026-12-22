@@ -11213,6 +11213,13 @@ static MalPropertyLookup mal_vm_global_own_lookup(
 ) {
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     *global_object_out = nullptr;
+#if MAL_REALMS
+    if (vm->current_realm->context) {
+        MalPropertyLookup own = {.present = false, .entry = nullptr};
+        (void) mal_vm_get_own_property(vm, global, key, &own.present, &own.desc);
+        return own;
+    }
+#endif
     if (!mal_value_is_heap_type(global, MAL_HEAP_OBJECT)) {
         return (MalPropertyLookup) {.present = false, .entry = nullptr};
     }
@@ -11507,6 +11514,13 @@ void mal_vm_declare_global(
     mal_vm_check_global_var_name(vm, name);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     MalKey key = mal_vm_global_key(name);
+#if MAL_REALMS
+    if (vm->current_realm->context) {
+        MalProxyObject *global = mal_value_to_proxy_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
+        mal_proxy_traps.declare_binding(vm, global, step, key, value, configurable);
+        return;
+    }
+#endif
     MalObject *global_object;
     MalPropertyLookup own = mal_vm_global_own_lookup(vm, key, &global_object);
     mal_vm_global_declaration_step(vm, step, global_object, key, own, value, configurable);

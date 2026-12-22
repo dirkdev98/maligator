@@ -1786,6 +1786,7 @@ static MalValue util_options_object(UtilCtx *ctx);
 static bool util_fmt_value(UtilCtx *ctx, MalValue value, i32 recurse) {
     if (!mal_value_is_object(value)) return util_fmt_primitive(ctx, value, true);
     MalVm *vm = ctx->vm;
+    value = mal_context_global_sandbox(value);
     MalValue roots[2] = {value, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, 2);
