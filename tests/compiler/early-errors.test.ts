@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
@@ -65,4 +66,40 @@ test.each([
 	"[f().x, ...f()[0]] = []",
 ])("leaves %s in sloppy code to run time", (text) => {
 	expect(earlyError("sloppy", text)).toBeUndefined();
+});
+
+test.each([
+	"(first = async () => { (await 0); }) => first",
+	"async () => { (first = async function () { (await 0); }) => first; }",
+	"async () => { (first = { async run() { (await 0); } }) => first; }",
+	"async () => { ([first = async () => (await 0)]) => first; }",
+	"async () => { async (first = async () => (await 0)) => first; }",
+	"function* f() { (first = function* () { (yield); }) => first; }",
+	"async () => { ((await 0), async () => (await 1)); }",
+])("accepts a suspension of a parameter's own function: %s", (text) => {
+	expect(earlyError("module", text)).toBeUndefined();
+});
+
+test.each([
+	"async () => { (first = (await 0)) => first; }",
+	"async () => { (first = await 0, second = function () {}) => first; }",
+	"async () => { (first = class { [(await 0)]() {} }) => first; }",
+	"function* f() { (first = yield, second = function () {}) => first; }",
+	"function* f() { (first = (yield), second = () => { return 1; }) => first; }",
+])("rejects a suspension in a parameter itself: %s", (text) => {
+	expect(earlyError("module", text)).toBeDefined();
+});
+
+test("accepts every script the runtime's Unicode tables name in a RegExp literal", () => {
+	const tables = readFileSync(
+		"runtime/rust/vendor/regress/src/unicodetables.rs",
+		"utf8",
+	).split("Option<UnicodePropertyValueScript>")[1]!;
+	const names = [...tables.split("\n}\n")[0]!.matchAll(/"(\w+)"/g)].map(
+		([, name]) => name,
+	);
+	expect(names).toContain("Latin");
+	const literals = names.map((name) => `/\\p{Script=${name}}\\P{scx=${name}}/u`);
+	expect(earlyError("module", literals.join(";\n"))).toBeUndefined();
+	expect(earlyError("module", "/\\p{Script=Unknown_Script}/u")).toBe("1:1");
 });
