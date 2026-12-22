@@ -100,7 +100,7 @@ jobs:
         env:
           MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
         run: >-
-          npm run test:check -- --workers 4 --policy complete --lane ${{ matrix.lane }}
+          npm run test:check -- --workers 4 --lane ${{ matrix.lane }}
           ${{ matrix.shards && format('--shard {0}/{1}', matrix.shard, matrix.shards) || '' }}
 
       - name: Retain native libraries for later runs
