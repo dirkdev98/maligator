@@ -150,3 +150,41 @@ export function bindingAt(
 	}
 	return undefined;
 }
+
+/** Whether an identifier reads a binding, rather than naming a key, label or declaration. */
+export function isReference(parent: ESTree.Node, key: string | number | null): boolean {
+	switch (parent.type) {
+		case "MemberExpression":
+			return key === "object" || parent.computed;
+		case "Property":
+			return key === "value" || (key === "key" && parent.computed);
+		case "MethodDefinition":
+		case "PropertyDefinition":
+		case "AccessorProperty":
+			return key !== "key" || parent.computed;
+		case "ImportSpecifier":
+		case "ImportDefaultSpecifier":
+		case "ImportNamespaceSpecifier":
+		case "LabeledStatement":
+		case "BreakStatement":
+		case "ContinueStatement":
+		case "MetaProperty":
+			return false;
+		case "ExportSpecifier":
+			return key === "local";
+		case "VariableDeclarator":
+			return key === "init";
+		case "ClassDeclaration":
+		case "ClassExpression":
+			return key === "superClass";
+		// Only an arrow's concise body is an expression among a function's children.
+		case "FunctionDeclaration":
+		case "FunctionExpression":
+		case "ArrowFunctionExpression":
+			return key === "body";
+		case "CatchClause":
+			return false;
+		default:
+			return true;
+	}
+}

@@ -1,10 +1,13 @@
-import { renameSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { locatePack } from "../../src/application-build.ts";
 import type { EvalPolicy } from "../../src/build-config-values.ts";
 import type { Diagnostic } from "../../src/compiler/diagnostics.ts";
+import { build as buildProduct } from "../../src/driver/build.ts";
 import { readPackManifest } from "../../src/driver/pack.ts";
 import type { JobSpan } from "../../src/driver/trace.ts";
 import { developmentInstallation } from "../../src/installation-node.ts";
@@ -21,6 +24,7 @@ import {
 	exited,
 	hostTarget,
 	outputs,
+	prepareHostEvalPack,
 	prepareHostPack,
 	preparedPack,
 	recordFiles,
@@ -395,6 +399,37 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			},
 			20 * 60_000,
 		);
+
+		test("an eval-enabled portable image takes the runtime compiler from --pack, as the build API does", async () => {
+			const evalPack = prepareHostEvalPack();
+			const target = sourceProject({ "main.js": CASE_1 });
+			const config = path.join(target.graph.root, "maligator.build.ts");
+			writeConfig(config, true);
+			const cli = build(
+				target,
+				evalPack,
+				["--product", "portable", "--realms", "--config", config, "--workers", "0"],
+				driver,
+			);
+			expect(cli.status, cli.stderr).toBe(0);
+			const image = path.join(target.root, "api.image");
+			await buildProduct({
+				entry: target.graph.entry,
+				output: image,
+				product: "portable",
+				pack: evalPack,
+				realms: true,
+				config,
+				store: path.join(target.root, "api-store"),
+				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+				persistence: "off",
+			});
+			expect(readFileSync(target.output).equals(readFileSync(image))).toBe(true);
+			const { runner } = prepareRunner(evalPack);
+			expect(spawnSync(runner, [target.output], { encoding: "utf8" }).stdout).toBe(
+				"42\n",
+			);
+		});
 
 		test("the driver compiled for this host is eval-free", async () => {
 			if (driver === undefined) return;

@@ -161,7 +161,7 @@ import type {
 	PublishFault,
 	PublishedProduct,
 } from "./link.ts";
-import { readVerifiedPack } from "./pack.ts";
+import { readPackManifest, readVerifiedPack, resolvePack } from "./pack.ts";
 import type {
 	PackTarget,
 	PrimordialPolicy,
@@ -236,11 +236,13 @@ export interface BuildOptions {
 	readonly scriptGoals?: Readonly<Record<string, "sloppy" | "strict">>;
 	/**
 	 * `native` (the default) links an executable against the runtime pack; `portable`
-	 * writes an image for a prebuilt runner and neither reads the pack nor encodes
-	 * machine code.
+	 * writes an image for a prebuilt runner and encodes no machine code.
 	 */
 	readonly product?: ProductKind;
-	/** The runtime pack manifest; only a native build reads it. */
+	/**
+	 * The runtime pack manifest. A portable build reads it only when eval is enabled,
+	 * for the runtime compiler component its runner must provide.
+	 */
 	readonly pack?: string;
 	readonly ffi?: NativeFfi | StandaloneFfi;
 	readonly execution?: Execution;
@@ -388,7 +390,7 @@ interface HeadModule {
  * reopen only the modules that consume what changed.
  */
 interface ProductHead {
-	readonly schema: 9;
+	readonly schema: 10;
 	readonly assetDigest?: string;
 	readonly complexExports?: boolean;
 	/**
@@ -438,6 +440,12 @@ interface HeadIndex {
 	readonly readers: Readonly<Record<string, ReadonlyArray<number>>>;
 	/** Bindings of the constants whose initializers read a constant, by binding. */
 	readonly constantReaders: Readonly<Record<string, ReadonlyArray<string>>>;
+	/**
+	 * The modules no chain of static imports from the entry reaches, by module id:
+	 * only dynamic, namespace or `require` imports load them. Only discovery changes
+	 * import edges, so an edit on the head's graph keeps the set.
+	 */
+	readonly dynamicOnly: Readonly<Record<string, true>>;
 }
 
 /**
@@ -938,7 +946,8 @@ function withdraw(trace: Trace, destination: DestinationRequest): void {
 /**
  * What a build produces and what that needs: a native build reads and validates the
  * pack, whose target its families are encoded for and which decides the placement
- * `auto` resolves to; a portable build needs neither.
+ * `auto` resolves to; a portable build needs neither, and reads the pack's manifest
+ * only for the runtime compiler of an eval-enabled image.
  */
 type Product = (
 	| {
@@ -1005,7 +1014,9 @@ function productOf(
 					"engine.eval: true",
 					"an eval-enabled portable image requires a prepared runner pack",
 				);
-			const { pack } = readVerifiedPack(file);
+			// No pack file reaches a portable image: the runner links the component, and
+			// preparing the runner verifies the pack's files against the manifest.
+			const pack = resolvePack(file, readPackManifest(file));
 			if ((pack.primordials ?? "locked") !== (options.primordials ?? "locked"))
 				throw new CompilerUnavailableError(
 					"engine.eval: true",
@@ -1151,7 +1162,7 @@ function productOf(
  */
 function runtimeCompilerOf(
 	file: string,
-	pack: RuntimePack,
+	pack: Pick<RuntimePack, "installers" | "runtimeCompiler" | "target">,
 	options: BuildOptions,
 ): RuntimeCompilerComponent {
 	if (!pack.installers.includes("regexp"))
@@ -1233,7 +1244,7 @@ function primordialOptions(policy: PrimordialPolicy | undefined) {
 
 function readHead(store: Store | undefined, key: string): StoredHead | undefined {
 	const head = store?.getRecord<ProductHead>("product", key);
-	if (head?.schema !== 9) return undefined;
+	if (head?.schema !== 10) return undefined;
 	return { head, identities: store!.getLocal<Identities>("identities", key) };
 }
 
@@ -1528,7 +1539,7 @@ class BuildRun {
 				solveRequirement(previous, id) ??
 				// A clean build turns an error in a module only a dynamic import loads into
 				// that import's rejection, which only discovery can place.
-				(previous.namespaces && !staticallyImported(previous, id)
+				(previous.namespaces && own(previous.index.dynamicOnly, id)
 					? `${id} is not statically imported by ${entry}`
 					: undefined);
 			if (reason !== undefined) {
@@ -4277,10 +4288,10 @@ class BuildRun {
 			);
 		} else {
 			trace.count("indexRebuilds");
-			index = graphIndex(modules);
+			index = graphIndex(modules, trace);
 		}
 		const head: ProductHead = {
-			schema: 9,
+			schema: 10,
 			...(this.#assetDigest === undefined ? {} : { assetDigest: this.#assetDigest }),
 			...(modules.some((module) => module.commonJS) ? { commonJS: true } : {}),
 			...(this.#program?.workers ? { workers: true } : {}),
@@ -4659,33 +4670,6 @@ function solveRequirement(head: ProductHead, id: string): string | undefined {
 }
 
 /**
- * Whether static imports lead from the entry of `head` to `id`, so that discovery
- * fails the build on an error in it. Namespace imports count as dynamic here, since
- * the head marks both alike.
- */
-function staticallyImported(head: ProductHead, id: string): boolean {
-	const entry = head.modules.at(-1)!.id;
-	const reached = new Set([id]);
-	const pending = [id];
-	for (let target = pending.pop(); target !== undefined; target = pending.pop()) {
-		if (target === entry) return true;
-		for (const position of own(head.index.importers, target) ?? []) {
-			const importer = head.modules[position]!;
-			if (
-				!reached.has(importer.id) &&
-				importer.imports.some(
-					(use) => use.module === target && use.all !== true && use.resolveOnly !== true,
-				)
-			) {
-				reached.add(importer.id);
-				pending.push(importer.id);
-			}
-		}
-	}
-	return false;
-}
-
-/**
  * The committed head by path: its observations, and its resolutions under the path
  * each named and every link it followed, so an event for any of them finds what to
  * walk again.
@@ -4834,7 +4818,7 @@ class RecordMap<V> implements ReadonlyMap<string, V> {
  * in a module extension, and bindings, which hold a `#`, so none names an inherited
  * property; reads still go through `own`.
  */
-function graphIndex(modules: ReadonlyArray<HeadModule>): HeadIndex {
+function graphIndex(modules: ReadonlyArray<HeadModule>, trace: Trace): HeadIndex {
 	const positions: Record<string, number> = {};
 	const importers: Record<string, Array<number>> = {};
 	const readers: Record<string, Array<number>> = {};
@@ -4852,7 +4836,22 @@ function graphIndex(modules: ReadonlyArray<HeadModule>): HeadIndex {
 			(constantReaders[dependency] ??= []).push(reader);
 	});
 	for (const list of Object.values(constantReaders)) list.sort();
-	return { positions, importers, readers, constantReaders };
+	// Namespace imports count as dynamic, since the head marks both alike.
+	const entry = modules.at(-1)!;
+	const reached = new Set([entry.id]);
+	const pending = [entry];
+	while (pending.length > 0) {
+		const module = pending.pop()!;
+		trace.count("reachabilitySteps", module.imports.length);
+		for (const use of module.imports) {
+			if (use.all || use.resolveOnly || reached.has(use.module)) continue;
+			reached.add(use.module);
+			pending.push(modules[positions[use.module]!]!);
+		}
+	}
+	const dynamicOnly: Record<string, true> = {};
+	for (const { id } of modules) if (!reached.has(id)) dynamicOnly[id] = true;
+	return { positions, importers, readers, constantReaders, dynamicOnly };
 }
 
 /**
@@ -4885,6 +4884,7 @@ function updatedIndex(
 		importers: index.importers,
 		readers: withLists(index.readers, readers, (left, right) => left - right),
 		constantReaders: withLists(index.constantReaders, constantReaders),
+		dynamicOnly: index.dynamicOnly,
 	};
 }
 

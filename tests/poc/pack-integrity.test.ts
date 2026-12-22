@@ -20,6 +20,7 @@ import {
 	expect,
 	test,
 } from "vitest";
+import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
@@ -204,6 +205,52 @@ describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 		expect(build(target, packJson).status).toBe(0);
 	});
 });
+
+describe.skipIf(!buildsNative)(
+	"the runner pack of an eval-enabled portable image",
+	() => {
+		let store: string;
+
+		beforeAll(() => {
+			store = mkdtempSync(path.join(os.tmpdir(), "mal-pack-integrity-eval-"));
+		});
+
+		afterAll(() => {
+			removeProjects();
+			if (store !== undefined) rmSync(store, { recursive: true, force: true });
+		});
+
+		test(
+			"lends the image only its manifest, so a damaged compiler archive stops the runner instead",
+			() => {
+				const { packJson } = prepareHostPack({
+					store,
+					realmsEnabled: true,
+					runtimeCompiler: true,
+				});
+				const target = sourceProject({ "main.js": 'console.log((0, eval)("6 * 7"));\n' });
+				const config = path.join(target.root, "eval.config.mjs");
+				writeFileSync(config, "export default { engine: { eval: true } };\n");
+				const args = ["--product", "portable", "--realms", "--config", config];
+				const first = build(target, packJson, args);
+				expect(first.status, first.stderr).toBe(0);
+				const image = readFileSync(target.output);
+
+				const archive = readPack(packJson).runtimeCompiler!.archive;
+				truncateSync(archive, statSync(archive).size - 1);
+				const rebuilt = build(
+					{ ...target, store: path.join(target.root, "clean-store") },
+					packJson,
+					args,
+				);
+				expect(rebuilt.status, rebuilt.stderr).toBe(0);
+				expect(readFileSync(target.output).equals(image)).toBe(true);
+				expect(() => prepareRunner(packJson)).toThrow(`${archive} is damaged`);
+			},
+			30 * 60_000,
+		);
+	},
+);
 
 /** A strong main replaces the pack's weak entry point on both linkers. */
 function exitMain(pack: RuntimePack, status: number): Uint8Array {

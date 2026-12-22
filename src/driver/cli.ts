@@ -24,7 +24,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            pack; portable writes an image that a prebuilt runner
                            executes as \`<runner> <image> [arguments...]\`
                            (\`node bench/poc/runner/prepare.ts\` prints one), and
-                           reads no pack; build only
+                           reads the pack only for the runtime compiler that an
+                           eval-enabled image runs with; build only
   --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_POC_PACK);
                            \`node bench/poc/pack/prepare.ts\` prints one
   --primordials <policy>   locked or mutable; defaults to the native pack policy or
@@ -255,7 +256,7 @@ async function main(): Promise<number> {
 		product,
 		...(primordials === undefined ? {} : { primordials }),
 		...(values.realms === undefined ? {} : { realms: values.realms }),
-		...(product === "native" ? { pack } : {}),
+		...(pack === undefined ? {} : { pack }),
 		...(target === undefined ? {} : { target }),
 		store: values.store ?? compilerStoreDirectory(),
 		schedule,

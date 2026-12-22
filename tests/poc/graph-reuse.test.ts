@@ -317,7 +317,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 		pack = preparedPack();
 	}, 30 * 60_000);
 
-	test("private edits keep the graph, and a value that a namespace holds or an entry edit rebuilds it", () => {
+	test("private edits keep the graph without walking its imports, and a value that a namespace holds or an entry edit rebuilds it", () => {
 		const target = namespaceReader();
 		traced(target, pack);
 		for (const [from, to] of [
@@ -325,7 +325,11 @@ describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 			["return x * 5", "return x * 7"],
 		] as const) {
 			rewrite(target, "lib/b.js", from, to);
-			expect(graph(traced(target, pack))).toMatchObject({
+			const edit = traced(target, pack);
+			// Whether static imports reach the edited module comes from the head, so the
+			// edit's work does not grow with the module's place in the graph.
+			expect(edit.counters.reachabilitySteps).toBe(0);
+			expect(graph(edit)).toMatchObject({
 				emitted: ["lib/b.js#leaf"],
 				nodesCreated: 1,
 				rediscoverBecause: null,
@@ -369,6 +373,43 @@ describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 			);
 			expectCorrect(target, pack);
 		}
+	});
+
+	test("an import edge change places modules again, so a module switched to stays incremental and one left to a dynamic import rebuilds", () => {
+		const scale = "export function scale(x) {\n\treturn x * 3\n}\n";
+		const target = sourceProject({
+			"lib/a.js": scale,
+			"lib/b.js": scale,
+			"lib/late.js": "export const late = 1\n",
+			"lib/use.js":
+				'import { scale } from "./a.js"\nimport { late } from "./late.js"\nexport function use(x) {\n\treturn scale(x) + late\n}\n',
+			"main.js":
+				'import { use } from "./lib/use.js"\nconsole.log(use(Number(process.argv[2])))\nimport("./lib/late.js").then(({ late }) => console.log(late), (error) => console.log(error.name))\n',
+		});
+		traced(target, pack);
+		rewrite(target, "lib/use.js", '"./a.js"', '"./b.js"');
+		expect(traced(target, pack).details.rediscoverBecause).toBe(
+			"imports of lib/use.js changed",
+		);
+		expectCorrect(target, pack);
+		rewrite(target, "lib/b.js", "x * 3", "x * 5");
+		expect(graph(traced(target, pack))).toMatchObject({
+			nodesCreated: 1,
+			rediscoverBecause: null,
+		});
+		expectCorrect(target, pack);
+
+		rewrite(target, "lib/use.js", 'import { late } from "./late.js"\n', "");
+		rewrite(target, "lib/use.js", "+ late", "+ 1");
+		expect(traced(target, pack).details.rediscoverBecause).toBe(
+			"imports of lib/use.js changed",
+		);
+		expectCorrect(target, pack);
+		rewrite(target, "lib/late.js", "late = 1", "late = ");
+		expect(traced(target, pack).details.rediscoverBecause).toBe(
+			"lib/late.js is not statically imported by main.js",
+		);
+		expectCorrect(target, pack);
 	});
 });
 

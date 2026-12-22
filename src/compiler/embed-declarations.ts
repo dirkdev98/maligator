@@ -7,7 +7,7 @@ import type {
 } from "../asset-producers.ts";
 import { CompileError } from "./diagnostics.ts";
 import { traverseEstree } from "./estree-traversal.ts";
-import { bindingAt } from "./lexical-binding.ts";
+import { bindingAt, isReference } from "./lexical-binding.ts";
 import { EMBED_SOURCE_MODULE } from "./node-host.ts";
 
 export const EMBED_REQUEST_PREFIX = "maligator:embed?";
@@ -183,42 +183,6 @@ function memberName(node: ESTree.MemberExpression): string | undefined {
 	if (node.computed && node.property.type === "Literal")
 		return String(node.property.value);
 	return undefined;
-}
-
-/** Whether an identifier reads a binding, rather than naming a key, label or declaration. */
-function isReference(parent: ESTree.Node, key: string | number | null): boolean {
-	switch (parent.type) {
-		case "MemberExpression":
-			return key === "object" || parent.computed;
-		case "Property":
-			return key === "value" || (key === "key" && parent.computed);
-		case "MethodDefinition":
-		case "PropertyDefinition":
-		case "AccessorProperty":
-			return key !== "key" || parent.computed;
-		case "ImportSpecifier":
-		case "ImportDefaultSpecifier":
-		case "ImportNamespaceSpecifier":
-		case "LabeledStatement":
-		case "BreakStatement":
-		case "ContinueStatement":
-		case "MetaProperty":
-			return false;
-		case "ExportSpecifier":
-			return key === "local";
-		case "VariableDeclarator":
-			return key === "init";
-		case "ClassDeclaration":
-		case "ClassExpression":
-			return key === "superClass";
-		case "FunctionDeclaration":
-		case "FunctionExpression":
-		case "ArrowFunctionExpression":
-		case "CatchClause":
-			return false;
-		default:
-			return true;
-	}
 }
 
 /** Keep every line break of the call so the lines after it stay where they were. */

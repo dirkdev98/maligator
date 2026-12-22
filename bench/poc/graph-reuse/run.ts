@@ -76,6 +76,7 @@ const COUNTERS = [
 	"linkOrderSteps",
 	"indexRebuilds",
 	"indexUpdates",
+	"reachabilitySteps",
 	"moduleVisits",
 	"modulesReopened",
 	"familyVisits",

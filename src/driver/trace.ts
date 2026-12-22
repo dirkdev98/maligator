@@ -121,10 +121,11 @@ export interface JobSpan {
  * dependency structure the build constructs rather than reuses from the previous
  * head (`nodesCreated` build nodes, `importEdgesCopied` from the head into them,
  * `linkOrderEntries` written to a new link order, `indexRebuilds` of a graph-wide
- * index and `indexUpdates` of one list of a persisted index), integrity
- * verification (`linkInputsVerified`,
- * `productBytesHashed`, and `inputsRechecked` right before publication), what the
- * build trusted from unchanged file identities instead of hashing (`linkInputsTrusted`,
+ * index, `indexUpdates` of one list of a persisted index and `reachabilitySteps`,
+ * the import edges followed to find which modules static imports reach),
+ * integrity verification (`linkInputsVerified`, `productBytesHashed`, and
+ * `inputsRechecked` right before publication), what the build trusted from unchanged
+ * file identities instead of hashing (`linkInputsTrusted`,
  * `productBytesTrusted`, `sourceChecksTrusted`), the runtime pack's files hashed
  * (`packFilesVerified`, `packBytesVerified`) or trusted (`packFilesTrusted`) before
  * the build uses the pack, and what `ld` reads (`linkInputs`) stay
@@ -167,6 +168,7 @@ export const COUNTERS = [
 	"linkOrderEntries",
 	"indexRebuilds",
 	"indexUpdates",
+	"reachabilitySteps",
 	"programSolves",
 	"recordReads",
 	"moduleRecordReads",
