@@ -49,7 +49,7 @@ const MAX_TRIED = 16;
  * Many names read after many joins multiply however few facts are passed on; with this
  * limit the walk stays linear, and small objects never get near it.
  */
-const JOIN_LOOKUPS = 8;
+const JOIN_LOOKUPS = 4;
 
 /**
  * Pure operations that call a helper where their operands do not rule it out. Their
@@ -152,10 +152,12 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 	 */
 	let written: Array<number> = [];
 
-	const factValue = [0];
-	const factHome = [0];
-	const factSince = [0];
-	const olderFact = [0];
+	const factValue = [0, 0];
+	const factHome = [0, 0];
+	// Fact 1 is from before the first tick, so it never holds: it answers with no.
+	const REFUSED = 1;
+	const factSince = [0, -1];
+	const olderFact = [0, 0];
 	const record = (key: number, value: number, home: number, since: number) => {
 		factValue.push(value);
 		factHome.push(home);
@@ -273,42 +275,39 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 	let lookups = ir.length * JOIN_LOOKUPS;
 	/**
 	 * Answers whether a phi has `name`, after the phis that enter it. A chain of those
-	 * can be as long as the function, hence no recursion. Each phi is asked once per
-	 * name: a fact from before the first tick, which never holds, says no.
+	 * can be as long as the function, hence no recursion.
 	 */
 	const provePhi = (outermost: number, name: number) => {
+		const { blockOf } = analysis;
 		const { phiStart, phiValues, phiJumps } = analysis.phis;
-		const asked: Array<number> = [];
-		const ask = (phi: number) => {
-			asked.push(phi);
-			record(intern(Key.layout, phi, name), phi, 0, -1);
-		};
-		ask(outermost);
-		for (const phi of asked)
+		const asked = [outermost];
+		newest[intern(Key.layout, outermost, name)] = REFUSED;
+		for (let next = 0; next < asked.length; next++) {
+			const phi = asked[next]!;
 			for (let entry = phiStart[phi]!; entry < phiStart[phi + 1]!; entry++) {
-				if (executable[analysis.blockOf[phiJumps[entry]!]!] === 0) continue;
+				if (executable[blockOf[phiJumps[entry]!]!] === 0) continue;
 				if (--lookups < 0) return;
 				const object = find(phiValues[entry]!);
-				if (graph.op[object] === Op.Phi && newest[intern(Key.layout, object, name)] === 0)
-					ask(object);
+				if (graph.op[object] !== Op.Phi) continue;
+				const key = intern(Key.layout, object, name);
+				if (newest[key] !== 0) continue;
+				newest[key] = REFUSED;
+				asked.push(object);
 			}
+		}
 		// Every object that enters a described phi comes before it.
 		asked.sort((left, right) => left - right);
-		for (const phi of asked) {
+		for (let next = 0; next < asked.length; next++) {
+			const phi = asked[next]!;
 			let every = true;
 			for (let entry = phiStart[phi]!; every && entry < phiStart[phi + 1]!; entry++) {
-				const from = analysis.blockOf[phiJumps[entry]!]!;
+				const from = blockOf[phiJumps[entry]!]!;
 				if (executable[from] === 0) continue;
 				const key = intern(Key.layout, find(phiValues[entry]!), name);
 				every = known(key, from, memoryAfter[from]!) !== 0;
 			}
 			if (every)
-				record(
-					intern(Key.layout, phi, name),
-					phi,
-					analysis.blockOf[phi]!,
-					described!.get(phi)!,
-				);
+				record(intern(Key.layout, phi, name), phi, blockOf[phi]!, described!.get(phi)!);
 		}
 	};
 
