@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/record-sort-callback.mjs";
@@ -119,7 +120,9 @@ describe("record sort callback kernels", () => {
 		expect(run.status, run.stderr).toBe(0);
 		const counter = run.stderr.match(/record_sort_kernel_runs=(\d+)/);
 		expect(counter, run.stderr).not.toBeNull();
-		expect(Number(counter![1])).toBeGreaterThan(0);
+		expectMissingOptimization("sort records with a specialized kernel", () => {
+			expect(Number(counter![1])).toBeGreaterThan(0);
+		});
 	});
 
 	it("uses stable radix passes for a certified numeric record order", () => {
@@ -130,8 +133,10 @@ describe("record sort callback kernels", () => {
 		expect(run.status, run.stderr).toBe(0);
 		const counter = run.stderr.match(/\[perf-radix-sort-stats\] runs=(\d+) passes=(\d+)/);
 		expect(counter, run.stderr).not.toBeNull();
-		expect(Number(counter![1])).toBeGreaterThan(0);
-		expect(Number(counter![2])).toBeGreaterThan(0);
+		expectMissingOptimization("sort records with a specialized kernel", () => {
+			expect(Number(counter![1])).toBeGreaterThan(0);
+			expect(Number(counter![2])).toBeGreaterThan(0);
+		});
 	});
 
 	it.each(["stringMixed", "stringUncertified", "stringGetters", "stringProxies"])(

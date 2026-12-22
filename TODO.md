@@ -592,6 +592,11 @@ Runtime eval may remove source closure without invalidating authority closure.
       compiler's source. Judge first: ranking exact inlines with closed target sets ahead
       of other offers cut Express by 0.29% and v2 by 0.38% on training, with v1 flat.
 
+- [ ] Work through the checks that native tests mark with `expectMissingOptimization`.
+      Each names an optimization the compiler lacks; the program's behaviour is asserted
+      beside it. Restore the optimization and assert the check directly, or delete the
+      check once the optimization measures under its gate.
+
 ## Callback specialization
 
 - [ ] Test whether bounded loop cloning removes enough remaining exact-callback invocation

@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/record-iteration.mjs";
@@ -55,9 +56,11 @@ describe("nested record iteration", () => {
 				env: { ...process.env, MAL_PERF_STATS: "1", RECORD_ITERATION_CASE: scenario },
 			});
 			expect(run.status, run.stderr).toBe(0);
-			expect(
-				Number(run.stderr.match(/record_iteration_region_admissions=(\d+)/)?.[1] ?? 0),
-			).toBeGreaterThan(0);
+			expectMissingOptimization("keep private record arrays in packed columns", () => {
+				expect(
+					Number(run.stderr.match(/record_iteration_region_admissions=(\d+)/)?.[1] ?? 0),
+				).toBeGreaterThan(0);
+			});
 		},
 	);
 	it.each(["ordinary", "aliases", "getters"])(

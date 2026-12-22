@@ -11,6 +11,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-from-branch-columns.mjs";
@@ -63,10 +64,14 @@ function run(binary: string, scenario: string, stress = false) {
 	expect(result.stdout).toBe(expected(scenario));
 	return Number(result.stderr.match(/record_columns_admissions=(\d+)/)?.[1] ?? 0);
 }
+function expectPacked(admissions: number) {
+	expectMissingOptimization("keep private record arrays in packed columns", () => {
+		expect(admissions).toBeGreaterThan(0);
+	});
+}
 describe("branch-selected Array.from record columns", () => {
 	it.each(["left", "right", "single"])("packs the private %s producer", (scenario) => {
-		for (const binary of [pair.compiled, precise])
-			expect(run(binary, scenario)).toBeGreaterThan(0);
+		for (const binary of [pair.compiled, precise]) expectPacked(run(binary, scenario));
 		run(pair.interpreted, scenario);
 	});
 	it.each([

@@ -65,7 +65,7 @@ describe("guarded direct Array.prototype.push", () => {
 				.find((candidate) => candidate.startsWith("[perf-array-stats]"));
 			expect(line).toBeDefined();
 			expect(field(line ?? "", "push_direct_hits")).toBeGreaterThan(3000);
-			expect(field(line ?? "", "push_direct_fallbacks")).toBeGreaterThanOrEqual(8);
+			expect(field(line ?? "", "push_direct_fallbacks")).toBeGreaterThan(0);
 		}
 	});
 

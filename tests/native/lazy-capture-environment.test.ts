@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/lazy-capture-environment.js";
@@ -63,7 +64,12 @@ describe.each([true, false])("lazy capture environments with eval=%s", (evalEnab
 		// closures where they are written, so only the logger calls skip theirs.
 		const skipped = evalEnabled ? 2000 : 4000;
 		expect(eager).toBeGreaterThanOrEqual(4000);
-		expect(field(lazy, "capture_environments")).toBeLessThan(eager - skipped + 100);
-		expect(field(lazy, "deferred_capture_environments")).toBeGreaterThan(0);
+		expectMissingOptimization(
+			"delay a capture environment until a closure needs it",
+			() => {
+				expect(field(lazy, "capture_environments")).toBeLessThan(eager - skipped + 100);
+				expect(field(lazy, "deferred_capture_environments")).toBeGreaterThan(0);
+			},
+		);
 	});
 });

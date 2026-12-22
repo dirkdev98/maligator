@@ -1310,6 +1310,12 @@ static __attribute__((noinline)) MalValue mal_poc_invoke_array_method(
         mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &result)) {
         return result;
     }
+#if MAL_PERF_STATS
+    // The counted push also records element kinds, which the short one leaves out.
+    if (mal_perf_stats_enabled && callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH])
+        return mal_poc_completion_value(
+            mal_builtin_array_push_direct(vm, callee, receiver, args, count, nullptr));
+#endif
     if (mal_vm_array_push_try(vm, callee, receiver, args, (u32) count, &result)) return result;
 #if MAL_PROFILE && MAL_PERF_STATS
     return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
@@ -1368,6 +1374,7 @@ MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t 
 }
 
 static MalEnv *mal_poc_new_captures(MalVm *vm, int32_t count) {
+    MAL_PERF_COUNT(capture_environments);
     return mal_env_new_detached(vm, count, MAL_VALUE_UNDEFINED);
 }
 

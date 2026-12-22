@@ -12,6 +12,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/collection-direct.js";
@@ -61,20 +62,22 @@ describe("guarded direct Map and Set dispatch", () => {
 			.split("\n")
 			.find((candidate) => candidate.startsWith("[perf-map-stats]"));
 		expect(line).toBeDefined();
-		for (const name of [
-			"direct_get_hits",
-			"direct_set_hits",
-			"direct_map_has_hits",
-			"direct_map_delete_hits",
-			"direct_add_hits",
-			"direct_set_has_hits",
-			"direct_set_delete_hits",
-			"direct_fallbacks",
-			"entry_pair_hits",
-			"entry_pair_fallbacks",
-		]) {
-			expect(field(line ?? "", name), name).toBeGreaterThan(0);
-		}
+		expectMissingOptimization("call collection methods without the generic entry", () => {
+			for (const name of [
+				"direct_get_hits",
+				"direct_set_hits",
+				"direct_map_has_hits",
+				"direct_map_delete_hits",
+				"direct_add_hits",
+				"direct_set_has_hits",
+				"direct_set_delete_hits",
+				"direct_fallbacks",
+				"entry_pair_hits",
+				"entry_pair_fallbacks",
+			]) {
+				expect(field(line ?? "", name), name).toBeGreaterThan(0);
+			}
+		});
 		const icLine = result.stderr
 			.split("\n")
 			.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
@@ -116,5 +119,7 @@ it("dispatches the intrinsic returned by a collection method getter", () => {
 	const result = spawnSync(binary, args, { env, encoding: "utf8" });
 	expect(result.status, result.stderr).toBe(0);
 	expect(result.stdout).toBe(expected);
-	expect(field(result.stderr, "loaded_method_hits")).toBeGreaterThanOrEqual(rounds);
+	expectMissingOptimization("call collection methods without the generic entry", () => {
+		expect(field(result.stderr, "loaded_method_hits")).toBeGreaterThanOrEqual(rounds);
+	});
 }, 600_000);

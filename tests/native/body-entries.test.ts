@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/body-entries.js";
@@ -60,7 +61,9 @@ describe("native body entries", () => {
 			env: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		expect(result.status, result.stderr || result.stdout).toBe(0);
-		expect(perfCounter(result.stderr, "body_entry_calls")).toBeGreaterThan(0);
-		expect(perfCounter(result.stderr, "body_entry_adapter_calls")).toBeGreaterThan(0);
+		expectMissingOptimization("call known functions without the generic entry", () => {
+			expect(perfCounter(result.stderr, "body_entry_calls")).toBeGreaterThan(0);
+			expect(perfCounter(result.stderr, "body_entry_adapter_calls")).toBeGreaterThan(0);
+		});
 	});
 });

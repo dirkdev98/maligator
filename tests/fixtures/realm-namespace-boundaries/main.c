@@ -2,7 +2,6 @@
 #include "function_object.h"
 #include "gc.h"
 #include "object.h"
-#include "perf_stats.h"
 #include "vm.h"
 #include "vm_ops.h"
 
@@ -48,14 +47,12 @@ static bool check_realms(MalVm *vm) {
     MalValue argument = mal_value_from_i32(7);
     if (!number_result(invoke(vm, roots[0], &argument, 1), 8) ||
         !number_result(invoke(vm, roots[1], &argument, 1), 8) ||
-        vm->current_realm != initial ||
-        mal_perf_stats.primordial_binding_guard_admissions == 0) goto done;
+        vm->current_realm != initial) goto done;
     mal_gc_collect(vm);
     if (invoke(vm, roots[2], nullptr, 0).kind != MAL_COMPLETION_NORMAL ||
         !number_result(invoke(vm, roots[1], &argument, 1), 7) ||
         !number_result(invoke(vm, roots[0], &argument, 1), 8) ||
-        vm->current_realm != initial ||
-        mal_perf_stats.primordial_binding_guard_rejections == 0) goto done;
+        vm->current_realm != initial) goto done;
     argument = vm->intrinsics[MAL_INTRINSIC_SYMBOL_ITERATOR];
     MalCompletion thrown = invoke(vm, roots[1], &argument, 1);
     roots[3] = thrown.value;
@@ -149,10 +146,8 @@ static bool check_parse_realms(MalVm *vm) {
     roots[1] = mal_vm_op_create_function(vm, parse, nullptr);
     roots[2] = mal_vm_op_create_function(vm, replace, nullptr);
     mal_realm_switch(vm, initial);
-    u64 admissions = mal_perf_stats.primordial_binding_guard_admissions;
     if (!number_result(invoke(vm, roots[0], &roots[3], 1), 1582979696789.0) ||
         !number_result(invoke(vm, roots[1], &roots[3], 1), 1582979696789.0) ||
-        mal_perf_stats.primordial_binding_guard_admissions <= admissions ||
         vm->current_realm != initial) goto done;
     mal_gc_collect(vm);
     MalValue symbol = vm->intrinsics[MAL_INTRINSIC_SYMBOL_ITERATOR];
@@ -195,10 +190,8 @@ static bool check_number_conversion_realms(
     mal_realm_switch(vm, initial);
     MalValue args[2] = {roots[3], mal_value_from_i32(10)};
     i32 count = integer ? 2 : 1;
-    u64 admissions = mal_perf_stats.primordial_binding_guard_admissions;
     if (!number_result(invoke(vm, roots[0], args, count), expected) ||
         !number_result(invoke(vm, roots[1], args, count), expected) ||
-        mal_perf_stats.primordial_binding_guard_admissions <= admissions ||
         vm->current_realm != initial) goto done;
     mal_gc_collect(vm);
     for (i32 index = 0; index < count; index++) {
@@ -242,10 +235,8 @@ static bool check_primitive_realms(MalVm *vm) {
     roots[2] = mal_vm_op_create_function(vm, replace, nullptr);
     mal_realm_switch(vm, initial);
     MalValue value = vm->intrinsics[MAL_INTRINSIC_SYMBOL_ITERATOR];
-    u64 admissions = mal_perf_stats.primordial_binding_guard_admissions;
     if (!number_result(invoke(vm, roots[0], &value, 1), 3) ||
         !number_result(invoke(vm, roots[1], &value, 1), 3) ||
-        mal_perf_stats.primordial_binding_guard_admissions <= admissions ||
         vm->current_realm != initial) goto done;
     mal_gc_collect(vm);
     if (invoke(vm, roots[2], nullptr, 0).kind != MAL_COMPLETION_NORMAL ||

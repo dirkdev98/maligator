@@ -11,6 +11,7 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import type { BackendPairResult } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	buildGuardPair,
@@ -73,7 +74,9 @@ describe("global primordial calls behind the primordial-bindings guard", () => {
 			expect(result.status, result.stderr || result.stdout).toBe(0);
 			expect(result.stdout).toBe(expectedGuardOutput(guardFixture, "intact"));
 			// Each of the two warm loops samples 64 rounds through several guarded runs.
-			expect(counter(result.stderr, "admissions")).toBeGreaterThanOrEqual(2 * 64);
+			expectMissingOptimization("guard global primordials once per region", () => {
+				expect(counter(result.stderr, "admissions")).toBeGreaterThanOrEqual(2 * 64);
+			});
 			expect(counter(result.stderr, "rejections")).toBe(0);
 		});
 	});
@@ -152,7 +155,11 @@ describe("pure namespace calls in the executing realm", () => {
 		if (result.error) throw result.error;
 		expect(result.status, result.stderr).toBe(0);
 		const measured = JSON.parse(result.stdout) as { rounds: number };
-		expect(counter(result.stderr, "admissions")).toBeGreaterThanOrEqual(measured.rounds);
+		expectMissingOptimization("guard global primordials once per region", () => {
+			expect(counter(result.stderr, "admissions")).toBeGreaterThanOrEqual(
+				measured.rounds,
+			);
+		});
 		expect(counter(result.stderr, "rejections")).toBe(0);
 	});
 	it("uses owned foreign namespaces and their error prototypes after mutation", () => {

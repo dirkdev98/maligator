@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-object-values-snapshot-"));
@@ -64,17 +65,21 @@ describe("Object enumeration snapshots", () => {
 				/\[perf-object-values-snapshot-stats\] admissions=(\d+) materializations=(\d+)/,
 			);
 			expect(stats).not.toBeNull();
-			expect(Number(stats![1])).toBeGreaterThan(0);
-			expect(Number(stats![2])).toBeGreaterThan(0);
+			expectMissingOptimization("skip results the caller does not consume", () => {
+				expect(Number(stats![1])).toBeGreaterThan(0);
+				expect(Number(stats![2])).toBeGreaterThan(0);
+			});
 			if (kind === "enumeration-handlers") {
 				const keys = measured.stderr.match(
 					/\[perf-object-keys-snapshot-stats\] admissions=(\d+) materializations=(\d+)/,
 				)!;
 				expect(keys).not.toBeNull();
-				for (const counts of [stats!, keys]) {
-					expect(Number(counts[1])).toBeGreaterThanOrEqual(16);
-					expect(Number(counts[2])).toBeGreaterThanOrEqual(8);
-				}
+				expectMissingOptimization("skip results the caller does not consume", () => {
+					for (const counts of [stats!, keys]) {
+						expect(Number(counts[1])).toBeGreaterThanOrEqual(16);
+						expect(Number(counts[2])).toBeGreaterThanOrEqual(8);
+					}
+				});
 			}
 		},
 		600000,

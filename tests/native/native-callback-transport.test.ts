@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/native-callback-transport.js";
@@ -54,11 +55,13 @@ describe("typed builtin callback transport", () => {
 		});
 		expect(result.status, result.stderr || result.stdout).toBe(0);
 		expect(result.stdout).toBe(expected);
-		expect(
-			Number(result.stderr.match(/iteration_typed_callback_hits=(\d+)/)?.[1] ?? 0),
-		).toBeGreaterThan(0);
-		expect(
-			Number(result.stderr.match(/iteration_typed_callback_fallbacks=(\d+)/)?.[1] ?? 0),
-		).toBeGreaterThan(0);
+		expectMissingOptimization("pass numbers unboxed to known functions", () => {
+			expect(
+				Number(result.stderr.match(/iteration_typed_callback_hits=(\d+)/)?.[1] ?? 0),
+			).toBeGreaterThan(0);
+			expect(
+				Number(result.stderr.match(/iteration_typed_callback_fallbacks=(\d+)/)?.[1] ?? 0),
+			).toBeGreaterThan(0);
+		});
 	});
 });

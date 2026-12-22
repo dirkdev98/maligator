@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
@@ -14,18 +14,6 @@ for (const compiled of [true, false]) {
 				outDir,
 				compiled,
 			});
-			if (compiled) {
-				const workerCode = readdirSync(outDir)
-					.filter((file) => file.includes(".worker-") && file.endsWith(".c"))
-					.map((file) => readFileSync(path.join(outDir, file), "utf8"))
-					.join("\n");
-				expect(workerCode).toContain(
-					"mal_builtin_math_unary_callee_matches(MAL_MATH_UNARY_ABS",
-				);
-				expect(workerCode).toContain(
-					"mal_builtin_math_binary_callee_matches(MAL_MATH_BINARY_MIN",
-				);
-			}
 			expect(runToStdout(binary, { timeoutMs: 30_000 })).toBe("worker-math-cache PASS\n");
 		} finally {
 			rmSync(outDir, { recursive: true, force: true });

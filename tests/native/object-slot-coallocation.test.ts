@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-object-slot-coallocation-"));
 const hostGc = { MAL_HOST_GC: "1" };
@@ -55,7 +56,12 @@ describe("shaped object slot coallocation", () => {
 		expect(result.status).toBe(0);
 		assertPassLine(result.stdout, "object-slot-coallocation");
 		const hits = Number(result.stderr.match(/define_transition_hits=(\d+)/)?.[1] ?? 0);
-		expect(hits).toBeGreaterThanOrEqual(63 * 8);
+		expectMissingOptimization(
+			"define class fields through cached shape transitions",
+			() => {
+				expect(hits).toBeGreaterThanOrEqual(63 * 8);
+			},
+		);
 	});
 
 	it.each([
