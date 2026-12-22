@@ -527,7 +527,11 @@ export interface LiteralProperty {
 	readonly name: string;
 }
 
-/** What a family is besides its operations. */
+/**
+ * What a family is besides its operations. Lowering may leave a flag out, but every
+ * `Graph` and `FamilyIr` holds all of them, in one order: the passes read the columns of
+ * all families in their hottest loops, which stay fast while there is one object shape.
+ */
 export interface FamilyHeader {
 	readonly name: string;
 	readonly kind: FamilyKind;
@@ -541,20 +545,20 @@ export interface FamilyHeader {
 	readonly functionLength: number;
 	/** Whether `new` may call the function object: a function declaration's may, an arrow's may not. */
 	readonly constructible: boolean;
-	readonly classConstructor?: "base" | "derived";
+	readonly classConstructor?: "base" | "derived" | undefined;
 	/** An async function, whose calls return its result promise. */
-	readonly async?: true;
-	readonly generator?: true;
+	readonly async?: boolean;
+	readonly generator?: boolean;
 	/**
 	 * A constructor in sloppy code, whose function object owns `arguments` and `caller`.
 	 * Unset for other sloppy functions, which are indistinguishable from strict ones.
 	 */
-	readonly sloppy?: true;
+	readonly sloppy?: boolean;
 	/**
 	 * The launcher of an ES module entry, which Node evaluates inside a promise job:
 	 * the jobs its evaluation queues run before any `process.nextTick` callback.
 	 */
-	readonly moduleEntry?: true;
+	readonly moduleEntry?: boolean;
 	/** The source offset a stack overflow at the function's entry check reports. */
 	readonly entry: number;
 }
@@ -920,6 +924,8 @@ export function blockOf(ir: FamilyIr): Int32Array {
  * splits branch and `Check` edges into blocks with phis and renumbers every reference.
  */
 export interface Graph extends FamilyHeader {
+	/** Set when the body is complete, since a directive in it can make the function strict. */
+	sloppy: boolean;
 	readonly op: Array<number>;
 	readonly a: Array<number>;
 	readonly b: Array<number>;
@@ -949,11 +955,11 @@ export function emptyGraph(header: FamilyHeader): Graph {
 		functionName: header.functionName,
 		functionLength: header.functionLength,
 		constructible: header.constructible,
-		...(header.classConstructor ? { classConstructor: header.classConstructor } : {}),
-		...(header.async ? { async: true } : {}),
-		...(header.generator ? { generator: true } : {}),
-		...(header.sloppy ? { sloppy: true } : {}),
-		...(header.moduleEntry ? { moduleEntry: true } : {}),
+		classConstructor: header.classConstructor,
+		async: header.async === true,
+		generator: header.generator === true,
+		sloppy: header.sloppy === true,
+		moduleEntry: header.moduleEntry === true,
 		entry: header.entry,
 		op: [],
 		a: [],
@@ -1194,14 +1200,18 @@ export function compact(
 		functionName: graph.functionName,
 		functionLength: graph.functionLength,
 		constructible: graph.constructible,
-		...(graph.classConstructor ? { classConstructor: graph.classConstructor } : {}),
-		...(graph.async ? { async: true } : {}),
-		...(graph.generator ? { generator: true } : {}),
-		...(graph.sloppy ? { sloppy: true } : {}),
-		...(graph.moduleEntry ? { moduleEntry: true } : {}),
+		classConstructor: graph.classConstructor,
+		async: graph.async === true,
+		generator: graph.generator === true,
+		sloppy: graph.sloppy === true,
+		moduleEntry: graph.moduleEntry === true,
 		entry: graph.entry,
 		length,
-		...out,
+		op: out.op,
+		a: out.a,
+		b: out.b,
+		c: out.c,
+		position: out.position,
 		blocks: layout.length,
 		blockStart,
 		operands: Int32Array.from(outOperands),

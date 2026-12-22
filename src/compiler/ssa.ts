@@ -372,8 +372,9 @@ export class SsaBuilder {
 	}
 
 	/** Seals every block, collapses trivial phis to a fixed point and lays the family out. */
-	finish(): FamilyIr {
+	finish(strict: boolean): FamilyIr {
 		const graph = this.#graph;
+		graph.sloppy = graph.constructible && !strict;
 		for (let block = 0; block < graph.blocks.length; block++) {
 			if (!this.#sealed[block]) this.seal(block);
 		}
