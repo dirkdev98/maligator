@@ -241,12 +241,26 @@ try {
 		BUILD_TIMEOUT_MS,
 	);
 
-	test(
-		"keeps createRequire loaders that a bridge module hands on in an eval-off application and its worker",
-		async () => {
-			const exported =
-				'import { createRequire } from "node:module";\nexport { createRequire };\n';
-			const reexported = 'export { createRequire } from "node:module";\n';
+	test.each([
+		{
+			handsOn: "the factory",
+			name: "createRequire",
+			loader: "createRequire(import.meta.url)",
+			listed: 'import { createRequire } from "node:module";\nexport { createRequire };\n',
+			direct: 'export { createRequire } from "node:module";\n',
+		},
+		{
+			handsOn: "its own loader",
+			name: "req",
+			loader: "req",
+			listed:
+				'import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\nexport { req };\n',
+			direct:
+				'import { createRequire } from "node:module";\nexport const req = createRequire(import.meta.url);\n',
+		},
+	])(
+		"keeps the loaders of an eval-off application and its worker when a bridge module hands on $handsOn",
+		async ({ name, loader, listed, direct }) => {
 			const settle = `function settle(r, keys) {
 	return keys
 		.map((key) => {
@@ -262,25 +276,25 @@ try {
 			const project = projectWith(realpathSync(scratchRoot()), {
 				"package.json": '{ "name": "bridge-app", "type": "module" }\n',
 				"label.txt": "bridged\n",
-				"bridge.mjs": exported,
+				"bridge.mjs": listed,
 				"main.mjs": `import { embedFile } from "maligator:assets";
 import { createPool, createWorkerUrl } from "maligator:workers";
-import { createRequire } from "./bridge.mjs";
+import { ${name} } from "./bridge.mjs";
 ${settle}
 const keys = process.argv.slice(2);
 const label = embedFile("./label.txt").text().trim();
 const pool = createPool(createWorkerUrl("./jobs.mjs", import.meta.url), { size: 1 });
 try {
-	console.log(label, settle(createRequire(import.meta.url), keys));
+	console.log(label, settle(${loader}, keys));
 	console.log(label, await pool.run("answer", [keys]));
 } finally {
 	await pool.terminate();
 }
 `,
-				"jobs.mjs": `import { createRequire } from "./bridge.mjs";
+				"jobs.mjs": `import { ${name} } from "./bridge.mjs";
 ${settle}
 export function answer(_context, keys) {
-	return settle(createRequire(import.meta.url), keys);
+	return settle(${loader}, keys);
 }
 `,
 			});
@@ -306,9 +320,9 @@ export function answer(_context, keys) {
 			expect(await runtimeCompilerSymbols(product)).toEqual([]);
 			writeFileSync(path.join(project, "label.txt"), "edited\n");
 			buildAndRun("edited");
-			writeFileSync(path.join(project, "bridge.mjs"), reexported);
+			writeFileSync(path.join(project, "bridge.mjs"), direct);
 			buildAndRun("edited");
-			writeFileSync(path.join(project, "bridge.mjs"), exported);
+			writeFileSync(path.join(project, "bridge.mjs"), listed);
 			const restarted = sha256(buildAndRun("edited"));
 			expect(
 				sha256(

@@ -37,19 +37,16 @@ it.each([
 	["alias identity and reflected exports", "node-selected-host-alias.mjs"],
 	["the complete module for a destructured loader", "node-selected-host-loader.cjs"],
 	["the public URL export order", "node-selected-host-url-order.cjs"],
+	[
+		"the complete modules a computed lookup names",
+		"node-selected-host-runtime-lookup.cjs",
+	],
 ])("preserves %s under native host installation", (_label, file) => {
+	const env = { MAL_HOST_LOADER_KEY: "getBuiltinModule" };
 	const stdout = nodeReferenceOutput([`tests/local/${file}`], {
-		env: { ...process.env, NODE_NO_WARNINGS: "1" },
+		env: { ...process.env, ...env, NODE_NO_WARNINGS: "1" },
 	});
-	expect(runSelectedHostFixture(file)).toBe(stdout);
-});
-
-it("exposes complete builtins to opaque runtime lookup", () => {
-	expect(
-		runSelectedHostFixture("node-selected-host-runtime-lookup.cjs", {
-			MAL_HOST_LOADER_KEY: "getBuiltinModule",
-		}),
-	).toBe("string undefined undefined true\n");
+	expect(runSelectedHostFixture(file, env)).toBe(stdout);
 });
 
 function withInstallers(base: ReadonlyArray<string>, ...added: Array<string>) {
@@ -121,7 +118,7 @@ describe("node host installer link retention", () => {
 	}, 1_200_000);
 
 	it("omits optional installers from an empty Node program", () => {
-		expect(hostMainInstallers).toContain("mal_host_install_maligator");
+		expect(hostMainInstallers).not.toContain("mal_host_install_node_path");
 	});
 
 	it("links no builtin a process-only program cannot load", () => {
@@ -158,10 +155,7 @@ describe("node host installer link retention", () => {
 	);
 
 	it("links the Buffer global without installing the node:buffer module", () => {
-		if (process.platform === "linux") {
-			expect(bufferInstallers).not.toContain(BUILTIN_REGISTRY_LOOKUP);
-			return;
-		}
+		expect(bufferInstallers).not.toContain(BUILTIN_REGISTRY_LOOKUP);
 	});
 
 	it("links no Node host when the Buffer import's only read is optimized away", () => {

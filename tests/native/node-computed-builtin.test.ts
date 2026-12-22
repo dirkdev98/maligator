@@ -63,16 +63,16 @@ describe("native builtin loading", () => {
 				}),
 			);
 	});
-	it("rejects computed wrapper require for a linked builtin", () =>
-		verify("commonjs", ["node:os"], "TypeError: dynamic require is not supported\n"));
+	it("returns a linked builtin from a computed wrapper require", () =>
+		compare("commonjs", ["node:os"]));
 	it.each(["os", "node:os", "node:assert/strict", "node:sqlite"])(
 		"loads a fresh %s through createRequire and shares the builtin cache",
 		(id) => compare("created", [id]),
 	);
-	it("rejects computed wrapper require without the builtin loader installed", () =>
-		verify("selective", [], "TypeError: dynamic require is not supported\n"));
-	it("rejects a runtime specifier through a wrapper require obtained from eval", () =>
-		verify("eval", ["node:os"], "TypeError: dynamic require is not supported\n"));
+	it("finds no unlinked builtin through a computed wrapper require", () =>
+		verify("selective", [], "Error: Cannot find module 'node:os'\n"));
+	it("finds no unlinked builtin through a wrapper require obtained from eval", () =>
+		verify("eval", ["node:os"], "Error: Cannot find module 'node:os'\n"));
 	it("loads literal getBuiltinModule names without the builtin loader", () =>
 		compare("literal", []));
 	it.each(["node:os", "node:test"])("does not load an unlinked %s", (id) =>

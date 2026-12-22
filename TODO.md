@@ -178,6 +178,12 @@ Use representative compiled workloads to locate executed dispatch, allocation,
 property and collection costs. Keep field facts bounded and consumer-driven;
 static generated-code size and helper counts do not establish runtime cost.
 
+- [ ] Select only the installers of the names a program reads through `globalThis` when
+      every use is a member with a static key. One `globalThis.result = 1` now links
+      every global: 9.1 MB instead of 2.2 MB on macOS ARM. Computed keys, enumeration
+      and passing the object on keep the complete selection. The dead `node:path` and
+      `node:buffer` import tests in `node-link-retention.test.ts` observe it.
+
 - [ ] Inline more of self-compile's class-method calls. Accessor programs without a
       named read and with at most one element read now expand at their class-cell sites,
       and a site right after the class-cell load of its method takes that load's guard;
@@ -1829,10 +1835,7 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] node:http2: send ALTSVC and ORIGIN frames from `altsvc()` and `origin()`, and
       emit the client session's 'altsvc' and 'origin' events, and add received ORIGIN
-      frames to `originSet`. Load it
-      by computed name (`require(name)`, `import(name)`, `process.getBuiltinModule`)
-      once its compiled size allows adding it to every program that imports
-      `node:module`; until then those calls report it as missing.
+      frames to `originSet`.
 
 - [ ] crypto: RSA keys above 8192 bits, signing with rsa-pss keys whose MGF1 hash
       differs from the message hash, the OpenSSL curves getCurves leaves out
@@ -1920,7 +1923,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       needs TLSSocket-like sockets for 'tlsClientError'.
 
 - [ ] modules: make dynamic CommonJS wrapper `require` opt-in. Enable the runtime
-      lookup and retain the builtin loader together when the option is selected.
+      lookup and retain the builtin loader together when the option is selected. Until
+      then a computed `require(name)` in a CommonJS module, and its `require` passed to
+      other code, reach only the built-ins a program links already. With eval, an
+      unknown `node:` name throws MODULE_NOT_FOUND where Node throws
+      ERR_UNKNOWN_BUILTIN_MODULE. Add `module.require`, which has no implementation.
 
 - [ ] modules: createRequire with a computed specifier, or a base other than
       `import.meta.url`, resolves only what the module graph bundled from literal

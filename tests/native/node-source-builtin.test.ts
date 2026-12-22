@@ -251,7 +251,11 @@ describe("loaders that leave their module, with eval off", () => {
 	/** A program that settles runtime keys through `loader`, in the parent and in a pool worker. */
 	const program = (
 		name: string,
-		{ bridge, header, loader }: { bridge?: string; header: string; loader: string },
+		{
+			header,
+			loader,
+			bridge,
+		}: { header: string; loader: string; bridge?: { file: string; text: string } },
 	) => {
 		const directory = join(outDir, name);
 		mkdirSync(directory, { recursive: true });
@@ -269,7 +273,7 @@ try {
 	await pool.terminate();
 }
 `,
-			...(bridge === undefined ? {} : { "bridge.mjs": bridge }),
+			...(bridge && { [bridge.file]: bridge.text }),
 		};
 		for (const [file, text] of Object.entries(files))
 			writeFileSync(join(directory, file), text);
@@ -285,13 +289,53 @@ try {
 			name: "bridge-import-export",
 			title: "imported, then exported, by another module",
 			...bridged,
-			bridge: 'import { createRequire } from "node:module";\nexport { createRequire };\n',
+			bridge: {
+				file: "bridge.mjs",
+				text: 'import { createRequire } from "node:module";\nexport { createRequire };\n',
+			},
 		},
 		{
 			name: "bridge-reexport",
 			title: "re-exported by another module",
 			...bridged,
-			bridge: 'export { createRequire } from "node:module";\n',
+			bridge: {
+				file: "bridge.mjs",
+				text: 'export { createRequire } from "node:module";\n',
+			},
+		},
+		{
+			name: "bridge-declaration",
+			title: "made in another module's export declaration",
+			header: 'import { req } from "./bridge.mjs";\n',
+			loader: "req",
+			bridge: {
+				file: "bridge.mjs",
+				text: 'import { createRequire } from "node:module";\nexport const req = createRequire(import.meta.url);\n',
+			},
+		},
+		{
+			name: "bridge-commonjs",
+			title: "exported by a CommonJS module",
+			header: 'import { req } from "./bridge.cjs";\n',
+			loader: "req",
+			bridge: {
+				file: "bridge.cjs",
+				text: 'const { createRequire } = require("node:module");\nexports.req = createRequire(__filename);\n',
+			},
+		},
+		{
+			name: "looked-up-factory",
+			title: "made by the factory process.getBuiltinModule returns",
+			header:
+				'const { createRequire } = process.getBuiltinModule("node:module");\nconst req = createRequire(import.meta.url);\n',
+			loader: "req",
+		},
+		{
+			name: "imported-factory",
+			title: "made by the factory a dynamic import returns",
+			header:
+				'const { createRequire } = await import("node:module");\nconst req = createRequire(import.meta.url);\n',
+			loader: "req",
 		},
 		{
 			name: "borrowed-lookup",

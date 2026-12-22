@@ -260,7 +260,14 @@ all of them, and an eval-enabled program loads them from its
 [runtime compiler component](#runtime-packs). Handing `process.getBuiltinModule`,
 `createRequire` or a loader it makes to other code counts as a computed specifier
 too, whether the program passes, stores, exports or re-exports it, or reads it back
-through one of its methods such as `valueOf`.
+through one of its methods such as `valueOf`. The compiler recognizes a
+`createRequire` from a static or dynamic import of `node:module`, from
+`process.getBuiltinModule` and from the `require` of a CommonJS module.
+
+Without runtime eval, a computed name in a CommonJS module's own `require` links
+nothing, since packages often probe for optional dependencies that way. The call
+reaches only what the program links already. Call `createRequire(__filename)` for a
+loader that resolves any built-in by a computed name.
 
 The compiler can link a smaller installer when every use of a host module is a
 static export read. Passing the module object to other code, enumerating it, or
