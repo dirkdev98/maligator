@@ -6764,9 +6764,11 @@ class FamilyLowering {
 			case "ArrowFunctionExpression":
 				return true;
 			case "UnaryExpression":
-				// `+1n` throws.
+				// `+1n` throws, and `+/x/` calls the methods that convert an object.
 				return (
-					node.argument.type === "Literal" && typeof node.argument.value !== "bigint"
+					node.argument.type === "Literal" &&
+					typeof node.argument.value !== "bigint" &&
+					!("regex" in node.argument)
 				);
 			case "Identifier": {
 				if (this.#withDepth > 0 || this.#observesEvalVariables) {

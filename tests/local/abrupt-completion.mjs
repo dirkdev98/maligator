@@ -217,6 +217,60 @@ await observe("a failing assignment target closes the iterator", (note) => {
 	[target.x] = counting(note);
 });
 
+/** Runs `run` while every regular expression converts through `convert`. */
+function convertingExpressions(convert, run) {
+	const { toString } = RegExp.prototype;
+	RegExp.prototype.toString = convert;
+	try {
+		return run();
+	} finally {
+		RegExp.prototype.toString = toString;
+	}
+}
+const stepping = (note, value) => ({
+	[Symbol.iterator]: () => ({
+		next: () => (note("next"), { value, done: false }),
+		return: () => (note("return"), {}),
+	}),
+});
+await observe("a default that converts a RegExp literal runs between two steps", (note) =>
+	convertingExpressions(
+		() => note("convert", "7"),
+		() => {
+			const [a = +/x/, b = +1] = stepping(note);
+			return [a, b];
+		},
+	),
+);
+await observe("a default whose conversion throws closes the iterator once", (note) =>
+	convertingExpressions(
+		() => fail(note("convert", "convert")),
+		() => {
+			const [a = +/x/, b] = stepping(note);
+			return [a, b];
+		},
+	),
+);
+await observe(
+	"a default whose explicit conversion throws closes the iterator once",
+	(note) =>
+		convertingExpressions(
+			() => fail(note("convert", "convert")),
+			() => {
+				const [a = Number(/x/), b] = stepping(note);
+				return [a, b];
+			},
+		),
+);
+await observe("a supplied value converts no RegExp literal of a default", (note) =>
+	convertingExpressions(
+		() => note("convert", "7"),
+		() => {
+			const [a = +/x/, b] = stepping(note, 3);
+			return [a, b];
+		},
+	),
+);
 const helper = (source) => source[Symbol.iterator]();
 await observe("drop steps over items without reading them", (note) =>
 	Iterator.prototype.drop.call(helper(counting(note, { count: 3 })), 2).toArray(),

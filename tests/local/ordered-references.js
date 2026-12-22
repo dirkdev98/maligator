@@ -145,6 +145,36 @@ observe("a destructuring default is read before the iterator closes", () => {
 	};
 	return [read(), read()];
 });
+/** Runs `run` while every regular expression converts through `convert`. */
+const convertingExpressions = (convert, run) => {
+	const { toString } = RegExp.prototype;
+	RegExp.prototype.toString = convert;
+	try {
+		return run();
+	} finally {
+		RegExp.prototype.toString = toString;
+	}
+};
+observe("a destructuring default converts a RegExp literal before the next step", () =>
+	convertingExpressions(
+		() => note("convert", "7"),
+		() => {
+			const [a = +/x/, b = +1] = stepping(note);
+			return [a, b];
+		},
+	),
+);
+observe("a destructuring default whose conversion throws stops the steps", () =>
+	convertingExpressions(
+		() => {
+			throw new RangeError(note("convert", "convert"));
+		},
+		() => {
+			const [a = +/x/, b] = stepping(note);
+			return [a, b];
+		},
+	),
+);
 observe("a destructuring default that throws stops the steps", () => {
 	const [a = later, b] = stepping(note);
 	let later;

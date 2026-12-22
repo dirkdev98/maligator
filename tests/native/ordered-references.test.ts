@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
+	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-ordered-references-"));
@@ -36,6 +37,16 @@ const CASES: ReadonlyArray<readonly [name: string, log: string, result: unknown]
 	["destructuring default runs between steps", "step1,default1,step2,default2", [1, 2]],
 	["a destructuring default is read before the next step changes it", "", [1, 2, 3]],
 	["a destructuring default is read before the iterator closes", "", ["before", "after"]],
+	[
+		"a destructuring default converts a RegExp literal before the next step",
+		"next,convert,next,return",
+		[7, 1],
+	],
+	[
+		"a destructuring default whose conversion throws stops the steps",
+		"next,convert,return",
+		"RangeError",
+	],
 	[
 		"a destructuring default that throws stops the steps",
 		"next,return",
@@ -104,10 +115,15 @@ describe("ordered references", () => {
 		products = { native: compiled, portable: interpreted };
 	});
 
-	it.each(["native", "portable"] as const)(
-		"evaluates each case as the specification orders it in the %s product",
-		(product) => {
-			const lines = runToStdout(products[product]).trim().split("\n");
+	it.each([
+		["native", {}],
+		["native", STRESS_ENV],
+		["portable", {}],
+		["portable", STRESS_ENV],
+	] as const)(
+		"evaluates each case as the specification orders it in the %s product with %o",
+		(product, env) => {
+			const lines = runToStdout(products[product], { env }).trim().split("\n");
 			expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual(CASES);
 		},
 	);

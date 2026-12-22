@@ -163,6 +163,26 @@ const CASES: ReadonlyArray<OrderedCase> = [
 		"inner",
 		"released",
 	],
+	[
+		"a default that converts a RegExp literal runs between two steps",
+		"next,convert,next,return",
+		[7, 1],
+	],
+	[
+		"a default whose conversion throws closes the iterator once",
+		"next,convert,return",
+		"threw convert",
+	],
+	[
+		"a default whose explicit conversion throws closes the iterator once",
+		"next,convert,return",
+		"threw convert",
+	],
+	[
+		"a supplied value converts no RegExp literal of a default",
+		"next,next,return",
+		[3, 3],
+	],
 	["await calls a thenable once in a job", "job,call", "value"],
 	[
 		"a combinator closes its input once when resolve throws",
