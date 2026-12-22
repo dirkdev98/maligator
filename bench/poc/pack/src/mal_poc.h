@@ -297,11 +297,13 @@ typedef enum MalPocDefinitionFlag {
      * CommonJS entry or a script runs its ticks first.
      */
     MAL_POC_DEFINITION_MODULE_ENTRY = 2048,
+    /* A constructor in sloppy code, whose function object owns `arguments` and `caller`. */
+    MAL_POC_DEFINITION_SLOPPY = 4096,
     /*
      * Higher bits carry the number of binding cells owned by a module body, or the
      * number of module records of a MODULE_GRAPH launcher, which owns no cells.
      */
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 12,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 13,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {

@@ -1134,6 +1134,11 @@ typedef struct MalFunction {
     i32 position_count;
 
     bool strict;
+    /**
+     * Sloppy code whose entry binds `this` itself. Its row says `strict`, so calls
+     * pass the receiver through and stay direct.
+     */
+    bool binds_sloppy_this;
     /** Whether any activation can retain supplied arguments after entry. */
     bool needs_arguments;
     bool mapped_arguments;

@@ -615,7 +615,9 @@ export function verifyDefinitionRow(
 		(flags & DefinitionFlag.derivedConstructor &&
 			!(flags & DefinitionFlag.classConstructor)) ||
 		(flags & (DefinitionFlag.async | DefinitionFlag.generator) &&
-			flags & DefinitionFlag.constructor)
+			flags & DefinitionFlag.constructor) ||
+		(flags & DefinitionFlag.sloppy &&
+			(!(flags & DefinitionFlag.constructor) || flags & DefinitionFlag.classConstructor))
 	)
 		fail("definition row flags");
 	if (fileLength < 0) fail("definition row file");

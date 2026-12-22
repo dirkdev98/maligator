@@ -306,6 +306,7 @@ bool mal_poc_register_portable(
             .file_index = i,
             .position_count = row->position_count,
             .strict = true,
+            .binds_sloppy_this = (row->flags & MAL_POC_DEFINITION_SLOPPY) != 0,
             .has_prototype = (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_GENERATOR)) != 0,
             .is_class_constructor = (row->flags & MAL_POC_DEFINITION_CLASS) != 0,
             .is_derived_constructor = (row->flags & MAL_POC_DEFINITION_DERIVED) != 0,

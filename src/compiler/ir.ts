@@ -544,6 +544,11 @@ export interface FamilyHeader {
 	readonly async?: true;
 	readonly generator?: true;
 	/**
+	 * A constructor in sloppy code, whose function object owns `arguments` and `caller`.
+	 * Unset for other sloppy functions, which are indistinguishable from strict ones.
+	 */
+	readonly sloppy?: true;
+	/**
 	 * The launcher of an ES module entry, which Node evaluates inside a promise job:
 	 * the jobs its evaluation queues run before any `process.nextTick` callback.
 	 */
@@ -945,6 +950,7 @@ export function emptyGraph(header: FamilyHeader): Graph {
 		...(header.classConstructor ? { classConstructor: header.classConstructor } : {}),
 		...(header.async ? { async: true } : {}),
 		...(header.generator ? { generator: true } : {}),
+		...(header.sloppy ? { sloppy: true } : {}),
 		...(header.moduleEntry ? { moduleEntry: true } : {}),
 		entry: header.entry,
 		op: [],
@@ -1189,6 +1195,7 @@ export function compact(
 		...(graph.classConstructor ? { classConstructor: graph.classConstructor } : {}),
 		...(graph.async ? { async: true } : {}),
 		...(graph.generator ? { generator: true } : {}),
+		...(graph.sloppy ? { sloppy: true } : {}),
 		...(graph.moduleEntry ? { moduleEntry: true } : {}),
 		entry: graph.entry,
 		length,
@@ -1270,7 +1277,10 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 		ir.functionLength,
 		ir.constructible ? 1 : 0,
 		ir.classConstructor === "derived" ? 2 : ir.classConstructor === "base" ? 1 : 0,
-		(ir.async ? 1 : 0) | (ir.generator ? 2 : 0) | (ir.moduleEntry ? 4 : 0),
+		(ir.async ? 1 : 0) |
+			(ir.generator ? 2 : 0) |
+			(ir.moduleEntry ? 4 : 0) |
+			(ir.sloppy ? 8 : 0),
 		ir.length,
 		ir.blocks,
 	);

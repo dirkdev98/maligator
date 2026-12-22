@@ -4795,8 +4795,10 @@ class FamilyLowering {
 					: this.builder.emit(Op.Undefined, 0);
 			this.builder.emit(Op.Return, 0, value);
 		}
+		const ir = this.builder.finish();
 		this.#context.lowered.set(this.name, {
-			ir: this.builder.finish(),
+			// A directive in the body can make the function strict, so the header could not say.
+			ir: ir.constructible && !this.#strict ? { ...ir, sloppy: true } : ir,
 			lowering: this,
 			exported,
 		});

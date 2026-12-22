@@ -282,6 +282,9 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
             !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
         (!(row->flags & (MAL_POC_DEFINITION_ASYNC | MAL_POC_DEFINITION_GENERATOR)) ||
             !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
+        (!(row->flags & MAL_POC_DEFINITION_SLOPPY) ||
+            (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_CLASS)) ==
+                MAL_POC_DEFINITION_CONSTRUCTOR) &&
         row->file_length >= 0 && row->worker_alias_bytes >= 0 &&
         (!(row->worker_alias_bytes || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY)) ||
             (row->flags & MAL_POC_DEFINITION_WORKER_ENTRY)) &&
@@ -598,6 +601,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             .file_index = file_index,
             .position_count = row->position_count,
             .strict = true,
+            .binds_sloppy_this = (row->flags & MAL_POC_DEFINITION_SLOPPY) != 0,
             .has_prototype = (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_GENERATOR)) != 0,
             .is_class_constructor = (row->flags & MAL_POC_DEFINITION_CLASS) != 0,
             .is_derived_constructor = (row->flags & MAL_POC_DEFINITION_DERIVED) != 0,

@@ -6670,7 +6670,7 @@ static bool mal_vm_key_is_legacy_function_property(MalKey key) {
  */
 static bool mal_vm_function_has_legacy_properties(const MalFunction *function) {
     return function->kind == MAL_FUNCTION_KIND_NORMAL && function->has_prototype &&
-        !function->is_class_constructor && !function->strict;
+        !function->is_class_constructor && (!function->strict || function->binds_sloppy_this);
 }
 
 /**

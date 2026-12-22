@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 86;
+export const PACK_ABI_VERSION = 87;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -426,11 +426,13 @@ export const DefinitionFlag = {
 	 * CommonJS entry or a script runs its ticks first.
 	 */
 	moduleEntry: 2048,
+	/** A constructor in sloppy code, whose function object owns `arguments` and `caller`. */
+	sloppy: 4096,
 	/**
 	 * Higher bits carry the number of binding cells owned by a module body, or the
 	 * number of module records of a `moduleGraph` launcher, which owns no cells.
 	 */
-	moduleCellShift: 12,
+	moduleCellShift: 13,
 } as const;
 
 /**
