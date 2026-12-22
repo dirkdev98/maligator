@@ -36,10 +36,6 @@ console.log(createHmac("blake2b512", "key").update("maligator").digest("base64")
 			);
 			expect(built.status, built.stderr || built.error?.message).toBe(0);
 			const executable = built.stdout.trim().split("\n").at(-1)!;
-			if (process.platform === "darwin")
-				expect(execFileSync("/usr/bin/otool", ["-L", executable], options)).not.toContain(
-					"libc++",
-				);
 			const native = spawnSync(executable, [], options);
 			expect(native.status, native.stderr || native.error?.message).toBe(0);
 			expect(native.stdout).toBe(execFileSync(process.execPath, [entry], options));

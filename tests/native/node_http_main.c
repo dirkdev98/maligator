@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 
+#include "host.h"
 #include "intrinsics.h"
 #include "object.h"
 
@@ -73,6 +74,8 @@ int main(int argc, char **argv) {
     bool reverse = getenv("MAL_NODE_INSTALL_REVERSE") != nullptr;
     MalValue first[HTTP_IDENTITY_COUNT];
     MalValue repeated[HTTP_IDENTITY_COUNT];
+    // The event loop is attached before anything that installs onto it, in either order.
+    if (mal_host_attach(&vm) == nullptr) return 2;
     install_in_order(&vm, &launch, reverse);
     read_http(&vm, first);
     install_in_order(&vm, &launch, !reverse);
