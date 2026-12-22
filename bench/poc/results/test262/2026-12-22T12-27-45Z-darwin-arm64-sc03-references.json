@@ -1,0 +1,379 @@
+{
+	"slice": "SC03",
+	"base": "201e44978eed69fa5743063b2c35a56478d09d38",
+	"patches": [
+		{
+			"file": "changes-1.patch",
+			"sha256": "3e91ac6a8b7b9baf156f468fb1a77a0522c17ba98ded55018cd5da54608f9939"
+		},
+		{
+			"file": "changes-2.patch",
+			"sha256": "30b057cade6012808acad7a81a40c27110f5661c5cc577d837dd24cf75eeb150"
+		},
+		{
+			"file": "changes-3.patch",
+			"sha256": "dfd371a5100cb2dac3da3c77418def6c334c777a9f46ce6ad049ea2453184ccc"
+		}
+	],
+	"versions": {
+		"packAbi": [
+			85,
+			86
+		],
+		"portableImage": [
+			74,
+			75
+		]
+	},
+	"frozen": {
+		"corpus": {
+			"revision": "225d9c898829cd4e88a38c3605c05eba2d3730b6",
+			"tree": "f79e2179f88d43e02f266805994fef8ad5f88138"
+		},
+		"baselineDigest": "8edb39fef7f967e587ddafa1f3a3f2a27e8df10a9e5e1d361f8c1a194e861c37",
+		"runnerSourceDigest": "2b244bdc62c619085c64d308f4d3b037440ffa750fd878c5db83d5d777302eb1",
+		"compiler": "9d87a10b1d300a901a5733951c705caae0d1db22bf2668cde4836f36297f5310",
+		"packs": {
+			"compiled": {
+				"identity": "dea4f1b673c4d57d078b7295a4d1882b5725aa96d111b163e7a6ee0ec88e8d1f",
+				"target": "aarch64-apple-darwin",
+				"realms": true,
+				"runtimeCompiler": true
+			},
+			"native": {
+				"identity": "dea4f1b673c4d57d078b7295a4d1882b5725aa96d111b163e7a6ee0ec88e8d1f",
+				"target": "aarch64-apple-darwin",
+				"realms": true,
+				"runtimeCompiler": true
+			}
+		},
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"cpu": "Apple M3 Pro",
+			"node": "v26.13.0"
+		},
+		"policy": {
+			"policy": "complete",
+			"product": "portable",
+			"compileDeadlineMs": 180000,
+			"runDeadlineMs": 120000,
+			"workers": 4,
+			"measure": false
+		}
+	},
+	"comparedWith": {
+		"compiler": "31626a7c6d2c1428828867ceaeda7361cc18dd61053d908c4aea2f6025f605db",
+		"runner": "1b4db1e317cc131ba114da0ece771762bcb69fe3",
+		"platform": "linux",
+		"arch": "x64"
+	},
+	"runs": {
+		"compiledLanguage": {
+			"files": 26165,
+			"keys": 52330,
+			"verdicts": {
+				"PASSED": 48165,
+				"SKIPPED": 3938,
+				"FAILED": 172,
+				"COMPILE_FAILED": 46,
+				"UNSUPPORTED": 8,
+				"COMPILER_CRASHED": 1
+			},
+			"transitions": {
+				"FAILED (UNSUPPORTED) -> PASSED": [
+					"annexB/language/expressions/assignmenttargettype/callexpression-as-for-in-lhs.js",
+					"annexB/language/expressions/assignmenttargettype/callexpression-as-for-of-lhs.js",
+					"annexB/language/expressions/assignmenttargettype/callexpression-in-compound-assignment.js",
+					"annexB/language/expressions/assignmenttargettype/callexpression-in-postfix-update.js",
+					"annexB/language/expressions/assignmenttargettype/callexpression-in-prefix-update.js",
+					"annexB/language/expressions/assignmenttargettype/callexpression.js",
+					"annexB/language/expressions/assignmenttargettype/cover-callexpression-and-asyncarrowhead.js"
+				],
+				"FAILED (FAILED) -> PASSED": [
+					"language/expressions/assignment/fn-name-lhs-cover.js",
+					"language/expressions/class/elements/static-field-anonymous-function-name.js",
+					"language/expressions/delete/super-property-uninitialized-this.js",
+					"language/expressions/logical-assignment/lgcl-and-assignment-operator-topropertykey-once.js",
+					"language/expressions/logical-assignment/lgcl-nullish-assignment-operator-topropertykey-once.js",
+					"language/expressions/logical-assignment/lgcl-or-assignment-operator-topropertykey-once.js",
+					"language/identifier-resolution/assign-to-global-undefined.js",
+					"language/statements/class/elements/static-field-anonymous-function-name.js",
+					"staging/sm/Function/function-name-assignment.js",
+					"staging/sm/Function/function-name-computed-01.js",
+					"staging/sm/Function/function-name-computed-02.js",
+					"staging/sm/Math/exp-exact.js",
+					"staging/sm/Math/log2-approx.js",
+					"staging/sm/PrivateName/names.js",
+					"staging/sm/expressions/destructuring-pattern-parenthesized.js",
+					"staging/sm/expressions/short-circuit-compound-assignment-anon-fns.js",
+					"staging/sm/expressions/short-circuit-compound-assignment-property-key-evaluation.js"
+				],
+				"verdict CRASHED -> FAILED": [
+					"staging/sm/Array/to-length.js"
+				]
+			}
+		},
+		"nativeChangedDirectories": {
+			"files": 5596,
+			"keys": 11192,
+			"verdicts": {
+				"FAILED": 48,
+				"SKIPPED": 619,
+				"PASSED": 10525
+			},
+			"transitions": {
+				"FAILED (UNSUPPORTED) -> PASSED": [
+					"annexB/language/expressions/assignmenttargettype/callexpression-as-for-in-lhs.js",
+					"annexB/language/expressions/assignmenttargettype/callexpression-as-for-of-lhs.js",
+					"annexB/language/expressions/assignmenttargettype/callexpression-in-compound-assignment.js",
+					"annexB/language/expressions/assignmenttargettype/callexpression-in-postfix-update.js",
+					"annexB/language/expressions/assignmenttargettype/callexpression-in-prefix-update.js",
+					"annexB/language/expressions/assignmenttargettype/callexpression.js",
+					"annexB/language/expressions/assignmenttargettype/cover-callexpression-and-asyncarrowhead.js"
+				],
+				"FAILED (FAILED) -> PASSED": [
+					"language/expressions/assignment/fn-name-lhs-cover.js",
+					"language/expressions/class/elements/static-field-anonymous-function-name.js",
+					"language/expressions/delete/super-property-uninitialized-this.js",
+					"language/expressions/logical-assignment/lgcl-and-assignment-operator-topropertykey-once.js",
+					"language/expressions/logical-assignment/lgcl-nullish-assignment-operator-topropertykey-once.js",
+					"language/expressions/logical-assignment/lgcl-or-assignment-operator-topropertykey-once.js",
+					"language/identifier-resolution/assign-to-global-undefined.js",
+					"language/statements/class/elements/static-field-anonymous-function-name.js",
+					"staging/sm/Function/function-name-assignment.js",
+					"staging/sm/Function/function-name-computed-01.js",
+					"staging/sm/Function/function-name-computed-02.js",
+					"staging/sm/PrivateName/names.js",
+					"staging/sm/expressions/destructuring-pattern-parenthesized.js",
+					"staging/sm/expressions/short-circuit-compound-assignment-anon-fns.js",
+					"staging/sm/expressions/short-circuit-compound-assignment-property-key-evaluation.js"
+				]
+			}
+		}
+	},
+	"regressions": 0,
+	"stillFailingBothVariants": {
+		"files": 158,
+		"keysExecuted": 228,
+		"changedAgainstBase": 0
+	},
+	"instructionsPerIteration": [
+		{
+			"case": "loops.js literal",
+			"product": "native",
+			"before": 66,
+			"after": 66,
+			"delta": 0
+		},
+		{
+			"case": "loops.js local",
+			"product": "native",
+			"before": 67.06,
+			"after": 67.11,
+			"delta": 0.05
+		},
+		{
+			"case": "loops.js self",
+			"product": "native",
+			"before": 150.11,
+			"after": 150.16,
+			"delta": 0.05
+		},
+		{
+			"case": "loops.js call",
+			"product": "native",
+			"before": 232.4,
+			"after": 807.34,
+			"delta": 574.94
+		},
+		{
+			"case": "loops.js member",
+			"product": "native",
+			"before": 164.21,
+			"after": 739.39,
+			"delta": 575.18
+		},
+		{
+			"case": "loops.js pattern",
+			"product": "native",
+			"delta": 575.78
+		},
+		{
+			"case": "loops.js logical",
+			"product": "native",
+			"before": 1098.68,
+			"after": 1136.12,
+			"delta": 37.44
+		},
+		{
+			"case": "loops.js logicalNamed",
+			"product": "native",
+			"before": 147.15,
+			"after": 147.07,
+			"delta": -0.08
+		},
+		{
+			"case": "loops.js logicalSymbol",
+			"product": "native",
+			"before": 473.48,
+			"after": 508.27,
+			"delta": 34.79
+		},
+		{
+			"case": "loops.js logicalIndex",
+			"product": "native",
+			"before": 56.14,
+			"after": 67.49,
+			"delta": 11.35
+		},
+		{
+			"case": "loops.js compound",
+			"product": "native",
+			"before": 1124.21,
+			"after": 1124.24,
+			"delta": 0.03
+		},
+		{
+			"case": "loops.js literal",
+			"product": "portable",
+			"before": 127.89,
+			"after": 128.41,
+			"delta": 0.52
+		},
+		{
+			"case": "loops.js local",
+			"product": "portable",
+			"before": 97.47,
+			"after": 97.16,
+			"delta": -0.31
+		},
+		{
+			"case": "loops.js self",
+			"product": "portable",
+			"before": 386.25,
+			"after": 386.32,
+			"delta": 0.07
+		},
+		{
+			"case": "loops.js call",
+			"product": "portable",
+			"before": 938.76,
+			"after": 1671.23,
+			"delta": 732.47
+		},
+		{
+			"case": "loops.js member",
+			"product": "portable",
+			"before": 377.75,
+			"after": 1110.05,
+			"delta": 732.3
+		},
+		{
+			"case": "loops.js pattern",
+			"product": "portable",
+			"delta": 772.94
+		},
+		{
+			"case": "loops.js logical",
+			"product": "portable",
+			"before": 1752.39,
+			"after": 1806.88,
+			"delta": 54.49
+		},
+		{
+			"case": "loops.js logicalNamed",
+			"product": "portable",
+			"before": 506.26,
+			"after": 503.46,
+			"delta": -2.8
+		},
+		{
+			"case": "loops.js logicalSymbol",
+			"product": "portable",
+			"before": 895.53,
+			"after": 950.9,
+			"delta": 55.37
+		},
+		{
+			"case": "loops.js logicalIndex",
+			"product": "portable",
+			"before": 408.65,
+			"after": 471.99,
+			"delta": 63.34
+		},
+		{
+			"case": "loops.js compound",
+			"product": "portable",
+			"before": 1901.67,
+			"after": 1896.71,
+			"delta": -4.96
+		},
+		{
+			"case": "globals.cjs write",
+			"product": "native",
+			"before": 65.12,
+			"after": 64.96,
+			"delta": -0.16
+		},
+		{
+			"case": "globals.cjs write",
+			"product": "portable",
+			"before": 96.73,
+			"after": 98.07,
+			"delta": 1.34
+		}
+	],
+	"sizes": {
+		"hello": [
+			1758584,
+			1758584
+		],
+		"express5": [
+			30308616,
+			30308648
+		],
+		"express5Families": {
+			"total": 1293,
+			"changed": 0
+		}
+	},
+	"tailCalls": {
+		"stackKiB": 8176,
+		"marginKiB": 512,
+		"native": {
+			"bytesPerFrame": 320,
+			"depth": 24474,
+			"testShape": {
+				"bytesPerFrame": 384,
+				"depth": 20385
+			}
+		},
+		"portable": {
+			"bytesPerFrame": 912,
+			"depth": 8574,
+			"testShape": {
+				"bytesPerFrame": 960,
+				"depth": 8147
+			}
+		}
+	},
+	"slowFilesRunSeparately": {
+		"paths": [
+			"test/language/comments/S7.4_A5.js",
+			"test/language/comments/S7.4_A6.js",
+			"test/language/literals/regexp/S7.8.5_A1.1_T2.js",
+			"test/language/literals/regexp/S7.8.5_A1.4_T2.js",
+			"test/language/literals/regexp/S7.8.5_A2.1_T2.js",
+			"test/language/literals/regexp/S7.8.5_A2.4_T2.js",
+			"test/staging/sm/regress/regress-610026.js"
+		],
+		"verdicts": {
+			"PASSED": 12,
+			"TIMEOUT": 2
+		},
+		"timeout": [
+			"test/staging/sm/regress/regress-610026.js"
+		]
+	}
+}
