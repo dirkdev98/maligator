@@ -247,6 +247,11 @@ export function isReference(parent: ESTree.Node, key: string | number | null): b
 			return key === "local";
 		case "VariableDeclarator":
 			return key === "init";
+		case "AssignmentPattern":
+			return key === "right";
+		case "ArrayPattern":
+		case "RestElement":
+			return false;
 		case "ClassDeclaration":
 		case "ClassExpression":
 			return key === "superClass";

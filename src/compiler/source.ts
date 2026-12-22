@@ -1109,7 +1109,7 @@ export function analyzeModule(
 		sites: createdRequireSites,
 		commonJS: commonJS !== undefined,
 		followModules: !runtimeSource && requestsNodeModule,
-		followLookups: !runtimeSource && spells(text, "getBuiltinModule"),
+		names: runtimeSource ? new Set() : spelledIn(text, LOADER_NAMES.keys()),
 		onHostLoad: (specifier) => hostInitializers.add(specifier),
 		onComputedLoad: recordSourceBuiltins,
 	});
@@ -2698,10 +2698,15 @@ function recordSourceBuiltinLoad(
 const ESCAPE =
 	/\\(?:u\{([\da-f]+)\}|u([\da-f]{4})|x([\da-f]{2})|([0-3]?[0-7]{1,2})|(\r\n|[^]))/giu;
 
-/** Whether a name or string literal in `text` may spell `word`, also through escapes. */
-function spells(text: string, word: string): boolean {
-	if (text.includes(word)) return true;
-	if (!text.includes("\\")) return false;
+/** The `words` that names or string literals in `text` may spell, also through escapes. */
+function spelledIn(text: string, words: Iterable<string>): ReadonlySet<string> {
+	const found = new Set<string>();
+	const missing = [...words].filter((word) => {
+		if (!text.includes(word)) return true;
+		found.add(word);
+		return false;
+	});
+	if (missing.length === 0 || !text.includes("\\")) return found;
 	const decoded = text.replace(
 		ESCAPE,
 		(
@@ -2720,7 +2725,8 @@ function spells(text: string, word: string): boolean {
 			return code <= 0x10ffff ? String.fromCodePoint(code) : "";
 		},
 	);
-	return decoded.includes(word);
+	for (const word of missing) if (decoded.includes(word)) found.add(word);
+	return found;
 }
 
 /** A value that loads modules at run time, or an object or promise that leads to one. */
@@ -2742,6 +2748,11 @@ const PROTOTYPE: LoaderValue = { kind: "prototype" };
 const LOOKUP: LoaderValue = { kind: "lookup" };
 const PROCESS: LoaderValue = { kind: "process" };
 const GLOBAL: LoaderValue = { kind: "global" };
+/** Properties that hold a loader on whatever object they are read from. */
+const LOADER_NAMES = new Map<string, LoaderValue>([
+	["createRequire", FACTORY],
+	["getBuiltinModule", LOOKUP],
+]);
 /** Host exports that load modules or hold a loader, by slot. */
 const HOST_LOADERS = new Map<number, LoaderValue>(
 	(
@@ -2786,7 +2797,7 @@ function testsOnly(parent: ESTree.Node, node: ESTree.Node): boolean {
 		case "UnaryExpression":
 			return ["typeof", "!", "void", "delete"].includes(parent.operator);
 		case "BinaryExpression":
-			return parent.operator === "===" || parent.operator === "!==";
+			return ["===", "!==", "==", "!="].includes(parent.operator);
 		case "LogicalExpression":
 			return parent.operator === "&&" && parent.left === node;
 		case "IfStatement":
@@ -2862,8 +2873,8 @@ interface LoaderAnalysis {
 	readonly commonJS: boolean;
 	/** Whether the module requests `node:module` other than through a static import. */
 	readonly followModules: boolean;
-	/** Whether the module names `getBuiltinModule`. */
-	readonly followLookups: boolean;
+	/** The `LOADER_NAMES` that the module spells. */
+	readonly names: ReadonlySet<string>;
 	readonly onHostLoad: (specifier: string) => void;
 	readonly onComputedLoad: (node: ESTree.Node) => void;
 }
@@ -2880,10 +2891,11 @@ interface LoaderAnalysis {
  * code, stored in anything but a variable, exported by any spelling, or called through
  * `call`, `apply` or `bind`. `valueOf` returns its receiver, so its result is followed.
  *
- * `process` and the global object are followed only in a module that names
- * `getBuiltinModule` (`followLookups`), and handing them on links nothing, since
- * programs pass them around all the time. A `process` that other code receives still
- * answers `getBuiltinModule` with the modules the program links.
+ * A property named `createRequire` or `getBuiltinModule` counts as the loader on any
+ * object, since interop helpers, classes and other modules pass `node:module` and
+ * `process` around. Following those objects themselves adds reads by a computed key.
+ * That happens for `process` and the global object only in a module that names
+ * `getBuiltinModule`, and handing them on links nothing.
  */
 function collectLoaders({
 	program,
@@ -2892,10 +2904,11 @@ function collectLoaders({
 	sites,
 	commonJS,
 	followModules,
-	followLookups,
+	names,
 	onHostLoad,
 	onComputedLoad,
 }: LoaderAnalysis): void {
+	const followLookups = names.has("getBuiltinModule");
 	const isFollowed = (value: LoaderValue | undefined): value is LoaderValue =>
 		value !== undefined && (followLookups || (value !== LOOKUP && value !== PROCESS));
 	/** What a load of the host module `specifier` returns, when it leads to a loader. */
@@ -2952,13 +2965,14 @@ function collectLoaders({
 	if (
 		imported.length === 0 &&
 		reexported.length === 0 &&
-		!followLookups &&
+		names.size === 0 &&
 		!followModules
 	)
 		return;
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const references = new Map<string, Array<ESTree.Identifier>>();
 	const dynamicImports: Array<ESTree.ImportExpression> = [];
+	const named: Array<ESTree.MemberExpression | ESTree.Property> = [];
 	traverseEstree(program, (node, { parent, key }) => {
 		if (parent === null) return;
 		parents.set(node, parent);
@@ -2968,10 +2982,17 @@ function collectLoaders({
 			parent.type === "Property" &&
 			parents.get(parent)?.type === "ObjectPattern";
 		if (node.type === "Identifier" && isReference(parent, key) && !binds) {
-			const named = references.get(node.name);
-			if (named === undefined) references.set(node.name, [node]);
-			else named.push(node);
+			const known = references.get(node.name);
+			if (known === undefined) references.set(node.name, [node]);
+			else known.push(node);
 		} else if (node.type === "ImportExpression") dynamicImports.push(node);
+		else if (
+			names.size > 0 &&
+			(node.type === "MemberExpression" ||
+				(node.type === "Property" && parent.type === "ObjectPattern")) &&
+			LOADER_NAMES.has(staticKey(node) ?? "")
+		)
+			named.push(node);
 	});
 	// Bundled code reuses a few short names in every function, so the references to a
 	// name are resolved once and kept by the variable they belong to.
@@ -3051,8 +3072,9 @@ function collectLoaders({
 	};
 
 	const followed = new Map<ESTree.Node, Set<string>>();
+	const pending: Array<{ node: ESTree.Node; value: LoaderValue }> = [];
 	/**
-	 * Classifies every use of the variable `name` that `declaration` makes. The order of
+	 * Queues every use of the variable `name` that `declaration` makes. The order of
 	 * writes and uses doesn't matter, so a variable that is written again only counts uses
 	 * that may see another value.
 	 */
@@ -3063,7 +3085,7 @@ function collectLoaders({
 		if (flows.has(flow)) return;
 		flows.add(flow);
 		if (exportedVariables.get(name) === declaration) handOn(declaration, value);
-		for (const node of referencesTo(name, declaration)) classify(node, value);
+		for (const node of referencesTo(name, declaration)) pending.push({ node, value });
 	};
 	const handOn = (node: ESTree.Node, value: LoaderValue) => {
 		if (value.kind !== "process" && value.kind !== "global") onComputedLoad(node);
@@ -3079,6 +3101,7 @@ function collectLoaders({
 			if (variable !== undefined && !BOUND_BY_CODE.has(variable.type))
 				return follow(variable, target.name, value);
 		}
+		if (target.type === "AssignmentPattern") return assign(target.left, value);
 		if (target.type !== "ObjectPattern" || !OBJECTS.has(value.kind))
 			return handOn(target, value);
 		for (const property of target.properties) {
@@ -3144,8 +3167,11 @@ function collectLoaders({
 			if (value.kind === "require" && key !== undefined) {
 				if (REQUIRE_DATA.has(key)) return;
 				if (key === "resolve") {
+					// Resolving a builtin doesn't load it, so only a file request counts.
 					const call = parents.get(parent);
-					if (call?.type === "CallExpression" && call.callee === parent)
+					if (call?.type !== "CallExpression" || call.callee !== parent) return;
+					const request = literalRequest(call);
+					if (request && sourceNodeModule(request.value) === undefined)
 						load(call, value.base);
 					return;
 				}
@@ -3156,6 +3182,12 @@ function collectLoaders({
 
 	for (const { clause, name, value } of imported) follow(clause, name, value);
 	for (const { node, value } of reexported) handOn(node, value);
+	// The object may come from code that is not followed, such as an interop helper.
+	for (const node of named) {
+		const value = LOADER_NAMES.get(staticKey(node)!)!;
+		if (node.type === "Property") assign(node.value, value);
+		else classify(node, value);
+	}
 	if (followLookups) {
 		for (const node of referencesTo("process", undefined)) classify(node, PROCESS);
 		for (const name of ["globalThis", "global"])
@@ -3168,13 +3200,18 @@ function collectLoaders({
 		if (value !== undefined) classify(node, { kind: "promise", value });
 	}
 	if (commonJS)
-		for (const node of referencesTo("require", undefined)) {
+		// A top-level `var require` is the wrapper's parameter, which holds it at first.
+		for (const node of [undefined, program].flatMap((declaration) =>
+			referencesTo("require", declaration),
+		)) {
 			const call = parents.get(node)!;
 			if (call.type !== "CallExpression" || call.callee !== node) continue;
 			const request = literalRequest(call);
 			const value = request && hostModule(request.value);
 			if (value !== undefined) classify(call, value);
 		}
+	// Following a variable queues more uses while this runs.
+	for (const { node, value } of pending) classify(node, value);
 }
 
 /**

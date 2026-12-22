@@ -85,6 +85,14 @@ test.each([
 test.each([
 	["reads another export", "const { builtinModules } = await import('node:module');"],
 	["hands process on", "typeof process.getBuiltinModule;\nshow(process);"],
+	[
+		"tests for a lookup",
+		"const { getBuiltinModule = null } = process;\nif (getBuiltinModule != null) show();",
+	],
+	[
+		"reads any property of process",
+		`${FACTORIES[0][0]}\ntypeof createRequire;\nprocess[key];`,
+	],
 	["reads any global", "typeof process.getBuiltinModule;\nglobalThis[key];"],
 	[
 		"shadows the factory",
@@ -126,6 +134,16 @@ test.each([
 	expect(linked("key")).toEqual(EVERY);
 });
 
+test.each([
+	["an interop helper", "const wrap = (x) => ({ default: x });\nwrap(process).default"],
+	["a class field", "class Host { process = process; }\nnew Host().process"],
+	["a closure", "((host) => host)(process)"],
+	["another module", 'import host from "./host.mjs";\nhost'],
+])("a lookup on a process that comes through %s links what it requests", (_, host) => {
+	expect(linkedBuiltins(`${host}.getBuiltinModule("node:test");`)).toEqual(TARGET);
+	expect(linkedBuiltins(`${host}.getBuiltinModule(key);`)).toEqual(EVERY);
+});
+
 test("a loader name that every function reuses links what each loader requests", () => {
 	const reuse = (requests: ReadonlyArray<string>) =>
 		linkedBuiltins(
@@ -149,7 +167,11 @@ test.each([
 		"Rollup",
 		'var m = require("node:module");\nconst r = m.createRequire(__filename);\nr',
 	],
-])("the CommonJS %s emits links what its uses can request", (_, loader) => {
+	[
+		"a redeclared require",
+		'var require = require("module").createRequire(__filename);\nrequire',
+	],
+])("the CommonJS loader of %s links what its uses can request", (_, loader) => {
 	expect(linkedBuiltins(`${loader}("node:test");`, true)).toEqual(TARGET);
 	expect(linkedBuiltins(`${loader}(key);`, true)).toEqual(EVERY);
 });
@@ -160,6 +182,13 @@ test("CommonJS that reads other exports of node:module links no source builtin",
 			'var m = require("node:module");\nexports.ids = m.builtinModules;',
 			true,
 		),
+	).toEqual(NOTHING);
+});
+
+test("resolving names through a loader links no source builtin", () => {
+	const resolve = "createRequire(import.meta.url).resolve";
+	expect(
+		linkedBuiltins(`${FACTORIES[0][0]}\n${resolve}(key);\n${resolve}("node:test");`),
 	).toEqual(NOTHING);
 });
 
