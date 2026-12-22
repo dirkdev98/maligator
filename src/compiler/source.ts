@@ -508,6 +508,13 @@ interface EnvironmentReference {
 	readonly receiver: number | undefined;
 }
 
+/** What a plain assignment resolves before it evaluates its value. */
+interface TargetReference {
+	readonly environment: EnvironmentReference | undefined;
+	/** Whether the global environment has the binding, where strict code must ask. */
+	readonly exists: number | undefined;
+}
+
 const WITH_OBJECT = "<with object>";
 const EVAL_VARIABLES = "<eval variables>";
 
@@ -5355,7 +5362,9 @@ class FamilyLowering {
 		else if (target.type === "MemberExpression") {
 			const member = this.#member(target);
 			if (member) this.#set(member, value, position);
-		} else
+		} else if (target.type === "CallExpression")
+			this.#callTarget(target, "Invalid left-hand side in for-loop");
+		else
 			this.#bind(target, value, {
 				text: ".for",
 				nested: false,
@@ -5823,10 +5832,10 @@ class FamilyLowering {
 			const { id: target, init } = declarator;
 			if ((moduleVar || functionVar) && init === null) continue;
 			if (target.type === "Identifier") {
-				if (dynamicVar) {
-					const reference = this.#resolveEnvironment(target);
+				if (dynamicVar || scriptVar) {
+					const reference = this.#targetReference(target, init!);
 					const value = this.#expression(init!, target.name);
-					this.#writeIdentifier(target, value, declarator.start ?? 0, reference);
+					this.#writeTarget(target, value, declarator.start ?? 0, reference);
 					continue;
 				}
 				const module =
@@ -5850,8 +5859,7 @@ class FamilyLowering {
 							: this.builder.emit(Op.Undefined, declarator.start ?? 0);
 				this.#registerResource(statement.kind, value, declarator.start ?? 0);
 				// Annex B lets a catch parameter shadow a hoisted var during initialization.
-				if (functionVar || scriptVar)
-					this.#assignIdentifier(target, value, declarator.start ?? 0);
+				if (functionVar) this.#assignIdentifier(target, value, declarator.start ?? 0);
 				else this.#initialize(target.name, value);
 			} else if (init) {
 				const value = this.#expression(init);
@@ -5915,7 +5923,7 @@ class FamilyLowering {
 				: undefined;
 		const reference =
 			source.assignment && target.type === "Identifier"
-				? this.#resolveEnvironment(target)
+				? this.#targetReference(target)
 				: undefined;
 		const value = load();
 		const bound = initializer
@@ -5928,7 +5936,7 @@ class FamilyLowering {
 			: value;
 		if (member) this.#set(member, bound, position);
 		else if (target.type === "Identifier" && reference)
-			this.#writeIdentifier(target, bound, position, reference);
+			this.#writeTarget(target, bound, position, reference);
 		else
 			this.#bind(target, bound, {
 				...source,
@@ -6136,7 +6144,7 @@ class FamilyLowering {
 					: undefined;
 			const reference =
 				source.assignment && element.argument.type === "Identifier"
-					? this.#resolveEnvironment(element.argument)
+					? this.#targetReference(element.argument)
 					: undefined;
 			const rest = builder.emit(Op.Array, where, 0, builder.operandList([]), 0);
 			const header = builder.newBlock();
@@ -6165,7 +6173,7 @@ class FamilyLowering {
 			builder.switchTo(exit);
 			if (member) this.#set(member, rest, where);
 			else if (element.argument.type === "Identifier" && reference)
-				this.#writeIdentifier(element.argument, rest, where, reference);
+				this.#writeTarget(element.argument, rest, where, reference);
 			else
 				this.#bind(element.argument, rest, {
 					...source,
@@ -7676,25 +7684,202 @@ class FamilyLowering {
 		const logical = logicalAssignmentOperator(node.operator);
 		if (node.left.type === "MemberExpression")
 			return this.#memberAssignment(node, node.left, logical);
+		if (node.left.type === "CallExpression" && !logical)
+			return this.#callTarget(node.left, "Invalid left-hand side in assignment");
 		if (node.left.type !== "Identifier")
 			return this.#reject(node.left, `unsupported assignment target ${node.left.type}`);
+		if (node.operator === "=") {
+			const target = this.#targetReference(node.left, node.right);
+			const value = this.#expression(node.right, this.#nameFor(node.right, node.left));
+			this.#writeTarget(node.left, value, position, target);
+			return value;
+		}
 		const reference = this.#resolveEnvironment(node.left);
 		if (logical)
 			return this.#logicalAssignment(node.left, node.right, logical, position, reference);
-		const op = node.operator === "=" ? undefined : COMPOUND[node.operator];
-		if (node.operator !== "=" && op === undefined)
+		const op = COMPOUND[node.operator];
+		if (op === undefined)
 			return this.#reject(node, `unsupported assignment operator \`${node.operator}\``);
-		const value =
-			op === undefined
-				? this.#expression(node.right, this.#nameFor(node.right, node.left))
-				: this.builder.emit(
-						op,
-						position,
-						this.#readIdentifier(node.left, reference),
-						this.#expression(node.right),
-					);
+		const value = this.builder.emit(
+			op,
+			position,
+			this.#readIdentifier(node.left, reference),
+			this.#expression(node.right),
+		);
 		this.#writeIdentifier(node.left, value, position, reference);
 		return value;
+	}
+
+	/**
+	 * Resolves the identifier a plain assignment writes, before its value is evaluated.
+	 * Strict code may not write a global that did not exist then, even when evaluating
+	 * `right` creates it; without `right` the value comes from code the caller runs.
+	 */
+	#targetReference(node: ESTree.Identifier, right?: ESTree.Expression): TargetReference {
+		const environment = this.#resolveEnvironment(node);
+		const { name } = node;
+		if (
+			!this.#strict ||
+			!this.#isGlobal(name) ||
+			Object.hasOwn(IMMUTABLE_GLOBALS, name) ||
+			(right !== undefined && this.#beforeCreating(name, right) !== "unknown")
+		)
+			return { environment, exists: undefined };
+		const position = node.start ?? 0;
+		return {
+			environment,
+			exists: this.#environmentBranch(
+				environment,
+				position,
+				() => this.builder.emit(Op.Boolean, position, 1),
+				() => this.#runtime("hasGlobal", position, [this.#string(node, name)]),
+			),
+		};
+	}
+
+	#writeTarget(
+		node: ESTree.Identifier,
+		value: number,
+		position: number,
+		{ environment, exists }: TargetReference,
+	): void {
+		if (exists !== undefined) {
+			const builder = this.builder;
+			const missing = builder.newBlock();
+			const join = builder.newBlock();
+			builder.branch(exists, join, missing, position);
+			builder.seal(missing);
+			builder.switchTo(missing);
+			this.#referenceError(`${node.name} is not defined`, position);
+			builder.jump(join, position);
+			builder.seal(join);
+			builder.switchTo(join);
+		}
+		this.#writeIdentifier(node, value, position, environment);
+	}
+
+	#referenceError(message: string, position: number): void {
+		const builder = this.builder;
+		this.#runtime("referenceError", position, [
+			builder.emit(Op.String, position, builder.propertyName(message)),
+		]);
+	}
+
+	/**
+	 * Web compatibility lets sloppy code assign to a call. It runs the call and then
+	 * throws, before it evaluates the value to assign.
+	 */
+	#callTarget(node: ESTree.CallExpression, message: string): number {
+		this.#expression(node);
+		const position = node.start ?? 0;
+		this.#referenceError(message, position);
+		return this.builder.emit(Op.Undefined, position);
+	}
+
+	/**
+	 * What evaluating `node` does before it could create the global `name`, which does
+	 * not exist yet: it runs no code at all ("none"), it reads `name` first and throws
+	 * a ReferenceError ("throws"), or it runs code that may create it ("unknown").
+	 */
+	#beforeCreating(name: string, node: ESTree.Expression): "none" | "throws" | "unknown" {
+		const inOrder = (...nodes: ReadonlyArray<ESTree.Expression>) => {
+			for (const each of nodes) {
+				const effect = this.#beforeCreating(name, each);
+				if (effect !== "none") return effect;
+			}
+			return "none";
+		};
+		const beforeCode = (...nodes: ReadonlyArray<ESTree.Expression>) =>
+			inOrder(...nodes) === "throws" ? "throws" : "unknown";
+		switch (node.type) {
+			case "Literal":
+			case "ThisExpression":
+			case "ArrowFunctionExpression":
+			case "FunctionExpression":
+				return "none";
+			case "MetaProperty":
+				return node.meta.name === "new" ? "none" : "unknown";
+			case "Identifier": {
+				// A `with` object or an accessor on the global object runs code when read.
+				if (this.#withDepth > 0 || this.#observesEvalVariables) return "unknown";
+				if (this.#isGlobal(node.name))
+					return node.name === name
+						? "throws"
+						: Object.hasOwn(IMMUTABLE_GLOBALS, node.name)
+							? "none"
+							: "unknown";
+				if (this.#lookup(node.name) || this.#outerBinding(node.name)) return "none";
+				const kind = this.#context.scope.get(node.name)?.kind;
+				return kind === "state" || kind === "constant" || kind === "function"
+					? "none"
+					: "unknown";
+			}
+			case "UnaryExpression":
+				switch (node.operator) {
+					case "delete":
+						return "unknown";
+					case "typeof":
+						// Reading a missing global throws, except under `typeof`.
+						return node.argument.type === "Identifier" &&
+							this.#isGlobal(node.argument.name)
+							? "unknown"
+							: inOrder(node.argument);
+					case "!":
+					case "void":
+						return inOrder(node.argument);
+					default:
+						return isPrimitive(node.argument)
+							? inOrder(node.argument)
+							: beforeCode(node.argument);
+				}
+			case "BinaryExpression":
+				if (node.left.type === "PrivateIdentifier") return "unknown";
+				return node.operator === "===" ||
+					node.operator === "!==" ||
+					(isPrimitive(node.left) &&
+						isPrimitive(node.right) &&
+						node.operator !== "in" &&
+						node.operator !== "instanceof")
+					? inOrder(node.left, node.right)
+					: beforeCode(node.left, node.right);
+			case "TemplateLiteral":
+				return node.expressions.every(isPrimitive)
+					? inOrder(...node.expressions)
+					: beforeCode(...node.expressions.slice(0, 1));
+			case "SequenceExpression":
+				return inOrder(...node.expressions);
+			case "LogicalExpression":
+			case "ConditionalExpression": {
+				const [first, ...rest] =
+					node.type === "LogicalExpression"
+						? [node.left, node.right]
+						: [node.test, node.consequent, node.alternate];
+				const effect = inOrder(first);
+				return effect === "none" && inOrder(...rest) !== "none" ? "unknown" : effect;
+			}
+			case "ArrayExpression":
+				for (const element of node.elements) {
+					if (element === null) continue;
+					if (element.type === "SpreadElement") return beforeCode(element.argument);
+					const effect = inOrder(element);
+					if (effect !== "none") return effect;
+				}
+				return "none";
+			case "ObjectExpression":
+				for (const property of node.properties) {
+					if (property.type !== "Property" || property.computed) return "unknown";
+					const effect = inOrder(property.value as ESTree.Expression);
+					if (effect !== "none") return effect;
+				}
+				return "none";
+			case "MemberExpression":
+				return node.object.type === "Super" ? "unknown" : beforeCode(node.object);
+			case "CallExpression":
+			case "NewExpression":
+				return node.callee.type === "Super" ? "unknown" : beforeCode(node.callee);
+			default:
+				return "unknown";
+		}
 	}
 
 	/**
@@ -7777,6 +7962,11 @@ class FamilyLowering {
 		const position = node.start ?? 0;
 		if (node.argument.type === "MemberExpression")
 			return this.#memberUpdate(node, node.argument);
+		if (node.argument.type === "CallExpression")
+			return this.#callTarget(
+				node.argument,
+				`Invalid left-hand side expression in ${node.prefix ? "prefix" : "postfix"} operation`,
+			);
 		if (node.argument.type !== "Identifier")
 			return this.#reject(
 				node.argument,
@@ -9364,6 +9554,17 @@ function isAnonymousFunction(node: ESTree.Expression): boolean {
 	return (
 		node.type === "ArrowFunctionExpression" ||
 		((node.type === "ClassExpression" || node.type === "FunctionExpression") && !node.id)
+	);
+}
+
+/** Whether `node` always gives a primitive value, whose conversions run no code. */
+function isPrimitive(node: ESTree.Expression): boolean {
+	return (
+		(node.type === "Literal" && !("regex" in node)) ||
+		node.type === "TemplateLiteral" ||
+		node.type === "UnaryExpression" ||
+		node.type === "BinaryExpression" ||
+		node.type === "UpdateExpression"
 	);
 }
 

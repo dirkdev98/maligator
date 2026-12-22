@@ -2754,6 +2754,16 @@ static MalValue mal_poc_delete_global(MalVm *vm, MalValue name) {
     return mal_vm_op_delete_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS], name, false);
 }
 
+/*
+ * The global environment's HasBinding: a lexical binding counts from its declaration,
+ * and looking for a global object property runs no accessor.
+ */
+static MalValue mal_poc_has_global(MalVm *vm, MalValue name) {
+    if (!mal_value_is_string(name)) abort();
+    if (mal_vm_global_lexical_binding(vm, mal_value_to_string(name)) != nullptr) return MAL_VALUE_TRUE;
+    return mal_vm_in_operator(vm, name, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
+}
+
 static _Atomic(MalPocJsonParser) json_parser;
 
 void mal_poc_set_json_parser(MalPocJsonParser parse) {
@@ -4715,6 +4725,19 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_DELETE_GLOBAL:
         if (count != 1) abort();
         return mal_poc_delete_global(vm, operands[0]);
+    case MAL_POC_RUNTIME_HAS_GLOBAL:
+        if (count != 1) abort();
+        return mal_poc_has_global(vm, operands[0]);
+    case MAL_POC_RUNTIME_REFERENCE_ERROR: {
+        if (count != 1 || !mal_value_is_string(operands[0])) abort();
+        usize length;
+        byte *message = mal_poc_utf8(vm, operands[0], &length);
+        if (message == nullptr) return MAL_VALUE_UNDEFINED;
+        message[length] = '\0';
+        mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, message);
+        free(message);
+        return MAL_VALUE_UNDEFINED;
+    }
     case MAL_POC_RUNTIME_GLOBAL_OBJECT:
         if (count != 0) abort();
         return vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];

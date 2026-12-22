@@ -453,6 +453,9 @@ export const RUNTIME = [
 	{ name: "directEval", operands: 4 },
 	{ name: "evalModuleRead", operands: 3 },
 	{ name: "evalModuleAssign", operands: 4 },
+	/** Whether the global environment binds a name, an uninitialized lexical binding included. */
+	{ name: "hasGlobal", operands: 1 },
+	{ name: "referenceError", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

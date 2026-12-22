@@ -38,3 +38,31 @@ test.each<[code: string, goal: Goal, position: string, text: string]>([
 test("accepts a declaration that shadows one in dead code", () => {
 	expect(earlyError("module", "if (false) { let a; { let a; } }")).toBeUndefined();
 });
+
+test.each<[goal: Goal, text: string]>([
+	["strict", "f() = 1"],
+	["module", "f() += 1"],
+	["strict", "f()++"],
+	["strict", "for (f() of []);"],
+	["sloppy", "f() &&= 1"],
+	["sloppy", "f() ??= 1"],
+	["sloppy", "[f()] = []"],
+	["sloppy", "[f() = 1] = []"],
+	["sloppy", "({ x: f() } = {})"],
+	["sloppy", "[...f()] = []"],
+	["sloppy", "for ([f()] of []);"],
+	["sloppy", "async(f()) => 1"],
+])("rejects a call as an assignment target in %s code: %s", (goal, text) => {
+	expect(earlyError(goal, text)).toBeDefined();
+});
+
+test.each([
+	"f() = 1",
+	"f() += 1",
+	"f()++",
+	"for (f() in {});",
+	"for (f() of []);",
+	"[f().x, ...f()[0]] = []",
+])("leaves %s in sloppy code to run time", (text) => {
+	expect(earlyError("sloppy", text)).toBeUndefined();
+});
