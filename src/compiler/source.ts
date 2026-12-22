@@ -57,7 +57,7 @@ import type {
 	RuntimeName,
 } from "./ir.ts";
 import { languageMembers } from "./language-members.ts";
-import { bindingAt, isReference } from "./lexical-binding.ts";
+import { bindingAt, bindsName, isReference, variableAt } from "./lexical-binding.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import {
 	canonicalHostSpecifier,
@@ -2737,6 +2737,8 @@ function testsOnly(parent: ESTree.Node, node: ESTree.Node): boolean {
 	switch (parent.type) {
 		case "ExpressionStatement":
 			return true;
+		case "SequenceExpression":
+			return parent.expressions.at(-1) !== node;
 		case "UnaryExpression":
 			return ["typeof", "!", "void", "delete"].includes(parent.operator);
 		case "BinaryExpression":
@@ -2753,6 +2755,35 @@ function testsOnly(parent: ESTree.Node, node: ESTree.Node): boolean {
 			return false;
 	}
 }
+
+/** Whether `parent` evaluates to its operand `node`, always or for some values. */
+function yieldsOperand(parent: ESTree.Node, node: ESTree.Node): boolean {
+	switch (parent.type) {
+		case "ChainExpression":
+			return true;
+		case "SequenceExpression":
+			return parent.expressions.at(-1) === node;
+		case "ConditionalExpression":
+			return parent.test !== node;
+		case "LogicalExpression":
+			return parent.right === node || parent.operator !== "&&";
+		default:
+			return false;
+	}
+}
+
+/** Declarations whose names get values from calls, throws or imports, not only writes. */
+const BOUND_BY_CODE: ReadonlySet<string> = new Set([
+	"FunctionDeclaration",
+	"FunctionExpression",
+	"ArrowFunctionExpression",
+	"ClassDeclaration",
+	"ClassExpression",
+	"CatchClause",
+	"ImportSpecifier",
+	"ImportDefaultSpecifier",
+	"ImportNamespaceSpecifier",
+]);
 
 /** The loader that reading `key` from `value` gives, if it gives one. */
 function loaderProperty(value: LoaderValue, key: string): LoaderValue | undefined {
@@ -2788,11 +2819,11 @@ interface LoaderAnalysis {
  * `createRequire` makes, and `process.getBuiltinModule`. A loader enters the module
  * through a static or dynamic import, a re-export, a lookup of `node:module` or, in
  * CommonJS, a `require` of it. From there it is followed through property reads,
- * calls, `await` and `const` bindings, and every use is classified alike. A direct call
+ * calls, `await` and variables, and every use is classified alike. A direct call
  * with a literal links what the literal names, and a use that only tests the value
  * links nothing. Any other use hands the loader to code the compiler does not follow,
  * so like a computed request it links every source builtin: a loader passed to other
- * code, stored in anything but a `const`, exported by any spelling, called through
+ * code, stored in anything but a variable, exported by any spelling, called through
  * `call`, `apply` or `bind`, or returned by one of its own methods such as `valueOf`.
  *
  * `process` is followed only in a module that names `getBuiltinModule`
@@ -2811,26 +2842,26 @@ function collectLoaders({
 	onHostLoad,
 	onComputedLoad,
 }: LoaderAnalysis): void {
-	const followed = (value: LoaderValue | undefined): value is LoaderValue =>
+	const isFollowed = (value: LoaderValue | undefined): value is LoaderValue =>
 		value !== undefined && (followLookups || (value !== LOOKUP && value !== PROCESS));
 	/** What a load of the host module `specifier` returns, when it leads to a loader. */
 	const hostModule = (specifier: string): LoaderValue | undefined => {
 		const value = HOST_LOADERS.get(
 			hostImportSlot(canonicalHostSpecifier(specifier), NODE_HOST_NAMESPACE),
 		);
-		return followed(value) ? value : undefined;
+		return isFollowed(value) ? value : undefined;
 	};
 	const imported: Array<{ clause: ESTree.Node; name: string; value: LoaderValue }> = [];
 	// A re-export hands a host loader on without naming a local binding.
 	const reexported: Array<{ node: ESTree.Node; value: LoaderValue }> = [];
-	const exportedDeclarators = new Set<ESTree.Node>();
+	const exported: Array<ESTree.VariableDeclarator> = [];
 	for (const statement of program.body) {
 		if (statement.type === "ImportDeclaration") {
 			for (const clause of statement.specifiers) {
 				const binding = scope.get(clause.local.name);
 				const value =
 					binding?.kind === "host" ? HOST_LOADERS.get(binding.slot) : undefined;
-				if (followed(value)) imported.push({ clause, name: clause.local.name, value });
+				if (isFollowed(value)) imported.push({ clause, name: clause.local.name, value });
 			}
 			continue;
 		}
@@ -2838,8 +2869,7 @@ function collectLoaders({
 			statement.type === "ExportNamedDeclaration" &&
 			statement.declaration?.type === "VariableDeclaration"
 		)
-			for (const declarator of statement.declaration.declarations)
-				exportedDeclarators.add(declarator);
+			exported.push(...statement.declaration.declarations);
 		if (
 			(statement.type !== "ExportNamedDeclaration" &&
 				statement.type !== "ExportAllDeclaration") ||
@@ -2891,7 +2921,7 @@ function collectLoaders({
 	});
 	const referencesTo = (name: string, declaration: ESTree.Node | undefined) =>
 		(references.get(name) ?? []).filter(
-			(node) => bindingAt(parents, node, name) === declaration,
+			(node) => variableAt(parents, node, name) === declaration,
 		);
 
 	const literalRequest = (call: ESTree.CallExpression) => {
@@ -2946,27 +2976,36 @@ function collectLoaders({
 		return undefined;
 	};
 
-	const bound = new Map<ESTree.Node, Set<string>>();
-	/** Classifies every use of the immutable binding `name` that `declaration` makes. */
+	const followed = new Map<ESTree.Node, Set<string>>();
+	/**
+	 * Classifies every use of the variable `name` that `declaration` makes. The order of
+	 * writes and uses doesn't matter, so a variable that is written again only counts uses
+	 * that may see another value.
+	 */
 	const follow = (declaration: ESTree.Node, name: string, value: LoaderValue) => {
-		let names = bound.get(declaration);
-		if (names === undefined) bound.set(declaration, (names = new Set()));
-		if (names.has(name)) return;
-		names.add(name);
-		if (exportedDeclarators.has(declaration)) handOn(declaration, value);
+		let flows = followed.get(declaration);
+		if (flows === undefined) followed.set(declaration, (flows = new Set()));
+		const flow = JSON.stringify([name, value]);
+		if (flows.has(flow)) return;
+		flows.add(flow);
+		if (
+			exported.some(
+				({ id }) => bindsName(id, name) && variableAt(parents, id, name) === declaration,
+			)
+		)
+			handOn(declaration, value);
 		for (const node of referencesTo(name, declaration)) classify(node, value);
 	};
 	const handOn = (node: ESTree.Node, value: LoaderValue) => {
 		if (value.kind !== "process") onComputedLoad(node);
 	};
-	/** Gives `value` to `target`, whose names are followed when `declaration` binds them. */
-	const assign = (
-		target: ESTree.Node,
-		value: LoaderValue,
-		declaration: ESTree.Node | undefined,
-	): void => {
-		if (target.type === "Identifier" && declaration !== undefined)
-			return follow(declaration, target.name, value);
+	/** Gives `value` to `target` of a declaration or an assignment. */
+	const assign = (target: ESTree.Node, value: LoaderValue): void => {
+		if (target.type === "Identifier") {
+			const variable = variableAt(parents, target, target.name);
+			if (variable !== undefined && !BOUND_BY_CODE.has(variable.type))
+				return follow(variable, target.name, value);
+		}
 		if (
 			target.type !== "ObjectPattern" ||
 			(value.kind !== "holder" && value.kind !== "process")
@@ -2977,31 +3016,26 @@ function collectLoaders({
 			if (property.type !== "Property" || key === undefined) onComputedLoad(property);
 			else {
 				const read = loaderProperty(value, key);
-				if (read !== undefined) assign(property.value, read, declaration);
+				if (read !== undefined) assign(property.value, read);
 			}
 		}
 	};
 	const classify = (occurrence: ESTree.Node, value: LoaderValue): void => {
 		let node = occurrence;
 		let parent = parents.get(node);
-		while (parent?.type === "ChainExpression") {
+		while (parent !== undefined && yieldsOperand(parent, node)) {
 			node = parent;
 			parent = parents.get(node);
 		}
 		if (parent === undefined || testsOnly(parent, node)) return;
-		if (parent.type === "VariableDeclarator" && parent.init === node) {
-			const declaration = parents.get(parent);
-			const owner = declaration && parents.get(declaration);
-			// A loop head binds its names anew for each iteration, which `bindingAt`
-			// resolves to the loop.
-			const constant =
-				declaration?.type === "VariableDeclaration" &&
-				declaration.kind === "const" &&
-				owner?.type !== "ForStatement";
-			return assign(parent.id, value, constant ? parent : undefined);
+		if (parent.type === "VariableDeclarator" && parent.init === node)
+			return assign(parent.id, value);
+		if (parent.type === "AssignmentExpression" && parent.operator === "=") {
+			// Writing a variable that held a loader doesn't use the loader.
+			if (parent.left === node) return;
+			assign(parent.left, value);
+			return classify(parent, value);
 		}
-		if (parent.type === "AssignmentExpression" && parent.right === node)
-			return assign(parent.left, value, undefined);
 		if (value.kind === "promise") {
 			if (parent.type === "AwaitExpression") return classify(parent, value.value);
 			return onComputedLoad(node);

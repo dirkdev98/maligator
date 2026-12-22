@@ -1,7 +1,8 @@
 import type { ESTree } from "meriyah";
 import { traverseEstree } from "./estree-traversal.ts";
 
-function bindsName(pattern: ESTree.Node | null, local: string): boolean {
+/** Whether `pattern` binds `local`. */
+export function bindsName(pattern: ESTree.Node | null, local: string): boolean {
 	if (pattern === null) return false;
 	switch (pattern.type) {
 		case "Identifier":
@@ -62,6 +63,21 @@ function hoistedVariable(scope: ESTree.Node, local: string): ESTree.Node | undef
 	return declarations.some((declaration) => bindsName(declaration.id, local))
 		? scope
 		: undefined;
+}
+
+/** Whether the `var` declarations inside `scope` are hoisted to it. */
+function hoistsVariables(
+	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
+	scope: ESTree.Node,
+): boolean {
+	if (scope.type === "Program" || scope.type === "StaticBlock") return true;
+	const owner = parents.get(scope);
+	return (
+		(owner?.type === "FunctionDeclaration" ||
+			owner?.type === "FunctionExpression" ||
+			owner?.type === "ArrowFunctionExpression") &&
+		owner.body === scope
+	);
 }
 
 function statementBinding(
@@ -142,22 +158,34 @@ export function bindingAt(
 			const binding = statementBinding(statement, local);
 			if (binding !== undefined) return binding;
 		}
-		const owner = parents.get(scope);
 		// Body vars do not participate in parameter-default name resolution.
-		if (
-			scope.type === "Program" ||
-			scope.type === "StaticBlock" ||
-			(owner !== undefined &&
-				(owner.type === "FunctionDeclaration" ||
-					owner.type === "FunctionExpression" ||
-					owner.type === "ArrowFunctionExpression") &&
-				owner.body === scope)
-		) {
+		if (hoistsVariables(parents, scope)) {
 			const binding = hoistedVariable(scope, local);
 			if (binding !== undefined) return binding;
 		}
 	}
 	return undefined;
+}
+
+/**
+ * The variable `local` refers to at `node`: what `bindingAt` finds, except that every
+ * `var` declaration of a name in one function resolves to that function's body.
+ */
+export function variableAt(
+	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
+	node: ESTree.Node,
+	local: string,
+): ESTree.Node | undefined {
+	const binding = bindingAt(parents, node, local);
+	if (binding === undefined) return undefined;
+	const declaration =
+		binding.type === "VariableDeclarator" ? parents.get(binding) : loopBinding(binding);
+	if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "var")
+		return binding;
+	let scope = parents.get(declaration);
+	while (scope !== undefined && !hoistsVariables(parents, scope))
+		scope = parents.get(scope);
+	return scope;
 }
 
 /** Whether an identifier reads a binding, rather than naming a key, label or declaration. */

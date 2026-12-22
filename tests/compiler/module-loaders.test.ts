@@ -52,12 +52,12 @@ test.each(FACTORIES)("a loader made by %j links what its uses can request", (fac
 
 test.each([
 	["passes the loader on", "settle(load);"],
-	["stores the loader", "export let kept;\nkept = load;"],
+	["stores the loader", "globalThis.kept = load;"],
 	["returns the loader", "export const get = () => load;"],
 	["calls the loader through call", 'load.call(undefined, "node:test");'],
 	["reads the loader back through valueOf", "load.valueOf()(key);"],
 	["reuses the loader for another factory", 'export const next = load("node:module");'],
-	["makes the loader in a loop head", "for (const own = load; ; ) own(key);"],
+	["exports a variable that later holds the loader", "export var kept;\nkept = load;"],
 ])("a module that %s links every source builtin", (_, use) => {
 	expect(linkedBuiltins(`${FACTORIES[0][0]}\n${loader}${use}`)).toEqual(EVERY);
 });
@@ -89,15 +89,46 @@ test("process.getBuiltinModule is followed through constants and patterns", () =
 	expect(linkedBuiltins("export const { getBuiltinModule } = process;")).toEqual(EVERY);
 });
 
-test("CommonJS follows the factory that require returns", () => {
-	const factory = 'const { createRequire } = require("node:module");\n';
+test.each([
+	["a hoisted var", "if (key) { var load = createRequire(import.meta.url); }\nload"],
+	["a later assignment", "let load;\nload = createRequire(import.meta.url);\nload"],
+	["an assignment used as a value", "let load;\n(load = createRequire(import.meta.url))"],
+	[
+		"a conditional",
+		"const load = key ? undefined : createRequire(import.meta.url);\nload",
+	],
+	["a loop head", "for (let load = createRequire(import.meta.url); ; ) load"],
+])("a loader held through %s links what its uses can request", (_, held) => {
+	const linked = (request: string) =>
+		linkedBuiltins(`${FACTORIES[0][0]}\n${held}(${request});`);
+	expect(linked('"node:test"')).toEqual(TARGET);
+	expect(linked("key")).toEqual(EVERY);
+});
+
+test.each([
+	["TypeScript", 'const m = require("node:module");\n(0, m.createRequire)(__filename)'],
+	["esbuild", 'var m = require("module");\nvar r = (0, m.createRequire)(__filename);\nr'],
+	[
+		"Rollup",
+		'var m = require("node:module");\nconst r = m.createRequire(__filename);\nr',
+	],
+])("the CommonJS %s emits links what its uses can request", (_, loader) => {
+	expect(linkedBuiltins(`${loader}("node:test");`, true)).toEqual(TARGET);
+	expect(linkedBuiltins(`${loader}(key);`, true)).toEqual(EVERY);
+});
+
+test("CommonJS that reads other exports of node:module links no source builtin", () => {
 	expect(
-		linkedBuiltins(`${factory}createRequire(__filename)("node:test");`, true),
-	).toEqual(TARGET);
+		linkedBuiltins(
+			'var m = require("node:module");\nexports.ids = m.builtinModules;',
+			true,
+		),
+	).toEqual(NOTHING);
+});
+
+test("a loader a CommonJS module exports links every source builtin", () => {
+	const factory = 'const { createRequire } = require("node:module");\n';
 	expect(
 		linkedBuiltins(`${factory}exports.load = createRequire(__filename);`, true),
 	).toEqual(EVERY);
-	expect(linkedBuiltins('exports.ids = require("module").builtinModules;', true)).toEqual(
-		NOTHING,
-	);
 });
