@@ -41,7 +41,10 @@ export interface AnalysisReport {
 	readonly consumer: AnalysisConsumer;
 	readonly questions: Readonly<Record<Question, QuestionCounts>>;
 	readonly ended: AnswerLoss | "handed over";
-	/** Bytes of columns this worker held when the consumer was done, waiting ones included. */
+	/**
+	 * Bytes of columns this worker held when the consumer was done: in the buffer, taken
+	 * over by this consumer, and waiting for another one.
+	 */
 	readonly liveBytes: number;
 	/** The first question computed again after its answer was lost, and to what. */
 	readonly rebuilt?: { readonly question: Question; readonly because: AnswerLoss };
@@ -150,12 +153,12 @@ function wait(ir: FamilyIr, answers: Answers): void {
 	waitingBytes += bytes;
 }
 
-function takeWaiting(ir: FamilyIr): Answers {
+function takeWaiting(ir: FamilyIr): Waiting {
 	const found = waiting.get(ir);
-	if (found === undefined) return {};
+	if (found === undefined) return { answers: {}, bytes: 0 };
 	waiting.delete(ir);
 	waitingBytes -= found.bytes;
-	return found.answers;
+	return found;
 }
 
 /**
@@ -178,16 +181,18 @@ export class FamilyAnalysis {
 	readonly #consumer: AnalysisConsumer;
 	readonly #diary: Diary | undefined;
 	#answers: Answers;
+	readonly #takenBytes: number;
 
 	private constructor(
 		ir: FamilyIr,
 		consumer: AnalysisConsumer,
-		answers: Answers,
+		taken: Waiting,
 		previous: Diary | undefined,
 	) {
 		this.ir = ir;
 		this.#consumer = consumer;
-		this.#answers = answers;
+		this.#answers = taken.answers;
+		this.#takenBytes = taken.bytes;
 		if (observer !== undefined)
 			this.#diary = openDiary(
 				observer,
@@ -210,7 +215,7 @@ export class FamilyAnalysis {
 	replace(ir: FamilyIr): FamilyAnalysis {
 		if (ir === this.ir) return this;
 		this.#end("replaced");
-		live = new FamilyAnalysis(ir, this.#consumer, {}, this.#diary);
+		live = new FamilyAnalysis(ir, this.#consumer, { answers: {}, bytes: 0 }, this.#diary);
 		return live;
 	}
 
@@ -335,7 +340,7 @@ export class FamilyAnalysis {
 		live = undefined;
 		const answered = Object.keys(this.#answers) as Array<Question>;
 		this.#answers = {};
-		const liveBytes = buffer.bytes + waitingBytes;
+		const liveBytes = buffer.bytes + this.#takenBytes + waitingBytes;
 		buffer.reset();
 		const diary = this.#diary;
 		if (diary === undefined || diary.observe !== observer) return;

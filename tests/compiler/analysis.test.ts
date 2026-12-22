@@ -471,26 +471,54 @@ describe("diagnostics", () => {
 		expect(reports[1]!.rebuilt).toBeUndefined();
 	});
 
-	test("an observer never sees a family that another observer was following", () => {
-		const cancelled = family("function f(x) { return +x }");
-		const other = family("function g(x) { return [x] }", "g");
+	test("an observer never sees a family whose emission threw under another observer", () => {
+		const source =
+			"export function f(a, b) { return () => a[b] === '*' ? a : b - 1 } export function g(x) { return [x] }";
+		const emit = (module: AnalyzedModule, name: string) => {
+			const summary = module.outline.families.find((entry) => entry.name === name)!;
+			emitFamily(module, name, localInputs(module.outline, summary), ARM64);
+		};
+		const module = lower(source);
+		const closure = module.outline.families.find((entry) => entry.kind === "closure")!;
+		const inputs = localInputs(module.outline, closure);
+		const slots = inputs.slots.map(([name]): [string, number] => [name, 5_000]);
 		const earlier: Array<AnalysisReport> = [];
 		observeAnalyses((report) => earlier.push(report));
-		void FamilyAnalysis.begin(cancelled, "optimize").types;
+		expect(() => emitFamily(module, closure.name, { ...inputs, slots }, ARM64)).toThrow(
+			"unsupported capture vector",
+		);
 		const reports = observed(() => {
-			const next = FamilyAnalysis.begin(other, "optimize");
-			void next.uses;
-			next.finish();
-			const retry = FamilyAnalysis.begin(cancelled, "optimize");
-			void retry.types;
-			retry.finish();
+			emit(module, "g");
+			emit(module, closure.name);
 		});
 		expect(earlier).toEqual([]);
-		expect(reports.map(({ ir: { name }, rebuilt }) => [name, rebuilt])).toEqual([
-			["g", undefined],
-			["f", undefined],
+		expect(reports.map(({ ir, ended, rebuilt }) => [ir, ended, rebuilt])).toEqual([
+			[module.family("g"), "finished", undefined],
+			[module.family(closure.name), "finished", undefined],
 		]);
-		expect(reports[0]!.questions.types.requests).toBe(0);
+		const alone = lower(source);
+		const [expected] = observed(() => emit(alone, "g"));
+		expect(reports[0]!.questions).toEqual(expected!.questions);
+		expect(reports[0]!.liveBytes).toBe(expected!.liveBytes);
+	});
+
+	test("live bytes include the copies that wait and those a consumer took over", () => {
+		const ir = family("function f(x) { return x + x }");
+		const reports = observed(() => {
+			const first = FamilyAnalysis.begin(ir, "optimize");
+			void first.uses;
+			first.handOver();
+			const second = FamilyAnalysis.begin(ir, "arm64");
+			void second.uses;
+			second.finish();
+			const third = FamilyAnalysis.begin(ir, "arm64");
+			third.finish();
+		});
+		const { bytes } = reports[0]!.questions.uses;
+		// Earlier families of this worker may still wait, so count from what the last one saw.
+		const [waits, taken, idle] = reports.map(({ liveBytes }) => liveBytes);
+		expect(taken! - idle!).toBe(bytes);
+		expect(waits! - idle!).toBeGreaterThanOrEqual(2 * bytes);
 	});
 
 	test("a rebuild names the first question asked again and what had ended its answer", () => {
