@@ -32,16 +32,23 @@ const assertExports = [
 	"throws",
 ] as const;
 
+/**
+ * Rows every Node module needs. Their native code returns BigInts, Maps and Sets and
+ * calls JSON for programs that never name them.
+ */
+export const NODE_INTRINSIC_INSTALLERS = ["bigint", "json", "map", "set"] as const;
+
 interface NodeHostModule {
 	readonly specifier: string;
 	readonly installer: string;
 	readonly named: ReadonlyArray<string>;
 	readonly needsHost?: boolean;
 	readonly deferredInPortableRunner?: boolean;
-	/** Rows whose intrinsics the module's native code uses even when the program never names them. */
-	readonly intrinsicInstallers?: ReadonlyArray<
-		"date" | "json" | "map" | "set" | "timers" | "workers"
-	>;
+	/**
+	 * Rows beyond `NODE_INTRINSIC_INSTALLERS` whose intrinsics the module's native code
+	 * uses even when the program never names them.
+	 */
+	readonly intrinsicInstallers?: ReadonlyArray<"date" | "timers" | "workers">;
 	readonly webFetch?: boolean;
 	readonly webStreams?: boolean;
 	readonly webURL?: boolean;
@@ -150,7 +157,6 @@ const nodeModulesBeforeWorkers: ReadonlyArray<NodeHostModule> = [
 			"transferableAbortSignal",
 			"types",
 		],
-		intrinsicInstallers: ["map"],
 	},
 	{
 		specifier: "node:http",
@@ -178,7 +184,6 @@ const nodeModulesBeforeWorkers: ReadonlyArray<NodeHostModule> = [
 			"validateHeaderName",
 			"validateHeaderValue",
 		],
-		intrinsicInstallers: ["set"],
 		needsHost: true,
 		webFetch: true,
 		webURL: true,
@@ -201,7 +206,6 @@ const nodeModulesBeforeWorkers: ReadonlyArray<NodeHostModule> = [
 			"setDefaultAutoSelectFamily",
 			"setDefaultAutoSelectFamilyAttemptTimeout",
 		],
-		intrinsicInstallers: ["set"],
 		needsHost: true,
 	},
 	{
@@ -229,35 +233,32 @@ const nodeModulesBeforeWorkers: ReadonlyArray<NodeHostModule> = [
 			"promises",
 			"setDefaultHighWaterMark",
 		],
-		intrinsicInstallers: ["set"],
 		needsHost: true,
 		webStreams: true,
 	},
 	nativeModule("node:zlib", {
 		needsHost: true,
-		intrinsicInstallers: ["set"],
 		webStreams: true,
 	}),
 	nativeModule("node:https", {
 		needsHost: true,
-		intrinsicInstallers: ["set"],
 		webFetch: true,
 		webURL: true,
 	}),
 	nativeModule("node:crypto", {
 		needsHost: true,
-		intrinsicInstallers: ["date", "map", "set"],
+		intrinsicInstallers: ["date"],
 		webStreams: true,
 	}),
 	nativeModule("node:fs", {
 		needsHost: true,
-		intrinsicInstallers: ["date", "set"],
+		intrinsicInstallers: ["date"],
 		webFetch: true,
 		webURL: true,
 	}),
 	nativeModule("node:fs/promises", {
 		needsHost: true,
-		intrinsicInstallers: ["date", "set"],
+		intrinsicInstallers: ["date"],
 		webFetch: true,
 		webURL: true,
 	}),
@@ -269,7 +270,6 @@ const nodeModulesBeforeWorkers: ReadonlyArray<NodeHostModule> = [
 	nativeModule("node:string_decoder"),
 	nativeModule("node:child_process", {
 		needsHost: true,
-		intrinsicInstallers: ["set"],
 		webFetch: true,
 		webURL: true,
 	}),
@@ -281,27 +281,24 @@ const nodeModulesBeforeWorkers: ReadonlyArray<NodeHostModule> = [
 	}),
 	nativeModule("node:worker_threads", {
 		needsHost: true,
-		intrinsicInstallers: ["map", "set", "workers"],
+		intrinsicInstallers: ["workers"],
 	}),
 	nativeModule("node:tty"),
 	nativeModule("node:diagnostics_channel", { needsHost: true }),
 	// createRequire can install a native module whose specifier is only known at runtime.
 	nativeModule("node:module", {
 		needsHost: true,
-		intrinsicInstallers: ["json", "map", "set"],
 		webFetch: true,
 		webURL: true,
 	}),
 	nativeModule("node:tls", {
 		needsHost: true,
-		intrinsicInstallers: ["set"],
 		webStreams: true,
 	}),
 	nativeModule("node:dns", { needsHost: true }),
 	nativeModule("node:dns/promises", { needsHost: true }),
 	nativeModule("node:stream/promises", {
 		needsHost: true,
-		intrinsicInstallers: ["set"],
 		webStreams: true,
 	}),
 	nativeModule("node:async_hooks"),
@@ -313,7 +310,6 @@ const nodeModulesAfterWorkers: ReadonlyArray<NodeHostModule> = [
 	nativeModule("node:console"),
 	nativeModule("node:constants", {
 		needsHost: true,
-		intrinsicInstallers: ["map", "set"],
 		webFetch: true,
 		webURL: true,
 	}),
@@ -327,12 +323,11 @@ const nodeModulesAfterWorkers: ReadonlyArray<NodeHostModule> = [
 	nativeModule("node:sqlite"),
 	nativeModule("node:stream/consumers", {
 		needsHost: true,
-		intrinsicInstallers: ["json"],
 		webFetch: true,
 	}),
 	nativeModule("node:stream/web", { webStreams: true }),
-	nativeModule("node:sys", { intrinsicInstallers: ["map"] }),
-	nativeModule("node:util/types", { intrinsicInstallers: ["map"] }),
+	nativeModule("node:sys"),
+	nativeModule("node:util/types"),
 	nativeModule("node:v8"),
 	nativeModule("node:vm"),
 ];

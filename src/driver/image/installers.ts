@@ -1,11 +1,15 @@
 import type { EvalPolicy } from "../../build-config-values.ts";
 import { INTL_SERVICE_FEATURES } from "../../build-flags.ts";
-import { languageMemberInstallers } from "../../compiler/member-installers.ts";
+import {
+	CONSOLE_JSON_FORMAT,
+	languageMemberInstallers,
+} from "../../compiler/member-installers.ts";
 import type { LanguageMember } from "../../compiler/member-installers.ts";
 import {
 	HOST_IMPORTS,
 	hostImportKey,
 	NODE_HOST_MODULES,
+	NODE_INTRINSIC_INSTALLERS,
 	PLATFORM_HOST_MODULES,
 } from "../../compiler/node-host.ts";
 import {
@@ -63,7 +67,7 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "atomics", deferredInPortableRunner: true },
 	{ name: "proxy", deferredInPortableRunner: true },
 	{ name: "disposable_stack", deferredInPortableRunner: true },
-	{ name: "temporal", deferredInPortableRunner: true },
+	{ name: "temporal", requires: ["bigint"], deferredInPortableRunner: true },
 	{ name: "intl", deferredInPortableRunner: true },
 	...Object.values(INTL_SERVICE_FEATURES).map(({ cargo }) => ({
 		name: cargo.replaceAll("-", "_"),
@@ -188,12 +192,20 @@ const requiredInstallers = new Map<string, ReadonlyArray<string>>([
 	...INSTALLERS.flatMap(({ name, requires }) =>
 		requires === undefined ? [] : [[name, requires] as const],
 	),
-	...NODE_HOST_MODULES.flatMap((module) =>
-		module.intrinsicInstallers === undefined
-			? []
-			: [[module.installer, module.intrinsicInstallers] as const],
+	...NODE_HOST_MODULES.map(
+		({ installer, intrinsicInstallers = [] }) =>
+			[installer, [...NODE_INTRINSIC_INSTALLERS, ...intrinsicInstallers]] as const,
 	),
 ]);
+
+/** Host exports that need the same rows as a read of the member they name. */
+const memberImports = new Map(
+	[
+		["node:process", "allowedNodeEnvironmentFlags"] as const,
+		["node:sys", "stripVTControlCharacters"] as const,
+		["node:util", "stripVTControlCharacters"] as const,
+	].map(([specifier, member]) => [hostImportKey(specifier, member), member]),
+);
 
 /**
  * The globals of several families or modules as one sorted list: a name is optional
@@ -280,6 +292,8 @@ export function selectInstallers(
 			const installer = installerOf.get(name);
 			if (installer === undefined) continue;
 			requireInstaller(installer, id, `\`${name}\``, optional);
+			for (const requirement of languageMemberInstallers(memberImports.get(name) ?? ""))
+				requireInstaller(requirement, id, `\`${name}\``, optional);
 		}
 		for (const member of languageMembers)
 			for (const requirement of languageMemberInstallers(member))
@@ -287,6 +301,8 @@ export function selectInstallers(
 					requirement,
 					id,
 					member === null ? "a computed property" : `the \`${member}\` member`,
+					// The format is unknown, so a pack without the row can still run the program.
+					member === CONSOLE_JSON_FORMAT,
 				);
 	}
 	if (selected.has("streams") && (selected.has("workers") || selected.has("basics")))

@@ -1498,6 +1498,14 @@ distinct when measuring text work.
 
 - [ ] Rank Node-specific gaps by observable use in packages, prioritizing long-running servers.
       Private symbols and V8 debug hooks have lower priority.
+- [ ] Link Intl for locale methods a program reads under a computed or reflected key.
+      `date[key]("de-DE")` with `key` set to `toLocaleDateString` prints `1970-01-01`
+      instead of `1.1.1970`, because an unknown key selects no Intl service. Linking
+      them for every unknown key adds about 12 MB of ICU data, so prefer a proof that
+      the receiver is a Date, Number, BigInt, Array or String.
+- [ ] Name awaiting callers in async stack traces. `new Error().stack` after an `await`
+      lists only the resumed function, where Node adds `at async parent`.
+      `tests/native/async-stack-eval.test.ts` covers it.
 
 # Eval, Function, and Realms
 

@@ -292,6 +292,77 @@ console.log(descriptor.value.call("abcb", "b").index);
 console.log(method("normalize").call("e\\u0301").length);
 `,
 		],
+		[
+			"a BigInt read from a DataView",
+			`const view = new DataView(new ArrayBuffer(8));
+view.setInt32(4, -1);
+const value = view.getBigInt64(0);
+console.log(typeof value, (value + value).toString());
+`,
+		],
+		[
+			"a BigInt written to a DataView",
+			`const view = new DataView(new ArrayBuffer(8));
+view.setBigInt64(0, "12");
+console.log(view.getInt32(4));
+`,
+		],
+		[
+			"a BigInt accessor under a computed key",
+			`function read(view, member) { return view[member](0); }
+console.log(read(new DataView(new ArrayBuffer(8)), "getBigUint64").toString());
+`,
+		],
+		[
+			"a BigInt read from a Buffer",
+			`console.log(Buffer.from([1, 0, 0, 0, 0, 0, 0, 1]).readBigInt64LE().toString());`,
+		],
+		[
+			"process.hrtime.bigint",
+			`console.log(process.hrtime.bigint().toString().length > 3);`,
+		],
+		[
+			"BigInt file times",
+			`import { statSync } from "node:fs";
+const { mtimeNs } = statSync(process.execPath, { bigint: true });
+console.log(typeof mtimeNs, mtimeNs.toString().length);
+`,
+		],
+		[
+			"a BigInt column",
+			`import { DatabaseSync } from "node:sqlite";
+const statement = new DatabaseSync(":memory:").prepare("select 9007199254740993 as n");
+statement.setReadBigInts(true);
+console.log(statement.get().n.toString());
+`,
+		],
+		[
+			"the flags Node accepts",
+			`console.log(process.allowedNodeEnvironmentFlags.has("-"));`,
+		],
+		[
+			"util.stripVTControlCharacters",
+			`import { stripVTControlCharacters } from "node:util";
+console.log(stripVTControlCharacters("\\u001b[31mred\\u001b[39m"));
+`,
+		],
+		["a console format with %j", `console.log("%j", { a: 1 });`],
+		[
+			"a console format known only at run time",
+			`function print(format) { console.log(format, { a: 1 }); }
+print(["%", "j"].join(""));
+`,
+		],
+		[
+			"a console method used as a value",
+			`const { log } = console;
+[["%j", [1]]].forEach(([format, value]) => log(format, value));
+`,
+		],
+		[
+			"util.format with %j",
+			`import { format } from "node:util";\nconsole.log(format("%j", [1]));\n`,
+		],
 	])("%s runs like Node", (_, main) => {
 		const target = sourceProject({ "main.js": main });
 		expectProductMatchesNode(target, "native");
