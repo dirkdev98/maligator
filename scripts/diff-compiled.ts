@@ -1,17 +1,18 @@
 /**
- * Differential correctness oracle for the render-native-c backend.
+ * Differential correctness oracle for the compiler's native code.
  *
- * Builds a JS/TS fixture twice — once with the native compiled bodies (default)
- * and once forced through the bytecode interpreter (`--no-compiled`) — runs both,
- * and diffs stdout. The interpreter is the reference implementation; any
- * divergence is an render-native-c miscompile. Runs each mode under GC stress too, so a
- * missed root in a compiled body surfaces.
+ * Builds a JS/TS fixture twice, as a native executable and as a portable image that the
+ * runtime interprets, runs both and compares their stdout and exit code. Both share the
+ * front end, so a difference points at native code generation or the interpreter. With
+ * `--stress` both also collect at every safepoint, which surfaces a missed root.
  *
  * Usage: node scripts/diff-compiled.ts <fixture.js> [--stress]
- * Exit 0 iff compiled and interpreted outputs match.
+ * Exit 0 iff the native and interpreted outputs match.
  */
 import { execFileSync } from "node:child_process";
 import * as path from "node:path";
+import { resolveBuildConfig } from "../src/build-config.ts";
+import { buildBackendPairFromOneProgramImage } from "../src/test-harness.ts";
 
 const fixture = process.argv[2];
 if (fixture === undefined) {
@@ -20,24 +21,6 @@ if (fixture === undefined) {
 }
 const stress = process.argv.includes("--stress");
 const repoRoot = path.resolve(import.meta.dirname, "..");
-
-function build(name: string, extraArgs: Array<string>): string {
-	const args = [
-		path.join(repoRoot, "src/index.ts"),
-		"build",
-		path.resolve(fixture!),
-		"--name",
-		name,
-		...extraArgs,
-	];
-	const output = execFileSync("node", args, { cwd: repoRoot, encoding: "utf-8" });
-	// Build stdout is a scripting contract: exactly the resulting binary path.
-	const binaryPath = output.trim();
-	if (binaryPath === "") {
-		throw new Error(`no binary path in build output:\n${output}`);
-	}
-	return path.resolve(repoRoot, binaryPath);
-}
 
 function run(binary: string): { out: string; code: number } {
 	try {
@@ -55,11 +38,14 @@ function run(binary: string): { out: string; code: number } {
 	}
 }
 
-const compiledBin = build("diff-compiled", []);
-const interpBin = build("diff-interp", ["--no-compiled"]);
-
-const compiled = run(compiledBin);
-const interp = run(interpBin);
+const binaries = buildBackendPairFromOneProgramImage({
+	fixture: path.resolve(fixture),
+	name: "diff-compiled",
+	config: resolveBuildConfig({}),
+	outDir: path.join(repoRoot, ".cache/diff-compiled"),
+});
+const compiled = run(binaries.compiled);
+const interp = run(binaries.interpreted);
 
 if (compiled.out === interp.out && compiled.code === interp.code) {
 	console.log(

@@ -1,28 +1,29 @@
 import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { RUNTIME_PACK_OVERRIDE } from "../../src/application-build.ts";
+import { withServer } from "../../src/test-harness.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const buildTimeoutMs = 1_200_000;
 
 describe("Express and Valibot product build", () => {
 	it(
-		"emits bounded translation units for the combined dependency graph",
-		() => {
+		"builds an eval-enabled executable that serves the dependency graph",
+		async () => {
 			const result = spawnSync(
 				process.execPath,
 				[
 					path.join(repositoryRoot, "src/index.ts"),
 					"build",
-					"--verbose",
 					"--config",
 					"tests/fixtures/express-5/valibot-build.build.mts",
 				],
 				{
 					cwd: repositoryRoot,
-					env: process.env,
+					// The pack the suite names has no runtime compiler.
+					env: { ...process.env, [RUNTIME_PACK_OVERRIDE]: undefined },
 					encoding: "utf-8",
-					// Verbose output lists every native command, hundreds for the eval overlay.
 					maxBuffer: 64 * 1024 * 1024,
 					timeout: buildTimeoutMs,
 				},
@@ -30,8 +31,11 @@ describe("Express and Valibot product build", () => {
 
 			expect(result.error, result.stderr || result.stdout).toBeUndefined();
 			expect(result.status, result.stderr || result.stdout).toBe(0);
-			expect(result.stderr).toContain("Functions:");
-			expect(result.stdout.trim()).toContain("express-valibot");
+			const executable = result.stdout.trim();
+			expect(path.basename(executable)).toBe("express-valibot-issue-4");
+			await withServer(executable, {}, async (baseUrl) => {
+				expect(await (await fetch(`${baseUrl}/ping`)).json()).toEqual({ status: "ok" });
+			});
 		},
 		buildTimeoutMs + 5000,
 	);

@@ -593,6 +593,12 @@ Runtime eval may remove source closure without invalidating authority closure.
       compiler's source. Judge first: ranking exact inlines with closed target sets ahead
       of other offers cut Express by 0.29% and v2 by 0.38% on training, with v1 flat.
 
+- [ ] Pass rest arguments as cheaply as the previous compiler. Ten million calls to a
+      function with a rest parameter retire 4.75 G instructions natively against 0.26 G,
+      and 23.1 G against 1.9 G as a portable image. `String.raw` with literal segments
+      builds its template and calls the builtin instead of concatenating, at about four
+      times the instructions on both.
+
 - [ ] Create closures as cheaply as the previous compiler. A program that creates
       closures in a loop retires 58M instructions natively against 41M, and 169M against
       89M as a portable image, and a closure over one variable takes about 32 bytes more.

@@ -8,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-builtin-missing-properties-"));
@@ -21,6 +22,8 @@ describe("static names missing from builtin prototype chains", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
+		// `ShadowRealm.prototype.evaluate` compiles its source at run time.
+		const config = preparedNativeEvalConfig();
 		expected = nodeReferenceOutput([
 			"--no-deprecation",
 			"--harmony-shadow-realm",
@@ -29,12 +32,14 @@ describe("static names missing from builtin prototype chains", () => {
 		compiled = buildNativeBinary({
 			fixture,
 			name: "builtin-missing-properties-compiled",
+			config,
 			mainFile: HOST_MAIN,
 			outDir,
 		});
 		interpreted = buildNativeBinary({
 			fixture,
 			name: "builtin-missing-properties-interpreted",
+			config,
 			mainFile: HOST_MAIN,
 			outDir,
 			compiled: false,

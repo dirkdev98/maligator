@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, it } from "vitest";
@@ -8,19 +8,10 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { onSmallStack } from "../helpers/small-stack.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-direct-known-call-"));
 const expected = ["direct-known-call PASS"];
-
-/**
- * Every call collects under stress and scans the whole stack, so the time an overflow
- * takes grows with the square of the stack's size.
- */
-function onSmallStack(binary: string): string {
-	const script = `${binary}-small-stack`;
-	writeFileSync(script, `#!/bin/sh\nulimit -s 1024\nexec "${binary}"\n`, { mode: 0o755 });
-	return script;
-}
 
 describe("structural direct script-function calls", () => {
 	let compiled: string;

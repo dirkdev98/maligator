@@ -7,7 +7,6 @@ function check(name, ok) {
 
 assert(true);
 check("default assertion is callable", typeof assert === "function");
-check("ok aliases the default", assert.ok === assert);
 assert.strictEqual(42, 42);
 assert.deepStrictEqual({ answer: 42 }, { answer: 42 });
 assert.notEqual(1, 2);
@@ -39,7 +38,14 @@ for (const [name, invoke] of [
 
 const strict = require("node:assert/strict");
 check("strict default is callable", typeof strict === "function");
-check("strict ok aliases default", strict.ok === strict);
+console.log(
+	"identities",
+	assert.ok === assert,
+	strict.ok === strict,
+	assert.ok === strict.ok,
+	assert.strict === strict,
+	strict.strict === strict,
+);
 strict.equal(3, 3);
 strict.strictEqual(3, 3);
 strict.deepEqual({ x: 1 }, { x: 1 });

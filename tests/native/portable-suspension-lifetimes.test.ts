@@ -10,6 +10,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
 
 const outDir = mkdtempSync(join(tmpdir(), "mal-suspension-lifetimes-"));
 let binaries: { compiled: string; interpreted: string };
@@ -19,6 +20,8 @@ beforeAll(() => {
 		name: "suspension-lifetimes",
 		mainFile: HOST_MAIN,
 		outDir,
+		// The fixture takes `gc` from a fresh node:vm context.
+		config: preparedNativeEvalConfig(),
 	});
 });
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));

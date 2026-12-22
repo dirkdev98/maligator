@@ -15,29 +15,40 @@ import {
 	stringRawSource,
 } from "../helpers/string-raw-profiles.ts";
 
-describe("String.raw dynamic segment differential", () => {
-	it.each(["locked", "mutable"] as const)(
-		"preserves interleaved conversion, abrupt completion and observable templates with %s primordials",
-		(primordials) => {
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-raw-segments-"));
-			try {
-				const cases = stringRawSegments.flatMap((segments, i) =>
-					stringRawProfiles.map((profile) => ({
-						segments,
-						profile,
-						name: `probe_${i}_${profile}`,
-					})),
-				);
-				const fixture = path.join(outDir, "raw-segments.mjs");
-				writeFileSync(
-					fixture,
-					`${cases.map(({ segments, profile, name }) => stringRawSource(segments, profile, name)).join("\n")}
+const cases = stringRawSegments.flatMap((segments, i) =>
+	stringRawProfiles.map((profile) => ({
+		segments,
+		profile,
+		name: `probe_${i}_${profile}`,
+	})),
+);
+
+const everyInput = [
+	"undefined",
+	"null",
+	"''",
+	"'42'",
+	"'A😀'",
+	"'\\ud800'",
+	"7",
+	"12n",
+	"Symbol('input')",
+];
+/**
+ * The inputs whose conversions allocate or throw, for the runs that collect at every
+ * operation: a verified collection costs about 0.1 ms, and every input pair makes several
+ * hundred thousand of them.
+ */
+const collectedInputs = ["'42'", "'\\ud800'", "12n", "Symbol('input')"];
+
+function program(inputs: ReadonlyArray<string>): string {
+	return `${cases.map(({ segments, profile, name }) => stringRawSource(segments, profile, name)).join("\n")}
 function encode(value) {
   if (typeof value === 'symbol') return 'symbol';
   return typeof value + ':' + String(JSON.stringify(typeof value === 'bigint' ? String(value) : value));
 }
 const cases = [${cases.map(({ name, profile }) => `[globalThis.${name},${profile === "suspension"}]`).join(",")}];
-const inputs = [undefined, null, '', '42', 'A😀', '\\ud800', 7, 12n, Symbol('input')];
+const inputs = [${inputs.join(", ")}];
 for (let index = 0; index < cases.length; index++) {
   const [run, generator] = cases[index];
   for (const value of inputs) {
@@ -102,18 +113,32 @@ if (descriptor.writable) {
     if (calls !== 4) throw new Error('missed proxy call');
   } finally {String.raw=original;}
 }
-`,
-				);
-				const expected = nodeReferenceOutput([fixture], { maxBuffer: 16 * 1024 * 1024 });
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "raw-segments",
-					config: resolveBuildConfig({ engine: { primordials } }),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+`;
+}
+
+describe("String.raw dynamic segment differential", () => {
+	it.each(["locked", "mutable"] as const)(
+		"preserves interleaved conversion, abrupt completion and observable templates with %s primordials",
+		(primordials) => {
+			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-raw-segments-"));
+			try {
+				for (const [name, inputs, env] of [
+					["raw-segments", everyInput, {}],
+					["raw-segments-stress", collectedInputs, STRESS_ENV],
+				] as const) {
+					const fixture = path.join(outDir, `${name}.mjs`);
+					writeFileSync(fixture, program(inputs));
+					const expected = nodeReferenceOutput([fixture], {
+						maxBuffer: 16 * 1024 * 1024,
+					});
+					const pair = buildBackendPairFromOneProgramImage({
+						fixture,
+						name,
+						config: resolveBuildConfig({ engine: { primordials } }),
+						outDir,
+					});
+					for (const binary of [pair.compiled, pair.interpreted])
+						expect(runToStdout(binary, { env })).toBe(expected);
 				}
 			} finally {
 				rmSync(outDir, { recursive: true, force: true });

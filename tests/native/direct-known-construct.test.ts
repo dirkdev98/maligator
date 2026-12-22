@@ -8,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { onSmallStack } from "../helpers/small-stack.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-direct-known-construct-"));
 const expected = ["direct-known-construct PASS"];
@@ -35,11 +36,14 @@ describe("structural direct script-function construction", () => {
 
 	it("preserves constructor semantics and roots under GC stress", () => {
 		assertExactLines(runToStdout(compiled), expected);
-		assertExactLines(runToStdout(compiled, { env: STRESS_ENV }), expected);
+		assertExactLines(runToStdout(onSmallStack(compiled), { env: STRESS_ENV }), expected);
 	});
 
 	it("enters interpreted targets directly and generically constructs on guard miss", () => {
 		assertExactLines(runToStdout(interpreted), expected);
-		assertExactLines(runToStdout(interpreted, { env: STRESS_ENV }), expected);
+		assertExactLines(
+			runToStdout(onSmallStack(interpreted), { env: STRESS_ENV }),
+			expected,
+		);
 	});
 });

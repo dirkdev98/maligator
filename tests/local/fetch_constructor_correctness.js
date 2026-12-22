@@ -492,7 +492,9 @@ async function run() {
 	);
 	check(
 		"Node BodyInit stringifies SharedArrayBuffer-backed views",
-		(await new Response(new Uint8Array(shared)).text()) === "0,0" &&
+		// Naming `process` makes this a Node program; one without it rejects these views.
+		process.versions.node !== undefined &&
+			(await new Response(new Uint8Array(shared)).text()) === "0,0" &&
 			(await new Request("https://example.test/", {
 				method: "POST",
 				body: new DataView(shared),

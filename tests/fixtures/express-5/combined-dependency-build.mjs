@@ -15,4 +15,6 @@ const app = express();
 app.get("/", (_request, response) => {
 	response.json(parse(ResponseSchema, { status: "ok" }));
 });
-app.listen(3000);
+const server = app.listen(0, "127.0.0.1", () => {
+	console.log(`PORT ${server.address().port}`);
+});

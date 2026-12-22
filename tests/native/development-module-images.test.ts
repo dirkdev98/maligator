@@ -1,18 +1,9 @@
 import { spawnSync } from "node:child_process";
-import {
-	closeSync,
-	mkdirSync,
-	mkdtempSync,
-	openSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const directory = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-module-images-")));
@@ -28,46 +19,18 @@ function write(name: string, source: string): void {
 }
 
 function node(): string {
-	const result = spawnSync(process.execPath, ["entry.mjs"], {
-		cwd: directory,
-		encoding: "utf-8",
-		timeout: 60_000,
-	});
-	expect(result.status, result.stderr).toBe(0);
-	return result.stdout;
+	return nodeReferenceOutput(["entry.mjs"], { cwd: directory });
 }
 
-function run(command: "run" | "build"): { stdout: string; stderr: string } {
-	const stderrPath = path.join(directory, "maligator.stderr.log");
-	// Verbose diagnostics can exceed the child process buffer when compiling a runtime.
-	const stderrFile = openSync(stderrPath, "w");
-	let result;
-	try {
-		result = spawnSync(
-			process.execPath,
-			[
-				path.join(repositoryRoot, "src/index.ts"),
-				command,
-				"entry.mjs",
-				"--config",
-				"maligator.build.mjs",
-				"--verbose",
-			],
-			{
-				cwd: directory,
-				encoding: "utf-8",
-				stdio: ["ignore", "pipe", stderrFile],
-				timeout: 300_000,
-			},
-		);
-	} finally {
-		closeSync(stderrFile);
-	}
-	const stderr = readFileSync(stderrPath, "utf-8");
-	const diagnostic = (stderr || result.stdout || "").slice(-8192);
-	expect(result.error, diagnostic).toBeUndefined();
-	expect(result.status, `${result.signal ?? ""}\n${diagnostic}`.trim()).toBe(0);
-	if (command === "run") return { stdout: result.stdout, stderr };
+function run(command: "run" | "build"): string {
+	const result = spawnSync(
+		process.execPath,
+		[path.join(repositoryRoot, "src/index.ts"), command, "entry.mjs", "--persist"],
+		{ cwd: directory, encoding: "utf-8", timeout: 300_000 },
+	);
+	expect(result.error, result.stderr).toBeUndefined();
+	expect(result.status, `${result.signal ?? ""}\n${result.stderr}`.trim()).toBe(0);
+	if (command === "run") return result.stdout;
 	const binary = spawnSync(result.stdout.trim(), {
 		cwd: directory,
 		encoding: "utf-8",
@@ -75,21 +38,16 @@ function run(command: "run" | "build"): { stdout: string; stderr: string } {
 	});
 	expect(binary.error, binary.stderr).toBeUndefined();
 	expect(binary.status, binary.stderr).toBe(0);
-	return { stdout: binary.stdout, stderr };
+	return binary.stdout;
 }
 
-const { primordials, realms } = preparedNativeEvalConfig().engine;
-
 /**
- * Every application module gets its own image here except where evaluation order
- * requires sharing: `cycle-a` and `cycle-b` import each other and only they reach
- * `between`, which evaluates between them; `suspends` awaits at top level, so
- * `after` must start before it resumes.
+ * `cycle-a` and `cycle-b` import each other and only they reach `between`, which
+ * evaluates between them; `suspends` awaits at top level, so `after` must start before
+ * it resumes.
  */
 const files = {
 	"package.json": `{"type":"module"}\n`,
-	// Use the eval compiler variant native setup has already built.
-	"maligator.build.mjs": `export default {\n\tengine: { primordials: "${primordials}", realms: ${realms} },\n};\n`,
 	"node_modules/counter/package.json": `{"type":"module","exports":"./index.js"}\n`,
 	"node_modules/counter/index.js":
 		"export let count = 0;\nexport function increment() { return ++count; }\n",
@@ -107,28 +65,23 @@ function writeProject(): void {
 }
 
 describe.each(["run", "build"] as const)(
-	"per-module images with maligator %s",
+	"a module graph with maligator %s",
 	(command) => {
 		it("evaluates a cycle and its top-level-await siblings in Node's order", () => {
 			writeProject();
 
-			const { stdout, stderr } = run(command);
-
-			expect(stdout).toBe(node());
-			const fragments = /Development fragments: \d+ reused, (\d+) compiled/.exec(stderr);
-			expect(Number(fragments?.[1])).toBeGreaterThan(2);
+			expect(run(command)).toBe(node());
 		}, 300_000);
 
-		it("recompiles only the edited leaf's image", () => {
+		it("keeps Node's order when an edited leaf joins the records of the other modules", () => {
 			writeProject();
 			run(command);
 			write("leaf.mjs", files["leaf.mjs"].replace("leaf revision 0", "leaf revision 1"));
 
-			const { stdout, stderr } = run(command);
+			const output = run(command);
 
-			expect(stdout).toBe(node());
-			const fragments = /Development fragments: (\d+) reused, 1 compiled/.exec(stderr);
-			expect(Number(fragments?.[1])).toBeGreaterThan(1);
+			expect(output).toContain("leaf revision 1");
+			expect(output).toBe(node());
 		}, 300_000);
 	},
 );

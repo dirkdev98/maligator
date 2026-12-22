@@ -434,17 +434,22 @@ export async function compare(
 		const outcome = outcomes[engine];
 		try {
 			if (engine !== "node") {
-				const flags = engine === "development" ? [] : ["--production"];
-				if (engine === "interpreted") flags.push("--no-compiled");
+				const command =
+					engine === "interpreted"
+						? [join(root, "scripts/fuzz/portable-build.ts"), "case.mjs"]
+						: [
+								join(root, "src/index.ts"),
+								"build",
+								"case.mjs",
+								"--verbose",
+								...(engine === "production" ? ["--production"] : []),
+							];
 				const start = performance.now();
-				const built = await invoke(
-					process.execPath,
-					[join(root, "src/index.ts"), "build", "case.mjs", "--verbose", ...flags],
-					600_000,
-					true,
-				).finally(() => {
-					outcome.buildMs = Math.round(performance.now() - start);
-				});
+				const built = await invoke(process.execPath, command, 600_000, true).finally(
+					() => {
+						outcome.buildMs = Math.round(performance.now() - start);
+					},
+				);
 				outcome.toolchain = built.stderr
 					.split("\n")
 					.map((line) => line.trim())

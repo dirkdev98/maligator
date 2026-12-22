@@ -3,9 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { RUNTIME_PACK_OVERRIDE } from "../../src/application-build.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const driverConfig = path.join(repositoryRoot, "tests/local/cli-web-driver.build.ts");
+// The configuration needs mutable primordials; the pack the suite names has locked ones.
+const environment = { ...process.env, [RUNTIME_PACK_OVERRIDE]: undefined };
 
 describe("Node CLI native driver integration", () => {
 	it("runs web-platform callbacks through the selected host event-loop driver", () => {
@@ -20,7 +23,7 @@ describe("Node CLI native driver integration", () => {
 			],
 			{
 				cwd: repositoryRoot,
-				env: process.env,
+				env: environment,
 				encoding: "utf-8",
 				timeout: 120_000,
 			},
@@ -35,7 +38,12 @@ it("matches production console and rejection behavior for web-only programs", ()
 	const cwd = mkdtempSync(path.join(tmpdir(), "mal-cli-web-parity-"));
 	const entry = path.join(cwd, "web-only.mjs");
 	const cli = path.join(repositoryRoot, "src/index.ts");
-	const options = { cwd, encoding: "utf8" as const, timeout: 120_000 };
+	const options = {
+		cwd,
+		env: environment,
+		encoding: "utf8" as const,
+		timeout: 120_000,
+	};
 	try {
 		writeFileSync(
 			entry,

@@ -7,6 +7,10 @@ const FallbackProbe = function FallbackProbe() {
 	return { fallback: true };
 };
 
+// The C entry constructs these through the runtime's direct-call helper.
+globalThis.directKnownConstructTarget = Probe;
+globalThis.directKnownConstructFallback = FallbackProbe;
+
 let checks = 0;
 const ok = function (name, condition) {
 	if (!condition) throw new Error("direct-known-construct failure: " + name);

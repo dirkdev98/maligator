@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
+import { matchingNativeSymbols } from "../helpers/native-symbols.ts";
 
 const cli = path.resolve(import.meta.dirname, "../../src/index.ts");
 
@@ -55,7 +57,7 @@ console.log(Object.keys(nodeCrypto).includes("createCipheriv"), typeof subtle.di
 	],
 ])(
 	"links and runs a production build for %s",
-	(_name, fullCrypto, source) => {
+	async (_name, fullCrypto, source) => {
 		const cwd = mkdtempSync(path.join(tmpdir(), "mal-production-crypto-"));
 		const entry = path.join(cwd, "main.mjs");
 		const options = { cwd, encoding: "utf8" as const, timeout: 300_000 };
@@ -63,20 +65,23 @@ console.log(Object.keys(nodeCrypto).includes("createCipheriv"), typeof subtle.di
 			writeFileSync(entry, source);
 			const built = spawnSync(
 				process.execPath,
-				[cli, "build", entry, "--production", "--verbose"],
+				[cli, "build", entry, "--production"],
 				options,
 			);
 			expect(built.status, built.stderr || built.error?.message).toBe(0);
-			const features = built.stderr
-				.match(/^\s*Rust features: ([^\r\n]+)/m)?.[1]
-				?.split(", ");
-			expect(features).toBeDefined();
-			expect(features!.includes("node-crypto")).toBe(fullCrypto);
-			expect(features!.includes("url")).toBe(fullCrypto);
-			const executable = built.stdout.trim().split("\n").at(-1)!;
+			const executable = built.stdout.trim();
 			expect(execFileSync(executable, [], options)).toBe(
 				execFileSync(process.execPath, [entry], options),
 			);
+			const ciphers = await matchingNativeSymbols(
+				executable,
+				(symbol, type) => type === "T" && symbol === "mal_cipher_init",
+			);
+			if (fullCrypto) expect(ciphers).not.toEqual([]);
+			else
+				expectMissingOptimization("link only the Node exports a program reads", () =>
+					expect(ciphers).toEqual([]),
+				);
 		} finally {
 			rmSync(cwd, { recursive: true, force: true });
 		}

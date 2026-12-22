@@ -12,7 +12,7 @@ import {
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-safepoint-satb-exact-roots-"));
 const expected = "safepoint-satb-exact-roots PASS\n";
 
-describe("portable exact roots at generator frame migrations", () => {
+describe("portable exact roots across generator suspensions", () => {
 	let binary: string;
 	let incrementalBinary: string;
 
@@ -21,6 +21,7 @@ describe("portable exact roots at generator frame migrations", () => {
 			fixture: "tests/local/safepoint-satb-exact-roots.js",
 			name: "safepoint-satb-exact-roots",
 			compiled: false,
+			nativeStackRoots: "precise",
 			entryGoal: "script",
 			mainFile: HOST_MAIN,
 			outDir,
@@ -30,13 +31,14 @@ describe("portable exact roots at generator frame migrations", () => {
 			fixture: "tests/local/safepoint-satb-incremental.js",
 			name: "safepoint-satb-incremental",
 			compiled: false,
+			nativeStackRoots: "precise",
 			entryGoal: "script",
 			mainFile: "tests/fixtures/safepoint-satb-incremental/main.c",
 			outDir,
 		}).binaryPath;
 	}, 600_000);
 
-	it("does not retain dead generator registers across verified GC cycles", () => {
+	it("does not retain values dead at a yield across verified GC cycles", () => {
 		expect(
 			runToStdout(binary, {
 				env: { MAL_HOST_GC: "1", ...STRESS_ENV },
@@ -45,8 +47,10 @@ describe("portable exact roots at generator frame migrations", () => {
 		).toBe(expected);
 	});
 
-	it("excludes a stale dead register when resuming during incremental marking", () => {
-		expect(runToStdout(incrementalBinary, { env: { MAL_GC_VERIFY: "1" } })).toBe(
+	it("collects a value dead at the yield when the generator resumes during incremental marking", () => {
+		// A minor would free the target whatever the frame saved, so make each cycle a major.
+		const env = { MAL_GC_MAJOR_EVERY: "1", MAL_GC_VERIFY: "1" };
+		expect(runToStdout(incrementalBinary, { env })).toBe(
 			"safepoint-satb-incremental PASS\n",
 		);
 	});
