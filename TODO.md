@@ -593,6 +593,10 @@ Runtime eval may remove source closure without invalidating authority closure.
       compiler's source. Judge first: ranking exact inlines with closed target sets ahead
       of other offers cut Express by 0.29% and v2 by 0.38% on training, with v1 flat.
 
+- [ ] Create closures as cheaply as the previous compiler. A program that creates
+      closures in a loop retires 58M instructions natively against 41M, and 169M against
+      89M as a portable image, and a closure over one variable takes about 32 bytes more.
+
 - [ ] Work through the checks that native tests mark with `expectMissingOptimization`.
       Each names an optimization the compiler lacks; the program's behaviour is asserted
       beside it. Restore the optimization and assert the check directly, or delete the

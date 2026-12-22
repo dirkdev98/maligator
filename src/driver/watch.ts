@@ -120,13 +120,13 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 	};
 
 	const changedInputs = () => {
-		const changed = [
-			...sessions().flatMap((active) => active.changedInputs()),
+		const changed = sessions().flatMap((active) => active.changedInputs());
+		return [
+			...(context.observedOnly && built
+				? changed.filter((file) => sessions().some((active) => active.observes(file)))
+				: changed),
 			...(context.extraChangedInputs?.() ?? []),
 		];
-		return context.observedOnly && built
-			? changed.filter((file) => sessions().some((active) => active.observes(file)))
-			: changed;
 	};
 
 	const relevant = (file: string) => {

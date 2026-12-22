@@ -4,10 +4,12 @@ import {
 	ApplicationBuildError,
 	prepareApplicationBuild,
 	printApplicationBuildSummary,
+	WatchedFfi,
 	withApplicationBuildErrors,
 } from "./application-build.ts";
 import type { ApplicationBuildRequest } from "./application-build.ts";
 import { CommandProducers } from "./asset-producers.ts";
+import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 
 export async function superviseDevelopment(
 	request: ApplicationBuildRequest,
@@ -87,12 +89,14 @@ export async function superviseDevelopment(
 			import("./driver/watch.ts"),
 		]);
 		const session = new BuildSession();
+		const libraries = new WatchedFfi(request, options.pack!);
 		let started = false;
 		const watch = watchBuilds(
 			{
 				options,
 				session,
 				observedOnly: true,
+				extraChangedInputs: () => libraries.changedInputs(),
 				onWatch(root) {
 					if (command.verbose) report(`Watching ${root}`);
 				},
@@ -101,11 +105,18 @@ export async function superviseDevelopment(
 					const startTime = performance.now();
 					let outcome;
 					try {
+						const ffi = await libraries.current();
 						outcome = await withApplicationBuildErrors(() =>
-							build(options, undefined, session),
+							build(
+								ffi === undefined ? options : { ...options, ffi },
+								undefined,
+								session,
+							),
 						);
 					} catch (error) {
 						if (signal.aborted) return false;
+						// No edit makes the request supported, so waiting for one is pointless.
+						if (error instanceof CompilerUnavailableError) throw error;
 						failed = true;
 						status(number, "build failed");
 						if (error instanceof ApplicationBuildError && error.diagnostics.length > 0) {

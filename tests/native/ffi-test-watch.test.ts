@@ -20,16 +20,22 @@ function watch(
 	environment: NodeJS.ProcessEnv = {},
 	options: Array<string> = [],
 ) {
+	return supervise(
+		project,
+		["test", "--watch", "--status", ...options, "tests"],
+		environment,
+	);
+}
+
+/** Runs a command that stays until it is stopped, in a process group of its own. */
+function supervise(
+	project: string,
+	command: Array<string>,
+	environment: NodeJS.ProcessEnv = {},
+) {
 	const child = spawn(
 		process.execPath,
-		[
-			path.join(repository, "src/index.ts"),
-			"test",
-			"--watch",
-			"--status",
-			...options,
-			"tests",
-		],
+		[path.join(repository, "src/index.ts"), ...command],
 		{
 			cwd: project,
 			detached: process.platform !== "win32",
@@ -69,14 +75,16 @@ function watch(
 			await new Promise<void>((resolve, reject) => {
 				const timer = setTimeout(() => {
 					listeners.delete(check);
-					reject(new Error(`native test watch did not reach its next state:\n${output}`));
+					reject(
+						new Error(`maligator ${command[0]} did not reach its next state:\n${output}`),
+					);
 				}, timeout);
 				const check = () => {
 					if (!predicate(output) && !stopped) return;
 					clearTimeout(timer);
 					listeners.delete(check);
 					if (predicate(output)) resolve();
-					else reject(new Error(`native test watch exited early:\n${output}`));
+					else reject(new Error(`maligator ${command[0]} exited early:\n${output}`));
 				};
 				listeners.add(check);
 				check();
@@ -347,4 +355,36 @@ test("recovered diagnostic", () => expect(watch_value()).toBe(1));\n`,
 			rmSync(external, { recursive: true, force: true });
 		}
 	}, 300_000);
+});
+
+it("rebuilds and restarts a development program when its C library changes", async () => {
+	const project = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-dev-"));
+	cpSync(fixture, project, { recursive: true });
+	const source = path.join(project, "native/watch.c");
+	const header = path.join(project, "native/watch.h");
+	const replace = (file: string, from: string, to: string) =>
+		writeFileSync(file, readFileSync(file, "utf8").replace(from, to));
+	writeFileSync(
+		path.join(project, "main.mjs"),
+		`import { watch_value } from "maligator:ffi/watch";
+console.log("value", watch_value());
+setInterval(() => {}, 60_000);\n`,
+	);
+	const session = supervise(project, ["dev", "main.mjs", "--status"]);
+	const printed = () => session.stdout.match(/value \d+/g);
+	try {
+		await session.until(() => session.stdout.includes("value 1\n"));
+		replace(source, "return WATCH_VALUE;", "return WATCH_VALUE + 10;");
+		await session.until(() => session.stdout.includes("value 11\n"));
+		replace(header, "int watch_value(void);", "int watch_value(void;");
+		await session.until((output) => output.includes("build failed"));
+		replace(header, "int watch_value(void;", "int watch_value(void);");
+		replace(header, "WATCH_VALUE 1", "WATCH_VALUE 2");
+		await session.until(() => session.stdout.includes("value 12\n"));
+		expect(printed()).toEqual(["value 1", "value 11", "value 12"]);
+		expect(await session.stop(), "stopped cleanly").toBe(0);
+	} finally {
+		await session.stop();
+		rmSync(project, { recursive: true, force: true });
+	}
 });

@@ -164,20 +164,16 @@ Generate declarations so the editor and `tsc` resolve the import, and include th
 maligator ffi types
 ```
 
-`maligator run`, `dev`, and `test` use the native toolchain to build a shared shim
-for each library on macOS and Linux. The shared runner loads the cached shim when
-the program starts.
-Maligator falls back to linking a project runner when a contract needs a static
-archive, executable-wide linker flags, or symbols from another contract's C sources.
-`maligator ffi check` reports the development link mode for each library.
-`maligator build` links the bindings directly into the executable.
+`maligator run`, `dev`, `test`, and `build` compile the bindings with the native
+toolchain and link the libraries into the executable. `maligator dev` restarts the
+application when a contract, header, C source, or library file changes.
 
 Production builds with a closed module graph generate wrappers for the exports the
 application and its workers use, and for the handle types, fields, views, and callable
 signatures those exports reach. When none of them registers a callback, wrappers skip
 the rooting and pinning that callback reentry needs. Namespace access retains its
 observable exports. Declaration generation and inspection describe the full header
-surface; development runtimes retain it for later application edits.
+surface.
 
 ## How values cross
 

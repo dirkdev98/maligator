@@ -14,8 +14,8 @@ import {
 	ApplicationBuildError,
 	applicationTarget,
 	locatePack,
-	prepareApplicationFfi,
 	rejectUnsupportedConfiguration,
+	WatchedFfi,
 	withApplicationBuildErrors,
 } from "./application-build.ts";
 import type { ApplicationBuildContext } from "./application-build.ts";
@@ -24,7 +24,6 @@ import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts
 import type { TestCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildOptions, BuildSession } from "./driver/build.ts";
-import { FfiInputs } from "./ffi/inputs.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { discoverTestFiles } from "./testing/discovery.ts";
 import type { TestRunResult } from "./testing/protocol.ts";
@@ -269,22 +268,11 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 	};
 
 	try {
-		let ffi: BuildOptions["ffi"];
-		let ffiInputs: FfiInputs | undefined;
-		const prepareFfi = async () => {
-			if (ffi !== undefined && ffi.changedInput() === undefined) return;
-			// A failed preparation has to leave no libraries behind, so that every run
-			// tries again, and its own inputs, so that the session waits for one to change.
-			ffi = undefined;
-			const inputs = (ffiInputs = new FfiInputs());
-			ffi = await withApplicationBuildErrors(() =>
-				prepareApplicationFfi(request, pack, inputs),
-			);
-		};
+		const libraries = new WatchedFfi(request, pack);
 		let failedFiles = new Set<string>();
 		const run = async (files: ReadonlyArray<string>, explicit = false) => {
 			const start = performance.now();
-			await prepareFfi();
+			const ffi = await libraries.current();
 			const groups = command.isolation === "file" ? files.map((file) => [file]) : [files];
 			const products = groups.map((group) => prepare(group, ffi));
 			const built = await scheduleTestJobs(
@@ -334,10 +322,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 				watchRoot: projectRoot,
 				acceptEvent: (file) =>
 					!path.relative(projectRoot, file).split(path.sep).includes(".cache"),
-				extraChangedInputs: () => {
-					const changed = ffiInputs?.changed();
-					return changed === undefined ? [] : [changed];
-				},
+				extraChangedInputs: () => libraries.changedInputs(),
 				async rebuild(trigger, generation) {
 					try {
 						let files = selections();

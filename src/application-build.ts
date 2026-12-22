@@ -11,7 +11,7 @@ import type { BuildConfigTypeStripper } from "./definition-module.ts";
 import type { BuildOptions, BuildOutcome } from "./driver/build.ts";
 import type { PackSanitizer, PackTarget, PrimordialPolicy } from "./driver/pack.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
-import type { FfiInputs } from "./ffi/inputs.ts";
+import { FfiInputs } from "./ffi/inputs.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
@@ -100,7 +100,9 @@ export async function prepareApplicationBuild(
 		? automaticPolicy()
 		: { helpers: participants - 1, coordinatorCompiles: true, spawn: "eager" as const };
 	return await withApplicationBuildErrors(async () => {
-		const ffi = await prepareApplicationFfi(request, pack);
+		// A development session prepares the libraries itself, for every generation.
+		const ffi =
+			command.kind === "dev" ? undefined : await prepareApplicationFfi(request, pack);
 		return {
 			entry,
 			...(request.assetProducers === undefined
@@ -123,7 +125,10 @@ export async function prepareApplicationBuild(
 			store: compilerStoreDirectory(),
 			schedule,
 			persistence: command.kind === "dev" || command.persist ? "full" : "off",
-			...(command.kind === "dev" ? { placement: "auto" } : {}),
+			// A C library is linked in, and an executable patched in place can't take one.
+			...(command.kind === "dev" && Object.keys(config.ffi).length === 0
+				? { placement: "auto" }
+				: {}),
 		};
 	});
 }
@@ -174,6 +179,37 @@ export async function prepareApplicationFfi(
 		environment,
 		inputs,
 	);
+}
+
+/** The C libraries of a watch session, prepared again once one of their inputs changes. */
+export class WatchedFfi {
+	readonly #request: ApplicationBuildContext;
+	readonly #pack: string;
+	#ffi: BuildOptions["ffi"];
+	#inputs: FfiInputs | undefined;
+
+	constructor(request: ApplicationBuildContext, pack: string) {
+		this.#request = request;
+		this.#pack = pack;
+	}
+
+	async current(): Promise<BuildOptions["ffi"]> {
+		if (this.#ffi !== undefined && this.#ffi.changedInput() === undefined)
+			return this.#ffi;
+		// A failed preparation has to leave no libraries behind, so that every generation
+		// tries again, and its own inputs, so that the session waits for one to change.
+		this.#ffi = undefined;
+		const inputs = (this.#inputs = new FfiInputs());
+		this.#ffi = await withApplicationBuildErrors(() =>
+			prepareApplicationFfi(this.#request, this.#pack, inputs),
+		);
+		return this.#ffi;
+	}
+
+	changedInputs(): Array<string> {
+		const changed = this.#inputs?.changed();
+		return changed === undefined ? [] : [changed];
+	}
 }
 
 export function printApplicationBuildSummary(
