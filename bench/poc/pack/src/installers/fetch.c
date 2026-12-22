@@ -1,4 +1,5 @@
 #include "../pack_installers.h"
+#include "runtime/node_byte_array.h"
 #include "runtime/web_fetch_body.h"
 #include "runtime/web_surface.h"
 
@@ -7,7 +8,12 @@
  * ReadableStream whether or not the program names the stream classes, so the row
  * links the body's stream operations and selects the stream members too.
  */
-static const MalHostInstaller installers[] = {mal_host_install_web_fetch_streams, mal_host_install_web_fetch};
+static const MalHostInstaller installers[] = {
+    mal_host_install_web_fetch_streams,
+    // An iterable body's chunks become bytes; the Buffer row replaces this conversion with its own.
+    mal_host_install_node_fetch_body_bytes,
+    mal_host_install_web_fetch,
+};
 
 #undef MAL_POC_PICK_fetch
 #undef MAL_POC_PICK_fetch_blob

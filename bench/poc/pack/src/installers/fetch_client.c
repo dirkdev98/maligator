@@ -1,4 +1,5 @@
 #include "../pack_installers.h"
+#include "runtime/node_byte_array.h"
 #include "runtime/personality.h"
 #include "runtime/web_fetch_body.h"
 #include "runtime/web_surface.h"
@@ -11,6 +12,7 @@ static const MalHostInstaller installers[] = {
     mal_poc_install_host,
     mal_host_install_web_personality,
     mal_host_install_web_fetch_streams,
+    mal_host_install_node_fetch_body_bytes,
     mal_host_install_web_fetch_client,
 };
 

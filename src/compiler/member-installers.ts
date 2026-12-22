@@ -19,6 +19,9 @@ export const PROCESS_COMPUTED = "process.*";
 /** A use of the `performance` global beyond the clock it has without node:perf_hooks. */
 export const PERFORMANCE_ENTRIES = "performance.*";
 
+/** The stream of a Fetch body, whose converted chunks Node hands out as Buffers. */
+export const FETCH_BODY = "body";
+
 /**
  * Members that may lead to a row without naming it, so a pack that lacks the row can
  * still build the program.
@@ -45,6 +48,11 @@ const intlRows = intlServices.map(({ cargo }) => cargo.replaceAll("-", "_"));
 const intlByMember = new Map(
 	intlServices.map(({ global }, index) => [`Intl.${global}`, intlRows[index]!]),
 );
+
+/** Whether a program that reads this member can need other installers than one that does not. */
+export function affectsInstallers(name: LanguageMember): boolean {
+	return name === FETCH_BODY || languageMemberInstallers(name).length > 0;
+}
 
 export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<string> {
 	const service = name === null ? undefined : intlByMember.get(name);

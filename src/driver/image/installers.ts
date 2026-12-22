@@ -1,6 +1,7 @@
 import type { EvalPolicy } from "../../build-config-values.ts";
 import { INTL_SERVICE_FEATURES } from "../../build-flags.ts";
 import {
+	FETCH_BODY,
 	GLOBAL_OBJECT,
 	languageMemberInstallers,
 	OPTIONAL_MEMBERS,
@@ -292,6 +293,7 @@ export function selectInstallers(
 		} else if (!optional && !missing.has(installer))
 			missing.set(installer, { read, module });
 	}
+	let readsBody = false;
 	if (engine?.regexp === false)
 		requireInstaller("regexp_disabled", "the application", "engine.regexp: false");
 	for (const { id, globals, languageMembers, installers = [] } of modules) {
@@ -310,7 +312,8 @@ export function selectInstallers(
 			for (const requirement of languageMemberInstallers(memberImports.get(name) ?? ""))
 				requireInstaller(requirement, id, `\`${name}\``, optional);
 		}
-		for (const member of languageMembers)
+		for (const member of languageMembers) {
+			readsBody ||= member === FETCH_BODY || member === null;
 			for (const requirement of languageMemberInstallers(member))
 				requireInstaller(
 					requirement,
@@ -318,7 +321,12 @@ export function selectInstallers(
 					member === null ? "a computed property" : `the \`${member}\` member`,
 					OPTIONAL_MEMBERS.has(member),
 				);
+		}
 	}
+	// A Fetch object turns an iterable's chunks into bytes by itself, but only the Buffer
+	// row gives the chunks its body stream hands out Node's class.
+	if (selected.has("fetch") && readsBody)
+		requireInstaller("node_buffer_global", "the application", "Fetch body streams", true);
 	if (selected.has("streams") && (selected.has("workers") || selected.has("basics")))
 		requireInstaller("stream_transfer", "the application", "transferable streams");
 	if (missing.size > 0) {

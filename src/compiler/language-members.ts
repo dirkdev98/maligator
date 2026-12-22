@@ -1,6 +1,7 @@
 import { forEachValueOperand, GlobalRead, Op, RUNTIME } from "./ir.ts";
 import type { FamilyIr, OperandSlot } from "./ir.ts";
 import {
+	affectsInstallers,
 	CONSOLE_JSON_FORMAT,
 	GLOBAL_OBJECT,
 	languageMemberInstallers,
@@ -36,7 +37,7 @@ export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 			if (helper === "superGet" || helper === "superSet" || helper === "deleteProperty")
 				name = keyName(ir, ir.operands[b + 1]!);
 		}
-		if (name === undefined || languageMemberInstallers(name).length === 0) continue;
+		if (name === undefined || !affectsInstallers(name)) continue;
 		if (
 			(op === Op.GetNamed || op === Op.GetElement) &&
 			(name === "replace" || name === "replaceAll" || name === "split")
