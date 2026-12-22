@@ -1,4 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
+import { demandOf, MAX_FIELDS, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
+import type { Demand } from "./demand.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import { isBinary, LAST_OP, Op, runtime } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -79,6 +81,11 @@ export interface FamilyResult extends ResultFact {
 	readonly calls?: ReadonlyArray<Origin>;
 	/** Classes whose new instances it returns. */
 	readonly constructs?: ReadonlyArray<Origin>;
+	/**
+	 * Every path returns an object literal of plain data properties that nothing else
+	 * reads or writes, so a private entry can return the fields alone.
+	 */
+	readonly record?: true;
 }
 
 /** What a call's own family does with the result, so that nothing else becomes a dependency. */
@@ -91,6 +98,8 @@ export interface ConsumedResult {
 	 * of `fields` hold only while the object defines every name that is read.
 	 */
 	readonly others?: ReadonlyArray<string>;
+	/** Of a function of the same module: the fields that are all it asks of the result. */
+	readonly demand?: Demand;
 }
 
 /** The calls of a family that ask the same: one callee, and one use of its result. */
@@ -840,9 +849,16 @@ function requestsOf(
 		const key =
 			callee.length === 1 && consumes === undefined
 				? callee[0]!
-				: ["", exact, consumes?.kinds, ...(consumes?.fields ?? []), "", ...callee].join(
-						"\n",
-					);
+				: [
+						"",
+						exact,
+						consumes?.kinds,
+						...(consumes?.fields ?? []),
+						"",
+						...(consumes?.demand ?? []),
+						"",
+						...callee,
+					].join("\n");
 		const same = known.get(key);
 		if (same !== undefined) {
 			same.push(index);
@@ -858,6 +874,65 @@ function requestsOf(
 		});
 	}
 	return { requests, sites };
+}
+
+/**
+ * A second entry of a function, for the callers in its module that read nothing but
+ * these fields of the object it makes. It returns them in this order.
+ */
+export interface PrivateEntry {
+	readonly family: string;
+	readonly fields: ReadonlyArray<string>;
+}
+
+/**
+ * The size of a body worth a second copy, per request that calls it instead of the
+ * public one. An entry returns at most one small object less per call.
+ */
+const OPERATIONS_PER_REQUEST = 64;
+
+/**
+ * Decides which functions of a module get a private entry. A function gets at most one,
+ * for the fields its callers ask for together, so the choice follows from the summaries
+ * alone and a build that lowers one declaration makes the same one as a clean build.
+ */
+export function privateEntries(
+	families: ReadonlyArray<{
+		readonly name: string;
+		readonly operations: number;
+		readonly calls?: FamilyCalls;
+	}>,
+): Array<PrivateEntry> {
+	const records = new Map<string, { fields: Set<string>; requests: number }>();
+	for (const { name, calls } of families)
+		if (calls?.result?.record === true)
+			records.set(name, { fields: new Set(), requests: 0 });
+	if (records.size === 0) return [];
+	const defined = new Map(
+		families.map(({ name, calls }) => [name, calls?.result?.fields ?? {}]),
+	);
+	for (const { calls } of families)
+		for (const { callee, consumes } of calls?.requests ?? []) {
+			if (consumes?.demand === undefined) continue;
+			const family = rootOf(callee[0]!).slice(1);
+			const record = records.get(family);
+			const has = defined.get(family)!;
+			if (
+				record === undefined ||
+				!consumes.demand.every((name) => Object.hasOwn(has, name))
+			)
+				continue;
+			record.requests++;
+			for (const name of consumes.demand) record.fields.add(name);
+		}
+	return families.flatMap(({ name, operations }) => {
+		const record = records.get(name);
+		return record === undefined ||
+			operations > OPERATIONS_PER_REQUEST * record.requests ||
+			record.fields.size > MAX_FIELDS
+			? []
+			: [{ family: name, fields: [...record.fields].sort() }];
+	});
 }
 
 /** Whether an operation's code gets shorter once the kinds of its operand are known. */
@@ -884,6 +959,7 @@ function consumedResult(
 	for (let at = uses.userStart[call]!; at < uses.userStart[call + 1]!; at++) {
 		const user = uses.users[at]!;
 		if (convertsOperands(ir.op[user]!)) kinds = true;
+		if (onlyRefusesNullish(ir, user)) continue;
 		if (ir.op[user] !== Op.GetNamed) {
 			onlyFields = false;
 			continue;
@@ -895,12 +971,18 @@ function consumedResult(
 				fields.push(name);
 	}
 	const reads = onlyFields && fields.length > 0;
-	if (!kinds && !reads) return undefined;
+	const demand =
+		ir.op[call] === Op.Call && ir.callees[ir.a[call]!]!.kind === "local"
+			? demandOf(analysis, call)
+			: undefined;
+	const asks = demand !== undefined && demand.length > 0;
+	if (!kinds && !reads && !asks) return undefined;
 	const others = [...names].filter((name) => !fields.includes(name));
 	return {
 		...(kinds ? { kinds: true } : {}),
 		...(reads ? { fields: fields.sort() } : {}),
 		...(reads && others.length > 0 ? { others: others.sort() } : {}),
+		...(asks ? { demand } : {}),
 	};
 }
 
@@ -940,36 +1022,38 @@ function resultOf(
 	const calls: Array<Origin> = [];
 	const constructs: Array<Origin> = [];
 	const values: Array<number> = [];
-	const seen = new Set<number>();
-	const add = (value: number): boolean => {
-		if (seen.has(value)) return true;
-		seen.add(value);
+	const returned = new Set<number>();
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] === Op.Return) returned.add(ir.a[last]!);
+	}
+	for (const value of returned) {
 		switch (ir.op[value]) {
 			case Op.Phi: {
 				const { phiStart, phiValues } = analysis.phis;
 				for (let entry = phiStart[value]!; entry < phiStart[value + 1]!; entry++)
-					if (!add(phiValues[entry]!)) return false;
-				return true;
+					returned.add(phiValues[entry]!);
+				continue;
 			}
 			case Op.Call: {
 				const callee = calledFamily(ir, value);
-				if (callee === undefined || !onlyReturned(analysis, value)) return false;
+				if (callee === undefined || !onlyReturned(analysis, value)) return undefined;
 				calls.push(callee);
-				return true;
+				continue;
 			}
 			case Op.Runtime: {
 				if (ir.a[value] !== Runtime.construct || !onlyReturned(analysis, value)) break;
 				const callee = reader.exactOf(body, ir.operands[ir.b[value]!]!);
 				if (callee === undefined) break;
 				constructs.push(callee);
-				return true;
+				continue;
 			}
 			// An imported callee is a value until the family is linked.
 			case Op.CallValue: {
 				const callee = reader.exactOf(body, ir.a[value]!);
-				if (callee === undefined || !onlyReturned(analysis, value)) return false;
+				if (callee === undefined || !onlyReturned(analysis, value)) return undefined;
 				calls.push(callee);
-				return true;
+				continue;
 			}
 			case Op.Param:
 			case Op.This:
@@ -977,22 +1061,19 @@ function resultOf(
 			case Op.CaptureRead:
 			case Op.GetElement:
 			case Op.GetNamed:
-				return false;
+				return undefined;
 		}
 		values.push(value);
-		return true;
-	};
-	for (let block = 0; block < ir.blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] === Op.Return && !add(ir.a[last]!)) return undefined;
 	}
 	// Most families return something no description covers, so the types come last.
 	let known = NOTHING;
+	let record = calls.length + constructs.length === 0;
 	for (const value of values) {
 		const kinds = kindsOf(analysis, value);
 		if (kinds === ANY) return undefined;
 		const fields =
 			ir.op[value] === Op.Object ? literalFields(analysis, value) : undefined;
+		record &&= fields !== undefined && isUnwritten(analysis, value);
 		known = joinResults(known, { kinds, ...(fields === undefined ? {} : { fields }) });
 	}
 	// Most functions return nothing, and no caller's code gets shorter for knowing it.
@@ -1002,17 +1083,30 @@ function resultOf(
 		...known,
 		...(calls.length > 0 ? { calls } : {}),
 		...(constructs.length > 0 ? { constructs } : {}),
+		...(record && known.kinds === Type.object ? { record } : {}),
 	};
+}
+
+/** Whether a literal keeps the fields it was made with, given that `literalFields` holds. */
+function isUnwritten({ ir, uses }: FamilyAnalysis, literal: number): boolean {
+	for (let at = uses.userStart[literal]!; at < uses.userStart[literal + 1]!; at++) {
+		const op = ir.op[uses.users[at]!]!;
+		if (op !== Op.Return && op !== Op.GetNamed && op !== Op.Jump) return false;
+	}
+	return true;
 }
 
 /** Whether nothing reads `value` before the family returns it, directly or through phis. */
 function onlyReturned(analysis: FamilyAnalysis, value: number): boolean {
 	const { ir, uses } = analysis;
 	const seen = new Set([value]);
+	let joined = 0;
 	for (const item of seen)
 		for (let at = uses.userStart[item]!; at < uses.userStart[item + 1]!; at++) {
 			const user = uses.users[at]!;
 			if (ir.op[user] === Op.Jump) {
+				joined += ir.c[user]!;
+				if (joined > MAX_JOINED) return false;
 				let phi = ir.blockStart[ir.a[user]!]!;
 				for (let entry = 0; entry < ir.c[user]!; entry++, phi++)
 					if (ir.operands[ir.b[user]! + entry] === item) seen.add(phi);

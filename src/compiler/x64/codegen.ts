@@ -60,7 +60,9 @@ import {
 	mayThrow,
 	isModuleBinding,
 	Op,
+	furtherFields,
 	pollsOnReturn,
+	returnedFields,
 	RUNTIME,
 	Suspension,
 	positionRow,
@@ -117,8 +119,10 @@ import { elfSymbol } from "./elf.ts";
  */
 
 export interface X64CodegenInputs {
-	/** The ELF symbol of the family's own definition row, whose function index its frame record holds. */
+	/** The ELF symbol of the family's own definition row, whose function index finds its state. */
 	readonly row: string;
+	/** The ELF symbol of the definition row of the function its frame record names. */
+	readonly reported: string;
 	/** The family's position table, whose rows its frame record names during calls. */
 	readonly positions: PositionTable;
 	/** The ELF symbol each `callees` entry links to. */
@@ -294,7 +298,11 @@ export function generateX64(
 			op === Op.Runtime ||
 			isModuleBinding(op)
 		)
-			vectorBytes = Math.max(vectorBytes, c * 8);
+			vectorBytes = Math.max(
+				vectorBytes,
+				c * 8,
+				op === Op.Call ? furtherFields(ir, value) * 8 : 0,
+			);
 		else if (op === Op.CallMethod) vectorBytes = Math.max(vectorBytes, (c - 1) * 8);
 		else if (isGuardedCall(op))
 			vectorBytes = Math.max(vectorBytes, (c - guardedPrefix(op)) * 8);
@@ -1561,7 +1569,15 @@ export function generateX64(
 				return;
 			case Op.Element:
 				if (located[value] === 0) return;
-				asm.load(64, RAX, at(regionBase + regions.get(a)! + 8 * b));
+				asm.load(
+					64,
+					RAX,
+					at(
+						ir.op[a] === Op.Call
+							? vectorBase + 8 * (b - 1)
+							: regionBase + regions.get(a)! + 8 * b,
+					),
+				);
 				storeResult(value, RAX);
 				return;
 			case Op.Invocation:
@@ -1866,7 +1882,14 @@ export function generateX64(
 					loadBoxed(RDX, a);
 					asm.load(64, RSI, at(invocationSlot + 16));
 					callHelper("generatorComplete");
-				} else loadBoxed(RAX, a);
+				} else {
+					if (c > 0) asm.load(64, RCX, at(argsSlot));
+					for (let entry = 0; entry < c; entry++) {
+						loadBoxed(RAX, ir.operands[b + entry]!);
+						asm.mov(64, memory(RCX, 8 * entry), RAX);
+					}
+					loadBoxed(RAX, a);
+				}
 				if (leavePoll >= 0) {
 					asm.aluImm("cmp", 64, memory(VM, VM_ENTRY_STACK_LIMIT_OFFSET), -1);
 					asm.jcc(Cc.e, leavePoll);
@@ -2014,12 +2037,16 @@ export function generateX64(
 	asm.leaSymbol(RAX, FRAMES_SYMBOL_ELF, 0);
 	asm.mov(64, record(FrameRecord.descriptor), RAX);
 	asm.mov(64, record(FrameRecord.frame), RBP);
-	asm.leaSymbol(RAX, inputs.row, 0);
+	asm.leaSymbol(RAX, inputs.reported, 0);
 	asm.load(32, RAX, memory(RAX, DefinitionField.function));
 	if (ir.name === ENTRY_LAUNCHER)
 		asm.storeImm(32, record(FrameRecord.function), HIDDEN_FRAME);
 	else asm.mov(32, record(FrameRecord.function), RAX);
 	if (stateful) {
+		if (inputs.reported !== inputs.row) {
+			asm.leaSymbol(RAX, inputs.row, 0);
+			asm.load(32, RAX, memory(RAX, DefinitionField.function));
+		}
 		// rcx still holds the argument count, which the frame takes below.
 		asm.load(64, R11, memory(VM, VM_COMPILED_STATE_OFFSET));
 		asm.load(64, R11, memory(R11, 0, RAX, 8));
@@ -2106,12 +2133,17 @@ export function generateX64(
 	asm.jcc(Cc.e, exceptionExit);
 	asm.jmp(entered);
 
-	// Only the result is live, and the helper roots it.
+	// Only what it returns is live, and the helper roots that.
 	if (leavePoll >= 0) {
 		asm.bind(leavePoll);
 		asm.mov(64, RSI, RAX);
 		asm.mov(64, RDI, VM);
-		asm.call(helper("leave"));
+		const further = returnedFields(ir);
+		if (further > 0) {
+			asm.load(64, RDX, at(argsSlot));
+			asm.movImm(RCX, BigInt(further));
+		}
+		asm.call(helper(further > 0 ? "leaveFields" : "leave"));
 		epilogue();
 	}
 

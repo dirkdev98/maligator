@@ -15,6 +15,7 @@ import { FamilyAnalysis } from "./analysis.ts";
 import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
 import type { CallSites, ResultFact } from "./calls.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
+import { separableCalls, takeApart } from "./demand.ts";
 import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs } from "./facts.ts";
@@ -137,6 +138,11 @@ export function neededSymbols(references: ReadonlySet<string>): Array<string> {
 export interface FamilyPlan {
 	readonly ir: FamilyIr;
 	readonly symbol: string;
+	/**
+	 * The function its frames report: itself, or in a private entry the public one,
+	 * by whose identity `Error.captureStackTrace` finds the frames to leave out.
+	 */
+	readonly reported: string;
 	/** The symbol of each entry of `ir.callees`. */
 	readonly callees: ReadonlyArray<string>;
 }
@@ -155,9 +161,22 @@ export function planFamily(
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
 	const analyzed = module.family(name);
-	const called = linkTargets(analyzed, module.callSites(name), inputs);
-	let ir = linkInputs(called, inputs);
+	const sites = module.callSites(name);
+	const separate = separateCalls(analyzed, sites, inputs);
+	const called = linkTargets(analyzed, sites, inputs, separate);
+	const entry = module.entry(name);
+	const apart =
+		separate.size === 0 && entry === undefined
+			? called
+			: takeApart(called, separate, entry?.fields);
+	let ir = linkInputs(apart, inputs);
 	if (ir === called && ir !== analyzed) FamilyAnalysis.relink(analyzed, ir);
+	if (apart !== called && ir === apart && ir.constantRefs.length === 0) {
+		ir = optimize(ir);
+		lap("optimize");
+		verifySsa(ir);
+		lap("verify");
+	}
 	if (ir.constantRefs.length > 0) {
 		const constants: Array<ConstantValue> = ir.constantRefs.map((ref) => {
 			const input = inputs.constants.find(
@@ -188,7 +207,12 @@ export function planFamily(
 		if (!input) throw new Error(`${id}#${name}: no input for call of ${callee.imported}`);
 		return input.symbol;
 	});
-	return { ir, symbol: familySymbol(id, role, name), callees };
+	return {
+		ir,
+		symbol: familySymbol(id, role, name),
+		reported: familySymbol(id, role, entry?.family ?? name),
+		callees,
+	};
 }
 
 /** Whether a plan reads another module's facts, or evaluates other modules first. */
@@ -221,6 +245,23 @@ function isWorthGuessing({ kinds, fields }: ResultFact, operations: number): boo
 	);
 }
 
+/** The calls a private entry answers, each with the fields that entry returns. */
+function separateCalls(
+	ir: FamilyIr,
+	sites: CallSites,
+	{ targets }: FamilyInputs,
+): ReadonlyMap<number, ReadonlyArray<string>> {
+	const calls = new Map<number, ReadonlyArray<string>>();
+	for (const { request, entry } of targets ?? [])
+		if (entry !== undefined)
+			for (const at of sites[request]!)
+				calls.set(
+					at,
+					entry.fields.map(([name]) => name),
+				);
+	return calls.size === 0 ? calls : separableCalls(ir, calls);
+}
+
 /**
  * Makes each resolved call of a family direct, and writes down what it returns where the
  * types of the family are read from. A guard compares the function the call already
@@ -231,6 +272,7 @@ function linkTargets(
 	ir: FamilyIr,
 	sites: CallSites,
 	{ targets, calls }: FamilyInputs,
+	separate: ReadonlyMap<number, ReadonlyArray<string>>,
 ): FamilyIr {
 	if (targets === undefined || targets.length === 0) return ir;
 	const op = ir.op.slice();
@@ -248,9 +290,22 @@ function linkTargets(
 			(call) => call.specifier === specifier && call.imported === imported,
 		);
 	};
-	for (const { request, symbol, result, ...target } of targets) {
+	for (const { request, symbol, result, entry, ...target } of targets) {
 		const entries = new Map<boolean, number>();
+		let separated: number | undefined;
 		for (const at of sites[request]!) {
+			if (entry !== undefined && separate.has(at)) {
+				const kinds = entry.fields.map(([, known]) => known);
+				separated ??=
+					callees.push({
+						kind: "symbol",
+						symbol: entry.symbol,
+						returns: kinds[0]!,
+						fields: kinds,
+					}) - 1;
+				a[at] = separated;
+				continue;
+			}
 			const loaded = a[at]!;
 			const isMethod = op[at] === Op.CallMethod;
 			const guarded = target.guarded && (isMethod || !loadsImport(loaded));
@@ -812,7 +867,8 @@ export function emitFamily(
 ): EmittedFamily {
 	if (target.arch === "x86-64")
 		return emitFamilyX64(module, name, inputs, target, profile);
-	const { ir, symbol, callees } = planFamily(module, name, inputs, profile);
+	const plan = planFamily(module, name, inputs, profile);
+	const { ir, symbol, callees } = plan;
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
 	const references = new Set<string>();
@@ -820,6 +876,8 @@ export function emitFamily(
 		definitionSymbol(familySymbol(id, role, closure)),
 	);
 	const definition = definitionSymbol(symbol);
+	const reported = definitionSymbol(plan.reported);
+	references.add(reported);
 	const positions = module.positions(name);
 	let machine;
 	try {
@@ -827,6 +885,7 @@ export function emitFamily(
 			ir,
 			{
 				row: definition,
+				reported,
 				positions,
 				callee: (index) => {
 					references.add(callees[index]!);

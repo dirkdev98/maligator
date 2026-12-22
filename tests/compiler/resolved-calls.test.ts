@@ -1,16 +1,7 @@
 import { describe, expect, test } from "vitest";
-import {
-	analyzeModule,
-	familyInputs,
-	planFamily,
-	solveProgram,
-} from "../../src/compiler/compile.ts";
-import type { AnalyzedModule } from "../../src/compiler/compile.ts";
-import { familySymbol, resolveSpecifier } from "../../src/compiler/graph.ts";
 import { indexPhis, isGuardedCall, Op } from "../../src/compiler/ir.ts";
-import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { inferTypes, Type } from "../../src/compiler/types.ts";
-import { sha256 } from "./program.ts";
+import { planUse } from "./program.ts";
 
 /**
  * Item C: which function a call reaches and what its callers may assume about the
@@ -18,62 +9,7 @@ import { sha256 } from "./program.ts";
  * every output lowers.
  */
 
-type Files = Readonly<Record<string, string>>;
-
-/** Plans the function named `use` of the entry module, the first of `files`. */
-function planUse(files: Files): {
-	readonly ir: FamilyIr;
-	readonly callees: ReadonlyArray<string>;
-	/** The symbol of the only family of the program with this function name. */
-	readonly symbolOf: (functionName: string) => string;
-} {
-	const [entry] = Object.keys(files);
-	const modules = new Map<string, AnalyzedModule>();
-	const pending = [entry!];
-	const resolve = (importer: string, specifier: string) =>
-		resolveSpecifier(importer, specifier.replace("\0require:", ""));
-	for (const id of pending) {
-		if (modules.has(id)) continue;
-		const module = analyzeModule(id, id === entry ? "entry" : "dependency", files[id]!, {
-			digest: sha256,
-			...(id.endsWith(".cjs") ? { commonJS: [] } : {}),
-		});
-		modules.set(id, module);
-		for (const { specifier } of module.outline.imports)
-			pending.push(resolve(id, specifier)!);
-	}
-	const program = solveProgram(
-		entry!,
-		new Map([...modules].map(([id, { outline }]) => [id, outline])),
-		resolve,
-	);
-	expect(program.diagnostics).toEqual([]);
-	const families = [...modules.values()].flatMap((module) =>
-		module.outline.families.map((summary) => ({ module, summary })),
-	);
-	const named = (name: string) => {
-		const found = families.filter(
-			({ module, summary }) => module.family(summary.name).functionName === name,
-		);
-		expect(found, `families named ${name}`).toHaveLength(1);
-		return found[0]!;
-	};
-	const { module, summary } = named("use");
-	const { ir, callees } = planFamily(
-		module,
-		summary.name,
-		familyInputs(program, module.outline, summary),
-	);
-	return {
-		ir,
-		callees,
-		symbolOf: (name) => {
-			const found = named(name);
-			const { id, role } = found.module.outline;
-			return familySymbol(id, role, found.summary.name);
-		},
-	};
-}
+type Files = Parameters<typeof planUse>[0];
 
 /** The symbols of the functions `use` calls directly, guarded or not. */
 function directCallees({ ir, callees }: ReturnType<typeof planUse>): Array<string> {
@@ -315,6 +251,15 @@ describe("a caller adds Numbers only when every return or writer makes one", () 
 				'class Token { end = 1; kind = "a" } function token() { return new Token() }',
 				"export function use() { const t = token(); t.kind; return t.end + 1 }",
 			),
+		],
+		[
+			"a field that a pattern binds from an imported function's result",
+			{
+				"main.js":
+					'import { token } from "./token.js"; export function use(s) { const { end } = token(s); return end + 1 }',
+				"token.js":
+					"export function token(s) { return { kind: s(s), end: s.length | 0 } }",
+			},
 		],
 		[
 			"a field of two classes",

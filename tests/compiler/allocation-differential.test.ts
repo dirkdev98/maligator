@@ -259,6 +259,29 @@ describe.skipIf(!canLink)("mutable primordials", () => {
 		`,
 		],
 		[
+			"counts what another function in the place of Object.keys returns",
+			`
+			const keys = (value) => Object.keys(value).length
+			const values = (value) => { const all = Object.values(value); return all.length }
+			const attempt = (run) => { try { return run() } catch (error) { return error.name } }
+			const original = Object.keys
+			let reads = 0
+			console.log(keys({ a: 1 }), values({ a: 1 }))
+			Object.keys = function (value) {
+				return this === Object && value === 7 ? { get length() { return ++reads } } : original(value)
+			}
+			console.log(keys(7), keys(7), keys({ a: 1 }), reads)
+			Object.values = original
+			console.log(values({ a: 1, get b() { reads++ } }), values("abc"), reads)
+			Object.keys = Object.getOwnPropertyNames
+			console.log(keys([1, 2]), keys({ a: 1 }))
+			Object.keys = () => undefined
+			console.log(attempt(() => keys({})))
+			Object.keys = 5
+			console.log(attempt(() => keys({})))
+		`,
+		],
+		[
 			"looks up a replaced Math global even after the numeric kernel ran",
 			`
 			const find = () => Math.max(12, 21)
@@ -6119,6 +6142,198 @@ const use = (i) => store.at(i);
 		});
 	},
 );
+
+describe.skipIf(!buildsNative)("values of which a caller asks only a part", () => {
+	const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+	const everywhere = (source: string) => {
+		agreeWithNode(source, undefined, [["7"], ["abc"]]);
+		agreeWithNode(source, stress, [["7"]], undefined, true);
+	};
+
+	test.each<[name: string, source: string]>([
+		[
+			"a second caller that keeps the object",
+			`
+function place(i) { return { line: i | 0, column: [i], text: "at " + i } }
+const kept = []
+const use = (i) => { const at = place(i); return at.line + at.column.length + at.text }
+const keep = (i) => { const at = place(i); kept.push(at); return at.line }
+console.log(use(n), keep(n), use(1), keep(2))
+kept[0].line = "changed"
+console.log(kept, kept[0] === kept[1], use(n))`,
+		],
+		[
+			"a field nobody reads whose initializer throws, and what ran before it",
+			`
+const log = []
+const step = (name, value) => { log.push(name); if (value === n) throw new Error(name); return value }
+function make(i) { return { a: step("a", 1), unread: step("unread", i), b: step("b", 2) } }
+function use(i) { const { a, b } = make(i); return a + b }
+for (const i of [n, 0]) {
+  try { console.log(use(i)) }
+  catch (error) { console.log(error.message, error.stack.split("\\n").slice(1, 4).map((line) => /at (\\w+)/.exec(line)?.[1])) }
+}
+console.log(log.join())`,
+		],
+		[
+			"a getter, a setter and a prototype in the literal",
+			`
+let reads = 0
+const base = { from: "base" }
+function lazy(i) { return { i, get twice() { reads++; return this.i * 2 }, set twice(v) { reads += v } } }
+function derived(i) { return { i, __proto__: base } }
+function own(i) { return { i, ["__proto__"]: "own" } }
+const use = (i) => { const one = lazy(i); return [one.twice, one.twice, derived(i).from, derived(i).i, own(i).i, own(i)["__proto__"]] }
+console.log(use(n), use(2), reads)`,
+		],
+		[
+			"a function replaced while the program runs",
+			`
+function make(i) { return { a: i, b: 1 } }
+function use(i) { const made = make(i); return [made.a, made.b] }
+console.log(use(n))
+make = (i) => ({ a: "replaced", get b() { return i } })
+console.log(use(n))`,
+		],
+		[
+			"a recursive factory",
+			`
+function depth(i, seen) { if (i <= 0) return { size: 0, seen }; const below = depth(i - 1, seen + "," + i); return { size: below.size + 1, seen: below.seen } }
+function use(i) { const { size, seen } = depth(i, "s"); return size + seen }
+console.log(use(5), use(40).length, use(n))
+function endless(i) { const { a, b } = endless(i + 1); return { a: b, b: a } }
+try { endless(0).a } catch (error) { console.log(error instanceof RangeError) }`,
+		],
+		[
+			"a result used after a suspension",
+			`
+function make(i) { return { a: [i], b: { i }, c: i + 0.5 } }
+const later = async (i) => { const made = make(i); await null; const a = made.a; await null; return [a, made.b, made.c] }
+function* each(i) { const { a, b } = make(i); yield a; yield b; return make(i).c }
+later(n).then((all) => console.log(all, [...each(n)]))
+const table = { x: 1, y: 2 }
+const counted = async () => { const keys = Object.keys(table); await null; table.z = 3; return keys.length + Object.keys(table).length }
+counted().then(console.log)`,
+		],
+		[
+			"joins of two functions, and one with a value of another kind",
+			`
+function near(i) { return { x: i, y: "near" } }
+function far(i) { return { y: ["far"], z: 0, x: i * 1.5 } }
+function use(i, c) { let at = near(i); if (c) at = far(i); return [at.x, at.y] }
+function loop(count) { let at = near(0); for (let i = 0; i < count; i++) at = i % 2 ? near(at.x + 1) : far(at.x + 1); return [at.x, at.y] }
+function mixed(i, other) { const at = i > 1 ? near(i) : other; return at.x }
+console.log(use(n, 0), use(n, 1), loop(5), loop(0), mixed(2), mixed(0, { x: "other" }))
+try { mixed(0) } catch (error) { console.log(error.name) }`,
+		],
+		[
+			"calls inside a handler",
+			`
+function make(i) { if (i === 1) throw new TypeError("one"); return { a: i, b: [i] } }
+function first(i) { let seen = "none"; try { seen = make(i).a } catch (error) { return [seen, error.message] } finally { seen = "done" } return seen }
+function both(i) { let seen = 0; try { const { a, b } = make(i); seen = a; seen = b.length } catch (error) { return [seen, error.message] } return seen }
+console.log(first(1), first(n), both(1), both(n))`,
+		],
+		[
+			"more fields than arguments, of every kind of value",
+			`
+function make() { return { a: n, b: -0, c: NaN, d: 0.1, e: "text" + n, f: [n], g: null, h: undefined, i: 7n, j: Symbol.iterator, k: () => n, l: true, m: 2 ** 40 } }
+function use() { const { a, b, c, d, e, f, g, h, i, j, k, l, m } = make(); return [a, Object.is(b, -0), c, d + 1, e, f, g, h, i, String(j), k(), l, m + 1] }
+function some(x, y, z) { const { m, b, f } = make(x, y, z); return [m, 1 / b, f] }
+console.log(use(), some(1, 2, 3))`,
+		],
+		[
+			"a pattern with a default and a nested pattern",
+			`
+function make(i) { return { a: i > 1 ? i : undefined, inner: { b: i, c: [i, 2] } } }
+function use(i) { const { a = "default", inner: { b, c: [, second] } } = make(i); return [a, b, second] }
+console.log(use(n), use(0))`,
+		],
+		[
+			"a trace that leaves out the frames up to the function itself",
+			`
+function make(i, at) { Error.captureStackTrace(at, make); return { a: i, b: [i] } }
+const caller = (at) => /at (\\w+)/.exec(at.stack.split("\\n")[1])[1]
+function use(i) { const at = {}, { a, b } = make(i, at); return [a, b.length, caller(at)] }
+function keep(i) { const at = {}, made = make(i, at); return [made, caller(at)] }
+console.log(use(n), keep(n))`,
+		],
+	])("fields: %s", (_, source) => {
+		everywhere(`const n = +process.argv[2];${source}`);
+	});
+
+	test.each<[name: string, source: string]>([
+		[
+			"accessors, which values read and keys leave alone",
+			`
+let reads = 0
+const table = { a: 1, get b() { reads++; return this.a }, set c(value) {} }
+console.log(keys(table), reads, values(table), reads)
+const throws = { get a() { throw new Error("read") }, b: 1 }
+console.log(keys(throws), attempt(() => values(throws)))
+const grows = { get a() { this.z = 1; delete this.b; return 0 }, b: 2, c: 3 }
+console.log(keys(grows), values(grows), keys(grows))`,
+		],
+		[
+			"symbols, deleted, hidden, integer and inherited properties",
+			`
+const table = { a: 1, [Symbol("s")]: 2, 7: 3, b: 4, "-1": 5 }
+delete table.a
+Object.defineProperty(table, "hidden", { value: 6, enumerable: false })
+const child = Object.create(table, { own: { value: 1, enumerable: true } })
+for (const each of [table, child, Object.create(null), Object.freeze({ x: 1 }), new (class { p = 1; #q = 2; m() {} })(n)])
+  console.log(keys(each), values(each))
+const large = {}
+for (let i = 0; i < 300; i++) large["key" + i] = large[i * 3] = i
+for (let i = 0; i < 100; i++) delete large["key" + i * 2]
+console.log(keys(large), values(large))`,
+		],
+		[
+			"arrays, strings, other exotic objects and primitives",
+			`
+const list = [1, , 3]
+list.name = "list"
+class Named extends Array { get extra() { return 1 } }
+for (const each of [list, [], Named.of(1, 2), "text", "\\u{1F600}", new String("ab"), 5, n, true, 7n, Symbol.iterator, () => 1, new Map([[1, 2]]), new Uint8Array(3), new Date(0), /x/g])
+  console.log(keys(each), values(each))
+const own = (function () { return arguments })(1, 2)
+console.log(keys(own), values(own), keys(globalThis) === Object.keys(globalThis).length)`,
+		],
+		[
+			"a proxy, with every trap it sees",
+			`
+const log = []
+const traps = new Proxy({}, { get: (_, trap) => (target, ...rest) => { log.push([trap, ...rest.filter((item) => typeof item !== "object").map(String)].join(" ")); return Reflect[trap](target, ...rest) } })
+const proxy = new Proxy({ a: 1, get b() { return 2 }, [Symbol("s")]: 3 }, traps)
+console.log(keys(proxy), log.splice(0).join())
+console.log(values(proxy), log.splice(0).join())
+const refuses = new Proxy({}, { ownKeys() { throw new Error("refused") } })
+console.log(attempt(() => keys(refuses)), attempt(() => values(refuses)))`,
+		],
+		[
+			"null and undefined",
+			"console.log(attempt(() => keys(null)), attempt(() => values(undefined)), attempt(() => keys()))",
+		],
+		[
+			"a change between the call and the read of its length",
+			`
+function change(table) { const all = Object.keys(table), rest = Object.values(table); table.added = 1; delete table.a; return [all.length, rest.length, Object.keys(table).length] }
+console.log(change({ a: 1, b: 2 }), change({}))
+function either(table, c) { const all = c ? Object.keys(table) : c === 0 ? Object.values(table) : [1, 2, 3]; return all.length }
+console.log(either({ a: 1 }, 1), either({ a: 1 }, 0), either({ a: 1 }))
+function required(table) { const { length } = Object.keys(table); return length > 1 ? "many" : length }
+console.log(required({ a: 1 }), required({ a: 1, b: 2 }))
+function guarded(table) { try { return Object.keys(table).length } catch (error) { return error.name } }
+console.log(guarded({ a: 1 }), guarded(null))`,
+		],
+	])("counts: %s", (_, source) => {
+		everywhere(`const n = +process.argv[2];
+const keys = (value) => Object.keys(value).length
+const values = (value) => { const all = Object.values(value); return all.length }
+const attempt = (run) => { try { return run() } catch (error) { return error.name } }
+${source}`);
+	});
+});
 
 describe.skipIf(!canLink)("element accesses whose checks ran before their loop", () => {
 	// Each program meets one compiled loop with receivers and limits its guard accepts and

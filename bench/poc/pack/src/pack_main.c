@@ -1684,9 +1684,17 @@ void mal_poc_set_global_sloppy(MalVm *vm, const MalPocName *name, MalPocSite *si
     mal_poc_store_global_slow(vm, global, name, site, value, false);
 }
 
+// Stands for an array of which only the length is read. The collector skips static values.
+#define MAL_POC_COUNT (MAL_VALUE_STATIC | ((u64) 1 << 32))
+
+static bool mal_poc_is_count(MalValue value) {
+    return (value & ~(MalValue) UINT32_MAX) == MAL_POC_COUNT;
+}
+
 static __attribute__((noinline)) MalValue mal_poc_get_slow(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
 ) {
+    if (mal_poc_is_count(object)) return mal_value_from_u32((u32) object);
     MalInlineCache *cache = mal_poc_cache(site);
     if (cache->mode == MAL_IC_MODE_GLOBAL_DATA) *cache = (MalInlineCache) {0};
     // The generated caller publishes its roots before this helper can run a getter.
@@ -1990,6 +1998,16 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
     return mal_poc_call_single_argument(vm, callee, receiver, argument);
 }
 
+MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    u32 count;
+    if (mal_builtin_object_enumeration_count(callee, argument, false, MAL_OBJECT_ENUMERATION_KEYS, &count) ||
+        mal_builtin_object_enumeration_count(callee, argument, false, MAL_OBJECT_ENUMERATION_VALUES, &count))
+        return MAL_POC_COUNT | count;
+    return mal_poc_call_single_argument(vm, callee, receiver, argument);
+}
+
 bool mal_poc_exception_pending(MalVm *vm) {
     return vm->completion.kind == MAL_COMPLETION_THROW;
 }
@@ -2025,6 +2043,14 @@ MalValue mal_poc_leave(MalVm *vm, MalValue result) {
     bool alive = mal_vm_leave_compiled_limit(vm);
     mal_gc_unroot(&span);
     return alive ? result : MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int32_t count) {
+    MalRootSpan span;
+    mal_gc_root(&span, fields, count);
+    result = mal_poc_leave(vm, result);
+    mal_gc_unroot(&span);
+    return result;
 }
 
 void mal_poc_stack_overflow(MalVm *vm) {

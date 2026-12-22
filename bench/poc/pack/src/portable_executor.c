@@ -110,6 +110,8 @@ struct Family {
     uint32_t definition_size;
     const uint8_t *symbol;
     uint32_t symbol_length;
+    /* The function its frames name: itself, or the public one of a private entry. */
+    const Family *reported;
     FamilyKind kind;
     /* The slots of every capture vector the family creates; none when zero. */
     uint32_t capture_slots;
@@ -139,6 +141,8 @@ struct Family {
     int32_t elements;
     /* The longest operand list one operation passes on. */
     int32_t widest;
+    /* What its returns leave in the argument list of a caller, besides their value. */
+    int32_t further_fields;
     /* A resumable family's Resume operation, which every Restore reads; -1 otherwise. */
     int32_t resume;
     uint32_t max_roots;
@@ -367,11 +371,14 @@ static const char *prepare_operation(
     case MAL_OP_NOT:
     case MAL_OP_BIT_NOT:
     case MAL_OP_TYPE_OF:
-    case MAL_OP_RETURN:
     case MAL_OP_THROW:
     case MAL_OP_TO_STRING:
     case MAL_OP_IS_EMPTY:
     case MAL_OP_IS_NULLISH:
+        return in_range(a, length) ? nullptr : "an operand is out of range";
+    case MAL_OP_RETURN:
+        if (!list_in_range(family, b, c, operands)) return "a returned field is out of range";
+        if (c > family->further_fields) family->further_fields = c;
         return in_range(a, length) ? nullptr : "an operand is out of range";
     case MAL_OP_STRING:
         if (!in_range(a, name_count)) return "a string is out of range";
@@ -389,6 +396,8 @@ static const char *prepare_operation(
         family->elements += c;
         return nullptr;
     case MAL_OP_ELEMENT:
+        // Linking checks a field against what the callee returns.
+        if (in_range(a, length) && family->op[a] == MAL_OP_CALL && a < index && b >= 1) return nullptr;
         return in_range(a, length) && family->op[a] == MAL_OP_DESTRUCTURE && a < index &&
                        in_range(b, (uint32_t) family->c[a])
                    ? nullptr
@@ -673,7 +682,8 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
 }
 
 /* Reads one family record; its callees and closures stay symbols until every family is read. */
-static const char *read_family(Reader *image, Family *family, Text **callees_out, Text **closures_out) {
+static const char *read_family(
+    Reader *image, Family *family, Text *reported, Text **callees_out, Text **closures_out) {
     const uint8_t *start = image->at;
     uint32_t record_length = read_u32(image);
     if (image->error != nullptr || record_length < 4 ||
@@ -695,6 +705,7 @@ static const char *read_family(Reader *image, Family *family, Text **callees_out
     uint32_t literal_count = read_u32(&reader);
     family->entry = read_u32(&reader);
     family->symbol = read_string(&reader, &family->symbol_length);
+    reported->bytes = read_string(&reader, &reported->length);
     uint32_t definition_size;
     const uint8_t *definition = read_string(&reader, &definition_size);
     if (reader.error != nullptr) return reader.error;
@@ -901,10 +912,11 @@ static const char *load_image(const uint8_t *bytes, size_t image_bytes, MalPorta
     image->source_root = allocate(&image->arena, (size_t) root_length + 1, 1);
     image->families = allocate(&image->arena, image->count, sizeof(Family));
     Family **by_symbol = allocate(&image->arena, image->count, sizeof(Family *));
+    Text *reported = allocate(&image->arena, image->count, sizeof(Text));
     Text **callees = allocate(&image->arena, image->count, sizeof(Text *));
     Text **closures = allocate(&image->arena, image->count, sizeof(Text *));
     if (image->source_root == nullptr || image->families == nullptr || by_symbol == nullptr ||
-        callees == nullptr || closures == nullptr)
+        reported == nullptr || callees == nullptr || closures == nullptr)
         return "out of memory";
     memcpy(image->source_root, root, root_length);
     image->precise = true;
@@ -913,7 +925,7 @@ static const char *load_image(const uint8_t *bytes, size_t image_bytes, MalPorta
         Family *family = &image->families[index];
         family->index = index;
         family->arena = &image->arena;
-        const char *error = read_family(&reader, family, &callees[index], &closures[index]);
+        const char *error = read_family(&reader, family, &reported[index], &callees[index], &closures[index]);
         if (error == nullptr) error = number_strings(family, &image->strings);
         if (error != nullptr) return error;
         by_symbol[index] = family;
@@ -932,6 +944,12 @@ static const char *load_image(const uint8_t *bytes, size_t image_bytes, MalPorta
     }
     for (uint32_t index = 0; index < image->count; index++) {
         Family *family = &image->families[index];
+        family->reported = reported[index].length == 0 ? family :
+            find_family(by_symbol, image->count, reported[index].bytes, reported[index].length);
+        // Its frames hold rows of its own position table, which only the same body shares.
+        if (family->reported == nullptr ||
+            family->reported->definition->row.position_count != family->definition->row.position_count)
+            return "a private entry stands for no function of the image";
         for (uint32_t op = 0; op < family->length; op++) {
             if (family->op[op] == MAL_OP_CALL) {
                 const Text *symbol = &callees[index][family->a[op]];
@@ -940,6 +958,10 @@ static const char *load_image(const uint8_t *bytes, size_t image_bytes, MalPorta
                 if (callee == nullptr || callee->kind == FAMILY_CLOSURE)
                     return "a call reaches no function of the image";
                 family->data[op].callee = callee;
+                if (callee->further_fields > family->widest) family->widest = callee->further_fields;
+            } else if (family->op[op] == MAL_OP_ELEMENT && family->op[family->a[op]] == MAL_OP_CALL) {
+                if (family->b[op] > family->data[family->a[op]].callee->further_fields)
+                    return "a call returns no such field";
             } else if (family->op[op] >= MAL_OP_MODULE_READ && family->op[op] <= MAL_OP_MODULE_ASSIGN) {
                 const Text *symbol = &callees[index][family->a[op]];
                 const Family *module = find_family(by_symbol, image->count, symbol->bytes, symbol->length);
@@ -1086,7 +1108,8 @@ static __attribute__((noinline)) MalValue run(
         .descriptor = &RUN_FRAMES,
         .frame = (uintptr_t) __builtin_frame_address(0),
         // The entry launcher's record is hidden, as compiled code hides it.
-        .function = family == binding->plan->entry ? -1 : row->function,
+        .function = family == binding->plan->entry ? -1 :
+            binding->rows[family->reported->index]->function,
         .position = (int32_t) family->entry,
     };
     MalValue result = MAL_POC_UNDEFINED;
@@ -1266,7 +1289,7 @@ static __attribute__((noinline)) MalValue execute(
                 mal_poc_destructure_skipping(vm, values[a], &elements[data->element], c, b);
                 break;
             case MAL_OP_ELEMENT:
-                result = elements[family->data[a].element + b];
+                result = family->op[a] == MAL_OP_CALL ? list[b - 1] : elements[family->data[a].element + b];
                 runtime = false;
                 break;
             case MAL_OP_CAPTURES:
@@ -1342,6 +1365,10 @@ static __attribute__((noinline)) MalValue execute(
                 case MAL_POC_RUNTIME_STRING_CHAR_CODE_AT_CALL:
                     gather(list, values, family->operands, b, c);
                     result = mal_poc_string_char_code_at_call(vm, list[0], list[1], list[2]);
+                    break;
+                case MAL_POC_RUNTIME_COUNTED_CALL:
+                    gather(list, values, family->operands, b, c);
+                    result = mal_poc_counted_call(vm, list[0], list[1], list[2]);
                     break;
                 case MAL_POC_RUNTIME_EVAL_DECLARATIONS:
                     gather(list, values, family->operands, b, c);
@@ -1496,6 +1523,14 @@ static __attribute__((noinline)) MalValue execute(
             case MAL_OP_RETURN:
                 result = (family->definition->row.flags & MAL_POC_DEFINITION_GENERATOR)
                     ? mal_poc_generator_complete(vm, entry_state, values[a]) : values[a];
+                if (c > 0) {
+                    // Only a call passes an entry its own list, which `widest` made wide enough.
+                    MalValue *fields = (MalValue *) args;
+                    gather(fields, values, family->operands, b, c);
+                    if (entry_stack_limit(vm) == UINTPTR_MAX)
+                        return mal_poc_leave_fields(vm, result, fields, c);
+                    return result;
+                }
                 // Deep recursions unwind through returns alone, so they poll as entries do.
                 return entry_stack_limit(vm) == UINTPTR_MAX
                     ? mal_poc_leave(vm, result) : result;

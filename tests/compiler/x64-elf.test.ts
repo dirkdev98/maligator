@@ -110,6 +110,19 @@ function report(by) { return box.measure(by) }
 console.log(report(2))
 `,
 	},
+	"a function whose callers read three fields of its result": {
+		"main.js": `function measure(text, by) {
+  let digits = 0
+  for (const unit of text) if (unit >= "0" && unit <= "9") digits += by
+  return { text, digits, size: text.length, keys: Object.keys(process.env).length }
+}
+function report(text) {
+  const { digits, size, keys } = measure(text, 2)
+  return digits + size + (keys > 0 ? 1 : 0)
+}
+console.log(report(process.argv[2]), report("a1"))
+`,
+	},
 	"nested closures with live iteration slots": {
 		"main.js": `function builders() {
   const fs = []

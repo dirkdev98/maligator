@@ -21,6 +21,7 @@ import type {
 	ResultFact,
 	Step,
 } from "./calls.ts";
+import type { Demand } from "./demand.ts";
 import { formatDiagnostic } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import {
@@ -880,6 +881,8 @@ export function familyDiagnostics(
 		return { file: module.id, line: found?.line ?? 1, column: found?.column ?? 1 };
 	};
 	const found: Array<Diagnostic> = [];
+	// A private entry reads what the family it belongs to reads.
+	if (family.entry !== undefined) return found;
 	for (const read of family.reads) {
 		const resolved = readTarget(scope, module, read.specifier, read.name);
 		if (
@@ -997,6 +1000,8 @@ export function evaluationOrder(
 interface ModuleCalls {
 	readonly outline: ModuleOutline;
 	readonly families: ReadonlyMap<string, FamilySummary>;
+	/** By the function they belong to. */
+	readonly entries: ReadonlyMap<string, FamilySummary>;
 	readonly slots: ReadonlyMap<number, { readonly value: Found; readonly exact: boolean }>;
 	/** By the path to the member. */
 	readonly members: ReadonlyMap<Origin, Found>;
@@ -1023,6 +1028,7 @@ function moduleCalls(outline: ModuleOutline): ModuleCalls {
 	const parents = new Map<string, Origin>();
 	const instances = new Map<string, Found>();
 	const families = new Map<string, FamilySummary>();
+	const entries = new Map<string, FamilySummary>();
 	const evaluates = outline.families.some(({ calls }) => calls?.evaluates === true);
 	// Declarations of one module may store to the same place.
 	const store = <Key>(map: Map<Key, Found>, key: Key, value: Found) =>
@@ -1031,6 +1037,7 @@ function moduleCalls(outline: ModuleOutline): ModuleCalls {
 	const paths: Array<readonly [object: Origin, name: string, value: Found]> = [];
 	for (const family of outline.families) {
 		families.set(family.name, family);
+		if (family.entry !== undefined) entries.set(family.entry.family, family);
 		const { calls } = family;
 		if (calls?.definitions === undefined) continue;
 		for (const [slot, value, exact] of calls.definitions.slots) {
@@ -1052,6 +1059,7 @@ function moduleCalls(outline: ModuleOutline): ModuleCalls {
 	const calls: ModuleCalls = {
 		outline,
 		families,
+		entries,
 		slots,
 		members,
 		parents,
@@ -1288,6 +1296,12 @@ interface ResolvedTarget {
 	readonly guarded: boolean;
 	/** The part of the result the family uses, when it is known. */
 	readonly result?: ResultFact;
+	/** The private entry that returns all the family asks for, in place of the object. */
+	readonly entry?: {
+		readonly symbol: string;
+		/** Per field it returns, in order: its kinds as `Type` bits. */
+		readonly fields: ReadonlyArray<readonly [name: string, kinds: number]>;
+	};
 }
 
 /** A family's request, resolved. The receiver and arguments stay each call's own operands. */
@@ -1380,11 +1394,33 @@ function resolveRequest(
 					}),
 					consumes,
 				);
-	if (exact && result === undefined) return undefined;
+	const entry =
+		consumes?.demand === undefined
+			? undefined
+			: entryFor(target.module, target.family, consumes.demand);
+	if (exact && result === undefined && entry === undefined) return undefined;
 	return {
 		symbol,
 		guarded: exact !== true,
 		...(result === undefined ? {} : { result }),
+		...(entry === undefined ? {} : { entry }),
+	};
+}
+
+/** The private entry of a function when it returns every field of `demand`. */
+function entryFor(
+	module: ModuleCalls,
+	family: string,
+	demand: Demand,
+): ResolvedTarget["entry"] {
+	const found = module.entries.get(family);
+	const kinds = module.families.get(family)?.calls?.result?.fields;
+	if (found?.entry === undefined || kinds === undefined) return undefined;
+	const { fields } = found.entry;
+	if (!demand.every((name) => fields.includes(name))) return undefined;
+	return {
+		symbol: found.symbol,
+		fields: fields.map((name) => [name, kinds[name]!] as const),
 	};
 }
 

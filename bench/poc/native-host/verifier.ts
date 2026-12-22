@@ -189,6 +189,7 @@ const objects = families.map((ir) => {
 	const definition = definitionSymbol(symbol);
 	const machine = generate(ir, {
 		row: definition,
+		reported: definition,
 		positions: { offsets: new Int32Array(0), rows: new Int32Array(0) },
 		callee: (index) => calleeSymbols[index]!,
 		definition: () => {

@@ -128,6 +128,9 @@ export function frameInputRoots(
 				case Op.Invocation:
 					return [a === 0 ? frame.newTarget : frame.callee];
 				case Op.Element:
+					// The field a call left in the argument vector is read before anything
+					// can collect.
+					return ir.op[a] === Op.Call ? [] : [frame.region(a) + 8 * ir.b[index]!];
 				case Op.Restore:
 					return [frame.region(a) + 8 * ir.b[index]!];
 				case Op.Resuming:

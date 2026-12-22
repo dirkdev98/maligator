@@ -1,0 +1,203 @@
+import { describe, expect, test } from "vitest";
+import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { planUse } from "./program.ts";
+
+/**
+ * What a family asks of a value decides what has to exist. Each case reads the
+ * linked plan of `use`, and those of the functions it calls, which every output lowers.
+ */
+
+type Case = readonly [name: string, source: string];
+
+const makesObject = ({ op }: Pick<FamilyIr, "op">) => op.includes(Op.Object);
+
+/** The plans `use` reaches with a direct call, itself first. */
+function reached(source: string) {
+	const plan = planUse({ "main.js": source });
+	const { ir, callees } = plan;
+	const called = [...ir.op].flatMap((op, index) =>
+		op === Op.Call || isGuardedCall(op) ? [plan.planOf(callees[ir.a[index]!]!).ir] : [],
+	);
+	return { ...plan, called };
+}
+
+describe("a call whose result is only read for fields makes no object", () => {
+	const place = "function place(n) { return { line: n | 0, column: n * 2 } }\n";
+
+	test.each<Case>([
+		["one field", `${place}export function use(n) { return place(n).line }`],
+		[
+			"both fields under other names, through a local",
+			`const at = (offset) => ({ row: offset | 0, col: offset * 2 })
+export function use(offset) { const found = at(offset); return found.row + found.col }`,
+		],
+		[
+			"both fields of a pattern",
+			`${place}export function use(n) { const { line, column } = place(n); return [line, column] }`,
+		],
+		[
+			"a join of two calls",
+			`${place}export function use(n) { const at = n > 1 ? place(n) : place(-n); return at.line + at.column }`,
+		],
+		[
+			"a join of calls of two functions that define other fields too",
+			`${place}function start(n) { return { offset: n, column: 0, line: 1 } }
+export function use(n) { let at = start(n); if (n > 1) at = place(n); return at.column - at.line }`,
+		],
+		[
+			"a function with a return on two paths",
+			`function pick(n) { if (n > 1) return { size: n }; return { size: 0, rest: n } }
+export function use(n) { return pick(n).size }`,
+		],
+		[
+			"a function that joins its literals before it returns",
+			`function pick(n) { let found; if (n > 1) found = { size: n, at: 1 }; else found = { at: 2, size: 0 }; return found }
+export function use(n) { const { at, size } = pick(n); return at + size }`,
+		],
+		[
+			"one field inside a handler",
+			`${place}export function use(n) { try { return place(n).line } catch { return 0 } }`,
+		],
+	])("%s", (_, source) => {
+		const { ir, called } = reached(source);
+		expect(called.length).toBeGreaterThan(0);
+		expect([ir, ...called].filter(makesObject)).toEqual([]);
+	});
+
+	test.each<Case>([
+		[
+			"a second use that keeps the object",
+			`${place}const kept = []; export function use(n) { const at = place(n); kept.push(at); return at.line }`,
+		],
+		["a returned result", `${place}export function use(n) { return place(n) }`],
+		["a computed key", `${place}export function use(n, key) { return place(n)[key] }`],
+		[
+			"a field the object does not define",
+			`${place}export function use(n) { return place(n).toString }`,
+		],
+		[
+			"a comparison of the object itself",
+			`${place}export function use(n) { const at = place(n); return at === n ? 0 : at.line }`,
+		],
+		[
+			"a join with a value that is no such call",
+			`${place}export function use(n, other) { const at = n > 1 ? place(n) : other; return at.line }`,
+		],
+		[
+			"a write between the call and the read",
+			`${place}export function use(n) { const at = place(n); at.line = 3; return at.line }`,
+		],
+		[
+			"a getter in the literal",
+			`function place(n) { return { line: n | 0, get column() { return n } } }
+export function use(n) { return place(n).line }`,
+		],
+		[
+			"a prototype in the literal",
+			`function place(n) { return { line: n | 0, __proto__: n } }
+export function use(n) { return place(n).line }`,
+		],
+		[
+			"an object the function keeps",
+			`let last; function place(n) { const at = { line: n | 0 }; last = at; return at }
+export function use(n) { return place(n).line }
+export function read() { return last }`,
+		],
+		[
+			"a path that returns something else",
+			`function place(n) { if (n > 1) return { line: n | 0 }; return n }
+export function use(n) { return place(n).line }`,
+		],
+	])("not with %s", (_, source) => {
+		const { ir, called } = reached(source);
+		expect([ir, ...called].some(makesObject)).toBe(true);
+	});
+
+	const each = (count: number, text: (at: number) => string) =>
+		Array.from({ length: count }, (_, at) => text(at));
+
+	test("callers that together ask for many fields share the public result", () => {
+		const wide = (fields: number) => `function place(n) {
+	return { ${each(fields, (at) => `p${at}: n + ${at}`).join(", ")} }
+}
+export function use(n) { return place(n).p0 }
+${each(fields - 1, (at) => `export function other${at}(n) { return place(n).p${at + 1} }`).join("\n")}`;
+		expect(reached(wide(6)).called.some(makesObject)).toBe(false);
+		expect(reached(wide(40)).called.some(makesObject)).toBe(true);
+	});
+
+	test("a result is followed through a few joins, not through hundreds", () => {
+		const joined = (joins: number) => `${place}export function use(n) {
+	let at = place(n)
+	${each(joins, (at) => `if (n === ${at}) at = place(${at})`).join("\n")}
+	return at.line
+}`;
+		expect(reached(joined(6)).called.some(makesObject)).toBe(false);
+		expect(reached(joined(400)).called.some(makesObject)).toBe(true);
+	});
+
+	test("a large function gets no second body for one caller", () => {
+		const work = each(80, (i) => `sum = sum * ${i} + n`).join("\n");
+		const large = (callers: number) => `function place(n) {
+	let sum = 0
+	${work}
+	return { line: sum, column: n }
+}
+export function use(n) { return place(n).line }
+${each(callers, (i) => `export function other${i}(n) { return place(n + ${i}).line }`).join("\n")}`;
+		expect(reached(large(0)).called.some(makesObject)).toBe(true);
+		expect(reached(large(12)).called.some(makesObject)).toBe(false);
+	});
+});
+
+describe("keys and values that are only counted make no array", () => {
+	const callsMethod = (source: string) =>
+		planUse({ "main.js": source }).ir.op.includes(Op.CallMethod);
+
+	test.each<Case>([
+		["keys", "export function use(o) { return Object.keys(o).length }"],
+		[
+			"values under other names, through a local",
+			"export function use(table) { const all = Object.values(table); return all.length > 2 }",
+		],
+		[
+			"a join of both",
+			"export function use(o, c) { const all = c ? Object.keys(o) : Object.values(o); return all.length }",
+		],
+		[
+			"a pattern",
+			"export function use(o) { const { length } = Object.keys(o); return length }",
+		],
+		[
+			"a count inside a handler",
+			"export function use(o) { try { return Object.keys(o).length } catch { return -1 } }",
+		],
+	])("%s", (_, source) => {
+		expect(callsMethod(source)).toBe(false);
+	});
+
+	test.each<Case>([
+		[
+			"a second use of the array",
+			"export function use(o) { const all = Object.keys(o); return all.length + all[0] }",
+		],
+		["an array that escapes", "export function use(o) { return Object.keys(o) }"],
+		["a computed key", "export function use(o, key) { return Object.keys(o)[key] }"],
+		[
+			"another member",
+			"export function use(o) { const all = Object.keys(o); return all.length + all.at }",
+		],
+		[
+			"another binding named `Object`",
+			"export function use(o, Object) { return Object.keys(o).length }",
+		],
+		[
+			"a second argument",
+			"export function use(o, f) { return Object.keys(o, f()).length }",
+		],
+		["no argument", "export function use() { return Object.keys().length }"],
+	])("not with %s", (_, source) => {
+		expect(callsMethod(source)).toBe(true);
+	});
+});

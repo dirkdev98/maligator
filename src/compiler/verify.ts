@@ -237,8 +237,21 @@ export function verifySsa(ir: FamilyIr): void {
 				if (!isVector(b)) fail(`v${index}: closure over v${b}`);
 				break;
 			case Op.Element:
-				if (ir.op[a] !== Op.Destructure || !inRange(b, ir.c[a]!))
+				if (ir.op[a] === Op.Call) {
+					const callee = ir.callees[ir.a[a]!];
+					const fields = callee?.kind === "symbol" ? (callee.fields?.length ?? 0) : 0;
+					if (b < 1 || !inRange(b, fields))
+						fail(`v${index}: field ${b} of call v${a}, which returns ${fields}`);
+					// The next operation may reuse the argument vector the field is in.
+					for (let between = a + 1; between < index; between++)
+						if (ir.op[between] !== Op.Element || ir.a[between] !== a)
+							fail(`v${index}: field ${b} read after v${between}`);
+				} else if (ir.op[a] !== Op.Destructure || !inRange(b, ir.c[a]!))
 					fail(`v${index}: element ${b} of v${a}`);
+				break;
+			case Op.Return:
+				if (c > 0 && (ir.async || ir.generator || ir.kind === "module"))
+					fail(`v${index}: ${c} further fields returned from no private entry`);
 				break;
 			case Op.This:
 				if (ir.kind === "module") fail(`v${index}: \`this\` in a module body`);

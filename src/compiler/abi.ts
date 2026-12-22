@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 90;
+export const PACK_ABI_VERSION = 91;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -47,10 +47,12 @@ export const HELPERS = {
 	regexpExecCall: "_mal_poc_regexp_exec_call",
 	regexpTestCall: "_mal_poc_regexp_test_call",
 	stringCharCodeAtCall: "_mal_poc_string_char_code_at_call",
+	countedCall: "_mal_poc_counted_call",
 	throw: "_mal_poc_throw",
 	catch: "_mal_poc_catch",
 	enter: "_mal_poc_enter",
 	leave: "_mal_poc_leave",
+	leaveFields: "_mal_poc_leave_fields",
 	stackOverflow: "_mal_poc_stack_overflow",
 	string: "_mal_poc_string",
 	toString: "_mal_poc_to_string",
@@ -86,6 +88,7 @@ export function directRuntimeHelper(name: string) {
 		case "regexpExecCall":
 		case "regexpTestCall":
 		case "stringCharCodeAtCall":
+		case "countedCall":
 			return name;
 	}
 }
@@ -546,6 +549,7 @@ export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
 	HELPERS.exceptionPending,
 	HELPERS.enter,
 	HELPERS.leave,
+	HELPERS.leaveFields,
 	HELPERS.stackOverflow,
 	HELPERS.string,
 	HELPERS.functionValue,

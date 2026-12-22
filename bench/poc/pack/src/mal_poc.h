@@ -588,6 +588,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_BYTES_MODULE,
     /* Steps the record past a value nobody reads: MAL_POC_EMPTY once its iterator is done, else undefined. */
     MAL_POC_RUNTIME_ITERATOR_SKIP,
+    MAL_POC_RUNTIME_COUNTED_CALL,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -895,6 +896,12 @@ MalValue mal_poc_call_loaded(
 MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
+/*
+ * A call with one argument whose result code asks for its `length` and nothing else.
+ * It returns a count in place of the array `Object.keys` or `Object.values` would make,
+ * as a value only mal_poc_get reads, or whatever the call returns.
+ */
+MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 bool mal_poc_exception_pending(MalVm *vm);
 /** `throw value`. Leaves the exception pending. */
 void mal_poc_throw(MalVm *vm, MalValue value);
@@ -915,6 +922,11 @@ bool mal_poc_enter(MalVm *vm);
  * with `result` rooted and returns it, or undefined when that left an exception pending.
  */
 MalValue mal_poc_leave(MalVm *vm, MalValue result);
+/**
+ * mal_poc_leave for a private entry, which returns `count` more fields in the argument
+ * vector of its caller.
+ */
+MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int32_t count);
 /** Throws the RangeError of a stack overflow, for a frame that would cross the stack limit. */
 void mal_poc_stack_overflow(MalVm *vm);
 /*

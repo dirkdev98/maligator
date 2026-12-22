@@ -7,12 +7,14 @@ import {
 	analyzeModule,
 	emitFamily,
 	familyInputs,
+	planFamily,
 	solveProgram,
 	verifyLinkSet,
 } from "../../src/compiler/compile.ts";
 import type {
 	AnalyzedModule,
 	FamilyInputs,
+	FamilyPlan,
 	FamilySummary,
 	ProgramFacts,
 	TargetOptions,
@@ -206,6 +208,64 @@ export function analyzeProgram(
 			pending.push(resolveSpecifier(id, record.specifier)!);
 	}
 	return modules;
+}
+
+export interface UsePlan extends FamilyPlan {
+	/** The symbol of the only function of the program with this name. */
+	readonly symbolOf: (functionName: string) => string;
+	/** The plan of the family a call reaches by `symbol`. */
+	readonly planOf: (symbol: string) => FamilyPlan;
+}
+
+/**
+ * Plans the function named `use` of a program, whose entry module is the first of
+ * `files`. A `.cjs` file is a CommonJS module.
+ */
+export function planUse(files: Readonly<Record<string, string>>): UsePlan {
+	const [entry] = Object.keys(files);
+	const modules = new Map<string, AnalyzedModule>();
+	const pending = [entry!];
+	const resolve = (importer: string, specifier: string) =>
+		resolveSpecifier(importer, specifier.replace("\0require:", ""));
+	for (const id of pending) {
+		if (modules.has(id)) continue;
+		const module = analyzeModule(id, id === entry ? "entry" : "dependency", files[id]!, {
+			digest: sha256,
+			...(id.endsWith(".cjs") ? { commonJS: [] } : {}),
+		});
+		modules.set(id, module);
+		for (const { specifier } of module.outline.imports)
+			pending.push(resolve(id, specifier)!);
+	}
+	const program = solveProgram(
+		entry!,
+		new Map([...modules].map(([id, { outline }]) => [id, outline])),
+		resolve,
+	);
+	if (program.diagnostics.length > 0) throw new CompileError(program.diagnostics);
+	const families = [...modules.values()].flatMap((module) =>
+		module.outline.families.map((summary) => ({ module, summary })),
+	);
+	const only = (what: string, of: (family: (typeof families)[number]) => boolean) => {
+		const [found, ...others] = families.filter(of);
+		if (found === undefined || others.length > 0)
+			throw new Error(`${others.length + (found ? 1 : 0)} families ${what}`);
+		return found;
+	};
+	const named = (name: string) =>
+		only(
+			`named ${name}`,
+			({ module, summary }) =>
+				summary.entry === undefined && module.family(summary.name).functionName === name,
+		);
+	const plan = ({ module, summary }: (typeof families)[number]) =>
+		planFamily(module, summary.name, familyInputs(program, module.outline, summary));
+	return {
+		...plan(named("use")),
+		symbolOf: (name) => named(name).summary.symbol,
+		planOf: (symbol) =>
+			plan(only(`with symbol ${symbol}`, ({ summary }) => summary.symbol === symbol)),
+	};
 }
 
 export function run(

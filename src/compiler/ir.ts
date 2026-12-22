@@ -76,7 +76,10 @@ export const Op = {
 	 * the iterator protocol.
 	 */
 	Destructure: 40,
-	/** a: a Destructure value, b: element index. */
+	/**
+	 * a: a Destructure value, b: element index. Or a: a Call of a private entry that is
+	 * right before it, but for others of its elements, b: a field after the first.
+	 */
 	Element: 41,
 	/** The receiver of a method, getter or setter. */
 	This: 42,
@@ -114,7 +117,10 @@ export const Op = {
 	Object: 50,
 	/** a: callee value, b: first entry in `operands`, the receiver then the arguments, c: entry count. */
 	CallMethod: 51,
-	/** a: returned value. */
+	/**
+	 * a: returned value, b: first entry in `operands`, c: count of the further fields a
+	 * private entry returns, which it leaves in the argument vector of its caller.
+	 */
 	Return: 52,
 	/** a: target block, b: first argument in `operands`, c: argument count. */
 	Jump: 53,
@@ -478,6 +484,12 @@ export const RUNTIME = [
 	 * marker once the iterator is done. It never reads the result's `value`.
 	 */
 	{ name: "iteratorSkip", operands: 1 },
+	/**
+	 * The call of a member with one argument, for a result of which only the length is
+	 * read. `Object.keys` and `Object.values` of an object they can count without running
+	 * code give a marker that holds the count, and `GetNamed` reads its length.
+	 */
+	{ name: "countedCall", operands: 3 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];
@@ -517,6 +529,11 @@ export type CalleeRef =
 			readonly symbol: string;
 			/** The `Type` bits of what a call of it returns, when they are known. */
 			readonly returns?: number;
+			/**
+			 * In a private entry: the `Type` bits of each field it returns. The first is
+			 * its value; `Element` reads the others.
+			 */
+			readonly fields?: ReadonlyArray<number>;
 	  };
 
 /** A module constant: an import binding, or a constant of the same module when `specifier` is null. */
@@ -729,6 +746,17 @@ export function pollsOnReturn(ir: FamilyIr): boolean {
 	return false;
 }
 
+/** How many fields a `Call` receives after the first, in its argument vector. */
+export function furtherFields(ir: FamilyIr, call: number): number {
+	const callee = ir.callees[ir.a[call]!]!;
+	return callee.kind === "symbol" ? Math.max(0, (callee.fields?.length ?? 0) - 1) : 0;
+}
+
+/** How many fields every return of a private entry leaves after the first. */
+export function returnedFields(ir: FamilyIr): number {
+	return ir.c[ir.op.indexOf(Op.Return)] ?? 0;
+}
+
 /** Whether an operation defines a value that other operations may read. */
 export function definesValue(op: number): boolean {
 	return (
@@ -795,7 +823,6 @@ const OPERAND_SHAPE = (() => {
 		Op.Destructure,
 		Op.Element,
 		Op.GetNamed,
-		Op.Return,
 		Op.Branch,
 		Op.Throw,
 		Op.ToString,
@@ -816,6 +843,7 @@ const OPERAND_SHAPE = (() => {
 	shape[Op.SetElement] = shape[Op.SetElementSloppy] = A | B | C;
 	shape[Op.CallValue] = A | LIST;
 	shape[Op.CallMethod] = A | LIST;
+	shape[Op.Return] = A | LIST;
 	for (const op of [
 		Op.Call,
 		Op.GuardedCallValue,

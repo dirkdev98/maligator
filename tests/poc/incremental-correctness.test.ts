@@ -224,6 +224,17 @@ class Mark {
 }
 export function place(at) { return ${made} }
 `;
+	const placing = (
+		literal: string,
+		read = "place(i).line",
+		noise = 1,
+	) => `function place(i) {
+	return ${literal}
+}
+export function use(i) { return ${read} }
+export function other(i) { const at = place(i); return at.line + 1 }
+export function noise() { return ${noise} }
+`;
 	const programs: Record<string, CallProgram> = {
 		"a CommonJS export": {
 			files: {
@@ -284,6 +295,63 @@ export function other(s) { return s + 1 }
 					change: "the function the call left",
 					files: { "numbers.js": numbers("`a${s}`", "`b${s}`") },
 					emitted: ["numbers.js#A"],
+				},
+			],
+		},
+		"a record of which callers read fields": {
+			files: {
+				"main.js": `import { use, other } from "./place.js"
+console.log(use(7), other(7))
+`,
+				"place.js": placing("{ line: i | 0, column: i * 2 }"),
+			},
+			edits: [
+				{
+					change: "another function",
+					files: { "place.js": placing("{ line: i | 0, column: i * 2 }", undefined, 2) },
+					emitted: ["place.js#noise"],
+				},
+				{
+					change: "the value of a field",
+					files: { "place.js": placing("{ line: i | 1, column: i * 2 }", undefined, 2) },
+					emitted: ["place.js#place", "place.js#place:fields"],
+				},
+				{
+					change: "the kind of a field",
+					files: {
+						"place.js": placing("{ line: `l${i}`, column: i * 2 }", undefined, 2),
+					},
+					emitted: [
+						"place.js#other",
+						"place.js#place",
+						"place.js#place:fields",
+						"place.js#use",
+					],
+				},
+				{
+					change: "a caller that asks for another field",
+					files: {
+						"place.js": placing("{ line: `l${i}`, column: i * 2 }", "place(i).column", 2),
+					},
+					emitted: ["place.js#other", "place.js#place:fields", "place.js#use"],
+				},
+				{
+					change: "a caller that keeps the object",
+					files: {
+						"place.js": placing("{ line: `l${i}`, column: i * 2 }", "place(i)", 2),
+					},
+					emitted: ["place.js#other", "place.js#place:fields", "place.js#use"],
+				},
+				{
+					change: "a getter in the object",
+					files: {
+						"place.js": placing(
+							"{ line: `l${i}`, get column() { return i } }",
+							"place(i)",
+							2,
+						),
+					},
+					emitted: ["place.js#other", "place.js#place", "place.js#place/<get column>"],
 				},
 			],
 		},

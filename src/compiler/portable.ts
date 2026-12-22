@@ -34,7 +34,7 @@ import type { AnalyzedModule } from "./source.ts";
  *             2 closure), u32 parameters, u32 capture slots, u32 operations,
  *             u32 blocks, u32 operand entries, u32 numbers, u32 callees,
  *             u32 closures, u32 names, u32 literals, string symbol,
- *             bytes definition, u8 op[], i32 a[], i32 b[], i32 c[],
+ *             string reported, bytes definition, u8 op[], i32 a[], i32 b[], i32 c[],
  *             i32 position[], i32 blockStart[blocks + 1], i32 operands[],
  *             f64 numbers[], string callees[], string closures[], string names[],
  *             literals[]: u32 entries, then u32 kind and string name per entry
@@ -56,9 +56,10 @@ import type { AnalyzedModule } from "./source.ts";
  *
  * Callees and closures are symbols, which the runner resolves against the image's
  * families when it loads it, so a record stays valid wherever an edit moves the
- * families around it. The entry is the family whose symbol is `ENTRY_SYMBOL`.
+ * families around it. `reported` is the function a private entry's frames name, and
+ * empty for every other family, whose frames name itself. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 78;
+export const PORTABLE_IMAGE_VERSION = 80;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -131,7 +132,7 @@ export function emitPortableFamily(
 	profile?: StageProfile,
 	preciseRoots = false,
 ): PortableFamily {
-	const { ir, symbol, callees } = planFamily(module, name, inputs, profile);
+	const { ir, symbol, reported, callees } = planFamily(module, name, inputs, profile);
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
 	const op = Uint8Array.from(ir.op.subarray(0, ir.length));
@@ -201,6 +202,7 @@ export function emitPortableFamily(
 	const positions = module.positions(name);
 	out.u32(positionRow(positions, ir.entry) + 1);
 	out.string(symbol);
+	out.string(reported === symbol ? "" : reported);
 	const rows = new Int32Array(ir.length);
 	for (let index = 0; index < ir.length; index++)
 		rows[index] = positionRow(positions, ir.position[index]!) + 1;
@@ -256,7 +258,7 @@ export function emitPortableFamily(
 		record,
 		origin,
 		defines: [symbol],
-		references: [...new Set([...called.entries, ...created.entries])]
+		references: [...new Set([...called.entries, ...created.entries, reported])]
 			.filter((reference) => reference !== symbol)
 			.sort(),
 	};

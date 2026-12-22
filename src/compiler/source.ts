@@ -5,8 +5,8 @@ import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
 import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
-import { describeCalls } from "./calls.ts";
-import type { CallSites, FamilyCalls } from "./calls.ts";
+import { describeCalls, privateEntries } from "./calls.ts";
+import type { CallSites, FamilyCalls, PrivateEntry } from "./calls.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic, EarlyError } from "./diagnostics.ts";
@@ -259,6 +259,11 @@ export interface FamilySummary {
 	readonly importMeta?: true;
 	readonly operations: number;
 	readonly blocks: number;
+	/**
+	 * In a private entry: the function whose body it shares, and the fields it returns
+	 * instead of the object that body makes.
+	 */
+	readonly entry?: PrivateEntry;
 }
 
 export interface ModuleOutline {
@@ -291,13 +296,16 @@ export interface AnalyzedModule {
 	readonly text: string;
 	/**
 	 * The optimized SSA of a family, before facts specialize it. A declaration whose
-	 * summaries were reused is lowered on first use and must reproduce them.
+	 * summaries were reused is lowered on first use and must reproduce them. A private
+	 * entry has the SSA of the function it belongs to, until `planFamily`.
 	 */
 	family(name: string): FamilyIr;
 	/** The position table of a family, which its code reports source positions from. */
 	positions(name: string): PositionTable;
 	/** The operations of `family(name)` that make each call its summary describes. */
 	callSites(name: string): CallSites;
+	/** What a family returns when it is the private entry of another one. */
+	entry(name: string): PrivateEntry | undefined;
 	/** Where the declaration that lowers a family starts in this revision. */
 	origin(name: string): SourceOrigin;
 	/** Declarations lowered so far, and the families their lowering produced. */
@@ -1626,12 +1634,17 @@ export function analyzeModule(
 	// Origins are where this revision places the declarations, never reused.
 	const previous = new Map<string, Array<LoweredSummary>>();
 	for (const { origin: _origin, ...summary } of options.previous ?? []) {
+		// Whether a function has a private entry is up to its callers in this revision.
+		if (summary.entry !== undefined) continue;
 		const group = previous.get(summary.declaration);
 		if (group) group.push(summary);
 		else previous.set(summary.declaration, [summary]);
 	}
 	const work = { declarations: 0, families: 0 };
 	const unitOf = new Map<string, LoweringUnit>();
+	const entries = new Map<string, PrivateEntry>();
+	/** The family that a family's own operations and positions are kept under. */
+	const bodyOf = (name: string) => entries.get(name)?.family ?? name;
 	for (const unit of units) {
 		const reused = previous.get(unit.identity);
 		if (reused) unit.summaries = reused;
@@ -1643,23 +1656,43 @@ export function analyzeModule(
 	for (const unit of units)
 		for (const summary of unit.summaries!) unitOf.set(summary.name, unit);
 
-	return {
-		outline: {
-			...shape,
-			families: units.flatMap((unit) =>
-				unit.summaries!.map((summary) => ({ ...summary, origin: unit.origin })),
+	const families: Array<FamilySummary> = units.flatMap((unit) =>
+		unit.summaries!.map((summary) => ({ ...summary, origin: unit.origin })),
+	);
+	for (const entry of privateEntries(families)) {
+		const base = families.find(({ name }) => name === entry.family)!;
+		const { calls, ...shared } = base;
+		const name = `${base.name}:fields`;
+		families.push({
+			...shared,
+			name,
+			symbol: familySymbol(id, role, name),
+			exported: false,
+			body: options.digest(
+				new TextEncoder().encode(JSON.stringify([base.body, ...entry.fields])),
 			),
-		},
+			...(calls?.requests === undefined ? {} : { calls: { requests: calls.requests } }),
+			entry,
+		});
+		unitOf.set(name, unitOf.get(base.name)!);
+		entries.set(name, entry);
+	}
+
+	return {
+		outline: { ...shape, families },
 		text: input,
 		work,
 		family,
 		positions(name: string): PositionTable {
 			family(name);
-			return unitOf.get(name)!.positions!.get(name)!;
+			return unitOf.get(name)!.positions!.get(bodyOf(name))!;
 		},
 		callSites(name: string): CallSites {
 			family(name);
-			return unitOf.get(name)!.callSites!.get(name) ?? [];
+			return unitOf.get(name)!.callSites!.get(bodyOf(name)) ?? [];
+		},
+		entry(name: string): PrivateEntry | undefined {
+			return entries.get(name);
 		},
 		origin(name: string): SourceOrigin {
 			const unit = unitOf.get(name);
@@ -1681,7 +1714,7 @@ export function analyzeModule(
 					`${id}: declaration ${unit.name} no longer lowers to the summaries recorded for it`,
 				);
 		}
-		return unit.lowered!.get(name)!;
+		return unit.lowered!.get(bodyOf(name))!;
 	}
 
 	/**

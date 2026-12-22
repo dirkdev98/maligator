@@ -1,9 +1,11 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import { reuseAvailableValues, Taken } from "./available.ts";
+import { demandOf } from "./demand.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import {
 	compact,
 	definesValue,
+	familyIr,
 	forEachValueOperand,
 	GlobalRead,
 	isBinary,
@@ -14,6 +16,7 @@ import {
 	mayThrow,
 	Op,
 	RUNTIME,
+	runtime,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -42,7 +45,12 @@ const MAX_NUMBER_TEXT_LENGTH = 32;
  */
 export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr {
 	let analysis = FamilyAnalysis.begin(ir, "optimize");
-	for (const pass of [propagateConstants, fuseMathCalls, fuseCodeUnits])
+	for (const pass of [
+		propagateConstants,
+		fuseMathCalls,
+		fuseCodeUnits,
+		countEnumerations,
+	])
 		analysis = analysis.replace(pass(analysis, options));
 	analysis.handOver();
 	return analysis.ir;
@@ -741,6 +749,57 @@ function fuseCodeUnits(analysis: FamilyAnalysis): FamilyIr {
 		}
 	}
 	return compact(graph);
+}
+
+const COUNTED_CALL = runtime("countedCall");
+
+/**
+ * Lets `Object.keys(value)` and `Object.values(value)` count when nothing asks more of
+ * the array than its length. The reads of `Object`, its member and the length stay where
+ * they are, so the call can still be of any function and return anything.
+ */
+function countEnumerations(analysis: FamilyAnalysis): FamilyIr {
+	const { ir } = analysis;
+	const { names } = ir;
+	const object = names.indexOf("Object");
+	if (
+		object < 0 ||
+		!names.includes("length") ||
+		!(names.includes("keys") || names.includes("values"))
+	)
+		return ir;
+	const counted: Array<number> = [];
+	for (let call = 0; call < ir.length; call++) {
+		if (ir.op[call] !== Op.CallMethod || ir.c[call] !== 2) continue;
+		const member = ir.a[call]!;
+		const receiver = ir.operands[ir.b[call]!]!;
+		if (
+			ir.op[member] !== Op.GetNamed ||
+			ir.op[receiver] !== Op.Global ||
+			ir.a[receiver] !== object ||
+			ir.a[member] !== receiver
+		)
+			continue;
+		const name = names[ir.b[member]!];
+		if (name !== "keys" && name !== "values") continue;
+		const demand = demandOf(analysis, call);
+		if (demand?.length === 1 && demand[0] === "length") counted.push(call);
+	}
+	if (counted.length === 0) return ir;
+	const op = ir.op.slice();
+	const a = ir.a.slice();
+	const b = ir.b.slice();
+	const c = ir.c.slice();
+	const operands = [...ir.operands];
+	for (const call of counted) {
+		const start = ir.b[call]!;
+		op[call] = Op.Runtime;
+		a[call] = COUNTED_CALL;
+		b[call] = operands.length;
+		c[call] = 3;
+		operands.push(ir.a[call]!, ir.operands[start]!, ir.operands[start + 1]!);
+	}
+	return familyIr(ir, { ...ir, op, a, b, c, operands: Int32Array.from(operands) });
 }
 
 /** Whether a path from `value` to its use at `user` passes a suspension. */

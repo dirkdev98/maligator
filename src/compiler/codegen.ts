@@ -236,7 +236,9 @@ import {
 	mayThrow,
 	isModuleBinding,
 	Op,
+	furtherFields,
 	pollsOnReturn,
+	returnedFields,
 	Suspension,
 	positionRow,
 	RUNTIME,
@@ -300,8 +302,10 @@ import {
  */
 
 export interface CodegenInputs {
-	/** The family's own definition row, whose function index its frame record holds. */
+	/** The family's own definition row, whose function index finds its state. */
 	readonly row: string;
+	/** The definition row of the function its frame record names. */
+	readonly reported: string;
 	/** The family's position table, whose rows its frame record names during calls. */
 	readonly positions: PositionTable;
 	/** The symbol each `callees` entry links to. */
@@ -884,7 +888,11 @@ function emit(
 			op === Op.Runtime ||
 			isModuleBinding(op)
 		)
-			outgoing = Math.max(outgoing, ir.c[index]! * 8);
+			outgoing = Math.max(
+				outgoing,
+				ir.c[index]! * 8,
+				op === Op.Call ? furtherFields(ir, index) * 8 : 0,
+			);
 		else if (op === Op.CallMethod) outgoing = Math.max(outgoing, (ir.c[index]! - 1) * 8);
 		else if (isGuardedCall(op))
 			outgoing = Math.max(outgoing, (ir.c[index]! - guardedPrefix(op)) * 8);
@@ -3773,8 +3781,11 @@ function emit(
 			}
 			case Op.Element: {
 				const to = defGeneral(index);
-				load(to, regionBase + regions.get(a)! + b * 8);
-				commitGeneral(index, to);
+				load(
+					to,
+					ir.op[a] === Op.Call ? (b - 1) * 8 : regionBase + regions.get(a)! + b * 8,
+				);
+				resultBoxed(index, to);
 				return;
 			}
 			case Op.Invocation: {
@@ -4333,6 +4344,11 @@ function emit(
 					load(1, invocationSlot + 16);
 					callHelper(HELPERS.generatorComplete);
 				} else {
+					if (c > 0) {
+						load(CELL, argsSlot);
+						for (let entry = 0; entry < c; entry++)
+							asm.emit(str(readBoxed(ir.operands[b + entry]!, T0), CELL, entry * 8));
+					}
 					const value = readBoxed(a, 0);
 					if (value !== 0) asm.emit(mov(0, value));
 				}
@@ -4488,6 +4504,10 @@ function emit(
 		asm.emit(ldr(T0, 0, VM_COMPILED_STATE_OFFSET), ldrIndexed(T0, T0, TAG));
 		store(T0, stateSlot);
 	}
+	if (inputs.reported !== inputs.row) {
+		asm.address(TAG, inputs.reported);
+		asm.emit(ldrW(TAG, TAG, DefinitionField.function));
+	}
 	if (ir.name === ENTRY_LAUNCHER) asm.movInt32(TAG, HIDDEN_FRAME);
 	const entryRow = positionRow(inputs.positions, ir.entry) + 1;
 	if (entryRow === 0) asm.emit(stpW(TAG, ZR, FP, FrameRecord.function));
@@ -4542,11 +4562,16 @@ function emit(
 	branchTo(Cond.EQ, exceptionExit);
 	asm.b(entered);
 
-	// Only the result is live, and the helper roots it.
+	// Only what it returns is live, and the helper roots that.
 	if (leavePoll >= 0) {
 		asm.bind(leavePoll);
 		asm.emit(mov(1, 0), mov(0, VM));
-		asm.bl(HELPERS.leave);
+		const further = returnedFields(ir);
+		if (further > 0) {
+			load(2, argsSlot);
+			asm.movInt32(3, further);
+		}
+		asm.bl(further > 0 ? HELPERS.leaveFields : HELPERS.leave);
 		epilogue();
 	}
 

@@ -45,13 +45,15 @@ export function emitFamilyX64(
 	);
 	const definition = elfSymbol(definitionSymbol(plan.symbol));
 	const positions = module.positions(name);
-	const references = new Set<string>();
+	const reported = elfSymbol(definitionSymbol(plan.reported));
+	const references = new Set([reported]);
 	let machine;
 	try {
 		machine = generateX64(
 			ir,
 			{
 				row: definition,
+				reported,
 				positions,
 				callee: (index) => {
 					references.add(callees[index]!);

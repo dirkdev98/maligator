@@ -143,6 +143,7 @@ const RUNTIME_TYPES: Readonly<
 	regexpExecCall: ANY,
 	regexpTestCall: ANY,
 	stringCharCodeAtCall: ANY,
+	countedCall: ANY,
 	evalDeclarations: Type.undefined,
 	isEvalIntrinsic: Type.boolean,
 	directEval: ANY,
@@ -823,6 +824,12 @@ function typeOf(
 			return speculate ? NUMBER : ANY;
 		case Op.Call:
 			return returnedKinds(ir, index);
+		case Op.Element: {
+			const producer = ir.a[index]!;
+			if (ir.op[producer] !== Op.Call) return ANY;
+			const callee = ir.callees[ir.a[producer]!]!;
+			return (callee.kind === "symbol" && callee.fields?.[ir.b[index]!]) || ANY;
+		}
 		case Op.GuardedCallValue:
 		case Op.GuardedCallMethod:
 			return speculate ? returnedKinds(ir, index) : ANY;
