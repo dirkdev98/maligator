@@ -533,33 +533,19 @@ static void state_of(const Family *family, int32_t index, int32_t *sites, int32_
     }
 }
 
-/* Whether a runtime operation takes its operand at `position` as a property key or binding name. */
-static bool takes_key(int32_t function, int32_t position) {
+static bool creates_key(int32_t function, int32_t position) {
     switch (function) {
-    case MAL_POC_RUNTIME_KEY:
-    case MAL_POC_RUNTIME_HAS_PROPERTY:
-    case MAL_POC_RUNTIME_DELETE_GLOBAL:
     case MAL_POC_RUNTIME_MODULE_NAMESPACE:
     case MAL_POC_RUNTIME_DEFERRED_NAMESPACE:
-    case MAL_POC_RUNTIME_HAS_MODULE_NAMESPACE:
         return position == 0;
     case MAL_POC_RUNTIME_DEFINE_METHOD:
     case MAL_POC_RUNTIME_DEFINE_GETTER:
     case MAL_POC_RUNTIME_DEFINE_SETTER:
     case MAL_POC_RUNTIME_DEFINE_FIELD:
-    case MAL_POC_RUNTIME_SUPER_GET:
     case MAL_POC_RUNTIME_SUPER_SET:
     case MAL_POC_RUNTIME_LITERAL_DEFINE:
-    case MAL_POC_RUNTIME_DELETE_PROPERTY:
-    case MAL_POC_RUNTIME_SNAPSHOT_COMMON_JS_EXPORT:
-    case MAL_POC_RUNTIME_WITH_HAS_BINDING:
-    case MAL_POC_RUNTIME_WITH_GET_BINDING:
     case MAL_POC_RUNTIME_WITH_SET_BINDING:
         return position == 1;
-    case MAL_POC_RUNTIME_FOR_IN_HAS:
-        return position == 2;
-    case MAL_POC_RUNTIME_OBJECT_REST:
-        return position >= 1;
     case MAL_POC_RUNTIME_SCRIPT_DECLARATIONS:
     case MAL_POC_RUNTIME_EVAL_DECLARATIONS:
         // A kind, a name and a value per declaration follow the first operand.
@@ -570,14 +556,10 @@ static bool takes_key(int32_t function, int32_t position) {
 }
 
 /*
- * Numbers the strings a registration may keep collectable. A registration is
- * reclaimed but an atom never is, so a string is interned only where an operation
- * takes it directly as a property key. Global declarations need the atom: they key
- * the global object and its lexical bindings by the name itself. Every other key
- * operand is converted, so there the atom only spares each execution a conversion
- * and lets keyed caches, which admit atoms alone, hold the key. A string used as a
- * value, including one that reaches a key through a block parameter, capture or
- * context, stays in its registration, which reuses an atom but never makes one.
+ * Only direct operands of property and binding writes can use an atom slot.
+ * All other strings stay in the GC-traced registration, where they can reuse
+ * existing atoms. A lookup queries again at execution so it can resolve a
+ * property created after the string was first used.
  */
 static const char *number_strings(Family *family, uint32_t *count) {
     bool *interned = calloc(family->length > 0 ? family->length : 1, sizeof *interned);
@@ -588,14 +570,11 @@ static const char *number_strings(Family *family, uint32_t *count) {
         switch (family->op[index]) {
         case MAL_OP_RUNTIME:
             for (int32_t entry = b; entry < b + c; entry++) {
-                if (takes_key(family->a[index], entry - b)) interned[family->operands[entry]] = true;
+                if (creates_key(family->a[index], entry - b)) interned[family->operands[entry]] = true;
             }
             break;
-        case MAL_OP_GET_ELEMENT:
-        case MAL_OP_UNIT_ELEMENT:
         case MAL_OP_SET_ELEMENT:
         case MAL_OP_SET_ELEMENT_SLOPPY:
-        case MAL_OP_PROPERTY_KEY:
             interned[b] = true;
             break;
         default:
@@ -1406,9 +1385,15 @@ static __attribute__((noinline)) MalValue execute(
             case MAL_OP_SET_NAMED_SLOPPY:
                 mal_poc_set_sloppy(vm, values[a], data->name, site_at(state, data->state), values[c]);
                 break;
-            case MAL_OP_GET_ELEMENT:
-                result = mal_poc_get_element(vm, values[a], values[b], site_at(state, data->state));
+            case MAL_OP_GET_ELEMENT: {
+                MalPocSite *site = site_at(state, data->state);
+                bool registered_key = binding->strings != nullptr && family->op[b] == MAL_OP_STRING &&
+                    family->data[b].string >= 0;
+                result = registered_key
+                    ? mal_poc_get_registered_element(vm, values[a], values[b], site)
+                    : mal_poc_get_element(vm, values[a], values[b], site);
                 break;
+            }
             case MAL_OP_CODE_UNIT:
                 result = mal_poc_int32(mal_poc_code_unit(vm, values[a], values[b]));
                 runtime = false;

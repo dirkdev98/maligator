@@ -4019,6 +4019,11 @@ static inline bool mal_vm_typed_array_try_set_index(MalValue receiver, f64 index
     return mal_vm_typed_array_try_set_element(receiver, mal_vm_typed_array_numeric_index(index), value);
 }
 
+/* The same registration traces the string key and owns this private cache site. */
+MalValue mal_vm_load_registered_string_property(
+    MalVm *vm, MalValue receiver, MalValue key, MalInlineCache *site
+);
+
 /** The complete keyed load, kept out of line so its callers stay small. */
 __attribute__((noinline)) MalValue mal_vm_indexed_load_keyed(
     MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic

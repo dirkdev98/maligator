@@ -137,6 +137,12 @@ const sources = {
 	literal: (i) => \`'literal-\${i}'\`,
 	typeof: (i) => \`typeof undeclared_\${i}\`,
 	missing: (i) => \`holder.missing_\${i}\`,
+	bracket: (i) => \`holder["bracket_\${i}"]\`,
+	has: (i) => \`"has_\${i}" in holder\`,
+	delete: (i) => \`delete holder["delete_\${i}"]\`,
+	super: (i) => \`({ read() { return super["super_\${i}"] } }).read()\`,
+	with: (i) => \`(function () { with (holder) return typeof with_\${i} })()\`,
+	rest: (i) => \`(({ ["rest_\${i}"]: unused, ...rest }) => Object.keys(rest).length)(holder)\`,
 	template: (i) => \`\\\`t-\${i}\\\${1}\\\`\`,
 	private: (i) => \`(class { #p\${i} = 1; static has(x) { return #p\${i} in x } }).has({})\`,
 	nested: (i) => \`(function () { let v\${i} = 1; return eval('v\${i} + 1') })()\`,
@@ -153,11 +159,17 @@ for (let i = 0; i < count; i++) last = evaluate(sources[row](i))
 console.log(row, String(last))
 `;
 
-/** The ATOMS rows whose strings are values, never keys of a new property. */
+/** The ATOMS rows that create no property keyed by a distinct string. */
 const ATOM_FLAT_ROWS = [
 	"literal",
 	"typeof",
 	"missing",
+	"bracket",
+	"has",
+	"delete",
+	"super",
+	"with",
+	"rest",
 	"template",
 	"private",
 	"nested",
@@ -605,6 +617,35 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 		const { stdout } = runOne(target, { MAL_HOST_GC: "1" });
 		expect(stdout).toBe("0 true 390\n");
 		expect(stdout).toBe(nodeReferenceOutput(["--expose-gc", target.graph.entry]));
+	}, 120_000);
+
+	test("a live computed read sees a property added after eviction and collection", () => {
+		const target = evalProgram(
+			pack,
+			"locked",
+			`${COLLECT}
+const read = (0, eval)('(target) => target["late_eval_property"]');
+const target = {};
+console.log(read(target));
+(0, eval)("0");
+collect();
+collect();
+console.log(read(target), read(target));
+const key = ["late", "eval", "property"].join("_");
+const prototype = {};
+Object.defineProperty(prototype, key, { get() { return this.value; } });
+Object.setPrototypeOf(target, prototype);
+target.value = 42;
+console.log(read(target), read(target));
+`,
+			true,
+		);
+		const { stdout } = runOne(target, {
+			...STRESS_ENV,
+			MAL_HOST_GC: "1",
+			MAL_EVAL_PLAN_CACHE: "1",
+		});
+		expect(stdout).toBe("undefined\nundefined undefined\n42 42\n");
 	}, 120_000);
 
 	describe("atoms", () => {

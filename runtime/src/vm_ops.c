@@ -2117,7 +2117,7 @@ MalValue mal_vm_with_object(MalVm *vm, MalValue value) {
 
 bool mal_vm_with_has_binding(MalVm *vm, MalValue object, MalValue name) {
     MalKey key;
-    return mal_vm_value_to_property_key(vm, name, &key) &&
+    return mal_vm_to_property_query(vm, name, &key) &&
         mal_vm_object_env_has_binding(vm, object, key, true);
 }
 
@@ -2137,7 +2137,7 @@ static MalValue mal_vm_object_env_get_binding(
 
 MalValue mal_vm_with_get_binding(MalVm *vm, MalValue object, MalValue name, bool strict) {
     MalKey key;
-    return mal_vm_value_to_property_key(vm, name, &key)
+    return mal_vm_to_property_query(vm, name, &key)
         ? mal_vm_object_env_get_binding(vm, object, name, key, strict) : MAL_VALUE_UNDEFINED;
 }
 
@@ -9769,6 +9769,22 @@ MalValue mal_vm_op_load_property_ic(
     return mal_vm_op_load_property_ic_profiled(vm, object_value, key_value, ic, -1);
 }
 #endif
+
+MalValue mal_vm_load_registered_string_property(
+    MalVm *vm, MalValue receiver, MalValue key, MalInlineCache *site
+) {
+    MalValue result;
+    if (site->mode == MAL_IC_MODE_MISSING &&
+        mal_vm_inherited_try_load(vm, receiver, key, site, &result)) return result;
+    result = mal_vm_indexed_fast_load(vm, receiver, key, site);
+    if (result == MAL_VALUE_UNDEFINED && vm->completion.kind != MAL_COMPLETION_THROW &&
+        mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT) &&
+        mal_value_to_string(key)->array_index_impossible &&
+        !mal_object_resolve_property(mal_value_to_object(receiver), mal_key_from_value(key)).found) {
+        mal_ic_try_record_missing(receiver, key, site, true);
+    }
+    return result;
+}
 
 #define MAL_STATIC_LOAD_SET_COUNT 32
 

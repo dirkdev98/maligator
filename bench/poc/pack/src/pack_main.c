@@ -1767,6 +1767,11 @@ MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSit
     return mal_vm_op_load_property(vm, object, key);
 }
 
+MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
+    if (mal_ic_key_is_stable_string(key)) return mal_poc_get_element(vm, object, key, site);
+    return mal_vm_load_registered_string_property(vm, object, key, mal_poc_cache(site));
+}
+
 static inline void mal_poc_store_element(
     MalVm *vm, MalValue object, MalValue key, MalValue value, bool strict
 ) {
@@ -4469,7 +4474,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         MalValue cache = vm->globals[MAL_POC_NAMESPACES_GLOBAL];
         MalKey key;
         return mal_value_new_boolean(mal_value_is_object(cache) &&
-            mal_vm_value_to_property_key(vm, operands[0], &key) &&
+            mal_vm_to_property_query(vm, operands[0], &key) &&
             mal_object_get_own(mal_value_to_object(cache), key).present);
     }
     case MAL_POC_RUNTIME_MODULE_NAMESPACE:
@@ -4503,7 +4508,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         MalKey key;
         bool present;
         MalPropertyDesc property;
-        if (mal_vm_value_to_property_key(vm, operands[1], &key) &&
+        if (mal_vm_to_property_query(vm, operands[1], &key) &&
             mal_vm_get_own_property(vm, exports, key, &present, &property) && present &&
             !mal_vm_get_property(vm, exports, key, &value)) {
             value = MAL_VALUE_UNDEFINED;
