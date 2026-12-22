@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -131,3 +132,26 @@ console.log(namespace.cwd === process.cwd, "emit" in namespace, "on" in namespac
 		"true true\ntrue number true\ntrue true\ntrue false false\n",
 	);
 });
+
+// The store tells boot sessions apart on Darwin by the wall clock less os.uptime(), so
+// a product has to report the same whole-second uptime as Node to recover the same boot.
+it.runIf(process.platform === "darwin")(
+	"recovers the boot second from os.uptime() and the wall clock as Node does",
+	() => {
+		const program = `import { uptime } from "node:os";
+for (;;) {
+	const before = Math.floor(Date.now() / 1000);
+	const seconds = uptime();
+	if (Math.floor(Date.now() / 1000) === before) {
+		console.log(Number.isInteger(seconds), before - seconds);
+		break;
+	}
+}
+`;
+		const node = spawnSync(process.execPath, ["--input-type=module", "-e", program], {
+			encoding: "utf8",
+		});
+		expect(node.stdout).toMatch(/^true \d+\n$/);
+		expectBothProducts({ "main.mjs": program }, node.stdout);
+	},
+);

@@ -155,14 +155,32 @@ static MalValue os_uptime(
     MalValue new_target, MalValue callee) {
     (void) vm; (void) receiver; (void) args; (void) argc;
     (void) new_target; (void) callee;
-    struct timespec time = {0};
-#ifdef CLOCK_BOOTTIME
-    clock_gettime(CLOCK_BOOTTIME, &time);
-#else
-    clock_gettime(CLOCK_MONOTONIC, &time);
+    // Node reports libuv's uptime: on Darwin the wall clock less kern.boottime in whole
+    // seconds, on Linux /proc/uptime. Callers pair it with the wall clock to recover
+    // the boot time, which a monotonic clock with its own origin and fraction breaks.
+#if defined(__APPLE__)
+    struct timeval boot = {0};
+    size_t length = sizeof boot;
+    int name[2] = {CTL_KERN, KERN_BOOTTIME};
+    if (sysctl(name, 2, &boot, &length, nullptr, 0) == 0) {
+        return mal_value_from_f64_convert_nan((f64) (time(nullptr) - boot.tv_sec));
+    }
+#elif defined(__linux__)
+    FILE *file = fopen("/proc/uptime", "re");
+    if (file != nullptr) {
+        double seconds = 0;
+        int read = fscanf(file, "%lf", &seconds);
+        fclose(file);
+        if (read == 1) return mal_value_from_f64_convert_nan(seconds);
+    }
 #endif
-    return mal_value_from_f64_convert_nan(
-        (f64) time.tv_sec + (f64) time.tv_nsec / 1000000000.0);
+    struct timespec now = {0};
+#ifdef CLOCK_BOOTTIME
+    clock_gettime(CLOCK_BOOTTIME, &now);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &now);
+#endif
+    return mal_value_from_f64_convert_nan((f64) now.tv_sec);
 }
 
 static MalValue os_loadavg(
