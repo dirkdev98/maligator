@@ -477,6 +477,18 @@ observe("splice deletes its tail from the end", () => {
 observe("at reads an index past 32 bits", () =>
 	Array.prototype.at.call({ length: 2 ** 33, [2 ** 33 - 1]: "last", 0: "first" }, -1),
 );
+observe("Array.from rejects a length no array can have", () =>
+	Array.from({ length: 2 ** 32 }),
+);
+observe("Array.from passes the whole length to another constructor", () => {
+	Array.from.call(
+		function (length) {
+			note(length);
+			throw new RangeError("length");
+		},
+		{ length: Infinity },
+	);
+});
 observe("a species result that is a typed array receives converted elements", () => {
 	const source = speciesArray(
 		function () {

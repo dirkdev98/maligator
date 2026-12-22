@@ -181,6 +181,12 @@ const CASES: ReadonlyArray<OrderedCase> = [
 	["shift on a typed array cannot delete its last element", "2 3 4 4", "TypeError"],
 	["splice deletes its tail from the end", "3,2", { "0": 2, "1": 3, length: 2 }],
 	["at reads an index past 32 bits", "", "last"],
+	["Array.from rejects a length no array can have", "", "RangeError"],
+	[
+		"Array.from passes the whole length to another constructor",
+		"9007199254740991",
+		"RangeError",
+	],
 	[
 		"a species result that is a typed array receives converted elements",
 		"",

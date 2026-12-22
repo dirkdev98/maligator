@@ -752,7 +752,7 @@ static bool mal_builtin_array_dense_copy_compatible(
 
 static bool mal_builtin_array_create_data_property_wide(MalVm *vm, MalValue target, f64 index, MalValue value);
 static bool mal_builtin_array_create_data_property(MalVm *vm, MalValue target, u32 index, MalValue value);
-static bool mal_builtin_array_from_set_length(MalVm *vm, MalValue a, u32 length);
+static bool mal_builtin_array_from_set_length(MalVm *vm, MalValue a, f64 length);
 
 static MalValue mal_builtin_array_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
@@ -854,14 +854,14 @@ static bool mal_builtin_array_from_map(
     MalVm *vm,
     MalValue map_fn,
     MalValue this_arg,
-    u32 index,
+    MalValue index,
     MalValue *element
 ) {
     if (mal_value_is_undefined(map_fn)) {
         return true;
     }
 
-    MalValue mapped_args[] = {*element, mal_value_from_i32((i32) index)};
+    MalValue mapped_args[] = {*element, index};
     MalCompletion completion = vm->exact_script_call != nullptr &&
         vm->exact_script_call->callee == map_fn
         ? mal_vm_call_builtin_callback(vm, map_fn, this_arg, mapped_args, 2)
@@ -879,8 +879,8 @@ static bool mal_builtin_array_from_map(
  * Set(A, "length", n, true). Propagates an abrupt setter; a refused ordinary
  * [[Set]] (no pending throw) becomes a TypeError, per the Throw=true argument.
  */
-static bool mal_builtin_array_from_set_length(MalVm *vm, MalValue a, u32 length) {
-    MalValue len_val = mal_value_from_u32(length);
+static bool mal_builtin_array_from_set_length(MalVm *vm, MalValue a, f64 length) {
+    MalValue len_val = mal_ops_number_value(length);
     if (!mal_vm_set_property(vm, a, mal_intrinsic_string_key(vm, "length"), len_val, a)) {
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot set array length");
@@ -1052,7 +1052,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
 
             roots[1] = element;
             if (!mal_builtin_array_from_map(
-                    vm, map_fn, this_arg, index, &element)) {
+                    vm, map_fn, this_arg, mal_value_from_u32(index), &element)) {
                 mal_vm_iterator_close(vm, &record);
                 goto iter_done;
             }
@@ -1086,18 +1086,20 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
         return ret;
     }
 
-    f64 wide_length;
-    if (!mal_builtin_array_length_of_array_like(vm, source, &wide_length)) {
+    f64 length;
+    if (!mal_builtin_array_length_of_array_like(vm, source, &length)) {
         return mal_value_new_undefined();
     }
-    u32 length = wide_length > (f64) UINT32_MAX
-        ? UINT32_MAX : (u32) wide_length;
 
     MalValue a;
     if (plain_mode) {
-        a = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, length));
+        if (length > (f64) UINT32_MAX) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid array length");
+            return mal_value_new_undefined();
+        }
+        a = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, (u32) length));
     } else {
-        MalValue len_arg = mal_value_from_u32(length);
+        MalValue len_arg = mal_ops_number_value(length);
         MalCompletion c = mal_vm_construct_value(vm, ctor, &len_arg, 1);
         if (c.kind != MAL_COMPLETION_NORMAL) {
             vm->completion = c;
@@ -1114,9 +1116,9 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
         MalArrayObject *source_array = mal_builtin_array_clean_dense(vm, source);
         MalArrayObject *result_array = mal_value_to_array_object(a);
         if (source_array != nullptr &&
-            source_array->length == length &&
+            source_array->length == (u32) length &&
             mal_array_object_dense_build_range(
-                result_array, 0, source_array, 0, length, false, true)) {
+                result_array, 0, source_array, 0, (u32) length, false, true)) {
             return a;
         }
     }
@@ -1135,13 +1137,13 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
         MAL_PERF_COUNT(array_from_runtime_callback_nominations);
     }
     MalValue ret = mal_value_new_undefined();
-    for (u32 index = 0; index < length; index++) {
+    for (f64 index = 0; index < length; index++) {
         MalValue element = mal_builtin_array_like_has_no_elements(vm, source)
-            ? MAL_VALUE_UNDEFINED : mal_builtin_array_get(vm, source, index);
+            ? MAL_VALUE_UNDEFINED : mal_builtin_array_get_wide(vm, source, index);
         roots[1] = element;
 
         if (!mal_builtin_array_from_map(
-                vm, map_fn, this_arg, index, &element)) {
+                vm, map_fn, this_arg, mal_ops_number_value(index), &element)) {
             goto done;
         }
         roots[1] = element;
@@ -1149,10 +1151,10 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
         bool ok;
         if (plain_mode) {
             mal_builtin_array_store_index(
-                mal_value_to_array_object(roots[0]), index, element);
+                mal_value_to_array_object(roots[0]), (u32) index, element);
             ok = true;
         } else {
-            ok = mal_builtin_array_create_data_property(vm, roots[0], index, element);
+            ok = mal_builtin_array_create_data_property_wide(vm, roots[0], index, element);
         }
         if (!ok) {
             goto done;
