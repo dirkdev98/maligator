@@ -9,6 +9,7 @@
 #include "heap_string.h"
 #include "heap_symbol.h"
 #include "web_events_object.h"
+#include "web_globals.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -758,23 +759,15 @@ static MalValue perf_validate_timestamp(MalVm *vm, MalValue value, bool *ok) {
     return value;
 }
 
-/* Node stores structuredClone(detail); the global is the web platform's clone. */
+/* Node stores structuredClone(detail), whatever the program made of the global. */
 static bool perf_clone_detail(MalVm *vm, MalValue *detail) {
     if (mal_value_is_nil(*detail)) {
         *detail = mal_value_new_null();
         return true;
     }
-    MalValue clone;
-    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    if (!mal_value_is_object(global)
-        || !mal_vm_get_property(vm, global, mal_intrinsic_string_key(vm, (const byte *) "structuredClone"), &clone)) {
-        return false;
-    }
-    if (!mal_value_is_callable(clone)) return true;
-    MalCompletion cloned = mal_vm_call_value(vm, clone, mal_value_new_undefined(), detail, 1);
-    if (cloned.kind == MAL_COMPLETION_THROW) return false;
-    *detail = cloned.value;
-    return true;
+    MalValue undefined = mal_value_new_undefined();
+    *detail = mal_web_structured_clone(vm, undefined, detail, 1, undefined, undefined);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
 static MalValue perf_mark(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
