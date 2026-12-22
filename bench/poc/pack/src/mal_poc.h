@@ -579,6 +579,8 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_HAS_GLOBAL,
     MAL_POC_RUNTIME_REFERENCE_ERROR,
     MAL_POC_RUNTIME_BYTES_MODULE,
+    /* Steps the record past a value nobody reads: MAL_POC_EMPTY once its iterator is done, else undefined. */
+    MAL_POC_RUNTIME_ITERATOR_SKIP,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -825,6 +827,11 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count);
  * done afterwards is closed.
  */
 void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t count);
+/**
+ * The same with elisions: bit `i` of `skipped` marks a position that has no target, so
+ * its step reads no value.
+ */
+void mal_poc_destructure_skipping(MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped);
 /*
  * A site argument below is the calling isolate's state of the access whose name is
  * `name`, never another isolate's.
@@ -904,6 +911,7 @@ typedef enum MalPocModuleOperation {
 MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const MalValue *operands, int32_t operation);
 MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name);
 MalValue mal_poc_iterator_step(MalVm *vm, MalValue record);
+MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_close(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_close_quietly(MalVm *vm, MalValue record);
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);

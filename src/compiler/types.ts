@@ -35,6 +35,7 @@ const RUNTIME_TYPES: Readonly<
 	getIterator: Type.object,
 	// A value, or the empty marker, which code only tests with `IsEmpty`.
 	iteratorStep: ANY,
+	iteratorSkip: ANY,
 	iteratorClose: Type.undefined,
 	iteratorCloseQuietly: Type.undefined,
 	requireDestructurable: Type.undefined,

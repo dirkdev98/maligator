@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 88;
+export const PACK_ABI_VERSION = 89;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -30,6 +30,7 @@ export const HELPERS = {
 	captureStore: "_mal_poc_captures_store",
 	array: "_mal_poc_array_new",
 	destructure: "_mal_poc_destructure",
+	destructureSkipping: "_mal_poc_destructure_skipping",
 	global: "_mal_poc_global",
 	globalTypeof: "_mal_poc_global_typeof",
 	setGlobal: "_mal_poc_set_global",
@@ -55,6 +56,7 @@ export const HELPERS = {
 	runtime: "_mal_poc_runtime",
 	getIterator: "_mal_poc_get_iterator",
 	iteratorStep: "_mal_poc_iterator_step",
+	iteratorSkip: "_mal_poc_iterator_skip",
 	iteratorClose: "_mal_poc_iterator_close",
 	iteratorCloseQuietly: "_mal_poc_iterator_close_quietly",
 	newContext: "_mal_poc_new_context",
@@ -75,6 +77,7 @@ export function directRuntimeHelper(name: string) {
 	switch (name) {
 		case "getIterator":
 		case "iteratorStep":
+		case "iteratorSkip":
 		case "iteratorClose":
 		case "iteratorCloseQuietly":
 		case "newContext":

@@ -1435,7 +1435,7 @@ __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
                 const MalValue *fields = mal_object_fields_nonempty(object);
                 if (mal_value_is_truthy(fields[props[done].slot])) {
                     *done_out = true;
-                } else {
+                } else if (value_out != nullptr) {
                     *value_out = fields[props[value].slot];
                 }
                 return true;
@@ -1462,9 +1462,9 @@ __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
         return false;
     }
 
-    if (mal_value_is_truthy(done)) {
+    if (mal_value_is_truthy(done) || value_out == nullptr) {
         mal_gc_unroot(&result_span);
-        *done_out = true;
+        *done_out = mal_value_is_truthy(done);
         return true;
     }
 
@@ -1476,10 +1476,11 @@ __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
 
 /*
  * The step of a builtin iterator that does not go through its next method: 1 after a
- * step, -1 after a throw, 0 when the caller still calls next.
+ * step, -1 after a throw, 0 when the caller still calls next. A generator can hand over
+ * the result object of an iterator it delegates to, whose `value` a skip leaves unread.
  */
 static __attribute__((noinline)) int mal_vm_iterator_builtin_step(
-    MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out
+    MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out, bool skip
 ) {
     MalIteratorObject *cursor = mal_vm_iterator_exact_cursor(record);
     if (cursor != nullptr) {
@@ -1493,7 +1494,10 @@ static __attribute__((noinline)) int mal_vm_iterator_builtin_step(
         if (generator_step == 2) {
             MalValue result = *value_out;
             *value_out = mal_value_new_undefined();
-            return mal_vm_iterator_read_result(vm, result, value_out, done_out) ? 1 : -1;
+            bool read = skip
+                ? mal_vm_iterator_read_result_general(vm, result, nullptr, done_out)
+                : mal_vm_iterator_read_result(vm, result, value_out, done_out);
+            return read ? 1 : -1;
         }
         if (generator_step != 0 && *done_out) *value_out = mal_value_new_undefined();
         return generator_step;
@@ -1514,7 +1518,7 @@ bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *
 
     // An ordinary object, the usual user-defined iterator, has no builtin step.
     if (!mal_value_is_heap_type(record->iterator, MAL_HEAP_OBJECT)) {
-        int builtin_step = mal_vm_iterator_builtin_step(vm, record, value_out, done_out);
+        int builtin_step = mal_vm_iterator_builtin_step(vm, record, value_out, done_out, false);
         if (builtin_step != 0) return builtin_step > 0;
     }
 
@@ -1523,6 +1527,21 @@ bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *
         return false;
     }
     return mal_vm_iterator_read_result(vm, result, value_out, done_out);
+}
+
+bool mal_vm_iterator_skip(MalVm *vm, const MalIteratorRecord *record, bool *done_out) {
+    *done_out = false;
+    if (!mal_value_is_heap_type(record->iterator, MAL_HEAP_OBJECT)) {
+        MalValue skipped = mal_value_new_undefined();
+        int builtin_step = mal_vm_iterator_builtin_step(vm, record, &skipped, done_out, true);
+        if (builtin_step != 0) return builtin_step > 0;
+    }
+
+    MalValue result = mal_vm_call_cached_value(vm, record->next_method, record->iterator, nullptr, 0);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        return false;
+    }
+    return mal_vm_iterator_read_result_general(vm, result, nullptr, done_out);
 }
 
 static bool mal_vm_iterator_close_normal_impl(MalVm *vm, const MalIteratorRecord *record);

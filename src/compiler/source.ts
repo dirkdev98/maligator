@@ -6341,10 +6341,14 @@ class FamilyLowering {
 		};
 	}
 
-	/** Whether `Destructure`, which steps the iterator before any default runs, binds it. */
+	/**
+	 * Whether `Destructure`, which steps the iterator before any default runs and holds
+	 * its elisions in the bits of a positive int32, binds it.
+	 */
 	#simpleArrayPattern(pattern: ESTree.ArrayPattern): boolean {
-		return pattern.elements.every((element) => {
-			if (element === null || element.type === "Identifier") return true;
+		return pattern.elements.every((element, index) => {
+			if (element === null) return index < 31;
+			if (element.type === "Identifier") return true;
 			return (
 				element.type === "AssignmentPattern" &&
 				element.left.type === "Identifier" &&
@@ -6378,7 +6382,10 @@ class FamilyLowering {
 		const done = builder.newVariable();
 		builder.write(done, builder.emit(Op.Boolean, position, 0));
 		const cleanup = this.#enterFinally();
-		const step = (where: number): number => {
+		const step = (
+			where: number,
+			operation: "iteratorStep" | "iteratorSkip" = "iteratorStep",
+		): number => {
 			const result = builder.newVariable();
 			builder.write(result, builder.emit(Op.Undefined, where));
 			const live = builder.newBlock();
@@ -6390,7 +6397,7 @@ class FamilyLowering {
 				builder.emit(
 					Op.Runtime,
 					where,
-					runtime("iteratorStep"),
+					runtime(operation),
 					builder.operandList([record]),
 					1,
 				),
@@ -6412,7 +6419,7 @@ class FamilyLowering {
 		};
 		for (const element of pattern.elements) {
 			if (element === null) {
-				step(position);
+				step(position, "iteratorSkip");
 				continue;
 			}
 			const where = element.start ?? position;
@@ -6645,8 +6652,12 @@ class FamilyLowering {
 			index: number;
 			initializer: ESTree.Expression | undefined;
 		}> = [];
+		let elisions = 0;
 		pattern.elements.forEach((element, index) => {
-			if (element === null) return;
+			if (element === null) {
+				elisions |= 1 << index;
+				return;
+			}
 			const target = element.type === "AssignmentPattern" ? element.left : element;
 			if (target.type !== "Identifier") {
 				this.#reject(target, `unsupported destructuring element ${target.type}`);
@@ -6668,7 +6679,7 @@ class FamilyLowering {
 			Op.Destructure,
 			at,
 			value,
-			0,
+			elisions,
 			pattern.elements.length,
 		);
 		for (const { name, index, initializer } of names) {

@@ -1410,7 +1410,9 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
     return mal_value_from_array_object(array);
 }
 
-void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t count) {
+static inline __attribute__((always_inline)) void mal_poc_destructure_steps(
+    MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped
+) {
     for (int32_t index = 0; index < count; index++) out[index] = MAL_VALUE_UNDEFINED;
     // The record's iterator and next method stay rooted while the protocol runs code.
     MalIteratorRecord record = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
@@ -1421,7 +1423,9 @@ void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t co
     bool done = false;
     if (mal_vm_get_iterator(vm, iterable, &record)) {
         for (int32_t index = 0; index < count && !done; index++) {
-            if (!mal_vm_iterator_step(vm, &record, &out[index], &done)) {
+            bool elision = index < 31 && (skipped >> index & 1) != 0;
+            if (!(elision ? mal_vm_iterator_skip(vm, &record, &done)
+                          : mal_vm_iterator_step(vm, &record, &out[index], &done))) {
                 done = true;
                 break;
             }
@@ -1430,6 +1434,14 @@ void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t co
     }
     mal_gc_unroot(&outputs);
     mal_gc_unroot(&span);
+}
+
+void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t count) {
+    mal_poc_destructure_steps(vm, iterable, out, count, 0);
+}
+
+void mal_poc_destructure_skipping(MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped) {
+    mal_poc_destructure_steps(vm, iterable, out, count, skipped);
 }
 
 /**
@@ -2338,6 +2350,20 @@ MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
     mal_gc_unroot(&span);
     if (!stepped) return MAL_VALUE_UNDEFINED;
     return done ? MAL_VALUE_EMPTY : value;
+}
+
+MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record_value) {
+    // A builtin iterator's result has no getter to observe.
+    if (mal_poc_record_deferred(mal_poc_record_env(record_value)))
+        return mal_poc_iterator_step(vm, record_value);
+    mal_poc_stress_effect(vm);
+    MalIteratorRecord record = mal_poc_record_of(record_value);
+    MalRootSpan span;
+    mal_gc_root(&span, (MalValue *) &record, 2);
+    bool done = false;
+    bool stepped = mal_vm_iterator_skip(vm, &record, &done);
+    mal_gc_unroot(&span);
+    return stepped && done ? MAL_VALUE_EMPTY : MAL_VALUE_UNDEFINED;
 }
 
 /* IteratorClose for a normal completion, or a quiet one that discards what `return` does. */

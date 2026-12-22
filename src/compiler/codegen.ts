@@ -3617,7 +3617,8 @@ function emit(
 				if (iterable !== 1) asm.emit(mov(1, iterable));
 				frameAddress(2, regionBase + regions.get(index)!);
 				asm.movInt32(3, c);
-				callHelper(HELPERS.destructure);
+				if (b !== 0) asm.movInt32(4, b);
+				callHelper(b === 0 ? HELPERS.destructure : HELPERS.destructureSkipping);
 				checkException();
 				return;
 			}
@@ -3752,7 +3753,8 @@ function emit(
 						return;
 					}
 				}
-				if (name === "iteratorStep") {
+				// Skipping an active array cursor differs from a step only in the runtime call.
+				if (name === "iteratorStep" || name === "iteratorSkip") {
 					emitIteratorStep(index, a, b, c);
 					return;
 				}

@@ -214,16 +214,12 @@ static MalValue mal_async_from_sync_return(MalVm *vm, MalValue this_value, const
         return mal_afs_finish(&capability, rejected);
     }
     if (mal_value_is_nil(return_method)) {
+        // Unlike a result the method returned, this one is not awaited, so the promise
+        // settles without another job.
         MalValue value = arg_count >= 1 ? args[0] : mal_value_new_undefined();
         MalValue result = mal_vm_create_iter_result(vm, value, true);
-        MalValue continued = mal_async_from_sync_continuation(
-            vm,
-            result,
-            iterator,
-            false,
-            capability.promise,
-            capability.reject);
-        return mal_afs_finish(&capability, continued);
+        mal_promise_settle_direct(vm, capability.promise, capability.reject, false, result);
+        return mal_afs_finish(&capability, capability.promise);
     }
     if (!mal_value_is_callable(return_method)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator return is not a function");

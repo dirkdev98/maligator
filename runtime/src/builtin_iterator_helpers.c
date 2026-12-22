@@ -201,9 +201,8 @@ static bool mal_ih_step_drop(
 ) {
     MalIteratorRecord record = mal_ih_underlying(self);
     while (self->counter > 0.0) {
-        MalValue skipped;
         bool done;
-        if (!mal_vm_iterator_step(vm, &record, &skipped, &done)) {
+        if (!mal_vm_iterator_skip(vm, &record, &done)) {
             return false;
         }
         if (done) {
@@ -472,9 +471,8 @@ static bool mal_ih_step_zip(
                         MalValue k_iter = mal_ih_zip_get(vm, self->sources, k);
                         MalValue k_next = mal_ih_zip_get(vm, self->source_methods, k);
                         MalIteratorRecord k_record = {.iterator = k_iter, .next_method = k_next};
-                        MalValue k_value;
                         bool k_done;
-                        if (!mal_vm_iterator_step(vm, &k_record, &k_value, &k_done)) {
+                        if (!mal_vm_iterator_skip(vm, &k_record, &k_done)) {
                             mal_ih_zip_set(vm, self->sources, k, mal_value_new_null());
                             mal_ih_zip_close_all(vm, self, -1);
                             return false;

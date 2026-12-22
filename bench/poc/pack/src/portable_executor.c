@@ -1258,7 +1258,7 @@ static __attribute__((noinline)) MalValue execute(
                 result = mal_poc_object_new(vm, data->literal, c == 0 ? nullptr : (MalPocLiteralState *) (state + data->state), list, c);
                 break;
             case MAL_OP_DESTRUCTURE:
-                mal_poc_destructure(vm, values[a], &elements[data->element], c);
+                mal_poc_destructure_skipping(vm, values[a], &elements[data->element], c, b);
                 break;
             case MAL_OP_ELEMENT:
                 result = elements[family->data[a].element + b];
@@ -1324,6 +1324,9 @@ static __attribute__((noinline)) MalValue execute(
                     break;
                 case MAL_POC_RUNTIME_ITERATOR_STEP:
                     result = mal_poc_iterator_step(vm, values[family->operands[b]]);
+                    break;
+                case MAL_POC_RUNTIME_ITERATOR_SKIP:
+                    result = mal_poc_iterator_skip(vm, values[family->operands[b]]);
                     break;
                 case MAL_POC_RUNTIME_ITERATOR_CLOSE:
                     result = mal_poc_iterator_close(vm, values[family->operands[b]]);

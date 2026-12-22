@@ -71,7 +71,10 @@ export const Op = {
 	ConstantRead: 38,
 	/** b: first entry in `operands`, c: element count. An array literal. */
 	Array: 39,
-	/** a: iterable, c: element count. Array destructuring through the iterator protocol. */
+	/**
+	 * a: iterable, b: a bit per elision, c: element count. Array destructuring through
+	 * the iterator protocol.
+	 */
 	Destructure: 40,
 	/** a: a Destructure value, b: element index. */
 	Element: 41,
@@ -458,6 +461,11 @@ export const RUNTIME = [
 	{ name: "referenceError", operands: 1 },
 	/** CreateBytesModule: the `Uint8Array` of a bytes module, from the file's bytes as base64. */
 	{ name: "bytesModule", operands: 1 },
+	/**
+	 * IteratorStep on a record, for a value nobody reads: undefined, or the empty
+	 * marker once the iterator is done. It never reads the result's `value`.
+	 */
+	{ name: "iteratorSkip", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

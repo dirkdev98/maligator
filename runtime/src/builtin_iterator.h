@@ -244,6 +244,12 @@ bool mal_vm_get_iterator_from_method(
 bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out);
 
 /**
+ * IteratorStep: advances the iterator and reads whether it is done, but never the
+ * result's `value`, whose getter would be observable. False leaves a pending throw.
+ */
+bool mal_vm_iterator_skip(MalVm *vm, const MalIteratorRecord *record, bool *done_out);
+
+/**
  * Spec IteratorClose for abrupt completions: invoke return() if present,
  * swallowing any secondary error so the original completion survives.
  */

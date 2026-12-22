@@ -5036,7 +5036,10 @@ static inline bool mal_vm_deferred_values_step(
     return mal_vm_deferred_array_values_get(vm, source, index, value_out);
 }
 
-/** IteratorComplete, then IteratorValue only for an unfinished result. */
+/**
+ * IteratorComplete, then IteratorValue only for an unfinished result. A null `value_out`
+ * leaves `value` unread.
+ */
 bool mal_vm_iterator_read_result_general(
     MalVm *vm, MalValue result, MalValue *value_out, bool *done_out
 );
