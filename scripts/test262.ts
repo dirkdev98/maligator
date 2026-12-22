@@ -20,7 +20,6 @@ import { test262Checkout } from "../src/test262/files.ts";
 import {
 	compareTest262Rows,
 	serializeTest262Inventory,
-	test262Key,
 	test262TransitionKind,
 } from "../src/test262/inventory.ts";
 import type {
@@ -31,20 +30,20 @@ import type {
 import { test262Log } from "../src/test262/log.ts";
 import { test262Owner } from "../src/test262/owners.ts";
 import { prepareTest262Product } from "../src/test262/pack.ts";
-import { parseTest262Policy, test262SkipReason } from "../src/test262/policy.ts";
+import { planTest262 } from "../src/test262/plan.ts";
+import type { Test262PlannedKey } from "../src/test262/plan.ts";
+import { parseTest262Policy } from "../src/test262/policy.ts";
 import type { Test262Variant } from "../src/test262/policy.ts";
 import { runTest262Queue } from "../src/test262/queue.ts";
-import { buildTest262Reports, test262SelectionDigest } from "../src/test262/report.ts";
-import type { Test262FrozenInputs } from "../src/test262/report.ts";
+import { buildTest262Reports } from "../src/test262/report.ts";
+import type { Test262FrozenInputs, Test262Shard } from "../src/test262/report.ts";
 import { prepareTest262Scratch, startTest262Worker } from "../src/test262/run.ts";
 import type { Test262RunOptions, Test262Work } from "../src/test262/run.ts";
 import {
-	mergeTest262Manifests,
-	parseTest262Manifest,
+	readTest262Manifests,
 	selectTest262ManifestFiles,
 } from "../src/test262/selection.ts";
 import type { Test262Input, Test262Output } from "../src/test262/types.ts";
-import { test262Expectation } from "../src/test262/verdict.ts";
 import type { Test262Observation } from "../src/test262/verdict.ts";
 import { workerBudget, workerCount } from "../src/worker-budget.ts";
 import { reexecWithCleanTestEnvironment } from "./test-environment.ts";
@@ -327,22 +326,8 @@ if (arguments_.fromReport !== undefined) {
 }
 
 let selection: ReadonlyArray<Test262Input> = inputIndex.files;
-const includeManifest =
-	manifestPaths.length > 0
-		? mergeTest262Manifests(
-				manifestPaths.map((manifestPath) =>
-					parseTest262Manifest(readFileSync(manifestPath, "utf-8")),
-				),
-			)
-		: undefined;
-const excludeManifest =
-	excludeManifestPaths.length > 0
-		? mergeTest262Manifests(
-				excludeManifestPaths.map((manifestPath) =>
-					parseTest262Manifest(readFileSync(manifestPath, "utf-8")),
-				),
-			)
-		: undefined;
+const includeManifest = readTest262Manifests(manifestPaths);
+const excludeManifest = readTest262Manifests(excludeManifestPaths);
 selection = selectTest262ManifestFiles(selection, includeManifest, excludeManifest);
 if (filter) {
 	selection = selection.filter((file) => file.path.includes(filter));
@@ -362,11 +347,7 @@ if (random) {
 	selection = selection.filter(() => Math.random() < 0.05);
 	test262Log(`Sampled ${selection.length} files.`);
 }
-const unsharded = {
-	files: selection.length,
-	digest: test262SelectionDigest(selection.map(({ path }) => path)),
-};
-let shard: { index: number; count: number; selectedTests: number } | undefined;
+let shard: Test262Shard | undefined;
 const shardMatch =
 	arguments_.shard === undefined ? undefined : /^(\d+)\/(\d+)$/.exec(arguments_.shard);
 if (arguments_.shard !== undefined) {
@@ -382,10 +363,7 @@ if (arguments_.shard !== undefined) {
 		)
 	)
 		throw new Error("--shard requires INDEX/COUNT with 1 <= INDEX <= COUNT");
-	shard = { index, count, selectedTests: selection.length };
-	// Interleaving keeps each shard's mix of directories, and therefore its cost, even.
-	selection = selection.filter((_file, position) => position % count === index - 1);
-	test262Log(`Shard ${index}/${count}: ${selection.length} files.`);
+	shard = { index, count };
 }
 if (selection.length === 0) {
 	throw new Error("Test262 selection is empty");
@@ -398,34 +376,25 @@ const dimensions: Test262Dimensions = {
 	policy,
 };
 
-interface PlannedKey {
-	readonly file: Test262Input;
-	readonly variant: Test262Variant;
-	readonly goal: "script" | "module";
-	readonly key: string;
-	readonly skip?: string;
-}
-
-const plan: Array<PlannedKey> = selection.flatMap((file) =>
-	(["strict", "sloppy"] as const).map((variant) => {
-		const goal = file.frontmatter.flags?.includes("module") ? "module" : "script";
-		const skip =
-			onlyVariant !== undefined && variant !== onlyVariant
-				? `variant: --variant ${onlyVariant}`
-				: test262SkipReason(file, variant);
-		return {
-			file,
-			variant,
-			goal,
-			key: test262Key(dimensions, file.path, variant, goal),
-			...(skip === undefined ? {} : { skip }),
-		};
-	}),
+// Frozen before the first case starts; the report records its digest.
+const plan = planTest262(selection, {
+	dimensions,
+	...(shard === undefined ? {} : { shards: shard.count }),
+	...(onlyVariant === undefined ? {} : { onlyVariant }),
+});
+test262Log(
+	`Plan: ${plan.identity.keys} keys of ${plan.identity.files} files (${plan.identity.digest.slice(0, 12)}).`,
 );
-const executable = plan.filter(({ skip }) => skip === undefined);
+const assigned = plan.keys.filter((planned) => planned.shard === (shard?.index ?? 1));
+const executable = assigned.filter(({ skip }) => skip === undefined);
+const inputs = new Map(selection.map((file) => [file.path, file]));
+const assignedPaths = new Set(assigned.map(({ path }) => path));
+if (shard !== undefined)
+	test262Log(`Shard ${shard.index}/${shard.count}: ${assignedPaths.size} files.`);
+if (assigned.length === 0) throw new Error("Test262 shard is empty");
 
 const selectionDigest = createHash("sha256");
-for (const { path } of selection) selectionDigest.update(path).update("\0");
+for (const path of assignedPaths) selectionDigest.update(path).update("\0");
 const partial =
 	random ||
 	filter !== undefined ||
@@ -537,11 +506,11 @@ const runOptions: Test262RunOptions = {
 };
 // Each key builds in its own directory, so no two cases share an entry, an output or
 // a product key, and no case's build depends on which cases its worker ran before.
-const planned = new Map<Test262Work, PlannedKey>(
+const planned = new Map<Test262Work, Test262PlannedKey>(
 	executable.map((entry) => [
 		{
-			file: entry.file,
-			variant: entry.variant,
+			file: inputs.get(entry.path)!,
+			variant: entry.strictness,
 			directory: nodePath.join(
 				scratch,
 				"cases",
@@ -553,11 +522,12 @@ const planned = new Map<Test262Work, PlannedKey>(
 );
 
 function row(
-	entry: PlannedKey,
+	entry: Test262PlannedKey,
 	observation: Test262Observation,
 	extra: Pick<Test262Row, "attempts" | "measurements"> = {},
 ): Test262Row {
-	const { file, variant, goal, key } = entry;
+	const { key, path, strictness, goal, expected, skip } = entry;
+	const { features, flags } = inputs.get(path)!.frontmatter;
 	const owned =
 		observation.layer === undefined ||
 		observation.layer === "skip" ||
@@ -565,43 +535,40 @@ function row(
 			? undefined
 			: test262Owner({
 					layer: observation.layer,
-					path: file.path,
-					expectedPhase: test262Expectation(file).phase,
-					...(file.frontmatter.features === undefined
-						? {}
-						: { features: file.frontmatter.features }),
-					...(file.frontmatter.flags === undefined
-						? {}
-						: { flags: file.frontmatter.flags }),
+					path,
+					verdict: observation.verdict,
+					expectedPhase: expected.phase,
+					...(features === undefined ? {} : { features }),
+					...(flags === undefined ? {} : { flags }),
 				});
-	const previous = previousOutput.results[file.path];
+	const previous = previousOutput.results[path];
 	return {
 		key,
 		...dimensions,
-		path: file.path,
-		strictness: variant,
+		path,
+		strictness,
 		goal,
 		verdict: observation.verdict,
 		...(previous === undefined ? {} : { previous }),
 		...(observation.layer === undefined ? {} : { layer: observation.layer }),
 		...(owned === undefined ? {} : { owner: owned.owner }),
-		expected: test262Expectation(file),
+		expected,
 		...(observation.actual === undefined ? {} : { actual: observation.actual }),
 		...(observation.reason === undefined ? {} : { reason: observation.reason }),
-		...(entry.skip === undefined ? {} : { skipReason: entry.skip }),
+		...(skip === undefined ? {} : { skipReason: skip }),
 		...(observation.diagnostic === undefined
 			? {}
 			: { diagnostic: observation.diagnostic.slice(0, 4096) }),
 		...(observation.stderr === undefined ? {} : { stderr: observation.stderr }),
 		...(observation.exitCode === undefined ? {} : { exitCode: observation.exitCode }),
-		reproducer: reproducer(file.path, variant),
+		reproducer: reproducer(path, strictness),
 		...(owned === undefined ? {} : { nextProof: owned.nextProof }),
 		...extra,
 	};
 }
 
 const started = performance.now();
-const rows: Array<Test262Row> = plan
+const rows: Array<Test262Row> = assigned
 	.filter(({ skip }) => skip !== undefined)
 	.map((planned) => row(planned, { verdict: "SKIPPED", layer: "skip" }));
 let regressionsSeen = 0;
@@ -670,7 +637,7 @@ const { combined, variants } = buildTest262Reports({
 	...dimensions,
 	rows,
 	previous: previousOutput.results,
-	selection: unsharded,
+	plan: plan.identity,
 	...(shard === undefined ? {} : { shard }),
 	code,
 	inventory: { file: inventoryFile, digest: inventory.digest, rows: rows.length },
@@ -722,14 +689,15 @@ if (!combined.complete) {
 		test262Log(
 			`  ${test262TransitionKind(transition)} ${transition.path} [${transition.strictness ?? "-"} ${transition.layer ?? "-"} ${transition.owner ?? "-"}] ${transition.reason ?? ""}`,
 		);
-	// One shard cannot cover its selection, and a --variant diagnostic skips the other
-	// variant on purpose; the audit of the complete set of reports checks both.
+	// One shard cannot cover the plan, and a --variant diagnostic skips the other variant
+	// on purpose; the audit of the complete set of reports checks both.
 	const audit = auditTest262({
 		reports: [{ report: combined, rows }],
+		plan,
 		baseline: previousOutput.results,
 	}).findings.filter(
 		({ fault }) =>
-			!(shard !== undefined && (fault === "missing-shard" || fault === "selection")) &&
+			!(shard !== undefined && fault === "missing-shard") &&
 			!(onlyVariant !== undefined && fault === "skipped-pass"),
 	);
 	for (const finding of audit.slice(0, 50))

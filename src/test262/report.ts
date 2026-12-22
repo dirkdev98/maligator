@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
 	test262Counts,
 	test262Fold,
@@ -12,6 +11,7 @@ import type {
 	Test262Row,
 	Test262Transition,
 } from "./inventory.ts";
+import type { Test262PlanIdentity } from "./plan.ts";
 import type { Test262Variant } from "./policy.ts";
 import type { Test262Output } from "./types.ts";
 
@@ -65,16 +65,9 @@ export function test262ComparableFrozen(frozen: Test262FrozenInputs) {
 	return { ...shared, policy: comparablePolicy };
 }
 
-/** The selection before sharding, so shard reports can prove they cover it together. */
-export interface Test262Selection {
-	readonly files: number;
-	readonly digest: string;
-}
-
 export interface Test262Shard {
 	readonly index: number;
 	readonly count: number;
-	readonly selectedTests: number;
 }
 
 /**
@@ -89,7 +82,8 @@ export interface Test262CombinedReport extends Omit<Test262Dimensions, "corpus">
 	readonly baseline: Test262FrozenInputs["baseline"];
 	readonly complete: boolean;
 	readonly selectedTests: number;
-	readonly selection: Test262Selection;
+	/** The plan before sharding, so shard reports can prove they cover it together. */
+	readonly plan: Test262PlanIdentity;
 	readonly shard?: Test262Shard;
 	readonly summary: Partial<Record<Test262Folded, number>>;
 	readonly skips: Record<string, string>;
@@ -107,13 +101,6 @@ export interface Test262CombinedReport extends Omit<Test262Dimensions, "corpus">
 	};
 	readonly frozen: Test262FrozenInputs;
 	readonly timings?: Record<string, unknown>;
-}
-
-/** Digest of a set of corpus paths, independent of the order they were listed in. */
-export function test262SelectionDigest(paths: Iterable<string>): string {
-	const hash = createHash("sha256");
-	for (const path of [...paths].sort()) hash.update(path).update("\0");
-	return hash.digest("hex");
 }
 
 function summarize<T extends string>(values: Iterable<T>): Partial<Record<T, number>> {
@@ -149,7 +136,7 @@ function failureGroups(rows: ReadonlyArray<Test262Row>) {
 export interface Test262ReportContext extends Omit<Test262Dimensions, "corpus"> {
 	readonly rows: ReadonlyArray<Test262Row>;
 	readonly previous: Readonly<Test262Output["results"]>;
-	readonly selection: Test262Selection;
+	readonly plan: Test262PlanIdentity;
 	readonly shard?: Test262Shard;
 	readonly code: NonNullable<Test262Output["code"]>;
 	readonly inventory: Test262CombinedReport["inventory"];
@@ -188,7 +175,7 @@ export function buildTest262Reports(context: Test262ReportContext): {
 		baseline: context.frozen.baseline,
 		complete,
 		selectedTests: files.size,
-		selection: context.selection,
+		plan: context.plan,
 		...(context.shard === undefined ? {} : { shard: context.shard }),
 		summary: summarize(Object.values(results)),
 		skips,

@@ -1,0 +1,494 @@
+{
+	"schema": "maligator-sc01-frozen-plan-v1",
+	"recordedAt": "2026-12-22T09:03:16.747Z",
+	"host": "darwin-arm64",
+	"node": "v26.13.0",
+	"smokeCheck": {
+		"compiled": {
+			"plan": {
+				"files": 294,
+				"keys": 588,
+				"digest": "4e6161f2bfc2c560191a9ed01190d62f76d8e7edf5dac6841e4ec17f15d2b185"
+			},
+			"frozen": {
+				"corpus": {
+					"revision": "225d9c898829cd4e88a38c3605c05eba2d3730b6",
+					"tree": "f79e2179f88d43e02f266805994fef8ad5f88138"
+				},
+				"baseline": {
+					"commit": "651fcbe4c158ea543b492bd5b89442328efbd435",
+					"path": "scripts/test262.json",
+					"digest": "8edb39fef7f967e587ddafa1f3a3f2a27e8df10a9e5e1d361f8c1a194e861c37"
+				},
+				"runner": {
+					"revision": "651fcbe4c158ea543b492bd5b89442328efbd435",
+					"sourceDigest": "2b244bdc62c619085c64d308f4d3b037440ffa750fd878c5db83d5d777302eb1"
+				},
+				"compiler": {
+					"identity": "31626a7c6d2c1428828867ceaeda7361cc18dd61053d908c4aea2f6025f605db"
+				},
+				"host": {
+					"platform": "darwin",
+					"arch": "arm64",
+					"cpu": "Apple M3 Pro",
+					"cores": 11,
+					"memoryBytes": 19327352832,
+					"os": "27.2.0",
+					"node": "v26.13.0"
+				},
+				"pack": {
+					"identity": "29ef9d17005abb759de19826a2917525f40449d7fc1600fe82d70863418f5860",
+					"target": "aarch64-apple-darwin",
+					"realms": true,
+					"runtimeCompiler": true
+				},
+				"policy": {
+					"policy": "complete",
+					"product": "portable",
+					"compileDeadlineMs": 180000,
+					"runDeadlineMs": 120000,
+					"workers": 6,
+					"measure": false
+				}
+			},
+			"counts": {
+				"eligible": 588,
+				"executed": 556,
+				"skipped": {
+					"variant: no strict execution": 23,
+					"variant: no sloppy execution": 9
+				},
+				"unknown": 0,
+				"aborted": 0,
+				"verdicts": {
+					"PASSED": 555,
+					"SKIPPED": 32,
+					"FAILED": 1
+				}
+			},
+			"audit": {
+				"passed": true,
+				"faults": {}
+			},
+			"failures": [
+				{
+					"path": "test/language/identifier-resolution/assign-to-global-undefined.js",
+					"strictness": "strict",
+					"verdict": "FAILED",
+					"layer": "runtime",
+					"reason": "negative(runtime): expected ReferenceError, got normal completion",
+					"owner": "SC03"
+				}
+			],
+			"mutations": [
+				{
+					"mutation": "none",
+					"rejected": false,
+					"faults": {}
+				},
+				{
+					"mutation": "skip sloppy sibling, digest and counts recomputed",
+					"rejected": true,
+					"faults": {
+						"unplanned-skip": 1
+					}
+				},
+				{
+					"mutation": "Script to Module switch with recomputed key",
+					"rejected": true,
+					"faults": {
+						"unplanned-key": 1,
+						"missing-key": 1
+					}
+				},
+				{
+					"mutation": "wrong diagnostic credited to a negative test",
+					"rejected": true,
+					"faults": {
+						"wrong-diagnostic": 1
+					}
+				},
+				{
+					"mutation": "async test without its completion marker credited as passed",
+					"rejected": true,
+					"faults": {
+						"wrong-diagnostic": 1
+					}
+				},
+				{
+					"mutation": "timeout",
+					"rejected": true,
+					"faults": {
+						"timeout": 1
+					}
+				},
+				{
+					"mutation": "duplicate result",
+					"rejected": true,
+					"faults": {
+						"duplicate": 1
+					}
+				},
+				{
+					"mutation": "dropped key",
+					"rejected": true,
+					"faults": {
+						"missing-key": 1
+					}
+				}
+			]
+		},
+		"native": {
+			"plan": {
+				"files": 294,
+				"keys": 588,
+				"digest": "ddf3681535935df9cb46c69b1df2405cf9d4b67ecfa7ff9caedd3d63c5bb9116"
+			},
+			"frozen": {
+				"corpus": {
+					"revision": "225d9c898829cd4e88a38c3605c05eba2d3730b6",
+					"tree": "f79e2179f88d43e02f266805994fef8ad5f88138"
+				},
+				"baseline": {
+					"commit": "651fcbe4c158ea543b492bd5b89442328efbd435",
+					"path": "scripts/test262.json",
+					"digest": "8edb39fef7f967e587ddafa1f3a3f2a27e8df10a9e5e1d361f8c1a194e861c37"
+				},
+				"runner": {
+					"revision": "651fcbe4c158ea543b492bd5b89442328efbd435",
+					"sourceDigest": "2b244bdc62c619085c64d308f4d3b037440ffa750fd878c5db83d5d777302eb1"
+				},
+				"compiler": {
+					"identity": "31626a7c6d2c1428828867ceaeda7361cc18dd61053d908c4aea2f6025f605db"
+				},
+				"host": {
+					"platform": "darwin",
+					"arch": "arm64",
+					"cpu": "Apple M3 Pro",
+					"cores": 11,
+					"memoryBytes": 19327352832,
+					"os": "27.2.0",
+					"node": "v26.13.0"
+				},
+				"pack": {
+					"identity": "29ef9d17005abb759de19826a2917525f40449d7fc1600fe82d70863418f5860",
+					"target": "aarch64-apple-darwin",
+					"realms": true,
+					"runtimeCompiler": true
+				},
+				"policy": {
+					"policy": "complete",
+					"product": "native",
+					"compileDeadlineMs": 180000,
+					"runDeadlineMs": 120000,
+					"workers": 6,
+					"measure": false
+				}
+			},
+			"counts": {
+				"eligible": 588,
+				"executed": 556,
+				"skipped": {
+					"variant: no strict execution": 23,
+					"variant: no sloppy execution": 9
+				},
+				"unknown": 0,
+				"aborted": 0,
+				"verdicts": {
+					"PASSED": 555,
+					"SKIPPED": 32,
+					"FAILED": 1
+				}
+			},
+			"audit": {
+				"passed": true,
+				"faults": {}
+			},
+			"failures": [
+				{
+					"path": "test/language/identifier-resolution/assign-to-global-undefined.js",
+					"strictness": "strict",
+					"verdict": "FAILED",
+					"layer": "runtime",
+					"reason": "negative(runtime): expected ReferenceError, got normal completion",
+					"owner": "SC03"
+				}
+			],
+			"mutations": [
+				{
+					"mutation": "none",
+					"rejected": false,
+					"faults": {}
+				},
+				{
+					"mutation": "skip sloppy sibling, digest and counts recomputed",
+					"rejected": true,
+					"faults": {
+						"unplanned-skip": 1
+					}
+				},
+				{
+					"mutation": "Script to Module switch with recomputed key",
+					"rejected": true,
+					"faults": {
+						"unplanned-key": 1,
+						"missing-key": 1
+					}
+				},
+				{
+					"mutation": "wrong diagnostic credited to a negative test",
+					"rejected": true,
+					"faults": {
+						"wrong-diagnostic": 1
+					}
+				},
+				{
+					"mutation": "async test without its completion marker credited as passed",
+					"rejected": true,
+					"faults": {
+						"wrong-diagnostic": 1
+					}
+				},
+				{
+					"mutation": "timeout",
+					"rejected": true,
+					"faults": {
+						"timeout": 1
+					}
+				},
+				{
+					"mutation": "duplicate result",
+					"rejected": true,
+					"faults": {
+						"duplicate": 1
+					}
+				},
+				{
+					"mutation": "dropped key",
+					"rejected": true,
+					"faults": {
+						"missing-key": 1
+					}
+				}
+			]
+		}
+	},
+	"order": {
+		"arms": [
+			{
+				"name": "serial",
+				"plan": "4e6161f2bfc2c560191a9ed01190d62f76d8e7edf5dac6841e4ec17f15d2b185",
+				"keys": 588
+			},
+			{
+				"name": "shuffled",
+				"plan": "4e6161f2bfc2c560191a9ed01190d62f76d8e7edf5dac6841e4ec17f15d2b185",
+				"keys": 588
+			},
+			{
+				"name": "compiled",
+				"plan": "4e6161f2bfc2c560191a9ed01190d62f76d8e7edf5dac6841e4ec17f15d2b185",
+				"keys": 588
+			}
+		],
+		"comparison": [
+			".cache/sc01-audit/runs/serial vs .cache/sc01-audit/runs/shuffled: 588/588 keys, 0 differ, same plan true",
+			".cache/sc01-audit/runs/serial vs .cache/sc01-audit/runs/compiled: 588/588 keys, 0 differ, same plan true"
+		]
+	},
+	"linkerControl": {
+		"linuxArm64": {
+			"host": "linux-arm64",
+			"node": "v26.15.1",
+			"results": [
+				{
+					"step": "linker present",
+					"path": "test/built-ins/Array/proto-from-ctor-realm-zero.js",
+					"verdict": "PASSED"
+				},
+				{
+					"step": "linker missing",
+					"path": "test/built-ins/Array/proto-from-ctor-realm-zero.js",
+					"verdict": "HARNESS_ERROR",
+					"layer": "link",
+					"reason": "linker unavailable: ld.lld is not on PATH; linking for aarch64-unknown-linux-gnu needs it; build with --link standalone to write the executable without a linker",
+					"owner": {
+						"owner": "SC01",
+						"nextProof": "the unchanged case links and reaches its own verdict once the host provides the missing tool"
+					}
+				},
+				{
+					"step": "linker restored",
+					"path": "test/built-ins/Array/proto-from-ctor-realm-zero.js",
+					"verdict": "PASSED"
+				},
+				{
+					"step": "linker fails",
+					"path": "test/built-ins/Array/proto-from-ctor-realm-zero.js",
+					"verdict": "COMPILER_CRASHED",
+					"layer": "link",
+					"reason": "compiler exception in link: Error: ld.lld exited with 1:",
+					"owner": {
+						"owner": "triage",
+						"nextProof": "assign the shared cause to an SC or EV item before changing code"
+					}
+				},
+				{
+					"step": "compiler exception",
+					"path": "test/language/module-code/verify-dfs.js",
+					"verdict": "COMPILER_CRASHED",
+					"layer": "verifier",
+					"reason": "compiler verification failed",
+					"owner": {
+						"owner": "SC04",
+						"nextProof": "every module of the graph links its sibling references on both backends"
+					}
+				}
+			]
+		},
+		"darwinArm64": {
+			"test": "tests/test262-worker.test.ts",
+			"passed": true
+		}
+	},
+	"savedLinuxShards": {
+		"run": "https://github.com/dirkdev98/maligator/actions/runs/50970308101",
+		"note": "Audited before async passes had to record their completion marker; the reports predate that field and the recorded plan.",
+		"plan": {
+			"files": 53776,
+			"keys": 107552,
+			"digest": "49d93db4865f73a42bdc6afc162d7c240cf39833da9496771398282bee650874"
+		},
+		"counts": {
+			"eligible": 107552,
+			"executed": 103309,
+			"skipped": {
+				"variant: no strict execution": 2722,
+				"variant: no sloppy execution": 1521
+			},
+			"unknown": 0,
+			"aborted": 0,
+			"verdicts": {
+				"FAILED": 1095,
+				"PASSED": 102120,
+				"SKIPPED": 4243,
+				"UNSUPPORTED": 15,
+				"COMPILE_FAILED": 58,
+				"TIMEOUT": 18,
+				"CRASHED": 2,
+				"COMPILER_CRASHED": 1
+			}
+		},
+		"faults": {
+			"plan": 4,
+			"timeout": 18
+		},
+		"timeouts": [
+			"test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js",
+			"test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js",
+			"test/language/comments/S7.4_A5.js",
+			"test/language/comments/S7.4_A6.js",
+			"test/language/literals/regexp/S7.8.5_A1.1_T2.js",
+			"test/language/literals/regexp/S7.8.5_A1.4_T2.js",
+			"test/language/literals/regexp/S7.8.5_A2.1_T2.js",
+			"test/language/literals/regexp/S7.8.5_A2.4_T2.js",
+			"test/staging/sm/regress/regress-610026.js"
+		],
+		"mutations": [
+			{
+				"mutation": "none",
+				"exit": 1,
+				"faults": {
+					"plan": 4,
+					"timeout": 18
+				}
+			},
+			{
+				"mutation": "skip sloppy sibling, digest and counts recomputed",
+				"exit": 1,
+				"faults": {
+					"plan": 4,
+					"unplanned-skip": 1,
+					"timeout": 18
+				}
+			},
+			{
+				"mutation": "Script to Module switch with recomputed key",
+				"exit": 1,
+				"faults": {
+					"plan": 4,
+					"unplanned-key": 1,
+					"timeout": 18,
+					"missing-key": 1
+				}
+			},
+			{
+				"mutation": "wrong diagnostic credited to a negative test",
+				"exit": 1,
+				"faults": {
+					"plan": 4,
+					"wrong-diagnostic": 1,
+					"timeout": 18
+				}
+			},
+			{
+				"mutation": "timeout",
+				"exit": 1,
+				"faults": {
+					"plan": 4,
+					"timeout": 19
+				}
+			},
+			{
+				"mutation": "duplicate result",
+				"exit": 1,
+				"faults": {
+					"plan": 4,
+					"timeout": 18,
+					"duplicate": 1
+				}
+			},
+			{
+				"mutation": "dropped key",
+				"exit": 1,
+				"faults": {
+					"plan": 4,
+					"timeout": 18,
+					"missing-key": 1
+				}
+			},
+			{
+				"mutation": "missing shard",
+				"exit": 1,
+				"faults": {
+					"plan": 3,
+					"timeout": 16,
+					"missing-shard": 1
+				}
+			},
+			{
+				"mutation": "shard reported twice",
+				"exit": 1,
+				"faults": {
+					"plan": 5,
+					"timeout": 22,
+					"duplicate": 1
+				}
+			},
+			{
+				"mutation": "missing shard replaced by a repeated one",
+				"exit": 1,
+				"faults": {
+					"plan": 4,
+					"timeout": 20,
+					"duplicate": 1,
+					"missing-shard": 1
+				}
+			}
+		]
+	},
+	"originalSelection": {
+		"keys": 107552,
+		"differing": 0
+	}
+}

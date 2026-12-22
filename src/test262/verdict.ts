@@ -38,6 +38,8 @@ export interface Test262Actual {
 		| "runtime"
 		| "completion";
 	readonly error?: string;
+	/** What an async test printed through `$DONE`, which completing normally doesn't show. */
+	readonly async?: "complete" | "failed" | "missing";
 }
 
 /** The evidence one execution produced, before the runner adds its key and timings. */
@@ -59,6 +61,7 @@ export type Test262BuildFailure =
 			readonly message: string;
 	  }
 	| { readonly kind: "verifier"; readonly message: string }
+	| { readonly kind: "linker-unavailable"; readonly message: string }
 	| { readonly kind: "exception"; readonly message: string; readonly stage?: string };
 
 /** What one execution of a built case reported. */
@@ -77,6 +80,7 @@ const PHASE_ORDER: Record<"parse" | "resolution", number> = { parse: 0, resoluti
 /** Driver stages that assemble or link a product after its families exist. */
 const LINK_STAGES = new Set([
 	"assemble-image",
+	"link",
 	"link-archives",
 	"model-image",
 	"pack",
@@ -128,6 +132,15 @@ export function test262BuildFailureObservation(
 			layer: "verifier",
 			actual: { phase: "compile" },
 			reason: "compiler verification failed",
+			diagnostic: failure.message,
+		};
+	// The host lacks a tool, so the build says nothing about the compiler or the test.
+	if (failure.kind === "linker-unavailable")
+		return {
+			verdict: "HARNESS_ERROR",
+			layer: "link",
+			actual: { phase: "compile" },
+			reason: `linker unavailable: ${failure.message.split("\n")[0]}`,
 			diagnostic: failure.message,
 		};
 	if (failure.kind === "exception")
@@ -280,9 +293,24 @@ export function test262ExecutionObservation(
 			actual: { phase: "runtime", ...(error === undefined ? {} : { error }) },
 			reason: `exit ${execution.exitCode} disagrees with the completion record`,
 		};
+	const asyncFailure = expected.async
+		? output.find((line) => line.trim().startsWith("Test262:AsyncTestFailure:"))
+		: undefined;
 	const actual: Test262Actual = didThrow
 		? { phase: "runtime", ...(error === undefined ? {} : { error }) }
-		: { phase: "completion" };
+		: {
+				phase: "completion",
+				...(expected.async
+					? {
+							async:
+								asyncFailure !== undefined
+									? "failed"
+									: output.some((line) => line.trim() === "Test262:AsyncTestComplete")
+										? "complete"
+										: "missing",
+						}
+					: {}),
+			};
 	if (expected.phase !== "completion") {
 		if (expected.phase === "runtime" && didThrow && error === expected.error)
 			return { verdict: "PASSED", actual };
@@ -302,27 +330,22 @@ export function test262ExecutionObservation(
 			actual,
 			reason: withDetail(`uncaught runtime ${error ?? "exception"}`),
 		};
-	if (expected.async) {
-		const failure = output.find((line) =>
-			line.trim().startsWith("Test262:AsyncTestFailure:"),
-		);
-		if (failure !== undefined)
-			return { verdict: "FAILED", layer: "runtime", actual, reason: failure.trim() };
-		if (!output.some((line) => line.trim() === "Test262:AsyncTestComplete"))
-			return {
-				verdict: "FAILED",
-				layer: "runtime",
-				actual,
-				reason: "async test did not complete",
-			};
-	}
+	if (asyncFailure !== undefined)
+		return { verdict: "FAILED", layer: "runtime", actual, reason: asyncFailure.trim() };
+	if (actual.async === "missing")
+		return {
+			verdict: "FAILED",
+			layer: "runtime",
+			actual,
+			reason: "async test did not complete",
+		};
 	return { verdict: "PASSED", actual };
 }
 
 /**
  * Whether a recorded PASSED verdict is backed by its own evidence: a negative test
  * rejected in the stipulated phase with the stipulated constructor, any other test
- * completed normally. The audit applies this to every row, so a classification
+ * completed normally, and an async one also reported its success. The audit applies this to every row, so a classification
  * defect cannot credit a wrong diagnostic as the expected one.
  */
 export function test262PassEvidence(
@@ -330,6 +353,9 @@ export function test262PassEvidence(
 	actual: Test262Actual | undefined,
 ): boolean {
 	if (actual === undefined) return false;
-	if (expected.phase === "completion") return actual.phase === "completion";
+	if (expected.phase === "completion")
+		return (
+			actual.phase === "completion" && (!expected.async || actual.async === "complete")
+		);
 	return actual.phase === expected.phase && actual.error === expected.error;
 }

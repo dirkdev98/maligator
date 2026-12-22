@@ -127,7 +127,7 @@ describe("Test262 build verdicts", () => {
 			test262BuildFailureObservation(file(), {
 				kind: "exception",
 				message: "ld failed",
-				stage: "link-archives",
+				stage: "link",
 			}),
 		).toMatchObject({ verdict: "COMPILER_CRASHED", layer: "link" });
 		expect(
@@ -137,6 +137,19 @@ describe("Test262 build verdicts", () => {
 				stage: "emit",
 			}),
 		).toMatchObject({ verdict: "COMPILER_CRASHED", layer: "emit" });
+	});
+
+	it("blames a host without a linker on the infrastructure, not the compiler", () => {
+		expect(
+			test262BuildFailureObservation(file(), {
+				kind: "linker-unavailable",
+				message: "ld.lld is not on PATH",
+			}),
+		).toMatchObject({
+			verdict: "HARNESS_ERROR",
+			layer: "link",
+			reason: "linker unavailable: ld.lld is not on PATH",
+		});
 	});
 
 	it("attributes a rejected runner input to the harness, not the language", () => {
@@ -257,12 +270,12 @@ describe("Test262 execution verdicts", () => {
 
 	it("requires normal completion as well as async success", () => {
 		const asyncFile = file({ flags: ["async"] });
-		expect(
-			test262ExecutionObservation(
-				asyncFile,
-				completed(["Test262:AsyncTestComplete", "##COMPLETION runtime NORMAL"]),
-			).verdict,
-		).toBe("PASSED");
+		const passed = test262ExecutionObservation(
+			asyncFile,
+			completed(["Test262:AsyncTestComplete", "##COMPLETION runtime NORMAL"]),
+		);
+		expect(passed.verdict).toBe("PASSED");
+		expect(test262PassEvidence(test262Expectation(asyncFile), passed.actual)).toBe(true);
 		for (const [stdout, exitCode] of [
 			[["Test262:AsyncTestComplete", `##COMPLETION runtime THROW ${hex("Error")}`], 1],
 			[["Test262:AsyncTestComplete", "##COMPLETION runtime NORMAL"], 1],
@@ -279,6 +292,21 @@ describe("Test262 execution verdicts", () => {
 			expect(
 				test262ExecutionObservation(asyncFile, completed([...stdout], exitCode)).verdict,
 			).toBe("FAILED");
+	});
+
+	it("leaves no evidence for a pass when an async test reports a failure or nothing", () => {
+		const asyncFile = file({ flags: ["async"] });
+		for (const stdout of [
+			[
+				"Test262:AsyncTestFailure:Test262Error: failed",
+				"Test262:AsyncTestComplete",
+				"##COMPLETION runtime NORMAL",
+			],
+			["##COMPLETION runtime NORMAL"],
+		]) {
+			const { actual } = test262ExecutionObservation(asyncFile, completed(stdout));
+			expect(test262PassEvidence(test262Expectation(asyncFile), actual)).toBe(false);
+		}
 	});
 });
 

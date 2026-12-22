@@ -120,13 +120,21 @@ jobs:
           pattern: test262-shard-*-of-4-${{ github.run_id }}
           path: .cache/test262-shards
 
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # The audit plans the run again from the pinned corpus, so this job needs its own
+      # checkout of it rather than anything a shard uploaded.
+      - name: Set up Linux
+        uses: ./.github/actions/setup-linux
         with:
-          node-version: 26.13.0
-          package-manager-cache: false
+          cache-test262: "true"
 
-      # Fails unless every shard reported its complete quarter against the same baseline.
+      - name: Prepare a candidate corpus
+        if: github.event_name == 'workflow_dispatch' && inputs.corpus_revision != ''
+        env:
+          CORPUS_REVISION: ${{ inputs.corpus_revision }}
+        run: npm run test262:prepare -- --corpus "$CORPUS_REVISION"
+
+      # Fails unless every shard reported its complete quarter of one plan against the
+      # same baseline.
       - name: Merge the shard reports
         run: >-
           node scripts/test262-merge.ts .cache/mal-build/test262/report-compiled-normal-combined.json
@@ -143,18 +151,19 @@ jobs:
           echo "improvements=$(jq -r .improvements "$RUNNER_TEMP/test262-summary.json")" >> "$GITHUB_OUTPUT"
           jq -r '"::notice title=Test262::\(.regressions) regressions, \(.improvements) improvements"' "$RUNNER_TEMP/test262-summary.json"
 
-      # Completeness, shard coverage, timeouts, wrong diagnostics and skipped passes over
-      # the raw inventories. A failed audit skips the baseline import below.
+      # Checks every key of the raw inventories against that plan. A failed audit skips
+      # the baseline import below.
       - name: Audit the shard reports
-        run: >-
-          node scripts/test262-audit.ts
-          $(find .cache/test262-shards -name 'report-compiled-normal-combined-*.json' | sort)
-
-      - name: Prepare the pinned corpus for baseline import
-        if: github.event_name == 'workflow_run' && needs.test262.result == 'success' && steps.summary.outputs.regressions == '0' && steps.summary.outputs.improvements != '0'
-        uses: ./.github/actions/setup-linux
-        with:
-          cache-test262: "true"
+        env:
+          CORPUS_REVISION: ${{ inputs.corpus_revision }}
+        run: |
+          corpus_args=()
+          if [ -n "$CORPUS_REVISION" ]; then
+            corpus_args+=(--corpus "$CORPUS_REVISION")
+          fi
+          node scripts/test262-audit.ts "${corpus_args[@]}" \
+            --output .cache/mal-build/test262/audit.json \
+            $(find .cache/test262-shards -name 'report-compiled-normal-combined-*.json' | sort)
 
       - name: Import an improvement-only baseline
         if: github.event_name == 'workflow_run' && needs.test262.result == 'success' && steps.summary.outputs.regressions == '0' && steps.summary.outputs.improvements != '0'
@@ -214,7 +223,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test262-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .cache/mal-build/test262/report-compiled-normal-combined.json
+          path: |
+            .cache/mal-build/test262/report-compiled-normal-combined.json
+            .cache/mal-build/test262/audit.json
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 14

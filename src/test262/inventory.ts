@@ -4,6 +4,7 @@ import type { Test262Output, Test262Result } from "./types.ts";
 import type { Test262Actual, Test262Expectation, Test262Layer } from "./verdict.ts";
 
 export type Test262Folded = Test262Output["results"][string];
+export type Test262Goal = "script" | "module";
 
 /** What every row of one run shares, and part of every key. */
 export interface Test262Dimensions {
@@ -47,7 +48,7 @@ export interface Test262Row extends Test262Dimensions {
 	readonly key: string;
 	readonly path: string;
 	readonly strictness: Test262Variant;
-	readonly goal: "script" | "module";
+	readonly goal: Test262Goal;
 	readonly verdict: Test262Result;
 	readonly previous?: Test262Folded;
 	readonly layer?: Test262Layer;
@@ -69,7 +70,7 @@ export function test262Key(
 	dimensions: Test262Dimensions,
 	path: string,
 	strictness: Test262Variant,
-	goal: "script" | "module",
+	goal: Test262Goal,
 ): string {
 	return [
 		dimensions.corpus,

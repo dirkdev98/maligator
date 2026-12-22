@@ -3,30 +3,50 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { auditTest262, test262ReferenceKey } from "../src/test262/audit.ts";
-import type { Test262AuditFinding, Test262Reference } from "../src/test262/audit.ts";
+import { auditTest262 } from "../src/test262/audit.ts";
+import type { Test262AuditFinding } from "../src/test262/audit.ts";
+import { test262LoadInputIndex } from "../src/test262/cache.ts";
 import { TEST262_METADATA } from "../src/test262/constants.ts";
+import { test262Checkout } from "../src/test262/files.ts";
 import { parseTest262Inventory } from "../src/test262/inventory.ts";
-import type { Test262Variant } from "../src/test262/policy.ts";
+import { planTest262 } from "../src/test262/plan.ts";
 import type { Test262CombinedReport } from "../src/test262/report.ts";
-import type { Test262Output, Test262Result } from "../src/test262/types.ts";
+import {
+	readTest262Manifests,
+	selectTest262ManifestFiles,
+} from "../src/test262/selection.ts";
+import type { Test262Output } from "../src/test262/types.ts";
 
 const usage = `usage: node scripts/test262-audit.ts [options] <combined-report.json>...
 
 Audits complete Test262 reports and their raw inventories, which sit next to each
-report. Several reports must be the shards of one selection.
+report, against the plan the pinned corpus requires. Several reports must be the
+shards of one selection. Name the selection the run was meant to cover; the reports'
+own claims about it are what the audit checks.
 
 Options:
-  --baseline <file>    the baseline the reports compared against (default: the
-                       recorded baseline commit's ${TEST262_METADATA.outputFile})
-  --reference <file>   per-key JSONL of an earlier run or frozen selection; a key it
-                       executed must not be skipped now
-  --output <file>      write the findings and counts as JSON
-  -h, --help           show this help`;
+  --corpus <commit>          the corpus the run used (default: the pinned revision)
+  --backend compiled|native  the backend the run used (default: compiled)
+  --mode normal|gc-stress    the runtime mode the run used (default: normal)
+  --manifest <file>          paths the run included; repeat to union manifests
+  --exclude-manifest <file>  paths the run omitted; repeat to union manifests
+  --filter <substring>       the path filter the run used
+  --baseline <file>          the baseline the reports compared against (default: the
+                             recorded baseline commit's ${TEST262_METADATA.outputFile})
+  --reference <file>         inventory of an earlier accepted run; a key it executed
+                             must not be skipped or change its goal
+  --output <file>            write the findings and counts as JSON
+  -h, --help                 show this help`;
 
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
+		corpus: { type: "string" },
+		backend: { type: "string", default: "compiled" },
+		mode: { type: "string", default: "normal" },
+		manifest: { type: "string", multiple: true, default: [] },
+		"exclude-manifest": { type: "string", multiple: true, default: [] },
+		filter: { type: "string" },
 		baseline: { type: "string" },
 		reference: { type: "string" },
 		output: { type: "string" },
@@ -37,6 +57,11 @@ if (values.help || positionals.length === 0) {
 	console.log(usage);
 	process.exit(values.help ? 0 : 2);
 }
+const { backend, mode } = values;
+if (backend !== "compiled" && backend !== "native")
+	throw new Error("--backend only supports 'compiled' or 'native'");
+if (mode !== "normal" && mode !== "gc-stress")
+	throw new Error("--mode only supports 'normal' or 'gc-stress'");
 
 const findings: Array<Test262AuditFinding> = [];
 const reports = positionals.map((file) => {
@@ -75,37 +100,34 @@ for (const { report } of reports)
 		});
 const baseline = (JSON.parse(baselineText) as Test262Output).results;
 
-let reference: Test262Reference | undefined;
-if (values.reference !== undefined) {
-	const entries = new Map<string, "execute" | "skip" | Test262Result>();
-	for (const line of readFileSync(values.reference, "utf8").split("\n")) {
-		if (line === "") continue;
-		const row = JSON.parse(line) as {
-			path: string;
-			strictness?: Test262Variant;
-			variant?: Test262Variant;
-			planned?: "execute" | "skip";
-			verdict?: Test262Result;
-		};
-		const strictness = row.strictness ?? row.variant;
-		const value = row.verdict ?? row.planned;
-		if (strictness === undefined || value === undefined)
-			throw new Error(`reference row without a variant and verdict or plan: ${line}`);
-		entries.set(test262ReferenceKey(row.path, strictness), value);
-	}
-	reference = entries;
-}
+const corpus = test262Checkout({ revision: values.corpus ?? TEST262_METADATA.revision });
+const plan = planTest262(
+	selectTest262ManifestFiles(
+		test262LoadInputIndex(corpus).files,
+		readTest262Manifests(values.manifest),
+		readTest262Manifests(values["exclude-manifest"]),
+	).filter((file) => values.filter === undefined || file.path.includes(values.filter)),
+	{
+		dimensions: { corpus: corpus.revision, backend, mode, policy: "complete" },
+		// Every shard of the count they claim must report, so a wrong claim can't hide a key.
+		shards: first?.report.shard?.count ?? 1,
+	},
+);
 
 const audit = auditTest262({
 	reports,
+	plan,
 	baseline,
-	...(reference === undefined ? {} : { reference }),
+	...(values.reference === undefined
+		? {}
+		: { reference: parseTest262Inventory(readFileSync(values.reference, "utf8")) }),
 });
 findings.push(...audit.findings);
 const byFault: Record<string, number> = {};
 for (const { fault } of findings) byFault[fault] = (byFault[fault] ?? 0) + 1;
 const summary = {
 	reports: reports.length,
+	plan: plan.identity,
 	counts: audit.counts,
 	faults: byFault,
 	passed: findings.length === 0,

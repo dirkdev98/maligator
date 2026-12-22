@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 export function parseTest262Manifest(contents: string): Set<string> {
 	const entries = contents
 		.split("\n")
@@ -26,6 +28,17 @@ export function mergeTest262Manifests(
 		}
 	}
 	return merged;
+}
+
+/** The union of the manifest files, or nothing when none was given. */
+export function readTest262Manifests(
+	files: ReadonlyArray<string>,
+): Set<string> | undefined {
+	return files.length === 0
+		? undefined
+		: mergeTest262Manifests(
+				files.map((file) => parseTest262Manifest(readFileSync(file, "utf8"))),
+			);
 }
 
 function assertManifestPaths(

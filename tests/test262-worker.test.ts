@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { artifactDigest } from "../src/artifact-store.ts";
 import type { Test262Measurements } from "../src/test262/inventory.ts";
 import { prepareTest262Product } from "../src/test262/pack.ts";
@@ -51,8 +51,9 @@ function work(file: string, variant: Test262Variant, directory: string): Test262
 
 async function observe(
 	items: ReadonlyArray<Test262Work>,
+	run: Test262RunOptions = options,
 ): Promise<Array<Test262CaseOutcome<Test262Measurements>>> {
-	const participant = startTest262Worker(options);
+	const participant = startTest262Worker(run);
 	try {
 		const outcomes = [];
 		for (const item of items) outcomes.push(await participant.run(item, () => {}));
@@ -99,6 +100,16 @@ beforeAll(() => {
 
 afterAll(() => rmSync(path.dirname(corpus), { recursive: true, force: true }));
 
+/** Hides the linker from workers that start later; `xcrun` finds ld through its own path. */
+function hideLinker() {
+	if (process.platform === "darwin") vi.stubEnv("DEVELOPER_DIR", "/nonexistent");
+	else vi.stubEnv("PATH", "/nonexistent");
+}
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
 describe("Test262 case worker", () => {
 	it("gives strict, sloppy, strict of one path in one worker the verdicts of three fresh workers", async () => {
 		const sequence = (["strict", "sloppy", "strict"] as const).map((variant, index) =>
@@ -139,5 +150,19 @@ describe("Test262 case worker", () => {
 			work("test/includes/nested.js", "sloppy", "nested"),
 		]);
 		expect(evidence(outcome!)).toMatchObject({ verdict: "PASSED" });
+	}, 300_000);
+
+	it("reports a host without a linker as infrastructure and passes once it is back", async () => {
+		const { runner: _runner, ...shared } = options;
+		const native: Test262RunOptions = { ...shared, product: "native" };
+		const item = (directory: string) =>
+			work("test/includes/nested.js", "sloppy", directory);
+		hideLinker();
+		const [missing] = await observe([item("without-linker")], native);
+		vi.unstubAllEnvs();
+		const [restored] = await observe([item("with-linker")], native);
+
+		expect(evidence(missing!)).toMatchObject({ verdict: "HARNESS_ERROR", layer: "link" });
+		expect(evidence(restored!)).toMatchObject({ verdict: "PASSED" });
 	}, 300_000);
 });

@@ -19,6 +19,7 @@ import { VerificationError } from "../compiler/verify.ts";
 import { build } from "../driver/build.ts";
 import type { BuildSession } from "../driver/build.ts";
 import type { EngineSelection } from "../driver/image/installers.ts";
+import { LinkerUnavailable } from "../driver/link.ts";
 import type { ProductKind } from "../driver/protocol.ts";
 import { Trace } from "../driver/trace.ts";
 import { test262LoadInputs } from "./cache.ts";
@@ -349,7 +350,9 @@ export async function observeTest262Case(
 							diagnostics: error.diagnostics,
 							message: error.message,
 						}
-					: { kind: "exception", message, ...stageOf(trace) };
+					: error instanceof LinkerUnavailable
+						? { kind: "linker-unavailable", message: error.message }
+						: { kind: "exception", message, ...stageOf(trace) };
 	}
 	compiled();
 	const compileMs = performance.now() - compileStarted;

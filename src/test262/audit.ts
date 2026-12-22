@@ -1,8 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
-import { test262Counts, test262Fold, test262RowsByFile } from "./inventory.ts";
+import {
+	test262Counts,
+	test262Fold,
+	test262Key,
+	test262RowsByFile,
+} from "./inventory.ts";
 import type { Test262Counts, Test262Row } from "./inventory.ts";
+import type { Test262Plan, Test262PlannedKey } from "./plan.ts";
 import type { Test262Variant } from "./policy.ts";
-import { test262ComparableFrozen, test262SelectionDigest } from "./report.ts";
+import { test262ComparableFrozen } from "./report.ts";
 import type { Test262CombinedReport } from "./report.ts";
 import type { Test262Output, Test262Result } from "./types.ts";
 import { test262PassEvidence } from "./verdict.ts";
@@ -11,7 +17,14 @@ export type Test262AuditFault =
 	| "incomplete"
 	| "inventory"
 	| "duplicate"
+	| "plan"
 	| "missing-key"
+	| "unplanned-key"
+	| "unplanned-skip"
+	| "unplanned-execution"
+	| "expectation"
+	| "wrong-shard"
+	| "missing-shard"
 	| "fold"
 	| "counts"
 	| "unknown"
@@ -20,9 +33,7 @@ export type Test262AuditFault =
 	| "timeout"
 	| "wrong-diagnostic"
 	| "skipped-pass"
-	| "missing-shard"
-	| "shard-overlap"
-	| "selection"
+	| "changed-goal"
 	| "frozen";
 
 export interface Test262AuditFinding {
@@ -32,26 +43,19 @@ export interface Test262AuditFinding {
 	readonly strictness?: Test262Variant;
 }
 
-/**
- * A per-key reference from an earlier accepted run or the frozen selection: either
- * the planned action or the observed verdict.
- */
-export type Test262Reference = ReadonlyMap<string, "execute" | "skip" | Test262Result>;
-
-export function test262ReferenceKey(path: string, strictness: Test262Variant): string {
-	return `${path}\0${strictness}`;
-}
-
 export interface Test262AuditInput {
 	readonly reports: ReadonlyArray<{
 		readonly report: Test262CombinedReport;
 		readonly rows: ReadonlyArray<Test262Row>;
 	}>;
+	/** What the reports had to cover, built from the corpus and never from the reports. */
+	readonly plan: Test262Plan;
 	readonly baseline: Readonly<Test262Output["results"]>;
-	readonly reference?: Test262Reference;
+	/** Rows of an earlier accepted run, which a changed plan or policy can't argue away. */
+	readonly reference?: ReadonlyArray<
+		Pick<Test262Row, "path" | "strictness" | "goal" | "verdict">
+	>;
 }
-
-const VARIANTS: ReadonlyArray<Test262Variant> = ["strict", "sloppy"];
 
 /** Verdicts that leave a key without a language verdict an accepted run can rely on. */
 const UNACCEPTABLE: Partial<Record<Test262Result, Test262AuditFault>> = {
@@ -61,9 +65,15 @@ const UNACCEPTABLE: Partial<Record<Test262Result, Test262AuditFault>> = {
 	TIMEOUT: "timeout",
 };
 
+function variantKey(path: string, strictness: Test262Variant): string {
+	return `${path}\0${strictness}`;
+}
+
 function auditReport(
 	{ report, rows }: Test262AuditInput["reports"][number],
-	input: Test262AuditInput,
+	{ plan, baseline }: Test262AuditInput,
+	plannedKeys: ReadonlyMap<string, Test262PlannedKey>,
+	reference: ReadonlyMap<string, NonNullable<Test262AuditInput["reference"]>[number]>,
 	findings: Array<Test262AuditFinding>,
 ): void {
 	const label = report.shard
@@ -77,6 +87,23 @@ function auditReport(
 			fault: "inventory",
 			message: `${label} lists ${report.inventory.rows} inventory rows; ${rows.length} were read`,
 		});
+	const dimensions = {
+		corpus: report.corpus.revision,
+		backend: report.backend,
+		mode: report.mode,
+		policy: report.policy,
+	};
+	if (!isDeepStrictEqual(dimensions, plan.dimensions))
+		fail({
+			fault: "plan",
+			message: `${label} ran ${JSON.stringify(dimensions)}, not the planned ${JSON.stringify(plan.dimensions)}`,
+		});
+	if (!isDeepStrictEqual(report.plan, plan.identity))
+		fail({
+			fault: "plan",
+			message: `${label} records ${report.plan === undefined ? "no plan" : `plan ${report.plan.digest.slice(0, 12)} of ${report.plan.keys} keys`}; the corpus requires plan ${plan.identity.digest.slice(0, 12)} of ${plan.identity.keys} keys`,
+		});
+	const shard = report.shard?.index ?? 1;
 	const seen = new Set<string>();
 	for (const row of rows) {
 		const where = { path: row.path, strictness: row.strictness };
@@ -89,17 +116,48 @@ function auditReport(
 			continue;
 		}
 		seen.add(row.key);
-		if (
-			row.corpus !== report.corpus.revision ||
-			row.backend !== report.backend ||
-			row.mode !== report.mode ||
-			row.policy !== report.policy
-		)
+		if (test262Key(row, row.path, row.strictness, row.goal) !== row.key)
 			fail({
 				fault: "inventory",
-				message: `${row.key} has other dimensions than ${label}`,
+				message: `${row.key} does not name the dimensions of its row`,
 				...where,
 			});
+		const planned = plannedKeys.get(row.key);
+		if (planned === undefined)
+			fail({
+				fault: "unplanned-key",
+				message: `${label} reports ${row.key}, which the plan does not contain`,
+				...where,
+			});
+		else {
+			if (planned.shard !== shard)
+				fail({
+					fault: "wrong-shard",
+					message: `${label} reports ${row.key}, which belongs to shard ${planned.shard}`,
+					...where,
+				});
+			if (!isDeepStrictEqual(row.expected, planned.expected))
+				fail({
+					fault: "expectation",
+					message: `${row.key} expected ${JSON.stringify(row.expected)}; its test requires ${JSON.stringify(planned.expected)}`,
+					...where,
+				});
+			if (
+				row.verdict === "SKIPPED" &&
+				(planned.skip === undefined || row.skipReason !== planned.skip)
+			)
+				fail({
+					fault: "unplanned-skip",
+					message: `${row.key} is skipped (${row.skipReason ?? "no reason"}); the plan ${planned.skip === undefined ? "executes it" : `skips it for ${planned.skip}`}`,
+					...where,
+				});
+			if (row.verdict !== "SKIPPED" && planned.skip !== undefined)
+				fail({
+					fault: "unplanned-execution",
+					message: `${row.key} is ${row.verdict}; the plan skips it (${planned.skip})`,
+					...where,
+				});
+		}
 		const unacceptable = UNACCEPTABLE[row.verdict];
 		if (unacceptable !== undefined)
 			fail({
@@ -107,52 +165,54 @@ function auditReport(
 				message: `${row.key} is ${row.verdict}${row.reason ? `: ${row.reason}` : ""}`,
 				...where,
 			});
-		if (row.verdict === "PASSED" && !test262PassEvidence(row.expected, row.actual))
+		const required = planned?.expected ?? row.expected;
+		if (row.verdict === "PASSED" && !test262PassEvidence(required, row.actual))
 			fail({
 				fault: "wrong-diagnostic",
-				message: `${row.key} passed with ${JSON.stringify(row.actual ?? null)}, but the test requires ${JSON.stringify(row.expected)}`,
+				message: `${row.key} passed with ${JSON.stringify(row.actual ?? null)}, but the test requires ${JSON.stringify(required)}`,
 				...where,
 			});
-		if (row.verdict === "SKIPPED" && !row.skipReason)
+		const earlier = reference.get(variantKey(row.path, row.strictness));
+		if (earlier !== undefined && earlier.goal !== row.goal)
 			fail({
-				fault: "inventory",
-				message: `${row.key} is skipped without a reason`,
+				fault: "changed-goal",
+				message: `${row.key} ran as a ${row.goal}; the reference ran it as a ${earlier.goal}`,
 				...where,
 			});
-		const referenced = input.reference?.get(
-			test262ReferenceKey(row.path, row.strictness),
-		);
-		if (
-			row.verdict === "SKIPPED" &&
-			referenced !== undefined &&
-			referenced !== "skip" &&
-			referenced !== "SKIPPED"
-		)
+		if (row.verdict === "SKIPPED" && earlier && earlier.verdict !== "SKIPPED")
 			fail({
 				fault: "skipped-pass",
-				message: `${row.key} is skipped (${row.skipReason}); the reference ${referenced === "execute" ? "executed" : `recorded ${referenced} for`} it`,
+				message: `${row.key} is skipped (${row.skipReason}); the reference recorded ${earlier.verdict} for it`,
 				...where,
 			});
 	}
+	for (const { key, path, strictness, shard: owner } of plan.keys)
+		if (owner === shard && !seen.has(key))
+			fail({
+				fault: "missing-key",
+				message: `${label} has no row for the planned ${key}`,
+				path,
+				strictness,
+			});
 	const files = test262RowsByFile(rows);
 	for (const path of Object.keys(report.results)) {
-		const fileRows = files.get(path) ?? [];
-		for (const strictness of VARIANTS)
-			if (!fileRows.some((row) => row.strictness === strictness))
-				fail({
-					fault: "missing-key",
-					message: `${label} has no ${strictness} row for ${path}`,
-					path,
-					strictness,
-				});
+		const fileRows = files.get(path);
+		if (fileRows === undefined) {
+			fail({
+				fault: "inventory",
+				message: `${path} has a folded result but no rows`,
+				path,
+			});
+			continue;
+		}
 		const folded = test262Fold(fileRows.map(({ verdict }) => verdict));
-		if (fileRows.length > 0 && folded !== report.results[path])
+		if (folded !== report.results[path])
 			fail({
 				fault: "fold",
 				message: `${path} folds to ${folded} but ${label} reports ${report.results[path]}`,
 				path,
 			});
-		if (input.baseline[path] === "PASSED" && report.results[path] === "SKIPPED")
+		if (baseline[path] === "PASSED" && report.results[path] === "SKIPPED")
 			fail({
 				fault: "skipped-pass",
 				message: `${path} passed in the baseline and is now skipped`,
@@ -172,92 +232,64 @@ function auditReport(
 			fault: "counts",
 			message: `${label} counts ${JSON.stringify(report.counts)} disagree with its rows ${JSON.stringify(counts)}`,
 		});
-	if (counts.eligible !== 2 * report.selectedTests)
+	if (files.size !== report.selectedTests)
 		fail({
 			fault: "counts",
-			message: `${label} selects ${report.selectedTests} files but has ${counts.eligible} keys`,
+			message: `${label} selects ${report.selectedTests} files but has rows for ${files.size}`,
 		});
 }
 
 /**
- * Checks that a set of reports is acceptable evidence: complete, every selected key
- * exactly once with a verdict backed by its own evidence, no timeout, harness error
- * or unknown, no previously passing test or executed variant now skipped, and shards
- * that cover the recorded selection exactly once under the same frozen inputs.
+ * Checks that a set of reports is acceptable evidence. Together they hold every key of
+ * the independently built `plan` exactly once, in the shard the plan gives it, executed
+ * or skipped as planned, and with a verdict backed by its own evidence against the
+ * planned expectation. No key may time out, fail in the harness or stay unknown, no
+ * previously passing test may be skipped, and all reports share the same frozen inputs.
  */
 export function auditTest262(input: Test262AuditInput): {
 	findings: Array<Test262AuditFinding>;
 	counts: Test262Counts;
 } {
 	const findings: Array<Test262AuditFinding> = [];
-	if (input.reports.length === 0)
-		findings.push({ fault: "missing-shard", message: "no Test262 reports to audit" });
-	for (const entry of input.reports) auditReport(entry, input, findings);
-	const [first] = input.reports;
-	if (first !== undefined) {
-		for (const { report } of input.reports) {
-			if (
-				!isDeepStrictEqual(
-					test262ComparableFrozen(report.frozen),
-					test262ComparableFrozen(first.report.frozen),
-				)
-			)
-				findings.push({
-					fault: "frozen",
-					message: "reports were produced from different frozen inputs",
-				});
-			if (!isDeepStrictEqual(report.selection, first.report.selection))
-				findings.push({
-					fault: "selection",
-					message: "reports describe different selections",
-				});
-		}
-		const shards = input.reports.map(({ report }) => report.shard);
-		const count = first.report.shard?.count ?? 1;
-		if (shards.some((shard) => (shard?.count ?? 1) !== count))
-			findings.push({
-				fault: "selection",
-				message: "reports use different shard counts",
-			});
-		const reported = new Map<number, number>();
-		for (const shard of shards)
-			reported.set(shard?.index ?? 1, (reported.get(shard?.index ?? 1) ?? 0) + 1);
-		for (let index = 1; index <= count; index++) {
-			const times = reported.get(index) ?? 0;
-			if (times === 0)
-				findings.push({
-					fault: "missing-shard",
-					message: `no report for shard ${index} of ${count}`,
-				});
-			else if (times > 1)
-				findings.push({
-					fault: "duplicate",
-					message: `shard ${index} of ${count} reported ${times} times`,
-				});
-		}
-		const union = new Set<string>();
-		for (const { report } of input.reports)
-			for (const path of Object.keys(report.results)) {
-				if (union.has(path))
-					findings.push({
-						fault: "shard-overlap",
-						message: `${path} appears in more than one report`,
-						path,
-					});
-				union.add(path);
-			}
-		const selection = first.report.selection;
+	const { plan, reports } = input;
+	const plannedKeys = new Map(plan.keys.map((planned) => [planned.key, planned]));
+	const reference = new Map(
+		input.reference?.map((row) => [variantKey(row.path, row.strictness), row]),
+	);
+	for (const entry of reports)
+		auditReport(entry, input, plannedKeys, reference, findings);
+	const reported = new Map<number, number>();
+	for (const { report } of reports) {
 		if (
-			union.size !== selection.files ||
-			test262SelectionDigest(union) !== selection.digest
+			!isDeepStrictEqual(
+				test262ComparableFrozen(report.frozen),
+				test262ComparableFrozen(reports[0]!.report.frozen),
+			)
 		)
 			findings.push({
-				fault: "selection",
-				message: `reports cover ${union.size} files; the selection has ${selection.files} (digest ${selection.digest.slice(0, 12)})`,
+				fault: "frozen",
+				message: "reports were produced from different frozen inputs",
+			});
+		if ((report.shard?.count ?? 1) !== plan.shards)
+			findings.push({
+				fault: "plan",
+				message: `a report is one of ${report.shard?.count ?? 1} shards; the plan has ${plan.shards}`,
+			});
+		const index = report.shard?.index ?? 1;
+		reported.set(index, (reported.get(index) ?? 0) + 1);
+	}
+	for (let index = 1; index <= plan.shards; index++) {
+		const times = reported.get(index) ?? 0;
+		if (times === 0)
+			findings.push({
+				fault: "missing-shard",
+				message: `no report for shard ${index} of ${plan.shards}`,
+			});
+		else if (times > 1)
+			findings.push({
+				fault: "duplicate",
+				message: `shard ${index} of ${plan.shards} reported ${times} times`,
 			});
 	}
-	return {
-		findings,
-		counts: test262Counts(input.reports.flatMap(({ rows }) => rows)),
-	};
+	return { findings, counts: test262Counts(reports.flatMap(({ rows }) => rows)) };
 }

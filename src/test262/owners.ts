@@ -1,3 +1,4 @@
+import type { Test262Result } from "./types.ts";
 import type { Test262Expectation, Test262Layer } from "./verdict.ts";
 
 /**
@@ -9,6 +10,7 @@ import type { Test262Expectation, Test262Layer } from "./verdict.ts";
 interface Test262OwnerRule {
 	readonly owner: string;
 	readonly layers?: ReadonlyArray<Test262Layer>;
+	readonly verdict?: Test262Result;
 	readonly path?: RegExp;
 	readonly features?: ReadonlyArray<string>;
 	readonly flags?: ReadonlyArray<string>;
@@ -28,6 +30,14 @@ const BEHAVIOR_LAYERS: ReadonlyArray<Test262Layer> = [
 
 /** First match wins. Layer-only rows come first: they name where the rule lives. */
 const TEST262_OWNER_RULES: ReadonlyArray<Test262OwnerRule> = [
+	{
+		// The host lacked what the product links or starts with; no language rule ran.
+		owner: "SC01",
+		layers: ["link"],
+		verdict: "HARNESS_ERROR",
+		proof:
+			"the unchanged case links and reaches its own verdict once the host provides the missing tool",
+	},
 	{
 		owner: "SC02",
 		layers: ["harness"],
@@ -145,6 +155,7 @@ const TEST262_OWNER_RULES: ReadonlyArray<Test262OwnerRule> = [
 export function test262Owner(row: {
 	readonly layer: Test262Layer;
 	readonly path: string;
+	readonly verdict: Test262Result;
 	readonly features?: ReadonlyArray<string>;
 	readonly flags?: ReadonlyArray<string>;
 	readonly expectedPhase?: Test262Expectation["phase"];
@@ -152,6 +163,7 @@ export function test262Owner(row: {
 	const rule = TEST262_OWNER_RULES.find(
 		(candidate) =>
 			(candidate.layers === undefined || candidate.layers.includes(row.layer)) &&
+			(candidate.verdict === undefined || candidate.verdict === row.verdict) &&
 			(candidate.path === undefined || candidate.path.test(row.path)) &&
 			(candidate.features === undefined ||
 				candidate.features.some((feature) => row.features?.includes(feature))) &&

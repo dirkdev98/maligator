@@ -15,8 +15,8 @@ type Verdict = "FAILED" | "PASSED" | "SKIPPED";
 interface ShardReport {
 	corpus: { revision: string; tree: string };
 	baseline: { commit?: string; digest: string };
-	shard: { index: number; count: number; selectedTests: number };
-	selection: Test262CombinedReport["selection"];
+	shard: { index: number; count: number };
+	plan: Test262CombinedReport["plan"];
 	results: Record<string, Verdict>;
 	skips: Record<string, string>;
 	code: { compiledFiles: number; functionCount: number; instructionCount: number };
@@ -62,7 +62,6 @@ function parseShardReport(value: unknown): ShardReport {
 	const shard = {
 		index: count(value.shard.index, "shard index"),
 		count: count(value.shard.count, "shard count"),
-		selectedTests: count(value.shard.selectedTests, "shard selection size"),
 	};
 	assert(
 		shard.index >= 1 && shard.index <= shard.count,
@@ -88,11 +87,14 @@ function parseShardReport(value: unknown): ShardReport {
 	assert(isRecord(value.skips), "a shard report must contain skip reasons");
 	assert(isRecord(value.code), "a shard report must contain code totals");
 	assert(
-		isRecord(value.selection) &&
-			typeof value.selection.digest === "string" &&
-			count(value.selection.files, "unsharded selection size") === shard.selectedTests,
-		"a shard report must identify the selection it is part of",
+		isRecord(value.plan) && typeof value.plan.digest === "string",
+		"a shard report must identify the plan it was dispatched from",
 	);
+	const plan = {
+		files: count(value.plan.files, "planned files"),
+		keys: count(value.plan.keys, "planned keys"),
+		digest: value.plan.digest,
+	};
 	assert(
 		isRecord(value.counts) &&
 			isRecord(value.counts.skipped) &&
@@ -131,7 +133,7 @@ function parseShardReport(value: unknown): ShardReport {
 		},
 		regressions: strings(value.regressions, "regressions"),
 		improvements: strings(value.improvements, "improvements"),
-		selection: value.selection as unknown as Test262CombinedReport["selection"],
+		plan,
 		counts: value.counts as unknown as Test262Counts,
 		transitions: value.transitions as Array<Test262Transition>,
 		legacy: value.legacy as Array<Test262Transition>,
@@ -142,7 +144,8 @@ function parseShardReport(value: unknown): ShardReport {
 
 /**
  * The combined report of a whole selection from the combined reports of all its
- * shards, which must agree on the baseline and cover the selection exactly once.
+ * shards, which must agree on the baseline and cover the plan they were dispatched
+ * from exactly once.
  */
 export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 	const reports = values.map(parseShardReport);
@@ -156,9 +159,8 @@ export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 			"Test262 shards use different corpora",
 		);
 		assert(
-			report.shard.count === shardCount &&
-				report.shard.selectedTests === first!.shard.selectedTests,
-			"Test262 shard reports describe different selections",
+			report.shard.count === shardCount,
+			"Test262 shard reports use different shard counts",
 		);
 		assert(
 			report.baseline.digest === first!.baseline.digest &&
@@ -166,8 +168,8 @@ export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 			"Test262 shard reports compare against different baselines",
 		);
 		assert(
-			isDeepStrictEqual(report.selection, first!.selection),
-			"Test262 shard reports are parts of different selections",
+			isDeepStrictEqual(report.plan, first!.plan),
+			"Test262 shard reports were dispatched from different plans",
 		);
 		assert(
 			isDeepStrictEqual(
@@ -206,8 +208,8 @@ export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 	const selectedTests = Object.keys(results).length;
 	assert.equal(
 		selectedTests,
-		first!.shard.selectedTests,
-		"Test262 shards do not cover the whole selection",
+		first!.plan.files,
+		"Test262 shards do not cover every planned file",
 	);
 	const counts = {
 		eligible: 0,
@@ -225,6 +227,11 @@ export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 		addCounts(counts.skipped, report.counts.skipped);
 		addCounts(counts.verdicts, report.counts.verdicts);
 	}
+	assert.equal(
+		counts.eligible,
+		first!.plan.keys,
+		"Test262 shards do not cover every planned key",
+	);
 	const byPath = (left: Test262Transition, right: Test262Transition) =>
 		left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
 	return {
@@ -248,7 +255,7 @@ export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 		},
 		regressions: reports.flatMap((report) => report.regressions).sort(),
 		improvements: reports.flatMap((report) => report.improvements).sort(),
-		selection: first!.selection,
+		plan: first!.plan,
 		counts,
 		transitions: reports.flatMap((report) => report.transitions).sort(byPath),
 		legacy: reports.flatMap((report) => report.legacy).sort(byPath),

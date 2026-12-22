@@ -32,7 +32,7 @@ function shardReport(
 		policy: "complete",
 		complete: true,
 		selectedTests: Object.keys(results).length,
-		shard: { index, count: 2, selectedTests: 4 },
+		shard: { index, count: 2 },
 		baseline: { digest: "head-baseline-digest" },
 		summary: {},
 		skips: Object.fromEntries(
@@ -41,7 +41,7 @@ function shardReport(
 				.map(([file]) => [file, "requires CanBlock=true"]),
 		),
 		code: { compiledFiles: 2, functionCount: 5, instructionCount: 11 },
-		selection: { files: 4, digest: "selection-digest" },
+		plan: { files: 4, keys: 8, digest: "plan-digest" },
 		counts: {
 			eligible: 2 * Object.keys(results).length,
 			executed: 1,
@@ -179,9 +179,20 @@ describe("Test262 shard report merge", () => {
 			/different frozen inputs/,
 		],
 		[
-			"parts of different selections",
-			[first, { ...second, selection: { files: 4, digest: "other-selection" } }],
-			/parts of different selections/,
+			"shards dispatched from different plans",
+			[first, { ...second, plan: { files: 4, keys: 8, digest: "other-plan" } }],
+			/dispatched from different plans/,
+		],
+		[
+			"shards that leave planned keys unreported",
+			[
+				first,
+				{
+					...second,
+					counts: { ...(second.counts as Record<string, unknown>), eligible: 3 },
+				},
+			],
+			/do not cover every planned key/,
 		],
 		[
 			"a shard without its raw inventory",

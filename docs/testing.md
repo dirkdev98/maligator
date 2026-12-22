@@ -389,7 +389,7 @@ gate. Four jobs each run both language variants over an interleaved quarter of t
 corpus (`scripts/test262.ts --shard INDEX/COUNT`) and check it against the committed
 baseline. A report job then merges the four combined reports with
 `scripts/test262-merge.ts`, which refuses a missing, repeated or overlapping quarter
-and quarters with different selections or frozen inputs, into the same complete report
+and quarters with different plans or frozen inputs, into the same complete report
 a full run writes with every quarter's inventory listed, and retains it for fourteen days.
 It then audits the four quarters with `scripts/test262-audit.ts`; a failed audit fails
 the run and blocks a baseline refresh.
@@ -638,10 +638,15 @@ known baseline failures can therefore coexist with a successful gate.
 A run plans every selected file in both language variants. Each key (corpus, path,
 strictness, goal, backend, mode and policy) gets exactly one row in the raw inventory,
 `report-<backend>-<mode>-inventory-<selection>.jsonl`, next to the folded reports. The
-combined report keeps schema 3 and adds the inventory digest, the selection digest,
-the frozen inputs (corpus, baseline digest, runner and compiler identity, pack, host
-and policy) and the counts: eligible keys equal executed keys plus skips by reason
-plus `UNKNOWN` plus `NOT_RUN`.
+combined report keeps schema 3 and adds the inventory digest, the plan digest, the
+frozen inputs (corpus, baseline digest, runner and compiler identity, pack, host and
+policy) and the counts: eligible keys equal executed keys plus skips by reason plus
+`UNKNOWN` plus `NOT_RUN`.
+
+The plan (`src/test262/plan.ts`) is frozen before the first case starts and follows
+from the corpus metadata, the selection and the policy alone. It lists every key with
+its expectation, its skip reason and its shard. The runner dispatches from it, and the
+audit builds it again from the pinned corpus, so a report can't justify its own gaps.
 
 A row records the expected and observed phase and error, a reproducer, and, unless
 it passed or was skipped, the layer that decided it (`parse`, `early-error`,
@@ -675,18 +680,22 @@ report lists transitions, every change of a file's folded verdict against the
 baseline with its layer and owner, and legacy failures, baseline failures that still
 fail. A `bail` run that stops writes `complete: false` and exits nonzero.
 
-`scripts/test262-audit.ts` checks combined reports with their inventories against the
-baseline and, with `--reference`, against an earlier per-key run or frozen selection.
-It fails on an incomplete run, an inventory that does not match its digest, a
-duplicate or missing key, a fold or count that does not follow from the rows, any
-`UNKNOWN`, `NOT_RUN`, `HARNESS_ERROR` or `TIMEOUT`, a pass without matching evidence,
-a skip without a reason, and a key the reference executed that is now skipped. For
-shards it also fails on a missing, repeated or overlapping shard, a union that differs
-from the selection, and frozen inputs that differ beyond host and worker count. Every
-run audits its own report before it checks regressions.
+`scripts/test262-audit.ts` checks combined reports with their inventories against that
+plan and the baseline. It fails on an incomplete run, an inventory that does not match
+its digest, a missing, duplicate or unplanned key, a key in another shard than
+planned, a skip or expectation the plan does not have, a pass without the planned
+evidence, a fold or count that does not follow from the rows, any `UNKNOWN`,
+`NOT_RUN`, `HARNESS_ERROR` or `TIMEOUT`, a missing or repeated shard, and frozen inputs
+that differ beyond host and worker count. `--reference` also compares with an earlier
+accepted inventory, which catches a policy change that skips a key or changes its goal.
+Every run audits its own report before it checks regressions.
+
+The audit covers the whole pinned corpus unless told otherwise. For a partial run, pass
+the selection it was meant to have:
 
 ```sh
 node scripts/test262-audit.ts --reference <inventory.jsonl> <combined.json>...
+node scripts/test262-audit.ts --manifest tests/test-suite-test262-smoke.txt <combined.json>
 ```
 
 Verdict classification, the queue, the fold, the audit and the merge run in the unit

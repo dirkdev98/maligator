@@ -1,19 +1,24 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { summarizeTest262Report } from "../scripts/test262-ci.ts";
 import { mergeTest262ShardReports } from "../scripts/test262-merge.ts";
-import { auditTest262, test262ReferenceKey } from "../src/test262/audit.ts";
+import { auditTest262 } from "../src/test262/audit.ts";
 import type { Test262AuditInput } from "../src/test262/audit.ts";
 import { serializeTest262Inventory, test262Key } from "../src/test262/inventory.ts";
 import type { Test262Row } from "../src/test262/inventory.ts";
+import { planTest262 } from "../src/test262/plan.ts";
 import type { Test262Variant } from "../src/test262/policy.ts";
-import { buildTest262Reports, test262SelectionDigest } from "../src/test262/report.ts";
+import { buildTest262Reports } from "../src/test262/report.ts";
 import type { Test262FrozenInputs } from "../src/test262/report.ts";
-import type { Test262Output, Test262Result } from "../src/test262/types.ts";
+import type {
+	Test262Frontmatter,
+	Test262Output,
+	Test262Result,
+} from "../src/test262/types.ts";
 import type { Test262Expectation, Test262Layer } from "../src/test262/verdict.ts";
 
 const dimensions = {
@@ -29,7 +34,26 @@ const baseline: Test262Output["results"] = {
 	"test/only-strict.js": "PASSED",
 	"test/legacy.js": "FAILED",
 };
-const files = Object.keys(baseline);
+/** The pinned corpus, in its own order. */
+const corpus: Record<string, Test262Frontmatter> = {
+	"test/a.js": {},
+	"test/legacy.js": {},
+	"test/negative.js": { negative: { phase: "parse", type: "SyntaxError" } },
+	"test/only-strict.js": { flags: ["onlyStrict"] },
+};
+
+function plan(options: { shards?: number; corpus?: string; files?: typeof corpus } = {}) {
+	return planTest262(
+		Object.entries(options.files ?? corpus).map(([path, frontmatter]) => ({
+			path,
+			frontmatter,
+		})),
+		{
+			dimensions: { ...dimensions, corpus: options.corpus ?? dimensions.corpus },
+			shards: options.shards ?? 1,
+		},
+	);
+}
 
 const frozen: Test262FrozenInputs = {
 	corpus: { revision: "pinned-revision", tree: "pinned-tree" },
@@ -115,20 +139,22 @@ function runRows(
 	]);
 }
 
+/** A report whose counts, folds and digest all follow from `rows`, faults included. */
 function report(
 	rows: ReadonlyArray<Test262Row>,
 	shard?: { index: number; count: number },
+	dispatched = plan({ shards: shard?.count ?? 1, corpus: rows[0]!.corpus }),
 ): Test262AuditInput["reports"][number] {
 	const inventory = serializeTest262Inventory(rows);
 	const { combined } = buildTest262Reports({
 		...dimensions,
 		rows,
 		previous: baseline,
-		selection: { files: files.length, digest: test262SelectionDigest(files) },
-		...(shard === undefined ? {} : { shard: { ...shard, selectedTests: files.length } }),
+		plan: dispatched.identity,
+		...(shard === undefined ? {} : { shard }),
 		code: { compiledFiles: 0, functionCount: 0, instructionCount: 0 },
 		inventory: { file: "inventory.jsonl", digest: inventory.digest, rows: rows.length },
-		frozen,
+		frozen: { ...frozen, corpus: { ...frozen.corpus, revision: rows[0]!.corpus } },
 		runtimeOutlierThresholdMs: 5000,
 	});
 	return { report: combined, rows };
@@ -136,18 +162,33 @@ function report(
 
 /** The interleaved shards of a run, as `--shard i/count` selects them. */
 function shards(rows: ReadonlyArray<Test262Row>, count: number) {
-	const sorted = [...files].sort();
-	return Array.from({ length: count }, (_, index) => {
-		const mine = new Set(sorted.filter((_file, position) => position % count === index));
-		return report(
-			rows.filter(({ path }) => mine.has(path)),
+	const files = Object.keys(corpus);
+	return Array.from({ length: count }, (_, index) =>
+		report(
+			rows.filter(({ path }) => files.indexOf(path) % count === index),
 			{ index: index + 1, count },
-		);
-	});
+		),
+	);
 }
 
 function faults(input: Partial<Test262AuditInput> & Pick<Test262AuditInput, "reports">) {
-	return new Set(auditTest262({ baseline, ...input }).findings.map(({ fault }) => fault));
+	const { findings } = auditTest262({
+		baseline,
+		plan: plan({ shards: input.reports[0]!.report.shard?.count ?? 1 }),
+		...input,
+	});
+	return new Set(findings.map(({ fault }) => fault));
+}
+
+/** The run's rows with one key replaced. */
+function changed(path: string, strictness: Test262Variant, fields: Partial<Test262Row>) {
+	return runRows((rows) =>
+		rows.map((entry) =>
+			entry.path === path && entry.strictness === strictness
+				? { ...entry, ...fields }
+				: entry,
+		),
+	);
 }
 
 describe("Test262 reports", () => {
@@ -201,7 +242,7 @@ describe("Test262 reports", () => {
 		);
 		expect(merged).toMatchObject({
 			corpus: frozen.corpus,
-			selectedTests: files.length,
+			selectedTests: Object.keys(corpus).length,
 			regressions: ["test/a.js"],
 		});
 		expect(summarizeTest262Report(merged, "https://example.invalid/run")).toMatchObject({
@@ -229,10 +270,8 @@ describe("Test262 reports", () => {
 
 describe("Test262 audit", () => {
 	it("accepts a complete run, alone or as interleaved shards", () => {
-		expect(auditTest262({ reports: [report(runRows())], baseline }).findings).toEqual([]);
-		expect(auditTest262({ reports: shards(runRows(), 2), baseline }).findings).toEqual(
-			[],
-		);
+		expect(faults({ reports: [report(runRows())] })).toEqual(new Set());
+		expect(faults({ reports: shards(runRows(), 2) })).toEqual(new Set());
 	});
 
 	it("rejects a negative test credited with the wrong error type or phase", () => {
@@ -285,7 +324,7 @@ describe("Test262 audit", () => {
 		).toContain("duplicate");
 		const [first, second] = shards(runRows(), 2);
 		expect(faults({ reports: [first!, second!, second!] })).toEqual(
-			new Set(["duplicate", "shard-overlap"]),
+			new Set(["duplicate"]),
 		);
 	});
 
@@ -300,24 +339,94 @@ describe("Test262 audit", () => {
 		expect(faults({ reports: [report(skipped)] })).toContain("skipped-pass");
 	});
 
-	it("rejects a variant the reference executed that is now skipped, though the file still passes", () => {
-		const skipped = runRows((rows) =>
-			rows.map((entry) =>
-				entry.path === "test/a.js" && entry.strictness === "sloppy"
-					? row("test/a.js", "sloppy", "SKIPPED")
-					: entry,
+	it("rejects a skip the plan does not contain, though the file still passes", () => {
+		const skipped = changed("test/a.js", "sloppy", {
+			...row("test/a.js", "sloppy", "SKIPPED"),
+			actual: undefined,
+		});
+		expect(faults({ reports: [report(skipped)] })).toEqual(new Set(["unplanned-skip"]));
+	});
+
+	it("rejects a script test that ran as a module", () => {
+		const switched = changed("test/a.js", "strict", {
+			goal: "module",
+			key: test262Key(dimensions, "test/a.js", "strict", "module"),
+		});
+		expect(faults({ reports: [report(switched)] })).toEqual(
+			new Set(["unplanned-key", "missing-key"]),
+		);
+	});
+
+	it("rejects a pass against an expectation the test does not have", () => {
+		const weakened = changed("test/negative.js", "strict", {
+			expected: COMPLETION,
+			actual: { phase: "completion" },
+		});
+		expect(faults({ reports: [report(weakened)] })).toEqual(
+			new Set(["expectation", "wrong-diagnostic"]),
+		);
+	});
+
+	it("rejects a run dispatched from a smaller selection than the audit expects", () => {
+		const { "test/legacy.js": _omitted, ...rest } = corpus;
+		const smaller = report(
+			runRows((rows) => rows.filter(({ path }) => path !== "test/legacy.js")),
+			undefined,
+			plan({ files: rest }),
+		);
+		expect(faults({ reports: [smaller] })).toEqual(new Set(["plan", "missing-key"]));
+	});
+
+	it("rejects a file reported by another shard than planned", () => {
+		const [first, second] = shards(runRows(), 2);
+		const moved = [...second!.rows, ...first!.rows.slice(0, 2)];
+		expect(
+			faults({
+				reports: [
+					report(first!.rows.slice(2), first!.report.shard),
+					report(moved, second!.report.shard),
+				],
+			}),
+		).toEqual(new Set(["wrong-shard", "missing-key"]));
+	});
+
+	it("holds a changed plan to what an earlier run executed", () => {
+		const reference = runRows();
+		const audit = (frontmatter: Test262Frontmatter, rows: Array<Test262Row>) => {
+			const planned = plan({ files: { ...corpus, "test/a.js": frontmatter } });
+			return faults({
+				reports: [report(rows, undefined, planned)],
+				plan: planned,
+				reference,
+			});
+		};
+		expect(
+			audit(
+				{ flags: ["onlyStrict"] },
+				changed("test/a.js", "sloppy", {
+					...row("test/a.js", "sloppy", "SKIPPED"),
+					actual: undefined,
+				}),
 			),
-		);
-		const reference = new Map(
-			runRows().map(({ path, strictness, verdict }) => [
-				test262ReferenceKey(path, strictness),
-				verdict,
-			]),
-		);
-		expect(faults({ reports: [report(skipped)] })).toEqual(new Set());
-		expect(faults({ reports: [report(skipped)], reference })).toEqual(
-			new Set(["skipped-pass"]),
-		);
+		).toEqual(new Set(["skipped-pass"]));
+		expect(
+			audit(
+				{ flags: ["module"] },
+				runRows((rows) =>
+					rows.map((entry) =>
+						entry.path === "test/a.js"
+							? {
+									...(entry.strictness === "strict"
+										? entry
+										: row("test/a.js", "sloppy", "SKIPPED")),
+									goal: "module",
+									key: test262Key(dimensions, "test/a.js", entry.strictness, "module"),
+								}
+							: entry,
+					),
+				),
+			),
+		).toEqual(new Set(["changed-goal", "skipped-pass"]));
 	});
 
 	it.each([
@@ -356,21 +465,35 @@ describe("Test262 audit", () => {
 		expect(faults({ reports: [first!, changed] })).toContain("frozen");
 	});
 
-	it("exits nonzero from the command line and names the fault", () => {
+	it("checks a report against the pinned corpus from the command line", () => {
 		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-test262-audit-"));
 		onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+		const revision = publishCorpus(path.join(directory, "v1", "test262-corpora"));
 		const baselineText = JSON.stringify({
-			sha: "pinned-revision",
+			sha: revision,
 			summary: {},
 			results: baseline,
 		});
 		writeFileSync(path.join(directory, "baseline.json"), baselineText);
-		const write = (name: string, rows: ReadonlyArray<Test262Row>) => {
-			const inventory = serializeTest262Inventory(rows);
-			writeFileSync(path.join(directory, `${name}.jsonl`), inventory.text);
-			const { report: combined } = report(rows);
+		const audit = (name: string, rows: ReadonlyArray<Test262Row>) => {
+			const pinned = rows.map((entry) => ({
+				...entry,
+				corpus: revision,
+				key: test262Key(
+					{ ...dimensions, corpus: revision },
+					entry.path,
+					entry.strictness,
+					entry.goal,
+				),
+			}));
 			writeFileSync(
-				path.join(directory, `${name}.json`),
+				path.join(directory, `${name}.jsonl`),
+				serializeTest262Inventory(pinned).text,
+			);
+			const { report: combined } = report(pinned);
+			const file = path.join(directory, `${name}.json`);
+			writeFileSync(
+				file,
 				JSON.stringify({
 					...combined,
 					baseline: {
@@ -380,33 +503,72 @@ describe("Test262 audit", () => {
 					inventory: { ...combined.inventory, file: `${name}.jsonl` },
 				}),
 			);
-			return path.join(directory, `${name}.json`);
-		};
-		const audit = (file: string) =>
-			spawnSync(
+			return spawnSync(
 				process.execPath,
 				[
 					"scripts/test262-audit.ts",
+					"--corpus",
+					revision,
 					"--baseline",
 					path.join(directory, "baseline.json"),
 					file,
 				],
-				{ encoding: "utf8" },
+				{
+					encoding: "utf8",
+					env: { ...process.env, MALIGATOR_CACHE_DIR: directory },
+				},
 			);
-		const clean = audit(write("clean", runRows()));
+		};
+		const clean = audit("clean", runRows());
 		expect(clean.stdout).toContain('"passed":true');
 		expect(clean.status).toBe(0);
-		const timedOut = audit(
-			write(
-				"timed-out",
-				runRows((rows) =>
-					rows.map((entry, index) =>
-						index === 0 ? { ...entry, verdict: "TIMEOUT", layer: "timeout" } : entry,
-					),
-				),
-			),
+		const skipped = audit(
+			"skipped",
+			changed("test/a.js", "sloppy", {
+				...row("test/a.js", "sloppy", "SKIPPED"),
+				actual: undefined,
+			}),
 		);
-		expect(timedOut.status).toBe(1);
-		expect(timedOut.stdout).toContain("timeout:");
+		expect(skipped.stdout).toContain("unplanned-skip:");
+		expect(skipped.status).toBe(1);
 	});
 });
+
+/** Commits `corpus` as a pinned checkout below `directory` and returns its revision. */
+function publishCorpus(directory: string): string {
+	const checkout = path.join(directory, "checkout");
+	for (const [file, { flags, negative }] of Object.entries(corpus)) {
+		mkdirSync(path.dirname(path.join(checkout, file)), { recursive: true });
+		writeFileSync(
+			path.join(checkout, file),
+			[
+				"/*---",
+				`description: ${file}`,
+				...(flags === undefined ? [] : [`flags: [${flags.join(", ")}]`]),
+				...(negative === undefined
+					? []
+					: ["negative:", `  phase: ${negative.phase}`, `  type: ${negative.type}`]),
+				"---*/",
+			].join("\n"),
+		);
+	}
+	const git = (...args: Array<string>) =>
+		execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+			cwd: checkout,
+			encoding: "utf8",
+		}).trim();
+	git("init", "--quiet", "--object-format=sha1");
+	git("add", ".");
+	git(
+		"-c",
+		"user.name=Test",
+		"-c",
+		"user.email=test@localhost",
+		"commit",
+		"--quiet",
+		"--message=corpus",
+	);
+	const revision = git("rev-parse", "HEAD");
+	renameSync(checkout, path.join(directory, revision));
+	return revision;
+}
