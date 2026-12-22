@@ -20,7 +20,8 @@ export const RUNTIME_PACK_OVERRIDE = "MALIGATOR_RUNTIME_PACK";
 /**
  * Locates the runtime pack the driver links `target`'s executables against and returns
  * its manifest, preparing it first when the installation builds packs from source.
- * `onPrepare` runs once when preparation starts compiling.
+ * `onPrepare` runs once when preparation starts compiling. Only an eval-enabled build
+ * asks for the pack that carries the runtime compiler component.
  */
 export type RuntimePackLocator = (
 	target: PackTarget,
@@ -30,6 +31,7 @@ export type RuntimePackLocator = (
 	primordials: PrimordialPolicy,
 	realmsEnabled: boolean,
 	profileEnabled?: boolean,
+	runtimeCompiler?: boolean,
 ) => Promise<string>;
 
 /** A request the driver cannot satisfy: compiler diagnostics, or one explanation. */
@@ -252,10 +254,7 @@ function rejectUnsupportedOptions(command: ApplicationBuildRequest["command"]): 
 export function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): void {
 	const rejected = (setting: string) =>
 		new CompilerUnavailableError(`${setting} in the build configuration`);
-	const { modules, engine } = config;
-	if (Object.keys(modules.aliases).length > 0) throw rejected("modules.aliases");
-	if (engine.eval !== false)
-		throw rejected(`engine.eval: ${JSON.stringify(engine.eval)}`);
+	if (Object.keys(config.modules.aliases).length > 0) throw rejected("modules.aliases");
 }
 
 function resolveEntry(
@@ -288,23 +287,32 @@ export async function locatePack(
 	{
 		primordials = "locked",
 		realms = false,
-	}: Partial<Pick<ResolvedBuildConfig["engine"], "primordials" | "realms">> = {},
+		eval: evalPolicy = false,
+	}: Partial<Pick<ResolvedBuildConfig["engine"], "primordials" | "realms" | "eval">> = {},
 	{ prepareFixtureVariant = false, profileEnabled = false } = {},
 ): Promise<string> {
 	const { readPackManifest, supportsPackSanitizer } = await import("./driver/pack.ts");
 	const sanitizer = sanitizerMode(environment);
 	if (!supportsPackSanitizer(target, sanitizer))
 		throw new CompilerUnavailableError(`${target} runtime pack with ${sanitizer}`);
+	const runtimeCompiler = evalPolicy === true;
+	// The runtime compiler runs in a private realm, so an eval-enabled program needs a
+	// realms pack even when its own policy leaves ShadowRealm out.
+	const packRealms = realms || runtimeCompiler;
 	const perfStats = perfStatsEnabled(environment);
 	const variantMismatch = (manifest: string): string | undefined => {
 		const pack = readPackManifest(manifest);
 		if (pack.target !== target)
 			return `${manifest} is a runtime pack for ${pack.target}, not ${target}`;
+		if ((pack.runtimeCompiler !== undefined) !== runtimeCompiler)
+			return runtimeCompiler
+				? `${manifest} is a runtime pack without the runtime compiler component, which engine.eval: true needs`
+				: `${manifest} is a runtime pack with the runtime compiler component, which only engine.eval: true links`;
 		const packPrimordials = pack.primordials ?? "locked";
 		if (packPrimordials !== primordials)
 			return `${manifest} is a runtime pack with ${packPrimordials} primordials, expected ${primordials}`;
-		if ((pack.realmsEnabled === true) !== realms)
-			return `${manifest} is a runtime pack with realms=${pack.realmsEnabled === true}, expected realms=${realms}`;
+		if ((pack.realmsEnabled === true) !== packRealms)
+			return `${manifest} is a runtime pack with realms=${pack.realmsEnabled === true}, expected realms=${packRealms}`;
 		const packSanitizer = pack.sanitizer ?? "none";
 		if (packSanitizer !== sanitizer)
 			return `${manifest} is a runtime pack with sanitizer ${packSanitizer}, not ${sanitizer}`;
@@ -341,8 +349,9 @@ export async function locatePack(
 			sanitizer,
 			environment,
 			primordials,
-			realms,
+			packRealms,
 			profileEnabled,
+			runtimeCompiler,
 		);
 	} catch (error) {
 		throw new ApplicationBuildError(

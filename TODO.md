@@ -1503,7 +1503,7 @@ distinct when measuring text work.
 
 ## Realm correctness and runtime capabilities
 
-- [ ] Decouple the baked eval compiler from the application's RegExp capability, so
+- [ ] Decouple the runtime compiler from the application's RegExp capability, so
       config resolution can accept `engine.eval: true` with `engine.regexp: false`
       (rejected today because the compiler shares the application's isolate). Remove
       the compiler cone's implicit RegExp dependencies or separate private compiler

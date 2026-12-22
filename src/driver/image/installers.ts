@@ -72,6 +72,7 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "url", deferredInPortableRunner: true },
 	{ name: "regexp", globals: ["RegExp"], deferredInPortableRunner: true },
 	{ name: "regexp_disabled", importOnly: true },
+	{ name: "shadow_realm_disabled", importOnly: true },
 	{ name: "unicode_normalization", deferredInPortableRunner: true },
 	{ name: "import_meta", globals: ["import.meta"], importOnly: true },
 	{ name: "date" },

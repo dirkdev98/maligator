@@ -432,8 +432,12 @@ const target = PACK_TARGETS.find(
 if (target === undefined)
 	throw new Error(`No Test262 runtime pack for ${process.platform} ${process.arch}`);
 let preparing = false;
+// Tests build with `engine.eval: true`, so the pack carries the runtime compiler,
+// whose private realm needs realms.
 const packOptions = {
 	test262: true,
+	realmsEnabled: true,
+	runtimeCompiler: true,
 	onCommand() {
 		if (preparing) return;
 		preparing = true;

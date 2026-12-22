@@ -145,14 +145,27 @@ static void mal_poc_resolve_installer_table(void) {
     mal_poc_select_members(1, &mal_poc_installer_json);
     mal_poc_select_members(2, &mal_poc_installer_map);
     mal_poc_select_members(3, &mal_poc_installer_set);
+    // Eval is part of the language surface too: an eval-enabled program's table lists
+    // the runtime compiler's row, which installs the runtime source hooks.
+    const MalPocInstaller *eval_row = nullptr;
+    i32 eval_at = 0;
+    for (i32 row = 0; row < mal_poc_installer_count; row++) {
+        const MalPocInstaller *installer = mal_poc_installer_rows[row];
+        if (installer != nullptr && installer->name != nullptr && strcmp(installer->name, "eval") == 0) {
+            eval_row = installer;
+            eval_at = row;
+        }
+    }
     // JSON module parsing and computed imports also need the pack's host hooks.
     i32 count = countof(test262_installs);
     selected_installs = calloc((usize) count + (usize) mal_poc_installer_json.installer_count +
-        (usize) mal_poc_installer_import_meta.installer_count, sizeof *selected_installs);
+        (usize) mal_poc_installer_import_meta.installer_count +
+        (eval_row == nullptr ? 0 : (usize) eval_row->installer_count), sizeof *selected_installs);
     if (selected_installs == nullptr) abort();
     memcpy(selected_installs, test262_installs, sizeof test262_installs);
     mal_poc_select_installs(1, &mal_poc_installer_json, &count);
     mal_poc_select_installs(4, &mal_poc_installer_import_meta, &count);
+    if (eval_row != nullptr) mal_poc_select_installs(eval_at, eval_row, &count);
     mal_runtime_image.host_installs = selected_installs;
     mal_runtime_image.host_install_count = count;
 #else

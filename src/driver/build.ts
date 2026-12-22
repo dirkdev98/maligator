@@ -858,11 +858,13 @@ export async function build(
 						...(options.link === "standalone" ? ["standalone"] : []),
 						...(options.entryObject === undefined ? [] : [sha256(options.entryObject)]),
 						...(product.runtimeCompiler === undefined ? [] : ["runtime-compiler"]),
+						...(product.hidesShadowRealm ? [SHADOW_REALM_DISABLED] : []),
 					]
 				: [
 						product.kind,
 						...(product.request.preciseRoots ? ["precise-roots"] : []),
 						...(product.request.realms ? ["realms"] : []),
+						...(product.hidesShadowRealm ? [SHADOW_REALM_DISABLED] : []),
 					],
 			...(options.conditions === undefined ? [] : [options.conditions]),
 			...(options.scriptGoals === undefined ? [] : [options.scriptGoals]),
@@ -931,22 +933,32 @@ function withdraw(trace: Trace, destination: DestinationRequest): void {
  * pack, whose target its families are encoded for and which decides the placement
  * `auto` resolves to; a portable build needs neither.
  */
-type Product =
+type Product = (
 	| {
 			readonly kind: "native";
 			readonly pack: RuntimePack;
 			readonly changedPackFile: () => string | undefined;
 			readonly request: OutputRequest & { readonly kind: "native" };
 			readonly placement: Placement;
-			/** The component an eval-enabled link adds, whose compiler the build's own is. */
-			readonly runtimeCompiler?: RuntimeCompilerComponent;
 	  }
 	| {
 			readonly kind: "portable";
-			readonly runtimeCompiler?: RuntimeCompilerComponent;
 			readonly request: OutputRequest & { kind: "portable" };
 			readonly placement: "production";
-	  };
+	  }
+) & {
+	/** The component an eval-enabled link adds, whose compiler the build's own is. */
+	readonly runtimeCompiler?: RuntimeCompilerComponent;
+	/**
+	 * Set when the program runs on a realms runtime only for the runtime compiler's
+	 * private realm, while its own policy leaves `engine.realms` off: the installer
+	 * table then carries the row that keeps ShadowRealm out of every realm.
+	 */
+	readonly hidesShadowRealm?: true;
+};
+
+/** The row whose engine policy keeps %ShadowRealm% out of a realms runtime. */
+const SHADOW_REALM_DISABLED = "shadow_realm_disabled";
 
 /**
  * With a `store`, the pack files a build verified stay trusted while their file
@@ -987,13 +999,10 @@ function productOf(
 					"an eval-enabled portable image requires a prepared runner pack",
 				);
 			const { pack } = readVerifiedPack(file);
-			if (
-				pack.realmsEnabled !== options.realms ||
-				(pack.primordials ?? "locked") !== (options.primordials ?? "locked")
-			)
+			if ((pack.primordials ?? "locked") !== (options.primordials ?? "locked"))
 				throw new CompilerUnavailableError(
 					"engine.eval: true",
-					"the portable image and runner pack require matching engine policies",
+					"the portable image and runner pack require matching primordial policies",
 				);
 			component = runtimeCompilerOf(file, pack, options);
 		}
@@ -1003,14 +1012,18 @@ function productOf(
 			throw new Error("register allocation applies to native executables only");
 		if (options.link !== undefined)
 			throw new Error("the link mode applies to native executables only");
+		// The runner of an eval-enabled image is a realms runtime, whatever the program's
+		// own realms policy.
+		const realms = options.realms === true || component !== undefined;
 		return {
 			kind,
 			...(component === undefined ? {} : { runtimeCompiler: component }),
+			...(realms && options.realms !== true ? { hidesShadowRealm: true } : {}),
 			request: {
 				kind,
 				...primordialOptions(options.primordials),
 				...evalCheck,
-				...(options.realms ? { realms: true } : {}),
+				...(realms ? { realms: true } : {}),
 				...(options.preciseRoots ? { preciseRoots: true } : {}),
 			},
 			placement: "production",
@@ -1043,15 +1056,25 @@ function productOf(
 		throw new Error(
 			`${file} has ${primordials} primordials, expected ${options.primordials}`,
 		);
-	const realms = pack.realmsEnabled === true;
-	if (options.realms !== undefined && options.realms !== realms)
-		throw new Error(`${file} has realms=${realms}, expected realms=${options.realms}`);
-	const realmOption = realms ? { realms: true as const } : {};
 	if (options.engine?.eval !== undefined) trace.details.runtimePack = pack.identity;
-	const component =
-		evalPolicy === true
-			? { runtimeCompiler: runtimeCompilerOf(file, pack, options) }
-			: {};
+	const runtimeCompiler =
+		evalPolicy === true ? runtimeCompilerOf(file, pack, options) : undefined;
+	// The pack decides the runtime the code is compiled for. A program with realms off
+	// runs on a realms pack only for the runtime compiler's private realm, which the
+	// component's manifest rule guarantees, and then hides ShadowRealm.
+	const realms = pack.realmsEnabled === true;
+	if (
+		options.realms !== undefined &&
+		options.realms !== realms &&
+		(options.realms || runtimeCompiler === undefined)
+	)
+		throw new Error(`${file} has realms=${realms}, expected realms=${options.realms}`);
+	const hidesShadowRealm = realms && options.realms === false;
+	const realmOption = realms ? { realms: true as const } : {};
+	const component = {
+		...(runtimeCompiler === undefined ? {} : { runtimeCompiler }),
+		...(hidesShadowRealm ? { hidesShadowRealm: true as const } : {}),
+	};
 	const policy = { ...primordialOptions(primordials), ...evalCheck };
 	if (pack.target !== "aarch64-apple-darwin" && placement === "development")
 		throw new Error("development placement patches arm64 Mach-O executables only");
@@ -1147,21 +1170,28 @@ function runtimeCompilerOf(
 }
 
 /**
- * The installers of a program, with the runtime compiler's own row, which its archive
- * holds, when it has one. The compiler's realm runs a subset of the program's rows.
+ * The installer table of a program: the rows its code selects, in table order, with
+ * the ShadowRealm policy row when the product hides it, and the runtime compiler's
+ * own row, which its archive holds, last. The compiler's realm runs a subset of the
+ * program's rows.
  */
-function withRuntimeCompiler(
+function programInstallers(
 	selected: ReadonlyArray<string>,
-	component: RuntimeCompilerComponent | undefined,
+	{ runtimeCompiler, hidesShadowRealm }: Product,
 ): ReadonlyArray<string> {
-	if (component === undefined) return selected;
-	const missing = component.installers.find((name) => !selected.includes(name));
+	const table = hidesShadowRealm
+		? INSTALLERS.map(({ name }) => name).filter(
+				(name) => name === SHADOW_REALM_DISABLED || selected.includes(name),
+			)
+		: selected;
+	if (runtimeCompiler === undefined) return table;
+	const missing = runtimeCompiler.installers.find((name) => !selected.includes(name));
 	if (missing !== undefined)
 		throw new CompilerUnavailableError(
 			"engine.eval: true",
 			`the runtime compiler needs the ${missing} installer, which the engine selection leaves out`,
 		);
-	return [...selected, "eval"];
+	return [...table, "eval"];
 }
 
 /**
@@ -2239,7 +2269,9 @@ class BuildRun {
 			const config = resolveBuildConfig({
 				engine: {
 					primordials: product.request.mutablePrimordials ? "mutable" : "locked",
-					realms: compiled ? product.pack.realmsEnabled : product.request.realms,
+					realms:
+						!product.hidesShadowRealm &&
+						(compiled ? product.pack.realmsEnabled : product.request.realms),
 					regexp: engine?.regexp,
 					temporal: engine?.temporal,
 					intl: { enabled: engine?.intl.enabled },
@@ -3483,7 +3515,7 @@ class BuildRun {
 				"portable runner",
 				options.engine,
 			);
-			const installers = withRuntimeCompiler(selected, product.runtimeCompiler);
+			const installers = programInstallers(selected, product);
 			return assembleImage(
 				records,
 				sourceRoot(this.#rootDirectory),
@@ -3887,7 +3919,7 @@ class BuildRun {
 			options.pack!,
 			options.engine,
 		);
-		return withRuntimeCompiler(selected, product.runtimeCompiler);
+		return programInstallers(selected, product);
 	}
 
 	#globals(module: Linked): ReadonlyArray<GlobalUse> {

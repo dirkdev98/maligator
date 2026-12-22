@@ -1,15 +1,31 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	writeFileSync,
+} from "node:fs";
 import { availableParallelism } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
 import { startDevelopmentDriver } from "../../scripts/development-driver.ts";
+import { sanitizerMode } from "../../src/build-flags.ts";
 import {
 	COMPILER_STORE_DIRECTORY,
 	maligatorCacheDirectory,
 } from "../../src/cache-root.ts";
-import { buildsNative, prepareHostPack, removeProjects, scratchRoot } from "./support.ts";
+import { supportsRuntimeCompiler } from "../../src/driver/pack.ts";
+import { sha256 } from "../../src/store/store.ts";
+import {
+	buildsNative,
+	hostTarget,
+	prepareHostPack,
+	removeProjects,
+	scratchRoot,
+} from "./support.ts";
 
 // Preparation compiles the runtime when the artifact cache lacks it.
 const PREPARE_TIMEOUT_MS = 20 * 60_000;
@@ -63,6 +79,42 @@ function buildOutputs(root: string): Array<string> {
 }
 
 const PARALLEL_GRAPH = { leaves: 2048, modules: 64, terms: 8, variant: "wide" } as const;
+
+const runtimeEvalHost =
+	hostTarget !== undefined && supportsRuntimeCompiler(hostTarget, sanitizerMode());
+
+const EVAL_PROGRAM = {
+	"main.mjs":
+		"let result;\n" +
+		'try { result = (0, eval)("6 * 7"); } catch (error) { result = error.name; }\n' +
+		"console.log(result, typeof ShadowRealm);\n",
+};
+
+/** Eval in a worker of each API, each reading its own global through its own compiler. */
+const EVAL_WORKERS = {
+	"main.mjs":
+		'import { once } from "node:events";\n' +
+		'import { Worker as NodeWorker } from "node:worker_threads";\n' +
+		'import { createWorkerUrl, Worker } from "maligator:workers";\n' +
+		'globalThis.who = "main";\n' +
+		'const node = new NodeWorker(new URL("./node-worker.mjs", import.meta.url));\n' +
+		'const [fromNode] = await once(node, "message");\n' +
+		'const web = new Worker(createWorkerUrl("./web-worker.mjs", import.meta.url));\n' +
+		"const fromWeb = await new Promise((resolve) => {\n" +
+		"\tweb.port.onmessage = (event) => resolve(event.data);\n" +
+		"});\n" +
+		"await Promise.all([node.terminate(), web.terminate()]);\n" +
+		'console.log(fromNode, fromWeb, eval("who"));\n',
+	"node-worker.mjs":
+		'import { parentPort } from "node:worker_threads";\n' +
+		'globalThis.who = "node-worker";\n' +
+		'parentPort.postMessage(`${eval("who")} ${Function("return typeof ShadowRealm")()}`);\n',
+	"web-worker.mjs":
+		'import { parentPort } from "maligator:workers";\n' +
+		'globalThis.who = "web-worker";\n' +
+		'parentPort.postMessage(`${eval("who")} ${Function("return typeof ShadowRealm")()}`);\n',
+	"maligator.build.ts": "export default { engine: { eval: true } };\n",
+};
 
 const ARGUMENTS = ["one", "two words"];
 
@@ -183,6 +235,46 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 			});
 		},
 		BUILD_TIMEOUT_MS,
+	);
+
+	test.skipIf(!runtimeEvalHost)(
+		"build links the runtime compiler only for engine.eval: true and exposes ShadowRealm only for engine.realms",
+		() => {
+			const root = projectWith(EVAL_PROGRAM);
+			const build = (engine: object) => {
+				writeFileSync(
+					path.join(root, "maligator.build.ts"),
+					`export default ${JSON.stringify({ engine })};\n`,
+				);
+				const built = maligator(root, ["build", "main.mjs"]);
+				expect(built.status, built.stderr).toBe(0);
+				const executable = built.stdout.trim();
+				return {
+					stdout: spawnSync(executable, { encoding: "utf8" }).stdout,
+					digest: sha256(readFileSync(executable)),
+				};
+			};
+			const enabled = build({ eval: true });
+			expect(enabled.stdout).toBe("42 undefined\n");
+			const realms = build({ eval: true, realms: true });
+			expect(realms.stdout).toBe("42 function\n");
+			const disabled = build({ eval: false });
+			expect(disabled.stdout).toBe("EvalError undefined\n");
+			expect(build({ eval: true })).toEqual(enabled);
+			expect(new Set([enabled.digest, realms.digest, disabled.digest]).size).toBe(3);
+		},
+		PREPARE_TIMEOUT_MS,
+	);
+
+	test.skipIf(!runtimeEvalHost)(
+		"eval runs in workers of both APIs, each against its own global",
+		() => {
+			const root = projectWith(EVAL_WORKERS);
+			const run = maligator(root, ["run", "main.mjs"]);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe("node-worker undefined web-worker undefined main\n");
+		},
+		PREPARE_TIMEOUT_MS,
 	);
 
 	test(

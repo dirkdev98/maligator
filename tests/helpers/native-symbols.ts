@@ -35,3 +35,16 @@ export async function matchingNativeSymbols(
 	]);
 	return symbols.sort();
 }
+
+/** Symbols only the runtime compiler component defines, so an eval-free link has none. */
+export const RUNTIME_COMPILER_SYMBOLS = [
+	"mal_poc_installer_eval",
+	"mal_portable_plan_load",
+];
+
+export function runtimeCompilerSymbols(binary: string): Promise<Array<string>> {
+	return matchingNativeSymbols(
+		binary,
+		(symbol, type) => type !== "U" && RUNTIME_COMPILER_SYMBOLS.includes(symbol),
+	);
+}

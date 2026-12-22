@@ -1,27 +1,17 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import {
-	compilePackEntry,
-	prepareLinuxPack,
-	preparePack,
-} from "../bench/poc/pack/prepare.ts";
+import { compilePackEntry } from "../bench/poc/pack/prepare.ts";
 import { prepareRunner, runnerForImage } from "../bench/poc/runner/prepare.ts";
 import { locatePack, rejectUnsupportedConfiguration } from "./application-build.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
-import { sanitizerMode } from "./build-flags.ts";
 import { compilerStoreDirectory } from "./cache-root.ts";
 import { parseCliArgs } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { formatDiagnostic, isCompileError } from "./compiler/diagnostics.ts";
 import { stripDefinitionTypes } from "./definition-module.ts";
 import { build } from "./driver/build.ts";
-import {
-	isLinuxPackTarget,
-	PACK_TARGETS,
-	supportsRuntimeCompiler,
-} from "./driver/pack.ts";
-import type { PackTarget } from "./driver/pack.ts";
+import { PACK_TARGETS } from "./driver/pack.ts";
 import { FFI_NATIVE_LINK_REQUIRED } from "./ffi/module-contract.ts";
 import { prepareNativeFfi } from "./ffi/native.ts";
 import { developmentInstallation } from "./installation-node.ts";
@@ -46,35 +36,6 @@ function report(line: string): void {
 	process.stderr.write(`${line}\n`);
 }
 
-/**
- * The pack of an eval-enabled fixture. Commands reject `engine.eval` before they look
- * for a pack, so only fixtures prepare the one that carries the runtime compiler.
- */
-function evalPack(
-	{ engine }: ResolvedBuildConfig,
-	target: PackTarget,
-	profileEnabled: boolean | undefined,
-): string {
-	const sanitizer = sanitizerMode(process.env);
-	if (!supportsRuntimeCompiler(target, sanitizer) || !engine.realms)
-		throw new CompilerUnavailableError(
-			`an eval-enabled fixture for ${target} with sanitizer ${sanitizer} and realms=${engine.realms}`,
-		);
-	const options = {
-		environment: process.env,
-		primordials: engine.primordials,
-		realmsEnabled: true,
-		profileEnabled,
-		sanitizer,
-		runtimeCompiler: true,
-	};
-	return (
-		isLinuxPackTarget(target)
-			? prepareLinuxPack({ ...options, target })
-			: preparePack(options)
-	).packJson;
-}
-
 // The native tests expose a synchronous harness. Isolate the asynchronous driver so
 // the parent never has to synchronize with its own compiler or linker callbacks.
 try {
@@ -90,13 +51,7 @@ try {
 		production,
 		measure,
 	} = JSON.parse(readFileSync(0, "utf8")) as FixtureBuild;
-	const runtimeEval = config.engine.eval === true;
-	if (runtimeEval)
-		rejectUnsupportedConfiguration({
-			...config,
-			engine: { ...config.engine, eval: false },
-		});
-	else rejectUnsupportedConfiguration(config);
+	rejectUnsupportedConfiguration(config);
 	if (product === "portable" && Object.keys(config.ffi).length !== 0)
 		throw new Error(FFI_NATIVE_LINK_REQUIRED);
 	const host = nativeRustTarget(process.platform, process.arch);
@@ -107,19 +62,17 @@ try {
 		);
 	const projectRoot = process.cwd();
 	const installation = developmentInstallation(import.meta.dirname);
-	const pack = runtimeEval
-		? evalPack(config, target, profileEnabled)
-		: await locatePack(
-				{
-					projectRoot,
-					environment: process.env,
-					runtimePack: installation.runtimePack,
-					report,
-				},
-				target,
-				config.engine,
-				{ prepareFixtureVariant: true, profileEnabled },
-			);
+	const pack = await locatePack(
+		{
+			projectRoot,
+			environment: process.env,
+			runtimePack: installation.runtimePack,
+			report,
+		},
+		target,
+		config.engine,
+		{ prepareFixtureVariant: true, profileEnabled },
+	);
 	function compileEntry(source: string, fixtureSource?: string): Uint8Array {
 		const scratch = mkdtempSync(
 			path.join(
@@ -171,7 +124,7 @@ try {
 		output,
 		...(product === "native"
 			? { pack, target, entryObject }
-			: runtimeEval
+			: config.engine.eval === true
 				? { pack }
 				: {}),
 		product,

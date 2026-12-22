@@ -26,6 +26,7 @@ export function developmentInstallation(
 			primordials,
 			realmsEnabled,
 			profileEnabled,
+			runtimeCompiler,
 		) {
 			const { prepareLinuxPack, preparePack } =
 				await import("../bench/poc/pack/prepare.ts");
@@ -36,6 +37,7 @@ export function developmentInstallation(
 				primordials,
 				realmsEnabled,
 				profileEnabled,
+				runtimeCompiler,
 				onCommand() {
 					if (compiling) return;
 					compiling = true;

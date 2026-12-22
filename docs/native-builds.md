@@ -102,12 +102,15 @@ node bench/poc/pack/prepare.ts --sanitizer ubsan                   # Darwin UBSa
 node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu --sanitizer asan
 ```
 
-`--realms --runtime-compiler` adds the runtime compiler component to a Darwin pack.
-It is the compiler frontend built as a portable image, with the executor that runs
-it, in `lib/libmal_runtime_compiler.a`. Only an internal build with
-`engine.eval: true` links it, and the build rejects a component that another
-compiler revision prepared. The component compiles eval code in a private realm of
-the running process, so it needs a realms-enabled pack.
+`--realms --runtime-compiler` adds the runtime compiler component to a pack. It is
+the compiler frontend built as a portable image, with the executor that runs it, in
+`lib/libmal_runtime_compiler.a`. A build with `engine.eval: true` selects a pack with
+the component and links it; every other build selects a pack without one. The build
+rejects a component that another compiler revision prepared. The component compiles
+eval code in a private realm of the running process, so it needs a realms-enabled
+pack. A program that leaves `engine.realms` off still runs on that pack, and its
+image adds the `shadow_realm_disabled` installer row so no realm creates
+`%ShadowRealm%`. An installed CLI reads that pack from `runtime-libraries/eval/`.
 
 Each isolate keeps the plans it compiled, so a repeated `eval` or `Function` with the
 same source and context binds a cached plan instead of compiling again. The cache
@@ -298,18 +301,18 @@ key keeps the complete intrinsic surface.
 
 ## Engine policy and eval
 
-`engine.regexp` and `engine.eval` leave the C runtime archive unchanged, so every
-configuration of a flavour shares one archive. The compiler records the policy in the
-image header (`MalEnginePolicy` in `runtime/src/vm.h`), and the isolate started from
-that image enforces it. Without RegExp, `%RegExp%` is not installed and every way to
-create a RegExp object throws a TypeError. Without eval, eval and the Function
-constructors throw an EvalError. The RegExp engine still links by use.
+`engine.regexp` and `engine.eval: false` or `"compile-check"` leave the C runtime
+archive unchanged, so those configurations of a flavour share one archive. The
+compiler records the policy in the image header (`MalEnginePolicy` in
+`runtime/src/vm.h`), and the isolate started from that image enforces it. Without
+RegExp, `%RegExp%` is not installed and every way to create a RegExp object throws a
+TypeError. Without eval, eval and the Function constructors throw an EvalError. The
+RegExp engine still links by use.
 
-The baked eval compiler is a component of its own (`runtime/src/eval`): an archive of
-the compiler wire, its native overlay, and the unit that registers them, keyed by the
-runtime archive and the compiler wire. Only `engine.eval: true` links it. Code
-compiled at run time carries no host manifest, so that link also names the
-normalization engine and, when the policy allows it, the RegExp engine.
+`engine.eval: true` links the realms pack that carries the
+[runtime compiler component](#runtime-packs) instead. Code compiled at run time
+carries no host manifest, so an eval-enabled link keeps every language component the
+engine policy allows.
 
 ## Rust archive
 

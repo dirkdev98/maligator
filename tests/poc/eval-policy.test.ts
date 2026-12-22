@@ -1,12 +1,17 @@
-import { spawnSync } from "node:child_process";
 import { renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
+import { locatePack } from "../../src/application-build.ts";
 import type { EvalPolicy } from "../../src/build-config-values.ts";
 import type { Diagnostic } from "../../src/compiler/diagnostics.ts";
 import { readPackManifest } from "../../src/driver/pack.ts";
 import type { JobSpan } from "../../src/driver/trace.ts";
+import { developmentInstallation } from "../../src/installation-node.ts";
+import {
+	RUNTIME_COMPILER_SYMBOLS,
+	runtimeCompilerSymbols,
+} from "../helpers/native-symbols.ts";
 import {
 	build,
 	buildsNative,
@@ -56,14 +61,158 @@ try {
 	console.log(error.name);
 }
 `;
-/** Symbols only the runtime compiler component defines. */
-const COMPONENT_SYMBOLS = ["_mal_poc_installer_eval", "_mal_portable_plan_load"];
+/**
+ * The nine runtime eval cases, each a CommonJS module, whose function code is sloppy
+ * as a Script's is. `visible` marks a direct call of the global eval or Function,
+ * which `"compile-check"` rejects; an alias or a parameter named eval is not one.
+ * `output` is what Node prints for the case.
+ */
+const EV_CASES = [
+	{
+		name: "case-1",
+		visible: false,
+		output: "42 true\ntrue\n",
+		source: `const run = (0, eval)
+console.log(run("1; if (true) { 6 * 7 }"), run("var __empty") === undefined)
+const o = { toString() { throw 1 } }
+console.log(run(o) === o)
+`,
+	},
+	{
+		name: "case-2",
+		visible: true,
+		output: "[2,2,8,8]\n",
+		source: `globalThis.__mg = 8
+function choose() {
+  let __mg = 1
+  const other = eval
+  return [(eval)("++__mg"), __mg, other("__mg"), eval?.("__mg")]
+}
+console.log(JSON.stringify(choose()))
+delete globalThis.__mg
+`,
+	},
+	{
+		name: "case-3",
+		visible: false,
+		output: "5 ordinary-x\n",
+		source: `function invoke(eval) {
+  let x = 5
+  return eval("x")
+}
+console.log(invoke(globalThis.eval), invoke(s => "ordinary-" + s))
+`,
+	},
+	{
+		name: "case-4",
+		visible: true,
+		output: "3 10 4 4\n",
+		source: `function make(v) {
+  let x = v
+  const inc = eval("() => ++x")
+  return [inc, () => x]
+}
+const [a, read] = make(2)
+const [b] = make(9)
+console.log(a(), b(), a(), read())
+`,
+	},
+	{
+		name: "case-5",
+		visible: true,
+		output: '[[4,"undefined"],"undefined"]\n',
+		source: `function sloppy() {
+  eval("var a = 4; let b = 5")
+  return [a, typeof b]
+}
+function strict() {
+  "use strict"
+  eval("var a = 4")
+  return typeof a
+}
+console.log(JSON.stringify([sloppy(), strict()]))
+`,
+	},
+	{
+		name: "case-6",
+		visible: true,
+		output: "9\n",
+		source: `class Base { value() { return 7 } }
+class C extends Base {
+  #n = 2
+  read() { return eval("super.value() + this.#n") }
+}
+console.log(new C().read())
+`,
+	},
+	{
+		name: "case-7",
+		visible: true,
+		output: "SyntaxError 3\n",
+		source: `let n = 0
+for (let i = 0; i < 3; i++) eval("n++")
+try { eval("n++; let x; let x") } catch (e) { console.log(e.name, n) }
+`,
+	},
+	{
+		name: "case-8",
+		visible: true,
+		output: "15 true true\n",
+		source: `globalThis.__mg = 12
+function build() {
+  let __mg = 2
+  return Function("p", "return p + __mg")
+}
+const a = build(), b = build()
+console.log(a(3), a !== b, a.prototype !== b.prototype)
+delete globalThis.__mg
+`,
+	},
+	{
+		name: "case-9",
+		visible: true,
+		output: "x|return x|x|return x\n",
+		source: `const log = []
+const mark = s => ({ toString() { log.push(s); return s } })
+for (let i = 0; i < 2; i++) Function(mark("x"), mark("return x"))
+console.log(log.join("|"))
+`,
+	},
+] as const;
 
-function componentSymbols(target: Project): Array<string> {
-	const symbols = spawnSync("nm", ["-gj", target.output], { encoding: "utf8" });
-	if (symbols.status !== 0) throw new Error(symbols.stderr);
-	const defined = new Set(symbols.stdout.split("\n"));
-	return COMPONENT_SYMBOLS.filter((symbol) => defined.has(symbol));
+/** Runs every case, so a case that throws reports its error and the next one still runs. */
+const EV_CASES_MAIN = `for (const [name, load] of [
+${EV_CASES.map(({ name }) => `	[${JSON.stringify(name)}, () => require(${JSON.stringify(`./${name}.cjs`)})],`).join("\n")}
+]) {
+	try { load(); } catch (error) { console.log(name, error.name); }
+}
+`;
+
+function evCasesProject(): Project {
+	const project = sourceProject({
+		"main.cjs": EV_CASES_MAIN,
+		...Object.fromEntries(EV_CASES.map(({ name, source }) => [`${name}.cjs`, source])),
+	});
+	return {
+		...project,
+		graph: { ...project.graph, entry: path.join(project.graph.root, "main.cjs") },
+	};
+}
+
+/** The pack the product selects for `engine` on this host, through the checkout's installation. */
+function productPack(engine: { eval: EvalPolicy; realms?: boolean }): Promise<string> {
+	const { MALIGATOR_RUNTIME_PACK: _override, ...environment } = process.env;
+	return locatePack(
+		{
+			environment,
+			projectRoot: process.cwd(),
+			runtimePack: developmentInstallation(path.resolve(import.meta.dirname, "../../src"))
+				.runtimePack,
+			report() {},
+		},
+		hostTarget!,
+		engine,
+	);
 }
 
 function writeConfig(file: string, evalPolicy?: EvalPolicy, regexp = true): void {
@@ -208,7 +357,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 
 		test.skipIf(hostTarget !== "aarch64-apple-darwin")(
 			"only an eval-enabled build links the pack's runtime compiler component",
-			() => {
+			async () => {
 				const component = prepareHostPack({
 					realmsEnabled: true,
 					runtimeCompiler: true,
@@ -223,7 +372,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 				const off = run(component);
 				expect(off.status, off.stderr).toBe(0);
 				const disabled = executableDigest(target);
-				expect(componentSymbols(target)).toEqual([]);
+				expect(await runtimeCompilerSymbols(target.output)).toEqual([]);
 				expect(outputs(target).product).toBe("EvalError\n");
 
 				writeConfig(config, "compile-check");
@@ -234,7 +383,9 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 				writeConfig(config, true);
 				const enabled = run(component);
 				expect(enabled.status, enabled.stderr).toBe(0);
-				expect(componentSymbols(target)).toEqual(COMPONENT_SYMBOLS);
+				expect(await runtimeCompilerSymbols(target.output)).toEqual(
+					RUNTIME_COMPILER_SYMBOLS,
+				);
 				expect(outputs(target)).toEqual({ product: "42\n", node: "42\n" });
 
 				writeConfig(config, false);
@@ -243,6 +394,53 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 				expect(executableDigest(target)).toBe(disabled);
 			},
 			20 * 60_000,
+		);
+
+		test("the driver compiled for this host is eval-free", async () => {
+			if (driver === undefined) return;
+			expect(await runtimeCompilerSymbols(driver)).toEqual([]);
+		});
+
+		test(
+			"the nine eval cases run, fail at run time or fail the build as the configured policy says",
+			async () => {
+				const target = evCasesProject();
+				const config = path.join(target.graph.root, "maligator.build.ts");
+				const run = (pack: string) =>
+					build(target, pack, ["--config", config, "--workers", "0"], driver);
+
+				writeConfig(config, false);
+				const off = run(await productPack({ eval: false }));
+				expect(off.status, off.stderr).toBe(0);
+				expect(await runtimeCompilerSymbols(target.output)).toEqual([]);
+				expect(outputs(target).product).toBe(
+					EV_CASES.map(({ name }) => `${name} EvalError\n`).join(""),
+				);
+
+				writeConfig(config, "compile-check");
+				const checked = run(await productPack({ eval: "compile-check" }));
+				expect(checked.status).toBe(1);
+				const rejected = new Set(
+					[
+						...checked.stderr.matchAll(
+							/(case-\d)\.cjs:\d+:\d+: .*engine\.eval is "compile-check"/g,
+						),
+					].map((match) => match[1]),
+				);
+				expect([...rejected].sort()).toEqual(
+					EV_CASES.filter(({ visible }) => visible).map(({ name }) => name),
+				);
+
+				writeConfig(config, true);
+				const enabled = run(await productPack({ eval: true }));
+				expect(enabled.status, enabled.stderr).toBe(0);
+				expect(await runtimeCompilerSymbols(target.output)).toEqual(
+					RUNTIME_COMPILER_SYMBOLS,
+				);
+				const expected = EV_CASES.map(({ output }) => output).join("");
+				expect(outputs(target)).toEqual({ product: expected, node: expected });
+			},
+			30 * 60_000,
 		);
 
 		test("runtime compilation requires RegExp in the requested engine", () => {

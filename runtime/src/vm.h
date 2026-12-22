@@ -1378,9 +1378,16 @@ typedef enum MalEnginePolicy {
     MAL_ENGINE_POLICY_NO_REGEXP = 1u << 0,
     /** `engine.eval` other than true: eval and the Function constructors throw EvalError. */
     MAL_ENGINE_POLICY_NO_EVAL = 1u << 1,
+    /**
+     * `engine.realms: false` on a realms runtime, which an eval-enabled program runs on
+     * for its private compiler realm: no realm creates %ShadowRealm%, so neither the
+     * global nor any other path reaches it.
+     */
+    MAL_ENGINE_POLICY_NO_SHADOW_REALM = 1u << 2,
 } MalEnginePolicy;
 
-#define MAL_ENGINE_POLICY_MASK (MAL_ENGINE_POLICY_NO_REGEXP | MAL_ENGINE_POLICY_NO_EVAL)
+#define MAL_ENGINE_POLICY_MASK \
+    (MAL_ENGINE_POLICY_NO_REGEXP | MAL_ENGINE_POLICY_NO_EVAL | MAL_ENGINE_POLICY_NO_SHADOW_REALM)
 
 typedef struct MalRuntimeImage {
     i32 function_count;

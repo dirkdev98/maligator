@@ -503,14 +503,18 @@ export interface MaligatorBuildConfig {
 		 */
 		primordials?: "locked" | "mutable";
 		/** Control dynamic compilation in the application image. `false` makes eval and
-		 * function constructors throw at runtime. `true` embeds the compiler, which requires
-		 * `engine.regexp` to be enabled. `"compile-check"` also rejects statically visible
-		 * dynamic compilation calls during the build.
+		 * function constructors throw at runtime. `true` links the runtime compiler on every
+		 * build target and requires `engine.regexp`: a macOS arm64 executable is about 37 MB,
+		 * and the first eval takes about 30 ms and raises peak memory by about 100 MB.
+		 * `"compile-check"` also rejects statically visible dynamic compilation calls during
+		 * the build.
 		 * @default false
 		 * @see https://maligator.ddv.tools/api/build#engine.eval
 		 */
 		eval?: boolean | "compile-check";
-		/** Enable ShadowRealm. Evaluating source in a realm also requires `engine.eval: true`.
+		/** Expose ShadowRealm. Evaluating source in a realm also requires `engine.eval: true`.
+		 * An eval-enabled program runs on the realms runtime either way; without this
+		 * setting, ShadowRealm stays hidden.
 		 * @default false
 		 */
 		realms?: boolean;

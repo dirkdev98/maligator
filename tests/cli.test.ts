@@ -15,6 +15,8 @@ import { describe, expect, it } from "vitest";
 import { BUILD_CONFIG_NAME } from "../src/cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, parseCliArgs } from "../src/cli.ts";
 import { COMPILER_UNAVAILABLE } from "../src/compiler-unavailable.ts";
+import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
+import { PACK_MANIFEST_SCHEMA } from "../src/driver/pack.ts";
 import { PINNED_ZIG_VERSION } from "../src/toolchain-fetch.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
@@ -474,38 +476,26 @@ describe("command shell", () => {
 		}
 	});
 
-	it.each([
-		{
-			option: "build --artifact",
-			args: ["build", "entry.mjs", "--production", "--artifact", "out"],
-		},
-		{
-			option: "engine.eval: true in the build configuration",
-			args: ["build", "entry.mjs"],
-			config: "export default { engine: { eval: true } };\n",
-		},
-	])(
-		"rejects $option, which the new compiler cannot honor, before touching the project",
-		({ option, args, config }) => {
-			const dir = tmpdir();
-			try {
-				writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
-				if (config !== undefined)
-					writeFileSync(path.join(dir, BUILD_CONFIG_NAME), config);
-				const before = readdirSync(dir).sort();
-				const result = invokeCli(args, dir);
-				expect(result.status).toBe(1);
-				expect(result.stdout).toBe("");
-				// Node may add its own warnings around the one-line error.
-				expect(result.stderr.split("\n")).toContain(
-					`error: ${option} is not available with the new compiler yet (${COMPILER_UNAVAILABLE})`,
-				);
-				expect(readdirSync(dir).sort()).toEqual(before);
-			} finally {
-				rmSync(dir, { recursive: true, force: true });
-			}
-		},
-	);
+	it("rejects build --artifact, which the new compiler cannot honor, before touching the project", () => {
+		const dir = tmpdir();
+		try {
+			writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
+			const before = readdirSync(dir).sort();
+			const result = invokeCli(
+				["build", "entry.mjs", "--production", "--artifact", "out"],
+				dir,
+			);
+			expect(result.status).toBe(1);
+			expect(result.stdout).toBe("");
+			// Node may add its own warnings around the one-line error.
+			expect(result.stderr.split("\n")).toContain(
+				`error: build --artifact is not available with the new compiler yet (${COMPILER_UNAVAILABLE})`,
+			);
+			expect(readdirSync(dir).sort()).toEqual(before);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	it("reports a runtime pack that MALIGATOR_RUNTIME_PACK names but that does not exist", () => {
 		const dir = tmpdir();
@@ -522,6 +512,49 @@ describe("command shell", () => {
 			expect(result.stdout).toBe("");
 			expect(result.stderr).toContain(`no runtime pack at ${missing}`);
 			expect(readdirSync(dir)).toEqual(["entry.mjs"]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("reports a MALIGATOR_RUNTIME_PACK without the runtime compiler for an eval-enabled build", () => {
+		const dir = tmpdir();
+		try {
+			writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
+			writeFileSync(
+				path.join(dir, BUILD_CONFIG_NAME),
+				"export default { engine: { eval: true } };\n",
+			);
+			const packs = tmpdir();
+			const manifest = path.join(packs, "pack.json");
+			writeFileSync(
+				manifest,
+				JSON.stringify({
+					schema: PACK_MANIFEST_SCHEMA,
+					abiVersion: PACK_ABI_VERSION,
+					target: "aarch64-apple-darwin",
+					identity: "plain",
+					minimumOs: "14.0",
+					sdk: { version: "15.0", path: "/sdk" },
+					installers: [],
+					linkInputs: [],
+					linkArgs: [],
+					files: [],
+				}),
+			);
+			const before = readdirSync(dir).sort();
+			const result = invokeCli(
+				["build", "entry.mjs", "--target", "aarch64-apple-darwin"],
+				dir,
+				{ ...process.env, MALIGATOR_RUNTIME_PACK: manifest },
+			);
+			rmSync(packs, { recursive: true, force: true });
+			expect(result.status).toBe(1);
+			expect(result.stdout).toBe("");
+			expect(result.stderr).toContain(
+				`${manifest} is a runtime pack without the runtime compiler component, which engine.eval: true needs`,
+			);
+			expect(readdirSync(dir).sort()).toEqual(before);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

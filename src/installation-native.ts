@@ -5,16 +5,30 @@ import type { CliInstallation } from "./cli-commands.ts";
 import { packagedRuntimeDirectory } from "./prebuilt-runtime.ts";
 
 const PACK_MANIFEST = "pack.json";
+/** Where the platform package ships the realms pack with the runtime compiler component. */
+const EVAL_PACK_DIRECTORY = "eval";
 
 /**
  * The compiled CLI runs from its platform package, whose runtime directory ships the
- * runtime pack for its own target. It reads no checkout and needs no Rust toolchain.
+ * runtime pack for its own target, and for eval-enabled builds the pack that carries
+ * the runtime compiler. It reads no checkout and needs no Rust toolchain.
  */
 export function cliInstallation(): CliInstallation {
 	setCacheMaintenanceCommand([process.execPath]);
 	return {
-		runtimePack(_target, _onPrepare, _sanitizer, environment) {
-			const directory = packagedRuntimeDirectory(environment, PACK_MANIFEST);
+		runtimePack(
+			_target,
+			_onPrepare,
+			_sanitizer,
+			environment,
+			_primordials,
+			_realmsEnabled,
+			_profileEnabled,
+			runtimeCompiler,
+		) {
+			const runtime = packagedRuntimeDirectory(environment, PACK_MANIFEST);
+			const directory =
+				runtime && (runtimeCompiler ? path.join(runtime, EVAL_PACK_DIRECTORY) : runtime);
 			const manifest = directory && path.join(directory, PACK_MANIFEST);
 			return manifest !== undefined && existsSync(manifest)
 				? Promise.resolve(manifest)

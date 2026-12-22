@@ -35,6 +35,7 @@ import {
 import { prepareProductCliBuild } from "../src/product-builder.ts";
 import { ensureNativeArtifacts } from "../src/runtime-build.ts";
 import { requireToolchain, resolvePathExecutable } from "../src/toolchain.ts";
+import { runtimeCompilerSymbols } from "../tests/helpers/native-symbols.ts";
 import { requireHeapLimit } from "./heap-limit.ts";
 import { isolatedToolsDirectory } from "./isolated-tools.ts";
 import { checkLargeInputs } from "./selfhost-large-inputs.ts";
@@ -187,6 +188,14 @@ const distributedCli = path.join(distribution, "maligator");
 copyFileSync(cli, distributedCli);
 chmodSync(distributedCli, 0o755);
 console.log(`ok   copied selected product CLI (${distributedCli})`);
+// The CLI compiles applications ahead of time and never evaluates source at run time,
+// so its own link must not carry the runtime compiler that eval-enabled programs do.
+const cliRuntimeCompiler = await runtimeCompilerSymbols(distributedCli);
+if (cliRuntimeCompiler.length > 0)
+	throw new Error(
+		`the product CLI links the runtime compiler component (${cliRuntimeCompiler.join(", ")})`,
+	);
+console.log("ok   product CLI links no runtime compiler component");
 writeFileSync(
 	path.join(reports, "identity.json"),
 	`${JSON.stringify({ sourceCli: cli, bytes: statSync(distributedCli).size, sha256: createHash("sha256").update(readFileSync(distributedCli)).digest("hex"), providedCli: providedCli ?? null, supervisorOnly, platform: process.platform, arch: process.arch, node: process.version }, null, 2)}\n`,

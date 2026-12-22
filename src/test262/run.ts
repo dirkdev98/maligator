@@ -16,6 +16,7 @@ import { isCompileError } from "../compiler/diagnostics.ts";
 import { portableImageCode } from "../compiler/portable.ts";
 import { VerificationError } from "../compiler/verify.ts";
 import { build, BuildSession } from "../driver/build.ts";
+import type { EngineSelection } from "../driver/image/installers.ts";
 import type { ProductKind } from "../driver/protocol.ts";
 import { Trace } from "../driver/trace.ts";
 import { test262LoadInputs } from "./cache.ts";
@@ -55,6 +56,14 @@ export interface Test262Observation {
 }
 
 type WorkerReply = { observation: Test262Observation } | { error: string };
+
+/** The full language surface, as the conformance pack installs it, with runtime eval. */
+const RUNTIME_EVAL_ENGINE: EngineSelection = {
+	eval: true,
+	regexp: true,
+	temporal: true,
+	intl: { enabled: true, features: [] },
+};
 
 function stageTest(
 	options: Test262RunOptions,
@@ -129,9 +138,10 @@ async function observe(
 				output,
 				product: options.product,
 				primordials: "mutable",
-				...(options.product === "native"
-					? { pack: options.pack, listFamilies: true }
-					: {}),
+				realms: true,
+				engine: RUNTIME_EVAL_ENGINE,
+				pack: options.pack,
+				...(options.product === "native" ? { listFamilies: true } : {}),
 				store: options.store,
 				persistence: "full",
 				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
