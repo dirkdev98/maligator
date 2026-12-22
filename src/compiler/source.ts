@@ -4291,7 +4291,7 @@ class FamilyLowering {
 		const layout = this.#context.evalLayout;
 		const variable = layout?.variableEnvironment;
 		if (variable === undefined) {
-			this.#assignSloppyGlobal(name, value, position);
+			this.#assignGlobal(name, value, position);
 			return;
 		}
 		const environment = layout!.environments[variable]!;
@@ -5154,7 +5154,7 @@ class FamilyLowering {
 		const builder = this.builder;
 		const name = node.id!;
 		const assign = () =>
-			this.#assignSloppyGlobal(
+			this.#assignGlobal(
 				name,
 				this.#readBinding(this.#lookup(name.name)!, position),
 				position,
@@ -7646,42 +7646,13 @@ class FamilyLowering {
 		);
 	}
 
-	/**
-	 * Assigns a free identifier, which strict code may do only while the global
-	 * object has the property.
-	 */
+	/** Assigns a free identifier, which only sloppy code may create. */
 	#assignGlobal(node: ESTree.Identifier, value: number, position: number): void {
-		if (this.#context.script && !this.#strict) {
-			this.#assignSloppyGlobal(node, value, position);
-			return;
-		}
 		this.builder.emit(
 			Op.SetGlobal,
 			position,
 			this.builder.propertyName(node.name),
-			0,
-			value,
-		);
-	}
-
-	#assignSloppyGlobal(node: ESTree.Identifier, value: number, position: number): void {
-		// CommonJS keeps the plain property store, which does not see a script's global
-		// lexical bindings.
-		if (this.#context.script) {
-			this.builder.emit(
-				Op.SetGlobal,
-				position,
-				this.builder.propertyName(node.name),
-				GlobalWrite.sloppy,
-				value,
-			);
-			return;
-		}
-		this.builder.emit(
-			Op.SetNamedSloppy,
-			position,
-			this.#runtime("globalObject", position, []),
-			this.builder.propertyName(node.name),
+			this.#strict ? GlobalWrite.strict : GlobalWrite.sloppy,
 			value,
 		);
 	}
