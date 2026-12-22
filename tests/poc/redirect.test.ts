@@ -1,16 +1,19 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { oracle, requireBuild } from "../../bench/poc/scaling/harness.ts";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { oracle, requireBuild, WatchProcess } from "../../bench/poc/scaling/harness.ts";
+import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import { run } from "../compiler/program.ts";
 import {
 	build,
 	buildsNative,
 	cleanCopy,
+	executableDigest,
 	preparedPack,
 	removeProjects,
 	sourceProject,
 } from "./support.ts";
+import type { Project } from "./support.ts";
 
 afterAll(removeProjects);
 
@@ -20,6 +23,66 @@ function reader(binding: "A" | "B"): string {
 import { B } from "./b.js"
 export function f() { return ${binding} }
 `;
+}
+
+type Rebuild = (
+	edits: Readonly<Record<string, string>>,
+) => TraceDocument | Promise<TraceDocument>;
+
+/** Builds a target cold, then gives `use` a way to edit files and rebuild with the traced work. */
+async function withRebuilds(
+	mode: "restart" | "watch",
+	target: Project,
+	pack: string,
+	use: (rebuild: Rebuild) => Promise<void>,
+): Promise<void> {
+	const write = (edits: Readonly<Record<string, string>>) => {
+		const files = Object.keys(edits).map((file) => path.join(target.graph.root, file));
+		for (const [index, text] of Object.values(edits).entries())
+			writeFileSync(files[index]!, text);
+		return files.at(-1)!;
+	};
+	if (mode === "restart") {
+		requireBuild("cold build", build(target, pack));
+		await use((edits) => {
+			write(edits);
+			return requireBuild(Object.keys(edits).join(), build(target, pack));
+		});
+		return;
+	}
+	const traceFile = path.join(target.root, "watch.json");
+	const watcher = new WatchProcess({
+		entry: target.graph.entry,
+		output: target.output,
+		store: target.store,
+		pack,
+		args: ["--placement", "production", "--trace", traceFile],
+	});
+	try {
+		expect((await watcher.build(0, 60_000)).ok).toBe(true);
+		await use(async (edits) => {
+			const after = watcher.messages.length;
+			const last = write(edits);
+			const report = await watcher.next(
+				({ type, changedInputs }) =>
+					type === "build" &&
+					((changedInputs as Array<string> | undefined) ?? []).includes(last),
+				after,
+				30_000,
+			);
+			expect(report?.ok).toBe(true);
+			// The report is printed before its trace file is written.
+			return await vi.waitFor(() => {
+				const trace = JSON.parse(readFileSync(traceFile, "utf8")) as TraceDocument & {
+					generation: number;
+				};
+				expect(trace.generation).toBe(report!.generation);
+				return trace;
+			});
+		});
+	} finally {
+		await watcher.quit();
+	}
 }
 
 describe.skipIf(!buildsNative)("R09 equal-value redirects", () => {
@@ -79,4 +142,65 @@ describe.skipIf(!buildsNative)("R09 equal-value redirects", () => {
 			linkJobs: 0,
 		});
 	});
+
+	test.each(["restart", "watch"] as const)(
+		"live bindings follow a reexport to an identical module and, on %s, only that module's edits",
+		async (mode) => {
+			const counter = (start: number) =>
+				`export let n = ${start}\nexport function step() {\n\tn++\n}\n`;
+			const target = sourceProject({
+				"counter.js": counter(0),
+				"second.js": counter(0),
+				"bridge.js": 'export { n, step } from "./counter.js"\n',
+				"main.js":
+					'import { n, step } from "./bridge.js"\nconsole.log(n)\nstep()\nconsole.log(n)\n',
+			});
+			const expectPrinted = (stdout: string) => {
+				expect(oracle(target.graph.entry, [[]])[0]).toMatchObject({ stdout, status: 0 });
+				expect(run(target.output)).toMatchObject({ stdout, status: 0 });
+				const clean = cleanCopy(target);
+				requireBuild("clean build", build(clean, pack));
+				expect(executableDigest(target)).toBe(executableDigest(clean));
+			};
+			const dependencies = ({ details, families }: TraceDocument) => ({
+				changed: (details.changedInputs as Array<string>).map((file) =>
+					path.basename(file),
+				),
+				rediscoverBecause: details.rediscoverBecause ?? null,
+				emitted: families
+					.filter(({ action }) => action === "emitted")
+					.map(({ id }) => id)
+					.sort(),
+			});
+			await withRebuilds(mode, target, pack, async (rebuild) => {
+				expectPrinted("0\n1\n");
+
+				const repointed = await rebuild({
+					"bridge.js": 'export { n, step } from "./second.js"\n',
+				});
+				expect(dependencies(repointed)).toEqual({
+					changed: ["bridge.js"],
+					rediscoverBecause: "imports of bridge.js changed",
+					emitted: [
+						"main.js#<main>",
+						"main.js#<module>",
+						"second.js#<module>",
+						"second.js#step",
+					],
+				});
+				expectPrinted("0\n1\n");
+
+				const edited = await rebuild({
+					"counter.js": counter(9),
+					"second.js": counter(5),
+				});
+				expect(dependencies(edited)).toEqual({
+					changed: ["second.js"],
+					rediscoverBecause: null,
+					emitted: ["second.js#<module>"],
+				});
+				expectPrinted("5\n6\n");
+			});
+		},
+	);
 });

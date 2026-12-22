@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -53,6 +54,47 @@ const FAILING: Record<string, string> = {
 	...CONSTANTS,
 	"x.js": 'import { P } from "./y.js"\nexport const X = 3\n',
 	"y.js": 'import { Q } from "./x.js"\nexport const Y = Q\n',
+};
+
+/**
+ * Modules whose evaluation order the graph decides in several ways: a cycle, siblings
+ * that await at top level, and imports that reject. `broken` reaches a module that does
+ * not parse through either of two others, and `unlinked` a missing export.
+ */
+const EVALUATION: Record<string, string> = {
+	"package.json": '{ "type": "module" }\n',
+	"main.js": [
+		'import "./a.js"',
+		'import "./b.js"',
+		'console.log("main")',
+		'for (const load of [() => import("./broken.js"), () => import("./unlinked.js"), () => import("./failing.js"), () => import("./failing.js")])',
+		"\ttry { await load() } catch (error) { console.log(error.name) }",
+		"",
+	].join("\n"),
+	"a.js": [
+		'import { y } from "./y.js"',
+		'import "./x.js"',
+		"await y",
+		'console.log("a")',
+		"",
+	].join("\n"),
+	"b.js": [
+		'import "./x.js"',
+		"await null",
+		'console.log("b")',
+		"export const b = 1",
+		"",
+	].join("\n"),
+	"x.js": 'import "./y.js"\nconsole.log("x")\nexport const x = 1\n',
+	"y.js": 'import "./x.js"\nconsole.log("y")\nexport const y = 1\n',
+	"broken.js": 'import "./left.js"\nimport "./right.js"\n',
+	"left.js": `import "./parses-not.js"\n// ${"-".repeat(4000)}\n`,
+	"right.js": 'import "./parses-neither.js"\n',
+	"parses-not.js": "let left; let left\n",
+	"parses-neither.js": "let right; let right\n",
+	"unlinked.js": 'import { gone } from "./b.js"\nconsole.log("unlinked", gone)\n',
+	"failing.js":
+		'import "./b.js"\nconsole.log("failing")\nthrow new RangeError("failing")\n',
 };
 
 interface Run {
@@ -137,5 +179,40 @@ describe.skipIf(!buildsNative)("R08 program facts under perturbed schedules", ()
 			expect(run.result.trace!.diagnostics).toEqual(reference!.result.trace!.diagnostics);
 			expect(run.result.stderr).toBe(reference!.result.stderr);
 		}
+	});
+
+	test("the evaluation log does not depend on which module finished first or on restored records", () => {
+		const source = writeSources(EVALUATION);
+		const output = path.join(path.dirname(source), "out", "app");
+		const node = spawnSync(process.execPath, [path.join(source, "main.js")], {
+			encoding: "utf8",
+		});
+		expect(node.status).toBe(0);
+		const runs = perturbedBuilds(source, pack);
+		for (const run of runs) {
+			expect(run.result.status, run.result.stderr).toBe(0);
+			expect(run.product).toBe(runs[0]!.product);
+		}
+		expect(spawnSync(output, { encoding: "utf8" }).stdout).toBe(node.stdout);
+
+		// Another destination has no head to start from, so discovery meets the modules
+		// again and finds each in its record.
+		const restored = path.join(path.dirname(source), "restored", "app");
+		mkdirSync(path.dirname(restored));
+		const result = cliBuild({
+			entry: path.join(source, "main.js"),
+			output: restored,
+			store: path.join(path.dirname(source), "seed-1", "store"),
+			pack,
+			traceFile: path.join(path.dirname(source), "restored.json"),
+			args: ["--workers", "2", "--perturb", "7"],
+		});
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.trace!.counters.moduleRecordReads).toBeGreaterThan(0);
+		expect(result.trace!.families.filter(({ action }) => action === "emitted")).toEqual(
+			[],
+		);
+		expect(spawnSync(restored, { encoding: "utf8" }).stdout).toBe(node.stdout);
+		expect(sha256(readFileSync(restored))).toBe(runs[0]!.product);
 	});
 });
