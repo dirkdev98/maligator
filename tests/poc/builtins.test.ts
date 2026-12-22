@@ -149,8 +149,10 @@ console.log(1);
 	});
 
 	test("timers fire in delay order and a cleared timer never runs", () => {
+		// The later timer leaves room for three interval ticks on a loaded runner, where
+		// Node's own reference run has taken longer than 30 ms for them.
 		expectNodeBehaviour(
-			`setTimeout(() => console.log(4), 30);
+			`setTimeout(() => console.log(4), 250);
 const cancelled = setTimeout(() => console.log(99), 1);
 clearTimeout(cancelled);
 setTimeout(() => console.log(2), 0);
