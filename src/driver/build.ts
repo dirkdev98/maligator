@@ -51,8 +51,10 @@ import {
 import {
 	bindingKey,
 	bindingModule,
+	changedCalls,
 	commonJSInputs,
 	constantReads,
+	leavesModule,
 	dynamicImportInputs,
 	evaluationInputs,
 	familyDiagnostics,
@@ -373,7 +375,7 @@ interface HeadModule {
 	/** In source order, so that link order follows them. */
 	readonly imports: ReadonlyArray<ImportUse>;
 	readonly exports: ModuleOutline["exports"];
-	/** Bindings of the module constants its families read. */
+	/** Bindings of the module constants its families read and the calls they resolved. */
 	readonly reads: ReadonlyArray<string>;
 	/** The free globals its families use, which select the installers a link names. */
 	readonly globals: ReadonlyArray<GlobalUse>;
@@ -439,7 +441,7 @@ interface HeadIndex {
 	readonly positions: Readonly<Record<string, number>>;
 	/** Positions of the modules importing a module, by module id. */
 	readonly importers: Readonly<Record<string, ReadonlyArray<number>>>;
-	/** Positions of the modules whose families read a constant, by binding. */
+	/** Positions of the modules whose families read a constant or a call's target, by binding. */
 	readonly readers: Readonly<Record<string, ReadonlyArray<number>>>;
 	/** Bindings of the constants whose initializers read a constant, by binding. */
 	readonly constantReaders: Readonly<Record<string, ReadonlyArray<string>>>;
@@ -1305,6 +1307,8 @@ interface Node {
 	priorRecord: ModuleRecord | undefined;
 	priorRecordLoaded: boolean;
 	resolving: boolean;
+	/** The bindings of other modules its calls were resolved through. */
+	readonly callReads: Set<string>;
 	/** The module record must be rewritten: new outline or new families. */
 	changed: boolean;
 }
@@ -1419,6 +1423,8 @@ class BuildRun {
 	#constants: Constants | undefined;
 	/** Modules whose resolution waits for the program's facts. */
 	readonly #deferred = new Set<Node>();
+	/** Modules whose calls this build needed and whose record is gone. */
+	readonly #unreadOutlines = new Set<string>();
 	#observations: ReadonlyArray<Observation> | undefined;
 	/** The previous head's resolutions, all still valid, while an incremental build reuses its graph. */
 	#resolutions: ReadonlyArray<Resolution> | undefined;
@@ -1713,6 +1719,16 @@ class BuildRun {
 			for (const position of own(previous.index.readers, binding) ?? [])
 				reopen.add(previous.modules[position]!.id);
 		}
+		for (const node of edited) {
+			const before = this.#priorRecord(node)?.outline;
+			if (before === undefined) {
+				trace.details.rediscoverBecause = `the record of ${node.id} is missing`;
+				return await this.#rediscover();
+			}
+			for (const binding of changedCalls(before, node.outline!))
+				for (const position of own(previous.index.readers, binding) ?? [])
+					reopen.add(previous.modules[position]!.id);
+		}
 		for (const node of edited) reopen.delete(node.id);
 		for (const id of reopen) {
 			const reason = solveRequirement(previous, id);
@@ -1728,6 +1744,11 @@ class BuildRun {
 			for (const id of reopen) this.#reopen(this.#node(id));
 			await this.#drain();
 		});
+		const [unread] = this.#unreadOutlines;
+		if (unread !== undefined) {
+			trace.details.rediscoverBecause = `the record of ${unread} is missing`;
+			return await this.#rediscover();
+		}
 		return await this.#publish();
 	}
 
@@ -1934,6 +1955,7 @@ class BuildRun {
 		this.#program = undefined;
 		this.#cyclic = new Set();
 		this.#deferred.clear();
+		this.#unreadOutlines.clear();
 		this.#importErrors.clear();
 		this.#identityImporters.clear();
 		this.#checkoutIdentities.clear();
@@ -1998,6 +2020,7 @@ class BuildRun {
 			priorRecord: undefined,
 			priorRecordLoaded: false,
 			resolving: false,
+			callReads: new Set(),
 			changed: false,
 		};
 		this.#c.trace.count("nodesCreated");
@@ -2967,7 +2990,17 @@ class BuildRun {
 			exportsOf: (id: string) => this.#exportsOf(id),
 			resolve: this.#resolver,
 			cyclic: this.#cyclic,
+			outlineOf: (id: string) => this.#outlineOf(id),
 		};
+	}
+
+	/** The outline of any module of the program, from its record when nothing here analyzed it. */
+	#outlineOf(id: string): ModuleOutline | undefined {
+		const current = this.#nodes.get(id)?.outline;
+		if (current !== undefined || this.#baseModule(id) === undefined) return current;
+		const recorded = this.#moduleRecord(this.#node(id))?.outline;
+		if (recorded === undefined) this.#unreadOutlines.add(id);
+		return recorded;
 	}
 
 	#needsProgram(node: Node): boolean {
@@ -2979,7 +3012,9 @@ class BuildRun {
 			outline.commonJS ||
 			outline.computedImports ||
 			outline.constants.length > 0 ||
-			outline.families.some((family) => family.initializesImports) ||
+			outline.families.some(
+				(family) => family.initializesImports || leavesModule(outline, family.calls),
+			) ||
 			// A created require may load an ES module, which the entry's launcher prepares.
 			(isEntryRole(outline.role) &&
 				outline.imports.some((record) => record.createdRequireBase !== undefined))
@@ -3034,6 +3069,7 @@ class BuildRun {
 			node.outline!,
 			summary,
 			(binding) => this.#constants?.get(binding)?.fact,
+			node.callReads,
 		);
 		const hasFamily = (id: string, name: string) => {
 			const current = this.#nodes.get(id)?.outline;
@@ -4406,11 +4442,14 @@ class BuildRun {
 			imports: this.#importUses(node),
 			exports: node.exports ?? node.prior!.exports,
 			reads: node.outline
-				? familyReads(
-						node.outline,
-						this.#exportScope(),
-						(family) => !this.#omitInitializer(node.outline!, family),
-					)
+				? [
+						...familyReads(
+							node.outline,
+							this.#exportScope(),
+							(family) => !this.#omitInitializer(node.outline!, family),
+						),
+						...node.callReads,
+					].sort()
 				: node.prior!.reads,
 			globals: this.#globals(node),
 			languageMembers: this.#languageMembers(node),

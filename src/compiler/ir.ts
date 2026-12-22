@@ -94,7 +94,10 @@ export const Op = {
 	 * write. A global lexical binding takes the value before the global object.
 	 */
 	SetGlobal: 44,
-	/** a: object, b: index into `names`. `object.name`. */
+	/**
+	 * a: object, b: index into `names`, c: the `Type` bits the member is known to have
+	 * when `object` is a call whose result is, or zero. `object.name`.
+	 */
 	GetNamed: 45,
 	/** a: object, b: index into `names`, c: value. `object.name = value` in strict code. */
 	SetNamed: 46,
@@ -226,6 +229,15 @@ export const Op = {
 	UnitEq: 83,
 	/** Same operands as UnitEq. The negation. */
 	UnitNe: 84,
+	/**
+	 * a: callee index, b: first entry in `operands`: the loaded function, then the
+	 * arguments, c: entry count. Calls the loaded function, and its code directly when it
+	 * is the callee's, so any other function runs as in `CallValue`. Both guarded calls
+	 * read what the call they replace reads, in the same order.
+	 */
+	GuardedCallValue: 85,
+	/** As `GuardedCallValue` for a `CallMethod`, whose receiver follows the function. */
+	GuardedCallMethod: 86,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -478,7 +490,7 @@ export function runtime(name: RuntimeName): number {
 }
 
 /** The highest operation code. */
-export const LAST_OP = Op.UnitNe;
+export const LAST_OP = Op.GuardedCallMethod;
 
 export const Suspension = {
 	await: 0,
@@ -500,7 +512,12 @@ export const OP_NAMES: Readonly<Record<number, string>> = Object.fromEntries(
 export type CalleeRef =
 	| { readonly kind: "import"; readonly specifier: string; readonly imported: string }
 	| { readonly kind: "local"; readonly family: string }
-	| { readonly kind: "symbol"; readonly symbol: string };
+	| {
+			readonly kind: "symbol";
+			readonly symbol: string;
+			/** The `Type` bits of what a call of it returns, when they are known. */
+			readonly returns?: number;
+	  };
 
 /** A module constant: an import binding, or a constant of the same module when `specifier` is null. */
 export interface ConstantRef {
@@ -699,7 +716,13 @@ const BOUNDED_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 export function pollsOnReturn(ir: FamilyIr): boolean {
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		if (op === Op.Call || op === Op.CallValue || op === Op.CallMethod) return true;
+		if (
+			op === Op.Call ||
+			op === Op.CallValue ||
+			op === Op.CallMethod ||
+			isGuardedCall(op)
+		)
+			return true;
 		if (op === Op.Runtime && !BOUNDED_RUNTIME.has(RUNTIME[ir.a[index]!]!.name))
 			return true;
 	}
@@ -721,6 +744,25 @@ export function definesValue(op: number): boolean {
 
 export function isModuleBinding(op: number): boolean {
 	return op === Op.ModuleRead || op === Op.ModuleInitialize || op === Op.ModuleAssign;
+}
+
+export function isGuardedCall(op: number): boolean {
+	return op === Op.GuardedCallValue || op === Op.GuardedCallMethod;
+}
+
+/**
+ * The operands of a guarded call before its arguments: the loaded function, then a
+ * method's receiver.
+ */
+export function guardedPrefix(op: number): number {
+	return op === Op.GuardedCallValue ? 1 : 2;
+}
+
+/** Whether column `a` of an operation is an index into `callees`. */
+export function namesCallee(op: number): boolean {
+	return (
+		op === Op.Call || isGuardedCall(op) || op === Op.FunctionValue || isModuleBinding(op)
+	);
 }
 
 export function isBinary(op: number): boolean {
@@ -776,6 +818,8 @@ const OPERAND_SHAPE = (() => {
 	shape[Op.CallMethod] = A | LIST;
 	for (const op of [
 		Op.Call,
+		Op.GuardedCallValue,
+		Op.GuardedCallMethod,
 		Op.Array,
 		Op.Object,
 		Op.Jump,
@@ -1202,7 +1246,7 @@ export function compact(
 					}
 				});
 				if (isList || hasOperandList(code)) outB = listStart;
-				if (code === Op.Call || code === Op.FunctionValue || isModuleBinding(code)) {
+				if (namesCallee(code)) {
 					let entry = calleeIndex.get(outA);
 					if (entry === undefined) {
 						entry = callees.push(graph.callees[outA]!) - 1;
@@ -1227,19 +1271,7 @@ export function compact(
 		}
 	});
 	blockStart[layout.length] = at;
-	return {
-		name: graph.name,
-		kind: graph.kind,
-		params: graph.params,
-		functionName: graph.functionName,
-		functionLength: graph.functionLength,
-		constructible: graph.constructible,
-		classConstructor: graph.classConstructor,
-		async: graph.async === true,
-		generator: graph.generator === true,
-		sloppy: graph.sloppy === true,
-		moduleEntry: graph.moduleEntry === true,
-		entry: graph.entry,
+	return familyIr(graph, {
 		length,
 		op: out.op,
 		a: out.a,
@@ -1256,6 +1288,46 @@ export function compact(
 		constantRefs,
 		names: graph.names,
 		literals: graph.literals,
+	});
+}
+
+/**
+ * Creates every `FamilyIr`, from one literal: V8 then compiles the passes for a single
+ * hidden class, where a copy by spread would add another and deoptimize them all.
+ */
+export function familyIr(
+	header: FamilyHeader,
+	body: Omit<FamilyIr, keyof FamilyHeader>,
+): FamilyIr {
+	return {
+		name: header.name,
+		kind: header.kind,
+		params: header.params,
+		functionName: header.functionName,
+		functionLength: header.functionLength,
+		constructible: header.constructible,
+		classConstructor: header.classConstructor,
+		async: header.async === true,
+		generator: header.generator === true,
+		sloppy: header.sloppy === true,
+		moduleEntry: header.moduleEntry === true,
+		entry: header.entry,
+		length: body.length,
+		op: body.op,
+		a: body.a,
+		b: body.b,
+		c: body.c,
+		position: body.position,
+		blocks: body.blocks,
+		blockStart: body.blockStart,
+		operands: body.operands,
+		constants: body.constants,
+		callees: body.callees,
+		bindings: body.bindings,
+		closures: body.closures,
+		constantRefs: body.constantRefs,
+		names: body.names,
+		literals: body.literals,
 	};
 }
 
@@ -1502,6 +1574,8 @@ export function formatIr(ir: FamilyIr): string {
 				case Op.ModuleInitialize:
 				case Op.ModuleAssign:
 				case Op.Call:
+				case Op.GuardedCallValue:
+				case Op.GuardedCallMethod:
 					parts.push(
 						`${JSON.stringify(ir.callees[ir.a[index]!])}(${operandsOf(ir.b[index]!, ir.c[index]!)})`,
 					);
@@ -1545,6 +1619,7 @@ export function formatIr(ir: FamilyIr): string {
 					break;
 				case Op.GetNamed:
 					parts.push(`v${ir.a[index]}`, ir.names[ir.b[index]!]!);
+					if (ir.c[index] !== 0) parts.push(`kinds ${ir.c[index]}`);
 					break;
 				case Op.SetNamed:
 				case Op.SetNamedSloppy:

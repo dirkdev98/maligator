@@ -43,6 +43,7 @@ export const HELPERS = {
 	propertyKey: "_mal_poc_property_key",
 	object: "_mal_poc_object_new",
 	callMethod: "_mal_poc_call_method",
+	callLoaded: "_mal_poc_call_loaded",
 	regexpExecCall: "_mal_poc_regexp_exec_call",
 	regexpTestCall: "_mal_poc_regexp_test_call",
 	stringCharCodeAtCall: "_mal_poc_string_char_code_at_call",
@@ -247,16 +248,21 @@ export const HEAP_TYPE_OFFSET = 0;
 /** `MalHeapType` bytes of an ordinary object and an Array. */
 export const HeapType = {
 	object: 4,
+	function: 6,
 	nativeFunction: 7,
 	array: 9,
 	typedArray: 16,
 } as const;
 export const RealmHeapType = {
 	object: 4,
+	function: 7,
 	nativeFunction: 8,
 	array: 10,
 	typedArray: 17,
 } as const;
+/** `MalFunctionObject`'s i32 index of its definition row, and its creation environment. */
+export const FUNCTION_INDEX_OFFSET = 24;
+export const FUNCTION_ENVIRONMENT_OFFSET = 32;
 export const NATIVE_CALLBACK_OFFSET = 56;
 /** `MalObject`'s flag halfword, holding `is_prototype` and `storage_kind`. */
 export const OBJECT_FLAGS_OFFSET = 4;

@@ -1,3 +1,26 @@
+import {
+	cell,
+	EXPORTS,
+	importOf,
+	join,
+	joinResults,
+	NOTHING,
+	Root,
+	rootOf,
+	SEVERAL,
+	stepOf,
+	UNKNOWN_RESULT,
+} from "./calls.ts";
+import type {
+	CallRequest,
+	ConsumedResult,
+	FamilyCalls,
+	FamilyResult,
+	Found,
+	Origin,
+	ResultFact,
+	Step,
+} from "./calls.ts";
 import { formatDiagnostic } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import {
@@ -27,6 +50,7 @@ import type {
 	ModuleConstant,
 	ModuleOutline,
 } from "./source.ts";
+import { ANY, Type } from "./types.ts";
 
 /**
  * Facts are what one family may assume about others: the symbol an imported
@@ -338,8 +362,10 @@ type ExportResolution =
 	| "ambiguous"
 	| undefined;
 
-type ExportScope = Pick<ProgramScope, "exportsOf" | "resolve"> & {
+export type ExportScope = Pick<ProgramScope, "exportsOf" | "resolve"> & {
 	readonly cyclic?: ReadonlySet<string>;
+	/** The outline of a module whose calls may be read; without it they stay unresolved. */
+	outlineOf?(moduleId: string): ModuleOutline | undefined;
 };
 
 function starTarget(
@@ -967,6 +993,555 @@ export function evaluationOrder(
 	return order;
 }
 
+/** A module's families and stores, indexed for resolution. */
+interface ModuleCalls {
+	readonly outline: ModuleOutline;
+	readonly families: ReadonlyMap<string, FamilySummary>;
+	readonly slots: ReadonlyMap<number, { readonly value: Found; readonly exact: boolean }>;
+	/** By the path to the member. */
+	readonly members: ReadonlyMap<Origin, Found>;
+	readonly parents: ReadonlyMap<string, Origin>;
+	readonly instances: ReadonlyMap<string, Found>;
+	/** Requests answered from the module alone, by its own resolver. */
+	readonly answers: Map<CallRequest, LocalAnswer>;
+	readonly local: Resolver;
+}
+
+/** What a module knows about a request, final unless following it `leaves` the module. */
+interface LocalAnswer {
+	readonly leaves: boolean;
+	readonly target: ResolvedTarget | undefined;
+}
+
+const indexedCalls = new WeakMap<ModuleOutline, ModuleCalls>();
+
+function moduleCalls(outline: ModuleOutline): ModuleCalls {
+	const known = indexedCalls.get(outline);
+	if (known !== undefined) return known;
+	const slots = new Map<number, { value: Found; exact: boolean }>();
+	const members = new Map<Origin, Found>();
+	const parents = new Map<string, Origin>();
+	const instances = new Map<string, Found>();
+	const families = new Map<string, FamilySummary>();
+	const evaluates = outline.families.some(({ calls }) => calls?.evaluates === true);
+	// Declarations of one module may store to the same place.
+	const store = <Key>(map: Map<Key, Found>, key: Key, value: Found) =>
+		map.set(key, join(map.get(key) ?? [], value));
+	// `module.exports.read = read` names the object by the path to it.
+	const paths: Array<readonly [object: Origin, name: string, value: Found]> = [];
+	for (const family of outline.families) {
+		families.set(family.name, family);
+		const { calls } = family;
+		if (calls?.definitions === undefined) continue;
+		for (const [slot, value, exact] of calls.definitions.slots) {
+			const before = slots.get(slot);
+			slots.set(slot, {
+				value: join(before?.value ?? [], value),
+				exact: exact && before === undefined && !evaluates,
+			});
+		}
+		for (const member of calls.definitions.members) {
+			const [object, name, value] = member;
+			store(members, stepOf(object, `.${name}`), value);
+			if (rootOf(object) !== object) paths.push(member);
+		}
+		for (const [child, parent] of calls.definitions.parents) parents.set(child, parent);
+		for (const [name, value] of calls.definitions.instances)
+			store(instances, name, value);
+	}
+	const calls: ModuleCalls = {
+		outline,
+		families,
+		slots,
+		members,
+		parents,
+		instances,
+		answers: new Map(),
+		local: new Resolver(LOCAL_SCOPE),
+	};
+	indexedCalls.set(outline, calls);
+	for (const [object, name, value] of paths) {
+		const place = calls.local.placeOf(calls, object);
+		if (place !== undefined && place !== object)
+			store(members, stepOf(place, `.${name}`), value);
+	}
+	return calls;
+}
+
+/** A place in one module, after every binding on the way to it was followed. */
+interface Place {
+	readonly module: ModuleCalls;
+	readonly origin: Origin;
+}
+
+/** A family of a module. */
+interface Callee {
+	readonly module: ModuleCalls;
+	readonly family: string;
+}
+
+/** A module on its own, for what follows from it whatever the program holds. */
+const LOCAL_SCOPE: ExportScope = {
+	exportsOf: () => undefined,
+	resolve: () => undefined,
+};
+
+/**
+ * How many bindings and members one resolution may follow. Stores can name each other,
+ * and names that lead to the same function on two paths double the paths at every level.
+ */
+const RESOLUTION_STEPS = 64;
+
+/** How many functions that pass on each other's results one request follows. */
+const RESULT_STEPS = 16;
+
+/** Follows origins through the modules of a program and notes what its answers rest on. */
+class Resolver {
+	readonly #scope: ExportScope;
+	/** The modules it read, whose stores decide its answers. */
+	readonly modules = new Set<string>();
+	/** Set by an answer that rests on what the scope says about other modules. */
+	leaves = false;
+	/** The stores whose values it is following. */
+	readonly #walking: Array<Found> = [];
+	#steps = 0;
+
+	constructor(scope: ExportScope) {
+		this.#scope = scope;
+	}
+
+	/** The object an origin leads to in its own module, by the shortest path to it. */
+	placeOf(module: ModuleCalls, origin: Origin): Origin | undefined {
+		this.#steps = 0;
+		const place = this.#walk(module, [origin]);
+		return place?.module === module ? place.origin : undefined;
+	}
+
+	/** The function a value most likely is: the only one its known origins lead to. */
+	functionOf(module: ModuleCalls, origins: ReadonlyArray<Origin>): Callee | undefined {
+		this.#steps = 0;
+		const place = this.#walk(module, origins);
+		return place && calleeAt(place.module, place.origin);
+	}
+
+	/** The function an exact origin holds, which every store on the way has to guarantee. */
+	exactFunctionOf(module: ModuleCalls, root: Origin): Callee | undefined {
+		if (root.startsWith(Root.function)) return calleeAt(module, root);
+		if (root.startsWith(Root.slot)) return exactSlot(module, Number(root.slice(1)));
+		if (!root.startsWith(Root.import)) return undefined;
+		const found = this.#export(module, root);
+		return found === undefined || "family" in found
+			? found
+			: exactSlot(found.module, found.slot);
+	}
+
+	/** The one place all origins of a value lead to that lead anywhere. */
+	#walk(module: ModuleCalls, origins: Found): Place | undefined {
+		if (origins === SEVERAL || origins.length === 0) return undefined;
+		// A store can name itself, such as `this.lexer = this.lexer || new Lexer()`.
+		if (this.#walking.includes(origins) || ++this.#steps > RESOLUTION_STEPS)
+			return undefined;
+		this.#walking.push(origins);
+		const found = this.#onlyPlace(module, origins);
+		this.#walking.pop();
+		return found;
+	}
+
+	#onlyPlace(module: ModuleCalls, origins: ReadonlyArray<Origin>): Place | undefined {
+		let found: Place | undefined;
+		for (const origin of origins) {
+			let end = origin.indexOf("\n");
+			let place = this.#root(module, end < 0 ? origin : origin.slice(0, end));
+			while (end >= 0) {
+				const start = end + 1;
+				end = origin.indexOf("\n", start);
+				const next = origin.slice(start, end < 0 ? undefined : end) as Step;
+				place = place ? this.#step(place, next) : this.#instanceUnder(module, next);
+			}
+			if (place === undefined) continue;
+			if (
+				found !== undefined &&
+				(found.module !== place.module || found.origin !== place.origin)
+			)
+				return undefined;
+			found = place;
+		}
+		return found;
+	}
+
+	#root(module: ModuleCalls, root: Origin): Place | undefined {
+		switch (root[0]) {
+			case Root.member:
+				return this.#instanceUnder(module, `.${root.slice(1)}`);
+			case Root.slot:
+				return this.#walk(module, module.slots.get(Number(root.slice(1)))?.value ?? []);
+			case Root.require: {
+				const target = this.#required(module, root.slice(1));
+				return target?.outline.commonJS === true
+					? this.#step({ module: target, origin: Root.module }, ".exports")
+					: undefined;
+			}
+			case Root.import: {
+				const found = this.#export(module, root);
+				if (found === undefined) return undefined;
+				return "family" in found
+					? { module: found.module, origin: `${Root.function}${found.family}` }
+					: this.#root(found.module, `${Root.slot}${found.slot}`);
+			}
+			default:
+				return { module, origin: root };
+		}
+	}
+
+	#step({ module, origin }: Place, next: Step): Place | undefined {
+		if (++this.#steps > RESOLUTION_STEPS) return undefined;
+		if (origin.startsWith(Root.namespace))
+			return next === "new"
+				? undefined
+				: this.#root(module, `${Root.import}${next.slice(1)}\t${origin.slice(1)}`);
+		const path = stepOf(origin, next);
+		if (next === "new") return { module, origin: path };
+		const stored = module.members.get(path);
+		if (stored !== undefined) return this.#walk(module, stored);
+		if (origin === Root.module && next === ".exports") return { module, origin: EXPORTS };
+		if (next === ".prototype") return { module, origin: path };
+		const root = rootOf(origin);
+		const isInstance = origin === stepOf(root, "new");
+		if (root.startsWith(Root.function) && (isInstance || origin === root)) {
+			const method =
+				isInstance && module.members.get(stepOf(stepOf(root, ".prototype"), next));
+			if (method) return this.#walk(module, method);
+			const parent = module.parents.get(root.slice(1));
+			const base = parent === undefined ? undefined : this.#walk(module, [parent]);
+			if (base !== undefined)
+				return this.#step(
+					isInstance ? { ...base, origin: stepOf(base.origin, "new") } : base,
+					next,
+				);
+		}
+		return this.#instanceUnder(module, next);
+	}
+
+	/** The instance a module stores under a member name, whatever object has the member. */
+	#instanceUnder(module: ModuleCalls, next: Step): Place | undefined {
+		return this.#walk(module, module.instances.get(next.slice(1)) ?? []);
+	}
+
+	#required(module: ModuleCalls, specifier: string): ModuleCalls | undefined {
+		const record = module.outline.imports.find(
+			(entry) =>
+				entry.require === specifier &&
+				!entry.resolveOnly &&
+				entry.createdRequireBase === undefined,
+		);
+		if (record === undefined) return undefined;
+		this.leaves = true;
+		const id = this.#scope.resolve(module.outline.id, record.specifier);
+		return id === undefined ? undefined : this.#module(id);
+	}
+
+	#export(
+		module: ModuleCalls,
+		root: Origin,
+	): Callee | { readonly module: ModuleCalls; readonly slot: number } | undefined {
+		this.leaves = true;
+		const [name, specifier] = importOf(root);
+		const id = this.#scope.resolve(module.outline.id, specifier);
+		const found = id === undefined ? undefined : resolveExport(this.#scope, id, name);
+		if (found === undefined || found === "ambiguous") return undefined;
+		const entry = found.interface;
+		if (entry.kind !== "function" && entry.kind !== "state") return undefined;
+		const target = this.#module(found.module);
+		if (target === undefined) return undefined;
+		if (entry.kind === "state") return { module: target, slot: cell(entry.slot) };
+		const family = target.outline.families.find(({ symbol }) => symbol === entry.symbol);
+		return family && { module: target, family: family.name };
+	}
+
+	#module(id: string): ModuleCalls | undefined {
+		this.modules.add(id);
+		const outline = this.#scope.outlineOf?.(id);
+		return outline && moduleCalls(outline);
+	}
+}
+
+/** The family a path names when it is a function root and nothing more. */
+function calleeAt(module: ModuleCalls, origin: Origin): Callee | undefined {
+	const family = origin.slice(1);
+	return origin.startsWith(Root.function) && module.families.has(family)
+		? { module, family }
+		: undefined;
+}
+
+function exactSlot(module: ModuleCalls, slot: number): Callee | undefined {
+	const stored = module.slots.get(slot);
+	if (stored?.exact !== true || stored.value === SEVERAL) return undefined;
+	const [origin] = stored.value;
+	return origin === undefined ? undefined : calleeAt(module, rootOf(origin));
+}
+
+/** The callee a request most likely reaches, and what its result is when it does. */
+interface ResolvedTarget {
+	/** The callee's symbol. */
+	readonly symbol: string;
+	/** Whether code has to compare the function it loaded with the callee. */
+	readonly guarded: boolean;
+	/** The part of the result the family uses, when it is known. */
+	readonly result?: ResultFact;
+}
+
+/** A family's request, resolved. The receiver and arguments stay each call's own operands. */
+export interface ResolvedCall extends ResolvedTarget {
+	/** Its place among the requests of the family. */
+	readonly request: number;
+}
+
+/** The binding readers of a module's stores are filed under in a dependency index. */
+export function storesBinding(moduleId: string): string {
+	return `${moduleId}#<calls>`;
+}
+
+/**
+ * The binding of one part of a family's result: its kinds, a field, or `from`, the
+ * calls and classes that decide the rest of it.
+ */
+function resultBinding(moduleId: string, family: string, part: string): string {
+	return `${moduleId}#<result ${family} ${part}>`;
+}
+
+/**
+ * Resolves the calls of a family. `dependencies` receives a binding for every part of
+ * another module the answers rest on, so that a build knows whom an edit reaches.
+ */
+export function resolveCalls(
+	scope: ExportScope,
+	outline: ModuleOutline,
+	calls: FamilyCalls | undefined,
+	dependencies?: Set<string>,
+): Array<ResolvedCall> {
+	const resolved: Array<ResolvedCall> = [];
+	if (calls?.requests === undefined) return resolved;
+	const module = moduleCalls(outline);
+	let resolver: Resolver | undefined;
+	for (const [index, request] of calls.requests.entries()) {
+		const local = localAnswer(module, request);
+		const target = local.leaves
+			? resolveRequest((resolver ??= new Resolver(scope)), module, request, dependencies)
+			: local.target;
+		if (target !== undefined) resolved.push({ request: index, ...target });
+	}
+	for (const read of resolver?.modules ?? [])
+		if (read !== outline.id) dependencies?.add(storesBinding(read));
+	return resolved;
+}
+
+/** Whether resolving a family's calls asks for another module. */
+export function leavesModule(
+	outline: ModuleOutline,
+	calls: FamilyCalls | undefined,
+): boolean {
+	if (calls?.requests === undefined) return false;
+	const module = moduleCalls(outline);
+	return calls.requests.some((request) => localAnswer(module, request).leaves);
+}
+
+function localAnswer(module: ModuleCalls, request: CallRequest): LocalAnswer {
+	let answer = module.answers.get(request);
+	if (answer === undefined) {
+		const resolver = module.local;
+		resolver.leaves = false;
+		const target = resolveRequest(resolver, module, request);
+		answer = { leaves: resolver.leaves, target };
+		module.answers.set(request, answer);
+	}
+	return answer;
+}
+
+function resolveRequest(
+	resolver: Resolver,
+	module: ModuleCalls,
+	{ callee, exact, consumes }: CallRequest,
+	dependencies?: Set<string>,
+): ResolvedTarget | undefined {
+	const target = exact
+		? resolver.exactFunctionOf(module, callee[0]!)
+		: resolver.functionOf(module, callee);
+	if (target === undefined) return undefined;
+	const { calls, symbol } = target.module.families.get(target.family)!;
+	if (calls?.needsNew === true) return undefined;
+	const result =
+		consumes === undefined
+			? undefined
+			: consumedPart(
+					resultFacts(resolver, target, consumes, (read, family) => {
+						if (dependencies === undefined || read === module.outline.id) return;
+						for (const part of consumedParts(consumes))
+							dependencies.add(resultBinding(read, family, part));
+					}),
+					consumes,
+				);
+	if (exact && result === undefined) return undefined;
+	return {
+		symbol,
+		guarded: exact !== true,
+		...(result === undefined ? {} : { result }),
+	};
+}
+
+function consumedParts({ kinds, fields = [] }: ConsumedResult): Array<string> {
+	return ["from", ...(kinds ? ["kinds"] : []), ...fields.map((name) => `.${name}`)];
+}
+
+function consumedPart(
+	fact: ResultFact,
+	consumes: ConsumedResult,
+): ResultFact | undefined {
+	const kinds = consumes.kinds ? fact.kinds : ANY;
+	const fields: Record<string, number> = {};
+	for (const name of consumes.fields ?? [])
+		if (
+			fact.fields !== undefined &&
+			Object.hasOwn(fact.fields, name) &&
+			fact.fields[name] !== ANY
+		)
+			fields[name] = fact.fields[name]!;
+	const known = Object.keys(fields).length > 0;
+	return kinds === ANY && !known ? undefined : { kinds, ...(known ? { fields } : {}) };
+}
+
+/** What a request can use of a result, which leaves out all other fields. */
+function restrict(
+	{ kinds, fields }: ResultFact,
+	{ fields: names = [] }: ConsumedResult,
+): ResultFact {
+	if (fields === undefined) return { kinds };
+	const known = names.filter((name) => Object.hasOwn(fields, name));
+	return {
+		kinds,
+		fields: Object.fromEntries(known.map((name) => [name, fields[name]!])),
+	};
+}
+
+/**
+ * What a request can use of what a family returns: the least fixed point over the calls
+ * whose results it passes on, so that a recursion adds nothing of its own. Nothing is
+ * known of a result that comes from further away than `RESULT_STEPS` functions.
+ */
+function resultFacts(
+	resolver: Resolver,
+	{ module, family }: Callee,
+	consumes: ConsumedResult,
+	visit: (moduleId: string, family: string) => void,
+): ResultFact {
+	interface Node {
+		readonly own: ResultFact;
+		readonly calls: ReadonlyArray<string>;
+	}
+	const nodes = new Map<string, Node>();
+	const keyed = (at: ModuleCalls, name: string) => `${at.outline.id}#${name}`;
+	const pending = [{ module, family }];
+	for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+		const { module: at, family: name } = next;
+		const key = keyed(at, name);
+		if (nodes.has(key)) continue;
+		if (nodes.size === RESULT_STEPS) return UNKNOWN_RESULT;
+		visit(at.outline.id, name);
+		const result = at.families.get(name)?.calls?.result;
+		let own = result === undefined ? UNKNOWN_RESULT : restrict(result, consumes);
+		const calls: Array<string> = [];
+		for (const origin of result?.constructs ?? []) {
+			const target = resolver.exactFunctionOf(at, origin);
+			if (target !== undefined) visit(target.module.outline.id, target.family);
+			const fields = target?.module.families.get(target.family)?.calls?.instance;
+			own = joinResults(
+				own,
+				restrict(
+					{ kinds: Type.object, ...(fields === undefined ? {} : { fields }) },
+					consumes,
+				),
+			);
+		}
+		for (const origin of result?.calls ?? []) {
+			const target = resolver.exactFunctionOf(at, origin);
+			if (target === undefined) {
+				own = UNKNOWN_RESULT;
+				continue;
+			}
+			calls.push(keyed(target.module, target.family));
+			pending.push(target);
+		}
+		nodes.set(key, { own, calls });
+	}
+	const only = nodes.size === 1 ? nodes.get(keyed(module, family))! : undefined;
+	if (only?.calls.length === 0) return only.own.kinds === 0 ? UNKNOWN_RESULT : only.own;
+	const solution = solveFacts<ResultFact>({
+		nodes: [...nodes.keys()],
+		dependencies: (node) => nodes.get(node)!.calls,
+		transfer: (node, value) =>
+			nodes
+				.get(node)!
+				.calls.reduce(
+					(fact, call) => joinResults(fact, value(call)),
+					nodes.get(node)!.own,
+				),
+		bottom: NOTHING,
+		join: joinResults,
+		equal: (left, right) => JSON.stringify(left) === JSON.stringify(right),
+	});
+	const { kinds, fields } = solution.values.get(keyed(module, family))!;
+	// Nothing returned means the call never does, which says nothing about a value.
+	return kinds === 0
+		? UNKNOWN_RESULT
+		: { kinds, ...(fields === undefined ? {} : { fields }) };
+}
+
+/** The bindings of `resolveCalls` whose answer an edit from `before` to `after` can change. */
+export function changedCalls(before: ModuleOutline, after: ModuleOutline): Set<string> {
+	const { id } = before;
+	const changed = new Set<string>();
+	const stores = ({ exports, families }: ModuleOutline) =>
+		JSON.stringify([
+			exports.map(({ name, interface: entry }) => [
+				name,
+				entry.kind,
+				...(entry.kind === "function"
+					? [entry.symbol]
+					: entry.kind === "state"
+						? [entry.slot]
+						: []),
+			]),
+			families.map(({ name, calls }) => [
+				name,
+				calls?.needsNew,
+				calls?.evaluates,
+				calls?.definitions,
+			]),
+		]);
+	if (stores(before) !== stores(after)) changed.add(storesBinding(id));
+	const results = ({ families }: ModuleOutline) =>
+		new Map(families.map(({ name, calls }) => [name, calls]));
+	const old = results(before);
+	const current = results(after);
+	const unknown: FamilyResult = UNKNOWN_RESULT;
+	for (const family of new Set([...old.keys(), ...current.keys()])) {
+		const left = old.get(family);
+		const right = current.get(family);
+		const [was, is] = [left?.result ?? unknown, right?.result ?? unknown];
+		if (
+			JSON.stringify([was.calls, was.constructs]) !==
+			JSON.stringify([is.calls, is.constructs])
+		)
+			changed.add(resultBinding(id, family, "from"));
+		if (was.kinds !== is.kinds) changed.add(resultBinding(id, family, "kinds"));
+		const fieldsBefore = left?.instance ?? was.fields ?? {};
+		const fieldsAfter = right?.instance ?? is.fields ?? {};
+		for (const name of Object.keys({ ...fieldsBefore, ...fieldsAfter }))
+			if (fieldsBefore[name] !== fieldsAfter[name])
+				changed.add(resultBinding(id, family, `.${name}`));
+	}
+	return changed;
+}
+
 /** A call into another module: the import binding and the symbol it links under. */
 export interface CallInput {
 	readonly specifier: string;
@@ -1028,6 +1603,8 @@ export interface ImportMetaResolution {
  */
 export interface FamilyInputs {
 	readonly calls: ReadonlyArray<CallInput>;
+	/** Its calls whose callee or result is known, in the order of its requests. */
+	readonly targets?: ReadonlyArray<ResolvedCall>;
 	readonly constants: ReadonlyArray<ConstantInput>;
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
 	readonly hostReads?: ReadonlyArray<{
@@ -1072,7 +1649,10 @@ export interface FamilyInputs {
 }
 
 /** Whether a family's inputs need the program's facts, or follow from its own module. */
-export function needsProgramFacts(summary: FamilySummary): boolean {
+export function needsProgramFacts(
+	outline: ModuleOutline,
+	summary: FamilySummary,
+): boolean {
 	return (
 		summary.initializesImports === true ||
 		summary.importMeta === true ||
@@ -1080,14 +1660,17 @@ export function needsProgramFacts(summary: FamilySummary): boolean {
 		summary.requires === true ||
 		summary.createdRequires === true ||
 		summary.consumes.length > 0 ||
-		summary.reads.length > 0
+		summary.reads.length > 0 ||
+		leavesModule(outline, summary.calls)
 	);
 }
 
-/** The inputs that follow from a family's own module: its capture layout and slots. */
+/** The inputs that follow from a family's own module: its capture layout, slots and calls. */
 export function localInputs(
 	outline: ModuleOutline,
 	summary: FamilySummary,
+	scope: ExportScope = LOCAL_SCOPE,
+	dependencies?: Set<string>,
 ): FamilyInputs {
 	let slots: Array<readonly [string, number]> = [];
 	if (summary.owner !== null) {
@@ -1101,7 +1684,14 @@ export function localInputs(
 			return [binding, slot] as const;
 		});
 	}
-	return { calls: [], constants: [], layout: summary.layout, slots };
+	const targets = resolveCalls(scope, outline, summary.calls, dependencies);
+	return {
+		calls: [],
+		...(targets.length === 0 ? {} : { targets }),
+		constants: [],
+		layout: summary.layout,
+		slots,
+	};
 }
 
 /**
@@ -1117,6 +1707,7 @@ export function familyInputs(
 		exportsOf: (id) => program.outlines.get(id)?.exports,
 		resolve: program.resolve,
 		cyclic: program.cyclic,
+		outlineOf: (id) => program.outlines.get(id),
 	};
 	const inputs = resolvedInputs(scope, outline, summary, (binding) => {
 		const fact = program.constants.values.get(binding);
@@ -1605,8 +2196,9 @@ export function resolvedInputs(
 	outline: ModuleOutline,
 	summary: FamilySummary,
 	factOf: (binding: string) => ConstantFact | undefined,
+	callDependencies?: Set<string>,
 ): FamilyInputs {
-	const local = localInputs(outline, summary);
+	const local = localInputs(outline, summary, scope, callDependencies);
 	const resolutionOf = (specifier: string, name: string) => {
 		const id = scope.resolve(outline.id, specifier);
 		const found = id === undefined ? undefined : resolveExport(scope, id, name);

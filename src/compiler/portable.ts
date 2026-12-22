@@ -134,7 +134,10 @@ export function emitPortableFamily(
 	const { ir, symbol, callees } = planFamily(module, name, inputs, profile);
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
+	const op = Uint8Array.from(ir.op.subarray(0, ir.length));
 	const a = Int32Array.from(ir.a.subarray(0, ir.length));
+	const b = Int32Array.from(ir.b.subarray(0, ir.length));
+	const c = Int32Array.from(ir.c.subarray(0, ir.length));
 	const names = new Table(ir.names);
 	const called = new Table<string>();
 	const created = new Table<string>();
@@ -151,6 +154,17 @@ export function emitPortableFamily(
 			case Op.ModuleAssign:
 			case Op.FunctionValue:
 				a[index] = called.indexOf(callees[a[index]!]!);
+				break;
+			// The runner finds any callee through its function object, so a guess about it
+			// saves nothing.
+			case Op.GuardedCallValue:
+			case Op.GuardedCallMethod:
+				op[index] = ir.op[index] === Op.GuardedCallValue ? Op.CallValue : Op.CallMethod;
+				a[index] = ir.operands[b[index]!++]!;
+				c[index]!--;
+				break;
+			case Op.GetNamed:
+				c[index] = 0;
 				break;
 			case Op.Closure:
 				a[index] = created.indexOf(familySymbol(id, role, ir.closures[a[index]!]!));
@@ -214,10 +228,10 @@ export function emitPortableFamily(
 	const origin = out.length + DefinitionField.line;
 	out.bytes(definition);
 	out.bytes(table);
-	out.bytes(ir.op.subarray(0, ir.length));
+	out.bytes(op);
 	out.i32s(a);
-	out.i32s(ir.b.subarray(0, ir.length));
-	out.i32s(ir.c.subarray(0, ir.length));
+	out.i32s(b);
+	out.i32s(c);
 	out.i32s(rows);
 	out.i32s(ir.blockStart.subarray(0, ir.blocks + 1));
 	out.i32s(ir.operands);

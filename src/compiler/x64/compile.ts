@@ -5,7 +5,13 @@ import {
 	SITE_SYMBOL,
 } from "../abi.ts";
 import { CodegenLimit } from "../codegen.ts";
-import { definitionRow, planFamily, sourceDiagnostic, sourceFile } from "../compile.ts";
+import {
+	definitionRow,
+	neededSymbols,
+	planFamily,
+	sourceDiagnostic,
+	sourceFile,
+} from "../compile.ts";
 import type { EmittedFamily, FamilyInputs, StageProfile } from "../compile.ts";
 import { MODULE_BODY } from "../graph.ts";
 import { familySymbol } from "../graph.ts";
@@ -136,6 +142,6 @@ export function emitFamilyX64(
 		relocations: machine.relocations.length + 1,
 		frameSize: machine.frameSize,
 		defines: [symbol, definition],
-		references: [...references].sort(),
+		references: neededSymbols(references),
 	};
 }

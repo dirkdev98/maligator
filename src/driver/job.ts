@@ -117,7 +117,8 @@ export class JobHandler {
 				request.type === "compile" &&
 				request.want === null &&
 				outline.families.some(
-					(family) => !(family.name in request.facts) && needsProgramFacts(family),
+					(family) =>
+						!(family.name in request.facts) && needsProgramFacts(outline, family),
 				);
 			const wanted =
 				request.type === "compile" && request.want !== null
@@ -134,7 +135,9 @@ export class JobHandler {
 					: ((Object.hasOwn(request.facts, family.name)
 							? request.facts[family.name]
 							: undefined) ??
-						(needsProgramFacts(family) ? undefined : localInputs(outline, family)));
+						(needsProgramFacts(outline, family)
+							? undefined
+							: localInputs(outline, family)));
 				if (inputs === undefined) {
 					pending.push(family.name);
 					continue;

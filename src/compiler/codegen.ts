@@ -18,6 +18,8 @@ import {
 	OBJECT_EXTENSIBLE_FLAG,
 	OBJECT_EXTERNAL_STORAGE,
 	MATH_CALLBACKS,
+	FUNCTION_ENVIRONMENT_OFFSET,
+	FUNCTION_INDEX_OFFSET,
 	NATIVE_CALLBACK_OFFSET,
 	ARRAY_LENGTH_WRITABLE_FLAG,
 	ARRAY_DEOPTED_FLAG,
@@ -223,9 +225,11 @@ import {
 	equalityImmediate,
 	GlobalRead,
 	GlobalWrite,
+	guardedPrefix,
 	isBinary,
 	isBitwise,
 	isComparison,
+	isGuardedCall,
 	literalCodeUnit,
 	MATH_INTRINSICS,
 	mayThrow,
@@ -256,7 +260,15 @@ import {
 } from "./root-map.ts";
 import type { Allocator } from "./scratch.ts";
 import { layoutSites } from "./sites.ts";
-import { analyzeInt32, Hazard, inferInt32, PRIMITIVE, Type } from "./types.ts";
+import {
+	analyzeInt32,
+	Hazard,
+	inferInt32,
+	PRIMITIVE,
+	guessesResults,
+	speculatesResult,
+	Type,
+} from "./types.ts";
 
 /**
  * Lowers one family to A64 for the runtime's `MalCompiledFunction` ABI (AAPCS64):
@@ -279,8 +291,9 @@ import { analyzeInt32, Hazard, inferInt32, PRIMITIVE, Type } from "./types.ts";
  * `Math` builtins run inline on Numbers and leave every other operand to the
  * runtime's generic helper on an out-of-line path.
  *
- * A `MathCall` is typed Number. When `Math` was modified and the call it then makes
- * returns something else, the code exits to a generic version of the same family,
+ * A `MathCall` is typed Number, and a guarded call what its callee is known to return.
+ * When `Math` was modified and the call it then makes returns something else, or the
+ * guard fails, the code exits to a generic version of the same family,
  * emitted after it in the same function: every value lives boxed in its slot there,
  * so the exit stores the live values and continues at the next operation.
  */
@@ -437,8 +450,11 @@ function invert(cond: Condition): Condition {
 
 /** How one version of the body represents and places each value. */
 interface Plan {
-	/** `MathCall` results are taken to be Numbers; the code exits when one is not. */
-	readonly mathNumbers: boolean;
+	/**
+	 * Results are taken to be what `speculatesResult` expects; the code exits when one
+	 * is not.
+	 */
+	readonly guesses: boolean;
 	readonly types: Uint8Array;
 	/** Values speculated to stay int32; the code exits when one does not. */
 	readonly int32: Uint8Array;
@@ -640,7 +656,7 @@ function planVersions(
 		alloc,
 	);
 	const first: Plan = {
-		mathNumbers: true,
+		guesses: true,
 		types,
 		int32,
 		hazards,
@@ -656,7 +672,7 @@ function planVersions(
 			if (shadowClass[value] !== RegClass.none)
 				location[value] = allocation.shadow[value]!;
 		doubles = {
-			mathNumbers: true,
+			guesses: true,
 			types,
 			int32: none,
 			hazards: none,
@@ -668,7 +684,7 @@ function planVersions(
 	const savedGeneral = new Set(allocation.savedGeneral);
 	const savedDouble = new Set(allocation.savedDouble);
 	let generic: Plan | undefined;
-	if (ir.op.includes(Op.MathCall)) {
+	if (guessesResults(ir)) {
 		const genericTypes = analysis.types;
 		const rep = alloc.uint8(count);
 		for (let value = 0; value < count; value++)
@@ -684,7 +700,7 @@ function planVersions(
 		for (const register of own.savedGeneral) savedGeneral.add(register);
 		for (const register of own.savedDouble) savedDouble.add(register);
 		generic = {
-			mathNumbers: false,
+			guesses: false,
 			types: genericTypes,
 			int32: none,
 			hazards: none,
@@ -812,10 +828,10 @@ interface ExitRequest {
 
 /**
  * Up to three versions of the body share one frame: the first speculates int32
- * values and `MathCall` results, the second only `MathCall` results, the third
- * nothing. A failed int32 speculation exits to the second, a `MathCall` that returns
- * something else than a Number to the third, so each exit lands in a version whose
- * assumptions still hold. A version is emitted only when an exit targets it.
+ * values and call results, the second only call results, the third nothing. A failed
+ * int32 speculation exits to the second, a call that may have returned something else
+ * to the third, so each exit lands in a version whose assumptions still hold. A
+ * version is emitted only when an exit targets it.
  *
  * The doubles version holds only the blocks an exit reaches while a speculated
  * int32 value is live. Its edges into any other block rejoin the first version
@@ -869,6 +885,8 @@ function emit(
 		)
 			outgoing = Math.max(outgoing, ir.c[index]! * 8);
 		else if (op === Op.CallMethod) outgoing = Math.max(outgoing, (ir.c[index]! - 1) * 8);
+		else if (isGuardedCall(op))
+			outgoing = Math.max(outgoing, (ir.c[index]! - guardedPrefix(op)) * 8);
 		else if (op === Op.Suspend)
 			outgoing = Math.max(outgoing, (AwaitWord.operands + ir.c[index]!) * 8);
 		else if (op === Op.Destructure || op === Op.Resume) {
@@ -2375,7 +2393,7 @@ function emit(
 		asm.bind(done);
 		const offset = sites.offsets.get(index)!;
 		const state = sites.state.get(index)!;
-		const speculative = current.mathNumbers;
+		const speculative = current.guesses;
 		later(() => {
 			asm.bind(fallback);
 			storeArguments(start, count);
@@ -2414,6 +2432,66 @@ function emit(
 			asm.bind(exit);
 			exitTo(generic, index, 0);
 		});
+	};
+
+	/**
+	 * Calls the loaded function directly when its code is the callee's. The property or
+	 * binding read that loaded it already ran, so the comparison also covers a replaced
+	 * method, an override, a getter and a borrowed receiver.
+	 */
+	const emitGuardedCall = (index: number) => {
+		const op = ir.op[index]!;
+		const start = ir.b[index]!;
+		const prefix = guardedPrefix(op);
+		const count = ir.c[index]! - prefix;
+		const returned = asm.label();
+		const speculative = current.guesses && speculatesResult(ir, index);
+		// The runtime takes the callee's registers, so a miss only changes the target.
+		const callLoaded = () => {
+			asm.bl(HELPERS.callLoaded);
+			if (!speculative) return;
+			unpublishRoots();
+			checkException();
+			exitTo(generic, index, 0);
+		};
+		storeArguments(start + prefix, count);
+		publishRoots(operationRoots(), [], false);
+		storePosition();
+		const callee = readBoxed(ir.operands[start]!, 6);
+		if (callee !== 6) asm.emit(mov(6, callee));
+		if (op === Op.GuardedCallMethod) {
+			const receiver = readBoxed(ir.operands[start + 1]!, 1);
+			if (receiver !== 1) asm.emit(mov(1, receiver));
+		} else asm.movConstant(1, Value.undefined);
+		asm.emit(mov(0, VM), movSp(2, SP));
+		asm.movInt32(3, count);
+		asm.movConstant(4, Value.undefined);
+		asm.movConstant(7, 0n);
+		// Entering a function of another realm switches realms, which the runtime does.
+		if (realms) callLoaded();
+		else {
+			const miss = asm.label();
+			requireCell(5, 6, heapType.function, miss);
+			asm.address(T0, inputs.calleeRow(ir.a[index]!));
+			asm.emit(
+				ldrW(T0, T0, DefinitionField.function),
+				ldrW(TAG, 5, FUNCTION_INDEX_OFFSET),
+				cmpW(TAG, T0),
+			);
+			branchTo(Cond.NE, miss);
+			asm.emit(ldr(5, 5, FUNCTION_ENVIRONMENT_OFFSET));
+			asm.bl(inputs.callee(ir.a[index]!));
+			later(() => {
+				asm.bind(miss);
+				callLoaded();
+				if (!speculative) asm.b(returned);
+			});
+		}
+		if (realms && speculative) return;
+		asm.bind(returned);
+		unpublishRoots();
+		resultBoxed(index, 0);
+		checkException();
 	};
 
 	/**
@@ -3869,7 +3947,7 @@ function emit(
 					branchTo(Cond.NE, materialized);
 					load(LOADED, argcSlot);
 					boxInt32(LOADED, LOADED);
-					commitGeneral(index, LOADED);
+					resultBoxed(index, LOADED);
 					asm.b(done);
 					asm.bind(materialized);
 				}
@@ -3880,14 +3958,14 @@ function emit(
 					namedField(object, stateOffset, fallback, false);
 					const to = defGeneral(index);
 					asm.emit(ldr(to, CELL, OBJECT_COMPACT_FIELDS_OFFSET));
-					commitGeneral(index, to);
+					resultBoxed(index, to);
 				};
 				if (arrayMethod) {
 					emitCachedArrayMethod(object, stateOffset, miss);
-					commitGeneral(index, LOADED);
+					resultBoxed(index, LOADED);
 				} else if (mathMember) {
 					emitCachedMathMember(object, stateOffset, miss);
-					commitGeneral(index, LOADED);
+					resultBoxed(index, LOADED);
 				} else if (name === "length") {
 					// A string's length is its own property, which no prototype can shadow.
 					const measured = asm.label();
@@ -3908,7 +3986,7 @@ function emit(
 					asm.emit(cmpWImm(LOADED, 0));
 					branchTo(Cond.MI, miss);
 					boxInt32(LOADED, LOADED);
-					commitGeneral(index, LOADED);
+					resultBoxed(index, LOADED);
 				} else emitOwnSlot(miss);
 				asm.bind(done);
 				later(() => {
@@ -4147,6 +4225,10 @@ function emit(
 				} else emitCall();
 				return;
 			}
+			case Op.GuardedCallValue:
+			case Op.GuardedCallMethod:
+				emitGuardedCall(index);
+				return;
 			case Op.Return: {
 				if (ir.generator) {
 					const value = readBoxed(a, 2);

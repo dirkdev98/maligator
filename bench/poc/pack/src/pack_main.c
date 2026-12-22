@@ -69,6 +69,10 @@ static_assert(MAL_POC_PAYLOAD_MASK == MAKS_PTR, "mal_poc.h heap payload mask");
 static_assert(MAL_POC_HEAP_TYPE_OFFSET == offsetof(MalHeapHeader, type), "mal_poc.h heap type offset");
 static_assert(sizeof(MalHeapType) == 1, "mal_poc.h heap type size");
 static_assert(MAL_POC_HEAP_TYPE_OBJECT == MAL_HEAP_OBJECT, "mal_poc.h object heap type");
+static_assert((MAL_REALMS ? 7 : MAL_POC_HEAP_TYPE_FUNCTION) == MAL_HEAP_FUNCTION_OBJECT, "mal_poc.h function type");
+static_assert(MAL_POC_FUNCTION_INDEX_OFFSET == offsetof(MalFunctionObject, function_index), "mal_poc.h function index");
+static_assert(
+    MAL_POC_FUNCTION_ENVIRONMENT_OFFSET == offsetof(MalFunctionObject, creation_env), "mal_poc.h function environment");
 static_assert((MAL_REALMS ? 8 : MAL_POC_HEAP_TYPE_NATIVE_FUNCTION) == MAL_HEAP_NATIVE_FUNCTION_OBJECT, "mal_poc.h native function type");
 static_assert(MAL_POC_NATIVE_CALLBACK_OFFSET == offsetof(MalNativeFunctionObject, callback), "mal_poc.h native callback");
 static_assert(MAL_POC_OBJECT_EXTERNAL_STORAGE == (MAL_OBJECT_EXTERNAL << 14), "mal_poc.h external storage flags");
@@ -1937,6 +1941,20 @@ MalValue mal_poc_call_method(
     if (__builtin_expect(vm->gc_stress_enabled, 0))
         return mal_poc_invoke_stressed(vm, callee, receiver, args, count);
     return mal_poc_invoke(vm, callee, receiver, args, count);
+}
+
+MalValue mal_poc_call_loaded(
+    MalVm *vm,
+    MalValue receiver,
+    const MalValue *args,
+    int32_t count,
+    MalValue new_target,
+    void *environment,
+    MalValue callee
+) {
+    (void) new_target;
+    (void) environment;
+    return mal_poc_call_method(vm, callee, receiver, args, count);
 }
 
 // Keep the ordinary call's argument vector out of the guarded entries' frames.

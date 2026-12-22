@@ -5,6 +5,8 @@ import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
 import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
+import { describeCalls } from "./calls.ts";
+import type { CallSites, FamilyCalls } from "./calls.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic, EarlyError } from "./diagnostics.ts";
@@ -244,6 +246,8 @@ export interface FamilySummary {
 	 */
 	readonly globals: ReadonlyArray<{ readonly name: string; readonly optional: boolean }>;
 	readonly languageMembers: ReadonlyArray<LanguageMember>;
+	/** Its calls, what it returns and what its declaration stores, for `facts.ts`. */
+	readonly calls?: FamilyCalls;
 	/** In a closure: the owner bindings its optimized body still reads. */
 	readonly captures: ReadonlyArray<string>;
 	/**
@@ -292,6 +296,8 @@ export interface AnalyzedModule {
 	family(name: string): FamilyIr;
 	/** The position table of a family, which its code reports source positions from. */
 	positions(name: string): PositionTable;
+	/** The operations of `family(name)` that make each call its summary describes. */
+	callSites(name: string): CallSites;
 	/** Where the declaration that lowers a family starts in this revision. */
 	origin(name: string): SourceOrigin;
 	/** Declarations lowered so far, and the families their lowering produced. */
@@ -401,6 +407,7 @@ interface LoweringUnit {
 	summaries: ReadonlyArray<LoweredSummary> | undefined;
 	lowered: ReadonlyMap<string, FamilyIr> | undefined;
 	positions: ReadonlyMap<string, PositionTable> | undefined;
+	callSites: ReadonlyMap<string, CallSites> | undefined;
 }
 
 /** A property reference whose object, and computed key, are already evaluated. */
@@ -1650,6 +1657,10 @@ export function analyzeModule(
 			family(name);
 			return unitOf.get(name)!.positions!.get(name)!;
 		},
+		callSites(name: string): CallSites {
+			family(name);
+			return unitOf.get(name)!.callSites!.get(name) ?? [];
+		},
 		origin(name: string): SourceOrigin {
 			const unit = unitOf.get(name);
 			if (!unit) throw new Error(`${id} has no family ${name}`);
@@ -1736,6 +1747,7 @@ export function analyzeModule(
 			summaries: undefined,
 			lowered: undefined,
 			positions: undefined,
+			callSites: undefined,
 		};
 	}
 
@@ -1815,10 +1827,11 @@ export function analyzeModule(
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 		lap("ssa");
 		batch.forEach((unit, index) => {
-			const { summaries, lowered, positions } = optimizeUnit(contexts[index]!, unit, lap);
-			unit.summaries = summaries;
-			unit.lowered = lowered;
-			unit.positions = positions;
+			const optimized = optimizeUnit(contexts[index]!, unit, lap);
+			unit.summaries = optimized.summaries;
+			unit.lowered = optimized.lowered;
+			unit.positions = optimized.positions;
+			unit.callSites = optimized.callSites;
 		});
 		lap("summarize");
 	}
@@ -1835,6 +1848,7 @@ export function analyzeModule(
 		summaries: Array<LoweredSummary>;
 		lowered: Map<string, FamilyIr>;
 		positions: Map<string, PositionTable>;
+		callSites: Map<string, CallSites>;
 	} {
 		const optimized = new Map<string, FamilyIr>();
 		for (const [name, { ir }] of context.lowered) {
@@ -1860,11 +1874,20 @@ export function analyzeModule(
 			}
 		}
 
+		const kept = new Map<string, { ir: FamilyIr; owner: string | null }>();
+		for (const [name, { lowering }] of context.lowered) {
+			const ir = optimized.get(name)!;
+			if (ir.kind === "closure" && !created.has(name)) continue;
+			kept.set(name, { ir, owner: lowering.owner });
+		}
+		const described = describeCalls(kept);
+
 		const summaries: Array<LoweredSummary> = [];
 		const positions = new Map<string, PositionTable>();
+		const callSites = new Map<string, CallSites>();
 		for (const [name, { lowering, exported }] of context.lowered) {
 			const ir = optimized.get(name)!;
-			if (ir.kind === "closure" && !created.has(name)) {
+			if (!kept.has(name)) {
 				// Optimization removed every creation site, so the family has nothing to emit.
 				optimized.delete(name);
 				continue;
@@ -1880,6 +1903,8 @@ export function analyzeModule(
 			);
 			const table = positionTable(ir, unit);
 			positions.set(name, table);
+			const calls = described.get(name);
+			if (calls !== undefined) callSites.set(name, calls.sites);
 			summaries.push(
 				summarize(
 					ir,
@@ -1889,10 +1914,12 @@ export function analyzeModule(
 					layout,
 					unit.identity,
 					table,
+					calls?.calls,
+					calls?.sites ?? [],
 				),
 			);
 		}
-		return { summaries, lowered: optimized, positions };
+		return { summaries, lowered: optimized, positions, callSites };
 	}
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
@@ -2398,6 +2425,8 @@ export function analyzeModule(
 		layout: ReadonlyArray<string>,
 		declaration: string,
 		positions: PositionTable,
+		calls: FamilyCalls | undefined,
+		callSites: CallSites,
 	): LoweredSummary {
 		const consumes: Array<{ specifier: string; imported: string }> = [];
 		const reads: Array<FamilySummary["reads"][number]> = [];
@@ -2514,7 +2543,7 @@ export function analyzeModule(
 				? { initializesImports: true }
 				: {}),
 			body: options.digest(
-				codeInputs(ir, positions, ir.kind === "module" ? moduleCells : 0),
+				codeInputs(ir, positions, callSites, ir.kind === "module" ? moduleCells : 0),
 			),
 			declaration,
 			consumes,
@@ -2524,6 +2553,7 @@ export function analyzeModule(
 				.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
 				.map(([name, optional]) => ({ name, optional })),
 			languageMembers: languageMembers(ir),
+			...(calls === undefined ? {} : { calls }),
 			captures,
 			layout,
 			operations: ir.length,
@@ -2533,10 +2563,17 @@ export function analyzeModule(
 }
 
 /**
- * A family's canonical body followed by its position table and the row each
- * operation that may throw reports, which together decide its code.
+ * A family's canonical body followed by its position table, the row each operation
+ * that may throw reports, and the operations of each described call, which together
+ * decide its code. The calls belong here because another family of the declaration can
+ * change which of them ask for the same callee.
  */
-function codeInputs(ir: FamilyIr, table: PositionTable, moduleCells: number): Uint8Array {
+function codeInputs(
+	ir: FamilyIr,
+	table: PositionTable,
+	callSites: CallSites,
+	moduleCells: number,
+): Uint8Array {
 	const canonical = canonicalBytes(ir);
 	const reported: Array<number> = [positionRow(table, ir.entry)];
 	for (let index = 0; index < ir.length; index++)
@@ -2546,6 +2583,7 @@ function codeInputs(ir: FamilyIr, table: PositionTable, moduleCells: number): Ui
 		table.rows.length,
 		...table.rows,
 		...reported,
+		...callSites.flatMap((sites) => [sites.length, ...sites]),
 	]);
 	const bytes = new Uint8Array(canonical.length + words.byteLength);
 	bytes.set(canonical);

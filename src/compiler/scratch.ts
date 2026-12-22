@@ -36,6 +36,11 @@ export class Scratch implements Allocator {
 	#used = 0;
 	#needed = 0;
 
+	/** Whether a reset zeroes `view`; a plain array it handed out stays as it is. */
+	owns(view: ArrayBufferView): boolean {
+		return view.buffer === this.#buffer;
+	}
+
 	/** Bytes handed out since the last reset, those that did not fit the buffer included. */
 	get bytes(): number {
 		return this.#needed;

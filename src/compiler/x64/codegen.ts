@@ -7,6 +7,8 @@ import {
 	HEAP_MARK_OFFSET,
 	HEAP_OLD,
 	HEAP_REMEMBERED,
+	HEAP_TYPE_OFFSET,
+	HeapType,
 	ISOLATE_MARKING_OFFSET,
 	VM_ISOLATE_OFFSET,
 	COMPLETION_THROW,
@@ -15,6 +17,8 @@ import {
 	FRAME_RECORD_SIZE,
 	FrameRecord,
 	FRAMES_SYMBOL,
+	FUNCTION_ENVIRONMENT_OFFSET,
+	FUNCTION_INDEX_OFFSET,
 	DIRECT_HELPERS,
 	HELPERS,
 	HIDDEN_FRAME,
@@ -48,7 +52,9 @@ import {
 	equalityImmediate,
 	GlobalRead,
 	GlobalWrite,
+	guardedPrefix,
 	isComparison,
+	isGuardedCall,
 	literalCodeUnit,
 	MATH_INTRINSICS,
 	mayThrow,
@@ -290,13 +296,15 @@ export function generateX64(
 		)
 			vectorBytes = Math.max(vectorBytes, c * 8);
 		else if (op === Op.CallMethod) vectorBytes = Math.max(vectorBytes, (c - 1) * 8);
+		else if (isGuardedCall(op))
+			vectorBytes = Math.max(vectorBytes, (c - guardedPrefix(op)) * 8);
 		else if (op === Op.Suspend)
 			vectorBytes = Math.max(vectorBytes, (AwaitWord.operands + c) * 8);
 		else if (op === Op.Destructure || op === Op.Resume) {
 			regions.set(value, regionBytes);
 			regionBytes += (op === Op.Resume ? ir.a[value]! : c) * 8;
 		} else if (op === Op.Jump) stagingBytes = Math.max(stagingBytes, c * 8);
-		if (op === Op.Call) directCall = true;
+		if (op === Op.Call || isGuardedCall(op)) directCall = true;
 	}
 	const vectorBase = directCall ? STACK_ARGUMENTS : 0;
 	const argsSlot = vectorBase + vectorBytes;
@@ -542,6 +550,18 @@ export function generateX64(
 		if (collect) publishRoots(read ?? operationRoots(), extra);
 		asm.call(helper(role));
 		if (collect) unpublishRoots();
+	};
+	/**
+	 * A compiled function's entry registers and stack words, but for its receiver and
+	 * callee.
+	 */
+	const loadEntryArguments = (count: number) => {
+		asm.mov(64, RDI, VM);
+		asm.lea(RDX, at(vectorBase));
+		asm.movImm(RCX, BigInt(count));
+		asm.movImm(R8, Value.undefined);
+		asm.movImm(R9, 0n);
+		asm.storeImm(64, at(8), 0);
 	};
 	/** Leaves for the handler when an exception is pending. */
 	const checkException = () => {
@@ -1299,6 +1319,53 @@ export function generateX64(
 		});
 	};
 
+	/**
+	 * Calls the loaded function directly when its code is the callee's, as in the arm64
+	 * backend. The runtime takes the callee's registers, so a miss only changes the target.
+	 */
+	const emitGuardedCall = (value: number) => {
+		const op = ir.op[value]!;
+		const start = ir.b[value]!;
+		const prefix = guardedPrefix(op);
+		const count = ir.c[value]! - prefix;
+		storeArguments(start + prefix, count);
+		publishRoots(operationRoots(), []);
+		storePosition();
+		loadEntryArguments(count);
+		if (op === Op.GuardedCallMethod) loadBoxed(RSI, ir.operands[start + 1]!);
+		else asm.movImm(RSI, Value.undefined);
+		loadBoxed(RAX, ir.operands[start]!);
+		asm.mov(64, at(0), RAX);
+		const returned = asm.label();
+		// Entering a function of another realm switches realms, which the runtime does.
+		if (features.realms) asm.call(helper("callLoaded"));
+		else {
+			const callee = ir.a[value]!;
+			const miss = asm.label();
+			asm.movImm(TAG, Value.heapLow);
+			asm.alu("cmp", 64, RAX, TAG);
+			asm.jcc(Cc.b, miss);
+			asm.movImm(TAG, Value.payload);
+			asm.alu("and", 64, RAX, TAG);
+			asm.aluImm("cmp", 8, memory(RAX, HEAP_TYPE_OFFSET), HeapType.function);
+			asm.jcc(Cc.ne, miss);
+			asm.leaSymbol(TAG, inputs.calleeRow(callee), 0);
+			asm.load(32, TAG, memory(TAG, DefinitionField.function));
+			asm.aluLoad("cmp", 32, TAG, memory(RAX, FUNCTION_INDEX_OFFSET));
+			asm.jcc(Cc.ne, miss);
+			asm.load(64, R9, memory(RAX, FUNCTION_ENVIRONMENT_OFFSET));
+			asm.call(inputs.callee(callee));
+			later(() => {
+				asm.bind(miss);
+				asm.call(helper("callLoaded"));
+				asm.jmp(returned);
+			});
+		}
+		asm.bind(returned);
+		unpublishRoots();
+		helperResult(value);
+	};
+
 	/** Moves a jump's arguments into its target's phis, as if all at once. */
 	const jumpMoves = (jump: number) => {
 		const target = ir.a[jump]!;
@@ -1412,16 +1479,10 @@ export function generateX64(
 			case Op.Call: {
 				storeArguments(b, c);
 				publishRoots(operationRoots(), []);
-				asm.mov(64, RDI, VM);
+				loadEntryArguments(c);
 				asm.movImm(RSI, Value.undefined);
-				asm.lea(RDX, at(vectorBase));
-				asm.movImm(RCX, BigInt(c));
-				asm.movImm(R8, Value.undefined);
-				asm.movImm(R9, 0n);
-				// The callee and entry state, the seventh and eighth arguments.
 				asm.movImm(RAX, Value.undefined);
 				asm.mov(64, at(0), RAX);
-				asm.storeImm(64, at(8), 0);
 				storePosition();
 				asm.call(inputs.callee(a));
 				unpublishRoots();
@@ -1795,6 +1856,10 @@ export function generateX64(
 				asm.movImm(R8, BigInt(c - 1));
 				callHelper("callMethod");
 				helperResult(value);
+				return;
+			case Op.GuardedCallValue:
+			case Op.GuardedCallMethod:
+				emitGuardedCall(value);
 				return;
 			case Op.Return:
 				if (ir.generator) {

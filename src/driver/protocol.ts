@@ -141,7 +141,7 @@ interface EmittedArtifact {
 	 * declaration that has since moved writes the current one there.
 	 */
 	readonly origin: number;
-	/** Symbols the artifact defines, and those it references besides the pack's helpers. */
+	/** Symbols the artifact defines, and those it needs besides the pack's helpers. */
 	readonly defines: ReadonlyArray<string>;
 	readonly references: ReadonlyArray<string>;
 	/** Thread that emitted the family; trace-only, never part of a record. */

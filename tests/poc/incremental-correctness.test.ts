@@ -170,4 +170,164 @@ console.log(f(), g(), marker())
 			checkOutput("9 70 2\n");
 		},
 	);
+
+	interface CallEdit {
+		readonly change: string;
+		readonly files: Readonly<Record<string, string>>;
+		/** The families that compile again; every other one keeps its product. */
+		readonly emitted: ReadonlyArray<string>;
+	}
+	interface CallProgram {
+		readonly files: Readonly<Record<string, string>>;
+		readonly edits: ReadonlyArray<CallEdit>;
+	}
+
+	const commonJsMain =
+		"import { use, other } from './use.cjs'\nconsole.log(use(7), other(7))\n";
+	const exporting = (a: string, b: string, read: "A" | "B", noise = 1) =>
+		`function A(s) { return ${a} }
+function B(s) { return ${b} }
+exports.read = ${read}
+exports.noise = function noise() { return ${noise} }
+`;
+	const numbers = (a: string, b: string) => `export function A(s) { return ${a} }
+export function B(s) { return ${b} }
+`;
+	const forwarding = (read: "A" | "B") => `import { A, B } from "./numbers.js"
+export function read(s) { return ${read}(s) }
+`;
+	const store = (at: string, noise = 1) => `export class Store {
+	constructor(base) { this.base = base }
+	at(i) { return ${at} }
+	noise() { return ${noise} }
+}
+`;
+	const programs: Record<string, CallProgram> = {
+		"a CommonJS export": {
+			files: {
+				"main.js": commonJsMain,
+				"parse.cjs": exporting("s | 0", "s | 0", "A"),
+				"use.cjs": `const parse = require("./parse.cjs")
+exports.use = function use(s) { return parse.read(s) + 1 }
+exports.other = function other(s) { return s + 1 }
+`,
+			},
+			edits: [
+				{
+					change: "another export of the module",
+					files: { "parse.cjs": exporting("s | 0", "s | 0", "A", 2) },
+					emitted: ["parse.cjs#<commonjs>/noise"],
+				},
+				{
+					change: "the name onto an equal function",
+					files: { "parse.cjs": exporting("s | 0", "s | 0", "B", 2) },
+					emitted: ["parse.cjs#<commonjs>", "use.cjs#<commonjs>/use"],
+				},
+				{
+					change: "the function the name reaches",
+					files: { "parse.cjs": exporting("s | 0", "`b${s}`", "B", 2) },
+					emitted: ["parse.cjs#<commonjs>/B", "use.cjs#<commonjs>/use"],
+				},
+				{
+					change: "the function the name left",
+					files: { "parse.cjs": exporting("`a${s}`", "`b${s}`", "B", 2) },
+					emitted: ["parse.cjs#<commonjs>/A"],
+				},
+			],
+		},
+		"a result behind an unchanged function": {
+			files: {
+				"main.js": `import { use } from "./use.js"
+console.log(use(7))
+`,
+				"numbers.js": numbers("s | 0", "s | 0"),
+				"parse.js": forwarding("A"),
+				"use.js": `import { read } from "./parse.js"
+export function use(s) { return read(s) + 1 }
+export function other(s) { return s + 1 }
+`,
+			},
+			edits: [
+				{
+					change: "the call onto an equal function",
+					files: { "parse.js": forwarding("B") },
+					emitted: ["parse.js#read"],
+				},
+				{
+					change: "the function the call reaches",
+					files: { "numbers.js": numbers("s | 0", "`b${s}`") },
+					emitted: ["numbers.js#B", "use.js#use"],
+				},
+				{
+					change: "the function the call left",
+					files: { "numbers.js": numbers("`a${s}`", "`b${s}`") },
+					emitted: ["numbers.js#A"],
+				},
+			],
+		},
+		"a method of an imported class": {
+			files: {
+				"main.js": `import { use } from "./use.js"
+console.log(use(7))
+`,
+				"store.js": store("this.base + i | 0"),
+				"use.js": `import { Store } from "./store.js"
+const store = new Store(3)
+export function use(i) { return store.at(i) + 1 }
+export function other(s) { return s + 1 }
+`,
+			},
+			edits: [
+				{
+					change: "another method",
+					files: { "store.js": store("this.base + i | 0", 2) },
+					emitted: ["store.js#<module>/<noise>"],
+				},
+				{
+					change: "the body with the same result",
+					files: { "store.js": store("this.base - i | 0", 2) },
+					emitted: ["store.js#<module>/<at>"],
+				},
+				{
+					change: "the kind of its result",
+					files: { "store.js": store("`at ${i}`", 2) },
+					emitted: ["store.js#<module>/<at>", "use.js#use"],
+				},
+				{
+					change: "a second writer of the method",
+					files: {
+						"store.js": `${store("`at ${i}`", 2)}Store.prototype.at = Store.prototype.noise\n`,
+					},
+					emitted: ["store.js#<module>", "use.js#use"],
+				},
+			],
+		},
+	};
+
+	test.each(Object.entries(programs))(
+		"an edit behind %s compiles exactly the families that consumed it",
+		(name, { files, edits }) => {
+			const project = sourceProject(files);
+			rebuild(project, `${name}: seed`);
+			for (const { change, files: edited, emitted } of edits) {
+				for (const [file, source] of Object.entries(edited)) edit(project, file, source);
+				const trace = rebuild(project, `${name}: ${change}`);
+				const node = output(process.execPath, [project.graph.entry]);
+				expect(output(project.output, []), change).toBe(node);
+				const built = readFileSync(project.output);
+				for (const workers of ["0", "7"]) {
+					const clean = { ...project, store: path.join(project.root, change, workers) };
+					rebuild(clean, `${name}: ${change}, clean`, ["--workers", workers]);
+					expect(readFileSync(project.output).equals(built), change).toBe(true);
+				}
+				expect(
+					trace.families
+						.filter(({ action }) => action === "emitted")
+						.map(({ id }) => id)
+						.toSorted(),
+					change,
+				).toEqual(emitted);
+			}
+		},
+	);
 });

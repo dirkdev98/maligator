@@ -11,7 +11,9 @@ import {
 	SITE_SYMBOL,
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
+import { FamilyAnalysis } from "./analysis.ts";
 import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
+import type { CallSites, ResultFact } from "./calls.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
 import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
@@ -24,7 +26,7 @@ import {
 	MODULE_BODY,
 	scriptFile,
 } from "./graph.ts";
-import { compact, mayThrow, Op, runtime, toGraph } from "./ir.ts";
+import { compact, familyIr, mayThrow, Op, runtime, toGraph } from "./ir.ts";
 import type { FamilyIr, RuntimeName } from "./ir.ts";
 import { writeObject } from "./macho.ts";
 import { optimize } from "./optimize.ts";
@@ -35,6 +37,7 @@ import type { AllocationMode } from "./regalloc.ts";
 import { moduleFile, sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
+import { Type } from "./types.ts";
 import { verifyObject, verifySsa } from "./verify.ts";
 import type { X64Features } from "./x64/codegen.ts";
 import { emitFamilyX64 } from "./x64/compile.ts";
@@ -107,8 +110,22 @@ export interface EmittedFamily {
 	readonly frameSize: number;
 	/** Symbols the object defines. */
 	readonly defines: ReadonlyArray<string>;
-	/** Symbols the object references besides the pack's helpers. */
+	/** Symbols the object needs besides the pack's helpers, as `neededSymbols` lists them. */
 	readonly references: ReadonlyArray<string>;
+}
+
+/**
+ * What must be defined for an object's references. One object defines a function and
+ * its definition row, so a function stands for both; every guarded call refers to both,
+ * and a build's records hold these names for each family.
+ */
+export function neededSymbols(references: ReadonlySet<string>): Array<string> {
+	const row = definitionSymbol("");
+	return [...references]
+		.filter(
+			(symbol) => !(symbol.endsWith(row) && references.has(symbol.slice(0, -row.length))),
+		)
+		.sort();
 }
 
 /**
@@ -137,7 +154,10 @@ export function planFamily(
 ): FamilyPlan {
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
-	let ir = linkInputs(module.family(name), inputs);
+	const analyzed = module.family(name);
+	const called = linkTargets(analyzed, module.callSites(name), inputs);
+	let ir = linkInputs(called, inputs);
+	if (ir === called && ir !== analyzed) FamilyAnalysis.relink(analyzed, ir);
 	if (ir.constantRefs.length > 0) {
 		const constants: Array<ConstantValue> = ir.constantRefs.map((ref) => {
 			const input = inputs.constants.find(
@@ -171,22 +191,112 @@ export function planFamily(
 	return { ir, symbol: familySymbol(id, role, name), callees };
 }
 
+/** Whether a plan reads another module's facts, or evaluates other modules first. */
+function resolvesReads(inputs: FamilyInputs): boolean {
+	return (
+		inputs.calls.length > 0 ||
+		!!inputs.moduleReads?.length ||
+		!!inputs.namespaceReads?.length ||
+		!!inputs.hostReads?.length ||
+		!!inputs.namespaces?.length ||
+		!!inputs.dynamicImports?.length ||
+		inputs.importMeta !== undefined ||
+		!!inputs.trackedEvaluation?.length ||
+		inputs.requires !== undefined ||
+		!!inputs.initializers?.length ||
+		inputs.moduleGraph !== undefined
+	);
+}
+
+/**
+ * Longer families keep no second version of their code for a guess about a result.
+ * Nor does a shorter one, unless the guess leaves a Number that needs no conversion.
+ */
+const SPECULATED_OPERATIONS = 128;
+
+function isWorthGuessing({ kinds, fields }: ResultFact, operations: number): boolean {
+	return (
+		operations <= SPECULATED_OPERATIONS &&
+		(fields === undefined ? [kinds] : Object.values(fields)).includes(Type.number)
+	);
+}
+
+/**
+ * Makes each resolved call of a family direct, and writes down what it returns where the
+ * types of the family are read from. A guard compares the function the call already
+ * loaded, so the read before it, and everything that read can run, stays. No value moves,
+ * so only the columns that change are copied.
+ */
+function linkTargets(
+	ir: FamilyIr,
+	sites: CallSites,
+	{ targets, calls }: FamilyInputs,
+): FamilyIr {
+	if (targets === undefined || targets.length === 0) return ir;
+	const op = ir.op.slice();
+	const a = ir.a.slice();
+	const b = ir.b.slice();
+	const c = ir.c.slice();
+	const callees = [...ir.callees];
+	const added: Array<number> = [];
+	const fields = new Map<number, Readonly<Record<string, number>>>();
+	// Once an import is linked, the language fixes the callee its value had to load.
+	const loadsImport = (value: number) => {
+		if (ir.op[value] !== Op.ConstantRead) return false;
+		const { specifier, name: imported } = ir.constantRefs[ir.a[value]!]!;
+		return calls.some(
+			(call) => call.specifier === specifier && call.imported === imported,
+		);
+	};
+	for (const { request, symbol, result, ...target } of targets) {
+		const entries = new Map<boolean, number>();
+		for (const at of sites[request]!) {
+			const loaded = a[at]!;
+			const isMethod = op[at] === Op.CallMethod;
+			const guarded = target.guarded && (isMethod || !loadsImport(loaded));
+			const known =
+				result !== undefined && (!guarded || isWorthGuessing(result, ir.length));
+			let callee = entries.get(known);
+			if (callee === undefined) {
+				callee =
+					callees.push({
+						kind: "symbol",
+						symbol,
+						...(known ? { returns: result.kinds } : {}),
+					}) - 1;
+				entries.set(known, callee);
+			}
+			a[at] = callee;
+			if (known && result.fields !== undefined) fields.set(at, result.fields);
+			if (!guarded) {
+				op[at] = Op.Call;
+				continue;
+			}
+			op[at] = isMethod ? Op.GuardedCallMethod : Op.GuardedCallValue;
+			const start = b[at]!;
+			b[at] = ir.operands.length + added.length;
+			added.push(loaded);
+			for (let entry = 0; entry < c[at]!; entry++)
+				added.push(ir.operands[start + entry]!);
+			c[at]!++;
+		}
+	}
+	if (fields.size > 0)
+		for (let index = 0; index < ir.length; index++) {
+			if (op[index] !== Op.GetNamed) continue;
+			const known = fields.get(a[index]!);
+			const member = ir.names[b[index]!]!;
+			if (known !== undefined && Object.hasOwn(known, member)) c[index] = known[member]!;
+		}
+	const operands = new Int32Array(ir.operands.length + added.length);
+	operands.set(ir.operands);
+	operands.set(added, ir.operands.length);
+	return familyIr(ir, { ...ir, op, a, b, c, operands, callees });
+}
+
 /** Resolves reads and inserts the dependency bodies ahead of the entry's own evaluation. */
 function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
-	if (
-		inputs.calls.length === 0 &&
-		!inputs.moduleReads?.length &&
-		!inputs.namespaceReads?.length &&
-		!inputs.hostReads?.length &&
-		!inputs.namespaces?.length &&
-		!inputs.dynamicImports?.length &&
-		inputs.importMeta === undefined &&
-		!inputs.trackedEvaluation?.length &&
-		inputs.requires === undefined &&
-		!inputs.initializers?.length &&
-		inputs.moduleGraph === undefined
-	)
-		return ir;
+	if (!resolvesReads(inputs)) return ir;
 	const graph = toGraph(ir);
 	const operation = (op: number, position: number, a: number, b = 0, c = 0) => {
 		const index = graph.op.push(op) - 1;
@@ -833,7 +943,7 @@ export function emitFamily(
 		relocations: machine.relocations.length + 1,
 		frameSize: machine.frameSize,
 		defines: [names.symbol, names.definition],
-		references: [...names.references].sort(),
+		references: neededSymbols(names.references),
 	};
 }
 

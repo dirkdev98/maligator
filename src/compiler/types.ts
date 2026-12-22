@@ -1,6 +1,14 @@
 import type { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
-import { isBitwise, isComparison, Op, RUNTIME, Suspension } from "./ir.ts";
+import {
+	isBinary,
+	isBitwise,
+	isComparison,
+	isGuardedCall,
+	Op,
+	RUNTIME,
+	Suspension,
+} from "./ir.ts";
 import type { RuntimeName } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex } from "./ir.ts";
 import { fresh } from "./scratch.ts";
@@ -154,9 +162,9 @@ const NOT_NUMERIC_BIGINT = NUMBER_LIKE | Type.string;
  * Forward type inference over SSA to a fixed point. Phis start empty and only
  * widen, so loop-carried values keep the narrowest type every definition allows.
  *
- * With `speculate`, a `MathCall` is typed Number: code generation checks the
- * fallback call's result and leaves the speculative code when it is anything else.
- * Without it, the fallback's result may be any value.
+ * With `speculate`, a `MathCall` is typed Number and a guarded call what its callee
+ * returns: code generation leaves the speculative code when a fallback call returned
+ * anything else. Without it, the fallback's result may be any value.
  *
  * Passes read types from their `FamilyAnalysis`, which keeps the two answers apart
  * and solves each at most once per revision. `work` counts the evaluated operations.
@@ -670,6 +678,55 @@ function relations(op: number): [Relation | undefined, Relation | undefined] {
 	}
 }
 
+function returnedKinds(ir: FamilyIr, call: number): number {
+	const callee = ir.callees[ir.a[call]!]!;
+	return (callee.kind === "symbol" ? callee.returns : undefined) ?? ANY;
+}
+
+/**
+ * Whether code that assumes the speculative types needs another version to leave for
+ * when operation `index` turns out to give something else.
+ */
+export function speculatesResult(ir: FamilyIr, index: number): boolean {
+	const op = ir.op[index];
+	if (op === Op.MathCall) return true;
+	if (!isGuardedCall(op!)) return false;
+	const callee = ir.callees[ir.a[index]!]!;
+	return callee.kind === "symbol" && callee.returns !== undefined;
+}
+
+/** Whether any result of a family is a guess, so that its two kinds of types can differ. */
+export function guessesResults(ir: FamilyIr): boolean {
+	if (ir.op.includes(Op.MathCall)) return true;
+	return (
+		ir.callees.some(
+			(callee) => callee.kind === "symbol" && callee.returns !== undefined,
+		) && ir.op.some((_, index) => speculatesResult(ir, index))
+	);
+}
+
+const NO_TYPES = new Uint8Array();
+
+/** The kinds of a value when its operation decides them whatever it reads. */
+export function kindsByOperation(ir: FamilyIr, index: number): number | undefined {
+	const op = ir.op[index]!;
+	switch (op) {
+		case Op.Phi:
+		case Op.Neg:
+		case Op.BitNot:
+			return undefined;
+		case Op.Runtime: {
+			const { name } = RUNTIME[ir.a[index]!]!;
+			if (name === "toNumeric" || name === "numericUpdate") return undefined;
+			break;
+		}
+		default:
+			if (isBinary(op) && !isComparison(op) && op !== Op.ShiftRightUnsigned)
+				return undefined;
+	}
+	return typeOf(ir, index, NO_TYPES, false);
+}
+
 function typeOf(
 	ir: FamilyIr,
 	index: number,
@@ -758,6 +815,15 @@ function typeOf(
 				: NUMBER | Type.bigint;
 		case Op.MathCall:
 			return speculate ? NUMBER : ANY;
+		case Op.Call:
+			return returnedKinds(ir, index);
+		case Op.GuardedCallValue:
+		case Op.GuardedCallMethod:
+			return speculate ? returnedKinds(ir, index) : ANY;
+		case Op.GetNamed:
+			return ir.c[index] === 0 || (isGuardedCall(ir.op[ir.a[index]!]!) && !speculate)
+				? ANY
+				: ir.c[index]!;
 		default:
 			return ANY;
 	}

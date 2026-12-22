@@ -119,12 +119,17 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * A hit checks the heap type byte before it reads anything else of the cell: an
  * ordinary object's shape, its flag halfword's is_prototype bit and storage_kind
  * bits (zero for compact storage) and its compact fields, or an Array's dense
- * elements. It stores only when neither the old nor the new value is a heap
- * reference, which needs no barrier, and otherwise calls the helper.
+ * elements. A guarded call reads a function object's definition index and creation
+ * environment the same way. A property hit stores only when neither the old nor the
+ * new value is a heap reference, which needs no barrier, and otherwise calls the
+ * helper.
  */
 #define MAL_POC_HEAP_TYPE_OFFSET 0
 #define MAL_POC_HEAP_TYPE_OBJECT 4
 #define MAL_POC_HEAP_TYPE_ARRAY 9
+#define MAL_POC_HEAP_TYPE_FUNCTION 6
+#define MAL_POC_FUNCTION_INDEX_OFFSET 24
+#define MAL_POC_FUNCTION_ENVIRONMENT_OFFSET 32
 #define MAL_POC_HEAP_TYPE_NATIVE_FUNCTION 7
 #define MAL_POC_NATIVE_CALLBACK_OFFSET 56
 #define MAL_POC_OBJECT_FLAGS_OFFSET 4
@@ -874,6 +879,19 @@ MalValue mal_poc_object_new(
 /** `callee(...args)` with `receiver` as `this`. */
 MalValue mal_poc_call_method(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count);
+/**
+ * `mal_poc_call_method` with the registers a compiled function takes, for a guarded call
+ * whose loaded function is another one. `environment` holds nothing then.
+ */
+MalValue mal_poc_call_loaded(
+    MalVm *vm,
+    MalValue receiver,
+    const MalValue *args,
+    int32_t count,
+    MalValue new_target,
+    void *environment,
+    MalValue callee
+);
 MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);

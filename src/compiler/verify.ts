@@ -20,6 +20,7 @@ import {
 	definesValue,
 	forEachValueOperand,
 	GlobalRead,
+	guardedPrefix,
 	hasOperandList,
 	isTerminator,
 	LAST_OP,
@@ -142,6 +143,12 @@ export function verifySsa(ir: FamilyIr): void {
 				break;
 			case Op.Boolean:
 				if (a !== 0 && a !== 1) fail(`v${index}: boolean ${a}`);
+				break;
+			case Op.GuardedCallValue:
+			case Op.GuardedCallMethod:
+				if (c < guardedPrefix(op))
+					fail(`v${index}: guarded call without its function or receiver`);
+				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				break;
 			case Op.Call:
 			case Op.FunctionValue:

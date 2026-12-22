@@ -4,7 +4,7 @@ import { blockOf, indexPhis, indexPredecessors, indexUses } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex, UseIndex } from "./ir.ts";
 import { Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
-import { inferTypes } from "./types.ts";
+import { inferTypes, guessesResults } from "./types.ts";
 
 /** What a pass can ask about a family. */
 export type Question =
@@ -15,11 +15,17 @@ export type Question =
 	| "dominators"
 	/** The types that hold whatever `Math` calls return. */
 	| "types"
-	/** The types that hold while every `MathCall` returns a Number. */
+	/** The types that hold while every `MathCall` and guarded callee is the one expected. */
 	| "speculativeTypes";
 
 /** Which part of the compiler works on a revision. */
-export type AnalysisConsumer = "optimize" | "suspend" | "arm64" | "x64" | "portable";
+export type AnalysisConsumer =
+	| "optimize"
+	| "calls"
+	| "suspend"
+	| "arm64"
+	| "x64"
+	| "portable";
 
 /**
  * Why a revision's answers are gone: a pass replaced its IR, its consumer left it
@@ -111,14 +117,27 @@ function openDiary(
 const buffer = new Scratch();
 let live: FamilyAnalysis | undefined;
 
+/** Every field is always there, so the getters below read one hidden class. */
 interface Answers {
-	phis?: PhiIndex;
-	uses?: UseIndex;
-	blocks?: Int32Array;
-	predecessors?: PredecessorIndex;
-	dominators?: DominatorTree;
-	types?: Uint8Array;
-	speculativeTypes?: Uint8Array;
+	phis: PhiIndex | undefined;
+	uses: UseIndex | undefined;
+	blocks: Int32Array | undefined;
+	predecessors: PredecessorIndex | undefined;
+	dominators: DominatorTree | undefined;
+	types: Uint8Array | undefined;
+	speculativeTypes: Uint8Array | undefined;
+}
+
+function noAnswers(): Answers {
+	return {
+		phis: undefined,
+		uses: undefined,
+		blocks: undefined,
+		predecessors: undefined,
+		dominators: undefined,
+		types: undefined,
+		speculativeTypes: undefined,
+	};
 }
 
 interface Waiting {
@@ -127,40 +146,100 @@ interface Waiting {
 }
 
 /**
- * Bounds the columns that wait for a next consumer. Few revisions leave an optimizer
- * unchanged after it asked about them, so a whole application stays far below this.
+ * Bounds the columns that wait for a next consumer. In a cold build most families wait
+ * from their module's outline until every module has one; a few thousand families stay
+ * below this, and what a larger application loses is computed again.
  */
-const MAX_WAITING_BYTES = 1024 * 1024;
+const MAX_WAITING_BYTES = 8 * 1024 * 1024;
 
 /** The answers of revisions whose next consumer has not begun, as copies off the buffer. */
 let waiting = new WeakMap<FamilyIr, Waiting>();
 let waitingBytes = 0;
 
+/**
+ * Thousands of small columns wait at once, and each allocation of its own would cost
+ * more than its copy. They share chunks, each of which goes with the last view of it.
+ */
+const CHUNK_BYTES = 64 * 1024;
+let chunk = new ArrayBuffer(0);
+let chunkUsed = 0;
+
+/** The offset of a view of `bytes` in the current chunk, or in a new one. */
+function chunkRoom(bytes: number): number {
+	const aligned = (bytes + 7) & ~7;
+	if (chunkUsed + aligned > chunk.byteLength) {
+		chunk = new ArrayBuffer(CHUNK_BYTES);
+		chunkUsed = 0;
+	}
+	chunkUsed += aligned;
+	return chunkUsed - aligned;
+}
+
+function int32Copy(view: Int32Array): Int32Array {
+	if (view.byteLength > CHUNK_BYTES / 4) return view.slice();
+	const offset = chunkRoom(view.byteLength);
+	const copy = new Int32Array(chunk, offset, view.length);
+	copy.set(view);
+	return copy;
+}
+
+function uint8Copy(view: Uint8Array): Uint8Array {
+	if (view.byteLength > CHUNK_BYTES / 4) return view.slice();
+	const offset = chunkRoom(view.byteLength);
+	const copy = new Uint8Array(chunk, offset, view.length);
+	copy.set(view);
+	return copy;
+}
+
 function wait(ir: FamilyIr, answers: Answers): void {
 	let bytes = 0;
-	const copy = (value: unknown): unknown => {
-		if (ArrayBuffer.isView(value)) {
-			bytes += value.byteLength;
-			return (value as Int32Array).slice();
-		}
-		if (typeof value !== "object" || value === null) return value;
-		return Object.fromEntries(
-			Object.entries(value).map(([name, part]) => [name, copy(part)]),
-		);
+	// What an earlier consumer handed over is off the buffer already.
+	const int32 = (view: Int32Array): Int32Array => {
+		bytes += view.byteLength;
+		return buffer.owns(view) ? int32Copy(view) : view;
 	};
-	const copied = copy(answers) as Answers;
+	const uint8 = (view: Uint8Array): Uint8Array => {
+		bytes += view.byteLength;
+		return buffer.owns(view) ? uint8Copy(view) : view;
+	};
+	const { phis, uses, blocks, predecessors, dominators, types, speculativeTypes } =
+		answers;
+	const kept: Answers = {
+		phis: phis && {
+			phiStart: int32(phis.phiStart),
+			phiValues: int32(phis.phiValues),
+			phiJumps: int32(phis.phiJumps),
+		},
+		uses: uses && { userStart: int32(uses.userStart), users: int32(uses.users) },
+		blocks: blocks && int32(blocks),
+		predecessors: predecessors && {
+			predecessorStart: int32(predecessors.predecessorStart),
+			predecessors: int32(predecessors.predecessors),
+		},
+		dominators: dominators && {
+			reachable: dominators.reachable,
+			start: int32(dominators.start),
+			end: int32(dominators.end),
+		},
+		types: types && uint8(types),
+		speculativeTypes: speculativeTypes && uint8(speculativeTypes),
+	};
 	if (bytes === 0 || bytes > MAX_WAITING_BYTES) return;
 	if (waitingBytes + bytes > MAX_WAITING_BYTES) {
 		waiting = new WeakMap();
 		waitingBytes = 0;
 	}
-	waiting.set(ir, { answers: copied, bytes });
+	waiting.set(ir, { answers: kept, bytes });
 	waitingBytes += bytes;
+}
+
+function nothingWaited(): Waiting {
+	return { answers: noAnswers(), bytes: 0 };
 }
 
 function takeWaiting(ir: FamilyIr): Waiting {
 	const found = waiting.get(ir);
-	if (found === undefined) return { answers: {}, bytes: 0 };
+	if (found === undefined) return nothingWaited();
 	waiting.delete(ir);
 	waitingBytes -= found.bytes;
 	return found;
@@ -176,6 +255,8 @@ function takeWaiting(ir: FamilyIr): Waiting {
  * hands over, and when the worker begins another one first. The optimizer hands over:
  * a backend starts with what was computed about the SSA it returned, also when other
  * families were compiled in between. So does a backend that emits a family again.
+ * Linking replaces callees without moving a value, so what it returns starts with all
+ * but the types (`relink`).
  *
  * The answers are views of a buffer that the worker's next analysis reuses. Ending an
  * analysis zeroes them and makes further requests throw. A consumer never stores them
@@ -186,7 +267,7 @@ export class FamilyAnalysis {
 	readonly #consumer: AnalysisConsumer;
 	readonly #diary: Diary | undefined;
 	#answers: Answers;
-	readonly #takenBytes: number;
+	#takenBytes: number;
 
 	private constructor(
 		ir: FamilyIr,
@@ -216,11 +297,20 @@ export class FamilyAnalysis {
 		return live;
 	}
 
+	/**
+	 * Leaves what waits for `from` to `to`, whose operations read the same values in the
+	 * same order and blocks and differ only in what they compute from them.
+	 */
+	static relink(from: FamilyIr, to: FamilyIr): void {
+		const { answers } = takeWaiting(from);
+		wait(to, { ...answers, types: undefined, speculativeTypes: undefined });
+	}
+
 	/** Continues with what a pass returned: the same analysis when it changed nothing. */
 	replace(ir: FamilyIr): FamilyAnalysis {
 		if (ir === this.ir) return this;
 		this.#end("replaced");
-		live = new FamilyAnalysis(ir, this.#consumer, { answers: {}, bytes: 0 }, this.#diary);
+		live = new FamilyAnalysis(ir, this.#consumer, nothingWaited(), this.#diary);
 		return live;
 	}
 
@@ -233,6 +323,8 @@ export class FamilyAnalysis {
 	handOver(): void {
 		this.#assertLive();
 		wait(this.ir, this.#answers);
+		// What this consumer took over waits again.
+		this.#takenBytes = 0;
 		this.#end("handed over");
 	}
 
@@ -318,8 +410,10 @@ export class FamilyAnalysis {
 		return (this.#answers.types ??= this.#solve("types", false));
 	}
 
-	/** `inferTypes` for code that leaves when a `MathCall` returns something else. */
+	/** `inferTypes` for code that leaves when a guess about a call fails. */
 	get speculativeTypes(): Uint8Array {
+		// Without a guess to assume, both questions have one answer.
+		if (!guessesResults(this.ir)) return this.types;
 		if (this.#diary !== undefined) this.#diary.questions.speculativeTypes.requests++;
 		return (this.#answers.speculativeTypes ??= this.#solve("speculativeTypes", true));
 	}
@@ -356,15 +450,16 @@ export class FamilyAnalysis {
 	#end(ended: AnalysisReport["ended"]): void {
 		this.#assertLive();
 		live = undefined;
-		const answered = Object.keys(this.#answers) as Array<Question>;
-		this.#answers = {};
+		const answers = this.#answers;
+		this.#answers = noAnswers();
 		const liveBytes = buffer.bytes + this.#takenBytes + waitingBytes;
 		buffer.reset();
 		const diary = this.#diary;
 		if (diary === undefined || diary.observe !== observer) return;
 		// Handed over answers are only missed when they were evicted.
-		for (const question of answered)
-			diary.lost.set(question, ended === "handed over" ? "evicted" : ended);
+		for (const question of Object.keys(answers) as Array<Question>)
+			if (answers[question] !== undefined)
+				diary.lost.set(question, ended === "handed over" ? "evicted" : ended);
 		losses.set(this.ir, diary.lost);
 		const { questions, rebuilt } = diary;
 		observer({

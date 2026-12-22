@@ -94,6 +94,22 @@ const child = new Child()
 console.log(child.kind, child.measure(), child instanceof Base)
 `,
 	},
+	"a method called on its class's instance": {
+		"main.js": `class Box { measure(by) { return this.size * by } }
+const box = new Box()
+box.size = Number(process.argv[2])
+function report(by) { return box.measure(by) }
+console.log(report(2))
+`,
+	},
+	"a method called on either of two classes": {
+		"main.js": `class Box { measure(by) { return this.size * by } }
+class Bag { measure(by) { return by } }
+const box = process.argv[2] ? new Box() : new Bag()
+function report(by) { return box.measure(by) }
+console.log(report(2))
+`,
+	},
 	"nested closures with live iteration slots": {
 		"main.js": `function builders() {
   const fs = []
@@ -579,6 +595,35 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		expect(compiled.some(callsFamily)).toBe(true);
 	});
 
+	test("a method with one candidate is called directly after a comparison with its definition row", () => {
+		/** What `caller` of the program refers to, in the order of its code. */
+		const references = (program: string, caller: string) => {
+			const entry = compiled.find(
+				({ program: name, family }) => name === program && family.symbol.includes(caller),
+			)!;
+			return relocationsOf(entry, ".text")
+				.toSorted((left, right) => left.offset - right.offset)
+				.map(({ type, symbol }) => [type, symbol]);
+		};
+		const [measure] = [
+			...familySymbols("a method called on its class's instance"),
+		].filter((symbol) => symbol.includes("measure"));
+		const found = references("a method called on its class's instance", "report");
+		const guard = found.findIndex(([, symbol]) => symbol === `${measure}$def`);
+		expect(found.slice(guard, guard + 2)).toEqual([
+			["R_X86_64_PC32", `${measure}$def`],
+			["R_X86_64_PLT32", measure],
+		]);
+		expect(found.slice(guard + 2)).toContainEqual([
+			"R_X86_64_PLT32",
+			elfName(HELPERS.callLoaded),
+		]);
+		// A second class makes the receiver's method unknown.
+		const either = references("a method called on either of two classes", "report");
+		expect(either).toContainEqual(["R_X86_64_PLT32", elfName(HELPERS.callMethod)]);
+		expect(either.filter(([, symbol]) => symbol!.includes("measure"))).toEqual([]);
+	});
+
 	test("a site table, definition row or frame descriptor address is a PC32 relocation on a RIP-relative LEA", () => {
 		const problems: Array<string> = [];
 		for (const entry of compiled) {
@@ -679,9 +724,14 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		for (const entry of compiled) {
 			const { rows } = positionTable(entry.family.object);
 			const relocations = relocationsOf(entry, ".text");
-			// Calls run in emission order from the store that names their position.
+			// Calls run in emission order from the store that names their position. A guarded
+			// call names it before it branches to an out-of-line call for a miss.
 			let position: number | undefined;
+			const branched = new Map<number, number>();
 			for (const instruction of entry.read.instructions) {
+				position = branched.get(instruction.offset) ?? position;
+				if (instruction.mnemonic.startsWith("j") && position !== undefined)
+					branched.set(instruction.target!, position);
 				if (
 					instruction.mnemonic === "mov" &&
 					instruction.operands[0] === "dword ptr [rbp - 0x4]"

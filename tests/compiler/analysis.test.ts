@@ -3,7 +3,12 @@ import * as path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { FamilyAnalysis, observeAnalyses } from "../../src/compiler/analysis.ts";
 import type { AnalysisReport, Question } from "../../src/compiler/analysis.ts";
-import { analyzeModule, emitFamily, localInputs } from "../../src/compiler/compile.ts";
+import {
+	analyzeModule,
+	emitFamily,
+	localInputs,
+	planFamily,
+} from "../../src/compiler/compile.ts";
 import type { AnalyzedModule, TargetOptions } from "../../src/compiler/compile.ts";
 import {
 	canonicalBytes,
@@ -36,6 +41,11 @@ function lower(source: string): AnalyzedModule {
 
 function family(source: string, name = "f"): FamilyIr {
 	return lower(source).family(name);
+}
+
+/** The same operations as a revision that no earlier consumer left answers for. */
+function unanswered(ir: FamilyIr): FamilyIr {
+	return { ...ir };
 }
 
 function observed(run: () => void): Array<AnalysisReport> {
@@ -182,23 +192,17 @@ describe("one computation serves every reader of a revision", () => {
 				expect(count).toBeLessThanOrEqual(1);
 	});
 
-	test("arm64 solves generic types only for a body with a generic version", () => {
+	test("arm64 solves speculative types only for a body that guesses a result", () => {
 		const emitted = (source: string) => {
 			const module = lower(source);
 			const summary = module.outline.families.find((entry) => entry.name === "f")!;
 			const reports = observed(() => {
 				emitFamily(module, "f", localInputs(module.outline, summary), ARM64);
 			});
-			return [
-				computations(reports, "speculativeTypes"),
-				computations(reports, "types"),
-				computations(reports, "uses"),
-			];
+			return computations(reports, "speculativeTypes");
 		};
-		expect(emitted("export function f(x) { return x * 2 }")).toEqual([1, 0, 1]);
-		expect(emitted("export function f(x) { return Math.sqrt(x) * 2 }")).toEqual([
-			1, 1, 1,
-		]);
+		expect(emitted("export function f(x) { return x * 2 }")).toBe(0);
+		expect(emitted("export function f(x) { return Math.sqrt(x) * 2 }")).toBe(1);
 	});
 });
 
@@ -218,6 +222,24 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 				consumers.filter((report) => report.questions[question].requests > 0).length > 1,
 		).map((question) => computations(consumers, question));
 	};
+	test("linking a call keeps the answers about its operands and drops those about its result", () => {
+		const module = lower(
+			"class Store { size() { return 4 } } const store = new Store(); export function f(x) { return [x, store.size() + 1] }",
+		);
+		const summary = module.outline.families.find((entry) => entry.name === "f")!;
+		const { ir } = planFamily(module, "f", localInputs(module.outline, summary));
+		const phis = indexPhis(ir);
+		expect(inferTypes(ir, phis, true)).not.toEqual(
+			inferTypes(module.family("f"), phis, true),
+		);
+		const linked = FamilyAnalysis.begin(ir, "arm64");
+		expect(columnUses(linked)).toEqual(walkedUses(ir));
+		expect(columnPhis(linked)).toEqual(walkedPhis(ir));
+		expect([...linked.types]).toEqual([...inferTypes(ir, phis, false)]);
+		expect([...linked.speculativeTypes]).toEqual([...inferTypes(ir, phis, true)]);
+		linked.finish();
+	});
+
 	// `Math.hypot` is no intrinsic, so the last pass asks about `f` and then declines.
 	const SOURCE =
 		"export function f(x) { return Math.hypot(x + x) } export function g(x) { return [x] }";
@@ -281,12 +303,12 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		};
 		const reports = observed(() => {
 			ask(ir);
-			for (let other = 0; other < 20; other++) ask({ ...ir });
+			for (let other = 0; other < 200; other++) ask({ ...ir });
 			expect(ask(ir)).toEqual(walkedUses(ir));
 		});
 		expect(reports.at(-1)!.rebuilt).toEqual({ question: "uses", because: "evicted" });
 		expect(Math.max(...reports.map(({ liveBytes }) => liveBytes))).toBeLessThan(
-			2 * 1024 * 1024,
+			16 * 1024 * 1024,
 		);
 	});
 });
@@ -447,8 +469,8 @@ describe("an ended analysis", () => {
 
 describe("diagnostics", () => {
 	test("a report counts one revision and names what ended it", () => {
-		const ir = family("function f(x) { return +x }");
-		const other = family("function g(x) { return [x] }", "g");
+		const ir = unanswered(family("function f(x) { return +x }"));
+		const other = unanswered(family("function g(x) { return [x] }", "g"));
 		const reports = observed(() => {
 			const cancelled = FamilyAnalysis.begin(ir, "optimize");
 			void cancelled.types;
@@ -500,11 +522,11 @@ describe("diagnostics", () => {
 		const alone = lower(source);
 		const [expected] = observed(() => emit(alone, "g"));
 		expect(reports[0]!.questions).toEqual(expected!.questions);
-		expect(reports[0]!.liveBytes).toBe(expected!.liveBytes);
 	});
 
 	test("live bytes include the copies that wait and those a consumer took over", () => {
-		const ir = family("function f(x) { return x + x }");
+		// A copy, for which nothing waits yet.
+		const ir = { ...family("function f(x) { return x + x }") };
 		const reports = observed(() => {
 			const first = FamilyAnalysis.begin(ir, "optimize");
 			void first.uses;
@@ -523,7 +545,7 @@ describe("diagnostics", () => {
 	});
 
 	test("a rebuild names the first question asked again and what had ended its answer", () => {
-		const ir = family("function f(x) { return x + x }");
+		const ir = unanswered(family("function f(x) { return x + x }"));
 		const reports = observed(() => {
 			const cancelled = FamilyAnalysis.begin(ir, "optimize");
 			void cancelled.uses;

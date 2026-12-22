@@ -18,7 +18,13 @@ import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { build as buildApplication } from "../../src/driver/build.ts";
 import { WEB_GLOBAL_INSTALLERS } from "../../src/driver/image/optional-globals.generated.ts";
-import { canLink, prepareHostPack, preparedPack } from "../poc/support.ts";
+import {
+	buildsNative,
+	canLink,
+	hostTarget,
+	prepareHostPack,
+	preparedPack,
+} from "../poc/support.ts";
 import { repositoryRoot } from "./program.ts";
 
 /**
@@ -26,12 +32,14 @@ import { repositoryRoot } from "./program.ts";
  * native executable with allocated registers, one that keeps every value in its frame
  * slot, and a portable image whose runner evaluates the same verified plan without
  * any machine code. All three and Node must print the same output and exit alike.
+ * x86-64 code allocates no registers, so there the first two are one product.
  */
 
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
 const INPUTS = [["7"], ["0"], ["-3"], ["2.5"], ["2147483647"], ["abc"], []];
 // The programs finish in milliseconds; a miscompiled loop fails instead of hanging.
 const RUN_TIMEOUT_MS = 10_000;
+const allocatesRegisters = hostTarget !== "x86_64-unknown-linux-gnu";
 
 const scratch: Array<string> = [];
 afterAll(() => {
@@ -76,7 +84,7 @@ function run(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessE
 
 let pack = "";
 let runners: ReturnType<typeof prepareRunner>;
-if (canLink) {
+if (buildsNative) {
 	beforeAll(() => {
 		pack = preparedPack();
 		runners = prepareRunner(pack);
@@ -95,14 +103,17 @@ function buildAll(
 	const native = ["--pack", mutablePack ?? pack, ...roots];
 	const portable = ["--product", "portable", ...roots];
 	if (mutablePack !== undefined) portable.push("--primordials", "mutable");
+	const allocated = build(space, path.join(space.root, "allocated"), native);
 	return {
 		space,
-		allocated: build(space, path.join(space.root, "allocated"), native),
-		spillOnly: build(space, path.join(space.root, "spill-only"), [
-			...native,
-			"--allocation",
-			"spill-only",
-		]),
+		allocated,
+		spillOnly: allocatesRegisters
+			? build(space, path.join(space.root, "spill-only"), [
+					...native,
+					"--allocation",
+					"spill-only",
+				])
+			: allocated,
 		image: build(space, path.join(space.root, "app.image"), portable),
 	};
 }
@@ -5903,6 +5914,187 @@ console.log(mapped(n), captured(n))`,
 		);
 	});
 });
+
+describe.skipIf(!buildsNative)(
+	"calls and results resolved before the program runs",
+	() => {
+		const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+		const everywhere = (files: string | Record<string, string>, entry?: string) => {
+			agreeWithNode(files, undefined, [["7"], ["abc"]], entry);
+			agreeWithNode(files, stress, [["7"]], entry, true);
+		};
+		const n = "const n = +process.argv[2];\n";
+
+		test.each<[name: string, main: string, parse: string]>([
+			[
+				"a writer that runs later",
+				"console.log(parse.read(n)); parse.swap(); console.log(parse.read(n))",
+				"exports.read = (s) => [1, s]; exports.swap = () => { exports.read = (s) => [2, s] }",
+			],
+			[
+				"a replaced module.exports",
+				"console.log(parse.read(n), Object.keys(parse))",
+				"exports.read = () => 1; module.exports = { read: (s) => [2, s] }",
+			],
+			[
+				"a mutation through an alias",
+				'const alias = require("./parse.cjs"); console.log(use(n)); alias["re" + "ad"] = (s) => `alias ${s}`; console.log(use(n))',
+				"exports.read = (s) => `own ${s}`",
+			],
+			[
+				"a getter export",
+				"console.log(use(n), use(n), parse.reads)",
+				'exports.reads = 0; Object.defineProperty(exports, "read", { get() { exports.reads++; return (s) => [exports.reads, s] } })',
+			],
+			[
+				"the receiver of a required member",
+				'console.log(require("./parse.cjs").read(n), (0, parse.read)(n))',
+				'exports.mark = "own"; exports.read = function (s) { return [this?.mark, s] }',
+			],
+			[
+				"an export that throws, with its frames",
+				"try { use(n) } catch (error) { console.log(error.message, error.stack.split('\\n').slice(1, 3).map((line) => /(\\w+) \\(/.exec(line)[1])) }",
+				"exports.read = function read(s) { throw new Error(`no ${s}`) }",
+			],
+		])("CommonJS: %s", (_, main, parse) => {
+			everywhere(
+				{
+					"main.cjs": `${n}const parse = require("./parse.cjs");
+function use(s) { return parse.read(s) }
+${main}`,
+					"parse.cjs": parse,
+				},
+				"main.cjs",
+			);
+		});
+
+		test("CommonJS: a cycle that reads an export before and after it exists", () => {
+			everywhere(
+				{
+					"main.cjs": `${n}exports.early = (s) => ["early", s];
+const other = require("./other.cjs");
+exports.late = (s) => ["late", s];
+console.log(other.seen, other.use(n))`,
+					"other.cjs": `const main = require("./main.cjs");
+exports.use = (s) => [main.early(s), main.late(s)];
+try { exports.seen = exports.use(0) } catch (error) { exports.seen = error.name }`,
+				},
+				"main.cjs",
+			);
+		});
+
+		const store = `${n}class Store {
+	constructor(base) { this.base = base }
+	at(i) { return this.base + i }
+	use(i) { return this.at(i) }
+}
+const store = new Store(n);
+const use = (i) => store.at(i);
+`;
+		test.each<[name: string, source: string]>([
+			[
+				"arguments that replace the method",
+				"const replace = () => { Store.prototype.at = () => 0; return 1 }; console.log(store.at(replace()), store.at(1))",
+			],
+			[
+				"an own property that shadows the method",
+				"console.log(use(1)); store.at = (i) => `own ${i}`; console.log(use(1), store.use(1)); delete store.at; console.log(use(1))",
+			],
+			[
+				"a subclass that overrides the method",
+				"class Sub extends Store { at(i) { return [super.at(i), super.use === this.use] } } console.log(new Sub(2).use(1), store.use(1))",
+			],
+			[
+				"a changed prototype",
+				"console.log(use(1)); Store.prototype.at = function (i) { return [this.base, i] }; console.log(use(1)); Object.setPrototypeOf(store, { at: () => 3 }); console.log(use(1))",
+			],
+			[
+				"a getter under the method's name",
+				"let reads = 0; Object.defineProperty(Store.prototype, `at`, { get() { reads++; return (i) => i } }); console.log(use(1), use(2), reads)",
+			],
+			[
+				"a proxy receiver",
+				"const seen = []; const proxy = new Proxy(store, { get: (o, key, r) => { seen.push(key); return Reflect.get(o, key, r) } }); console.log(Store.prototype.use.call(proxy, 1), seen)",
+			],
+			[
+				"a borrowed method and receiver",
+				"const borrowed = { base: `b`, at: store.at, use: store.use }; console.log(borrowed.use(1), store.use.call({ at: () => 9 }, 1)); try { store.use.call({}, 1) } catch (error) { console.log(error.name) } try { store.use.call(null, 1) } catch (error) { console.log(error.name) }",
+			],
+			[
+				"a value that is no longer callable",
+				"store.at = 4; try { use(1) } catch (error) { console.log(error instanceof TypeError) }",
+			],
+			[
+				"a method that throws, with its frames",
+				"class Bad extends Store { at(i) { throw new RangeError(`at ${i}`) } } const bad = new Bad(1); const run = () => bad.use(n); try { run() } catch (error) { console.log(error.message, error.stack.split(`\\n`).slice(1, 4).map((line) => /(\\w+) \\(/.exec(line)[1])) }",
+			],
+			[
+				"generator and async methods",
+				"class Many { *each(i) { yield this; yield i } async later(i) { await 0; return [this === many, i] } } const many = new Many(); const go = async () => { console.log([...many.each(n)][1], await many.later(n)); console.log(many.each(1)[Symbol.toStringTag], many.later(1) instanceof Promise) }; go()",
+			],
+			[
+				"closures of one function over other bindings",
+				"const make = (k) => ({ get: () => k }); class Box { constructor(k) { this.get = make(k).get } } const a = new Box(1); const b = new Box(n); const read = (box) => box.get(); console.log(read(a), read(b))",
+			],
+			[
+				"missing, extra and heap arguments",
+				"class Args { all(a, b) { return [a, b, arguments.length] } } const args = new Args(); console.log(args.all(), args.all(1), args.all({ n }, [n], `x` + n))",
+			],
+		])("methods: %s", (_, source) => {
+			everywhere(store + source);
+		});
+
+		// Verifying the heap at each allocation of a full stack takes longer than a run may.
+		test("methods: a recursion that never ends", () => {
+			agreeWithNode(
+				"class Endless { down() { return 1 + this.down() } } try { new Endless().down() } catch (error) { console.log(error instanceof RangeError) }",
+				undefined,
+				[[]],
+			);
+		});
+
+		test.each<[name: string, source: string]>([
+			[
+				"a string writer next to a number writer",
+				"function token(s) { const t = { end: 1 }; if (s > 5) t.end = `end`; return t } console.log(token(n).end + 1, token(1).end + 1)",
+			],
+			[
+				"a second constructor",
+				"class A { end = 1 } class B { end = `b` } const token = (s) => s > 5 ? new A() : new B(); function use(s) { return token(s).end + 1 } console.log(use(n), use(1))",
+			],
+			[
+				"an object that escaped",
+				"let kept; function token() { const t = { end: 1 }; kept = t; return t } function use(f) { const t = token(); f(); return t.end + 1 } console.log(use(() => {}), use(() => { kept.end = `kept` }))",
+			],
+			[
+				"a subclass that adds and redefines a field",
+				"class Base { end = 1 } class Sub extends Base { extra = 2; end = `sub` } function token(s) { return s ? new Sub() : new Base() } console.log(token(1).end + 1, token(0).end + 1, token(1).extra + 1)",
+			],
+			[
+				"a constructor that returns another object",
+				"class Token { end = 1; constructor(s) { if (s > 5) return { end: `other` } } } function token(s) { return new Token(s) } console.log(token(n).end + 1, token(1).end + 1)",
+			],
+			[
+				"a field read before it is written",
+				"class Token { end; constructor(s) { this.before = this.end; this.end = s | 0 } } function token(s) { return new Token(s) } const t = token(n); console.log(token(n).before + 1, token(n).end + 1)",
+			],
+			[
+				"a setter an assignment would reach",
+				"class Base { set end(value) {} get end() { return `inherited` } } class Token extends Base { constructor() { super(); this.end = 1 } } function token() { return new Token() } function own() { return { end: 1 } } console.log(token().end + 1, own().end + 1)",
+			],
+			[
+				"a Number result whose method is replaced by one that returns a string",
+				"class Size { get size() { return 1 } count(i) { return i | 0 } } const size = new Size(); function use(i) { let sum = 0; for (let k = 0; k < 3; k++) { sum = sum + size.count(i) + 1; if (k === 1) Size.prototype.count = () => `text` } return sum } console.log(use(n))",
+			],
+			[
+				"a Number result of a method that throws inside a handler",
+				"class Size { count(i) { if (i > 1) throw new Error(`big`); return i | 0 } } const size = new Size(); function use(i) { let sum = 1; try { sum = size.count(i) + sum } catch (error) { sum = `${error.message} ${sum}` } return sum } console.log(use(n), use(1))",
+			],
+		])("results: %s", (_, source) => {
+			everywhere(n + source);
+		});
+	},
+);
 
 describe.skipIf(!canLink)("portable runner handoff", () => {
 	test("an added installer preserves arguments, environment, streams and exit status", () => {
