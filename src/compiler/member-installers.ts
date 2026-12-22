@@ -13,6 +13,16 @@ export const CONSOLE_JSON_FORMAT = "console.%j";
 /** A read of `process` with a key known only at run time. */
 export const PROCESS_COMPUTED = "process.*";
 
+/**
+ * Members that may lead to a row without naming it, so a pack that lacks the row can
+ * still build the program.
+ */
+export const OPTIONAL_MEMBERS: ReadonlySet<LanguageMember> = new Set([
+	CONSOLE_JSON_FORMAT,
+	PROCESS_COMPUTED,
+	"console",
+]);
+
 const regexpOnly = ["regexp"];
 const normalizationOnly = ["unicode_normalization"];
 const bigintOnly = ["bigint"];
@@ -75,6 +85,9 @@ export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<st
 			return ["temporal"];
 		case CONSOLE_JSON_FORMAT:
 			return ["json"];
+		// The global object holds it, which any sloppy `this` can be.
+		case "console":
+			return ["console"];
 		// A read of process.stdin under any receiver; a computed key reaches only the
 		// plain emitter process has without the row.
 		case "stdin":

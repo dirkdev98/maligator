@@ -1,9 +1,8 @@
 import type { EvalPolicy } from "../../build-config-values.ts";
 import { INTL_SERVICE_FEATURES } from "../../build-flags.ts";
 import {
-	CONSOLE_JSON_FORMAT,
 	languageMemberInstallers,
-	PROCESS_COMPUTED,
+	OPTIONAL_MEMBERS,
 } from "../../compiler/member-installers.ts";
 import type { LanguageMember } from "../../compiler/member-installers.ts";
 import {
@@ -302,9 +301,7 @@ export function selectInstallers(
 					requirement,
 					id,
 					member === null ? "a computed property" : `the \`${member}\` member`,
-					// What the program asks for is unknown, so a pack without the row can still
-					// run it.
-					member === CONSOLE_JSON_FORMAT || member === PROCESS_COMPUTED,
+					OPTIONAL_MEMBERS.has(member),
 				);
 	}
 	if (selected.has("streams") && (selected.has("workers") || selected.has("basics")))
