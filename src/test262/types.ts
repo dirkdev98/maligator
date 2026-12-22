@@ -12,14 +12,23 @@ export interface Test262Frontmatter {
 	author?: string;
 }
 
+/**
+ * The raw verdict of one execution key. `NOT_RUN` marks a key a fail-fast run never
+ * started and `UNKNOWN` one whose execution was interrupted twice; a completed run
+ * contains neither. Everything else folds to the committed PASSED/SKIPPED/FAILED.
+ */
 export type Test262Result =
-	| "UNKNOWN"
-	| "SKIPPED"
-	| "COMPILE_FAILED"
 	| "PASSED"
 	| "FAILED"
+	| "COMPILE_FAILED"
+	| "UNSUPPORTED"
+	| "COMPILER_CRASHED"
+	| "TIMEOUT"
 	| "CRASHED"
-	| "TIMEOUT";
+	| "HARNESS_ERROR"
+	| "SKIPPED"
+	| "NOT_RUN"
+	| "UNKNOWN";
 
 export interface Test262File {
 	path: string;

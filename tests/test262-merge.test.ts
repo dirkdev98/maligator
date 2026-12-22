@@ -41,8 +41,25 @@ function shardReport(
 				.map(([file]) => [file, "requires CanBlock=true"]),
 		),
 		code: { compiledFiles: 2, functionCount: 5, instructionCount: 11 },
+		selection: { files: 4, digest: "selection-digest" },
+		counts: {
+			eligible: 2 * Object.keys(results).length,
+			executed: 1,
+			skipped: { "variant: no sloppy execution": 1 },
+			unknown: 0,
+			aborted: 0,
+			verdicts: { PASSED: 1 },
+		},
 		regressions: [],
 		improvements,
+		transitions: improvements.map((path) => ({ path, from: "FAILED", to: "PASSED" })),
+		legacy: [],
+		inventory: { file: `inventory-${index}.jsonl`, digest: "inventory-digest", rows: 2 },
+		frozen: {
+			compiler: { identity: "compiler" },
+			host: { node: `v${index}` },
+			policy: {},
+		},
 		results,
 		...overrides,
 	};
@@ -59,8 +76,18 @@ describe("Test262 shard report merge", () => {
 			selectedTests: 4,
 			summary: { PASSED: 2, SKIPPED: 1, FAILED: 1 },
 			code: { compiledFiles: 4, functionCount: 10, instructionCount: 22 },
+			counts: {
+				eligible: 8,
+				executed: 2,
+				skipped: { "variant: no sloppy execution": 2 },
+			},
 			regressions: [],
 			improvements: ["test/b.js"],
+			transitions: [{ path: "test/b.js", from: "FAILED", to: "PASSED" }],
+			inventories: [
+				expect.objectContaining({ shard: 1, file: "inventory-1.jsonl" }),
+				expect.objectContaining({ shard: 2, file: "inventory-2.jsonl" }),
+			],
 		});
 		expect(
 			test262BaselineFromReport(
@@ -109,18 +136,25 @@ describe("Test262 shard report merge", () => {
 		[
 			"overlapping shards",
 			[first, shardReport(2, { "test/a.js": "PASSED", "test/d.js": "FAILED" })],
+			/overlap at test\/a\.js/,
 		],
 		[
 			"a different baseline",
 			[first, { ...second, baseline: { digest: "older-baseline-digest" } }],
+			/different baselines/,
 		],
-		["an incomplete shard", [first, { ...second, complete: false }]],
+		[
+			"an incomplete shard",
+			[first, { ...second, complete: false }],
+			/must be a complete/,
+		],
 		[
 			"different corpus revisions",
 			[
 				first,
 				{ ...second, corpus: { revision: "another-revision", tree: "pinned-tree" } },
 			],
+			/different corpora/,
 		],
 		[
 			"different corpus trees",
@@ -128,8 +162,33 @@ describe("Test262 shard report merge", () => {
 				first,
 				{ ...second, corpus: { revision: "pinned-revision", tree: "another-tree" } },
 			],
+			/different corpora/,
 		],
-	])("rejects %s", (_name, reports) => {
-		expect(() => mergeTest262ShardReports(reports)).toThrow();
+		[
+			"different compilers",
+			[
+				first,
+				{
+					...second,
+					frozen: {
+						...(second.frozen as Record<string, unknown>),
+						compiler: { identity: "other" },
+					},
+				},
+			],
+			/different frozen inputs/,
+		],
+		[
+			"parts of different selections",
+			[first, { ...second, selection: { files: 4, digest: "other-selection" } }],
+			/parts of different selections/,
+		],
+		[
+			"a shard without its raw inventory",
+			[first, { ...second, inventory: undefined }],
+			/must name its raw inventory/,
+		],
+	])("rejects %s", (_name, reports, reason) => {
+		expect(() => mergeTest262ShardReports(reports)).toThrow(reason);
 	});
 });

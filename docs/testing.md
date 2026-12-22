@@ -388,11 +388,16 @@ Test262 corpus in the Test262 workflow, started after CI so its jobs never queue
 gate. Four jobs each run both language variants over an interleaved quarter of the
 corpus (`scripts/test262.ts --shard INDEX/COUNT`) and check it against the committed
 baseline. A report job then merges the four combined reports with
-`scripts/test262-merge.ts`, which refuses a missing, repeated or overlapping quarter,
-into the same complete report a full run writes, and retains it for fourteen days.
-The shard jobs restore the standards lane's native cache line without saving their
-own, because that lane prepares the same eval-enabled runtime, and use every runner
-core instead of the default half. For push-triggered runs the report job maintains
+`scripts/test262-merge.ts`, which refuses a missing, repeated or overlapping quarter
+and quarters with different selections or frozen inputs, into the same complete report
+a full run writes with every quarter's inventory listed, and retains it for fourteen days.
+It then audits the four quarters with `scripts/test262-audit.ts`; a failed audit fails
+the run and blocks a baseline refresh.
+The shard jobs prepare the runtime pack with the pinned toolchain, restore the
+standards lane's native cache line without saving their own, because that lane
+prepares the same eval-enabled runtime, and use every runner core instead of the
+default half. A manually dispatched run has its own concurrency group per branch, so
+it never replaces `main`'s waiting run. For push-triggered runs the report job maintains
 one open issue named `Automated Test262 regressions` that lists every current
 regression. It closes the issue after the next regression-free run and never
 reopens a closed one: a later regression opens a new issue. It also commits
@@ -537,8 +542,8 @@ compiled/normal mode. `test:wpt:matrix-report` remains an explicit diagnostic
 that requires normal and GC-stress execution on the compiled and interpreted
 backends; it is not part of the routine full gate. `test:full:report` completes
 every full-gate stage even if an earlier stage fails. Test262 writes
-dimension-specific strict, sloppy, and combined reports under
-`.cache/mal-build/test262*/`.
+dimension-specific strict, sloppy, and combined reports and the raw inventory under
+`.cache/mal-build/test262*/`, or under `--report-dir <dir>`.
 
 `npm run test262:prepare` publishes the pinned corpus under
 `<shared-cache>/test262-corpora/<revision>` and its parsed metadata in the shared
@@ -601,13 +606,14 @@ source changes; raw modules retain the module parse goal. A failed required vari
 makes the file fail. Intentional variant omissions do not count as failures.
 
 Normal Test262 execution has a two-minute per-test deadline. GC-stress and Guard Malloc use
-independent 20-minute and six-minute deadlines. Batch process deadlines include
-the per-test budgets and a fixed shutdown allowance.
+independent 20-minute and six-minute deadlines. Compiling one case has its own
+three-minute deadline. When a deadline expires, the runner kills the case's process
+group or replaces its worker, and the key gets `TIMEOUT`.
 
 Harness files execute in order as separate global scripts in the test's realm before
 the test is instantiated. Their declarations and directives do not become part of
-the test's source or module scope. This contract is the same for compiled,
-interpreted, wire, cached-batch, and single-test fallback execution.
+the test's source or module scope. This contract is the same for portable images
+and native executables.
 
 Negative tests require the declared error type at the declared semantic phase.
 Entry parsing and early errors are `parse`; loading invalid dependencies and
@@ -627,9 +633,65 @@ combined skips remain visible in the total inventory. The site's percentage is
 An ordinary check exits nonzero for regressions from previously passing files;
 known baseline failures can therefore coexist with a successful gate.
 
-Pure runner contracts run in the unit lane. The runner does not compile with the new
-compiler yet: it validates the baseline, corpus and selection, then stops with
-`MAL_COMPILER_UNAVAILABLE` before it writes a report.
+### Test262 inventory and audit
+
+A run plans every selected file in both language variants. Each key (corpus, path,
+strictness, goal, backend, mode and policy) gets exactly one row in the raw inventory,
+`report-<backend>-<mode>-inventory-<selection>.jsonl`, next to the folded reports. The
+combined report keeps schema 3 and adds the inventory digest, the selection digest,
+the frozen inputs (corpus, baseline digest, runner and compiler identity, pack, host
+and policy) and the counts: eligible keys equal executed keys plus skips by reason
+plus `UNKNOWN` plus `NOT_RUN`.
+
+A row records the expected and observed phase and error, a reproducer, and, unless
+it passed or was skipped, the layer that decided it (`parse`, `early-error`,
+`resolution`, `emit`, `verifier`, `link`, `runtime`, `timeout`, `crash` or
+`harness`) and an owner from the rule table in `src/test262/owners.ts`.
+
+| Verdict            | Meaning                                                     |
+| ------------------ | ----------------------------------------------------------- |
+| `PASSED`           | The observed phase and error match the test's expectation   |
+| `FAILED`           | A language result differs from the expectation              |
+| `COMPILE_FAILED`   | The frontend rejected valid code                            |
+| `UNSUPPORTED`      | The compiler cannot emit a construct the test uses          |
+| `COMPILER_CRASHED` | The compiler threw, or the verifier rejected its output     |
+| `TIMEOUT`          | The compile or run deadline expired                         |
+| `CRASHED`          | The process died by a signal or without a completion record |
+| `HARNESS_ERROR`    | The runner could not stage, link or start the case          |
+| `SKIPPED`          | The policy omits the variant; the row names the reason      |
+| `NOT_RUN`          | A `bail` run stopped before the case started                |
+| `UNKNOWN`          | The case lost its process or worker on both attempts        |
+
+Workers take cases from one queue that holds both variants, and each case builds in
+its own directory with its own entry and output, so verdicts depend neither on order
+nor on worker count; `--shuffle <seed>` permutes the queue to check that. A compiler
+exception replaces the worker after its case. Only a failed spawn, a lost worker or a
+kill the runner did not send reruns a case: once, alone, in a fresh worker, with both
+attempts kept in the row. `--measure` records each execution's peak RSS through
+`/usr/bin/time -l` and splits the listed families into test and harness code.
+
+A run is complete when every key has a row and none is `NOT_RUN`. Only a complete
+report lists transitions, every change of a file's folded verdict against the
+baseline with its layer and owner, and legacy failures, baseline failures that still
+fail. A `bail` run that stops writes `complete: false` and exits nonzero.
+
+`scripts/test262-audit.ts` checks combined reports with their inventories against the
+baseline and, with `--reference`, against an earlier per-key run or frozen selection.
+It fails on an incomplete run, an inventory that does not match its digest, a
+duplicate or missing key, a fold or count that does not follow from the rows, any
+`UNKNOWN`, `NOT_RUN`, `HARNESS_ERROR` or `TIMEOUT`, a pass without matching evidence,
+a skip without a reason, and a key the reference executed that is now skipped. For
+shards it also fails on a missing, repeated or overlapping shard, a union that differs
+from the selection, and frozen inputs that differ beyond host and worker count. Every
+run audits its own report before it checks regressions.
+
+```sh
+node scripts/test262-audit.ts --reference <inventory.jsonl> <combined.json>...
+```
+
+Verdict classification, the queue, the fold, the audit and the merge run in the unit
+lane. `tests/test262-worker.test.ts` builds and runs real cases through a case worker
+in the full-only lane.
 
 ## Full standards policy
 
@@ -638,8 +700,8 @@ The full gate uses these deliberately non-Cartesian standards dimensions:
 | Selection                   | Backend  | Runtime mode                      |
 | --------------------------- | -------- | --------------------------------- |
 | Complete Test262 corpus     | Compiled | Normal                            |
-| GC high-risk strict/default | Wire     | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
-| GC sloppy eval/environment  | Wire     | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
+| GC high-risk strict/default | Compiled | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
+| GC sloppy eval/environment  | Compiled | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
 | Complete curated WPT set    | Compiled | Normal                            |
 | WPT smoke cross-section     | Wire     | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
 
@@ -663,13 +725,6 @@ marks beside the collecting thread and the mutator, while a binary that collects
 every safepoint leaves the rest of a shared runner to the tests beside it. Races among
 several helpers stay with unstressed runs, including the GC suite's helper fixtures,
 which Extended CI also runs under ThreadSanitizer.
-
-Test262 stores one integrity-checked, backend-neutral ProgramImage for each
-source, corpus revision, strictness, semantic configuration, and compiler identity.
-Compiled batches emit native C from that artifact; wire runs derive MALW from the
-same artifact and use the shared runtime-image store. A warm run therefore skips
-parsing, semantic analysis, optimization, and lowering without caching a test
-verdict or execution output. Corrupt or stale artifacts are removed and rebuilt.
 
 The Test262 GC spine is risk-based rather than a second semantic regression pass.
 Its manifest names async/suspended frames, iterator cleanup, eval/private/super

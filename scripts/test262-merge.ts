@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import type { Test262Counts, Test262Transition } from "../src/test262/inventory.ts";
+import { test262ComparableFrozen } from "../src/test262/report.ts";
+import type {
+	Test262CombinedReport,
+	Test262FrozenInputs,
+} from "../src/test262/report.ts";
 
 type Verdict = "FAILED" | "PASSED" | "SKIPPED";
 
@@ -9,11 +16,22 @@ interface ShardReport {
 	corpus: { revision: string; tree: string };
 	baseline: { commit?: string; digest: string };
 	shard: { index: number; count: number; selectedTests: number };
+	selection: Test262CombinedReport["selection"];
 	results: Record<string, Verdict>;
 	skips: Record<string, string>;
 	code: { compiledFiles: number; functionCount: number; instructionCount: number };
+	counts: Test262Counts;
 	regressions: Array<string>;
 	improvements: Array<string>;
+	transitions: Array<Test262Transition>;
+	legacy: Array<Test262Transition>;
+	inventory: Test262CombinedReport["inventory"];
+	frozen: Test262FrozenInputs;
+}
+
+function addCounts(total: Record<string, number>, part: Record<string, number>): void {
+	for (const [name, value] of Object.entries(part))
+		total[name] = (total[name] ?? 0) + value;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -69,6 +87,27 @@ function parseShardReport(value: unknown): ShardReport {
 	assert(count(value.selectedTests, "selected tests") === Object.keys(results).length);
 	assert(isRecord(value.skips), "a shard report must contain skip reasons");
 	assert(isRecord(value.code), "a shard report must contain code totals");
+	assert(
+		isRecord(value.selection) &&
+			typeof value.selection.digest === "string" &&
+			count(value.selection.files, "unsharded selection size") === shard.selectedTests,
+		"a shard report must identify the selection it is part of",
+	);
+	assert(
+		isRecord(value.counts) &&
+			isRecord(value.counts.skipped) &&
+			isRecord(value.counts.verdicts),
+		"a shard report must count its keys",
+	);
+	assert(
+		Array.isArray(value.transitions) && Array.isArray(value.legacy),
+		"a shard report must list its transitions",
+	);
+	assert(
+		isRecord(value.inventory) && typeof value.inventory.file === "string",
+		"a shard report must name its raw inventory",
+	);
+	assert(isRecord(value.frozen), "a shard report must record its frozen inputs");
 	return {
 		corpus: { revision: value.corpus.revision, tree: value.corpus.tree },
 		baseline: {
@@ -92,6 +131,12 @@ function parseShardReport(value: unknown): ShardReport {
 		},
 		regressions: strings(value.regressions, "regressions"),
 		improvements: strings(value.improvements, "improvements"),
+		selection: value.selection as unknown as Test262CombinedReport["selection"],
+		counts: value.counts as unknown as Test262Counts,
+		transitions: value.transitions as Array<Test262Transition>,
+		legacy: value.legacy as Array<Test262Transition>,
+		inventory: value.inventory as unknown as Test262CombinedReport["inventory"],
+		frozen: value.frozen as unknown as Test262FrozenInputs,
 	};
 }
 
@@ -119,6 +164,17 @@ export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 			report.baseline.digest === first!.baseline.digest &&
 				report.baseline.commit === first!.baseline.commit,
 			"Test262 shard reports compare against different baselines",
+		);
+		assert(
+			isDeepStrictEqual(report.selection, first!.selection),
+			"Test262 shard reports are parts of different selections",
+		);
+		assert(
+			isDeepStrictEqual(
+				test262ComparableFrozen(report.frozen),
+				test262ComparableFrozen(first!.frozen),
+			),
+			"Test262 shard reports were produced from different frozen inputs",
 		);
 	}
 	const reported = new Set<number>();
@@ -153,6 +209,24 @@ export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 		first!.shard.selectedTests,
 		"Test262 shards do not cover the whole selection",
 	);
+	const counts = {
+		eligible: 0,
+		executed: 0,
+		skipped: {} as Record<string, number>,
+		unknown: 0,
+		aborted: 0,
+		verdicts: {} as Record<string, number>,
+	};
+	for (const report of reports) {
+		counts.eligible += report.counts.eligible;
+		counts.executed += report.counts.executed;
+		counts.unknown += report.counts.unknown;
+		counts.aborted += report.counts.aborted;
+		addCounts(counts.skipped, report.counts.skipped);
+		addCounts(counts.verdicts, report.counts.verdicts);
+	}
+	const byPath = (left: Test262Transition, right: Test262Transition) =>
+		left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
 	return {
 		schemaVersion: 3,
 		backend: "compiled",
@@ -174,6 +248,14 @@ export function mergeTest262ShardReports(values: ReadonlyArray<unknown>) {
 		},
 		regressions: reports.flatMap((report) => report.regressions).sort(),
 		improvements: reports.flatMap((report) => report.improvements).sort(),
+		selection: first!.selection,
+		counts,
+		transitions: reports.flatMap((report) => report.transitions).sort(byPath),
+		legacy: reports.flatMap((report) => report.legacy).sort(byPath),
+		inventories: reports
+			.map(({ shard, inventory }) => ({ shard: shard.index, ...inventory }))
+			.sort((left, right) => left.shard - right.shard),
+		frozen: first!.frozen,
 		results,
 	};
 }

@@ -10,6 +10,9 @@ export const TEST262_METADATA = {
 	reportPath: ".cache/mal-build/test262",
 	outputFile: "scripts/test262.json",
 
+	// A hung compiler would otherwise hold a worker until the job limit; the slowest
+	// case build is a few seconds.
+	compileTimeoutMs: 180_000,
 	// Eval-heavy conformance cases exceed 40 seconds on supported Linux hosts.
 	runTimeoutMs: 120_000,
 	gcStressRunTimeoutMs: 1_200_000,

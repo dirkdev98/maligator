@@ -81,14 +81,17 @@ jobs:
             --mode normal --shard ${{ matrix.shard }}/4 --check --policy complete "${corpus_args[@]}"
 
       # One artifact per shard for the whole run: rerunning a failed shard replaces only its
-      # report, so the report job still merges the other shards' earlier reports.
+      # report, so the report job still merges the other shards' earlier reports. The raw
+      # inventory sits next to its report, where the merge and the audit read it.
       - name: Retain the shard report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test262-shard-${{ matrix.shard }}-of-4-${{ github.run_id }}
           overwrite: true
-          path: .cache/mal-build/test262/report-*.json
+          path: |
+            .cache/mal-build/test262/report-*.json
+            .cache/mal-build/test262/report-*.jsonl
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 7
@@ -140,6 +143,13 @@ jobs:
           echo "improvements=$(jq -r .improvements "$RUNNER_TEMP/test262-summary.json")" >> "$GITHUB_OUTPUT"
           jq -r '"::notice title=Test262::\(.regressions) regressions, \(.improvements) improvements"' "$RUNNER_TEMP/test262-summary.json"
 
+      # Completeness, shard coverage, timeouts, wrong diagnostics and skipped passes over
+      # the raw inventories. A failed audit skips the baseline import below.
+      - name: Audit the shard reports
+        run: >-
+          node scripts/test262-audit.ts
+          $(find .cache/test262-shards -name 'report-compiled-normal-combined-*.json' | sort)
+
       - name: Prepare the pinned corpus for baseline import
         if: github.event_name == 'workflow_run' && needs.test262.result == 'success' && steps.summary.outputs.regressions == '0' && steps.summary.outputs.improvements != '0'
         uses: ./.github/actions/setup-linux
@@ -172,7 +182,7 @@ jobs:
           git push origin HEAD:main
 
       - name: Update the regression issue
-        if: github.event_name == 'workflow_run'
+        if: always() && github.event_name == 'workflow_run' && steps.summary.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           REGRESSIONS: ${{ steps.summary.outputs.regressions }}

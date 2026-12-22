@@ -1,0 +1,302 @@
+import { describe, expect, it } from "vitest";
+import { CompileError } from "../src/compiler/diagnostics.ts";
+import type { Diagnostic } from "../src/compiler/diagnostics.ts";
+import { analyzeModule } from "../src/compiler/source.ts";
+import { sha256 } from "../src/store/store.ts";
+import type { Test262Frontmatter } from "../src/test262/types.ts";
+import {
+	test262BuildFailureObservation,
+	test262BuiltObservation,
+	test262ExecutionObservation,
+	test262Expectation,
+	test262PassEvidence,
+} from "../src/test262/verdict.ts";
+
+function file(frontmatter: Test262Frontmatter = {}) {
+	return { frontmatter };
+}
+
+const parseNegative = file({ negative: { phase: "parse", type: "SyntaxError" } });
+const resolutionNegative = file({
+	negative: { phase: "resolution", type: "SyntaxError" },
+});
+const runtimeNegative = file({ negative: { phase: "runtime", type: "TypeError" } });
+
+function rejected(...diagnostics: Array<Partial<Diagnostic>>) {
+	const complete = diagnostics.map((diagnostic) => ({
+		file: "/corpus/test/case.js",
+		line: 1,
+		column: 1,
+		message: "syntax error: unexpected token",
+		...diagnostic,
+	}));
+	return {
+		kind: "diagnostics" as const,
+		diagnostics: complete,
+		message: new CompileError(complete).message,
+	};
+}
+
+function completed(stdout: Array<string>, exitCode = 0) {
+	return { stdout: stdout.join("\n"), stderr: "", exitCode };
+}
+
+const hex = (name: string) => Buffer.from(name).toString("hex");
+
+describe("Test262 build verdicts", () => {
+	it("credits a negative test only with a unanimous early error of its phase and type", () => {
+		const parseSyntax = { earlyError: { phase: "parse", name: "SyntaxError" } } as const;
+		expect(test262BuildFailureObservation(parseNegative, rejected(parseSyntax))).toEqual({
+			verdict: "PASSED",
+			actual: { phase: "parse", error: "SyntaxError" },
+		});
+		expect(
+			test262BuildFailureObservation(
+				parseNegative,
+				rejected(parseSyntax, { earlyError: { phase: "parse", name: "ReferenceError" } }),
+			),
+		).toMatchObject({ verdict: "COMPILE_FAILED", actual: { phase: "compile" } });
+		expect(
+			test262BuildFailureObservation(
+				parseNegative,
+				rejected({ earlyError: { phase: "parse", name: "ReferenceError" } }),
+			),
+		).toMatchObject({ verdict: "FAILED", layer: "parse" });
+	});
+
+	it("blames the earlier phase when a negative test is rejected in the wrong one", () => {
+		expect(
+			test262BuildFailureObservation(
+				parseNegative,
+				rejected({
+					message: "missing export",
+					earlyError: { phase: "resolution", name: "SyntaxError" },
+				}),
+			),
+		).toMatchObject({ verdict: "FAILED", layer: "parse" });
+		expect(
+			test262BuildFailureObservation(
+				resolutionNegative,
+				rejected({ earlyError: { phase: "parse", name: "SyntaxError" } }),
+			),
+		).toMatchObject({ verdict: "FAILED", layer: "parse" });
+	});
+
+	it("separates parser, static-semantics and resolution rejections of valid code", () => {
+		expect(
+			test262BuildFailureObservation(
+				file(),
+				rejected({ earlyError: { phase: "parse", name: "SyntaxError" } }),
+			),
+		).toMatchObject({ verdict: "COMPILE_FAILED", layer: "parse" });
+		expect(
+			test262BuildFailureObservation(
+				file(),
+				rejected({
+					message: "Identifier 'x' has already been declared",
+					earlyError: { phase: "parse", name: "SyntaxError" },
+				}),
+			),
+		).toMatchObject({ verdict: "COMPILE_FAILED", layer: "early-error" });
+		expect(
+			test262BuildFailureObservation(
+				file(),
+				rejected({ earlyError: { phase: "resolution", name: "SyntaxError" } }),
+			),
+		).toMatchObject({ verdict: "COMPILE_FAILED", layer: "resolution" });
+	});
+
+	it("keeps an unsupported construct apart from an expected rejection", () => {
+		expect(
+			test262BuildFailureObservation(
+				parseNegative,
+				rejected({ message: "unsupported statement WithStatement" }),
+			),
+		).toMatchObject({
+			verdict: "UNSUPPORTED",
+			layer: "emit",
+			actual: { phase: "compile" },
+		});
+	});
+
+	it("reports compiler crashes by the stage they left", () => {
+		expect(
+			test262BuildFailureObservation(file(), { kind: "verifier", message: "bad IR" }),
+		).toMatchObject({ verdict: "COMPILER_CRASHED", layer: "verifier" });
+		expect(
+			test262BuildFailureObservation(file(), {
+				kind: "exception",
+				message: "ld failed",
+				stage: "link-archives",
+			}),
+		).toMatchObject({ verdict: "COMPILER_CRASHED", layer: "link" });
+		expect(
+			test262BuildFailureObservation(file(), {
+				kind: "exception",
+				message: "undefined is not a function",
+				stage: "emit",
+			}),
+		).toMatchObject({ verdict: "COMPILER_CRASHED", layer: "emit" });
+	});
+
+	it("attributes a rejected runner input to the harness, not the language", () => {
+		expect(
+			test262BuildFailureObservation(
+				file(),
+				rejected({
+					file: "/scratch/cases/a/entry.mjs",
+					earlyError: { phase: "resolution", name: "SyntaxError" },
+				}),
+				new Set(["/scratch/cases/a/entry.mjs"]),
+			),
+		).toMatchObject({ verdict: "HARNESS_ERROR", layer: "harness" });
+	});
+
+	it("fails a parse or resolution negative that compiled", () => {
+		expect(test262BuiltObservation(resolutionNegative)).toMatchObject({
+			verdict: "FAILED",
+			layer: "resolution",
+			actual: { phase: "compiled" },
+		});
+		expect(test262BuiltObservation(runtimeNegative)).toBeUndefined();
+		expect(test262BuiltObservation(file())).toBeUndefined();
+	});
+
+	it("classifies a strict Script parse rejection from the frontend as a SyntaxError", () => {
+		let failure: unknown;
+		try {
+			analyzeModule("strict.js", "entry", "var static = 1;", {
+				digest: sha256,
+				script: "strict",
+			});
+		} catch (error) {
+			failure = error;
+		}
+		expect(failure).toBeInstanceOf(CompileError);
+		const { diagnostics, message } = failure as CompileError;
+		expect(
+			test262BuildFailureObservation(parseNegative, {
+				kind: "diagnostics",
+				diagnostics,
+				message,
+			}).verdict,
+		).toBe("PASSED");
+	});
+});
+
+describe("Test262 execution verdicts", () => {
+	it("uses the completion record's constructor for runtime-negative tests", () => {
+		expect(
+			test262ExecutionObservation(
+				runtimeNegative,
+				completed(
+					[
+						"Uncaught RangeError: misleading text",
+						`##COMPLETION runtime THROW ${hex("TypeError")}`,
+					],
+					1,
+				),
+			),
+		).toEqual({ verdict: "PASSED", actual: { phase: "runtime", error: "TypeError" } });
+		expect(
+			test262ExecutionObservation(
+				runtimeNegative,
+				completed(["Uncaught TypeError: spoofed", "##COMPLETION runtime THROW -"], 1),
+			),
+		).toMatchObject({ verdict: "FAILED", layer: "runtime" });
+		expect(
+			test262ExecutionObservation(
+				runtimeNegative,
+				completed(["##COMPLETION runtime NORMAL"]),
+			),
+		).toMatchObject({
+			verdict: "FAILED",
+			layer: "runtime",
+			actual: { phase: "completion" },
+		});
+	});
+
+	it("fails a case whose harness threw before the test ran", () => {
+		expect(
+			test262ExecutionObservation(
+				runtimeNegative,
+				completed([`##COMPLETION harness THROW ${hex("TypeError")}`], 1),
+			),
+		).toMatchObject({
+			verdict: "FAILED",
+			layer: "harness",
+			actual: { phase: "harness", error: "TypeError" },
+		});
+	});
+
+	it("separates a deadline, a crash and a missing completion record", () => {
+		expect(
+			test262ExecutionObservation(file(), {
+				stdout: "",
+				stderr: "",
+				exitCode: null,
+				timedOut: true,
+			}),
+		).toMatchObject({ verdict: "TIMEOUT", layer: "timeout" });
+		expect(
+			test262ExecutionObservation(file(), {
+				stdout: "",
+				stderr: "fatal",
+				exitCode: null,
+				signal: "SIGSEGV",
+			}),
+		).toMatchObject({
+			verdict: "CRASHED",
+			layer: "crash",
+			actual: { phase: "runtime", error: "SIGSEGV" },
+		});
+		expect(
+			test262ExecutionObservation(file(), { stdout: "", stderr: "", exitCode: 3 }),
+		).toMatchObject({ verdict: "CRASHED", layer: "crash" });
+	});
+
+	it("requires normal completion as well as async success", () => {
+		const asyncFile = file({ flags: ["async"] });
+		expect(
+			test262ExecutionObservation(
+				asyncFile,
+				completed(["Test262:AsyncTestComplete", "##COMPLETION runtime NORMAL"]),
+			).verdict,
+		).toBe("PASSED");
+		for (const [stdout, exitCode] of [
+			[["Test262:AsyncTestComplete", `##COMPLETION runtime THROW ${hex("Error")}`], 1],
+			[["Test262:AsyncTestComplete", "##COMPLETION runtime NORMAL"], 1],
+			[
+				[
+					"Test262:AsyncTestFailure:Test262Error: failed",
+					"Test262:AsyncTestComplete",
+					"##COMPLETION runtime NORMAL",
+				],
+				0,
+			],
+			[["##COMPLETION runtime NORMAL"], 0],
+		] as const)
+			expect(
+				test262ExecutionObservation(asyncFile, completed([...stdout], exitCode)).verdict,
+			).toBe("FAILED");
+	});
+});
+
+describe("Test262 pass evidence", () => {
+	it("accepts only the stipulated phase and error, or normal completion", () => {
+		const expected = test262Expectation(parseNegative);
+		expect(test262PassEvidence(expected, { phase: "parse", error: "SyntaxError" })).toBe(
+			true,
+		);
+		expect(test262PassEvidence(expected, { phase: "parse", error: "TypeError" })).toBe(
+			false,
+		);
+		expect(
+			test262PassEvidence(expected, { phase: "resolution", error: "SyntaxError" }),
+		).toBe(false);
+		expect(test262PassEvidence(test262Expectation(file()), { phase: "completion" })).toBe(
+			true,
+		);
+		expect(test262PassEvidence(test262Expectation(file()), undefined)).toBe(false);
+	});
+});

@@ -7,6 +7,7 @@ tests/cli-print.test.ts
 tests/fuzz-cli.test.ts
 tests/wasm-embedding.test.ts
 tests/test262-input-cache.test.ts
+tests/test262-worker.test.ts
 tests/bench-compare-runner.test.ts
 tests/bench-http-comparison-runner.test.ts
 tests/bench-http-ordinary.test.ts
