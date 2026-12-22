@@ -56,18 +56,39 @@ static bool vm_require_object(MalVm *vm, MalValue value) {
     return false;
 }
 
-// Returns the spliced script entry, or -1 with a pending throw.
-static i32 vm_compile_code(MalVm *vm, MalValue code) {
+// Compiles `code` as a script any realm can run any number of times: its checked source
+// text where the runtime compiler runs source, a spliced entry's number otherwise.
+// False with a pending throw, whose early errors belong to the calling realm.
+static bool vm_compile_code(MalVm *vm, MalValue code, MalValue *script) {
+    MalString *source = nullptr;
+    if (!mal_vm_to_string(vm, code, &source)) return false;
+    *script = mal_value_from_string(source);
 #if MAL_REALMS
     if (vm->runtime_source != nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE,
-            "node:vm compiles code at run time only through runInThisContext");
-        return -1;
+        mal_gc_native_rooted_begin(vm);
+        bool compiled = vm->runtime_source->check_script(vm, *script);
+        mal_gc_native_rooted_end(vm);
+        return compiled;
     }
 #endif
-    MalString *source = nullptr;
-    if (!mal_vm_to_string(vm, code, &source)) return -1;
-    return mal_vm_compile_script(vm, mal_value_from_string(source));
+    i32 entry = mal_vm_compile_script(vm, *script);
+    if (entry < 0) return false;
+    *script = mal_value_from_f64((f64) entry);
+    return true;
+}
+
+// Runs a compiled script in the current realm.
+static MalValue vm_run_script(MalVm *vm, MalValue script) {
+#if MAL_REALMS
+    if (mal_value_is_string(script)) {
+        mal_gc_native_rooted_begin(vm);
+        MalValue result = vm->runtime_source->script(
+            vm, vm->current_realm, script, MAL_SCRIPT_LOADER_NONE).value;
+        mal_gc_native_rooted_end(vm);
+        return result;
+    }
+#endif
+    return mal_vm_run_script_entry(vm, (i32) mal_ops_number_as_f64(script));
 }
 
 #if MAL_REALMS
@@ -128,6 +149,7 @@ static MalRealm *vm_require_context(MalVm *vm, MalValue callee, MalValue value) 
 }
 
 enum { SYNC_FROM, SYNC_TO, SYNC_SNAPSHOT, SYNC_KEYS, SYNC_KEY, SYNC_VALUE, SYNC_ROOT_COUNT };
+enum { RUN_RESULT = SYNC_ROOT_COUNT, RUN_SCRIPT, RUN_SANDBOX, RUN_ROOT_COUNT };
 
 static bool vm_copy_properties(MalVm *vm, MalValue *roots) {
     if (!mal_vm_own_property_keys(vm, roots[SYNC_FROM], &roots[SYNC_KEYS])) return false;
@@ -176,15 +198,17 @@ static bool vm_snapshot_data_properties(MalVm *vm, MalValue *roots) {
 // before the run, and globals the run created or reassigned (compared against a
 // snapshot, so untouched built-ins stay out) are copied back afterwards, even when
 // the script throws. Getters, deletions and lexical declarations do not sync.
-static MalValue vm_run_in_context(MalVm *vm, MalRealm *realm, MalValue sandbox, i32 entry) {
-    MalValue roots[SYNC_ROOT_COUNT + 1];
-    for (i32 i = 0; i < SYNC_ROOT_COUNT + 1; i++) roots[i] = mal_value_new_undefined();
+static MalValue vm_run_in_context(MalVm *vm, MalRealm *realm, MalValue sandbox, MalValue script) {
+    MalValue roots[RUN_ROOT_COUNT];
+    for (i32 i = 0; i < RUN_ROOT_COUNT; i++) roots[i] = mal_value_new_undefined();
+    roots[RUN_SCRIPT] = script;
+    roots[RUN_SANDBOX] = sandbox;
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     MalValue global = mal_realm_global(realm);
 
-    roots[SYNC_FROM] = sandbox;
+    roots[SYNC_FROM] = roots[RUN_SANDBOX];
     roots[SYNC_TO] = global;
     if (!vm_copy_properties(vm, roots)) goto done;
     roots[SYNC_FROM] = global;
@@ -193,21 +217,21 @@ static MalValue vm_run_in_context(MalVm *vm, MalRealm *realm, MalValue sandbox, 
 
     MalRealm *caller_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, realm);
-    roots[SYNC_ROOT_COUNT] = mal_vm_run_script_entry(vm, entry);
+    roots[RUN_RESULT] = vm_run_script(vm, roots[RUN_SCRIPT]);
     mal_vm_realm_switch_to(vm, caller_realm);
     MalCompletion run = vm->completion;
     if (run.kind == MAL_COMPLETION_THROW) {
-        roots[SYNC_ROOT_COUNT] = run.value;
+        roots[RUN_RESULT] = run.value;
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     }
 
-    roots[SYNC_TO] = sandbox;
+    roots[SYNC_TO] = roots[RUN_SANDBOX];
     if (!vm_copy_properties(vm, roots)) goto done;
     if (run.kind == MAL_COMPLETION_THROW) {
-        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = roots[SYNC_ROOT_COUNT]};
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = roots[RUN_RESULT]};
         goto done;
     }
-    result = roots[SYNC_ROOT_COUNT];
+    result = roots[RUN_RESULT];
 
 done:
     mal_gc_unroot(&root);
@@ -215,17 +239,18 @@ done:
 }
 #endif
 
-static MalValue vm_run_entry_in_context_arg(
-    MalVm *vm, MalValue callee, MalValue context, i32 entry, bool create) {
+// `context` and `script` must be rooted by the caller.
+static MalValue vm_run_script_in_context_arg(
+    MalVm *vm, MalValue callee, MalValue context, MalValue script, bool create) {
 #if MAL_REALMS
     MalRealm *realm = create ? vm_contextify(vm, callee, context)
                              : vm_require_context(vm, callee, context);
     if (realm == nullptr) return mal_value_new_undefined();
-    return vm_run_in_context(vm, realm, context, entry);
+    return vm_run_in_context(vm, realm, context, script);
 #else
     (void) callee;
     (void) context;
-    (void) entry;
+    (void) script;
     (void) create;
     vm_throw_requires_realms(vm);
     return mal_value_new_undefined();
@@ -273,9 +298,9 @@ static MalValue node_vm_run_in_this_context(
         return vm_run_source(vm, vm_arg(args, argc, 0), vm_arg(args, argc, 1),
             vm_slot(callee, VM_SLOT_COUNT));
 #endif
-    i32 entry = vm_compile_code(vm, vm_arg(args, argc, 0));
-    if (entry < 0) return mal_value_new_undefined();
-    return mal_vm_run_script_entry(vm, entry);
+    MalValue script;
+    if (!vm_compile_code(vm, vm_arg(args, argc, 0), &script)) return mal_value_new_undefined();
+    return vm_run_script(vm, script);
 }
 
 static MalValue node_vm_run_in_context(
@@ -290,9 +315,8 @@ static MalValue node_vm_run_in_context(
 #if MAL_REALMS
     if (vm_require_context(vm, callee, roots[1]) == nullptr) goto done;
 #endif
-    i32 entry = vm_compile_code(vm, roots[0]);
-    if (entry < 0) goto done;
-    result = vm_run_entry_in_context_arg(vm, callee, roots[1], entry, false);
+    if (!vm_compile_code(vm, roots[0], &roots[0])) goto done;
+    result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], false);
 done:
     mal_gc_unroot(&root);
     return result;
@@ -308,9 +332,8 @@ static MalValue node_vm_run_in_new_context(
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     if (!vm_new_context_object(vm, &roots[1])) goto done;
-    i32 entry = vm_compile_code(vm, roots[0]);
-    if (entry < 0) goto done;
-    result = vm_run_entry_in_context_arg(vm, callee, roots[1], entry, true);
+    if (!vm_compile_code(vm, roots[0], &roots[0])) goto done;
+    result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], true);
 done:
     mal_gc_unroot(&root);
     return result;
@@ -395,12 +418,6 @@ static MalValue node_vm_compile_function(
         }
     }
     pieces[param_count] = roots[0];
-#if MAL_REALMS
-    if (vm->runtime_source != nullptr) {
-        (void) vm_compile_code(vm, roots[0]);
-        goto done;
-    }
-#endif
 
     if (mal_value_is_object(roots[2])
         && !mal_vm_get_property(
@@ -445,35 +462,33 @@ static MalValue node_vm_script_constructor(
             "Class constructor Script cannot be invoked without 'new'");
         return mal_value_new_undefined();
     }
-    MalValue roots[] = {new_target, mal_value_new_undefined()};
+    MalValue roots[] = {new_target, mal_value_new_undefined(), vm_arg(args, argc, 0)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    i32 entry = vm_compile_code(vm, vm_arg(args, argc, 0));
-    if (entry < 0) goto done;
+    if (!vm_compile_code(vm, roots[2], &roots[2])) goto done;
     MalObject *prototype;
     if (!mal_vm_get_prototype_from_constructor(
             vm, roots[0], MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
         goto done;
     }
     roots[1] = mal_value_from_object(mal_object_new(&vm->heap, prototype));
-    vm_define_private_state(
-        roots[1], vm_slot(callee, VM_SLOT_SCRIPT_BRAND), mal_value_from_f64((f64) entry));
+    vm_define_private_state(roots[1], vm_slot(callee, VM_SLOT_SCRIPT_BRAND), roots[2]);
     result = roots[1];
 done:
     mal_gc_unroot(&root);
     return result;
 }
 
-static i32 vm_script_entry(MalVm *vm, MalValue receiver, MalValue callee, const char *method) {
-    MalValue state = vm_private_state(receiver, vm_slot(callee, VM_SLOT_SCRIPT_BRAND));
-    if (!mal_ops_is_number(state)) {
+/* The script a `vm.Script` holds, or undefined with a pending throw for another receiver. */
+static MalValue vm_script_of(MalVm *vm, MalValue receiver, MalValue callee, const char *method) {
+    MalValue script = vm_private_state(receiver, vm_slot(callee, VM_SLOT_SCRIPT_BRAND));
+    if (mal_value_is_undefined(script)) {
         char message[96];
         snprintf(message, sizeof message, "Script.prototype.%s called on an incompatible receiver", method);
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message);
-        return -1;
     }
-    return (i32) mal_ops_number_as_f64(state);
+    return script;
 }
 
 static MalValue node_vm_script_run_in_this_context(
@@ -482,35 +497,36 @@ static MalValue node_vm_script_run_in_this_context(
     (void) args;
     (void) argc;
     (void) new_target;
-    i32 entry = vm_script_entry(vm, receiver, callee, "runInThisContext");
-    if (entry < 0) return mal_value_new_undefined();
-    return mal_vm_run_script_entry(vm, entry);
+    MalValue script = vm_script_of(vm, receiver, callee, "runInThisContext");
+    if (mal_value_is_undefined(script)) return script;
+    return vm_run_script(vm, script);
+}
+
+static MalValue vm_script_run_in(MalVm *vm, MalValue receiver, MalValue context,
+    MalValue callee, const char *method, bool create) {
+    MalValue roots[] = {vm_script_of(vm, receiver, callee, method), context};
+    if (mal_value_is_undefined(roots[0])) return roots[0];
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_undefined();
+    if (!create || vm_new_context_object(vm, &roots[1]))
+        result = vm_run_script_in_context_arg(vm, callee, roots[1], roots[0], create);
+    mal_gc_unroot(&root);
+    return result;
 }
 
 static MalValue node_vm_script_run_in_context(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) new_target;
-    i32 entry = vm_script_entry(vm, receiver, callee, "runInContext");
-    if (entry < 0) return mal_value_new_undefined();
-    return vm_run_entry_in_context_arg(vm, callee, vm_arg(args, argc, 0), entry, false);
+    return vm_script_run_in(vm, receiver, vm_arg(args, argc, 0), callee, "runInContext", false);
 }
 
 static MalValue node_vm_script_run_in_new_context(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) new_target;
-    i32 entry = vm_script_entry(vm, receiver, callee, "runInNewContext");
-    if (entry < 0) return mal_value_new_undefined();
-    MalValue context = vm_arg(args, argc, 0);
-    MalRootSpan root;
-    mal_gc_root(&root, &context, 1);
-    MalValue result = mal_value_new_undefined();
-    if (vm_new_context_object(vm, &context)) {
-        result = vm_run_entry_in_context_arg(vm, callee, context, entry, true);
-    }
-    mal_gc_unroot(&root);
-    return result;
+    return vm_script_run_in(vm, receiver, vm_arg(args, argc, 0), callee, "runInNewContext", true);
 }
 
 static MalValue node_vm_script_create_cached_data(
@@ -519,7 +535,7 @@ static MalValue node_vm_script_create_cached_data(
     (void) args;
     (void) argc;
     (void) new_target;
-    if (vm_script_entry(vm, receiver, callee, "createCachedData") < 0) {
+    if (mal_value_is_undefined(vm_script_of(vm, receiver, callee, "createCachedData"))) {
         return mal_value_new_undefined();
     }
     return mal_node_buffer_from_owned_bytes(vm, nullptr, 0);

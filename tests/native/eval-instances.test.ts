@@ -289,12 +289,6 @@ for (let i = 0; i < 20; i++) (0, eval)("[" + i + "]");
 console.log(seen());
 `;
 
-const REFUSED_CONTEXTS = `import vm from "node:vm";
-const refused = (run) => { try { return typeof run(); } catch (error) { return error.name; } };
-console.log(refused(() => vm.runInNewContext("1")), refused(() => new vm.Script("1").runInThisContext()),
-	refused(() => vm.compileFunction("return 1")()), vm.runInThisContext("6 * 7"));
-`;
-
 const RELEASED_PROTOTYPES = `let sum = 0;
 for (let i = 0; i < 100; i++) {
 	const dynamic = (0, eval)("(function () { return " + i + "; })");
@@ -477,11 +471,6 @@ describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
 			const expected = nodeReferenceOutput([target.graph.entry]);
 			expect(run(target)).toBe(expected);
 			expect(run(target, STRESS_ENV)).toBe(expected);
-		}, 120_000);
-
-		test("node:vm refuses the forms that compile for another context", () => {
-			const target = evalProgram(pack, "locked", REFUSED_CONTEXTS);
-			expect(run(target)).toBe("EvalError EvalError EvalError 42\n");
 		}, 120_000);
 
 		test("an eval function used as a prototype is released once at exit", () => {

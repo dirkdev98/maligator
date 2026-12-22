@@ -335,6 +335,20 @@ static MalCompletion eval_script(
     return source_completion(vm, result);
 }
 
+/* The plan stays in the isolate's cache, where the script's first run finds it. */
+static bool check_script(MalVm *vm, MalValue source) {
+    MalRootSpan span;
+    mal_gc_root(&span, &source, 1);
+    MalRuntimeRequest request = {
+        .goal = MAL_RUNTIME_GOAL_SCRIPT, .text = source,
+        .parameters = MAL_VALUE_UNDEFINED, .layout = MAL_VALUE_UNDEFINED,
+    };
+    MalPortablePlan *plan = compile_code(vm, &request, nullptr);
+    if (plan != nullptr) mal_portable_plan_release(plan);
+    mal_gc_unroot(&span);
+    return plan != nullptr;
+}
+
 static MalCompletion eval_shadow(MalVm *vm, MalRealm *caller, MalRealm *target, MalValue source,
     MalShadowRealmEvalFailure *failure_out) {
     bool syntax = false;
@@ -462,6 +476,7 @@ done:
 static const MalRuntimeSourceHooks runtime_source = {
     .eval = indirect_eval,
     .script = eval_script,
+    .check_script = check_script,
     .shadow = eval_shadow,
     .function = create_dynamic_function,
     .function_source = mal_poc_function_source,

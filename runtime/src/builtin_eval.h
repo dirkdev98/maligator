@@ -70,6 +70,11 @@ typedef enum {
 typedef struct MalRuntimeSourceHooks {
     MalValue (*eval)(MalVm *vm, MalValue source);
     MalCompletion (*script)(MalVm *vm, MalRealm *realm, MalValue source, MalScriptLoader loader);
+    /**
+     * Compiles a script without running it, so its early errors surface now and in the
+     * current realm. False with a pending throw.
+     */
+    bool (*check_script)(MalVm *vm, MalValue source);
     MalCompletion (*shadow)(MalVm *vm, MalRealm *caller, MalRealm *target, MalValue source,
         MalShadowRealmEvalFailure *failure_out);
     MalValue (*function)(MalVm *vm, const MalValue *args, i32 arg_count,

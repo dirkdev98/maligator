@@ -28,12 +28,16 @@ describe("node:vm contexts, scripts and compiled functions", () => {
 			name: "node-vm-compiled",
 			mainFile: HOST_MAIN,
 			outDir,
+			evalEnabled: true,
+			realmsEnabled: true,
 		});
 		interpreted = buildNativeBinary({
 			fixture,
 			name: "node-vm-interpreted",
 			mainFile: HOST_MAIN,
 			outDir,
+			evalEnabled: true,
+			realmsEnabled: true,
 			compiled: false,
 		});
 	});

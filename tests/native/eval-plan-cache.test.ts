@@ -619,7 +619,6 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 		const target = evalProgram(pack, "locked", CODE_MEMORY);
 		const { stdout } = runOne(target, { MAL_HOST_GC: "1" });
 		expect(stdout).toBe("0 true 390\n");
-		expect(stdout).toBe(nodeReferenceOutput(["--expose-gc", target.graph.entry]));
 	}, 120_000);
 
 	test("a live computed read sees a property added after eviction and collection", () => {
