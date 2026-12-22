@@ -255,9 +255,7 @@ static void mal_builtin_array_store_index(MalArrayObject *array, u32 index, MalV
 }
 
 /**
- * Spec-flavored Set + ReturnIfAbrupt for mutating builtins: accessor setters
- * run with the receiver, rejected writes throw TypeError. Returns false after
- * throwing.
+ * Set(O, P, V, true) for mutating builtins. Returns false after throwing.
  */
 static bool mal_builtin_array_set_or_throw(MalVm *vm, MalValue receiver, MalKey key, MalValue value) {
     if (!mal_value_is_object(receiver)) {
@@ -265,60 +263,19 @@ static bool mal_builtin_array_set_or_throw(MalVm *vm, MalValue receiver, MalKey 
         return false;
     }
 
-    // A TypedArray index is an integer-indexed exotic slot, not an ordinary
-    // property: route it through the element setter (ToNumber-coerces, then
-    // writes or silently drops when out of bounds) per IntegerIndexedElementSet.
-    if (mal_value_is_typed_array_object(receiver) && key.kind == MAL_KEY_INDEX) {
-        mal_typed_array_object_set(vm, mal_value_to_typed_array_object(receiver), mal_key_index_value(key), value);
-        return vm->completion.kind != MAL_COMPLETION_THROW;
-    }
-
-    MalPropertyDesc string_exotic;
-    if (mal_primitive_wrapper_string_exotic_own(
-            &vm->heap,
-            mal_value_to_object(receiver),
-            key,
-            &string_exotic
-        )) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
-        return false;
-    }
-
-    if (mal_value_is_proxy_object(receiver) || mal_value_heap_type(receiver) == MAL_HEAP_ARGUMENTS_OBJECT) {
-        if (mal_vm_set_property(vm, receiver, key, value, receiver)) {
-            return true;
-        }
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return false;
-        }
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
-        return false;
-    }
-
-    MalPropertyResolution resolution = mal_object_resolve_property(mal_value_to_object(receiver), key);
-    if (resolution.found && (resolution.desc.flags & MAL_PROPERTY_ACCESSOR)) {
-        if (!mal_value_is_callable(resolution.desc.setter)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot set property which has only a getter");
-            return false;
-        }
-
-        MalCompletion completion = mal_vm_call_value(vm, resolution.desc.setter, receiver, &value, 1);
-        if (completion.kind != MAL_COMPLETION_NORMAL) {
-            vm->completion = completion;
-            return false;
-        }
-
-        return true;
-    }
-
-    bool stored = mal_value_is_array_object(receiver)
+    // An Array owns its length, so nothing on the prototype chain can intercept this
+    // write. Every other key needs the receiver's whole [[Set]]: a prototype may be a
+    // Proxy, a typed array or a String wrapper.
+    bool stored = mal_value_is_array_object(receiver) && mal_array_key_is_length(key)
         ? mal_array_object_set(mal_value_to_array_object(receiver), key, value)
-        : mal_object_set(mal_value_to_object(receiver), key, value);
+        : mal_vm_set_property(vm, receiver, key, value, receiver);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        return false;
+    }
     if (!stored) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
         return false;
     }
-
     return true;
 }
 
@@ -329,29 +286,14 @@ static bool mal_builtin_array_delete_or_throw(MalVm *vm, MalValue receiver, MalK
     if (!mal_value_is_object(receiver)) {
         return true;
     }
-
-    if (mal_value_is_proxy_object(receiver) || mal_value_heap_type(receiver) == MAL_HEAP_ARGUMENTS_OBJECT) {
-        if (mal_vm_delete_property(vm, receiver, key)) {
-            return true;
-        }
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return false;
-        }
+    bool deleted = mal_vm_delete_property(vm, receiver, key);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        return false;
+    }
+    if (!deleted) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot delete property");
         return false;
     }
-
-    MalPropertyDesc string_exotic;
-    if (mal_primitive_wrapper_string_exotic_own(
-            &vm->heap,
-            mal_value_to_object(receiver),
-            key,
-            &string_exotic
-        ) || !mal_object_delete_own(mal_value_to_object(receiver), key)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot delete property");
-        return false;
-    }
-
     return true;
 }
 
@@ -1221,16 +1163,10 @@ done:
 
 /**
  * CreateDataPropertyOrThrow(target, index, value). A fresh Array takes the
- * indexed-element fast path (keeping `length` in step); any other receiver (a
- * species-constructed object) goes through [[DefineOwnProperty]], throwing
- * (returns false with a pending TypeError) when it refuses the property.
+ * indexed-element fast path (keeping `length` in step); any other receiver, such as
+ * the result of a species constructor, defines through its [[DefineOwnProperty]].
  */
 static bool mal_builtin_array_create_data_property_wide(MalVm *vm, MalValue target, f64 index, MalValue value) {
-    if (mal_value_is_proxy_object(target)) {
-        mal_vm_op_define_property(
-            vm, target, mal_value_from_f64(index), value, true, true, true);
-        return vm->completion.kind != MAL_COMPLETION_THROW;
-    }
     if (mal_value_is_array_object(target) && index >= 0 &&
         index < (f64) UINT32_MAX) {
         u32 dense_index = (u32) index;
@@ -1242,31 +1178,9 @@ static bool mal_builtin_array_create_data_property_wide(MalVm *vm, MalValue targ
             return true;
         }
     }
-    // [[DefineOwnProperty]] (not [[Set]]): overwrites a configurable property and
-    // ignores the prototype chain, but rejects an incompatible (e.g. non-writable
-    // non-configurable) existing one.
-    MalPropertyDesc desc = {
-        .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE,
-        .value = value,
-        .getter = mal_value_new_undefined(),
-        .setter = mal_value_new_undefined(),
-    };
     MalKey key;
-    if (!mal_builtin_array_numeric_key(vm, index, &key)) {
-        return false;
-    }
-    if (mal_object_define_own(mal_value_to_object(target), key, &desc) != MAL_DEFINE_OWN_APPLIED) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot define array index property");
-        return false;
-    }
-    // Array exotic [[DefineOwnProperty]]: an index at or past length grows length.
-    if (mal_value_is_array_object(target) && index < (f64) UINT32_MAX) {
-        MalArrayObject *array = mal_value_to_array_object(target);
-        if (index >= (f64) mal_array_object_length(array)) {
-            mal_array_object_set_length(array, (u32) index + 1);
-        }
-    }
-    return true;
+    return mal_builtin_array_numeric_key(vm, index, &key) &&
+        mal_vm_create_data_property_or_throw(vm, target, key, value);
 }
 
 static bool mal_builtin_array_create_data_property(MalVm *vm, MalValue target, u32 index, MalValue value) {
@@ -3603,8 +3517,8 @@ MalValue mal_builtin_array_at(MalVm *vm, MalValue this_value, const MalValue *ar
     if (!mal_builtin_array_to_object(vm, &this_value)) {
         return mal_value_new_undefined();
     }
-    u32 length;
-    if (!mal_builtin_array_this_length(vm, this_value, &length)) {
+    f64 length;
+    if (!mal_builtin_array_length_of_array_like(vm, this_value, &length)) {
         return mal_value_new_undefined();
     }
     f64 relative = 0;
@@ -3618,13 +3532,13 @@ MalValue mal_builtin_array_at(MalVm *vm, MalValue this_value, const MalValue *ar
         relative = mal_ops_number_to_integer_or_infinity(number);
     }
     if (relative < 0) {
-        relative += (f64) length;
+        relative += length;
     }
-    if (relative < 0 || relative >= (f64) length) {
+    if (relative < 0 || relative >= length) {
         return mal_value_new_undefined();
     }
 
-    return mal_builtin_array_get(vm, this_value, (u32) relative);
+    return mal_builtin_array_get_wide(vm, this_value, relative);
 }
 
 static MalValue mal_builtin_array_find_last(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -4531,11 +4445,14 @@ typedef struct MalBuiltinArraySorted {
 } MalBuiltinArraySorted;
 
 /**
- * Collect and sort the receiver's elements: defined values sorted first, with
- * undefined values and holes counted so callers can re-append or trim them.
+ * SortIndexedProperties: defined values sorted first, with the undefined values
+ * counted so callers can re-append them. `skip_holes` leaves missing elements out of
+ * that count; without it they are read like any other and count as undefined.
  * On failure the buffer is already freed and a throw completion is pending.
  */
-static MalBuiltinArraySorted mal_builtin_array_sorted_elements(MalVm *vm, MalValue this_value, u32 length, MalValue comparator) {
+static MalBuiltinArraySorted mal_builtin_array_sorted_elements(
+    MalVm *vm, MalValue this_value, u32 length, MalValue comparator, bool skip_holes
+) {
     MalBuiltinArraySorted sorted = {.values = malloc(sizeof(MalValue) * (length > 0 ? length : 1))};
     if (sorted.values == nullptr) {
         mal_vm_throw_allocation_error(vm);
@@ -4550,15 +4467,19 @@ static MalBuiltinArraySorted mal_builtin_array_sorted_elements(MalVm *vm, MalVal
 
     for (u32 index = 0; index < length; index++) {
         MalValue element;
-        if (!mal_builtin_array_try_get(vm, this_value, index, &element)) {
-            if (vm->completion.kind == MAL_COMPLETION_THROW) {
-                mal_gc_native_rooted_end(vm);
-                mal_gc_unroot(&values_span);
-                free(sorted.values);
-                return sorted;
-            }
-            continue;
+        bool present = true;
+        if (skip_holes) {
+            present = mal_builtin_array_try_get(vm, this_value, index, &element);
+        } else {
+            element = mal_builtin_array_get(vm, this_value, index);
         }
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            mal_gc_native_rooted_end(vm);
+            mal_gc_unroot(&values_span);
+            free(sorted.values);
+            return sorted;
+        }
+        if (!present) continue;
 
         if (mal_value_is_undefined(element)) {
             sorted.undefined_count++;
@@ -4641,7 +4562,7 @@ MalValue mal_builtin_array_sort(MalVm *vm, MalValue this_value, const MalValue *
     if (!mal_builtin_array_this_length(vm, this_value, &length)) {
         goto done;
     }
-    MalBuiltinArraySorted sorted = mal_builtin_array_sorted_elements(vm, this_value, length, comparator);
+    MalBuiltinArraySorted sorted = mal_builtin_array_sorted_elements(vm, this_value, length, comparator, true);
     if (!sorted.ok) {
         goto done;
     }
@@ -4718,7 +4639,7 @@ MalValue mal_builtin_array_to_sorted(MalVm *vm, MalValue this_value, const MalVa
         goto done;
     }
     u32 length = (u32) wide_length;
-    MalBuiltinArraySorted sorted = mal_builtin_array_sorted_elements(vm, this_value, length, comparator);
+    MalBuiltinArraySorted sorted = mal_builtin_array_sorted_elements(vm, this_value, length, comparator, false);
     if (!sorted.ok) {
         goto done;
     }
@@ -4869,7 +4790,8 @@ static MalValue mal_builtin_array_splice(MalVm *vm, MalValue this_value, const M
                 goto removed_done;
             }
         }
-        for (f64 index = new_length; index < length; index++) {
+        // From the end, so a property that cannot be deleted leaves the ones below it.
+        for (f64 index = length; index-- > new_length;) {
             if (!mal_builtin_array_delete_index_or_throw(vm, this_value, index)) {
                 goto removed_done;
             }

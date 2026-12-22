@@ -7533,9 +7533,11 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
     }
     if (target != receiver && mal_object_is_process_environment(mal_value_to_object(receiver)))
         return mal_vm_set_process_env(vm, receiver, key, value);
-    bool receiver_present;
-    MalPropertyDesc receiver_desc;
-    if (!mal_vm_get_own_property(
+    // No code ran since the target's own lookup, so it still answers for the same object.
+    bool receiver_present = own_present;
+    MalPropertyDesc receiver_desc = own_desc;
+    if (target != receiver &&
+        !mal_vm_get_own_property(
             vm, receiver, key, &receiver_present, &receiver_desc)) {
         return false;
     }
@@ -12232,6 +12234,27 @@ void mal_op_define_accessor(MalCallable *callable, const MalInstruction *instruc
     );
 }
 
+/**
+ * Whether [[DefineOwnProperty]] does more than write the receiver's own property
+ * storage: a Proxy runs its trap, a typed array writes a buffer element, a String
+ * wrapper protects its characters, an arguments object updates the mapped parameter
+ * and an Array's `length` converts its value. A class field can meet each of them on
+ * the object a base constructor returned.
+ */
+static bool mal_vm_defines_outside_storage(MalValue target, MalKey key) {
+    switch (mal_value_heap_type(target)) {
+        case MAL_HEAP_PROXY_OBJECT:
+        case MAL_HEAP_TYPED_ARRAY_OBJECT:
+        case MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT:
+        case MAL_HEAP_ARGUMENTS_OBJECT:
+            return true;
+        case MAL_HEAP_ARRAY_OBJECT:
+            return mal_array_key_is_length(key);
+        default:
+            return false;
+    }
+}
+
 static void mal_vm_define_property_key(MalVm *vm, MalValue object_value, MalKey key,
                                        MalValue value, bool enumerable, bool writable,
                                        bool configurable) {
@@ -12255,26 +12278,6 @@ static void mal_vm_define_property_key(MalVm *vm, MalValue object_value, MalKey 
         return;
     }
 
-    // CreateDataProperty is [[DefineOwnProperty]]: a proxy receiver (e.g. a
-    // public class field installed on the object a derived class's super()
-    // returned) routes through the defineProperty trap rather than writing the
-    // proxy exotic's own slots, which no reads consult.
-    if (mal_value_is_proxy_object(object_value)) {
-        MalObject *descriptor = mal_intrinsic_new_object(vm);
-        MalPropertyFlags df = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-        mal_intrinsic_define_data(vm, descriptor, "value", value, df);
-        mal_intrinsic_define_data(vm, descriptor, "writable", mal_value_new_boolean(true), df);
-        mal_intrinsic_define_data(vm, descriptor, "enumerable", mal_value_new_boolean(enumerable), df);
-        mal_intrinsic_define_data(vm, descriptor, "configurable", mal_value_new_boolean(true), df);
-        bool ok = mal_proxy_traps.define_own_property(vm, mal_value_to_proxy_object(object_value), key, mal_value_from_object(descriptor));
-        // CreateDataPropertyOrThrow: a trap that rejects (returns false) without
-        // itself throwing still surfaces a TypeError.
-        if (!ok && vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot define property on proxy");
-        }
-        return;
-    }
-
     if (mal_value_is_module_namespace_object(object_value)) {
         MalModuleNamespaceObject *ns =
             mal_value_to_module_namespace_object(object_value);
@@ -12282,6 +12285,21 @@ static void mal_vm_define_property_key(MalVm *vm, MalValue object_value, MalKey 
         mal_vm_throw_error(
             vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Cannot create property on module namespace object");
+        return;
+    }
+
+    if (mal_vm_defines_outside_storage(object_value, key)) {
+        MalPropertyDescriptorParse descriptor = {
+            .has_value = true,
+            .has_writable = true,
+            .has_enumerable = true,
+            .has_configurable = true,
+            .desc = mal_intrinsic_data_desc(value, flags),
+        };
+        if (!mal_builtin_object_define_own_property_parsed(vm, object_value, key, &descriptor) &&
+            vm->completion.kind != MAL_COMPLETION_THROW) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot define property");
+        }
         return;
     }
 
@@ -12302,6 +12320,11 @@ static void mal_vm_define_property_key(MalVm *vm, MalValue object_value, MalKey 
             mal_array_object_set_length(array, index + 1);
         }
     }
+}
+
+bool mal_vm_create_data_property_or_throw(MalVm *vm, MalValue target, MalKey key, MalValue value) {
+    mal_vm_define_property_key(vm, target, key, value, true, true, true);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
 void mal_vm_op_define_property(MalVm *vm, MalValue object_value, MalValue key_value,

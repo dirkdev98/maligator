@@ -5275,6 +5275,9 @@ void mal_vm_op_define_property(MalVm *vm, MalValue object_value, MalValue key_va
                                MalValue value, bool enumerable, bool writable,
                                bool configurable);
 
+/** CreateDataPropertyOrThrow on any object. False leaves a pending throw. */
+bool mal_vm_create_data_property_or_throw(MalVm *vm, MalValue target, MalKey key, MalValue value);
+
 /** Keep the dense fast path out of line at one-time initialization sites. */
 void mal_vm_define_default_data_property(MalVm *vm, MalValue object, MalValue key, MalValue value);
 
