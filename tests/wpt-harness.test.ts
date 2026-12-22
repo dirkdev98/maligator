@@ -242,7 +242,7 @@ describe("curated WPT harness", () => {
 		);
 	});
 
-	it("byte-pins source and support scripts and verifies exact metadata", () => {
+	it("rejects source and support scripts that are missing or differ from their pins", () => {
 		const root = mkdtempSync(path.join(tmpdir(), "maligator-wpt-"));
 		const source = [
 			"// META: script=helper.js",
@@ -283,6 +283,10 @@ describe("curated WPT harness", () => {
 					],
 				}),
 			).toThrow("SHA-256");
+			rmSync(path.join(root, "url/a.any.js"));
+			expect(() => loadPinnedWptTest(root, entry)).toThrow(
+				"WPT fixture is missing: url/a.any.js",
+			);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

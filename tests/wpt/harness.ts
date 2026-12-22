@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 
 export const WPT_REVISION = "f0b30d60daf6a64a3b087d66732c54c8e5273dbd";
@@ -552,7 +552,9 @@ export function verifyWptCheckout(root: string, external: boolean): void {
 }
 
 function loadPinnedFile(root: string, filePath: string, expectedHash: string): Buffer {
-	const bytes = readFileSync(path.join(root, filePath));
+	const file = path.join(root, filePath);
+	if (!existsSync(file)) throw new Error(`WPT fixture is missing: ${filePath}`);
+	const bytes = readFileSync(file);
 	const digest = createHash("sha256").update(bytes).digest("hex");
 	if (digest !== expectedHash) {
 		throw new Error(`${filePath} SHA-256 is ${digest}; expected ${expectedHash}`);
