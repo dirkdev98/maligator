@@ -881,6 +881,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
             mal_vm_enter_job_context(vm, job, &async_scope, &async_scope_active, caller_context);
         }
         bool completed = true;
+        bool rejected = false;
         switch (job->kind) {
             case MAL_JOB_PROMISE_REACTION:
                 completed = mal_vm_run_promise_job(vm, job, true);
@@ -905,6 +906,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
                 break;
             case MAL_JOB_HOST_CALLBACK:
             case MAL_JOB_REPEATED_TICK:
+                rejected = job->is_reject;
                 job->as.host.fn(vm, job->as.host.data, job->as.host.argument, job->is_reject);
                 completed = vm->completion.kind != MAL_COMPLETION_THROW;
                 break;
@@ -913,7 +915,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
 job_complete:
 
         if (vm->completion.kind == MAL_COMPLETION_THROW && !completed &&
-            !mal_vm_report_uncaught(vm)) break;
+            !mal_vm_report_uncaught(vm, rejected)) break;
 
         // A job must not leave a pending throw behind to poison the next job's
         // calls; settlement of dependents has already captured anything it
@@ -982,7 +984,7 @@ static __attribute__((noinline)) void mal_vm_drain_next_ticks(MalVm *vm) {
             if (keep_head) vm->active_job = nullptr;
             else mal_job_recycle(vm, job);
         }
-        if (vm->completion.kind == MAL_COMPLETION_THROW && !mal_vm_report_uncaught(vm)) break;
+        if (vm->completion.kind == MAL_COMPLETION_THROW && !mal_vm_report_uncaught(vm, false)) break;
         vm->completion = mal_completion_normal();
         mal_vm_job_safepoint(vm);
     }

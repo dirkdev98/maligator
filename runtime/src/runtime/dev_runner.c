@@ -180,7 +180,7 @@ static int run_images(
             };
             entry = mal_vm_splice_runtime_image(&vm, program);
             if (entry < 0) {
-                mal_vm_report_uncaught(&vm);
+                mal_vm_report_uncaught(&vm, false);
                 break;
             }
             if (!attach_overlay(&vm, &images[index], program, &relocation)) {

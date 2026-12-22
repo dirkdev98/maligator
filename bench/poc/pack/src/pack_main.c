@@ -3525,8 +3525,8 @@ static void mal_poc_rethrow(MalVm *vm, void *data, MalValue argument, bool rejec
 }
 
 /*
- * The entry failed to evaluate. A host job's exception is reported as uncaught and
- * ends the run, as Node ends one whose main module fails after an await.
+ * The entry failed to evaluate. The exception of a rejected host job is reported as an
+ * uncaught rejection and ends the run, as Node ends one whose main module fails.
  */
 static MalValue mal_poc_module_graph_failed(MalVm *vm, MalValue receiver, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
@@ -3928,6 +3928,14 @@ static void mal_poc_evaluate_module_graph(MalVm *vm, MalValue modules, MalValue 
     vm->globals[MAL_POC_GRAPH_ENTRY] = entry;
     if (vm->worker_module_function > 0) {
         vm->entry_async_promise = entry;
+        return;
+    }
+    // A CommonJS entry is a record here only for the modules it requires. Its own throw
+    // is an exception, which the host sees before any job the entry queued.
+    MalPromiseObject *evaluation = mal_value_to_promise_object(entry);
+    if (!vm->runtime_image->module_entry && evaluation->state == MAL_PROMISE_REJECTED) {
+        mal_promise_mark_handled(vm, evaluation);
+        mal_poc_throw(vm, evaluation->result);
         return;
     }
     MalValue failed = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(

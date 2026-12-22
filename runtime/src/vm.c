@@ -4744,8 +4744,8 @@ bool mal_vm_offer_uncaught(MalVm *vm, MalValue error, bool from_rejection) {
     return handled;
 }
 
-bool mal_vm_report_uncaught(MalVm *vm) {
-    if (mal_vm_offer_uncaught(vm, vm->completion.value, false)) {
+bool mal_vm_report_uncaught(MalVm *vm, bool from_rejection) {
+    if (mal_vm_offer_uncaught(vm, vm->completion.value, from_rejection)) {
         return true;
     }
     if (!vm->errors_forwarded) mal_vm_print_thrown(vm, vm->completion.value, "Uncaught ");
@@ -4781,7 +4781,7 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
     for (i32 i = 0; i < vm->late_handled_rejections.count; i++) {
         vm->notify_rejection(vm, vm->late_handled_rejections.values[i], true);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            if (!mal_vm_report_uncaught(vm)) return;
+            if (!mal_vm_report_uncaught(vm, false)) return;
         }
     }
     vm->late_handled_rejections.count = 0;
@@ -4806,7 +4806,7 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
                 promise->rejection_reported = true;
                 if (vm->notify_rejection(vm, promise_value, false)) continue;
                 if (vm->completion.kind == MAL_COMPLETION_THROW) {
-                    if (mal_vm_report_uncaught(vm)) continue;
+                    if (mal_vm_report_uncaught(vm, false)) continue;
                     break;
                 }
             }
@@ -4832,15 +4832,34 @@ void mal_vm_run(MalVm *vm, MalCallable *callable) {
     mal_vm_run_image_entry(vm, callable, vm->runtime_image->module_entry);
 }
 
+static void mal_vm_throw_entry_reason(MalVm *vm, void *data, MalValue reason, bool rejected) {
+    (void) data;
+    (void) rejected;
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = reason};
+}
+
+static void mal_vm_call_image_entry(MalVm *vm, MalCallable *callable);
+
 void mal_vm_run_image_entry(MalVm *vm, MalCallable *callable, bool module_entry) {
-    mal_vm_evaluate_image_entry(vm, callable);
+    if (module_entry) {
+        mal_vm_call_image_entry(vm, callable);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            // A module's evaluation is a promise, so its throw is a rejection: the host
+            // learns of it after the jobs the module queued.
+            MalValue reason = vm->completion.value;
+            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+            mal_vm_enqueue_host_job(vm, mal_vm_throw_entry_reason, nullptr, true, reason);
+        }
+    } else {
+        mal_vm_evaluate_image_entry(vm, callable);
+    }
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     if (module_entry) mal_vm_finish_module_microtasks(vm);
     mal_vm_drain_microtasks(vm);
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_check_entry_evaluation(vm);
 }
 
-void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable) {
+static void mal_vm_call_image_entry(MalVm *vm, MalCallable *callable) {
     i32 entry_index = callable->function_index;
     const MalFunction *entry = mal_vm_function(vm, entry_index);
     if (entry->compiled != nullptr) {
@@ -4885,14 +4904,17 @@ void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable) {
         );
     }
 
-    // A synchronous throw reaches the host before any callbacks queued by the script.
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        if (!mal_vm_report_uncaught(vm)) return;
-    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     if (vm->errors_forwarded && mal_value_is_promise_object(vm->entry_async_promise)) {
         mal_promise_mark_handled(vm, mal_value_to_promise_object(vm->entry_async_promise));
     }
+}
+
+void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable) {
+    mal_vm_call_image_entry(vm, callable);
+    // A synchronous throw reaches the host before any callbacks queued by the script.
+    if (vm->completion.kind == MAL_COMPLETION_THROW) mal_vm_report_uncaught(vm, false);
 }
 
 bool mal_vm_check_entry_evaluation(MalVm *vm) {

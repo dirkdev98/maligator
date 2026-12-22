@@ -222,4 +222,5 @@ tests/native/class-evaluation-scope.test.ts
 tests/native/string-unit-comparisons.test.ts
 tests/native/node-worker-uncaught.test.ts
 tests/native/worker-raw-reasons.test.ts
+tests/native/node-uncaught-entry.test.ts
 tests/native/async-stack-callers.test.ts

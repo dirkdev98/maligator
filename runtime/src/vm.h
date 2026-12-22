@@ -3725,9 +3725,10 @@ bool mal_vm_offer_uncaught(MalVm *vm, MalValue error, bool from_rejection);
 /**
  * Offer the pending throw completion to the uncaught handler; when it is not consumed,
  * keep it pending and print it to stderr, unless a parent isolate reports it. Returns
- * true when the handler consumed it and the completion is normal again.
+ * true when the handler consumed it and the completion is normal again. `from_rejection`
+ * says that a promise failed with it, such as the evaluation of a module.
  */
-bool mal_vm_report_uncaught(MalVm *vm);
+bool mal_vm_report_uncaught(MalVm *vm, bool from_rejection);
 
 MalCallable *mal_vm_create_callable(MalVm *vm, i32 function_index);
 

@@ -438,7 +438,7 @@ static void mal_host_mark_poll(MalHost *host, u64 *poll_bound, u64 *next_poll_bo
 /* A macrotask's throw goes to the uncaught handler once; true when the loop may continue. */
 static bool mal_host_recover_uncaught(MalVm *vm) {
     if (vm->uncaught_reported) return false;
-    return mal_vm_report_uncaught(vm);
+    return mal_vm_report_uncaught(vm, false);
 }
 
 void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), void *data) {
