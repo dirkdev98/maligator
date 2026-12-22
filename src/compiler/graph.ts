@@ -38,6 +38,20 @@ export function isEntryRole(role: ModuleRole): boolean {
 }
 
 /**
+ * Prefixes the id of a file that runs as a Script. A Script is never in the module
+ * map, so the plain id stays the file's Module record, which every import of the
+ * file loads, and a file that runs both ways compiles once per goal.
+ */
+export const SCRIPT_MODULE_PREFIX = "maligator:script:";
+
+/** The id of the file a Script runs, or undefined when `id` is not a Script's. */
+export function scriptFile(id: string): string | undefined {
+	return id.startsWith(SCRIPT_MODULE_PREFIX)
+		? id.slice(SCRIPT_MODULE_PREFIX.length)
+		: undefined;
+}
+
+/**
  * What an importer may assume about one export. A caller compiled against an
  * interface stays valid while the interface is unchanged, whatever the body does.
  * A constant's value is a fact of its own, solved over the whole program; its

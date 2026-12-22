@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { SCRIPT_MODULE_PREFIX } from "../../src/compiler/graph.ts";
 import type { PrimordialPolicy } from "../../src/driver/pack.ts";
 import { Trace } from "../../src/driver/trace.ts";
 import { buildsEvalFixtures, STRESS_ENV } from "../../src/test-harness.ts";
@@ -692,7 +693,10 @@ console.log(run());
 			const control = new Trace();
 			await buildEvalScript(target, packs.locked, "full", control);
 			expect(control.families).toContainEqual(
-				expect.objectContaining({ id: "main.js#run", action: "reused-record" }),
+				expect.objectContaining({
+					id: `${SCRIPT_MODULE_PREFIX}main.js#run`,
+					action: "reused-record",
+				}),
 			);
 
 			writeFileSync(target.graph.entry, source);

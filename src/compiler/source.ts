@@ -29,6 +29,8 @@ import {
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
 	resolveSpecifier,
+	SCRIPT_MODULE_PREFIX,
+	scriptFile,
 } from "./graph.ts";
 import type { ExportInterface, ModuleRole } from "./graph.ts";
 import {
@@ -6220,7 +6222,7 @@ class FamilyLowering {
 						// The runtime takes the importer of the script that is running.
 						dynamic
 							? builder.emit(Op.Undefined, position)
-							: this.#string(node, moduleFile(this.#context.id)),
+							: this.#string(node, sourceFile(this.#context.id)),
 						builder.number(
 							node.phase === "source" ? 1 : node.phase === "defer" ? 2 : 0,
 							position,
@@ -6229,7 +6231,7 @@ class FamilyLowering {
 				if (literal === undefined)
 					return this.#runtime("importRegisteredModule", position, [
 						this.#expression(node.source),
-						this.#string(node, moduleFile(this.#context.id)),
+						this.#string(node, sourceFile(this.#context.id)),
 					]);
 				const slot = hostImportSlot(canonicalHostSpecifier(literal), NODE_HOST_NAMESPACE);
 				if (slot >= 0) {
@@ -9099,12 +9101,23 @@ function literalKind(node: ESTree.Literal): string {
  * A module id as the path of a file URL relative to the source root, the way Node
  * spells the module's URL in a stack trace. The leading `..` segments of a module
  * outside the package root stay, for the pack to resolve against the root: a URL
- * path would drop them.
+ * path would drop them. A Script keeps its prefix, so its record and the Module
+ * record of its file never share a name.
  */
 export function moduleFile(id: string): string {
+	const script = scriptFile(id);
+	if (script !== undefined) return SCRIPT_MODULE_PREFIX + moduleFile(script);
 	const climb = /^(?:\.\.\/)*/.exec(id)![0];
 	const url = new URL("file:///");
 	// The pathname setter leaves these alone, though a file name may hold them.
 	url.pathname = `/${id.slice(climb.length).replace(/[%\\\n\r\t]/g, (character) => encodeURIComponent(character))}`;
 	return climb + url.pathname.slice(1);
+}
+
+/**
+ * The file a module's code comes from, spelled as `moduleFile` spells it: what its
+ * frames name and what its dynamic imports resolve against. A Script names its file.
+ */
+export function sourceFile(id: string): string {
+	return moduleFile(scriptFile(id) ?? id);
 }

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { SCRIPT_MODULE_PREFIX } from "../../src/compiler/graph.ts";
 import { Trace } from "../../src/driver/trace.ts";
 import { buildsEvalFixtures, STRESS_ENV } from "../../src/test-harness.ts";
 import { buildEvalScript, evalScript, nodeScript } from "../helpers/eval-script.ts";
@@ -519,7 +520,9 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 			);
 			const trace = new Trace();
 			await buildEvalScript(target, pack, "full", trace);
-			const family = trace.families.find(({ id }) => id === "main.js#read");
+			const family = trace.families.find(
+				({ id }) => id === `${SCRIPT_MODULE_PREFIX}main.js#read`,
+			);
 			expect(family?.action, `${from} -> ${to}`).toBe(action);
 			const { stdout, report } = runOne(target);
 			expect(stdout).toBe(expected);

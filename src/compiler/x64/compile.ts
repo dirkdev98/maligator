@@ -5,7 +5,7 @@ import {
 	SITE_SYMBOL,
 } from "../abi.ts";
 import { CodegenLimit } from "../codegen.ts";
-import { definitionRow, moduleFile, planFamily, sourceDiagnostic } from "../compile.ts";
+import { definitionRow, planFamily, sourceDiagnostic, sourceFile } from "../compile.ts";
 import type { EmittedFamily, FamilyInputs, StageProfile } from "../compile.ts";
 import { MODULE_BODY } from "../graph.ts";
 import { familySymbol } from "../graph.ts";
@@ -75,7 +75,7 @@ export function emitFamilyX64(
 	lap("encode");
 
 	const row = definitionRow(ir, {
-		file: moduleFile(id),
+		file: sourceFile(id),
 		origin: module.origin(name),
 		positionCount: machine.positionCount,
 		positions: machine.codeSize,

@@ -4101,7 +4101,7 @@ console.log("entry")
 
 		/**
 		 * An entry module imports the sloppy scripts in order; Node runs the same
-		 * scripts in order in its main context.
+		 * scripts in order in its main context, whose loader takes their imports.
 		 */
 		async function expectScriptsAgreeWithNode(scripts: Record<string, string>) {
 			const names = Object.keys(scripts);
@@ -4111,9 +4111,14 @@ console.log("entry")
 					"main.mjs": names.map((name) => `import "./${name}";`).join("\n"),
 					"reference.cjs": `const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
-const { runInThisContext } = require("node:vm");
-for (const name of ${JSON.stringify(names)})
-	runInThisContext(readFileSync(join(__dirname, name), "utf8"));
+const { constants, runInThisContext } = require("node:vm");
+for (const name of ${JSON.stringify(names)}) {
+	const filename = join(__dirname, name);
+	runInThisContext(readFileSync(filename, "utf8"), {
+		filename,
+		importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+	});
+}
 `,
 				},
 				"main.mjs",
@@ -4146,6 +4151,21 @@ for (const name of ${JSON.stringify(names)})
 					expect(result).toEqual(expected);
 			},
 		);
+
+		test("a script that imports its own file evaluates it once more, as a module", async () => {
+			await expectScriptsAgreeWithNode({
+				"self.js": `
+					var evaluations = (globalThis.evaluations ?? 0) + 1;
+					globalThis.evaluations = evaluations;
+					console.log("evaluation", evaluations, typeof this);
+					if (evaluations === 1)
+						Promise.all([import("./self.js"), import("./self.js")]).then(async ([first, second]) => {
+							const third = await import("./self.js");
+							console.log(first === second, first === third, first[Symbol.toStringTag], globalThis.evaluations);
+						});
+				`,
+			});
+		});
 
 		test("later scripts share a script's lexical bindings and their dead zone", async () => {
 			await expectScriptsAgreeWithNode({

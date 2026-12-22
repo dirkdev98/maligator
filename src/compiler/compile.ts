@@ -22,6 +22,7 @@ import {
 	COMMONJS_WRAPPER,
 	familySymbol,
 	MODULE_BODY,
+	scriptFile,
 } from "./graph.ts";
 import { compact, mayThrow, Op, runtime, toGraph } from "./ir.ts";
 import type { FamilyIr, RuntimeName } from "./ir.ts";
@@ -31,7 +32,7 @@ import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import type { AllocationMode } from "./regalloc.ts";
-import { moduleFile } from "./source.ts";
+import { moduleFile, sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
 import { lowerSuspensions } from "./suspend.ts";
 import { verifyObject, verifySsa } from "./verify.ts";
@@ -44,7 +45,7 @@ import { elfSymbol } from "./x64/elf.ts";
  * and return bytes; file access, hashing, threads and storage stay with the host.
  */
 
-export { analyzeModule, detectsModuleSyntax, moduleFile } from "./source.ts";
+export { analyzeModule, detectsModuleSyntax, moduleFile, sourceFile } from "./source.ts";
 export type {
 	AnalyzedModule,
 	AnalyzeOptions,
@@ -530,10 +531,16 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 										? undefined
 										: namespaceOf(namespace, "moduleNamespace");
 								if (filename !== undefined) {
-									const path = string(moduleFile(filename));
+									// A Script is never in the module map: a computed import of its file
+									// loads the Module record, and the Script's path only keys its aliases.
+									const path = string(sourceFile(filename));
 									const registered =
 										importError === undefined ? exports : string(importError);
-									if (registered !== undefined && !filename.startsWith("maligator:data:"))
+									if (
+										registered !== undefined &&
+										!filename.startsWith("maligator:data:") &&
+										scriptFile(filename) === undefined
+									)
 										files.push(path, registered);
 									for (const [specifier, target] of importAliases ?? []) {
 										const error = importErrors.get(target);
@@ -747,7 +754,7 @@ export function emitFamily(
 	// function before the program starts, to create its closures and name its frames.
 	const sites = machine.sites.length > 0;
 	const row = definitionRow(ir, {
-		file: moduleFile(id),
+		file: sourceFile(id),
 		origin: module.origin(name),
 		positionCount: machine.positionCount,
 		positions: machine.codeSize,
@@ -832,7 +839,7 @@ export function emitFamily(
 
 /** What a definition row says about the family's source besides its function. */
 export interface RowSource {
-	/** The module's file, as `moduleFile` writes it. */
+	/** The module's source file, as `sourceFile` writes it. */
 	readonly file: string;
 	readonly origin: SourceOrigin;
 	readonly positionCount: number;

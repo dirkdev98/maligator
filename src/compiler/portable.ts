@@ -1,6 +1,6 @@
 import { DefinitionField } from "./abi.ts";
 import { positionTableBytes } from "./codegen.ts";
-import { definitionRow, moduleFile, planFamily } from "./compile.ts";
+import { definitionRow, planFamily, sourceFile } from "./compile.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { MODULE_BODY } from "./graph.ts";
 import { familySymbol } from "./graph.ts";
@@ -191,7 +191,7 @@ export function emitPortableFamily(
 		rows[index] = positionRow(positions, ir.position[index]!) + 1;
 	const table = positionTableBytes(positions);
 	const definition = definitionRow(ir, {
-		file: moduleFile(id),
+		file: sourceFile(id),
 		origin: module.origin(name),
 		positionCount: positions.offsets.length,
 		positions: 0,

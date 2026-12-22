@@ -76,6 +76,8 @@ import {
 	isEntryRole,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
+	SCRIPT_MODULE_PREFIX,
+	scriptFile,
 } from "../compiler/graph.ts";
 import type { ImportResolver, ModuleRole } from "../compiler/graph.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
@@ -92,6 +94,7 @@ import {
 } from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import { isTypeScript } from "../compiler/source.ts";
+import type { ImportRecord } from "../compiler/source.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
 import { elfSymbol } from "../compiler/x64/elf.ts";
 import {
@@ -225,7 +228,11 @@ export interface BuildOptions {
 	/** Sets the root for a generated entry in the project build cache. */
 	readonly projectRoot?: string;
 	readonly conditions?: ReadonlyArray<string>;
-	/** Explicit goals by absolute source path. Other files in this graph use the Module goal. */
+	/**
+	 * Script goals by absolute source path. The entry, and each file the entry module
+	 * imports statically, runs as a Script when it has a goal here, in import order.
+	 * Every other import of such a file loads its Module record, as for any file.
+	 */
 	readonly scriptGoals?: Readonly<Record<string, "sloppy" | "strict">>;
 	/**
 	 * `native` (the default) links an executable against the runtime pack; `portable`
@@ -1480,11 +1487,11 @@ class BuildRun {
 					return this.#finish("unchanged", verified.product);
 				}
 			}
-			const dirty = changed.map((entry) => moduleAt(previous, entry.path));
-			if (dirty.every((module) => module !== undefined))
-				return await this.#incremental(previous, observations, dirty);
+			const dirty = changed.map((entry) => modulesAt(previous, entry.path));
+			if (dirty.every((modules) => modules.length > 0))
+				return await this.#incremental(previous, observations, dirty.flat());
 			trace.details.rediscoverBecause = changed
-				.filter((_, index) => dirty[index] === undefined)
+				.filter((_, index) => dirty[index]!.length === 0)
 				.map((entry) => entry.path);
 		}
 		return await this.#rediscover();
@@ -1880,7 +1887,7 @@ class BuildRun {
 			root === undefined
 				? packageScope(entry, this.#observer).root
 				: (this.#observer.resolve(path.resolve(root)).real ?? path.resolve(root));
-		const entryId = moduleId(this.#rootDirectory, entry);
+		const entryId = this.#startedModule(moduleId(this.#rootDirectory, entry));
 		await trace.stageAsync("discover", async () => {
 			this.#visit(entryId, this.#workerRoles.has(entryId) ? "entry-worker" : "entry");
 			await this.#drain();
@@ -1899,7 +1906,8 @@ class BuildRun {
 		prior: HeadModule | undefined,
 		commonJS: boolean | undefined = prior?.commonJS,
 	): Node {
-		const script = this.#c.options.scriptGoals?.[file];
+		const script =
+			scriptFile(id) === undefined ? undefined : this.#c.options.scriptGoals?.[file];
 		const node: Node = {
 			id,
 			...(script === undefined ? {} : { script }),
@@ -1949,8 +1957,9 @@ class BuildRun {
 		if (role === "dependency") role = this.#workerRoles.get(id) ?? role;
 		this.#c.trace.count("moduleVisits");
 		const data = /^maligator:data:(json|text|bytes):([^]*)$/u.exec(id);
-		const file = path.join(this.#rootDirectory, data?.[2] ?? id);
-		const at = importer ?? { id, line: 1, column: 1, specifier: id };
+		const fileId = data?.[2] ?? scriptFile(id) ?? id;
+		const file = path.join(this.#rootDirectory, fileId);
+		const at = importer ?? { id, line: 1, column: 1, specifier: fileId };
 		const generated =
 			id === PROCESS_MODULE
 				? { source: this.#processSource() }
@@ -2113,12 +2122,16 @@ class BuildRun {
 			};
 			const previous = node.prior?.imports[index];
 			const module = discovering
-				? this.#locate(
+				? this.#importedModule(
 						node,
-						at,
-						record.resolveOnly ? record.specifier : record.require,
-						record.dynamicOnly,
-						record.createdRequireBase,
+						record,
+						this.#locate(
+							node,
+							at,
+							record.resolveOnly ? record.specifier : record.require,
+							record.dynamicOnly,
+							record.createdRequireBase,
+						),
 					)
 				: previous?.specifier === record.specifier &&
 					  previous.resolveOnly === record.resolveOnly
@@ -2158,6 +2171,35 @@ class BuildRun {
 		node.imports = imports;
 		for (const waiter of this.#waiters.get(node.id) ?? []) this.#resolve(waiter);
 		this.#waiters.delete(node.id);
+	}
+
+	/**
+	 * The record an import of module `id` loads. The entry starts each file it imports
+	 * statically, so one the build gives a goal runs as a Script; every other import
+	 * loads the file's Module record.
+	 */
+	#importedModule(
+		node: Node,
+		record: ImportRecord,
+		id: string | undefined,
+	): string | undefined {
+		return id !== undefined &&
+			node.role === "entry" &&
+			!record.dynamicOnly &&
+			!record.resolveOnly &&
+			record.require === undefined
+			? this.#startedModule(id)
+			: id;
+	}
+
+	/**
+	 * The record that runs the file of module `id` when the entry starts it: its
+	 * Script when the build gives the file a goal.
+	 */
+	#startedModule(id: string): string {
+		return this.#c.options.scriptGoals?.[path.join(this.#rootDirectory, id)] === undefined
+			? id
+			: SCRIPT_MODULE_PREFIX + id;
 	}
 
 	/** Adds entry edges after the modules supplying imported declarations are known. */
@@ -3249,7 +3291,13 @@ class BuildRun {
 				diagnostics.push(...(node.parseErrors ?? []));
 		if (diagnostics.length > 0) {
 			const unique = new Map(
-				diagnostics.map((diagnostic) => [JSON.stringify(diagnostic), diagnostic]),
+				diagnostics.map((diagnostic) => {
+					const named = {
+						...diagnostic,
+						file: scriptFile(diagnostic.file) ?? diagnostic.file,
+					};
+					return [JSON.stringify(named), named];
+				}),
 			);
 			throw new CompileError(
 				[...unique.values()].sort(
@@ -4667,10 +4715,13 @@ function committedPaths(head: ProductHead): CommittedPaths {
 	};
 }
 
-/** The module of a head whose source is `file`, if any. */
-function moduleAt(head: ProductHead, file: string): HeadModule | undefined {
-	const module = headEntry(head, moduleId(head.root, file));
-	return module?.path === file ? module : undefined;
+/** The modules of a head whose source is `file`: its Module record and its Script. */
+function modulesAt(head: ProductHead, file: string): Array<HeadModule> {
+	const id = moduleId(head.root, file);
+	return [id, SCRIPT_MODULE_PREFIX + id].flatMap((candidate) => {
+		const module = headEntry(head, candidate);
+		return module?.path === file ? [module] : [];
+	});
 }
 
 function createdRequirePath(
