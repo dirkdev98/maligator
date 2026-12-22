@@ -103,6 +103,11 @@ jobs:
           npm run test:check -- --workers 4 --lane ${{ matrix.lane }}
           ${{ matrix.shards && format('--shard {0}/{1}', matrix.shard, matrix.shards) || '' }}
 
+      # Temporary: Extended CI runs this on main, where a new pack variant would show too late.
+      - name: Run GC helper races under ThreadSanitizer
+        if: matrix.lane == 'sanitizer' && matrix.shard == 4
+        run: npm run test:tsan -- tests/native/gc.test.ts tests/native/gc-lifecycle.test.ts
+
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
