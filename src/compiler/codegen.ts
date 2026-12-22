@@ -841,12 +841,17 @@ export function generate(
 	options: CodegenOptions = {},
 ): MachineFunction {
 	const mode = options.allocation ?? "linear-scan";
+	const analysis = FamilyAnalysis.begin(ir, "arm64");
 	try {
-		return emit(ir, inputs, mode, false, options);
+		return emit(ir, analysis, inputs, mode, false, options);
 	} catch (error) {
-		// Conditional branches reach 1 MiB; a body beyond that takes the far forms.
-		if (error instanceof RangeError && error.message.includes("displacement"))
-			return emit(ir, inputs, mode, true, options);
+		// Conditional branches reach 1 MiB; a body beyond that takes the far forms. The
+		// second attempt gets the buffer of the first one and keeps its answers.
+		if (error instanceof RangeError && error.message.includes("displacement")) {
+			analysis.handOver();
+			const retry = FamilyAnalysis.begin(ir, "arm64");
+			return emit(ir, retry, inputs, mode, true, options);
+		}
 		throw error;
 	}
 }
@@ -874,6 +879,7 @@ interface ExitRequest {
  */
 function emit(
 	ir: FamilyIr,
+	analysis: FamilyAnalysis,
 	inputs: CodegenInputs,
 	mode: AllocationMode,
 	far: boolean,
@@ -882,8 +888,6 @@ function emit(
 	const baseline = options.baseline === true;
 	const realms = options.realms === true;
 	const heapType = realms ? RealmHeapType : HeapType;
-	// Begun per attempt, since a far-branch retry reuses the scratch of the failed one.
-	const analysis = FamilyAnalysis.begin(ir, "arm64");
 	const { scratch } = analysis;
 	const body = analyzeBody(ir, analysis);
 	const vectorReads = argumentVectorReads(ir, analysis.uses);

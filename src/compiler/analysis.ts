@@ -20,8 +20,8 @@ export type AnalysisConsumer = "optimize" | "suspend" | "arm64" | "x64" | "porta
 
 /**
  * Why a revision's answers are gone: a pass replaced its IR, its consumer left it
- * unfinished, as after a throw or a far-branch retry, its last consumer was done, or
- * the worker needed the room before the next consumer came.
+ * unfinished, as after a throw, its last consumer was done, or the worker needed the
+ * room before the next consumer came.
  */
 export type AnswerLoss = "replaced" | "cancelled" | "finished" | "evicted";
 
@@ -167,7 +167,7 @@ function takeWaiting(ir: FamilyIr): Answers {
  * An analysis ends when a pass replaces its revision, when its consumer finishes or
  * hands over, and when the worker begins another one first. The optimizer hands over:
  * a backend starts with what was computed about the SSA it returned, also when other
- * families were compiled in between.
+ * families were compiled in between. So does a backend that emits a family again.
  *
  * The answers are views of a buffer that the worker's next analysis reuses. Ending an
  * analysis zeroes them and makes further requests throw. A consumer never stores them

@@ -237,6 +237,21 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		expect(new Set(shared)).toEqual(new Set([1]));
 	});
 
+	test("arm64 emits f again with far branches without asking again", () => {
+		let module!: AnalyzedModule;
+		const reports = observed(() => {
+			module = lower(
+				`export function f(g, c) { if (c) { ${"g.a; ".repeat(12_000)} } return c }`,
+			);
+			emit(module, "f", ARM64);
+		});
+		const attempts = reports.filter(({ consumer }) => consumer === "arm64");
+		expect(attempts.map(({ ended }) => ended)).toEqual(["handed over", "finished"]);
+		const shared = sharedComputations(reports, module.family("f"));
+		expect(shared).not.toEqual([]);
+		expect(new Set(shared)).toEqual(new Set([1]));
+	});
+
 	test("what one family left does not change another family's object", () => {
 		const alone = emit(lower(SOURCE), "g", ARM64);
 		const module = lower(SOURCE);
@@ -426,25 +441,6 @@ describe("an ended analysis", () => {
 			expect(emit(inputs.slots)).toBe(before);
 		});
 		expect(reports.map(({ ended }) => ended)).toEqual(["cancelled", "finished"]);
-	});
-
-	test("a far-branch retry computes its own answers", () => {
-		const module = lower(
-			`export function f(g, c) { if (c) { ${"g.a; ".repeat(12_000)} } return c }`,
-		);
-		const reports = observed(() => {
-			emitFamily(
-				module,
-				"f",
-				localInputs(module.outline, module.outline.families[0]!),
-				ARM64,
-			);
-		});
-		expect(reports.map(({ ended, rebuilt }) => [ended, rebuilt?.because])).toEqual([
-			["cancelled", undefined],
-			["finished", "cancelled"],
-		]);
-		expect(reports[1]!.questions).toEqual(reports[0]!.questions);
 	});
 });
 
