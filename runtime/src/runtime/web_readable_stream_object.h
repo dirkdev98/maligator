@@ -128,6 +128,8 @@ typedef struct MalReadableStreamObject {
         struct {
             MalValue stream;
             MalValue closed_promise;
+            /** Script has read `closed`, so it can wait for a stream it no longer holds. */
+            bool closed_observed;
             MalReadableStreamReadRequest *requests_head;
             MalReadableStreamReadRequest *requests_tail;
             /** One settled request kept for the next read; see rs_entry_new. */
@@ -310,6 +312,11 @@ MalValue mal_readable_byte_stream_create(MalVm *vm, MalValue pull, MalValue canc
     MalValue *controller_value);
 
 bool mal_readable_stream_controller_has_pending_reads(MalValue value);
+/**
+ * Whether script may wait on the reader's `closed`, which does not keep the stream alive:
+ * a source that can still settle it has to.
+ */
+bool mal_readable_stream_controller_closed_is_observed(MalValue value);
 
 /** Internal reader algorithms used by Fetch Body consumption. */
 MalValue mal_readable_stream_acquire_default_reader(MalVm *vm, MalValue value);

@@ -196,9 +196,12 @@ static void fetch_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(client->upload_steps);
         mal_gc_mark_value(client->timing_url);
         mal_gc_mark_value(client->response);
-        // A read promise can outlive its reader. Keep its controller until the read settles.
+        // A promise of the reader can outlive it. Keep its controller until that settles;
+        // once the transport ended, only a read can still settle `closed`.
         if (mal_value_is_promise_object(client->promise)
-            || mal_readable_stream_controller_has_pending_reads(client->controller))
+            || mal_readable_stream_controller_has_pending_reads(client->controller)
+            || (client->operation != 0
+                && mal_readable_stream_controller_closed_is_observed(client->controller)))
             mal_gc_mark_value(client->controller);
     }
 }

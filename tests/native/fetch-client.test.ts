@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import type { ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createNetServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
@@ -21,6 +22,7 @@ import {
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fetch-client-"));
 const exec = promisify(execFile);
 const droppedConnections: Array<Promise<void>> = [];
+let unfinishedResponse: ServerResponse | undefined;
 let gzipBomb: Buffer | undefined;
 
 const server = createServer((request, response) => {
@@ -99,6 +101,14 @@ const server = createServer((request, response) => {
 				void Promise.all(droppedConnections.splice(0)).then((closed) => {
 					response.end(String(closed.length));
 				});
+				return;
+			case "/unfinished":
+				unfinishedResponse = response;
+				response.writeHead(200).write("partial");
+				return;
+			case "/break-unfinished":
+				unfinishedResponse?.destroy();
+				response.end();
 				return;
 			case "/missing":
 				response.writeHead(404, "Not Here").end("nope");
@@ -187,8 +197,23 @@ case "unread-collected":
 	collectGarbage();
 	console.log(await (await fetch(base + "/unread-closed")).text());
 	break;
+case "closed-watched": {
+	const outcome = await watchClosed();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	collectGarbage();
+	await fetch(base + "/break-unfinished");
+	console.log(await outcome.closed);
+	break;
+}
 default:
 	await exerciseFetch();
+}
+
+// Only the reaction on \`closed\` outlives this call, not the reader or its stream.
+async function watchClosed() {
+	const reader = (await fetch(base + "/unfinished")).body.getReader();
+	await reader.read();
+	return { closed: reader.closed.then(() => "closed", (error) => error.name) };
 }
 
 async function dropUnreadResponse() {
@@ -462,7 +487,7 @@ describe("fetch over the native HTTP client", () => {
 		expect(Number(stdout)).toBeLessThan(16);
 	});
 
-	it("releases unread responses and resumes a body that stays reachable", async () => {
+	it("releases unread responses and keeps a body that is still observed", async () => {
 		for (const gc of [{}, STRESS_ENV]) {
 			const env = { ...process.env, ...gc, MAL_HOST_GC: "1" };
 			for (const [mode, expected] of [
@@ -470,6 +495,7 @@ describe("fetch over the native HTTP client", () => {
 				["delayed-read", "1000000"],
 				["delayed-gzip-read", "1000000"],
 				["unread-collected", "3"],
+				["closed-watched", "TypeError"],
 			] as const) {
 				const { stdout } = await exec(invocation.executable, [...invocation.args, mode], {
 					encoding: "utf8",

@@ -247,13 +247,20 @@ static MalReadableStreamObject *rs_reader_for(MalReadableStreamObject *stream) {
     return mal_value_to_readable_stream_object(stream->as.stream.reader);
 }
 
-bool mal_readable_stream_controller_has_pending_reads(MalValue value) {
-    if (!rs_is_controller_kind(value)) return false;
+static MalReadableStreamObject *rs_controller_reader(MalValue value) {
+    if (!rs_is_controller_kind(value)) return nullptr;
     MalReadableStreamObject *controller = mal_value_to_readable_stream_object(value);
-    MalReadableStreamObject *stream =
-        mal_value_to_readable_stream_object(controller->as.controller.stream);
-    MalReadableStreamObject *reader = rs_reader_for(stream);
+    return rs_reader_for(mal_value_to_readable_stream_object(controller->as.controller.stream));
+}
+
+bool mal_readable_stream_controller_has_pending_reads(MalValue value) {
+    MalReadableStreamObject *reader = rs_controller_reader(value);
     return reader != nullptr && reader->as.reader.requests_head != nullptr;
+}
+
+bool mal_readable_stream_controller_closed_is_observed(MalValue value) {
+    MalReadableStreamObject *reader = rs_controller_reader(value);
+    return reader != nullptr && reader->as.reader.closed_observed;
 }
 
 static void rs_clear_algorithms_kind(
@@ -1402,6 +1409,7 @@ static MalReadableStreamObject *rs_acquire_reader_kind(MalVm *vm,
     roots[2] = mal_value_from_promise_object(rs_new_promise(vm));
     reader->as.reader.stream = roots[0];
     reader->as.reader.closed_promise = roots[2];
+    reader->as.reader.closed_observed = false;
     reader->as.reader.requests_head = nullptr;
     reader->as.reader.requests_tail = nullptr;
     reader->as.reader.spare_request = nullptr;
@@ -2660,7 +2668,9 @@ static MalValue rs_reader_get_closed(MalVm *vm, MalValue self, const MalValue *a
     (void) callee;
     MalReadableStreamObject *reader = rs_require_reader(vm, self,
         (const byte *) "ReadableStream reader closed getter called on incompatible receiver");
-    return reader == nullptr ? mal_value_new_undefined() : reader->as.reader.closed_promise;
+    if (reader == nullptr) return mal_value_new_undefined();
+    reader->as.reader.closed_observed = true;
+    return reader->as.reader.closed_promise;
 }
 
 /* A read that fails before it makes a request: read() rejects, a native request errors. */
