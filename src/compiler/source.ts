@@ -57,7 +57,7 @@ import type {
 	RuntimeName,
 } from "./ir.ts";
 import { languageMembers } from "./language-members.ts";
-import { bindingAt, bindsName, isReference, variableAt } from "./lexical-binding.ts";
+import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import {
 	canonicalHostSpecifier,
@@ -1109,7 +1109,7 @@ export function analyzeModule(
 		sites: createdRequireSites,
 		commonJS: commonJS !== undefined,
 		followModules: !runtimeSource && requestsNodeModule,
-		followLookups: !runtimeSource && text.includes("getBuiltinModule"),
+		followLookups: !runtimeSource && spells(text, "getBuiltinModule"),
 		onHostLoad: (specifier) => hostInitializers.add(specifier),
 		onComputedLoad: recordSourceBuiltins,
 	});
@@ -2695,20 +2695,53 @@ function recordSourceBuiltinLoad(
 	return true;
 }
 
+const ESCAPE =
+	/\\(?:u\{([\da-f]+)\}|u([\da-f]{4})|x([\da-f]{2})|([0-3]?[0-7]{1,2})|(\r\n|[^]))/giu;
+
+/** Whether a name or string literal in `text` may spell `word`, also through escapes. */
+function spells(text: string, word: string): boolean {
+	if (text.includes(word)) return true;
+	if (!text.includes("\\")) return false;
+	const decoded = text.replace(
+		ESCAPE,
+		(
+			_,
+			braced: string | undefined,
+			unicode: string | undefined,
+			hex: string | undefined,
+			octal: string | undefined,
+			other: string,
+		) => {
+			const digits = braced ?? unicode ?? hex;
+			if (digits === undefined && octal === undefined)
+				return isLineTerminator(other.charCodeAt(0)) ? "" : other;
+			const code = digits === undefined ? parseInt(octal!, 8) : parseInt(digits, 16);
+			// A tagged template may hold an escape that is no code point.
+			return code <= 0x10ffff ? String.fromCodePoint(code) : "";
+		},
+	);
+	return decoded.includes(word);
+}
+
 /** A value that loads modules at run time, or an object or promise that leads to one. */
 type LoaderValue =
 	| { readonly kind: "factory" }
 	| { readonly kind: "holder" }
+	/** `Module.prototype`, whose `constructor` is `Module`. */
+	| { readonly kind: "prototype" }
 	/** `base` is known only for the calls in `createdRequireSites`. */
 	| { readonly kind: "require"; readonly base: string | undefined }
 	| { readonly kind: "lookup" }
 	| { readonly kind: "process" }
+	| { readonly kind: "global" }
 	| { readonly kind: "promise"; readonly value: LoaderValue };
 
 const FACTORY: LoaderValue = { kind: "factory" };
 const HOLDER: LoaderValue = { kind: "holder" };
+const PROTOTYPE: LoaderValue = { kind: "prototype" };
 const LOOKUP: LoaderValue = { kind: "lookup" };
 const PROCESS: LoaderValue = { kind: "process" };
+const GLOBAL: LoaderValue = { kind: "global" };
 /** Host exports that load modules or hold a loader, by slot. */
 const HOST_LOADERS = new Map<number, LoaderValue>(
 	(
@@ -2723,6 +2756,13 @@ const HOST_LOADERS = new Map<number, LoaderValue>(
 		] as const
 	).map(([specifier, name, value]) => [hostImportSlot(specifier, name), value]),
 );
+/** The values that lead to a loader through a property. */
+const OBJECTS: ReadonlySet<LoaderValue["kind"]> = new Set([
+	"holder",
+	"prototype",
+	"process",
+	"global",
+]);
 /** Properties of a `createRequire` loader that hold data rather than another loader. */
 const REQUIRE_DATA = new Set(["cache", "extensions", "main"]);
 
@@ -2791,15 +2831,25 @@ const BOUND_BY_CODE: ReadonlySet<string> = new Set([
 
 /** The loader that reading `key` from `value` gives, if it gives one. */
 function loaderProperty(value: LoaderValue, key: string): LoaderValue | undefined {
-	if (value.kind === "holder")
-		return key === "createRequire"
-			? FACTORY
-			: key === "Module" || key === "default"
-				? HOLDER
-				: undefined;
-	if (value.kind === "process")
-		return key === "getBuiltinModule" ? LOOKUP : key === "default" ? PROCESS : undefined;
-	return undefined;
+	switch (value.kind) {
+		case "holder":
+			if (key === "createRequire") return FACTORY;
+			if (key === "prototype") return PROTOTYPE;
+			return key === "Module" || key === "default" ? HOLDER : undefined;
+		case "prototype":
+			return key === "constructor" ? HOLDER : undefined;
+		case "process":
+			return key === "getBuiltinModule"
+				? LOOKUP
+				: key === "default"
+					? PROCESS
+					: undefined;
+		case "global":
+			if (key === "process") return PROCESS;
+			return key === "globalThis" || key === "global" ? GLOBAL : undefined;
+		default:
+			return undefined;
+	}
 }
 
 interface LoaderAnalysis {
@@ -2827,13 +2877,13 @@ interface LoaderAnalysis {
  * with a literal links what the literal names, and a use that only tests the value
  * links nothing. Any other use hands the loader to code the compiler does not follow,
  * so like a computed request it links every source builtin: a loader passed to other
- * code, stored in anything but a variable, exported by any spelling, called through
- * `call`, `apply` or `bind`, or returned by one of its own methods such as `valueOf`.
+ * code, stored in anything but a variable, exported by any spelling, or called through
+ * `call`, `apply` or `bind`. `valueOf` returns its receiver, so its result is followed.
  *
- * `process` is followed only in a module that names `getBuiltinModule`
- * (`followLookups`), and handing it on links nothing, since programs pass `process`
- * around all the time. A `process` that other code receives still answers
- * `getBuiltinModule` with the modules the program links.
+ * `process` and the global object are followed only in a module that names
+ * `getBuiltinModule` (`followLookups`), and handing them on links nothing, since
+ * programs pass them around all the time. A `process` that other code receives still
+ * answers `getBuiltinModule` with the modules the program links.
  */
 function collectLoaders({
 	program,
@@ -2923,10 +2973,30 @@ function collectLoaders({
 			else named.push(node);
 		} else if (node.type === "ImportExpression") dynamicImports.push(node);
 	});
-	const referencesTo = (name: string, declaration: ESTree.Node | undefined) =>
-		(references.get(name) ?? []).filter(
-			(node) => variableAt(parents, node, name) === declaration,
-		);
+	// Bundled code reuses a few short names in every function, so the references to a
+	// name are resolved once and kept by the variable they belong to.
+	const resolved = new Map<
+		string,
+		Map<ESTree.Node | undefined, Array<ESTree.Identifier>>
+	>();
+	const referencesTo = (name: string, declaration: ESTree.Node | undefined) => {
+		let uses = resolved.get(name);
+		if (uses === undefined) {
+			uses = new Map();
+			for (const node of references.get(name) ?? []) {
+				const variable = variableAt(parents, node, name);
+				const known = uses.get(variable);
+				if (known === undefined) uses.set(variable, [node]);
+				else known.push(node);
+			}
+			resolved.set(name, uses);
+		}
+		return uses.get(declaration) ?? [];
+	};
+	const exportedVariables = new Map<string, ESTree.Node | undefined>();
+	for (const { id } of exported)
+		for (const name of boundNames(id))
+			exportedVariables.set(name, variableAt(parents, id, name));
 
 	const literalRequest = (call: ESTree.CallExpression) => {
 		const request = call.arguments[0];
@@ -2992,16 +3062,15 @@ function collectLoaders({
 		const flow = JSON.stringify([name, value]);
 		if (flows.has(flow)) return;
 		flows.add(flow);
-		if (
-			exported.some(
-				({ id }) => bindsName(id, name) && variableAt(parents, id, name) === declaration,
-			)
-		)
-			handOn(declaration, value);
+		if (exportedVariables.get(name) === declaration) handOn(declaration, value);
 		for (const node of referencesTo(name, declaration)) classify(node, value);
 	};
 	const handOn = (node: ESTree.Node, value: LoaderValue) => {
-		if (value.kind !== "process") onComputedLoad(node);
+		if (value.kind !== "process" && value.kind !== "global") onComputedLoad(node);
+	};
+	// A computed key rarely means `process` among everything the global object holds.
+	const computedKey = (node: ESTree.Node, value: LoaderValue) => {
+		if (value.kind !== "global") onComputedLoad(node);
 	};
 	/** Gives `value` to `target` of a declaration or an assignment. */
 	const assign = (target: ESTree.Node, value: LoaderValue): void => {
@@ -3010,14 +3079,11 @@ function collectLoaders({
 			if (variable !== undefined && !BOUND_BY_CODE.has(variable.type))
 				return follow(variable, target.name, value);
 		}
-		if (
-			target.type !== "ObjectPattern" ||
-			(value.kind !== "holder" && value.kind !== "process")
-		)
+		if (target.type !== "ObjectPattern" || !OBJECTS.has(value.kind))
 			return handOn(target, value);
 		for (const property of target.properties) {
 			const key = property.type === "Property" ? staticKey(property) : undefined;
-			if (property.type !== "Property" || key === undefined) onComputedLoad(property);
+			if (property.type !== "Property" || key === undefined) computedKey(property, value);
 			else {
 				const read = loaderProperty(value, key);
 				if (read !== undefined) assign(property.value, read);
@@ -3056,8 +3122,21 @@ function collectLoaders({
 		}
 		if (parent.type === "MemberExpression" && parent.object === node) {
 			const key = staticKey(parent);
-			if (value.kind === "holder" || value.kind === "process") {
-				if (key === undefined) return onComputedLoad(parent);
+			if (key === "valueOf") {
+				let method: ESTree.Node = parent;
+				while (parents.get(method)?.type === "ChainExpression")
+					method = parents.get(method)!;
+				const call = parents.get(method);
+				// Only a call with this receiver returns it. The function alone gives nothing.
+				if (
+					(call?.type === "CallExpression" && call.callee === method) ||
+					(call?.type === "TaggedTemplateExpression" && call.tag === method)
+				)
+					classify(call, value);
+				return;
+			}
+			if (OBJECTS.has(value.kind)) {
+				if (key === undefined) return computedKey(parent, value);
 				const read = loaderProperty(value, key);
 				if (read !== undefined) classify(parent, read);
 				return;
@@ -3079,15 +3158,8 @@ function collectLoaders({
 	for (const { node, value } of reexported) handOn(node, value);
 	if (followLookups) {
 		for (const node of referencesTo("process", undefined)) classify(node, PROCESS);
-		for (const node of referencesTo("globalThis", undefined)) {
-			const parent = parents.get(node)!;
-			if (
-				parent.type === "MemberExpression" &&
-				parent.object === node &&
-				staticKey(parent) === "process"
-			)
-				classify(parent, PROCESS);
-		}
+		for (const name of ["globalThis", "global"])
+			for (const node of referencesTo(name, undefined)) classify(node, GLOBAL);
 	}
 	for (const node of dynamicImports) {
 		const { source } = node;
@@ -9297,27 +9369,6 @@ function isArrayIndex(name: string): boolean {
 	return (
 		Number.isInteger(index) && index >= 0 && index < 2 ** 32 - 1 && String(index) === name
 	);
-}
-
-function boundNames(
-	pattern: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression,
-): Array<string> {
-	switch (pattern.type) {
-		case "Identifier":
-			return [pattern.name];
-		case "AssignmentPattern":
-			return boundNames(pattern.left);
-		case "RestElement":
-			return boundNames(pattern.argument);
-		case "ArrayPattern":
-			return pattern.elements.flatMap((element) => (element ? boundNames(element) : []));
-		case "ObjectPattern":
-			return pattern.properties.flatMap((property) =>
-				boundNames(property.type === "Property" ? property.value : property),
-			);
-		default:
-			return [];
-	}
 }
 
 /**

@@ -2,7 +2,7 @@ import type { ESTree } from "meriyah";
 import { traverseEstree } from "./estree-traversal.ts";
 
 /** Whether `pattern` binds `local`. */
-export function bindsName(pattern: ESTree.Node | null, local: string): boolean {
+function bindsName(pattern: ESTree.Node | null, local: string): boolean {
 	if (pattern === null) return false;
 	switch (pattern.type) {
 		case "Identifier":
@@ -24,6 +24,28 @@ export function bindsName(pattern: ESTree.Node | null, local: string): boolean {
 	}
 }
 
+/** The names `pattern` binds, in source order. */
+export function boundNames(
+	pattern: ESTree.BindingPattern | ESTree.Pattern | ESTree.Expression,
+): Array<string> {
+	switch (pattern.type) {
+		case "Identifier":
+			return [pattern.name];
+		case "AssignmentPattern":
+			return boundNames(pattern.left);
+		case "RestElement":
+			return boundNames(pattern.argument);
+		case "ArrayPattern":
+			return pattern.elements.flatMap((element) => (element ? boundNames(element) : []));
+		case "ObjectPattern":
+			return pattern.properties.flatMap((property) =>
+				boundNames(property.type === "Property" ? property.value : property),
+			);
+		default:
+			return [];
+	}
+}
+
 function loopBinding(node: ESTree.Node): ESTree.VariableDeclaration | undefined {
 	const binding =
 		node.type === "ForStatement"
@@ -34,15 +56,12 @@ function loopBinding(node: ESTree.Node): ESTree.VariableDeclaration | undefined 
 	return binding?.type === "VariableDeclaration" ? binding : undefined;
 }
 
-const hoistedVariables = new WeakMap<
-	ESTree.Node,
-	ReadonlyArray<ESTree.VariableDeclarator>
->();
+const hoistedNames = new WeakMap<ESTree.Node, ReadonlySet<string>>();
 
 function hoistedVariable(scope: ESTree.Node, local: string): ESTree.Node | undefined {
-	let declarations = hoistedVariables.get(scope);
-	if (declarations === undefined) {
-		const found: Array<ESTree.VariableDeclarator> = [];
+	let names = hoistedNames.get(scope);
+	if (names === undefined) {
+		const found = new Set<string>();
 		traverseEstree(scope, (node) => {
 			if (
 				node !== scope &&
@@ -55,14 +74,13 @@ function hoistedVariable(scope: ESTree.Node, local: string): ESTree.Node | undef
 			)
 				return false;
 			if (node.type === "VariableDeclaration" && node.kind === "var")
-				found.push(...node.declarations);
+				for (const { id } of node.declarations)
+					for (const name of boundNames(id)) found.add(name);
 		});
-		declarations = found;
-		hoistedVariables.set(scope, declarations);
+		names = found;
+		hoistedNames.set(scope, names);
 	}
-	return declarations.some((declaration) => bindsName(declaration.id, local))
-		? scope
-		: undefined;
+	return names.has(local) ? scope : undefined;
 }
 
 /** Whether the `var` declarations inside `scope` are hoisted to it. */
@@ -80,26 +98,49 @@ function hoistsVariables(
 	);
 }
 
-function statementBinding(
-	statement: ESTree.Node,
-	local: string,
-): ESTree.Node | undefined {
-	const declaration =
-		statement.type === "ExportNamedDeclaration" ||
-		statement.type === "ExportDefaultDeclaration"
-			? statement.declaration
-			: statement;
-	if (declaration?.type === "VariableDeclaration")
-		return declaration.declarations.find((entry) => bindsName(entry.id, local));
-	if (declaration?.type === "ImportDeclaration")
-		return declaration.specifiers.find((entry) => entry.local.name === local);
-	if (
-		(declaration?.type === "FunctionDeclaration" ||
-			declaration?.type === "ClassDeclaration") &&
-		declaration.id?.name === local
-	)
-		return declaration;
-	return undefined;
+type StatementScope =
+	| ESTree.Program
+	| ESTree.BlockStatement
+	| ESTree.StaticBlock
+	| ESTree.SwitchStatement;
+
+const statementBindings = new WeakMap<ESTree.Node, ReadonlyMap<string, ESTree.Node>>();
+
+/**
+ * What the statements directly in `scope` declare, by name. Kept per scope, because
+ * every reference that resolves through a scope would otherwise read all of it.
+ */
+function bindingsOf(scope: StatementScope): ReadonlyMap<string, ESTree.Node> {
+	const known = statementBindings.get(scope);
+	if (known !== undefined) return known;
+	const bindings = new Map<string, ESTree.Node>();
+	const bind = (name: string, declaration: ESTree.Node) => {
+		if (!bindings.has(name)) bindings.set(name, declaration);
+	};
+	const statements: ReadonlyArray<ESTree.Node> =
+		scope.type === "SwitchStatement"
+			? scope.cases.flatMap((clause) => clause.consequent)
+			: scope.body;
+	for (const statement of statements) {
+		const declaration =
+			statement.type === "ExportNamedDeclaration" ||
+			statement.type === "ExportDefaultDeclaration"
+				? statement.declaration
+				: statement;
+		if (declaration?.type === "VariableDeclaration") {
+			for (const entry of declaration.declarations)
+				for (const name of boundNames(entry.id)) bind(name, entry);
+		} else if (declaration?.type === "ImportDeclaration") {
+			for (const entry of declaration.specifiers) bind(entry.local.name, entry);
+		} else if (
+			(declaration?.type === "FunctionDeclaration" ||
+				declaration?.type === "ClassDeclaration") &&
+			declaration.id
+		)
+			bind(declaration.id.name, declaration);
+	}
+	statementBindings.set(scope, bindings);
+	return bindings;
 }
 
 /**
@@ -142,11 +183,8 @@ export function bindingAt(
 		)
 			return scope;
 		if (scope.type === "SwitchStatement" && child !== scope.discriminant) {
-			for (const clause of scope.cases)
-				for (const statement of clause.consequent) {
-					const binding = statementBinding(statement, local);
-					if (binding !== undefined) return binding;
-				}
+			const binding = bindingsOf(scope).get(local);
+			if (binding !== undefined) return binding;
 		}
 		if (
 			scope.type !== "Program" &&
@@ -154,10 +192,8 @@ export function bindingAt(
 			scope.type !== "StaticBlock"
 		)
 			continue;
-		for (const statement of scope.body) {
-			const binding = statementBinding(statement, local);
-			if (binding !== undefined) return binding;
-		}
+		const declared = bindingsOf(scope).get(local);
+		if (declared !== undefined) return declared;
 		// Body vars do not participate in parameter-default name resolution.
 		if (hoistsVariables(parents, scope)) {
 			const binding = hoistedVariable(scope, local);

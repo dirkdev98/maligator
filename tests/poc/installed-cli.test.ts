@@ -258,6 +258,15 @@ try {
 			direct:
 				'import { createRequire } from "node:module";\nexport const req = createRequire(import.meta.url);\n',
 		},
+		{
+			handsOn: "a loader of a module recovered through valueOf",
+			name: "req",
+			loader: "req",
+			listed:
+				'import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\nexport { req };\n',
+			direct:
+				'import mod from "node:module";\nconst M = mod;\nexport const req = M.valueOf().createRequire(import.meta.url);\n',
+		},
 	])(
 		"keeps the loaders of an eval-off application and its worker when a bridge module hands on $handsOn",
 		async ({ name, loader, listed, direct }) => {

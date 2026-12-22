@@ -38,6 +38,26 @@ const FACTORIES = [
 		'const { default: { createRequire } } = await import("module");',
 		"a dynamic import's default",
 	],
+	[
+		'const { createRequire } = await import("node:\\u006dodule");',
+		"an escaped specifier",
+	],
+	[
+		'import M from "node:module";\nconst { createRequire } = M.valueOf();',
+		"the module's valueOf",
+	],
+	[
+		'import { Module } from "node:module";\nconst { createRequire } = Module.prototype.constructor;',
+		"the module's prototype",
+	],
+	[
+		'const { createRequire } = process["getBuiltin\\x4dodule"]("node:module");',
+		"an escaped lookup",
+	],
+	[
+		'const { process: p } = globalThis;\nconst { createRequire } = p.getBuiltinModule("module");',
+		"the global object's process",
+	],
 ] as const;
 const loader = "const load = createRequire(import.meta.url);\n";
 
@@ -65,6 +85,7 @@ test.each([
 test.each([
 	["reads another export", "const { builtinModules } = await import('node:module');"],
 	["hands process on", "typeof process.getBuiltinModule;\nshow(process);"],
+	["reads any global", "typeof process.getBuiltinModule;\nglobalThis[key];"],
 	[
 		"shadows the factory",
 		`${FACTORIES[0][0]}\nexport function own(createRequire) { return createRequire(key); }`,
@@ -103,6 +124,22 @@ test.each([
 		linkedBuiltins(`${FACTORIES[0][0]}\n${held}(${request});`);
 	expect(linked('"node:test"')).toEqual(TARGET);
 	expect(linked("key")).toEqual(EVERY);
+});
+
+test("a loader name that every function reuses links what each loader requests", () => {
+	const reuse = (requests: ReadonlyArray<string>) =>
+		linkedBuiltins(
+			[
+				FACTORIES[0][0],
+				"export const outer = (load) => load(key);",
+				...requests.map(
+					(request, index) =>
+						`export function f${index}() { ${loader}return () => load(${request}); }`,
+				),
+			].join("\n"),
+		);
+	expect(reuse(['"node:fs"', '"node:test"', '"node:path"'])).toEqual(TARGET);
+	expect(reuse(['"node:fs"', '"node:path"', "key"])).toEqual(EVERY);
 });
 
 test.each([
