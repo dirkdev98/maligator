@@ -3466,11 +3466,22 @@ static MalValue startup_fulfilled(MalVm *vm, MalValue receiver, const MalValue *
     return mal_value_new_undefined();
 }
 
+/* Node offers a failed evaluation to the worker's own listeners, as a rejection, before
+ * the parent sees it. A listener that takes it leaves the worker running. */
+static bool worker_entry_recovered(MalVm *vm, MalValue reason) {
+    if (!vm->host_node || !mal_vm_offer_uncaught(vm, reason, true)) return false;
+    vm->entry_async_promise = mal_value_new_undefined();
+    return true;
+}
+
 // The reason stays in the rooted entry promise; worker_thread_main reads it after the loop.
 static MalValue startup_rejected(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    (void) vm; (void) receiver; (void) args; (void) argc; (void) new_target; (void) callee;
-    g_startup_rejected = true;
+    (void) receiver; (void) argc; (void) new_target; (void) callee;
+    if (!worker_entry_recovered(vm, args[0])) {
+        vm->completion.kind = MAL_COMPLETION_NORMAL;
+        g_startup_rejected = true;
+    }
     return mal_value_new_undefined();
 }
 
@@ -3680,6 +3691,7 @@ static void *worker_thread_main(void *arg) {
         worker_post_event(thread, THREAD_ONLINE);
         callable = mal_vm_create_callable(vm, 0);
         mal_vm_run(vm, callable);
+        if (thrown(vm) && !vm->uncaught_reported) worker_entry_recovered(vm, vm->completion.value);
         if (thread->application != nullptr) {
             ApplicationWires *wires = thread->application->image->wires;
             for (u32 index = 0; !thrown(vm) && !worker_termination_check(vm); index++) {

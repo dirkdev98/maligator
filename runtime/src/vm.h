@@ -2589,7 +2589,7 @@ typedef struct MalVm {
     bool errors_forwarded;
     // Worker threads fail on unhandled rejections regardless of host personality.
     bool worker_rejections_fatal;
-    // The pending throw was already printed as uncaught, so the event loop only stops.
+    // The pending throw was printed or is left for the parent, so the event loop only stops.
     bool uncaught_reported;
 
     MalSymbolRegistry symbol_registry;
@@ -3695,9 +3695,15 @@ void mal_vm_note_unhandled_rejection(MalVm *vm, MalValue promise);
 void mal_vm_report_unhandled_rejections(MalVm *vm);
 
 /**
+ * Offer `error` to the uncaught handler. Returns true when the handler consumed it;
+ * otherwise it, or what the handler threw instead, is the pending throw completion.
+ */
+bool mal_vm_offer_uncaught(MalVm *vm, MalValue error, bool from_rejection);
+
+/**
  * Offer the pending throw completion to the uncaught handler; when it is not consumed,
- * print it to stderr the way an uncaught throw is and keep it pending. Returns true when
- * the handler consumed it and the completion is normal again.
+ * keep it pending and print it to stderr, unless a parent isolate reports it. Returns
+ * true when the handler consumed it and the completion is normal again.
  */
 bool mal_vm_report_uncaught(MalVm *vm);
 

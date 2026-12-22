@@ -4726,8 +4726,9 @@ static void mal_vm_print_thrown(MalVm *vm, MalValue value, const byte *prefix) {
 
 /* Hands `error` to the handler with no throw pending; false leaves `error` (or the
  * handler's own throw) pending. */
-static bool mal_vm_offer_uncaught(MalVm *vm, MalValue error, bool from_rejection) {
-    if (vm->handle_uncaught == nullptr || vm->errors_forwarded) {
+bool mal_vm_offer_uncaught(MalVm *vm, MalValue error, bool from_rejection) {
+    // A terminating isolate's throw is uncatchable, so no listener sees it.
+    if (vm->handle_uncaught == nullptr || mal_gc_terminating()) {
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
         return false;
     }
@@ -4745,7 +4746,7 @@ bool mal_vm_report_uncaught(MalVm *vm) {
     if (mal_vm_offer_uncaught(vm, vm->completion.value, false)) {
         return true;
     }
-    mal_vm_print_thrown(vm, vm->completion.value, "Uncaught ");
+    if (!vm->errors_forwarded) mal_vm_print_thrown(vm, vm->completion.value, "Uncaught ");
     vm->uncaught_reported = true;
     return false;
 }
@@ -4792,7 +4793,8 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
         MalPromiseObject *promise = mal_value_to_promise_object(promise_value);
         // A handler attached between rejection and the checkpoint clears it.
         if (promise->state == MAL_PROMISE_REJECTED && !promise->is_handled) {
-            if (vm->errors_forwarded && (vm->host_node || vm->worker_rejections_fatal)) {
+            bool forwarded = vm->errors_forwarded && (vm->host_node || vm->worker_rejections_fatal);
+            if (forwarded && vm->notify_rejection == nullptr) {
                 // Completion roots the reason before the rejection candidates are released.
                 vm->completion = (MalCompletion) {
                     .kind = MAL_COMPLETION_THROW, .value = promise->result};
@@ -4815,7 +4817,7 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
             MalValue error = vm->rejection_error == nullptr ? promise->result :
                 vm->rejection_error(vm, promise->result);
             if (vm->completion.kind != MAL_COMPLETION_THROW && mal_vm_offer_uncaught(vm, error, true)) continue;
-            mal_vm_print_thrown(vm, vm->completion.value, "Uncaught (in promise) ");
+            if (!forwarded) mal_vm_print_thrown(vm, vm->completion.value, "Uncaught (in promise) ");
             vm->uncaught_reported = true;
             break;
         }
@@ -4886,7 +4888,7 @@ void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable) {
 
     // A synchronous throw reaches the host before any callbacks queued by the script.
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        if (vm->errors_forwarded || !mal_vm_report_uncaught(vm)) return;
+        if (!mal_vm_report_uncaught(vm)) return;
     }
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     if (vm->errors_forwarded && mal_value_is_promise_object(vm->entry_async_promise)) {

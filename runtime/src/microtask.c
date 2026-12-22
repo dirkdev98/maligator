@@ -912,8 +912,8 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
         mal_job_recycle(vm, job);
 job_complete:
 
-        if (vm->completion.kind == MAL_COMPLETION_THROW &&
-            (vm->errors_forwarded || (!completed && !mal_vm_report_uncaught(vm)))) break;
+        if (vm->completion.kind == MAL_COMPLETION_THROW && !completed &&
+            !mal_vm_report_uncaught(vm)) break;
 
         // A job must not leave a pending throw behind to poison the next job's
         // calls; settlement of dependents has already captured anything it
@@ -982,8 +982,7 @@ static __attribute__((noinline)) void mal_vm_drain_next_ticks(MalVm *vm) {
             if (keep_head) vm->active_job = nullptr;
             else mal_job_recycle(vm, job);
         }
-        if (vm->completion.kind == MAL_COMPLETION_THROW &&
-            (vm->errors_forwarded || !mal_vm_report_uncaught(vm))) break;
+        if (vm->completion.kind == MAL_COMPLETION_THROW && !mal_vm_report_uncaught(vm)) break;
         vm->completion = mal_completion_normal();
         mal_vm_job_safepoint(vm);
     }
