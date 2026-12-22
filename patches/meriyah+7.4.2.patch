@@ -1,7 +1,16 @@
 diff --git a/node_modules/meriyah/dist/meriyah.cjs b/node_modules/meriyah/dist/meriyah.cjs
-index 8663d67..7507e64 100644
+index 8663d67..9db1ba2 100644
 --- a/node_modules/meriyah/dist/meriyah.cjs
 +++ b/node_modules/meriyah/dist/meriyah.cjs
+@@ -1000,7 +1000,7 @@ function scanIdentifierSlowCase(parser, context, hasEscape, isValidAsKeyword) {
+         if ((token & 36864) === 36864) {
+             return token | 12288 | -2147483648;
+         }
+-        return -2147483527;
++        return (token & 20480) === 20480 ? -2147483527 : 209019 | -2147483648;
+     }
+     return 208897 | (hasEscape ? -2147483648 : 0);
+ }
 @@ -1374,11 +1374,18 @@ function scanRegularExpression(parser) {
      parser.tokenValue = validate(parser, pattern, flags);
      return 65540;
@@ -21,7 +30,48 @@ index 8663d67..7507e64 100644
          if (!parser.options.validateRegex) {
              return null;
          }
-@@ -2205,6 +2212,12 @@ function reinterpretToPattern(parser, node) {
+@@ -1609,7 +1616,8 @@ function scanTemplate(parser, context) {
+                 if (code >= 0) {
+                     ret += String.fromCodePoint(code);
+                 }
+-                else if (code !== -1 && context & 64) {
++                else if (code !== -1 && (context & 64 || parser.source.charCodeAt(start) === 96)) {
++                    parser.templateError = code;
+                     parser.index = index;
+                     parser.line = line;
+                     parser.column = column;
+@@ -2142,13 +2150,29 @@ function matchOrInsertSemicolon(parser, context) {
+     if ((parser.flags & 1) === 0 && (parser.getToken() & 1048576) !== 1048576) {
+         parser.report(30, KeywordDescTable[parser.getToken() & 255]);
+     }
++    if (parser.getToken() === 8457014 || parser.getToken() === 4259875)
++        rescanToken(parser, context | 32);
+     if (!consumeOpt(parser, context, 1074790417)) {
+         parser.options.onInsertedSemicolon?.(parser.startIndex);
+     }
+ }
++/** Whether a string followed by this token on the next line is part of a larger expression. */
++function continuesString(token) {
++    return ((token & 8388608) === 8388608 ||
++        (token & 4194304) === 4194304 ||
++        token === 67174411 ||
++        token === 69271571 ||
++        token === 67108877 ||
++        token === 67108991 ||
++        token === 67174409 ||
++        token === 67174408 ||
++        token === 22 ||
++        token === 18);
++}
+ function isValidStrictMode(parser, index, tokenIndex, tokenValue) {
+     if (index - tokenIndex < 13 && tokenValue === 'use strict') {
+-        if ((parser.getToken() & 1048576) === 1048576 || parser.flags & 1) {
++        if ((parser.getToken() & 1048576) === 1048576 ||
++            (parser.flags & 1 && !continuesString(parser.getToken()))) {
+             return 1;
+         }
+     }
+@@ -2205,6 +2229,12 @@ function reinterpretToPattern(parser, node) {
          case 'SpreadElement':
              rewritten.type = 'RestElement';
              reinterpretToPattern(parser, node.argument);
@@ -34,7 +84,28 @@ index 8663d67..7507e64 100644
      }
  }
  function validateBindingIdentifier(parser, context, kind, t, skipEvalArgCheck) {
-@@ -2743,7 +2756,7 @@ function normalizeOptions(rawOptions) {
+@@ -2215,6 +2245,9 @@ function validateBindingIdentifier(parser, context, kind, t, skipEvalArgCheck) {
+         if (!skipEvalArgCheck && (t & 537079808) === 537079808) {
+             parser.report(121);
+         }
++        if (t === -2147483526) {
++            parser.report(95);
++        }
+     }
+     if ((t & 20480) === 20480 || t === -2147483527) {
+         parser.report(102);
+@@ -2258,9 +2291,7 @@ function isStrictReservedWord(parser, context, t) {
+     if ((t & 255) === (209006 & 255)) {
+         if (context & (2048 | 2))
+             parser.report(112);
+-        if ((parser.destructible & 128) === 0) {
+-            parser.firstAwaitLocation ??= { start: parser.tokenStart, end: parser.currentLocation };
+-        }
++        parser.firstAwaitLocation ??= { start: parser.tokenStart, end: parser.currentLocation };
+         parser.destructible |= 128;
+     }
+     if (t === 241771 && context & 1024)
+@@ -2743,7 +2774,7 @@ function normalizeOptions(rawOptions) {
  class PrivateScope {
      parser;
      parent;
@@ -43,7 +114,7 @@ index 8663d67..7507e64 100644
      privateIdentifiers = new Map();
      constructor(parser, parent) {
          this.parser = parser;
-@@ -2762,18 +2775,23 @@ class PrivateScope {
+@@ -2762,18 +2793,23 @@ class PrivateScope {
          privateIdentifiers.set(name, this.hasPrivateIdentifier(name) ? value | focusKind : focusKind);
      }
      addPrivateIdentifierRef(name) {
@@ -72,7 +143,26 @@ index 8663d67..7507e64 100644
                  throw new ParseError({ index, line, column }, { index: index + name.length, line, column: column + name.length }, 4, name);
              }
          }
-@@ -3037,11 +3055,13 @@ class Parser {
+@@ -2828,8 +2864,7 @@ class Scope {
+                     currentScope.recordScopeError(147, tokenStart, tokenEnd, name);
+                 }
+             }
+-            if (value &&
+-                (value & 256 || (value & 512 && !parser.options.webcompat))) {
++            if (value && value & 256) {
+                 throw new ParseError(tokenStart, tokenEnd, 147, name);
+             }
+             currentScope.variableBindings.set(name, kind);
+@@ -2906,6 +2941,8 @@ class Parser {
+     startIndex = 0;
+     end = 0;
+     tokenIndex = 0;
++    updateEnd = -1;
++    templateError = 0;
+     startColumn = 0;
+     tokenColumn = 0;
+     tokenLine = 1;
+@@ -3037,11 +3074,13 @@ class Parser {
          }
          return undefined;
      }
@@ -91,7 +181,7 @@ index 8663d67..7507e64 100644
      }
  }
  function pushComment(comments, options) {
-@@ -3109,7 +3129,22 @@ function parseSource(source, rawOptions = {}, context = 0) {
+@@ -3109,7 +3148,22 @@ function parseSource(source, rawOptions = {}, context = 0) {
          }
      }
      else {
@@ -115,7 +205,7 @@ index 8663d67..7507e64 100644
      }
      return parser.finishNode({
          type: 'Program',
-@@ -3117,7 +3152,7 @@ function parseSource(source, rawOptions = {}, context = 0) {
+@@ -3117,7 +3171,7 @@ function parseSource(source, rawOptions = {}, context = 0) {
          body,
      }, { index: 0, line: 1, column: 0 }, parser.currentLocation);
  }
@@ -124,9 +214,11 @@ index 8663d67..7507e64 100644
      nextToken(parser, context | 32 | 262144);
      const statements = [];
      while (parser.getToken() === 134283267) {
-@@ -3133,10 +3168,10 @@ function parseStatementList(parser, context, scope) {
+@@ -3132,11 +3186,12 @@ function parseStatementList(parser, context, scope) {
+             if (parser.flags & 4096) {
                  throw new ParseError(parser.tokenStart, parser.currentLocation, 15);
              }
++            rescanToken(parser, context);
          }
 -        statements.push(parseDirective(parser, context, expr, token, tokenStart));
 +        statements.push(parseDirective(parser, context, expr, token, tokenStart, privateScope));
@@ -137,7 +229,16 @@ index 8663d67..7507e64 100644
      }
      return statements;
  }
-@@ -3298,11 +3333,11 @@ function finishExpressionOrLabelledStatement(parser, context, scope, privateScop
+@@ -3288,7 +3343,7 @@ function parseExpressionOrLabelledStatement(parser, context, scope, privateScope
+     return finishExpressionOrLabelledStatement(parser, context, scope, privateScope, labels, allowFuncDecl, expr, token, tokenValue, tokenStart, origin);
+ }
+ function finishExpressionOrLabelledStatement(parser, context, scope, privateScope, labels, allowFuncDecl, initialExpression, token, tokenValue, tokenStart, origin) {
+-    if (token & 143360 && parser.getToken() === 21) {
++    if (token & 143360 && parser.getToken() === 21 && initialExpression.type === 'Identifier') {
+         return parseLabelledStatement(parser, context, scope, privateScope, labels, tokenValue, initialExpression, token, allowFuncDecl, tokenStart, origin);
+     }
+     let expression = parseMemberOrUpdateExpression(parser, context, privateScope, initialExpression, 0, 0, tokenStart);
+@@ -3298,11 +3353,11 @@ function finishExpressionOrLabelledStatement(parser, context, scope, privateScop
      }
      return parseExpressionStatement(parser, context, expression, tokenStart);
  }
@@ -151,7 +252,16 @@ index 8663d67..7507e64 100644
      }
      consume(parser, context | 32, 1074790415);
      return parser.finishNode({
-@@ -3391,15 +3426,15 @@ function parseAsyncArrowOrAsyncFunctionDeclaration(parser, context, scope, priva
+@@ -3339,7 +3394,7 @@ function parseLabelledStatement(parser, context, scope, privateScope, labels, va
+         (context & 1) === 0 &&
+         parser.options.webcompat &&
+         parser.getToken() === 86104
+-        ? parseFunctionDeclaration(parser, context, scope?.createChildScope(), privateScope, 0, 0, 0, parser.tokenStart, origin)
++        ? parseFunctionDeclaration(parser, context, scope, privateScope, 0, 0, 0, parser.tokenStart, origin)
+         : parseStatement(parser, context, scope, privateScope, labels, allowFuncDecl, origin);
+     return parser.finishNode({
+         type: 'LabeledStatement',
+@@ -3391,15 +3446,15 @@ function parseAsyncArrowOrAsyncFunctionDeclaration(parser, context, scope, priva
      }
      return parseExpressionStatement(parser, context, expr, start);
  }
@@ -171,7 +281,16 @@ index 8663d67..7507e64 100644
              }
          }
          matchOrInsertSemicolon(parser, context | 32);
-@@ -3635,8 +3670,8 @@ function parseCatchBlock(parser, context, scope, privateScope, labels, start) {
+@@ -3529,7 +3584,7 @@ function parseContinueStatement(parser, context, labels) {
+     if ((context & 128) === 0)
+         parser.report(68);
+     const start = parser.tokenStart;
+-    nextToken(parser, context);
++    nextToken(parser, context | 32);
+     let label = null;
+     if ((parser.flags & 1) === 0 && parser.getToken() & 143360) {
+         const { tokenValue } = parser;
+@@ -3635,8 +3690,8 @@ function parseCatchBlock(parser, context, scope, privateScope, labels, start) {
      }, start);
  }
  function parseStaticBlock(parser, context, scope, privateScope, start) {
@@ -182,7 +301,7 @@ index 8663d67..7507e64 100644
          4096 |
          1024 |
          4 |
-@@ -3648,7 +3683,7 @@ function parseStaticBlock(parser, context, scope, privateScope, start) {
+@@ -3648,7 +3703,7 @@ function parseStaticBlock(parser, context, scope, privateScope, start) {
              2048 |
              524288 |
              65536;
@@ -191,9 +310,12 @@ index 8663d67..7507e64 100644
  }
  function parseDoWhileStatement(parser, context, scope, privateScope, labels) {
      const start = parser.tokenStart;
-@@ -4067,7 +4102,8 @@ function parseForStatement(parser, context, scope, privateScope, labels) {
+@@ -4065,9 +4120,10 @@ function parseForStatement(parser, context, scope, privateScope, labels) {
+     }
+     if (consumedForOfDelimiter || (parser.getToken() & 262144) === 262144) {
          if (consumedForOfDelimiter || parser.getToken() === 471156) {
-             if (parser.assignable & 2)
+-            if (parser.assignable & 2)
++            if (parser.assignable & 2 || (!forAwait && token === 209005 && init.type === 'Identifier'))
                  parser.report(80, forAwait ? 'await' : 'of');
 -            reinterpretToPattern(parser, init);
 +            if (init.type !== 'CallExpression')
@@ -201,7 +323,7 @@ index 8663d67..7507e64 100644
              if (!consumedForOfDelimiter)
                  nextToken(parser, context | 32);
              right = parseExpression(parser, context, privateScope, 1, 0, parser.tokenStart);
-@@ -4085,7 +4121,8 @@ function parseForStatement(parser, context, scope, privateScope, labels) {
+@@ -4085,7 +4141,8 @@ function parseForStatement(parser, context, scope, privateScope, labels) {
              parser.report(30, 'in');
          if (parser.assignable & 2)
              parser.report(80, 'in');
@@ -211,7 +333,27 @@ index 8663d67..7507e64 100644
          nextToken(parser, context | 32);
          if (forAwait)
              parser.report(82);
-@@ -4317,7 +4354,7 @@ function parseImportSpecifierOrNamedImports(parser, context, scope, specifiers)
+@@ -4128,8 +4185,7 @@ function parseForStatement(parser, context, scope, privateScope, labels) {
+ function parseRestrictedIdentifier(parser, context, scope) {
+     if (!isValidIdentifier(context, parser.getToken()))
+         parser.report(120);
+-    if ((parser.getToken() & 537079808) === 537079808)
+-        parser.report(121);
++    validateBindingIdentifier(parser, context, 8, parser.getToken(), 0);
+     scope?.addBlockName(context, parser.tokenValue, 8, parser.tokenStart, parser.currentLocation);
+     return parseIdentifier(parser, context);
+ }
+@@ -4307,6 +4363,9 @@ function parseImportSpecifierOrNamedImports(parser, context, scope, specifiers)
+                 parser.getToken() === 18) {
+                 parser.report(106);
+             }
++            else if (!isPropertyIdentifier(parser.getToken())) {
++                parser.report(30, KeywordDescTable[parser.getToken() & 255]);
++            }
+             else {
+                 validateBindingIdentifier(parser, context, 16, parser.getToken(), 0);
+             }
+@@ -4317,7 +4376,7 @@ function parseImportSpecifierOrNamedImports(parser, context, scope, specifiers)
          }
          else if (imported.type === 'Identifier') {
              validateBindingIdentifier(parser, context, 16, token, 0);
@@ -220,7 +362,7 @@ index 8663d67..7507e64 100644
          }
          else {
              parser.report(25, KeywordDescTable[77932 & 255]);
-@@ -4472,7 +4509,7 @@ function parseExportDeclaration(parser, context, scope) {
+@@ -4472,7 +4531,7 @@ function parseExportDeclaration(parser, context, scope) {
                          tmpExportedNames.push(parser.tokenValue);
                          tmpExportedBindings.push(parser.tokenValue);
                      }
@@ -229,11 +371,50 @@ index 8663d67..7507e64 100644
                  }
                  specifiers.push(parser.finishNode({
                      type: 'ExportSpecifier',
-@@ -4805,7 +4842,20 @@ function parseAwaitExpressionOrIdentifier(parser, context, privateScope, inNew,
+@@ -4601,6 +4660,8 @@ function parseAssignmentExpression(parser, context, privateScope, inGroup, isPat
+ }
+ function parseAssignmentExpressionOrPattern(parser, context, privateScope, inGroup, isPattern, start, left) {
+     const token = parser.getToken();
++    if (parser.assignable & 2 || ((token & 524288) === 524288 && parser.assignable & 4))
++        parser.report(26);
+     nextToken(parser, context | 32);
+     const right = parseExpression(parser, context, privateScope, 1, inGroup, parser.tokenStart);
+     left = parser.finishNode(isPattern
+@@ -4718,12 +4779,9 @@ function parseAsyncExpression(parser, context, privateScope, inGroup, isLHS, can
+     return expr;
+ }
+ function parseYieldExpressionOrIdentifier(parser, context, privateScope, inGroup, canAssign, start) {
+-    if (inGroup) {
+-        if ((parser.destructible & 256) === 0) {
+-            parser.firstYieldLocation ??= { start, end: parser.currentLocation };
+-        }
++    parser.firstYieldLocation ??= { start, end: parser.currentLocation };
++    if (inGroup)
+         parser.destructible |= 256;
+-    }
+     if (context & 1024) {
+         nextToken(parser, context | 32);
+         if (context & 8192)
+@@ -4761,12 +4819,9 @@ function parseYieldExpressionOrIdentifier(parser, context, privateScope, inGroup
+     return parseIdentifierOrArrow(parser, context, privateScope, 0, canAssign);
+ }
+ function parseAwaitExpressionOrIdentifier(parser, context, privateScope, inNew, inGroup, canAssign, start) {
+-    if (inGroup) {
+-        if ((parser.destructible & 128) === 0) {
+-            parser.firstAwaitLocation ??= { start, end: parser.currentLocation };
+-        }
++    parser.firstAwaitLocation ??= { start, end: parser.currentLocation };
++    if (inGroup)
+         parser.destructible |= 128;
+-    }
+     if (context & 524288)
+         parser.report(179);
+     const isEscaped = (parser.getToken() & -2147483648) !== 0;
+@@ -4805,8 +4860,36 @@ function parseAwaitExpressionOrIdentifier(parser, context, privateScope, inNew,
          throw new ParseError(start, parser.startPosition, 98);
      return possibleIdentifierOrArrowFunc;
  }
-+// An await or yield in a function's body is no part of the parameters or group around it.
++// An await or yield in a function or field is no part of the parameters or group around it.
 +function parseIsolated(parser, parse) {
 +    const awaitYield = parser.destructible & (256 | 128);
 +    const { firstAwaitLocation, firstYieldLocation } = parser;
@@ -246,20 +427,189 @@ index 8663d67..7507e64 100644
  function parseFunctionBody(parser, context, scope, privateScope, funcNameToken, functionScope, origin = 0) {
 +    return parseIsolated(parser, () => parseFunctionBodyStatements(parser, context, scope, privateScope, funcNameToken, functionScope, origin));
 +}
++// Reads the current token again under the strictness of the directive before it.
++function rescanToken(parser, context) {
++    const { startIndex, startLine, startColumn } = parser;
++    const newLine = parser.flags & 1;
++    parser.index = parser.tokenIndex;
++    parser.line = parser.tokenLine;
++    parser.column = parser.tokenColumn;
++    parser.currentChar = parser.source.charCodeAt(parser.index);
++    nextToken(parser, context);
++    parser.startIndex = startIndex;
++    parser.startLine = startLine;
++    parser.startColumn = startColumn;
++    parser.flags |= newLine;
++}
 +function parseFunctionBodyStatements(parser, context, scope, privateScope, funcNameToken, functionScope, origin) {
      const { tokenStart } = parser;
++    const outerStrict = context & 1;
      parser.flags &= -4161;
      consume(parser, context | 32, 2162700);
-@@ -4828,7 +4878,7 @@ function parseFunctionBody(parser, context, scope, privateScope, funcNameToken,
+     const body = [];
+@@ -4827,8 +4910,9 @@ function parseFunctionBody(parser, context, scope, privateScope, funcNameToken,
+                     throw new ParseError(tokenStart, parser.currentLocation, 15);
                  }
                  functionScope?.reportScopeError();
++                rescanToken(parser, context);
              }
 -            body.push(parseDirective(parser, context, expr, token, tokenStart));
 +            body.push(parseDirective(parser, context, expr, token, tokenStart, privateScope));
          }
          if (context & 1) {
              if (funcNameToken) {
-@@ -6008,7 +6058,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+@@ -4856,6 +4940,7 @@ function parseFunctionBody(parser, context, scope, privateScope, funcNameToken,
+     while (parser.getToken() !== 1074790415) {
+         body.push(parseStatementListItem(parser, context, scope, privateScope, {}, 4));
+     }
++    context = (context & -2) | outerStrict;
+     consume(parser, origin & (16 | 8) ? context | 32 : context, 1074790415);
+     parser.flags &= -4289;
+     if (parser.getToken() === 1077936155)
+@@ -4902,6 +4987,7 @@ function parseUpdateExpression(parser, context, expr, start) {
+     }
+     const token = parser.getToken();
+     nextToken(parser, context);
++    parser.updateEnd = parser.tokenIndex;
+     parser.assignable = 2;
+     return parser.finishNode({
+         type: 'UpdateExpression',
+@@ -4911,6 +4997,9 @@ function parseUpdateExpression(parser, context, expr, start) {
+     }, start);
+ }
+ function parseMemberOrUpdateExpression(parser, context, privateScope, expr, inGroup, inChain, start) {
++    // Nothing continues a postfix update: the token after it starts a statement or is an error.
++    if (parser.updateEnd === parser.tokenIndex)
++        return expr;
+     if ((parser.getToken() & 33619968) === 33619968 && (parser.flags & 1) === 0) {
+         expr = parseUpdateExpression(parser, context, expr, start);
+     }
+@@ -5186,9 +5275,13 @@ function parsePrimaryExpression(parser, context, privateScope, kind, inNew, canA
+         case 86109:
+             return parseSuperExpression(parser, context);
+         case 67174409:
+-            return parseTemplateLiteral(parser, context);
+         case 67174408:
+-            return parseTemplate(parser, context, privateScope);
++            // The scanner leaves it to the parser whether a template has a tag, which allows any escape.
++            if (parser.tokenValue === null)
++                handleStringError(parser, parser.templateError, 1);
++            return parser.getToken() === 67174409
++                ? parseTemplateLiteral(parser, context)
++                : parseTemplate(parser, context, privateScope);
+         case 86107:
+             return parseNewExpression(parser, context, privateScope, inGroup);
+         case 134283389:
+@@ -5552,7 +5645,7 @@ function parseFunctionDeclaration(parser, context, scope, privateScope, allowGen
+                 (isGenerator ? 0 : 262144);
+     }
+     functionScope = functionScope?.createChildScope(256);
+-    const params = parseFormalParametersOrFormalList(parser, (context | 8192) & -524289, functionScope, privateScope, 0, 1);
++    const params = parseIsolated(parser, () => parseFormalParametersOrFormalList(parser, (context | 8192) & -524289, functionScope, privateScope, 0, 1));
+     const modifierFlags = 8 | 4 | 128 | 524288;
+     const body = parseFunctionBody(parser, ((context | modifierFlags) ^ modifierFlags) | 32768 | 4096, functionScope?.createChildScope(64), privateScope, funcNameToken, functionScope, 8);
+     return parser.finishNode({
+@@ -5590,7 +5683,7 @@ function parseFunctionExpression(parser, context, privateScope, isAsync, inGroup
+             generatorAndAsyncFlags |
+             (isGenerator ? 0 : 262144);
+     scope = scope?.createChildScope(256);
+-    const params = parseFormalParametersOrFormalList(parser, (context | 8192) & -524289, scope, privateScope, inGroup, 1);
++    const params = parseIsolated(parser, () => parseFormalParametersOrFormalList(parser, (context | 8192) & -524289, scope, privateScope, inGroup, 1));
+     const body = parseFunctionBody(parser, (context & -131229) |
+         32768 |
+         4096, scope?.createChildScope(64), privateScope, funcNameToken, scope);
+@@ -5691,9 +5784,11 @@ function parseArrayExpressionOrPattern(parser, context, scope, privateScope, ski
+                     parser.getToken() === 2162700
+                         ? parseObjectLiteralOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin)
+                         : parseArrayExpressionOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin);
+-                destructible |= parser.destructible;
++                const outer = destructible;
++                const inner = parser.destructible;
++                destructible |= inner;
+                 parser.assignable =
+-                    parser.destructible & 16
++                    inner & 16
+                         ? 2
+                         : 1;
+                 if (parser.getToken() === 18 || parser.getToken() === 20) {
+@@ -5706,7 +5801,9 @@ function parseArrayExpressionOrPattern(parser, context, scope, privateScope, ski
+                 }
+                 else {
+                     left = parseMemberOrUpdateExpression(parser, context, privateScope, left, inGroup, 0, tokenStart);
+-                    destructible = parser.assignable & 2 ? 16 : 0;
++                    if (inner & 64)
++                        parser.report(63);
++                    destructible = outer | (parser.assignable & 2 ? 16 : 32);
+                     if (parser.getToken() !== 18 && parser.getToken() !== 20) {
+                         left = parseAssignmentExpression(parser, context, privateScope, inGroup, isPattern, tokenStart, left);
+                     }
+@@ -5732,6 +5829,8 @@ function parseArrayExpressionOrPattern(parser, context, scope, privateScope, ski
+                     left = parseAssignmentExpression(parser, context, privateScope, inGroup, isPattern, tokenStart, left);
+                     if ((kind & (2 | 1)) === 0 && token === 67174411)
+                         destructible |= 16;
++                    else
++                        destructible |= 32;
+                 }
+                 else if (parser.assignable & 2) {
+                     destructible |= 16;
+@@ -5742,6 +5841,9 @@ function parseArrayExpressionOrPattern(parser, context, scope, privateScope, ski
+                             ? 32
+                             : 16;
+                 }
++                else {
++                    destructible |= 32;
++                }
+             }
+             elements.push(left);
+             if (consumeOpt(parser, context | 32, 18)) {
+@@ -5934,7 +6036,7 @@ function parseMethodDefinition(parser, context, privateScope, kind, inGroup, sta
+             32768 |
+             65536;
+     let scope = parser.createScopeIfLexical(256);
+-    const params = parseMethodFormals(parser, (context | 8192) & -524289, scope, privateScope, kind, 1, inGroup);
++    const params = parseIsolated(parser, () => parseMethodFormals(parser, (context | 8192) & -524289, scope, privateScope, kind, 1, inGroup));
+     scope = scope?.createChildScope(64);
+     const body = parseFunctionBody(parser, (context &
+         -655501) |
+@@ -5961,6 +6063,19 @@ function parseObjectLiteral(parser, context, privateScope, skipInitializer, inGr
+         parser.assignable = 2;
+     return expr;
+ }
++function isPropertyIdentifier(token) {
++    return (token & 143360) !== 0 || token === -2147483527 || token === -2147483526;
++}
++/** Requires the name before another property name to be `get`, `set` or an `async` on the same line. */
++function validateMethodModifier(parser, token) {
++    if (token === 209005) {
++        if (parser.flags & 1)
++            parser.report(134);
++    }
++    else if (token !== 209008 && token !== 209009) {
++        parser.report(0);
++    }
++}
+ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipInitializer, inGroup, isPattern, kind, origin = 0) {
+     const { tokenStart: start } = parser;
+     nextToken(parser, context);
+@@ -5981,8 +6096,6 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+             if (parser.getToken() & 143360 ||
+                 parser.getToken() === -2147483527 ||
+                 parser.getToken() === -2147483526) {
+-                if (parser.getToken() === -2147483526)
+-                    destructible |= 16;
+                 key = parseIdentifier(parser, context);
+                 if (parser.getToken() === 18 ||
+                     parser.getToken() === 1074790415 ||
+@@ -6000,6 +6113,8 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         validateBindingIdentifier(parser, context, kind, token, 0);
+                     }
+                     scope?.addVarOrBlock(context, tokenValue, kind, tokenStart, currentLocation, origin);
++                    if ((token & 255) === (209006 & 255))
++                        parser.firstAwaitLocation ??= { start: tokenStart, end: currentLocation };
+                     if (consumeOpt(parser, context | 32, 1077936155)) {
+                         destructible |= 8;
+                         const right = parseExpression(parser, context, privateScope, 1, inGroup, parser.tokenStart);
+@@ -6008,7 +6123,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
                                  (parser.destructible & 128 ? 128 : 0);
                          value = parser.finishNode({
                              type: 'AssignmentPattern',
@@ -268,7 +618,7 @@ index 8663d67..7507e64 100644
                              right,
                          }, tokenStart);
                      }
-@@ -6016,7 +6066,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+@@ -6016,7 +6131,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
                          destructible |=
                              ((token & 255) === (209006 & 255) ? 128 : 0) |
                                  (token === -2147483527 ? 16 : 0);
@@ -277,7 +627,249 @@ index 8663d67..7507e64 100644
                      }
                  }
                  else if (consumeOpt(parser, context | 32, 21)) {
-@@ -6835,7 +6885,7 @@ function parseArrowFunctionExpression(parser, context, scope, privateScope, para
+@@ -6073,9 +6188,11 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                             parser.getToken() === 69271571
+                                 ? parseArrayExpressionOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin)
+                                 : parseObjectLiteralOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin);
+-                        destructible = parser.destructible;
++                        const outer = destructible;
++                        const inner = parser.destructible;
++                        destructible |= inner;
+                         parser.assignable =
+-                            destructible & 16
++                            inner & 16
+                                 ? 2
+                                 : 1;
+                         if (parser.getToken() === 18 || parser.getToken() === 1074790415) {
+@@ -6087,7 +6204,9 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         }
+                         else {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible = parser.assignable & 2 ? 16 : 0;
++                            if (inner & 64)
++                                parser.report(63);
++                            destructible = outer | (parser.assignable & 2 ? 16 : 32);
+                             if ((parser.getToken() & 4194304) === 4194304) {
+                                 value = parseAssignmentExpressionOrPattern(parser, context, privateScope, inGroup, isPattern, tokenStart, value);
+                             }
+@@ -6117,7 +6236,6 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         }
+                         else {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible = parser.assignable & 2 ? 16 : 0;
+                             if (parser.getToken() !== 18 && token !== 1074790415) {
+                                 if (parser.getToken() !== 1077936155)
+                                     destructible |= 16;
+@@ -6128,6 +6246,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                 }
+                 else if (parser.getToken() === 69271571) {
+                     destructible |= 16;
++                    validateMethodModifier(parser, token);
+                     if (token === 209005)
+                         state |= 16;
+                     state |=
+@@ -6140,23 +6259,19 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                     destructible |= parser.assignable;
+                     value = parseMethodDefinition(parser, context, privateScope, state, inGroup, parser.tokenStart);
+                 }
+-                else if (parser.getToken() & 143360) {
++                else if (isPropertyIdentifier(parser.getToken())) {
+                     destructible |= 16;
+                     if (token === -2147483527)
+                         parser.report(95);
++                    validateMethodModifier(parser, token);
+                     if (token === 209005) {
+-                        if (parser.flags & 1)
+-                            parser.report(134);
+                         state |= 16 | 1;
+                     }
+                     else if (token === 209008) {
+                         state |= 256;
+                     }
+-                    else if (token === 209009) {
+-                        state |= 512;
+-                    }
+                     else {
+-                        parser.report(0);
++                        state |= 512;
+                     }
+                     key = parseIdentifier(parser, context);
+                     value = parseMethodDefinition(parser, context, privateScope, state, inGroup, parser.tokenStart);
+@@ -6177,10 +6292,11 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                     else if (token !== 209005) {
+                         parser.report(30, KeywordDescTable[8391476 & 255]);
+                     }
++                    validateMethodModifier(parser, token);
+                     nextToken(parser, context);
+                     state |=
+                         8 | 1 | (token === 209005 ? 16 : 0);
+-                    if (parser.getToken() & 143360) {
++                    if (isPropertyIdentifier(parser.getToken())) {
+                         key = parseIdentifier(parser, context);
+                     }
+                     else if ((parser.getToken() & 134217728) === 134217728) {
+@@ -6197,6 +6313,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                     value = parseMethodDefinition(parser, context, privateScope, state, inGroup, parser.tokenStart);
+                 }
+                 else if ((parser.getToken() & 134217728) === 134217728) {
++                    validateMethodModifier(parser, token);
+                     if (token === 209005)
+                         state |= 16;
+                     state |=
+@@ -6221,8 +6338,8 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                     if (tokenValue === '__proto__')
+                         prototypeCount++;
+                     if (parser.getToken() & 143360) {
+-                        value = parsePrimaryExpression(parser, context, privateScope, kind, 0, 1, inGroup, 1, tokenStart);
+                         const { tokenValue: valueAfterColon, tokenStart: start, currentLocation } = parser;
++                        value = parsePrimaryExpression(parser, context, privateScope, kind, 0, 1, inGroup, 1, tokenStart);
+                         const token = parser.getToken();
+                         value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+                         if (parser.getToken() === 18 || parser.getToken() === 1074790415) {
+@@ -6244,6 +6361,10 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         else if (parser.getToken() === 1077936155) {
+                             if (parser.assignable & 2)
+                                 destructible |= 16;
++                            else if (token !== 1077936155)
++                                destructible |= 32;
++                            else
++                                scope?.addVarOrBlock(context, valueAfterColon, kind, start, currentLocation, origin);
+                             value = parseAssignmentExpression(parser, context, privateScope, inGroup, isPattern, tokenStart, value);
+                         }
+                         else {
+@@ -6256,9 +6377,11 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                             parser.getToken() === 69271571
+                                 ? parseArrayExpressionOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin)
+                                 : parseObjectLiteralOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin);
+-                        destructible = parser.destructible;
++                        const outer = destructible;
++                        const inner = parser.destructible;
++                        destructible |= inner;
+                         parser.assignable =
+-                            destructible & 16
++                            inner & 16
+                                 ? 2
+                                 : 1;
+                         if (parser.getToken() === 18 || parser.getToken() === 1074790415) {
+@@ -6268,7 +6391,9 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         }
+                         else if ((parser.destructible & 8) !== 8) {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible = parser.assignable & 2 ? 16 : 0;
++                            if (inner & 64)
++                                parser.report(63);
++                            destructible = outer | (parser.assignable & 2 ? 16 : 32);
+                             if ((parser.getToken() & 4194304) === 4194304) {
+                                 value = parseAssignmentExpressionOrPattern(parser, context, privateScope, inGroup, isPattern, tokenStart, value);
+                             }
+@@ -6299,7 +6424,6 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         }
+                         else {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible = parser.assignable & 1 ? 0 : 16;
+                             if (parser.getToken() !== 18 && parser.getToken() !== 1074790415) {
+                                 if (parser.getToken() !== 1077936155)
+                                     destructible |= 16;
+@@ -6330,12 +6454,12 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         const token = parser.getToken();
+                         value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+                         if ((parser.getToken() & 4194304) === 4194304) {
+-                            destructible |=
+-                                parser.assignable & 1
+-                                    ? token === 1077936155
+-                                        ? 0
+-                                        : 32
+-                                    : 16;
++                            if (parser.assignable & 2)
++                                destructible |= 16;
++                            else if (token !== 1077936155)
++                                destructible |= 32;
++                            else
++                                scope?.addVarOrBlock(context, tokenValue, kind, tokenStart, currentLocation, origin);
+                             value = parseAssignmentExpressionOrPattern(parser, context, privateScope, inGroup, isPattern, tokenStart, value);
+                         }
+                         else if (parser.getToken() === 18 || parser.getToken() === 1074790415) {
+@@ -6364,22 +6488,25 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                             parser.getToken() === 69271571
+                                 ? parseArrayExpressionOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin)
+                                 : parseObjectLiteralOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin);
+-                        destructible = parser.destructible;
++                        const outer = destructible;
++                        const inner = parser.destructible;
++                        destructible |= inner;
+                         parser.assignable =
+-                            destructible & 16
++                            inner & 16
+                                 ? 2
+                                 : 1;
+                         if (parser.getToken() === 18 || parser.getToken() === 1074790415) {
+                             if (parser.assignable & 2)
+                                 destructible |= 16;
+                         }
+-                        else if (destructible & 8) {
++                        else if (inner & 8) {
+                             parser.report(62);
+                         }
+                         else {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible =
+-                                parser.assignable & 2 ? destructible | 16 : 0;
++                            if (inner & 64)
++                                parser.report(63);
++                            destructible = outer | (parser.assignable & 2 ? 16 : 32);
+                             if ((parser.getToken() & 4194304) === 4194304) {
+                                 if (parser.getToken() !== 1077936155)
+                                     destructible |= 16;
+@@ -6411,7 +6538,6 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         }
+                         else {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible = parser.assignable & 1 ? 0 : 16;
+                             if (parser.getToken() !== 18 && parser.getToken() !== 1074790415) {
+                                 if (parser.getToken() !== 1077936155)
+                                     destructible |= 16;
+@@ -6432,7 +6558,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+             else if (token === 8391476) {
+                 consume(parser, context | 32, 8391476);
+                 state |= 8;
+-                if (parser.getToken() & 143360) {
++                if (isPropertyIdentifier(parser.getToken())) {
+                     const token = parser.getToken();
+                     key = parseIdentifier(parser, context);
+                     state |= 1;
+@@ -6545,6 +6671,9 @@ function parseMethodFormals(parser, context, scope, privateScope, kind, type, in
+             else if (parser.getToken() === 14) {
+                 left = parseSpreadOrRestElement(parser, context, scope, privateScope, 16, type, 0, inGroup, 1);
+             }
++            else {
++                parser.report(30, KeywordDescTable[parser.getToken() & 255]);
++            }
+             isNonSimpleParameterList = 1;
+             if (parser.destructible & (32 | 16))
+                 parser.report(50);
+@@ -6732,17 +6861,13 @@ function parseParenthesizedExpression(parser, context, privateScope, canAssign,
+     if (parser.getToken() === 10) {
+         if (destructible & (32 | 16))
+             parser.report(49);
+-        if (context & (2048 | 2) && destructible & 128) {
++        if (context & (2048 | 2) && parser.firstAwaitLocation) {
+             const loc = parser.firstAwaitLocation;
+-            if (loc)
+-                throw new ParseError(loc.start, loc.end, 31);
+-            parser.report(31);
++            throw new ParseError(loc.start, loc.end, 31);
+         }
+-        if (context & (1 | 1024) && destructible & 256) {
++        if (context & (1 | 1024) && parser.firstYieldLocation) {
+             const loc = parser.firstYieldLocation;
+-            if (loc)
+-                throw new ParseError(loc.start, loc.end, 32);
+-            parser.report(32);
++            throw new ParseError(loc.start, loc.end, 32);
+         }
+         if (isNonSimpleParameterList)
+             parser.flags |= 128;
+@@ -6835,7 +6960,7 @@ function parseArrowFunctionExpression(parser, context, scope, privateScope, para
          parser.flags =
              (parser.flags | 512 | 256 | 64 | 4096) ^
                  (512 | 256 | 64 | 4096);
@@ -286,10 +878,239 @@ index 8663d67..7507e64 100644
      }
      else {
          scope = scope?.createChildScope(64);
+@@ -6848,10 +6973,14 @@ function parseArrowFunctionExpression(parser, context, scope, privateScope, para
+                 }
+                 parser.flags |= 8192;
+                 break;
+-            case 67108877:
+-            case 67108991:
+             case 67174409:
+             case 67174408:
++                if (parser.flags & 1) {
++                    parser.updateEnd = parser.tokenIndex;
++                    break;
++                }
++            case 67108877:
++            case 67108991:
+             case 22:
+                 parser.report(119);
+             case 67174411:
+@@ -6862,11 +6991,11 @@ function parseArrowFunctionExpression(parser, context, scope, privateScope, para
+                 break;
+         }
+         if ((parser.getToken() & 8388608) === 8388608 && (parser.flags & 1) === 0) {
+-            if (parser.getToken() !== 8673330 || origin !== 32) {
++            if (parser.getToken() !== 8673330 || !(context & 131072 || origin === 32)) {
+                 parser.report(30, KeywordDescTable[parser.getToken() & 255]);
+             }
+         }
+-        if ((parser.getToken() & 33619968) === 33619968)
++        if ((parser.getToken() & 33619968) === 33619968 && (parser.flags & 1) === 0)
+             parser.report(127);
+     }
+     parser.assignable = 2;
+@@ -6883,8 +7012,6 @@ function parseFormalParametersOrFormalList(parser, context, scope, privateScope,
+     consume(parser, context, 67174411);
+     parser.flags = (parser.flags | 128) ^ 128;
+     parser.strictReservedRange = null;
+-    parser.firstAwaitLocation = null;
+-    parser.firstYieldLocation = null;
+     const params = [];
+     if (consumeOpt(parser, context, 16))
+         return params;
+@@ -7045,12 +7172,13 @@ function parseAsyncArrowOrCallExpression(parser, context, privateScope, callee,
+     parser.firstAwaitLocation = null;
+     const previousFirstYieldLocation = parser.firstYieldLocation;
+     parser.firstYieldLocation = null;
++    const arrowContext = context;
+     context = (context | 131072) ^ 131072;
+     if (consumeOpt(parser, context, 16)) {
+         if (parser.getToken() === 10) {
+             if (flags & 1)
+                 parser.report(48);
+-            return parseParenthesizedArrow(parser, context, scope, privateScope, [], canAssign, 1, start);
++            return parseParenthesizedArrow(parser, arrowContext, scope, privateScope, [], canAssign, 1, start);
+         }
+         if (!(context & 1) && parser.options.webcompat) {
+             parser.assignable = 4;
+@@ -7072,6 +7200,7 @@ function parseAsyncArrowOrCallExpression(parser, context, privateScope, callee,
+     let destructible = 0;
+     let expr;
+     let isNonSimpleParameterList = 0;
++    let parameterFlags = 0;
+     parser.destructible =
+         (parser.destructible | 256 | 128) ^
+             (256 | 128);
+@@ -7082,10 +7211,10 @@ function parseAsyncArrowOrCallExpression(parser, context, privateScope, callee,
+         if (token & 143360) {
+             scope?.addBlockName(context, parser.tokenValue, kind, tokenStart, currentLocation);
+             if ((token & 537079808) === 537079808) {
+-                parser.flags |= 512;
++                parameterFlags |= 512;
+             }
+             else if ((token & 36864) === 36864) {
+-                parser.flags |= 256;
++                parameterFlags |= 256;
+             }
+             expr = parsePrimaryExpression(parser, context, privateScope, kind, 0, 1, 1, 1, tokenStart);
+             if (parser.getToken() === 16 || parser.getToken() === 18) {
+@@ -7172,21 +7301,18 @@ function parseAsyncArrowOrCallExpression(parser, context, privateScope, callee,
+             parser.report(27);
+         if (parser.flags & 1 || flags & 1)
+             parser.report(48);
+-        if (destructible & 128) {
++        if (parser.firstAwaitLocation) {
+             const loc = parser.firstAwaitLocation;
+-            if (loc)
+-                throw new ParseError(loc.start, loc.end, 31);
+-            parser.report(31);
++            throw new ParseError(loc.start, loc.end, 31);
+         }
+-        if (context & (1 | 1024) && destructible & 256) {
++        if (context & (1 | 1024) && parser.firstYieldLocation) {
+             const loc = parser.firstYieldLocation;
+-            if (loc)
+-                throw new ParseError(loc.start, loc.end, 32);
+-            parser.report(32);
++            throw new ParseError(loc.start, loc.end, 32);
+         }
+         if (isNonSimpleParameterList)
+             parser.flags |= 128;
+-        return parseParenthesizedArrow(parser, context | 2048, scope, privateScope, params, canAssign, 1, start);
++        parser.flags |= parameterFlags;
++        return parseParenthesizedArrow(parser, arrowContext | 2048, scope, privateScope, params, canAssign, 1, start);
+     }
+     if (destructible & 64) {
+         parser.report(63);
+@@ -7237,6 +7363,7 @@ function parseClassDeclaration(parser, context, scope, privateScope, flags) {
+         start = parser.tokenStart;
+         decorators = parseDecorators(parser, context, privateScope);
+     }
++    const outerStrict = context & 1;
+     context = (context | 16384 | 1) ^ 16384;
+     consume(parser, context, 86094);
+     let id = null;
+@@ -7266,12 +7393,14 @@ function parseClassDeclaration(parser, context, scope, privateScope, flags) {
+     let inheritedContext = context;
+     if (consumeOpt(parser, context | 32, 20565)) {
+         superClass = parseLeftHandSideExpression(parser, context, privateScope, 0, 0, 0);
++        if (parser.updateEnd === parser.tokenIndex)
++            parser.report(30, KeywordDescTable[parser.getToken() & 255]);
+         inheritedContext |= 512;
+     }
+     else {
+         inheritedContext = (inheritedContext | 512) ^ 512;
+     }
+-    const body = parseClassBody(parser, inheritedContext, context, scope, privateScope, 2, 0, 8);
++    const body = parseClassBody(parser, inheritedContext, context, scope, privateScope, 2, 0, outerStrict, 8);
+     return parser.finishNode({
+         type: 'ClassDeclaration',
+         id,
+@@ -7284,6 +7413,7 @@ function parseClassExpression(parser, context, privateScope, inGroup, start) {
+     let id = null;
+     let superClass = null;
+     const decorators = parseDecorators(parser, context, privateScope);
++    const outerStrict = context & 1;
+     context = (context | 1 | 16384) ^ 16384;
+     consume(parser, context, 86094);
+     if (parser.getToken() & 4096 && parser.getToken() !== 20565) {
+@@ -7297,12 +7427,14 @@ function parseClassExpression(parser, context, privateScope, inGroup, start) {
+     let inheritedContext = context;
+     if (consumeOpt(parser, context | 32, 20565)) {
+         superClass = parseLeftHandSideExpression(parser, context, privateScope, 0, inGroup, 0);
++        if (parser.updateEnd === parser.tokenIndex)
++            parser.report(30, KeywordDescTable[parser.getToken() & 255]);
+         inheritedContext |= 512;
+     }
+     else {
+         inheritedContext = (inheritedContext | 512) ^ 512;
+     }
+-    const body = parseClassBody(parser, inheritedContext, context, void 0, privateScope, 2, inGroup);
++    const body = parseClassBody(parser, inheritedContext, context, void 0, privateScope, 2, inGroup, outerStrict);
+     parser.assignable = 2;
+     return parser.finishNode({
+         type: 'ClassExpression',
+@@ -7369,7 +7501,7 @@ function parseDecorator(parser, context, privateScope) {
+         expression,
+     }, start);
+ }
+-function parseClassBody(parser, context, inheritedContext, scope, parentScope, kind, inGroup, origin = 0) {
++function parseClassBody(parser, context, inheritedContext, scope, parentScope, kind, inGroup, outerStrict, origin = 0) {
+     const { tokenStart } = parser;
+     const privateScope = parser.createPrivateScopeIfLexical(parentScope);
+     consume(parser, context | 32, 2162700);
+@@ -7393,6 +7525,7 @@ function parseClassBody(parser, context, inheritedContext, scope, parentScope, k
+         }
+         body.push(parseClassElementList(parser, context, scope, privateScope, inheritedContext, kind, decorators, 0, inGroup, decorators.length > 0 ? decoratorStart : parser.tokenStart));
+     }
++    context = (context & -2) | outerStrict;
+     consume(parser, origin & 8 ? context | 32 : context, 1074790415);
+     privateScope?.validatePrivateIdentifierRefs();
+     parser.flags = (parser.flags & -33) | hasConstr;
+@@ -7505,8 +7638,10 @@ function parseClassElementList(parser, context, scope, privateScope, inheritedCo
+             parser.report(137);
+     }
+     if ((kind & 2) === 0) {
+-        if (parser.tokenValue === 'constructor') {
+-            if ((parser.getToken() & 1073741824) === 1073741824) {
++        // The token after the name can be a name itself, so its value says nothing.
++        const name = key?.type === 'Identifier' ? key.name : key?.type === 'Literal' ? key.value : void 0;
++        if (name === 'constructor') {
++            if (parser.getToken() !== 67174411) {
+                 parser.report(131);
+             }
+             else if ((kind & 32) === 0 && parser.getToken() === 67174411) {
+@@ -7524,7 +7659,7 @@ function parseClassElementList(parser, context, scope, privateScope, inheritedCo
+         }
+         else if ((kind & 8192) === 0 &&
+             kind & 32 &&
+-            parser.tokenValue === 'prototype') {
++            name === 'prototype') {
+             parser.report(52);
+         }
+     }
+@@ -7572,7 +7707,7 @@ function parsePrivateIdentifier(parser, context, privateScope, kind) {
+ }
+ function parsePropertyDefinition(parser, context, privateScope, key, state, decorators, start) {
+     let value = null;
+-    if (state & 8)
++    if (state & (8 | 16))
+         parser.report(0);
+     if (parser.getToken() === 1077936155) {
+         nextToken(parser, context | 32);
+@@ -7592,12 +7727,13 @@ function parsePropertyDefinition(parser, context, privateScope, key, state, deco
+                 (state & 64 ? 16384 : 0) |
+                 256 |
+                 65536;
+-        value = parsePrimaryExpression(parser, context | 16, privateScope, 2, 0, 1, 0, 1, tokenStart, 0, 1);
+-        if ((parser.getToken() & 1073741824) !== 1073741824 ||
+-            (parser.getToken() & 4194304) === 4194304) {
+-            value = parseMemberOrUpdateExpression(parser, context | 16, privateScope, value, 0, 0, tokenStart);
+-            value = parseAssignmentExpression(parser, context | 16, privateScope, 0, 0, tokenStart, value);
+-        }
++        value = parseIsolated(parser, () => {
++            const value = parsePrimaryExpression(parser, context | 16, privateScope, 2, 0, 1, 0, 1, tokenStart, 0, 1);
++            if ((parser.getToken() & 1073741824) === 1073741824 &&
++                (parser.getToken() & 4194304) !== 4194304)
++                return value;
++            return parseAssignmentExpression(parser, context | 16, privateScope, 0, 0, tokenStart, parseMemberOrUpdateExpression(parser, context | 16, privateScope, value, 0, 0, tokenStart));
++        });
+     }
+     matchOrInsertSemicolon(parser, context);
+     return parser.finishNode({
 diff --git a/node_modules/meriyah/dist/meriyah.mjs b/node_modules/meriyah/dist/meriyah.mjs
-index 070becb..610f551 100644
+index 070becb..82a1813 100644
 --- a/node_modules/meriyah/dist/meriyah.mjs
 +++ b/node_modules/meriyah/dist/meriyah.mjs
+@@ -998,7 +998,7 @@ function scanIdentifierSlowCase(parser, context, hasEscape, isValidAsKeyword) {
+         if ((token & 36864) === 36864) {
+             return token | 12288 | -2147483648;
+         }
+-        return -2147483527;
++        return (token & 20480) === 20480 ? -2147483527 : 209019 | -2147483648;
+     }
+     return 208897 | (hasEscape ? -2147483648 : 0);
+ }
 @@ -1372,11 +1372,18 @@ function scanRegularExpression(parser) {
      parser.tokenValue = validate(parser, pattern, flags);
      return 65540;
@@ -309,7 +1130,48 @@ index 070becb..610f551 100644
          if (!parser.options.validateRegex) {
              return null;
          }
-@@ -2203,6 +2210,12 @@ function reinterpretToPattern(parser, node) {
+@@ -1607,7 +1614,8 @@ function scanTemplate(parser, context) {
+                 if (code >= 0) {
+                     ret += String.fromCodePoint(code);
+                 }
+-                else if (code !== -1 && context & 64) {
++                else if (code !== -1 && (context & 64 || parser.source.charCodeAt(start) === 96)) {
++                    parser.templateError = code;
+                     parser.index = index;
+                     parser.line = line;
+                     parser.column = column;
+@@ -2140,13 +2148,29 @@ function matchOrInsertSemicolon(parser, context) {
+     if ((parser.flags & 1) === 0 && (parser.getToken() & 1048576) !== 1048576) {
+         parser.report(30, KeywordDescTable[parser.getToken() & 255]);
+     }
++    if (parser.getToken() === 8457014 || parser.getToken() === 4259875)
++        rescanToken(parser, context | 32);
+     if (!consumeOpt(parser, context, 1074790417)) {
+         parser.options.onInsertedSemicolon?.(parser.startIndex);
+     }
+ }
++/** Whether a string followed by this token on the next line is part of a larger expression. */
++function continuesString(token) {
++    return ((token & 8388608) === 8388608 ||
++        (token & 4194304) === 4194304 ||
++        token === 67174411 ||
++        token === 69271571 ||
++        token === 67108877 ||
++        token === 67108991 ||
++        token === 67174409 ||
++        token === 67174408 ||
++        token === 22 ||
++        token === 18);
++}
+ function isValidStrictMode(parser, index, tokenIndex, tokenValue) {
+     if (index - tokenIndex < 13 && tokenValue === 'use strict') {
+-        if ((parser.getToken() & 1048576) === 1048576 || parser.flags & 1) {
++        if ((parser.getToken() & 1048576) === 1048576 ||
++            (parser.flags & 1 && !continuesString(parser.getToken()))) {
+             return 1;
+         }
+     }
+@@ -2203,6 +2227,12 @@ function reinterpretToPattern(parser, node) {
          case 'SpreadElement':
              rewritten.type = 'RestElement';
              reinterpretToPattern(parser, node.argument);
@@ -322,7 +1184,28 @@ index 070becb..610f551 100644
      }
  }
  function validateBindingIdentifier(parser, context, kind, t, skipEvalArgCheck) {
-@@ -2741,7 +2754,7 @@ function normalizeOptions(rawOptions) {
+@@ -2213,6 +2243,9 @@ function validateBindingIdentifier(parser, context, kind, t, skipEvalArgCheck) {
+         if (!skipEvalArgCheck && (t & 537079808) === 537079808) {
+             parser.report(121);
+         }
++        if (t === -2147483526) {
++            parser.report(95);
++        }
+     }
+     if ((t & 20480) === 20480 || t === -2147483527) {
+         parser.report(102);
+@@ -2256,9 +2289,7 @@ function isStrictReservedWord(parser, context, t) {
+     if ((t & 255) === (209006 & 255)) {
+         if (context & (2048 | 2))
+             parser.report(112);
+-        if ((parser.destructible & 128) === 0) {
+-            parser.firstAwaitLocation ??= { start: parser.tokenStart, end: parser.currentLocation };
+-        }
++        parser.firstAwaitLocation ??= { start: parser.tokenStart, end: parser.currentLocation };
+         parser.destructible |= 128;
+     }
+     if (t === 241771 && context & 1024)
+@@ -2741,7 +2772,7 @@ function normalizeOptions(rawOptions) {
  class PrivateScope {
      parser;
      parent;
@@ -331,7 +1214,7 @@ index 070becb..610f551 100644
      privateIdentifiers = new Map();
      constructor(parser, parent) {
          this.parser = parser;
-@@ -2760,18 +2773,23 @@ class PrivateScope {
+@@ -2760,18 +2791,23 @@ class PrivateScope {
          privateIdentifiers.set(name, this.hasPrivateIdentifier(name) ? value | focusKind : focusKind);
      }
      addPrivateIdentifierRef(name) {
@@ -360,7 +1243,26 @@ index 070becb..610f551 100644
                  throw new ParseError({ index, line, column }, { index: index + name.length, line, column: column + name.length }, 4, name);
              }
          }
-@@ -3035,11 +3053,13 @@ class Parser {
+@@ -2826,8 +2862,7 @@ class Scope {
+                     currentScope.recordScopeError(147, tokenStart, tokenEnd, name);
+                 }
+             }
+-            if (value &&
+-                (value & 256 || (value & 512 && !parser.options.webcompat))) {
++            if (value && value & 256) {
+                 throw new ParseError(tokenStart, tokenEnd, 147, name);
+             }
+             currentScope.variableBindings.set(name, kind);
+@@ -2904,6 +2939,8 @@ class Parser {
+     startIndex = 0;
+     end = 0;
+     tokenIndex = 0;
++    updateEnd = -1;
++    templateError = 0;
+     startColumn = 0;
+     tokenColumn = 0;
+     tokenLine = 1;
+@@ -3035,11 +3072,13 @@ class Parser {
          }
          return undefined;
      }
@@ -379,7 +1281,7 @@ index 070becb..610f551 100644
      }
  }
  function pushComment(comments, options) {
-@@ -3107,7 +3127,22 @@ function parseSource(source, rawOptions = {}, context = 0) {
+@@ -3107,7 +3146,22 @@ function parseSource(source, rawOptions = {}, context = 0) {
          }
      }
      else {
@@ -403,7 +1305,7 @@ index 070becb..610f551 100644
      }
      return parser.finishNode({
          type: 'Program',
-@@ -3115,7 +3150,7 @@ function parseSource(source, rawOptions = {}, context = 0) {
+@@ -3115,7 +3169,7 @@ function parseSource(source, rawOptions = {}, context = 0) {
          body,
      }, { index: 0, line: 1, column: 0 }, parser.currentLocation);
  }
@@ -412,9 +1314,11 @@ index 070becb..610f551 100644
      nextToken(parser, context | 32 | 262144);
      const statements = [];
      while (parser.getToken() === 134283267) {
-@@ -3131,10 +3166,10 @@ function parseStatementList(parser, context, scope) {
+@@ -3130,11 +3184,12 @@ function parseStatementList(parser, context, scope) {
+             if (parser.flags & 4096) {
                  throw new ParseError(parser.tokenStart, parser.currentLocation, 15);
              }
++            rescanToken(parser, context);
          }
 -        statements.push(parseDirective(parser, context, expr, token, tokenStart));
 +        statements.push(parseDirective(parser, context, expr, token, tokenStart, privateScope));
@@ -425,7 +1329,16 @@ index 070becb..610f551 100644
      }
      return statements;
  }
-@@ -3296,11 +3331,11 @@ function finishExpressionOrLabelledStatement(parser, context, scope, privateScop
+@@ -3286,7 +3341,7 @@ function parseExpressionOrLabelledStatement(parser, context, scope, privateScope
+     return finishExpressionOrLabelledStatement(parser, context, scope, privateScope, labels, allowFuncDecl, expr, token, tokenValue, tokenStart, origin);
+ }
+ function finishExpressionOrLabelledStatement(parser, context, scope, privateScope, labels, allowFuncDecl, initialExpression, token, tokenValue, tokenStart, origin) {
+-    if (token & 143360 && parser.getToken() === 21) {
++    if (token & 143360 && parser.getToken() === 21 && initialExpression.type === 'Identifier') {
+         return parseLabelledStatement(parser, context, scope, privateScope, labels, tokenValue, initialExpression, token, allowFuncDecl, tokenStart, origin);
+     }
+     let expression = parseMemberOrUpdateExpression(parser, context, privateScope, initialExpression, 0, 0, tokenStart);
+@@ -3296,11 +3351,11 @@ function finishExpressionOrLabelledStatement(parser, context, scope, privateScop
      }
      return parseExpressionStatement(parser, context, expression, tokenStart);
  }
@@ -439,7 +1352,16 @@ index 070becb..610f551 100644
      }
      consume(parser, context | 32, 1074790415);
      return parser.finishNode({
-@@ -3389,15 +3424,15 @@ function parseAsyncArrowOrAsyncFunctionDeclaration(parser, context, scope, priva
+@@ -3337,7 +3392,7 @@ function parseLabelledStatement(parser, context, scope, privateScope, labels, va
+         (context & 1) === 0 &&
+         parser.options.webcompat &&
+         parser.getToken() === 86104
+-        ? parseFunctionDeclaration(parser, context, scope?.createChildScope(), privateScope, 0, 0, 0, parser.tokenStart, origin)
++        ? parseFunctionDeclaration(parser, context, scope, privateScope, 0, 0, 0, parser.tokenStart, origin)
+         : parseStatement(parser, context, scope, privateScope, labels, allowFuncDecl, origin);
+     return parser.finishNode({
+         type: 'LabeledStatement',
+@@ -3389,15 +3444,15 @@ function parseAsyncArrowOrAsyncFunctionDeclaration(parser, context, scope, priva
      }
      return parseExpressionStatement(parser, context, expr, start);
  }
@@ -459,7 +1381,16 @@ index 070becb..610f551 100644
              }
          }
          matchOrInsertSemicolon(parser, context | 32);
-@@ -3633,8 +3668,8 @@ function parseCatchBlock(parser, context, scope, privateScope, labels, start) {
+@@ -3527,7 +3582,7 @@ function parseContinueStatement(parser, context, labels) {
+     if ((context & 128) === 0)
+         parser.report(68);
+     const start = parser.tokenStart;
+-    nextToken(parser, context);
++    nextToken(parser, context | 32);
+     let label = null;
+     if ((parser.flags & 1) === 0 && parser.getToken() & 143360) {
+         const { tokenValue } = parser;
+@@ -3633,8 +3688,8 @@ function parseCatchBlock(parser, context, scope, privateScope, labels, start) {
      }, start);
  }
  function parseStaticBlock(parser, context, scope, privateScope, start) {
@@ -470,7 +1401,7 @@ index 070becb..610f551 100644
          4096 |
          1024 |
          4 |
-@@ -3646,7 +3681,7 @@ function parseStaticBlock(parser, context, scope, privateScope, start) {
+@@ -3646,7 +3701,7 @@ function parseStaticBlock(parser, context, scope, privateScope, start) {
              2048 |
              524288 |
              65536;
@@ -479,9 +1410,12 @@ index 070becb..610f551 100644
  }
  function parseDoWhileStatement(parser, context, scope, privateScope, labels) {
      const start = parser.tokenStart;
-@@ -4065,7 +4100,8 @@ function parseForStatement(parser, context, scope, privateScope, labels) {
+@@ -4063,9 +4118,10 @@ function parseForStatement(parser, context, scope, privateScope, labels) {
+     }
+     if (consumedForOfDelimiter || (parser.getToken() & 262144) === 262144) {
          if (consumedForOfDelimiter || parser.getToken() === 471156) {
-             if (parser.assignable & 2)
+-            if (parser.assignable & 2)
++            if (parser.assignable & 2 || (!forAwait && token === 209005 && init.type === 'Identifier'))
                  parser.report(80, forAwait ? 'await' : 'of');
 -            reinterpretToPattern(parser, init);
 +            if (init.type !== 'CallExpression')
@@ -489,7 +1423,7 @@ index 070becb..610f551 100644
              if (!consumedForOfDelimiter)
                  nextToken(parser, context | 32);
              right = parseExpression(parser, context, privateScope, 1, 0, parser.tokenStart);
-@@ -4083,7 +4119,8 @@ function parseForStatement(parser, context, scope, privateScope, labels) {
+@@ -4083,7 +4139,8 @@ function parseForStatement(parser, context, scope, privateScope, labels) {
              parser.report(30, 'in');
          if (parser.assignable & 2)
              parser.report(80, 'in');
@@ -499,7 +1433,27 @@ index 070becb..610f551 100644
          nextToken(parser, context | 32);
          if (forAwait)
              parser.report(82);
-@@ -4315,7 +4352,7 @@ function parseImportSpecifierOrNamedImports(parser, context, scope, specifiers)
+@@ -4126,8 +4183,7 @@ function parseForStatement(parser, context, scope, privateScope, labels) {
+ function parseRestrictedIdentifier(parser, context, scope) {
+     if (!isValidIdentifier(context, parser.getToken()))
+         parser.report(120);
+-    if ((parser.getToken() & 537079808) === 537079808)
+-        parser.report(121);
++    validateBindingIdentifier(parser, context, 8, parser.getToken(), 0);
+     scope?.addBlockName(context, parser.tokenValue, 8, parser.tokenStart, parser.currentLocation);
+     return parseIdentifier(parser, context);
+ }
+@@ -4305,6 +4361,9 @@ function parseImportSpecifierOrNamedImports(parser, context, scope, specifiers)
+                 parser.getToken() === 18) {
+                 parser.report(106);
+             }
++            else if (!isPropertyIdentifier(parser.getToken())) {
++                parser.report(30, KeywordDescTable[parser.getToken() & 255]);
++            }
+             else {
+                 validateBindingIdentifier(parser, context, 16, parser.getToken(), 0);
+             }
+@@ -4315,7 +4374,7 @@ function parseImportSpecifierOrNamedImports(parser, context, scope, specifiers)
          }
          else if (imported.type === 'Identifier') {
              validateBindingIdentifier(parser, context, 16, token, 0);
@@ -508,7 +1462,7 @@ index 070becb..610f551 100644
          }
          else {
              parser.report(25, KeywordDescTable[77932 & 255]);
-@@ -4470,7 +4507,7 @@ function parseExportDeclaration(parser, context, scope) {
+@@ -4470,7 +4529,7 @@ function parseExportDeclaration(parser, context, scope) {
                          tmpExportedNames.push(parser.tokenValue);
                          tmpExportedBindings.push(parser.tokenValue);
                      }
@@ -517,11 +1471,50 @@ index 070becb..610f551 100644
                  }
                  specifiers.push(parser.finishNode({
                      type: 'ExportSpecifier',
-@@ -4803,7 +4840,20 @@ function parseAwaitExpressionOrIdentifier(parser, context, privateScope, inNew,
+@@ -4599,6 +4658,8 @@ function parseAssignmentExpression(parser, context, privateScope, inGroup, isPat
+ }
+ function parseAssignmentExpressionOrPattern(parser, context, privateScope, inGroup, isPattern, start, left) {
+     const token = parser.getToken();
++    if (parser.assignable & 2 || ((token & 524288) === 524288 && parser.assignable & 4))
++        parser.report(26);
+     nextToken(parser, context | 32);
+     const right = parseExpression(parser, context, privateScope, 1, inGroup, parser.tokenStart);
+     left = parser.finishNode(isPattern
+@@ -4716,12 +4777,9 @@ function parseAsyncExpression(parser, context, privateScope, inGroup, isLHS, can
+     return expr;
+ }
+ function parseYieldExpressionOrIdentifier(parser, context, privateScope, inGroup, canAssign, start) {
+-    if (inGroup) {
+-        if ((parser.destructible & 256) === 0) {
+-            parser.firstYieldLocation ??= { start, end: parser.currentLocation };
+-        }
++    parser.firstYieldLocation ??= { start, end: parser.currentLocation };
++    if (inGroup)
+         parser.destructible |= 256;
+-    }
+     if (context & 1024) {
+         nextToken(parser, context | 32);
+         if (context & 8192)
+@@ -4759,12 +4817,9 @@ function parseYieldExpressionOrIdentifier(parser, context, privateScope, inGroup
+     return parseIdentifierOrArrow(parser, context, privateScope, 0, canAssign);
+ }
+ function parseAwaitExpressionOrIdentifier(parser, context, privateScope, inNew, inGroup, canAssign, start) {
+-    if (inGroup) {
+-        if ((parser.destructible & 128) === 0) {
+-            parser.firstAwaitLocation ??= { start, end: parser.currentLocation };
+-        }
++    parser.firstAwaitLocation ??= { start, end: parser.currentLocation };
++    if (inGroup)
+         parser.destructible |= 128;
+-    }
+     if (context & 524288)
+         parser.report(179);
+     const isEscaped = (parser.getToken() & -2147483648) !== 0;
+@@ -4803,8 +4858,36 @@ function parseAwaitExpressionOrIdentifier(parser, context, privateScope, inNew,
          throw new ParseError(start, parser.startPosition, 98);
      return possibleIdentifierOrArrowFunc;
  }
-+// An await or yield in a function's body is no part of the parameters or group around it.
++// An await or yield in a function or field is no part of the parameters or group around it.
 +function parseIsolated(parser, parse) {
 +    const awaitYield = parser.destructible & (256 | 128);
 +    const { firstAwaitLocation, firstYieldLocation } = parser;
@@ -534,20 +1527,189 @@ index 070becb..610f551 100644
  function parseFunctionBody(parser, context, scope, privateScope, funcNameToken, functionScope, origin = 0) {
 +    return parseIsolated(parser, () => parseFunctionBodyStatements(parser, context, scope, privateScope, funcNameToken, functionScope, origin));
 +}
++// Reads the current token again under the strictness of the directive before it.
++function rescanToken(parser, context) {
++    const { startIndex, startLine, startColumn } = parser;
++    const newLine = parser.flags & 1;
++    parser.index = parser.tokenIndex;
++    parser.line = parser.tokenLine;
++    parser.column = parser.tokenColumn;
++    parser.currentChar = parser.source.charCodeAt(parser.index);
++    nextToken(parser, context);
++    parser.startIndex = startIndex;
++    parser.startLine = startLine;
++    parser.startColumn = startColumn;
++    parser.flags |= newLine;
++}
 +function parseFunctionBodyStatements(parser, context, scope, privateScope, funcNameToken, functionScope, origin) {
      const { tokenStart } = parser;
++    const outerStrict = context & 1;
      parser.flags &= -4161;
      consume(parser, context | 32, 2162700);
-@@ -4826,7 +4876,7 @@ function parseFunctionBody(parser, context, scope, privateScope, funcNameToken,
+     const body = [];
+@@ -4825,8 +4908,9 @@ function parseFunctionBody(parser, context, scope, privateScope, funcNameToken,
+                     throw new ParseError(tokenStart, parser.currentLocation, 15);
                  }
                  functionScope?.reportScopeError();
++                rescanToken(parser, context);
              }
 -            body.push(parseDirective(parser, context, expr, token, tokenStart));
 +            body.push(parseDirective(parser, context, expr, token, tokenStart, privateScope));
          }
          if (context & 1) {
              if (funcNameToken) {
-@@ -6006,7 +6056,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+@@ -4854,6 +4938,7 @@ function parseFunctionBody(parser, context, scope, privateScope, funcNameToken,
+     while (parser.getToken() !== 1074790415) {
+         body.push(parseStatementListItem(parser, context, scope, privateScope, {}, 4));
+     }
++    context = (context & -2) | outerStrict;
+     consume(parser, origin & (16 | 8) ? context | 32 : context, 1074790415);
+     parser.flags &= -4289;
+     if (parser.getToken() === 1077936155)
+@@ -4900,6 +4985,7 @@ function parseUpdateExpression(parser, context, expr, start) {
+     }
+     const token = parser.getToken();
+     nextToken(parser, context);
++    parser.updateEnd = parser.tokenIndex;
+     parser.assignable = 2;
+     return parser.finishNode({
+         type: 'UpdateExpression',
+@@ -4909,6 +4995,9 @@ function parseUpdateExpression(parser, context, expr, start) {
+     }, start);
+ }
+ function parseMemberOrUpdateExpression(parser, context, privateScope, expr, inGroup, inChain, start) {
++    // Nothing continues a postfix update: the token after it starts a statement or is an error.
++    if (parser.updateEnd === parser.tokenIndex)
++        return expr;
+     if ((parser.getToken() & 33619968) === 33619968 && (parser.flags & 1) === 0) {
+         expr = parseUpdateExpression(parser, context, expr, start);
+     }
+@@ -5184,9 +5273,13 @@ function parsePrimaryExpression(parser, context, privateScope, kind, inNew, canA
+         case 86109:
+             return parseSuperExpression(parser, context);
+         case 67174409:
+-            return parseTemplateLiteral(parser, context);
+         case 67174408:
+-            return parseTemplate(parser, context, privateScope);
++            // The scanner leaves it to the parser whether a template has a tag, which allows any escape.
++            if (parser.tokenValue === null)
++                handleStringError(parser, parser.templateError, 1);
++            return parser.getToken() === 67174409
++                ? parseTemplateLiteral(parser, context)
++                : parseTemplate(parser, context, privateScope);
+         case 86107:
+             return parseNewExpression(parser, context, privateScope, inGroup);
+         case 134283389:
+@@ -5550,7 +5643,7 @@ function parseFunctionDeclaration(parser, context, scope, privateScope, allowGen
+                 (isGenerator ? 0 : 262144);
+     }
+     functionScope = functionScope?.createChildScope(256);
+-    const params = parseFormalParametersOrFormalList(parser, (context | 8192) & -524289, functionScope, privateScope, 0, 1);
++    const params = parseIsolated(parser, () => parseFormalParametersOrFormalList(parser, (context | 8192) & -524289, functionScope, privateScope, 0, 1));
+     const modifierFlags = 8 | 4 | 128 | 524288;
+     const body = parseFunctionBody(parser, ((context | modifierFlags) ^ modifierFlags) | 32768 | 4096, functionScope?.createChildScope(64), privateScope, funcNameToken, functionScope, 8);
+     return parser.finishNode({
+@@ -5588,7 +5681,7 @@ function parseFunctionExpression(parser, context, privateScope, isAsync, inGroup
+             generatorAndAsyncFlags |
+             (isGenerator ? 0 : 262144);
+     scope = scope?.createChildScope(256);
+-    const params = parseFormalParametersOrFormalList(parser, (context | 8192) & -524289, scope, privateScope, inGroup, 1);
++    const params = parseIsolated(parser, () => parseFormalParametersOrFormalList(parser, (context | 8192) & -524289, scope, privateScope, inGroup, 1));
+     const body = parseFunctionBody(parser, (context & -131229) |
+         32768 |
+         4096, scope?.createChildScope(64), privateScope, funcNameToken, scope);
+@@ -5689,9 +5782,11 @@ function parseArrayExpressionOrPattern(parser, context, scope, privateScope, ski
+                     parser.getToken() === 2162700
+                         ? parseObjectLiteralOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin)
+                         : parseArrayExpressionOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin);
+-                destructible |= parser.destructible;
++                const outer = destructible;
++                const inner = parser.destructible;
++                destructible |= inner;
+                 parser.assignable =
+-                    parser.destructible & 16
++                    inner & 16
+                         ? 2
+                         : 1;
+                 if (parser.getToken() === 18 || parser.getToken() === 20) {
+@@ -5704,7 +5799,9 @@ function parseArrayExpressionOrPattern(parser, context, scope, privateScope, ski
+                 }
+                 else {
+                     left = parseMemberOrUpdateExpression(parser, context, privateScope, left, inGroup, 0, tokenStart);
+-                    destructible = parser.assignable & 2 ? 16 : 0;
++                    if (inner & 64)
++                        parser.report(63);
++                    destructible = outer | (parser.assignable & 2 ? 16 : 32);
+                     if (parser.getToken() !== 18 && parser.getToken() !== 20) {
+                         left = parseAssignmentExpression(parser, context, privateScope, inGroup, isPattern, tokenStart, left);
+                     }
+@@ -5730,6 +5827,8 @@ function parseArrayExpressionOrPattern(parser, context, scope, privateScope, ski
+                     left = parseAssignmentExpression(parser, context, privateScope, inGroup, isPattern, tokenStart, left);
+                     if ((kind & (2 | 1)) === 0 && token === 67174411)
+                         destructible |= 16;
++                    else
++                        destructible |= 32;
+                 }
+                 else if (parser.assignable & 2) {
+                     destructible |= 16;
+@@ -5740,6 +5839,9 @@ function parseArrayExpressionOrPattern(parser, context, scope, privateScope, ski
+                             ? 32
+                             : 16;
+                 }
++                else {
++                    destructible |= 32;
++                }
+             }
+             elements.push(left);
+             if (consumeOpt(parser, context | 32, 18)) {
+@@ -5932,7 +6034,7 @@ function parseMethodDefinition(parser, context, privateScope, kind, inGroup, sta
+             32768 |
+             65536;
+     let scope = parser.createScopeIfLexical(256);
+-    const params = parseMethodFormals(parser, (context | 8192) & -524289, scope, privateScope, kind, 1, inGroup);
++    const params = parseIsolated(parser, () => parseMethodFormals(parser, (context | 8192) & -524289, scope, privateScope, kind, 1, inGroup));
+     scope = scope?.createChildScope(64);
+     const body = parseFunctionBody(parser, (context &
+         -655501) |
+@@ -5959,6 +6061,19 @@ function parseObjectLiteral(parser, context, privateScope, skipInitializer, inGr
+         parser.assignable = 2;
+     return expr;
+ }
++function isPropertyIdentifier(token) {
++    return (token & 143360) !== 0 || token === -2147483527 || token === -2147483526;
++}
++/** Requires the name before another property name to be `get`, `set` or an `async` on the same line. */
++function validateMethodModifier(parser, token) {
++    if (token === 209005) {
++        if (parser.flags & 1)
++            parser.report(134);
++    }
++    else if (token !== 209008 && token !== 209009) {
++        parser.report(0);
++    }
++}
+ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipInitializer, inGroup, isPattern, kind, origin = 0) {
+     const { tokenStart: start } = parser;
+     nextToken(parser, context);
+@@ -5979,8 +6094,6 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+             if (parser.getToken() & 143360 ||
+                 parser.getToken() === -2147483527 ||
+                 parser.getToken() === -2147483526) {
+-                if (parser.getToken() === -2147483526)
+-                    destructible |= 16;
+                 key = parseIdentifier(parser, context);
+                 if (parser.getToken() === 18 ||
+                     parser.getToken() === 1074790415 ||
+@@ -5998,6 +6111,8 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         validateBindingIdentifier(parser, context, kind, token, 0);
+                     }
+                     scope?.addVarOrBlock(context, tokenValue, kind, tokenStart, currentLocation, origin);
++                    if ((token & 255) === (209006 & 255))
++                        parser.firstAwaitLocation ??= { start: tokenStart, end: currentLocation };
+                     if (consumeOpt(parser, context | 32, 1077936155)) {
+                         destructible |= 8;
+                         const right = parseExpression(parser, context, privateScope, 1, inGroup, parser.tokenStart);
+@@ -6006,7 +6121,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
                                  (parser.destructible & 128 ? 128 : 0);
                          value = parser.finishNode({
                              type: 'AssignmentPattern',
@@ -556,7 +1718,7 @@ index 070becb..610f551 100644
                              right,
                          }, tokenStart);
                      }
-@@ -6014,7 +6064,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+@@ -6014,7 +6129,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
                          destructible |=
                              ((token & 255) === (209006 & 255) ? 128 : 0) |
                                  (token === -2147483527 ? 16 : 0);
@@ -565,7 +1727,249 @@ index 070becb..610f551 100644
                      }
                  }
                  else if (consumeOpt(parser, context | 32, 21)) {
-@@ -6833,7 +6883,7 @@ function parseArrowFunctionExpression(parser, context, scope, privateScope, para
+@@ -6071,9 +6186,11 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                             parser.getToken() === 69271571
+                                 ? parseArrayExpressionOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin)
+                                 : parseObjectLiteralOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin);
+-                        destructible = parser.destructible;
++                        const outer = destructible;
++                        const inner = parser.destructible;
++                        destructible |= inner;
+                         parser.assignable =
+-                            destructible & 16
++                            inner & 16
+                                 ? 2
+                                 : 1;
+                         if (parser.getToken() === 18 || parser.getToken() === 1074790415) {
+@@ -6085,7 +6202,9 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         }
+                         else {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible = parser.assignable & 2 ? 16 : 0;
++                            if (inner & 64)
++                                parser.report(63);
++                            destructible = outer | (parser.assignable & 2 ? 16 : 32);
+                             if ((parser.getToken() & 4194304) === 4194304) {
+                                 value = parseAssignmentExpressionOrPattern(parser, context, privateScope, inGroup, isPattern, tokenStart, value);
+                             }
+@@ -6115,7 +6234,6 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         }
+                         else {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible = parser.assignable & 2 ? 16 : 0;
+                             if (parser.getToken() !== 18 && token !== 1074790415) {
+                                 if (parser.getToken() !== 1077936155)
+                                     destructible |= 16;
+@@ -6126,6 +6244,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                 }
+                 else if (parser.getToken() === 69271571) {
+                     destructible |= 16;
++                    validateMethodModifier(parser, token);
+                     if (token === 209005)
+                         state |= 16;
+                     state |=
+@@ -6138,23 +6257,19 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                     destructible |= parser.assignable;
+                     value = parseMethodDefinition(parser, context, privateScope, state, inGroup, parser.tokenStart);
+                 }
+-                else if (parser.getToken() & 143360) {
++                else if (isPropertyIdentifier(parser.getToken())) {
+                     destructible |= 16;
+                     if (token === -2147483527)
+                         parser.report(95);
++                    validateMethodModifier(parser, token);
+                     if (token === 209005) {
+-                        if (parser.flags & 1)
+-                            parser.report(134);
+                         state |= 16 | 1;
+                     }
+                     else if (token === 209008) {
+                         state |= 256;
+                     }
+-                    else if (token === 209009) {
+-                        state |= 512;
+-                    }
+                     else {
+-                        parser.report(0);
++                        state |= 512;
+                     }
+                     key = parseIdentifier(parser, context);
+                     value = parseMethodDefinition(parser, context, privateScope, state, inGroup, parser.tokenStart);
+@@ -6175,10 +6290,11 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                     else if (token !== 209005) {
+                         parser.report(30, KeywordDescTable[8391476 & 255]);
+                     }
++                    validateMethodModifier(parser, token);
+                     nextToken(parser, context);
+                     state |=
+                         8 | 1 | (token === 209005 ? 16 : 0);
+-                    if (parser.getToken() & 143360) {
++                    if (isPropertyIdentifier(parser.getToken())) {
+                         key = parseIdentifier(parser, context);
+                     }
+                     else if ((parser.getToken() & 134217728) === 134217728) {
+@@ -6195,6 +6311,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                     value = parseMethodDefinition(parser, context, privateScope, state, inGroup, parser.tokenStart);
+                 }
+                 else if ((parser.getToken() & 134217728) === 134217728) {
++                    validateMethodModifier(parser, token);
+                     if (token === 209005)
+                         state |= 16;
+                     state |=
+@@ -6219,8 +6336,8 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                     if (tokenValue === '__proto__')
+                         prototypeCount++;
+                     if (parser.getToken() & 143360) {
+-                        value = parsePrimaryExpression(parser, context, privateScope, kind, 0, 1, inGroup, 1, tokenStart);
+                         const { tokenValue: valueAfterColon, tokenStart: start, currentLocation } = parser;
++                        value = parsePrimaryExpression(parser, context, privateScope, kind, 0, 1, inGroup, 1, tokenStart);
+                         const token = parser.getToken();
+                         value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+                         if (parser.getToken() === 18 || parser.getToken() === 1074790415) {
+@@ -6242,6 +6359,10 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         else if (parser.getToken() === 1077936155) {
+                             if (parser.assignable & 2)
+                                 destructible |= 16;
++                            else if (token !== 1077936155)
++                                destructible |= 32;
++                            else
++                                scope?.addVarOrBlock(context, valueAfterColon, kind, start, currentLocation, origin);
+                             value = parseAssignmentExpression(parser, context, privateScope, inGroup, isPattern, tokenStart, value);
+                         }
+                         else {
+@@ -6254,9 +6375,11 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                             parser.getToken() === 69271571
+                                 ? parseArrayExpressionOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin)
+                                 : parseObjectLiteralOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin);
+-                        destructible = parser.destructible;
++                        const outer = destructible;
++                        const inner = parser.destructible;
++                        destructible |= inner;
+                         parser.assignable =
+-                            destructible & 16
++                            inner & 16
+                                 ? 2
+                                 : 1;
+                         if (parser.getToken() === 18 || parser.getToken() === 1074790415) {
+@@ -6266,7 +6389,9 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         }
+                         else if ((parser.destructible & 8) !== 8) {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible = parser.assignable & 2 ? 16 : 0;
++                            if (inner & 64)
++                                parser.report(63);
++                            destructible = outer | (parser.assignable & 2 ? 16 : 32);
+                             if ((parser.getToken() & 4194304) === 4194304) {
+                                 value = parseAssignmentExpressionOrPattern(parser, context, privateScope, inGroup, isPattern, tokenStart, value);
+                             }
+@@ -6297,7 +6422,6 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         }
+                         else {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible = parser.assignable & 1 ? 0 : 16;
+                             if (parser.getToken() !== 18 && parser.getToken() !== 1074790415) {
+                                 if (parser.getToken() !== 1077936155)
+                                     destructible |= 16;
+@@ -6328,12 +6452,12 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         const token = parser.getToken();
+                         value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+                         if ((parser.getToken() & 4194304) === 4194304) {
+-                            destructible |=
+-                                parser.assignable & 1
+-                                    ? token === 1077936155
+-                                        ? 0
+-                                        : 32
+-                                    : 16;
++                            if (parser.assignable & 2)
++                                destructible |= 16;
++                            else if (token !== 1077936155)
++                                destructible |= 32;
++                            else
++                                scope?.addVarOrBlock(context, tokenValue, kind, tokenStart, currentLocation, origin);
+                             value = parseAssignmentExpressionOrPattern(parser, context, privateScope, inGroup, isPattern, tokenStart, value);
+                         }
+                         else if (parser.getToken() === 18 || parser.getToken() === 1074790415) {
+@@ -6362,22 +6486,25 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                             parser.getToken() === 69271571
+                                 ? parseArrayExpressionOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin)
+                                 : parseObjectLiteralOrPattern(parser, context, scope, privateScope, 0, inGroup, isPattern, kind, origin);
+-                        destructible = parser.destructible;
++                        const outer = destructible;
++                        const inner = parser.destructible;
++                        destructible |= inner;
+                         parser.assignable =
+-                            destructible & 16
++                            inner & 16
+                                 ? 2
+                                 : 1;
+                         if (parser.getToken() === 18 || parser.getToken() === 1074790415) {
+                             if (parser.assignable & 2)
+                                 destructible |= 16;
+                         }
+-                        else if (destructible & 8) {
++                        else if (inner & 8) {
+                             parser.report(62);
+                         }
+                         else {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible =
+-                                parser.assignable & 2 ? destructible | 16 : 0;
++                            if (inner & 64)
++                                parser.report(63);
++                            destructible = outer | (parser.assignable & 2 ? 16 : 32);
+                             if ((parser.getToken() & 4194304) === 4194304) {
+                                 if (parser.getToken() !== 1077936155)
+                                     destructible |= 16;
+@@ -6409,7 +6536,6 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+                         }
+                         else {
+                             value = parseMemberOrUpdateExpression(parser, context, privateScope, value, inGroup, 0, tokenStart);
+-                            destructible = parser.assignable & 1 ? 0 : 16;
+                             if (parser.getToken() !== 18 && parser.getToken() !== 1074790415) {
+                                 if (parser.getToken() !== 1077936155)
+                                     destructible |= 16;
+@@ -6430,7 +6556,7 @@ function parseObjectLiteralOrPattern(parser, context, scope, privateScope, skipI
+             else if (token === 8391476) {
+                 consume(parser, context | 32, 8391476);
+                 state |= 8;
+-                if (parser.getToken() & 143360) {
++                if (isPropertyIdentifier(parser.getToken())) {
+                     const token = parser.getToken();
+                     key = parseIdentifier(parser, context);
+                     state |= 1;
+@@ -6543,6 +6669,9 @@ function parseMethodFormals(parser, context, scope, privateScope, kind, type, in
+             else if (parser.getToken() === 14) {
+                 left = parseSpreadOrRestElement(parser, context, scope, privateScope, 16, type, 0, inGroup, 1);
+             }
++            else {
++                parser.report(30, KeywordDescTable[parser.getToken() & 255]);
++            }
+             isNonSimpleParameterList = 1;
+             if (parser.destructible & (32 | 16))
+                 parser.report(50);
+@@ -6730,17 +6859,13 @@ function parseParenthesizedExpression(parser, context, privateScope, canAssign,
+     if (parser.getToken() === 10) {
+         if (destructible & (32 | 16))
+             parser.report(49);
+-        if (context & (2048 | 2) && destructible & 128) {
++        if (context & (2048 | 2) && parser.firstAwaitLocation) {
+             const loc = parser.firstAwaitLocation;
+-            if (loc)
+-                throw new ParseError(loc.start, loc.end, 31);
+-            parser.report(31);
++            throw new ParseError(loc.start, loc.end, 31);
+         }
+-        if (context & (1 | 1024) && destructible & 256) {
++        if (context & (1 | 1024) && parser.firstYieldLocation) {
+             const loc = parser.firstYieldLocation;
+-            if (loc)
+-                throw new ParseError(loc.start, loc.end, 32);
+-            parser.report(32);
++            throw new ParseError(loc.start, loc.end, 32);
+         }
+         if (isNonSimpleParameterList)
+             parser.flags |= 128;
+@@ -6833,7 +6958,7 @@ function parseArrowFunctionExpression(parser, context, scope, privateScope, para
          parser.flags =
              (parser.flags | 512 | 256 | 64 | 4096) ^
                  (512 | 256 | 64 | 4096);
@@ -574,6 +1978,226 @@ index 070becb..610f551 100644
      }
      else {
          scope = scope?.createChildScope(64);
+@@ -6846,10 +6971,14 @@ function parseArrowFunctionExpression(parser, context, scope, privateScope, para
+                 }
+                 parser.flags |= 8192;
+                 break;
+-            case 67108877:
+-            case 67108991:
+             case 67174409:
+             case 67174408:
++                if (parser.flags & 1) {
++                    parser.updateEnd = parser.tokenIndex;
++                    break;
++                }
++            case 67108877:
++            case 67108991:
+             case 22:
+                 parser.report(119);
+             case 67174411:
+@@ -6860,11 +6989,11 @@ function parseArrowFunctionExpression(parser, context, scope, privateScope, para
+                 break;
+         }
+         if ((parser.getToken() & 8388608) === 8388608 && (parser.flags & 1) === 0) {
+-            if (parser.getToken() !== 8673330 || origin !== 32) {
++            if (parser.getToken() !== 8673330 || !(context & 131072 || origin === 32)) {
+                 parser.report(30, KeywordDescTable[parser.getToken() & 255]);
+             }
+         }
+-        if ((parser.getToken() & 33619968) === 33619968)
++        if ((parser.getToken() & 33619968) === 33619968 && (parser.flags & 1) === 0)
+             parser.report(127);
+     }
+     parser.assignable = 2;
+@@ -6881,8 +7010,6 @@ function parseFormalParametersOrFormalList(parser, context, scope, privateScope,
+     consume(parser, context, 67174411);
+     parser.flags = (parser.flags | 128) ^ 128;
+     parser.strictReservedRange = null;
+-    parser.firstAwaitLocation = null;
+-    parser.firstYieldLocation = null;
+     const params = [];
+     if (consumeOpt(parser, context, 16))
+         return params;
+@@ -7043,12 +7170,13 @@ function parseAsyncArrowOrCallExpression(parser, context, privateScope, callee,
+     parser.firstAwaitLocation = null;
+     const previousFirstYieldLocation = parser.firstYieldLocation;
+     parser.firstYieldLocation = null;
++    const arrowContext = context;
+     context = (context | 131072) ^ 131072;
+     if (consumeOpt(parser, context, 16)) {
+         if (parser.getToken() === 10) {
+             if (flags & 1)
+                 parser.report(48);
+-            return parseParenthesizedArrow(parser, context, scope, privateScope, [], canAssign, 1, start);
++            return parseParenthesizedArrow(parser, arrowContext, scope, privateScope, [], canAssign, 1, start);
+         }
+         if (!(context & 1) && parser.options.webcompat) {
+             parser.assignable = 4;
+@@ -7070,6 +7198,7 @@ function parseAsyncArrowOrCallExpression(parser, context, privateScope, callee,
+     let destructible = 0;
+     let expr;
+     let isNonSimpleParameterList = 0;
++    let parameterFlags = 0;
+     parser.destructible =
+         (parser.destructible | 256 | 128) ^
+             (256 | 128);
+@@ -7080,10 +7209,10 @@ function parseAsyncArrowOrCallExpression(parser, context, privateScope, callee,
+         if (token & 143360) {
+             scope?.addBlockName(context, parser.tokenValue, kind, tokenStart, currentLocation);
+             if ((token & 537079808) === 537079808) {
+-                parser.flags |= 512;
++                parameterFlags |= 512;
+             }
+             else if ((token & 36864) === 36864) {
+-                parser.flags |= 256;
++                parameterFlags |= 256;
+             }
+             expr = parsePrimaryExpression(parser, context, privateScope, kind, 0, 1, 1, 1, tokenStart);
+             if (parser.getToken() === 16 || parser.getToken() === 18) {
+@@ -7170,21 +7299,18 @@ function parseAsyncArrowOrCallExpression(parser, context, privateScope, callee,
+             parser.report(27);
+         if (parser.flags & 1 || flags & 1)
+             parser.report(48);
+-        if (destructible & 128) {
++        if (parser.firstAwaitLocation) {
+             const loc = parser.firstAwaitLocation;
+-            if (loc)
+-                throw new ParseError(loc.start, loc.end, 31);
+-            parser.report(31);
++            throw new ParseError(loc.start, loc.end, 31);
+         }
+-        if (context & (1 | 1024) && destructible & 256) {
++        if (context & (1 | 1024) && parser.firstYieldLocation) {
+             const loc = parser.firstYieldLocation;
+-            if (loc)
+-                throw new ParseError(loc.start, loc.end, 32);
+-            parser.report(32);
++            throw new ParseError(loc.start, loc.end, 32);
+         }
+         if (isNonSimpleParameterList)
+             parser.flags |= 128;
+-        return parseParenthesizedArrow(parser, context | 2048, scope, privateScope, params, canAssign, 1, start);
++        parser.flags |= parameterFlags;
++        return parseParenthesizedArrow(parser, arrowContext | 2048, scope, privateScope, params, canAssign, 1, start);
+     }
+     if (destructible & 64) {
+         parser.report(63);
+@@ -7235,6 +7361,7 @@ function parseClassDeclaration(parser, context, scope, privateScope, flags) {
+         start = parser.tokenStart;
+         decorators = parseDecorators(parser, context, privateScope);
+     }
++    const outerStrict = context & 1;
+     context = (context | 16384 | 1) ^ 16384;
+     consume(parser, context, 86094);
+     let id = null;
+@@ -7264,12 +7391,14 @@ function parseClassDeclaration(parser, context, scope, privateScope, flags) {
+     let inheritedContext = context;
+     if (consumeOpt(parser, context | 32, 20565)) {
+         superClass = parseLeftHandSideExpression(parser, context, privateScope, 0, 0, 0);
++        if (parser.updateEnd === parser.tokenIndex)
++            parser.report(30, KeywordDescTable[parser.getToken() & 255]);
+         inheritedContext |= 512;
+     }
+     else {
+         inheritedContext = (inheritedContext | 512) ^ 512;
+     }
+-    const body = parseClassBody(parser, inheritedContext, context, scope, privateScope, 2, 0, 8);
++    const body = parseClassBody(parser, inheritedContext, context, scope, privateScope, 2, 0, outerStrict, 8);
+     return parser.finishNode({
+         type: 'ClassDeclaration',
+         id,
+@@ -7282,6 +7411,7 @@ function parseClassExpression(parser, context, privateScope, inGroup, start) {
+     let id = null;
+     let superClass = null;
+     const decorators = parseDecorators(parser, context, privateScope);
++    const outerStrict = context & 1;
+     context = (context | 1 | 16384) ^ 16384;
+     consume(parser, context, 86094);
+     if (parser.getToken() & 4096 && parser.getToken() !== 20565) {
+@@ -7295,12 +7425,14 @@ function parseClassExpression(parser, context, privateScope, inGroup, start) {
+     let inheritedContext = context;
+     if (consumeOpt(parser, context | 32, 20565)) {
+         superClass = parseLeftHandSideExpression(parser, context, privateScope, 0, inGroup, 0);
++        if (parser.updateEnd === parser.tokenIndex)
++            parser.report(30, KeywordDescTable[parser.getToken() & 255]);
+         inheritedContext |= 512;
+     }
+     else {
+         inheritedContext = (inheritedContext | 512) ^ 512;
+     }
+-    const body = parseClassBody(parser, inheritedContext, context, void 0, privateScope, 2, inGroup);
++    const body = parseClassBody(parser, inheritedContext, context, void 0, privateScope, 2, inGroup, outerStrict);
+     parser.assignable = 2;
+     return parser.finishNode({
+         type: 'ClassExpression',
+@@ -7367,7 +7499,7 @@ function parseDecorator(parser, context, privateScope) {
+         expression,
+     }, start);
+ }
+-function parseClassBody(parser, context, inheritedContext, scope, parentScope, kind, inGroup, origin = 0) {
++function parseClassBody(parser, context, inheritedContext, scope, parentScope, kind, inGroup, outerStrict, origin = 0) {
+     const { tokenStart } = parser;
+     const privateScope = parser.createPrivateScopeIfLexical(parentScope);
+     consume(parser, context | 32, 2162700);
+@@ -7391,6 +7523,7 @@ function parseClassBody(parser, context, inheritedContext, scope, parentScope, k
+         }
+         body.push(parseClassElementList(parser, context, scope, privateScope, inheritedContext, kind, decorators, 0, inGroup, decorators.length > 0 ? decoratorStart : parser.tokenStart));
+     }
++    context = (context & -2) | outerStrict;
+     consume(parser, origin & 8 ? context | 32 : context, 1074790415);
+     privateScope?.validatePrivateIdentifierRefs();
+     parser.flags = (parser.flags & -33) | hasConstr;
+@@ -7503,8 +7636,10 @@ function parseClassElementList(parser, context, scope, privateScope, inheritedCo
+             parser.report(137);
+     }
+     if ((kind & 2) === 0) {
+-        if (parser.tokenValue === 'constructor') {
+-            if ((parser.getToken() & 1073741824) === 1073741824) {
++        // The token after the name can be a name itself, so its value says nothing.
++        const name = key?.type === 'Identifier' ? key.name : key?.type === 'Literal' ? key.value : void 0;
++        if (name === 'constructor') {
++            if (parser.getToken() !== 67174411) {
+                 parser.report(131);
+             }
+             else if ((kind & 32) === 0 && parser.getToken() === 67174411) {
+@@ -7522,7 +7657,7 @@ function parseClassElementList(parser, context, scope, privateScope, inheritedCo
+         }
+         else if ((kind & 8192) === 0 &&
+             kind & 32 &&
+-            parser.tokenValue === 'prototype') {
++            name === 'prototype') {
+             parser.report(52);
+         }
+     }
+@@ -7570,7 +7705,7 @@ function parsePrivateIdentifier(parser, context, privateScope, kind) {
+ }
+ function parsePropertyDefinition(parser, context, privateScope, key, state, decorators, start) {
+     let value = null;
+-    if (state & 8)
++    if (state & (8 | 16))
+         parser.report(0);
+     if (parser.getToken() === 1077936155) {
+         nextToken(parser, context | 32);
+@@ -7590,12 +7725,13 @@ function parsePropertyDefinition(parser, context, privateScope, key, state, deco
+                 (state & 64 ? 16384 : 0) |
+                 256 |
+                 65536;
+-        value = parsePrimaryExpression(parser, context | 16, privateScope, 2, 0, 1, 0, 1, tokenStart, 0, 1);
+-        if ((parser.getToken() & 1073741824) !== 1073741824 ||
+-            (parser.getToken() & 4194304) === 4194304) {
+-            value = parseMemberOrUpdateExpression(parser, context | 16, privateScope, value, 0, 0, tokenStart);
+-            value = parseAssignmentExpression(parser, context | 16, privateScope, 0, 0, tokenStart, value);
+-        }
++        value = parseIsolated(parser, () => {
++            const value = parsePrimaryExpression(parser, context | 16, privateScope, 2, 0, 1, 0, 1, tokenStart, 0, 1);
++            if ((parser.getToken() & 1073741824) === 1073741824 &&
++                (parser.getToken() & 4194304) !== 4194304)
++                return value;
++            return parseAssignmentExpression(parser, context | 16, privateScope, 0, 0, tokenStart, parseMemberOrUpdateExpression(parser, context | 16, privateScope, value, 0, 0, tokenStart));
++        });
+     }
+     matchOrInsertSemicolon(parser, context);
+     return parser.finishNode({
 diff --git a/node_modules/meriyah/dist/types/options.d.ts b/node_modules/meriyah/dist/types/options.d.ts
 index aa4ef19..8de057b 100644
 --- a/node_modules/meriyah/dist/types/options.d.ts
