@@ -508,6 +508,17 @@ interface EnvironmentReference {
 	readonly receiver: number | undefined;
 }
 
+/** A strict function that repeats itself for its own tail calls. */
+interface TailLoop {
+	readonly header: number;
+	/** Per parameter, the variable that holds its argument for the next round. */
+	readonly args: ReadonlyArray<number>;
+	/** Returned expressions that are, or may end in, a call by the function's own name. */
+	readonly tails: ReadonlySet<ESTree.Node>;
+	/** The enclosing function's `const` that holds this function, if any. */
+	readonly constant: Binding | undefined;
+}
+
 /** What a plain assignment resolves before it evaluates its value. */
 interface TargetReference {
 	readonly environment: EnvironmentReference | undefined;
@@ -4038,6 +4049,9 @@ class FamilyLowering {
 	#evalEnvironment: Binding | undefined;
 	readonly #annexB = new Map<ESTree.FunctionDeclaration, Binding>();
 	#scriptBlockFunctions: ScriptDeclarations["blockFunctions"] | undefined;
+	/** Functions that initialize a `const` of this family. */
+	readonly #constantFunctions = new Map<ESTree.Expression, Binding>();
+	#tailLoop: TailLoop | undefined;
 
 	constructor(
 		context: ModuleContext,
@@ -4465,6 +4479,7 @@ class FamilyLowering {
 			this.#scopes.push(new Map());
 			this.#markEvalScope([node]);
 		}
+		this.#tailLoop = this.#startTailLoop(node);
 		this.#parameters(node);
 		if (this.#generator) {
 			const position = node.body?.start ?? 0;
@@ -4482,11 +4497,170 @@ class FamilyLowering {
 				this.#scopes.push(new Map());
 				this.#createEvalVariables();
 			}
-			const value = this.#expression(node.body);
-			this.#return(value, node.body.start ?? 0);
+			this.#returnExpression(node.body, node.body.start ?? 0);
 		}
 		if (this.#async) this.#settle();
 		this.#finish(exported);
+	}
+
+	/**
+	 * Strict code has to reuse the frame of a tail call. A function's calls to itself
+	 * do so by jumping back to where its parameters are bound, which gives every round
+	 * its own bindings for closures to capture. `this`, `arguments` and `new.target`
+	 * describe the first call only, so a function that reads its own keeps calling.
+	 */
+	#startTailLoop(
+		node:
+			| ESTree.FunctionDeclaration
+			| ESTree.FunctionExpression
+			| ESTree.ArrowFunctionExpression,
+	): TailLoop | undefined {
+		const { body } = node;
+		if (
+			!body ||
+			!this.#strict ||
+			node.async ||
+			this.#generator ||
+			this.#classFunction ||
+			this.#context.containsEval?.has(node) ||
+			node.params.some(({ type }) => type === "RestElement")
+		)
+			return undefined;
+		const constant =
+			node.type === "FunctionDeclaration"
+				? undefined
+				: this.#outer && this.#outer.#constantFunctions.get(node);
+		const source = this.#context.text.slice(body.start, body.end);
+		const names = [
+			node.type === "FunctionExpression" ? node.id?.name : undefined,
+			constant?.name,
+			this.#isModuleConstant() ? this.name : undefined,
+		].filter((name) => name !== undefined && source.includes(name));
+		if (names.length === 0) return undefined;
+		const tails = new Set<ESTree.Node>();
+		const collect = (expression: ESTree.Expression): boolean => {
+			let found = false;
+			switch (expression.type) {
+				case "CallExpression":
+					found =
+						!expression.optional &&
+						expression.callee.type === "Identifier" &&
+						names.includes(expression.callee.name) &&
+						!expression.arguments.some(({ type }) => type === "SpreadElement");
+					break;
+				case "ConditionalExpression":
+					found = collect(expression.consequent);
+					found = collect(expression.alternate) || found;
+					break;
+				case "LogicalExpression":
+					found = collect(expression.right);
+					break;
+				case "SequenceExpression":
+					found = collect(expression.expressions.at(-1)!);
+			}
+			if (found) tails.add(expression);
+			return found;
+		};
+		if (body.type === "BlockStatement")
+			walkSyntax(
+				body,
+				(statement) => {
+					if (statement.type === "ReturnStatement" && statement.argument)
+						collect(statement.argument);
+				},
+				true,
+			);
+		else collect(body);
+		if (tails.size === 0 || (this.#receiver && readsInvocation(node))) return undefined;
+		const builder = this.builder;
+		const args = node.params.map((param, index) => {
+			const variable = builder.newVariable();
+			builder.write(variable, builder.emit(Op.Param, param.start ?? 0, index));
+			return variable;
+		});
+		const header = builder.newBlock();
+		builder.jump(header, node.start ?? 0);
+		builder.switchTo(header);
+		return { header, args, tails, constant };
+	}
+
+	/** Whether this family is the function a module's `const` always holds. */
+	#isModuleConstant(): boolean {
+		const binding = this.#context.scope.get(this.name);
+		return (
+			this.owner === null &&
+			((binding?.kind === "function" && binding.immutable) ||
+				(binding?.kind === "state" && !binding.mutable)) &&
+			binding.family === this.name
+		);
+	}
+
+	/** Whether `name` always holds the function being lowered. */
+	#isSelf(name: string): boolean {
+		const own = this.#lookup(name);
+		if (own) return own.functionName === true;
+		const outer = this.#outerBinding(name);
+		if (outer) return outer === this.#tailLoop?.constant;
+		return name === this.name && this.#isModuleConstant();
+	}
+
+	#returnExpression(node: ESTree.Expression, position: number): void {
+		if (!this.#returnTail(node, position)) this.#return(this.#expression(node), position);
+	}
+
+	/**
+	 * Returns `node` through the tail loop when it may end in the function's call to
+	 * itself. A `try` or iterator still has work to do after such a call, so inside one
+	 * it is no tail call.
+	 */
+	#returnTail(node: ESTree.Expression, position: number): boolean {
+		const loop = this.#tailLoop;
+		if (!loop?.tails.has(node) || this.#protections.length > 0) return false;
+		const builder = this.builder;
+		const arm = (block: number, expression: ESTree.Expression) => {
+			builder.seal(block);
+			builder.switchTo(block);
+			this.#returnExpression(expression, position);
+		};
+		switch (node.type) {
+			case "CallExpression": {
+				if (node.callee.type !== "Identifier" || !this.#isSelf(node.callee.name))
+					return false;
+				const at = this.#positionOf(node);
+				const values = this.#values(node.arguments);
+				for (const [index, variable] of loop.args.entries())
+					builder.write(variable, values[index] ?? builder.emit(Op.Undefined, at));
+				builder.jump(loop.header, at);
+				return true;
+			}
+			case "ConditionalExpression": {
+				const then = builder.newBlock();
+				const otherwise = builder.newBlock();
+				const at = node.start ?? 0;
+				builder.branch(this.#expression(node.test), then, otherwise, at);
+				arm(then, node.consequent);
+				arm(otherwise, node.alternate);
+				return true;
+			}
+			case "LogicalExpression": {
+				const left = this.#expression(node.left);
+				const right = builder.newBlock();
+				const done = builder.newBlock();
+				this.#logicalBranch(node.operator, left, right, done, node.start ?? 0);
+				builder.seal(done);
+				builder.switchTo(done);
+				this.#return(left, position);
+				arm(right, node.right);
+				return true;
+			}
+			case "SequenceExpression":
+				for (const expression of node.expressions.slice(0, -1))
+					this.#expression(expression);
+				this.#returnExpression(node.expressions.at(-1)!, position);
+				return true;
+			default:
+				return false;
+		}
 	}
 
 	/**
@@ -4672,7 +4846,9 @@ class FamilyLowering {
 					);
 			return {
 				target,
-				argument: this.builder.emit(rest ? Op.Rest : Op.Param, position, index),
+				argument: this.#tailLoop
+					? this.builder.read(this.#tailLoop.args[index]!, position)
+					: this.builder.emit(rest ? Op.Rest : Op.Param, position, index),
 				initializer: param.type === "AssignmentPattern" ? param.right : undefined,
 				position,
 			};
@@ -4956,6 +5132,7 @@ class FamilyLowering {
 					this.#reject(statement, "unsupported `return` at module level");
 					return;
 				}
+				if (statement.argument && this.#returnTail(statement.argument, position)) return;
 				const value = statement.argument
 					? this.#expression(statement.argument)
 					: builder.emit(Op.Undefined, position);
@@ -5844,6 +6021,14 @@ class FamilyLowering {
 					module?.kind === "function" || module?.kind === "state"
 						? module.family
 						: undefined;
+				if (
+					statement.kind === "const" &&
+					(init?.type === "FunctionExpression" ||
+						init?.type === "ArrowFunctionExpression")
+				) {
+					const binding = this.#lookup(target.name);
+					if (binding) this.#constantFunctions.set(init, binding);
+				}
 				const value =
 					family !== undefined && isFunctionDeclarator(statement, declarator)
 						? this.builder.emit(
@@ -6970,10 +7155,7 @@ class FamilyLowering {
 		builder.write(result, left);
 		const right = builder.newBlock();
 		const join = builder.newBlock();
-		if (operator === "&&") builder.branch(left, right, join, position);
-		else if (operator === "||") builder.branch(left, join, right, position);
-		else
-			builder.branch(builder.emit(Op.IsNullish, position, left), right, join, position);
+		this.#logicalBranch(operator, left, right, join, position);
 		builder.seal(right);
 		builder.switchTo(right);
 		builder.write(result, evaluateRight());
@@ -6981,6 +7163,21 @@ class FamilyLowering {
 		builder.seal(join);
 		builder.switchTo(join);
 		return builder.read(result, position);
+	}
+
+	/** Continues at `right` when `left` doesn't decide the result, and at `done` when it does. */
+	#logicalBranch(
+		operator: LogicalOperator,
+		left: number,
+		right: number,
+		done: number,
+		position: number,
+	): void {
+		const { builder } = this;
+		if (operator === "&&") builder.branch(left, right, done, position);
+		else if (operator === "||") builder.branch(left, done, right, position);
+		else
+			builder.branch(builder.emit(Op.IsNullish, position, left), right, done, position);
 	}
 
 	#delete(argument: ESTree.Expression, position: number): number {
@@ -9547,6 +9744,23 @@ class FamilyLowering {
 		}
 		return name;
 	}
+}
+
+/** Whether `node`, not an arrow, reads its own `this`, `arguments`, `new.target` or `super`. */
+function readsInvocation(node: ESTree.Node): boolean {
+	let reads = false;
+	traverseEstree(node, (inner) => {
+		if (reads) return false;
+		if (inner.type === "FunctionDeclaration" || inner.type === "FunctionExpression")
+			return inner === node;
+		reads =
+			inner.type === "ThisExpression" ||
+			inner.type === "Super" ||
+			(inner.type === "MetaProperty" && inner.meta.name === "new") ||
+			(inner.type === "Identifier" && inner.name === "arguments");
+		return undefined;
+	});
+	return reads;
 }
 
 /** Whether evaluating `node` makes a function or class that takes its name from where it goes. */
