@@ -19,8 +19,9 @@ on:
 permissions:
   contents: read
 
+# A dispatch gets a group per ref, so a branch run can't replace main's waiting run.
 concurrency:
-  group: test262
+  group: ${{ github.event_name == 'workflow_dispatch' && format('test262-{0}', github.ref) || 'test262' }}
   cancel-in-progress: false
 
 jobs:
@@ -52,6 +53,13 @@ jobs:
 
       - name: Check the runner environment
         run: npm run env:check -- --json
+
+      # Sets up the pinned Zig and LLD the runner's realms pack is linked with, and restores
+      # the runtime libraries the CI lanes prepared.
+      - name: Prepare the x86-64 Linux runtime pack
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: x86_64-unknown-linux-gnu
 
       - name: Prepare a candidate corpus
         if: github.event_name == 'workflow_dispatch' && inputs.corpus_revision != ''
