@@ -157,6 +157,32 @@ results["one site sees strings, arrays and primitives"] = mixedReceivers([
 	"\u2019",
 ]);
 
+function* unitsAcrossYields(subject) {
+	const first = subject[0];
+	yield first === "a";
+	for (let index = 0; index < subject.length; index++) {
+		const unit = subject[index];
+		if (unit === "b") {
+			yield index;
+			if (unit === "b") yield subject[index + 1] === "c";
+		}
+	}
+	return first === "a" ? "a" : "other";
+}
+function drain(generator) {
+	const seen = [];
+	for (;;) {
+		const { value, done } = generator.next();
+		seen.push(value);
+		if (done) return seen;
+	}
+}
+results["a unit compares the same after its function was suspended"] = [
+	drain(unitsAcrossYields("abcb")),
+	drain(unitsAcrossYields(["b", "x"])),
+	drain(unitsAcrossYields("")),
+];
+
 console.log(
 	JSON.stringify(results, (_key, value) => (value === undefined ? "undefined" : value)),
 );

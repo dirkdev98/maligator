@@ -147,4 +147,14 @@ function checkLengthOrder() {
 	assert(later === 0, "overflow suppresses all later effects");
 }
 checkLengthOrder();
+
+// The loop protects each statement, which may keep one operation that can throw.
+function checkKnownTemplates() {
+	const seen = [];
+	for (const digit of [3])
+		seen.push(`${0}${0}` + 0, `${1}${2}` * digit, -`${1}${2}`, `${1}${2}` + digit);
+	for (const _ of seen.slice(0, 1)) seen.push(`${0}${0}` + 0);
+	assert(seen.join() === "000,36,-12,123,000", "known templates convert like any other");
+}
+checkKnownTemplates();
 console.log("template-literal-coercion PASS");

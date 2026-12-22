@@ -51,6 +51,7 @@ const CASES: ReadonlyArray<readonly [name: string, log: string, result: unknown]
 		"next ReferenceError ReferenceError,next 1 ReferenceError,return 1 1",
 		null,
 	],
+	["an initializer's own generator reads the names bound so far", "", [1, 2, 3, 4, 5, 6]],
 	["a later closure in a loop keeps the names of its own iteration", ",,0,0", [0, 1]],
 	[
 		"a function sees each name of a top level pattern once it is bound",

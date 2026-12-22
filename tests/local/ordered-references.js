@@ -160,6 +160,25 @@ observe("a hoisted function sees each destructured name once it is bound", () =>
 		return peek(() => a) + " " + peek(() => b);
 	}
 });
+observe("an initializer's own generator reads the names bound so far", () => {
+	const fromParameter = (
+		[a, b] = (function* () {
+			yield 1;
+			yield a + 1;
+		})(),
+	) => [a, b];
+	const [c, d] = (function* () {
+		yield 3;
+		yield c + 1;
+	})();
+	const {
+		inner: [e, f] = (function* () {
+			yield 5;
+			yield e + 1;
+		})(),
+	} = {};
+	return [...fromParameter(), c, d, e, f];
+});
 observe("a later closure in a loop keeps the names of its own iteration", () => {
 	const reads = [];
 	for (let round = 0; round < 2; round++) {

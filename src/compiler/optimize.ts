@@ -4,6 +4,7 @@ import {
 	definesValue,
 	forEachValueOperand,
 	GlobalRead,
+	indexFamily,
 	indexPhis,
 	isBinary,
 	isComparison,
@@ -269,7 +270,13 @@ function rewrite(
 	const argumentOf = (jump: number, position: number) =>
 		ir.operands[ir.b[jump]! + position]!;
 
-	const primitive = primitiveValues(ir, block, reachable, liveIncoming);
+	const primitive = primitiveValues(
+		ir,
+		block,
+		(index) => state[index] === CONSTANT,
+		reachable,
+		liveIncoming,
+	);
 	const types = inferTypes(ir, indexPhis(ir), false);
 	// A numeric substitution needs no prefix check if all preceding parts are bounded.
 	const templateLengthBounds = new Map<number, number>();
@@ -590,14 +597,15 @@ function rewrite(
 
 /**
  * Which values are primitives whose coercion neither runs user code nor throws:
- * numbers, booleans, undefined and strings, never a BigInt or a Symbol. A
- * comparison, `typeof` or conversion to a number always yields one. Arithmetic
- * yields one when its operands are, since a BigInt operand gives a BigInt result,
- * and so does a phi when every input that reaches it is one.
+ * numbers, booleans, undefined and strings, never a BigInt or a Symbol. A known
+ * constant is one, and so is the result of a comparison, `typeof` or conversion to a
+ * number. Arithmetic yields one when its operands are, since a BigInt operand gives a
+ * BigInt result, and so does a phi when every input that reaches it is one.
  */
 function primitiveValues(
 	ir: FamilyIr,
 	block: Int32Array,
+	isKnown: (index: number) => boolean,
 	reachable: (index: number) => boolean,
 	liveIncoming: (target: number) => ReadonlyArray<number>,
 ): Uint8Array {
@@ -605,6 +613,7 @@ function primitiveValues(
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		primitive[index] =
+			isKnown(index) ||
 			op === Op.Phi ||
 			op === Op.Number ||
 			op === Op.Boolean ||
@@ -626,7 +635,7 @@ function primitiveValues(
 	for (let changed = true; changed;) {
 		changed = false;
 		for (let index = 0; index < ir.length; index++) {
-			if (primitive[index] === 0) continue;
+			if (primitive[index] === 0 || isKnown(index)) continue;
 			const op = ir.op[index]!;
 			let operandsPrimitive = true;
 			if (op === Op.Phi) {
@@ -675,6 +684,8 @@ function fuseMathCalls(ir: FamilyIr): FamilyIr {
 	const primitive = primitiveValues(
 		ir,
 		block,
+		// The rewrite before this left every constant as its own operation.
+		() => false,
 		() => true,
 		(target) => incoming[target]!,
 	);
@@ -751,11 +762,13 @@ function fuseMathCalls(ir: FamilyIr): FamilyIr {
  * `UnitElement`. Scanning loops then never look up or compare one-unit strings. A
  * read that is not an in-range string index yields -1, and the read and comparisons
  * run as before, so getters and receivers of any kind keep their semantics. Reads
- * whose receiver cannot be a string or whose key cannot be a Number stay as they are.
+ * whose receiver cannot be a string or whose key cannot be a Number stay as they are,
+ * and so does a comparison after a suspension, which saves the element but no unit.
  */
 function fuseCodeUnits(ir: FamilyIr): FamilyIr {
 	if (!ir.op.includes(Op.GetElement)) return ir;
 	const types = inferTypes(ir, indexPhis(ir), false);
+	const suspends = ir.op.includes(Op.Await) ? suspensionBetween(ir) : undefined;
 	const comparisons = new Map<number, Array<{ index: number; unit: number }>>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
@@ -769,7 +782,8 @@ function fuseCodeUnits(ir: FamilyIr): FamilyIr {
 				ir.op[read] !== Op.GetElement ||
 				unit === undefined ||
 				(types[ir.a[read]!]! & Type.string) === 0 ||
-				(types[ir.b[read]!]! & Type.number) === 0
+				(types[ir.b[read]!]! & Type.number) === 0 ||
+				suspends?.(read, index)
 			)
 				continue;
 			const entry = { index, unit };
@@ -803,6 +817,27 @@ function fuseCodeUnits(ir: FamilyIr): FamilyIr {
 		}
 	}
 	return compact(graph);
+}
+
+/** Whether a path from `value` to its use at `user` passes a suspension. */
+function suspensionBetween(ir: FamilyIr): (value: number, user: number) => boolean {
+	const { blockOf, predecessorStart, predecessors } = indexFamily(ir);
+	const suspended = new Uint8Array(ir.blocks);
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.Await) suspended[blockOf[index]!] = 1;
+	return (value, user) => {
+		const home = blockOf[value]!;
+		if (blockOf[user] === home) return false;
+		const seen = new Set([blockOf[user]!]);
+		for (const block of seen)
+			for (let at = predecessorStart[block]!; at < predecessorStart[block + 1]!; at++) {
+				const predecessor = predecessors[at]!;
+				// An await ends its block, so it follows the value in a shared one.
+				if (suspended[predecessor] === 1) return true;
+				if (predecessor !== home) seen.add(predecessor);
+			}
+		return false;
+	};
 }
 
 /** SameValue: distinguishes -0 from +0 and treats NaN as equal to itself. */

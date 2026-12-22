@@ -423,6 +423,67 @@ async function awaitedDefinition() {
 	}
 }
 
+function branchingFields() {
+	const absent = globalThis.absentValue;
+	class Base {
+		first = absent ?? "fallback";
+		#second = absent?.member || "other";
+		constructor(left, right = left, ...rest) {
+			this.values = [
+				left,
+				right,
+				rest.length,
+				arguments.length,
+				this.first,
+				this.#second,
+			];
+			this.late = () => left + right;
+		}
+	}
+	class Derived extends Base {
+		third = absent ? 1 : 2;
+		constructor(left, right) {
+			super(left, right, left);
+			this.own = [left, right, this.third];
+		}
+	}
+	const base = new Base(3, undefined, 5, 6);
+	check(
+		base.values.join() === "3,3,2,4,fallback,other" && base.late() === 6,
+		"parameters after a field initializer that branches",
+	);
+	const derived = new Derived(7, 8);
+	check(
+		derived.values.join() === "7,8,1,3,fallback,other" && derived.own.join() === "7,8,2",
+		"derived parameters after field initializers that branch",
+	);
+}
+
+async function suspendedNewTarget() {
+	async function awaited() {
+		await 1;
+		return new.target;
+	}
+	function* yielded() {
+		yield 1;
+		return new.target;
+	}
+	async function* both() {
+		yield await 1;
+		return new.target;
+	}
+	check((await awaited()) === undefined, "new.target after an await");
+	const generator = yielded();
+	generator.next();
+	check(generator.next("sent").value === undefined, "new.target after a yield");
+	const generated = both();
+	await generated.next();
+	check(
+		(await generated.next("sent")).value === undefined,
+		"new.target in a resumed async generator",
+	);
+}
+
 privateBrands();
 namedPrivateMembers();
 heritageAndHomes();
@@ -432,4 +493,7 @@ throwingDefinitions();
 suspendedDefinition();
 nestedPrivateEnvironment();
 throwingIteratorClose();
-awaitedDefinition().then(() => console.log("class evaluation state preserved"));
+branchingFields();
+awaitedDefinition()
+	.then(suspendedNewTarget)
+	.then(() => console.log("class evaluation state preserved"));

@@ -3845,10 +3845,29 @@ function collectNames(
 	);
 }
 
+/** The position from which `node` runs: an initializer runs before the pattern it follows. */
+function evaluatedFrom(
+	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
+	node: ESTree.Node,
+): number {
+	let from = node.start ?? 0;
+	let child = node;
+	for (;;) {
+		const parent = parents.get(child);
+		if (parent === undefined) return from;
+		if (
+			(parent.type === "VariableDeclarator" && parent.init === child) ||
+			(parent.type === "AssignmentPattern" && parent.right === child)
+		)
+			from = Math.max(0, (parent.start ?? 0) - 1);
+		child = parent;
+	}
+}
+
 /**
  * Adds the names that a nested closure can resolve outside the closure, with the
  * position from which the first such closure can exist: 0 for a hoisted declaration,
- * its start otherwise. A name bound within a closure cannot force an unrelated binding
+ * the position it runs from otherwise. A name bound within a closure cannot force an unrelated binding
  * in the enclosing function into a heap cell.
  */
 function closureNames(root: ESTree.Node, names: Map<string, number>): void {
@@ -3867,7 +3886,7 @@ function closureNames(root: ESTree.Node, names: Map<string, number>): void {
 		) {
 			enclosed.set(
 				node,
-				outer ?? (node.type === "FunctionDeclaration" ? 0 : (node.start ?? 0)),
+				outer ?? (node.type === "FunctionDeclaration" ? 0 : evaluatedFrom(parents, node)),
 			);
 			if (
 				node.type === "Identifier" &&
@@ -4956,7 +4975,10 @@ class FamilyLowering {
 				target,
 				argument: this.#tailLoop
 					? this.builder.read(this.#tailLoop.args[index]!, position)
-					: this.builder.emit(rest ? Op.Rest : Op.Param, position, index),
+					: rest
+						? this.builder.emit(Op.Rest, position, index)
+						: // Field initializers run first and may have left the entry block.
+							this.builder.atEntry(Op.Param, position, index),
 				initializer: param.type === "AssignmentPattern" ? param.right : undefined,
 				position,
 			};
@@ -7604,7 +7626,11 @@ class FamilyLowering {
 		const builder = this.builder;
 		if (this.#staticReceiver !== undefined || this.#initializingField)
 			return builder.emit(Op.Undefined, position);
-		if (this.#receiver) return builder.emit(Op.Invocation, position, 0);
+		// A resumption passes the sent value in the slot of new.target.
+		if (this.#receiver)
+			return this.#async || this.#generator
+				? this.#rawBinding(this.#capturedTarget(), position)
+				: builder.emit(Op.Invocation, position, 0);
 		for (let outer = this.#outer; outer !== undefined; outer = outer.#outer) {
 			if (outer.#initializingField || outer.#staticReceiverBinding)
 				return builder.emit(Op.Undefined, position);
