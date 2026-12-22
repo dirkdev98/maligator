@@ -167,8 +167,13 @@ static MalValue node_module_require(
     MalValue module = mal_node_module_get_builtin(vm, string);
     if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_undefined(module)) return module;
     if (node_module_has_prefix(string, "node:")) {
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-            "No such built-in module", "ERR_UNKNOWN_BUILTIN_MODULE");
+        char *text = nullptr;
+        usize length = 0;
+        if (mal_string_to_utf8_c_string(string, &text, &length) != MAL_UTF8_C_STRING_OK) text = nullptr;
+        char message[512];
+        snprintf(message, sizeof message, "No such built-in module: %s", text == nullptr ? "" : text);
+        free(text);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_UNKNOWN_BUILTIN_MODULE");
         return mal_value_new_undefined();
     }
     node_module_throw_not_found(vm, string, "");

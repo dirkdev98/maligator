@@ -86,12 +86,21 @@ function statementBinding(
 	return undefined;
 }
 
-/** The declaration `local` resolves to at `node`, or undefined for a free name. */
+/**
+ * The declaration `local` resolves to at `node`, or undefined for a free name. The
+ * name in a re-export clause, `export { local } from "m"`, binds an export of `m`
+ * rather than anything in scope, so it resolves to the clause itself.
+ */
 export function bindingAt(
 	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
 	node: ESTree.Node,
 	local: string,
 ): ESTree.Node | undefined {
+	const clause = parents.get(node);
+	if (clause?.type === "ExportSpecifier") {
+		const statement = parents.get(clause);
+		if (statement?.type === "ExportNamedDeclaration" && statement.source) return clause;
+	}
 	for (
 		let child = node, scope = parents.get(child);
 		scope !== undefined;

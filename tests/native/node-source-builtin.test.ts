@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -233,3 +233,95 @@ describe.each([
 		});
 	},
 );
+
+describe("loaders that leave their module, with eval off", () => {
+	const keys = "node:test,node:http2,http2,node:missing-example";
+	const settle = `function settle(r, keys) {
+	return keys
+		.map((key) => {
+			try {
+				return typeof r(key);
+			} catch (error) {
+				return [error.name, error.code, error.message].join(" ");
+			}
+		})
+		.join(" ");
+}
+`;
+	/** A program that settles runtime keys through `loader`, in the parent and in a pool worker. */
+	const program = (
+		name: string,
+		{ bridge, header, loader }: { bridge?: string; header: string; loader: string },
+	) => {
+		const directory = join(outDir, name);
+		mkdirSync(directory, { recursive: true });
+		const files: Record<string, string> = {
+			"package.json": '{ "type": "module" }\n',
+			"reference.mjs": `${header}${settle}console.log(settle(${loader}, process.env.KEYS.split(",")));\n`,
+			"worker.mjs": `${header}${settle}export function run(_context, keys) {\n\treturn settle(${loader}, keys);\n}\n`,
+			"main.mjs": `import { createPool, createWorkerUrl } from "maligator:workers";
+${header}${settle}const keys = process.env.KEYS.split(",");
+const pool = createPool(createWorkerUrl("./worker.mjs", import.meta.url), { size: 1 });
+try {
+	console.log(settle(${loader}, keys));
+	console.log(await pool.run("run", [keys]));
+} finally {
+	await pool.terminate();
+}
+`,
+			...(bridge === undefined ? {} : { "bridge.mjs": bridge }),
+		};
+		for (const [file, text] of Object.entries(files))
+			writeFileSync(join(directory, file), text);
+		return directory;
+	};
+	const bridged = {
+		header: 'import { createRequire } from "./bridge.mjs";\n',
+		loader: "createRequire(import.meta.url)",
+	};
+
+	it.each([
+		{
+			name: "bridge-import-export",
+			title: "imported, then exported, by another module",
+			...bridged,
+			bridge: 'import { createRequire } from "node:module";\nexport { createRequire };\n',
+		},
+		{
+			name: "bridge-reexport",
+			title: "re-exported by another module",
+			...bridged,
+			bridge: 'export { createRequire } from "node:module";\n',
+		},
+		{
+			name: "borrowed-lookup",
+			title: "borrowed from process.getBuiltinModule",
+			header: "",
+			loader: "process.getBuiltinModule",
+		},
+		{
+			name: "returned-loader",
+			title: "returned by the loader's valueOf",
+			header:
+				'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\n',
+			loader: "require.valueOf()",
+		},
+	])(
+		"a loader $title settles runtime keys as Node does in the parent and a pool worker",
+		(variant) => {
+			const directory = program(variant.name, variant);
+			const environment = { KEYS: keys };
+			const reference = nodeReferenceOutput([join(directory, "reference.mjs")], {
+				env: { ...process.env, ...environment },
+			});
+			const pair = buildBackendPairFromOneProgramImage({
+				fixture: join(directory, "main.mjs"),
+				name: `leaving-${variant.name}`,
+				outDir,
+				config: resolveBuildConfig({ engine: { eval: false } }),
+			});
+			for (const binary of [pair.compiled, pair.interpreted])
+				expect(runToStdout(binary, { env: environment })).toBe(reference.repeat(2));
+		},
+	);
+});

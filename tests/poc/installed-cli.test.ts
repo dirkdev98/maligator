@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	cpSync,
 	mkdirSync,
+	readFileSync,
 	realpathSync,
 	renameSync,
 	rmSync,
@@ -11,11 +13,14 @@ import {
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { PREBUILT_RUNTIME_DIRECTORY } from "../../src/prebuilt-runtime.ts";
+import { runtimeCompilerSymbols } from "../helpers/native-symbols.ts";
 import { buildsNative, prepareHostPack, removeProjects, scratchRoot } from "./support.ts";
 
 // Preparation compiles the runtime when the artifact cache lacks it.
 const PREPARE_TIMEOUT_MS = 20 * 60_000;
 const BUILD_TIMEOUT_MS = 120_000;
+// Six builds of an application that links every source builtin.
+const BRIDGE_TIMEOUT_MS = 6 * BUILD_TIMEOUT_MS;
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -29,15 +34,20 @@ function projectWith(root: string, files: Readonly<Record<string, string>>): str
 	return project;
 }
 
+function sha256(file: string): string {
+	return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
 describe.skipIf(!buildsNative)("an installed CLI", () => {
 	let installation = "";
+	let pack = "";
 
 	/**
 	 * Builds the CLI from a copy of the checkout and deletes the copy, so a read of the
 	 * sources the CLI was built from fails as it would on a user's machine.
 	 */
 	beforeAll(() => {
-		const pack = prepareHostPack({}).packJson;
+		pack = prepareHostPack({}).packJson;
 		const evalPack = prepareHostPack({
 			realmsEnabled: true,
 			runtimeCompiler: true,
@@ -99,12 +109,17 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 
 	/**
 	 * Runs `executable` as a user's shell runs an installed CLI and what it builds: with
-	 * no Maligator overrides, such as a runtime pack, and an empty cache. PATH stays,
-	 * since it names the linker on Linux.
+	 * no Maligator overrides, such as a runtime pack, and an empty cache unless a
+	 * cache `root` is reused. PATH stays, since it names the linker on Linux.
 	 */
-	function installed(cwd: string, executable: string, args: ReadonlyArray<string>) {
-		const root = realpathSync(scratchRoot());
-		mkdirSync(path.join(root, "tmp"));
+	function installed(
+		cwd: string,
+		executable: string,
+		args: ReadonlyArray<string>,
+		root = realpathSync(scratchRoot()),
+		overrides: Readonly<Record<string, string>> = {},
+	) {
+		mkdirSync(path.join(root, "tmp"), { recursive: true });
 		const env = Object.fromEntries(
 			Object.entries(process.env).filter(([name]) => !name.startsWith("MALIGATOR_")),
 		);
@@ -114,6 +129,7 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 				...env,
 				MALIGATOR_CACHE_DIR: path.join(root, "cache"),
 				TMPDIR: path.join(root, "tmp"),
+				...overrides,
 			},
 			encoding: "utf8",
 		});
@@ -167,7 +183,7 @@ try {
 				"maligator.build.ts": "export default { engine: { eval: true } };\n",
 				"main.mjs": `import { createPool, createWorkerUrl } from "maligator:workers";
 
-const [source, body] = process.argv.slice(2);
+const [source, body, key] = process.argv.slice(2);
 const run = (0, eval);
 const value = { toString() { throw new Error("eval coerced its input"); } };
 console.log(run(source), run("var __empty") === undefined, run(value) === value);
@@ -180,30 +196,142 @@ function make() {
 const a = make(), b = make();
 console.log(a(3), a !== b, a.prototype !== b.prototype);
 
+const namespace = await import(key);
+console.log(typeof namespace.default, namespace === (await import(key)));
+
 const pool = createPool(createWorkerUrl("./jobs.mjs", import.meta.url), { size: 1 });
 try {
-	console.log(await pool.run("compile", [source, 5]));
+	console.log(await pool.run("compile", [source, 5, key]));
 } finally {
 	await pool.terminate();
 }
 `,
-				"jobs.mjs": `export function compile(_context, source, offset) {
-	return eval(source) + offset;
+				"jobs.mjs": `export async function compile(_context, source, offset, key) {
+	const namespace = await import(key);
+	return [eval(source) + offset, typeof namespace.default, namespace === (await import(key))].join(" ");
 }
 `,
 			});
-			const built = installed(project, path.join(installation, "bin/maligator"), [
-				"build",
-				"main.mjs",
-			]);
+			const cli = path.join(installation, "bin/maligator");
+			const built = installed(project, cli, ["build", "main.mjs"]);
 			expect(built.status, built.stderr).toBe(0);
-			const run = installed(project, built.stdout.trim(), [
-				"1; if (true) { 6 * 7 }",
-				"return p + offset",
-			]);
+			const product = built.stdout.trim();
+			const args = ["1; if (true) { 6 * 7 }", "return p + offset", "node:test"];
+			const expected = "42 true true\n15 true true\nfunction true\n47 function true\n";
+			const run = installed(project, product, args);
 			expect(run.status, run.stderr).toBe(0);
-			expect(run.stdout).toBe("42 true true\n15 true true\n47\n");
+			expect(run.stdout).toBe(expected);
+			const digest = sha256(product);
+
+			const config = path.join(project, "maligator.build.ts");
+			writeFileSync(
+				config,
+				'export default { engine: { eval: true, primordials: "mutable" } };\n',
+			);
+			const incompatible = installed(project, cli, ["build", "main.mjs"]);
+			expect(incompatible.status).not.toBe(0);
+			expect(incompatible.stderr).toContain("runtime pack");
+			writeFileSync(config, 'export default { engine: { eval: "compile-check" } };\n');
+			const checked = installed(project, cli, ["build", "jobs.mjs"]);
+			expect(checked.status).not.toBe(0);
+			expect(checked.stderr).toContain('engine.eval is "compile-check": eval');
+			expect(sha256(product)).toBe(digest);
+			expect(installed(project, product, args).stdout).toBe(expected);
 		},
 		BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"keeps createRequire loaders that a bridge module hands on in an eval-off application and its worker",
+		async () => {
+			const exported =
+				'import { createRequire } from "node:module";\nexport { createRequire };\n';
+			const reexported = 'export { createRequire } from "node:module";\n';
+			const settle = `function settle(r, keys) {
+	return keys
+		.map((key) => {
+			try {
+				return typeof r(key);
+			} catch (error) {
+				return [error.name, error.code, error.message].join(" ");
+			}
+		})
+		.join(" ");
+}
+`;
+			const project = projectWith(realpathSync(scratchRoot()), {
+				"package.json": '{ "name": "bridge-app", "type": "module" }\n',
+				"label.txt": "bridged\n",
+				"bridge.mjs": exported,
+				"main.mjs": `import { embedFile } from "maligator:assets";
+import { createPool, createWorkerUrl } from "maligator:workers";
+import { createRequire } from "./bridge.mjs";
+${settle}
+const keys = process.argv.slice(2);
+const label = embedFile("./label.txt").text().trim();
+const pool = createPool(createWorkerUrl("./jobs.mjs", import.meta.url), { size: 1 });
+try {
+	console.log(label, settle(createRequire(import.meta.url), keys));
+	console.log(label, await pool.run("answer", [keys]));
+} finally {
+	await pool.terminate();
+}
+`,
+				"jobs.mjs": `import { createRequire } from "./bridge.mjs";
+${settle}
+export function answer(_context, keys) {
+	return settle(createRequire(import.meta.url), keys);
+}
+`,
+			});
+			const keys = ["node:test", "node:http2", "http2", "node:missing-example"];
+			const answers =
+				"function object object Error ERR_UNKNOWN_BUILTIN_MODULE No such built-in module: node:missing-example";
+			const cli = path.join(installation, "bin/maligator");
+			const cache = realpathSync(scratchRoot());
+			const buildAndRun = (
+				label: string,
+				build = () => installed(project, cli, ["build", "main.mjs", "--persist"], cache),
+			) => {
+				const built = build();
+				expect(built.status, built.stderr).toBe(0);
+				const product = built.stdout.trim();
+				const run = installed(project, product, keys);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout).toBe(`${label} ${answers}\n`.repeat(2));
+				return product;
+			};
+
+			const product = buildAndRun("bridged");
+			expect(await runtimeCompilerSymbols(product)).toEqual([]);
+			writeFileSync(path.join(project, "label.txt"), "edited\n");
+			buildAndRun("edited");
+			writeFileSync(path.join(project, "bridge.mjs"), reexported);
+			buildAndRun("edited");
+			writeFileSync(path.join(project, "bridge.mjs"), exported);
+			const restarted = sha256(buildAndRun("edited"));
+			expect(
+				sha256(
+					buildAndRun("edited", () => installed(project, cli, ["build", "main.mjs"])),
+				),
+			).toBe(restarted);
+			const nodeHosted = () =>
+				installed(
+					project,
+					process.execPath,
+					[path.join(repositoryRoot, "src/index.ts"), "build", "main.mjs"],
+					undefined,
+					{ MALIGATOR_RUNTIME_PACK: pack },
+				);
+			// Linked source builtins name the compiler's sources, which the Node host
+			// reads from the checkout, so only the output matches the installed build.
+			buildAndRun("edited", nodeHosted);
+			writeFileSync(
+				path.join(project, "maligator.build.ts"),
+				'export default { engine: { eval: "compile-check" } };\n',
+			);
+			expect(await runtimeCompilerSymbols(buildAndRun("edited"))).toEqual([]);
+		},
+		BRIDGE_TIMEOUT_MS,
 	);
 });

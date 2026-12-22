@@ -886,7 +886,6 @@ export function analyzeModule(
 	if (
 		!runtimeSource &&
 		(text.includes("worker_threads") ||
-			text.includes("getBuiltinModule") ||
 			(text.includes("import") && text.includes("meta")))
 	) {
 		const aliases = new Map<string, ESTree.Expression>();
@@ -957,21 +956,6 @@ export function analyzeModule(
 			!ancestors.some((parent) => localBindings(parent).has(node.name));
 		const alias = (node: ESTree.Node | undefined): ESTree.Node | undefined =>
 			unshadowed(node) ? (aliases.get(node.name) ?? node) : node;
-		// `process`, `globalThis.process`, or a module constant holding either.
-		const processObject = (node: ESTree.Node): boolean => {
-			const target = alias(node);
-			if (unshadowed(target))
-				return target.name === "process" && scope.get("process") === undefined;
-			return (
-				target?.type === "MemberExpression" &&
-				!target.computed &&
-				unshadowed(target.object) &&
-				target.object.name === "globalThis" &&
-				scope.get("globalThis") === undefined &&
-				target.property.type === "Identifier" &&
-				target.property.name === "process"
-			);
-		};
 		const factory = (node: ESTree.Node): WorkerRequest["factory"] => {
 			const callee = alias(node);
 			const receiver = callee?.type === "MemberExpression" ? callee.object : callee;
@@ -1081,26 +1065,6 @@ export function analyzeModule(
 				}
 				if (node.type !== "CallExpression") return;
 				const callee = node.callee;
-				if (
-					callee.type === "MemberExpression" &&
-					!callee.computed &&
-					processObject(callee.object) &&
-					callee.property.type === "Identifier" &&
-					callee.property.name === "getBuiltinModule"
-				) {
-					// The runtime answers only with modules whose installers the program
-					// links, so a literal request links its module like an import would.
-					const argument = node.arguments[0];
-					if (argument?.type === "Literal" && typeof argument.value === "string") {
-						const specifier = canonicalHostSpecifier(argument.value);
-						if (hostImportSlot(specifier, "default") >= 0)
-							hostInitializers.add(specifier);
-						else recordSourceBuiltinLoad(argument, specifier, imports);
-					} else {
-						recordSourceBuiltins(node);
-					}
-					return;
-				}
 				const origin = factory(callee);
 				if (origin !== undefined) request(node.arguments[0], node.arguments[1], origin);
 				else if (unshadowed(callee)) {
@@ -1133,11 +1097,13 @@ export function analyzeModule(
 				candidates.push(declarator as ConstantDeclarator);
 		}
 	}
-	const createdRequireSites = collectCreatedRequires(
+	const createdRequireSites = collectLoaders(
 		candidates,
 		program,
 		scope,
 		imports,
+		!runtimeSource && text.includes("getBuiltinModule"),
+		(specifier) => hostInitializers.add(specifier),
 		recordSourceBuiltins,
 	);
 	const constantNames = new Set<string>();
@@ -2722,48 +2688,163 @@ function recordSourceBuiltinLoad(
 	return true;
 }
 
+/** A value that loads modules at run time, or an object it is a property of. */
+type LoaderValue =
+	| { readonly kind: "factory" }
+	| { readonly kind: "holder" }
+	| { readonly kind: "require"; readonly base: string }
+	| { readonly kind: "lookup" }
+	| { readonly kind: "process" };
+
+const FACTORY: LoaderValue = { kind: "factory" };
+const HOLDER: LoaderValue = { kind: "holder" };
+const LOOKUP: LoaderValue = { kind: "lookup" };
+const PROCESS: LoaderValue = { kind: "process" };
+/** Host exports that load modules or hold a loader, by slot. */
+const HOST_LOADERS = new Map<number, LoaderValue>(
+	(
+		[
+			["node:module", "createRequire", FACTORY],
+			["node:module", "Module", HOLDER],
+			["node:module", "default", HOLDER],
+			["node:module", NODE_HOST_NAMESPACE, HOLDER],
+			["node:process", "getBuiltinModule", LOOKUP],
+			["node:process", "default", PROCESS],
+			["node:process", NODE_HOST_NAMESPACE, PROCESS],
+		] as const
+	).map(([specifier, name, value]) => [hostImportSlot(specifier, name), value]),
+);
+/** Properties of a `createRequire` loader that hold data rather than another loader. */
+const REQUIRE_DATA = new Set(["cache", "extensions", "main"]);
+
+/** The key a member read names, or undefined when it is computed at run time. */
+function staticKey(node: ESTree.MemberExpression | ESTree.Property): string | undefined {
+	const key = node.type === "MemberExpression" ? node.property : node.key;
+	if (!node.computed && key.type === "Identifier") return key.name;
+	return key.type === "Literal" && typeof key.value === "string" ? key.value : undefined;
+}
+
 /**
- * Collects what the loaders `createRequire` makes can request. A loader bound to a
- * module constant and called with a literal links what the literal names. Any other
- * use of a loader can request any module at run time, so like a computed request it
- * links every source builtin: a loader passed to other code, stored, exported or
- * invoked through `call`, `apply` or `bind`, and a loader made where no constant
- * holds it, from `createRequire` or from the `node:module` object.
+ * Whether `parent` discards or only tests its operand `node`: it calls no code with
+ * the value and passes it nowhere, so `typeof process.getBuiltinModule` links nothing.
  */
-function collectCreatedRequires(
+function testsOnly(parent: ESTree.Node, node: ESTree.Node): boolean {
+	switch (parent.type) {
+		case "ExpressionStatement":
+			return true;
+		case "UnaryExpression":
+			return ["typeof", "!", "void", "delete"].includes(parent.operator);
+		case "BinaryExpression":
+			return parent.operator === "===" || parent.operator === "!==";
+		case "LogicalExpression":
+			return parent.operator === "&&" && parent.left === node;
+		case "IfStatement":
+		case "ConditionalExpression":
+		case "WhileStatement":
+		case "DoWhileStatement":
+		case "ForStatement":
+			return parent.test === node;
+		default:
+			return false;
+	}
+}
+
+/**
+ * Collects what the module loaders a module holds can request: the loaders
+ * `createRequire` makes, and `process.getBuiltinModule`. Each occurrence of a loader,
+ * of `createRequire`, or of an object holding one is classified alike, whether it
+ * reaches the module through an import, a re-export, a module constant or a property
+ * read. A direct call with a literal links what the literal names. Any other use hands
+ * the loader to code the compiler does not follow, so like a computed request it links
+ * every source builtin: a loader passed to other code, stored, exported or
+ * re-exported, called through `call`, `apply` or `bind`, returned by one of its own
+ * methods such as `valueOf`, or made where no `const` holds it. Only a module constant
+ * initialized by a direct `createRequire` call with a literal or `import.meta.url`
+ * base keeps the literal requests of its loader.
+ *
+ * `process` is followed only through its property reads, and only in a module that
+ * names `getBuiltinModule` (`followLookups`), since programs pass `process` around all
+ * the time. A `process` that other code receives still answers `getBuiltinModule`
+ * with the modules the program links.
+ */
+function collectLoaders(
 	candidates: ReadonlyArray<ConstantDeclarator>,
 	program: ESTree.Program,
 	scope: ReadonlyMap<string, ModuleBinding>,
 	imports: Array<ImportRecord>,
+	followLookups: boolean,
+	onHostLoad: (specifier: string) => void,
 	onComputedLoad: (node: ESTree.Node) => void,
 ): ReadonlyMap<ESTree.CallExpression, string> {
 	const sites = new Map<ESTree.CallExpression, string>();
 	const createRequire = hostImportSlot("node:module", "createRequire");
-	// The imports of `createRequire` and of the objects that hold it, with their slots.
-	const holders = new Set(
-		["default", "Module", NODE_HOST_NAMESPACE].map((name) =>
-			hostImportSlot("node:module", name),
-		),
-	);
-	const factories = new Map<ESTree.Node, number>();
+	// What each declaration holds, keyed by the node `bindingAt` resolves a name to.
+	const bindings = new Map<ESTree.Node, LoaderValue>();
 	const names = new Set<string>();
+	const bind = (declaration: ESTree.Node, name: string, value: LoaderValue) => {
+		bindings.set(declaration, value);
+		names.add(name);
+	};
+	// A re-export hands a host loader on without naming a local binding.
+	const reexports: Array<{ node: ESTree.Node; value: LoaderValue }> = [];
 	for (const statement of program.body) {
-		if (statement.type !== "ImportDeclaration") continue;
-		for (const specifier of statement.specifiers) {
-			const binding = scope.get(specifier.local.name);
-			if (
-				binding?.kind === "host" &&
-				(binding.slot === createRequire || holders.has(binding.slot))
-			) {
-				factories.set(specifier, binding.slot);
-				names.add(specifier.local.name);
+		if (statement.type === "ImportDeclaration") {
+			for (const clause of statement.specifiers) {
+				const binding = scope.get(clause.local.name);
+				const value =
+					binding?.kind === "host" ? HOST_LOADERS.get(binding.slot) : undefined;
+				if (
+					value !== undefined &&
+					(followLookups || (value !== LOOKUP && value !== PROCESS))
+				)
+					bind(clause, clause.local.name, value);
 			}
+			continue;
 		}
+		if (
+			(statement.type !== "ExportNamedDeclaration" &&
+				statement.type !== "ExportAllDeclaration") ||
+			!statement.source
+		)
+			continue;
+		const specifier = canonicalHostSpecifier(String(statement.source.value));
+		const reexport = (node: ESTree.Node, name: string) => {
+			const value = HOST_LOADERS.get(hostImportSlot(specifier, name));
+			if (value !== undefined) reexports.push({ node, value });
+		};
+		if (statement.type === "ExportNamedDeclaration")
+			for (const clause of statement.specifiers)
+				reexport(clause, exportName(clause.local));
+		else if (statement.exported) reexport(statement, NODE_HOST_NAMESPACE);
+		else
+			for (const [slot, value] of HOST_LOADERS) {
+				const { specifier: module, imported } = HOST_IMPORTS[slot]!;
+				// `export *` passes on every named export, which leaves out the default.
+				if (
+					module === specifier &&
+					imported !== "default" &&
+					imported !== NODE_HOST_NAMESPACE
+				) {
+					reexports.push({ node: statement, value });
+					break;
+				}
+			}
 	}
-	if (factories.size === 0) return sites;
-	const loaders = new Map<ESTree.Node, string>();
 	for (const declarator of candidates) {
 		const { init } = declarator;
+		if (followLookups) {
+			const global = init.type === "MemberExpression" ? init.object : init;
+			const free = (name: string) =>
+				global.type === "Identifier" && global.name === name && !scope.has(name);
+			if (
+				init.type === "MemberExpression"
+					? free("globalThis") && staticKey(init) === "process"
+					: free("process")
+			) {
+				bind(declarator, declarator.id.name, PROCESS);
+				continue;
+			}
+		}
 		if (
 			init.type !== "CallExpression" ||
 			init.optional ||
@@ -2787,17 +2868,18 @@ function collectCreatedRequires(
 		)
 			base = "";
 		else continue;
-		loaders.set(declarator, base);
-		names.add(declarator.id.name);
+		bind(declarator, declarator.id.name, { kind: "require", base });
 		sites.set(init, base);
 	}
+	if (bindings.size === 0 && reexports.length === 0 && !followLookups) return sites;
+	if (followLookups) names.add("process").add("globalThis");
 	const parents = new Map<ESTree.Node, ESTree.Node>();
-	const references: Array<{ node: ESTree.Identifier; key: string | number | null }> = [];
+	const references: Array<ESTree.Identifier> = [];
 	traverseEstree(program, (node, { parent, key }) => {
 		if (parent === null) return;
 		parents.set(node, parent);
 		if (node.type === "Identifier" && names.has(node.name) && isReference(parent, key))
-			references.push({ node, key });
+			references.push(node);
 	});
 	const seen = new Set<string>();
 	const load = (call: ESTree.CallExpression, base: string) => {
@@ -2820,44 +2902,94 @@ function collectCreatedRequires(
 			createdRequireBase: base,
 		});
 	};
-	for (const { node, key } of references) {
-		const binding = bindingAt(parents, node, node.name);
-		if (binding === undefined) continue;
-		const parent = parents.get(node)!;
-		const member =
-			parent.type === "MemberExpression" &&
-			!parent.computed &&
-			parent.property.type === "Identifier"
-				? parent.property.name
-				: undefined;
-		const call = parents.get(parent);
-		const base = loaders.get(binding);
-		if (base !== undefined) {
-			if (parent.type === "CallExpression" && key === "callee") load(parent, base);
-			else if (
-				member === "resolve" &&
-				call?.type === "CallExpression" &&
-				call.callee === parent
-			)
-				load(call, base);
-			// Reading another property, such as `cache` or an uncalled `resolve`, loads nothing.
-			else if (
-				member === undefined ||
-				member === "call" ||
-				member === "apply" ||
-				member === "bind"
-			)
-				onComputedLoad(node);
-			continue;
+	// The runtime answers only with modules whose installers the program links, so a
+	// literal request links its module like an import would.
+	const lookup = (call: ESTree.CallExpression) => {
+		const request = call.arguments[0];
+		if (request?.type !== "Literal" || typeof request.value !== "string") {
+			onComputedLoad(call);
+			return;
 		}
-		const slot = factories.get(binding);
-		if (slot === undefined) continue;
-		if (
-			slot === createRequire
-				? !(parent.type === "CallExpression" && sites.has(parent))
-				: member === undefined || member === "createRequire" || member === "Module"
-		)
-			onComputedLoad(node);
+		const specifier = canonicalHostSpecifier(request.value);
+		if (hostImportSlot(specifier, "default") >= 0) onHostLoad(specifier);
+		else recordSourceBuiltinLoad(request, specifier, imports);
+	};
+	const classify = (occurrence: ESTree.Node, value: LoaderValue): void => {
+		let node = occurrence;
+		let parent = parents.get(node);
+		while (parent?.type === "ChainExpression") {
+			node = parent;
+			parent = parents.get(node);
+		}
+		if (parent === undefined) return;
+		const member =
+			parent.type === "MemberExpression" && parent.object === node ? parent : undefined;
+		const key = member && staticKey(member);
+		if (value.kind === "process") {
+			if (member !== undefined) {
+				if (key === "getBuiltinModule") classify(member, LOOKUP);
+				else if (key === undefined) onComputedLoad(member);
+				return;
+			}
+			const pattern =
+				parent.type === "VariableDeclarator" && parent.init === node
+					? parent.id
+					: parent.type === "AssignmentExpression" && parent.right === node
+						? parent.left
+						: undefined;
+			if (
+				pattern?.type === "ObjectPattern" &&
+				pattern.properties.some(
+					(property) =>
+						property.type === "RestElement" ||
+						(property.type === "Property" &&
+							(staticKey(property) ?? "getBuiltinModule") === "getBuiltinModule"),
+				)
+			)
+				onComputedLoad(pattern);
+			return;
+		}
+		if (testsOnly(parent, node)) return;
+		if (parent.type === "CallExpression" && parent.callee === node) {
+			if (value.kind === "require") return load(parent, value.base);
+			if (value.kind === "lookup") return lookup(parent);
+			if (value.kind === "factory" && sites.has(parent)) return;
+		} else if (member !== undefined && key !== undefined) {
+			if (value.kind === "require") {
+				if (key === "resolve") {
+					const call = parents.get(member);
+					if (call?.type === "CallExpression" && call.callee === member)
+						load(call, value.base);
+					return;
+				}
+				if (REQUIRE_DATA.has(key)) return;
+			} else if (value.kind === "holder") {
+				if (key === "createRequire") return classify(member, FACTORY);
+				if (key === "Module" || key === "default") return classify(member, HOLDER);
+				return;
+			}
+		}
+		onComputedLoad(node);
+	};
+	for (const { node, value } of reexports) classify(node, value);
+	for (const node of references) {
+		const binding = bindingAt(parents, node, node.name);
+		const value =
+			binding !== undefined
+				? bindings.get(binding)
+				: node.name === "process"
+					? PROCESS
+					: undefined;
+		if (value !== undefined) classify(node, value);
+		else if (binding === undefined && node.name === "globalThis") {
+			const parent = parents.get(node)!;
+			if (
+				parent.type === "MemberExpression" &&
+				parent.object === node &&
+				staticKey(parent) === "process"
+			)
+				classify(parent, PROCESS);
+		}
 	}
 	return sites;
 }

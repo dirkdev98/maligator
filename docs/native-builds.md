@@ -257,7 +257,10 @@ source to link the complete builtin. Runtime lookup returns the complete linked
 module, or `undefined` when the module is unavailable. A computed specifier also
 reaches the built-ins implemented in TypeScript: a program without runtime eval links
 all of them, and an eval-enabled program loads them from its
-[runtime compiler component](#runtime-packs).
+[runtime compiler component](#runtime-packs). Handing `process.getBuiltinModule`,
+`createRequire` or a loader it makes to other code counts as a computed specifier
+too, whether the program passes, stores, exports or re-exports it, or reads it back
+through one of its methods such as `valueOf`.
 
 The compiler can link a smaller installer when every use of a host module is a
 static export read. Passing the module object to other code, enumerating it, or
