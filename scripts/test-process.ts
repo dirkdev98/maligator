@@ -107,7 +107,13 @@ export async function runTestProcess(
 		if (options.keepArtifacts === true) {
 			console.log(`[test-artifacts] retained ${temporary}`);
 		} else {
-			rmSync(temporary, { recursive: true, force: true });
+			// A store trims itself in a detached process, which can still write its usage here.
+			rmSync(temporary, {
+				recursive: true,
+				force: true,
+				maxRetries: 10,
+				retryDelay: 100,
+			});
 		}
 	}
 }
