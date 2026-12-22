@@ -53,5 +53,6 @@ const MalPocInstaller MAL_POC_INSTALLER_ROW = {
     .version = MAL_POC_INSTALLER_VERSION,
     .installer_count = countof(installers),
     .installers = installers,
+    .engine_policy = MAL_ENGINE_POLICY_NODE_HOST,
     .name = MAL_POC_INSTALLER_NAME,
 };

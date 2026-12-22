@@ -897,8 +897,8 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->fibers_head = nullptr;
     // Host context (reactor/timers) is attached by the host layer, not the engine.
     vm->host = nullptr;
-    vm->host_personality_installed = false;
-    vm->host_node = false;
+    vm->host_personality = MAL_HOST_PERSONALITY_NONE;
+    vm->host_node = (vm->engine_policy & MAL_ENGINE_POLICY_NODE_HOST) != 0;
     vm->web_groups_published = 0;
     vm->console_node_hooks = nullptr;
     vm->prepared_values = nullptr;

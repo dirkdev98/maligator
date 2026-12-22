@@ -33,10 +33,10 @@ static MalObject *personality_global(MalVm *vm) {
  * earlier web personality; installers run before any JavaScript, so nothing has
  * observed the web one yet.
  */
-static bool personality_begin(MalVm *vm, bool node) {
-    if (vm->host_personality_installed && (vm->host_node || !node)) return false;
-    vm->host_personality_installed = true;
-    vm->host_node = node;
+static bool personality_begin(MalVm *vm, MalHostPersonality personality) {
+    if (vm->host_personality >= personality) return false;
+    vm->host_personality = personality;
+    if (personality == MAL_HOST_PERSONALITY_NODE) vm->host_node = true;
     return true;
 }
 
@@ -44,12 +44,12 @@ static bool personality_begin(MalVm *vm, bool node) {
 // API classes install by use (web_surface.h). An isolate without a host event loop,
 // such as an installer test, gets no timers.
 static void personality_web(MalVm *vm) {
-    if (!personality_begin(vm, false) || mal_host(vm) == nullptr) return;
+    if (!personality_begin(vm, MAL_HOST_PERSONALITY_WEB) || mal_host(vm) == nullptr) return;
     mal_host_timers_install(vm, personality_global(vm));
 }
 
 static void personality_node(MalVm *vm) {
-    if (!personality_begin(vm, true)) return;
+    if (!personality_begin(vm, MAL_HOST_PERSONALITY_NODE)) return;
     vm->rejection_error = mal_node_rejection_error;
     mal_host_install_node_console_hooks(vm, nullptr, 0, nullptr);
     if (mal_host(vm) == nullptr) return;

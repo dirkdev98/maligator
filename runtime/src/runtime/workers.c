@@ -5486,7 +5486,7 @@ void mal_host_install_maligator_internal_workers(
     (void) launch;
     // The public pool cancels tasks with AbortController even on a minimal host, which
     // installs no web globals by use.
-    if (!vm->host_personality_installed) mal_host_install_web_events(vm, nullptr, 0, launch);
+    if (vm->host_personality == MAL_HOST_PERSONALITY_NONE) mal_host_install_web_events(vm, nullptr, 0, launch);
     if (thrown(vm)) return;
     if (!mal_workers_install(vm)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "maligator:workers requires a host event loop");

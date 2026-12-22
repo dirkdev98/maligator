@@ -1374,9 +1374,10 @@ typedef struct MalSourceBuiltinProvider {
 } MalSourceBuiltinProvider;
 
 /**
- * Language features the build's engine policy withholds from a program. The
- * runtime archive is the same for every policy; the root image carries the policy
- * and mal_vm_init adopts it for the isolate. Zero is the full language.
+ * What the build's engine policy settles for a program: language features it withholds
+ * and the host it runs as. The runtime archive is the same for every policy; the root
+ * image carries the policy and mal_vm_init adopts it for the isolate. Zero is the full
+ * language on a web host.
  */
 typedef enum MalEnginePolicy {
     /** `engine.regexp: false`: %RegExp% is not installed and no RegExp object can be created. */
@@ -1389,10 +1390,16 @@ typedef enum MalEnginePolicy {
      * global nor any other path reaches it.
      */
     MAL_ENGINE_POLICY_NO_SHADOW_REALM = 1u << 2,
+    /**
+     * An installer of the program brings Node's personality. Installers that run before
+     * it already shape their globals for Node.
+     */
+    MAL_ENGINE_POLICY_NODE_HOST = 1u << 3,
 } MalEnginePolicy;
 
 #define MAL_ENGINE_POLICY_MASK \
-    (MAL_ENGINE_POLICY_NO_REGEXP | MAL_ENGINE_POLICY_NO_EVAL | MAL_ENGINE_POLICY_NO_SHADOW_REALM)
+    (MAL_ENGINE_POLICY_NO_REGEXP | MAL_ENGINE_POLICY_NO_EVAL | MAL_ENGINE_POLICY_NO_SHADOW_REALM | \
+        MAL_ENGINE_POLICY_NODE_HOST)
 
 typedef struct MalRuntimeImage {
     i32 function_count;
@@ -2028,6 +2035,13 @@ typedef struct MalHasCacheRow {
 
 /** Every semantic epoch starts here; zero is the exhausted state. */
 #define MAL_SEMANTIC_EPOCH_INITIAL UINT64_C(1)
+
+/** What a host adds to the language. Each one extends the one before it. */
+typedef enum MalHostPersonality : u8 {
+    MAL_HOST_PERSONALITY_NONE,
+    MAL_HOST_PERSONALITY_WEB,
+    MAL_HOST_PERSONALITY_NODE,
+} MalHostPersonality;
 
 /**
  * Runtime admission for compiler facts backed by semantic epochs. Generated code
@@ -2752,7 +2766,9 @@ typedef struct MalVm {
      * the bare test262 runner). See host.h.
      */
     void *host;
-    bool host_personality_installed;
+    // The richest one installed so far.
+    MalHostPersonality host_personality;
+    // The program runs as a Node program, known before its personality installs.
     bool host_node;
     // MalWebGroup bits whose globals this isolate defined (web_surface.c).
     u16 web_groups_published;
