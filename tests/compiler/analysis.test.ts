@@ -4,7 +4,12 @@ import { afterEach, describe, expect, test } from "vitest";
 import { FamilyAnalysis, observeAnalyses } from "../../src/compiler/analysis.ts";
 import type { AnalysisReport, Question } from "../../src/compiler/analysis.ts";
 import { analyzeModule, emitFamily, localInputs } from "../../src/compiler/compile.ts";
-import type { AnalyzedModule } from "../../src/compiler/compile.ts";
+import type {
+	AnalyzedModule,
+	FamilyInputs,
+	TargetOptions,
+} from "../../src/compiler/compile.ts";
+import { encodeConstant } from "../../src/compiler/facts.ts";
 import {
 	canonicalBytes,
 	forEachValueOperand,
@@ -17,6 +22,14 @@ import { optimize } from "../../src/compiler/optimize.ts";
 import { inferTypes, Type } from "../../src/compiler/types.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 
+const QUESTIONS: ReadonlyArray<Question> = [
+	"phis",
+	"uses",
+	"blocks",
+	"predecessors",
+	"types",
+	"speculativeTypes",
+];
 const ARM64 = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
 
 afterEach(() => observeAnalyses(undefined));
@@ -193,6 +206,75 @@ describe("one computation serves every reader of a revision", () => {
 	});
 });
 
+describe("a revision that reaches the next consumer unchanged keeps its answers", () => {
+	/** The reports on `f`, linked with the number its module imports and then emitted. */
+	const linkedAndEmitted = (source: string, target: TargetOptions = ARM64) => {
+		const module = lower(`import { scale } from "./scale.js"; ${source}`);
+		const summary = module.outline.families.find((entry) => entry.name === "f")!;
+		const inputs: FamilyInputs = {
+			...localInputs(module.outline, summary),
+			constants: [
+				{
+					specifier: "./scale.js",
+					name: "scale",
+					value: encodeConstant(3),
+					origin: "scale.js#scale",
+				},
+			],
+		};
+		return observed(() => {
+			emitFamily(module, "f", inputs, target);
+		});
+	};
+
+	test.each([
+		["arm64", ARM64],
+		["x64", { arch: "x86-64", sse41: true }],
+	] as const)("%s takes over what the optimizer asked about its result", (_, target) => {
+		// `Math.hypot` is no intrinsic, so the last pass asks and then declines.
+		const reports = linkedAndEmitted(
+			"export function f(x) { return Math.hypot(x * scale) }",
+			target,
+		);
+		const [optimized, emitted] = reports.slice(-2);
+		expect(optimized!.consumer).toBe("optimize");
+		expect(emitted!.operations).toBe(optimized!.operations);
+		const asked = (report: AnalysisReport) =>
+			QUESTIONS.filter((question) => report.questions[question].requests > 0);
+		const shared = asked(optimized!).filter((question) =>
+			asked(emitted!).includes(question),
+		);
+		expect(shared).not.toEqual([]);
+		for (const question of shared)
+			expect(computations([optimized!, emitted!], question), question).toBe(1);
+	});
+
+	test("a backend asks again about SSA that a suspension rewrote", () => {
+		const reports = linkedAndEmitted(
+			"export async function f(g, x) { await g(x * scale); return x }",
+		);
+		const [suspended, emitted] = reports.slice(-2);
+		expect(suspended!.consumer).toBe("suspend");
+		expect(suspended!.questions.uses.requests).toBeGreaterThan(0);
+		expect(emitted!.questions.uses.computations).toBe(1);
+	});
+
+	test("another family in between ends them", () => {
+		const ir = family("function f(x) { return x + x }");
+		const first = FamilyAnalysis.begin(ir, "optimize");
+		const { users } = first.uses;
+		first.finish();
+		FamilyAnalysis.begin(
+			family("function g(x) { return [x] }", "g"),
+			"optimize",
+		).finish();
+		expect(users.every((user) => user === 0)).toBe(true);
+		const again = FamilyAnalysis.begin(ir, "arm64");
+		expect(columnUses(again)).toEqual(walkedUses(ir));
+		again.finish();
+	});
+});
+
 describe("answers belong to one revision and one assumption", () => {
 	test("a Math result is a Number only under the speculation, whichever is asked first", () => {
 		const ir = family("function f(x) { return Math.sqrt(x) }");
@@ -313,12 +395,14 @@ describe("an ended analysis", () => {
 		next.finish();
 	});
 
-	test("ending zeroes the views it handed out", () => {
-		const analysis = FamilyAnalysis.begin(kept, "optimize");
-		const { types } = analysis;
-		expect(types.some((type) => type !== 0)).toBe(true);
-		analysis.finish();
-		expect(types.every((type) => type === 0)).toBe(true);
+	test("a finished consumer can't read on beside the next one", () => {
+		const finished = FamilyAnalysis.begin(kept, "optimize");
+		const { types } = finished;
+		finished.finish();
+		const next = FamilyAnalysis.begin(kept, "arm64");
+		expect(next.types).toBe(types);
+		expect(() => finished.types).toThrow("analysis of f was used after it ended");
+		next.finish();
 	});
 
 	test("a family whose emission threw does not change the next one's object", () => {
@@ -431,8 +515,12 @@ test.each([
 			JSON.stringify(columnPhis(analysis)) === JSON.stringify(walkedPhis(ir)) &&
 			Buffer.compare(analysis.speculativeTypes, inferTypes(ir, phis, true)) === 0 &&
 			Buffer.compare(analysis.types, inferTypes(ir, phis, false)) === 0;
-		if (families++ % 2 === 0) analysis.finish();
 		expect(agree, name).toBe(true);
+		if (families++ % 2 === 0) continue;
+		analysis.finish();
+		const next = FamilyAnalysis.begin(ir, "arm64");
+		expect(columnUses(next), name).toEqual(walkedUses(ir));
+		expect(Buffer.compare(next.types, inferTypes(ir, phis, false)), name).toBe(0);
 	}
 	expect(families).toBeGreaterThan(10);
 });
