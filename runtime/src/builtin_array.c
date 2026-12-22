@@ -756,6 +756,14 @@ static bool mal_builtin_array_from_set_length(MalVm *vm, MalValue a, u32 length)
 
 static MalValue mal_builtin_array_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
+    // The prototype is read before the length is judged. A plain call and the
+    // intrinsic itself have the read-only intrinsic prototype.
+    MalObject *prototype = nullptr;
+    if (!mal_value_is_undefined(new_target) && new_target != callee &&
+        !mal_vm_get_prototype_from_constructor(
+            vm, new_target, MAL_INTRINSIC_ARRAY_PROTOTYPE, &prototype)) {
+        return mal_value_new_undefined();
+    }
     // A single Number argument is the new array's length: ToUint32(len) must
     // round-trip (a fractional, negative or >= 2^32 length is a RangeError).
     if (arg_count == 1 && mal_ops_is_number(args[0])) {
@@ -766,7 +774,8 @@ static MalValue mal_builtin_array_constructor(MalVm *vm, MalValue this_value, co
             return mal_value_new_undefined();
         }
         return mal_value_from_array_object(mal_array_object_new_with_length(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+            &vm->heap, prototype != nullptr
+                ? prototype : mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
             length));
     }
 
@@ -777,6 +786,7 @@ static MalValue mal_builtin_array_constructor(MalVm *vm, MalValue this_value, co
             mal_builtin_array_store_index(array, (u32) i, args[i]);
         }
     }
+    if (prototype != nullptr) mal_object_set_prototype(&array->object, prototype);
 
     return mal_value_from_array_object(array);
 }
@@ -6207,6 +6217,7 @@ void mal_builtin_array_install(MalVm *vm) {
         1,
         mal_builtin_array_constructor
     );
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     MalObject *constructor_object = (MalObject *) constructor;
     vm->intrinsics[MAL_INTRINSIC_ARRAY_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);
 

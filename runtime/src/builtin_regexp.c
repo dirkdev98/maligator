@@ -1705,48 +1705,21 @@ static MalValue regexp_constructor(MalVm *vm, MalValue this_value, const MalValu
         }
     }
 
-    MalString *p_str;
-    MalString *f_str;
+    MalValue source_value = pattern;
+    MalValue flags_value = flags;
     if (mal_value_is_regexp_object(pattern)) {
         MalRegExpObject *source = mal_value_to_regexp_object(pattern);
-        p_str = source->source;
-        if (mal_value_is_undefined(flags)) {
-            f_str = source->flags;
-        } else if (!mal_vm_to_string(vm, flags, &f_str)) {
-            return mal_value_new_undefined();
-        }
+        source_value = mal_value_from_string(source->source);
+        if (mal_value_is_undefined(flags)) flags_value = mal_value_from_string(source->flags);
     } else if (pattern_is_regexp) {
-        MalValue source_value;
-        if (!mal_vm_get_property(vm, pattern, mal_intrinsic_string_key(vm, (const byte *) "source"), &source_value)) {
-            return mal_value_new_undefined();
-        }
-        if (!mal_vm_to_string(vm, source_value, &p_str)) {
-            return mal_value_new_undefined();
-        }
-        if (mal_value_is_undefined(flags)) {
-            MalValue flags_value;
-            if (!mal_vm_get_property(vm, pattern, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_FLAGS), &flags_value)) {
-                return mal_value_new_undefined();
-            }
-            if (!mal_vm_to_string(vm, flags_value, &f_str)) {
-                return mal_value_new_undefined();
-            }
-        } else if (!mal_vm_to_string(vm, flags, &f_str)) {
-            return mal_value_new_undefined();
-        }
-    } else {
-        if (mal_value_is_undefined(pattern)) {
-            p_str = mal_intrinsic_ascii(vm, (const byte *) "");
-        } else if (!mal_vm_to_string(vm, pattern, &p_str)) {
-            return mal_value_new_undefined();
-        }
-        if (mal_value_is_undefined(flags)) {
-            f_str = mal_intrinsic_ascii(vm, (const byte *) "");
-        } else if (!mal_vm_to_string(vm, flags, &f_str)) {
+        if (!mal_vm_get_property(vm, pattern, mal_intrinsic_string_key(vm, (const byte *) "source"), &source_value) ||
+            (mal_value_is_undefined(flags) &&
+             !mal_vm_get_property(vm, pattern, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_FLAGS), &flags_value))) {
             return mal_value_new_undefined();
         }
     }
 
+    // RegExpAlloc reads the prototype before RegExpInitialize converts either operand.
     MalObject *prototype;
     // %RegExp%.prototype is non-writable and non-configurable, so the intrinsic
     // constructor (every regex literal) needs no observable property read.
@@ -1754,6 +1727,12 @@ static MalValue regexp_constructor(MalVm *vm, MalValue this_value, const MalValu
         prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE]);
     } else if (!mal_vm_get_prototype_from_constructor(
             vm, used_new_target, MAL_INTRINSIC_REGEXP_PROTOTYPE, &prototype)) {
+        return mal_value_new_undefined();
+    }
+    MalString *p_str = mal_intrinsic_ascii(vm, (const byte *) "");
+    MalString *f_str = p_str;
+    if ((!mal_value_is_undefined(source_value) && !mal_vm_to_string(vm, source_value, &p_str)) ||
+        (!mal_value_is_undefined(flags_value) && !mal_vm_to_string(vm, flags_value, &f_str))) {
         return mal_value_new_undefined();
     }
     MalRegExpObject *re = mal_regexp_object_new(&vm->heap, prototype);
@@ -4085,6 +4064,7 @@ void mal_builtin_regexp_install(MalVm *vm) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, (const byte *) "RegExp"), 2, regexp_constructor
     );
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     MalObject *constructor_object = (MalObject *) constructor;
 
     vm->intrinsics[MAL_INTRINSIC_REGEXP_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);

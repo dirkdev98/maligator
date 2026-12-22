@@ -5496,6 +5496,7 @@ void mal_builtin_string_install(MalVm *vm) {
         1,
         mal_builtin_string_constructor
     );
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
 
     vm->intrinsics[MAL_INTRINSIC_STRING_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_STRING_PROTOTYPE] = mal_value_from_object(prototype);

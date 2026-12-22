@@ -5392,6 +5392,7 @@ static void temporal_install_plain_date(MalVm *vm, MalObject *temporal) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "PlainDate"), 3,
         plain_date_constructor);
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_PLAIN_DATE_CONSTRUCTOR] =
         mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_PLAIN_DATE_PROTOTYPE] =
@@ -5470,6 +5471,7 @@ static void temporal_install_plain_date_time(MalVm *vm, MalObject *temporal) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "PlainDateTime"), 3,
         plain_date_time_constructor);
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_PLAIN_DATE_TIME_CONSTRUCTOR] =
         mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_PLAIN_DATE_TIME_PROTOTYPE] =
@@ -5564,6 +5566,7 @@ static void temporal_install_plain_year_month(MalVm *vm, MalObject *temporal) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "PlainYearMonth"), 2,
         plain_year_month_constructor);
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_PLAIN_YEAR_MONTH_CONSTRUCTOR] =
         mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_PLAIN_YEAR_MONTH_PROTOTYPE] =
@@ -5631,6 +5634,7 @@ static void temporal_install_plain_month_day(MalVm *vm, MalObject *temporal) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "PlainMonthDay"), 2,
         plain_month_day_constructor);
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_PLAIN_MONTH_DAY_CONSTRUCTOR] =
         mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_PLAIN_MONTH_DAY_PROTOTYPE] =
@@ -5686,6 +5690,7 @@ static void temporal_install_zoned_date_time(MalVm *vm, MalObject *temporal) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "ZonedDateTime"), 2,
         zoned_date_time_constructor);
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_ZONED_DATE_TIME_CONSTRUCTOR] =
         mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_ZONED_DATE_TIME_PROTOTYPE] =
@@ -5789,6 +5794,7 @@ static void temporal_install_instant(MalVm *vm, MalObject *temporal) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "Instant"), 1,
         instant_constructor);
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_INSTANT_CONSTRUCTOR] =
         mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_INSTANT_PROTOTYPE] =
@@ -5847,6 +5853,7 @@ static void temporal_install_plain_time(MalVm *vm, MalObject *temporal) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "PlainTime"), 0,
         plain_time_constructor);
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_PLAIN_TIME_CONSTRUCTOR] =
         mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_PLAIN_TIME_PROTOTYPE] =
@@ -5914,6 +5921,7 @@ void mal_temporal_install(MalVm *vm) {
     MalNativeFunctionObject *duration_ctor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "Duration"), 0,
         duration_constructor);
+    mal_native_function_object_set_handles_new_target_prototype(duration_ctor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_DURATION_CONSTRUCTOR] =
         mal_value_from_native_function_object(duration_ctor);
     vm->intrinsics[MAL_INTRINSIC_TEMPORAL_DURATION_PROTOTYPE] =

@@ -119,6 +119,7 @@ void mal_builtin_boolean_install(MalVm *vm) {
         1,
         mal_builtin_boolean_constructor
     );
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
 
     vm->intrinsics[MAL_INTRINSIC_BOOLEAN_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_BOOLEAN_PROTOTYPE] = mal_value_from_object(prototype);

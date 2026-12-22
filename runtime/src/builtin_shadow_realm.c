@@ -477,6 +477,7 @@ void mal_builtin_shadow_realm_install(
         constructor_slots,
         1
     );
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     mal_native_function_object_set_constructor(constructor);
 
     vm->intrinsics[constructor_slot] = mal_value_from_native_function_object(constructor);

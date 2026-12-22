@@ -3269,6 +3269,7 @@ void mal_builtin_typed_array_install(MalVm *vm) {
         MalObject *prototype = mal_object_new(&vm->heap, ta_prototype);
         MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
             &vm->heap, (MalObject *) ta_constructor, mal_intrinsic_ascii(vm, name), 3, mal_ta_constructor_callbacks[kind]);
+        mal_native_function_object_set_handles_new_target_prototype(constructor);
 
         vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_KIND_CONSTRUCTOR_BASE + kind] = mal_value_from_native_function_object(constructor);
         vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + kind] = mal_value_from_object(prototype);

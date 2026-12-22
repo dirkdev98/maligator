@@ -723,6 +723,7 @@ void mal_builtin_data_view_install(MalVm *vm) {
     MalObject *prototype = mal_object_new(&vm->heap, object_prototype);
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "DataView"), 1, mal_builtin_data_view_constructor);
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     vm->intrinsics[MAL_INTRINSIC_DATA_VIEW_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_DATA_VIEW_PROTOTYPE] = mal_value_from_object(prototype);
 

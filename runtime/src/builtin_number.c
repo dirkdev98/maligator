@@ -897,6 +897,7 @@ void mal_builtin_number_install(MalVm *vm) {
         1,
         mal_builtin_number_constructor
     );
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     MalObject *constructor_object = (MalObject *) constructor;
 
     vm->intrinsics[MAL_INTRINSIC_NUMBER_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);

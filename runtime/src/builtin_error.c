@@ -184,12 +184,34 @@ static bool mal_error_install_cause(MalVm *vm, MalObject *error, MalValue option
     return true;
 }
 
+/*
+ * The prototype of an error under construction, read before any argument converts.
+ * A plain call and the intrinsic itself have the read-only intrinsic prototype.
+ */
+static bool mal_error_prototype_from_constructor(
+    MalVm *vm, MalIntrinsic prototype_slot, MalValue new_target, MalValue callee,
+    MalObject **prototype
+) {
+    if (mal_value_is_undefined(new_target) || new_target == callee) {
+        *prototype = mal_value_to_object(vm->intrinsics[prototype_slot]);
+        return true;
+    }
+    return mal_vm_get_prototype_from_constructor(vm, new_target, prototype_slot, prototype);
+}
+
 /**
  * Allocate an error object backed by the given prototype slot, with the
  * message (when defined) stored as an own non-enumerable property and the
  * cause (when present in options) installed.
  */
-static MalValue mal_builtin_error_make(MalVm *vm, MalIntrinsic prototype_slot, const MalValue *args, i32 arg_count) {
+static MalValue mal_builtin_error_make(
+    MalVm *vm, MalIntrinsic prototype_slot, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    MalObject *prototype;
+    if (!mal_error_prototype_from_constructor(vm, prototype_slot, new_target, callee, &prototype)) {
+        return mal_value_new_undefined();
+    }
     // Message coercion and cause access can reenter JavaScript and collect.
     MalValue roots[3] = {
         mal_value_new_undefined(),
@@ -199,7 +221,7 @@ static MalValue mal_builtin_error_make(MalVm *vm, MalIntrinsic prototype_slot, c
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    MalObject *error = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[prototype_slot]));
+    MalObject *error = mal_object_new(&vm->heap, prototype);
     roots[0] = mal_value_from_object(error);
     mal_error_mark_error_data(error);
     if (!mal_error_capture_stack(vm, error)) {
@@ -228,51 +250,37 @@ done:
 // plain native callbacks cover both paths.
 static MalValue mal_builtin_error_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
-    (void) new_target;
-    (void) callee;
-    return mal_builtin_error_make(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, args, arg_count);
+    return mal_builtin_error_make(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, args, arg_count, new_target, callee);
 }
 
 static MalValue mal_builtin_type_error_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
-    (void) new_target;
-    (void) callee;
-    return mal_builtin_error_make(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, args, arg_count);
+    return mal_builtin_error_make(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, args, arg_count, new_target, callee);
 }
 
 static MalValue mal_builtin_range_error_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
-    (void) new_target;
-    (void) callee;
-    return mal_builtin_error_make(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, args, arg_count);
+    return mal_builtin_error_make(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, args, arg_count, new_target, callee);
 }
 
 static MalValue mal_builtin_reference_error_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
-    (void) new_target;
-    (void) callee;
-    return mal_builtin_error_make(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, args, arg_count);
+    return mal_builtin_error_make(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, args, arg_count, new_target, callee);
 }
 
 static MalValue mal_builtin_syntax_error_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
-    (void) new_target;
-    (void) callee;
-    return mal_builtin_error_make(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, args, arg_count);
+    return mal_builtin_error_make(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, args, arg_count, new_target, callee);
 }
 
 static MalValue mal_builtin_uri_error_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
-    (void) new_target;
-    (void) callee;
-    return mal_builtin_error_make(vm, MAL_INTRINSIC_URI_ERROR_PROTOTYPE, args, arg_count);
+    return mal_builtin_error_make(vm, MAL_INTRINSIC_URI_ERROR_PROTOTYPE, args, arg_count, new_target, callee);
 }
 
 static MalValue mal_builtin_eval_error_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
-    (void) new_target;
-    (void) callee;
-    return mal_builtin_error_make(vm, MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE, args, arg_count);
+    return mal_builtin_error_make(vm, MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE, args, arg_count, new_target, callee);
 }
 
 /**
@@ -281,7 +289,15 @@ static MalValue mal_builtin_eval_error_constructor(MalVm *vm, MalValue this_valu
  * second argument is the message, and the third is the options bag. The spec
  * order is: ToString(message) -> InstallErrorCause(options) -> IterableToList.
  */
-static MalValue mal_builtin_aggregate_error_make(MalVm *vm, MalValue errors_value, MalValue message_value, MalValue options_value) {
+static MalValue mal_builtin_aggregate_error_make(
+    MalVm *vm, MalValue errors_value, MalValue message_value, MalValue options_value,
+    MalValue new_target, MalValue callee
+) {
+    MalObject *prototype;
+    if (!mal_error_prototype_from_constructor(
+            vm, MAL_INTRINSIC_AGGREGATE_ERROR_PROTOTYPE, new_target, callee, &prototype)) {
+        return mal_value_new_undefined();
+    }
     MalValue roots[6] = {
         mal_value_new_undefined(), errors_value, message_value, options_value,
         mal_value_new_undefined(), mal_value_new_undefined(),
@@ -291,7 +307,7 @@ static MalValue mal_builtin_aggregate_error_make(MalVm *vm, MalValue errors_valu
     MalRootSpan record_span;
     bool record_rooted = false;
     MalValue result = mal_value_new_undefined();
-    MalObject *error = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_AGGREGATE_ERROR_PROTOTYPE]));
+    MalObject *error = mal_object_new(&vm->heap, prototype);
     roots[0] = mal_value_from_object(error);
     mal_error_mark_error_data(error);
     if (!mal_error_capture_stack(vm, error)) {
@@ -348,13 +364,12 @@ done:
 
 static MalValue mal_builtin_aggregate_error_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
-    (void) new_target;
-    (void) callee;
     return mal_builtin_aggregate_error_make(
         vm,
         arg_count >= 1 ? args[0] : mal_value_new_undefined(),
         arg_count >= 2 ? args[1] : mal_value_new_undefined(),
-        arg_count >= 3 ? args[2] : mal_value_new_undefined()
+        arg_count >= 3 ? args[2] : mal_value_new_undefined(),
+        new_target, callee
     );
 }
 
@@ -372,8 +387,11 @@ static MalValue mal_builtin_suppressed_error_constructor(
     MalValue callee
 ) {
     (void) this_value;
-    (void) new_target;
-    (void) callee;
+    MalObject *prototype;
+    if (!mal_error_prototype_from_constructor(
+            vm, MAL_INTRINSIC_SUPPRESSED_ERROR_PROTOTYPE, new_target, callee, &prototype)) {
+        return mal_value_new_undefined();
+    }
 
     MalValue roots[4] = {
         mal_value_new_undefined(),
@@ -384,10 +402,7 @@ static MalValue mal_builtin_suppressed_error_constructor(
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    MalObject *error = mal_object_new(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_SUPPRESSED_ERROR_PROTOTYPE])
-    );
+    MalObject *error = mal_object_new(&vm->heap, prototype);
     roots[0] = mal_value_from_object(error);
     mal_error_mark_error_data(error);
     if (!mal_error_capture_stack(vm, error)) {
@@ -1322,6 +1337,7 @@ static MalObject *mal_builtin_error_install_kind(
         constructor_length,
         constructor_callback
     );
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
 
     vm->intrinsics[constructor_slot] = mal_value_from_native_function_object(constructor);
     vm->intrinsics[prototype_slot] = mal_value_from_object(prototype);

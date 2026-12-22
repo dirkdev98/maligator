@@ -1775,6 +1775,7 @@ void mal_builtin_date_install(MalVm *vm) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype, mal_intrinsic_ascii(vm, "Date"), 7, date_constructor
     );
+    mal_native_function_object_set_handles_new_target_prototype(constructor);
     MalObject *constructor_object = (MalObject *) constructor;
 
     vm->intrinsics[MAL_INTRINSIC_DATE_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);
