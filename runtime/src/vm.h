@@ -2947,6 +2947,23 @@ static inline MalValue mal_vm_compiled_construct_result(MalValue value, MalValue
     return mal_value_is_object(value) ? value : this_value;
 }
 
+/**
+ * Checks a derived constructor's completion from compiled code: the object it
+ * returned, else its `this` binding, which stays empty without super(). [[Construct]]
+ * checks it after restoring the caller's context, so the caller's realm must be
+ * current: the errors are that realm's. Returns false after throwing.
+ */
+static inline bool mal_vm_check_derived_construct_result(MalVm *vm, MalValue value) {
+    if (mal_value_is_object(value)) return true;
+    if (mal_value_is_empty(value))
+        mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
+            "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+    else
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Derived constructors may only return object or undefined");
+    return false;
+}
+
 #if MAL_REALMS
 /**
  * Enter `target` realm if it is not already current. The predicted same-realm

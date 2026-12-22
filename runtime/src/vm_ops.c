@@ -4590,15 +4590,8 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
             mal_vm_realm_switch_to(vm, saved_realm);
 #endif
             if (vm->completion.kind != MAL_COMPLETION_THROW &&
-                function->is_derived_constructor) {
-                if (mal_value_is_empty(result)) {
-                    mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
-                        "Must call super constructor in derived class before returning from derived constructor");
-                } else if (!mal_value_is_object(result)) {
-                    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                        "Derived constructors may only return an object or undefined");
-                }
-            }
+                function->is_derived_constructor)
+                (void) mal_vm_check_derived_construct_result(vm, result);
             if (vm->completion.kind != MAL_COMPLETION_THROW) {
                 MalValue instance = mal_vm_compiled_construct_result(result, this_value);
                 mal_vm_construct_learn_receiver(

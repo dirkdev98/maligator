@@ -6794,15 +6794,9 @@ MalCompletion mal_vm_construct_direct_with_target(
 #if MAL_REALMS
             mal_vm_realm_switch_to(vm, saved_realm);
 #endif
-            if (vm->completion.kind == MAL_COMPLETION_THROW) {
-                completion = vm->completion;
-            } else if (function->is_derived_constructor && mal_value_is_empty(value)) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
-                    "Must call super constructor in derived class before returning from derived constructor");
-                completion = vm->completion;
-            } else if (function->is_derived_constructor && !mal_value_is_object(value)) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                    "Derived constructors may only return an object or undefined");
+            if (vm->completion.kind == MAL_COMPLETION_THROW ||
+                (function->is_derived_constructor &&
+                    !mal_vm_check_derived_construct_result(vm, value))) {
                 completion = vm->completion;
             } else {
                 completion = (MalCompletion) {
@@ -7062,15 +7056,9 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
 #if MAL_REALMS
                     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
-                    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-                        completion = vm->completion;
-                    } else if (function->is_derived_constructor && mal_value_is_empty(value)) {
-                        mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
-                            "Must call super constructor in derived class before returning from derived constructor");
-                        completion = vm->completion;
-                    } else if (function->is_derived_constructor && !mal_value_is_object(value)) {
-                        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                            "Derived constructors may only return an object or undefined");
+                    if (vm->completion.kind == MAL_COMPLETION_THROW ||
+                        (function->is_derived_constructor &&
+                            !mal_vm_check_derived_construct_result(vm, value))) {
                         completion = vm->completion;
                     } else {
                         completion = (MalCompletion) {

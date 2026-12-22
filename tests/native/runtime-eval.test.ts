@@ -82,6 +82,36 @@ function strict() {
 console.log(JSON.stringify([sloppy(), strict()]));
 `;
 
+/** Direct eval inside eval code, whose own declarations live in runtime-compiled code. */
+const NESTED_EVAL = `const level2 = "var d = 4; function e() { return a + b + c + d; } eval(level3)";
+const level3 = "e() + ':' + typeof d";
+const body = "var x = 'body'; return eval(inner)";
+const inner = "var y = x + '!'; eval('[x, y].join()')";
+function nested() {
+	var x = "str1";
+	return eval("var x = 'str2'; eval(\\"'str2' === x\\")");
+}
+function writesThrough() {
+	return eval("var z = 1; eval('z = 5'); z");
+}
+function threeLevels() {
+	var a = 1;
+	return eval("var b = 2; let c = 3; eval(level2)");
+}
+function functionInsideEval() {
+	var x = "local";
+	return eval("var y = 'eval'; [Function('return typeof x + typeof y')(), (() => x + y)()]");
+}
+console.log(JSON.stringify([
+	nested(),
+	writesThrough(),
+	threeLevels(),
+	functionInsideEval(),
+	Function("inner", body)(inner),
+	Function("inner", '"use strict";' + body)(inner),
+]));
+`;
+
 const DECLARATION_RECORD = `globalThis.added = 9;
 function run(param) {
 	const read = () => added;
@@ -629,6 +659,20 @@ console.log(f(8), JSON.stringify(f.toString()));`;
 			expect(run.stdout).toBe('[[4,"undefined"],"undefined"]\n');
 			expect(run.stdout).toBe(nodeScript(target));
 		});
+
+		test.each(["strict module", "sloppy Script"])(
+			"direct eval nested in %s eval code reaches every enclosing declaration",
+			async (goal) => {
+				const module = goal === "strict module";
+				const target = module
+					? evalProgram(packs.locked, "locked", NESTED_EVAL)
+					: await evalScript(packs.locked, NESTED_EVAL);
+				const run = runIsolated(target);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout).toBe(module ? node(target) : nodeScript(target));
+			},
+			120_000,
+		);
 
 		test("an incremental Script build updates eval's inherited strictness", async () => {
 			const source = `function run() {

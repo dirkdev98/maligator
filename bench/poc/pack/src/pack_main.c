@@ -4350,11 +4350,8 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_DERIVED_RETURN:
         if (count != 2) abort();
-        if (mal_value_is_undefined(operands[0])) return mal_poc_require_this(vm, operands[1]);
-        if (!mal_value_is_object(operands[0]))
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "Derived constructors may only return object or undefined");
-        return operands[0];
+        // The construct seam checks the result after restoring the caller's realm.
+        return mal_value_is_undefined(operands[0]) ? operands[1] : operands[0];
     case MAL_POC_RUNTIME_KEY:
         if (count != 1) abort();
         return mal_vm_op_to_property_key(vm, MAL_VALUE_TRUE, operands[0]);

@@ -3679,9 +3679,13 @@ class FamilyLowering {
 			this.#completeWith(undefined, statements[0]?.start ?? 0);
 		}
 		// Strict eval has its own declarative variable environment. Its function
-		// declarations close over the lexical scope before any statement runs.
-		if (this.#context.evalCode && this.#strict) this.#functionBody(statements, []);
-		else if (this.#context.evalCode && script)
+		// declarations close over the lexical scope before any statement runs. Like a
+		// function's own scope, that environment is visible to a direct eval nested in
+		// the code, so its bindings need live cells.
+		if (this.#context.evalCode && this.#strict) {
+			this.#markEvalScope(statements);
+			this.#functionBody(statements, []);
+		} else if (this.#context.evalCode && script)
 			this.#statements(statements, () =>
 				this.#instantiateEval(script, statements, statements[0]?.start ?? 0),
 			);
@@ -4140,9 +4144,11 @@ class FamilyLowering {
 
 	#finish(exported: boolean): void {
 		if (!this.builder.terminated) {
+			// A derived constructor returns `this` raw, empty before super(), for the
+			// construct seam to check in the caller's realm.
 			const value =
 				this.#classFunction?.constructorKind === "derived"
-					? this.#runtime("requireThis", 0, [this.#thisRaw(0)])
+					? this.#thisRaw(0)
 					: this.builder.emit(Op.Undefined, 0);
 			this.builder.emit(Op.Return, 0, value);
 		}
@@ -5251,6 +5257,10 @@ class FamilyLowering {
 			builder.protect(this.#protections.at(-1)?.landing);
 			return;
 		}
+		// [[Construct]] checks a derived constructor's result only once the caller's
+		// context runs again, so its errors belong to the caller's realm. The body
+		// returns the raw result, with `this` (empty before super()) for undefined, and
+		// the construct seam that restored the caller's realm checks it.
 		if (this.#classFunction?.constructorKind === "derived")
 			value = this.#runtime("derivedReturn", position, [value, this.#thisRaw(position)]);
 		this.builder.emit(Op.Return, position, value);

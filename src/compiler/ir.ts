@@ -336,6 +336,7 @@ export const RUNTIME = [
 	{ name: "superSet", operands: 5 },
 	{ name: "requireThis", operands: 1 },
 	{ name: "uninitialized", operands: 1 },
+	/** A derived constructor's raw result: the value, else for undefined the receiver, empty before super(). */
 	{ name: "derivedReturn", operands: 2 },
 	{ name: "key", operands: 1 },
 	{ name: "getPrototype", operands: 1 },

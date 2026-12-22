@@ -32,20 +32,14 @@ const PRINT_CASES = `(async () => {
 })();
 `;
 
-const REALMS = `var who = "main";
+/** Realms `a` and `b` beside the main one, and `errorOf`, which names a thrown error's realm. */
+const REALM_PRELUDE = `var who = "main";
 const [a, b] = ["a", "b"].map((name) => {
 	const { global } = $262.createRealm();
 	global.who = name;
 	return global;
 });
 const realms = { main: globalThis, a, b };
-const eachRealm = (inspect) => Object.values(realms).map(inspect);
-const constructorsOf = (realm) => [
-	realm.Function,
-	realm.eval("(function* () {}).constructor"),
-	realm.eval("(async function () {}).constructor"),
-	realm.eval("(async function* () {}).constructor"),
-];
 function errorOf(run) {
 	try { return run(); } catch (error) {
 		for (const [name, realm] of Object.entries(realms))
@@ -54,6 +48,15 @@ function errorOf(run) {
 		return String(error);
 	}
 }
+`;
+
+const REALMS = `${REALM_PRELUDE}const eachRealm = (inspect) => Object.values(realms).map(inspect);
+const constructorsOf = (realm) => [
+	realm.Function,
+	realm.eval("(function* () {}).constructor"),
+	realm.eval("(async function () {}).constructor"),
+	realm.eval("(async function* () {}).constructor"),
+];
 
 const cases = {
 	"indirect eval runs in the realm of the called eval": () =>
@@ -130,6 +133,70 @@ const cases = {
 	},
 };
 ${PRINT_CASES}`;
+
+/** Derived constructors from the runtime compiler, from compiled code, and from another realm. */
+const DERIVED_RESULTS = `${REALM_PRELUDE}class ReturnsPrimitive extends Object { constructor() { super(); return 1; } }
+class SkipsSuper extends Object { constructor() {} }
+class CatchesOwnResult extends Object { constructor() { super(); try { return 0; } catch { return; } } }
+const derived = "[class extends Object { constructor() { return null; } }, " +
+	"class extends Object { constructor() {} }, class extends Object { constructor() { this.x = 1; } }]";
+const constructIn = (realm) => realm.eval("(C) => new C()");
+const foreign = a.eval(derived);
+const cases = {
+	"constructors of another realm fail in the realm that runs new": () =>
+		foreign.map((C) => errorOf(() => new C())),
+	"runtime and compiled constructors fail in the realm of the code that constructs them": () => [
+		...foreign.map((C) => errorOf(() => constructIn(b)(C))),
+		...eval(derived).map((C) => errorOf(() => constructIn(a)(C))),
+		...[ReturnsPrimitive, SkipsSuper].map((C) => errorOf(() => constructIn(b)(C))),
+	],
+	"super() and Reflect.construct construct from their caller's realm": () => [
+		errorOf(() => new (class extends foreign[0] {})()),
+		errorOf(() => Reflect.construct(foreign[1], [])),
+		errorOf(() => new (a.eval("(class extends Object { constructor(base) { return new base(); } })"))(SkipsSuper)),
+	],
+	"the constructor's own catch cannot intercept the check of its result": () => [
+		errorOf(() => new CatchesOwnResult()),
+		errorOf(() => constructIn(a)(CatchesOwnResult)),
+	],
+};
+${PRINT_CASES}`;
+
+/**
+ * [[Construct]] checks a derived constructor's result once the caller's context runs
+ * again (steps 10.c and 12), so a non-object result and a `this` that super() never
+ * bound fail in the constructing realm, while reading `this` before super() fails in
+ * the constructor's own. Node allocates step 12's ReferenceError in the constructor's
+ * realm, so these follow the specification, as Test262's
+ * derived-this-uninitialized-realm.js does.
+ */
+const DERIVED_ERRORS: Record<string, ReadonlyArray<string>> = {
+	"constructors of another realm fail in the realm that runs new": [
+		"main.TypeError",
+		"main.ReferenceError",
+		"a.ReferenceError",
+	],
+	"runtime and compiled constructors fail in the realm of the code that constructs them":
+		[
+			"b.TypeError",
+			"b.ReferenceError",
+			"a.ReferenceError",
+			"a.TypeError",
+			"a.ReferenceError",
+			"main.ReferenceError",
+			"b.TypeError",
+			"b.ReferenceError",
+		],
+	"super() and Reflect.construct construct from their caller's realm": [
+		"main.TypeError",
+		"main.ReferenceError",
+		"a.ReferenceError",
+	],
+	"the constructor's own catch cannot intercept the check of its result": [
+		"main.TypeError",
+		"a.TypeError",
+	],
+};
 
 const SHADOW_REALMS = `globalThis.who = "main";
 const realm = new ShadowRealm();
@@ -288,6 +355,37 @@ function run(target: Project, environment: NodeJS.ProcessEnv = {}): string {
 	return result.stdout;
 }
 
+/**
+ * The output of a Test262-host Script built from one program image as a compiled and
+ * a portable binary, each also run under GC stress.
+ */
+function realmOutputs(fixture: string, name: string): Array<readonly [string, string]> {
+	const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
+		fixture,
+		name,
+		entryGoal: "script",
+		entryStrict: false,
+		mainFile: "runtime/test262_main.c",
+		outDir: path.dirname(fixture),
+		config: resolveBuildConfig({
+			engine: { primordials: "locked", eval: true, realms: true },
+		}),
+	});
+	const outputs: Array<readonly [string, string]> = [];
+	for (const [label, binary] of [
+		["compiled", compiled],
+		["portable", interpreted],
+	] as const) {
+		const env = { MAL_TEST262: "1" };
+		outputs.push([label, runToStdout(binary, { env })]);
+		outputs.push([
+			`${label} under GC stress`,
+			runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60_000 }),
+		]);
+	}
+	return outputs;
+}
+
 afterAll(removeProjects);
 
 describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
@@ -295,32 +393,10 @@ describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
 		let expected: string;
 		const outputs: Array<readonly [string, string]> = [];
 		beforeAll(() => {
-			const outDir = scratchRoot();
-			const fixture = path.join(outDir, "realms.js");
+			const fixture = path.join(scratchRoot(), "realms.js");
 			writeFileSync(fixture, REALMS);
 			expected = nodeReferenceOutput(["-e", NODE_262, fixture]);
-			const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
-				fixture,
-				name: "eval-realms",
-				entryGoal: "script",
-				entryStrict: false,
-				mainFile: "runtime/test262_main.c",
-				outDir,
-				config: resolveBuildConfig({
-					engine: { primordials: "locked", eval: true, realms: true },
-				}),
-			});
-			for (const [label, binary] of [
-				["compiled", compiled],
-				["portable", interpreted],
-			] as const) {
-				const env = { MAL_TEST262: "1" };
-				outputs.push([label, runToStdout(binary, { env })]);
-				outputs.push([
-					`${label} under GC stress`,
-					runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60_000 }),
-				]);
-			}
+			outputs.push(...realmOutputs(fixture, "eval-realms"));
 		}, 600_000);
 
 		test.each(caseNames(REALMS))("%s", (name) => {
@@ -328,6 +404,22 @@ describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
 			expect(line).toBeDefined();
 			for (const [label, output] of outputs)
 				expect(caseLine(output, name), label).toBe(line);
+		});
+	});
+
+	describe("derived constructor results across realms", () => {
+		const outputs: Array<readonly [string, string]> = [];
+		beforeAll(() => {
+			const fixture = path.join(scratchRoot(), "derived.js");
+			writeFileSync(fixture, DERIVED_RESULTS);
+			outputs.push(...realmOutputs(fixture, "eval-derived-realms"));
+		}, 600_000);
+
+		test.each(caseNames(DERIVED_RESULTS))("%s", (name) => {
+			for (const [label, output] of outputs)
+				expect(caseLine(output, name), label).toBe(
+					`${name}\t${JSON.stringify(DERIVED_ERRORS[name])}`,
+				);
 		});
 	});
 
