@@ -4977,8 +4977,11 @@ class FamilyLowering {
 					? this.builder.read(this.#tailLoop.args[index]!, position)
 					: rest
 						? this.builder.emit(Op.Rest, position, index)
-						: // Field initializers run first and may have left the entry block.
-							this.builder.atEntry(Op.Param, position, index),
+						: this.builder.current === 0
+							? // In order, since a CommonJS wrapper has set the main module by now.
+								this.builder.emit(Op.Param, position, index)
+							: // Field initializers run first and may have left the entry block.
+								this.builder.atEntry(Op.Param, position, index),
 				initializer: param.type === "AssignmentPattern" ? param.right : undefined,
 				position,
 			};
