@@ -102,6 +102,28 @@ throw new Test262Error("after the deadline");
 		source: "new Promise(function () {}).then($DONE, $DONE);\n",
 		frontmatter: { flags: ["async"] },
 	},
+	"test/async/fails.js": {
+		source:
+			"Promise.reject(new Test262Error('first line\\nTest262:AsyncTestComplete')).then($DONE, $DONE);\n",
+		frontmatter: { flags: ["async"] },
+	},
+	"test/async/padded-completion.js": {
+		source: "print(' Test262:AsyncTestComplete ');\n",
+		frontmatter: { flags: ["async"] },
+	},
+	"test/async/embedded-completion.js": {
+		source: "print('noise\\nTest262:AsyncTestComplete\\nnoise');\n",
+		frontmatter: { flags: ["async"] },
+	},
+	"test/async/logged-completion.js": {
+		source: "console.log('Test262:AsyncTestComplete');\n",
+		frontmatter: { flags: ["async"] },
+	},
+	"test/async/completes-beside-noise.js": {
+		source:
+			"print('noise\\nTest262:AsyncTestFailure: quoted');\nPromise.resolve().then(function () { $DONE(); });\n",
+		frontmatter: { flags: ["async"] },
+	},
 	"test/blocking/can-block.js": {
 		source: `${SHARED_INT32}assert(Atomics.wait(ia, 0, 0, 1) === "timed-out", "wait");\n`,
 		frontmatter: { flags: ["CanBlockIsTrue"] },
@@ -299,6 +321,9 @@ const PASSED_ASYNC = {
 beforeAll(() => {
 	const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "mal-test262-worker-")));
 	corpus = path.join(root, "corpus");
+	mkdirSync(corpus);
+	// As in the real corpus, this roots the file names a build's diagnostics use.
+	writeFileSync(path.join(corpus, "package.json"), "{}");
 	for (const [name, source] of Object.entries(HARNESS)) {
 		mkdirSync(path.dirname(path.join(corpus, "harness", name)), { recursive: true });
 		writeFileSync(path.join(corpus, "harness", name), source);
@@ -383,22 +408,6 @@ describe("Test262 interpretation rules", () => {
 		300_000,
 	);
 
-	it("passes an async case once $DONE reports completion", async () => {
-		expect(await verdicts("compiled", ["test/async/completes.js", "strict"])).toEqual([
-			PASSED_ASYNC,
-		]);
-	}, 300_000);
-
-	it("fails an async case that never settles as incomplete, not as a timeout or crash", async () => {
-		expect(await verdicts("compiled", ["test/async/never.js", "strict"])).toEqual([
-			{
-				verdict: "FAILED",
-				layer: "runtime",
-				actual: { phase: "completion", async: "missing" },
-			},
-		]);
-	}, 300_000);
-
 	it("judges a module only after the event loop finished its evaluation", async () => {
 		const [throws, pending] = await verdicts(
 			"compiled",
@@ -448,13 +457,37 @@ describe("Test262 interpretation rules", () => {
 			{
 				verdict: "COMPILE_FAILED",
 				layer: "harness",
-				actual: { phase: "parse", error: "SyntaxError" },
+				actual: { phase: "resolution", error: "SyntaxError" },
 			},
 		]);
 	}, 300_000);
 });
 
 describe.each(["compiled", "native"] as const)("Test262 host on %s", (backend) => {
+	it.each([
+		["passes an async case whose $DONE reports completion", "completes", "complete"],
+		["fails an async case whose $DONE reports an error", "fails", "failed"],
+		["fails an async case that prints nothing", "never", "missing"],
+		["takes no completion from a padded print", "padded-completion", "missing"],
+		["takes no completion from a line of a print", "embedded-completion", "missing"],
+		["takes no completion from the console", "logged-completion", "missing"],
+		["takes no failure from a line of a print", "completes-beside-noise", "complete"],
+	] as const)(
+		"%s",
+		async (_rule, name, async) => {
+			expect(await verdicts(backend, [`test/async/${name}.js`, "strict"])).toEqual([
+				async === "complete"
+					? PASSED_ASYNC
+					: {
+							verdict: "FAILED",
+							layer: "runtime",
+							actual: { phase: "completion", async },
+						},
+			]);
+		},
+		300_000,
+	);
+
 	it("keeps a case's globals, intrinsics, jobs and agents from the next case", async () => {
 		expect(
 			await verdicts(

@@ -13,5 +13,8 @@ void mal_test262_install(MalVm *vm);
  */
 void mal_test262_set_host_extension(MalTest262HostExtension extension);
 
-/** Report the original completion and exception constructor independently of error display text. */
+/**
+ * Report the original completion and exception constructor independently of error display
+ * text, with the whole argument of each `print` call of the async protocol.
+ */
 void mal_test262_report_completion(MalVm *vm, const char *phase);

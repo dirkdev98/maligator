@@ -11,12 +11,59 @@
 #include "vm.h"
 #include "vm_ops.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+/*
+ * The ` print=<hex>` fields of the next completion record, one per print call whose
+ * argument starts with `prefix`. Standard output can't carry them: there an argument is
+ * indistinguishable from a line of a longer one, or from what the console wrote. Agents
+ * print from their own threads.
+ */
+static struct {
+    pthread_mutex_t lock;
+    char *fields;
+    usize length;
+} async_prints = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void mal_test262_record_print(const byte *bytes, usize length) {
+    static const char prefix[] = "Test262:Async";
+    static const char field[] = " print=";
+    if (length < sizeof prefix - 1 || memcmp(bytes, prefix, sizeof prefix - 1) != 0) return;
+    pthread_mutex_lock(&async_prints.lock);
+    usize start = async_prints.length;
+    usize end = start + sizeof field - 1 + 2 * length;
+    char *fields = realloc(async_prints.fields, end);
+    // A lost failure would leave a later completion print to pass the test.
+    if (fields == nullptr) abort();
+    memcpy(fields + start, field, sizeof field - 1);
+    char *hex = fields + start + sizeof field - 1;
+    for (usize i = 0; i < length; i++) {
+        *hex++ = "0123456789abcdef"[bytes[i] >> 4];
+        *hex++ = "0123456789abcdef"[bytes[i] & 15];
+    }
+    async_prints.fields = fields;
+    async_prints.length = end;
+    pthread_mutex_unlock(&async_prints.lock);
+}
+
+/** Ends the completion record with the async prints since the previous one. */
+static void mal_test262_end_record(void) {
+    pthread_mutex_lock(&async_prints.lock);
+    if (async_prints.length > 0) fwrite(async_prints.fields, 1, async_prints.length, stdout);
+    fputc('\n', stdout);
+    free(async_prints.fields);
+    async_prints.fields = nullptr;
+    async_prints.length = 0;
+    pthread_mutex_unlock(&async_prints.lock);
+}
 
 void mal_test262_report_completion(MalVm *vm, const char *phase) {
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        fprintf(stdout, "\n##COMPLETION %s NORMAL\n", phase);
+        fprintf(stdout, "\n##COMPLETION %s NORMAL", phase);
+        mal_test262_end_record();
         return;
     }
 
@@ -42,7 +89,7 @@ void mal_test262_report_completion(MalVm *vm, const char *phase) {
     } else {
         for (usize i = 0; i < length; i++) fprintf(stdout, "%02x", name[i]);
     }
-    fputc('\n', stdout);
+    mal_test262_end_record();
     free(name);
     mal_gc_unroot(&root_span);
 }
@@ -62,6 +109,7 @@ static MalValue mal_test262_print(
     byte *bytes = mal_string_to_utf8(string, &length);
     if (bytes != nullptr) {
         fwrite(bytes, 1, length, stdout);
+        mal_test262_record_print(bytes, length);
         free(bytes);
     }
     fputc('\n', stdout);

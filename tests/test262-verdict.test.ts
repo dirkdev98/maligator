@@ -43,6 +43,10 @@ function completed(stdout: Array<string>, exitCode = 0) {
 
 const hex = (name: string) => Buffer.from(name).toString("hex");
 
+/** The record of a normal completion after `prints`, whose arguments the host reports. */
+const normalAfter = (...prints: Array<string>) =>
+	["##COMPLETION runtime NORMAL", ...prints.map(hex)].join(" print=");
+
 describe("Test262 build verdicts", () => {
 	it("credits a negative test only with a unanimous early error of its phase and type", () => {
 		const parseSyntax = { earlyError: { phase: "parse", name: "SyntaxError" } } as const;
@@ -318,41 +322,50 @@ describe("Test262 execution verdicts", () => {
 		const asyncFile = file({ flags: ["async"] });
 		const passed = test262ExecutionObservation(
 			asyncFile,
-			completed(["Test262:AsyncTestComplete", "##COMPLETION runtime NORMAL"]),
+			completed([normalAfter("Test262:AsyncTestComplete")]),
 		);
 		expect(passed.verdict).toBe("PASSED");
 		expect(test262PassEvidence(test262Expectation(asyncFile), passed.actual)).toBe(true);
-		for (const [stdout, exitCode] of [
-			[["Test262:AsyncTestComplete", `##COMPLETION runtime THROW ${hex("Error")}`], 1],
-			[["Test262:AsyncTestComplete", "##COMPLETION runtime NORMAL"], 1],
-			[
-				[
-					"Test262:AsyncTestFailure:Test262Error: failed",
-					"Test262:AsyncTestComplete",
-					"##COMPLETION runtime NORMAL",
-				],
-				0,
-			],
-			[["##COMPLETION runtime NORMAL"], 0],
-		] as const)
-			expect(
-				test262ExecutionObservation(asyncFile, completed([...stdout], exitCode)).verdict,
-			).toBe("FAILED");
+		for (const record of [
+			`##COMPLETION runtime THROW ${hex("Error")} print=${hex("Test262:AsyncTestComplete")}`,
+			normalAfter("Test262:AsyncTestComplete"),
+		])
+			expect(test262ExecutionObservation(asyncFile, completed([record], 1)).verdict).toBe(
+				"FAILED",
+			);
 	});
 
-	it("leaves no evidence for a pass when an async test reports a failure or nothing", () => {
+	it.each<[string, Array<string>, "failed" | "missing"]>([
+		["no print", [normalAfter()], "missing"],
+		["a longer print", [normalAfter("Test262:AsyncTestComplete ")], "missing"],
+		[
+			"a completion only on standard output",
+			["Test262:AsyncTestComplete", normalAfter()],
+			"missing",
+		],
+		[
+			"a failure beside a completion",
+			[normalAfter("Test262:AsyncTestComplete", "Test262:AsyncTestFailure:Error: no")],
+			"failed",
+		],
+		[
+			"a failure that quotes the completion on its own line",
+			[normalAfter("Test262:AsyncTestFailure:Error: no\nTest262:AsyncTestComplete")],
+			"failed",
+		],
+	])("fails an async test that leaves %s", (_evidence, stdout, async) => {
 		const asyncFile = file({ flags: ["async"] });
-		for (const stdout of [
-			[
-				"Test262:AsyncTestFailure:Test262Error: failed",
-				"Test262:AsyncTestComplete",
-				"##COMPLETION runtime NORMAL",
-			],
-			["##COMPLETION runtime NORMAL"],
-		]) {
-			const { actual } = test262ExecutionObservation(asyncFile, completed(stdout));
-			expect(test262PassEvidence(test262Expectation(asyncFile), actual)).toBe(false);
-		}
+		const observation = test262ExecutionObservation(asyncFile, completed(stdout));
+		expect(observation).toMatchObject({
+			verdict: "FAILED",
+			layer: "runtime",
+			actual: { phase: "completion", async },
+		});
+		if (async === "failed")
+			expect(observation.reason).toBe("Test262:AsyncTestFailure:Error: no");
+		expect(test262PassEvidence(test262Expectation(asyncFile), observation.actual)).toBe(
+			false,
+		);
 	});
 });
 
@@ -364,7 +377,7 @@ describe("Test262 host features", () => {
 		[
 			"an async completion",
 			{ flags: ["async"] },
-			["Test262:AsyncTestComplete", "##COMPLETION runtime NORMAL"],
+			[normalAfter("Test262:AsyncTestComplete")],
 			0,
 		],
 		[

@@ -250,10 +250,29 @@ export function test262BuiltObservation(
 	};
 }
 
+const COMPLETION_RECORD =
+	/^##COMPLETION (harness|runtime) (NORMAL|THROW)(?: ([0-9a-f]+|-))?((?: print=[0-9a-f]+)*)$/;
+
+/**
+ * What the async protocol's `print` arguments report. Only an argument that is exactly
+ * the completion string counts, and a failure outranks it.
+ */
+function test262AsyncReport(prints: ReadonlyArray<string>): {
+	readonly async: NonNullable<Test262Actual["async"]>;
+	readonly failure?: string;
+} {
+	const failure = prints.find((print) => print.startsWith("Test262:AsyncTestFailure:"));
+	if (failure !== undefined) return { async: "failed", failure };
+	return {
+		async: prints.includes("Test262:AsyncTestComplete") ? "complete" : "missing",
+	};
+}
+
 /**
  * Judges an execution from the completion record the Test262 host prints after
  * test-controlled output: the phase (harness or the test itself), whether it threw,
- * and the thrown constructor's name in hex.
+ * the thrown constructor's name in hex, and the async protocol's `print` arguments in
+ * hex. The output before it is never evidence, since any text can appear there.
  */
 export function test262ExecutionObservation(
 	file: Pick<Test262File, "frontmatter">,
@@ -282,10 +301,10 @@ export function test262ExecutionObservation(
 			actual: { phase: "runtime" },
 			reason: "runtime output exceeded the limit",
 		};
-	const output = execution.stdout.split(/\r?\n/);
-	const completion = output
+	const completion = execution.stdout
+		.split(/\r?\n/)
 		.findLast((line) => line.startsWith("##COMPLETION "))
-		?.match(/^##COMPLETION (harness|runtime) (NORMAL|THROW)(?: ([0-9a-f]+|-))?$/);
+		?.match(COMPLETION_RECORD);
 	if (completion === undefined || completion === null)
 		return {
 			verdict: "CRASHED",
@@ -315,23 +334,19 @@ export function test262ExecutionObservation(
 			actual: { phase: "runtime", ...(error === undefined ? {} : { error }) },
 			reason: `exit ${execution.exitCode} disagrees with the completion record`,
 		};
-	const asyncFailure = expected.async
-		? output.find((line) => line.trim().startsWith("Test262:AsyncTestFailure:"))
+	const report = expected.async
+		? test262AsyncReport(
+				completion[4]!
+					.split(" print=")
+					.slice(1)
+					.map((hex) => Buffer.from(hex, "hex").toString("utf8")),
+			)
 		: undefined;
 	const actual: Test262Actual = didThrow
 		? { phase: "runtime", ...(error === undefined ? {} : { error }) }
 		: {
 				phase: "completion",
-				...(expected.async
-					? {
-							async:
-								asyncFailure !== undefined
-									? "failed"
-									: output.some((line) => line.trim() === "Test262:AsyncTestComplete")
-										? "complete"
-										: "missing",
-						}
-					: {}),
+				...(report === undefined ? {} : { async: report.async }),
 			};
 	if (expected.phase !== "completion") {
 		if (expected.phase === "runtime" && didThrow && error === expected.error)
@@ -352,9 +367,14 @@ export function test262ExecutionObservation(
 			actual,
 			reason: withDetail(`uncaught runtime ${error ?? "exception"}`),
 		};
-	if (asyncFailure !== undefined)
-		return { verdict: "FAILED", layer: "runtime", actual, reason: asyncFailure.trim() };
-	if (actual.async === "missing")
+	if (report?.failure !== undefined)
+		return {
+			verdict: "FAILED",
+			layer: "runtime",
+			actual,
+			reason: report.failure.split("\n")[0]!.trim(),
+		};
+	if (report?.async === "missing")
 		return {
 			verdict: "FAILED",
 			layer: "runtime",
