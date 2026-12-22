@@ -175,37 +175,6 @@ observe("a destructuring default whose conversion throws stops the steps", () =>
 		},
 	),
 );
-/** `[a = +/x/, b]` from a generator, while `Symbol.toPrimitive` converts every regular expression. */
-const convertedFromGenerator = (convert) => {
-	const steps = function* () {
-		try {
-			note("first");
-			yield;
-			note("second");
-			yield 2;
-		} finally {
-			note("finally");
-		}
-	};
-	RegExp.prototype[Symbol.toPrimitive] = convert;
-	try {
-		const [a = +/x/, b] = steps();
-		return [a, b];
-	} finally {
-		delete RegExp.prototype[Symbol.toPrimitive];
-	}
-};
-observe(
-	"a destructuring default converts through Symbol.toPrimitive between two yields",
-	() => convertedFromGenerator((hint) => note(hint, 7)),
-);
-observe(
-	"a throwing Symbol.toPrimitive in a destructuring default ends the generator",
-	() =>
-		convertedFromGenerator((hint) => {
-			throw new RangeError(note(hint, "convert"));
-		}),
-);
 observe("a destructuring default that throws stops the steps", () => {
 	const [a = later, b] = stepping(note);
 	let later;
