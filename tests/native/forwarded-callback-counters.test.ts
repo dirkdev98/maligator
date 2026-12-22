@@ -73,6 +73,8 @@ describe("forwarded callback counter windows", () => {
 				entryStrict: false,
 				mainFile: realms ? "runtime/test262_main.c" : HOST_MAIN,
 				outDir,
+				evalEnabled: true,
+				realmsEnabled: realms,
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			const result = spawnSync(binary, [], {

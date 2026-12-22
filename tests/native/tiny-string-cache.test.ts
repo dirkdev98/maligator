@@ -46,6 +46,7 @@ describe("bounded tiny-string cache", () => {
 			mainFile,
 			outDir,
 			realmsEnabled: true,
+			evalEnabled: true,
 		});
 		interpreted = buildNativeBinary({
 			fixture,
@@ -54,6 +55,7 @@ describe("bounded tiny-string cache", () => {
 			mainFile,
 			outDir,
 			realmsEnabled: true,
+			evalEnabled: true,
 		});
 		instrumented = buildNativeBinary({
 			fixture,
@@ -63,6 +65,7 @@ describe("bounded tiny-string cache", () => {
 			outDir,
 			realmsEnabled: true,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
+			evalEnabled: true,
 		});
 	});
 

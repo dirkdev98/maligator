@@ -106,6 +106,7 @@ describe("node:util/types", () => {
 			name: "node-util-brands",
 			outDir,
 			mainFile: HOST_MAIN,
+			evalEnabled: true,
 		});
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			for (const env of [{}, STRESS_ENV])

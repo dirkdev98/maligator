@@ -20,6 +20,7 @@ describe("duplicate function declarations", () => {
 			name: "duplicate-function-declarations",
 			entryGoal: "script",
 			outDir,
+			evalEnabled: true,
 		}));
 	});
 

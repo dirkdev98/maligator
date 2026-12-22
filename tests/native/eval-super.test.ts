@@ -21,6 +21,7 @@ describe("derived constructor eval and arrow super", () => {
 			fixture: "tests/local/eval-super.js",
 			name: "eval-super",
 			outDir,
+			evalEnabled: true,
 		}));
 	});
 
@@ -48,6 +49,7 @@ describe("reentrant super initialization", () => {
 			fixture,
 			name: "reentrant-super",
 			outDir,
+			evalEnabled: true,
 		});
 		outputs = [pair.compiled, pair.interpreted].flatMap((binary) =>
 			[{}, STRESS_ENV].map(

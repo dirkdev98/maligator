@@ -27,6 +27,7 @@ describe("stores of an array length", () => {
 			name: "array-length-stores-compiled",
 			mainFile: HOST_MAIN,
 			outDir,
+			evalEnabled: true,
 		});
 		interpreted = buildNativeBinary({
 			fixture,
@@ -34,6 +35,7 @@ describe("stores of an array length", () => {
 			mainFile: HOST_MAIN,
 			outDir,
 			compiled: false,
+			evalEnabled: true,
 		});
 	});
 

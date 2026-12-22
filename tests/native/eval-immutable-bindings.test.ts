@@ -19,6 +19,7 @@ describe("direct eval writes to the caller's immutable bindings", () => {
 			fixture: "tests/local/eval-immutable-bindings.js",
 			name: "eval-immutable-bindings",
 			outDir,
+			evalEnabled: true,
 		}));
 	});
 

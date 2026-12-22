@@ -28,6 +28,7 @@ interface GcFixture {
 	name: string;
 	tag: string;
 	mainFile?: string;
+	evalEnabled?: boolean;
 	/** Extra run env merged into every run of this fixture (both plain and stress). */
 	env?: NodeJS.ProcessEnv;
 	/** Runtime compilation uses the same interval as the dedicated compiler GC lane. */
@@ -67,6 +68,7 @@ const FIXTURES: Array<GcFixture> = [
 		name: "gccoroutine-eval",
 		tag: "gccoroutine-eval",
 		mainFile: HOST_MAIN,
+		evalEnabled: true,
 		stressEnv: { MAL_GC_STRESS: "1000", MAL_GC_VERIFY: "1" },
 	},
 	// RAW-table delete/clear barrier: Map/Set/dictionary deletes interleaved with GC.
@@ -146,6 +148,7 @@ describe("targeted GC unit tests", () => {
 					fixture: spec.fixture,
 					name: spec.name,
 					mainFile: spec.mainFile,
+					evalEnabled: spec.evalEnabled,
 					outDir,
 				});
 				({ compiled, interpreted: interp } = pair);

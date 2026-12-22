@@ -13,6 +13,7 @@ describe("batched global var initialization", () => {
 			name: `global-var-batch-${compiled ? "compiled" : "interpreted"}`,
 			compiled,
 			entryGoal: "script",
+			evalEnabled: true,
 		});
 		expect(runToStdout(binary)).toBe("global-var-batch PASS\n");
 	});

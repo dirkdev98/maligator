@@ -21,6 +21,7 @@ describe("script global property cache", () => {
 			entryGoal: "script",
 			outDir,
 			realmsEnabled: true,
+			evalEnabled: true,
 		}));
 	});
 

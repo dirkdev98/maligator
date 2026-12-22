@@ -19,6 +19,7 @@ describe("calls from direct eval code", () => {
 			fixture: "tests/local/eval-call-this.js",
 			name: "eval-call-this",
 			outDir,
+			evalEnabled: true,
 		}));
 	});
 

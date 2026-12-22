@@ -39,6 +39,7 @@ describe("compiled and native call dispatch", () => {
 			compiled: true,
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
+			evalEnabled: true,
 		});
 		multiVm = buildNativeBinary({
 			fixture,
@@ -46,6 +47,7 @@ describe("compiled and native call dispatch", () => {
 			compiled: true,
 			mainFile: "runtime/call_cache_test_main.c",
 			outDir,
+			evalEnabled: true,
 		});
 	}, 1_200_000);
 

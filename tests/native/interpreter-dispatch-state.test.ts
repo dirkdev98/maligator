@@ -27,6 +27,7 @@ describe("localized interpreter dispatch state", () => {
 				name: `interpreter-dispatch-state-${compiled ? "compiled" : "interpreted"}`,
 				compiled,
 				outDir,
+				evalEnabled: true,
 			}),
 		);
 	}, 600_000);

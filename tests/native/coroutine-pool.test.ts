@@ -140,12 +140,14 @@ describe("pooled suspendable-frame support", () => {
 			name: "terminal-yield",
 			compiled: true,
 			outDir,
+			evalEnabled: true,
 		});
 		terminalYieldInterpreted = buildNativeBinary({
 			fixture: "tests/local/terminal-yield.js",
 			name: "terminal-yield-ni",
 			compiled: false,
 			outDir,
+			evalEnabled: true,
 		});
 	});
 

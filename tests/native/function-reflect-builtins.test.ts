@@ -25,6 +25,7 @@ describe("Function and Reflect builtins", () => {
 			name: "function-reflect-builtins",
 			entryGoal: "script",
 			outDir,
+			evalEnabled: true,
 		}));
 	}, 600_000);
 

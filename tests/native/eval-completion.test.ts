@@ -19,6 +19,7 @@ describe("eval statement completion values", () => {
 			fixture: "tests/local/eval-completion.js",
 			name: "eval-completion",
 			outDir,
+			evalEnabled: true,
 		}));
 	});
 

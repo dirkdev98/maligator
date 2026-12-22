@@ -19,6 +19,7 @@ it("keeps each class evaluation's identity across loops, exceptions and suspensi
 		fixture,
 		name: "class-evaluation-scope",
 		outDir: directory,
+		evalEnabled: true,
 	});
 	for (const [backend, binary] of [
 		["compiled", pair.compiled],

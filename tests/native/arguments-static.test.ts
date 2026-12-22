@@ -39,6 +39,7 @@ describe("static arguments access", () => {
 			mainFile: HOST_MAIN,
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
+			evalEnabled: true,
 		});
 		interpreted = buildNativeBinary({
 			fixture: "tests/local/arguments-static.js",
@@ -47,6 +48,7 @@ describe("static arguments access", () => {
 			mainFile: HOST_MAIN,
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
+			evalEnabled: true,
 		});
 		compiledStress = buildNativeBinary({
 			fixture: "tests/local/arguments-static-stress.js",

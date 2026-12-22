@@ -17,6 +17,7 @@ beforeAll(() => {
 		name: "async-stack-eval",
 		mainFile: HOST_MAIN,
 		outDir,
+		evalEnabled: true,
 	});
 });
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));

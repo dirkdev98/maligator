@@ -27,6 +27,8 @@ describe("bounded interpreter call-site cache", () => {
 			name: "interpreter-call-cache-p1-item9",
 			outDir,
 			environment: perfEnvironment,
+			evalEnabled: true,
+			realmsEnabled: true,
 		});
 		interpreted = pair.interpreted;
 		mixed = pair.compiled;

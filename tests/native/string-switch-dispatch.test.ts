@@ -16,6 +16,7 @@ describe("literal string switch dispatch", () => {
 			fixture: "tests/local/string-switch-dispatch.js",
 			name: "string-switch-dispatch",
 			outDir: mkdtempSync(join(tmpdir(), "mal-string-switch-")),
+			evalEnabled: true,
 		});
 		for (const binary of [compiled, interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(
@@ -50,6 +51,7 @@ describe("literal string switch dispatch", () => {
 			profileEnabled: true,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 			outDir,
+			evalEnabled: true,
 		});
 		const capture = join(outDir, "capture.bin");
 		expect(

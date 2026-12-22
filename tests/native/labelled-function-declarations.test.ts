@@ -19,6 +19,7 @@ describe("labelled function declarations", () => {
 			entryGoal: "script",
 			entryStrict: false,
 			outDir,
+			evalEnabled: true,
 		});
 	});
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));

@@ -572,6 +572,7 @@ console.log(used(long,long),discarded(long,long));
 				name: "eval-globals",
 				// The default mutable/eval profile shares the prewarmed compiler runtime.
 				outDir,
+				evalEnabled: true,
 			});
 			for (const binary of [pair.compiled, pair.interpreted]) {
 				expect(runToStdout(binary)).toBe("eval replaced globals passed\n");

@@ -26,6 +26,7 @@ describe("method calls in a program with direct eval", () => {
 			name: "direct-eval-method-guards",
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
+			evalEnabled: true,
 		});
 		binaries = { compiled, interpreted };
 	}, 1_200_000);

@@ -33,6 +33,7 @@ describe("static data literal templates", () => {
 			fixture,
 			name: "literal-template",
 			outDir,
+			evalEnabled: true,
 		}));
 	});
 
