@@ -1806,6 +1806,13 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 	},
 ];
 
+/** The modules a program may import, for diagnostics that name what exists. */
+export function publicPlatformModuleIds(): Array<string> {
+	return PLATFORM_MODULES.filter((module) => module.internal !== true)
+		.map((module) => module.id)
+		.sort();
+}
+
 export function lookupPlatformModule(specifier: string): PlatformModule | undefined {
 	return PLATFORM_MODULES.find((module) => module.id === specifier);
 }

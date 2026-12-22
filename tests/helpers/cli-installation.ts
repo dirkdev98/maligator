@@ -1,0 +1,73 @@
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import * as path from "node:path";
+import { PREBUILT_RUNTIME_DIRECTORY } from "../../src/prebuilt-runtime.ts";
+import { prepareHostPack } from "../poc/support.ts";
+
+const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+
+/** The CLI and what a platform package ships beside it, under a directory of its own. */
+export interface CliInstallation {
+	readonly executable: string;
+	/** The checkout's pack that the installation holds a copy of. */
+	readonly pack: string;
+}
+
+/**
+ * Builds the CLI from a copy of the checkout into `root`, which must be a real path,
+ * and deletes the copy, so a read of the sources the CLI was built from fails as it
+ * would on a user's machine. Compiles the runtime when the artifact cache lacks it.
+ */
+export function installCli(root: string): CliInstallation {
+	const pack = prepareHostPack({}).packJson;
+	const evalPack = prepareHostPack({
+		realmsEnabled: true,
+		runtimeCompiler: true,
+	}).packJson;
+	const checkout = path.join(root, "checkout");
+	for (const entry of [
+		"package.json",
+		"src",
+		"contracts",
+		"bench/poc/manifest.ts",
+		"bench/poc/pack",
+		"bench/poc/runner",
+	])
+		cpSync(path.join(repositoryRoot, entry), path.join(checkout, entry), {
+			recursive: true,
+		});
+	symlinkSync(
+		path.join(repositoryRoot, "node_modules"),
+		path.join(checkout, "node_modules"),
+	);
+	const cliEntry = path.join(checkout, "src/index.ts");
+	const project = path.join(root, "cli");
+	mkdirSync(project);
+	const built = spawnSync(
+		process.execPath,
+		[cliEntry, "build", cliEntry, "--production", "--name", "maligator"],
+		{
+			cwd: project,
+			env: {
+				...process.env,
+				MALIGATOR_CACHE_DIR: path.join(root, "cache"),
+				MALIGATOR_RUNTIME_PACK: pack,
+			},
+			encoding: "utf8",
+		},
+	);
+	if (built.status !== 0)
+		throw new Error(`building the CLI failed (${built.status}):\n${built.stderr}`);
+	const installation = path.join(root, "installation");
+	const executable = path.join(installation, "bin/maligator");
+	mkdirSync(path.dirname(executable), { recursive: true });
+	// A rename opens no descriptor. A copy written from this process could leak its
+	// write descriptor into a child another thread forks meanwhile, and running the
+	// binary would then fail with ETXTBSY on Linux.
+	renameSync(built.stdout.trim(), executable);
+	const runtime = path.join(installation, PREBUILT_RUNTIME_DIRECTORY);
+	cpSync(path.dirname(pack), runtime, { recursive: true });
+	cpSync(path.dirname(evalPack), path.join(runtime, "eval"), { recursive: true });
+	rmSync(checkout, { recursive: true });
+	return { executable, pack };
+}

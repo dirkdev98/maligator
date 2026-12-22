@@ -311,7 +311,7 @@ describe.skipIf(!canLink)("R09 module resolution by real path", () => {
 				};
 				return `${file}:${line}:${column}`;
 			}),
-		).toEqual(["broken.json:2:11", "duplicate.js:2:5", "keyed.js:2:1", "main.js:4:1"]);
+		).toEqual(["broken.json:2:11", "duplicate.js:2:5", "keyed.js:2:1", "main.js:4:8"]);
 	});
 
 	test("a static graph with a missing and an ambiguous reexport reports both and publishes no program", () => {

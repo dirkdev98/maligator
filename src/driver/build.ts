@@ -3346,6 +3346,7 @@ class BuildRun {
 						left.column - right.column ||
 						left.message.localeCompare(right.message),
 				),
+				this.#rootDirectory,
 			);
 		}
 	}

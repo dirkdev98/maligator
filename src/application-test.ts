@@ -26,11 +26,42 @@ import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildOptions, BuildSession } from "./driver/build.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { discoverTestFiles } from "./testing/discovery.ts";
-import type { TestRunResult } from "./testing/protocol.ts";
+import type { TestFailure, TestRunResult } from "./testing/protocol.ts";
 import { scheduleTestJobs } from "./testing/scheduler.ts";
 
 interface TestRequest extends ApplicationBuildContext {
 	readonly command: TestCommand;
+	readonly probe?: TestProbe;
+}
+
+export interface TestSummary {
+	readonly passed: number;
+	readonly failed: number;
+	readonly skipped: number;
+	readonly todo: number;
+	readonly failedFiles: ReadonlySet<string>;
+}
+
+/**
+ * Observes one run whose test executable gets a deadline of its own, since a blocking C
+ * call never returns to the test runner's timers, and whose output the caller keeps.
+ */
+export interface TestProbe {
+	readonly timeoutMs: number;
+	readonly stdout: (text: string) => void;
+	readonly stderr: (text: string) => void;
+	/** The executable, and every file its build read or looked for. */
+	readonly onBuilt: (
+		executable: string,
+		sources: Iterable<{ readonly path: string; readonly digest: string | null }>,
+	) => void;
+	readonly onExit: (outcome: {
+		readonly status?: number;
+		readonly signal?: NodeJS.Signals;
+		readonly timedOut?: true;
+		readonly durationMs: number;
+	}) => void;
+	readonly onSummary: (summary: TestSummary) => void;
 }
 
 interface TestProduct {
@@ -87,12 +118,14 @@ async function executeTests(
 	request: TestRequest,
 	abort: AbortSignal,
 ): Promise<TestReport> {
+	const { probe } = request;
 	rmSync(resultFile, { force: true });
+	const startedAt = performance.now();
 	const child = spawn(executable, {
 		detached: true,
 		cwd: request.projectRoot,
 		env: { ...request.environment, MALIGATOR_TEST_RESULT: resultFile },
-		stdio: "inherit",
+		stdio: probe === undefined ? "inherit" : ["ignore", "pipe", "pipe"],
 	});
 	const stop = () => {
 		if (child.pid === undefined) return;
@@ -104,14 +137,36 @@ async function executeTests(
 	};
 	abort.addEventListener("abort", stop, { once: true });
 	if (abort.aborted) stop();
+	let timedOut = false;
+	const deadline =
+		probe &&
+		setTimeout(() => {
+			timedOut = true;
+			stop();
+		}, probe.timeoutMs);
+	if (probe !== undefined) {
+		child.stdout!.setEncoding("utf8").on("data", probe.stdout);
+		child.stderr!.setEncoding("utf8").on("data", probe.stderr);
+	}
 	try {
 		const status = await new Promise<number | null>((resolve, reject) => {
 			child.once("error", reject);
-			child.once("exit", (code, signal) => {
+			// A probe's output is complete only once its pipes close.
+			child.once(probe === undefined ? "exit" : "close", (code, signal) => {
+				probe?.onExit({
+					...(code === null ? {} : { status: code }),
+					...(signal === null ? {} : { signal }),
+					...(timedOut ? { timedOut } : {}),
+					durationMs: performance.now() - startedAt,
+				});
 				if (signal === null) resolve(code);
 				else
 					reject(
-						new ApplicationBuildError(`test executable exited with signal ${signal}`),
+						new ApplicationBuildError(
+							timedOut
+								? `test executable did not end within ${probe!.timeoutMs} ms`
+								: `test executable exited with signal ${signal}`,
+						),
 					);
 			});
 		});
@@ -125,6 +180,7 @@ async function executeTests(
 		}
 		return report;
 	} finally {
+		clearTimeout(deadline);
 		abort.removeEventListener("abort", stop);
 		stop();
 	}
@@ -136,7 +192,11 @@ function writeOutput(line: string): Promise<void> {
 	});
 }
 
-async function printTestReports(reports: Iterable<TestReport>, elapsed: number) {
+async function printTestReports(
+	reports: Iterable<TestReport>,
+	elapsed: number,
+	writeLine: (line: string) => void | Promise<void>,
+): Promise<TestSummary> {
 	let passed = 0;
 	let failed = 0;
 	let skipped = 0;
@@ -149,36 +209,45 @@ async function printTestReports(reports: Iterable<TestReport>, elapsed: number) 
 		todo += result.todo;
 		for (const { file, message } of failures) {
 			failedFiles.add(file);
-			await writeOutput(`✗ ${file}\n  ${message}`);
+			await writeLine(`✗ ${file}\n  ${message}`);
 		}
 		for (const entry of result.files) if (entry.failed > 0) failedFiles.add(entry.file);
 		for (const event of result.events) {
-			if (event.type === "test-pass") await writeOutput(`✓ ${event.name}`);
+			if (event.type === "test-pass") await writeLine(`✓ ${event.name}`);
 			else if (event.type === "test-skip" || event.type === "test-todo")
-				await writeOutput(
+				await writeLine(
 					`- ${event.name} (${event.type === "test-skip" ? "skipped" : "todo"})`,
 				);
 			else if (event.type === "test-fail")
-				await writeOutput(
-					`✗ ${event.name}\n${event.failures.map((failure) => `  ${failure.message}`).join("\n")}`,
+				await writeLine(
+					`✗ ${event.name}\n${event.failures.map(describeFailure).join("\n")}`,
 				);
 			else if (
 				event.type === "hook-fail" &&
 				(event.hook === "beforeAll" || event.hook === "afterAll")
 			)
-				await writeOutput(`✗ ${event.name} (${event.hook})\n  ${event.failure.message}`);
-			else if (event.type === "diagnostic") await writeOutput(event.message);
+				await writeLine(
+					`✗ ${event.name} (${event.hook})\n${describeFailure(event.failure)}`,
+				);
+			else if (event.type === "diagnostic") await writeLine(event.message);
 		}
 	}
 	const counts = [`${passed} passed`, `${failed} failed`];
 	if (skipped > 0) counts.push(`${skipped} skipped`);
 	if (todo > 0) counts.push(`${todo} todo`);
-	await writeOutput(`${counts.join(", ")} in ${Math.round(elapsed)}ms`);
-	return { failed, failedFiles };
+	await writeLine(`${counts.join(", ")} in ${Math.round(elapsed)}ms`);
+	return { passed, failed, skipped, todo, failedFiles };
+}
+
+/** What went wrong and where: the runner's own frames are already out of the stack. */
+function describeFailure({ name = "Error", message, stack }: TestFailure): string {
+	const heading = `${name}: ${message}`;
+	const frames = stack?.startsWith(heading) ? stack.slice(heading.length) : "";
+	return `  ${heading.replaceAll("\n", "\n  ")}${frames}`;
 }
 
 export async function runApplicationTests(request: TestRequest): Promise<number> {
-	const { command, config, projectRoot, report } = request;
+	const { command, config, probe, projectRoot, report } = request;
 	rejectUnsupportedConfiguration(config);
 	const selections = () => discoverTestFiles(command.paths, projectRoot);
 	const initialFiles = selections();
@@ -256,7 +325,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 	const sessions = new Map<string, BuildSession>();
 	const compile = async (product: TestProduct) => {
 		let session = sessions.get(product.options.entry);
-		if (session === undefined && command.watch) {
+		if (session === undefined && (command.watch || probe !== undefined)) {
 			session = new Session();
 			sessions.set(product.options.entry, session);
 		}
@@ -264,12 +333,13 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 			build(product.options, undefined, session),
 		);
 		if (command.verbose) report(`${outcome.mode}: ${outcome.product.path}`);
+		probe?.onBuilt(outcome.product.path, session?.stored?.head.observations ?? []);
 		return { executable: outcome.product.path, resultFile: product.resultFile };
 	};
 
 	try {
 		const libraries = new WatchedFfi(request, pack);
-		let failedFiles = new Set<string>();
+		let failedFiles: ReadonlySet<string> = new Set();
 		const run = async (files: ReadonlyArray<string>, explicit = false) => {
 			const start = performance.now();
 			const ffi = await libraries.current();
@@ -305,7 +375,12 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 				},
 				() => !bailed && !controller.signal.aborted,
 			);
-			const summary = await printTestReports(results.values(), performance.now() - start);
+			const summary = await printTestReports(
+				results.values(),
+				performance.now() - start,
+				probe === undefined ? writeOutput : (line) => probe.stdout(`${line}\n`),
+			);
+			probe?.onSummary(summary);
 			failedFiles = summary.failedFiles;
 			return summary.failed === 0 ? 0 : 1;
 		};

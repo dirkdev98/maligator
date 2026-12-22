@@ -24,7 +24,7 @@ import {
 } from "./cache-management.ts";
 import { MaligatorCacheRootError } from "./cache-root.ts";
 import { ensurePinnedClangProfiles } from "./clang-profile-pins.ts";
-import { initProject } from "./cli-init.ts";
+import { BUILD_CONFIG_NAME, initProject } from "./cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, formatCliHelp, parseCliArgs } from "./cli.ts";
 import type {
 	BuildCommand,
@@ -36,6 +36,7 @@ import type {
 import { CommandProgress, formatCommandDuration } from "./command-progress.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { checkLibraries, formatFfiCheck } from "./ffi/check.ts";
+import type { FfiCheckReport } from "./ffi/check.ts";
 import { generateDeclarations } from "./ffi/declarations.ts";
 import { buildDevelopmentShims } from "./ffi/development-shim.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
@@ -218,7 +219,7 @@ export async function runCli(
 			}
 			return;
 		}
-		runFfiCommand(command, context);
+		await runFfiCommand(command, context);
 	} catch (error) {
 		if (error instanceof CliUsageError) {
 			writeStderr(`error: ${error.message}`);
@@ -317,10 +318,10 @@ async function buildCommand(
 /** Where `ffi types` writes declarations unless `--out` names another file. */
 const FFI_DECLARATIONS_NAME = "maligator-ffi.d.ts";
 
-function runFfiCommand(command: FfiCommand, context: CommandContext): void {
-	// A probe compiles and runs the selected tests before it accepts a snapshot.
-	if (command.action === "check" && command.probe !== undefined)
-		throw new CompilerUnavailableError("maligator ffi check --probe");
+async function runFfiCommand(
+	command: FfiCommand,
+	context: CommandContext,
+): Promise<void> {
 	const projectRoot = process.cwd();
 	const runtimeDirectory = runtimeSources(
 		context.installation,
@@ -355,27 +356,80 @@ function runFfiCommand(command: FfiCommand, context: CommandContext): void {
 					: [command.library];
 			if (names.length === 0)
 				commandError("error: maligator.build.ts declares no ffi libraries");
-			const selected = names.map((name) => prepareLibrary(config, name, preparation));
+			const { probe: probed } = command;
+			// The probed tests may import any configured library.
+			const libraries = (
+				probed === undefined ? names : Object.keys(config.ffi).sort()
+			).map((name) => prepareLibrary(config, name, preparation));
+			const selected = libraries.filter(({ contract }) => names.includes(contract.name));
 			const development = buildDevelopmentShims(selected, {
 				...preparation,
 				runtimeDirectory,
 				portableDiagnostics: true,
 			});
-			const checked = {
-				...checkLibraries(selected, {
-					file: path.resolve(projectRoot, command.outPath ?? "maligator-ffi.lock.json"),
+			const lockfile = path.resolve(
+				projectRoot,
+				command.outPath ?? "maligator-ffi.lock.json",
+			);
+			const check = (update: boolean) =>
+				checkLibraries(selected, {
+					file: lockfile,
 					target:
 						command.target ?? hostExecutionTarget(process.platform, process.arch).triple,
-					update: command.update,
+					update,
 					all: command.library === undefined,
-				}),
-				development,
-			};
+				});
+			let checked: FfiCheckReport = check(probed === undefined && command.update);
+			if (probed !== undefined) {
+				const [{ runFfiProbe }, { runApplicationTests }] = await Promise.all([
+					import("./ffi/probe.ts"),
+					import("./application-test.ts"),
+				]);
+				const file = path.resolve(projectRoot, probed.path);
+				const tests: TestCommand = {
+					kind: "test",
+					paths: [file],
+					...(command.configPath === undefined ? {} : { configPath: command.configPath }),
+					repeat: 1,
+					bail: false,
+					timeoutMs: probed.timeoutMs,
+					compileConcurrency: 1,
+					profile: false,
+				};
+				const probe = await runFfiProbe(
+					{
+						path: file,
+						projectRoot,
+						configFile: path.resolve(
+							projectRoot,
+							command.configPath ?? BUILD_CONFIG_NAME,
+						),
+						lockfile,
+						timeoutMs: probed.timeoutMs,
+						environment: preparation.environment,
+						libraries,
+					},
+					(environment, observer) =>
+						runApplicationTests({
+							...applicationBuildRequest(tests, context),
+							environment,
+							probe: observer,
+						}),
+				);
+				if (probe.ok && command.update) checked = check(true);
+				checked = { ...checked, ok: checked.ok && probe.ok, probe };
+			}
+			checked = { ...checked, development };
 			if (command.json) {
 				writeSourceChunks(1, ffiJsonChunks(checked, "\t"));
 				process.stdout.write("\n");
 			} else log.info(formatFfiCheck(checked));
-			if (!checked.ok) commandError("error: C declarations or facts need review");
+			if (!checked.ok)
+				commandError(
+					checked.probe?.ok === false
+						? "error: the FFI probe failed; the snapshot was not accepted"
+						: "error: C declarations or facts need review",
+				);
 			return;
 		}
 		if (command.action === "types") {

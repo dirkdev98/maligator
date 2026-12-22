@@ -67,7 +67,7 @@ describe.skipIf(!buildsNative)("maligator:compiler-identity", () => {
 		});
 		const built = buildEntry(path.join(root, "app/main.mjs"));
 		expect(built.status).not.toBe(0);
-		for (const importer of ["app/main.mjs:1:1", "../other/app/other.mjs:1:1"])
+		for (const importer of ["app/main.mjs:1:42", "../other/app/other.mjs:1:34"])
 			expect(built.stderr).toContain(
 				`${importer}: maligator:compiler-identity describes one Maligator checkout`,
 			);

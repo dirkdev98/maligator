@@ -1,7 +1,8 @@
 # Engine-only WebAssembly
 
 Maligator can build a synchronous engine reactor for `wasm32-wasip1`, using WASI SDK
-34.0 and the Rust toolchain pinned in `runtime/rust/rust-toolchain.toml`.
+34.0 and the Rust toolchain pinned in `runtime/rust/rust-toolchain.toml`. The compiler
+has no Wasm output yet, so `wasm:build` stops with `MAL_COMPILER_UNAVAILABLE`.
 
 Install [WASI SDK](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-34),
 set `WASI_SDK_PATH` to its extracted directory, and install the pinned Rust target:

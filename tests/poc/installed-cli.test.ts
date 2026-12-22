@@ -1,20 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-	cpSync,
-	mkdirSync,
-	readFileSync,
-	realpathSync,
-	renameSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { PREBUILT_RUNTIME_DIRECTORY } from "../../src/prebuilt-runtime.ts";
+import { installCli } from "../helpers/cli-installation.ts";
 import { runtimeCompilerSymbols } from "../helpers/native-symbols.ts";
-import { buildsNative, prepareHostPack, removeProjects, scratchRoot } from "./support.ts";
+import { buildsNative, removeProjects, scratchRoot } from "./support.ts";
 
 // Preparation compiles the runtime when the artifact cache lacks it.
 const PREPARE_TIMEOUT_MS = 20 * 60_000;
@@ -39,71 +30,11 @@ function sha256(file: string): string {
 }
 
 describe.skipIf(!buildsNative)("an installed CLI", () => {
-	let installation = "";
+	let cli = "";
 	let pack = "";
 
-	/**
-	 * Builds the CLI from a copy of the checkout and deletes the copy, so a read of the
-	 * sources the CLI was built from fails as it would on a user's machine.
-	 */
 	beforeAll(() => {
-		pack = prepareHostPack({}).packJson;
-		const evalPack = prepareHostPack({
-			realmsEnabled: true,
-			runtimeCompiler: true,
-		}).packJson;
-		const root = realpathSync(scratchRoot());
-		const checkout = path.join(root, "checkout");
-		for (const entry of [
-			"package.json",
-			"src",
-			"contracts",
-			"bench/poc/manifest.ts",
-			"bench/poc/pack",
-			"bench/poc/runner",
-		])
-			cpSync(path.join(repositoryRoot, entry), path.join(checkout, entry), {
-				recursive: true,
-			});
-		symlinkSync(
-			path.join(repositoryRoot, "node_modules"),
-			path.join(checkout, "node_modules"),
-		);
-		const cliEntry = path.join(checkout, "src/index.ts");
-		const project = path.join(root, "cli");
-		mkdirSync(project);
-		const built = spawnSync(
-			process.execPath,
-			[cliEntry, "build", cliEntry, "--production", "--name", "maligator"],
-			{
-				cwd: project,
-				env: {
-					...process.env,
-					MALIGATOR_CACHE_DIR: path.join(root, "cache"),
-					MALIGATOR_RUNTIME_PACK: pack,
-				},
-				encoding: "utf8",
-			},
-		);
-		if (built.status !== 0)
-			throw new Error(`building the CLI failed (${built.status}):\n${built.stderr}`);
-		installation = path.join(root, "installation");
-		mkdirSync(path.join(installation, "bin"), { recursive: true });
-		// A rename opens no descriptor. A copy written from this process could leak its
-		// write descriptor into a child another test thread forks meanwhile, and running
-		// the binary would then fail with ETXTBSY on Linux.
-		renameSync(built.stdout.trim(), path.join(installation, "bin/maligator"));
-		cpSync(path.dirname(pack), path.join(installation, PREBUILT_RUNTIME_DIRECTORY), {
-			recursive: true,
-		});
-		cpSync(
-			path.dirname(evalPack),
-			path.join(installation, PREBUILT_RUNTIME_DIRECTORY, "eval"),
-			{
-				recursive: true,
-			},
-		);
-		rmSync(checkout, { recursive: true });
+		({ executable: cli, pack } = installCli(realpathSync(scratchRoot())));
 	}, PREPARE_TIMEOUT_MS);
 	afterAll(removeProjects);
 
@@ -163,10 +94,7 @@ try {
 					"export function sum(_context, values) {\n\treturn values.reduce((total, value) => total + value, 0);\n}\n",
 				"label.txt": "sums\n",
 			});
-			const built = installed(project, path.join(installation, "bin/maligator"), [
-				"build",
-				"main.mjs",
-			]);
+			const built = installed(project, cli, ["build", "main.mjs"]);
 			expect(built.status, built.stderr).toBe(0);
 			const run = installed(project, built.stdout.trim(), []);
 			expect(run.status, run.stderr).toBe(0);
@@ -212,7 +140,6 @@ try {
 }
 `,
 			});
-			const cli = path.join(installation, "bin/maligator");
 			const built = installed(project, cli, ["build", "main.mjs"]);
 			expect(built.status, built.stderr).toBe(0);
 			const product = built.stdout.trim();
@@ -310,7 +237,6 @@ export function answer(_context, keys) {
 			const keys = ["node:test", "node:http2", "http2", "node:missing-example"];
 			const answers =
 				"function object object Error ERR_UNKNOWN_BUILTIN_MODULE No such built-in module: node:missing-example";
-			const cli = path.join(installation, "bin/maligator");
 			const cache = realpathSync(scratchRoot());
 			const buildAndRun = (
 				label: string,

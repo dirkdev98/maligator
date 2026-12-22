@@ -97,7 +97,7 @@ snapshots and reporter APIs are outside this runner's supported surface.
 | Host behavior not expressible by the curated WPT adapter                           | Add a native test, even when related WPT coverage also exists                                                                               |
 | Sanitizer-sensitive native bug                                                     | Add a native fixture that can run through `npm run test:sanitize -- <file>`                                                                 |
 | Shutdown, finalizer, or process leak                                               | Add focused opt-in coverage to `tests/native/leak.test.ts`                                                                                  |
-| Product/compiler self-host transfer                                                | Add a `scripts/selfhost-*-check.ts` check and a fixture under `tests/fixtures/selfhost-*`                                                   |
+| Commands of an installed CLI                                                       | Add a check to `scripts/selfhost-cli-check.ts`; what it builds belongs in `tests/poc/installed-cli.test.ts`                                 |
 | Slow milestone differential                                                        | Add or extend a focused `scripts/eval-*-check.ts` leaf command                                                                              |
 
 Pure tests belong under `tests/`, not beside `src/`; unit and native discovery are
@@ -303,13 +303,11 @@ for the FFI close suite and which Linux jobs start PostgreSQL 17 and enable the
 live postgres.js suites. Scheduled and explicitly dispatched runs have their own
 queues so a push cannot replace them while they wait.
 
-Extended CI also runs on pushes to `main` and manual dispatch. Its slow-unit job
-prepares the compiled Test262 runtime before Vitest, keeping cold native compiler
-builds outside the execution-contract hook budget. The contract still exercises
-compiled, interpreted and wire backends. Independent Linux jobs build Wasm and
-run the self-hosted CLI check and compiled WPT. The short checks run the strip
-and wire differentials, Rust runtime tests, focused Test262 and WPT GC coverage,
-and the GC helper race check under ThreadSanitizer. The slow-unit and Wasm jobs
+Extended CI also runs on pushes to `main` and manual dispatch. Independent Linux jobs
+run the full-only unit tests, build Wasm, and run the installed CLI check and compiled
+WPT. The short checks run the strip differential, Rust runtime tests, the notice and
+clang profile checks, focused Test262 and WPT GC coverage, and the GC helper race check
+under ThreadSanitizer. The slow-unit and Wasm jobs
 install WASI SDK 34. The full Test262 corpus runs in
 its own workflow after CI; these jobs do not update either baseline.
 
@@ -830,27 +828,22 @@ intervals for wall and CPU time, peak RSS and the C and Cargo end times to
 `bench/poc/results/bootstrap/`, with each run's pack identity. `--trace <dir>` runs
 each policy once with Cargo's build analysis and keeps its unit timeline.
 
-## Supervisor integration
+## Installed CLI
 
-`npm run selfhost:cli` builds and exercises the packaged compiler outside the
-checkout with Node absent from its PATH. It covers build/cache restoration, run,
-dev replacement, application tests and native worker packaging. For focused
-supervisor checks against an explicitly selected existing binary, use
-`npm run selfhost:cli -- --cli /absolute/path/maligator --supervisor-only`.
-This skips the bootstrap and production build checks. It exercises toolchain-free
-run and dev with locked primordials, and uses the native tools for the mutable
-runner. It checks served dev revisions, last-good behavior, cached test-watch reruns,
-failed-file selection and concurrent isolated tests. It prints the selected binary's digest
-and saves command/watch evidence under `.cache/selfhost-cli/<pid>`; the caller
-must establish which source produced that binary.
+`npm run selfhost:cli` builds the CLI with itself, lays it out as a platform package
+does, with the runtime packs beside the executable, and runs it from a temporary
+directory. PATH holds no Node.js and no compiler, only the `ld.lld` that Linux links
+with. It covers what a user does with an installation: a starter project, `run` and its
+interruption, `test` and its reports, `dev` and `test --watch` through edits and
+failures, an Express application and very large inputs. At the end no process, scratch
+directory or cache lease may be left. `tests/poc/installed-cli.test.ts` covers what an
+installed CLI builds.
 
-Use `npm run selfhost:cli -- --cli /absolute/path/maligator --large-inputs-only`
-for the large-input matrix. It exercises source and UTF-8 data reads, development
-and production builds, toolchain-free run and test, dev and test-watch edits,
-cache restoration, profiles and streamed C output. The normal packaged-CLI check
-includes this matrix and uses native tools for the Express scenario with mutable
-primordials. Subprocesses and readiness checks have deadlines. Reports record the
-size and digest of temporary C dumps.
+Commands have deadlines, and their arguments, exit and output go to
+`.cache/selfhost-cli/<pid>`. While working on one of the checks, pass
+`-- --cli /absolute/path/maligator` to use an installation that is already built; its
+`runtime-libraries` directory has to be beside `bin`, and the caller knows which source
+produced it.
 
 ## Diagnostic artifacts
 

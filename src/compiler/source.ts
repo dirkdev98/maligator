@@ -2,6 +2,7 @@ import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
+import { publicPlatformModuleIds } from "../platform/catalog.ts";
 import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
@@ -2102,7 +2103,9 @@ export function analyzeModule(
 		) {
 			reject(
 				statement.source!,
-				`unsupported import specifier ${JSON.stringify(specifier)}`,
+				specifier.startsWith("maligator:")
+					? `unknown Maligator module ${JSON.stringify(specifier)}; the modules are ${publicPlatformModuleIds().join(", ")}`
+					: `unsupported import specifier ${JSON.stringify(specifier)}`,
 			);
 			return;
 		}
@@ -2115,8 +2118,8 @@ export function analyzeModule(
 		if (existing === -1) {
 			imports.push({
 				specifier,
-				line: statement.loc?.start.line ?? 0,
-				column: (statement.loc?.start.column ?? 0) + 1,
+				line: statement.source?.loc?.start.line ?? 0,
+				column: (statement.source?.loc?.start.column ?? 0) + 1,
 				names,
 				...(namespace ? { namespace } : {}),
 				...(dynamic ? { dynamic, dynamicOnly: true } : {}),

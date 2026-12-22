@@ -9,6 +9,7 @@ import { FfiError } from "./ffi-error.ts";
 import { FfiJsonReader, ffiJsonChunks, ffiJsonEqual } from "./json.ts";
 import type { PreparedLibrary } from "./library.ts";
 import { macroFactRoots, macroReferences } from "./macros.ts";
+import type { FfiProbeReport } from "./probe.ts";
 import { FfiText } from "./text.ts";
 
 type Json =
@@ -39,6 +40,7 @@ export interface FfiCheckReport {
 	readonly ok: boolean;
 	readonly libraries: ReadonlyArray<FfiLibraryCheck>;
 	readonly development?: ReadonlyArray<DevelopmentShim>;
+	readonly probe?: FfiProbeReport;
 }
 
 export interface FfiLibraryCheck {
@@ -574,10 +576,19 @@ export function formatFfiCheck(report: FfiCheckReport): string {
 				? `${entry.library} development runtime: shared shim`
 				: `${entry.library} development runtime: linked runner (${entry.reason})`,
 		) ?? []),
-		...(report.ok
+		...(report.probe === undefined
 			? []
 			: [
-					"Review the declarations and facts, then run maligator ffi check --update to accept them.",
+					`Probe ${report.probe.path}: ${report.probe.ok ? "passed" : "failed"} (${report.probe.sanitizer === "asan" ? "ASan+UBSan" : "UBSan"})`,
+					...(report.probe.error === undefined ? [] : [`  ${report.probe.error}`]),
+					`Probe report: ${report.probe.report}`,
 				]),
+		...(report.ok
+			? []
+			: report.probe?.ok === false
+				? ["Fix the probe failure before accepting this snapshot."]
+				: [
+						"Review the declarations and facts, then run maligator ffi check --update to accept them.",
+					]),
 	].join("\n");
 }

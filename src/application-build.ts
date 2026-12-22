@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import type { CommandProducers } from "./asset-producers.ts";
 import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
@@ -37,7 +37,7 @@ export type RuntimePackLocator = (
 
 /** A request the driver cannot satisfy: compiler diagnostics, or one explanation. */
 export class ApplicationBuildError extends Error {
-	/** Formatted `file:line:column: message` lines, reported instead of the message. */
+	/** Formatted `file:line:column: message` entries, reported instead of the message. */
 	readonly diagnostics: ReadonlyArray<string>;
 
 	constructor(message: string, diagnostics: ReadonlyArray<string> = []) {
@@ -240,6 +240,15 @@ export async function buildApplication(
 	return outcome.product.path;
 }
 
+/** Generated modules have no file, and an edit may remove one before it is reported. */
+function sourceLine(file: string, line: number): string | undefined {
+	try {
+		return readFileSync(file, "utf8").split(/\r?\n/)[line - 1];
+	} catch {
+		return undefined;
+	}
+}
+
 export async function withApplicationBuildErrors<T>(
 	operation: () => Promise<T>,
 ): Promise<T> {
@@ -247,7 +256,7 @@ export async function withApplicationBuildErrors<T>(
 		return await operation();
 	} catch (error) {
 		const [
-			{ formatDiagnostic, isCompileError },
+			{ formatDiagnostic, formatDiagnosticFrame, isCompileError },
 			{ LinkerUnavailable, Superseded },
 			{ StoreFullError },
 		] = await Promise.all([
@@ -255,11 +264,19 @@ export async function withApplicationBuildErrors<T>(
 			import("./driver/link.ts"),
 			import("./store/store.ts"),
 		]);
-		if (isCompileError(error))
+		if (isCompileError(error)) {
+			const { diagnostics, root } = error;
 			throw new ApplicationBuildError(
 				error.message,
-				error.diagnostics.map(formatDiagnostic),
+				diagnostics.map((diagnostic) => {
+					const line =
+						root && sourceLine(path.resolve(root, diagnostic.file), diagnostic.line);
+					return line
+						? formatDiagnosticFrame(diagnostic, line)
+						: formatDiagnostic(diagnostic);
+				}),
 			);
+		}
 		// Outcomes the user acts on, reported in one line like the driver's own CLI does.
 		if (
 			error instanceof FfiError ||

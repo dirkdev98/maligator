@@ -49,14 +49,6 @@ themselves commit the project to optimizing every API.
       throughput under product defaults, as the `vm_ops.h` gate was (+0.16%
       instructions).
 
-- [ ] Cut selfhost-cli-check's product CLI build by confirming production cache
-      reuse in Extended CI after the next snapshot save. Check that equivalent
-      inputs restore the linked CLI and a small runtime C edit reuses unchanged
-      generated objects and ThinLTO modules. Large builds now group link tables by
-      code unit; replays of a mixed runtime and compiler range project the job at
-      23-26 min against 34.9. Confirm that on the first mixed push after the new
-      snapshot saves, separately from the one-time snapshot migration.
-
 - [ ] Give known operations stable slots if their shifts start to cost rebuilds. A
       node that gains or loses locked callable status (1 of the 68 refreshes since
       11-01) shifts later known-operation indices; only program-image data embeds them.

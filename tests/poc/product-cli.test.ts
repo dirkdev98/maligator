@@ -360,17 +360,59 @@ if (args[0] === "--standalone") {
 		BUILD_TIMEOUT_MS,
 	);
 
-	test(
-		"build reports a syntax error with the compiler's location and writes no executable",
-		() => {
-			const root = projectWith({
-				"main.mjs": 'import { first } from "./lib/numbers.mjs";\nconsole.log(first);\n',
-				"lib/numbers.mjs": "export const first = 1;\nimport.defer();\n",
-			});
-			const result = maligator(root, ["build", "main.mjs"]);
+	test.each<{
+		readonly failure: string;
+		readonly files: Readonly<Record<string, string>>;
+		readonly location: string;
+		readonly message: RegExp;
+		readonly at: string;
+	}>([
+		{
+			failure: "a syntax error",
+			files: {
+				"main.mts": 'import { first } from "./lib/numbers.mts";\nconsole.log(first);\n',
+				"lib/numbers.mts": "// Fixture\n\texport const first: number = ;\n",
+			},
+			location: "lib/numbers.mts:2:31",
+			message: /syntax error/,
+			at: ";",
+		},
+		{
+			failure: "invalid JSON",
+			files: {
+				"main.mts":
+					'import value from "./value.json" with { type: "json" };\nconsole.log(value);\n',
+				"value.json": '{\n  "label": ,\n}\n',
+			},
+			location: "value.json:2:12",
+			message: /JSON/,
+			at: ",",
+		},
+		{
+			failure: "a missing module",
+			files: { "main.mts": '// Fixture\nimport {\n\tabsent,\n} from "./absent.mjs";\n' },
+			location: "main.mts:4:8",
+			message: /absent\.mjs/,
+			at: '"./absent.mjs";',
+		},
+		{
+			failure: "an unknown Maligator module by naming the public ones",
+			files: { "main.mts": 'import "maligator:example";\n' },
+			location: "main.mts:1:8",
+			message: /maligator:example(?!.*maligator:internal\/).*maligator:http/,
+			at: '"maligator:example";',
+		},
+	])(
+		"build locates $failure in its source line and writes no executable",
+		({ files, location, message, at }) => {
+			const root = projectWith(files);
+			const result = maligator(root, ["build", "main.mts"]);
 			expect(result.status).toBe(1);
 			expect(result.stdout).toBe("");
-			expect(result.stderr).toMatch(/^lib\/numbers\.mjs:2:14: syntax error/m);
+			const [heading, line, caret] = result.stderr.split("\n");
+			expect(heading?.startsWith(`${location}: `), result.stderr).toBe(true);
+			expect(heading).toMatch(message);
+			expect(line?.slice(caret!.indexOf("^"))).toBe(at);
 			expect(buildOutputs(root)).toEqual([]);
 		},
 		BUILD_TIMEOUT_MS,

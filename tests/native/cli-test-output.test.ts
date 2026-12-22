@@ -14,6 +14,40 @@ import { expect, it } from "vitest";
 
 const repository = path.resolve(import.meta.dirname, "../..");
 
+it("locates each failure in the test file and names its error", () => {
+	const project = mkdtempSync(path.join(os.tmpdir(), "mal-test-position-"));
+	try {
+		writeFileSync(
+			path.join(project, "failing.test.ts"),
+			`import { beforeAll, describe, expect, test } from "maligator:test";
+test("compares", () => {
+	expect({ status: 200 }).toEqual({ status: 400 });
+});
+describe("store", () => {
+	beforeAll(() => {
+		throw new TypeError("no store");
+	});
+	test("opens", () => {});
+});
+`,
+		);
+		const result = spawnSync(
+			process.execPath,
+			[path.join(repository, "src/index.ts"), "test", "failing.test.ts"],
+			{ cwd: project, encoding: "utf8", timeout: 240_000, killSignal: "SIGKILL" },
+		);
+		expect(result.status, result.stderr).toBe(1);
+		expect(result.stdout).toMatch(
+			/> compares\n {2}AssertionError: [^✗]*failing\.test\.ts:3:\d+\)/,
+		);
+		expect(result.stdout).toMatch(
+			/\(beforeAll\)\n {2}TypeError: no store\n[^✗]*failing\.test\.ts:7:\d+\)/,
+		);
+	} finally {
+		rmSync(project, { recursive: true, force: true });
+	}
+}, 300_000);
+
 it.each([false, true])(
 	"reports a large failed-test diagnostic with profiling %s",
 	(profile) => {

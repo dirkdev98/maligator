@@ -7,19 +7,13 @@ page is for working on the build pipeline itself.
 
 ## Installations
 
-The source-built CLI (`node ./src/index.ts`) resolves its runtime tree and eval
-compiler from its own module installation, not from the working directory. The
-distributed product CLI instead embeds and materializes those resources, so it is
-self-contained. In both cases the working directory remains the application project
-root for config, entries, and output caches. Asset specifiers resolve from their
-declaring modules. The command layer passes absolute installation paths to native
-stages so they can find runtime files independently of the application.
-
-The self-hosted CLI embeds the runtime C sources and Rust crate in `runtime`, with a
-prebuilt eval compiler in `compilerWire` (`src/product-builder.ts`). It materializes
-these resources when the command needs them. A local native link requests the
-compiler wire when it enables eval. `npm run selfhost:cli` exercises a copied CLI
-outside the checkout without Node.js.
+The source-built CLI (`node ./src/index.ts`) resolves its runtime tree from its own
+module installation, not from the working directory, and prepares runtime packs from it.
+An installed CLI reads the packs that ship in `runtime-libraries` beside its executable
+and has no runtime sources, so `doctor`, `ffi` and builds with `ffi` libraries need a
+checkout. In both cases the working directory is the application project root for config,
+entries and output caches. Asset specifiers resolve from their declaring modules.
+`npm run selfhost:cli` exercises an installed CLI outside the checkout without Node.js.
 
 ## Packaged runtime
 
