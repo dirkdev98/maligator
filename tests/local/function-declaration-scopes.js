@@ -37,6 +37,16 @@ function namedArguments(value) {
 	return declared === arguments && declared(value);
 }
 
+function blockArguments(value, readParameter = () => arguments[0] === value) {
+	const before = arguments[0];
+	{
+		function arguments() {
+			return value;
+		}
+	}
+	return [before, arguments(), readParameter()];
+}
+
 function namedExpression() {
 	const self = "outer";
 	const expression = function self() {
@@ -97,6 +107,7 @@ suspendedReaders().then((readers) => {
 			parameterEnvironment: parameterEnvironment("parameter"),
 			annexB: [annexB(false), annexB(true)],
 			namedArguments: namedArguments("argument"),
+			blockArguments: blockArguments("argument"),
 			namedExpression: namedExpression(),
 			readers,
 			eval: throughEval('const before = reflected(); reflected = () => "eval"; before'),

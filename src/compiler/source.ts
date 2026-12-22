@@ -4885,9 +4885,11 @@ class FamilyLowering {
 		for (const name of functions.keys()) declare(name, false);
 		if (!this.#strict && hasFunction) {
 			const parameterNames = new Set(params.flatMap(boundNames));
-			parameterNames.add("arguments");
-			for (const node of annexBFunctions(statements, parameterNames))
-				this.#annexB.set(node, declare(node.id!.name));
+			for (const node of annexBFunctions(statements, parameterNames)) {
+				const name = node.id!.name;
+				// Its var is the arguments object until the declaration runs.
+				this.#annexB.set(node, declare(name, name === "arguments"));
+			}
 		}
 		this.#variables = variables;
 		this.#scopes.push(new Map());
