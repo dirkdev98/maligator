@@ -1158,7 +1158,8 @@ function productOf(
 
 /**
  * The pack's runtime compiler component, when it embeds the frontend of this very
- * compiler: eval code then means what the same text compiled ahead of time means.
+ * compiler and the source built-ins this build would compile: eval code then means
+ * what the same text compiled ahead of time means, and so do the built-ins it imports.
  */
 function runtimeCompilerOf(
 	file: string,
@@ -1180,11 +1181,33 @@ function runtimeCompilerOf(
 		throw new Error(
 			`${file} embeds the runtime compiler of another compiler revision; prepare the pack again`,
 		);
+	for (const [source, id] of sourceBuiltins) {
+		const prepared = component.sourceBuiltins.find((builtin) => builtin.id === id);
+		if (prepared?.sha256 !== readInputState(source).digest)
+			throw new Error(
+				`${file} prepares ${id} from another source than this build compiles; prepare the pack again`,
+			);
+	}
 	if (options.link === "standalone")
 		throw new StandaloneRejection(
 			"the runtime compiler component requires --link linker",
 		);
 	return component;
+}
+
+/**
+ * What code compiled at run time may reach, as a module of the program: any global,
+ * and the source built-ins the component prepares, whose installers it selects when
+ * the pack has them. A built-in whose installers are left out is missing, like a
+ * native one the program does not link.
+ */
+function evalCodeUse({ sourceBuiltins }: RuntimeCompilerComponent) {
+	return {
+		id: "eval code",
+		globals: EVAL_CODE_USE,
+		languageMembers: [],
+		installers: sourceBuiltins.flatMap(({ installers }) => installers),
+	};
 }
 
 /**
@@ -3568,7 +3591,7 @@ class BuildRun {
 					})),
 					...(product.runtimeCompiler === undefined
 						? []
-						: [{ id: "eval code", globals: EVAL_CODE_USE, languageMembers: [] }]),
+						: [evalCodeUse(product.runtimeCompiler)]),
 				],
 				INSTALLERS.map(({ name }) => name),
 				"portable runner",
@@ -3970,7 +3993,7 @@ class BuildRun {
 					]),
 			...(product.runtimeCompiler === undefined
 				? []
-				: [{ id: "eval code", globals: EVAL_CODE_USE, languageMembers: [] }]),
+				: [evalCodeUse(product.runtimeCompiler)]),
 		];
 		const selected = selectInstallers(
 			reached,

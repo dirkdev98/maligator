@@ -475,6 +475,7 @@ static void install_eval(
     (void) launch;
     vm->runtime_source = &runtime_source;
     mal_poc_install_direct_eval(vm, perform_eval);
+    mal_poc_install_prepared_builtins(vm, &mal_poc_prepared_builtins);
 }
 
 static const MalHostInstaller installers[] = {install_eval};

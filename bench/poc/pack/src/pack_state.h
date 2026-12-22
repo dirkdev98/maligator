@@ -7,6 +7,11 @@ typedef struct MalPocIsolateState {
     void *owner;
     void (*release_owner)(void *);
     MalPocDirectEval direct_eval;
+#if MAL_REALMS
+    const struct MalPocPreparedBuiltins *prepared_builtins;
+    /* Each prepared built-in's namespace, error and registration once it was loaded; a root. */
+    MalValue prepared_instances;
+#endif
     MalLineEntry *positions;
     MalValue *evaluations;
     /* What mal_poc_function_value created, by function index. */

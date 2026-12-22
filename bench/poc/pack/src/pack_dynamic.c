@@ -20,6 +20,10 @@ typedef struct MalPocFunctionSource {
     usize charged;
     MalValue *strings;
     i32 string_count;
+#if MAL_REALMS
+    /* A module registration's namespace objects by module identity; see mal_poc_registered_namespace. */
+    MalValue namespaces;
+#endif
 } MalPocFunctionSource;
 
 static void mal_poc_mark_portable(MalDynamicCode *code) {
@@ -31,6 +35,9 @@ static void mal_poc_mark_portable(MalDynamicCode *code) {
     mal_gc_mark_values(&source->text, 1);
     mal_gc_mark_values(&source->importer, 1);
     mal_gc_mark_values(source->strings, source->string_count);
+#if MAL_REALMS
+    mal_gc_mark_values(&source->namespaces, 1);
+#endif
 }
 
 static void release_portable_owner(void *owner) {
@@ -81,6 +88,37 @@ void mal_poc_set_portable_importer(MalValue registration, MalValue importer) {
     ((MalPocFunctionSource *) state->owner)->importer = importer;
     mal_gc_card(&code->header, importer);
 }
+
+#if MAL_REALMS
+MalValue mal_poc_registered_namespace(MalVm *vm, MalValue registration, MalValue id, bool create) {
+    MalDynamicCode *code = (MalDynamicCode *) mal_value_to_heap(registration);
+    MalPocFunctionSource *source = ((MalPocIsolateState *) code->state)->owner;
+    MalKey key;
+    if (!mal_value_is_string(id) || !mal_vm_value_to_property_key(vm, id, &key)) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module namespace identity");
+        return MAL_VALUE_UNDEFINED;
+    }
+    if (mal_value_is_object(source->namespaces)) {
+        MalPropertyLookup found = mal_object_get_own(mal_value_to_object(source->namespaces), key);
+        if (found.present) return found.desc.value;
+    }
+    if (!create) return MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_object(source->namespaces)) {
+        source->namespaces = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+        mal_gc_card(&code->header, source->namespaces);
+    }
+    MalValue value = mal_vm_op_create_module_namespace(vm, -1, 0, nullptr, nullptr);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    bool stored = mal_object_set(mal_value_to_object(source->namespaces), key, value);
+    mal_gc_unroot(&root);
+    if (stored) return value;
+    mal_vm_throw_allocation_error(vm);
+    return MAL_VALUE_UNDEFINED;
+}
+#endif
 
 static void mal_poc_release_portable(MalDynamicCode *code) {
     MalPocIsolateState *state = code->state;
@@ -208,6 +246,9 @@ bool mal_poc_register_portable(
         .binding = owner, .release_binding = release, .text = MAL_VALUE_UNDEFINED,
         .importer = MAL_VALUE_UNDEFINED, .function = -1, .vm = vm,
         .strings = strings, .string_count = string_count,
+#if MAL_REALMS
+        .namespaces = MAL_VALUE_UNDEFINED,
+#endif
     };
     state->owner = function_source;
     state->release_owner = release_portable_owner;

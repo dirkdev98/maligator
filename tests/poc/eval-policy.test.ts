@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
+import { SOURCE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
 import { locatePack } from "../../src/application-build.ts";
 import type { EvalPolicy } from "../../src/build-config-values.ts";
 import type { Diagnostic } from "../../src/compiler/diagnostics.ts";
@@ -474,6 +475,39 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 				);
 				const expected = EV_CASES.map(({ output }) => output).join("");
 				expect(outputs(target)).toEqual({ product: expected, node: expected });
+			},
+			30 * 60_000,
+		);
+
+		test(
+			"an eval-enabled program loads a source built-in it does not import without compiling it",
+			async () => {
+				const target = sourceProject({
+					"main.js": [
+						"const key = process.argv[2];",
+						"console.log(typeof process.getBuiltinModule(key).describe, typeof (await import(key)).describe);",
+						"",
+					].join("\n"),
+				});
+				const config = path.join(target.graph.root, "maligator.build.ts");
+				writeConfig(config, true);
+				const result = build(
+					target,
+					await productPack({ eval: true }),
+					["--config", config, "--workers", "0"],
+					driver,
+				);
+				expect(result.status, result.stderr).toBe(0);
+				const builtins = [...SOURCE_NODE_MODULES.values()].map((source) => `${source}#`);
+				expect(
+					result.trace?.families
+						.map(({ id }) => id)
+						.filter((id) => builtins.some((builtin) => id.includes(builtin))),
+				).toEqual([]);
+				expect(outputs(target, ["node:test"])).toEqual({
+					product: "function function\n",
+					node: "function function\n",
+				});
 			},
 			30 * 60_000,
 		);

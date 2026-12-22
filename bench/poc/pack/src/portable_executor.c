@@ -161,6 +161,8 @@ struct MalPortablePlan {
     bool installers[MAL_RUNNER_INSTALLER_COUNT + 1];
     bool precise;
     bool process_state;
+    /* Whether its code creates module namespaces; see mal_portable_register_module. */
+    bool namespaces;
 };
 
 struct MalPortableBinding {
@@ -949,9 +951,11 @@ static const char *load_image(const uint8_t *bytes, size_t image_bytes, MalPorta
             } else if (family->op[op] == MAL_OP_RUNTIME && family->a[op] == MAL_POC_RUNTIME_ASSET_HANDLE) {
                 if (image->assets == nullptr) return "an asset handle has no asset table";
             } else if (family->op[op] == MAL_OP_RUNTIME &&
+                (family->a[op] == MAL_POC_RUNTIME_POPULATE_NAMESPACE ||
+                 family->a[op] == MAL_POC_RUNTIME_MODULE_NAMESPACE)) {
+                image->namespaces = true;
+            } else if (family->op[op] == MAL_OP_RUNTIME &&
                 (family->a[op] == MAL_POC_RUNTIME_EVALUATE_MODULE_GRAPH ||
-                 family->a[op] == MAL_POC_RUNTIME_POPULATE_NAMESPACE ||
-                 family->a[op] == MAL_POC_RUNTIME_MODULE_NAMESPACE ||
                  family->a[op] == MAL_POC_RUNTIME_DEFERRED_NAMESPACE)) {
                 image->process_state = true;
             } else if (family->op[op] == MAL_OP_FUNCTION_VALUE) {
@@ -1344,6 +1348,15 @@ static __attribute__((noinline)) MalValue execute(
                         ? mal_poc_regexp_exec_call(vm, list[0], list[1], list[2])
                         : mal_poc_regexp_test_call(vm, list[0], list[1], list[2]);
                     break;
+#if MAL_RUNNER_REALMS
+                case MAL_POC_RUNTIME_MODULE_NAMESPACE:
+                    gather(list, values, family->operands, b, c);
+                    // Only a module registration's code creates namespaces outside startup.
+                    result = binding->vm != nullptr
+                        ? mal_poc_registered_namespace(vm, binding->owner, list[0], true)
+                        : mal_poc_runtime(vm, a, list, c);
+                    break;
+#endif
                 default:
                     gather(list, values, family->operands, b, c);
 #if MAL_RUNNER_ASSETS
@@ -1590,6 +1603,12 @@ size_t mal_portable_plan_bytes(const MalPortablePlan *plan) {
     return plan->bytes;
 }
 
+bool mal_portable_plan_available(const MalPortablePlan *plan) {
+    for (uint32_t i = 0; i < MAL_RUNNER_INSTALLER_COUNT; i++)
+        if (plan->installers[i] && !mal_poc_portable_installer_available(installer_names[i])) return false;
+    return true;
+}
+
 bool mal_portable_plan_installer(const MalPortablePlan *plan, uint32_t index) {
     return index < MAL_RUNNER_INSTALLER_COUNT && plan->installers[index];
 }
@@ -1657,16 +1676,14 @@ const MalPortableBinding *mal_portable_prepare_startup(MalPortablePlan *plan, Ma
     return binding;
 }
 
-const char *mal_portable_register(
-    MalVm *vm, MalPortablePlan *plan, MalPortableBinding **binding, MalValue *registration
+static const char *register_plan(
+    MalVm *vm, MalPortablePlan *plan, MalPortableBinding **binding, MalValue *registration, bool module
 ) {
     *binding = nullptr;
     *registration = MAL_POC_UNDEFINED;
     if (plan->process_state) return "the plan requires process startup state";
-    for (uint32_t i = 0; i < MAL_RUNNER_INSTALLER_COUNT; i++) {
-        if (plan->installers[i] && !mal_poc_portable_installer_available(installer_names[i]))
-            return "the plan requires an installer missing from the VM";
-    }
+    if (plan->namespaces && !module) return "the plan creates module namespaces";
+    if (!mal_portable_plan_available(plan)) return "the plan requires an installer missing from the VM";
     if (!mal_poc_portable_roots_compatible(vm, plan->precise))
         return "the plan requires conservative roots";
     // Its owner's budget holds the plan, so the plan's last reference must stay in that isolate.
@@ -1680,6 +1697,22 @@ const char *mal_portable_register(
     *binding = created;
     *registration = created->owner;
     return nullptr;
+}
+
+const char *mal_portable_register(
+    MalVm *vm, MalPortablePlan *plan, MalPortableBinding **binding, MalValue *registration
+) {
+    return register_plan(vm, plan, binding, registration, false);
+}
+
+const char *mal_portable_register_module(
+    MalVm *vm, MalPortablePlan *plan, MalPortableBinding **binding, MalValue *registration
+) {
+    return register_plan(vm, plan, binding, registration, true);
+}
+
+const MalPocDefinition *mal_portable_entry_definition(const MalPortableBinding *binding) {
+    return binding->rows[binding->plan->entry->index];
 }
 
 MalValue mal_portable_run(MalVm *vm, const MalPortableBinding *binding) {

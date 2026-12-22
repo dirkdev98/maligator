@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { SOURCE_NODE_MODULES } from "../../../contracts/runtime/host-modules.ts";
 import {
 	artifactFileDigest,
 	artifactIdentity,
@@ -623,6 +624,7 @@ function compileShim(
 
 const runtimeCompilerSources = [
 	"portable_executor.c",
+	"prepared_builtins.c",
 	"runtime_compiler.c",
 	"runtime_plan_cache.c",
 ];
@@ -635,8 +637,18 @@ const runtimeCompilerEntry = path.join(
 );
 
 /**
- * What the component is made of besides the recipe: its C and the compiler whose
- * frontend it embeds, which also decides the operation tables the executor shares.
+ * The source built-ins the component prepares, each a single module whose imports are
+ * all native built-ins, so its own source and the compiler decide its image.
+ */
+const preparedBuiltins = [...SOURCE_NODE_MODULES].map(([id, source]) => ({
+	id,
+	file: path.join(repositoryRoot, "src", source),
+}));
+
+/**
+ * What the component is made of besides the recipe: its C, the source built-ins it
+ * prepares, and the compiler whose frontend it embeds and which compiles both, which
+ * also decides the operation tables the executor shares.
  */
 function runtimeCompilerDigests() {
 	return {
@@ -645,6 +657,10 @@ function runtimeCompilerDigests() {
 			name,
 			sha256(readFileSync(path.join(sourceDirectory, name))),
 		]),
+		sourceBuiltins: preparedBuiltins.map(({ id, file }) => [
+			id,
+			sha256(readFileSync(file)),
+		]),
 	};
 }
 
@@ -652,9 +668,9 @@ function runtimeCompilerDigests() {
  * Builds the runtime compiler component into `lib/libmal_runtime_compiler.a`: the
  * frontend as a portable image, which the Node-hosted driver compiles from the same
  * sources every build uses, embedded beside the executor that runs it and the code
- * it emits. The image is policy-specific, like the pack: its primordials policy and
- * realms flag must equal the VM's, and precise root maps let any program's VM
- * register it.
+ * it emits, and the source built-ins as portable images that code may import. The
+ * images are policy-specific, like the pack: their primordials policy and realms
+ * flag must equal the VM's, and precise root maps let any program's VM register them.
  */
 function prepareRuntimeCompiler(
 	context: NativeBuildContext,
@@ -666,26 +682,57 @@ function prepareRuntimeCompiler(
 	const mutablePrimordials = packPrimordials(options) === "mutable";
 	const scratch = path.join(staging, ".runtime-compiler");
 	mkdirSync(scratch);
+	const buildImage = (entry: string, image: string) => {
+		execFileSync(
+			process.execPath,
+			[
+				path.join(repositoryRoot, "src", "driver", "cli.ts"),
+				"build",
+				entry,
+				"-o",
+				image,
+				"--product",
+				"portable",
+				"--realms",
+				"--precise-roots",
+				...(mutablePrimordials ? ["--primordials", "mutable"] : []),
+				"--workers",
+				"0",
+			],
+			{ cwd: repositoryRoot, env: environment, stdio: ["ignore", "pipe", "pipe"] },
+		);
+		return portableImageHeader(readFileSync(image)).installers;
+	};
 	const image = path.join(scratch, "runtime-compiler.image");
-	execFileSync(
-		process.execPath,
-		[
-			path.join(repositoryRoot, "src", "driver", "cli.ts"),
-			"build",
-			runtimeCompilerEntry,
-			"-o",
-			image,
-			"--product",
-			"portable",
-			"--realms",
-			"--precise-roots",
-			...(mutablePrimordials ? ["--primordials", "mutable"] : []),
-			"--workers",
-			"0",
-		],
-		{ cwd: repositoryRoot, env: environment, stdio: ["ignore", "pipe", "pipe"] },
+	const installers = buildImage(runtimeCompilerEntry, image);
+	const builtinImages = preparedBuiltins.map((_, index) =>
+		path.join(scratch, `builtin-${index}.image`),
 	);
-	const { installers } = portableImageHeader(readFileSync(image));
+	const sourceBuiltins = preparedBuiltins.map(({ id, file }, index) => ({
+		id,
+		sha256: sha256(readFileSync(file)),
+		installers: [...buildImage(file, builtinImages[index]!)],
+	}));
+	const names = (id: string) =>
+		[...sourceBuiltinNames(id).map((name) => JSON.stringify(name)), "nullptr"].join(", ");
+	writeFileSync(
+		path.join(scratch, "prepared_builtins.h"),
+		[
+			...preparedBuiltins.flatMap(({ id }, index) => [
+				`static const char *const builtin_${index}_names[] = {${names(id)}};`,
+				`static const uint8_t builtin_${index}_image[] = {`,
+				`#embed ${JSON.stringify(builtinImages[index])}`,
+				"};",
+			]),
+			"static const PreparedBuiltin prepared_builtins[] = {",
+			...preparedBuiltins.map(
+				(_, index) =>
+					`\t{builtin_${index}_names, builtin_${index}_image, sizeof builtin_${index}_image},`,
+			),
+			"};",
+			"",
+		].join("\n"),
+	);
 	writeFileSync(
 		path.join(scratch, "portable_ops.h"),
 		operationsHeader(
@@ -707,7 +754,12 @@ function prepareRuntimeCompiler(
 		ZERO_AR_DATE: "1",
 	});
 	rmSync(scratch, { recursive: true });
-	return { archive, compiler: compilerIdentity(), installers: [...installers] };
+	return {
+		archive,
+		compiler: compilerIdentity(),
+		installers: [...installers],
+		sourceBuiltins,
+	};
 }
 
 const shimFiles = [

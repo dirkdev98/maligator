@@ -607,6 +607,12 @@ MalValue mal_poc_eval_importer(MalVm *vm);
 /* The importer given to the registration that `function` belongs to. */
 MalValue mal_poc_portable_importer(MalVm *vm, int32_t function);
 void mal_poc_set_portable_importer(MalValue registration, MalValue importer);
+/*
+ * The namespace object a module registration's code names `id`, created on first use
+ * when `create` is set. It belongs to the registration rather than the isolate, so the
+ * registration's module identities never meet the program's.
+ */
+MalValue mal_poc_registered_namespace(MalVm *vm, MalValue registration, MalValue id, bool create);
 /* Identifies the realm a portable binding belongs to; null in a pack without realms. */
 const void *mal_poc_current_realm(const MalVm *vm);
 /*

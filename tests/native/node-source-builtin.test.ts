@@ -159,71 +159,77 @@ describe("CommonJS source builtin loading", () => {
 	});
 });
 
-describe("createRequire loaders the compiler cannot follow, with eval off", () => {
-	const build = (name: string, lines: ReadonlyArray<string>) => {
-		const fixture = join(outDir, `${name}.mjs`);
-		writeFileSync(fixture, `${lines.join("\n")}\n`);
-		const pair = buildBackendPairFromOneProgramImage({
-			fixture,
-			name,
-			outDir,
-			config: resolveBuildConfig({ engine: { eval: false } }),
-		});
-		return { fixture, pair };
-	};
-
-	it("a loader passed to other code settles every key as Node does", () => {
-		const { fixture, pair } = build("passed-loader", [
-			'import { createRequire } from "node:module";',
-			'const require = createRequire("file:///example/main.cjs");',
-			"function load(r, key) {",
-			"\ttry {",
-			"\t\treturn typeof r(key);",
-			"\t} catch (error) {",
-			'\t\treturn [error.name, error.code].join(" ");',
-			"\t}",
-			"}",
-			"console.log(load(require, process.env.MAL_BUILTIN_ID));",
-		]);
-		for (const key of [
-			"node:test",
-			"node:http2",
-			"node:missing-example",
-			"maligator-missing-package",
-			"maligator:internal/http2",
-			"node:zlib",
-		]) {
-			const environment = { MAL_BUILTIN_ID: key };
-			const expected = nodeReferenceOutput([fixture], {
-				env: { ...process.env, ...environment },
+describe.each([
+	{ policy: "off", config: () => resolveBuildConfig({ engine: { eval: false } }) },
+	{ policy: "on", config: () => preparedNativeEvalConfig() },
+])(
+	"createRequire loaders the compiler cannot follow, with eval $policy",
+	({ policy, config }) => {
+		const build = (name: string, lines: ReadonlyArray<string>) => {
+			const fixture = join(outDir, `${name}-eval-${policy}.mjs`);
+			writeFileSync(fixture, `${lines.join("\n")}\n`);
+			const pair = buildBackendPairFromOneProgramImage({
+				fixture,
+				name: `${name}-eval-${policy}`,
+				outDir,
+				config: config(),
 			});
-			for (const binary of [pair.compiled, pair.interpreted])
-				expect(runToStdout(binary, { env: environment }), key).toBe(expected);
-		}
-	});
+			return { fixture, pair };
+		};
 
-	it.each([
-		{
-			name: "unbound-loader",
-			loader: "that no constant holds",
-			lines: [
+		it("a loader passed to other code settles every key as Node does", () => {
+			const { fixture, pair } = build("passed-loader", [
 				'import { createRequire } from "node:module";',
-				'console.log(typeof createRequire("file:///example/main.cjs")("node:http2").connect);',
-			],
-		},
-		{
-			name: "namespace-loader",
-			loader: "from the module namespace",
-			lines: [
-				'import * as module from "node:module";',
-				'const load = module.createRequire("file:///example/main.cjs");',
-				'console.log(typeof load("node:test"));',
-			],
-		},
-	])("a loader $loader loads source builtins as Node does", ({ name, lines }) => {
-		const { fixture, pair } = build(name, lines);
-		const expected = nodeReferenceOutput([fixture]);
-		for (const binary of [pair.compiled, pair.interpreted])
-			expect(runToStdout(binary)).toBe(expected);
-	});
-});
+				'const require = createRequire("file:///example/main.cjs");',
+				"function load(r, key) {",
+				"\ttry {",
+				"\t\treturn typeof r(key);",
+				"\t} catch (error) {",
+				'\t\treturn [error.name, error.code].join(" ");',
+				"\t}",
+				"}",
+				"console.log(load(require, process.env.MAL_BUILTIN_ID));",
+			]);
+			for (const key of [
+				"node:test",
+				"node:http2",
+				"node:missing-example",
+				"maligator-missing-package",
+				"maligator:internal/http2",
+				"node:zlib",
+			]) {
+				const environment = { MAL_BUILTIN_ID: key };
+				const expected = nodeReferenceOutput([fixture], {
+					env: { ...process.env, ...environment },
+				});
+				for (const binary of [pair.compiled, pair.interpreted])
+					expect(runToStdout(binary, { env: environment }), key).toBe(expected);
+			}
+		});
+
+		it.each([
+			{
+				name: "unbound-loader",
+				loader: "that no constant holds",
+				lines: [
+					'import { createRequire } from "node:module";',
+					'console.log(typeof createRequire("file:///example/main.cjs")("node:http2").connect);',
+				],
+			},
+			{
+				name: "namespace-loader",
+				loader: "from the module namespace",
+				lines: [
+					'import * as module from "node:module";',
+					'const load = module.createRequire("file:///example/main.cjs");',
+					'console.log(typeof load("node:test"));',
+				],
+			},
+		])("a loader $loader loads source builtins as Node does", ({ name, lines }) => {
+			const { fixture, pair } = build(name, lines);
+			const expected = nodeReferenceOutput([fixture]);
+			for (const binary of [pair.compiled, pair.interpreted])
+				expect(runToStdout(binary)).toBe(expected);
+		});
+	},
+);

@@ -888,6 +888,9 @@ static void mal_poc_mark_isolate_state(MalVm *vm, void *data) {
     MalPocIsolateState *state = mal_poc_state_of(vm);
     mal_gc_mark_values(state->function_values, definition_row_count + 1);
     mal_gc_mark_values(state->cells, state->cell_count);
+#if MAL_REALMS
+    mal_gc_mark_values(&state->prepared_instances, 1);
+#endif
 }
 
 /*
@@ -955,6 +958,9 @@ MalPocIsolateState *mal_poc_allocate_state(MalPocDefinition **rows, i32 first, i
 
 static void mal_poc_initialize_isolate(MalVm *vm) {
     MalPocIsolateState *state = mal_poc_allocate_state(definition_rows, 1, definition_row_count + 1);
+#if MAL_REALMS
+    state->prepared_instances = MAL_VALUE_UNDEFINED;
+#endif
     vm->compiled_state = state->blocks;
     mal_gc_register_root_source(mal_poc_mark_isolate_state, nullptr);
     if (!mal_vm_register_runtime_cleanup(vm, mal_poc_isolate_cleanup)) abort();
@@ -2560,6 +2566,19 @@ static void mal_poc_populate_namespace(MalVm *vm, MalValue object, MalValue desc
         i32 function = mal_function_object_function_index(mal_value_to_function_object(fields[1]));
         i32 encoded = mal_value_to_i32(fields[2]);
         i32 slot = encoded < 0 ? ~encoded : encoded;
+#if MAL_REALMS
+        // A module registration's cells live as long as the registration, which the
+        // isolate keeps as long as the namespaces its code populates.
+        const MalPocDefinition *row = mal_poc_definition_at(vm, function);
+        if (row == nullptr || slot >= mal_poc_module_cells(row)) {
+            free(exports);
+            goto invalid;
+        }
+        MalHeapHeader *owner;
+        MalPocIsolateState *state = mal_poc_function_state(vm, &function, &owner);
+        entry->hoisted = encoded < 0;
+        entry->cell = &state->module_cells[function][slot];
+#else
         if (function < 1 || function > definition_row_count ||
             slot >= mal_poc_module_cells(definition_rows[function])) {
             free(exports);
@@ -2567,6 +2586,7 @@ static void mal_poc_populate_namespace(MalVm *vm, MalValue object, MalValue desc
         }
         entry->hoisted = encoded < 0;
         entry->cell = &mal_poc_state_of(vm)->module_cells[function][slot];
+#endif
     }
     // The compiler sorts the names and makes every namespace available before evaluation.
     ns->exports = exports;
@@ -3407,6 +3427,57 @@ static MalValue mal_poc_source_builtin_namespace(MalVm *vm, MalString *name) {
     return MAL_VALUE_UNDEFINED;
 }
 
+#if MAL_REALMS
+enum { MAL_POC_PREPARED_NAMESPACE, MAL_POC_PREPARED_ERROR, MAL_POC_PREPARED_REGISTRATION,
+    MAL_POC_PREPARED_FIELDS };
+
+/*
+ * The evaluated namespace of a source built-in the program does not link, from the
+ * eval component's prepared image. It evaluates in the program's realm on first use,
+ * as a linked built-in's record does wherever its first import comes from, and the
+ * isolate keeps its namespace, or the error its evaluation threw, for good. Undefined
+ * when no prepared image provides `name` or the program lacks an installer it needs.
+ */
+static MalValue mal_poc_prepared_builtin(MalVm *vm, MalString *name) {
+    MalPocIsolateState *state = mal_poc_state_of(vm);
+    const MalPocPreparedBuiltins *builtins = state->prepared_builtins;
+    i32 index = builtins == nullptr ? -1 : builtins->find(name);
+    if (index < 0) return MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_array_object(state->prepared_instances))
+        state->prepared_instances = mal_value_from_array_object(
+            mal_intrinsic_new_dense_array(vm, (u32) (builtins->count * MAL_POC_PREPARED_FIELDS)));
+    u32 at = (u32) (index * MAL_POC_PREPARED_FIELDS);
+    MalArrayObject *instances = mal_value_to_array_object(state->prepared_instances);
+    MalValue known = MAL_VALUE_UNDEFINED;
+    if (mal_array_object_dense_get(instances, at + MAL_POC_PREPARED_ERROR, &known) &&
+        !mal_value_is_undefined(known)) {
+        mal_poc_throw(vm, known);
+        return MAL_VALUE_UNDEFINED;
+    }
+    if (mal_array_object_dense_get(instances, at + MAL_POC_PREPARED_NAMESPACE, &known) &&
+        !mal_value_is_undefined(known))
+        return known;
+    MalValue roots[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalRealm *caller = vm->current_realm;
+    mal_realm_switch(vm, vm->initial_realm);
+    roots[0] = builtins->load(vm, index, &roots[1]);
+    mal_realm_switch(vm, caller);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        roots[0] = MAL_VALUE_UNDEFINED;
+        if (!mal_gc_terminating())
+            mal_array_object_store(instances, mal_key_index(at + MAL_POC_PREPARED_ERROR), vm->completion.value);
+    } else if (!mal_value_is_undefined(roots[0])) {
+        mal_array_object_store(instances, mal_key_index(at + MAL_POC_PREPARED_NAMESPACE), roots[0]);
+    }
+    if (!mal_value_is_undefined(roots[1]))
+        mal_array_object_store(instances, mal_key_index(at + MAL_POC_PREPARED_REGISTRATION), roots[1]);
+    mal_gc_unroot(&span);
+    return roots[0];
+}
+#endif
+
 /*
  * Whether `module` or anything it requests awaits at top level. Node checks the
  * graph before it evaluates anything, and finds it asynchronous even after its
@@ -3581,9 +3652,30 @@ end:
 /* A source built-in exports "module.exports", which require returns as Node returns a built-in's exports. */
 static MalValue mal_poc_source_builtin(MalVm *vm, MalString *name) {
     MalValue namespace = mal_poc_source_builtin_namespace(vm, name);
-    return mal_value_is_undefined(namespace) ? namespace
-        : mal_poc_require_module(vm, namespace, mal_value_from_string(name), MAL_VALUE_UNDEFINED);
+    if (!mal_value_is_undefined(namespace))
+        return mal_poc_require_module(vm, namespace, mal_value_from_string(name), MAL_VALUE_UNDEFINED);
+#if MAL_REALMS
+    namespace = mal_poc_prepared_builtin(vm, name);
+    if (!mal_value_is_undefined(namespace)) {
+        MalValue exports = MAL_VALUE_UNDEFINED;
+        MalRootSpan root;
+        mal_gc_root(&root, &namespace, 1);
+        (void) mal_vm_get_property(vm, namespace, mal_intrinsic_string_key(vm, (const byte *) "module.exports"), &exports);
+        mal_gc_unroot(&root);
+        return exports;
+    }
+#endif
+    return namespace;
 }
+
+#if MAL_REALMS
+void mal_poc_install_prepared_builtins(MalVm *vm, const MalPocPreparedBuiltins *builtins) {
+    mal_poc_state_of(vm)->prepared_builtins = builtins;
+    // Evaluating the module graph installs this lookup too, but a program may have no
+    // graph and still reach a prepared built-in through require or getBuiltinModule.
+    vm->linked_source_builtin = mal_poc_source_builtin;
+}
+#endif
 
 static bool mal_poc_filename_key(MalVm *vm, const char *path, MalKey *key) {
     MalString *name = mal_string_from_utf8(&vm->heap, (const byte *) path, strlen(path));
@@ -4077,6 +4169,14 @@ static MalValue mal_poc_resolve_import(MalVm *vm, MalValue specifier, MalValue i
         *evaluate = true;
         return ns;
     }
+#if MAL_REALMS
+    // Already evaluated, so the import settles with it, or with its evaluation error.
+    ns = mal_poc_prepared_builtin(vm, name);
+    if (!mal_value_is_undefined(ns) || vm->completion.kind == MAL_COMPLETION_THROW) {
+        *evaluate = false;
+        return ns;
+    }
+#endif
     static const struct { const char *name; i32 slot; } builtins[] = MAL_POC_BUILTIN_NAMESPACES;
     for (usize index = 0; index < countof(builtins); index++) {
         if (!mal_string_equals_ascii(name, builtins[index].name)) continue;

@@ -156,13 +156,13 @@ const nodeCaseNames = [...FILES["main.mjs"].matchAll(/^\t"(.*)": (?:async )?\(\)
 
 /**
  * Entries that load a module whose key only the environment names. Each form is a
- * program of its own, since an ordinary computed import elsewhere in the program
- * would link what runtime code needs.
+ * program of its own, so no other import of the program provides what it loads.
  */
 const runtimeKeyEntry = (load: string) => `const promise = ${load};
 console.log(promise instanceof Promise);
 try {
-	console.log("loaded", typeof (await promise).describe);
+	const namespace = await promise;
+	console.log("loaded", typeof namespace.describe, typeof namespace.connect);
 } catch (error) {
 	console.log("rejected", error.name, error.code);
 }
@@ -175,8 +175,8 @@ const KEY_ENTRIES = {
 	),
 };
 
-/** Keys whose outcome Node shares: a source builtin and a missing package. */
-const NODE_KEYS = ["node:test", "maligator-eval-missing-key"];
+/** Keys whose outcome Node shares: source builtins and a missing package. */
+const NODE_KEYS = ["node:test", "node:http2", "maligator-eval-missing-key"];
 
 /**
  * Keys that ordinary and runtime code both find missing, where Node reports an unknown

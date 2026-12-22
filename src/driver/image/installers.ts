@@ -230,6 +230,8 @@ export function selectInstallers(
 		readonly id: string;
 		readonly globals: ReadonlyArray<GlobalUse>;
 		readonly languageMembers: ReadonlyArray<LanguageMember>;
+		/** Rows the module may use when the pack provides them, named directly. */
+		readonly installers?: ReadonlyArray<string>;
 	}>,
 	provided: ReadonlyArray<string>,
 	pack: string,
@@ -265,7 +267,9 @@ export function selectInstallers(
 	}
 	if (engine?.regexp === false)
 		requireInstaller("regexp_disabled", "the application", "engine.regexp: false");
-	for (const { id, globals, languageMembers } of modules) {
+	for (const { id, globals, languageMembers, installers = [] } of modules) {
+		for (const installer of installers)
+			requireInstaller(installer, id, "a built-in", true);
 		for (const { name, optional } of globals) {
 			if (name === GLOBAL_OBJECT) {
 				for (const installer of provided)

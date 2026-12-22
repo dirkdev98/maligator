@@ -105,8 +105,13 @@ node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu --sanitizer asa
 `--realms --runtime-compiler` adds the runtime compiler component to a pack. It is
 the compiler frontend built as a portable image, with the executor that runs it, in
 `lib/libmal_runtime_compiler.a`. A build with `engine.eval: true` selects a pack with
-the component and links it; every other build selects a pack without one. The build
-rejects a component that another compiler revision prepared. The component compiles
+the component and links it; every other build selects a pack without one. The
+component also carries the built-ins implemented in TypeScript as portable images,
+so an eval-enabled program compiles only those it imports by name. The first
+`import()`, `require` or `getBuiltinModule` that names another one evaluates it in
+the program's realm, once per isolate. The build rejects a component that another
+compiler revision prepared, or whose built-ins came from other sources than the ones
+the build compiles. The component compiles
 eval code in a private realm of the running process, so it needs a realms-enabled
 pack. A program that leaves `engine.realms` off still runs on that pack, and its
 image adds the `shadow_realm_disabled` installer row so no realm creates
@@ -249,7 +254,10 @@ locally.
 
 Use a literal specifier in a `process.getBuiltinModule` call in your application
 source to link the complete builtin. Runtime lookup returns the complete linked
-module, or `undefined` when the module is unavailable.
+module, or `undefined` when the module is unavailable. A computed specifier also
+reaches the built-ins implemented in TypeScript: a program without runtime eval links
+all of them, and an eval-enabled program loads them from its
+[runtime compiler component](#runtime-packs).
 
 The compiler can link a smaller installer when every use of a host module is a
 static export read. Passing the module object to other code, enumerating it, or

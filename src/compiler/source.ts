@@ -847,10 +847,8 @@ export function analyzeModule(
 					scope.set(name, { kind: "module-lexical" });
 		}
 	}
-	// Code compiled at run time may import any module the program holds, and may name a
-	// source built-in through the computed `import()` or `getBuiltinModule` it contains.
-	const runtimeCode = options.evalPolicy === true && isEntryRole(role);
-	let computedImports = runtimeCode;
+	// Code compiled at run time may import any module the program holds.
+	let computedImports = options.evalPolicy === true && isEntryRole(role);
 	let computedDefer = false;
 	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*[.(]/u.test(text))
 		walkSyntax(statements, (node) => {
@@ -869,7 +867,7 @@ export function analyzeModule(
 				computedImports = true;
 			if (literal === undefined) {
 				computedDefer ||= defer;
-				for (const specifier of sourceNodeModuleIds) recordSourceBuiltin(specifier, node);
+				recordSourceBuiltins(node);
 				return;
 			}
 			const specifier = canonicalHostSpecifier(literal);
@@ -884,8 +882,6 @@ export function analyzeModule(
 				hostInitializers.add(specifier);
 			}
 		});
-	if (runtimeCode)
-		for (const specifier of sourceNodeModuleIds) recordSourceBuiltin(specifier, program);
 	const workerRequests: Array<WorkerRequest> = [];
 	if (
 		!runtimeSource &&
@@ -1101,8 +1097,7 @@ export function analyzeModule(
 							hostInitializers.add(specifier);
 						else recordSourceBuiltinLoad(argument, specifier, imports);
 					} else {
-						for (const specifier of sourceNodeModuleIds)
-							recordSourceBuiltin(specifier, node);
+						recordSourceBuiltins(node);
 					}
 					return;
 				}
@@ -1143,9 +1138,7 @@ export function analyzeModule(
 		program,
 		scope,
 		imports,
-		(node) => {
-			for (const specifier of sourceNodeModuleIds) recordSourceBuiltin(specifier, node);
-		},
+		recordSourceBuiltins,
 	);
 	const constantNames = new Set<string>();
 	const isConstantName = (name: string) => constantNames.has(name);
@@ -1458,7 +1451,10 @@ export function analyzeModule(
 			),
 		);
 	}
+	// Loaders read a source built-in through its namespace, which the entry launcher
+	// creates, so one that is itself the entry, as when it is prepared alone, needs it.
 	const initializesImports =
+		options.sourceBuiltin !== undefined ||
 		imports.some(
 			(record) => !record.resolveOnly && record.createdRequireBase === undefined,
 		) ||
@@ -1990,23 +1986,31 @@ export function analyzeModule(
 		return true;
 	}
 
-	function recordSourceBuiltin(specifier: string, node: ESTree.Node): void {
-		const existing = imports.findIndex(
-			(record) => !record.resolveOnly && record.specifier === specifier,
-		);
-		if (existing >= 0) {
-			imports[existing] = { ...imports[existing]!, namespace: true, dynamic: true };
-			return;
+	/**
+	 * Links every source built-in for a request that may name any of them. An
+	 * eval-enabled program needs none of them linked: the runtime compiler component
+	 * it links carries them prepared, and loads one when a request names it.
+	 */
+	function recordSourceBuiltins(node: ESTree.Node): void {
+		if (options.evalPolicy === true) return;
+		for (const specifier of sourceNodeModuleIds) {
+			const existing = imports.findIndex(
+				(record) => !record.resolveOnly && record.specifier === specifier,
+			);
+			if (existing >= 0) {
+				imports[existing] = { ...imports[existing]!, namespace: true, dynamic: true };
+				continue;
+			}
+			imports.push({
+				specifier,
+				line: node.loc?.start.line ?? 0,
+				column: (node.loc?.start.column ?? 0) + 1,
+				names: [],
+				namespace: true,
+				dynamic: true,
+				dynamicOnly: true,
+			});
 		}
-		imports.push({
-			specifier,
-			line: node.loc?.start.line ?? 0,
-			column: (node.loc?.start.column ?? 0) + 1,
-			names: [],
-			namespace: true,
-			dynamic: true,
-			dynamicOnly: true,
-		});
 	}
 
 	function dataType(

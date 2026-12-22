@@ -106,6 +106,17 @@ export interface RuntimeCompilerComponent {
 	readonly archive: string;
 	readonly compiler: string;
 	readonly installers: ReadonlyArray<string>;
+	/**
+	 * The source built-ins the archive carries as portable images, by the digest of
+	 * the source each was compiled from and the installers its code selects.
+	 */
+	readonly sourceBuiltins: ReadonlyArray<PreparedSourceBuiltin>;
+}
+
+export interface PreparedSourceBuiltin {
+	readonly id: string;
+	readonly sha256: string;
+	readonly installers: ReadonlyArray<string>;
 }
 
 export interface DarwinPackManifest extends PackManifest {
@@ -375,7 +386,20 @@ function isRuntimeCompiler(value: unknown): value is RuntimeCompilerComponent {
 		component !== null &&
 		isPackPath(component.archive) &&
 		typeof component.compiler === "string" &&
-		isStringArray(component.installers)
+		isStringArray(component.installers) &&
+		Array.isArray(component.sourceBuiltins) &&
+		component.sourceBuiltins.every(isPreparedSourceBuiltin)
+	);
+}
+
+function isPreparedSourceBuiltin(value: unknown): value is PreparedSourceBuiltin {
+	const builtin = value as Partial<PreparedSourceBuiltin> | null;
+	return (
+		typeof builtin === "object" &&
+		builtin !== null &&
+		typeof builtin.id === "string" &&
+		typeof builtin.sha256 === "string" &&
+		isStringArray(builtin.installers)
 	);
 }
 

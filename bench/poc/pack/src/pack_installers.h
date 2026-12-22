@@ -63,6 +63,31 @@ int mal_poc_after_run(MalVm *vm, int status);
  */
 int mal_poc_module_graph_status(MalVm *vm, int status);
 
+#if MAL_REALMS
+/*
+ * Source built-ins compiled ahead of time into portable images, which the runtime
+ * compiler component carries. Code compiled at run time can load one the program does
+ * not link, so no eval-enabled program compiles them all in case it does.
+ */
+typedef struct MalPocPreparedBuiltins {
+    int32_t count;
+    /* The index of the built-in that `name` names, prefixed or bare, or -1. */
+    int32_t (*find)(MalString *name);
+    /*
+     * Registers built-in `index` in the current realm and evaluates it. Returns its
+     * namespace and sets `*registration`, which owns the cells the namespace reads,
+     * so the caller keeps it as long as the namespace. Returns undefined without a
+     * pending exception when the program lacks an installer the built-in needs.
+     */
+    MalValue (*load)(MalVm *vm, int32_t index, MalValue *registration);
+} MalPocPreparedBuiltins;
+
+void mal_poc_install_prepared_builtins(MalVm *vm, const MalPocPreparedBuiltins *builtins);
+
+/* The runtime compiler component's own; see prepared_builtins.c. */
+extern const MalPocPreparedBuiltins mal_poc_prepared_builtins;
+#endif
+
 /* Frees what the installers attached to the VM, before a leak audit frees the VM. */
 void mal_poc_release(MalVm *vm);
 
