@@ -14,7 +14,7 @@ import {
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-realms-"));
 const realmStressEnv = { ...process.env, ...STRESS_ENV, MAL_TEST262: "1" };
 
-describe("generic realm runtime API", () => {
+describe.skipIf(!buildsEvalFixtures())("generic realm runtime API", () => {
 	let bin: string;
 
 	beforeAll(() => {
@@ -23,6 +23,7 @@ describe("generic realm runtime API", () => {
 			name: "realm",
 			mainFile: "runtime/realm_test_main.c",
 			outDir,
+			evalEnabled: true,
 			realmsEnabled: true,
 		});
 	});

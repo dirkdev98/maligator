@@ -82,6 +82,9 @@ static bool realm_is_current(const MalVm *vm, const MalRealm *realm) {
 int main(void) {
     MalVm vm;
     mal_vm_init(&vm, &mal_runtime_image);
+    // The runtime compiler evaluates source only in a VM that ran the image's installs.
+    MalHostLaunchContext launch = {.script_path = mal_runtime_image.entry_path};
+    mal_vm_run_host_installs(&vm, &launch);
 
     MalRealm *realm_one = vm.initial_realm;
     MalValue global_one = mal_realm_global(realm_one);
@@ -330,14 +333,7 @@ int main(void) {
     MalCompletion date_two = mal_vm_construct_value(
         &vm, realm_two->intrinsics[MAL_INTRINSIC_DATE_CONSTRUCTOR], nullptr, 0);
     dates[1] = date_two.value;
-    MalString *to_string_name = mal_intrinsic_ascii(&vm, "toString");
-    MalValue to_string_key = mal_value_new_undefined();
-    for (i32 i = 0; i < vm.runtime_image->string_constant_count; i++) {
-        if (mal_string_equals(mal_vm_string_constant(&vm, i), to_string_name)) {
-            to_string_key = mal_value_from_string(mal_vm_string_constant(&vm, i));
-            break;
-        }
-    }
+    MalValue to_string_key = mal_intrinsic_static_string_key(&vm, "toString").value;
     MalInlineCache date_method_cache = {0};
     MalValue date_method_one = mal_vm_op_load_property_ic(
         &vm, dates[0], to_string_key, &date_method_cache);
