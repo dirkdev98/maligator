@@ -456,6 +456,8 @@ export const RUNTIME = [
 	/** Whether the global environment binds a name, an uninitialized lexical binding included. */
 	{ name: "hasGlobal", operands: 1 },
 	{ name: "referenceError", operands: 1 },
+	/** CreateBytesModule: the `Uint8Array` of a bytes module, from the file's bytes as base64. */
+	{ name: "bytesModule", operands: 1 },
 ] as const;
 
 export type RuntimeName = (typeof RUNTIME)[number]["name"];

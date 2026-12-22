@@ -52,6 +52,66 @@ export function scriptFile(id: string): string | undefined {
 }
 
 /**
+ * The `type` attributes an import can request. Each creates its own module for a file,
+ * apart from the one the file's own format gives it.
+ */
+export const DATA_TYPES = ["json", "text", "bytes"] as const;
+
+export type DataType = (typeof DATA_TYPES)[number];
+
+/** The file of a data module's id, or the specifier of a request for one; any other text stays. */
+export function withoutDataType(text: string): string {
+	return text.replace(/^(?:maligator:|\0)data:(?:json|text|bytes):/u, "");
+}
+
+/** The file behind a module's id, whatever goal or type the file loads with. */
+export function loadedFile(id: string): string {
+	return withoutDataType(scriptFile(id) ?? id);
+}
+
+/**
+ * For each module of a graph that cannot load or link, the module whose failure an
+ * import of it reports. `failed` fail on their own, and a module fails with any module
+ * it statically requests. Loading meets a module before its requests and linking after
+ * them, both in source order (LoadRequestedModules, InnerModuleLinking). The answer
+ * follows from the graph alone, so it is the same whatever order modules arrived in.
+ */
+export function importFailures(
+	failed: ReadonlySet<string>,
+	requests: ReadonlyMap<string, ReadonlyArray<string>>,
+	phase: "load" | "link",
+): Map<string, string> {
+	const importers = new Map<string, Array<string>>();
+	for (const [importer, targets] of requests)
+		for (const target of targets) {
+			const known = importers.get(target);
+			if (known === undefined) importers.set(target, [importer]);
+			else known.push(importer);
+		}
+	const failing = new Set(failed);
+	for (const id of failing)
+		for (const importer of importers.get(id) ?? []) failing.add(importer);
+	const cause = (root: string): string => {
+		const visited = new Set([root]);
+		// The walk keeps its own stack, so a long chain of imports cannot exhaust the engine's.
+		const path = [{ id: root, next: 0 }];
+		for (;;) {
+			const at = path[path.length - 1]!;
+			if (phase === "load" && failed.has(at.id)) return at.id;
+			const target = requests.get(at.id)?.[at.next++];
+			if (target === undefined) {
+				if (failed.has(at.id)) return at.id;
+				path.pop();
+			} else if (failing.has(target) && !visited.has(target)) {
+				visited.add(target);
+				path.push({ id: target, next: 0 });
+			}
+		}
+	};
+	return new Map([...failing].map((id) => [id, cause(id)]));
+}
+
+/**
  * What an importer may assume about one export. A caller compiled against an
  * interface stays valid while the interface is unchanged, whatever the body does.
  * A constant's value is a fact of its own, solved over the whole program; its

@@ -6,7 +6,7 @@ import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { CompileError } from "./diagnostics.ts";
-import type { Diagnostic } from "./diagnostics.ts";
+import type { Diagnostic, EarlyError } from "./diagnostics.ts";
 import {
 	EMBED_MODULE_PREFIX,
 	EMBED_REQUEST_PREFIX,
@@ -23,16 +23,17 @@ import type { ConstantExpression } from "./facts.ts";
 import {
 	CommonJSParameter,
 	COMMONJS_WRAPPER,
+	DATA_TYPES,
 	ENTRY_LAUNCHER,
 	isEntryRole,
 	familySymbol,
+	loadedFile,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
 	resolveSpecifier,
-	SCRIPT_MODULE_PREFIX,
 	scriptFile,
 } from "./graph.ts";
-import type { ExportInterface, ModuleRole } from "./graph.ts";
+import type { DataType, ExportInterface, ModuleRole } from "./graph.ts";
 import {
 	BINARY_OPERATORS,
 	canonicalBytes,
@@ -327,7 +328,7 @@ interface ModuleContext {
 	readonly id: string;
 	readonly ffiLibrary: string | undefined;
 	readonly assetModule: boolean;
-	readonly jsonDataModule: boolean;
+	readonly dataModule: boolean;
 	readonly mutablePrimordials: boolean;
 	readonly script: boolean;
 	readonly evalCode: boolean;
@@ -348,7 +349,7 @@ interface ModuleContext {
 	readonly closureFree: WeakSet<ESTree.Node>;
 	readonly createdRequireSites: ReadonlyMap<ESTree.CallExpression, string>;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
-	readonly reject: (node: ESTree._Node, message: string) => void;
+	readonly reject: (node: ESTree._Node, message: string, earlyError?: EarlyError) => void;
 	readonly lowered: Map<
 		string,
 		{ ir: FamilyIr; lowering: FamilyLowering; exported: boolean }
@@ -645,11 +646,7 @@ export function analyzeModule(
 		(!runtimeSource && isTypeScript(id) ? stripTypes(id, input) : input);
 	const json = options.commonJS !== undefined && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
-	const reject = (
-		node: ESTree._Node,
-		message: string,
-		earlyError?: Diagnostic["earlyError"],
-	): void => {
+	const reject = (node: ESTree._Node, message: string, earlyError?: EarlyError): void => {
 		diagnostics.push({
 			file: id,
 			line: node.loc?.start.line ?? 0,
@@ -799,6 +796,7 @@ export function analyzeModule(
 		if (statement.type === "ImportDeclaration") collectImport(statement);
 		else if (statement.type === "ExportNamedDeclaration" && statement.source) {
 			const specifier = importSpecifier(statement);
+			if (specifier === undefined) continue;
 			const names = statement.specifiers.map((clause) => exportName(clause.local));
 			const host = recordHostExport(statement, specifier, names);
 			if (!host) recordImport(statement, specifier, names);
@@ -815,6 +813,7 @@ export function analyzeModule(
 			}
 		} else if (statement.type === "ExportAllDeclaration") {
 			const specifier = importSpecifier(statement);
+			if (specifier === undefined) continue;
 			const host = recordHostExport(
 				statement,
 				specifier,
@@ -900,8 +899,8 @@ export function analyzeModule(
 			requestsNodeModule ||= specifier === "node:module";
 			if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0) {
 				recordImport(node, specifier, [], true, true, defer);
-				if (node.options || literal.endsWith(".json"))
-					recordImport(node, `\0data:json:${specifier}`, [], true, true, defer);
+				for (const type of dynamicDataTypes(node, literal))
+					recordImport(node, `\0data:${type}:${specifier}`, [], true, true, defer);
 			} else if (
 				specifier === "node:worker_threads" ||
 				specifier.startsWith("maligator:")
@@ -1782,7 +1781,7 @@ export function analyzeModule(
 			const context: ModuleContext = {
 				id,
 				assetModule: id.startsWith(EMBED_MODULE_PREFIX),
-				jsonDataModule: id.startsWith("maligator:data:json:"),
+				dataModule: id.startsWith("maligator:data:"),
 				ffiLibrary: options.ffiModule ? ffiModuleName(id) : undefined,
 				mutablePrimordials: options.mutablePrimordials === true,
 				script,
@@ -1896,6 +1895,7 @@ export function analyzeModule(
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {
 		const specifier = importSpecifier(statement);
+		if (specifier === undefined) return;
 		const deferred = statement.phase === "defer";
 		if (statement.phase === "source") {
 			reject(statement, "Source phase imports require a WebAssembly module", {
@@ -1910,10 +1910,6 @@ export function analyzeModule(
 					statement,
 					`unsupported \`import defer\` of built-in module ${JSON.stringify(specifier)}`,
 				);
-				return;
-			}
-			if ((statement.attributes?.length ?? 0) > 0) {
-				reject(statement, "unsupported import attributes");
 				return;
 			}
 			if (
@@ -1971,8 +1967,6 @@ export function analyzeModule(
 	): boolean {
 		if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0) return false;
 		hostInitializers.add(specifier);
-		if ((statement.attributes?.length ?? 0) > 0)
-			reject(statement, "unsupported import attributes");
 		for (const name of names)
 			if (hostImportSlot(specifier, name) < 0)
 				reject(
@@ -2009,32 +2003,73 @@ export function analyzeModule(
 		}
 	}
 
-	function dataType(
-		statement:
-			| ESTree.ImportDeclaration
-			| ESTree.ExportNamedDeclaration
-			| ESTree.ExportAllDeclaration,
-	) {
-		const [attribute] = statement.attributes ?? [];
-		const type = attribute?.value.value;
-		if (
-			statement.attributes?.length === 1 &&
-			exportName(attribute!.key) === "type" &&
-			(type === "json" || type === "bytes" || type === "text")
-		)
-			return type;
-		return undefined;
-	}
-
+	/**
+	 * The module a statement requests, or undefined when its attributes fail the load of
+	 * this module. `type` is the only key HostGetSupportedImportAttributes lists, so any
+	 * other one is a SyntaxError; a type no loader provides is the host's TypeError.
+	 */
 	function importSpecifier(
 		statement:
 			| ESTree.ImportDeclaration
 			| ESTree.ExportNamedDeclaration
 			| ESTree.ExportAllDeclaration,
-	): string {
+	): string | undefined {
 		const specifier = canonicalHostSpecifier(String(statement.source!.value));
-		const type = dataType(statement);
-		return type === undefined ? specifier : `\0data:${type}:${specifier}`;
+		const unknown = statement.attributes?.find(({ key }) => exportName(key) !== "type");
+		if (unknown !== undefined) {
+			reject(
+				statement,
+				`unsupported import attribute ${JSON.stringify(exportName(unknown.key))}`,
+				{ phase: "resolution", name: "SyntaxError" },
+			);
+			return undefined;
+		}
+		const requested = statement.attributes?.[0]?.value.value;
+		if (requested === undefined) return specifier;
+		const type = DATA_TYPES.find((supported) => supported === requested);
+		if (type === undefined) {
+			reject(statement, `unsupported import type ${JSON.stringify(requested)}`, {
+				phase: "resolution",
+				name: "TypeError",
+				code: "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+			});
+			return undefined;
+		}
+		if (
+			hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0 ||
+			sourceNodeModule(specifier) !== undefined
+		) {
+			reject(
+				statement,
+				`built-in module ${JSON.stringify(specifier)} is not of type ${JSON.stringify(type)}`,
+				{
+					phase: "resolution",
+					name: "TypeError",
+					code: "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+				},
+			);
+			return undefined;
+		}
+		return `\0data:${type}:${specifier}`;
+	}
+
+	/**
+	 * The data modules an `import()` of a literal specifier may load, so the program has
+	 * to hold them: the one its options name, or each of them when the options have to run
+	 * first. A JSON file without options needs its module for the error that asks for the
+	 * attribute.
+	 */
+	function dynamicDataTypes(
+		{ options: argument }: ESTree.ImportExpression,
+		literal: string,
+	): ReadonlyArray<DataType> {
+		if (!argument) return literal.endsWith(".json") ? ["json"] : [];
+		const type = onlyProperty(onlyProperty(argument, "with"), "type");
+		const requested =
+			type?.type === "Literal"
+				? DATA_TYPES.find((supported) => supported === type.value)
+				: undefined;
+		return requested === undefined ? DATA_TYPES : [requested];
 	}
 
 	function recordImport(
@@ -2049,13 +2084,12 @@ export function analyzeModule(
 		dynamic?: true,
 		deferred = false,
 	): void {
-		const data = "attributes" in statement ? dataType(statement) : undefined;
 		const requested =
 			statement.source?.type === "Literal" ? String(statement.source.value) : specifier;
 		const relative = requested.startsWith("./") || requested.startsWith("../");
 		if (
 			dynamic ||
-			data !== undefined ||
+			specifier.startsWith("\0data:") ||
 			sourceNodeModule(specifier) !== undefined ||
 			isPlatformSourceModule(specifier) ||
 			specifier.startsWith(EMBED_REQUEST_PREFIX)
@@ -2069,14 +2103,6 @@ export function analyzeModule(
 				statement.source!,
 				`unsupported import specifier ${JSON.stringify(specifier)}`,
 			);
-			return;
-		}
-		if (
-			data === undefined &&
-			"attributes" in statement &&
-			(statement.attributes?.length ?? 0) > 0
-		) {
-			reject(statement, "unsupported import attributes");
 			return;
 		}
 		const existing = imports.findIndex(
@@ -2664,6 +2690,72 @@ function locate(starts: Int32Array, offset: number): SourceOrigin {
 
 function exportName(node: ESTree.Identifier | ESTree.Literal): string {
 	return node.type === "Identifier" ? node.name : String(node.value);
+}
+
+/** The value of `name` in an object literal that has no other property. */
+function onlyProperty(
+	node: ESTree.Expression | undefined,
+	name: string,
+): ESTree.Expression | undefined {
+	if (node?.type !== "ObjectExpression" || node.properties.length !== 1) return undefined;
+	const property = node.properties[0]!;
+	return property.type === "Property" &&
+		property.kind === "init" &&
+		!property.computed &&
+		exportName(property.key as ESTree.PropertyName) === name
+		? (property.value as ESTree.Expression)
+		: undefined;
+}
+
+const JSON_SPACE = /[\t\n\r ]*/y;
+const JSON_TOKEN =
+	/([{}[\],:])|("[ !#-[\]-\uFFFF]*(?:\\(?:["\\/bfnrt]|u[\dA-Fa-f]{4})[ !#-[\]-\uFFFF]*)*")|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?|true|false|null/y;
+
+/**
+ * Where the first token starts that keeps `text` from being JSON, if any. `JSON.parse`
+ * decides whether it is, but engines word its error differently and only some of them
+ * give a position.
+ */
+function jsonErrorOffset(text: string): number | undefined {
+	try {
+		JSON.parse(text);
+		return undefined;
+	} catch {
+		const closers: Array<string> = [];
+		let expected: "value" | "element" | "key" | "member" | "colon" | "separator" =
+			"value";
+		for (let offset = 0; ;) {
+			JSON_SPACE.lastIndex = offset;
+			JSON_SPACE.test(text);
+			offset = JSON_TOKEN.lastIndex = JSON_SPACE.lastIndex;
+			const [token, mark, string] = JSON_TOKEN.exec(text) ?? [];
+			if (token === undefined) return offset;
+			const closes =
+				mark !== undefined &&
+				mark === closers.at(-1) &&
+				(expected === "separator" || expected === "element" || expected === "member");
+			if (closes) {
+				closers.pop();
+				expected = "separator";
+			} else if (expected === "value" || expected === "element") {
+				if (mark === "{" || mark === "[") {
+					closers.push(mark === "{" ? "}" : "]");
+					expected = mark === "{" ? "member" : "element";
+				} else if (mark === undefined) expected = "separator";
+				else return offset;
+			} else if (expected === "key" || expected === "member") {
+				if (string === undefined) return offset;
+				expected = "colon";
+			} else if (expected === "colon") {
+				if (mark !== ":") return offset;
+				expected = "value";
+			} else {
+				if (mark !== "," || closers.length === 0) return offset;
+				expected = closers.at(-1) === "}" ? "key" : "value";
+			}
+			offset += token.length;
+		}
+	}
 }
 
 /**
@@ -8806,8 +8898,22 @@ class FamilyLowering {
 			!this.#lookup(callee.name) &&
 			!this.#outerBinding(callee.name)
 		) {
-			if (this.#context.jsonDataModule && callee.name === "__maligator_json")
+			if (this.#context.dataModule && callee.name === "__maligator_bytes")
+				return this.#runtime("bytesModule", position, this.#values(node.arguments));
+			if (this.#context.dataModule && callee.name === "__maligator_json") {
+				const [{ value: text }] = node.arguments as [ESTree.StringLiteral];
+				const offset = jsonErrorOffset(text);
+				if (offset !== undefined) {
+					// The driver generated this call, so its own position says nothing about the file.
+					const start = locate(lineStarts(text), offset);
+					this.#context.reject(
+						{ loc: { start, end: start } },
+						"syntax error: invalid JSON",
+						{ phase: "parse", name: "SyntaxError" },
+					);
+				}
 				return this.#runtime("jsonModule", position, this.#values(node.arguments));
+			}
 			if (this.#context.assetModule && callee.name === "__maligator_asset")
 				return this.#runtime("assetHandle", position, this.#values(node.arguments));
 			const library = this.#context.ffiLibrary;
@@ -9942,12 +10048,12 @@ function literalKind(node: ESTree.Literal): string {
  * A module id as the path of a file URL relative to the source root, the way Node
  * spells the module's URL in a stack trace. The leading `..` segments of a module
  * outside the package root stay, for the pack to resolve against the root: a URL
- * path would drop them. A Script keeps its prefix, so its record and the Module
- * record of its file never share a name.
+ * path would drop them. A Script and a data module keep their prefix, so they never
+ * share a name with another module record of their file.
  */
 export function moduleFile(id: string): string {
-	const script = scriptFile(id);
-	if (script !== undefined) return SCRIPT_MODULE_PREFIX + moduleFile(script);
+	const file = loadedFile(id);
+	if (file !== id) return id.slice(0, id.length - file.length) + moduleFile(file);
 	const climb = /^(?:\.\.\/)*/.exec(id)![0];
 	const url = new URL("file:///");
 	// The pathname setter leaves these alone, though a file name may hold them.

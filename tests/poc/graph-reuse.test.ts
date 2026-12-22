@@ -375,6 +375,29 @@ describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 		}
 	});
 
+	test.each([
+		["file", {}],
+		["export", { "lib/dependency.js": "export const early = 1\n" }],
+	])(
+		"a %s missing below a dynamic import rejects that import until it exists",
+		(_missing, files: Record<string, string>) => {
+			const target = sourceProject({
+				...files,
+				"lib/late.js": 'import { late } from "./dependency.js"\nconsole.log(late)\n',
+				"main.js":
+					'import("./lib/late.js").then(() => console.log("loaded"), (error) => console.log(error.name, error.code))\n',
+			});
+			traced(target, pack);
+			expectCorrect(target, pack);
+			writeFileSync(
+				path.join(target.graph.root, "lib/dependency.js"),
+				"export const late = 1\n",
+			);
+			traced(target, pack);
+			expectCorrect(target, pack);
+		},
+	);
+
 	test("an import edge change places modules again, so a module switched to stays incremental and one left to a dynamic import rebuilds", () => {
 		const scale = "export function scale(x) {\n\treturn x * 3\n}\n";
 		const target = sourceProject({

@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+	existsSync,
 	mkdirSync,
 	realpathSync,
 	renameSync,
@@ -286,6 +287,55 @@ describe.skipIf(!canLink)("R09 module resolution by real path", () => {
 		const disappeared = buildBoth("target disappeared");
 		expect(run(disappeared)).toBe(missing);
 		expect(run(target)).toBe(missing);
+	});
+
+	test("a static graph reports each file that cannot load under that file's own name", () => {
+		const target = sourceProject({
+			"main.js":
+				'import "./syntax.js"\nimport "./data.js"\nimport "./keyed.js"\nimport "./absent.js"\n',
+			"syntax.js": 'import "./duplicate.js"\n',
+			"duplicate.js": "let twice\nlet twice\n",
+			"data.js": '\nimport "./broken.json" with { type: "json" }\n',
+			"broken.json": '{\n\t"label": ,\n}\n',
+			"keyed.js":
+				'import "./duplicate.js"\nimport "./data.js" with { flavor: "plain" }\n',
+		});
+		const { status, trace } = build(target, pack);
+		expect(status).toBe(1);
+		expect(
+			trace!.diagnostics!.map((diagnostic) => {
+				const { file, line, column } = diagnostic as {
+					file: string;
+					line: number;
+					column: number;
+				};
+				return `${file}:${line}:${column}`;
+			}),
+		).toEqual(["broken.json:2:11", "duplicate.js:2:5", "keyed.js:2:1", "main.js:4:1"]);
+	});
+
+	test("a static graph with a missing and an ambiguous reexport reports both and publishes no program", () => {
+		const target = sourceProject({
+			"main.js": 'import "./missing.js"\nimport "./ambiguous.js"\n',
+			"missing.js": 'export { gone } from "./left.js"\n',
+			"ambiguous.js": 'export { shared } from "./stars.js"\n',
+			"stars.js": 'export * from "./left.js"\nexport * from "./right.js"\n',
+			"left.js": "export const shared = 1\n",
+			"right.js": "export const shared = 1\n",
+		});
+		const { status, trace } = build(target, pack);
+		expect(status).toBe(1);
+		expect(existsSync(target.output)).toBe(false);
+		expect(trace!.diagnostics).toEqual([
+			expect.objectContaining({
+				file: "ambiguous.js",
+				earlyError: { phase: "resolution", name: "SyntaxError" },
+			}),
+			expect.objectContaining({
+				file: "missing.js",
+				earlyError: { phase: "resolution", name: "SyntaxError" },
+			}),
+		]);
 	});
 
 	test("a module outside the package root is identified, and named in frames, by its real path", () => {

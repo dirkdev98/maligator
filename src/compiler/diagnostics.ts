@@ -4,7 +4,18 @@ export interface Diagnostic {
 	readonly line: number;
 	readonly column: number;
 	readonly message: string;
-	readonly earlyError?: { readonly phase: "parse" | "resolution"; readonly name: string };
+	/**
+	 * The error the language or the host raises before the module evaluates, which a
+	 * dynamic import of the module rejects with.
+	 */
+	readonly earlyError?: EarlyError;
+}
+
+export interface EarlyError {
+	readonly phase: "parse" | "resolution";
+	readonly name: string;
+	/** The `code` Node.js gives a failure of its module loader. */
+	readonly code?: string;
 }
 
 /** Rejects a compilation. No output may be produced for a module that raised it. */

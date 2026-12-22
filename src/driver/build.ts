@@ -56,6 +56,7 @@ import {
 	dynamicImportInputs,
 	evaluationInputs,
 	familyDiagnostics,
+	importRejection,
 	initializesImports,
 	moduleInitializers,
 	moduleLinkDiagnostics,
@@ -73,7 +74,9 @@ import {
 import type { ProgramFacts, ProgramScope, SolvedConstant } from "../compiler/facts.ts";
 import {
 	familySymbol,
+	importFailures,
 	isEntryRole,
+	loadedFile,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
 	SCRIPT_MODULE_PREFIX,
@@ -1272,7 +1275,8 @@ function readHead(store: Store | undefined, key: string): StoredHead | undefined
 }
 
 interface Node {
-	parseErrors?: ReadonlyArray<Diagnostic>;
+	/** Why the module cannot load, each with the error an import of it rejects with. */
+	readonly loadErrors: Array<Diagnostic>;
 	readonly id: string;
 	readonly path: string;
 	readonly role: ModuleRole;
@@ -1303,6 +1307,30 @@ interface Node {
 	resolving: boolean;
 	/** The module record must be rewritten: new outline or new families. */
 	changed: boolean;
+}
+
+/** A module that does not parse requests nothing, so what its imports lack is no error of it. */
+function ownLoadErrors({ loadErrors }: Node): ReadonlyArray<Diagnostic> {
+	const parse = loadErrors.filter(({ earlyError }) => earlyError!.phase === "parse");
+	return parse.length > 0 ? parse : loadErrors;
+}
+
+/** What a module that cannot load or link contributes: nothing instantiates or evaluates it. */
+function emptyOutline({ id, role }: Node): ModuleOutline {
+	return { id, role, imports: [], exports: [], constants: [], families: [] };
+}
+
+function notFound(
+	at: { readonly id: string; readonly line: number; readonly column: number },
+	message: string,
+): Diagnostic {
+	return {
+		file: at.id,
+		line: at.line,
+		column: at.column,
+		message,
+		earlyError: { phase: "resolution", name: "Error", code: "ERR_MODULE_NOT_FOUND" },
+	};
 }
 
 const sourceBuiltins = new Map(
@@ -1943,6 +1971,7 @@ class BuildRun {
 		const script =
 			scriptFile(id) === undefined ? undefined : this.#c.options.scriptGoals?.[file];
 		const node: Node = {
+			loadErrors: [],
 			id,
 			...(script === undefined ? {} : { script }),
 			path: file,
@@ -2009,22 +2038,20 @@ class BuildRun {
 		if (data !== null && observed.bytes !== null) {
 			const type = data[1];
 			const bytes = Buffer.from(observed.bytes);
+			const text = JSON.stringify(bytes.toString("utf8").replace(/^\uFEFF/u, ""));
 			const value =
 				type === "bytes"
-					? `Uint8Array.fromBase64(${JSON.stringify(bytes.toString("base64"))})`
+					? `__maligator_bytes(${JSON.stringify(bytes.toString("base64"))})`
 					: type === "json"
-						? `__maligator_json(${JSON.stringify(bytes.toString("utf8").replace(/^\uFEFF/u, ""))})`
-						: JSON.stringify(bytes.toString("utf8"));
+						? `__maligator_json(${text})`
+						: text;
 			const module = new TextEncoder().encode(`export default ${value};`);
 			observed = { bytes: module, digest: sha256(module) };
 		}
 		if (observed.bytes === null || observed.digest === null) {
-			this.#diagnostics.push({
-				file: at.id,
-				line: at.line,
-				column: at.column,
-				message: `cannot find module ${JSON.stringify(at.specifier)}`,
-			});
+			const missing = notFound(at, `cannot find module ${JSON.stringify(at.specifier)}`);
+			if (importer === undefined) this.#diagnostics.push(missing);
+			else this.#nodes.get(importer.id)!.loadErrors.push(missing);
 			return;
 		}
 		const json = file.endsWith(".json") && importer?.require === true;
@@ -2412,24 +2439,20 @@ class BuildRun {
 		if (data !== null) {
 			const requested = data[2]!;
 			let candidate: string | undefined;
+			let message = `cannot find data module ${JSON.stringify(requested)}`;
 			try {
 				candidate =
 					requested.startsWith("./") || requested.startsWith("../")
 						? importCandidate(node.path, requested)
 						: this.#packages.resolve(node.path, requested, this.#observer);
 			} catch (error) {
-				if (!optional || !(error instanceof PackageResolutionError)) throw error;
-				return undefined;
+				if (!(error instanceof PackageResolutionError)) throw error;
+				message += `: ${error.message}`;
 			}
 			const file =
 				candidate === undefined ? null : this.#observer.resolve(candidate).real;
 			if (file === null || (optional && data[1] === "json" && !file.endsWith(".json"))) {
-				if (optional) return undefined;
-				this.#diagnostics.push({
-					...at,
-					file: at.id,
-					message: `cannot find data module ${JSON.stringify(requested)}`,
-				});
+				if (!optional) node.loadErrors.push(notFound(at, message));
 				return undefined;
 			}
 			return `maligator:data:${data[1]}:${moduleId(this.#rootDirectory, file)}`;
@@ -2471,24 +2494,18 @@ class BuildRun {
 				if (!(error instanceof PackageResolutionError)) throw error;
 				message += `: ${error.message}`;
 			}
-			if (!optional)
-				this.#diagnostics.push({
-					file: at.id,
-					line: at.line,
-					column: at.column,
-					message,
-				});
+			if (!optional) node.loadErrors.push(notFound(at, message));
 			return undefined;
 		}
 		const candidate = importCandidate(node.path, at.specifier);
 		if (candidate === undefined) {
 			if (!optional)
-				this.#diagnostics.push({
-					file: at.id,
-					line: at.line,
-					column: at.column,
-					message: `invalid module specifier ${JSON.stringify(at.specifier)}: it names no file path`,
-				});
+				node.loadErrors.push(
+					notFound(
+						at,
+						`invalid module specifier ${JSON.stringify(at.specifier)}: it names no file path`,
+					),
+				);
 			return undefined;
 		}
 		// An embedded library source is a file at its build-time path, wherever it lies.
@@ -2585,26 +2602,13 @@ class BuildRun {
 						this.#observations !== undefined ||
 						node.outline !== undefined ||
 						!(error instanceof CompileError) ||
-						!error.diagnostics.every(
-							({ earlyError }) => earlyError?.name === "SyntaxError",
-						)
+						error.diagnostics.some(({ earlyError }) => earlyError === undefined)
 					)
 						throw error;
-					// Discovery decides whether an early error belongs to the entry's
-					// static graph or to a separate dynamic load.
-					node.parseErrors = error.diagnostics;
-					this.#adoptOutline(
-						node,
-						{
-							id: node.id,
-							role: node.role,
-							imports: [],
-							exports: [],
-							constants: [],
-							families: [],
-						},
-						shaped,
-					);
+					// Only the whole graph tells whether an entry loads the module or just a
+					// dynamic import, which rejects instead of failing the build.
+					node.loadErrors.push(...error.diagnostics);
+					this.#adoptOutline(node, emptyOutline(node), shaped);
 				},
 			),
 		);
@@ -2640,51 +2644,67 @@ class BuildRun {
 		this.#resolve(node);
 	}
 
-	#prepareDynamicLinks(): void {
+	/**
+	 * Loads and then links the discovered graph, before anything instantiates or
+	 * evaluates. What an entry reaches statically fails the build. A dynamic import of a
+	 * failed module rejects when it runs, so such a module only leaves the program; a
+	 * program without dynamic imports links while its facts are solved.
+	 */
+	#linkGraph(): void {
 		this.#linksPrepared = true;
 		const nodes = [...this.#nodes.values()];
 		const dynamic = nodes.some(
 			({ outline }) =>
 				outline?.computedImports || outline?.imports.some((record) => record.dynamic),
 		);
-		if (!dynamic) {
-			for (const node of nodes) this.#diagnostics.push(...(node.parseErrors ?? []));
-			return;
-		}
-		const importers = new Map<string, Array<string>>();
-		const failed = new Map<string, ReadonlyArray<Diagnostic>>();
+		const unloadable = new Map<string, ReadonlyArray<Diagnostic>>();
 		for (const node of nodes) {
-			if (node.parseErrors) failed.set(node.id, node.parseErrors);
-			for (const record of node.outline!.imports) {
-				if (record.dynamicOnly || record.resolveOnly) continue;
-				const target = this.#importTarget(node.id, record.specifier);
-				if (target === undefined) continue;
-				const parents = importers.get(target) ?? [];
-				if (!importers.has(target)) importers.set(target, parents);
-				parents.push(node.id);
-			}
+			const errors = ownLoadErrors(node);
+			if (errors.length > 0) unloadable.set(node.id, errors);
 		}
-		const propagate = () => {
-			for (const [id, errors] of failed)
-				for (const importer of importers.get(id) ?? [])
-					if (!failed.has(importer)) failed.set(importer, errors);
-		};
-		propagate();
+		if (!dynamic && unloadable.size === 0) return;
+		const requests = new Map(
+			nodes.map((node) => [
+				node.id,
+				node.outline!.imports.flatMap((record) => {
+					if (record.dynamicOnly || record.resolveOnly) return [];
+					const target = this.#importTarget(node.id, record.specifier);
+					return target === undefined || !this.#nodes.has(target) ? [] : [target];
+				}),
+			]),
+		);
+		this.#failGraph(unloadable, requests, "load");
+		if (!dynamic || this.#diagnostics.length > 0) return;
+		const unlinkable = new Map<string, ReadonlyArray<Diagnostic>>();
 		for (const node of nodes) {
-			if (failed.has(node.id)) continue;
+			if (this.#importErrors.has(node.id)) continue;
 			const errors = moduleLinkDiagnostics(this.#exportScope(), node.outline!);
-			if (errors.length > 0) failed.set(node.id, errors);
+			if (errors.length > 0) unlinkable.set(node.id, errors);
 		}
-		propagate();
-		for (const [id, errors] of failed) {
+		this.#failGraph(unlinkable, requests, "link");
+	}
+
+	#failGraph(
+		failed: ReadonlyMap<string, ReadonlyArray<Diagnostic>>,
+		requests: ReadonlyMap<string, ReadonlyArray<string>>,
+		phase: "load" | "link",
+	): void {
+		if (failed.size === 0) return;
+		const reached = new Set<string>();
+		for (const [id, cause] of importFailures(new Set(failed.keys()), requests, phase)) {
 			const node = this.#nodes.get(id)!;
-			if (node.role !== "dependency") {
-				this.#diagnostics.push(...errors);
-				continue;
-			}
-			this.#importErrors.set(id, errors[0]!.message);
+			if (node.role !== "dependency") reached.add(id);
+			this.#importErrors.set(id, importRejection(failed.get(cause)![0]!));
+			node.outline = emptyOutline(node);
+			node.imports = node.imports!.filter(
+				(edge) => edge.resolveOnly || this.#nodes.has(edge.module),
+			);
 			node.families = [];
 			node.resolving = true;
+		}
+		for (const id of reached) {
+			this.#diagnostics.push(...(failed.get(id) ?? []));
+			for (const target of requests.get(id)!) reached.add(target);
 		}
 	}
 
@@ -3095,21 +3115,7 @@ class BuildRun {
 		const nodes = [...this.#nodes.values()];
 		const program = solveProgram(
 			nodes.find((node) => isEntryRole(node.role))!.id,
-			new Map(
-				nodes.map((node) => [
-					node.id,
-					this.#importErrors.has(node.id)
-						? {
-								id: node.id,
-								role: node.role,
-								imports: [],
-								exports: [],
-								constants: [],
-								families: [],
-							}
-						: node.outline!,
-				]),
-			),
+			new Map(nodes.map((node) => [node.id, node.outline!])),
 			this.#resolver,
 			undefined,
 			this.#importErrors,
@@ -3286,7 +3292,7 @@ class BuildRun {
 				if (discovered || this.#work.size > 0) continue;
 				if (this.#workerRoleChanged) return;
 				this.#checkIdentityImporters();
-				this.#prepareDynamicLinks();
+				this.#linkGraph();
 				this.#rethrow();
 			}
 			if (this.#deferred.size === 0) return;
@@ -3319,16 +3325,15 @@ class BuildRun {
 			if (failure instanceof CompileError) diagnostics.push(...failure.diagnostics);
 			else throw failure;
 		}
-		// A build that fails before discovery could place its early errors reports them all.
+		// A build that fails before its graph is complete reports what did not load so far.
 		if (diagnostics.length > 0 && !this.#linksPrepared)
-			for (const node of this.#nodes.values())
-				diagnostics.push(...(node.parseErrors ?? []));
+			for (const node of this.#nodes.values()) diagnostics.push(...ownLoadErrors(node));
 		if (diagnostics.length > 0) {
 			const unique = new Map(
 				diagnostics.map((diagnostic) => {
 					const named = {
 						...diagnostic,
-						file: scriptFile(diagnostic.file) ?? diagnostic.file,
+						file: loadedFile(diagnostic.file),
 					};
 					return [JSON.stringify(named), named];
 				}),

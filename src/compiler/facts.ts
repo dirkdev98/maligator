@@ -1,10 +1,13 @@
+import { formatDiagnostic } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import {
 	COMMONJS_WRAPPER,
 	ENTRY_LAUNCHER,
 	familySymbol,
+	loadedFile,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
+	withoutDataType,
 } from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, Op } from "./ir.ts";
@@ -276,6 +279,10 @@ export interface ProgramFacts {
 	readonly commonJS: boolean;
 	readonly dynamic: boolean;
 	readonly computedImports: boolean;
+	/**
+	 * For each module that failed to load or link, how an import of it rejects (see
+	 * `importRejection`). Its outline is empty: it is never instantiated or evaluated.
+	 */
 	readonly importErrors: ReadonlyMap<string, string>;
 	readonly workers: boolean;
 	readonly cyclic: ReadonlySet<string>;
@@ -286,6 +293,16 @@ export interface ProgramFacts {
 	readonly diagnostics: ReadonlyArray<Diagnostic>;
 	/** Transfer evaluations the solve ran, so a trace can tell a refresh from a full solve. */
 	readonly visits: number;
+}
+
+/**
+ * The error a dynamic import rejects with, as an image holds it: the constructor and the
+ * code Node.js gives it, then the message from the second line. The runtime's
+ * `mal_poc_throw_import_failure` reads it.
+ */
+export function importRejection(diagnostic: Diagnostic): string {
+	const { name, code = "" } = diagnostic.earlyError!;
+	return `${name} ${code}\n${formatDiagnostic({ ...diagnostic, file: loadedFile(diagnostic.file) })}`;
 }
 
 export function bindingKey(moduleId: string, name: string): string {
@@ -654,6 +671,7 @@ export function moduleLinkDiagnostics(
 ): Array<Diagnostic> {
 	const diagnostics: Array<Diagnostic> = [];
 	for (const record of module.imports) {
+		const requested = JSON.stringify(withoutDataType(record.specifier));
 		for (const name of record.names) {
 			const { kind } = readTarget(scope, module, record.specifier, name);
 			if (kind === "missing" || kind === "ambiguous") {
@@ -664,8 +682,8 @@ export function moduleLinkDiagnostics(
 					earlyError: { phase: "resolution", name: "SyntaxError" },
 					message:
 						kind === "ambiguous"
-							? `${JSON.stringify(record.specifier)} has conflicting star exports for \`${name}\``
-							: `${JSON.stringify(record.specifier)} has no export \`${name}\``,
+							? `${requested} has conflicting star exports for \`${name}\``
+							: `${requested} has no export \`${name}\``,
 				});
 			}
 		}
@@ -1188,10 +1206,13 @@ export function requiresModules(program: ProgramFacts): boolean {
  * Whether the program evaluates through module records: top-level await suspends
  * importers, a worker starts from its entry's record, an `import defer` evaluates
  * its module whenever it is first read, and `require` evaluates an ES module
- * synchronously the first time it loads it, as Node's EvaluateModuleSync does.
+ * synchronously the first time it loads it, as Node's EvaluateModuleSync does. A
+ * cycle a dynamic import can load again needs them too: when one of its modules
+ * throws, the others fail with the same error, also those that never ran.
  */
 export function usesModuleRecords(program: ProgramFacts): boolean {
 	if (program.workers || program.computedImports) return true;
+	if (program.dynamic && program.cyclic.size > 0) return true;
 	for (const outline of program.outlines.values())
 		if (
 			outline.topLevelAwait ||
@@ -1281,7 +1302,7 @@ export function moduleGraph(
 				record.resolveOnly ||
 				(!record.dynamic &&
 					/^(?:[./\0]|[^/]+:)/u.test(record.specifier) &&
-					!record.specifier.startsWith("\0data:json:"))
+					!record.specifier.startsWith("\0data:"))
 			)
 				continue;
 			const target = program.resolve(id, record.specifier);

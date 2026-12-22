@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
@@ -14,12 +14,14 @@ function compareImport(
 	source: string,
 	dependencies: Record<string, string>,
 	reference?: string,
+	main = "main.mjs",
 ) {
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-import-request-"));
 	try {
 		for (const [file, text] of Object.entries(dependencies))
 			writeFileSync(path.join(outDir, file), text);
-		const fixture = path.join(outDir, "main.mjs");
+		const fixture = path.join(outDir, main);
+		mkdirSync(path.dirname(fixture), { recursive: true });
 		writeFileSync(fixture, source);
 		const expected =
 			reference === undefined
@@ -107,6 +109,179 @@ console.log((await import("./healthy.mjs")).default);
 			"broken.mjs": 'import { missing } from "./healthy.mjs";',
 			"healthy.mjs": 'console.log("healthy evaluated"); export default "Linden";',
 		},
+	);
+}, 300_000);
+
+it.each([
+	["a missing", 'export { missing } from "./healthy.mjs";'],
+	["an ambiguous", 'export { shared } from "./stars.mjs";'],
+])(
+	"rejects literal and computed imports of %s reexport before evaluating any dependency",
+	(_kind, broken) => {
+		compareImport(
+			"dynamic-import-reexport-error",
+			`const computed = "./broken.mjs";
+for (const load of [() => import("./broken.mjs"), () => import(computed)])
+	try { await load(); } catch (error) { console.log(error instanceof SyntaxError); }
+console.log(Object.keys(await import("./stars.mjs")).join());
+`,
+			{
+				"broken.mjs": broken,
+				"healthy.mjs": 'console.log("healthy evaluated"); export const own = 1;',
+				"stars.mjs": 'export * from "./left.mjs"; export * from "./right.mjs";',
+				"left.mjs":
+					'console.log("left evaluated"); export * from "./healthy.mjs"; export const shared = 1;',
+				"right.mjs":
+					'console.log("right evaluated"); export * from "./healthy.mjs"; export const shared = 1;',
+			},
+		);
+	},
+	300_000,
+);
+
+it("rejects with the error that keeps a dependency from loading and evaluates nothing", () => {
+	compareImport(
+		"dynamic-import-load-errors",
+		`for (const load of [
+	() => import("./syntax.mjs"),
+	() => import("./json.mjs"),
+	() => import("./file.mjs"),
+	() => import("./package.mjs"),
+	() => import("./type.mjs"),
+	() => import("./builtin.mjs"),
+])
+	try { await load(); } catch (error) { console.log(error.name, error.code); }
+`,
+		{
+			"syntax.mjs": 'import "./effect.mjs"; import "./duplicate.mjs";',
+			"duplicate.mjs": "let twice; let twice;",
+			"json.mjs": 'import "./effect.mjs"; import "./broken.json" with { type: "json" };',
+			"broken.json": '{ "trailing": 1, }',
+			"file.mjs": 'import "./effect.mjs"; import "./absent.mjs";',
+			"package.mjs": 'import "./effect.mjs"; import "absent-package";',
+			"type.mjs": 'import "./effect.mjs" with { type: "opaque" };',
+			"builtin.mjs": 'import "./effect.mjs"; import "node:path" with { type: "json" };',
+			"effect.mjs": 'console.log("unexpected evaluation");',
+		},
+	);
+}, 300_000);
+
+it("rejects a dependency's unknown import attribute as a SyntaxError", () => {
+	// Node.js evaluates the module, although it supports no `flavor` attribute either.
+	compareImport(
+		"import-attribute-key",
+		`try { await import("./keyed.mjs"); } catch (error) { console.log(error.name); }`,
+		{
+			"keyed.mjs": 'import "./effect.mjs" with { flavor: "plain" };',
+			"effect.mjs": 'console.log("unexpected evaluation");',
+		},
+		`console.log("SyntaxError");`,
+	);
+}, 300_000);
+
+it("evaluates a failing cycle once and rejects every import of its members with one error", () => {
+	compareImport(
+		"dynamic-import-failing-cycle",
+		`const errors = [];
+const load = (start) => start().then(() => console.log("loaded"), (error) => errors.push(error));
+load(() => import("./first.mjs"))
+	.then(() => load(() => import("./first.mjs")))
+	.then(() => load(() => import("./second.mjs")))
+	.then(() => load(() => import("./importer.mjs")))
+	.then(() => load(() => import("./apart.mjs")))
+	.then(() => console.log(errors.length, new Set(errors).size, errors[0].name));
+`,
+		{
+			"first.mjs":
+				'import { second } from "./second.mjs"; console.log("first evaluated"); export const first = second;',
+			"second.mjs":
+				'import { first } from "./first.mjs"; console.log("second evaluated"); export const second = first;',
+			"importer.mjs": 'import "./second.mjs"; console.log("importer evaluated");',
+			"apart.mjs": 'console.log("apart evaluated");',
+		},
+	);
+}, 300_000);
+
+it("gives a bytes module a Uint8Array over an immutable buffer, whatever the program replaced", () => {
+	const files = {
+		"none.txt": "",
+		"one.txt": "a",
+		"two.txt": "\u00e9",
+		"three.txt": "\u20ac",
+	};
+	compareImport(
+		"bytes-modules",
+		`import two from "./two.txt" with { type: "bytes" };
+const Bytes = Uint8Array;
+globalThis.Uint8Array = undefined;
+Bytes.fromBase64 = () => { throw new Error("modified fromBase64"); };
+for (const load of [
+	() => import("./none.txt", { with: { type: "bytes" } }),
+	() => import("./one.txt", { with: { type: "bytes" } }),
+	() => import("./two.txt", { with: { type: "bytes" } }),
+	() => import("./three.txt", { with: { type: "bytes" } }),
+]) {
+	const { default: value } = await load();
+	console.log(value instanceof Bytes, value.buffer.immutable, value === two, value.join());
+}
+`,
+		files,
+		`import { readFileSync } from "node:fs";
+for (const file of ${JSON.stringify(Object.keys(files))})
+	console.log(true, true, file === "two.txt", [...readFileSync(file)].join());
+`,
+	);
+}, 300_000);
+
+it("decodes text and JSON modules without their byte order mark", () => {
+	compareImport(
+		"import-byte-order-mark",
+		`import text from "./marked.txt" with { type: "text" };
+import data from "./marked.json" with { type: "json" };
+import bytes from "./marked.txt" with { type: "bytes" };
+console.log(text.length, data.length, bytes.length);
+`,
+		{ "marked.txt": "\uFEFFLinden", "marked.json": '\uFEFF"Willow"' },
+		`console.log(6, 6, 9);`,
+	);
+}, 300_000);
+
+it("keeps the modules of one file apart by type when the file lies above the program", () => {
+	compareImport(
+		"import-types-above-entry",
+		`import data from "../../roster.json" with { type: "json" };
+import text from "../../roster.json" with { type: "text" };
+const load = async (type) => (await import("../../roster.json", { with: { type } })).default;
+console.log(data.name, text, (await load("json")) === data, (await load("text")) === text);
+console.log((await load("bytes")).length);
+`,
+		{ "roster.json": '{"name":"Linden"}' },
+		`console.log("Linden", '{"name":"Linden"}', true, true);
+console.log(17);
+`,
+		"app/bin/main.mjs",
+	);
+}, 300_000);
+
+it("loads the type an import names while it runs, without evaluating the file", () => {
+	compareImport(
+		"computed-import-type",
+		`for (const type of ["text", "bytes"]) {
+	const { default: value } = await import("./module.mjs", { with: { type } });
+	console.log(typeof value, value.length);
+}
+try { await import("./absent.txt", { with: { type: "text" } }); } catch (error) { console.log(error.code); }
+console.log((await import("./module.mjs")).default);
+`,
+		{ "module.mjs": 'console.log("evaluated"); export default "Linden";' },
+		`import { statSync } from "node:fs";
+const { size } = statSync("module.mjs");
+console.log("string", size);
+console.log("object", size);
+console.log("ERR_MODULE_NOT_FOUND");
+console.log("evaluated");
+console.log("Linden");
+`,
 	);
 }, 300_000);
 

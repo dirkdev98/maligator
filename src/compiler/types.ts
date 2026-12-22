@@ -136,6 +136,7 @@ const RUNTIME_TYPES: Readonly<
 	evalModuleAssign: Type.undefined,
 	hasGlobal: Type.boolean,
 	referenceError: Type.undefined,
+	bytesModule: Type.object,
 };
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */

@@ -1372,13 +1372,16 @@ distinct when measuring text work.
 ## Modules and agents
 
 - [ ] Finish dynamic-import resolution, import attributes and evaluation order across
-      compiled, interpreted and runtime-loading paths. `text` and `bytes` imports
-      resolve when the specifier and options are literals; computed options still load
-      the JavaScript module. `import()` from eval code and computed specifiers need
-      runtime loading of targets outside the static graph. Preserve top-level-await
-      sibling scheduling and fulfillment/rejection order. A compiled Prettier CLI
-      rejects every JavaScript config file (`prettier.config.js` and friends) and
-      plugin package, because it imports them with `import(pathToFileURL(file).href)`.
+      compiled, interpreted and runtime-loading paths. `import()` from eval code and
+      computed specifiers need runtime loading of targets outside the static graph.
+      Preserve top-level-await sibling scheduling and fulfillment/rejection order. A
+      compiled Prettier CLI rejects every JavaScript config file (`prettier.config.js`
+      and friends) and plugin package, because it imports them with
+      `import(pathToFileURL(file).href)`.
+
+- [ ] Warn at build time when a module behind a literal `import()` cannot load or link.
+      The import rejects at run time as the specification asks, so a typo in a lazily
+      loaded file now shows only once the program reaches it.
 
 - [ ] Check a project's own files before its packages in `dependenciesUnchanged`.
       Modules are keyed by their real path, so linked package files now sort before
