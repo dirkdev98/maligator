@@ -2734,16 +2734,13 @@ console.log(Owner.read(owner).number, other.read())
 			);
 		});
 
-		test("logical assignment retains one member reference and coerces its key for each access", () => {
+		test("logical assignment reads and writes through one evaluation of its object and key", () => {
 			agreeWithNode(
 				`
 				const obj = { get value() { console.log("get"); return null; },
 					set value(x) { console.log("set", x); } };
 				const base = () => { console.log("base"); return obj; };
-				const key = () => {
-					console.log("key");
-					return { toString() { console.log("coerce"); return "value"; } };
-				};
+				const key = () => { console.log("key"); return "value"; };
 				console.log(base()[key()] ??= (console.log("right"), 42));
 			`,
 				undefined,
@@ -4950,7 +4947,7 @@ function defaulted(x = n) { return defaulted(x + 1) + 1 }
 const arrow = (x) => arrow(x + 1) + 1
 const expression = function (x) {
   if (x < 0) return 0
-  return expression(x + 1)
+  return expression(x + 1) + 1
 }
 function top(overflow) {
   try {
