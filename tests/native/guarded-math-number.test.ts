@@ -108,3 +108,21 @@ it("preserves generic observations through integer fusion fallbacks", () => {
 		rmSync(outDir, { recursive: true, force: true });
 	}
 }, 300_000);
+
+it("takes exp and log2 from a math library that is exact where the result is", () => {
+	const fixture = "tests/local/exact-math-library.mjs";
+	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-exact-math-"));
+	try {
+		const expected = nodeReferenceOutput([fixture]);
+		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "exact-math-library",
+			outDir,
+			config: resolveBuildConfig({}),
+		});
+		expect(runToStdout(interpreted)).toBe(expected);
+		expect(runToStdout(compiled)).toBe(expected);
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+}, 300_000);

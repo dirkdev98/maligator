@@ -11,10 +11,18 @@ import { toolArguments } from "../../../src/toolchain.ts";
  */
 export interface GlibcLink {
 	readonly startup: ReadonlyArray<string>;
-	readonly archives: ReadonlyArray<string>;
-	/** glibc's link stubs, for `--as-needed`: only those a definition comes from are loaded. */
-	readonly sharedLibraries: ReadonlyArray<string>;
+	/**
+	 * In link order, since the first definition wins: compiler-rt comes after glibc and
+	 * has its own `exp` and `memcpy`, which are less exact and slower.
+	 */
+	readonly libraries: ReadonlyArray<GlibcLibrary>;
 	readonly flags: ReadonlyArray<string>;
+}
+
+export interface GlibcLibrary {
+	readonly file: string;
+	/** A glibc link stub, for `--as-needed`: only one a definition comes from is loaded. */
+	readonly shared: boolean;
 }
 
 const probeName = "mal_pack_probe";
@@ -66,8 +74,7 @@ function parseLinkCommand(report: string, output: string): GlibcLink {
 		);
 	if (command === undefined) throw new Error("Zig reported no final ld.lld command");
 	const startup: Array<string> = [];
-	const archives: Array<string> = [];
-	const sharedLibraries: Array<string> = [];
+	const libraries: Array<GlibcLibrary> = [];
 	const kept: Array<string> = [];
 	let asNeeded = false;
 	for (let index = 1; index < command.length; index++) {
@@ -92,8 +99,8 @@ function parseLinkCommand(report: string, output: string): GlibcLink {
 			if (/\.so(?:\.\d+)*$/.test(name)) {
 				// Without --as-needed every stub would become a dependency of the executable.
 				if (!asNeeded) throw new Error(`Zig links ${name} without --as-needed`);
-				sharedLibraries.push(token);
-			} else if (name.endsWith(".a")) archives.push(token);
+				libraries.push({ file: token, shared: true });
+			} else if (name.endsWith(".a")) libraries.push({ file: token, shared: false });
 			else if (name.endsWith(".o")) startup.push(token);
 			else
 				throw new Error(`Zig's link input ${token} is neither an object nor a library`);
@@ -101,5 +108,5 @@ function parseLinkCommand(report: string, output: string): GlibcLink {
 			throw new Error(`Zig's link command has an unknown argument: ${token}`);
 		}
 	}
-	return { startup, archives, sharedLibraries, flags: kept };
+	return { startup, libraries, flags: kept };
 }

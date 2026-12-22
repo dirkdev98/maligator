@@ -1281,8 +1281,7 @@ export function prepareLinuxPack(
 		const copies = [
 			...system.startup.map((source) => copy(source, "objects")),
 			...runtime.inputs.map(({ name, source }) => copy(source, "lib", name)),
-			...system.archives.map((source) => copy(source, "lib")),
-			...system.sharedLibraries.map((source) => copy(source, "lib")),
+			...system.libraries.map(({ file }) => copy(file, "lib")),
 		];
 		const relatives = copies.map(({ relative }) => relative);
 		if (new Set(relatives).size !== relatives.length)
@@ -1297,7 +1296,8 @@ export function prepareLinuxPack(
 			if (relative === path.join("lib", "libmal_rust.a"))
 				copyWithoutEmbeddedBitcode(source, file, target);
 			else copyPrivately(source, file, statSync(source).size);
-			if (system.sharedLibraries.includes(source)) verifyElfSharedLibrary(file, target);
+			if (system.libraries.some((library) => library.shared && library.file === source))
+				verifyElfSharedLibrary(file, target);
 			else objectCount += verifyElfObjects(file, target);
 		}
 		rmSync(probe, { recursive: true });
@@ -1309,9 +1309,8 @@ export function prepareLinuxPack(
 			...inPack(system.startup),
 			...shimFiles,
 			...inPack(runtime.inputs.map(({ source }) => source)),
-			...inPack(system.archives),
 		];
-		const stubs = inPack(system.sharedLibraries);
+		const libraryFiles = inPack(system.libraries.map(({ file }) => file));
 		const sanitizerInputs = asan === undefined ? [] : [path.join("lib", asan.name)];
 		if (asan !== undefined) {
 			const file = path.join(staging, sanitizerInputs[0]!);
@@ -1340,14 +1339,14 @@ export function prepareLinuxPack(
 							"--no-whole-archive",
 						]),
 				"--as-needed",
-				...stubs.map((file) => ({ file })),
+				...libraryFiles.map((file) => ({ file })),
 			],
 			glibc,
 			cpu,
 			installers: INSTALLERS.map(({ name }) => name),
 			...(runtimeCompiler ? { runtimeCompiler } : {}),
 			objectCount,
-			files: [...linkInputs, ...sanitizerInputs, ...stubs, ...componentFiles].map(
+			files: [...linkInputs, ...sanitizerInputs, ...libraryFiles, ...componentFiles].map(
 				(file) => packFile(staging, file),
 			),
 			inputDigests: Object.fromEntries(
