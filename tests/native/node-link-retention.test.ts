@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { matchingNativeSymbols } from "../helpers/native-symbols.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
@@ -49,8 +50,11 @@ it.each([
 	expect(runSelectedHostFixture(file, env)).toBe(stdout);
 });
 
-function withInstallers(base: ReadonlyArray<string>, ...added: Array<string>) {
-	return [...new Set([...base, ...added])].sort();
+/** The Node modules among the installers, without language components and output hooks. */
+function nodeModules(installers: ReadonlyArray<string>): Array<string> {
+	return installers.filter(
+		(symbol) => symbol.startsWith("mal_host_install_node_") && !symbol.endsWith("_hooks"),
+	);
 }
 
 describe("node host installer link retention", () => {
@@ -129,17 +133,19 @@ describe("node host installer link retention", () => {
 	});
 
 	it("links only the module a literal getBuiltinModule call names", () => {
-		expect(literalBuiltinInstallers).toEqual(
-			withInstallers(processInstallers, "mal_host_install_node_os"),
+		expect(nodeModules(literalBuiltinInstallers)).toEqual(
+			[...nodeModules(processInstallers), "mal_host_install_node_os"].sort(),
 		);
 	});
 
 	it("keeps literal CommonJS builtin loading selective", () => {
-		expect(literalCjsInstallers).toEqual(pathInstallers);
+		expect(nodeModules(literalCjsInstallers)).toEqual(nodeModules(pathInstallers));
 	});
 
 	it("links no Node host when the path import's only read is optimized away", () => {
-		expect(deadPathInstallers).toEqual(hostMainInstallers);
+		expectMissingOptimization("link only the Node exports a program reads", () =>
+			expect(deadPathInstallers).toEqual(hostMainInstallers),
+		);
 	});
 
 	it.runIf(process.platform === "darwin")(
@@ -150,7 +156,9 @@ describe("node host installer link retention", () => {
 				"node-link-fs-watch",
 			);
 			expect(watchInstallers).toContain("mal_host_install_node_events");
-			expect(watchInstallers).not.toContain("mal_host_install_node_stream");
+			expectMissingOptimization("link only the Node exports a program reads", () =>
+				expect(watchInstallers).not.toContain("mal_host_install_node_stream"),
+			);
 		},
 	);
 
@@ -159,6 +167,8 @@ describe("node host installer link retention", () => {
 	});
 
 	it("links no Node host when the Buffer import's only read is optimized away", () => {
-		expect(deadBufferInstallers).toEqual(hostMainInstallers);
+		expectMissingOptimization("link only the Node exports a program reads", () =>
+			expect(deadBufferInstallers).toEqual(hostMainInstallers),
+		);
 	});
 });

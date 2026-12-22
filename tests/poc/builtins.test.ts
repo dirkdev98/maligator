@@ -347,11 +347,47 @@ console.log(process[name].has("-"), Reflect.get(process, name).has("-"));
 `,
 		],
 		[
+			"a computed member of process next to the program's own Set",
+			`const name = ["allowed", "NodeEnvironmentFlags"].join("");
+console.log(new Set([1]).size, name in process, Object.keys(process).includes(name));
+console.log(process[name] instanceof Set, process[name].has("-"));
+`,
+		],
+		[
 			"a member of a required process under a computed key",
 			`import { createRequire } from "node:module";
 const host = createRequire(import.meta.url)("process");
 console.log(host[["allowed", "NodeEnvironmentFlags"].join("")].has("-"));
 `,
+		],
+		[
+			"globals named through Node's `global`",
+			`console.log(typeof global, typeof global.Map, new global.URL("http://a.test/b").pathname);`,
+		],
+		[
+			"a global under a computed key of `global`",
+			`console.log(typeof global[["Weak", "Ref"].join("")]);`,
+		],
+		[
+			"a computed member of the process that `global` holds",
+			`console.log(global.process[["allowed", "NodeEnvironmentFlags"].join("")].has("-"));`,
+		],
+		[
+			"Node's surface of the performance global",
+			`performance.mark("a");
+console.log(typeof PerformanceObserver, performance.getEntriesByType("mark").length);`,
+		],
+		[
+			"a member of performance under a computed key",
+			`console.log(typeof performance[["ma", "rk"].join("")]);`,
+		],
+		[
+			"assignments to Error's stack hooks",
+			`Error.prepareStackTrace = (_, sites) => sites.length;
+Error.stackTraceLimit = 1;
+const target = {};
+(function outer() { Error.captureStackTrace(target); })();
+console.log(target.stack);`,
 		],
 		[
 			"util.stripVTControlCharacters",
@@ -382,14 +418,41 @@ print(["%", "j"].join(""));
 		expectProductMatchesNode(target, "portable");
 	});
 
-	test("a computed key on another object links nothing for process", () => {
-		const target = sourceProject({
-			"main.js": `const table = { a: 1 };\nprocess.on("exit", () => console.log(table[process.argv[2]]));\n`,
-		});
+	test.each([
+		[
+			"another object",
+			`const table = { a: 1 };\nprocess.on("exit", () => console.log(table[process.argv[2]]));\n`,
+			{ args: ["a"], env: {} },
+		],
+		[
+			"process.env",
+			`console.log(process.env[process.argv[2]]);\n`,
+			{ args: ["MAL_FIXTURE_NAME"], env: { MAL_FIXTURE_NAME: "1" } },
+		],
+	])("a computed key on %s links nothing for process", (_, main, { args, env }) => {
+		const target = sourceProject({ "main.js": main });
 		const built = build(target, pack);
 		expect(built.status, built.stderr).toBe(0);
 		expect(built.trace?.details.installers).not.toContain("set");
-		expect(run(target.output, ["a"]).stdout).toBe("1\n");
+		expect(run(target.output, args, env).stdout).toBe("1\n");
+	});
+
+	test("a static member of `global` links only the global it names", () => {
+		const target = sourceProject({
+			"main.js": `console.log(typeof global.Map);\n`,
+		});
+		const built = build(target, pack);
+		expect(built.status, built.stderr).toBe(0);
+		expect(built.trace?.details.installers).toEqual(["console", "map", "process"]);
+	});
+
+	test("the performance clock links no perf_hooks", () => {
+		const target = sourceProject({
+			"main.js": `console.log(typeof performance === "object" && performance.now() > 0);\n`,
+		});
+		const built = build(target, pack);
+		expect(built.status, built.stderr).toBe(0);
+		expect(built.trace?.details.installers).toEqual(["console", "performance"]);
 	});
 
 	test("a development rebuild installs the engine newly reached by a member read", () => {

@@ -178,11 +178,12 @@ Use representative compiled workloads to locate executed dispatch, allocation,
 property and collection costs. Keep field facts bounded and consumer-driven;
 static generated-code size and helper counts do not establish runtime cost.
 
-- [ ] Select only the installers of the names a program reads through `globalThis` when
-      every use is a member with a static key. One `globalThis.result = 1` now links
-      every global: 9.1 MB instead of 2.2 MB on macOS ARM. Computed keys, enumeration
-      and passing the object on keep the complete selection. The dead `node:path` and
-      `node:buffer` import tests in `node-link-retention.test.ts` observe it.
+- [ ] Link what a program reaches through an object the compiler can't name. A sloppy
+      function's `this` can be the global object, so `(function () { return this })().Map`
+      reads undefined unless the program names `Map` elsewhere. A `process` from
+      `require(name)` with a name known only at run time lacks
+      `allowedNodeEnvironmentFlags`. Following every sloppy `this` would link every
+      global into most CommonJS programs.
 
 - [ ] Inline more of self-compile's class-method calls. Accessor programs without a
       named read and with at most one element read now expand at their class-cell sites,

@@ -2,7 +2,9 @@ import { forEachValueOperand, GlobalRead, Op, RUNTIME } from "./ir.ts";
 import type { FamilyIr, OperandSlot } from "./ir.ts";
 import {
 	CONSOLE_JSON_FORMAT,
+	GLOBAL_OBJECT,
 	languageMemberInstallers,
+	PERFORMANCE_ENTRIES,
 	PROCESS_COMPUTED,
 } from "./member-installers.ts";
 import type { LanguageMember } from "./member-installers.ts";
@@ -15,16 +17,16 @@ export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 	const intl = new Set<number>();
 	const processes = new Set<number>();
 	const consoles = new Set<number>();
+	const performances = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
 		let name: LanguageMember | undefined;
-		if (op === Op.Global && ir.names[a] === "Intl" && b !== GlobalRead.typeof)
-			intl.add(index);
+		if (readsGlobal(ir, index, "Intl")) intl.add(index);
 		if (isProcess(ir, index)) processes.add(index);
-		if (op === Op.Global && ir.names[a] === "console" && b !== GlobalRead.typeof)
-			consoles.add(index);
+		if (readsGlobal(ir, index, "console")) consoles.add(index);
+		if (readsGlobal(ir, index, "performance")) performances.add(index);
 		if (op === Op.GetNamed || op === Op.SetNamed) name = ir.names[b]!;
 		else if (op === Op.GetElement || op === Op.SetElement) name = keyName(ir, b);
 		else if (op === Op.Global && ir.names[a] === "Reflect" && b !== GlobalRead.typeof)
@@ -65,8 +67,39 @@ export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 			members.add(`Intl.${name}`);
 	// Named reads of `process` were recorded above.
 	if (namespaceReads(ir, processes, true).has(null)) members.add(PROCESS_COMPUTED);
+	for (const name of namespaceReads(ir, performances, true))
+		if (name === null || !PERFORMANCE_CLOCK.has(name)) members.add(PERFORMANCE_ENTRIES);
 	if (consoles.size > 0 && mayFormatJson(ir, consoles)) members.add(CONSOLE_JSON_FORMAT);
 	return [...members];
+}
+
+/**
+ * The globals a body reads or writes as members of the global object. Null stands for all
+ * of them, as in `namespaceReads`.
+ */
+export function globalObjectMembers(ir: FamilyIr): ReadonlySet<string | null> {
+	const objects = new Set<number>();
+	for (let index = 0; index < ir.length; index++)
+		if (isGlobalObject(ir, index)) objects.add(index);
+	const names = namespaceReads(ir, objects);
+	// `globalThis.global` is the same object again, which nothing follows further.
+	return names.has("global") || names.has(GLOBAL_OBJECT) ? new Set([null]) : names;
+}
+
+function isGlobalObject(ir: FamilyIr, index: number): boolean {
+	if (ir.op[index] !== Op.Global || ir.b[index] === GlobalRead.typeof) return false;
+	const name = ir.names[ir.a[index]!];
+	return name === GLOBAL_OBJECT || name === "global";
+}
+
+/** Whether an instruction reads the global `name`, by itself or as a member of the global object. */
+function readsGlobal(ir: FamilyIr, index: number, name: string): boolean {
+	const op = ir.op[index]!;
+	const a = ir.a[index]!;
+	const b = ir.b[index]!;
+	if (op === Op.Global) return ir.names[a] === name && b !== GlobalRead.typeof;
+	if (op === Op.GetNamed) return ir.names[b] === name && isGlobalObject(ir, a);
+	return op === Op.GetElement && isGlobalObject(ir, a) && keyName(ir, b) === name;
 }
 
 /**
@@ -77,7 +110,7 @@ function isProcess(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index]!;
 	const a = ir.a[index]!;
 	const b = ir.b[index]!;
-	if (op === Op.Global) return ir.names[a] === "process" && b !== GlobalRead.typeof;
+	if (readsGlobal(ir, index, "process")) return true;
 	if (op === Op.CallValue || op === Op.CallMethod) {
 		const receivers = op === Op.CallMethod ? 1 : 0;
 		if (ir.c[index] !== receivers + 1) return false;
@@ -167,6 +200,9 @@ function callFormatsJson(ir: FamilyIr, method: number, call: number): boolean {
 		? ir.names[ir.a[format]!]!.includes("%j")
 		: !primitive(ir.op[format]!);
 }
+
+/** What `performance` has without the 0.4 MB of node:perf_hooks. */
+const PERFORMANCE_CLOCK: ReadonlySet<string> = new Set(["now", "timeOrigin"]);
 
 /** Console methods that take the format string as their first argument. */
 const FORMAT_FIRST = new Set(["debug", "error", "info", "log", "warn"]);

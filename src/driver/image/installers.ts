@@ -1,6 +1,7 @@
 import type { EvalPolicy } from "../../build-config-values.ts";
 import { INTL_SERVICE_FEATURES } from "../../build-flags.ts";
 import {
+	GLOBAL_OBJECT,
 	languageMemberInstallers,
 	OPTIONAL_MEMBERS,
 } from "../../compiler/member-installers.ts";
@@ -26,9 +27,12 @@ function hostGlobals(installer: string): Array<string> {
 const STDIN_IMPORT = hostImportKey("node:process", "stdin");
 const TTY_READ_STREAM_IMPORT = hostImportKey("node:tty", "ReadStream");
 
+const PERF_HOOKS = "node_perf_hooks";
+
 const hostInstallers = new Set(HOST_IMPORTS.map(({ installer }) => installer));
 hostInstallers.delete("process");
 hostInstallers.delete("workers");
+hostInstallers.delete(PERF_HOOKS);
 for (const { installer } of PLATFORM_HOST_MODULES) hostInstallers.delete(installer);
 
 /** A free global a module reads; `optional` when it only probes it with `typeof`. */
@@ -57,6 +61,7 @@ export interface Installer {
  */
 export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "console", globals: ["console"] },
+	{ name: "error_hooks" },
 	{ name: "math" },
 	{ name: "bigint", globals: ["BigInt64Array", "BigUint64Array"] },
 	{ name: "json" },
@@ -118,7 +123,12 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	},
 	{
 		name: "process",
-		globals: ["process", ...hostGlobals("process").filter((key) => key !== STDIN_IMPORT)],
+		// It also defines `global`, Node's name for the global object.
+		globals: [
+			"process",
+			"global",
+			...hostGlobals("process").filter((key) => key !== STDIN_IMPORT),
+		],
 	},
 	{ name: "node_buffer_global", globals: ["Buffer"], deferredInPortableRunner: true },
 	{
@@ -130,6 +140,17 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 			...hostGlobals("workers"),
 		],
 		requires: ["events", "message_events", "map", "set"],
+		deferredInPortableRunner: true,
+	},
+	// It extends the `performance` global, and the classes it exports are globals too.
+	{
+		name: PERF_HOOKS,
+		globals: [
+			...NODE_HOST_MODULES.filter(({ installer }) => installer === PERF_HOOKS)
+				.flatMap(({ named }) => named)
+				.filter((name) => name.startsWith("Performance")),
+			...hostGlobals(PERF_HOOKS),
+		],
 		deferredInPortableRunner: true,
 	},
 	...[...hostInstallers].map((name) => ({
@@ -158,13 +179,7 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	},
 ];
 
-/**
- * A program that reads the global object itself can reach any global through it, so
- * it selects every installer the pack provides, none of them required.
- */
-const GLOBAL_OBJECT = "globalThis";
-
-/** A use of the global object itself, which selects every installer. */
+/** A use of the global object itself, which selects every installer, none of them required. */
 export const GLOBAL_OBJECT_USE: ReadonlyArray<GlobalUse> = [
 	{ name: GLOBAL_OBJECT, optional: true },
 ];

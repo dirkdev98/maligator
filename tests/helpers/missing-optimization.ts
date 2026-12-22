@@ -2,6 +2,7 @@ import { expect } from "vitest";
 
 /** What the compiler would have to do for the check to pass. */
 export type MissingOptimization =
+	| "link only the Node exports a program reads"
 	| "call known functions without the generic entry"
 	| "pass numbers unboxed to known functions"
 	| "skip results the caller does not consume"

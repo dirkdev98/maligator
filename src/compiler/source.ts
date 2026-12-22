@@ -57,8 +57,9 @@ import type {
 	PositionTable,
 	RuntimeName,
 } from "./ir.ts";
-import { languageMembers } from "./language-members.ts";
+import { globalObjectMembers, languageMembers } from "./language-members.ts";
 import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
+import { GLOBAL_OBJECT } from "./member-installers.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import {
 	canonicalHostSpecifier,
@@ -2455,7 +2456,9 @@ export function analyzeModule(
 			} else if (op === Op.Closure && first(`closure ${a}`)) {
 				closures.push(ir.closures[a]!);
 			} else if (op === Op.Global) {
-				useGlobal(ir.names[a]!, ir.b[index] === GlobalRead.typeof);
+				// Uses of the global object itself are followed to its members below.
+				if (ir.names[a] !== GLOBAL_OBJECT)
+					useGlobal(ir.names[a]!, ir.b[index] === GlobalRead.typeof);
 			} else if (op === Op.SetGlobal) {
 				useGlobal(ir.names[a]!, false);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "attachCreatedRequire") {
@@ -2489,6 +2492,8 @@ export function analyzeModule(
 				useGlobal(hostImportKey(entry.specifier, entry.imported), false);
 			}
 		}
+		// The program may test for any of these before it uses them, so none is required.
+		for (const name of globalObjectMembers(ir)) useGlobal(name ?? GLOBAL_OBJECT, true);
 		return {
 			name: ir.name,
 			...(importMeta ? { importMeta: true as const } : {}),

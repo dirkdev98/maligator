@@ -4,6 +4,9 @@
 
 import { INTL_SERVICE_FEATURES } from "../build-flags.ts";
 
+/** Used as a whole, the global object stands for every global it holds. */
+export const GLOBAL_OBJECT = "globalThis";
+
 /** Null represents a computed access whose property name is unknown. */
 export type LanguageMember = string | null;
 
@@ -13,12 +16,16 @@ export const CONSOLE_JSON_FORMAT = "console.%j";
 /** A read of `process` with a key known only at run time. */
 export const PROCESS_COMPUTED = "process.*";
 
+/** A use of the `performance` global beyond the clock it has without node:perf_hooks. */
+export const PERFORMANCE_ENTRIES = "performance.*";
+
 /**
  * Members that may lead to a row without naming it, so a pack that lacks the row can
  * still build the program.
  */
 export const OPTIONAL_MEMBERS: ReadonlySet<LanguageMember> = new Set([
 	CONSOLE_JSON_FORMAT,
+	PERFORMANCE_ENTRIES,
 	PROCESS_COMPUTED,
 	"console",
 ]);
@@ -26,7 +33,13 @@ export const OPTIONAL_MEMBERS: ReadonlySet<LanguageMember> = new Set([
 const regexpOnly = ["regexp"];
 const normalizationOnly = ["unicode_normalization"];
 const bigintOnly = ["bigint"];
-const unknownMember = [...regexpOnly, ...normalizationOnly, ...bigintOnly];
+const errorHooksOnly = ["error_hooks"];
+const unknownMember = [
+	...regexpOnly,
+	...normalizationOnly,
+	...bigintOnly,
+	...errorHooksOnly,
+];
 const intlServices = Object.values(INTL_SERVICE_FEATURES);
 const intlRows = intlServices.map(({ cargo }) => cargo.replaceAll("-", "_"));
 const intlByMember = new Map(
@@ -56,6 +69,11 @@ export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<st
 			return unknownMember;
 		case "normalize":
 			return normalizationOnly;
+		// Error is locked before any program code runs, and only the hooks' accessors
+		// take an assignment then.
+		case "prepareStackTrace":
+		case "stackTraceLimit":
+			return errorHooksOnly;
 		// These members create BigInts in programs that never name the constructor, the
 		// last one as `process.hrtime.bigint`, and the runtime has no BigInt operations
 		// without the row.
@@ -85,6 +103,8 @@ export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<st
 			return ["temporal"];
 		case CONSOLE_JSON_FORMAT:
 			return ["json"];
+		case PERFORMANCE_ENTRIES:
+			return ["node_perf_hooks"];
 		// The global object holds it, which any sloppy `this` can be.
 		case "console":
 			return ["console"];
