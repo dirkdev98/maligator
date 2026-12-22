@@ -969,6 +969,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
 	vm->worker_module_function = 0;
     vm->errors_forwarded = false;
     vm->worker_rejections_fatal = false;
+    vm->rejection_reasons_forwarded = false;
     vm->uncaught_reported = false;
 }
 
@@ -4794,13 +4795,7 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
         // A handler attached between rejection and the checkpoint clears it.
         if (promise->state == MAL_PROMISE_REJECTED && !promise->is_handled) {
             bool forwarded = vm->errors_forwarded && (vm->host_node || vm->worker_rejections_fatal);
-            if (forwarded && vm->notify_rejection == nullptr) {
-                // Completion roots the reason before the rejection candidates are released.
-                vm->completion = (MalCompletion) {
-                    .kind = MAL_COMPLETION_THROW, .value = promise->result};
-                break;
-            }
-            if (!vm->host_node && (vm->errors_forwarded || vm->handle_uncaught == nullptr)) {
+            if (!forwarded && !vm->host_node && (vm->errors_forwarded || vm->handle_uncaught == nullptr)) {
                 mal_vm_print_thrown(vm, promise->result, "Uncaught (in promise) ");
                 continue;
             }
@@ -4817,6 +4812,9 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
             MalValue error = vm->rejection_error == nullptr ? promise->result :
                 vm->rejection_error(vm, promise->result);
             if (vm->completion.kind != MAL_COMPLETION_THROW && mal_vm_offer_uncaught(vm, error, true)) continue;
+            // A listener's own throw replaces the rejection; anything else is still `error`.
+            if (forwarded && vm->rejection_reasons_forwarded && vm->completion.value == error)
+                vm->completion.value = promise->result;
             if (!forwarded) mal_vm_print_thrown(vm, vm->completion.value, "Uncaught (in promise) ");
             vm->uncaught_reported = true;
             break;

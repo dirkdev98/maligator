@@ -2589,6 +2589,8 @@ typedef struct MalVm {
     bool errors_forwarded;
     // Worker threads fail on unhandled rejections regardless of host personality.
     bool worker_rejections_fatal;
+    // The parent takes an unhandled rejection's reason itself, not Node's error for it.
+    bool rejection_reasons_forwarded;
     // The pending throw was printed or is left for the parent, so the event loop only stops.
     bool uncaught_reported;
 

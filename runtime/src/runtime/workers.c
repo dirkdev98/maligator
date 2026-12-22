@@ -14,6 +14,7 @@
 #include "map_object.h"
 #include "ascii.h"
 #include "builtin_atomics.h"
+#include "builtin_console.h"
 #include "builtin_error.h"
 #include "builtin_promise.h"
 #include "builtin_weak_ref.h"
@@ -26,6 +27,7 @@
 #include "sha256.h"
 #include "worker_manifest.h"
 #include "node_module.h"
+#include "node_rejection.h"
 #include "gc.h"
 #include "gc_process.h"
 #include "host.h"
@@ -40,6 +42,7 @@
 #include "serialize.h"
 #include "shared_memory.h"
 #include "table.h"
+#include "text_buffer.h"
 #include "utf8.h"
 #include "vm_load.h"
 #include "vm_ops.h"
@@ -1038,6 +1041,8 @@ struct WorkerThread {
     bool application_ready;
     bool application_ready_pending;
     char *name;
+    // The parent used node:worker_threads rather than maligator:workers.
+    bool node;
     // Child-side endpoint handle (the worker's parentPort); moved into the thread.
     Endpoint *child_endpoint;
     MalSerializedValue *data;
@@ -1071,6 +1076,8 @@ struct WorkerThread {
     int exit_code;
     WorkerReason reason;
     bool heap_limit_exceeded;
+    // `error` is [the error, its other own properties].
+    bool error_has_properties;
     MalSerializedValue *error;
 };
 
@@ -3525,13 +3532,64 @@ static void worker_drop_child_endpoint(WorkerThread *thread) {
     channel_release(child);
 }
 
-static MalSerializedValue *worker_serialize_error(MalVm *vm, MalValue error) {
+/* A structured clone keeps an error's message, stack and cause. Node's parent also reads
+ * the rest, such as `code` and an own `name`, where a clone can carry it. */
+static MalSerializedValue *worker_serialize_node_error(MalVm *vm, MalValue error) {
     const char *message = nullptr;
-    MalSerializedValue *snapshot = mal_serialize(vm, error, mal_value_new_undefined(), nullptr, nullptr, &message);
+    MalSerializedValue *snapshot = nullptr;
+    MalValue roots[] = {error, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    if (mal_vm_own_property_keys(vm, error, &roots[2])) {
+        MalArrayObject *keys = mal_value_to_array_object(roots[2]);
+        for (u32 i = 0; i < mal_array_object_length(keys); i++) {
+            MalValue name;
+            if (!mal_array_object_dense_get(keys, i, &name) || !mal_value_is_string(name)) continue;
+            MalString *text = mal_value_to_string(name);
+            if (mal_string_equals_ascii(text, "message") || mal_string_equals_ascii(text, "stack") ||
+                mal_string_equals_ascii(text, "cause")) continue;
+            MalPropertyLookup own = mal_object_get_own(mal_value_to_object(error), mal_key_from_value(name));
+            if (!own.present || (own.desc.flags & MAL_PROPERTY_ACCESSOR)) continue;
+            // Read-only and hidden properties also reach the clone, which copies enumerable ones.
+            own.desc.flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+            roots[3] = own.desc.value;
+            MalSerializedValue *cloneable =
+                mal_serialize(vm, roots[3], mal_value_new_undefined(), nullptr, nullptr, &message);
+            vm->completion.kind = MAL_COMPLETION_NORMAL;
+            if (cloneable == nullptr) continue;
+            mal_serialized_value_release(cloneable);
+            mal_object_define_own(mal_value_to_object(roots[1]), mal_key_from_value(name), &own.desc);
+        }
+        roots[2] = mal_value_from_array_object(mal_array_object_new_from_values(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), roots, 2));
+        snapshot = mal_serialize(vm, roots[2], mal_value_new_undefined(), nullptr, nullptr, &message);
+    }
+    mal_gc_unroot(&root);
+    return snapshot;
+}
+
+static MalSerializedValue *worker_serialize_error(WorkerThread *thread, MalVm *vm, MalValue error) {
+    const char *message = nullptr;
+    MalSerializedValue *snapshot;
+    if (thread->node && mal_value_is_object(error) && mal_value_to_object(error)->has_error_data) {
+        snapshot = worker_serialize_node_error(vm, error);
+        thread->error_has_properties = snapshot != nullptr;
+    } else {
+        snapshot = mal_serialize(vm, error, mal_value_new_undefined(), nullptr, nullptr, &message);
+    }
     if (snapshot != nullptr) return snapshot;
     // Unclonable error (or a throwing getter): fall back to its string form.
     vm->completion.kind = MAL_COMPLETION_NORMAL;
-    MalValue text = str_value(vm, "Uncaught exception in worker (not cloneable)");
+    MalValue text = mal_value_new_undefined();
+    if (thread->node && vm->console_node_hooks != nullptr) {
+        MalTextBuffer inspected = {0};
+        if (vm->console_node_hooks->format_into(vm, &inspected, mal_value_new_undefined(), false, &error, 1))
+            text = mal_value_from_string(mal_text_buffer_finish(&vm->heap, &inspected));
+        else mal_text_buffer_dispose(&inspected);
+        vm->completion.kind = MAL_COMPLETION_NORMAL;
+    }
+    if (!mal_value_is_string(text)) text = str_value(vm, "Uncaught exception in worker (not cloneable)");
     return mal_serialize(vm, text, mal_value_new_undefined(), nullptr, nullptr, &message);
 }
 
@@ -3631,6 +3689,9 @@ static void *worker_thread_main(void *arg) {
         vm->worker_module_function = thread->entry->module_function;
         vm->errors_forwarded = true;
         vm->worker_rejections_fatal = thread->application == nullptr;
+        // Each API's parent sees one form of a rejection, whatever the worker's program links.
+        vm->rejection_reasons_forwarded = !thread->node;
+        if (thread->node) vm->rejection_error = mal_node_rejection_error;
         if (mal_host_attach(vm) == nullptr) {
             mal_vm_free(vm);
             free(vm);
@@ -3749,7 +3810,7 @@ static void *worker_thread_main(void *arg) {
         vm->completion.kind = MAL_COMPLETION_NORMAL;
         MalRootSpan root;
         mal_gc_root(&root, &error, 1);
-        thread->error = worker_serialize_error(vm, error);
+        thread->error = worker_serialize_error(thread, vm, error);
         mal_gc_unroot(&root);
         thread->exit_code = 1;
         thread->reason = REASON_ERROR;
@@ -3831,6 +3892,30 @@ static void worker_unlink(Isolate *iso, WorkerRecord *worker) {
     }
 }
 
+/* Rejoins what worker_serialize_node_error took apart. */
+static MalValue worker_error_with_properties(MalVm *vm, MalValue pair) {
+    MalValue roots[] = {pair, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    mal_array_object_dense_get(mal_value_to_array_object(pair), 0, &roots[1]);
+    mal_array_object_dense_get(mal_value_to_array_object(pair), 1, &roots[2]);
+    MalObject *properties = mal_value_to_object(roots[2]);
+    if (mal_vm_own_property_keys(vm, roots[2], &roots[3])) {
+        MalArrayObject *keys = mal_value_to_array_object(roots[3]);
+        for (u32 i = 0; i < mal_array_object_length(keys); i++) {
+            MalValue name;
+            mal_array_object_dense_get(keys, i, &name);
+            MalKey key = mal_key_from_value(name);
+            // An own `name` overrides the read-only one of a locked Error.prototype.
+            MalPropertyDesc desc = mal_object_get_own(properties, key).desc;
+            mal_object_define_own(mal_value_to_object(roots[1]), key, &desc);
+        }
+    }
+    vm->completion.kind = MAL_COMPLETION_NORMAL;
+    mal_gc_unroot(&root);
+    return roots[1];
+}
+
 // Joins the finished thread, releases its process slot, then settles promises
 // and emits Node events. The record stays for `threadId`/terminate() callers
 // until the wrapper itself is unreachable from our lists (dropped here).
@@ -3865,6 +3950,8 @@ static bool worker_finish(MalVm *vm, WorkerRecord *worker) {
     } else if (has_error && !mal_deserialize_take(vm, thread->error, nullptr, &roots[1])) {
         roots[1] = vm->completion.value;
         vm->completion.kind = MAL_COMPLETION_NORMAL;
+    } else if (thread->error_has_properties) {
+        roots[1] = worker_error_with_properties(vm, roots[1]);
     }
     roots[2] = worker_exit_value(vm, worker, roots[1], has_error);
     if (!worker->ready_settled) {
@@ -4793,6 +4880,7 @@ static MalValue worker_construct_entry(MalVm *vm, const MalValue *args, i32 argc
     thread->domain = domain;
     mal_worker_domain_retain(domain);
     thread->application = application;
+    thread->node = node;
     if (application != nullptr) atomic_fetch_add_explicit(&application->refs, 1, memory_order_relaxed);
     thread->retain_listeners = application != nullptr ? application->retain_listeners
                                                       : mal_host(vm) != nullptr && mal_host(vm)->retain_listeners;

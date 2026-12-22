@@ -33,6 +33,9 @@ const cases = {
 	"a rejection no listener takes fails the worker"() {
 		rejectAndWait(new TypeError("rejected"), "unreachable");
 	},
+	"a rejection without an error fails the worker with one that quotes the reason"() {
+		rejectAndWait(undefined, "unreachable");
+	},
 	"a timer's throw reaches the worker's own listener"() {
 		onException();
 		throwAndWait("timer", "continued");
@@ -76,7 +79,7 @@ const run = (name) =>
 			workerData: name,
 		})
 			.on("message", (event) => events.push(event))
-			.on("error", (error) => (failure = [`error ${error.message}`]))
+			.on("error", (error) => (failure = [`error ${error.name} ${error.message}`]))
 			.on("exit", (code) => resolve([...events, ...failure, `exit ${code}`]));
 	});
 

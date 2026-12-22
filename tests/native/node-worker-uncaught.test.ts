@@ -39,3 +39,16 @@ describe.each([
 		expect(actual[name]).toEqual(expected[name]);
 	});
 });
+
+it("gives Node's parent the same failure from a worker without `process`", () => {
+	const failures = "tests/local/node-worker-failures.mjs";
+	const reference = nodeReferenceOutput([failures]);
+	const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
+		fixture: failures,
+		name: "node-worker-failures",
+		outDir,
+	});
+	expect(runToStdout(compiled)).toBe(reference);
+	expect(runToStdout(compiled, { env: STRESS_ENV })).toBe(reference);
+	expect(runToStdout(interpreted)).toBe(reference);
+}, 300_000);
