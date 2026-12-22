@@ -112,7 +112,7 @@ function stageTest(
 	const harness = new Set<string>();
 	const imports = plan.helpers.map(({ id }) => {
 		const helper = path.join(options.scratch, "harness", id);
-		harness.add(helper);
+		harness.add(fileId(options, helper));
 		scriptGoals[helper] = "sloppy";
 		return `import ${JSON.stringify(path.relative(directory, helper))};`;
 	});
@@ -138,7 +138,21 @@ function stageTest(
 			...fixtures,
 		].join("\n"),
 	);
-	return { entry, scriptGoals, staged: new Set([entry, start]), harness };
+	return {
+		entry,
+		scriptGoals,
+		staged: new Set([fileId(options, entry), fileId(options, start)]),
+		harness,
+	};
+}
+
+/**
+ * The name a build's diagnostics and families give `file`: its path from the build's
+ * package root, which for a staged entry is the scratch directory and its
+ * `package.json`.
+ */
+function fileId(options: Test262RunOptions, file: string): string {
+	return path.relative(options.scratch, file).split(path.sep).join("/");
 }
 
 const signalNames = new Map(
@@ -359,11 +373,7 @@ export async function observeTest262Case(
 	// Harness includes are Script-goal files, so their module ids carry the script prefix.
 	const families = familyMeasurements(
 		trace,
-		new Set(
-			[...staged.harness].map(
-				(helper) => `${SCRIPT_MODULE_PREFIX}${path.relative(options.scratch, helper)}`,
-			),
-		),
+		new Set([...staged.harness].map((helper) => `${SCRIPT_MODULE_PREFIX}${helper}`)),
 	);
 	if (failure !== undefined) {
 		const observation = test262BuildFailureObservation(file, failure, staged.staged);

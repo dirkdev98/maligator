@@ -291,7 +291,11 @@ static void *test262_agent_main(void *data) {
     bool ready = false;
     if (vm != nullptr) {
         mal_vm_init(vm, g_test262.image);
-        ready = test262_host_setup(vm, true);
+        // The image's host installs give the agent the main agent's globals and the
+        // runtime source hooks its script needs; an agent has no command line.
+        MalHostLaunchContext launch = {.script_path = g_test262.image->entry_path};
+        mal_vm_run_host_installs(vm, &launch);
+        ready = vm->completion.kind != MAL_COMPLETION_THROW && test262_host_setup(vm, true);
     }
     if (ready) {
         g_self = agent;

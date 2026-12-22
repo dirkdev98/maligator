@@ -1,4 +1,5 @@
 import type { Diagnostic } from "../compiler/diagnostics.ts";
+import { test262MissingHostFeature } from "./policy.ts";
 import type { Test262File, Test262Result } from "./types.ts";
 
 /**
@@ -25,6 +26,11 @@ export interface Test262Expectation {
 	readonly phase: "parse" | "resolution" | "runtime" | "completion";
 	readonly error?: string;
 	readonly async?: true;
+	/**
+	 * A host feature the test needs and this host lacks. The missing hook reads as
+	 * `undefined`, which often satisfies the test too, so its execution can't pass.
+	 */
+	readonly missingHostFeature?: string;
 }
 
 /** Where the case stopped: a rejecting phase and its error, or normal completion. */
@@ -94,10 +100,17 @@ export function test262Expectation(
 	file: Pick<Test262File, "frontmatter">,
 ): Test262Expectation {
 	const negative = file.frontmatter.negative;
-	if (negative !== undefined) return { phase: negative.phase, error: negative.type };
-	return file.frontmatter.flags?.includes("async")
-		? { phase: "completion", async: true }
-		: { phase: "completion" };
+	if (negative !== undefined && negative.phase !== "runtime")
+		return { phase: negative.phase, error: negative.type };
+	const missingHostFeature = test262MissingHostFeature(file);
+	return {
+		...(negative !== undefined
+			? { phase: negative.phase, error: negative.type }
+			: file.frontmatter.flags?.includes("async")
+				? { phase: "completion", async: true }
+				: { phase: "completion" }),
+		...(missingHostFeature === undefined ? {} : { missingHostFeature }),
+	};
 }
 
 /** The compiler's early error, when every diagnostic agrees on its phase and name. */
@@ -118,8 +131,8 @@ function unanimousEarlyError(
 /**
  * Judges a rejected build. Only a unanimous early error of the expected phase and
  * constructor credits a negative test: an unrelated compiler error must never pass as
- * the rejection the test expects. `stagedFiles` are the runner's own inputs, whose
- * diagnostics belong to the harness rather than the language.
+ * the rejection the test expects. `stagedFiles` are the build's ids of the runner's
+ * own inputs, whose diagnostics belong to the harness rather than the language.
  */
 export function test262BuildFailureObservation(
 	file: Pick<Test262File, "frontmatter">,
@@ -313,7 +326,7 @@ export function test262ExecutionObservation(
 			};
 	if (expected.phase !== "completion") {
 		if (expected.phase === "runtime" && didThrow && error === expected.error)
-			return { verdict: "PASSED", actual };
+			return creditedExecution(expected, actual);
 		return {
 			verdict: "FAILED",
 			layer: "runtime",
@@ -339,20 +352,35 @@ export function test262ExecutionObservation(
 			actual,
 			reason: "async test did not complete",
 		};
-	return { verdict: "PASSED", actual };
+	return creditedExecution(expected, actual);
+}
+
+/** An execution that did what its test expects passes only if the host could run it. */
+function creditedExecution(
+	expected: Test262Expectation,
+	actual: Test262Actual,
+): Test262Observation {
+	if (expected.missingHostFeature === undefined) return { verdict: "PASSED", actual };
+	return {
+		verdict: "FAILED",
+		layer: "harness",
+		actual,
+		reason: `the host provides no $262.${expected.missingHostFeature}, which the test requires`,
+	};
 }
 
 /**
  * Whether a recorded PASSED verdict is backed by its own evidence: a negative test
  * rejected in the stipulated phase with the stipulated constructor, any other test
- * completed normally, and an async one also reported its success. The audit applies this to every row, so a classification
- * defect cannot credit a wrong diagnostic as the expected one.
+ * completed normally, and an async one also reported its success. A test that needs a
+ * host feature this host lacks has no evidence. The audit applies this to every row, so
+ * a classification defect cannot credit a wrong diagnostic as the expected one.
  */
 export function test262PassEvidence(
 	expected: Test262Expectation,
 	actual: Test262Actual | undefined,
 ): boolean {
-	if (actual === undefined) return false;
+	if (actual === undefined || expected.missingHostFeature !== undefined) return false;
 	if (expected.phase === "completion")
 		return (
 			actual.phase === "completion" && (!expected.async || actual.async === "complete")

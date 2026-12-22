@@ -1,0 +1,2256 @@
+{
+	"schema": "maligator-sc02-test262-host-v1",
+	"recordedAt": "2026-12-22T12:28:43.916Z",
+	"base": "201e44978eed69fa5743063b2c35a56478d09d38",
+	"frozen": {
+		"compiled": {
+			"corpus": {
+				"revision": "225d9c898829cd4e88a38c3605c05eba2d3730b6",
+				"tree": "f79e2179f88d43e02f266805994fef8ad5f88138"
+			},
+			"baseline": {
+				"path": "baseline-test262.json",
+				"digest": "8edb39fef7f967e587ddafa1f3a3f2a27e8df10a9e5e1d361f8c1a194e861c37"
+			},
+			"runner": {
+				"revision": "778f1d93918f3c561e622253b9ec59727255949a",
+				"sourceDigest": "fe7342bbc994c0cd998cb8432c5a1cfbbda50dc66fe697e6f93994e2fce358b9"
+			},
+			"compiler": {
+				"identity": "0e9023e916f25fb67df8f3ff4db8ef575d531cc557b16e1094dedac07de2af1e"
+			},
+			"host": {
+				"platform": "darwin",
+				"arch": "arm64",
+				"cpu": "Apple M3 Pro",
+				"cores": 11,
+				"memoryBytes": 19327352832,
+				"os": "27.2.0",
+				"node": "v26.13.0"
+			},
+			"pack": {
+				"identity": "47d50104efad54c7c9f539e5776b367fbe2cbd0458c62396fff167b64f95b154",
+				"target": "aarch64-apple-darwin",
+				"realms": true,
+				"runtimeCompiler": true
+			},
+			"policy": {
+				"policy": "complete",
+				"product": "portable",
+				"compileDeadlineMs": 180000,
+				"runDeadlineMs": 120000,
+				"workers": 5,
+				"measure": false
+			}
+		},
+		"native": {
+			"corpus": {
+				"revision": "225d9c898829cd4e88a38c3605c05eba2d3730b6",
+				"tree": "f79e2179f88d43e02f266805994fef8ad5f88138"
+			},
+			"baseline": {
+				"path": "baseline-test262.json",
+				"digest": "8edb39fef7f967e587ddafa1f3a3f2a27e8df10a9e5e1d361f8c1a194e861c37"
+			},
+			"runner": {
+				"revision": "778f1d93918f3c561e622253b9ec59727255949a",
+				"sourceDigest": "fe7342bbc994c0cd998cb8432c5a1cfbbda50dc66fe697e6f93994e2fce358b9"
+			},
+			"compiler": {
+				"identity": "0e9023e916f25fb67df8f3ff4db8ef575d531cc557b16e1094dedac07de2af1e"
+			},
+			"host": {
+				"platform": "darwin",
+				"arch": "arm64",
+				"cpu": "Apple M3 Pro",
+				"cores": 11,
+				"memoryBytes": 19327352832,
+				"os": "27.2.0",
+				"node": "v26.13.0"
+			},
+			"pack": {
+				"identity": "47d50104efad54c7c9f539e5776b367fbe2cbd0458c62396fff167b64f95b154",
+				"target": "aarch64-apple-darwin",
+				"realms": true,
+				"runtimeCompiler": true
+			},
+			"policy": {
+				"policy": "complete",
+				"product": "native",
+				"compileDeadlineMs": 180000,
+				"runDeadlineMs": 120000,
+				"workers": 5,
+				"measure": false
+			}
+		}
+	},
+	"atomics": {
+		"compiled": {
+			"before": {
+				"FAILED": 232,
+				"PASSED": 546
+			},
+			"after": {
+				"plan": {
+					"files": 389,
+					"keys": 778,
+					"digest": "e3786cac985c4aeb4f7fb1bdc139e0531ea095b1a9d94f4e98c04545f6ef2747"
+				},
+				"counts": {
+					"eligible": 778,
+					"executed": 778,
+					"skipped": {},
+					"unknown": 0,
+					"aborted": 0,
+					"verdicts": {
+						"PASSED": 778
+					}
+				},
+				"audit": {
+					"passed": true,
+					"faults": {}
+				},
+				"failures": []
+			}
+		},
+		"native": {
+			"before": {
+				"FAILED": 232,
+				"PASSED": 546
+			},
+			"after": {
+				"plan": {
+					"files": 389,
+					"keys": 778,
+					"digest": "1b9820adc750c91d2577dbb6ed22c93641a548678c5185a5f91cfee2a491fc77"
+				},
+				"counts": {
+					"eligible": 778,
+					"executed": 778,
+					"skipped": {},
+					"unknown": 0,
+					"aborted": 0,
+					"verdicts": {
+						"PASSED": 778
+					}
+				},
+				"audit": {
+					"passed": true,
+					"faults": {}
+				},
+				"failures": []
+			}
+		}
+	},
+	"smokeCheck": {
+		"compiled": {
+			"plan": {
+				"files": 294,
+				"keys": 588,
+				"digest": "64a1c2cd81c04cea66897e5dada2540172790477fd7785fe3d5fab8de10631c5"
+			},
+			"counts": {
+				"eligible": 588,
+				"executed": 556,
+				"skipped": {
+					"variant: no strict execution": 23,
+					"variant: no sloppy execution": 9
+				},
+				"unknown": 0,
+				"aborted": 0,
+				"verdicts": {
+					"PASSED": 555,
+					"SKIPPED": 32,
+					"FAILED": 1
+				}
+			},
+			"audit": {
+				"passed": true,
+				"faults": {}
+			},
+			"failures": [
+				{
+					"path": "test/language/identifier-resolution/assign-to-global-undefined.js",
+					"strictness": "strict",
+					"verdict": "FAILED",
+					"layer": "runtime",
+					"owner": "SC03",
+					"reason": "negative(runtime): expected ReferenceError, got normal completion"
+				}
+			]
+		},
+		"native": {
+			"plan": {
+				"files": 294,
+				"keys": 588,
+				"digest": "901e64af4eebc63177ab604f13b3ded18d671b70aa4541a45c7c5f179cc40377"
+			},
+			"counts": {
+				"eligible": 588,
+				"executed": 556,
+				"skipped": {
+					"variant: no strict execution": 23,
+					"variant: no sloppy execution": 9
+				},
+				"unknown": 0,
+				"aborted": 0,
+				"verdicts": {
+					"PASSED": 555,
+					"SKIPPED": 32,
+					"FAILED": 1
+				}
+			},
+			"audit": {
+				"passed": true,
+				"faults": {}
+			},
+			"failures": [
+				{
+					"path": "test/language/identifier-resolution/assign-to-global-undefined.js",
+					"strictness": "strict",
+					"verdict": "FAILED",
+					"layer": "runtime",
+					"owner": "SC03",
+					"reason": "negative(runtime): expected ReferenceError, got normal completion"
+				}
+			]
+		}
+	},
+	"full": {
+		"shards": [
+			{
+				"index": 1,
+				"plan": {
+					"files": 53776,
+					"keys": 107552,
+					"digest": "0152121ab631fc405279ae94996060ab3cba535546320c6101260507545cd35a"
+				},
+				"counts": {
+					"eligible": 26888,
+					"executed": 25828,
+					"skipped": {
+						"variant: no strict execution": 677,
+						"variant: no sloppy execution": 383
+					},
+					"unknown": 0,
+					"aborted": 0,
+					"verdicts": {
+						"FAILED": 231,
+						"PASSED": 25577,
+						"SKIPPED": 1060,
+						"UNSUPPORTED": 4,
+						"COMPILE_FAILED": 16
+					}
+				}
+			},
+			{
+				"index": 2,
+				"plan": {
+					"files": 53776,
+					"keys": 107552,
+					"digest": "0152121ab631fc405279ae94996060ab3cba535546320c6101260507545cd35a"
+				},
+				"counts": {
+					"eligible": 26888,
+					"executed": 25842,
+					"skipped": {
+						"variant: no strict execution": 675,
+						"variant: no sloppy execution": 371
+					},
+					"unknown": 0,
+					"aborted": 0,
+					"verdicts": {
+						"PASSED": 25607,
+						"TIMEOUT": 4,
+						"FAILED": 214,
+						"SKIPPED": 1046,
+						"UNSUPPORTED": 4,
+						"COMPILE_FAILED": 13
+					}
+				}
+			},
+			{
+				"index": 3,
+				"plan": {
+					"files": 53776,
+					"keys": 107552,
+					"digest": "0152121ab631fc405279ae94996060ab3cba535546320c6101260507545cd35a"
+				},
+				"counts": {
+					"eligible": 26888,
+					"executed": 25819,
+					"skipped": {
+						"variant: no strict execution": 691,
+						"variant: no sloppy execution": 378
+					},
+					"unknown": 0,
+					"aborted": 0,
+					"verdicts": {
+						"PASSED": 25582,
+						"FAILED": 216,
+						"SKIPPED": 1069,
+						"UNSUPPORTED": 4,
+						"COMPILE_FAILED": 15,
+						"TIMEOUT": 2
+					}
+				}
+			},
+			{
+				"index": 4,
+				"plan": {
+					"files": 53776,
+					"keys": 107552,
+					"digest": "0152121ab631fc405279ae94996060ab3cba535546320c6101260507545cd35a"
+				},
+				"counts": {
+					"eligible": 26888,
+					"executed": 25820,
+					"skipped": {
+						"variant: no strict execution": 679,
+						"variant: no sloppy execution": 389
+					},
+					"unknown": 0,
+					"aborted": 0,
+					"verdicts": {
+						"PASSED": 25570,
+						"FAILED": 230,
+						"TIMEOUT": 2,
+						"SKIPPED": 1068,
+						"UNSUPPORTED": 3,
+						"COMPILE_FAILED": 14,
+						"COMPILER_CRASHED": 1
+					}
+				}
+			}
+		],
+		"verdicts": {
+			"COMPILER_CRASHED": 1,
+			"COMPILE_FAILED": 58,
+			"FAILED": 891,
+			"PASSED": 102336,
+			"SKIPPED": 4243,
+			"TIMEOUT": 8,
+			"UNSUPPORTED": 15
+		},
+		"audit": {
+			"passed": false,
+			"faults": {
+				"timeout": 8
+			},
+			"plan": {
+				"files": 53776,
+				"keys": 107552,
+				"digest": "0152121ab631fc405279ae94996060ab3cba535546320c6101260507545cd35a"
+			},
+			"counts": {
+				"eligible": 107552,
+				"executed": 103309,
+				"skipped": {
+					"variant: no strict execution": 2722,
+					"variant: no sloppy execution": 1521
+				},
+				"unknown": 0,
+				"aborted": 0,
+				"verdicts": {
+					"FAILED": 891,
+					"PASSED": 102336,
+					"SKIPPED": 4243,
+					"UNSUPPORTED": 15,
+					"COMPILE_FAILED": 58,
+					"TIMEOUT": 8,
+					"COMPILER_CRASHED": 1
+				}
+			}
+		},
+		"timeoutsAgain": [
+			{
+				"path": "test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js",
+				"strictness": "strict",
+				"verdict": "PASSED",
+				"runSeconds": 90
+			},
+			{
+				"path": "test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js",
+				"strictness": "sloppy",
+				"verdict": "PASSED",
+				"runSeconds": 93
+			},
+			{
+				"path": "test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js",
+				"strictness": "strict",
+				"verdict": "PASSED",
+				"runSeconds": 90
+			},
+			{
+				"path": "test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js",
+				"strictness": "sloppy",
+				"verdict": "PASSED",
+				"runSeconds": 93
+			},
+			{
+				"path": "test/language/literals/regexp/S7.8.5_A2.4_T2.js",
+				"strictness": "strict",
+				"verdict": "PASSED",
+				"runSeconds": 90
+			},
+			{
+				"path": "test/language/literals/regexp/S7.8.5_A2.4_T2.js",
+				"strictness": "sloppy",
+				"verdict": "PASSED",
+				"runSeconds": 92
+			},
+			{
+				"path": "test/staging/sm/regress/regress-610026.js",
+				"strictness": "strict",
+				"verdict": "TIMEOUT",
+				"runSeconds": 120
+			},
+			{
+				"path": "test/staging/sm/regress/regress-610026.js",
+				"strictness": "sloppy",
+				"verdict": "TIMEOUT",
+				"runSeconds": 120
+			}
+		],
+		"failuresByOwner": {
+			"EV07": 4,
+			"SC02": 30,
+			"SC03": 126,
+			"SC04": 28,
+			"SC05": 43,
+			"SC06": 20,
+			"SC07": 9,
+			"triage": 713
+		},
+		"failuresByOwnerAndLayer": {
+			"EV07 runtime": 4,
+			"SC02 harness": 30,
+			"SC03 early-error": 1,
+			"SC03 emit": 7,
+			"SC03 parse": 54,
+			"SC03 runtime": 62,
+			"SC03 timeout": 2,
+			"SC04 emit": 8,
+			"SC04 parse": 7,
+			"SC04 resolution": 4,
+			"SC04 runtime": 8,
+			"SC04 verifier": 1,
+			"SC05 runtime": 43,
+			"SC06 runtime": 16,
+			"SC06 timeout": 4,
+			"SC07 runtime": 9,
+			"triage runtime": 711,
+			"triage timeout": 2
+		},
+		"versusSC01": {
+			"keys": {
+				"before": 107552,
+				"after": 107552
+			},
+			"pairs": {
+				"FAILED -> FAILED": 861,
+				"PASSED -> PASSED": 102104,
+				"SKIPPED -> SKIPPED": 4243,
+				"UNSUPPORTED -> UNSUPPORTED": 15,
+				"PASSED -> FAILED": 30,
+				"FAILED -> PASSED": 232,
+				"COMPILE_FAILED -> COMPILE_FAILED": 58,
+				"PASSED -> TIMEOUT": 6,
+				"TIMEOUT -> TIMEOUT": 2,
+				"COMPILER_CRASHED -> COMPILER_CRASHED": 1
+			},
+			"files": {
+				"FAILED -> FAILED": 534,
+				"PASSED -> PASSED": 53108,
+				"PASSED -> FAILED": 18,
+				"FAILED -> PASSED": 116
+			},
+			"changed": [
+				{
+					"path": "test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "TIMEOUT",
+					"owner": "SC06",
+					"layer": "timeout"
+				},
+				{
+					"path": "test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "TIMEOUT",
+					"owner": "SC06",
+					"layer": "timeout"
+				},
+				{
+					"path": "test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "TIMEOUT",
+					"owner": "SC06",
+					"layer": "timeout"
+				},
+				{
+					"path": "test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "TIMEOUT",
+					"owner": "SC06",
+					"layer": "timeout"
+				},
+				{
+					"path": "test/annexB/language/expressions/conditional/emulates-undefined.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/conditional/emulates-undefined.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/does-not-equals/emulates-undefined.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/does-not-equals/emulates-undefined.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/equals/emulates-undefined.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/equals/emulates-undefined.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/logical-and/emulates-undefined.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/logical-and/emulates-undefined.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/logical-assignment/emulates-undefined-and.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/logical-assignment/emulates-undefined-and.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/logical-assignment/emulates-undefined-or.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/logical-assignment/emulates-undefined-or.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/logical-not/emulates-undefined.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/logical-not/emulates-undefined.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/logical-or/emulates-undefined.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/logical-or/emulates-undefined.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/typeof/emulates-undefined.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/expressions/typeof/emulates-undefined.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/statements/if/emulated-undefined.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/annexB/language/statements/if/emulated-undefined.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/bigint/notify-all-on-loc.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/bigint/notify-all-on-loc.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/count-defaults-to-infinity-missing.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/count-defaults-to-infinity-missing.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/count-defaults-to-infinity-undefined.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/count-defaults-to-infinity-undefined.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/negative-count.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/negative-count.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-all-on-loc.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-all-on-loc.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-all.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-all.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-in-order-one-time.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-in-order-one-time.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-in-order.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-in-order.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-nan.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-nan.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-one.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-one.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-renotify-noop.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-renotify-noop.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-two.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-two.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-with-no-agents-waiting.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-with-no-agents-waiting.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-with-no-matching-agents-waiting.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-with-no-matching-agents-waiting.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-zero.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/notify-zero.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/undefined-index-defaults-to-zero.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/notify/undefined-index-defaults-to-zero.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/false-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/false-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/nan-for-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/nan-for-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/negative-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/negative-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-no-operation.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-no-operation.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-add.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-add.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-and.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-and.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-compareExchange.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-compareExchange.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-exchange.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-exchange.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-or.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-or.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-store.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-store.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-sub.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-sub.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-xor.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/no-spurious-wakeup-on-xor.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/value-not-equal.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/value-not-equal.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/waiterlist-block-indexedposition-wake.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/waiterlist-block-indexedposition-wake.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/waiterlist-order-of-operations-is-fifo.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/waiterlist-order-of-operations-is-fifo.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/was-woken-before-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/bigint/was-woken-before-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/false-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/false-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/good-views.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/good-views.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/nan-for-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/nan-for-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/negative-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/negative-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-no-operation.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-no-operation.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-add.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-add.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-and.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-and.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-compareExchange.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-compareExchange.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-exchange.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-exchange.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-or.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-or.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-store.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-store.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-sub.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-sub.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-xor.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/no-spurious-wakeup-on-xor.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/null-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/null-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/object-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/object-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/poisoned-object-for-timeout-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/poisoned-object-for-timeout-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/symbol-for-index-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/symbol-for-index-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/symbol-for-timeout-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/symbol-for-timeout-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/symbol-for-value-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/symbol-for-value-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/true-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/true-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/undefined-for-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/undefined-for-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/undefined-index-defaults-to-zero.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/undefined-index-defaults-to-zero.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/value-not-equal.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/value-not-equal.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/wait-index-value-not-equal.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/wait-index-value-not-equal.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/waiterlist-block-indexedposition-wake.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/waiterlist-block-indexedposition-wake.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/waiterlist-order-of-operations-is-fifo.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/waiterlist-order-of-operations-is-fifo.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/was-woken-before-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/wait/was-woken-before-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/false-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/false-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/good-views.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/good-views.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/nan-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/nan-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/negative-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/negative-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-no-operation.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-no-operation.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-add.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-add.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-and.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-and.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-compareExchange.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-compareExchange.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-exchange.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-exchange.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-or.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-or.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-store.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-store.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-sub.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-sub.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-xor.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/no-spurious-wakeup-on-xor.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/null-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/null-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/object-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/object-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/poisoned-object-for-timeout-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/poisoned-object-for-timeout-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/symbol-for-index-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/symbol-for-index-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/symbol-for-timeout-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/symbol-for-timeout-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/symbol-for-value-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/symbol-for-value-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/true-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/true-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/true-for-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/true-for-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/undefined-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/undefined-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/undefined-for-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/undefined-for-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/undefined-index-defaults-to-zero-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/undefined-index-defaults-to-zero-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/value-not-equal-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/value-not-equal-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/waiterlist-block-indexedposition-wake.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/waiterlist-block-indexedposition-wake.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/was-woken-before-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/bigint/was-woken-before-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/false-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/false-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/good-views.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/good-views.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/implicit-infinity-for-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/implicit-infinity-for-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/nan-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/nan-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/negative-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/negative-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-no-operation.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-no-operation.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-add.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-add.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-and.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-and.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-compareExchange.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-compareExchange.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-exchange.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-exchange.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-or.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-or.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-store.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-store.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-sub.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-sub.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-xor.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/no-spurious-wakeup-on-xor.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/null-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/null-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/object-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/object-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/poisoned-object-for-timeout-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/poisoned-object-for-timeout-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/returns-result-object-value-is-promise-resolves-to-ok.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/returns-result-object-value-is-promise-resolves-to-ok.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/returns-result-object-value-is-promise-resolves-to-timed-out.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/returns-result-object-value-is-promise-resolves-to-timed-out.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/symbol-for-index-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/symbol-for-index-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/symbol-for-timeout-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/symbol-for-timeout-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/symbol-for-value-throws-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/symbol-for-value-throws-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/true-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/true-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/true-for-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/true-for-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/undefined-for-timeout-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/undefined-for-timeout-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/undefined-for-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/undefined-for-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/undefined-index-defaults-to-zero-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/undefined-index-defaults-to-zero-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/value-not-equal-agent.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/value-not-equal-agent.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/waiterlist-block-indexedposition-wake.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/waiterlist-block-indexedposition-wake.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/was-woken-before-timeout.js",
+					"strictness": "sloppy",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/built-ins/Atomics/waitAsync/was-woken-before-timeout.js",
+					"strictness": "strict",
+					"from": "FAILED",
+					"to": "PASSED"
+				},
+				{
+					"path": "test/language/literals/regexp/S7.8.5_A2.4_T2.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "TIMEOUT",
+					"owner": "SC03",
+					"layer": "timeout"
+				},
+				{
+					"path": "test/language/literals/regexp/S7.8.5_A2.4_T2.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "TIMEOUT",
+					"owner": "SC03",
+					"layer": "timeout"
+				},
+				{
+					"path": "test/staging/sm/Iterator/prototype/every/coerce-result-to-boolean.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/staging/sm/Iterator/prototype/every/coerce-result-to-boolean.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/staging/sm/Iterator/prototype/filter/coerce-result-to-boolean.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/staging/sm/Iterator/prototype/filter/coerce-result-to-boolean.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/staging/sm/Iterator/prototype/find/coerce-result-to-boolean.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/staging/sm/Iterator/prototype/find/coerce-result-to-boolean.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/staging/sm/Iterator/prototype/some/coerce-result-to-boolean.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/staging/sm/Iterator/prototype/some/coerce-result-to-boolean.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/staging/sm/Reflect/defineProperty.js",
+					"strictness": "sloppy",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				},
+				{
+					"path": "test/staging/sm/Reflect/defineProperty.js",
+					"strictness": "strict",
+					"from": "PASSED",
+					"to": "FAILED",
+					"owner": "SC02",
+					"layer": "harness"
+				}
+			]
+		}
+	},
+	"nativeLanes": {
+		"sc02-native-shared-memory-atomics": 1,
+		"sc02-native-atomics-main-wait": 0,
+		"sc02-native-workers": 0,
+		"sc02-native-workers-runtime": 0,
+		"sc02-native-realms": 1,
+		"base-native-shared-memory-atomics": 1,
+		"base-native-realms": 1,
+		"sc02-native-shared-worker-image": 0,
+		"sc02-sanitize-shared-memory-atomics": 1,
+		"base-sanitize-shared-memory-atomics": 1,
+		"sc02-sanitize-atomics-main-wait": 0,
+		"sc02-sanitize-workers": 0,
+		"sc02-sanitize-workers-runtime": 0,
+		"sc02-sanitize-realms": 1,
+		"base-sanitize-realms": 1,
+		"sc02-sanitize-shared-worker-image": 0
+	},
+	"seededFaults": {
+		"onlyStrict: strict variant runs sloppy": {
+			"failingTests": 2
+		},
+		"noStrict: sloppy variant runs strict": {
+			"failingTests": 3
+		},
+		"onlyStrict: also planned sloppy": {
+			"failingTests": 9
+		},
+		"raw: harness staged": {
+			"failingTests": 2
+		},
+		"module: staged as a script": {
+			"failingTests": 2
+		},
+		"includes: reversed": {
+			"failingTests": 1
+		},
+		"features: missing host feature credited": {
+			"failingTests": 3
+		},
+		"async: missing completion ignored": {
+			"failingTests": 2
+		},
+		"blocking: CanBlock inverted": {
+			"failingTests": 2
+		},
+		"negative: early negative stages the harness": {
+			"failingTests": 1
+		},
+		"negative: any rejection of a negative credited": {
+			"failingTests": 2
+		},
+		"negative: compiled negative not judged": {
+			"failingTests": 2
+		},
+		"helper diagnostic: absolute staged ids": {
+			"failingTests": 1
+		},
+		"isolation: second case sees the first": {
+			"failingTests": 2
+		},
+		"host: installed without agents or event loop": {
+			"failingTests": 9
+		},
+		"host: no event loop before the verdict": {
+			"failingTests": 1
+		},
+		"host: agent skips the image's host installs": {
+			"failingTests": 4
+		}
+	},
+	"stress": {
+		"agent-stress-compiled": {
+			"cases": 224,
+			"runs": 2240,
+			"maxMs": 2245,
+			"bad": {}
+		},
+		"exit-stress-compiled": {
+			"cases": 10,
+			"runs": 1000,
+			"maxMs": 169,
+			"bad": {
+				"stderr: Uncaught Error: agent failure": [
+					"agent-throws.js:sloppy",
+					"agent-throws.js:strict"
+				]
+			}
+		},
+		"exit-stress-native": {
+			"cases": 10,
+			"runs": 1000,
+			"maxMs": 203,
+			"bad": {
+				"stderr: Uncaught Error: agent failure": [
+					"agent-throws.js:strict",
+					"agent-throws.js:sloppy"
+				],
+				"stderr: Uncaught ": [
+					"agent-throws.js:strict"
+				]
+			}
+		}
+	}
+}

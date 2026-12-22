@@ -119,6 +119,32 @@ describe("Test262 build verdicts", () => {
 		});
 	});
 
+	it.each([
+		[
+			"a compiler crash",
+			{ kind: "exception", message: "SyntaxError: x", stage: "parse" },
+		],
+		["an unsupported option", { kind: "exception", message: "SyntaxError: option" }],
+		["a verifier rejection", { kind: "verifier", message: "SyntaxError: x" }],
+		["a missing linker", { kind: "linker-unavailable", message: "SyntaxError: x" }],
+		["an unclassified diagnostic", rejected({ message: "SyntaxError: x" })],
+		[
+			"a rejected runner input",
+			rejected({
+				file: "cases/a/entry.mjs",
+				earlyError: { phase: "parse", name: "SyntaxError" },
+			}),
+		],
+	] as const)("never credits a parse negative with %s", (_cause, failure) => {
+		const { verdict, actual } = test262BuildFailureObservation(
+			parseNegative,
+			failure,
+			new Set(["cases/a/entry.mjs"]),
+		);
+		expect(verdict).not.toBe("PASSED");
+		expect(test262PassEvidence(test262Expectation(parseNegative), actual)).toBe(false);
+	});
+
 	it("reports compiler crashes by the stage they left", () => {
 		expect(
 			test262BuildFailureObservation(file(), { kind: "verifier", message: "bad IR" }),
@@ -157,10 +183,10 @@ describe("Test262 build verdicts", () => {
 			test262BuildFailureObservation(
 				file(),
 				rejected({
-					file: "/scratch/cases/a/entry.mjs",
+					file: "cases/a/entry.mjs",
 					earlyError: { phase: "resolution", name: "SyntaxError" },
 				}),
-				new Set(["/scratch/cases/a/entry.mjs"]),
+				new Set(["cases/a/entry.mjs"]),
 			),
 		).toMatchObject({ verdict: "HARNESS_ERROR", layer: "harness" });
 	});
@@ -307,6 +333,50 @@ describe("Test262 execution verdicts", () => {
 			const { actual } = test262ExecutionObservation(asyncFile, completed(stdout));
 			expect(test262PassEvidence(test262Expectation(asyncFile), actual)).toBe(false);
 		}
+	});
+});
+
+describe("Test262 host features", () => {
+	const features = ["IsHTMLDDA"];
+
+	it.each<[string, Test262Frontmatter, Array<string>, number]>([
+		["a completion", {}, ["##COMPLETION runtime NORMAL"], 0],
+		[
+			"an async completion",
+			{ flags: ["async"] },
+			["Test262:AsyncTestComplete", "##COMPLETION runtime NORMAL"],
+			0,
+		],
+		[
+			"an expected exception",
+			{ negative: { phase: "runtime", type: "TypeError" } },
+			[`##COMPLETION runtime THROW ${hex("TypeError")}`],
+			1,
+		],
+	])(
+		"does not credit %s of a test whose host feature is missing",
+		(_outcome, frontmatter, stdout, exitCode) => {
+			const execution = completed(stdout, exitCode);
+			expect(test262ExecutionObservation(file(frontmatter), execution).verdict).toBe(
+				"PASSED",
+			);
+			const needsHost = file({ ...frontmatter, features });
+			const observation = test262ExecutionObservation(needsHost, execution);
+			expect(observation).toMatchObject({ verdict: "FAILED", layer: "harness" });
+			expect(test262PassEvidence(test262Expectation(needsHost), observation.actual)).toBe(
+				false,
+			);
+		},
+	);
+
+	it("credits an early error without running the host", () => {
+		const test = file({ ...parseNegative.frontmatter, features });
+		expect(
+			test262BuildFailureObservation(
+				test,
+				rejected({ earlyError: { phase: "parse", name: "SyntaxError" } }),
+			).verdict,
+		).toBe("PASSED");
 	});
 });
 

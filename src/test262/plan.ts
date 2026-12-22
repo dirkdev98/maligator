@@ -73,7 +73,7 @@ export function planTest262(
 	const hash = createHash("sha256");
 	for (const { key, expected, skip, shard } of keys)
 		hash.update(
-			`${JSON.stringify([key, expected.phase, expected.error ?? null, expected.async ?? false, skip ?? null, shard])}\n`,
+			`${JSON.stringify([key, expected.phase, expected.error ?? null, expected.async ?? false, expected.missingHostFeature ?? null, skip ?? null, shard])}\n`,
 		);
 	return {
 		dimensions,

@@ -41,6 +41,20 @@ export function test262MainAgentCanBlock(
 	return !file.frontmatter.flags?.includes("CanBlockIsFalse");
 }
 
+/**
+ * Features whose tests read a `$262` hook that Test262 lets a host leave out and this
+ * host leaves out: its runtime has no object with an [[IsHTMLDDA]] slot.
+ */
+const MISSING_HOST_FEATURES = ["IsHTMLDDA"];
+
+export function test262MissingHostFeature(
+	file: Pick<Test262File, "frontmatter">,
+): string | undefined {
+	return MISSING_HOST_FEATURES.find((feature) =>
+		file.frontmatter.features?.includes(feature),
+	);
+}
+
 export function test262ScriptStrictness(
 	file: Pick<Test262File, "frontmatter">,
 	variant: Test262Variant,

@@ -47,6 +47,7 @@
 
 #include "builtin_atomics.h"
 #ifdef MAL_POC_TEST262
+#include "runtime/test262_agent.h"
 #include "test262_host.h"
 #endif
 
@@ -1002,8 +1003,13 @@ MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
     mal_host_install_maligator(vm, nullptr, 0, &isolate->host);
 #endif
 #ifdef MAL_POC_TEST262
-    mal_atomics_set_agent(getenv("MAL_TEST262_CANNOT_BLOCK") == nullptr, nullptr);
-    mal_test262_install(vm);
+    // INTERPRETING.md's host: $262 with agents, plus the event loop with timers and
+    // waitAsync deadlines that the Atomics tests assume of a shell. Agents start their
+    // VMs from this image, which outlives every isolate.
+    if (!mal_test262_attach_host(vm, &mal_runtime_image, getenv("MAL_TEST262_CANNOT_BLOCK") == nullptr)) {
+        fputs("mal_poc: the Test262 host could not start\n", stderr);
+        exit(2);
+    }
     MalObject *global = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
     mal_intrinsic_define_method_n(vm, global, "__maligatorTest262Start", 0, mal_poc_test262_start);
     test262_started = false;
@@ -1030,6 +1036,8 @@ int mal_poc_isolate_run(MalPocIsolate *isolate) {
     MalVm *vm = &isolate->vm;
     mal_vm_run(vm, isolate->callable);
 #ifdef MAL_POC_TEST262
+    // The verdict waits for timers, waitAsync deadlines and agents' notifications.
+    mal_test262_run_event_loop(vm);
     mal_test262_report_completion(vm, test262_started ? "runtime" : "harness");
 #endif
     int status = mal_poc_after_run(vm, vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0);
@@ -1044,6 +1052,9 @@ void mal_poc_isolate_free(MalPocIsolate *isolate) {
     MalVm *vm = &isolate->vm;
     mal_gc_collect(vm);
     mal_vm_free_callable(isolate->callable);
+#ifdef MAL_POC_TEST262
+    mal_test262_detach_host(vm);
+#endif
     mal_poc_release(vm);
     mal_vm_free(vm);
     free(isolate);

@@ -41,6 +41,13 @@ const TEST262_OWNER_RULES: ReadonlyArray<Test262OwnerRule> = [
 	{
 		owner: "SC02",
 		layers: ["harness"],
+		features: ["IsHTMLDDA"],
+		proof:
+			"$262.IsHTMLDDA is an object whose [[IsHTMLDDA]] slot typeof, == and ToBoolean honour, so the test's own assertions decide",
+	},
+	{
+		owner: "SC02",
+		layers: ["harness"],
 		proof:
 			"harness includes evaluate in order as separate scripts and the case reaches its own start marker on both backends",
 	},

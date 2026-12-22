@@ -627,7 +627,9 @@ The Atomics tests need more of a host than a single VM. `$262.agent` starts ever
 agent as a thread with its own VM, and the drivers run an event loop after the test
 body so timers and `Atomics.waitAsync` deadlines settle. Like the d8 and SpiderMonkey
 shells, the main agent can block, except in `CanBlockIsFalse` tests, where the driver
-sets its `[[CanBlock]]` to false. Skipped tests carry their reason in `skips`, and
+sets its `[[CanBlock]]` to false. The host provides no `$262.IsHTMLDDA`, so a test
+tagged with that feature runs but can't pass: the missing hook reads as `undefined`,
+which such tests often accept too. Skipped tests carry their reason in `skips`, and
 combined skips remain visible in the total inventory. The site's percentage is
 `PASSED / (PASSED + FAILED + SKIPPED)`; it does not remove skips from the denominator.
 An ordinary check exits nonzero for regressions from previously passing files;
@@ -700,7 +702,8 @@ node scripts/test262-audit.ts --manifest tests/test-suite-test262-smoke.txt <com
 
 Verdict classification, the queue, the fold, the audit and the merge run in the unit
 lane. `tests/test262-worker.test.ts` builds and runs real cases through a case worker
-in the full-only lane.
+in the full-only lane: the flag, include, async, blocking and negative-phase rules,
+isolation between consecutive cases, and realms and agents on both backends.
 
 ## Full standards policy
 
