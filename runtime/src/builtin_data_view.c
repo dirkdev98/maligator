@@ -250,30 +250,31 @@ static MalValue mal_builtin_data_view_constructor(MalVm *vm, MalValue this_value
 
     MalArrayBufferObject *buffer = mal_value_to_array_buffer_object(args[0]);
 
-    // Spec order: ToIndex(byteOffset), then ToIndex(byteLength) if present, then
-    // the detached check, then the bounds checks. ToIndex runs user coercion, so
-    // both conversions must happen before any buffer state is inspected.
     u64 byte_offset = 0;
     if (arg_count >= 2 && !mal_data_view_to_index(vm, args[1], &byte_offset)) {
         return mal_value_new_undefined();
     }
-    bool has_length = arg_count >= 3 && !mal_value_is_undefined(args[2]);
-    u64 requested_length = 0;
-    if (has_length && !mal_data_view_to_index(vm, args[2], &requested_length)) {
-        return mal_value_new_undefined();
-    }
-
     if (buffer->detached) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot construct DataView over a detached ArrayBuffer");
         return mal_value_new_undefined();
     }
-    if (byte_offset > buffer->byte_length) {
+    // The byteLength conversion can resize the buffer; the length is still judged
+    // against the size the offset was checked with.
+    u64 buffer_byte_length = buffer->byte_length;
+    if (byte_offset > buffer_byte_length) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Start offset is outside the bounds of the buffer");
         return mal_value_new_undefined();
     }
-    if (has_length && byte_offset + requested_length > buffer->byte_length) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid DataView length");
-        return mal_value_new_undefined();
+    bool has_length = arg_count >= 3 && !mal_value_is_undefined(args[2]);
+    u64 requested_length = 0;
+    if (has_length) {
+        if (!mal_data_view_to_index(vm, args[2], &requested_length)) {
+            return mal_value_new_undefined();
+        }
+        if (byte_offset + requested_length > buffer_byte_length) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid DataView length");
+            return mal_value_new_undefined();
+        }
     }
 
     // OrdinaryCreateFromConstructor reads NewTarget.prototype, which can run a

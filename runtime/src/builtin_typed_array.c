@@ -369,6 +369,14 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
     u32 element_size = mal_typed_array_element_size(kind);
     MalValue arg = arg_count >= 1 ? args[0] : mal_value_new_undefined();
 
+    // AllocateTypedArray comes first for an object argument, so a `prototype` getter
+    // sees none of its conversions and can still resize or detach what it holds.
+    MalObject *prototype;
+    if (mal_value_is_object(arg) &&
+        !mal_ta_prototype_from_constructor(vm, kind, new_target, &prototype)) {
+        return mal_value_new_undefined();
+    }
+
     // new T(arrayBuffer, byteOffset, length): a view over an existing buffer.
     if (mal_value_is_array_buffer_object(arg)) {
         MalArrayBufferObject *buffer = mal_value_to_array_buffer_object(arg);
@@ -380,14 +388,19 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
             mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "byteOffset must be a multiple of element size");
             return mal_value_new_undefined();
         }
+        // Both conversions precede the detached check.
+        bool has_length = arg_count >= 3 && !mal_value_is_undefined(args[2]);
+        u32 length = 0;
+        if (has_length && !mal_ta_to_index(vm, args[2], &length)) {
+            return mal_value_new_undefined();
+        }
         if (buffer->detached) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot construct over a detached ArrayBuffer");
             return mal_value_new_undefined();
         }
 
         bool length_tracking = false;
-        u32 length = 0;
-        if (arg_count < 3 || mal_value_is_undefined(args[2])) {
+        if (!has_length) {
             if (byte_offset > buffer->byte_length) {
                 mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "byteOffset exceeds buffer length");
                 return mal_value_new_undefined();
@@ -401,24 +414,11 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
                 }
                 length = (buffer->byte_length - byte_offset) / element_size;
             }
-        } else {
-            if (!mal_ta_to_index(vm, args[2], &length)) {
-                return mal_value_new_undefined();
-            }
-            if (buffer->detached) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot construct over a detached ArrayBuffer");
-                return mal_value_new_undefined();
-            }
-            if ((u64) byte_offset + (u64) length * element_size > buffer->byte_length) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid typed array length");
-                return mal_value_new_undefined();
-            }
-        }
-
-        MalObject *prototype;
-        if (!mal_ta_prototype_from_constructor(vm, kind, new_target, &prototype)) {
+        } else if ((u64) byte_offset + (u64) length * element_size > buffer->byte_length) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid typed array length");
             return mal_value_new_undefined();
         }
+
         MalTypedArrayObject *array = mal_typed_array_object_new(&vm->heap, prototype, buffer, kind, byte_offset, length, length_tracking);
         return mal_value_from_typed_array_object(array);
     }
@@ -434,10 +434,6 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
             return mal_value_new_undefined();
         }
         u32 length = mal_typed_array_object_length(source);
-        MalObject *prototype;
-        if (!mal_ta_prototype_from_constructor(vm, kind, new_target, &prototype)) {
-            return mal_value_new_undefined();
-        }
         MalValue result = mal_ta_create_uninitialized(vm, kind, length);
         MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
         mal_object_set_prototype(&array->object, prototype);
@@ -453,7 +449,8 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
         // are the intrinsics, so GetMethod(@@iterator) runs no code and the cursor's
         // steps are the iterator's.
         MalDeferredValuesCursor cursor;
-        MalIteratorRecord record;
+        MalIteratorRecord record = {
+            .iterator = mal_value_new_undefined(), .next_method = mal_value_new_undefined()};
         bool deferred = mal_vm_deferred_array_values_begin(vm, arg, &cursor);
         MalValue iterator_method = mal_value_new_undefined();
         if (!deferred) {
@@ -478,12 +475,15 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
             usize capacity = countof(inline_values);
             // Each step can re-enter JS (iterator.next or an element getter) and
             // collect; the items collected so far are arbitrary heap values, so root
-            // the buffer (its pointer is refreshed when it moves to the heap) and lift
-            // GC suppression.
+            // the buffer (its pointer is refreshed when it moves to the heap), the
+            // iterator and the selected prototype, and lift GC suppression.
             MalValue result = mal_value_new_undefined();
-            MalRootSpan values_span, result_span;
+            MalValue prototype_value = mal_value_from_object(prototype);
+            MalRootSpan values_span, result_span, prototype_span, record_span;
             mal_gc_root(&values_span, values, 0);
             mal_gc_root(&result_span, &result, 1);
+            mal_gc_root(&prototype_span, &prototype_value, 1);
+            mal_gc_root(&record_span, &record.iterator, 2);
             mal_gc_native_rooted_begin(vm);
             while (true) {
                 MalValue item;
@@ -510,11 +510,6 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
                 values_span.count = (i32) count;
             }
 
-            MalObject *prototype;
-            if (!mal_ta_prototype_from_constructor(vm, kind, new_target, &prototype)) {
-                result = mal_value_new_undefined();
-                goto iter_done;
-            }
             result = mal_ta_create(vm, kind, (u32) count);
             MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
             mal_object_set_prototype(&array->object, prototype);
@@ -529,6 +524,8 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
 
         iter_done:
             mal_gc_native_rooted_end(vm);
+            mal_gc_unroot(&record_span);
+            mal_gc_unroot(&prototype_span);
             mal_gc_unroot(&result_span);
             mal_gc_unroot(&values_span);
             if (values != inline_values) {
@@ -555,10 +552,6 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
         }
         u32 length = (u32) length_number;
 
-        MalObject *prototype;
-        if (!mal_ta_prototype_from_constructor(vm, kind, new_target, &prototype)) {
-            return mal_value_new_undefined();
-        }
         MalValue result = mal_ta_create(vm, kind, length);
         MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
         mal_object_set_prototype(&array->object, prototype);
@@ -582,7 +575,6 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
             return mal_value_new_undefined();
         }
     }
-    MalObject *prototype;
     if (!mal_ta_prototype_from_constructor(vm, kind, new_target, &prototype)) {
         return mal_value_new_undefined();
     }
