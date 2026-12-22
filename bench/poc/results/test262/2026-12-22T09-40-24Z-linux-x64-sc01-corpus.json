@@ -1,0 +1,106 @@
+{
+	"schema": "maligator-sc01-corpus-run-v1",
+	"recordedAt": "2026-12-22T09:40:24Z",
+	"run": "https://github.com/dirkdev98/maligator/actions/runs/51017474260",
+	"revision": "1b4db1e317cc131ba114da0ece771762bcb69fe3",
+	"host": "linux-x64",
+	"backend": "compiled",
+	"mode": "normal",
+	"policy": "complete",
+	"shards": 4,
+	"plan": {
+		"files": 53776,
+		"keys": 107552,
+		"digest": "49d93db4865f73a42bdc6afc162d7c240cf39833da9496771398282bee650874"
+	},
+	"frozen": {
+		"corpus": {
+			"revision": "225d9c898829cd4e88a38c3605c05eba2d3730b6",
+			"tree": "f79e2179f88d43e02f266805994fef8ad5f88138"
+		},
+		"baseline": {
+			"commit": "1b4db1e317cc131ba114da0ece771762bcb69fe3",
+			"path": "scripts/test262.json",
+			"digest": "8edb39fef7f967e587ddafa1f3a3f2a27e8df10a9e5e1d361f8c1a194e861c37"
+		},
+		"runner": {
+			"revision": "1b4db1e317cc131ba114da0ece771762bcb69fe3",
+			"sourceDigest": "2b244bdc62c619085c64d308f4d3b037440ffa750fd878c5db83d5d777302eb1"
+		},
+		"compiler": {
+			"identity": "31626a7c6d2c1428828867ceaeda7361cc18dd61053d908c4aea2f6025f605db"
+		},
+		"host": {
+			"platform": "linux",
+			"arch": "x64",
+			"cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+			"cores": 4,
+			"memoryBytes": 16758358016,
+			"os": "7.0.0-1024-azure",
+			"node": "v26.13.0"
+		},
+		"pack": {
+			"identity": "f742d3e614c57ff51506f9514064a5562e14acd7812ca5df2c68398c8004401e",
+			"target": "x86_64-unknown-linux-gnu",
+			"realms": true,
+			"runtimeCompiler": true
+		},
+		"policy": {
+			"policy": "complete",
+			"product": "portable",
+			"compileDeadlineMs": 180000,
+			"runDeadlineMs": 120000,
+			"workers": 4,
+			"measure": false
+		}
+	},
+	"counts": {
+		"eligible": 107552,
+		"executed": 103309,
+		"skipped": {
+			"variant: no strict execution": 2722,
+			"variant: no sloppy execution": 1521
+		},
+		"unknown": 0,
+		"aborted": 0,
+		"verdicts": {
+			"FAILED": 1095,
+			"PASSED": 102120,
+			"SKIPPED": 4243,
+			"UNSUPPORTED": 15,
+			"COMPILE_FAILED": 58,
+			"TIMEOUT": 18,
+			"CRASHED": 2,
+			"COMPILER_CRASHED": 1
+		}
+	},
+	"audit": {
+		"passed": false,
+		"faults": {
+			"timeout": 18
+		},
+		"timeouts": [
+			"test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js",
+			"test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js",
+			"test/language/comments/S7.4_A5.js",
+			"test/language/comments/S7.4_A6.js",
+			"test/language/literals/regexp/S7.8.5_A1.1_T2.js",
+			"test/language/literals/regexp/S7.8.5_A1.4_T2.js",
+			"test/language/literals/regexp/S7.8.5_A2.1_T2.js",
+			"test/language/literals/regexp/S7.8.5_A2.4_T2.js",
+			"test/staging/sm/regress/regress-610026.js"
+		]
+	},
+	"transitions": {
+		"toFailedByOwner": {
+			"SC02": 112,
+			"SC03": 56,
+			"SC04": 23,
+			"SC05": 26,
+			"SC06": 2,
+			"SC07": 6,
+			"triage": 11
+		},
+		"toPassed": 22
+	}
+}
