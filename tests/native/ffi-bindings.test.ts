@@ -77,14 +77,11 @@ function outputLines(stdout: string): Array<string> {
 describe("C library bindings", () => {
 	let project: string;
 	let runOutput: Array<string>;
-	let runDiagnostics: string;
 
 	beforeAll(() => {
 		project = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-bindings-"));
 		cpSync(fixture, project, { recursive: true });
-		const executed = cli(project, ["run", "--verbose"]);
-		runOutput = outputLines(executed.stdout);
-		runDiagnostics = executed.stderr;
+		runOutput = outputLines(cli(project, ["run"]).stdout);
 	}, 600_000);
 
 	afterAll(() => {
@@ -117,7 +114,7 @@ describe("C library bindings", () => {
 		]);
 	});
 
-	it("preserves loop-carried struct values and prior identities across backends under GC stress", () => {
+	it("preserves loop-carried struct values and prior identities under GC stress", () => {
 		writeFileSync(
 			path.join(project, "struct-loop.build.ts"),
 			`export default ${JSON.stringify({
@@ -125,24 +122,21 @@ describe("C library bindings", () => {
 				ffi: { shapes: { contract: "shapes.ffi.ts" } },
 			})};\n`,
 		);
-		for (const flags of [[], ["--no-compiled"]]) {
-			const built = cli(project, [
-				"build",
-				"--production",
-				"--config",
-				"struct-loop.build.ts",
-				...flags,
-			]);
-			const binary = outputLines(built.stdout).at(-1)!;
-			const executed = spawnSync(binary, [], {
-				cwd: project,
-				encoding: "utf8",
-				timeout: 300_000,
-				env: { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
-			});
-			expect(executed.status, executed.stderr || executed.stdout).toBe(0);
-			expect(outputLines(executed.stdout)).toEqual(["ffi struct recurrence passed"]);
-		}
+		const built = cli(project, [
+			"build",
+			"--production",
+			"--config",
+			"struct-loop.build.ts",
+		]);
+		const binary = outputLines(built.stdout).at(-1)!;
+		const executed = spawnSync(binary, [], {
+			cwd: project,
+			encoding: "utf8",
+			timeout: 300_000,
+			env: { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+		});
+		expect(executed.status, executed.stderr || executed.stdout).toBe(0);
+		expect(outputLines(executed.stdout)).toEqual(["ffi struct recurrence passed"]);
 	}, 300_000);
 
 	it("releases a dropped handle with collect when the garbage collector reclaims it", () => {
@@ -194,8 +188,7 @@ describe("C library bindings", () => {
 		expect(executed.stdout).toContain("2 passed");
 	}, 600_000);
 
-	it("returns the same results through the shim as in a production binary", () => {
-		expect(runDiagnostics).toContain("C library shapes development runtime: shared shim");
+	it("returns the same results from run as from a production binary", () => {
 		const built = cli(project, ["build", "--production"]);
 		const binary = outputLines(built.stdout).at(-1)!;
 		const executed = spawnSync(binary, [], { encoding: "utf-8", timeout: 60_000 });
@@ -203,7 +196,7 @@ describe("C library bindings", () => {
 		expect(outputLines(executed.stdout)).toEqual(runOutput);
 	}, 600_000);
 
-	it("uses a linked runner for a static archive built without PIC", () => {
+	it("links a static archive built without PIC", () => {
 		const directory = path.join(project, "static");
 		mkdirSync(directory);
 		const object = path.join(directory, "shapes.o");
@@ -257,10 +250,7 @@ describe("C library bindings", () => {
 		expect(detected?.kind === "linked" ? detected.reason : undefined).toContain(
 			"the library links a static archive",
 		);
-		const executed = cli(project, ["run", "--config", "static.build.ts", "--verbose"]);
-		expect(executed.stderr).toContain(
-			"linked runner (the library links a static archive",
-		);
+		const executed = cli(project, ["run", "--config", "static.build.ts"]);
 		expect(outputLines(executed.stdout)).toEqual(runOutput);
 	}, 300_000);
 

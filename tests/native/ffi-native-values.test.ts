@@ -5,16 +5,14 @@ import * as path from "node:path";
 import { expect, it } from "vitest";
 
 const repository = path.resolve(import.meta.dirname, "../..");
-it.each(
-	["compiled", "interpreted"].flatMap((backend) => [
-		{ backend, entry: "main.ts", output: "native values passed" },
-		{ backend, entry: "extensions.ts", output: "native extensions passed" },
-		{ backend, entry: "zero-only.ts", output: "native zero passed" },
-		{ backend, entry: "constant-only.ts", output: "native constants passed" },
-	]),
-)(
-	"preserves native values through $entry with $backend calls",
-	({ backend, entry, output }) => {
+it.each([
+	{ entry: "main.ts", output: "native values passed" },
+	{ entry: "extensions.ts", output: "native extensions passed" },
+	{ entry: "zero-only.ts", output: "native zero passed" },
+	{ entry: "constant-only.ts", output: "native constants passed" },
+])(
+	"preserves native values through $entry",
+	({ entry, output }) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-ffi-native-values-"));
 		try {
 			cpSync(path.join(repository, "tests/fixtures/ffi-native-values"), directory, {
@@ -22,13 +20,7 @@ it.each(
 			});
 			const built = spawnSync(
 				process.execPath,
-				[
-					path.join(repository, "src/index.ts"),
-					"build",
-					entry,
-					"--production",
-					...(backend === "interpreted" ? ["--no-compiled"] : []),
-				],
+				[path.join(repository, "src/index.ts"), "build", entry, "--production"],
 				{ cwd: directory, encoding: "utf8", timeout: 240_000 },
 			);
 			expect(built.status, built.stderr || built.stdout).toBe(0);

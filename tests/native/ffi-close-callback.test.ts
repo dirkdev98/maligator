@@ -19,21 +19,50 @@ describe("one-shot C close completions", () => {
 		});
 	});
 	afterAll(() => rmSync(project, { recursive: true, force: true }));
-	for (const backend of ["compiled", "interpreted"]) {
-		it(`closes real libuv timer storage from an active ${backend} callback`, () => {
+	it("closes real libuv timer storage from an active callback", () => {
+		const built = spawnSync(
+			process.execPath,
+			[path.join(repositoryRoot, "src/index.ts"), "build", "--production"],
+			{ cwd: uvProject, env: process.env, encoding: "utf8", timeout: 240_000 },
+		);
+		expect(built.status, built.stderr || built.stdout).toBe(0);
+		const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {
+			cwd: uvProject,
+			encoding: "utf8",
+			timeout: 10_000,
+			env: {
+				...process.env,
+				MAL_GC_STRESS: "1",
+				MAL_GC_VERIFY: "1",
+				MAL_GC_AT_EXIT: "1",
+			},
+		});
+		expect(executed.status, executed.stderr || executed.stdout).toBe(0);
+		expect(executed.stdout.trim()).toBe("libuv close passed");
+	}, 300_000);
+	for (const [entry, mode] of [
+		["main.ts", ""],
+		["combined.ts", ""],
+		["async.ts", ""],
+		["shutdown.ts", ""],
+		["shutdown-keyed.ts", ""],
+		["async-shutdown.ts", "running"],
+		["async-shutdown.ts", "queued"],
+	] as const) {
+		it(`retains close storage through ${entry} ${mode}`, () => {
 			const built = spawnSync(
 				process.execPath,
-				[
-					path.join(repositoryRoot, "src/index.ts"),
-					"build",
-					"--production",
-					...(backend === "interpreted" ? ["--no-compiled"] : []),
-				],
-				{ cwd: uvProject, env: process.env, encoding: "utf8", timeout: 240_000 },
+				[path.join(repositoryRoot, "src/index.ts"), "build", entry, "--production"],
+				{
+					cwd: project,
+					env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
+					encoding: "utf8",
+					timeout: 240_000,
+				},
 			);
 			expect(built.status, built.stderr || built.stdout).toBe(0);
-			const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {
-				cwd: uvProject,
+			const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [mode], {
+				cwd: project,
 				encoding: "utf8",
 				timeout: 10_000,
 				env: {
@@ -41,79 +70,37 @@ describe("one-shot C close completions", () => {
 					MAL_GC_STRESS: "1",
 					MAL_GC_VERIFY: "1",
 					MAL_GC_AT_EXIT: "1",
+					MAL_HOST_GC: "1",
 				},
 			});
-			expect(executed.status, executed.stderr || executed.stdout).toBe(0);
-			expect(executed.stdout.trim()).toBe("libuv close passed");
+			const succeeds =
+				entry === "main.ts" || entry === "combined.ts" || entry === "async.ts";
+			const diagnostic = JSON.stringify({
+				entry,
+				mode,
+				error: executed.error?.message,
+				code:
+					executed.error !== undefined && "code" in executed.error
+						? executed.error.code
+						: undefined,
+				signal: executed.signal,
+				stdout: executed.stdout,
+				stderr: executed.stderr,
+			});
+			expect(executed.error, diagnostic).toBeUndefined();
+			expect(executed.status, diagnostic).toBe(succeeds ? 0 : 1);
+			if (succeeds)
+				expect(executed.stdout.trim()).toBe(
+					entry === "async.ts"
+						? "async close callbacks passed"
+						: entry === "combined.ts"
+							? "combined close callbacks passed"
+							: "close callbacks passed",
+				);
+			else expect(executed.stderr).toContain("close shutdown requested");
+			expect(executed.stderr).not.toMatch(
+				/runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer/,
+			);
 		}, 300_000);
-		for (const [entry, mode] of [
-			["main.ts", ""],
-			["combined.ts", ""],
-			["async.ts", ""],
-			["shutdown.ts", ""],
-			["shutdown-keyed.ts", ""],
-			["async-shutdown.ts", "running"],
-			["async-shutdown.ts", "queued"],
-		] as const) {
-			it(`retains close storage through ${entry} ${mode} with ${backend} calls`, () => {
-				const built = spawnSync(
-					process.execPath,
-					[
-						path.join(repositoryRoot, "src/index.ts"),
-						"build",
-						entry,
-						"--production",
-						...(backend === "interpreted" ? ["--no-compiled"] : []),
-					],
-					{
-						cwd: project,
-						env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
-						encoding: "utf8",
-						timeout: 240_000,
-					},
-				);
-				expect(built.status, built.stderr || built.stdout).toBe(0);
-				const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [mode], {
-					cwd: project,
-					encoding: "utf8",
-					timeout: 10_000,
-					env: {
-						...process.env,
-						MAL_GC_STRESS: "1",
-						MAL_GC_VERIFY: "1",
-						MAL_GC_AT_EXIT: "1",
-					},
-				});
-				const succeeds =
-					entry === "main.ts" || entry === "combined.ts" || entry === "async.ts";
-				const diagnostic = JSON.stringify({
-					entry,
-					backend,
-					mode,
-					error: executed.error?.message,
-					code:
-						executed.error !== undefined && "code" in executed.error
-							? executed.error.code
-							: undefined,
-					signal: executed.signal,
-					stdout: executed.stdout,
-					stderr: executed.stderr,
-				});
-				expect(executed.error, diagnostic).toBeUndefined();
-				expect(executed.status, diagnostic).toBe(succeeds ? 0 : 1);
-				if (succeeds)
-					expect(executed.stdout.trim()).toBe(
-						entry === "async.ts"
-							? "async close callbacks passed"
-							: entry === "combined.ts"
-								? "combined close callbacks passed"
-								: "close callbacks passed",
-					);
-				else expect(executed.stderr).toContain("close shutdown requested");
-				expect(executed.stderr).not.toMatch(
-					/runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer/,
-				);
-			}, 300_000);
-		}
 	}
 });

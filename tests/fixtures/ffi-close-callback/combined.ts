@@ -1,13 +1,11 @@
 /* oxlint-disable no-console -- The fixture reports observable C completion. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import * as c from "maligator:ffi/close";
 
 function check(value: boolean, message: string): asserts value {
 	if (!value) throw new Error(message);
 }
-setFlagsFromString("--expose-gc");
-const collect = runInNewContext("gc") as () => void;
+const collect = (globalThis as typeof globalThis & { __mal_collect_garbage: () => void })
+	.__mal_collect_garbage;
 const view = c.CloseState();
 let viewed = false;
 c.close_view_set(view, (base) => {

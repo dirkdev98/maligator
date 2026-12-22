@@ -11,33 +11,23 @@ beforeAll(() => {
 	cpSync(join(repo, "tests/fixtures/ffi-bit-fields"), project, { recursive: true });
 });
 afterAll(() => rmSync(project, { recursive: true, force: true }));
-it.each(
-	["compiled", "interpreted"].flatMap((backend) => [
-		{
-			backend,
-			entry: "main.ts",
-			label: "preserves bit-field widths and compiler layout",
-			output: "bit-fields passed",
-		},
-		{
-			backend,
-			entry: "handle-reads.ts",
-			label: "reads handle fields only outside worker use",
-			output: "handle reads passed",
-		},
-	]),
-)(
-	"$label through $backend calls",
-	({ backend, entry, output }) => {
+it.each([
+	{
+		entry: "main.ts",
+		label: "preserves bit-field widths and compiler layout",
+		output: "bit-fields passed",
+	},
+	{
+		entry: "handle-reads.ts",
+		label: "reads handle fields only outside worker use",
+		output: "handle reads passed",
+	},
+])(
+	"$label",
+	({ entry, output }) => {
 		const built = spawnSync(
 			process.execPath,
-			[
-				join(repo, "src/index.ts"),
-				"build",
-				entry,
-				"--production",
-				...(backend === "interpreted" ? ["--no-compiled"] : []),
-			],
+			[join(repo, "src/index.ts"), "build", entry, "--production"],
 			{ cwd: project, env: process.env, encoding: "utf8", timeout: 240000 },
 		);
 		expect(built.status, built.stderr || built.stdout).toBe(0);

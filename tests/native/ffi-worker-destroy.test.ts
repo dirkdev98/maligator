@@ -18,19 +18,12 @@ describe("worker-thread C resource destruction", () => {
 	afterAll(() => {
 		rmSync(project, { recursive: true, force: true });
 	});
-	function binary(entry: string, backend: string): string {
-		const key = `${entry}:${backend}`;
-		const cached = binaries.get(key);
+	function binary(entry: string): string {
+		const cached = binaries.get(entry);
 		if (cached !== undefined) return cached;
 		const built = spawnSync(
 			process.execPath,
-			[
-				cliEntry,
-				"build",
-				entry,
-				"--production",
-				...(backend === "interpreted" ? ["--no-compiled"] : []),
-			],
+			[cliEntry, "build", entry, "--production"],
 			{
 				cwd: project,
 				env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
@@ -39,57 +32,46 @@ describe("worker-thread C resource destruction", () => {
 			},
 		);
 		expect(built.status, built.stderr || built.stdout).toBe(0);
-		const result = path.join(project, `${entry}-${backend}`);
+		const result = path.join(project, `${entry}.out`);
 		cpSync(built.stdout.trim().split("\n").at(-1)!, result);
-		binaries.set(key, result);
+		binaries.set(entry, result);
 		return result;
 	}
-	it.each(["compiled", "interpreted"])(
-		"preserves successful and failed destructor lifetimes through %s calls",
-		(backend) => {
-			const executed = spawnSync(binary("main.ts", backend), [], {
-				cwd: project,
-				encoding: "utf8",
-				timeout: 30_000,
-				env: {
-					...process.env,
-					MAL_GC_STRESS: "1",
-					MAL_GC_VERIFY: "1",
-					MAL_GC_AT_EXIT: "1",
-				},
-			});
-			expect(executed.status, executed.stderr || executed.stdout).toBe(0);
-			expect(executed.stdout.trim()).toBe("worker destruction passed");
-		},
-		300_000,
-	);
-	it.each(["compiled", "interpreted"])(
-		"guards only unsettled resource families through %s calls",
-		(backend) => {
-			const executed = spawnSync(binary("results.ts", backend), [], {
-				cwd: project,
-				encoding: "utf8",
-				timeout: 30_000,
-				env: {
-					...process.env,
-					MAL_GC_STRESS: "1",
-					MAL_GC_VERIFY: "1",
-					MAL_GC_AT_EXIT: "1",
-				},
-			});
-			expect(executed.status, executed.stderr || executed.stdout).toBe(0);
-			expect(executed.stdout.trim()).toBe("worker result guards passed");
-		},
-		300_000,
-	);
-	it.each(
-		["compiled", "interpreted"].flatMap((backend) =>
-			["running", "completed", "queued", "mandatory"].map((mode) => ({ backend, mode })),
-		),
-	)(
-		"reconciles discarded $mode destructors during $backend shutdown",
-		({ backend, mode }) => {
-			const executed = spawnSync(binary("shutdown.ts", backend), [mode], {
+	it("preserves successful and failed destructor lifetimes", () => {
+		const executed = spawnSync(binary("main.ts"), [], {
+			cwd: project,
+			encoding: "utf8",
+			timeout: 30_000,
+			env: {
+				...process.env,
+				MAL_GC_STRESS: "1",
+				MAL_GC_VERIFY: "1",
+				MAL_GC_AT_EXIT: "1",
+				MAL_HOST_GC: "1",
+			},
+		});
+		expect(executed.status, executed.stderr || executed.stdout).toBe(0);
+		expect(executed.stdout.trim()).toBe("worker destruction passed");
+	}, 300_000);
+	it("guards only unsettled resource families", () => {
+		const executed = spawnSync(binary("results.ts"), [], {
+			cwd: project,
+			encoding: "utf8",
+			timeout: 30_000,
+			env: {
+				...process.env,
+				MAL_GC_STRESS: "1",
+				MAL_GC_VERIFY: "1",
+				MAL_GC_AT_EXIT: "1",
+			},
+		});
+		expect(executed.status, executed.stderr || executed.stdout).toBe(0);
+		expect(executed.stdout.trim()).toBe("worker result guards passed");
+	}, 300_000);
+	it.each(["running", "completed", "queued", "mandatory"])(
+		"reconciles discarded %s destructors during shutdown",
+		(mode) => {
+			const executed = spawnSync(binary("shutdown.ts"), [mode], {
 				cwd: project,
 				encoding: "utf8",
 				timeout: 30_000,

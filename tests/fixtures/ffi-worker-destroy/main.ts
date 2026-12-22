@@ -1,6 +1,4 @@
 /* oxlint-disable no-console -- The fixture reports observable native behavior. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import * as c from "maligator:ffi/worker";
 
 function check(value: boolean, message: string): asserts value {
@@ -16,8 +14,9 @@ function refuses(action: () => void): void {
 	check(refused, "a closing handle rejects other operations");
 }
 
-setFlagsFromString("--expose-gc");
-const collectGarbage = runInNewContext("gc") as () => void;
+const collectGarbage = (
+	globalThis as typeof globalThis & { __mal_collect_garbage: () => void }
+).__mal_collect_garbage;
 const retry = c.worker_retry_open(1)!;
 check((await c.worker_retry_close_async(retry)) === false, "C failure preserves status");
 check(c.worker_retry_left(retry) === 0, "failed cleanup preserves the handle");

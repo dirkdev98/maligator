@@ -1,6 +1,4 @@
 /* oxlint-disable no-console -- The fixture reports observable native behavior. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import * as c from "maligator:ffi/close";
 
 function check(value: boolean, message: string): asserts value {
@@ -15,8 +13,8 @@ function refuses(action: () => void): void {
 	}
 	check(refused, "operation must refuse a closing or closed handle");
 }
-setFlagsFromString("--expose-gc");
-const collect = runInNewContext("gc") as () => void;
+const collect = (globalThis as typeof globalThis & { __mal_collect_garbage: () => void })
+	.__mal_collect_garbage;
 
 const state = c.CloseState();
 const backing = new ArrayBuffer(24);

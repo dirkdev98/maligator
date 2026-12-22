@@ -21,41 +21,33 @@ function cli(project: string, args: Array<string>) {
 	return result;
 }
 
-it.each(["compiled", "interpreted"])(
-	"links only the C surface imported exports reach while preserving namespaces and reexports (%s)",
-	(backend) => {
-		const project = mkdtempSync(path.join(tmpdir(), "mal-ffi-selected-"));
-		try {
-			cpSync(path.join(repository, "tests/fixtures/ffi-selected-exports"), project, {
-				recursive: true,
+it("links only the C surface imported exports reach while preserving namespaces and reexports", () => {
+	const project = mkdtempSync(path.join(tmpdir(), "mal-ffi-selected-"));
+	try {
+		cpSync(path.join(repository, "tests/fixtures/ffi-selected-exports"), project, {
+			recursive: true,
+		});
+		const inspection = JSON.parse(
+			cli(project, ["ffi", "inspect", "thin", "--json"]).stdout,
+		) as FfiInspection;
+		expect(
+			inspection.functions.find((entry) => entry.name === "thin_unavailable")?.status,
+		).toBe("bound");
+		for (let build = 0; build < 2; build++) {
+			const built = cli(project, ["build", "--production"]);
+			const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {
+				cwd: project,
+				encoding: "utf8",
+				timeout: 30_000,
+				env: { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
 			});
-			const inspection = JSON.parse(
-				cli(project, ["ffi", "inspect", "thin", "--json"]).stdout,
-			) as FfiInspection;
-			expect(
-				inspection.functions.find((entry) => entry.name === "thin_unavailable")?.status,
-			).toBe("bound");
-			for (let build = 0; build < 2; build++) {
-				const built = cli(project, [
-					"build",
-					"--production",
-					...(backend === "interpreted" ? ["--no-compiled"] : []),
-				]);
-				const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {
-					cwd: project,
-					encoding: "utf8",
-					timeout: 30_000,
-					env: { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
-				});
-				expect(executed.status, executed.stderr || executed.stdout).toBe(0);
-				expect(executed.stdout.trim()).toBe("42 43 5");
-			}
-		} finally {
-			rmSync(project, { recursive: true, force: true });
+			expect(executed.status, executed.stderr || executed.stdout).toBe(0);
+			expect(executed.stdout.trim()).toBe("42 43 5");
 		}
-	},
-	300_000,
-);
+	} finally {
+		rmSync(project, { recursive: true, force: true });
+	}
+}, 300_000);
 
 it("links when a function the program never creates calls a pruned export around a closure", () => {
 	const project = mkdtempSync(path.join(tmpdir(), "mal-ffi-unreachable-closure-"));
@@ -76,7 +68,7 @@ it("links when a function the program never creates calls a pruned export around
 	}
 }, 300_000);
 
-it("retains C exports used only by a compiled worker", () => {
+it("retains C exports used only by a worker", () => {
 	const project = mkdtempSync(path.join(tmpdir(), "mal-ffi-worker-exports-"));
 	try {
 		cpSync(path.join(repository, "tests/fixtures/ffi-selected-exports"), project, {

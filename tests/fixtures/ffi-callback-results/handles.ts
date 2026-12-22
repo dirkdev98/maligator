@@ -1,6 +1,4 @@
 /* oxlint-disable no-console -- The fixture reports observable native lease behavior. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import * as c from "maligator:ffi/results";
 
 function check(value: boolean, message: string): asserts value {
@@ -15,8 +13,8 @@ function rejects(action: () => void, message: string): void {
 	}
 	check(rejected, message);
 }
-setFlagsFromString("--expose-gc");
-const collect = runInNewContext("gc") as () => void;
+const collect = (globalThis as typeof globalThis & { __mal_collect_garbage: () => void })
+	.__mal_collect_garbage;
 
 for (const invoke of [c.result_handle, c.result_handle_async]) {
 	let first: c.ResultResource | undefined;

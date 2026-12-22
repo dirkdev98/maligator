@@ -1,6 +1,4 @@
 /* oxlint-disable no-console -- The fixture reports observable C results. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import {
 	async_register_async,
 	async_register_lookup_async,
@@ -18,8 +16,8 @@ import type { AsyncResource } from "maligator:ffi/callbacks";
 function check(value: boolean, message: string): asserts value {
 	if (!value) throw new Error(message);
 }
-setFlagsFromString("--expose-gc");
-const collect = runInNewContext("gc") as () => void;
+const collect = (globalThis as typeof globalThis & { __mal_collect_garbage: () => void })
+	.__mal_collect_garbage;
 await async_register_async(0, (value) => value * 7);
 collect();
 check(async_registered_count() === 1, "C retains the registration after settlement");

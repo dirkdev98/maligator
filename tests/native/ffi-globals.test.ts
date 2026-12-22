@@ -5,15 +5,13 @@ import * as path from "node:path";
 import { expect, it } from "vitest";
 
 const repository = path.resolve(import.meta.dirname, "../..");
-it.each(
-	["compiled", "interpreted"].flatMap((backend) => [
-		{ backend, entry: "main.ts", output: "global accessors passed" },
-		{ backend, entry: "retained.ts", output: "retained globals passed" },
-		{ backend, entry: "retained-count-only.ts", output: "retained count passed" },
-	]),
-)(
-	"reads and writes C globals through $entry with $backend calls",
-	({ backend, entry, output }) => {
+it.each([
+	{ entry: "main.ts", output: "global accessors passed" },
+	{ entry: "retained.ts", output: "retained globals passed" },
+	{ entry: "retained-count-only.ts", output: "retained count passed" },
+])(
+	"reads and writes C globals through $entry",
+	({ entry, output }) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-ffi-global-access-"));
 		try {
 			cpSync(path.join(repository, "tests/fixtures/ffi-globals"), directory, {
@@ -21,13 +19,7 @@ it.each(
 			});
 			const built = spawnSync(
 				process.execPath,
-				[
-					path.join(repository, "src/index.ts"),
-					"build",
-					entry,
-					"--production",
-					...(backend === "interpreted" ? ["--no-compiled"] : []),
-				],
+				[path.join(repository, "src/index.ts"), "build", entry, "--production"],
 				{ cwd: directory, encoding: "utf8", timeout: 240_000 },
 			);
 			expect(built.status, built.stderr || built.stdout).toBe(0);

@@ -1,6 +1,4 @@
 /* oxlint-disable no-console -- The fixture reports observable C results. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import {
 	waiting_set_integer,
 	waiting_set_record,
@@ -17,8 +15,8 @@ import {
 function check(value: boolean, message: string): asserts value {
 	if (!value) throw new Error(message);
 }
-setFlagsFromString("--expose-gc");
-const collect = runInNewContext("gc") as () => void;
+const collect = (globalThis as typeof globalThis & { __mal_collect_garbage: () => void })
+	.__mal_collect_garbage;
 const values: Array<number> = [];
 waiting_set_integer((value) => {
 	if (value === 1000) return waiting_call_integer(7);

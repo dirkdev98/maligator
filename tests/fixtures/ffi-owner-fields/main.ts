@@ -1,10 +1,8 @@
 /* oxlint-disable no-console -- The fixture reports observable resource owner lifetimes. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import * as c from "maligator:ffi/owner_fields";
 import { createWorkerUrl, Worker } from "maligator:workers";
-setFlagsFromString("--expose-gc");
-const collect = runInNewContext("gc") as () => void;
+const collect = (globalThis as typeof globalThis & { __mal_collect_garbage: () => void })
+	.__mal_collect_garbage;
 function check(value: boolean, message: string): asserts value {
 	if (!value) throw new Error(message);
 }

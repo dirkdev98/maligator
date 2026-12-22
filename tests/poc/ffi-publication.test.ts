@@ -1,7 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { loadBuildConfig } from "../../src/build-config.ts";
+import { stripDefinitionTypes } from "../../src/definition-module.ts";
+import { build as driverBuild } from "../../src/driver/build.ts";
+import { FFI_NATIVE_LINK_REQUIRED } from "../../src/ffi/module-contract.ts";
+import { prepareNativeFfi } from "../../src/ffi/native.ts";
+import { developmentInstallation } from "../../src/installation-node.ts";
 import {
 	buildsNative,
 	preparedPack,
@@ -121,6 +127,38 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 			expect(result.status, result.error?.message ?? result.stderr).toBe(1);
 			expect(result.stderr).toContain("maligator:ffi/readings");
 			expect(productBytes(executable, "42\n").equals(previous)).toBe(true);
+		},
+		timeout,
+	);
+
+	test(
+		"a portable image of a program with a C library fails without writing one",
+		async () => {
+			const { root, configure } = readingsProject();
+			configure(["first.c"]);
+			const ffi = await prepareNativeFfi(
+				loadBuildConfig(undefined, root),
+				root,
+				developmentInstallation(path.resolve(import.meta.dirname, "../../src"))
+					.runtimeDirectory,
+				pack,
+				stripDefinitionTypes,
+				environment,
+			);
+			if (ffi === undefined) throw new Error("expected a prepared C library");
+			const output = path.join(root, "readings.image");
+			await expect(
+				driverBuild({
+					entry: path.join(root, "main.mjs"),
+					output,
+					product: "portable",
+					ffi,
+					store: scratchRoot(),
+					schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+					persistence: "off",
+				}),
+			).rejects.toThrow(FFI_NATIVE_LINK_REQUIRED);
+			expect(existsSync(output)).toBe(false);
 		},
 		timeout,
 	);

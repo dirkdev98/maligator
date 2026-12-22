@@ -5,14 +5,12 @@ import * as path from "node:path";
 import { expect, it } from "vitest";
 
 const repository = path.resolve(import.meta.dirname, "../..");
-it.each(
-	["compiled", "interpreted"].flatMap((backend) => [
-		{ backend, entry: "main.ts", output: "const tagged passed" },
-		{ backend, entry: "overlap.ts", output: "const overlap passed" },
-	]),
-)(
-	"constructs $entry through $backend workers and callbacks",
-	({ backend, entry, output }) => {
+it.each([
+	{ entry: "main.ts", output: "const tagged passed" },
+	{ entry: "overlap.ts", output: "const overlap passed" },
+])(
+	"constructs $entry through workers and callbacks",
+	({ entry, output }) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-ffi-const-tagged-"));
 		try {
 			cpSync(path.join(repository, "tests/fixtures/ffi-const-tagged"), directory, {
@@ -20,13 +18,7 @@ it.each(
 			});
 			const built = spawnSync(
 				process.execPath,
-				[
-					path.join(repository, "src/index.ts"),
-					"build",
-					entry,
-					"--production",
-					...(backend === "interpreted" ? ["--no-compiled"] : []),
-				],
+				[path.join(repository, "src/index.ts"), "build", entry, "--production"],
 				{ cwd: directory, encoding: "utf8", timeout: 240_000 },
 			);
 			expect(built.status, built.stderr || built.stdout).toBe(0);

@@ -11,39 +11,29 @@ beforeAll(() => {
 	cpSync(join(repo, "tests/fixtures/ffi-union-values"), project, { recursive: true });
 });
 afterAll(() => rmSync(project, { recursive: true, force: true }));
-it.each(
-	["compiled", "interpreted"].flatMap((backend) => [
-		{
-			backend,
-			directory: ".",
-			behavior: "converts only the selected union member",
-			output: "union values passed",
-		},
-		{
-			backend,
-			directory: "getter-pins",
-			behavior: "pins handle arguments while union getters run",
-			output: "union getter pins passed",
-		},
-		{
-			backend,
-			directory: "tagged",
-			behavior: "selects tagged union payloads before reading getters",
-			output: "tagged union values passed",
-		},
-	]),
-)(
-	"$behavior through $backend calls",
-	({ backend, directory, output }) => {
+it.each([
+	{
+		directory: ".",
+		behavior: "converts only the selected union member",
+		output: "union values passed",
+	},
+	{
+		directory: "getter-pins",
+		behavior: "pins handle arguments while union getters run",
+		output: "union getter pins passed",
+	},
+	{
+		directory: "tagged",
+		behavior: "selects tagged union payloads before reading getters",
+		output: "tagged union values passed",
+	},
+])(
+	"$behavior",
+	({ directory, output }) => {
 		const cwd = join(project, directory);
 		const built = spawnSync(
 			process.execPath,
-			[
-				join(repo, "src/index.ts"),
-				"build",
-				"--production",
-				...(backend === "interpreted" ? ["--no-compiled"] : []),
-			],
+			[join(repo, "src/index.ts"), "build", "--production"],
 			{ cwd, env: process.env, encoding: "utf8", timeout: 240000 },
 		);
 		expect(built.status, built.stderr || built.stdout).toBe(0);

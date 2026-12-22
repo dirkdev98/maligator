@@ -17,34 +17,21 @@ describe("compatible C handle views", () => {
 	afterAll(() => {
 		rmSync(project, { recursive: true, force: true });
 	});
-	it.each(["compiled", "interpreted"])(
-		"shares identity and lifetime across directed pointer views through %s calls",
-		(backend) => {
-			const built = spawnSync(
-				process.execPath,
-				[
-					cliEntry,
-					"build",
-					"--production",
-					...(backend === "interpreted" ? ["--no-compiled"] : []),
-				],
-				{
-					cwd: project,
-					env: process.env,
-					encoding: "utf8",
-					timeout: 240_000,
-				},
-			);
-			expect(built.status, built.stderr || built.stdout).toBe(0);
-			const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {
-				cwd: project,
-				encoding: "utf8",
-				timeout: 30_000,
-				env: { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
-			});
-			expect(executed.status, executed.stderr || executed.stdout).toBe(0);
-			expect(executed.stdout.trim()).toBe("handle views passed");
-		},
-		300_000,
-	);
+	it("shares identity and lifetime across directed pointer views", () => {
+		const built = spawnSync(process.execPath, [cliEntry, "build", "--production"], {
+			cwd: project,
+			env: process.env,
+			encoding: "utf8",
+			timeout: 240_000,
+		});
+		expect(built.status, built.stderr || built.stdout).toBe(0);
+		const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {
+			cwd: project,
+			encoding: "utf8",
+			timeout: 30_000,
+			env: { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+		});
+		expect(executed.status, executed.stderr || executed.stdout).toBe(0);
+		expect(executed.stdout.trim()).toBe("handle views passed");
+	}, 300_000);
 });

@@ -29,50 +29,43 @@ describe("waiting C callback results", () => {
 		expect(built.status, built.stderr).toBe(0);
 	});
 	afterAll(() => rmSync(project, { recursive: true, force: true }));
-	for (const backend of ["compiled", "interpreted"]) {
-		it.each([
-			["main.ts", 0, "waiting callbacks passed"],
-			["invalid-result.ts", 1, "callback result"],
-			["shutdown.ts", 1, "waiting shutdown requested"],
-			["shutdown-child.ts", 1, "waiting child shutdown requested"],
-		] as const)(
-			`preserves %s with ${backend} calls`,
-			(entry, status, output) => {
-				const built = spawnSync(
-					process.execPath,
-					[
-						path.join(repositoryRoot, "src/index.ts"),
-						"build",
-						entry,
-						"--production",
-						...(backend === "interpreted" ? ["--no-compiled"] : []),
-					],
-					{
-						cwd: project,
-						env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
-						encoding: "utf8",
-						timeout: 240_000,
-					},
-				);
-				expect(built.status, built.stderr || built.stdout).toBe(0);
-				const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {
+	it.each([
+		["main.ts", 0, "waiting callbacks passed"],
+		["invalid-result.ts", 1, "callback result"],
+		["shutdown.ts", 1, "waiting shutdown requested"],
+		["shutdown-child.ts", 1, "waiting child shutdown requested"],
+	] as const)(
+		"preserves %s",
+		(entry, status, output) => {
+			const built = spawnSync(
+				process.execPath,
+				[path.join(repositoryRoot, "src/index.ts"), "build", entry, "--production"],
+				{
 					cwd: project,
+					env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
 					encoding: "utf8",
-					timeout: 15_000,
-					env: {
-						...process.env,
-						MAL_GC_STRESS: "1",
-						MAL_GC_VERIFY: "1",
-						MAL_GC_AT_EXIT: "1",
-					},
-				});
-				expect(executed.status, executed.stderr || executed.stdout).toBe(status);
-				expect(status === 0 ? executed.stdout.trim() : executed.stderr).toContain(output);
-				expect(executed.stderr).not.toMatch(
-					/runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer/,
-				);
-			},
-			300_000,
-		);
-	}
+					timeout: 240_000,
+				},
+			);
+			expect(built.status, built.stderr || built.stdout).toBe(0);
+			const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {
+				cwd: project,
+				encoding: "utf8",
+				timeout: 15_000,
+				env: {
+					...process.env,
+					MAL_GC_STRESS: "1",
+					MAL_GC_VERIFY: "1",
+					MAL_GC_AT_EXIT: "1",
+					MAL_HOST_GC: "1",
+				},
+			});
+			expect(executed.status, executed.stderr || executed.stdout).toBe(status);
+			expect(status === 0 ? executed.stdout.trim() : executed.stderr).toContain(output);
+			expect(executed.stderr).not.toMatch(
+				/runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer/,
+			);
+		},
+		300_000,
+	);
 });

@@ -1963,6 +1963,17 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       instead of `nativeToolchainOptions`, so it never installs the pinned Zig and a
       consumer without Zig on `PATH` gets "Zig was not found on PATH".
 
+- [ ] ffi: `ffi check` builds a shared shim per library and reports whether a development
+      run would load it or need a linked runner. `run` and `test` link the library into
+      the executable, so drop the report, its `development` field in the JSON output and
+      `development-shim.ts`.
+
+- [ ] ffi: portable images cannot use C libraries. A portable build runs no linker, so
+      the driver rejects a program that configures `ffi` with "FFI libraries require
+      native executable output with a production linker". Link the C adapters into a
+      runner prepared for the program, or load them from a shared library next to the
+      image, then run the FFI fixtures on both products.
+
 - [ ] dns: resolveAny sends no query (ENOTIMP); decide whether to match Node 26's
       irregular cares_wrap output. resolve4/resolve6 still use getaddrinfo, so
       /etc/hosts applies and `ttl` is 0; route them through the record-query

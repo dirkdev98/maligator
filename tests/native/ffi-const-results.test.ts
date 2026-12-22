@@ -5,25 +5,21 @@ import * as path from "node:path";
 import { expect, it } from "vitest";
 
 const repository = path.resolve(import.meta.dirname, "../..");
-it.each(
-	["compiled", "interpreted"].flatMap((backend) => [
-		{ backend, entry: "main.ts", behavior: "initializes const results", status: 0 },
-		{
-			backend,
-			entry: "shutdown.ts",
-			behavior: "retains const results during shutdown",
-			status: 1,
-		},
-		{
-			backend,
-			entry: "cancel.ts",
-			behavior: "zeros canceled const callback results",
-			status: 1,
-		},
-	]),
-)(
-	"$behavior through $backend calls",
-	({ backend, entry, status }) => {
+it.each([
+	{ entry: "main.ts", behavior: "initializes const results", status: 0 },
+	{
+		entry: "shutdown.ts",
+		behavior: "retains const results during shutdown",
+		status: 1,
+	},
+	{
+		entry: "cancel.ts",
+		behavior: "zeros canceled const callback results",
+		status: 1,
+	},
+])(
+	"$behavior",
+	({ entry, status }) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-ffi-const-results-"));
 		try {
 			cpSync(path.join(repository, "tests/fixtures/ffi-const-results"), directory, {
@@ -31,13 +27,7 @@ it.each(
 			});
 			const built = spawnSync(
 				process.execPath,
-				[
-					path.join(repository, "src/index.ts"),
-					"build",
-					entry,
-					"--production",
-					...(backend === "interpreted" ? ["--no-compiled"] : []),
-				],
+				[path.join(repository, "src/index.ts"), "build", entry, "--production"],
 				{ cwd: directory, encoding: "utf8", timeout: 240_000 },
 			);
 			expect(built.status, built.stderr || built.stdout).toBe(0);

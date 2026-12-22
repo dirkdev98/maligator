@@ -1,6 +1,4 @@
 /* oxlint-disable no-console -- The fixture reports observable native behavior. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import * as c from "maligator:ffi/managed";
 import * as z from "maligator:ffi/zlib";
 
@@ -21,8 +19,9 @@ function refuses(
 	check(refused, message);
 }
 
-setFlagsFromString("--expose-gc");
-const collectGarbage = runInNewContext("gc") as () => void;
+const collectGarbage = (
+	globalThis as typeof globalThis & { __mal_collect_garbage: () => void }
+).__mal_collect_garbage;
 const textState = c.ManagedText();
 check(textState.text === null, "zeroed text state is null");
 for (const value of ["", "é\0🙂", "é".repeat(300), "\ud800x"]) {

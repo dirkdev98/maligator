@@ -1,6 +1,4 @@
 /* oxlint-disable no-console -- The fixture reports observable C results. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import {
 	async_replace,
 	async_replace_1,
@@ -22,8 +20,8 @@ import {
 function check(value: boolean, message: string): asserts value {
 	if (!value) throw new Error(message);
 }
-setFlagsFromString("--expose-gc");
-const collect = runInNewContext("gc") as () => void;
+const collect = (globalThis as typeof globalThis & { __mal_collect_garbage: () => void })
+	.__mal_collect_garbage;
 check(
 	async_replace_1((value) => value + 4) === 8,
 	"scoped and replaced trampoline names coexist",

@@ -1,6 +1,4 @@
 /* oxlint-disable no-console -- The fixture reports callback delivery and process completion. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import {
 	CallerState,
 	caller_state_init,
@@ -25,8 +23,9 @@ function register(listener: (event: number) => void, dispose: boolean): void {
 }
 
 export async function run(dispose: boolean): Promise<void> {
-	setFlagsFromString("--expose-gc");
-	const collectGarbage = runInNewContext("gc") as () => void;
+	const collectGarbage = (
+		globalThis as typeof globalThis & { __mal_collect_garbage: () => void }
+	).__mal_collect_garbage;
 	const events: Array<number> = [];
 	let finish!: () => void;
 	const received = new Promise<void>((resolve) => {

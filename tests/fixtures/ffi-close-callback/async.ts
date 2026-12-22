@@ -1,6 +1,4 @@
 /* oxlint-disable no-console -- The fixture reports observable native behavior. */
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import * as c from "maligator:ffi/close";
 
 function check(value: boolean, message: string): asserts value {
@@ -20,8 +18,8 @@ function nextTurn(): Promise<void> {
 		setTimeout(resolve, 0);
 	});
 }
-setFlagsFromString("--expose-gc");
-const collect = runInNewContext("gc") as () => void;
+const collect = (globalThis as typeof globalThis & { __mal_collect_garbage: () => void })
+	.__mal_collect_garbage;
 
 const immediate = c.CloseState();
 let immediateDone = false;
