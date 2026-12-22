@@ -850,6 +850,9 @@ export function analyzeModule(
 	// Code compiled at run time may import any module the program holds.
 	let computedImports = options.evalPolicy === true && isEntryRole(role);
 	let computedDefer = false;
+	let requestsNodeModule = (commonJS?.requires ?? []).some(
+		({ value }) => canonicalHostSpecifier(value) === "node:module",
+	);
 	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*[.(]/u.test(text))
 		walkSyntax(statements, (node) => {
 			if (node.type !== "ImportExpression" || runtimeSource) return;
@@ -871,6 +874,7 @@ export function analyzeModule(
 				return;
 			}
 			const specifier = canonicalHostSpecifier(literal);
+			requestsNodeModule ||= specifier === "node:module";
 			if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0) {
 				recordImport(node, specifier, [], true, true, defer);
 				if (node.options || literal.endsWith(".json"))
@@ -1104,7 +1108,7 @@ export function analyzeModule(
 		imports,
 		sites: createdRequireSites,
 		commonJS: commonJS !== undefined,
-		followModules: !runtimeSource && /["'](?:node:)?module["']/u.test(text),
+		followModules: !runtimeSource && requestsNodeModule,
 		followLookups: !runtimeSource && text.includes("getBuiltinModule"),
 		onHostLoad: (specifier) => hostInitializers.add(specifier),
 		onComputedLoad: recordSourceBuiltins,
@@ -3856,7 +3860,7 @@ class FamilyLowering {
 	readonly kind: FamilyKind;
 	readonly owner: string | null;
 	/** Closure families this family creates, in creation order. */
-	readonly closures: Array<string> = [];
+	readonly closures = new Set<string>();
 	/** In a closure: the owner bindings it reads. */
 	readonly captures = new Set<Binding>();
 	readonly #context: ModuleContext;
@@ -7796,9 +7800,8 @@ class FamilyLowering {
 	): number {
 		const base = `${this.name}/${label}`;
 		let name = base;
-		for (let suffix = 2; this.closures.includes(name); suffix++)
-			name = `${base}#${suffix}`;
-		this.closures.push(name);
+		for (let suffix = 2; this.closures.has(name); suffix++) name = `${base}#${suffix}`;
+		this.closures.add(name);
 		const child = new FamilyLowering(
 			this.#context,
 			{
@@ -8264,8 +8267,8 @@ class FamilyLowering {
 
 	// Only the constructor's compiler can initialize its instance elements.
 	#evalSuperInvoker(owner: FamilyLowering, position: number): number {
-		const name = `${this.name}/<eval super ${this.closures.length}>`;
-		this.closures.push(name);
+		const name = `${this.name}/<eval super ${this.closures.size}>`;
+		this.closures.add(name);
 		const child = new FamilyLowering(
 			this.#context,
 			{
