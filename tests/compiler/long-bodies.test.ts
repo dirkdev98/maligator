@@ -133,12 +133,17 @@ function family(source: string) {
 }
 
 /**
- * How many times longer `stage` takes on a body of `count * 8` joins than on one of
- * `count`, timing the stage alone. Near-linear work grows about eightfold and
+ * Expects `stage`, timed alone, to take under 24 times as long on a body of `count * 8`
+ * joins as on one of `count`. Near-linear work grows about eightfold to twelvefold and
  * quadratic work about sixty-fourfold. CI runners take up to ten times as long as a
- * laptop on these bodies, so a ratio holds where a fixed bound does not.
+ * laptop on these bodies, so a ratio holds where a fixed bound does not. Other work on
+ * the runner only ever adds time, so the fastest sample of each size counts and a ratio
+ * over the limit is sampled again.
  */
-function growth(stage: (count: number) => () => void, count: number): number {
+function expectNearLinearGrowth(
+	stage: (count: number) => () => void,
+	count: number,
+): void {
 	const time = (joinCount: number) => {
 		const run = stage(joinCount);
 		const started = performance.now();
@@ -146,7 +151,13 @@ function growth(stage: (count: number) => () => void, count: number): number {
 		return performance.now() - started;
 	};
 	time(count);
-	return time(count * 8) / time(count);
+	let large = Infinity;
+	let small = Infinity;
+	for (let sample = 0; sample < 3 && !(large / small < 24); sample++) {
+		large = Math.min(large, time(count * 8));
+		small = Math.min(small, time(count));
+	}
+	expect(large / small).toBeLessThan(24);
 }
 
 /**
@@ -173,7 +184,7 @@ ${joins(count)}
 		).family("main");
 		return () => verifySsa(ir);
 	};
-	expect(growth(verification, 2_048)).toBeLessThan(24);
+	expectNearLinearGrowth(verification, 2_048);
 }, 120_000);
 
 /**
@@ -198,7 +209,7 @@ ${joins(count)}
 `);
 		return () => planFamily(module, "main", inputs);
 	};
-	expect(growth(planning, 2_048)).toBeLessThan(24);
+	expectNearLinearGrowth(planning, 2_048);
 }, 180_000);
 
 /**
@@ -225,7 +236,7 @@ ${joins(count)}
 				sdk: "15.0",
 			});
 	};
-	expect(growth(emission, 4_096)).toBeLessThan(24);
+	expectNearLinearGrowth(emission, 4_096);
 }, 240_000);
 
 describe.skipIf(!buildsNative)("bodies of thousands of statements", () => {
