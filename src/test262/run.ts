@@ -102,6 +102,7 @@ function stageTest(
 	if (negative && negative.phase !== "runtime")
 		return {
 			entry: test,
+			test: file.path,
 			scriptGoals,
 			staged: new Set<string>(),
 			harness: new Set<string>(),
@@ -140,6 +141,7 @@ function stageTest(
 	);
 	return {
 		entry,
+		test: fileId(options, test),
 		scriptGoals,
 		staged: new Set([fileId(options, entry), fileId(options, start)]),
 		harness,
@@ -376,7 +378,12 @@ export async function observeTest262Case(
 		new Set([...staged.harness].map((helper) => `${SCRIPT_MODULE_PREFIX}${helper}`)),
 	);
 	if (failure !== undefined) {
-		const observation = test262BuildFailureObservation(file, failure, staged.staged);
+		const observation = test262BuildFailureObservation(
+			file,
+			failure,
+			staged.staged,
+			staged.test,
+		);
 		const inHarness =
 			failure.kind === "diagnostics" &&
 			failure.diagnostics.some(({ file: diagnosed }) => staged.harness.has(diagnosed));

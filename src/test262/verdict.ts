@@ -1,4 +1,4 @@
-import type { Diagnostic } from "../compiler/diagnostics.ts";
+import type { Diagnostic, EarlyError } from "../compiler/diagnostics.ts";
 import { test262MissingHostFeature } from "./policy.ts";
 import type { Test262File, Test262Result } from "./types.ts";
 
@@ -113,18 +113,25 @@ export function test262Expectation(
 	};
 }
 
-/** The compiler's early error, when every diagnostic agrees on its phase and name. */
+/**
+ * The compiler's early error, when every diagnostic agrees on its phase and name. A
+ * module the test imports parses while the test's own requests load, so its syntax
+ * error rejects the test at resolution.
+ */
 function unanimousEarlyError(
 	diagnostics: ReadonlyArray<Diagnostic>,
-): Diagnostic["earlyError"] | undefined {
-	const [first] = diagnostics;
-	return first?.earlyError &&
-		diagnostics.every(
-			({ earlyError }) =>
-				earlyError?.phase === first.earlyError?.phase &&
-				earlyError?.name === first.earlyError?.name,
-		)
-		? first.earlyError
+	test: string | undefined,
+): EarlyError | undefined {
+	const errors = diagnostics.map(({ file, earlyError }) =>
+		earlyError && test !== undefined && file !== test
+			? { ...earlyError, phase: "resolution" as const }
+			: earlyError,
+	);
+	const [first] = errors;
+	return errors.every(
+		(error) => error?.phase === first?.phase && error?.name === first?.name,
+	)
+		? first
 		: undefined;
 }
 
@@ -132,12 +139,14 @@ function unanimousEarlyError(
  * Judges a rejected build. Only a unanimous early error of the expected phase and
  * constructor credits a negative test: an unrelated compiler error must never pass as
  * the rejection the test expects. `stagedFiles` are the build's ids of the runner's
- * own inputs, whose diagnostics belong to the harness rather than the language.
+ * own inputs, whose diagnostics belong to the harness rather than the language, and
+ * `test` is its id of the test, whose diagnostics alone can be the test's own parse.
  */
 export function test262BuildFailureObservation(
 	file: Pick<Test262File, "frontmatter">,
 	failure: Test262BuildFailure,
 	stagedFiles: ReadonlySet<string> = new Set(),
+	test?: string,
 ): Test262Observation {
 	if (failure.kind === "verifier")
 		return {
@@ -176,7 +185,7 @@ export function test262BuildFailureObservation(
 			reason: `staged harness input rejected: ${summary}`,
 			diagnostic: message,
 		};
-	const earlyError = unanimousEarlyError(diagnostics);
+	const earlyError = unanimousEarlyError(diagnostics, test);
 	const expected = test262Expectation(file);
 	if (earlyError !== undefined) {
 		const actual = { phase: earlyError.phase, error: earlyError.name };

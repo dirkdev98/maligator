@@ -82,6 +82,26 @@ describe("Test262 build verdicts", () => {
 		).toMatchObject({ verdict: "FAILED", layer: "parse" });
 	});
 
+	it("counts a syntax error of a module the test imports as a resolution rejection", () => {
+		const verdict = (test: string, ...files: Array<string>) =>
+			test262BuildFailureObservation(
+				resolutionNegative,
+				rejected(
+					...files.map((file) => ({
+						file,
+						earlyError: { phase: "parse", name: "SyntaxError" } as const,
+					})),
+				),
+				new Set(),
+				test,
+			).verdict;
+		expect(verdict("test/case.js", "test/dep_FIXTURE.js")).toBe("PASSED");
+		expect(verdict("test/case.js", "test/case.js")).toBe("FAILED");
+		expect(verdict("test/case.js", "test/case.js", "test/dep_FIXTURE.js")).not.toBe(
+			"PASSED",
+		);
+	});
+
 	it("separates parser, static-semantics and resolution rejections of valid code", () => {
 		expect(
 			test262BuildFailureObservation(
