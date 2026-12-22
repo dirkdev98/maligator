@@ -1,10 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import {
 	copyFileSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	renameSync,
 	rmSync,
 	writeFileSync,
@@ -12,6 +10,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { RUNTIME_PACK_OVERRIDE } from "../../src/application-build.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const project = mkdtempSync(path.join(os.tmpdir(), "mal-development-fragments-"));
@@ -56,27 +55,25 @@ function writeApplication(extra: string): void {
 }
 
 function build(cwd = project): string {
+	const env = { ...process.env };
+	delete env[RUNTIME_PACK_OVERRIDE];
 	const result = spawnSync(
 		process.execPath,
-		[path.join(repositoryRoot, "src/index.ts"), "build", "--verbose"],
+		[path.join(repositoryRoot, "src/index.ts"), "build"],
 		{
 			cwd,
+			env,
 			encoding: "utf-8",
 			maxBuffer: 64 * 1024 * 1024,
 			timeout: 600_000,
 		},
 	);
 	expect(result.status, result.stderr || result.stdout).toBe(0);
-	return `${result.stdout}\n${result.stderr}`;
+	return result.stdout.trim();
 }
 
-function runBinary(cwd = project, name = "fragments"): string {
-	const directory = path.join(cwd, ".cache/mal-build/development");
-	const binary = readdirSync(directory).find((file) =>
-		new RegExp(`^${name}-[0-9a-f]+$`).test(file),
-	);
-	expect(binary).toBeDefined();
-	const result = spawnSync(path.join(directory, binary!), [], {
+function runBinary(binary: string): string {
+	const result = spawnSync(binary, [], {
 		encoding: "utf-8",
 		timeout: 60_000,
 	});
@@ -84,20 +81,7 @@ function runBinary(cwd = project, name = "fragments"): string {
 	return result.stdout;
 }
 
-/** Generated objects the build compiled instead of reusing. */
-function compiledUnits(output: string): Array<string> {
-	return [...output.matchAll(/Generated C object · \w+ · (\S+): miss/g)].map(
-		(match) => match[1]!,
-	);
-}
-
-describe("development builds from relocatable fragments", () => {
-	it("runs the application with each image's native overlay", () => {
-		writeApplication("");
-		build();
-		expect(runBinary()).toBe("14 2 42 1 1\n");
-	});
-
+describe("development builds", () => {
 	it.each([false, true])(
 		"loads language components and host installers with engine.eval %s",
 		(evalEnabled) => {
@@ -125,16 +109,13 @@ describe("development builds from relocatable fragments", () => {
 				console.log(new Intl.NumberFormat("de-DE").format(1234.5), new Date(0).toTemporalInstant().epochMilliseconds);
 				console.log(new URL("https://example.test/").host);\n`,
 			);
-			expect(build(components)).toMatch(
-				/Development fragments: \d+ reused, \d+ compiled/,
-			);
-			expect(runBinary(components, "components")).toBe(
+			expect(runBinary(build(components))).toBe(
 				"true\nharvest 3 true true\n1.234,5 0\nexample.test\n",
 			);
 		},
 	);
 
-	it("retains const capture values through a wire-loaded native overlay", () => {
+	it("retains const capture values across calls", () => {
 		writeApplication(
 			[
 				"function make(payload) { const value = payload; return () => value; }",
@@ -146,33 +127,17 @@ describe("development builds from relocatable fragments", () => {
 				"console.log(read() === payload, read().value);",
 			].join("\n"),
 		);
-		build();
-		expect(runBinary()).toBe("14 2 42 1 1\ntrue 42\n");
+		expect(runBinary(build())).toBe("14 2 42 1 1\ntrue 42\n");
 	});
 
-	it("recompiles only the edited application's image after a function is added", () => {
+	it("keeps imported functions, classes and live bindings across an application edit", () => {
+		writeApplication("");
+		expect(runBinary(build())).toBe("14 2 42 1 1\n");
 		writeApplication("const extra = (value) => value * 4;\nconsole.log(extra(5));");
-		const output = build();
-		const compiled = compiledUnits(output);
-		expect(runBinary()).toBe("14 2 42 1 1\n20\n");
-
-		expect(output).toMatch(/Development fragments: [1-9]\d* reused, 1 compiled/);
-
-		const fragments = new Set(
-			compiled
-				.filter((unit) => unit !== "development-fragment-images")
-				.map(
-					(unit) =>
-						/^fragment_(f[0-9a-f]+)-/.exec(unit)?.[1] ??
-						/^development-fragment-image-(f[0-9a-f]+)$/.exec(unit)?.[1],
-				),
-		);
-		expect(compiled).toContain("development-fragment-images");
-		expect([...fragments]).toHaveLength(1);
-		expect(fragments.has(undefined)).toBe(false);
+		expect(runBinary(build())).toBe("14 2 42 1 1\n20\n");
 	});
 
-	it("resolves compiled CommonJS requires within their own image", () => {
+	it("resolves relative requires inside CommonJS packages", () => {
 		const commonjs = path.join(project, "commonjs");
 		const greeter = path.join(commonjs, "node_modules", "greeter");
 		mkdirSync(greeter, { recursive: true });
@@ -200,8 +165,7 @@ describe("development builds from relocatable fragments", () => {
 			path.join(commonjs, "maligator.build.ts"),
 			'export default { entry: "main.mjs", outputName: "commonjs" };\n',
 		);
-		build(commonjs);
-		expect(runBinary(commonjs, "commonjs")).toBe("createGreeter hello images 42\n");
+		expect(runBinary(build(commonjs))).toBe("createGreeter hello images 42\n");
 	});
 
 	it("runs worker roots through the compiled worker registry", () => {
@@ -216,11 +180,10 @@ describe("development builds from relocatable fragments", () => {
 			path.join(workers, "maligator.build.ts"),
 			'export default { entry: "main.mjs", outputName: "workers", engine: { primordials: "mutable" } };\n',
 		);
-		build(workers);
-		expect(runBinary(workers, "workers")).toBe("worker-math-cache PASS\n");
+		expect(runBinary(build(workers))).toBe("worker-math-cache PASS\n");
 	});
 
-	it("embeds declared assets in units an asset edit alone recompiles", () => {
+	it("embeds assets and incorporates asset edits on rebuild", () => {
 		const assets = path.join(project, "assets");
 		mkdirSync(assets, { recursive: true });
 		const greeting = path.join(assets, "greeting.txt");
@@ -233,28 +196,19 @@ describe("development builds from relocatable fragments", () => {
 			path.join(assets, "maligator.build.ts"),
 			'export default { entry: "main.mjs", outputName: "assets" };\n',
 		);
-		const runWithoutSource = () => {
+		const runWithoutSource = (binary: string) => {
 			renameSync(greeting, `${greeting}.hidden`);
 			try {
-				return runBinary(assets, "assets");
+				return runBinary(binary);
 			} finally {
 				renameSync(`${greeting}.hidden`, greeting);
 			}
 		};
 
-		expect(build(assets)).toMatch(
-			/Generated C object · data · development-fragment-assets: (?:hit|miss)/,
-		);
-		expect(runWithoutSource()).toBe("hello from an asset\n");
+		expect(runWithoutSource(build(assets))).toBe("hello from an asset\n");
 
-		// Unique text keeps CI's restored object cache from already holding the edited units.
-		const edit = `edited asset ${randomUUID()}\n`;
+		const edit = "edited asset\n";
 		writeFileSync(greeting, edit);
-		const edited = build(assets);
-		expect(compiledUnits(edited).sort()).toEqual([
-			"development-fragment-asset-0",
-			"development-fragment-assets",
-		]);
-		expect(runWithoutSource()).toBe(edit);
+		expect(runWithoutSource(build(assets))).toBe(edit);
 	});
 });

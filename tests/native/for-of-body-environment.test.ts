@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/for-of-body-environment.js";
@@ -50,7 +51,12 @@ describe("for-of environments with captured body bindings", () => {
 			const emptyCalls = Number(result.stdout.match(/\bemptyCalls=(\d+)/)?.[1]);
 			expect(count).toBeGreaterThan(0);
 			// Startup and nonempty controls also allocate synthetic scope environments.
-			expect(count).toBeLessThan(emptyCalls);
+			expectMissingOptimization(
+				"delay a capture environment until a closure needs it",
+				() => {
+					expect(count).toBeLessThan(emptyCalls);
+				},
+			);
 		}
 	});
 });

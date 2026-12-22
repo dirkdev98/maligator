@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-protocol-protectors-"));
@@ -81,14 +82,18 @@ for (const mode of ["locked", "mutable"] as const) {
 			expect(counter(stderr, /\bdeferred_string_iterators=(\d+)/)).toBeGreaterThanOrEqual(
 				loops,
 			);
-			expect(
-				counter(stderr, /\brecord_iteration_region_admissions=(\d+)/),
-			).toBeGreaterThanOrEqual(loops);
+			expectMissingOptimization("keep private record arrays in packed columns", () => {
+				expect(
+					counter(stderr, /\brecord_iteration_region_admissions=(\d+)/),
+				).toBeGreaterThanOrEqual(loops);
+			});
 			if (mode === "locked") return;
 			// The generator and rest-parameter loops each enter guarded once per round.
-			expect(
-				counter(stderr, /\[perf-semantic-guards\] admissions=(\d+)/),
-			).toBeGreaterThanOrEqual(2 * loops);
+			expectMissingOptimization("guard global primordials once per region", () => {
+				expect(
+					counter(stderr, /\[perf-semantic-guards\] admissions=(\d+)/),
+				).toBeGreaterThanOrEqual(2 * loops);
+			});
 			expect(
 				counter(stderr, /\[perf-semantic-guards\] admissions=\d+ rejections=(\d+)/),
 			).toBe(0);

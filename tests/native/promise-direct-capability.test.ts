@@ -39,18 +39,24 @@ describe("direct Promise.prototype.then capabilities", () => {
 	beforeAll(() => {
 		compiled = buildNativeBinary({
 			fixture: "tests/local/promise-direct-capability.js",
+			realmsEnabled: true,
+			evalEnabled: true,
 			name: "promise-direct-capability",
 			compiled: true,
 			outDir,
 		});
 		interpreted = buildNativeBinary({
 			fixture: "tests/local/promise-direct-capability.js",
+			realmsEnabled: true,
+			evalEnabled: true,
 			name: "promise-direct-capability-ni",
 			compiled: false,
 			outDir,
 		});
 		instrumented = buildNativeBinary({
 			fixture: "tests/local/promise-direct-capability.js",
+			realmsEnabled: true,
+			evalEnabled: true,
 			name: "promise-direct-capability-perf",
 			compiled: true,
 			outDir,

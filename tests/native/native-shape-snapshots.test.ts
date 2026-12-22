@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const expected = ["native-shape-snapshots PASS"];
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-shape-snapshots-"));
@@ -41,7 +42,9 @@ describe("native number-record shape snapshots", () => {
 		});
 		expect(result.status, result.stderr || result.stdout).toBe(0);
 		assertExactLines(result.stdout, expected);
-		expect(snapshotHits(result.stderr)).toBeGreaterThan(0);
+		expectMissingOptimization("reuse record shapes across loop iterations", () => {
+			expect(snapshotHits(result.stderr)).toBeGreaterThan(0);
+		});
 	});
 
 	it("observes shape changes made while a snapshot is live under collection stress", () => {

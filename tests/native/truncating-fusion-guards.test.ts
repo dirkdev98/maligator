@@ -36,7 +36,17 @@ describe("truncating fusion over unproved Numbers", () => {
 	it("matches Node for doubles, wrapping sums and coercive operands", () => {
 		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted])
-			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
+			expect(runToStdout(binary, { timeoutMs: 60000 })).toBe(expected);
+	}, 600000);
+
+	// A collection at every step makes the other cases' loops take minutes.
+	it("keeps integer chains exact while every step collects", () => {
+		const env = { TRUNCATING_FUSION_CASE: "exact-integers" };
+		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
+		for (const binary of [pair.compiled, pair.interpreted])
+			expect(
+				runToStdout(binary, { env: { ...STRESS_ENV, ...env }, timeoutMs: 60000 }),
+			).toBe(expected);
 	}, 600000);
 
 	it("wraps integer sums and chains beyond int32 without the cold conversion", () => {

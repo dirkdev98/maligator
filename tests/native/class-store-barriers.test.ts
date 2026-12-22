@@ -9,6 +9,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	scaledNativeRunTimeoutMs,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const fixture = "tests/local/class-store-barriers.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-class-store-barriers-"));
@@ -73,9 +74,11 @@ describe("class-slot and constructor stores under incremental collection", () =>
 				/^\[perf-class-layout-stats\] (.*)$/m.exec(result.stderr)?.[1] ?? "";
 			// Rounds x slots x the stores of `storeValues`, all through the class layout.
 			const methodStores = 16 * 16384 * 7;
-			expect(counter(classLayout, "slot_hits"), result.stderr).toBeGreaterThan(
-				methodStores,
-			);
+			expectMissingOptimization("access fields through guarded class layouts", () => {
+				expect(counter(classLayout, "slot_hits"), result.stderr).toBeGreaterThan(
+					methodStores,
+				);
+			});
 		},
 	);
 });

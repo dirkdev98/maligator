@@ -1,21 +1,12 @@
-#include "vm.h"
+#include "mal_poc.h"
 
-#include "gc.h"
-
-extern const MalRuntimeImage mal_runtime_image;
-
-static bool run_once(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    MalCallable *callable = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, callable);
-    bool passed = vm.completion.kind != MAL_COMPLETION_THROW;
-    mal_gc_collect(&vm);
-    mal_vm_free_callable(callable);
-    mal_vm_free(&vm);
-    return passed;
+static bool run_once(int argc, char **argv) {
+    MalPocIsolate *isolate = mal_poc_isolate_new(argc, argv);
+    int status = mal_poc_isolate_run(isolate);
+    mal_poc_isolate_free(isolate);
+    return status == 0;
 }
 
-int main(void) {
-    return run_once() && run_once() ? 0 : 1;
+int main(int argc, char **argv) {
+    return run_once(argc, argv) && run_once(argc, argv) ? 0 : 1;
 }

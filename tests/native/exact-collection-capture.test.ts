@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const fixture = "tests/local/exact-collection-capture.js";
 const pass = "exact-collection-capture PASS";
@@ -83,8 +84,10 @@ describe("collection method capture on exact receivers", () => {
 		// two super.has calls on the Set subclass.
 		const rounds = 1000;
 		const line = mapStats(mutableCompiled, ["super", String(rounds)]);
-		expect(field(line, "direct_get_hits")).toBeGreaterThanOrEqual(2 * rounds);
-		expect(field(line, "direct_map_has_hits")).toBeGreaterThanOrEqual(rounds);
-		expect(field(line, "direct_set_has_hits")).toBeGreaterThanOrEqual(2 * rounds);
+		expectMissingOptimization("call collection methods without the generic entry", () => {
+			expect(field(line, "direct_get_hits")).toBeGreaterThanOrEqual(2 * rounds);
+			expect(field(line, "direct_map_has_hits")).toBeGreaterThanOrEqual(rounds);
+			expect(field(line, "direct_set_has_hits")).toBeGreaterThanOrEqual(2 * rounds);
+		});
 	});
 });

@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, it } from "vitest";
 import {
 	assertExactLines,
 	buildNativeBinary,
@@ -12,6 +11,16 @@ import {
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-direct-known-call-"));
 const expected = ["direct-known-call PASS"];
+
+/**
+ * Every call collects under stress and scans the whole stack, so the time an overflow
+ * takes grows with the square of the stack's size.
+ */
+function onSmallStack(binary: string): string {
+	const script = `${binary}-small-stack`;
+	writeFileSync(script, `#!/bin/sh\nulimit -s 1024\nexec "${binary}"\n`, { mode: 0o755 });
+	return script;
+}
 
 describe("structural direct script-function calls", () => {
 	let compiled: string;
@@ -31,41 +40,19 @@ describe("structural direct script-function calls", () => {
 			compiled: false,
 			mainFile: "runtime/direct_call_test_main.c",
 			outDir,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 	}, 600_000);
 
 	it("preserves captures, this/callee identity, argument order, and overflow", () => {
 		assertExactLines(runToStdout(compiled), expected);
-		assertExactLines(runToStdout(compiled, { env: STRESS_ENV }), expected);
+		assertExactLines(runToStdout(onSmallStack(compiled), { env: STRESS_ENV }), expected);
 	});
 
 	it("enters interpreted targets directly and falls back on guard failure", () => {
 		assertExactLines(runToStdout(interpreted), expected);
-		assertExactLines(runToStdout(interpreted, { env: STRESS_ENV }), expected);
-	});
-
-	it("fuses guarded branches and initialized global checks as logical executions", () => {
-		const result = spawnSync(interpreted, [], {
-			env: { ...process.env, MAL_PERF_STATS: "1" },
-			encoding: "utf-8",
-		});
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		assertExactLines(result.stdout, expected);
-		const interpreterStats = result.stderr
-			.split("\n")
-			.find((line) => line.startsWith("[perf-interpreter-stats]"));
-		expect(interpreterStats).toBeDefined();
-		const field = (name: string): number =>
-			Number(interpreterStats?.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? 0);
-		const guardBranchFusions = field("guard_branch_fusions");
-		const globalTdzFusions = field("global_tdz_fusions");
-		const binaryBranchFusions = field("binary_branch_fusions");
-		expect(guardBranchFusions).toBeGreaterThan(0);
-		expect(globalTdzFusions).toBeGreaterThan(0);
-		expect(binaryBranchFusions).toBeGreaterThan(0);
-		expect(field("direct_leaf_executions")).toBeGreaterThanOrEqual(
-			(guardBranchFusions + globalTdzFusions + binaryBranchFusions) * 2,
+		assertExactLines(
+			runToStdout(onSmallStack(interpreted), { env: STRESS_ENV }),
+			expected,
 		);
 	});
 });

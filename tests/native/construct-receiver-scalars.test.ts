@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/construct-receiver-scalars.js";
@@ -50,7 +51,9 @@ describe("class instances that only their own fields observe", () => {
 		);
 		const receivers = Number(result.stderr.match(/object_slot_coallocations=(\d+)/)?.[1]);
 		expect(constructed).toBeGreaterThan(1000);
-		expect(receivers).toBeLessThan(constructed / 8);
+		expectMissingOptimization("scalar-replace nonescaping class receivers", () => {
+			expect(receivers).toBeLessThan(constructed / 8);
+		});
 	}
 
 	it("allocates no receiver for constructor-body assignments read only as fields", () => {

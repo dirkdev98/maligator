@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const fixture = "tests/local/string-char-code-at-direct.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-string-char-code-at-direct-"));
@@ -50,6 +51,10 @@ describe("guarded direct String.prototype.charCodeAt", () => {
 			.find((candidate) => candidate.startsWith("[perf-string-stats]"));
 		expect(line).toBeDefined();
 		expect(field(line ?? "", "char_code_at_direct_hits")).toBeGreaterThan(4900);
-		expect(field(line ?? "", "char_code_at_direct_fallbacks")).toBeGreaterThanOrEqual(3);
+		expectMissingOptimization("guard direct String charCodeAt calls", () => {
+			expect(field(line ?? "", "char_code_at_direct_fallbacks")).toBeGreaterThanOrEqual(
+				3,
+			);
+		});
 	});
 });

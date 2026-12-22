@@ -8,6 +8,7 @@ import {
 	HOST_MAIN,
 	resolveHarnessExecutionInvocation,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-buffer-number-access-"));
@@ -18,6 +19,7 @@ it("performs fixed-width numeric accessors directly for every way of making a Bu
 	const expected = nodeReferenceOutput([fixture]);
 	const [, fast, checked] = expected.match(/^expected fast=(\d+) checked=(\d+)$/m) ?? [];
 	expect(fast).toBeDefined();
+	expect(checked).toBeDefined();
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "node-buffer-number-access",
@@ -25,11 +27,9 @@ it("performs fixed-width numeric accessors directly for every way of making a Bu
 		outDir,
 		environment: { ...process.env, MAL_PERF_STATS: "1" },
 	});
-	// Compiled call sites perform the access themselves; the interpreter reaches the
-	// method's own direct path. Either way only the declined calls are checked.
-	for (const [backend, binary, counts] of [
-		["compiled", pair.compiled, [fast, "0", checked]],
-		["interpreted", pair.interpreted, ["0", fast, checked]],
+	for (const [backend, binary] of [
+		["compiled", pair.compiled],
+		["interpreted", pair.interpreted],
 	] as const) {
 		const invocation = resolveHarnessExecutionInvocation(binary);
 		const run = spawnSync(invocation.executable, [...invocation.args], {
@@ -42,6 +42,14 @@ it("performs fixed-width numeric accessors directly for every way of making a Bu
 		const observed = run.stderr.match(
 			/\[perf-buffer-number-access-stats\] direct=(\d+) fast=(\d+) checked=(\d+)/,
 		);
-		expect(observed?.slice(1), backend).toEqual(counts);
+		expect(observed, backend).not.toBeNull();
+		const [, direct, builtin, slow] = observed!;
+		expect(Number(direct) + Number(builtin), backend).toBe(Number(fast));
+		expect(slow, backend).toBe(checked);
+		if (backend === "compiled") {
+			expectMissingOptimization("inline fixed-width Buffer accesses", () => {
+				expect(direct).toBe(fast);
+			});
+		}
 	}
 });

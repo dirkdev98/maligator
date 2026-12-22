@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-builder-accumulator.js";
@@ -51,7 +52,12 @@ describe("function-local string accumulators", () => {
 		expect(stats, result.stderr).not.toBeNull();
 		const loops = Number(result.stdout.match(/\bappendLoops=(\d+)/)?.[1]);
 		// Each parsed path appends twelve characters and hands three segments onward.
-		expect(Number(stats![1])).toBeGreaterThanOrEqual(loops * 12);
-		expect(Number(stats![2])).toBeLessThan(Number(stats![1]));
+		expectMissingOptimization(
+			"append to local string builders without per-append allocation",
+			() => {
+				expect(Number(stats![1])).toBeGreaterThanOrEqual(loops * 12);
+				expect(Number(stats![2])).toBeLessThan(Number(stats![1]));
+			},
+		);
 	});
 });

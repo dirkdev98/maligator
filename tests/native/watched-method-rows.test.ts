@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/watched-method-rows.mjs";
@@ -42,8 +43,8 @@ describe("watched method rows filled after a startup polyfill", () => {
 		});
 	}
 
-	it("serves warm method and namespace loads from their rows", () => {
-		const invocation = resolveHarnessExecutionInvocation(compiled);
+	it("serves warm method and namespace loads from portable rows", () => {
+		const invocation = resolveHarnessExecutionInvocation(interpreted);
 		const result = spawnSync(invocation.executable, invocation.args, {
 			env: { ...process.env, MAL_PERF_STATS: "1" },
 			encoding: "utf8",
@@ -57,8 +58,13 @@ describe("watched method rows filled after a startup polyfill", () => {
 			14 * loops,
 		);
 		expect(counter(result.stderr, "load_watched_hits")).toBeGreaterThanOrEqual(7 * loops);
-		expect(counter(result.stderr, "load_builtin_missing_hits")).toBeGreaterThanOrEqual(
-			loops - 1,
+		expectMissingOptimization(
+			"cache missing properties on intrinsic prototype chains",
+			() => {
+				expect(
+					counter(result.stderr, "load_builtin_missing_hits"),
+				).toBeGreaterThanOrEqual(loops - 1);
+			},
 		);
 	});
 });

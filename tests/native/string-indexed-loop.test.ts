@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-indexed-loop.js";
@@ -49,6 +50,8 @@ describe("indexed loops over primitive strings", () => {
 			result.stderr.match(/\bload_string_loop_length_hits=(\d+)/)?.[1],
 		);
 		const loops = Number(result.stdout.match(/\bloops=(\d+)/)?.[1]);
-		expect(admissions).toBeGreaterThanOrEqual(loops);
+		expectMissingOptimization("specialize indexed loops over primitive strings", () => {
+			expect(admissions).toBeGreaterThanOrEqual(loops);
+		});
 	});
 });

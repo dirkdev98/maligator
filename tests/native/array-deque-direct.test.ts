@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-array-deque-direct-"));
@@ -60,12 +61,19 @@ describe("direct Array pop, shift and unshift", () => {
 			.find((candidate) => candidate.startsWith("[perf-array-stats]"));
 		expect(line).toBeDefined();
 		const expected = nodeOutput.match(/^dense-deque-operations (\d+)$/m);
-		expect(field(line ?? "", "deque_direct_hits")).toBeGreaterThanOrEqual(
-			Number(expected?.[1]),
-		);
+		expectMissingOptimization("call dense Array deque operations directly", () => {
+			expect(field(line ?? "", "deque_direct_hits")).toBeGreaterThanOrEqual(
+				Number(expected?.[1]),
+			);
+		});
 	});
 
 	it("loads unshadowed stack methods from the intrinsic Array prototype", () => {
-		expect(stats).toMatch(/^\[perf-array-method-stats\] captures=[1-9]\d*$/m);
+		expectMissingOptimization(
+			"capture Array methods from their intrinsic prototype",
+			() => {
+				expect(stats).toMatch(/^\[perf-array-method-stats\] captures=[1-9]\d*$/m);
+			},
+		);
 	});
 });

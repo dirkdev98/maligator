@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-builtin-identity-protector-"));
@@ -75,7 +76,12 @@ for (const mode of ["locked", "mutable"] as const) {
 		"builtin identities after unrelated polyfills",
 		(stderr, loops) => {
 			// Each round destructures the five Map entries and the five Set entries.
-			expect(counter(stderr, "entry_pair_hits")).toBeGreaterThanOrEqual(10 * loops);
+			expectMissingOptimization(
+				"destructure collection entries without materializing pairs",
+				() => {
+					expect(counter(stderr, "entry_pair_hits")).toBeGreaterThanOrEqual(10 * loops);
+				},
+			);
 			expect(counter(stderr, "combinator_typed_admissions")).toBeGreaterThanOrEqual(
 				loops,
 			);

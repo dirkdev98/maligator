@@ -10,6 +10,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("class accessor reads", () => {
@@ -53,6 +54,8 @@ describe("class accessor reads", () => {
 			Number(new RegExp(`\\b${name}=(\\d+)`).exec(stats)?.[1]);
 		// Each of the 20,000 steps makes at least four store accessor calls that stay
 		// generic; Core inlines the smaller kernel accessors behind a callee guard instead.
-		expect(counter("accessor_hits")).toBeGreaterThan(20_000 * 4 * 0.9);
+		expectMissingOptimization("inline guarded class accessor reads", () => {
+			expect(counter("accessor_hits")).toBeGreaterThan(20_000 * 4 * 0.9);
+		});
 	}, 600_000);
 });

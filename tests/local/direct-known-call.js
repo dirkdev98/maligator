@@ -28,6 +28,8 @@ const directTarget = function directTarget(value, expected) {
 	return value;
 };
 
+globalThis.directKnownCallTarget = directTarget;
+
 let checks = 0;
 const ok = function (name, condition) {
 	if (!condition) throw new Error("direct-known-call failure: " + name);

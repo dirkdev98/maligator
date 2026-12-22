@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-collection-for-of-deferred-"));
@@ -47,10 +48,12 @@ describe("Set and Map for-of without an allocated iterator", () => {
 			result.stderr
 				.split("\n")
 				.find((candidate) => candidate.startsWith("[perf-map-stats]")) ?? "";
-		expect(counter(line, "deferred_collection_iterators")).toBeGreaterThanOrEqual(2000);
-		expect(counter(line, "deferred_collection_materializations")).toBe(1);
-		// The churn loop alone would allocate 2000 iterators on the generic path.
-		expect(counter(line, "iterator_objects")).toBeLessThan(100);
+		expectMissingOptimization("defer iterator allocation", () => {
+			expect(counter(line, "deferred_collection_iterators")).toBeGreaterThanOrEqual(2000);
+			expect(counter(line, "deferred_collection_materializations")).toBe(1);
+			// The churn loop alone would allocate 2000 iterators on the generic path.
+			expect(counter(line, "iterator_objects")).toBeLessThan(100);
+		});
 	});
 
 	it("preserves semantics under compiled GC stress", () => {

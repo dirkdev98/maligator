@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-array-iteration-exits-"));
@@ -62,9 +63,11 @@ function describeExits(
 				});
 				expect(result.status, result.stderr).toBe(0);
 				expect(result.stdout).toBe(expected);
-				expect(denseArrayRegionCounter(result.stderr, name)).toBeGreaterThanOrEqual(
-					Number(loops.exec(result.stdout)?.[1]),
-				);
+				expectMissingOptimization("specialize for-of loops over dense Arrays", () => {
+					expect(denseArrayRegionCounter(result.stderr, name)).toBeGreaterThanOrEqual(
+						Number(loops.exec(result.stdout)?.[1]),
+					);
+				});
 			});
 
 		it("matches Node under compiled GC stress", () => {

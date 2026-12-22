@@ -1338,12 +1338,16 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
             MalRealm *realm = vm->current_realm;
             if (closure->realm != nullptr && closure->realm != realm)
                 return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
+            MAL_PERF_COUNT(call_cache_probes);
+            MAL_PERF_COUNT(call_cache_compiled_dispatches);
             MalValue result = ((MalPocEntry) definition->entry)(
                 vm, receiver, args, count, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr);
             mal_vm_realm_switch_to(vm, realm);
             return result;
 #else
             // The entry binds its inputs and returns undefined on the exception edge.
+            MAL_PERF_COUNT(call_cache_probes);
+            MAL_PERF_COUNT(call_cache_compiled_dispatches);
             return ((MalPocEntry) definition->entry)(
                 vm, receiver, args, count, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr);
 #endif
@@ -4947,6 +4951,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
             map[index] = cell == MAL_VALUE_UNDEFINED ? -1 : index;
             mal_poc_captures_store(vm, bindings, index, cell);
         }
+        MAL_PERF_COUNT(arguments_objects);
         MalArgumentsObject *object = mal_arguments_object_new(vm, bindings, map, map_count,
             actual->elements, (i32) actual->dense_count, mapped, operands[2]);
         object->indirect_map = map_count != 0;

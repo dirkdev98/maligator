@@ -89,6 +89,18 @@ describe("compiled and native call dispatch", () => {
 		expect(compiledDispatches).toBeGreaterThan(150);
 		expect(nativeDispatches).toBeGreaterThan(0);
 		expect(misses).toBeGreaterThan(0);
-		expect(compiledDispatches + nativeDispatches + misses).toBe(probes);
+
+		const forwards =
+			strictField(report, "function_call_forwards") +
+			strictField(report, "function_apply_forwards");
+		const bound = result.stderr
+			.split("\n")
+			.find((line) => line.startsWith("[perf-bound-calls]"));
+		expect(bound).toBeDefined();
+		const dispatches = compiledDispatches + nativeDispatches + misses;
+		// Forwarding probes count separately from their target's dispatch, while a
+		// generic bound call can enter the cached dispatcher without a probe.
+		expect(dispatches).toBeGreaterThanOrEqual(probes - forwards);
+		expect(dispatches).toBeLessThanOrEqual(probes + strictField(bound!, "calls"));
 	});
 });

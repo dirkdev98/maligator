@@ -1,28 +1,15 @@
 #include "vm.h"
 
-#include <stdlib.h>
-#include "ascii.h"
+#include "intrinsics.h"
 #include "gc.h"
 #include "vm_ops.h"
 
 extern const MalRuntimeImage mal_runtime_image;
 
-// Harness fixtures are wrapped as modules, so nested functions have no fixed index.
-static i32 fixture_function_index(const char *name) {
-    for (i32 index = 0; index < mal_runtime_image.function_count; index++) {
-        i32 name_index = mal_runtime_image.functions[index].name_string_index;
-        if (name_index >= 0 &&
-            mal_string_equals_ascii(&mal_runtime_image.string_constants[name_index], name)) {
-            return index;
-        }
-    }
-    abort();
-}
-
 static bool result_is_277(MalCompletion completion) {
     return completion.kind == MAL_COMPLETION_NORMAL &&
-        mal_value_is_int32(completion.value) &&
-        mal_value_to_i32(completion.value) == 277;
+        ((mal_value_is_int32(completion.value) && mal_value_to_i32(completion.value) == 277) ||
+         (mal_value_is_f64(completion.value) && mal_value_to_f64(completion.value) == 277.0));
 }
 
 int main(void) {
@@ -32,8 +19,12 @@ int main(void) {
     mal_vm_run(&vm, entry);
     if (vm.completion.kind == MAL_COMPLETION_THROW) return 1;
 
-    i32 target = fixture_function_index("directTarget");
-    MalValue callee = mal_vm_op_create_function(&vm, target, nullptr);
+    MalValue callee = MAL_VALUE_UNDEFINED;
+    MalKey key = mal_key_from_value(mal_value_from_string(
+        mal_intrinsic_ascii(&vm, "directKnownCallTarget")));
+    if (!mal_vm_get_property(&vm, vm.intrinsics[MAL_INTRINSIC_GLOBAL_THIS], key, &callee) ||
+            !mal_value_is_function_object(callee)) return 2;
+    i32 target = mal_function_object_function_index(mal_value_to_function_object(callee));
     // The same function object is reused across calls that may collect. C locals are
     // not implicit GC roots, so keep this host-held value live for the whole probe.
     MalRootSpan callee_root;

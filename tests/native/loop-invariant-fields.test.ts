@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/loop-invariant-fields.js";
@@ -50,6 +51,8 @@ describe("numeric loops reading fields of invariant objects", () => {
 		);
 		const loops = Number(result.stdout.match(/\bloops=(\d+)/)?.[1]);
 		// Each warm-up round runs seven loops that read invariant fields.
-		expect(admissions).toBeGreaterThanOrEqual(7 * loops);
+		expectMissingOptimization("specialize numeric loop regions", () => {
+			expect(admissions).toBeGreaterThanOrEqual(7 * loops);
+		});
 	});
 });

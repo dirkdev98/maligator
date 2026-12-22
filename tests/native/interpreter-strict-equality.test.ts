@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/interpreter-strict-equality.js";
@@ -62,8 +63,10 @@ describe("localized interpreter strict equality", () => {
 		const stats = line ?? "";
 		const directHits = field(stats, "strict_direct_hits");
 		const stringFallbacks = field(stats, "strict_string_fallbacks");
-		expect(directHits).toBeGreaterThan(5000);
-		expect(stringFallbacks).toBeGreaterThanOrEqual(64);
-		expect(field(stats, "state_syncs")).toBeGreaterThanOrEqual(stringFallbacks);
+		expectMissingOptimization("specialize fast operations in portable code", () => {
+			expect(directHits).toBeGreaterThan(5000);
+			expect(stringFallbacks).toBeGreaterThanOrEqual(64);
+			expect(field(stats, "state_syncs")).toBeGreaterThanOrEqual(stringFallbacks);
+		});
 	});
 });

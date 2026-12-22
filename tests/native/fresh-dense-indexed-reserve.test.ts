@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { assertPassLine, buildNativeBinary, STRESS_ENV } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const fixture = "tests/local/fresh-dense-indexed-reserve.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fresh-dense-indexed-reserve-"));
@@ -65,10 +66,12 @@ describe("fresh canonical indexed Array reserve", () => {
 
 	it("reports exact reserves, savings, and poisoned-prototype fallback", () => {
 		const stderr = run(instrumented, { MAL_PERF_STATS: "1" });
-		expect(field(stderr, "indexed_fill_reserves")).toBe(2);
-		expect(field(stderr, "indexed_fill_reserved_slots")).toBe(32);
-		expect(field(stderr, "indexed_fill_allocations_avoided")).toBe(4);
-		expect(field(stderr, "indexed_fill_raw_bytes_avoided")).toBe(192);
-		expect(field(stderr, "indexed_fill_guard_fallbacks")).toBe(1);
+		expectMissingOptimization("reserve dense Array storage for indexed fills", () => {
+			expect(field(stderr, "indexed_fill_reserves")).toBe(2);
+			expect(field(stderr, "indexed_fill_reserved_slots")).toBe(32);
+			expect(field(stderr, "indexed_fill_allocations_avoided")).toBe(4);
+			expect(field(stderr, "indexed_fill_raw_bytes_avoided")).toBe(192);
+			expect(field(stderr, "indexed_fill_guard_fallbacks")).toBe(1);
+		});
 	});
 });

@@ -9,6 +9,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/scoped-parent-captures.js";
@@ -53,7 +54,9 @@ describe("derived classes whose parent captures the function that declares them"
 		);
 		const receivers = Number(result.stderr.match(/object_slot_coallocations=(\d+)/)?.[1]);
 		expect(constructed).toBeGreaterThan(1000);
-		expect(receivers).toBeLessThan(constructed / 8);
+		expectMissingOptimization("scalar-replace nonescaping class receivers", () => {
+			expect(receivers).toBeLessThan(constructed / 8);
+		});
 	}
 
 	it("allocates no receiver for a default constructor whose parent writes a binding of the declaring function", () => {

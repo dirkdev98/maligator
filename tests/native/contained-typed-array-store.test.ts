@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 // Every numeric TypedArray constructor. The BigInt arrays store BigInts, not numbers.
@@ -154,7 +155,9 @@ describe("contained numeric TypedArrays in fixed storage regions", () => {
 		const stats = run.stderr.match(/\[perf-typed-array-region-stats\][^\n]*/)?.[0] ?? "";
 		for (const kind of kinds) {
 			const views = stats.match(new RegExp(`\\b${statsViews[kind]}=(\\d+)`))?.[1];
-			expect(Number(views ?? 0), kind).toBeGreaterThan(0);
+			expectMissingOptimization("specialize loops over fixed typed array storage", () => {
+				expect(Number(views ?? 0), kind).toBeGreaterThan(0);
+			});
 		}
 	});
 

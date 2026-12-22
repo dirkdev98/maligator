@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-bound-binding-calls-"));
@@ -96,15 +97,19 @@ function describeBoundBindings(
 		const warmCalls = options.warmCalls;
 		if (warmCalls !== undefined)
 			it("calls the bound target directly in the warm loops", () => {
-				expect(genericBoundCalls(compiled, expected)).toBeLessThan(warmCalls(expected));
+				const calls = genericBoundCalls(compiled, expected);
+				expectMissingOptimization("call bound targets without generic dispatch", () => {
+					expect(calls).toBeLessThan(warmCalls(expected));
+				});
 			});
 
 		const warmRegions = options.warmRegions;
 		if (warmRegions !== undefined)
 			it("runs the warm loops as numeric regions around the inlined target", () => {
-				expect(invariantRegionAdmissions(compiled, expected)).toBeGreaterThanOrEqual(
-					warmRegions(expected),
-				);
+				const admissions = invariantRegionAdmissions(compiled, expected);
+				expectMissingOptimization("specialize numeric loop regions", () => {
+					expect(admissions).toBeGreaterThanOrEqual(warmRegions(expected));
+				});
 			});
 	});
 }

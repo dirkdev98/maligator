@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import { buildNativeBinary, HOST_MAIN } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("dispatches colliding collection and user methods through their receivers", () => {
@@ -32,7 +33,9 @@ it("dispatches colliding collection and user methods through their receivers", (
 		const observed = result.stderr.match(
 			/^\[perf-typed-array-set-stats\] direct=(\d+)$/m,
 		);
-		expect(Number(observed?.[1])).toBe(copies.length);
+		expectMissingOptimization("call TypedArray set without the generic entry", () => {
+			expect(Number(observed?.[1])).toBe(copies.length);
+		});
 	} finally {
 		rmSync(outDir, { recursive: true, force: true });
 	}

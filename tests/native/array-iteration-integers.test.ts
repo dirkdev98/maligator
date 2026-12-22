@@ -8,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-iteration-integers.cjs";
@@ -43,7 +44,9 @@ describe("for-of integer arithmetic over Arrays", () => {
 		});
 		expect(result.status, result.stderr).toBe(0);
 		expect(result.stdout).toBe(expected);
-		expect(integerBackEdges(result.stderr)).toBeGreaterThan(0);
+		expectMissingOptimization("specialize for-of loops over dense Arrays", () => {
+			expect(integerBackEdges(result.stderr)).toBeGreaterThan(0);
+		});
 	});
 
 	it("matches Node under compiled GC stress", () => {

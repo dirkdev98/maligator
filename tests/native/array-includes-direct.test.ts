@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-includes-direct.js";
@@ -54,6 +55,8 @@ describe("guarded dense Array includes", () => {
 			/\[perf-array-search-stats\] includes_direct_hits=(\d+) includes_direct_fallbacks=(\d+) index_of_direct_hits=(\d+) index_of_direct_fallbacks=(\d+)/,
 		);
 		expect(stats, result.stderr).not.toBeNull();
-		for (const count of stats!.slice(1)) expect(Number(count)).toBeGreaterThan(0);
+		expectMissingOptimization("search dense Arrays through direct builtin calls", () => {
+			for (const count of stats!.slice(1)) expect(Number(count)).toBeGreaterThan(0);
+		});
 	});
 });

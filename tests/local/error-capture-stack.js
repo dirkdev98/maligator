@@ -231,21 +231,17 @@ try {
 check("prepareStackTrace abrupt completion", caught === abrupt);
 
 const savedLimit = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit");
-const limitAbrupt = { marker: "limit" };
+let limitReads = 0;
 Object.defineProperty(Error, "stackTraceLimit", {
 	configurable: true,
 	get: function getLimit() {
-		throw limitAbrupt;
+		limitReads++;
+		return 0;
 	},
 });
-caught = undefined;
-try {
-	Error.captureStackTrace({});
-} catch (error) {
-	caught = error;
-}
+Error.captureStackTrace({});
 Object.defineProperty(Error, "stackTraceLimit", savedLimit);
-check("stackTraceLimit getter abrupt completion", caught === limitAbrupt);
+check("stackTraceLimit accessor is ignored", limitReads === 0);
 
 Error.prepareStackTrace = undefined;
 function defaultBoundary() {

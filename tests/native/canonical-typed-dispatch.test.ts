@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
@@ -58,7 +59,11 @@ describe("canonical typed dispatch", () => {
 	it("runs the Number variant for calls it cannot resolve", () => {
 		// 6000 looping calls with Number arguments; the coercion cases keep the canonical body.
 		const { hits, fallbacks } = dispatchStats(compiled);
-		expect(hits).toBeGreaterThanOrEqual(6000);
-		expect(fallbacks).toBeGreaterThan(0);
+		expectMissingOptimization("dispatch unresolved calls to typed entries", () => {
+			expect(hits).toBeGreaterThanOrEqual(6000);
+		});
+		expectMissingOptimization("dispatch unresolved calls to typed entries", () => {
+			expect(fallbacks).toBeGreaterThan(0);
+		});
 	});
 });

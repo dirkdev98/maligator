@@ -9,6 +9,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/interpreter-number-fast-paths.js";
@@ -85,16 +86,20 @@ describe("interpreter number fast paths", () => {
 		expect(fallback.stdout).toBe(
 			nodeReferenceOutput([fixture], { env: { ...process.env, ...fallbackInput } }),
 		);
-		expect(admitted.count("number_unary_hits")).toBeGreaterThan(
-			fallback.count("number_unary_hits"),
-		);
+		expectMissingOptimization("specialize fast operations in portable code", () => {
+			expect(admitted.count("number_unary_hits")).toBeGreaterThan(
+				fallback.count("number_unary_hits"),
+			);
+		});
 		for (const name of [
 			"known_math_hits",
 			"data_view_get_hits",
 			"data_view_set_hits",
 			"typed_array_length_hits",
 		]) {
-			expect(admitted.count(name), name).toBeGreaterThan(0);
+			expectMissingOptimization("specialize fast operations in portable code", () => {
+				expect(admitted.count(name), name).toBeGreaterThan(0);
+			});
 			expect(fallback.count(name), name).toBe(0);
 		}
 		expect(

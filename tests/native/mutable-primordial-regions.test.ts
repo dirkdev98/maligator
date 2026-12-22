@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-mutable-primordial-regions-"));
@@ -66,7 +67,9 @@ describeMutableRegions(
 			stderr.match(/\[perf-loop-invariant-stats\] .*builtin-call-admissions=(\d+)/)?.[1],
 		);
 		// Each warm-up round runs four loops that call a Math builtin.
-		expect(admissions).toBeGreaterThanOrEqual(4 * loops);
+		expectMissingOptimization("specialize numeric loop regions", () => {
+			expect(admissions).toBeGreaterThanOrEqual(4 * loops);
+		});
 	},
 );
 
@@ -78,7 +81,9 @@ describeMutableRegions(
 			stderr.match(/\[perf-typed-array-region-stats\] .*expected_regions=(\d+)/)?.[1],
 		);
 		// Each warm-up round fills and then reads a Uint32Array and a Float64Array.
-		expect(admissions).toBeGreaterThanOrEqual(2 * loops);
+		expectMissingOptimization("specialize loops over fixed typed array storage", () => {
+			expect(admissions).toBeGreaterThanOrEqual(2 * loops);
+		});
 	},
 );
 
@@ -90,7 +95,9 @@ describeMutableRegions(
 			stderr.match(/\[perf-call-cache-stats\] .*record_columns_admissions=(\d+)/)?.[1],
 		);
 		// The intact and restored runs each pack their records once.
-		expect(admissions).toBeGreaterThanOrEqual(2);
+		expectMissingOptimization("keep private record arrays in packed columns", () => {
+			expect(admissions).toBeGreaterThanOrEqual(2);
+		});
 	},
 );
 
@@ -102,7 +109,9 @@ describeMutableRegions(
 			stderr.match(/\[perf-semantic-guards\] admissions=(\d+)/)?.[1],
 		);
 		// Each warm-up round enters the loop twice for each of eight seeds.
-		expect(admissions).toBeGreaterThanOrEqual(2 * 8 * loops);
+		expectMissingOptimization("specialize iteration over private generators", () => {
+			expect(admissions).toBeGreaterThanOrEqual(2 * 8 * loops);
+		});
 	},
 );
 
@@ -114,7 +123,9 @@ describeMutableRegions(
 			stderr.match(/\[perf-semantic-guards\] admissions=(\d+)/)?.[1],
 		);
 		// Each warm-up round enters the loop once for each of eight seeds.
-		expect(admissions).toBeGreaterThanOrEqual(8 * loops);
+		expectMissingOptimization("specialize iteration over private generators", () => {
+			expect(admissions).toBeGreaterThanOrEqual(8 * loops);
+		});
 	},
 );
 
@@ -130,14 +141,21 @@ describeMutableRegions(
 				)?.[1] ?? 0,
 			);
 		// The warm-up rounds alone would make one native call of each per iteration.
-		expect(nativeCalls("call")).toBeLessThan(warmCalls);
-		expect(nativeCalls("apply")).toBeLessThan(warmCalls);
-		expect(
-			Number(stderr.match(/\[perf-bound-calls\] resolutions=(\d+)/)?.[1]),
-		).toBeLessThan(warmCalls);
-		expect(
-			Number(stderr.match(/\[perf-semantic-guards\] admissions=(\d+)/)?.[1]),
-		).toBeGreaterThanOrEqual(warmCalls);
+		expectMissingOptimization(
+			"call through guarded Function and Array protocols without generic dispatch",
+			() => {
+				expect(nativeCalls("call")).toBeLessThan(warmCalls);
+				expect(nativeCalls("apply")).toBeLessThan(warmCalls);
+				expect(
+					Number(stderr.match(/\[perf-bound-calls\] resolutions=(\d+)/)?.[1]),
+				).toBeLessThan(warmCalls);
+			},
+		);
+		expectMissingOptimization("guard global primordials once per region", () => {
+			expect(
+				Number(stderr.match(/\[perf-semantic-guards\] admissions=(\d+)/)?.[1]),
+			).toBeGreaterThanOrEqual(warmCalls);
+		});
 	},
 );
 
@@ -149,6 +167,8 @@ describeMutableRegions(
 			stderr.match(/\[perf-semantic-guards\] admissions=(\d+)/)?.[1],
 		);
 		// Each warm-up round enters the loop twice for each of eight seeds.
-		expect(admissions).toBeGreaterThanOrEqual(2 * 8 * loops);
+		expectMissingOptimization("specialize iteration over rest parameters", () => {
+			expect(admissions).toBeGreaterThanOrEqual(2 * 8 * loops);
+		});
 	},
 );

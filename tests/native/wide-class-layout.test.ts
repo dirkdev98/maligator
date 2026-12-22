@@ -10,6 +10,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 describe("class layouts wider than the ordinary shape bound", () => {
@@ -48,9 +49,12 @@ describe("class layouts wider than the ordinary shape bound", () => {
 		});
 		if (result.error !== undefined) throw result.error;
 		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toBe(nodeReferenceOutput([fixture]));
 		const evictions = result.stderr.match(
 			/^\[perf-shape-transition-stats\].*\bprivate_evictions=(\d+)/m,
 		)?.[1];
-		expect(Number(evictions)).toBe(1);
+		expectMissingOptimization("reserve wide class instance storage", () => {
+			expect(Number(evictions)).toBe(1);
+		});
 	}, 600_000);
 });

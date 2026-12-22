@@ -12,6 +12,7 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/iterator-next-direct-calls.cjs";
@@ -64,7 +65,9 @@ it("steps a script next without probing the call cache", () => {
 	const long = probesFor(41);
 	expect(Number.isFinite(short)).toBe(true);
 	// The fixture runs 100 loops; the longer ones take 4,000 more steps.
-	expect(long - short).toBeLessThan(100);
+	expectMissingOptimization("call known functions without the generic entry", () => {
+		expect(long - short).toBeLessThan(100);
+	});
 }, 600_000);
 
 it("runs a foreign-realm next in its own realm and returns to the loop's realm", () => {

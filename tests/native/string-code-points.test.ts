@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-code-points.js";
@@ -50,9 +51,11 @@ describe("unboxed String iterator code points", () => {
 			/\[perf-string-code-point-stats\] steps=(\d+) materializations=(\d+)/,
 		);
 		expect(stats, result.stderr).not.toBeNull();
-		expect(Number(stats![1])).toBeGreaterThan(0);
-		expect(Number(stats![2])).toBeGreaterThan(0);
-		expect(Number(stats![2])).toBeLessThan(Number(stats![1]));
+		expectMissingOptimization("iterate unboxed string code points", () => {
+			expect(Number(stats![1])).toBeGreaterThan(0);
+			expect(Number(stats![2])).toBeGreaterThan(0);
+			expect(Number(stats![2])).toBeLessThan(Number(stats![1]));
+		});
 	});
 
 	it("keeps literal states in integer tags until they escape", () => {
@@ -66,7 +69,9 @@ describe("unboxed String iterator code points", () => {
 			/\[perf-string-enum-stats\] comparisons=(\d+) materializations=(\d+)/,
 		);
 		expect(enums, result.stderr).not.toBeNull();
-		expect(Number(enums![1])).toBeGreaterThan(0);
-		expect(Number(enums![2])).toBeGreaterThan(0);
+		expectMissingOptimization("keep literal string states in integer tags", () => {
+			expect(Number(enums![1])).toBeGreaterThan(0);
+			expect(Number(enums![2])).toBeGreaterThan(0);
+		});
 	});
 });

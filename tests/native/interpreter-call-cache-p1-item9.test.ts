@@ -9,6 +9,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const outDir = mkdtempSync(
 	path.join(os.tmpdir(), "mal-interpreter-call-cache-p1-item9-"),
@@ -62,8 +63,14 @@ describe("bounded interpreter call-site cache", () => {
 				throw new Error(`Missing interpreter stats:\n${result.stderr}`);
 			for (const name of ["inline_call_entries", "inline_call_returns"]) {
 				const count = Number(line.match(new RegExp(` ${name}=(\\d+)\\b`))?.[1]);
-				if (kind === "direct") expect(count, name).toBeGreaterThan(0);
-				else expect(count, name).toBe(0);
+				if (kind === "direct") {
+					expectMissingOptimization(
+						"inline portable calls into the dispatch loop",
+						() => {
+							expect(count, name).toBeGreaterThan(0);
+						},
+					);
+				} else expect(count, name).toBe(0);
 			}
 		},
 	);

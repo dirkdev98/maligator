@@ -10,6 +10,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/loop-dispatch-fields.js";
@@ -66,9 +67,13 @@ describe("numeric loops over guessed methods and class instance fields", () => {
 		const layouts = counters(result.stderr, "perf-class-layout-stats");
 		// Each warm round runs seven loops behind callee checks or invariant loads, and
 		// three loops over the class instances.
-		expect(invariant("admissions")).toBeGreaterThanOrEqual(7 * loops);
-		expect(arrays("admissions")).toBeGreaterThanOrEqual(3 * loops);
-		// Outside a region, every field read of every element is a class cell hit.
-		expect(layouts("slot_hits")).toBeLessThan(loops * items);
+		expectMissingOptimization("specialize numeric loop regions", () => {
+			expect(invariant("admissions")).toBeGreaterThanOrEqual(7 * loops);
+		});
+		expectMissingOptimization("specialize for-of loops over dense Arrays", () => {
+			expect(arrays("admissions")).toBeGreaterThanOrEqual(3 * loops);
+			// Outside a region, every element's field read goes through its class slot.
+			expect(layouts("slot_hits")).toBeLessThan(loops * items);
+		});
 	}, 600_000);
 });

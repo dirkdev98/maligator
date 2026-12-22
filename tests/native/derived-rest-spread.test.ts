@@ -9,6 +9,7 @@ import {
 	resolveHarnessExecutionInvocation,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/derived-rest-spread.js";
@@ -49,7 +50,9 @@ describe("derived constructors that spread their rest parameter into super()", (
 		);
 		const receivers = Number(result.stderr.match(/object_slot_coallocations=(\d+)/)?.[1]);
 		expect(constructed).toBeGreaterThan(1000);
-		expect(receivers).toBeLessThan(constructed / 8);
+		expectMissingOptimization("scalar-replace nonescaping class receivers", () => {
+			expect(receivers).toBeLessThan(constructed / 8);
+		});
 	}
 
 	it("allocates no receiver for an instance whose constructor spreads its rest into super()", () => {

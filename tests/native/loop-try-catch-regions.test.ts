@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/loop-try-catch-regions.js";
@@ -49,6 +50,8 @@ describe("numeric loops whose body a try/catch protects", () => {
 			result.stderr.match(/\[perf-loop-invariant-stats\] admissions=(\d+)/)?.[1],
 		);
 		const loops = Number(result.stdout.match(/\bloops=(\d+)/)?.[1]);
-		expect(admissions).toBeGreaterThanOrEqual(loops);
+		expectMissingOptimization("specialize numeric loop regions", () => {
+			expect(admissions).toBeGreaterThanOrEqual(loops);
+		});
 	});
 });

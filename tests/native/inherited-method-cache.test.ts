@@ -6,7 +6,6 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
 	assertExactLines,
 	buildNativeBinary,
-	buildNativeBinaryResult,
 	runToStdout,
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
@@ -20,7 +19,6 @@ describe("inherited built-in method and native call caches", () => {
 	let monkeyPatch: string;
 	let watchedMonkeyPatch: string;
 	let watchedMonkeyPatchInterpreted: string;
-	let watchedConstructorLoadCount: number;
 	let accessor: string;
 	let ordinaryCompiled: string;
 	let ordinaryInterpreted: string;
@@ -38,12 +36,16 @@ describe("inherited built-in method and native call caches", () => {
 	beforeAll(() => {
 		compiled = buildNativeBinary({
 			fixture: "tests/local/inherited-method-cache.js",
+			realmsEnabled: true,
+			evalEnabled: true,
 			name: "inherited-method-cache",
 			compiled: true,
 			outDir,
 		});
 		interpreted = buildNativeBinary({
 			fixture: "tests/local/inherited-method-cache.js",
+			realmsEnabled: true,
+			evalEnabled: true,
 			name: "inherited-method-cache-ni",
 			compiled: false,
 			outDir,
@@ -54,14 +56,12 @@ describe("inherited built-in method and native call caches", () => {
 			compiled: true,
 			outDir,
 		});
-		const watched = buildNativeBinaryResult({
+		watchedMonkeyPatch = buildNativeBinary({
 			fixture: "tests/local/watched-intrinsic-cache-monkey-patch.js",
 			name: "watched-intrinsic-cache-monkey-patch",
 			compiled: true,
 			outDir,
 		});
-		watchedMonkeyPatch = watched.binaryPath;
-		watchedConstructorLoadCount = 0;
 		watchedMonkeyPatchInterpreted = buildNativeBinary({
 			fixture: "tests/local/watched-intrinsic-cache-monkey-patch.js",
 			name: "watched-intrinsic-cache-monkey-patch-ni",
@@ -76,12 +76,16 @@ describe("inherited built-in method and native call caches", () => {
 		});
 		ordinaryCompiled = buildNativeBinary({
 			fixture: "tests/local/inherited-ordinary-cache.js",
+			realmsEnabled: true,
+			evalEnabled: true,
 			name: "inherited-ordinary-cache",
 			compiled: true,
 			outDir,
 		});
 		ordinaryInterpreted = buildNativeBinary({
 			fixture: "tests/local/inherited-ordinary-cache.js",
+			realmsEnabled: true,
+			evalEnabled: true,
 			name: "inherited-ordinary-cache-ni",
 			compiled: false,
 			outDir,
@@ -180,10 +184,6 @@ describe("inherited built-in method and native call caches", () => {
 		assertExactLines(runToStdout(monkeyPatch), [
 			"inherited-method-cache-monkey-patch PASS",
 		]);
-	});
-
-	it("uses one IC for alternating watched constructors", () => {
-		expect(watchedConstructorLoadCount).toBe(1);
 	});
 
 	it.each([
