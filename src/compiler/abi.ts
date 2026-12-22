@@ -224,7 +224,7 @@ export const RootFrame = {
  * or one of the builtins it protects, and never returns to it. While it does,
  * reading `Math` and its members runs no code and yields the realm's own builtins.
  */
-export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_632;
+export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_640;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
 export const RealmVm = {
@@ -304,7 +304,7 @@ export const CACHE_POLY_COUNT_OFFSET = 66;
 export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_WATCHED_VALUE = 15;
-export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_584;
+export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_592;
 export const CACHE_MODE_SHAPE = 0;
 /** `MalArrayObject`'s dense elements, the u32 count of leading dense slots, and flags. */
 export const ARRAY_ELEMENTS_OFFSET = 24;
@@ -317,7 +317,7 @@ export const ARRAY_WRITABLE_FLAG = 1 << 4;
 export const VM_ARRAY_PROTOTYPE_OFFSET = 56_072;
 export const VM_ARRAY_PUSH_OFFSET = 56_088;
 export const VM_ARRAY_POP_OFFSET = 58_840;
-export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_568;
+export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_576;
 export const OBJECT_PROTOTYPE_OFFSET = 16;
 export const ARRAY_LENGTH_OFFSET = 32;
 export const ARRAY_CAPACITY_OFFSET = 36;

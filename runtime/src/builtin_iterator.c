@@ -1476,8 +1476,9 @@ __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
 
 /*
  * The step of a builtin iterator that does not go through its next method: 1 after a
- * step, -1 after a throw, 0 when the caller still calls next. A generator can hand over
- * the result object of an iterator it delegates to, whose `value` a skip leaves unread.
+ * step, -1 after a throw, 0 when the caller still calls next. A generator that delegates
+ * and an `Iterator.from` wrapper hand over the result object of another iterator, whose
+ * `value` a skip leaves unread.
  */
 static __attribute__((noinline)) int mal_vm_iterator_builtin_step(
     MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out, bool skip
@@ -1503,7 +1504,7 @@ static __attribute__((noinline)) int mal_vm_iterator_builtin_step(
         return generator_step;
     }
     if (mal_value_is_heap_type(record->iterator, MAL_HEAP_ITERATOR_HELPER_OBJECT)) {
-        return vm->iterator_helper_step(vm, record, value_out, done_out);
+        return vm->iterator_helper_step(vm, record, value_out, done_out, skip);
     }
     if (mal_value_is_heap_type(record->iterator, MAL_HEAP_REGEXP_STRING_ITERATOR_OBJECT)) {
         return mal_regexp_require_engine()->exact_iterator_step(

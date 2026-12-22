@@ -282,12 +282,6 @@ static bool mal_ih_step_flatmap(
     }
 }
 
-static MalValue mal_ih_step_wrap(MalVm *vm, MalIteratorHelperObject *self) {
-    // Iterator.from wrapper: forward the underlying step result directly.
-    MalCompletion result = mal_vm_call_value(vm, self->next_method, self->iterator, nullptr, 0);
-    return result.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : result.value;
-}
-
 static MalValue mal_ih_zip_get(MalVm *vm, MalValue array, i32 index);
 
 static bool mal_ih_step_concat(
@@ -645,11 +639,6 @@ static bool mal_ih_advance(
         case MAL_ITERATOR_HELPER_FLATMAP:
             ok = mal_ih_step_flatmap(vm, self, value_out, done_out);
             break;
-        case MAL_ITERATOR_HELPER_WRAP: {
-            MalIteratorRecord record = mal_ih_underlying(self);
-            ok = mal_vm_iterator_step(vm, &record, value_out, done_out);
-            break;
-        }
         case MAL_ITERATOR_HELPER_CONCAT:
             ok = mal_ih_step_concat(vm, self, value_out, done_out);
             break;
@@ -674,16 +663,66 @@ static bool mal_ih_advance(
     return ok;
 }
 
+/** The receiver of %IteratorHelperPrototype%'s methods, or null with a pending TypeError. */
+static MalIteratorHelperObject *mal_ih_receiver(MalVm *vm, MalValue this_value) {
+    if (mal_value_is_iterator_helper_object(this_value)) {
+        MalIteratorHelperObject *self = mal_value_to_iterator_helper_object(this_value);
+        if (self->kind != MAL_ITERATOR_HELPER_WRAP) return self;
+    }
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Receiver is not an Iterator Helper");
+    return nullptr;
+}
+
+/** RequireInternalSlot(this, [[Iterated]]), or null with a pending TypeError. */
+static MalIteratorHelperObject *mal_ih_wrapper_receiver(MalVm *vm, MalValue this_value) {
+    if (mal_value_is_iterator_helper_object(this_value)) {
+        MalIteratorHelperObject *self = mal_value_to_iterator_helper_object(this_value);
+        if (self->kind == MAL_ITERATOR_HELPER_WRAP) return self;
+    }
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Receiver is not a wrapped iterator");
+    return nullptr;
+}
+
+/*
+ * The methods of %WrapForValidIteratorPrototype% only forward. A wrapper has no state of
+ * its own, so it can be re-entered and still steps its iterator after a throw or an end.
+ */
+static MalValue mal_ih_wrapper_next(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    (void) args;
+    (void) arg_count;
+    (void) new_target;
+    (void) callee;
+    MalIteratorHelperObject *self = mal_ih_wrapper_receiver(vm, this_value);
+    if (self == nullptr) return mal_value_new_undefined();
+    MalCompletion result = mal_vm_call_value(vm, self->next_method, self->iterator, nullptr, 0);
+    return result.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : result.value;
+}
+
+static MalValue mal_ih_wrapper_return(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    (void) args;
+    (void) arg_count;
+    (void) new_target;
+    (void) callee;
+    MalIteratorHelperObject *self = mal_ih_wrapper_receiver(vm, this_value);
+    if (self == nullptr) return mal_value_new_undefined();
+    MalValue return_method;
+    if (!mal_vm_get_property(vm, self->iterator, mal_intrinsic_string_key(vm, "return"), &return_method)) {
+        return mal_value_new_undefined();
+    }
+    if (mal_value_is_nil(return_method)) {
+        return mal_vm_create_iter_result(vm, mal_value_new_undefined(), true);
+    }
+    MalCompletion result = mal_vm_call_value(vm, return_method, self->iterator, nullptr, 0);
+    return result.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : result.value;
+}
+
 static MalValue mal_ih_proto_next(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
     (void) new_target;
     (void) callee;
-    if (!mal_value_is_iterator_helper_object(this_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Receiver is not an Iterator Helper");
-        return mal_value_new_undefined();
-    }
-    MalIteratorHelperObject *self = mal_value_to_iterator_helper_object(this_value);
+    MalIteratorHelperObject *self = mal_ih_receiver(vm, this_value);
+    if (self == nullptr) return mal_value_new_undefined();
     // GeneratorValidate: a re-entrant next() (the body is already on the stack)
     // is a TypeError, not a recursive resume.
     if (self->running) {
@@ -697,34 +736,34 @@ static MalValue mal_ih_proto_next(MalVm *vm, MalValue this_value, const MalValue
         self->state.index = 1;
     }
     self->running = true;
-    MalValue result;
-    if (self->kind == MAL_ITERATOR_HELPER_WRAP) {
-        // %WrapForValidIteratorPrototype%.next forwards the exact result object.
-        result = mal_ih_step_wrap(vm, self);
-    } else {
-        MalValue value;
-        bool done;
-        result = mal_ih_advance(vm, self, &value, &done)
-            ? mal_vm_create_iter_result(vm, value, done)
-            : mal_value_new_undefined();
-    }
+    MalValue value;
+    bool done;
+    MalValue result = mal_ih_advance(vm, self, &value, &done)
+        ? mal_vm_create_iter_result(vm, value, done)
+        : mal_value_new_undefined();
     self->running = false;
     return result;
 }
 
 static int mal_ih_try_step(
     MalVm *vm, const MalIteratorRecord *record,
-    MalValue *value_out, bool *done_out
+    MalValue *value_out, bool *done_out, bool skip
 ) {
-    if (!mal_value_is_native_function_object(record->next_method) ||
-        mal_native_function_object_callback(
-            mal_value_to_native_function_object(record->next_method)) !=
-            mal_ih_proto_next) {
-        return 0;
-    }
-
+    if (!mal_value_is_native_function_object(record->next_method)) return 0;
+    MalNativeFunctionCallback next = mal_native_function_object_callback(
+        mal_value_to_native_function_object(record->next_method));
     MalIteratorHelperObject *self =
         mal_value_to_iterator_helper_object(record->iterator);
+    if (self->kind == MAL_ITERATOR_HELPER_WRAP) {
+        if (next != mal_ih_wrapper_next) return 0;
+        MalIteratorRecord wrapped = mal_ih_underlying(self);
+        vm->gc_native_frames++;
+        bool stepped = skip ? mal_vm_iterator_skip(vm, &wrapped, done_out)
+                            : mal_vm_iterator_step(vm, &wrapped, value_out, done_out);
+        vm->gc_native_frames--;
+        return stepped ? 1 : -1;
+    }
+    if (next != mal_ih_proto_next) return 0;
     if (self->running) {
         mal_vm_throw_error(
             vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -753,33 +792,15 @@ static int mal_ih_try_step(
 }
 
 static MalValue mal_ih_proto_return(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    (void) args;
+    (void) arg_count;
     (void) new_target;
     (void) callee;
-    if (!mal_value_is_iterator_helper_object(this_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Receiver is not an Iterator Helper");
-        return mal_value_new_undefined();
-    }
-    MalIteratorHelperObject *self = mal_value_to_iterator_helper_object(this_value);
+    MalIteratorHelperObject *self = mal_ih_receiver(vm, this_value);
+    if (self == nullptr) return mal_value_new_undefined();
     if (self->running) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator Helper is already running");
         return mal_value_new_undefined();
-    }
-    (void) args;
-    (void) arg_count;
-
-    // The Iterator.from wrapper has %WrapForValidIteratorPrototype%.return
-    // semantics: forward to the underlying return() (with no arguments) and
-    // hand back its result object directly, rather than synthesizing one.
-    if (self->kind == MAL_ITERATOR_HELPER_WRAP) {
-        MalValue return_method;
-        if (!mal_vm_get_property(vm, self->iterator, mal_intrinsic_string_key(vm, "return"), &return_method)) {
-            return mal_value_new_undefined();
-        }
-        if (mal_value_is_nil(return_method)) {
-            return mal_vm_create_iter_result(vm, mal_value_new_undefined(), true);
-        }
-        MalCompletion completion = mal_vm_call_value(vm, return_method, self->iterator, nullptr, 0);
-        return completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : completion.value;
     }
 
     // Already completed (exhausted or previously returned): do not forward.
@@ -829,7 +850,10 @@ static MalValue mal_ih_new(MalVm *vm, MalIteratorHelperKind kind, const MalItera
     // Every image that can create a helper installs its next protocol.
     assert(vm->iterator_helper_step != nullptr);
     MalIteratorHelperObject *helper = mal_heap_alloc(&vm->heap, sizeof(MalIteratorHelperObject), MAL_HEAP_ITERATOR_HELPER_OBJECT);
-    mal_object_init_deferred(&vm->heap, &helper->object, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ITERATOR_HELPER_PROTOTYPE]));
+    MalIntrinsic prototype = kind == MAL_ITERATOR_HELPER_WRAP
+        ? MAL_INTRINSIC_WRAP_FOR_VALID_ITERATOR_PROTOTYPE
+        : MAL_INTRINSIC_ITERATOR_HELPER_PROTOTYPE;
+    mal_object_init_deferred(&vm->heap, &helper->object, mal_value_to_object(vm->intrinsics[prototype]));
     helper->kind = kind;
     helper->iterator = record->iterator;
     helper->next_method = record->next_method;
@@ -1977,6 +2001,11 @@ static void mal_iterator_helper_define_next(
     X(iterator_helper_protocol_return, "return", mal_intrinsic_define_method_n, 0, mal_ih_proto_return)
 MAL_DEFINE_CUSTOM_MEMBER_GROUP(iterator_helper_protocol, MAL_ITERATOR_HELPER_PROTOCOL)
 
+#define MAL_ITERATOR_WRAPPER_PROTOCOL(X) \
+    X(iterator_wrapper_protocol_next, "next", 0, mal_ih_wrapper_next) \
+    X(iterator_wrapper_protocol_return, "return", 0, mal_ih_wrapper_return)
+MAL_DEFINE_BUILTIN_MEMBER_GROUP(iterator_wrapper_protocol, MAL_ITERATOR_WRAPPER_PROTOCOL)
+
 void mal_builtin_iterator_helpers_install(MalVm *vm) {
     MalObject *iterator_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ITERATOR_PROTOTYPE]);
 
@@ -1994,6 +2023,10 @@ void mal_builtin_iterator_helpers_install(MalVm *vm) {
         MAL_PROPERTY_CONFIGURABLE
     );
     mal_object_define_own(helper_prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &tag_desc);
+
+    MalObject *wrapper_prototype = mal_object_new(&vm->heap, iterator_prototype);
+    vm->intrinsics[MAL_INTRINSIC_WRAP_FOR_VALID_ITERATOR_PROTOTYPE] = mal_value_from_object(wrapper_prototype);
+    mal_builtin_members_define(vm, wrapper_prototype, MAL_BUILTIN_MEMBER_iterator_wrapper_protocol);
 
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap,

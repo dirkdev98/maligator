@@ -108,6 +108,14 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 		],
 	},
 	{
+		name: "iterator_wrapper_protocol",
+		family: "iterator",
+		members: [
+			["iterator_wrapper_protocol_next", "next", false],
+			["iterator_wrapper_protocol_return", "return", false],
+		],
+	},
+	{
 		name: "string_members_1",
 		family: "base",
 		members: [

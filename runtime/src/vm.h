@@ -2814,7 +2814,7 @@ typedef struct MalVm {
     /** Node Fetch bodies use the realm's selected byte conversion. */
     MalValue (*node_body_chunk_converter)(MalVm *vm, MalValue chunk, MalValue encoding);
     int (*iterator_helper_step)(
-        MalVm *vm, const struct MalIteratorRecord *record, MalValue *value, bool *done);
+        MalVm *vm, const struct MalIteratorRecord *record, MalValue *value, bool *done, bool skip);
     u64 async_next_id;
     MalAsyncExecution async_execution;
     MalValue async_resource_key;

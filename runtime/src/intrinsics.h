@@ -576,6 +576,8 @@ typedef enum MalIntrinsic {
     MAL_INTRINSIC_TRY_TYPED_ARRAY_SUBARRAY_EXTENTS,
     /* The CommonJS entry's module, shared by wrapper and created require functions. */
     MAL_INTRINSIC_CJS_MAIN_MODULE,
+    // %WrapForValidIteratorPrototype%, the prototype of what `Iterator.from` wraps.
+    MAL_INTRINSIC_WRAP_FOR_VALID_ITERATOR_PROTOTYPE,
 
     MAL_INTRINSIC_COUNT,
 } MalIntrinsic;
