@@ -38,6 +38,10 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 	 */
 	beforeAll(() => {
 		const pack = prepareHostPack({}).packJson;
+		const evalPack = prepareHostPack({
+			realmsEnabled: true,
+			runtimeCompiler: true,
+		}).packJson;
 		const root = realpathSync(scratchRoot());
 		const checkout = path.join(root, "checkout");
 		for (const entry of [
@@ -82,6 +86,13 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 		cpSync(path.dirname(pack), path.join(installation, PREBUILT_RUNTIME_DIRECTORY), {
 			recursive: true,
 		});
+		cpSync(
+			path.dirname(evalPack),
+			path.join(installation, PREBUILT_RUNTIME_DIRECTORY, "eval"),
+			{
+				recursive: true,
+			},
+		);
 		rmSync(checkout, { recursive: true });
 	}, PREPARE_TIMEOUT_MS);
 	afterAll(removeProjects);
@@ -144,6 +155,54 @@ try {
 			const run = installed(project, built.stdout.trim(), []);
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout).toBe("sums 6,9 function function :status\n");
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"builds an eval-enabled application and pool worker from the installed eval pack",
+		() => {
+			const project = projectWith(realpathSync(scratchRoot()), {
+				"package.json": '{ "name": "eval-app", "type": "module" }\n',
+				"maligator.build.ts": "export default { engine: { eval: true } };\n",
+				"main.mjs": `import { createPool, createWorkerUrl } from "maligator:workers";
+
+const [source, body] = process.argv.slice(2);
+const run = (0, eval);
+const value = { toString() { throw new Error("eval coerced its input"); } };
+console.log(run(source), run("var __empty") === undefined, run(value) === value);
+
+globalThis.offset = 12;
+function make() {
+	const offset = 2;
+	return Function("p", body);
+}
+const a = make(), b = make();
+console.log(a(3), a !== b, a.prototype !== b.prototype);
+
+const pool = createPool(createWorkerUrl("./jobs.mjs", import.meta.url), { size: 1 });
+try {
+	console.log(await pool.run("compile", [source, 5]));
+} finally {
+	await pool.terminate();
+}
+`,
+				"jobs.mjs": `export function compile(_context, source, offset) {
+	return eval(source) + offset;
+}
+`,
+			});
+			const built = installed(project, path.join(installation, "bin/maligator"), [
+				"build",
+				"main.mjs",
+			]);
+			expect(built.status, built.stderr).toBe(0);
+			const run = installed(project, built.stdout.trim(), [
+				"1; if (true) { 6 * 7 }",
+				"return p + offset",
+			]);
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toBe("42 true true\n15 true true\n47\n");
 		},
 		BUILD_TIMEOUT_MS,
 	);
