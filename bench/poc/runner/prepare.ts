@@ -124,7 +124,9 @@ export function prepareRunner(
 							"-Xclang",
 							"-fsanitize-address-use-after-return=never",
 						]
-					: [];
+					: pack.sanitizer === "tsan"
+						? ["-fsanitize=thread"]
+						: [];
 		for (const [source, output] of [
 			[runnerSource, object],
 			[executorSource, executor],

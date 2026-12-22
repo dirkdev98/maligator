@@ -24,6 +24,7 @@ import {
 	perfStatsEnabled,
 	sanitizerMode,
 } from "../../../src/build-flags.ts";
+import type { SanitizerMode } from "../../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
 import {
@@ -48,13 +49,12 @@ import {
 	readPack,
 	readPackManifest,
 	resolvePack,
+	supportsPackSanitizer,
 } from "../../../src/driver/pack.ts";
-export type { PackSanitizer } from "../../../src/driver/pack.ts";
 import type {
 	DarwinPackManifest,
 	LinuxPackManifest,
 	LinuxPackTarget,
-	PackSanitizer,
 	PrimordialPolicy,
 	ResolvedPack,
 	RuntimeCompilerComponent,
@@ -117,7 +117,7 @@ export type LinuxRuntimePack = ResolvedPack<PreparedLinuxManifest>;
 export interface PreparePackOptions {
 	/** Directory holding one subdirectory per pack identity. */
 	readonly store?: string;
-	readonly sanitizer?: PackSanitizer;
+	readonly sanitizer?: SanitizerMode;
 	readonly profileEnabled?: boolean;
 	readonly primordials?: PrimordialPolicy;
 	readonly realmsEnabled?: boolean;
@@ -281,9 +281,15 @@ function packVariant(options: PreparePackOptions, environment: NodeJS.ProcessEnv
 	};
 }
 
-function linuxAsanArchive(environment: NodeJS.ProcessEnv): PackInput {
-	for (const name of ["libclang_rt.asan-x86_64.a", "libclang_rt.asan.a"]) {
-		const directory = environment.MALIGATOR_LINUX_ASAN_RUNTIME_DIR;
+function linuxSanitizerArchive(
+	sanitizer: "asan" | "tsan",
+	environment: NodeJS.ProcessEnv,
+): PackInput {
+	for (const name of [
+		`libclang_rt.${sanitizer}-x86_64.a`,
+		`libclang_rt.${sanitizer}.a`,
+	]) {
+		const directory = environment.MALIGATOR_LINUX_SANITIZER_RUNTIME_DIR;
 		const source =
 			directory === undefined
 				? run(
@@ -296,7 +302,7 @@ function linuxAsanArchive(environment: NodeJS.ProcessEnv): PackInput {
 			return { name, source, digest: artifactFileDigest(source) };
 	}
 	throw new Error(
-		"Linux ASan needs Clang's x86-64 compiler-rt archive; install it or set MALIGATOR_LINUX_ASAN_RUNTIME_DIR",
+		`Linux ${sanitizer} needs Clang's x86-64 compiler-rt archive; install it or set MALIGATOR_LINUX_SANITIZER_RUNTIME_DIR`,
 	);
 }
 
@@ -308,7 +314,7 @@ function packEnvironment(
 	const sanitizer = options.sanitizer ?? "none";
 	environment.MAL_UBSAN = sanitizer === "ubsan" ? "1" : "0";
 	environment.MAL_ASAN = sanitizer === "asan" ? "1" : "0";
-	environment.MAL_TSAN = "0";
+	environment.MAL_TSAN = sanitizer === "tsan" ? "1" : "0";
 	// R06 targets the oldest supported release, not the host's. Clang, rustc and the
 	// `cc` crate all read this, and it is part of the runtime artifacts' identity.
 	if (target === "aarch64-apple-darwin")
@@ -803,7 +809,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	};
 	const environment = packEnvironment(options, "aarch64-apple-darwin");
 	const sanitizer = sanitizerMode(environment);
-	if (sanitizer !== "none" && sanitizer !== "ubsan")
+	if (!supportsPackSanitizer("aarch64-apple-darwin", sanitizer))
 		throw new Error(`the Darwin pack has no ${sanitizer} variant`);
 	if (options.runtimeCompiler && options.realmsEnabled !== true)
 		throw new Error(
@@ -847,7 +853,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	// as the availability checks, so a direct link has to list them itself.
 	const toolchainInputs: Array<PackInput> = [
 		"libclang_rt.osx.a",
-		...(sanitizer === "ubsan" ? ["libclang_rt.ubsan_osx_dynamic.dylib"] : []),
+		...(sanitizer === "none" ? [] : [`libclang_rt.${sanitizer}_osx_dynamic.dylib`]),
 	].map((name) => {
 		const source = path.join(clangLibraries, name);
 		return { name, source, digest: artifactFileDigest(source) };
@@ -1001,7 +1007,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				sdk.path,
 				...runtime.flags,
 				...DARWIN_PACK_LINK_FLAGS,
-				...(sanitizer === "ubsan" ? ["-rpath", { directory: "lib" }] : []),
+				...(sanitizer === "none" ? [] : ["-rpath", { directory: "lib" }]),
 				"-lSystem",
 			],
 			minimumOs,
@@ -1152,7 +1158,7 @@ export function prepareLinuxPack(
 ): PreparedLinuxPack {
 	const { target = LINUX_PACK_TARGET } = options;
 	const sanitizer = options.sanitizer ?? "none";
-	if (sanitizer !== "none" && (target !== LINUX_PACK_TARGET || sanitizer !== "asan"))
+	if (!supportsPackSanitizer(target, sanitizer))
 		throw new Error(`the ${target} pack has no ${sanitizer} variant`);
 	if (options.runtimeCompiler && options.realmsEnabled !== true)
 		throw new Error(
@@ -1171,8 +1177,11 @@ export function prepareLinuxPack(
 		target,
 		environment,
 	);
-	const asan = sanitizer === "asan" ? linuxAsanArchive(environment) : undefined;
-	const packFlags = asan === undefined ? LINUX_PACK_LINK_FLAGS : [];
+	const sanitizerRuntime =
+		sanitizer === "asan" || sanitizer === "tsan"
+			? linuxSanitizerArchive(sanitizer, environment)
+			: undefined;
+	const packFlags = sanitizerRuntime === undefined ? LINUX_PACK_LINK_FLAGS : [];
 	const context = resolveNativeBuildContext({
 		runtimeDirectory,
 		environment,
@@ -1222,7 +1231,7 @@ export function prepareLinuxPack(
 			),
 			runtimeFlags: runtime.flags,
 			packFlags,
-			sanitizerRuntime: asan?.digest,
+			sanitizerRuntime: sanitizerRuntime?.digest,
 			...(options.runtimeCompiler ? { runtimeCompiler: runtimeCompilerDigests() } : {}),
 		}),
 	);
@@ -1311,10 +1320,15 @@ export function prepareLinuxPack(
 			...inPack(runtime.inputs.map(({ source }) => source)),
 		];
 		const libraryFiles = inPack(system.libraries.map(({ file }) => file));
-		const sanitizerInputs = asan === undefined ? [] : [path.join("lib", asan.name)];
-		if (asan !== undefined) {
+		const sanitizerInputs =
+			sanitizerRuntime === undefined ? [] : [path.join("lib", sanitizerRuntime.name)];
+		if (sanitizerRuntime !== undefined) {
 			const file = path.join(staging, sanitizerInputs[0]!);
-			copyPrivately(asan.source, file, statSync(asan.source).size);
+			copyPrivately(
+				sanitizerRuntime.source,
+				file,
+				statSync(sanitizerRuntime.source).size,
+			);
 			objectCount += verifyElfObjects(file, target);
 		}
 		const pack: PreparedLinuxManifest = {
@@ -1328,9 +1342,9 @@ export function prepareLinuxPack(
 				...packFlags,
 				...system.flags,
 				...runtimeFlags.filter((flag) => !system.flags.includes(flag)),
-				// Keep ASan's interceptors and init sections even if the program itself
-				// has no instrumented instructions. Compiler-rt also carries UBSan.
-				...(asan === undefined
+				// Keep the sanitizer's interceptors and init sections even if the program
+				// itself has no instrumented instructions. Its archive also carries UBSan.
+				...(sanitizerRuntime === undefined
 					? []
 					: [
 							"--export-dynamic",
@@ -1448,7 +1462,8 @@ if (import.meta.main) {
 	if (
 		values.sanitizer !== "none" &&
 		values.sanitizer !== "ubsan" &&
-		values.sanitizer !== "asan"
+		values.sanitizer !== "asan" &&
+		values.sanitizer !== "tsan"
 	) {
 		throw new Error(`unsupported sanitizer: ${values.sanitizer}`);
 	}

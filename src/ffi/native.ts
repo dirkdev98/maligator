@@ -57,7 +57,7 @@ export async function prepareNativeFfi(
 		...env,
 		MAL_ASAN: pack.sanitizer === "asan" ? "1" : "0",
 		MAL_UBSAN: pack.sanitizer === "ubsan" ? "1" : "0",
-		MAL_TSAN: "0",
+		MAL_TSAN: pack.sanitizer === "tsan" ? "1" : "0",
 	};
 	const linux = darwin
 		? undefined

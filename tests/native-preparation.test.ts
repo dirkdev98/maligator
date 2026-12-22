@@ -72,8 +72,8 @@ describe("native runtime pack preparation", () => {
 		expect(process.env.MALIGATOR_RUNTIME_PACK).toBe("/prepared/linux-asan/pack.json");
 	});
 
-	it("leaves an unsupported sanitizer to the fixture build", () => {
-		vi.stubEnv("MAL_TSAN", "1");
+	it("leaves a sanitizer the target has no pack for to the fixture build", () => {
+		vi.stubEnv("MAL_ASAN", "1");
 		setup();
 		expect(process.env.MALIGATOR_RUNTIME_PACK).toBeUndefined();
 	});

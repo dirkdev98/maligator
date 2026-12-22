@@ -3,11 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import type { SanitizerMode } from "../../../src/build-flags.ts";
 import { captureRunManifest, writeResult } from "../manifest.ts";
 import { compileCFixture, linkWithPack } from "../pack/link.ts";
 import type { PackLink } from "../pack/link.ts";
 import { preparePack } from "../pack/prepare.ts";
-import type { PackSanitizer, PreparedPack } from "../pack/prepare.ts";
+import type { PreparedPack } from "../pack/prepare.ts";
 
 export type BoundaryVariant = "return" | "throw" | "uncaught" | "unrooted";
 export type BoundaryRoots = "precise" | "conservative";
@@ -167,7 +168,7 @@ if (import.meta.main) {
 			sanitizer: { type: "string", multiple: true, default: ["none", "ubsan"] },
 		},
 	});
-	const sanitizers = values.sanitizer.map((sanitizer): PackSanitizer => {
+	const sanitizers = values.sanitizer.map((sanitizer): SanitizerMode => {
 		if (sanitizer !== "none" && sanitizer !== "ubsan") {
 			throw new Error(`unsupported sanitizer: ${sanitizer}`);
 		}

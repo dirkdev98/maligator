@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
+import type { SanitizerMode } from "../build-flags.ts";
 import { PACK_ABI_VERSION } from "../compiler/abi.ts";
 import { prebuiltRuntimeTarget } from "../prebuilt-runtime.ts";
 import {
@@ -55,24 +56,18 @@ interface PackRecipe {
 
 export type PrimordialPolicy = "locked" | "mutable";
 
-export type PackSanitizer = "none" | "ubsan" | "asan";
-
-export function supportsPackSanitizer(
-	target: unknown,
-	sanitizer: string,
-): sanitizer is PackSanitizer {
+export function supportsPackSanitizer(target: unknown, sanitizer: string): boolean {
 	return (
 		sanitizer === "none" ||
-		(target === "aarch64-apple-darwin" && sanitizer === "ubsan") ||
-		(target === "x86_64-unknown-linux-gnu" && sanitizer === "asan")
+		(target === "aarch64-apple-darwin" &&
+			(sanitizer === "ubsan" || sanitizer === "tsan")) ||
+		(target === "x86_64-unknown-linux-gnu" &&
+			(sanitizer === "asan" || sanitizer === "tsan"))
 	);
 }
 
 /** Whether a pack for `target` and `sanitizer` can carry the runtime compiler component. */
-export function supportsRuntimeCompiler(
-	target: unknown,
-	sanitizer: string,
-): sanitizer is PackSanitizer {
+export function supportsRuntimeCompiler(target: unknown, sanitizer: string): boolean {
 	return (
 		PACK_TARGETS.some((triple) => triple === target) &&
 		supportsPackSanitizer(target, sanitizer)
@@ -80,7 +75,7 @@ export function supportsRuntimeCompiler(
 }
 
 export interface PackManifest extends PackRecipe {
-	readonly sanitizer?: PackSanitizer;
+	readonly sanitizer?: SanitizerMode;
 	readonly perfStats?: boolean;
 	readonly profileEnabled?: boolean;
 	readonly primordials?: PrimordialPolicy;

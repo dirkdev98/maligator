@@ -121,10 +121,10 @@ its counters as JSON on stderr when the isolate ends. Compiled code counts towar
 heap limit until its last closure dies, and `process.memoryUsage()` reports it in
 `heapTotal` and `heapUsed`, as Node does.
 
-The x86-64 Linux sanitizer pack compiles runtime C with Zig and links Clang's
-compiler-rt ASan+UBSan runtime statically. Install the x86-64 Linux compiler-rt
-archives alongside Clang. When preparing the pack on macOS, set
-`MALIGATOR_LINUX_ASAN_RUNTIME_DIR` to the Linux compiler-rt library directory.
+The x86-64 Linux sanitizer packs compile runtime C with Zig and link Clang's
+compiler-rt runtime statically: ASan with UBSan, or ThreadSanitizer. Install the x86-64
+Linux compiler-rt archives alongside Clang. When preparing such a pack on macOS, set
+`MALIGATOR_LINUX_SANITIZER_RUNTIME_DIR` to the Linux compiler-rt library directory.
 
 Each pack lives under `<user-cache>/maligator/v1/poc-runtime-packs/<identity>/`, and
 preparation reuses the pack whose identity matches the sources and toolchain. The

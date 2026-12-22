@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { preparePack } from "../../bench/poc/pack/prepare.ts";
-import type { PackSanitizer } from "../../bench/poc/pack/prepare.ts";
 import {
 	boundaryCases,
 	buildBoundaryCaller,
@@ -13,6 +12,7 @@ import {
 	runBoundaryCase,
 } from "../../bench/poc/runtime-boundary/boundary.ts";
 import type { BoundaryOracle } from "../../bench/poc/runtime-boundary/boundary.ts";
+import type { SanitizerMode } from "../../src/build-flags.ts";
 import { hostTarget } from "./support.ts";
 
 // Preparation compiles the runtime, sanitized or not, when the artifact cache lacks it.
@@ -47,7 +47,7 @@ describe.skipIf(!buildsBoundaryCaller)(
 			if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
 		});
 
-		describe.each<{ sanitizer: PackSanitizer }>([
+		describe.each<{ sanitizer: SanitizerMode }>([
 			{ sanitizer: "none" },
 			{ sanitizer: "ubsan" },
 		])("with sanitizer $sanitizer", ({ sanitizer }) => {

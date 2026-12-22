@@ -990,6 +990,12 @@ static uintptr_t vm_word(MalVm *vm, size_t offset) {
     return word;
 }
 
+/* A collector helper raises this limit from its own thread to make the program stop. */
+static uintptr_t entry_stack_limit(MalVm *vm) {
+    const uint8_t *limit = (const uint8_t *) vm + MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET;
+    return atomic_load_explicit((const _Atomic(uintptr_t) *) limit, memory_order_relaxed);
+}
+
 static int32_t binary_op(uint8_t op) {
     switch (op) {
     case MAL_OP_ADD: return MAL_POC_ADD;
@@ -1087,7 +1093,7 @@ static __attribute__((noinline)) MalValue run(
     if (limit != 0 && (sp < frame || sp - frame < limit))
         mal_poc_stack_overflow(vm);
     else {
-        const bool poll_entry = sp - frame < vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET);
+        const bool poll_entry = sp - frame < entry_stack_limit(vm);
         MalFrameDescriptor descriptor = {.function_index = record.function};
         MalRootFrame roots = {.desc = &descriptor};
         if (precise) mal_poc_push_root_frame(vm, &roots);
@@ -1491,7 +1497,7 @@ static __attribute__((noinline)) MalValue execute(
                 result = (family->definition->row.flags & MAL_POC_DEFINITION_GENERATOR)
                     ? mal_poc_generator_complete(vm, entry_state, values[a]) : values[a];
                 // Deep recursions unwind through returns alone, so they poll as entries do.
-                return vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET) == UINTPTR_MAX
+                return entry_stack_limit(vm) == UINTPTR_MAX
                     ? mal_poc_leave(vm, result) : result;
             case MAL_OP_JUMP: {
                 gather(list, values, family->operands, b, c);
@@ -1533,7 +1539,7 @@ static __attribute__((noinline)) MalValue execute(
          * handler.
          */
         if (block <= from &&
-            (uintptr_t) __builtin_frame_address(0) < vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET)) {
+            (uintptr_t) __builtin_frame_address(0) < entry_stack_limit(vm)) {
             if (roots != nullptr) {
                 int32_t next = family->block_start[block] + (int32_t) phi_count(family, block);
                 publish_root_row(family, &family->data[next], roots, &descriptor,

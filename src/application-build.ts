@@ -4,12 +4,13 @@ import type { CommandProducers } from "./asset-producers.ts";
 import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { perfStatsEnabled, sanitizerMode } from "./build-flags.ts";
+import type { SanitizerMode } from "./build-flags.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
 import type { BuildCommand, DevCommand, RunCommand, TestCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildConfigTypeStripper } from "./definition-module.ts";
 import type { BuildOptions, BuildOutcome } from "./driver/build.ts";
-import type { PackSanitizer, PackTarget, PrimordialPolicy } from "./driver/pack.ts";
+import type { PackTarget, PrimordialPolicy } from "./driver/pack.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
 import { FfiInputs } from "./ffi/inputs.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
@@ -27,7 +28,7 @@ export const RUNTIME_PACK_OVERRIDE = "MALIGATOR_RUNTIME_PACK";
 export type RuntimePackLocator = (
 	target: PackTarget,
 	onPrepare: () => void,
-	sanitizer: PackSanitizer,
+	sanitizer: SanitizerMode,
 	environment: NodeJS.ProcessEnv,
 	primordials: PrimordialPolicy,
 	realmsEnabled: boolean,
