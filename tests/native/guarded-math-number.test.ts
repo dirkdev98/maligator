@@ -109,7 +109,7 @@ it("preserves generic observations through integer fusion fallbacks", () => {
 	}
 }, 300_000);
 
-it("takes exp and log2 from a math library that is exact where the result is", () => {
+it("gives exp and log2 the results of Node where a precise math library has no choice", () => {
 	const fixture = "tests/local/exact-math-library.mjs";
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-exact-math-"));
 	try {
