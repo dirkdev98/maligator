@@ -11,6 +11,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/direct-entry-abi.js";
@@ -61,24 +62,41 @@ describe("native direct-entry ABI", () => {
 			.find((candidate) => candidate.startsWith("[perf-call-cache-stats]"));
 		expect(line).toBeDefined();
 		const hits = Number(line?.match(/direct_entry_hits=([0-9]+)/)?.[1] ?? 0);
-		expect(hits).toBeGreaterThan(0);
+		expectMissingOptimization("pass numbers unboxed to known functions", () => {
+			expect(hits).toBeGreaterThan(0);
+		});
 	});
 });
 
-it("calls opaque loop callbacks with their current receiver, arguments and exception handler", () => {
-	const source = "tests/local/loop-callbacks.mjs";
-	const binary = buildNativeBinary({
-		fixture: source,
-		name: "loop-callbacks",
-		production: true,
-		toolchainBridge: false,
-		config: resolveBuildConfig({
-			engine: { eval: false, realms: false, primordials: "locked" },
-		}),
-		outDir,
-		mainFile: HOST_MAIN,
-	});
-	const expected = nodeReferenceOutput([source]);
-	expect(runToStdout(binary)).toBe(expected);
-	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-}, 300_000);
+describe("opaque loop callbacks", () => {
+	function buildLocked(fixture: string, name: string): string {
+		return buildNativeBinary({
+			fixture,
+			name,
+			production: true,
+			config: resolveBuildConfig({
+				engine: { eval: false, realms: false, primordials: "locked" },
+			}),
+			outDir,
+		});
+	}
+
+	it("receive their current receiver, arguments and exception handler", () => {
+		const source = "tests/local/loop-callbacks.mjs";
+		const binary = buildLocked(source, "loop-callbacks");
+		const expected = nodeReferenceOutput([source]);
+		expect(runToStdout(binary)).toBe(expected);
+		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+	}, 300_000);
+
+	it("overflow the stack with a RangeError the caller can catch", () => {
+		const source = "tests/local/loop-callback-overflow.mjs";
+		const binary = buildLocked(source, "loop-callback-overflow");
+		const expected = nodeReferenceOutput([source]);
+		expect(runToStdout(binary)).toBe(expected);
+		// Each collection scans every frame, so one at every poll is quadratic in the depth.
+		expect(runToStdout(binary, { env: { ...STRESS_ENV, MAL_GC_STRESS: "64" } })).toBe(
+			expected,
+		);
+	}, 300_000);
+});

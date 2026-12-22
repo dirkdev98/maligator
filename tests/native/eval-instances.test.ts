@@ -298,6 +298,17 @@ for (let i = 0; i < 100; i++) {
 console.log(sum);
 `;
 
+const SUSPENDED_CODE = `let open;
+const gate = new Promise((resolve) => { open = resolve; });
+const waiting = (0, eval)("(async (gate, name) => { const held = { name }; const read = () => held.name; await gate; return [held.name, read(), this === undefined]; })")(gate, "async");
+const steps = (0, eval)("(function* (name) { const held = [name]; held.push(yield held[0]); return held.join(); })")("generator");
+const first = steps.next().value;
+let sum = 0;
+for (let i = 0; i < 40; i++) sum += (0, eval)("(() => { const values = [" + i + "]; return values.map((x) => x)[0]; })")();
+open();
+waiting.then((result) => console.log(sum, first, steps.next("resumed").value, result.join()));
+`;
+
 const EXHAUSTED_STACK = `const errors = [];
 function deepest(attempt) {
 	try { deepest(attempt); } catch {
@@ -476,6 +487,13 @@ describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
 		test("an eval function used as a prototype is released once at exit", () => {
 			const target = evalProgram(pack, "locked", RELEASED_PROTOTYPES);
 			expect(run(target, POISON_AT_EXIT)).toBe("4950\n");
+		}, 120_000);
+
+		test("suspended runtime code resumes after other code was compiled and collected", () => {
+			const target = evalProgram(pack, "locked", SUSPENDED_CODE);
+			const expected = nodeReferenceOutput([target.graph.entry]);
+			expect(run(target)).toBe(expected);
+			expect(run(target, STRESS_ENV)).toBe(expected);
 		}, 120_000);
 
 		test("compiling on an exhausted stack throws the caller's RangeError and later code compiles", () => {
