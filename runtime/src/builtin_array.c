@@ -952,7 +952,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
     if (!mal_vm_get_iterator_method(vm, source, &method)) {
         return mal_value_new_undefined();
     }
-    if (!mal_value_is_undefined(method) && !mal_value_is_callable(method)) {
+    if (!mal_value_is_nil(method) && !mal_value_is_callable(method)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Array.from iterator is not callable");
         return mal_value_new_undefined();

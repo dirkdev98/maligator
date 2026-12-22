@@ -6851,23 +6851,6 @@ static bool mal_vm_resolve_synthetic_property(MalVm *vm, MalValue object_value, 
     return false;
 }
 
-static bool mal_vm_get_from_prototype_slot(MalVm *vm, MalIntrinsic prototype_slot, MalValue receiver, MalKey key, MalValue *out) {
-    MalPropertyResolution resolution = mal_object_resolve_property(
-        mal_value_to_object(vm->intrinsics[prototype_slot]),
-        key
-    );
-    if (!resolution.found) {
-        *out = mal_value_new_undefined();
-        return true;
-    }
-
-    if (mal_native_function_lazy_prototype(resolution.holder, resolution.desc)) {
-        *out = mal_vm_function_prototype(vm, mal_value_from_object(resolution.holder));
-        return true;
-    }
-    return mal_vm_desc_read(vm, resolution.desc, receiver, out);
-}
-
 // A null name selects @@toPrimitive. Until an object keeps @@toPrimitive in its
 // shape, a table that has never held a public symbol proves the hook is absent.
 static bool mal_vm_get_primitive_method(
@@ -7145,27 +7128,15 @@ bool mal_vm_get_property_with_receiver(MalVm *vm, MalValue object_value, MalKey 
                 // Indices past the length are not own, so they are inherited.
                 if (mal_vm_array_elements_intact(vm)) return true;
             }
-
-            return mal_vm_get_from_prototype_slot(vm, MAL_INTRINSIC_STRING_PROTOTYPE, receiver, key, out);
         }
 
-        if (mal_vm_value_is_number(object_value)) {
-            return mal_vm_get_from_prototype_slot(vm, MAL_INTRINSIC_NUMBER_PROTOTYPE, receiver, key, out);
-        }
-
-        if (mal_value_is_boolean(object_value)) {
-            return mal_vm_get_from_prototype_slot(vm, MAL_INTRINSIC_BOOLEAN_PROTOTYPE, receiver, key, out);
-        }
-
-        if (mal_value_is_symbol(object_value)) {
-            return mal_vm_get_from_prototype_slot(vm, MAL_INTRINSIC_SYMBOL_PROTOTYPE, receiver, key, out);
-        }
-
-        if (mal_value_is_bigint(object_value)) {
-            return mal_vm_get_from_prototype_slot(vm, MAL_INTRINSIC_BIGINT_PROTOTYPE, receiver, key, out);
-        }
-
-        return true;
+        u8 kind = mal_vm_primitive_method_kind(object_value);
+        if (kind == 0) return true;
+        // GetValue reads through ToObject(value). No wrapper is needed, since its only
+        // own properties are the string's, answered above.
+        return mal_vm_ordinary_get(
+            vm, mal_value_to_object(vm->intrinsics[mal_vm_primitive_method_proto_slot(kind)]),
+            key, receiver, out);
     }
 
     // Fast path: a present dense array element is an own writable data property,

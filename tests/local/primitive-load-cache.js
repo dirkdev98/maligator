@@ -185,5 +185,82 @@ String.prototype.charCodeAt = function () {
 };
 ok("string method replacement", loadStringMethod("cache")(0) === 97);
 
+function loadKey(value) {
+	return value.key;
+}
+function callMethod(value) {
+	return value.method("argument");
+}
+for (const [Wrapper, value] of [
+	[Number, 5],
+	[Boolean, false],
+	[String, "text"],
+	[Symbol, Symbol("receiver")],
+	[BigInt, 7n],
+]) {
+	const wrapperPrototype = Wrapper.prototype;
+	const parent = Object.getPrototypeOf(wrapperPrototype);
+	const { toString } = wrapperPrototype;
+	for (let i = 0; i < rounds; i++) {
+		ok("an absent primitive property is undefined", loadKey(value) === undefined);
+		ok("a warm computed read is undefined", loadDynamic(value, "key") === undefined);
+	}
+
+	let trapped = 0;
+	const receivers = new Set();
+	Object.setPrototypeOf(
+		wrapperPrototype,
+		new Proxy(
+			{},
+			{
+				get(target, key, receiver) {
+					"use strict";
+					collect();
+					trapped++;
+					receivers.add(receiver);
+					if (key !== "method") return ["trap", key].join(" ");
+					return function (argument) {
+						return this === value ? argument : "boxed";
+					};
+				},
+				set(target, key, stored, receiver) {
+					receivers.add(receiver);
+					return true;
+				},
+			},
+		),
+	);
+	for (let i = 0; i < rounds; i++) {
+		ok("a named read reaches the proxy", loadKey(value) === "trap key");
+		ok("a computed read reaches the proxy", loadDynamic(value, "key") === "trap key");
+		ok("an index read reaches the proxy", loadDynamic(value, 9) === "trap 9");
+		ok("a method call reaches the proxy", callMethod(value) === "argument");
+		ok("an own prototype method comes first", value.toString === toString);
+		value.key = i;
+	}
+	ok("the trap runs once per read", trapped === rounds * 4);
+	ok("traps receive the primitive", receivers.size === 1 && receivers.has(value));
+
+	Object.setPrototypeOf(
+		wrapperPrototype,
+		new Proxy(
+			{
+				get key() {
+					"use strict";
+					return this;
+				},
+			},
+			{},
+		),
+	);
+	ok("a getter behind the proxy receives the primitive", loadKey(value) === value);
+
+	Object.setPrototypeOf(wrapperPrototype, [0, 1, 2, 3, 4, 5, 6, 7, 8, "element"]);
+	ok("an exotic prototype answers its own index", loadDynamic(value, 9) === "element");
+
+	Object.setPrototypeOf(wrapperPrototype, parent);
+	ok("a restored prototype is absent again", loadKey(value) === undefined);
+}
+
 ok("checks ran", passed > 2500);
 console.log("primitive-load-cache PASS");

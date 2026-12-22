@@ -43,6 +43,14 @@ const absent = pair.keys();
 Object.defineProperty(absent, Symbol.iterator, { value: undefined });
 console.log("array-like", Array.from(absent).length);
 
+for (const method of [undefined, null]) {
+	const arrayLike = { [Symbol.iterator]: method, length: 2, 0: "x", 1: "y" };
+	const built = Array.from.call(function (length) {
+		this.requested = length;
+	}, arrayLike);
+	console.log("no method", method, Array.from(arrayLike).join(), JSON.stringify(built));
+}
+
 const setIteratorPrototype = Object.getPrototypeOf(pair.keys());
 const iteratorPrototype = Object.getPrototypeOf(setIteratorPrototype);
 const selfIterator = iteratorPrototype[Symbol.iterator];
