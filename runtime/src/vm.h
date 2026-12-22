@@ -2822,6 +2822,8 @@ typedef struct MalVm {
     MalValue async_resource_key;
     void (*async_hook_emit)(MalVm *, MalAsyncHookEvent, MalValue *, i32);
     bool gc_stress_enabled;
+    // The outermost async body running after a suspension, which its driver keeps alive.
+    MalHeapHeader *resumed_async;
 
     /** Resolves source-built modules linked into the active image. */
     MalValue (*linked_source_builtin)(struct MalVm *vm, MalString *name);

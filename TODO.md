@@ -1518,9 +1518,11 @@ distinct when measuring text work.
       instead of `1.1.1970`, because an unknown key selects no Intl service. Linking
       them for every unknown key adds about 12 MB of ICU data, so prefer a proof that
       the receiver is a Date, Number, BigInt, Array or String.
-- [ ] Name awaiting callers in async stack traces. `new Error().stack` after an `await`
-      lists only the resumed function, where Node adds `at async parent`.
-      `tests/native/async-stack-eval.test.ts` covers it.
+- [ ] Name the callers behind a combinator or an async generator in async stack traces.
+      An error created after an `await` lists every async function that awaits the
+      resumed one, but the chain ends at `Promise.all`, `Promise.any` and at the
+      consumer of an async generator's `next()`. Node adds `at async Promise.all
+      (index 0)` and the consumer.
 
 # Eval, Function, and Realms
 

@@ -971,6 +971,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->worker_rejections_fatal = false;
     vm->rejection_reasons_forwarded = false;
     vm->uncaught_reported = false;
+    vm->resumed_async = nullptr;
 }
 
 /** Phase 4: create language heap roots, intrinsics, module state, and the main fiber. */
@@ -4906,7 +4907,7 @@ bool mal_vm_check_entry_evaluation(MalVm *vm) {
     return true;
 }
 
-void mal_vm_resume_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_value, i32 resume_mode) {
+static void mal_vm_run_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_value, i32 resume_mode) {
     MalCoroutineActivation *activation = mal_coroutine_activation(owner);
     MalVmFrame *suspended = &activation->frame;
     // Re-resolve in case a runtime-eval splice moved the function table while
@@ -5007,6 +5008,15 @@ void mal_vm_resume_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_valu
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
+}
+
+void mal_vm_resume_coroutine(MalVm *vm, MalHeapHeader *owner, MalValue sent_value, i32 resume_mode) {
+    // A body resumed inside another one still has that one's frames below it, so the
+    // outermost is the one whose awaiters are missing from the stack.
+    MalHeapHeader *outer = vm->resumed_async;
+    if (outer == nullptr && mal_coroutine_is_async(owner)) vm->resumed_async = owner;
+    mal_vm_run_coroutine(vm, owner, sent_value, resume_mode);
+    vm->resumed_async = outer;
 }
 
 #if UINTPTR_MAX != UINT64_MAX || (!defined(__aarch64__) && !defined(__x86_64__))
@@ -5536,20 +5546,12 @@ static bool mal_stack_capture_synchronous(MalStackCapture *capture) {
 /*
  * Async stack stitching: if execution is inside a resumed async function, follow
  * the awaited_by chain to splice the awaiting ancestors' suspended frames in as
- * async-parent segments. The running async function is the first async frame on
- * the live stack; its awaiter (and theirs) is suspended and so absent from
- * vm->frames — reconstructed here from the links recorded at await time.
+ * async-parent segments. They are suspended and so absent from the live stack.
  */
 static bool mal_stack_capture_async(MalStackCapture *capture) {
     if (mal_stack_capture_full(capture)) return true;
     MalVm *vm = capture->vm;
-    MalHeapHeader *async_state = nullptr;
-    for (i32 i = 0; i < vm->frame_count; i++) {
-        if (mal_coroutine_is_async(vm->frames[i].coroutine)) {
-            async_state = vm->frames[i].coroutine;
-            break;
-        }
-    }
+    MalHeapHeader *async_state = vm->resumed_async;
     MalStackTrace **link = &capture->trace->async_parent;
     i32 guard = 0;
     while (!mal_stack_capture_full(capture) && async_state != nullptr &&
@@ -5719,11 +5721,6 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
     i32 emitted = 0;
 
     for (const MalStackTrace *segment = trace; segment != nullptr; segment = segment->async_parent) {
-        bool emitted_segment = false;
-        if (segment != trace && emitted > 0) {
-            // Async-boundary separator (v2): frames below were the awaiting context.
-            emitted_segment = true;
-        }
         for (i32 i = 0; i < segment->frame_count; i++) {
             const MalStackFrameRecord *record = &segment->frames[i];
 
@@ -5754,13 +5751,9 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
                 if (emitted >= trace->frame_limit) {
                     goto done;
                 }
-                if (emitted_segment) {
-                    mal_stack_buf_push_ascii(&buf, "\n    --- await ---");
-                    emitted_segment = false;
-                }
                 emitted++;
 
-                mal_stack_buf_push_ascii(&buf, "\n    at ");
+                mal_stack_buf_push_ascii(&buf, segment == trace ? "\n    at " : "\n    at async ");
 
                 const MalString *name = mal_vm_is_dynamic_function(function_index)
                     ? mal_vm_dynamic_function_name(vm, function_index)
