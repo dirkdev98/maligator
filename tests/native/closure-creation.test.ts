@@ -10,6 +10,9 @@ import {
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/closure-creation.js";
+// Each collection verifies thousands of live closures, so one at every safepoint takes
+// minutes. A prime interval still reaches each kind of safepoint in every loop.
+const SPARSE_STRESS_ENV = { ...STRESS_ENV, MAL_GC_STRESS: "41" };
 const outDir = mkdtempSync(join(tmpdir(), "mal-closure-creation-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -30,7 +33,7 @@ describe.each([
 		});
 		// Stress collections retire the allocation cursors, so stressed runs create
 		// closures on the general path and a plain run covers the fast one.
-		for (const env of [{}, STRESS_ENV]) {
+		for (const env of [{}, SPARSE_STRESS_ENV]) {
 			expect(runToStdout(pair.compiled, { env })).toBe(expected);
 			expect(runToStdout(pair.interpreted, { env })).toBe(expected);
 		}

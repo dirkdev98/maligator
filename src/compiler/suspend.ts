@@ -233,6 +233,30 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 	return compact(graph, repair(graph, definitions, fail));
 }
 
+/**
+ * Whether a lowered coroutine can suspend and none of its resumptions reads `this`.
+ * A value taken from `this` earlier is saved on its own, and arrows and direct eval
+ * read a capture stored at entry. The pack then keeps no receiver in the suspended
+ * activation, which would otherwise live as long as whatever the coroutine awaits.
+ */
+export function releasesReceiver(ir: FamilyIr): boolean {
+	const resume = ir.op.indexOf(Op.Resume);
+	if (resume < 0) return false;
+	let entry = 0;
+	while (ir.blockStart[entry + 1]! <= resume) entry++;
+	const reached = new Set([entry]);
+	for (const block of reached) {
+		const last = ir.blockStart[block + 1]! - 1;
+		for (let index = ir.blockStart[block]!; index <= last; index++)
+			if (ir.op[index] === Op.This) return false;
+		const op = ir.op[last];
+		if (op === Op.Jump) reached.add(ir.a[last]!);
+		else if (op === Op.Branch || op === Op.Check)
+			reached.add(ir.b[last]!).add(ir.c[last]!);
+	}
+	return true;
+}
+
 const ASYNC_START = runtime("asyncStart");
 
 /**

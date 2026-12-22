@@ -1172,10 +1172,6 @@ static inline void mal_poc_stress_effect(MalVm *vm) {
     if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
 }
 
-void mal_poc_direct_call_poll(MalVm *vm) {
-    mal_poc_stress_effect(vm);
-}
-
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
     if (op == MAL_POC_STRICT_EQ || op == MAL_POC_STRICT_NE) {
         bool equal = mal_ops_strict_equal_boxed(left, right);
@@ -2005,6 +2001,14 @@ bool mal_poc_enter(MalVm *vm) {
     return mal_vm_enter_compiled_limit(vm);
 }
 
+MalValue mal_poc_leave(MalVm *vm, MalValue result) {
+    MalRootSpan span;
+    mal_gc_root(&span, &result, 1);
+    bool alive = mal_vm_leave_compiled_limit(vm);
+    mal_gc_unroot(&span);
+    return alive ? result : MAL_VALUE_UNDEFINED;
+}
+
 void mal_poc_stack_overflow(MalVm *vm) {
     mal_vm_throw_stack_overflow(vm);
 }
@@ -2017,6 +2021,8 @@ static void mal_poc_require_memory(MalVm *vm, const char *what) {
 }
 
 MalValue mal_poc_string(MalVm *vm, const MalPocName *name, MalValue *key) {
+    // Compiled code reads an interned string without this call, so the portable executor does not collect for one.
+    if (*key != 0) return *key;
     mal_poc_stress_effect(vm);
     MalValue interned = mal_poc_name_key(vm, name, key);
     if (interned == 0) mal_poc_require_memory(vm, "interning a string");
@@ -2054,6 +2060,8 @@ MalValue mal_poc_await(
     int32_t kind = suspension & ((1 << MAL_POC_SUSPENSION_KIND_BITS) - 1);
     MalEnv *env = (MalEnv *) (uintptr_t) words[MAL_POC_AWAIT_CAPTURES];
     int32_t position = (int32_t) words[MAL_POC_AWAIT_POSITION] - 1;
+    MalValue receiver = (definition->flags & MAL_POC_DEFINITION_RELEASES_RECEIVER)
+        ? MAL_VALUE_UNDEFINED : words[MAL_POC_AWAIT_THIS];
     MalHeapHeader *owner;
     MalValue result = MAL_VALUE_UNDEFINED;
 
@@ -2061,7 +2069,7 @@ MalValue mal_poc_await(
         MalValue callee = words[MAL_POC_AWAIT_CALLEE];
         if (!mal_value_is_function_object(callee)) callee = mal_poc_function_value(vm, definition);
         MalGeneratorObject *generator = mal_vm_op_generator_start_compiled(
-            vm, callee, definition->function, words[MAL_POC_AWAIT_THIS], env, capacity,
+            vm, callee, definition->function, receiver, env, capacity,
             nullptr, nullptr, 0, false, point, (definition->flags & MAL_POC_DEFINITION_ASYNC) != 0);
         result = mal_value_from_object(&generator->object);
         owner = &generator->object.header;
@@ -2076,7 +2084,7 @@ MalValue mal_poc_await(
             MalValue callee = words[MAL_POC_AWAIT_CALLEE];
             if (!mal_value_is_function_object(callee)) callee = mal_poc_function_value(vm, definition);
             state = mal_vm_op_async_suspend_compiled(vm, callee,
-                definition->function, words[MAL_POC_AWAIT_THIS], env, capacity, nullptr, nullptr, 0,
+                definition->function, receiver, env, capacity, nullptr, nullptr, 0,
                 false, result);
         }
         owner = &state->header;
@@ -4480,8 +4488,14 @@ void mal_poc_install_direct_eval(MalVm *vm, MalPocDirectEval eval) {
     mal_poc_state_of(vm)->direct_eval = eval;
 }
 
+/* Whether a runtime operation is a slot access that compiled code performs without a call. */
+static bool mal_poc_runtime_accesses_slot(int32_t function) {
+    return function == MAL_POC_RUNTIME_RAW_CONTEXT || function == MAL_POC_RUNTIME_READ_CONTEXT ||
+        function == MAL_POC_RUNTIME_INITIALIZE_CONTEXT || function == MAL_POC_RUNTIME_ASSIGN_CONTEXT;
+}
+
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
-    mal_poc_stress_effect(vm);
+    if (!mal_poc_runtime_accesses_slot(function)) mal_poc_stress_effect(vm);
     switch (function) {
     case MAL_POC_RUNTIME_CONSTRUCT:
     case MAL_POC_RUNTIME_CONSTRUCT_SPREAD:

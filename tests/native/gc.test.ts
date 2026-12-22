@@ -38,6 +38,13 @@ interface GcFixture {
 const FIXTURES: Array<GcFixture> = [
 	// Cycle reclamation + root-frame + call-return poll rooting (live-bytes based).
 	{ fixture: "tests/local/gctest.js", name: "gctest", tag: "gctest" },
+	// Returns collect while a deep recursion unwinds without entering a function.
+	{
+		fixture: "tests/local/gc-recursion-unwind.js",
+		name: "gc-recursion-unwind",
+		tag: "gc-recursion-unwind",
+		env: { MAL_GC_STATS: "1", MAL_GC_CONTROL: "1" },
+	},
 	// WeakRef / FinalizationRegistry / ClearKeptObjects + cycle reclamation observed
 	// via the weak pass.
 	{

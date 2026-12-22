@@ -9,11 +9,10 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 89;
+export const PACK_ABI_VERSION = 90;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
-	directCallPoll: "_mal_poc_direct_call_poll",
 	binary: "_mal_poc_binary",
 	stringEqualsCodeUnit: "_mal_poc_string_equals_code_unit",
 	codeUnit: "_mal_poc_code_unit",
@@ -50,6 +49,7 @@ export const HELPERS = {
 	throw: "_mal_poc_throw",
 	catch: "_mal_poc_catch",
 	enter: "_mal_poc_enter",
+	leave: "_mal_poc_leave",
 	stackOverflow: "_mal_poc_stack_overflow",
 	string: "_mal_poc_string",
 	toString: "_mal_poc_to_string",
@@ -431,11 +431,13 @@ export const DefinitionFlag = {
 	moduleEntry: 2048,
 	/** A constructor in sloppy code, whose function object owns `arguments` and `caller`. */
 	sloppy: 4096,
+	/** A coroutine no resumption of which reads `this`, so a suspended activation drops it. */
+	releasesReceiver: 8192,
 	/**
 	 * Higher bits carry the number of binding cells owned by a module body, or the
 	 * number of module records of a `moduleGraph` launcher, which owns no cells.
 	 */
-	moduleCellShift: 13,
+	moduleCellShift: 14,
 } as const;
 
 /**
@@ -529,7 +531,6 @@ export const DIRECT_HELPERS: ReadonlySet<string> = new Set([
  * while they run and a call needs no position.
  */
 export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
-	HELPERS.directCallPoll,
 	HELPERS.toBoolean,
 	HELPERS.stringEqualsCodeUnit,
 	HELPERS.codeUnit,
@@ -539,6 +540,7 @@ export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
 	HELPERS.throw,
 	HELPERS.catch,
 	HELPERS.enter,
+	HELPERS.leave,
 	HELPERS.stackOverflow,
 	HELPERS.string,
 	HELPERS.functionValue,

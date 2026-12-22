@@ -53,6 +53,7 @@ import {
 	mayThrow,
 	isModuleBinding,
 	Op,
+	pollsOnReturn,
 	RUNTIME,
 	Suspension,
 	positionRow,
@@ -375,6 +376,8 @@ export function generateX64(
 	const at = (offset: number): Memory => memory(RSP, offset);
 	const slot = (value: number): Memory => at(slotBase + 8 * value);
 	const exceptionExit = asm.label();
+	/** Where a return goes while a collection waits, or -1 when returns do not poll. */
+	const leavePoll = pollsOnReturn(ir) ? asm.label() : -1;
 	let blockLabels: Array<number> = [];
 	let deferred: Array<() => void> = [];
 	let handler = exceptionExit;
@@ -1374,12 +1377,6 @@ export function generateX64(
 			case Op.Call: {
 				storeArguments(b, c);
 				publishRoots(2 * value, []);
-				const invoke = asm.label();
-				asm.aluImm("cmp", 64, memory(VM, VM_ENTRY_STACK_LIMIT_OFFSET), -1);
-				asm.jcc(Cc.ne, invoke);
-				asm.mov(64, RDI, VM);
-				asm.call(helper("directCallPoll"));
-				asm.bind(invoke);
 				asm.mov(64, RDI, VM);
 				asm.movImm(RSI, Value.undefined);
 				asm.lea(RDX, at(vectorBase));
@@ -1770,6 +1767,10 @@ export function generateX64(
 					asm.load(64, RSI, at(invocationSlot + 16));
 					callHelper("generatorComplete");
 				} else loadBoxed(RAX, a);
+				if (leavePoll >= 0) {
+					asm.aluImm("cmp", 64, memory(VM, VM_ENTRY_STACK_LIMIT_OFFSET), -1);
+					asm.jcc(Cc.e, leavePoll);
+				}
 				epilogue();
 				return;
 			case Op.Jump:
@@ -2012,6 +2013,15 @@ export function generateX64(
 	asm.test(8, RAX, RAX);
 	asm.jcc(Cc.e, exceptionExit);
 	asm.jmp(entered);
+
+	// Only the result is live, and the helper roots it.
+	if (leavePoll >= 0) {
+		asm.bind(leavePoll);
+		asm.mov(64, RSI, RAX);
+		asm.mov(64, RDI, VM);
+		asm.call(helper("leave"));
+		epilogue();
+	}
 
 	// A pending exception returns undefined; the caller's own check propagates it.
 	asm.bind(exceptionExit);

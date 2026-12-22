@@ -5060,18 +5060,22 @@ void mal_vm_detach_entry_stack_limit(MalVm *vm) {
 #endif
 }
 
+__attribute__((cold, noinline)) bool mal_vm_leave_compiled_limit(MalVm *vm) {
+    mal_vm_sync_entry_stack_limit(vm);
+    if (!mal_vm_gc_poll_requested(vm) || !mal_gc_entry_poll_due()) return true;
+    mal_gc_safepoint(vm);
+    if (mal_gc_poll_termination(vm)) return false;
+    // A gated or stressed collection leaves the request pending for the next poll.
+    if (mal_vm_gc_poll_requested(vm)) mal_vm_sync_entry_stack_limit(vm);
+    return true;
+}
+
 __attribute__((cold, noinline)) bool mal_vm_enter_compiled_limit(MalVm *vm) {
     if (mal_vm_native_stack_address() < vm->stack_limit) {
         mal_vm_throw_stack_overflow(vm);
         return false;
     }
-    mal_vm_sync_entry_stack_limit(vm);
-    if (!mal_vm_gc_poll_requested(vm) || !mal_gc_entry_poll_due()) return true;
-    mal_gc_safepoint(vm);
-    if (mal_gc_poll_termination(vm)) return false;
-    // A gated or stressed collection leaves the request pending for the next entry.
-    if (mal_vm_gc_poll_requested(vm)) mal_vm_sync_entry_stack_limit(vm);
-    return true;
+    return mal_vm_leave_compiled_limit(vm);
 }
 
 #if MAL_NATIVE_FRAME_WALK

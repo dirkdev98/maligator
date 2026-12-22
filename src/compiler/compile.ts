@@ -34,7 +34,7 @@ import type { StageProfile } from "./profile.ts";
 import type { AllocationMode } from "./regalloc.ts";
 import { moduleFile, sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
-import { lowerSuspensions } from "./suspend.ts";
+import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { verifyObject, verifySsa } from "./verify.ts";
 import type { X64Features } from "./x64/codegen.ts";
 import { emitFamilyX64 } from "./x64/compile.ts";
@@ -898,6 +898,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.async ? DefinitionFlag.async : 0) |
 			(ir.generator ? DefinitionFlag.generator : 0) |
 			(ir.sloppy ? DefinitionFlag.sloppy : 0) |
+			(releasesReceiver(ir) ? DefinitionFlag.releasesReceiver : 0) |
 			(source.moduleRecords !== undefined ? DefinitionFlag.moduleGraph : 0) |
 			(ir.moduleEntry ? DefinitionFlag.moduleEntry : 0) |
 			(source.preciseRoots ? DefinitionFlag.preciseRoots : 0) |

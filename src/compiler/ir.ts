@@ -675,6 +675,37 @@ export function mayThrow(op: number): boolean {
 	}
 }
 
+/** Runtime operations that allocate at most one small cell, whatever their operands are. */
+const BOUNDED_RUNTIME: ReadonlySet<RuntimeName> = new Set([
+	"assignContext",
+	"copyContext",
+	"initializeContext",
+	"newContext",
+	"numericUpdate",
+	"rawContext",
+	"readContext",
+	"stringCharCodeAtCall",
+	"templatePart",
+	"toNumeric",
+]);
+
+/**
+ * Whether an activation polls for a waiting collection when it returns. Entries and
+ * loop headers poll already, but a deep recursion that unwinds reaches neither, so the
+ * garbage its frames make on the way up would grow with its depth and its data. That
+ * takes a call: a builtin allocates in proportion to its operands, where a family
+ * without one leaves only the few small cells its text names.
+ */
+export function pollsOnReturn(ir: FamilyIr): boolean {
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (op === Op.Call || op === Op.CallValue || op === Op.CallMethod) return true;
+		if (op === Op.Runtime && !BOUNDED_RUNTIME.has(RUNTIME[ir.a[index]!]!.name))
+			return true;
+	}
+	return false;
+}
+
 /** Whether an operation defines a value that other operations may read. */
 export function definesValue(op: number): boolean {
 	return (

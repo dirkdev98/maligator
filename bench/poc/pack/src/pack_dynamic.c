@@ -342,8 +342,8 @@ static bool is_atom(MalValue key) {
 }
 
 MalValue mal_poc_dynamic_string(MalVm *vm, MalValue registration, const MalPocName *name, MalValue *slot) {
-    if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
     if (*slot != 0) return *slot;
+    if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
     MalValue value = query_name(vm, name);
     if (value == 0) {
         fprintf(stderr, "mal_poc: out of memory creating a string\n");

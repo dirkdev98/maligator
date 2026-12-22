@@ -228,6 +228,7 @@ import {
 	mayThrow,
 	isModuleBinding,
 	Op,
+	pollsOnReturn,
 	Suspension,
 	indexFamily,
 	positionRow,
@@ -267,8 +268,9 @@ import { analyzeInt32, Hazard, inferInt32, inferTypes, Type } from "./types.ts";
  * else returns undefined so the caller's own test propagates it. Every entry
  * compares SP with the VM's entry limit once the frame is allocated: below it, the
  * runtime throws a stack overflow or services a collection or termination that
- * waits for the next entry. Loop headers poll the same limit, so compiled code is a
- * safepoint at every entry and every loop iteration.
+ * waits for the next entry. Loop headers poll the same limit, and so does the return
+ * of a family that calls anything, so between two safepoints runs at most one path
+ * through one body, however deep the recursion it unwinds.
  *
  * Values inferred to be Numbers live unboxed in double registers; every other value
  * keeps the runtime's NaN-boxed word. Registers come from linear scan, with each
@@ -1043,6 +1045,8 @@ function emit(
 
 	const asm = new Assembler();
 	const exceptionExit = asm.label();
+	/** Where a return goes while a collection waits, or -1 when returns do not poll. */
+	const leavePoll = pollsOnReturn(ir) ? asm.label() : -1;
 	let current = first;
 	let blockLabels: Array<number> = [];
 	/** The block emitted after the current one in the current version, or -1. */
@@ -3525,12 +3529,6 @@ function emit(
 			case Op.Call: {
 				storeArguments(b, c);
 				publishRoots(2 * index, [], false);
-				const invoke = asm.label();
-				asm.emit(ldr(TAG, VM, VM_ENTRY_STACK_LIMIT_OFFSET), cmnImm(TAG, 1));
-				asm.bcond(Cond.NE, invoke);
-				asm.emit(mov(0, VM));
-				asm.bl(HELPERS.directCallPoll);
-				asm.bind(invoke);
 				storePosition();
 				asm.emit(mov(0, VM));
 				asm.movConstant(1, Value.undefined);
@@ -4187,6 +4185,10 @@ function emit(
 					const value = readBoxed(a, 0);
 					if (value !== 0) asm.emit(mov(0, value));
 				}
+				if (leavePoll >= 0) {
+					asm.emit(ldr(TAG, VM, VM_ENTRY_STACK_LIMIT_OFFSET), cmnImm(TAG, 1));
+					branchTo(Cond.EQ, leavePoll);
+				}
 				epilogue();
 				return;
 			}
@@ -4386,6 +4388,14 @@ function emit(
 	asm.emit(tstByte(0));
 	branchTo(Cond.EQ, exceptionExit);
 	asm.b(entered);
+
+	// Only the result is live, and the helper roots it.
+	if (leavePoll >= 0) {
+		asm.bind(leavePoll);
+		asm.emit(mov(1, 0), mov(0, VM));
+		asm.bl(HELPERS.leave);
+		epilogue();
+	}
 
 	// A pending exception returns undefined; the caller's own check propagates it.
 	asm.bind(exceptionExit);

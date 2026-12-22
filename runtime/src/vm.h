@@ -3216,6 +3216,8 @@ void mal_vm_sync_entry_stack_limit(MalVm *vm);
 void mal_vm_detach_entry_stack_limit(MalVm *vm);
 /** An entry below its limit: false after an overflow or termination, else polls serviced. */
 bool mal_vm_enter_compiled_limit(MalVm *vm);
+/** The same service on the way out, where the stack is known to fit: false after a termination. */
+bool mal_vm_leave_compiled_limit(MalVm *vm);
 #if MAL_NATIVE_FRAME_WALK
 /**
  * mal_vm_enter_compiled_limit for a walked frame. Only walks read a frame record,

@@ -51,15 +51,21 @@ static void release_snapshot_worker(void) {
     pthread_mutex_unlock(&gate_mutex);
 }
 
+// The helper raises the entry limit just after it requests the poll, so the function that
+// got the token polls at its loop header, with the token in its root frame, or at its
+// return, which roots the result in a span.
 static void observe_return_poll(MalVm *vm) {
     if (!expect_return_poll || observed_return_poll) return;
     observed_return_poll = true;
     for (MalRootFrame *frame = vm->root_frame_head; frame != nullptr; frame = frame->prev) {
         for (i32 slot = 0; slot < frame->desc->slot_count; ++slot) {
             bool active = !mal_gc_root_frame_slot_is_inactive(frame, slot);
-            if (active && frame->slots[slot] == returned_token) {
-                observed_publication = true;
-            }
+            if (active && frame->slots[slot] == returned_token) observed_publication = true;
+        }
+    }
+    for (MalRootSpan *span = mal_isolate_locals()->root_span_head; span != nullptr; span = span->prev) {
+        for (i32 slot = 0; slot < span->count; ++slot) {
+            if (span->slots[slot] == returned_token) observed_publication = true;
         }
     }
 }

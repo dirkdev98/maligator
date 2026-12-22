@@ -37,7 +37,6 @@ typedef struct MalVm MalVm;
 struct MalRootFrame;
 void mal_poc_push_root_frame(MalVm *vm, struct MalRootFrame *frame);
 void mal_poc_pop_root_frame(MalVm *vm, struct MalRootFrame *frame);
-void mal_poc_direct_call_poll(MalVm *vm);
 
 typedef struct MalEnv MalEnv;
 
@@ -87,7 +86,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * words. Every function compares SP against the entry limit once its frame is
  * allocated, and again at each loop header, and calls mal_poc_enter when SP is below
  * it; the entry limit rises above every address while a collection or termination
- * waits for the next entry. A frame
+ * waits for the next poll. A function that calls anything also tests for that raised
+ * limit when it returns, and then calls mal_poc_leave with its result. A frame
  * too large for the runtime's stack margin first checks that SP minus the frame
  * stays above the stack limit, or 0 when the stack's bounds are unknown, and calls
  * mal_poc_stack_overflow otherwise.
@@ -299,11 +299,13 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_MODULE_ENTRY = 2048,
     /* A constructor in sloppy code, whose function object owns `arguments` and `caller`. */
     MAL_POC_DEFINITION_SLOPPY = 4096,
+    /* A coroutine no resumption of which reads `this`, so a suspended activation drops it. */
+    MAL_POC_DEFINITION_RELEASES_RECEIVER = 8192,
     /*
      * Higher bits carry the number of binding cells owned by a module body, or the
      * number of module records of a MODULE_GRAPH launcher, which owns no cells.
      */
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 13,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 14,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {
@@ -890,6 +892,11 @@ MalValue mal_poc_catch(MalVm *vm);
  * request. Returns false when an exception is pending afterwards.
  */
 bool mal_poc_enter(MalVm *vm);
+/**
+ * A return while the entry limit is above every address: services the waiting request
+ * with `result` rooted and returns it, or undefined when that left an exception pending.
+ */
+MalValue mal_poc_leave(MalVm *vm, MalValue result);
 /** Throws the RangeError of a stack overflow, for a frame that would cross the stack limit. */
 void mal_poc_stack_overflow(MalVm *vm);
 /*

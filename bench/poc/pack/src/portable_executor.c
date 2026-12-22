@@ -1237,7 +1237,6 @@ static __attribute__((noinline)) MalValue execute(
                 break;
             case MAL_OP_CALL:
                 gather(list, values, family->operands, b, c);
-                mal_poc_direct_call_poll(vm);
                 result = run(
                     vm, binding, data->callee, MAL_POC_UNDEFINED, nullptr, list, c, MAL_POC_UNDEFINED, MAL_POC_UNDEFINED, nullptr);
                 break;
@@ -1489,8 +1488,11 @@ static __attribute__((noinline)) MalValue execute(
                 return mal_poc_await(
                     vm, list, c, a, family->a[family->resume], row);
             case MAL_OP_RETURN:
-                return (family->definition->row.flags & MAL_POC_DEFINITION_GENERATOR)
+                result = (family->definition->row.flags & MAL_POC_DEFINITION_GENERATOR)
                     ? mal_poc_generator_complete(vm, entry_state, values[a]) : values[a];
+                // Deep recursions unwind through returns alone, so they poll as entries do.
+                return vm_word(vm, MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET) == UINTPTR_MAX
+                    ? mal_poc_leave(vm, result) : result;
             case MAL_OP_JUMP: {
                 gather(list, values, family->operands, b, c);
                 int32_t target = family->block_start[a];
