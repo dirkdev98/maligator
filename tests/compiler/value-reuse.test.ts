@@ -1,0 +1,410 @@
+import { describe, expect, test } from "vitest";
+import { analyzeModule } from "../../src/compiler/compile.ts";
+import { OP_NAMES } from "../../src/compiler/ir.ts";
+import type { FamilyIr, Op } from "../../src/compiler/ir.ts";
+import { verifySsa } from "../../src/compiler/verify.ts";
+import { sha256 } from "./program.ts";
+
+/** The optimized family whose function is named `name`. */
+function optimized(source: string, name = "f"): FamilyIr {
+	const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
+	const found = module.outline.families
+		.map((summary) => module.family(summary.name))
+		.find((ir) => ir.functionName === name || ir.name === name);
+	if (found === undefined) throw new Error(`no family ${name}`);
+	verifySsa(found);
+	return found;
+}
+
+function count(ir: FamilyIr, op: keyof typeof Op): number {
+	return ir.op.filter((code) => OP_NAMES[code] === op).length;
+}
+
+type Case = readonly [name: string, source: string, op: keyof typeof Op, left: number];
+
+/** Each source defines `f`; the last column is how many of the operation must remain. */
+const check = (_: string, source: string, op: keyof typeof Op, left: number) => {
+	expect(count(optimized(source), op)).toBe(left);
+};
+
+describe("a capture slot is read once per block", () => {
+	test.each<Case>([
+		[
+			"a parameter added to itself",
+			"export const make = (x) => { const f = () => x + x; return f }",
+			"CaptureRead",
+			1,
+		],
+		[
+			"the same through other names and a statement",
+			"export const make = (left) => { const f = () => { const a = left; return a + left }; return f }",
+			"CaptureRead",
+			1,
+		],
+		[
+			"two different bindings",
+			"export const make = (x, y) => { const f = () => x + y; return f }",
+			"CaptureRead",
+			2,
+		],
+		[
+			"a read in each of two blocks",
+			"export const make = (x) => { const f = (c) => { if (x) c(); return x }; return f }",
+			"CaptureRead",
+			2,
+		],
+	])("%s", check);
+
+	test("a mutable binding shares its context and reads its value each time", () => {
+		const ir = optimized(
+			"export const make = (x) => { const f = () => x + x; x++; return f }",
+		);
+		expect(count(ir, "CaptureRead")).toBe(1);
+		expect(count(ir, "Runtime")).toBe(2);
+	});
+});
+
+describe("a pure expression is computed once where its first result is still there", () => {
+	test.each<Case>([
+		[
+			"typeof in one block",
+			"export function f(x) { return [typeof x, typeof x] }",
+			"TypeOf",
+			1,
+		],
+		[
+			"typeof in a dominated block",
+			'export function f(x) { if (typeof x === "string") return 1; return typeof x === "number" ? 2 : 3 }',
+			"TypeOf",
+			1,
+		],
+		[
+			"the same with renamed bindings and a switch",
+			'export function f(value) { switch (typeof value) { case "string": return 1 } return typeof value === "number" ? 2 : 3 }',
+			"TypeOf",
+			1,
+		],
+		[
+			"arithmetic on Numbers",
+			"export function f(x, y) { const a = +x; const b = +y; return a * b + a * b }",
+			"Mul",
+			1,
+		],
+		[
+			"typeof of another value after a join",
+			"export function f(x, y, c) { let v = x; const a = typeof v; if (c) v = y; return [a, typeof v] }",
+			"TypeOf",
+			2,
+		],
+		[
+			"typeof in one arm and after the join",
+			"export function f(x, c) { let a = 0; if (c) a = typeof x; return [a, typeof x] }",
+			"TypeOf",
+			2,
+		],
+		[
+			"a difference whose operands are swapped",
+			"export function f(x, y) { const a = +x; const b = +y; return [a - b, b - a] }",
+			"Sub",
+			2,
+		],
+		[
+			"a conversion of the left operand only",
+			"export function f(x, y) { const b = +y; return [x * b, x * b] }",
+			"Mul",
+			2,
+		],
+		[
+			"a conversion of the right operand only",
+			"export function f(x, y) { const a = +x; return [a * y, a * y] }",
+			"Mul",
+			2,
+		],
+		[
+			"a factor of zero with the other sign",
+			"export function f(x) { const a = +x; return [a * 0, a * -0] }",
+			"Mul",
+			2,
+		],
+		[
+			"typeof on both sides of a call",
+			"export function f(x, g) { const a = typeof x; g(a); return [a, typeof x] }",
+			"TypeOf",
+			1,
+		],
+		[
+			"a product, which costs less than keeping it across the call",
+			"export function f(x, y, g) { const a = +x; const b = +y; g(a * b); return a * b }",
+			"Mul",
+			2,
+		],
+		[
+			"a comparison with null, which its reader absorbs",
+			"export function f(x) { return [x === null, x === null] }",
+			"StrictEq",
+			2,
+		],
+	])("%s", check);
+});
+
+describe("a branch answers the checks its edge dominates", () => {
+	test.each<Case>([
+		[
+			"a null check in the falsy arm",
+			"export function f(x) { return x === null ? 0 : x === null ? 1 : 2 }",
+			"Branch",
+			1,
+		],
+		[
+			"the same with renamed bindings, swapped operands and statements",
+			"export function f(node) { if (null === node) { return 0 } if (node === null) { return 1 } return 2 }",
+			"Branch",
+			1,
+		],
+		[
+			"the negation in the truthy arm",
+			"export function f(x) { if (x === null) { if (x !== null) return 1; return 2 } return 3 }",
+			"Branch",
+			1,
+		],
+		[
+			"truthiness of a value",
+			"export function f(x, g) { if (x) { g(); if (!x) return 1; return 2 } return 3 }",
+			"Branch",
+			1,
+		],
+		[
+			"a check after the arms join",
+			"export function f(x, g) { if (x === null) g(); return x === null ? 1 : 2 }",
+			"Branch",
+			2,
+		],
+		[
+			"a check after a join that the truthy edge enters",
+			"export function f(x, g) { x === null || g(); return x === null ? 1 : 2 }",
+			"Branch",
+			2,
+		],
+		[
+			"a check after a loop that a break also leaves",
+			"export function f(x, g) { do { if (g()) break } while (x); return x ? 1 : 2 }",
+			"Branch",
+			3,
+		],
+		[
+			"a join that brings another value",
+			"export function f(x, y, c) { if (x === null) return 0; let v = x; if (c) v = y; return v === null ? 1 : 2 }",
+			"Branch",
+			3,
+		],
+		[
+			"another literal",
+			"export function f(x) { return x === null ? 0 : x === undefined ? 1 : 2 }",
+			"Branch",
+			2,
+		],
+		[
+			"a zero of the other sign",
+			"export function f(x) { const y = +x; return 1 / y === 1 / 0 ? 0 : 1 / y === 1 / -0 ? 1 : 2 }",
+			"Branch",
+			2,
+		],
+		[
+			"an ordering whose converse NaN breaks",
+			"export function f(x) { const y = +x; if (y < 1) return 0; return y >= 1 ? 1 : 2 }",
+			"Branch",
+			2,
+		],
+		[
+			"a check in a loop that changes the value",
+			"export function f(x) { while (x !== null) { x = x.next; if (x === null) return 1 } return 2 }",
+			"Branch",
+			2,
+		],
+	])("%s", check);
+
+	test("x === x is no constant", () => {
+		expect(count(optimized("export function f(x) { return x === x }"), "StrictEq")).toBe(
+			1,
+		);
+	});
+});
+
+describe("a proven own data slot keeps its value until something can change it", () => {
+	test.each<Case>([
+		[
+			"two reads before the object can change",
+			"export function f(g, a) { const p = { x: a }; const s = [p.x, p.x]; g(p); return s }",
+			"GetNamed",
+			0,
+		],
+		[
+			"the same through a second binding and separate statements",
+			"export function f(send, first) { const item = { key: first }; const alias = item; const one = item.key; const two = alias.key; send(alias); return [two, one] }",
+			"GetNamed",
+			0,
+		],
+		[
+			"a value written to the slot",
+			"export function f(g, a, b) { const p = { x: a }; p.x = b; const s = p.x; g(p); return s }",
+			"GetNamed",
+			0,
+		],
+		[
+			"a write to another proven slot",
+			"export function f(g, a, b) { const p = { x: a, y: a }; p.y = b; const s = p.x; g(p); return s }",
+			"GetNamed",
+			0,
+		],
+		[
+			"a write through an alias that may be the object",
+			"export function f(g, c, a, b) { const p = { x: a }; const q = c ? p : { x: b }; q.x = 1; const s = p.x; g(p, q); return s }",
+			"GetNamed",
+			1,
+		],
+		[
+			"two reads after such a write",
+			"export function f(g, c, a, b) { const p = { x: a }; const q = c ? p : { x: b }; q.x = 1; const s = [p.x, p.x]; g(p, q); return s }",
+			"GetNamed",
+			1,
+		],
+		[
+			"an unread read after such a write",
+			"export function f(g, c, a, b) { const p = { x: a }; const q = c ? p : { x: b }; q.x = 1; p.x; g(p, q) }",
+			"GetNamed",
+			0,
+		],
+		[
+			"an unknown call between the reads",
+			"export function f(g, a) { const p = { x: a }; g(p); const s = p.x; g(s); return [s, p.x] }",
+			"GetNamed",
+			2,
+		],
+		[
+			"an unknown call on one path to a join",
+			"export function f(g, c, a) { const p = { x: a }; if (c) g(p); return [p, p.x] }",
+			"GetNamed",
+			1,
+		],
+		[
+			"an own write in one arm before a join",
+			"export function f(g, c, a, b) { const p = { x: a }; const q = c ? p : { x: b }; if (c) q.x = 1; const s = q.x; g(p, q); return s }",
+			"GetNamed",
+			1,
+		],
+		[
+			"the same write in the other arm",
+			"export function f(g, c, a, b) { const p = { x: a }; const q = c ? p : { x: b }; if (c) {} else q.x = 1; const s = q.x; g(p, q); return s }",
+			"GetNamed",
+			1,
+		],
+		[
+			"a loop whose body gives the object away after the read",
+			"export function f(g, a) { const p = { x: a }; let s; do { s = p.x; g(p) } while (s); return s }",
+			"GetNamed",
+			1,
+		],
+		[
+			"an unread read of objects that escaped before they joined",
+			"export function f(g, c, a, b) { const p = { x: a }; const o = { x: b }; g(p, o); const q = c ? p : o; q.x }",
+			"GetNamed",
+			1,
+		],
+		[
+			"a write through an unknown receiver",
+			"export function f(q, a) { const p = { x: a }; q.x = p; return p.x }",
+			"GetNamed",
+			1,
+		],
+		[
+			"a receiver nothing is known about",
+			"export function f(p) { return p.x + p.x }",
+			"GetNamed",
+			2,
+		],
+		[
+			"an accessor of the literal",
+			"export function f(g) { const p = { get x() { return g() } }; const s = [p.x, p.x]; g(p); return s }",
+			"GetNamed",
+			2,
+		],
+		[
+			"a name the literal lacks",
+			"export function f(g, a) { const p = { x: a }; const s = [p.z, p.z]; g(p); return s }",
+			"GetNamed",
+			2,
+		],
+		[
+			"a suspension between the reads",
+			"export async function f(g, a) { const p = { x: a }; g.p = p; const s = p.x; await g; return [s, p.x] }",
+			"GetNamed",
+			2,
+		],
+	])("%s", check);
+
+	test("a proven write that nothing in the function reads still happens", () => {
+		const source = "export function f(g, a, b) { const p = { x: a }; p.x = b; g(p) }";
+		expect(count(optimized(source), "SetNamed")).toBe(1);
+	});
+
+	test("a literal that never escapes keeps its fields across a call", () => {
+		const source = "export function f(g, a) { const p = { x: a }; g(p.x); return p.x }";
+		expect(count(optimized(source), "GetNamed")).toBe(0);
+	});
+});
+
+describe("a handler sees only what its protected block had finished", () => {
+	test("a concatenation that threw is no value in its handler", () => {
+		const ir = optimized(
+			'export function f(x) { const t = typeof x; try { return t + "!" } catch { return t + "!" } }',
+		);
+		expect(count(ir, "Add")).toBe(2);
+	});
+
+	test("a check before the throw still answers in the handler", () => {
+		const ir = optimized(
+			"export function f(x, g) { if (x === null) return 0; try { g() } catch { return x === null ? 1 : 2 } return 3 }",
+		);
+		expect(count(ir, "Branch")).toBe(1);
+	});
+});
+
+describe("an operation whose value nothing reads", () => {
+	test.each<Case>([
+		["arithmetic on Numbers", "export function f(x) { const a = +x; a * a }", "Mul", 0],
+		["arithmetic that may call valueOf", "export function f(x) { x * 2 }", "Mul", 1],
+		[
+			"the same with the constant on the left",
+			"export function f(value) { 2 * value }",
+			"Mul",
+			1,
+		],
+		[
+			"a concatenation, which may pass the length limit",
+			"export function f(x) { const t = typeof x; t + t }",
+			"Add",
+			1,
+		],
+		[
+			"an import that may not be initialized",
+			'import { a } from "./b.js"; export function f() { a }',
+			"ConstantRead",
+			1,
+		],
+		[
+			"taking the exception, which ends it",
+			"export function f(g) { try { g() } catch {} }",
+			"Exception",
+			1,
+		],
+		["typeof", "export function f(x) { typeof x }", "TypeOf", 0],
+	])("%s", check);
+
+	test.each([
+		["a read that may find the binding uninitialized", "x"],
+		["a write to a captured binding", "x = 1"],
+	])("%s stays", (_, body) => {
+		const source = `export const make = (g) => { const f = () => { ${body} }; g(f); let x = 0; g(() => x++); return f }`;
+		expect(count(optimized(source), "Runtime")).toBe(1);
+	});
+});

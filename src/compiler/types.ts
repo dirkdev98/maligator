@@ -1,5 +1,5 @@
 import type { FamilyAnalysis } from "./analysis.ts";
-import { dominates, dominatorTree } from "./dominators.ts";
+import { dominates } from "./dominators.ts";
 import { isBitwise, isComparison, Op, RUNTIME, Suspension } from "./ir.ts";
 import type { RuntimeName } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex } from "./ir.ts";
@@ -23,6 +23,10 @@ export const Type = {
 } as const;
 
 export const ANY = 0xff;
+
+/** Types whose conversions neither run code nor throw: no BigInt, Symbol or object. */
+export const PRIMITIVE =
+	Type.number | Type.boolean | Type.undefined | Type.null | Type.string;
 
 /** What each `Runtime` operation produces. */
 const RUNTIME_TYPES: Readonly<
@@ -317,7 +321,7 @@ export function analyzeInt32(
 	const high = alloc.float64(count).fill(-Infinity);
 	const facts = branchFacts(ir, analysis.predecessors, int32);
 	const block = analysis.blockOf;
-	const tree = facts.size > 0 ? dominatorTree(ir, alloc) : undefined;
+	const tree = facts.size > 0 ? analysis.dominators : undefined;
 	const { phiStart, phiValues, phiJumps } = analysis.phis;
 
 	// `bounds` and `exact` leave their result here instead of allocating a pair per call.

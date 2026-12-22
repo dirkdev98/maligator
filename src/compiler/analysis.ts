@@ -1,3 +1,5 @@
+import { dominatorTree } from "./dominators.ts";
+import type { DominatorTree } from "./dominators.ts";
 import { blockOf, indexPhis, indexPredecessors, indexUses } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex, UseIndex } from "./ir.ts";
 import { Scratch } from "./scratch.ts";
@@ -10,6 +12,7 @@ export type Question =
 	| "uses"
 	| "blocks"
 	| "predecessors"
+	| "dominators"
 	/** The types that hold whatever `Math` calls return. */
 	| "types"
 	/** The types that hold while every `MathCall` returns a Number. */
@@ -92,6 +95,7 @@ function openDiary(
 			uses: none(),
 			blocks: none(),
 			predecessors: none(),
+			dominators: none(),
 			types: none(),
 			speculativeTypes: none(),
 		},
@@ -112,6 +116,7 @@ interface Answers {
 	uses?: UseIndex;
 	blocks?: Int32Array;
 	predecessors?: PredecessorIndex;
+	dominators?: DominatorTree;
 	types?: Uint8Array;
 	speculativeTypes?: Uint8Array;
 }
@@ -292,6 +297,19 @@ export class FamilyAnalysis {
 			);
 		}
 		return this.#answers.predecessors;
+	}
+
+	get dominators(): DominatorTree {
+		if (this.#diary !== undefined) this.#diary.questions.dominators.requests++;
+		if (this.#answers.dominators === undefined) {
+			this.#begin("dominators");
+			const tree = dominatorTree(this.ir, buffer);
+			this.#answers.dominators = tree;
+			// Its linking, evaluation and numbering passes, and their temporary columns.
+			const { blocks } = this.ir;
+			this.#computed("dominators", 6 * blocks, 4 * (9 * blocks + 3 * tree.reachable));
+		}
+		return this.#answers.dominators;
 	}
 
 	/** `inferTypes` without assumptions. */

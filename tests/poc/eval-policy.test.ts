@@ -59,6 +59,18 @@ const DISABLED_OUTPUT = "5\nEvalError\nEvalError\nEvalError\nEvalError\n";
 const STATIC_DIAGNOSTIC = 'engine.eval is "compile-check": eval';
 const MISSING_COMPONENT = "does not provide a compatible runtime compiler component";
 const BLOCK_FUNCTION = "if (true) { function Function(x) { return x + 1; } }";
+/** Reads a parameter, a capture and an own property on both sides of a direct eval. */
+const EXPOSED = `function exposed(x, code) {
+	const own = { value: x }
+	const read = () => [x, typeof x]
+	const before = [x + 1, own.value, read()]
+	eval(code)
+	return [before, x + 1, own.value, typeof x, read()]
+}
+for (const code of ["x = 'changed'", "own.value = 'changed'", "var own = 1", "0"]) {
+	try { console.log(exposed(7, code)) } catch (error) { console.log(error.name) }
+}
+`;
 const CASE_1 = `const run = (0, eval);
 try {
 	console.log(run("1; if (true) { 6 * 7 }"));
@@ -430,6 +442,39 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			expect(spawnSync(runner, [target.output], { encoding: "utf8" }).stdout).toBe(
 				"42\n",
 			);
+		});
+
+		test("a direct eval changes what the reads after it see, natively and portably", () => {
+			const evalPack = prepareHostEvalPack();
+			const target = sourceProject({ "main.cjs": EXPOSED });
+			const entry = path.join(target.graph.root, "main.cjs");
+			const config = path.join(target.graph.root, "maligator.build.ts");
+			writeConfig(config, true);
+			const project = { ...target, graph: { ...target.graph, entry } };
+			const compile = (output: string, args: ReadonlyArray<string>) => {
+				const built = build(
+					{ ...project, output },
+					evalPack,
+					[...args, "--realms", "--config", config, "--workers", "0"],
+					driver,
+				);
+				expect(built.status, built.stderr).toBe(0);
+				return output;
+			};
+			const native = compile(target.output, []);
+			const precise = compile(`${target.output}-precise`, ["--precise-roots"]);
+			const image = compile(`${target.output}.image`, ["--product", "portable"]);
+			const { runner } = prepareRunner(evalPack);
+			// The runtime compiler allocates too much to collect at every allocation.
+			const env = { ...process.env, MAL_GC_STRESS: "1000", MAL_GC_VERIFY: "1" };
+			const run = (command: string, args: ReadonlyArray<string>) =>
+				spawnSync(command, args, { encoding: "utf8", env }).stdout;
+			const node = run(process.execPath, [entry]);
+			expect({
+				native: run(native, []),
+				precise: run(precise, []),
+				portable: run(runner, [image]),
+			}).toEqual({ native: node, precise: node, portable: node });
 		});
 
 		test("the driver compiled for this host is eval-free", async () => {

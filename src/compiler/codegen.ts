@@ -214,6 +214,8 @@ import {
 	ZR,
 } from "./arm64.ts";
 import type { Condition, FRegister, Register, Relocation } from "./arm64.ts";
+import { effectsOf } from "./effects.ts";
+import type { EffectFacts } from "./effects.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	argumentVectorReads,
@@ -254,7 +256,7 @@ import {
 } from "./root-map.ts";
 import type { Allocator } from "./scratch.ts";
 import { layoutSites } from "./sites.ts";
-import { analyzeInt32, Hazard, inferInt32, Type } from "./types.ts";
+import { analyzeInt32, Hazard, inferInt32, PRIMITIVE, Type } from "./types.ts";
 
 /**
  * Lowers one family to A64 for the runtime's `MalCompiledFunction` ABI (AAPCS64):
@@ -769,61 +771,6 @@ function mayCallAt(
 			return fused[a] === 1 ? false : truthinessCalls(types[a]!);
 		default:
 			return true;
-	}
-}
-
-/**
- * Whether code generation may leave out an operation whose value nothing reads:
- * in `plan`, it runs no JavaScript, cannot throw and writes nothing but its result.
- * Every other operation runs for its conversions, calls and throws even when its
- * value is dead, and only its result goes unstored. The list is closed on purpose,
- * so an operation added later runs until someone proves it pure.
- */
-function elidable(ir: FamilyIr, index: number, plan: Plan): boolean {
-	switch (ir.op[index]) {
-		// Reads of the frame and the environment. A capture vector nothing stores into
-		// or passes on is an allocation nobody can see.
-		case Op.Param:
-		case Op.This:
-		case Op.Invocation:
-		case Op.Element:
-		case Op.CaptureRead:
-		case Op.Captures:
-		case Op.Resuming:
-		case Op.Restore:
-			return true;
-		// A string interns its text and a function value creates the function's one
-		// object; neither runs code or throws, and whoever reads either later gets
-		// the same value.
-		case Op.String:
-		case Op.FunctionValue:
-		case Op.IsEmpty:
-		case Op.IsNullish:
-		case Op.Rest:
-		case Op.CodeUnit:
-		case Op.UnitEq:
-		case Op.UnitNe:
-			return true;
-		case Op.ToString:
-			return plan.types[ir.a[index]!] === Type.string;
-		// A speculated int32 operation reads int32 operands, and its exits only
-		// change how the result is held.
-		case Op.Add:
-		case Op.Sub:
-		case Op.Mul:
-		case Op.Mod:
-		case Op.Neg:
-			return plan.int32[index] === 1;
-		case Op.ToNumber:
-			return plan.int32[index] === 1 || plan.types[ir.a[index]!] === Type.number;
-		// The pack answers `typeof` without running code or throwing.
-		case Op.TypeOf:
-			return true;
-		default:
-			return (
-				isInt32Operator(ir.op[index]!) &&
-				int32OperandsInline(ir, index, plan.types, plan.int32)
-			);
 	}
 }
 
@@ -3431,13 +3378,22 @@ function emit(
 		});
 	};
 
+	/** What the types of the version being emitted say about an operand. */
+	const versionFacts: EffectFacts = {
+		// A speculated int32 value is one, or its operation has left this version.
+		isPrimitive: (value) =>
+			current.int32[value] === 1 || (current.types[value]! & ~PRIMITIVE) === 0,
+		mayBeString: (value) => (current.types[value]! & Type.string) !== 0,
+	};
 	const emitOperation = (block: number, index: number) => {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
 		const c = ir.c[index]!;
 		site = index;
-		if (locationOf(index) === NO_LOCATION && elidable(ir, index, current)) return;
+		// Nothing reads the value, or its readers compute it where they need it.
+		if (locationOf(index) === NO_LOCATION && effectsOf(ir, index, versionFacts) === 0)
+			return;
 		const helperResult = () => {
 			resultBoxed(index, 0);
 			checkException();

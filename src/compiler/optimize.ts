@@ -1,4 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
+import { reuseAvailableValues, Taken } from "./available.ts";
+import { effectsOf } from "./effects.ts";
 import {
 	compact,
 	definesValue,
@@ -303,81 +305,15 @@ function rewrite(
 		const bound = prefixBound + partBound + Number(value[quasi]);
 		if (bound <= MAX_STRING_LENGTH) templateLengthBounds.set(index, bound);
 	}
-	const hasEffect = (index: number): boolean => {
-		const op = ir.op[index]!;
-		switch (op) {
-			// A `MathCall`'s fallback calls whatever `Math` holds then.
-			case Op.MathCall:
-			case Op.Call:
-			case Op.CallValue:
-			case Op.CallMethod:
-			case Op.CaptureStore:
-			case Op.Destructure:
-			case Op.ModuleRead:
-			case Op.ModuleInitialize:
-			case Op.ModuleAssign:
-				return true;
-			case Op.Runtime: {
-				const name = RUNTIME[ir.a[index]!]!.name;
-				if (name === "templateLength")
-					return state[index] !== CONSTANT && !templateLengthBounds.has(index);
-				return (
-					state[index] !== CONSTANT ||
-					(name !== "toNumeric" &&
-						name !== "numericUpdate" &&
-						name !== "templatePart" &&
-						name !== "templateConcat")
-				);
-			}
-			case Op.ConstantRead:
-				return (
-					ir.constantRefs[ir.a[index]!]!.specifier !== null && state[index] !== CONSTANT
-				);
-			// Taking the exception ends it, even where nothing reads the value.
-			case Op.Exception:
-				return true;
-			// A suspension lets other jobs run before the body continues.
-			case Op.Await:
-				return true;
-			// Each may run a getter, setter or conversion, or throw.
-			case Op.Global:
-			case Op.SetGlobal:
-			case Op.GetNamed:
-			case Op.SetNamed:
-			case Op.SetNamedSloppy:
-			case Op.GetElement:
-			case Op.UnitElement:
-			case Op.SetElement:
-			case Op.SetElementSloppy:
-			case Op.PropertyKey:
-				return true;
-			case Op.Neg:
-			case Op.ToNumber:
-			case Op.ToString:
-			case Op.BitNot:
-				return primitive[ir.a[index]!] === 0;
-			case Op.StrictEq:
-			case Op.StrictNe:
-			case Op.TypeOf:
-				return false;
-			default: {
-				if (!isBinary(op)) return false;
-				const left = ir.a[index]!;
-				const right = ir.b[index]!;
-				if (primitive[left] === 0 || primitive[right] === 0) return true;
-				// A concatenation past the string length limit throws a RangeError, so it
-				// stays even when nothing reads it. A folded one already produced its value.
-				return (
-					op === Op.Add &&
-					state[index] !== CONSTANT &&
-					((typeOf(left) | typeOf(right)) & Type.string) !== 0
-				);
-			}
-		}
-	};
-
 	const graph = toGraph(ir);
 	const forward: Array<number> = Array.from({ length: ir.length }, (_, index) => index);
+	/** Per block, the edge a branch on a constant takes. */
+	const taken = new Uint8Array(ir.blocks);
+	for (let target = 0; target < ir.blocks; target++) {
+		const last = ir.blockStart[target + 1]! - 1;
+		if (ir.op[last] === Op.Branch && state[ir.a[last]!] === CONSTANT)
+			taken[target] = value[ir.a[last]!] ? Taken.truthy : Taken.falsy;
+	}
 	const find = (index: number): number => {
 		while (forward[index] !== index) index = forward[index]!;
 		return index;
@@ -405,10 +341,9 @@ function rewrite(
 		graph.c[at] = 0;
 	};
 
-	// Known values become constant operations. An effectful operation with a known
-	// result keeps running, and its users read a constant placed right after it.
+	// Known values become constant operations. Folding needs constant operands, whose
+	// conversions have no effect, so nothing has to keep running for one.
 	const foldedPhis: Array<Array<number>> = Array.from({ length: ir.blocks }, () => []);
-	const insertedAfter = new Map<number, number>();
 	for (let index = 0; index < ir.length; index++) {
 		if (!reachable(index) || state[index] !== CONSTANT) continue;
 		const op = ir.op[index]!;
@@ -420,21 +355,8 @@ function rewrite(
 			op === Op.String
 		)
 			continue;
-		if (!hasEffect(index)) {
-			setConstant(index, value[index]);
-			if (op === Op.Phi) foldedPhis[block[index]!]!.push(index);
-			continue;
-		}
-		graph.op.push(Op.Undefined);
-		graph.a.push(0);
-		graph.b.push(0);
-		graph.c.push(0);
-		graph.position.push(ir.position[index]!);
-		const constant = graph.op.length - 1;
-		forward.push(constant);
-		setConstant(constant, value[index]);
-		forward[index] = constant;
-		insertedAfter.set(index, constant);
+		setConstant(index, value[index]);
+		if (op === Op.Phi) foldedPhis[block[index]!]!.push(index);
 	}
 
 	// A phi whose reachable inputs are one value besides itself forwards to it.
@@ -484,6 +406,7 @@ function rewrite(
 			}
 			if (name !== "toNumeric" && name !== "numericUpdate") continue;
 			if (typeOf(input) !== Type.number) continue;
+			primitive[input] = primitive[index] = 1;
 			if (name === "toNumeric") forward[index] = find(input);
 			else {
 				graph.op[index] = Op.Add;
@@ -512,6 +435,29 @@ function rewrite(
 		for (const use of reads) forward[use] = fields.get(ir.names[ir.b[use]!]!)!;
 	}
 
+	const operandFacts = {
+		isPrimitive: (operand: number) => primitive[operand] === 1,
+		mayBeString: (operand: number) => (typeOf(operand) & Type.string) !== 0,
+	};
+	const ownDataFacts = { ...operandFacts, isOwnData: () => true };
+	const effects = new Uint8Array(ir.length);
+	reuseAvailableValues({
+		analysis,
+		graph,
+		executable,
+		taken,
+		effects,
+		find,
+		replace: (index, by) => {
+			forward[index] = by;
+		},
+		setConstant,
+		effectsOf: (index, isOwnData) =>
+			templateLengthBounds.has(index)
+				? 0
+				: effectsOf(graph, index, isOwnData ? ownDataFacts : operandFacts),
+	});
+
 	// Backward liveness from effects and terminators. A jump argument is read only
 	// through the phi it feeds, so a dead phi takes its inputs with it.
 	const live = new Uint8Array(graph.op.length);
@@ -524,20 +470,13 @@ function rewrite(
 	};
 	for (let index = 0; index < ir.length; index++) {
 		if (!reachable(index)) continue;
-		const op = ir.op[index]!;
-		if (
-			isTerminator(op) ||
-			(hasEffect(index) &&
-				(op !== Op.Runtime || graph.op[index] !== Op.Add) &&
-				(find(index) === index || insertedAfter.has(index)))
-		) {
+		if (isTerminator(ir.op[index]!) || (effects[index] !== 0 && find(index) === index)) {
 			live[index] = 1;
 			work.push(index);
 		}
 	}
 	while (work.length > 0) {
 		const index = work.pop()!;
-		if (index >= ir.length) continue;
 		const op = graph.op[index]!;
 		if (op === Op.Jump) continue;
 		if (op === Op.Phi) {
@@ -546,7 +485,7 @@ function rewrite(
 				if (reachable(phiJumps[entry]!)) markLive(phiValues[entry]!);
 			continue;
 		}
-		if (op === Op.Branch && state[ir.a[index]!] === CONSTANT) continue;
+		if (op === Op.Branch && taken[block[index]!] !== Taken.either) continue;
 		forEachValueOperand(graph, index, (operand) => markLive(operand));
 	}
 
@@ -562,9 +501,9 @@ function rewrite(
 		for (const phi of foldedPhis[target]!) if (live[phi] === 1) body.push(phi);
 		for (let index = first; index < ir.blockStart[target + 1]!; index++) {
 			const op = ir.op[index]!;
-			if (op === Op.Branch && state[ir.a[index]!] === CONSTANT) {
+			if (op === Op.Branch && taken[target] !== Taken.either) {
 				graph.op[index] = Op.Jump;
-				graph.a[index] = value[ir.a[index]!] ? ir.b[index]! : ir.c[index]!;
+				graph.a[index] = taken[target] === Taken.truthy ? ir.b[index]! : ir.c[index]!;
 				graph.b[index] = 0;
 				graph.c[index] = 0;
 				body.push(index);
@@ -579,8 +518,6 @@ function rewrite(
 			} else if (live[index] === 1) {
 				body.push(index);
 			}
-			const constant = insertedAfter.get(index);
-			if (constant !== undefined && live[constant] === 1) body.push(constant);
 		}
 		// A protected block whose operations can no longer throw has no exceptional
 		// edge; its handler may become unreachable with it.
@@ -687,24 +624,9 @@ function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
 		() => false,
 		() => true,
 	);
-	const pure = (index: number): boolean => {
-		const op = ir.op[index]!;
-		if (
-			op === Op.Number ||
-			op === Op.Boolean ||
-			op === Op.Undefined ||
-			op === Op.Null ||
-			op === Op.Not ||
-			op === Op.IsNullish ||
-			op === Op.TypeOf
-		)
-			return true;
-		if (op === Op.StrictEq || op === Op.StrictNe) return true;
-		if (isBinary(op))
-			return primitive[ir.a[index]!] === 1 && primitive[ir.b[index]!] === 1;
-		if (op === Op.Neg || op === Op.ToNumber || op === Op.BitNot)
-			return primitive[ir.a[index]!] === 1;
-		return false;
+	const facts = {
+		isPrimitive: (value: number) => primitive[value] === 1,
+		mayBeString: (value: number) => (analysis.types[value]! & Type.string) !== 0,
 	};
 
 	const fused: Array<{
@@ -734,7 +656,7 @@ function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
 		if (intrinsic < 0 || ir.c[call]! - 1 < MATH_INTRINSICS[intrinsic]!.arity) continue;
 		let between = true;
 		for (let index = global + 1; index < call && between; index++)
-			between = index === member || pure(index);
+			between = index === member || effectsOf(ir, index, facts) === 0;
 		if (between) fused.push({ global, member, call, intrinsic });
 	}
 	if (fused.length === 0) return ir;

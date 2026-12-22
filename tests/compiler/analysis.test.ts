@@ -22,6 +22,7 @@ const QUESTIONS: ReadonlyArray<Question> = [
 	"uses",
 	"blocks",
 	"predecessors",
+	"dominators",
 	"types",
 	"speculativeTypes",
 ];

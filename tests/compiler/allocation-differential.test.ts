@@ -5576,6 +5576,260 @@ server.listen(0, "127.0.0.1", () => console.log(server.address().port));`,
 	});
 });
 
+describe.skipIf(!canLink)("values read once while nothing can change them", () => {
+	const n = "const n = Number(process.argv[2]);\n";
+	const cases: ReadonlyArray<readonly [name: string, source: string]> = [
+		[
+			"a callback updates a captured variable between two reads",
+			`function counter(start) {
+	let value = start
+	const read = (between) => {
+		const before = value
+		between()
+		return [before, value, value === before]
+	}
+	return [read, () => { value += 1 }]
+}
+const [read, bump] = counter(n)
+console.log(read(bump), read(() => {}))`,
+		],
+		[
+			"a capture is read around a call and in its handler",
+			`const make = (point) => (between) => {
+	try {
+		return [point.x, between(point), point.x, point === point]
+	} catch (error) {
+		return [error.message, point.x]
+	}
+}
+const read = make({ x: n })
+console.log(read((point) => { point.x++ }), read(() => { throw new Error("stop") }))`,
+		],
+		[
+			"loop closures each keep the binding of their iteration",
+			`const reads = []
+for (let i = 0; i < 3; i++) {
+	reads.push((step) => { const before = i; i += step; return [before, i, i + n, i + n] })
+}
+console.log(reads.map((read) => read(10)), reads.map((read) => read(0)))`,
+		],
+		[
+			"an async function and a generator read a binding on both sides of a suspension",
+			`let shared = n
+const settled = { value: n }
+async function waits(fixed) {
+	const read = async () => {
+		const before = [shared, settled.value, typeof fixed, fixed + 1]
+		await null
+		return [before, shared, settled.value, typeof fixed, fixed + 1]
+	}
+	const pending = read()
+	shared = "later"
+	settled.value = "later"
+	return pending
+}
+function* yields(fixed) {
+	const own = { value: fixed }
+	const before = shared
+	const sent = yield own
+	return [before, shared, own.value, sent + fixed, sent + fixed]
+}
+const steps = yields(n)
+steps.next().value.value = "changed"
+shared = "between"
+console.log(steps.next(2).value)
+waits(n).then((read) => console.log(read))`,
+		],
+		[
+			"a getter runs for every read",
+			`let runs = 0
+const counted = { get value() { return ++runs * n } }
+const twice = (object) => object.value + object.value
+console.log(twice(counted), runs, counted.value, counted.value, runs)`,
+		],
+		[
+			"a proxy sees every read, write and conversion",
+			`const log = []
+const proxy = new Proxy({ value: n }, {
+	get(target, key) { log.push("get " + String(key)); return target[key] },
+	set(target, key, value) { log.push("set " + key); target[key] = value; return true },
+})
+const use = (object) => {
+	const own = { value: 1 }
+	const before = own.value + object.value + object.value
+	object.value = 3
+	own.value = object.value
+	return [before, own.value, object.value]
+}
+console.log(use(proxy), proxy + "" === proxy + "", log)`,
+		],
+		[
+			"a write through an alias reaches the other name",
+			`const alias = (same) => {
+	const first = { value: n, other: "kept" }
+	const second = same ? first : { value: "second", other: "" }
+	const before = first.value
+	second.value = "written"
+	return [before, first.value, first.other, second.value]
+}
+console.log(alias(n > 0), alias(n <= 0))`,
+		],
+		[
+			"a callee that received an object changes, deletes and redefines its properties",
+			`const own = (change) => {
+	const point = { x: n, y: 1 }
+	const before = point.x + point.y
+	change(point)
+	return [before, point.x, point.y, point.x]
+}
+let reads = 0
+console.log(
+	own((point) => { point.x = "written" }),
+	own((point) => { delete point.y }),
+	own((point) => Object.defineProperty(point, "x", { get: () => ++reads })),
+	own(() => {}),
+)
+try {
+	console.log(own(Object.freeze))
+	const frozen = { x: n }
+	Object.freeze(frozen)
+	frozen.x = 1
+} catch (error) {
+	console.log(error.name)
+}`,
+		],
+		[
+			"an unrelated own write keeps the other property's value",
+			`const move = (step) => {
+	const point = { x: n, y: step }
+	const x = point.x
+	point.y = x + step
+	const y = point.y
+	point.x = y
+	return [x, point.x, point.y, y]
+}
+console.log(move(1), move("s"))`,
+		],
+		[
+			"a getter that allocates and throws leaves the values its handler reads",
+			`const holder = {
+	get value() {
+		let list = []
+		for (let i = 0; i < 40; i++) list = [list, { i }, "text" + i]
+		throw new Error("spent " + list.length)
+	},
+}
+const make = (text) => (object) => {
+	const label = text + n
+	const own = { label }
+	try {
+		return [label, object.value, text + n]
+	} catch (error) {
+		return [error.message, text + n, label, own.label, typeof object, text]
+	}
+}
+const read = make("label ")
+console.log(read(holder), read({ value: { nested: 1 } }))`,
+		],
+		[
+			"NaN equals nothing on any path",
+			`const test = (x) => {
+	const same = x === x
+	if (x === x) return [same, !(x !== x), x < 1, !(x >= 1)]
+	return [same, x !== x, x !== x, x < 1, x >= 1, x == x]
+}
+console.log(test(n), test(NaN), test(0 / 0), test("NaN"))
+const ordered = (x) => {
+	if (x < 1) return "below"
+	return x >= 1 ? "above" : "neither"
+}
+console.log(ordered(n), ordered(NaN), ordered(undefined))`,
+		],
+		[
+			"zeros keep their signs",
+			`const signs = (x) => [1 / (x * 0), 1 / (x * -0), 1 / (x * 0), 0 * x === -0 * x]
+const equal = (x) => {
+	if (x === 0) return [1 / x, x === -0, Object.is(x, -0)]
+	return x
+}
+console.log(signs(n), equal(-0), equal(0), equal(n))`,
+		],
+		[
+			"every conversion of an object runs, in order",
+			`const log = []
+const make = (name) => ({
+	valueOf() { log.push(name); return log.length },
+	toString() { log.push(name + " text"); return name },
+})
+const use = (a, b) => [a + b, a + b, a * 1, +a, +a, \`\${a}\${a}\`, a < b, a < b, a == 9, a == 9, -b, ~b]
+console.log(use(make("a"), make("b")), use(n, make("c")), log)`,
+		],
+		[
+			"a join brings another value or another object",
+			`const join = (flag, x) => {
+	let object = { value: x, kind: "first" }
+	let sum = x + 1
+	if (flag) {
+		object = { value: "other", kind: "second" }
+		sum = x + 2
+	}
+	const before = [object.value, object.kind, sum]
+	if (flag) object.value = sum
+	return [before, object.value, x + 1, flag ? "yes" : "no"]
+}
+const again = (limit) => {
+	const seen = []
+	const state = { step: 0 }
+	for (let i = 0; i < limit; i++) {
+		seen.push(state.step, i * 2, i * 2)
+		state.step = i * 2 + 1
+	}
+	return [seen, state.step]
+}
+const given = (limit, change) => {
+	const state = { step: 0 }
+	const seen = []
+	for (let i = 0; i < limit; i++) {
+		seen[i] = state.step
+		change(state)
+	}
+	return seen
+}
+const count = (state) => { state.step++ }
+console.log(join(n > 0, n), join(n <= 0, n), again(3), given(3, count))`,
+		],
+	];
+	const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+	const everywhere = (files: string | Record<string, string>, entry?: string) => {
+		agreeWithNode(files, undefined, [["7"], ["-3"], ["abc"]], entry);
+		agreeWithNode(files, stress, [["7"], ["-3"]], entry, true);
+	};
+
+	test.each(cases)("%s", (_, source) => {
+		everywhere(n + source);
+	});
+
+	test("sloppy arguments alias their parameters", () => {
+		everywhere(
+			{
+				"main.cjs": `${n}function mapped(x) {
+	const before = x + 1
+	arguments[0] = "changed"
+	return [before, x + 1, x + 1, arguments[0]]
+}
+function captured(x) {
+	const read = () => [x, x]
+	const before = read()
+	arguments[0] = "changed"
+	return [before, read()]
+}
+console.log(mapped(n), captured(n))`,
+			},
+			"main.cjs",
+		);
+	});
+});
+
 describe.skipIf(!canLink)("portable runner handoff", () => {
 	test("an added installer preserves arguments, environment, streams and exit status", () => {
 		const { space, image } = buildAll(`
