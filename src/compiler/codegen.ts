@@ -216,6 +216,7 @@ import {
 	ZR,
 } from "./arm64.ts";
 import type { Condition, FRegister, Register, Relocation } from "./arm64.ts";
+import { dominates } from "./dominators.ts";
 import { effectsOf, mayCollect, OBSERVABLE } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
@@ -867,8 +868,8 @@ function emit(
 	// Frame, from SP up: outgoing arguments, the saved entry registers, two words a
 	// `MathCall` fallback keeps its receiver and method in, the isolate's state block
 	// of the family when it has one, destructuring outputs, the callee-saved
-	// registers, the caller-saved ones a loop poll keeps, one slot per operation, then
-	// the frame record right below the frame pointer.
+	// registers, the caller-saved ones a loop poll keeps, a word per loop proof, one slot
+	// per operation, then the frame record right below the frame pointer.
 	let outgoing = 0;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
@@ -935,7 +936,9 @@ function emit(
 				if (callerSaved(at) && !pollSlot.has(at)) pollSlot.set(at, pollSlot.size);
 	const saveBase = regionBase + regionBytes;
 	const pollBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
-	const slotBase = pollBase + pollSlot.size * 8;
+	const { loopChecks } = analysis;
+	const proofBase = pollBase + pollSlot.size * 8;
+	const slotBase = proofBase + loopChecks.count * 8;
 	const slot = (value: number) => slotBase + value * 8;
 	const rootBase = slot(ir.length);
 	const readPositions = new Set<number>([0]);
@@ -1061,14 +1064,19 @@ function emit(
 		else asm.bcond(cond, label);
 	};
 	/**
-	 * Branches to `label` when w<reg> is negative. A test branch reaches 32 KiB; a
-	 * body it overflows is emitted again far.
+	 * Branches to `label` when w<reg> is negative. One test branch would do, but it
+	 * reaches 32 KiB, and a body it overflows is emitted twice and takes every branch far.
 	 */
 	const branchIfNegative = (reg: Register, label: number) => {
-		if (!far) asm.tbnz(reg, 31, label);
+		asm.emit(cmpWImm(reg, 0));
+		branchTo(Cond.LT, label);
+	};
+	/** Branches to `label` when x<reg> is zero. */
+	const branchIfZero = (reg: Register, label: number) => {
+		if (!far) asm.cbz(reg, label);
 		else {
-			asm.emit(cmpWImm(reg, 0));
-			asm.bcondFar(Cond.LT, label);
+			asm.emit(cmpImm(reg, 0));
+			asm.bcondFar(Cond.EQ, label);
 		}
 	};
 	/**
@@ -3094,6 +3102,21 @@ function emit(
 	};
 
 	/**
+	 * x<ROW> = the buffer of the typed array in x<CELL> when its extent is fixed and its
+	 * memory writable and unshared; otherwise branches to `miss`.
+	 */
+	const requireFixedView = (miss: number) => {
+		// The runtime sets this bit only for views whose extent cannot resize.
+		asm.emit(ldrb(TAG, CELL, TYPED_ARRAY_FIXED_BOUNDS_OFFSET), cmpWImm(TAG, 0));
+		branchTo(Cond.EQ, miss);
+		asm.emit(
+			ldr(ROW, CELL, TYPED_ARRAY_BUFFER_OFFSET),
+			ldr(WORD, ROW, ARRAY_BUFFER_SHARED_MEMORY_OFFSET),
+			cmpImm(WORD, 0),
+		);
+		branchTo(Cond.NE, miss);
+	};
+	/**
 	 * x<WORD> = the current base of a fixed, writable, unshared view, with kind
 	 * in w<ROW>. Keep the boxed receiver in its original location for the slow
 	 * path. Only leaf instructions may run between checking and using the bytes.
@@ -3101,17 +3124,9 @@ function emit(
 	const fixedTypedElement = (index: Register, miss: number) => {
 		asm.emit(cmpWImm(TAG, heapType.typedArray));
 		branchTo(Cond.NE, miss);
-		// The runtime sets this bit only for views whose extent cannot resize.
-		asm.emit(ldrb(TAG, CELL, TYPED_ARRAY_FIXED_BOUNDS_OFFSET), cmpWImm(TAG, 0));
-		branchTo(Cond.EQ, miss);
+		requireFixedView(miss);
 		asm.emit(ldrW(TAG, CELL, TYPED_ARRAY_LENGTH_OFFSET), cmpW(index, TAG));
 		branchTo(Cond.HS, miss);
-		asm.emit(
-			ldr(ROW, CELL, TYPED_ARRAY_BUFFER_OFFSET),
-			ldr(WORD, ROW, ARRAY_BUFFER_SHARED_MEMORY_OFFSET),
-			cmpImm(WORD, 0),
-		);
-		branchTo(Cond.NE, miss);
 		// Detach clears data, including for buffers backed by their own inline bytes.
 		asm.emit(ldr(WORD, ROW, ARRAY_BUFFER_DATA_OFFSET), cmpImm(WORD, 0));
 		branchTo(Cond.EQ, miss);
@@ -3120,6 +3135,91 @@ function emit(
 			ldrW(ROW, CELL, TYPED_ARRAY_KIND_OFFSET),
 			addUxtw(WORD, WORD, LOADED),
 		);
+	};
+
+	/**
+	 * Evaluates the loop proofs that hold in the loop at `header`, on an edge into it.
+	 * A proof's word is the kind of the view it is about, or negative when it failed,
+	 * and stays that until the loop is entered again: `LoopChecks` says why nothing the
+	 * loop does can end one. A guard only looks, so an access under a failed proof has
+	 * nothing to undo.
+	 */
+	const guardLoop = (header: number) => {
+		for (let leader = 0; leader < loopChecks.count; leader++) {
+			if (loopChecks.header[leader] !== header) continue;
+			const receiver = loopChecks.receiver[leader]!;
+			const isSame = (proof: number) =>
+				loopChecks.header[proof] === header && loopChecks.receiver[proof] === receiver;
+			let earlier = 0;
+			while (!isSame(earlier)) earlier++;
+			if (earlier < leader) continue;
+			const failed = asm.label();
+			const done = asm.label();
+			requireCell(CELL, readBoxed(receiver, 1), heapType.typedArray, failed);
+			requireFixedView(failed);
+			asm.emit(ldrW(ROW, CELL, TYPED_ARRAY_KIND_OFFSET));
+			for (let proof = leader; proof < loopChecks.count; proof++) {
+				if (!isSame(proof)) continue;
+				const word = proofBase + proof * 8;
+				if (loopChecks.limit[proof]! < 0) store(ROW, word);
+				else {
+					const unbounded = asm.label();
+					asm.movInt32(T0, -1);
+					const { reg } = elementIndex(loopChecks.limit[proof]!, unbounded);
+					// The sum of two 32-bit words fits the 64-bit comparison.
+					asm.emit(
+						movW(2, reg),
+						addImm(2, 2, loopChecks.extra[proof]!),
+						ldrW(LOADED, CELL, TYPED_ARRAY_LENGTH_OFFSET),
+						cmp(LOADED, 2),
+						csel(T0, ROW, T0, Cond.HS),
+					);
+					asm.bind(unbounded);
+					store(T0, word);
+				}
+			}
+			asm.bind(done);
+			later(() => {
+				asm.bind(failed);
+				asm.movInt32(T0, -1);
+				for (let proof = leader; proof < loopChecks.count; proof++)
+					if (isSame(proof)) store(T0, proofBase + proof * 8);
+				asm.b(done);
+			});
+		}
+	};
+	/**
+	 * `fixedTypedElement` for the access at `access`, which leaves out what a proof of
+	 * its loop holds. A detach can still have taken the memory since the guard, or since
+	 * the last access, so the data pointer is loaded and tested here every time.
+	 */
+	const typedElement = (access: number, index: Register, miss: number) => {
+		const proof = loopChecks.proofOf[access]! - 1;
+		if (proof < 0) {
+			fixedTypedElement(index, miss);
+			return;
+		}
+		const unproven = asm.label();
+		const ready = asm.label();
+		load(ROW, proofBase + proof * 8);
+		branchIfNegative(ROW, unproven);
+		if (loopChecks.limit[proof]! < 0) {
+			asm.emit(ldrW(TAG, CELL, TYPED_ARRAY_LENGTH_OFFSET), cmpW(index, TAG));
+			branchTo(Cond.HS, miss);
+		}
+		asm.emit(
+			ldr(WORD, CELL, TYPED_ARRAY_BUFFER_OFFSET),
+			ldrW(LOADED, CELL, TYPED_ARRAY_BYTE_OFFSET),
+			ldr(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET),
+		);
+		branchIfZero(WORD, miss);
+		asm.emit(addUxtw(WORD, WORD, LOADED));
+		asm.bind(ready);
+		later(() => {
+			asm.bind(unproven);
+			fixedTypedElement(index, miss);
+			asm.b(ready);
+		});
 	};
 
 	const arrayReceiver = (object: Register, notArray: number, miss: number) => {
@@ -3303,12 +3403,12 @@ function emit(
 	};
 
 	const loadTypedElement = (
-		result: number,
+		access: number,
 		key: Register,
 		miss: number,
 		done: number,
 	) => {
-		fixedTypedElement(key, miss);
+		typedElement(access, key, miss);
 		const intResult = asm.label();
 		const uint32 = asm.label();
 		const floats = [
@@ -3348,11 +3448,11 @@ function emit(
 		asm.tbz(LOADED, 31, intResult);
 		// This half of uint32 cannot be represented by an int32 tag.
 		asm.emit(ucvtfW(D0, LOADED), fmovToX(LOADED, D0));
-		commitGeneral(result, LOADED);
+		commitGeneral(access, LOADED);
 		asm.b(done);
 		asm.bind(intResult);
 		boxInt32(LOADED, LOADED);
-		commitGeneral(result, LOADED);
+		commitGeneral(access, LOADED);
 		asm.b(done);
 		for (let n = 0; n < floats.length; n++) {
 			asm.bind(floatLabels[n]!);
@@ -3360,18 +3460,19 @@ function emit(
 			asm.emit(ldrFloatIndexed(D0, WORD, key, bytes));
 			if (bytes === 2) asm.emit(fcvtDFromH(D0, D0));
 			if (bytes === 4) asm.emit(fcvtDFromS(D0, D0));
-			resultDouble(result, D0);
+			resultDouble(access, D0);
 			asm.b(done);
 		}
 	};
 
 	const storeTypedElement = (
+		access: number,
 		value: number,
 		key: Register,
 		miss: number,
 		done: number,
 	) => {
-		fixedTypedElement(key, miss);
+		typedElement(access, key, miss);
 		const clamped = asm.label();
 		const float64 = asm.label();
 		const float32 = asm.label();
@@ -4102,11 +4203,7 @@ function emit(
 				branchIfNegative(unit, read);
 				asm.emit(movW(1, unit));
 				callHelper(HELPERS.cachedCodeUnit);
-				if (!far) asm.cbz(0, read);
-				else {
-					asm.emit(cmpImm(0, 0));
-					asm.bcondFar(Cond.EQ, read);
-				}
+				branchIfZero(0, read);
 				resultBoxed(index, 0);
 				asm.bind(done);
 				later(() => {
@@ -4160,7 +4257,7 @@ function emit(
 				later(() => {
 					if (typed !== miss) {
 						asm.bind(typed);
-						storeTypedElement(c, key.reg, miss, done);
+						storeTypedElement(index, c, key.reg, miss, done);
 					}
 					asm.bind(miss);
 					if (object !== 1) asm.emit(mov(1, object));
@@ -4247,6 +4344,8 @@ function emit(
 				return;
 			}
 			case Op.Jump:
+				if (loopChecks.count > 0 && !dominates(analysis.dominators, a, block))
+					guardLoop(a);
 				jumpMoves(index);
 				if (a !== following) asm.b(blockLabels[a]!);
 				return;

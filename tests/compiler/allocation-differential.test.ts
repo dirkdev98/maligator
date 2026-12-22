@@ -6120,6 +6120,258 @@ const use = (i) => store.at(i);
 	},
 );
 
+describe.skipIf(!canLink)("element accesses whose checks ran before their loop", () => {
+	// Each program meets one compiled loop with receivers and limits its guard accepts and
+	// refuses, so the ordinary path runs in the same code as the short one.
+	const show = `
+const text = (value) => Object.is(value, -0) ? "-0" : String(value)
+const attempt = (run) => { try { return run() } catch (error) { return error.name } }
+const kinds = [
+  Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,
+  Uint32Array, Float16Array, Float32Array, Float64Array
+]
+`;
+	const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+	const everywhere = (source: string) => {
+		agreeWithNode(show + source, undefined, [[]]);
+		agreeWithNode(show + source, stress, [[]], undefined, true);
+	};
+
+	test("every element kind reads and writes at a byte offset and beside another view", () => {
+		everywhere(`
+const values = [-65537, -129, -0, 0.5, 1.5, 254.5, 255.5, 65537, 2147483648, 4294967295,
+  1.00048828125, NaN, Infinity]
+function fill(view, from, n) { for (let i = 0; i < n; i++) view[i] = from[i] }
+function dump(view, n) { let out = ""; for (let i = 0; i < n; i++) out += text(view[i]) + " "; return out }
+function copy(to, from, n) { let i = 0; while (n > i) { to[i] = from[i]; i += 2 } }
+function shift(view, n) { for (let i = 1; i < n; i++) view[i - 1] = view[i] }
+function bump(view, n) { for (let i = 0; i < n; i++) view[i] += 1 }
+for (const Kind of kinds) {
+  const width = Kind.BYTES_PER_ELEMENT
+  const n = values.length
+  const buffer = new ArrayBuffer((n + 2) * width)
+  const view = new Kind(buffer, width, n)
+  const whole = new Kind(buffer)
+  fill(view, values, n)
+  console.log(Kind.name, dump(view, n), dump(whole, n + 2))
+  copy(whole, view, n)
+  shift(view, n)
+  bump(whole, n + 2)
+  console.log(dump(view, n), dump(whole, n + 2))
+  for (const Other of kinds) {
+    const other = new Other(3)
+    copy(other, view, 3)
+    console.log(dump(other, 3))
+  }
+}
+`);
+	});
+
+	test("a limit that is no array length leaves every access to its own check", () => {
+		everywhere(`
+function sum(view, n) {
+  let out = "", steps = 0
+  for (let i = 0; i < n; i++) { if (++steps > 7) return out + "stopped at " + i; out += text(view[i]) + " " }
+  return out + "ended after " + steps
+}
+function store(view, n) {
+  let steps = 0
+  for (let i = 0; i <= n; i++) { if (++steps > 7) return steps; view[i] = i + 40 }
+  return steps
+}
+function ahead(view, n) {
+  let out = ""
+  for (let i = -2; i < n; i++) { if (i > 5) return out; out += text(view[i + 2]) + " " }
+  return out
+}
+const limits = [NaN, -1, -0, 0, 2.5, 3, 4, 5, 2147483647, 2147483648, 4294967297, Infinity,
+  undefined, null, "3", true, { valueOf() { console.log("asked"); return 2 } }, 3n]
+for (const n of limits) {
+  const view = new Uint8Array([9, 8, 7, 6])
+  console.log(text(typeof n === "object" && n ? "object" : n), sum(view, n), store(view, n), ahead(view, n), view.join())
+}
+console.log(attempt(() => sum(new Uint8Array(4), Symbol())))
+`);
+	});
+
+	test("other receivers keep their own element semantics", () => {
+		everywhere(`
+function read(view, n) { let out = ""; for (let i = 0; i < n; i++) out += text(view[i]) + " "; return out }
+function write(view, n, value) { for (let i = 0; i < n; i++) view[i] = value }
+const traps = []
+const proxy = new Proxy([1, 2, 3], {
+  get(target, key) { traps.push("get " + String(key)); return target[key] },
+  set(target, key, value) { traps.push("set " + String(key)); target[key] = value; return true }
+})
+class Named extends Int16Array { get extra() { return 1 } }
+class List extends Array {}
+const tracked = new ArrayBuffer(4, { maxByteLength: 8 })
+const gone = new Uint8Array(4)
+gone.buffer.transfer()
+const accessor = { get 1() { traps.push("getter"); return 5 }, set 1(value) { traps.push("setter " + value) } }
+const receivers = [
+  [1, , 3], List.of(4, 5, 6), proxy, new Named([7, 8, 9]), accessor, "pear", gone, () => 1,
+  new Int32Array(new SharedArrayBuffer(16)), new Uint8Array(tracked), new Uint8Array(tracked, 1, 3),
+  new BigInt64Array([1n, -2n, 3n]), new BigUint64Array([4n, 5n, 6n]), 12, undefined, null
+]
+for (let round = 0; round < 2; round++)
+  for (const receiver of receivers) {
+    console.log(attempt(() => read(receiver, 3)), attempt(() => write(receiver, 0, 1)))
+    console.log(attempt(() => write(receiver, 3, 2)), attempt(() => read(receiver, 4)))
+    console.log(attempt(() => write(receiver, 3, 2n)), attempt(() => read(receiver, 0)))
+    console.log(traps.splice(0).join(), tracked.byteLength)
+    if (receiver === accessor) tracked.resize(8)
+  }
+tracked.resize(2)
+console.log(read(receivers[9], 4), read(receivers[10], 4))
+`);
+	});
+
+	test("a detach in the loop loses the memory at that access and nothing before it", () => {
+		everywhere(`
+const detach = {
+  transfer: (view) => view.buffer.transfer(),
+  shorter: (view) => view.buffer.transfer(3),
+  clone: (view) => structuredClone(view.buffer, { transfer: [view.buffer] }),
+}
+let taken
+const log = []
+function inBody(view, n, how) {
+  let sum = 0
+  for (let i = 0; i < n; i++) {
+    view[i] = i + 10
+    if (i === 2) taken = detach[how](view)
+    log.push(text(view[i]))
+    sum += view[i] === undefined ? 1000 : view[i]
+  }
+  return sum
+}
+function inCallee(view, n, change) {
+  let sum = 0
+  for (let i = 0; i < n; i++) { view[i] = i + 20; change(view, i); sum = sum * 3 + (view[i] | 0) }
+  return sum
+}
+function inConversion(view, n, value) {
+  let last = "none"
+  for (let i = 0; i < n; i++) { view[i] = value(view, i); last = text(view[i]) + "/" + i }
+  return last
+}
+function inUpdate(view, n, value) { for (let i = 0; i < n; i++) view[i] += value(view, i) }
+for (const how of Object.keys(detach)) for (const Kind of [Uint8Array, Float64Array, Int32Array]) {
+  const change = (view, i) => { if (i === 3) { log.push("detached"); taken = detach[how](view) } }
+  const value = (view, i) => ({ valueOf() { log.push("converted " + i); change(view, i); return i + 30 } })
+  const show = () => { const kept = new Uint8Array(taken); console.log(how, Kind.name, kept.join(), log.splice(0).join()) }
+  console.log(inBody(new Kind(6), 6, how)); show()
+  console.log(inCallee(new Kind(6), 6, change)); show()
+  console.log(inConversion(new Kind(6), 6, value)); show()
+  console.log(inUpdate(new Kind(6), 6, value)); show()
+}
+`);
+	});
+
+	test("a view that shrinks and grows in the loop is measured at every access", () => {
+		everywhere(`
+function run(view, n, buffer) {
+  let out = ""
+  for (let i = 0; i < n; i++) {
+    if (i === 1) buffer.resize(4)
+    if (i === 4) buffer.resize(12)
+    view[i] = i + 1
+    out += text(view[i]) + " "
+  }
+  return out
+}
+for (const make of [(buffer) => new Uint8Array(buffer), (buffer) => new Uint8Array(buffer, 1, 6), (buffer) => new Int16Array(buffer, 2)]) {
+  const buffer = new ArrayBuffer(8, { maxByteLength: 16 })
+  console.log(run(make(buffer), 6, buffer), new Uint8Array(buffer).join())
+}
+const shared = new SharedArrayBuffer(4, { maxByteLength: 8 })
+const grows = new Uint8Array(shared)
+let out = ""
+for (let i = 0; i < 8; i++) { if (i === 3) shared.grow(8); grows[i] = i + 1; out += text(grows[i]) + " " }
+console.log(out)
+`);
+	});
+
+	test("the guard answers again for each entry into its loop", () => {
+		everywhere(`
+const views = [new Uint8Array([1, 2, 3]), [4, 5, 6], new Float32Array([0.5, 1.5]), "pear", new Uint8Array([7, 8, 9])]
+views[4].buffer.transfer()
+let out = ""
+for (let round = 0; round < 2; round++)
+  for (let v = 0; v < views.length; v++) {
+    const view = views[v]
+    const n = view.length || 3
+    for (let i = 0; i < n; i++) out += text(view[i]) + " "
+    for (let i = 0; i <= n; i++) out += text(view[i]) + ";"
+  }
+console.log(out)
+`);
+	});
+
+	test("the guard answers again after an overflow left the first version of the code", () => {
+		everywhere(`
+function rows(views, n) {
+  let product = 1, out = ""
+  for (let r = 0; r < views.length; r++) {
+    const view = views[r]
+    product = product * 70000
+    for (let i = 0; i < n; i++) out += text(view[i]) + " "
+    out += text(product) + ";"
+  }
+  return out
+}
+function later(first, second, n) {
+  let product = 1, out = ""
+  for (let i = 0; i < n; i++) { product = product * 70000; out += text(first[i]) + " " }
+  for (let i = 0; i < n; i++) { second[i] = first[i]; out += text(second[i]) + "/" + product + " " }
+  return out
+}
+const tracked = new Uint8Array(new ArrayBuffer(2, { maxByteLength: 8 }))
+const views = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6]), new Float64Array([0.5, 1.5]), tracked,
+  new BigInt64Array([7n, 8n]), new Int16Array([9]), new Float32Array([1.5, 2.5, 3.5]), [1.25, "x"]]
+console.log(rows(views, 3), rows(views.toReversed(), 3))
+for (const first of views) for (const second of views)
+  console.log(attempt(() => later(first, second, 3)))
+`);
+	});
+
+	test("a loop that leaves early, moves its counter, throws or nests keeps its state", () => {
+		everywhere(`
+function find(view, n, wanted) { for (let i = 0; i < n; i++) if (view[i] === wanted) return i; return -1 }
+function pairs(view, n) { let s = 0; for (let i = 0; i < n; i++) { s = s * 10 + view[i]; i++; s = s * 10 + (view[i] ?? 9) } return s }
+function rewind(view, n) { let s = "", again = 2; for (let i = 0; i < n; i++) { s += view[i]; if (i === 2 && again-- > 0) i = -1 } return s }
+function guarded(view, n, fail) {
+  const seen = []
+  for (let i = 0; i < n; i++) {
+    try { view[i] = i * 2; fail(view, i); seen.push(view[i]) }
+    catch (error) { seen.push(error + "@" + i + ":" + view[i]) }
+    finally { view[i] += 1 }
+  }
+  return seen.join()
+}
+function table(view, rows, columns) {
+  let s = 0
+  for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) s = (s * 7 + view[r * columns + c] + view[c] * view[r]) | 0
+  return s
+}
+function overflow(view, n) {
+  let product = 1, s = 0
+  for (let i = 0; i < n; i++) { product = product * 1000; s += view[i] * product; view[i] = product }
+  return s + " " + product
+}
+for (const Kind of [Uint8Array, Int32Array, Float64Array, Array]) {
+  const make = () => Kind.from([3, 1, 4, 1, 5, 9])
+  console.log(find(make(), 6, 4), find(make(), 6, 7), pairs(make(), 5), rewind(make(), 6))
+  console.log(guarded(make(), 6, (view, i) => { if (i % 2) throw "odd" }))
+  if (Kind !== Array)
+    console.log(guarded(make(), 6, (view, i) => { if (i === 3) { view.buffer.transfer(); throw "gone" } }))
+  console.log(table(make(), 2, 3), table(make(), 0, 3), table(make(), 3, 3), overflow(make(), 6))
+}
+`);
+	});
+});
+
 describe.skipIf(!canLink)("portable runner handoff", () => {
 	test("an added installer preserves arguments, environment, streams and exit status", () => {
 		const { space, image } = buildAll(`

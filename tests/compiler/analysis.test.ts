@@ -28,6 +28,7 @@ const QUESTIONS: ReadonlyArray<Question> = [
 	"blocks",
 	"predecessors",
 	"dominators",
+	"loopChecks",
 	"types",
 	"speculativeTypes",
 ];

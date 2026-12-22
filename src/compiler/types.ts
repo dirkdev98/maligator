@@ -591,14 +591,15 @@ function bitLength(value: number): number {
 	return 32 - Math.clz32(value);
 }
 
-const Relation = {
+/** What a comparison proves about one value against another. */
+export const Relation = {
 	less: 0,
 	lessEqual: 1,
 	greater: 2,
 	greaterEqual: 3,
 	equal: 4,
 } as const;
-type Relation = (typeof Relation)[keyof typeof Relation];
+export type Relation = (typeof Relation)[keyof typeof Relation];
 
 interface BranchFact {
 	/** The fact holds in the blocks this block dominates. */
@@ -607,7 +608,8 @@ interface BranchFact {
 	readonly other: number;
 }
 
-const mirrored: ReadonlyArray<Relation> = [
+/** Per relation: what it says about the other operand. */
+export const mirrored: ReadonlyArray<Relation> = [
 	Relation.greater,
 	Relation.greaterEqual,
 	Relation.less,
@@ -660,7 +662,11 @@ function branchFacts(
 	return facts;
 }
 
-function relations(op: number): [Relation | undefined, Relation | undefined] {
+/**
+ * What comparison `op` proves about its left operand against the right one when it holds
+ * and when it fails, for operands that are not NaN.
+ */
+export function relations(op: number): [Relation | undefined, Relation | undefined] {
 	switch (op) {
 		case Op.Lt:
 			return [Relation.less, Relation.greaterEqual];

@@ -2,6 +2,8 @@ import { dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { blockOf, indexPhis, indexPredecessors, indexUses } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex, UseIndex } from "./ir.ts";
+import { analyzeLoopChecks } from "./loops.ts";
+import type { LoopChecks } from "./loops.ts";
 import { Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { inferTypes, guessesResults } from "./types.ts";
@@ -13,6 +15,7 @@ export type Question =
 	| "blocks"
 	| "predecessors"
 	| "dominators"
+	| "loopChecks"
 	/** The types that hold whatever `Math` calls return. */
 	| "types"
 	/** The types that hold while every `MathCall` and guarded callee is the one expected. */
@@ -102,6 +105,7 @@ function openDiary(
 			blocks: none(),
 			predecessors: none(),
 			dominators: none(),
+			loopChecks: none(),
 			types: none(),
 			speculativeTypes: none(),
 		},
@@ -124,6 +128,7 @@ interface Answers {
 	blocks: Int32Array | undefined;
 	predecessors: PredecessorIndex | undefined;
 	dominators: DominatorTree | undefined;
+	loopChecks: LoopChecks | undefined;
 	types: Uint8Array | undefined;
 	speculativeTypes: Uint8Array | undefined;
 }
@@ -135,6 +140,7 @@ function noAnswers(): Answers {
 		blocks: undefined,
 		predecessors: undefined,
 		dominators: undefined,
+		loopChecks: undefined,
 		types: undefined,
 		speculativeTypes: undefined,
 	};
@@ -202,8 +208,8 @@ function wait(ir: FamilyIr, answers: Answers): void {
 		bytes += view.byteLength;
 		return buffer.owns(view) ? uint8Copy(view) : view;
 	};
-	const { phis, uses, blocks, predecessors, dominators, types, speculativeTypes } =
-		answers;
+	const { phis, uses, blocks, predecessors, dominators, loopChecks } = answers;
+	const { types, speculativeTypes } = answers;
 	const kept: Answers = {
 		phis: phis && {
 			phiStart: int32(phis.phiStart),
@@ -220,6 +226,14 @@ function wait(ir: FamilyIr, answers: Answers): void {
 			reachable: dominators.reachable,
 			start: int32(dominators.start),
 			end: int32(dominators.end),
+		},
+		loopChecks: loopChecks && {
+			count: loopChecks.count,
+			proofOf: int32(loopChecks.proofOf),
+			header: int32(loopChecks.header),
+			receiver: int32(loopChecks.receiver),
+			limit: int32(loopChecks.limit),
+			extra: int32(loopChecks.extra),
 		},
 		types: types && uint8(types),
 		speculativeTypes: speculativeTypes && uint8(speculativeTypes),
@@ -402,6 +416,23 @@ export class FamilyAnalysis {
 			this.#computed("dominators", 6 * blocks, 4 * (9 * blocks + 3 * tree.reachable));
 		}
 		return this.#answers.dominators;
+	}
+
+	/** Which checks of element accesses a guard before their loop can answer. */
+	get loopChecks(): LoopChecks {
+		if (this.#diary !== undefined) this.#diary.questions.loopChecks.requests++;
+		if (this.#answers.loopChecks === undefined) {
+			this.#begin("loopChecks");
+			const before = buffer.bytes;
+			const checks = analyzeLoopChecks(this, buffer);
+			this.#answers.loopChecks = checks;
+			this.#computed(
+				"loopChecks",
+				this.ir.length + this.ir.blocks,
+				buffer.bytes - before,
+			);
+		}
+		return this.#answers.loopChecks;
 	}
 
 	/** `inferTypes` without assumptions. */
