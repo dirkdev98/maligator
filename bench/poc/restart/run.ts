@@ -25,6 +25,7 @@ import {
 	resolvePack,
 	round,
 	scratchDirectory,
+	storedHead,
 	WatchProcess,
 } from "../scaling/harness.ts";
 import type { CliBuild, TraceDocument, WatchMessage } from "../scaling/harness.ts";
@@ -489,12 +490,7 @@ function recoverySection(leaves: number) {
 		// re-emitted from that module; members stored elsewhere rebuild it without emitting.
 		{
 			const before = outputBytes(ws);
-			const head = decodeRecord<{
-				modules: Array<{ id: string; bucket: { archive: string } }>;
-			}>(readFileSync(recordFiles(ws, "product")[0]!));
-			if (head === undefined)
-				throw new Error("damaged bucket: the product head is unreadable");
-			const victim = head.value.modules[1]!;
+			const victim = storedHead(ws.store).head.modules[1]!;
 			const archive = path.join(
 				ws.store,
 				"segments",

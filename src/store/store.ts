@@ -219,12 +219,14 @@ const TICK_WAIT_MS = 20;
  * and `stop-in-record-write` stops the process with SIGSTOP, so a test can race the
  * writer or kill it mid-write. `fail-local-write` fails the first local record write
  * with ENOSPC instead; a build with a trusted pack writes that one, the product's
- * file identities, only after it published.
+ * file identities, only after it published. `fail-blob-write` fails the first write of a
+ * blob the store doesn't hold in the same way.
  */
 export const STORE_FAULTS = [
 	"fail-record-write",
 	"stop-in-record-write",
 	"fail-local-write",
+	"fail-blob-write",
 ] as const;
 export type StoreFault = (typeof STORE_FAULTS)[number];
 
@@ -331,7 +333,7 @@ export class Store {
 			this.counters.blobHits++;
 			return { digest, path: file, written: false };
 		}
-		this.#atomicWrite(file, bytes);
+		this.#atomicWrite(file, bytes, this.#takeFault("fail-blob-write"));
 		this.counters.blobWrites++;
 		this.counters.blobBytesWritten += bytes.length;
 		return { digest, path: file, written: true };
@@ -554,10 +556,9 @@ export class Store {
 		const json = JSON.stringify(envelope);
 		const bytes = new TextEncoder().encode(`${sha256(json)}\n${json}`);
 		const fault =
-			(this.#fault === "fail-local-write") === (area === "local")
-				? this.#fault
-				: undefined;
-		if (fault !== undefined) this.#fault = undefined;
+			area === "local"
+				? this.#takeFault("fail-local-write")
+				: this.#takeFault("fail-record-write", "stop-in-record-write");
 		const { writtenNs } = this.#atomicWrite(
 			this.#pin(this.#recordPath(area, kind, key)),
 			bytes,
@@ -566,6 +567,14 @@ export class Store {
 		this.counters.recordWrites++;
 		this.counters.recordBytesWritten += bytes.length;
 		return writtenNs;
+	}
+
+	/** The requested fault when it is one of `faults`, for the first write that asks. */
+	#takeFault(...faults: ReadonlyArray<StoreFault>): StoreFault | undefined {
+		const fault = this.#fault;
+		if (fault === undefined || !faults.includes(fault)) return undefined;
+		this.#fault = undefined;
+		return fault;
 	}
 
 	readonly #pinnedFiles = new Set<string>();
@@ -703,7 +712,7 @@ export class Store {
 				written += writeSync(descriptor, bytes, written, end - written);
 				if (written !== half) continue;
 				if (fault === "stop-in-record-write") process.kill(process.pid, "SIGSTOP");
-				if (fault === "fail-record-write" || fault === "fail-local-write") {
+				else if (fault !== undefined) {
 					const error: NodeJS.ErrnoException = new Error("simulated full disk");
 					error.code = "ENOSPC";
 					throw error;

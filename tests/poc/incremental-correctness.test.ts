@@ -13,6 +13,7 @@ import {
 	cleanCopy,
 	controlBuild,
 	expectControlBytes,
+	graphFile,
 	LEAF_INPUTS,
 	LEAF_MAIN,
 	leafModule,
@@ -1890,19 +1891,24 @@ ${kept}export function consume(x) { mark(); return x * value }
 		expectControlBytes(project, pack, "seed");
 
 		const [record] = recordFiles(project.store, "product");
-		const { key, value: head } = decodeRecord<{
+		const { key, value: head } = decodeRecord<{ graph: string }>(
+			readFileSync(record!.file),
+		)!;
+		const graph = JSON.parse(readFileSync(graphFile(project.store), "utf8")) as {
 			index: {
 				positions: Record<string, number>;
 				readers: Record<string, Array<number>>;
 			};
-		}>(readFileSync(record!.file))!;
-		const { positions, readers } = head.index;
+		};
+		const { positions, readers } = graph.index;
 		const position = positions["consumer.js"]!;
 		const filed = Object.entries(readers).filter(([, by]) => by.includes(position));
 		expect(filed.length).toBeGreaterThan(0);
 		for (const [binding, by] of filed)
 			readers[binding] = by.filter((other) => other !== position);
-		new Store(project.store).putRecord("product", key, head);
+		const store = new Store(project.store);
+		const { digest } = store.putBlob(Buffer.from(JSON.stringify(graph)));
+		store.putRecord("product", key, { ...head, graph: digest });
 
 		edit(project, "values.js", values(8));
 		const stale = rebuild(project, "without the reader");

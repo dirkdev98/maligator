@@ -116,7 +116,8 @@ export interface JobSpan {
  * `bytesHashed` by the coordinator; `damagedRecords` records that failed their
  * digest and were recomputed, `staleLocalRecords` identities recorded in another boot
  * session and so not trusted; `moduleRecordReads` counts the module records among
- * `recordReads`. Dependency traversal (`moduleVisits`, `modulesReopened`,
+ * `recordReads`, `headBytesWritten` the product's record among the record bytes and
+ * `graphBytesWritten` a stored graph among the blob bytes. Dependency traversal (`moduleVisits`, `modulesReopened`,
  * `familyVisits`, and `linkOrderSteps` taken to order the modules for linking),
  * dependency structure the build constructs rather than reuses from the previous
  * head (`nodesCreated` build nodes, `importEdgesCopied` from the head into them,
@@ -176,6 +177,8 @@ export const COUNTERS = [
 	"damagedRecords",
 	"staleLocalRecords",
 	"recordWrites",
+	"headBytesWritten",
+	"graphBytesWritten",
 	"segmentReads",
 	"segmentBytesRead",
 	"segmentWrites",

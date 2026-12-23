@@ -411,8 +411,10 @@ interface HeadModule {
  * imports, the constants its families read and every solved constant let an edit
  * reopen only the modules that consume what changed.
  */
-interface ProductHead {
-	readonly schema: 11;
+interface ProductHead extends HeadFields, HeadGraph {}
+
+/** The parts of a head whose size doesn't follow the program's. */
+interface HeadFields {
 	readonly assetDigest?: string;
 	readonly complexExports?: boolean;
 	/**
@@ -421,17 +423,26 @@ interface ProductHead {
 	 * entry's launcher populates those namespaces.
 	 */
 	readonly namespaces?: true;
+	/** A module awaits at top level, so the entry's launcher reads the whole module graph. */
+	readonly topLevelAwait?: true;
+	/** The real directory of the entry's package scope, which module ids are relative to. */
+	readonly root: string;
+	readonly entry: string;
+	readonly product: {
+		readonly digest: string;
+		readonly size: number;
+		readonly placement: Placement;
+	};
+}
+
+/** The parts of a head that grow with the module graph. */
+interface HeadGraph {
 	/**
 	 * The modules a thread starts with, by id. The launcher evaluates a program that has
 	 * any through a table of module records, and populates the namespaces of these.
 	 */
 	readonly workers?: ReadonlyArray<string>;
-	/** A module awaits at top level, so the entry's launcher reads the whole module graph. */
-	readonly topLevelAwait?: true;
 	readonly cyclicModules?: ReadonlyArray<string>;
-	/** The real directory of the entry's package scope, which module ids are relative to. */
-	readonly root: string;
-	readonly entry: string;
 	/** Bytes read at real paths, and checked absences, such as package.json candidates. */
 	readonly observations: ReadonlyArray<Observation>;
 	/**
@@ -443,12 +454,62 @@ interface ProductHead {
 	/** In link order, which is JavaScript evaluation order. */
 	readonly modules: ReadonlyArray<HeadModule>;
 	readonly index: HeadIndex;
-	readonly product: {
-		readonly digest: string;
-		readonly size: number;
-		readonly placement: Placement;
-	};
 }
+
+const HEAD_SCHEMA = 12;
+
+/**
+ * The graph of a head as a build that discovered it stored it, in a blob named by its
+ * digest. Nothing changes one, so products and builds can share it.
+ */
+interface GraphBase extends HeadGraph {
+	readonly schema: typeof HEAD_SCHEMA;
+}
+
+/**
+ * How the graph of a head differs from its base. It holds every difference and not only
+ * the last edit's, so a reader needs no other record, however many edits came between.
+ * There is no form for a product that rests on other paths than its base. That takes an
+ * edit that keeps the graph and asks where another package lies, which is rare enough to
+ * store the graph again.
+ */
+interface GraphChanges {
+	/** Entries that replace the one at their position in the base, as in `observations`. */
+	readonly modules: Replacements<HeadModule>;
+	readonly observations: Replacements<Observation>;
+	/** The changed lists of `HeadIndex.readers`, empty for a binding that has none left. */
+	readonly readers: HeadIndex["readers"];
+	/** The changed lists of `HeadIndex.constantReaders`, as in `readers`. */
+	readonly constantReaders: HeadIndex["constantReaders"];
+}
+
+type Replacements<T> = ReadonlyArray<readonly [position: number, entry: T]>;
+
+/**
+ * The record a product's key names, and the one commit point of a head: replacing it is
+ * what makes a build's graph current. `composedHead` makes the head of it and its base.
+ */
+interface ProductRecord extends HeadFields {
+	readonly schema: typeof HEAD_SCHEMA;
+	/** The digest of the `GraphBase`. */
+	readonly graph: string;
+	readonly changes?: GraphChanges;
+}
+
+/** The base of a head as this build read or wrote it, with what the head changes in it. */
+interface StoredGraph {
+	readonly digest: string;
+	/** Encoded size of `base`. */
+	readonly size: number;
+	readonly base: GraphBase;
+	readonly changes: GraphChanges | undefined;
+}
+
+/**
+ * The share of its base that the changes of a head may take before a build stores the
+ * graph again: a larger one costs every edit more, a smaller one stores bases more often.
+ */
+const CHANGES_SHARE = 1 / 4;
 
 /**
  * Lookups into `ProductHead.modules`, persisted with them. An edit that keeps the
@@ -496,8 +557,9 @@ interface Identities {
 }
 
 /** A head with the identities recorded after it and the time they were written. */
-interface StoredHead {
+export interface StoredHead {
 	readonly head: ProductHead;
+	readonly graph: StoredGraph;
 	readonly identities:
 		| { readonly value: Identities; readonly writtenNs: bigint }
 		| undefined;
@@ -1387,10 +1449,26 @@ function primordialOptions(policy: PrimordialPolicy | undefined) {
 	return policy === "mutable" ? { mutablePrimordials: true as const } : {};
 }
 
-function readHead(store: Store | undefined, key: string): StoredHead | undefined {
-	const head = store?.getRecord<ProductHead>("product", key);
-	if (head?.schema !== 11) return undefined;
-	return { head, identities: store!.getLocal<Identities>("identities", key) };
+/**
+ * The head stored under a product key. One whose base is missing or damaged, or doesn't
+ * have what the record changes in it, is no head at all: with a part of the graph a build
+ * would leave out readers and make a wrong program without noticing.
+ */
+export function readHead(store: Store | undefined, key: string): StoredHead | undefined {
+	const record = store?.getRecord<ProductRecord>("product", key);
+	if (record?.schema !== HEAD_SCHEMA) return undefined;
+	const bytes = store!.readBlob(record.graph);
+	if (bytes === undefined) return undefined;
+	const base = JSON.parse(new TextDecoder().decode(bytes)) as GraphBase;
+	if (base.schema !== HEAD_SCHEMA) return undefined;
+	const head = composedHead(record, base);
+	return (
+		head && {
+			head,
+			graph: { digest: record.graph, size: bytes.length, base, changes: record.changes },
+			identities: store!.getLocal<Identities>("identities", key),
+		}
+	);
 }
 
 interface Node {
@@ -1586,7 +1664,7 @@ class BuildRun {
 	/** Null once the previous product failed verification. */
 	#productCheck: VerifiedProduct | null | undefined;
 	/** The head this build committed, until its identities are recorded. */
-	#head: ProductHead | undefined;
+	#head: Omit<StoredHead, "identities"> | undefined;
 	committed: StoredHead | undefined;
 
 	constructor(context: RunContext) {
@@ -1685,7 +1763,7 @@ class BuildRun {
 				// `touch`, gets the new one recorded, so the next build need not hash it.
 				if (verified.hashed)
 					this.#recordIdentities(
-						stored.head,
+						stored,
 						verified.product,
 						stored.identities?.value.archives ?? {},
 					);
@@ -4499,11 +4577,12 @@ class BuildRun {
 
 	/**
 	 * Writes the head of a product about to be published. A build on the previous
-	 * head's graph writes new entries for its nodes only and updates the index lists
-	 * they change; any other build indexes the graph it discovered.
+	 * head's graph makes new entries for its nodes only and updates the index lists
+	 * they change; any other build indexes the graph it discovered. The base comes first,
+	 * so that a build that stops in between leaves the previous head current.
 	 */
 	#persistHead(product: CommittedProduct): void {
-		const { options, productKey, trace } = this.#c;
+		const { options, productKey, store, trace } = this.#c;
 		if (options.persistence === "off") return;
 		const entries = new Map<string, HeadModule>();
 		for (const node of this.#nodes.values()) entries.set(node.id, this.#headEntry(node));
@@ -4514,16 +4593,17 @@ class BuildRun {
 			return module;
 		});
 		let index: HeadIndex;
+		let edited: EditedLists | undefined;
 		if (this.#headGraph) {
 			const base = this.#base!;
-			index = updatedIndex(
+			({ index, edited } = updatedIndex(
 				base.index,
 				[...entries.values()].map((after) => ({
 					before: headEntry(base, after.id)!,
 					after,
 				})),
 				trace,
-			);
+			));
 		} else {
 			trace.count("indexRebuilds");
 			index = graphIndex(modules, this.#program?.evaluation, trace);
@@ -4532,10 +4612,8 @@ class BuildRun {
 		const workers = this.#headGraph
 			? this.#base!.workers
 			: modules.filter(({ role }) => startsThread(role)).map(({ id }) => id);
-		const head: ProductHead = {
-			schema: 11,
+		const fields: HeadFields = {
 			...(this.#assetDigest === undefined ? {} : { assetDigest: this.#assetDigest }),
-			...(workers === undefined || workers.length === 0 ? {} : { workers }),
 			// A build on the previous head's graph has no program facts, and refused every
 			// edit that changes whether a module awaits at top level or reads namespaces.
 			...((
@@ -4563,21 +4641,66 @@ class BuildRun {
 			[...this.#nodes.values()].some((node) => hasComplexExports(node.exports!))
 				? { complexExports: true }
 				: {}),
-			...(this.#cyclic.size > 0 ? { cyclicModules: [...this.#cyclic] } : {}),
 			root: this.#rootDirectory,
 			entry: this.#c.entry,
-			observations: this.#observer.observations(),
-			resolutions: this.#observer.resolutions(),
-			modules,
-			index,
 			product: {
 				digest: product.digest,
 				size: product.size,
 				placement: this.#c.product.placement,
 			},
 		};
-		this.#head = head;
-		this.#writeRecords([{ kind: "product", key: productKey, value: head }]);
+		const content: HeadGraph = {
+			...(workers === undefined || workers.length === 0 ? {} : { workers }),
+			...(this.#cyclic.size > 0 ? { cyclicModules: [...this.#cyclic] } : {}),
+			observations: this.#observer.observations(),
+			resolutions: this.#observer.resolutions(),
+			modules,
+			index,
+		};
+		const graph =
+			(edited && this.#changedGraph(content, edited)) ?? this.#writeGraph(content);
+		const record: ProductRecord = {
+			schema: HEAD_SCHEMA,
+			graph: graph.digest,
+			...fields,
+			...(graph.changes === undefined ? {} : { changes: graph.changes }),
+		};
+		const written = store.counters.recordBytesWritten;
+		this.#writeRecords([{ kind: "product", key: productKey, value: record }]);
+		trace.count("headBytesWritten", store.counters.recordBytesWritten - written);
+		this.#head = { head: { ...fields, ...content }, graph };
+	}
+
+	/**
+	 * `graph` as changes to the previous head's base, or undefined when this build has to
+	 * store it whole: the changes take too much of the base, or the base is gone. A session
+	 * can hold a head for longer than the store keeps its base.
+	 */
+	#changedGraph(graph: HeadGraph, edited: EditedLists): StoredGraph | undefined {
+		const previous = this.#c.previous!.graph;
+		const changes = graphChanges(previous, graph, edited);
+		if (
+			changes === undefined ||
+			Buffer.byteLength(JSON.stringify(changes)) > previous.size * CHANGES_SHARE
+		)
+			return undefined;
+		// Asking for its path pins the base, so it stays until the record that names it is in place.
+		const stored = identityOf(this.#c.store.blobPath(previous.digest));
+		return stored?.size === previous.size ? { ...previous, changes } : undefined;
+	}
+
+	#writeGraph(graph: HeadGraph): StoredGraph {
+		const { options, store, trace } = this.#c;
+		const base: GraphBase = { schema: HEAD_SCHEMA, ...graph };
+		const bytes = new TextEncoder().encode(JSON.stringify(base));
+		const stored = { size: bytes.length, base, changes: undefined };
+		if (options.persistence === "keys") {
+			this.#countEncoded(bytes.length);
+			return { ...stored, digest: sha256(bytes) };
+		}
+		const { digest, written } = store.putBlob(bytes);
+		if (written) trace.count("graphBytesWritten", bytes.length);
+		return { ...stored, digest };
 	}
 
 	#importUses(module: Linked): ReadonlyArray<ImportUse> {
@@ -4643,16 +4766,20 @@ class BuildRun {
 	}
 
 	#writeRecords(records: ReadonlyArray<{ kind: string; key: string; value: unknown }>) {
-		const { options, store, trace } = this.#c;
+		const { options, store } = this.#c;
 		if (options.persistence === "keys") {
 			// Encode exactly what would be written, without writing it.
-			let encoded = 0;
-			for (const record of records) encoded += JSON.stringify(record.value).length;
-			trace.details.encodedRecordBytes =
-				Number(trace.details.encodedRecordBytes ?? 0) + encoded;
+			for (const record of records)
+				this.#countEncoded(JSON.stringify(record.value).length);
 			return;
 		}
 		for (const record of records) store.putRecord(record.kind, record.key, record.value);
+	}
+
+	/** Adds to what a build that only measures records would have written. */
+	#countEncoded(bytes: number): void {
+		const { details } = this.#c.trace;
+		details.encodedRecordBytes = Number(details.encodedRecordBytes ?? 0) + bytes;
 	}
 
 	/** Records the identities of the product now at the destination and of its archives. */
@@ -4678,7 +4805,7 @@ class BuildRun {
 	 * published, and a failed build must leave the previous product in place.
 	 */
 	#recordIdentities(
-		head: ProductHead,
+		{ head, graph }: Omit<StoredHead, "identities">,
 		product: PublishedProduct,
 		archives: Readonly<Record<string, FileIdentity>>,
 	): void {
@@ -4688,8 +4815,7 @@ class BuildRun {
 			archives,
 		};
 		if (options.persistence === "keys") {
-			trace.details.encodedRecordBytes =
-				Number(trace.details.encodedRecordBytes ?? 0) + JSON.stringify(value).length;
+			this.#countEncoded(JSON.stringify(value).length);
 			return;
 		}
 		if (durable === undefined) return;
@@ -4698,11 +4824,11 @@ class BuildRun {
 			if (BigInt(identity.ctimeNs) > changed) changed = BigInt(identity.ctimeNs);
 		try {
 			const writtenNs = durable.putLocal("identities", productKey, value, changed);
-			this.committed = { head, identities: { value, writtenNs } };
+			this.committed = { head, graph, identities: { value, writtenNs } };
 		} catch (error) {
 			trace.details.identitiesNotRecorded =
 				error instanceof Error ? error.message : String(error);
-			this.committed = { head, identities: undefined };
+			this.committed = { head, graph, identities: undefined };
 		}
 	}
 
@@ -5204,7 +5330,7 @@ function updatedIndex(
 	index: HeadIndex,
 	replaced: ReadonlyArray<{ readonly before: HeadModule; readonly after: HeadModule }>,
 	trace: Trace,
-): HeadIndex {
+): { readonly index: HeadIndex; readonly edited: EditedLists } {
 	const readers = new Map<string, Array<number>>();
 	const constantReaders = new Map<string, Array<string>>();
 	for (const { before, after } of replaced) {
@@ -5221,13 +5347,153 @@ function updatedIndex(
 	}
 	trace.count("indexUpdates", readers.size + constantReaders.size);
 	return {
-		positions: index.positions,
-		importers: index.importers,
+		index: withEditedLists(index, readers, constantReaders),
+		edited: { readers, constantReaders },
+	};
+}
+
+type Lists<T> = Readonly<Record<string, ReadonlyArray<T>>>;
+
+/** The lists of an index that an edit reached, by binding. */
+interface EditedLists {
+	readonly readers: ReadonlyMap<string, unknown>;
+	readonly constantReaders: ReadonlyMap<string, unknown>;
+}
+
+function withEditedLists(
+	index: HeadIndex,
+	readers: ReadonlyMap<string, ReadonlyArray<number>>,
+	constantReaders: ReadonlyMap<string, ReadonlyArray<string>>,
+): HeadIndex {
+	return {
+		...index,
 		readers: withLists(index.readers, readers, (left, right) => left - right),
 		constantReaders: withLists(index.constantReaders, constantReaders),
-		dynamicOnly: index.dynamicOnly,
-		reexporters: index.reexporters,
-		...(index.evaluation === undefined ? {} : { evaluation: index.evaluation }),
+	};
+}
+
+/**
+ * What `graph` changes in the base of the previous head, whose graph it shares but for
+ * the lists `edited` names. Undefined when it rests on other paths than the base, or
+ * one of them leads elsewhere.
+ */
+function graphChanges(
+	{ base, changes: earlier }: StoredGraph,
+	graph: HeadGraph,
+	edited: EditedLists,
+): GraphChanges | undefined {
+	const { observations, resolutions } = base;
+	if (
+		graph.observations.length !== observations.length ||
+		graph.observations.some(({ path }, at) => path !== observations[at]!.path) ||
+		graph.resolutions.length !== resolutions.length ||
+		graph.resolutions.some(
+			(entry, at) =>
+				entry.path !== resolutions[at]!.path || !sameResolution(entry, resolutions[at]!),
+		)
+	)
+		return undefined;
+	return {
+		// An unchanged entry is the base's own object, unless a build made it again.
+		modules: replacements(
+			base.modules,
+			graph.modules,
+			(left, right) => left === right || JSON.stringify(left) === JSON.stringify(right),
+		),
+		observations: replacements(
+			observations,
+			graph.observations,
+			(left, right) => left.digest === right.digest,
+		),
+		readers: changedLists(base.index.readers, graph.index.readers, [
+			...Object.keys(earlier?.readers ?? {}),
+			...edited.readers.keys(),
+		]),
+		constantReaders: changedLists(
+			base.index.constantReaders,
+			graph.index.constantReaders,
+			[...Object.keys(earlier?.constantReaders ?? {}), ...edited.constantReaders.keys()],
+		),
+	};
+}
+
+/** The entries of `after` that differ from the one at their position in `before`. */
+function replacements<T>(
+	before: ReadonlyArray<T>,
+	after: ReadonlyArray<T>,
+	same: (left: T, right: T) => boolean,
+): Replacements<T> {
+	return after.flatMap((entry, position) =>
+		same(before[position]!, entry) ? [] : [[position, entry] as const],
+	);
+}
+
+/** `entries` with the replacements in place, or undefined when one names another entry than it replaces. */
+function withReplacements<T>(
+	entries: ReadonlyArray<T>,
+	replaced: Replacements<T>,
+	name: (entry: T) => string,
+): ReadonlyArray<T> | undefined {
+	const merged = [...entries];
+	for (const [position, entry] of replaced) {
+		const before = merged[position];
+		if (before === undefined || name(before) !== name(entry)) return undefined;
+		merged[position] = entry;
+	}
+	return merged;
+}
+
+/** The lists under `keys` that differ between two indexes, empty for one that is gone. */
+function changedLists<T>(
+	before: Lists<T>,
+	after: Lists<T>,
+	keys: Iterable<string>,
+): Record<string, ReadonlyArray<T>> {
+	const changed: Record<string, ReadonlyArray<T>> = {};
+	for (const key of keys) {
+		const list = own(after, key) ?? [];
+		if (!sameList(own(before, key) ?? [], list)) changed[key] = list;
+	}
+	return changed;
+}
+
+/** The head that a product record and its base make, or undefined when they don't fit. */
+function composedHead(
+	{ schema: _schema, graph: _graph, changes, ...fields }: ProductRecord,
+	{ schema: _baseSchema, ...base }: GraphBase,
+): ProductHead | undefined {
+	if (changes === undefined) return { ...fields, ...base };
+	const modules = withReplacements(base.modules, changes.modules, ({ id }) => id);
+	const observations = withReplacements(
+		base.observations,
+		changes.observations,
+		({ path }) => path,
+	);
+	const { readers, constantReaders } = base.index;
+	const removes = <T>(lists: Lists<T>, changed: Lists<T>) =>
+		Object.entries(changed).every(
+			([key, list]) => list.length > 0 || own(lists, key) !== undefined,
+		);
+	if (
+		modules === undefined ||
+		observations === undefined ||
+		!removes(readers, changes.readers) ||
+		!removes(constantReaders, changes.constantReaders) ||
+		Object.values(changes.readers).some((list) =>
+			list.some((position) => modules[position] === undefined),
+		)
+	)
+		return undefined;
+	return {
+		...fields,
+		...base,
+		observations,
+		modules,
+		index: withEditedLists(
+			base.index,
+			new Map(Object.entries(changes.readers)),
+			new Map(Object.entries(changes.constantReaders)),
+		),
 	};
 }
 
@@ -5246,7 +5512,7 @@ function constantEdges(module: HeadModule): Array<[string, string]> {
  * the edges `after` touches, and applies the change to them.
  */
 function editLists<T extends string | number>(
-	lists: Readonly<Record<string, ReadonlyArray<T>>>,
+	lists: Lists<T>,
 	edited: Map<string, Array<T>>,
 	before: ReadonlyArray<readonly [string, T]>,
 	after: ReadonlyArray<readonly [string, T]>,
@@ -5273,15 +5539,15 @@ function editLists<T extends string | number>(
 
 /** `lists` with the `edited` lists in place, sorted; the same object when none was edited. */
 function withLists<T>(
-	lists: Readonly<Record<string, ReadonlyArray<T>>>,
-	edited: ReadonlyMap<string, Array<T>>,
+	lists: Lists<T>,
+	edited: ReadonlyMap<string, ReadonlyArray<T>>,
 	compare?: (left: T, right: T) => number,
-): Readonly<Record<string, ReadonlyArray<T>>> {
+): Lists<T> {
 	if (edited.size === 0) return lists;
 	const merged: Record<string, ReadonlyArray<T>> = { ...lists };
 	for (const [key, list] of edited) {
 		if (list.length === 0) delete merged[key];
-		else merged[key] = list.sort(compare);
+		else merged[key] = list.toSorted(compare);
 	}
 	return merged;
 }
@@ -5351,7 +5617,7 @@ function familyReads(
 	return [...reads].sort();
 }
 
-function sameList(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
+function sameList<T>(left: ReadonlyArray<T>, right: ReadonlyArray<T>): boolean {
 	return (
 		left.length === right.length && left.every((value, index) => value === right[index])
 	);

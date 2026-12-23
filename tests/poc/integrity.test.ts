@@ -17,18 +17,19 @@ import type { LeafLocation } from "../../bench/poc/scaling/graph.ts";
 import { matchesOracle, oracle } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import {
+	bucketFile,
 	build,
 	buildsNative,
 	damagedLinkInputs,
 	executableDigest,
 	exited,
 	expectControlBytes,
+	flipByte,
 	linkCommand,
 	matchesNode,
 	outputs,
 	preparedPack,
 	project,
-	recordValue,
 	removeProjects,
 	sourceProject,
 	startBuild,
@@ -51,24 +52,11 @@ function leafIn(target: Project, file: string): LeafLocation {
 	return target.graph.leaves.find((leaf) => leaf.file === file)!;
 }
 
-/** Flips one byte inside the last object of the bucket archive the product head lists for `moduleId`. */
+/** Damages the last object of the archive the product head lists for `moduleId`. */
 function damageBucket(target: Project, moduleId: string): string {
-	const directory = path.join(target.store, "records", "product");
-	const [head] = readdirSync(directory);
-	const record = recordValue<{
-		modules: Array<{ id: string; bucket: { archive: string } }>;
-	}>(path.join(directory, head!));
-	const { archive } = record.modules.find((module) => module.id === moduleId)!.bucket;
-	const file = path.join(target.store, "segments", archive.slice(0, 2), archive.slice(2));
-	flipByte(file, -9);
+	const file = bucketFile(target.store, moduleId);
+	flipByte(file);
 	return file;
-}
-
-function flipByte(file: string, at: number): void {
-	const bytes = readFileSync(file);
-	const index = at < 0 ? bytes.length + at : at;
-	bytes[index] = bytes[index]! ^ 0xff;
-	writeFileSync(file, bytes);
 }
 
 /** Leftovers of earlier builds next to the executable: staging directories, the publication lock and request. */

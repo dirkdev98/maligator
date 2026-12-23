@@ -20,10 +20,9 @@ import {
 import type { CachePruneOptions } from "../../src/cache-management.ts";
 import type { Project } from "./support.ts";
 import {
+	bucketFile,
 	buildsNative,
 	preparedPack,
-	recordFiles,
-	recordValue,
 	removeProjects,
 	sourceProject,
 	stopped,
@@ -108,15 +107,6 @@ function prune(project: Project, options: CachePruneOptions = {}) {
 	});
 }
 
-function bucketPath(project: Project, id: string): string {
-	const [head] = recordFiles(project.store, "product");
-	const record = recordValue<{
-		modules: Array<{ id: string; bucket: { archive: string } }>;
-	}>(head!.file);
-	const digest = record.modules.find((module) => module.id === id)!.bucket.archive;
-	return path.join(project.store, "segments", digest.slice(0, 2), digest.slice(2));
-}
-
 function removeArchives(store: string): void {
 	rmSync(path.join(store, "segments"), { recursive: true });
 }
@@ -147,8 +137,8 @@ function startPausedBuild(project: Project): ChildProcess {
 test("pruning to a size target evicts the least recently used archive and re-emits its producers", () => {
 	const project = fixture();
 	const first = build(project);
-	const archive = bucketPath(project, "left.js");
-	const rightArchive = bucketPath(project, "right.js");
+	const archive = bucketFile(project.store, "left.js");
+	const rightArchive = bucketFile(project.store, "right.js");
 	const inventory = inspectMaligatorCache(project.store);
 	const victim = inventory.entries.find((entry) => entry.path === archive)!;
 	const now = Date.now() + 10_000;
@@ -270,7 +260,7 @@ test.skipIf(!canStop)(
 		const previouslyStored = new Set(
 			inspectMaligatorCache(project.store).entries.map((entry) => entry.path),
 		);
-		const reused = bucketPath(project, "right.js");
+		const reused = bucketFile(project.store, "right.js");
 		writeFileSync(
 			path.join(project.graph.root, "left.js"),
 			"export function double(n) { return n * 3; }\n",

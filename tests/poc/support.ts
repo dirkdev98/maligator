@@ -29,6 +29,7 @@ import {
 	oracle,
 	requireBuild,
 	resolvePack,
+	storedHead,
 	WatchProcess,
 } from "../../bench/poc/scaling/harness.ts";
 import type { CliBuild, TraceDocument } from "../../bench/poc/scaling/harness.ts";
@@ -46,7 +47,7 @@ import {
 	preparePack,
 } from "../../src/runtime-pack/prepare.ts";
 import type { PreparePackOptions } from "../../src/runtime-pack/prepare.ts";
-import { decodeRecord, sha256 } from "../../src/store/store.ts";
+import { decodeRecord, sha256, Store } from "../../src/store/store.ts";
 import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
 import { nativeRustTarget } from "../../src/toolchain.ts";
 
@@ -342,6 +343,27 @@ export function recordValue<T>(file: string): T {
 	const envelope = decodeRecord<T>(readFileSync(file));
 	if (!envelope) throw new Error(`${file} is not an intact record`);
 	return envelope.value;
+}
+
+/** Flips one byte of `file` in place, by default near its end, keeping its inode and size. */
+export function flipByte(file: string, at = -9): void {
+	const bytes = readFileSync(file);
+	const index = at < 0 ? bytes.length + at : at;
+	bytes[index] = bytes[index]! ^ 0xff;
+	writeFileSync(file, bytes);
+}
+
+/** The file with the stored graph that the store's one head builds on. */
+export function graphFile(store: string): string {
+	return new Store(store).blobPath(storedHead(store).graph.digest);
+}
+
+/** The archive with the families of `moduleId` that the store's one head links. */
+export function bucketFile(store: string, moduleId: string): string {
+	const { archive } = storedHead(store).head.modules.find(
+		(module) => module.id === moduleId,
+	)!.bucket;
+	return path.join(store, "segments", archive.slice(0, 2), archive.slice(2));
 }
 
 /** Another store and output directory for the same sources; the file name stays, since the signature embeds it. */

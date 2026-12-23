@@ -1,7 +1,6 @@
 import {
 	existsSync,
 	readdirSync,
-	readFileSync,
 	rmSync,
 	statSync,
 	utimesSync,
@@ -11,12 +10,15 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
 import type { LeafLocation } from "../../bench/poc/scaling/graph.ts";
+import { storedHead } from "../../bench/poc/scaling/harness.ts";
 import {
+	bucketFile,
 	build,
 	buildsNative,
 	damagedLinkInputs,
 	executableDigest,
 	expectControlBytes,
+	flipByte,
 	linkCommand,
 	matchesNode,
 	preparedPack,
@@ -45,17 +47,6 @@ function records(target: Project, kind: string, area = "records"): Array<string>
 	return readdirSync(directory).map((file) => path.join(directory, file));
 }
 
-interface Head {
-	readonly modules: ReadonlyArray<{
-		readonly id: string;
-		readonly bucket: { readonly archive: string };
-	}>;
-}
-
-function head(target: Project): Head {
-	return recordValue<Head>(records(target, "product")[0]!);
-}
-
 interface RecordedIdentity {
 	readonly mtimeNs: string;
 }
@@ -70,21 +61,6 @@ function identities(target: Project): {
 	readonly archives: Readonly<Record<string, RecordedIdentity>>;
 } {
 	return recordValue(identitiesFile(target));
-}
-
-/** The bucket archive the product head lists for `moduleId`. */
-function bucketFile(target: Project, moduleId: string): string {
-	const { archive } = head(target).modules.find(
-		(module) => module.id === moduleId,
-	)!.bucket;
-	return path.join(target.store, "segments", archive.slice(0, 2), archive.slice(2));
-}
-
-/** Flips a byte near the end of `file` in place, keeping its inode and size. */
-function flipByte(file: string): void {
-	const bytes = readFileSync(file);
-	bytes[bytes.length - 9] = bytes[bytes.length - 9]! ^ 0xff;
-	writeFileSync(file, bytes);
 }
 
 /**
@@ -167,7 +143,7 @@ describe.skipIf(!buildsNative)("restart reuse", () => {
 		const target = project();
 		expect(build(target, pack).status).toBe(0);
 		const before = executableDigest(target);
-		flipByte(bucketFile(target, "lib/m01.js"));
+		flipByte(bucketFile(target.store, "lib/m01.js"));
 		rmSync(target.output);
 		const { status, trace } = build(target, pack);
 		expect(status).toBe(0);
@@ -181,7 +157,7 @@ describe.skipIf(!buildsNative)("restart reuse", () => {
 		editSameSize(target, leafIn(target, "lib/m04.js"));
 		expect(build(target, pack).status).toBe(0);
 		const before = executableDigest(target);
-		flipByte(bucketFile(target, "lib/m04.js"));
+		flipByte(bucketFile(target.store, "lib/m04.js"));
 		rmSync(target.output);
 		const { status, trace } = build(target, pack);
 		expect(status).toBe(0);
@@ -270,7 +246,7 @@ describe.skipIf(!buildsNative)("file identities", () => {
 	test("an edit trusts the archives of every module it did not open", () => {
 		const target = project();
 		expect(build(target, pack).status).toBe(0);
-		const modules = head(target).modules.length;
+		const modules = storedHead(target.store).head.modules.length;
 		editSameSize(target, leafIn(target, "lib/m03.js"));
 		const { trace } = build(target, pack);
 		expect(trace!.counters.bodyOpens).toBe(1);
@@ -282,7 +258,7 @@ describe.skipIf(!buildsNative)("file identities", () => {
 	test("an archive byte flipped under its recorded modification time is caught before linking", () => {
 		const target = project();
 		expect(build(target, pack).status).toBe(0);
-		const archive = bucketFile(target, "lib/m01.js");
+		const archive = bucketFile(target.store, "lib/m01.js");
 		setWholeSecond(archive);
 		editSameSize(target, leafIn(target, "lib/m04.js"));
 		expect(build(target, pack).status).toBe(0);

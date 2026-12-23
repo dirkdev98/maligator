@@ -41,10 +41,9 @@ import {
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { readMachO, sectionContent } from "../../../src/compiler/macho.ts";
-import { decodeRecord } from "../../../src/store/store.ts";
 import { captureRunManifest, repositoryRoot, writeResult } from "../manifest.ts";
 import { callTargets, canonicalRecords } from "../scaling/determinism.ts";
-import { resolvePack } from "../scaling/harness.ts";
+import { resolvePack, storedHead } from "../scaling/harness.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
 import { linkedObjects } from "./link-provenance.ts";
 import { generationSource } from "./matrix.ts";
@@ -849,19 +848,13 @@ function buildStage(
 }
 
 /**
- * The inputs a build observed, as its product record lists them: every file it
+ * The inputs a build observed, as its product head lists them: every file it
  * read or looked up, with the digest it saw. Paths are relative to the repository.
  */
 function declaredInputs(store: string) {
-	const directory = path.join(store, "records", "product");
-	const [file] = existsSync(directory) ? readdirSync(directory) : [];
-	if (file === undefined) return undefined;
-	const product = decodeRecord<{
-		observations: ReadonlyArray<{ path: string; digest: string | null }>;
-	}>(readFileSync(path.join(directory, file)))?.value;
-	if (product === undefined) throw new Error(`${file} is not an intact product record`);
-	const entries = product.observations
-		.map(
+	if (!existsSync(path.join(store, "records", "product"))) return undefined;
+	const entries = storedHead(store)
+		.head.observations.map(
 			(entry) => `${path.relative(repository, entry.path)}\0${entry.digest ?? "missing"}`,
 		)
 		.sort();
@@ -1210,7 +1203,7 @@ writeResult(
 		controls,
 		normalizations: [
 			"Records: segment handles and offsets removed (canonicalRecords); where a job stored an object is placement, not content.",
-			"Product records: compared by value without their key, which hashes the destination path and, for the public CLI, the project root; every build has its own by construction. The value, which lists every observed input with its digest, is compared whole.",
+			"Product records: compared by value without their key, which hashes the destination path and, for the public CLI, the project root; every build has its own by construction. The value, which names the stored graph with every observed input by its digest, is compared whole.",
 			"Executables: none. Every build names its output with the same basename, because the linker derives the code-signing identifier, and with it the UUID, from the file name.",
 			"Diagnostics: the build's own state directory and the elapsed milliseconds are replaced in compared stderr.",
 		],

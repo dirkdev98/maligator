@@ -8,6 +8,7 @@ import {
 	cleanCopy,
 	controlBuild,
 	executableDigest,
+	graphFile,
 	outputs,
 	patchesMachO,
 	preparedPack,
@@ -20,16 +21,11 @@ import type { Project } from "./support.ts";
 afterAll(removeProjects);
 
 /**
- * Rewrites `from` to `to` in the one record of `kind` that contains `marker`. The
- * replacement keeps the record valid JSON with the same shape, as a flipped digit
- * or letter on disk would.
+ * Rewrites `from` to `to` in `file`, which keeps it valid JSON with the same shape, as a
+ * flipped digit or letter on disk would.
  */
-function tamper(target: Project, kind: string, marker: string, from: string, to: string) {
-	const matching = recordFiles(target.store, kind).filter((record) =>
-		record.text.includes(marker),
-	);
-	expect(matching.length).toBe(1);
-	const { file, text } = matching[0]!;
+function tamper(file: string, from: string, to: string) {
+	const text = readFileSync(file, "utf8");
 	expect(text.split(from).length).toBe(2);
 	writeFileSync(file, text.replace(from, to));
 }
@@ -206,10 +202,12 @@ console.log(execution.production, execution.optimization);
 			"base.js": "export const STEP = 4\n",
 		});
 		expect(build(target, pack).status).toBe(0);
+		const [record, ...others] = recordFiles(target.store, "module").filter(({ text }) =>
+			text.includes('"id":"base.js"'),
+		);
+		expect(others).toEqual([]);
 		tamper(
-			target,
-			"module",
-			'"id":"base.js"',
+			record!.file,
 			'{"kind":"number","value":"4"}',
 			'{"kind":"number","value":"5"}',
 		);
@@ -232,9 +230,7 @@ console.log(execution.production, execution.optimization);
 		});
 		expect(build(target, pack).status).toBe(0);
 		tamper(
-			target,
-			"product",
-			'"id":"lib.js"',
+			graphFile(target.store),
 			'{"name":"f1","interface":{"kind":"function","symbol":"_mal$lib_2ejs$f1"}}',
 			'{"name":"f1","interface":{"kind":"function","symbol":"_mal$lib_2ejs$f2"}}',
 		);
@@ -243,7 +239,7 @@ console.log(execution.production, execution.optimization);
 		expect(result.status, result.stderr).toBe(0);
 		const { product, node } = outputs(target, ["7"]);
 		expect(product).toBe(node);
-		expect(result.trace!.counters.damagedRecords).toBe(1);
+		expect(result.trace!.details.storeCounters).toMatchObject({ corrupt: 1 });
 		expectCleanBuild(target, pack);
 	});
 });

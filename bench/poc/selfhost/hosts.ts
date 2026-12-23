@@ -5,7 +5,6 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -16,7 +15,7 @@ import {
 import { loadavg } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { decodeRecord, sha256 } from "../../../src/store/store.ts";
+import { sha256 } from "../../../src/store/store.ts";
 import { runCommand } from "../controls/command.ts";
 import type { CommandRecord } from "../controls/command.ts";
 import {
@@ -33,6 +32,7 @@ import {
 	median,
 	percentile,
 	resolvePack,
+	storedHead,
 	WatchProcess,
 } from "../scaling/harness.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
@@ -490,29 +490,17 @@ function product(file: string): Product {
 	return { sha256: shaFile(file), bytes: statSync(file).size };
 }
 
-interface Observation {
-	readonly path: string;
-	readonly digest: string | null;
-}
-
 function readInputs(store: string) {
-	const dir = path.join(store, "records/product");
-	const files = readdirSync(dir);
-	assert.equal(files.length, 1, "The fresh audit store must have one product head.");
-	const record = decodeRecord<{
-		observations: ReadonlyArray<Observation>;
-		modules: ReadonlyArray<{ id: string; role: string }>;
-	}>(readFileSync(path.join(dir, files[0]!)));
-	assert(record, "Invalid product head");
-	for (const item of record.value.observations) {
+	const { observations, modules } = storedHead(store).head;
+	for (const item of observations) {
 		if (item.digest !== null)
 			assert.equal(shaFile(item.path), item.digest, `Input changed: ${item.path}`);
 		// Absent observations are part of the resolution contract.
 		else assert(!existsSync(item.path), `Input appeared: ${item.path}`);
 	}
 	return {
-		inputs: record.value.observations.toSorted((a, b) => a.path.localeCompare(b.path)),
-		workerEntries: record.value.modules
+		inputs: observations.toSorted((a, b) => a.path.localeCompare(b.path)),
+		workerEntries: modules
 			.filter((module) => module.role === "worker")
 			.map((module) => module.id),
 	};

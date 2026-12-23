@@ -1,8 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import { readHead } from "../../../src/driver/build.ts";
+import type { StoredHead } from "../../../src/driver/build.ts";
 import type {
 	FamilyTrace,
 	JobSpan,
@@ -10,6 +12,7 @@ import type {
 	ToolLaunch,
 	WorkerLaunch,
 } from "../../../src/driver/trace.ts";
+import { Store } from "../../../src/store/store.ts";
 import { repositoryRoot } from "../manifest.ts";
 
 /** Helpers the scaling and restart experiments share: fresh CLI builds and the Node oracle. */
@@ -110,6 +113,18 @@ export function requireBuild(label: string, build: CliBuild): TraceDocument {
 		throw new Error(`${label}: build failed (${build.status}):\n${build.stderr}`);
 	}
 	return build.trace;
+}
+
+/** What the next build loads for the one product that the store at `root` holds. */
+export function storedHead(root: string): StoredHead {
+	const directory = path.join(root, "records", "product");
+	const [file, ...others] = readdirSync(directory);
+	if (file === undefined || others.length > 0)
+		throw new Error(`${root}: expected one product record`);
+	const stored = readHead(new Store(root), path.basename(file, ".json"));
+	if (stored === undefined)
+		throw new Error(`${root}: ${file} and its graph make no product head`);
+	return stored;
 }
 
 /** The prepared runtime pack: `--pack`, then `$MALIGATOR_DRIVER_PACK`, else prepared now. */

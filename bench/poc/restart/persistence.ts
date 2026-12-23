@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { decodeRecord, sha256 } from "../../../src/store/store.ts";
+import { decodeRecord, sha256, Store } from "../../../src/store/store.ts";
 import {
 	captureRunManifest,
 	pairedSummary,
@@ -19,6 +19,7 @@ import {
 	resolvePack,
 	round,
 	scratchDirectory,
+	storedHead,
 } from "../scaling/harness.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
 
@@ -278,7 +279,8 @@ function editLeafAt(graph: GeneratedGraph, index: number): void {
 
 /**
  * CPU this process spends reading and verifying every record of a class in a store,
- * the way a build replays them: module records are hashed and parsed, segments hashed.
+ * the way a build replays them: records and the stored graph are hashed and parsed,
+ * segments hashed.
  */
 function replayCost(
 	store: string,
@@ -288,6 +290,7 @@ function replayCost(
 			...listFiles(path.join(store, "records", "product")),
 			...listFiles(path.join(store, "local", "identities")),
 		],
+		graph: [new Store(store).blobPath(storedHead(store).graph.digest)],
 		module: listFiles(path.join(store, "records", "module")),
 		segment: listFiles(path.join(store, "segments")),
 	};
@@ -302,7 +305,9 @@ function replayCost(
 			for (const file of files) {
 				const content = readFileSync(file);
 				bytes += content.length;
-				if (name === "segment") sha256(content);
+				if (name === "segment" || name === "graph") sha256(content);
+				if (name === "segment") continue;
+				if (name === "graph") JSON.parse(content.toString());
 				else if (decodeRecord(content) === undefined) throw new Error(`damaged ${file}`);
 			}
 			const used = process.threadCpuUsage(start);

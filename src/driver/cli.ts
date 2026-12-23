@@ -86,7 +86,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            fail-record-write (the first record write fails halfway with
                            ENOSPC), stop-in-record-write (SIGSTOP halfway through the first
                            record write), fail-local-write (the first local record write,
-                           after publication, fails halfway with ENOSPC),
+                           after publication, fails halfway with ENOSPC), fail-blob-write
+                           (the same for the first blob the store doesn't hold yet),
                            stop-before-publish (SIGSTOP once linked or found
                            unchanged, to race or cancel the build), kill-before-publish,
                            kill-after-publish, refuse-native-output or
@@ -112,6 +113,7 @@ const FAULTS = [
 	"fail-record-write",
 	"stop-in-record-write",
 	"fail-local-write",
+	"fail-blob-write",
 	"stop-before-publish",
 	"kill-before-publish",
 	"kill-after-publish",

@@ -24,7 +24,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
-import { decodeRecord, Store } from "../../../src/store/store.ts";
+import { Store } from "../../../src/store/store.ts";
 import {
 	integerFlag,
 	median,
@@ -40,6 +40,7 @@ import {
 	repositoryRoot,
 	writeResult,
 } from "../manifest.ts";
+import { storedHead } from "../scaling/harness.ts";
 
 const programs = selectionFlag("programs", ["numeric", "property", "boundary"] as const);
 type Program = (typeof programs)[number];
@@ -116,16 +117,8 @@ function preparePack(): string {
  */
 function pocApplicationText(root: string): number {
 	const store = new Store(root);
-	const products = path.join(root, "records", "product");
-	const [file, ...others] = readdirSync(products);
-	if (file === undefined || others.length > 0)
-		throw new Error(`${root}: expected one product record`);
-	const product = decodeRecord<{
-		modules: ReadonlyArray<{ bucket: { archive: string } }>;
-	}>(readFileSync(path.join(products, file)));
-	if (product === undefined) throw new Error(`${root}: damaged product record ${file}`);
 	let bytes = 0;
-	for (const { bucket } of product.value.modules)
+	for (const { bucket } of storedHead(root).head.modules)
 		bytes += textSection(store.segmentPath(bucket.archive), "__text");
 	return bytes;
 }
