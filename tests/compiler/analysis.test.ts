@@ -6,7 +6,11 @@ import {
 	observeAnalyses,
 	OptionalRevisits,
 } from "../../src/compiler/analysis.ts";
-import type { AnalysisReport, Question } from "../../src/compiler/analysis.ts";
+import type {
+	AnalysisConsumer,
+	AnalysisReport,
+	Question,
+} from "../../src/compiler/analysis.ts";
 import {
 	analyzeModule,
 	emitFamily,
@@ -232,6 +236,20 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 				consumers.filter((report) => report.questions[question].requests > 0).length > 1,
 		).map((question) => computations(consumers, question));
 	};
+	/** Whether a consumer asked who reads the values of `ir`, and how often it worked that out. */
+	const usesOf = (
+		reports: ReadonlyArray<AnalysisReport>,
+		ir: FamilyIr,
+		consumer: AnalysisConsumer,
+	) => {
+		const own = reports.filter(
+			(report) => report.ir === ir && report.consumer === consumer,
+		);
+		return {
+			asked: own.some(({ questions }) => questions.uses.requests > 0),
+			computations: computations(own, "uses"),
+		};
+	};
 	test("linking a call keeps the answers about its operands and drops those about its result", () => {
 		const module = lower(
 			"class Store { size() { return 4 } } const store = new Store(); export function f(x) { return [x, store.size() + 1] }",
@@ -256,15 +274,18 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		["arm64", "f after another family", ["g", "f"], ARM64],
 		["x64", "f directly", ["f"], X64],
 		["x64", "f after another family", ["g", "f"], X64],
-	] as const)("%s emits %s without asking again", (_, __, order, target) => {
+	] as const)("%s emits %s without asking again", (consumer, __, order, target) => {
 		let module!: AnalyzedModule;
 		const reports = observed(() => {
 			module = lower(SOURCE);
 			for (const name of order) emit(module, name, target);
 		});
-		const shared = sharedComputations(reports, module.family("f"));
+		const ir = module.family("f");
+		const shared = sharedComputations(reports, ir);
 		expect(shared).not.toEqual([]);
 		expect(new Set(shared)).toEqual(new Set([1]));
+		expect(usesOf(reports, ir, "optimize")).toEqual({ asked: true, computations: 1 });
+		expect(usesOf(reports, ir, consumer)).toEqual({ asked: true, computations: 0 });
 	});
 
 	test("arm64 emits f again with far branches without asking again", () => {
