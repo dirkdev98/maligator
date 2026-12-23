@@ -195,9 +195,10 @@ export function inferTypes(
 		types[index] = kindsOf(ir, index, phis, saved, types, speculate);
 	work.visits += phis.phiValues.length;
 	work.visits += saved === undefined ? ir.length : 2 * ir.length;
-	if (!widen(ir, indices, saved, types, speculate, alloc, work, revisits)) {
+	const unsettled = widen(ir, indices, saved, types, speculate, alloc, work, revisits);
+	if (unsettled.length > 0) {
 		work.finished = false;
-		assumeAny(ir, phis, saved, types, speculate, work);
+		assumeAny(ir, indices, saved, types, speculate, alloc, work, unsettled);
 	}
 	return types;
 }
@@ -275,28 +276,54 @@ function forEachLate(
 }
 
 /**
- * Makes the types hold that a solve left too narrow: what takes a value from further on may
- * be anything, and with that known, one more pass in order widens the others enough.
+ * Makes the types hold that a solve left too narrow. Only what the `unsettled` operations
+ * reach can still widen. Of that, what takes a value from further on may be anything, and
+ * with that known, one evaluation in order widens the rest enough.
  */
 function assumeAny(
 	ir: FamilyIr,
-	phis: PhiIndex,
+	indices: Indices,
 	saved: SavedOperands | undefined,
 	types: Uint8Array,
 	speculate: boolean,
+	alloc: Allocator,
 	work: SolverWork,
+	unsettled: Array<number>,
 ): void {
+	const reached = alloc.uint8(ir.length);
+	work.bytes += reached.byteLength;
+	const reach = (index: number) => {
+		if (reached[index] === 1) return;
+		reached[index] = 1;
+		unsettled.push(index);
+	};
+	for (const index of unsettled) reached[index] = 1;
+	const { userStart, users } = indices.uses;
+	const { takerStart, takers } = indices.takers;
+	for (const index of unsettled) {
+		for (let entry = userStart[index]!; entry < userStart[index + 1]!; entry++)
+			if (readsKinds(ir, users[entry]!)) reach(users[entry]!);
+		for (let entry = takerStart[index]!; entry < takerStart[index + 1]!; entry++)
+			reach(takers[entry]!);
+		work.visits += 1 + userStart[index + 1]! - userStart[index]!;
+		work.visits += takerStart[index + 1]! - takerStart[index]!;
+	}
 	forEachLate(ir, saved, work, (value, taker) => {
-		if (value > taker) types[taker] = ANY;
+		if (value > taker && reached[taker] === 1) types[taker] = ANY;
 	});
-	for (let index = 0; index < ir.length; index++)
+	const { phis } = indices;
+	for (let index = 0; index < ir.length; index++) {
+		if (reached[index] === 0) continue;
 		types[index]! |= kindsOf(ir, index, phis, saved, types, speculate);
-	work.visits += ir.length + phis.phiValues.length;
+		if (ir.op[index] === Op.Phi)
+			work.visits += phis.phiStart[index + 1]! - phis.phiStart[index]!;
+	}
+	work.visits += ir.length;
 }
 
 /**
  * Evaluates again what reads a value whose type widened, until nothing does or `revisits`
- * can't pay for the next one. Returns whether it got to the end. The list is a
+ * can't pay for the next one. Returns the operations that it didn't get to. The list is a
  * bit per operation, taken in order and from the start again for a loop, so each value goes
  * through the very types that evaluating every operation in turn would give it. That matters
  * for `+`, whose result can depend on the order in which its operands become known.
@@ -310,7 +337,7 @@ function widen(
 	alloc: Allocator,
 	work: SolverWork,
 	revisits: OptionalRevisits | undefined,
-): boolean {
+): Array<number> {
 	const list = alloc.int32((ir.length + 31) >>> 5);
 	/** A bit per word of the list that holds any, so that a round skips the others. */
 	const words = alloc.int32((list.length + 31) >>> 5);
@@ -354,7 +381,11 @@ function widen(
 
 	forEachLate(ir, saved, work, take);
 	for (let index = next(0); index >= 0;) {
-		if (revisits?.spend() === false) return false;
+		if (revisits?.spend() === false) {
+			const unsettled = [index];
+			while ((index = next(0)) >= 0) unsettled.push(index);
+			return unsettled;
+		}
 		work.visits++;
 		const taken = arriving[index]!;
 		const kinds = taken === 0 ? typeOf(ir, index, types, speculate) : taken;
@@ -373,7 +404,7 @@ function widen(
 		index = next(index + 1);
 		if (index < 0) index = next(0);
 	}
-	return true;
+	return [];
 }
 
 function lowestBit(bits: number): number {
@@ -391,8 +422,9 @@ function lowestBit(bits: number): number {
  * every result for overflow, -0 and NaN and leaves the speculative code when one
  * occurs.
  *
- * `revisits` pays for each value that a phi spoils after the pass. When they run out, no
- * phi of a loop stays, nor what follows from one.
+ * Each value that a phi of a loop spoils after the pass takes one of `revisits`. When none
+ * is left, the others go all the same: keeping one would be wrong, and as each value goes
+ * once, that takes less than another pass.
  */
 export function inferInt32(
 	ir: FamilyIr,
@@ -410,19 +442,16 @@ export function inferInt32(
 			int32[index] = 1;
 	}
 	const { phiStart, phiValues } = indices.phis;
-	const removeInOrder = () => {
-		for (let index = 0; index < ir.length; index++) {
-			const op = ir.op[index]!;
-			if (int32[index] === 0 || !needsInt32Inputs(op)) continue;
-			if (op === Op.Phi) {
-				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-					if (int32[phiValues[entry]!] === 0) int32[index] = 0;
-			} else if (int32[ir.a[index]!] === 0) int32[index] = 0;
-			else if (op !== Op.Neg && op !== Op.ToNumber && int32[ir.b[index]!] === 0)
-				int32[index] = 0;
-		}
-	};
-	removeInOrder();
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (int32[index] === 0 || !needsInt32Inputs(op)) continue;
+		if (op === Op.Phi) {
+			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+				if (int32[phiValues[entry]!] === 0) int32[index] = 0;
+		} else if (int32[ir.a[index]!] === 0) int32[index] = 0;
+		else if (op !== Op.Neg && op !== Op.ToNumber && int32[ir.b[index]!] === 0)
+			int32[index] = 0;
+	}
 	// Definitions come before their uses except over a jump back, so only a loop's phi can
 	// have read an input that was removed after it. The pass ends with those phis, and what
 	// follows from them is extra. Each value is removed once, so that looks at each use at
@@ -434,27 +463,20 @@ export function inferInt32(
 		removed.push(phi);
 	});
 	if (removed.length === 0) return int32;
-	let unpaid = false;
 	const remove = (value: number) => {
 		if (int32[value] === 0) return;
-		if (!revisits.spend()) unpaid = true;
+		revisits.spend();
 		int32[value] = 0;
 		removed.push(value);
 	};
 	const { userStart, users } = indices.uses;
 	const { takerStart, takers } = indices.takers;
-	while (removed.length > 0 && !unpaid) {
+	while (removed.length > 0) {
 		const value = removed.pop()!;
 		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++)
 			if (needsInt32Inputs(ir.op[users[entry]!]!)) remove(users[entry]!);
 		for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
 			remove(takers[entry]!);
-	}
-	if (unpaid) {
-		forEachJumpBack(ir, (value, phi) => {
-			if (value > phi) int32[phi] = 0;
-		});
-		removeInOrder();
 	}
 	return int32;
 }

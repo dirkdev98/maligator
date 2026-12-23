@@ -333,18 +333,31 @@ describe("answers that code can do without take what is left of the function's q
 			"function f(go) { let x = 0, y = 0; while (go()) { while (go()) y = -x; x = x * 2 + 0.5; for (let i = 0; i < 9; i++) go(i, y * 2) } return y }",
 		],
 		["a chain of variables", `function f(go) { ${passed(6, "0.5")} return v0 + i }`],
-	])("fewer values are speculated int32: %s", (_, source) => {
+	])("the int32 values take some of it, but stay the same without: %s", (_, source) => {
 		const ir = family(source);
-		const solved = solvedInt32(ir);
-		const enough = untilEnough((revisits, quota) => {
+		const left = [0, 1, 1000].map((quota) => {
+			const revisits = new OptionalRevisits(quota);
 			const analysis = FamilyAnalysis.begin(ir, "arm64");
-			const int32 = [...inferInt32(ir, analysis, revisits)];
+			expect([...inferInt32(ir, analysis, revisits)]).toEqual([...solvedInt32(ir)]);
 			analysis.finish();
-			const wrong = int32.findIndex((is, index) => is === 1 && solved[index] === 0);
-			expect(wrong, `v${wrong} with ${quota}`).toBe(-1);
-			return int32.every((is, index) => is === solved[index]);
+			return revisits.left;
 		});
-		expect(enough).toBeGreaterThan(0);
+		expect(left.slice(0, 2)).toEqual([0, 0]);
+		expect(left[2]).toBeLessThan(1000);
+	});
+
+	test("a counter keeps its type when that of another variable can't be paid for", () => {
+		const ir = family(`function f(go) { ${passed(6, "'late'")} return v0 + i }`);
+		const solved = solvedTypes(ir);
+		const analysis = FamilyAnalysis.begin({ ...ir }, "optimize", new OptionalRevisits(0));
+		const types = [...analysis.types];
+		analysis.finish();
+		const phis = types.flatMap((kinds, index) =>
+			ir.op[index] === Op.Phi ? [{ kinds, needed: solved[index]! }] : [],
+		);
+		const counters = phis.filter(({ needed }) => needed === Type.number);
+		expect(counters.map(({ kinds }) => kinds)).toEqual([Type.number]);
+		expect(phis.some(({ kinds, needed }) => kinds !== needed)).toBe(true);
 	});
 
 	test("which stops them after the same share of every function", () => {
