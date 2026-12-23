@@ -190,36 +190,33 @@ export function use(n) { return limit(+n, 9) }`),
 		).toEqual(["0+1 -> boxed"]);
 	});
 
-	test("variables that a loop passes around box the result once following them takes too long", () => {
-		const turning = (count: number) => {
+	describe("following the variables that a loop passes around", () => {
+		const turning = (count: number, before = "") => {
 			const names = Array.from({ length: count }, (_, at) => `v${at}`);
 			return `function turn(value, times) {
+	${before}
 	let ${names.map((name) => `${name} = value`).join(", ")}
 	while (times-- > 0) { const first = v0; ${names.map((name, at) => `${name} = ${names[at + 1] ?? "first"}`).join("; ")} }
 	return ${names.join(" + ")}
 }
 ${often("turn(+n, 3)")}`;
 		};
-		expect(conventions(turning(2))).toEqual(["0+1 -> number"]);
-		expect(conventions(turning(12))).toEqual([expect.stringMatching(/boxed$/)]);
-	});
+		const updating = (declaration: string, field: string) =>
+			`${declaration}; if (times > 1) ${field} = 1; if (times > 2) ${field} = 2; if (${field}) times = 2`;
 
-	test("following a result and taking records apart share what a function may spend on them", () => {
-		const summing = (records: string) => `function sum(a, b, c) {
-	${records}
-	return a * b + b * c + c * a
-}
-${often("sum(+n, 2, 3)")}`;
-		expect(
-			conventions(summing("let x = 0; if (a > b) x = 1; if (b > c) x = 2; if (x) b = 2")),
-		).toEqual(["0+1+2 -> number"]);
-		expect(
-			conventions(
-				summing(
-					"const p = { x: 0 }; if (a > b) p.x = 1; if (b > c) p.x = 2; if (p.x) b = 2",
-				),
-			),
-		).toEqual([expect.stringMatching(/boxed$/)]);
+		test("boxes the result once it takes too long", () => {
+			expect(conventions(turning(2))).toEqual(["0+1 -> number"]);
+			expect(conventions(turning(12))).toEqual([expect.stringMatching(/boxed$/)]);
+		});
+
+		test("shares what a function may spend with taking its records apart", () => {
+			expect(conventions(turning(2, updating("let x = 0", "x")))).toEqual([
+				"0+1 -> number",
+			]);
+			expect(conventions(turning(2, updating("const p = { x: 0 }", "p.x")))).toEqual([
+				expect.stringMatching(/boxed$/),
+			]);
+		});
 	});
 
 	test("a path that returns an argument of another kind boxes the result", () => {

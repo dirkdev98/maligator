@@ -325,22 +325,33 @@ describe("finding out what is left of a body takes a share of the caller's own s
 		names.map((name) => `readField(record, "${name}")`).join(", ");
 	const use = (body: string) => `${readField}export function use(record) { ${body} }`;
 
-	test("so a small caller gives up on a name that is compared late", () => {
-		expect(outcomes(use(`return ${reading("end")}`))).toEqual(["copied"]);
-		expect(outcomes(use(`return ${reading("kind")}`))).toEqual(["work"]);
+	const compares = (count: number) => `function pick(record, at) {
+	${Array.from({ length: count }, (_, at) => `if (at === ${at}) return record.p${at}`).join("\n\t")}
+	return record
+}\n`;
+
+	test("so a small caller gives up on a value that is compared late", () => {
+		const last = (count: number) =>
+			outcomes(
+				`${compares(6)}export function use(record) { return pick(record, ${count - 1}) }`,
+			);
+		expect(last(3)).toEqual(["copied"]);
+		expect(last(4)).toEqual(["work"]);
 	});
 
 	test("and a longer one doesn't", () => {
-		const own = Array.from({ length: 48 }, (_, at) => `record.own${at}`);
-		expect(outcomes(use(`return [${own.join(", ")}, ${reading("kind")}]`))).toEqual([
-			"copied",
-		]);
+		const own = Array.from({ length: 48 }, (_, at) => `record.own${at}`).join(", ");
+		expect(
+			outcomes(
+				`${compares(6)}export function use(record) { return [${own}, pick(record, 3)] }`,
+			),
+		).toEqual(["copied"]);
 	});
 
 	test("which the records it takes apart itself use first", () => {
 		const updated = (record: string, field: string) =>
 			use(
-				`let ${record}; if (record.other) ${field} = 1; return [${field}, ${reading("end")}]`,
+				`let ${record}; if (record.one) ${field} = 1; if (record.two) ${field} = 2; return [${field}, ${reading("end")}]`,
 			);
 		expect(outcomes(updated("n = 0", "n"))).toEqual(["copied"]);
 		expect(outcomes(updated("p = { n: 0 }", "p.n"))).toEqual(["work"]);

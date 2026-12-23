@@ -694,11 +694,21 @@ function measure(
 	/** Per phi that is one value, whichever jump it was reached by: that value. */
 	const forward = new Map<number, number>();
 	const isKnown = (value: number) => {
-		if (!known.has(value) && body.op[value] === Op.Param) {
-			const constant = constants.get(body.a[value]!);
-			if (constant !== undefined) known.set(value, constantValue(...constant));
-		}
-		return known.has(value);
+		if (known.has(value)) return true;
+		const op = body.op[value]!;
+		const a = body.a[value]!;
+		const constant =
+			op === Op.Param
+				? constants.get(a)
+				: op === Op.Number
+					? ([op, body.constants[a]!] as const)
+					: op === Op.String
+						? ([op, body.names[a]!] as const)
+						: isConstant(op)
+							? ([op, a] as const)
+							: undefined;
+		if (constant !== undefined) known.set(value, constantValue(...constant));
+		return constant !== undefined;
 	};
 	const isNumber = (value: number) => {
 		if (isKnown(value)) return typeof known.get(value) === "number";
@@ -730,19 +740,11 @@ function measure(
 			index < end;
 			index++
 		) {
-			if (!revisits.spend()) return "work";
 			const op = body.op[index]!;
+			// What reads a constant sees which it is.
+			if (isConstant(op) || op === Op.String) continue;
+			if (!revisits.spend()) return "work";
 			const a = body.a[index]!;
-			if (isConstant(op) || op === Op.String) {
-				known.set(
-					index,
-					constantValue(
-						op,
-						op === Op.Number ? body.constants[a]! : op === Op.String ? body.names[a]! : a,
-					),
-				);
-				continue;
-			}
 			const operands: Array<number> = [];
 			if (op === Op.Phi) operands.push(...passed.get(index)!);
 			else

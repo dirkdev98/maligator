@@ -1022,7 +1022,7 @@ class NumberNeeds {
 		let needs = 0;
 		const pending = [value];
 		const follow = (input: number) => {
-			if (!pending.includes(input)) pending.push(input);
+			if (ir.op[input] !== Op.Number && !pending.includes(input)) pending.push(input);
 		};
 		for (const item of pending) {
 			if (item !== value) {
