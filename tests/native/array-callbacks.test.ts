@@ -46,6 +46,7 @@ const threeRegisters = process.arch === "arm64";
 function selections(
 	fixture: string,
 	primordials: "mutable" | "locked",
+	env: Readonly<Record<string, string>> = {},
 ): {
 	entries: Map<string, string>;
 	printed: string;
@@ -59,7 +60,7 @@ function selections(
 			engine: { primordials, eval: false, realms: false },
 		}),
 	});
-	const lines = runToStdout(binaryPath).trimEnd().split("\n");
+	const lines = runToStdout(binaryPath, { env }).trimEnd().split("\n");
 	const noted = lines.filter((line) => /^\w+_\w+: /.test(line));
 	return {
 		entries: new Map(noted.map((line) => line.split(": ") as [string, string])),
@@ -142,31 +143,17 @@ test("the functions of the Numbers program are called with Numbers", () => {
 	for (const [name, entry] of entries) expect(entry, name).toMatch(/^numbers/);
 });
 
-describe("Array callbacks behave as in Node", () => {
-	const reference = (program: string) => nodeReferenceOutput(["--expose-gc", program]);
+/** Has a program pass each callback behind a Proxy, which only the ordinary call enters. */
+const ORDINARY_CALLS = { MAL_ORDINARY_CALLS: "1" };
 
-	test.each(["mutable", "locked"] as const)(
-		"and as the ordinary call that a Proxy takes, under %s primordials",
-		(primordials) => {
-			const pair = buildBackendPairFromOneProgramImage({
-				fixture: BEHAVIOR,
-				name: `array-callback-ordinary-${primordials}`,
-				outDir,
-				mainFile: HOST_MAIN,
-				config: resolveBuildConfig({
-					engine: { primordials, eval: false, realms: false },
-				}),
-			});
-			for (const binary of [pair.compiled, pair.interpreted])
-				for (const calls of [{}, { MAL_ORDINARY_CALLS: "1" }])
-					expect(
-						runToStdout(binary, {
-							env: { MAL_HOST_GC: "1", ...calls },
-							timeoutMs: 120_000,
-						}),
-					).toBe(reference(BEHAVIOR));
-		},
-	);
+test("and by the ordinary call once it passes a Proxy of each", () => {
+	const { entries } = selections(NUMBERS_BEHAVIOR, "mutable", ORDINARY_CALLS);
+	expect(entries.size).toBeGreaterThan(0);
+	for (const [name, entry] of entries) expect(entry, name).toBe("ordinary");
+});
+
+describe("Array callbacks behave as in Node, through any entry and the ordinary call", () => {
+	const reference = (program: string) => nodeReferenceOutput(["--expose-gc", program]);
 
 	describe.each([BEHAVIOR, NUMBERS_BEHAVIOR])("%s", (fixture) => {
 		test.each([
@@ -186,10 +173,10 @@ describe("Array callbacks behave as in Node", () => {
 			});
 			const expected = reference(fixture);
 			for (const binary of [pair.compiled, pair.interpreted])
-				for (const stress of [{}, STRESS_ENV])
+				for (const env of [{}, STRESS_ENV, ORDINARY_CALLS])
 					expect(
 						runToStdout(binary, {
-							env: { MAL_HOST_GC: "1", ...stress },
+							env: { MAL_HOST_GC: "1", ...env },
 							timeoutMs: 120_000,
 						}),
 					).toBe(expected);

@@ -3,10 +3,35 @@
 "use strict";
 
 const collect = globalThis.gc ?? (() => {});
+const isOrdinary = process.env.MAL_ORDINARY_CALLS === "1";
+
+/** The callback itself, or a Proxy of it that takes the ordinary call, with the same answers. */
+const pass = (callback) => (isOrdinary ? new Proxy(callback, {}) : callback);
+
+/**
+ * The array itself, or the array with a method of its own that passes on a Proxy of the
+ * callback. The call that names the method so still passes a function the compiler finds.
+ */
+function prepare(values, method) {
+	if (!isOrdinary) return values;
+	const builtin = Array.prototype[method];
+	return Object.defineProperty(values, method, {
+		value: (callback, ...seed) => builtin.call(values, pass(callback), ...seed),
+	});
+}
+
+/** The calls of one method, each on a prepared array. */
+const prepared = (calls, method) =>
+	Object.fromEntries(
+		Object.entries(calls).map(([name, call]) => [
+			name,
+			(values, seed) => call(prepare(values, method), seed),
+		]),
+	);
 
 function show(value) {
 	if (Object.is(value, -0)) return "-0";
-	if (Array.isArray(value)) return `[${Array.from(value, show)}]`;
+	if (Array.isArray(value)) return `[${Array.from(value, pass(show))}]`;
 	return typeof value === "string" ? `"${value}"` : String(value);
 }
 
@@ -57,7 +82,7 @@ function add_collecting(sum, value) {
 	return sum + value;
 }
 function add_nested(sum, value) {
-	return sum + +[value, value * 2].reduce(add_plain, 1);
+	return sum + +prepare([value, value * 2], "reduce").reduce(add_plain, 1);
 }
 function add_received(sum, value) {
 	return sum + value * +this.scale;
@@ -73,7 +98,7 @@ const partly = [
 	(text) => add_partly(4, text),
 	(text) => add_partly(5, text),
 ];
-report("one Number", () => partly.map((call) => call("x")));
+report("one Number", () => partly.map(pass((call) => call("x"))));
 
 const folds = {
 	reduce: {
@@ -109,7 +134,8 @@ const folds = {
 const inherited = [1, , 3];
 Object.setPrototypeOf(inherited, Object.create(Array.prototype, { 1: { value: 20 } }));
 
-for (const [method, fold] of Object.entries(folds)) {
+for (const [method, known] of Object.entries(folds)) {
+	const fold = prepared(known, method);
 	for (const [name, values, seed] of [
 		["integers and fractions", [1, 0.5, -3, 1e300, 2 ** 31], 0],
 		["negative zero", [-0, -0], -0],
@@ -145,7 +171,7 @@ for (const [method, fold] of Object.entries(folds)) {
 	report(`${method} nested`, () => fold.nested([1, 2, 3]));
 	report(`${method} no receiver`, () => fold.received([1, 2, 3]));
 	report(`${method} a bound receiver`, () =>
-		[1, 2, 3][method](add_received.bind({ scale: 2 }), 0),
+		[1, 2, 3][method](pass(add_received.bind({ scale: 2 })), 0),
 	);
 	report(`${method} partly`, () => fold.partly([1, 2, "3"]));
 }
@@ -172,7 +198,8 @@ function order_collecting(left, right) {
 	return left - right;
 }
 function order_nested(left, right) {
-	return +[left, right].toSorted(order_plain).at(0) - right || left - right;
+	const [least] = prepare([left, right], "toSorted").toSorted(order_plain);
+	return +least - right || left - right;
 }
 
 const sorts = {
@@ -198,7 +225,8 @@ const sorts = {
 	},
 };
 
-for (const [method, sort] of Object.entries(sorts)) {
+for (const [method, known] of Object.entries(sorts)) {
+	const sort = prepared(known, method);
 	for (const [name, values] of [
 		["integers and fractions", [3, 0.5, -1, 1e9, 2 ** 40]],
 		["zeros", [0, -0, 1, -0, 0]],
@@ -224,6 +252,6 @@ for (const [method, sort] of Object.entries(sorts)) {
 	report(`${method} nested`, () => sort.nested([3, 1, 2]));
 	report(`${method} three parameters`, () => sort.weighed([3, 1, 2]));
 	report(`${method} a bound comparator`, () =>
-		[1, 3, 2][method](order_plain.bind(undefined)),
+		[1, 3, 2][method](pass(order_plain.bind(undefined))),
 	);
 }
