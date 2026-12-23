@@ -43,6 +43,8 @@ interface Exit {
 	readonly positioned: boolean;
 	/** Where the code after the call goes for a pending exception, if it tests for one. */
 	readonly handler: number | undefined;
+	/** Where that code goes without any test, if it does. */
+	readonly leaves: number | undefined;
 	/** Whether it lies behind the first return, where only code for a miss is. */
 	readonly outOfLine: boolean;
 }
@@ -63,6 +65,7 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 	const readCompletion = ldrb(ARM64.scratch, ARM64.vm, VM_COMPLETION_KIND_OFFSET);
 	const isPosition = (word: number) =>
 		(word & 0xffffffe0) >>> 0 === sturW(0, FP, FrameRecord.position);
+	const isJump = (word: number) => word >>> 26 === 0b000101;
 	const firstReturn = words.indexOf(RET);
 	const calls = [...words.keys()].filter((at) => isBl(words[at]!) && symbols.has(at));
 	return calls.map((at, index) => {
@@ -73,6 +76,7 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 				word === readCompletion &&
 				after[next + 1] === cmpWImm(ARM64.scratch, COMPLETION_THROW),
 		);
+		const branch = after.findIndex((word) => decodeLocalBranch(word, 0) !== undefined);
 		return {
 			helper: symbols.get(at)!,
 			// Leaving restores the previous frame from memory, entering takes an address.
@@ -84,6 +88,9 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 				test < 0
 					? undefined
 					: decodeLocalBranch(after[test + 2]!, (at + 1 + test + 2) * 4),
+			leaves: isJump(after[branch] ?? 0)
+				? decodeLocalBranch(after[branch]!, (at + 1 + branch) * 4)
+				: undefined,
 			outOfLine: at > firstReturn,
 		};
 	});
@@ -105,6 +112,7 @@ function x64Exits(object: Uint8Array): Array<Exit> {
 		const test = after.findIndex(
 			({ mnemonic, operands }) => mnemonic === "cmp" && operands[0] === "byte ptr [rbx]",
 		);
+		const branch = after.find(({ target }) => target !== undefined);
 		const field = instructions[at + 1]!.offset - 4;
 		const { symbol } = relocations.get(".text")!.find(({ offset }) => offset === field)!;
 		return {
@@ -117,6 +125,7 @@ function x64Exits(object: Uint8Array): Array<Exit> {
 				(instruction) => instruction !== entry && instruction.operands[0] === position,
 			),
 			handler: test < 0 ? undefined : after[test + 1]!.target,
+			leaves: branch?.mnemonic === "jmp" ? branch.target : undefined,
 			outOfLine: at > firstReturn,
 		};
 	});
@@ -226,6 +235,48 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 				expect(exit).toMatchObject({ rooted: true, positioned: true });
 				expect(exit.handler).toBeDefined();
 			}
+	});
+
+	readsCode("a call that always throws leaves for the handler without a test", () => {
+		const names = ["a", "b", "c", "d", "e"];
+		const reading = (count: number, preciseRoots: boolean) => {
+			const read = names.slice(0, count);
+			const object = objectOf(
+				arch,
+				{
+					"main.js": `function outer(o, g) {
+	const f = function f() { g(o.first); return [${read.join(", ")}] }
+	g(f)
+	let ${read.map((name) => `${name} = g("${name}")`).join(", ")}
+	return f
+}
+console.log(outer({}, () => {})())`,
+				},
+				preciseRoots,
+				"outer/f",
+			);
+			const taken = arch === "arm64" ? arm64Exits(object) : x64Exits(object);
+			const { handler } = taken.find(({ helper }) => helper === HELPERS.getNamed)!;
+			const throwing = taken.filter(
+				({ helper }) => helper === HELPERS.throwUninitialized,
+			);
+			for (const exit of throwing)
+				expect(exit).toMatchObject({
+					rooted: preciseRoots,
+					positioned: true,
+					handler: undefined,
+					leaves: handler,
+				});
+			return throwing.length;
+		};
+		expect(reading(1, false)).toBe(1);
+		expect(reading(5, true)).toBe(5);
+		// Without roots of their own, enough sites of one function throw from one body.
+		expect(reading(5, false)).toBe(arch === "arm64" ? 1 : 5);
+		for (const exit of callsOf(HELPERS.moduleRead, "g(o.a); return count")) {
+			expect(exit).toMatchObject({ rooted: true, positioned: true, handler: undefined });
+			expect(exit.leaves).toBeDefined();
+		}
 	});
 
 	readsCode("equal reads leave for the handler of their own block", () => {

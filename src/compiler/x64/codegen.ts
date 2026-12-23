@@ -46,6 +46,7 @@ import { CodegenLimit, positionTableBytes } from "../codegen.ts";
 import {
 	describeExitRoots,
 	exitCollects,
+	exitLeaves,
 	exitThrows,
 	exitTraces,
 	NO_READ,
@@ -536,6 +537,8 @@ export function generateX64(
 	};
 	/** Leaves the block after a call that always throws. */
 	const leaveWithException = (to: number) => {
+		if (untested === undefined || !exitLeaves(untested))
+			throw new Error(`${ir.name}: v${site} leaves after a call that may return`);
 		untested = undefined;
 		asm.jmp(to);
 	};
@@ -555,7 +558,7 @@ export function generateX64(
 	const checkException = () => {
 		// Lowering ends a protected block only after operations that may throw, so an
 		// exception it does not expect would skip the handler.
-		if (untested === undefined || !mayThrow(ir.op[site]!))
+		if (untested === undefined || exitLeaves(untested) || !mayThrow(ir.op[site]!))
 			throw new Error(`${ir.name}: v${site} tests for an exception it cannot throw`);
 		untested = undefined;
 		asm.aluImm("cmp", 8, memory(VM, VM_COMPLETION_KIND_OFFSET), COMPLETION_THROW);

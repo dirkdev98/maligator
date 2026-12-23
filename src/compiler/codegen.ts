@@ -228,6 +228,7 @@ import type { EffectFacts } from "./effects.ts";
 import {
 	describeExitRoots,
 	exitCollects,
+	exitLeaves,
 	exitIsShared,
 	exitThrows,
 	exitTraces,
@@ -1214,6 +1215,8 @@ function emit(
 	};
 	/** Leaves the block after a call that always throws. */
 	const leaveWithException = (to: number) => {
+		if (untested === undefined || !exitLeaves(untested))
+			throw new Error(`${ir.name}: v${site} leaves after a call that may return`);
 		untested = undefined;
 		asm.b(to);
 	};
@@ -1221,7 +1224,7 @@ function emit(
 	const checkException = () => {
 		// Lowering ends a protected block only after operations that may throw, so an
 		// exception it does not expect would skip the handler.
-		if (untested === undefined || !mayThrow(ir.op[site]!))
+		if (untested === undefined || exitLeaves(untested) || !mayThrow(ir.op[site]!))
 			throw new Error(`${ir.name}: v${site} tests for an exception it cannot throw`);
 		untested = undefined;
 		asm.emit(ldrb(TAG, VM, VM_COMPLETION_KIND_OFFSET), cmpWImm(TAG, COMPLETION_THROW));
@@ -1230,7 +1233,8 @@ function emit(
 	/**
 	 * Code out of line that is the same at every site of its kind, emitted once behind
 	 * the function's blocks and entered by a local call. A site passes what differs in
-	 * registers that hold no allocated value, and goes on where the body returns.
+	 * registers that hold no allocated value, and goes on where the body returns, if it
+	 * does.
 	 *
 	 * `named` and `string` call the runtime for a miss, where `exitIsShared` lets the
 	 * site: it passes its row, position and operands and gets the result in x0. `named`
@@ -1260,13 +1264,22 @@ function emit(
 			}));
 	const callShared = (body: SharedBody) => {
 		body.used = true;
-		asm.blLocal(body.label);
+		if (body.helper !== undefined && exitTraces(body.helper))
+			asm.movInt32(3, positionRow(inputs.positions, ir.position[site]!) + 1);
+		if (body.helper !== undefined && exitLeaves(body.helper)) asm.b(body.label);
+		else asm.blLocal(body.label);
 	};
 	/** A shared call of `helper`, whose site passed its position in w3 if the exit traces. */
 	const emitSharedCall = ({ label, helper }: SharedBody, passOperands: () => void) => {
 		asm.bind(label);
 		if (exitTraces(helper!)) asm.emit(sturW(3, FP, FrameRecord.position));
 		passOperands();
+		if (exitLeaves(helper!)) {
+			asm.emit(mov(0, VM));
+			asm.bl(helper!);
+			asm.b(exceptionExit);
+			return;
+		}
 		asm.emit(mov(0, VM), stpPre(FP, LR, SP, -16));
 		asm.bl(helper!);
 		asm.emit(ldpPost(FP, LR, SP, 16));
@@ -1297,13 +1310,9 @@ function emit(
 					addLsl(1, TAG, 1, Math.log2(NAME_SIZE)),
 				);
 			});
-		if (shared.uninitialized.used) {
-			// In: x1 the name, w3 the position. Sites jump here, since it never comes back.
-			asm.bind(shared.uninitialized.label);
-			asm.emit(sturW(3, FP, FrameRecord.position), mov(0, VM));
-			asm.bl(HELPERS.throwUninitialized);
-			asm.b(exceptionExit);
-		}
+		if (shared.uninitialized.used)
+			// In: x1 the name.
+			emitSharedCall(shared.uninitialized, () => {});
 		if (shared.fields.used) {
 			asm.bind(shared.fields.label);
 			storedFields();
@@ -4350,11 +4359,8 @@ function emit(
 						asm.bind(miss);
 						const name = readBoxed(ir.operands[b + c - 1]!, 1);
 						if (name !== 1) asm.emit(mov(1, name));
-						if (isShared(shared.uninitialized)) {
-							shared.uninitialized.used = true;
-							asm.movInt32(3, positionRow(inputs.positions, ir.position[site]!) + 1);
-							asm.b(shared.uninitialized.label);
-						} else {
+						if (isShared(shared.uninitialized)) callShared(shared.uninitialized);
+						else {
 							callHelper(HELPERS.throwUninitialized);
 							leaveWithException(handler);
 						}
@@ -4510,7 +4516,6 @@ function emit(
 						if (row * SITE_SIZE !== stateOffset)
 							throw new Error(`${ir.name}: v${index} has no site at its name's row`);
 						asm.movInt32(2, row);
-						asm.movInt32(3, positionRow(inputs.positions, ir.position[site]!) + 1);
 						callShared(shared.named);
 						resultBoxed(index, 0);
 					} else {

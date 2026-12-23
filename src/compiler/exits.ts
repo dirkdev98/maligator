@@ -31,6 +31,11 @@ const Exit = {
 	traces: 2,
 	/** May come back with an exception pending, which goes to the site's own handler. */
 	throws: 4,
+	/**
+	 * Always comes back with an exception pending, so the code after it leaves for the
+	 * handler without a test, and a shared body for it never returns to a site.
+	 */
+	leaves: 8,
 } as const;
 
 /** What a call nobody described asks, and so does every call of a function. */
@@ -47,7 +52,10 @@ const HELPER_EXITS: ReadonlyMap<string, number> = new Map([
 	[HELPERS.catch, 0],
 	[HELPERS.resume, 0],
 	// The value it throws has its trace already.
-	[HELPERS.throw, Exit.throws],
+	[HELPERS.throw, Exit.throws | Exit.leaves],
+	// Code asks for these once it found the binding empty.
+	[HELPERS.throwUninitialized, ANYTHING | Exit.leaves],
+	[HELPERS.moduleRead, ANYTHING | Exit.leaves],
 	// These intern or create a value the program does not see being made.
 	[HELPERS.string, Exit.collects],
 	[HELPERS.functionValue, Exit.collects],
@@ -57,7 +65,7 @@ const HELPER_EXITS: ReadonlyMap<string, number> = new Map([
 	[HELPERS.enter, Exit.collects],
 	// These two collect, but nothing of the function needs a root: one runs before there
 	// is a frame, the other once only the result is left, which it roots itself.
-	[HELPERS.stackOverflow, Exit.throws],
+	[HELPERS.stackOverflow, Exit.throws | Exit.leaves],
 	[HELPERS.leave, 0],
 	[HELPERS.leaveFields, 0],
 ]);
@@ -77,6 +85,11 @@ export function exitTraces(helper: string): boolean {
 /** Whether the code after a call of `helper` has to test for a pending exception. */
 export function exitThrows(helper: string): boolean {
 	return (exitOf(helper) & Exit.throws) !== 0;
+}
+
+/** Whether a call of `helper` always throws, so nothing after it runs. */
+export function exitLeaves(helper: string): boolean {
+	return (exitOf(helper) & Exit.leaves) !== 0;
 }
 
 /**
