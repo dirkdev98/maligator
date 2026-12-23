@@ -39,7 +39,7 @@ function send(message: HelperOutbound): string | undefined {
 port.listen((message) => {
 	if ("init" in message) {
 		threadId = message.init.threadId;
-		handler = new JobHandler(message.init.storeRoot, threadId, message.init.refuse);
+		handler = new JobHandler(message.init.storeRoot, threadId, message.init.outputFault);
 		fault = message.init.fault;
 		const ready: ReadyMessage = {
 			ready: true,

@@ -48,6 +48,7 @@ import {
 	EMBED_MODULE_PREFIX,
 	EMBED_REQUEST_PREFIX,
 } from "../compiler/embed-declarations.ts";
+import { EntryContradiction } from "../compiler/entries.ts";
 import {
 	bindingKey,
 	bindingModule,
@@ -85,6 +86,7 @@ import {
 	scriptFile,
 } from "../compiler/graph.ts";
 import type { ImportResolver, ModuleRole } from "../compiler/graph.ts";
+import type { LimitsName } from "../compiler/limits.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
 import {
 	canonicalHostSpecifier,
@@ -177,11 +179,12 @@ import type {
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
-import { keepsCalls } from "./protocol.ts";
+import { keepsCalls, OUTPUT_FAULTS } from "./protocol.ts";
 import type {
 	CompileRequest,
 	FamilyOutput,
 	JobRequest,
+	OutputFault,
 	OutputRequest,
 	ProductKind,
 } from "./protocol.ts";
@@ -205,28 +208,22 @@ import { Trace } from "./trace.ts";
  */
 export type Persistence = "full" | "keys" | "off";
 
-/**
- * Test-only: the encoder and the publication step of one output throw when a build
- * enters them, so a build of the other output proves it did no work for this one.
- */
-export const OUTPUT_FAULTS = ["refuse-native-output", "refuse-portable-output"] as const;
-export type OutputFault = (typeof OUTPUT_FAULTS)[number];
-
 export type BuildFault = SchedulerFault | PublishFault | StoreFault | OutputFault;
-
-function refusedOutput(fault: BuildFault | undefined): ProductKind | undefined {
-	if (fault === "refuse-native-output") return "native";
-	if (fault === "refuse-portable-output") return "portable";
-	return undefined;
-}
 
 /** Throws the output fault when the build enters `kind`'s work. */
 function enterOutput(options: BuildOptions, kind: ProductKind, work: string): void {
-	if (refusedOutput(options.fault) === kind)
+	if (options.fault === `refuse-${kind}-output`)
 		throw new Error(`test fault: the build entered the ${work}`);
 }
 
 /** The fault of `faults` the build was asked for, as an option of the layer that injects it. */
+function outputFault(fault: BuildFault | undefined): {
+	readonly outputFault?: OutputFault;
+} {
+	const selected = OUTPUT_FAULTS.find((name) => name === fault);
+	return selected === undefined ? {} : { outputFault: selected };
+}
+
 function selectFault<T extends BuildFault>(
 	faults: ReadonlyArray<T>,
 	fault: BuildFault | undefined,
@@ -299,6 +296,11 @@ export interface BuildOptions {
 	 * slot, the reference a differential test compares allocated code with.
 	 */
 	readonly allocation?: AllocationMode;
+	/**
+	 * For measurements only: how much the compiler may spend on optimizing a function, to
+	 * see what a program would gain before the `standard` limits change.
+	 */
+	readonly limits?: LimitsName;
 	/**
 	 * `standalone` writes the executable from a template prepared for the pack
 	 * instead of linking it, and fails on any input the template cannot take;
@@ -800,9 +802,7 @@ export class BuildSession {
 			policy: options.schedule,
 			...(options.perturb === undefined ? {} : { perturb: options.perturb }),
 			...selectFault(SCHEDULER_FAULTS, options.fault),
-			...(refusedOutput(options.fault) === undefined
-				? {}
-				: { refuse: refusedOutput(options.fault)! }),
+			...outputFault(options.fault),
 			...(options.measureTransport ? { measureTransport: true } : {}),
 		});
 		return this.#scheduler;
@@ -895,10 +895,14 @@ export async function build(
 		const primordialCompiler = product.request.mutablePrimordials
 			? recordKey(producer, "primordials", "mutable")
 			: producer;
-		const compiler =
+		const evalCompiler =
 			product.request.evalPolicy !== undefined
 				? recordKey(primordialCompiler, "eval", product.request.evalPolicy)
 				: primordialCompiler;
+		const compiler =
+			product.request.limits !== undefined
+				? recordKey(evalCompiler, "limits", product.request.limits)
+				: evalCompiler;
 		const { engine } = options;
 		const entry = path.resolve(options.entry);
 		const productKey = recordKey(
@@ -937,7 +941,7 @@ export async function build(
 		const previous =
 			active.headFor(productKey) ??
 			trace.stage("head", () => readHead(durable, productKey));
-		const run = new BuildRun({
+		const context: RunContext = {
 			options: { ...options, assetProducers },
 			session: active,
 			trace,
@@ -952,9 +956,10 @@ export async function build(
 			destination,
 			previous,
 			changedConfig,
-		});
-		const outcome = await run.execute();
-		if (session && persist === "full") session.commit(productKey, run.committed);
+			contradicted: [],
+		};
+		const { outcome, committed } = await runWithKeptEntries(context);
+		if (session && persist === "full") session.commit(productKey, committed);
 		published = true;
 		return outcome;
 	} finally {
@@ -972,6 +977,40 @@ export async function build(
 						error instanceof Error ? error.message : String(error);
 				}
 			}
+		}
+	}
+}
+
+/**
+ * Runs a build again without the private entries that its code turned out not to keep,
+ * until none is left that fails. Each time has one entry less, so it ends. A clean build
+ * finds the same entries, but whether an edit makes one hold again can't be told from its
+ * module alone: such a build reads no records and leaves none.
+ */
+async function runWithKeptEntries(
+	context: RunContext,
+): Promise<{ outcome: BuildOutcome; committed: StoredHead | undefined }> {
+	const contradicted: Array<string> = [];
+	for (;;) {
+		const run = new BuildRun(
+			contradicted.length === 0
+				? context
+				: {
+						...context,
+						options: { ...context.options, persistence: "off" },
+						durable: undefined,
+						previous: undefined,
+						contradicted,
+					},
+		);
+		try {
+			const outcome = await run.execute();
+			return { outcome, committed: run.committed };
+		} catch (error) {
+			if (!(error instanceof EntryContradiction) || contradicted.includes(error.symbol))
+				throw error;
+			contradicted.push(error.symbol);
+			context.trace.details.contradictedEntries = contradicted;
 		}
 	}
 }
@@ -1037,7 +1076,12 @@ function productOf(
 	const evalPolicy = options.engine?.eval ?? false;
 	if (options.engine?.eval !== undefined) trace.details.evalPolicy = evalPolicy;
 	assertEvalRegexp(evalPolicy, options.engine?.regexp ?? true);
-	const evalCheck = evalPolicy === false ? {} : { evalPolicy };
+	const { limits = "standard" } = options;
+	// The default stays implicit, so asking for it explicitly keys the same families.
+	const shared = {
+		...(evalPolicy === false ? {} : { evalPolicy }),
+		...(limits === "standard" ? {} : { limits }),
+	};
 	const { placement = "production" } = options;
 	if (options.ffi !== undefined && (kind === "portable" || placement !== "production"))
 		throw new Error(FFI_NATIVE_LINK_REQUIRED);
@@ -1088,7 +1132,7 @@ function productOf(
 			request: {
 				kind,
 				...primordialOptions(options.primordials),
-				...evalCheck,
+				...shared,
 				...(realms ? { realms: true } : {}),
 				...(options.preciseRoots ? { preciseRoots: true } : {}),
 			},
@@ -1141,7 +1185,7 @@ function productOf(
 		...(runtimeCompiler === undefined ? {} : { runtimeCompiler }),
 		...(hidesShadowRealm ? { hidesShadowRealm: true as const } : {}),
 	};
-	const policy = { ...primordialOptions(primordials), ...evalCheck };
+	const policy = { ...primordialOptions(primordials), ...shared };
 	if (pack.target !== "aarch64-apple-darwin" && placement === "development")
 		throw new Error("development placement patches arm64 Mach-O executables only");
 	if (pack.target === "x86_64-unknown-linux-gnu") {
@@ -1402,6 +1446,8 @@ interface RunContext {
 	readonly changedConfig: (() => string | undefined) | undefined;
 	readonly destination: DestinationRequest;
 	readonly previous: StoredHead | undefined;
+	/** The private entries that an earlier run of this build found it can't keep. */
+	readonly contradicted: ReadonlyArray<string>;
 }
 
 /**
@@ -2679,6 +2725,9 @@ class BuildRun {
 			source: node.source,
 			erasedSource: this.#erasedSources.get(node.source),
 			previous: this.#previousSummaries(node),
+			...(this.#c.contradicted.length === 0
+				? {}
+				: { contradicted: this.#c.contradicted }),
 			want,
 			facts,
 			output: this.#c.product.request,

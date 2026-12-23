@@ -1,0 +1,266 @@
+import { describe, expect, test } from "vitest";
+import { checkEntries } from "../../src/compiler/compile.ts";
+import { EntryContradiction, privateEntries } from "../../src/compiler/entries.ts";
+import { Op } from "../../src/compiler/ir.ts";
+import type { LimitsName } from "../../src/compiler/limits.ts";
+import { LIMITS } from "../../src/compiler/limits.ts";
+import type { AnalyzeOptions } from "../../src/compiler/source.ts";
+import { Type } from "../../src/compiler/types.ts";
+import { analyzeProgram, planUse } from "./program.ts";
+
+/**
+ * Owner: G2, one call decision per function. A module offers entries for Numbers at a
+ * price that its lowering fixed, takes back those that don't pay, and keeps the rest as
+ * they are: what a call passes and gets is settled before any code is made.
+ */
+
+/** The functions of a module with an entry of their own, by name. */
+function entries(
+	source: string,
+	options?: Pick<AnalyzeOptions, "limits" | "contradicted">,
+): Array<string> {
+	return analyzeProgram(new Map([["main.js", source]]), "main.js", options)
+		.get("main.js")!
+		.outline.families.flatMap(({ entry }) => (entry === undefined ? [] : [entry.family]))
+		.toSorted();
+}
+
+describe("an entry has to pay for its code by the calls that use it", () => {
+	const callers = (count: number, call: string) =>
+		Array.from(
+			{ length: count },
+			(_, at) => `export const use${at} = (list, n) => ${call}`,
+		).join("\n");
+
+	test("in bytes, when its few operations are large ones", () => {
+		const read = "function read(list, at) { return list[at * 2] }\n";
+		expect(entries(read + callers(1, "read(list, +n)"))).toEqual([]);
+		expect(entries(read + callers(2, "read(list, +n)"))).toEqual(["read"]);
+	});
+
+	test("in bytes, also through a method and under other names", () => {
+		const read = `class Items { item(from, index) { const place = index * 2; return from[place] } }
+const items = new Items()
+`;
+		expect(entries(read + callers(1, "items.item(list, +n)"))).toEqual([]);
+		expect(entries(read + callers(2, "items.item(list, +n)"))).toHaveLength(1);
+	});
+
+	test("which as many small operations do for one call", () => {
+		const pick = "function pick(list, at) { return at * 2 > 9 ? list : null }\n";
+		expect(entries(pick + callers(1, "pick(list, +n)"))).toEqual(["pick"]);
+	});
+
+	test("in operations, when it has many", () => {
+		const steps = Array.from({ length: 12 }, (_, at) => `n = n * ${at + 2} - 1`);
+		const run = `function run(n) { ${steps.join("; ")}; return n }\n`;
+		expect(entries(run + callers(1, "run(+n)"))).toEqual([]);
+		expect(entries(run + callers(4, "run(+n)"))).toEqual(["run"]);
+	});
+});
+
+describe("functions that call each other start with every entry", () => {
+	// Without a literal, only what a function gets says that it computes with Numbers.
+	const steps = (count: number) => "sum = sum * n - sum; ".repeat(count);
+	/** Too large for one of its two callers, unless the other one's entry stays too. */
+	const even = `function even(n, sum) { ${steps(4)}return n < 1 ? sum : odd(n - sum, sum - n) }`;
+	const odd = (more = "") =>
+		`function odd(n, sum) { ${more}return n < 1 ? -sum : even(n - sum, sum - n) }`;
+	const use = "export const use = (n) => even(+n, 1)";
+
+	test("and keep those that only pay together, in whatever order they are declared", () => {
+		expect(entries([even, odd(), use].join("\n"))).toEqual(["even", "odd"]);
+		expect(entries([use, odd(), even].join("\n"))).toEqual(["even", "odd"]);
+	});
+
+	test("and lose one that doesn't pay, with those that needed it", () => {
+		expect(entries([even, odd(steps(9)), use].join("\n"))).toEqual([]);
+		expect(entries([use, odd(steps(9)), even].join("\n"))).toEqual([]);
+	});
+
+	test("while an entry that pays without it stays, and calls what is left", () => {
+		const start = `function start(n, sum) { return n > 9 ? sum : odd(n * 2, sum - n) }`;
+		const source = [
+			"export const use = (n) => start(+n, 1)",
+			start,
+			odd(steps(9)),
+			even,
+		].join("\n");
+		expect(entries(source)).toEqual(["start"]);
+		const { ir, symbolOf, planOf } = planUse({ "main.js": source }, { keepCalls: true });
+		const linked = ir.callees.find((callee) => callee.kind === "symbol")!;
+		expect(linked.symbol).toBe(symbolOf("start"));
+		const { ir: inner } = planOf(linked.entry!.symbol);
+		expect(inner.signature!.parameters).toEqual([Type.number, Type.number]);
+		expect(
+			inner.callees.filter((callee) => callee.kind === "symbol" && callee.entry),
+		).toEqual([]);
+	});
+
+	test.each([
+		["stands", 0],
+		["falls with its last function", 60],
+	])("in work that follows the number of calls when a chain of them %s", (_, last) => {
+		const reads = (functions: number) => {
+			// Each needs the calls of both its neighbours to pay.
+			const chain = Array.from({ length: functions }, (_, at) => {
+				const next = at === functions - 1 ? "sum" : `f${at + 1}(n - sum, sum - n)`;
+				const more = steps(at === functions - 1 ? last : 3);
+				return `function f${at}(n, sum) { ${more}return n < 1 ? ${next} : f${Math.max(at - 1, 0)}(n - sum, sum - n) }`;
+			});
+			const { families } = analyzeProgram(
+				new Map([
+					["main.js", `${chain.join("\n")}\nexport const use = (n) => f0(+n, 1)`],
+				]),
+				"main.js",
+			).get("main.js")!.outline;
+			let count = 0;
+			const own = families.filter(({ entry }) => entry === undefined);
+			const watched = own.map((family) => ({
+				...family,
+				...(family.calls === undefined
+					? {}
+					: {
+							calls: {
+								...family.calls,
+								requests: family.calls.requests?.map((request) => ({
+									...request,
+									get numbers() {
+										count++;
+										return request.numbers;
+									},
+								})),
+							},
+						}),
+			}));
+			const callees = new Map(own.map(({ name }) => [name, name]));
+			const chosen = privateEntries(
+				watched,
+				({ callee }) => callees.get(callee[0]!.slice(1)),
+				LIMITS.standard,
+			);
+			expect(chosen).toHaveLength(last === 0 ? functions : 1);
+			return count;
+		};
+		const small = reads(20);
+		expect(small).toBeGreaterThan(0);
+		expect(reads(80)).toBeLessThan(5 * small);
+	});
+});
+
+describe("every limit follows the profile of the build", () => {
+	const many = Array.from({ length: 100 }, (_, at) => at);
+	/** How much of something a module gets under a profile, which its limit decides. */
+	const gets: ReadonlyArray<
+		readonly [name: string, amount: (limits: LimitsName) => number]
+	> = [
+		[
+			"the operations an entry may have",
+			(limits) =>
+				many.filter(
+					(size) =>
+						entries(
+							`function run(n) { ${"n = n * 3 - 1; ".repeat(size)}return n }
+export const use = (n) => run(+n)`,
+							{ limits },
+						).length > 0,
+				).length,
+		],
+		[
+			"the looks for callbacks",
+			(limits) =>
+				entries(
+					`const orders = { ${many.map((at) => `by${at}(left, right) { return left - right * ${at} }`).join(", ")} }
+export const use = (list) => [${many.map((at) => `list.sort(orders.by${at})`).join(", ")}]`,
+					{ limits },
+				).length,
+		],
+		[
+			"the growth by copied bodies",
+			(limits) => {
+				const { ir } = planUse(
+					{
+						"main.js": `function part(a, b) { return [a, b, a - b, b - a] }
+export const use = (list) => [${many.map((at) => `part(list, ${at})`).join(", ")}]`,
+					},
+					{ limits },
+				);
+				return many.length - [...ir.op].filter((op) => op === Op.Call).length;
+			},
+		],
+	];
+	test.each(gets)("%s", (_, amount) => {
+		const standard = amount("standard");
+		expect(standard).toBeGreaterThan(0);
+		expect(amount("wide")).toBeGreaterThan(1.5 * standard);
+		expect(amount("wide")).toBeLessThan(2.5 * standard);
+	});
+});
+
+describe("an entry that the code of a body contradicts", () => {
+	const source = `function outer(n) { return n < 1 ? 0 : inner(n - 1) }
+function inner(n) { return n * 2 > 9 ? outer(n - 3) : 1 }
+function other(n) { return n * 3 - 1 }
+export const use = (n) => [outer(+n), inner(+n), other(+n)]`;
+	const symbolIn = (name: string) =>
+		analyzeProgram(new Map([["main.js", source]]), "main.js")
+			.get("main.js")!
+			.outline.families.find(({ entry }) => entry?.family === name)!.symbol;
+
+	test("goes with those that call it or that it calls, and no other", () => {
+		expect(entries(source)).toEqual(["inner", "other", "outer"]);
+		for (const name of ["inner", "outer"])
+			expect(entries(source, { contradicted: [symbolIn(name)] })).toEqual(["other"]);
+		expect(entries(source, { contradicted: [symbolIn("other")] })).toEqual([
+			"inner",
+			"outer",
+		]);
+	});
+
+	test("leaves the calls of its function to the public entry", () => {
+		const { ir } = planUse(
+			{ "main.js": source },
+			{ keepCalls: true, contradicted: [symbolIn("inner")] },
+		);
+		const called = ir.callees.flatMap((callee) =>
+			callee.kind === "symbol" && callee.entry !== undefined ? [callee.entry.symbol] : [],
+		);
+		expect(called).toEqual([symbolIn("other")]);
+	});
+
+	const contradiction = (check: () => void) => {
+		try {
+			check();
+		} catch (error) {
+			if (error instanceof EntryContradiction) return error.symbol;
+			throw error;
+		}
+		return undefined;
+	};
+
+	test("is found by what it returns", () => {
+		const plan = planUse({ "main.js": source }).planOf(symbolIn("other"));
+		expect(contradiction(() => checkEntries(plan))).toBeUndefined();
+		const promises = { ...plan, returns: [Type.string] };
+		expect(contradiction(() => checkEntries(promises))).toBe(symbolIn("other"));
+	});
+
+	test("is found by what a call passes", () => {
+		const plan = planUse({ "main.js": source }, { keepCalls: true });
+		expect(contradiction(() => checkEntries(plan))).toBeUndefined();
+		const callees = plan.ir.callees.map((callee) =>
+			callee.kind === "symbol" && callee.entry?.symbol === symbolIn("inner")
+				? {
+						...callee,
+						entry: {
+							...callee.entry,
+							signature: { ...callee.entry.signature, parameters: [Type.string] },
+						},
+					}
+				: callee,
+		);
+		expect(
+			contradiction(() => checkEntries({ ...plan, ir: { ...plan.ir, callees } })),
+		).toBe(symbolIn("inner"));
+	});
+});

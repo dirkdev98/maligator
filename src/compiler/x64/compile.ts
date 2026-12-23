@@ -7,6 +7,7 @@ import {
 import { CodegenLimit } from "../codegen.ts";
 import {
 	calledSymbol,
+	checkEntries,
 	definitionRow,
 	elfTargets,
 	neededSymbols,
@@ -42,6 +43,7 @@ export function emitFamilyX64(
 		profile,
 		keepCalls: features.realms === true,
 	});
+	checkEntries(plan);
 	const { ir, positions } = plan;
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);

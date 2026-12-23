@@ -2,6 +2,7 @@ import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { forEachPhi, onlyRefusesNullish } from "./demand.ts";
 import { dominates, immediateDominators } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
+import { EntryContradiction } from "./entries.ts";
 import { compact, isTerminator, Op, toGraph } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 
@@ -74,10 +75,12 @@ export function takeLiteralsApart(
  * vector of the caller, which `Element` reads right after the call. With `returned`, the
  * family is such an entry, whose every return hands on a literal. The caller has shown
  * that nothing else observes these records, and the callee returns nothing else, so no
- * limit may keep one of them whole.
+ * limit may keep one of them whole. One that can't be taken apart contradicts its entry:
+ * that of the callee, or `symbol` for one the family returns.
  */
 export function takeApart(
 	analysis: FamilyAnalysis,
+	symbol: string,
 	calls: ReadonlyMap<number, ReadonlyArray<string>>,
 	returned?: ReadonlyArray<string>,
 ): FamilyIr {
@@ -87,9 +90,14 @@ export function takeApart(
 	if (returned !== undefined)
 		for (const value of returnedValues(ir))
 			if (ir.op[value] === Op.Object) makers.push(value);
-	for (const maker of makers)
-		if (!fields.add(maker))
-			throw new Error(`${ir.name}: v${maker} is no record of which only fields are used`);
+	for (const maker of makers) {
+		if (fields.add(maker)) continue;
+		const callee = calls.has(maker) ? ir.callees[ir.a[maker]!] : undefined;
+		throw new EntryContradiction(
+			callee?.kind === "symbol" ? callee.symbol : symbol,
+			`${ir.name}: v${maker} is no record of which only fields are used`,
+		);
+	}
 	fields.follow();
 	return fields.rewrite();
 }

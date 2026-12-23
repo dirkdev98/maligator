@@ -2,6 +2,8 @@ import { dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { blockOf, indexPhis, indexPredecessors, indexTakers, indexUses } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex, TakerIndex, UseIndex } from "./ir.ts";
+import { LIMITS, shareOf } from "./limits.ts";
+import type { LimitsProfile } from "./limits.ts";
 import { analyzeLoopChecks } from "./loops.ts";
 import type { LoopChecks } from "./loops.ts";
 import { Scratch } from "./scratch.ts";
@@ -27,6 +29,7 @@ export type AnalysisConsumer =
 	| "optimize"
 	| "calls"
 	| "suspend"
+	| "entries"
 	| "arm64"
 	| "x64"
 	| "portable";
@@ -268,12 +271,9 @@ function takeWaiting(ir: FamilyIr): Waiting {
 	return found;
 }
 
-/** The operations that optional work may look at again in a small family. */
-const LEAST_REVISITS = 8;
-
 /**
  * What the passes may look at again in one family for work that they can leave out: a
- * quarter of the operations it was lowered to. They share it in the order they run, from
+ * share of the operations it was lowered to. They share it in the order they run, from
  * lowering through the plan of the family to its machine code, so a pass gets what those
  * before it left. That follows from the family alone, so neither workers nor caches can
  * change the outcome.
@@ -285,8 +285,11 @@ export class OptionalRevisits {
 		this.#left = left;
 	}
 
-	static of(ir: Pick<FamilyIr, "length">): OptionalRevisits {
-		return new OptionalRevisits(Math.max(LEAST_REVISITS, ir.length >> 2));
+	static of(
+		ir: Pick<FamilyIr, "length">,
+		{ revisits }: LimitsProfile = LIMITS.standard,
+	): OptionalRevisits {
+		return new OptionalRevisits(shareOf(revisits, ir.length));
 	}
 
 	get left(): number {

@@ -23,6 +23,7 @@ import type {
 import { CompileError } from "../../src/compiler/diagnostics.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
+import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { mergeGlobals, selectInstallers } from "../../src/driver/image/installers.ts";
 import { installerTableObject } from "../../src/driver/link.ts";
 import { readPack } from "../../src/driver/pack.ts";
@@ -190,10 +191,13 @@ export class ProgramHarness {
 	}
 }
 
+type BuildOptions = Pick<AnalyzeOptions, "limits" | "contradicted">;
+
 /** Analyzes every module reachable from `entry`, without solving facts. */
 export function analyzeProgram(
 	files: ReadonlyMap<string, string>,
 	entry: string,
+	options: BuildOptions = {},
 ): Map<string, AnalyzedModule> {
 	const modules = new Map<string, AnalyzedModule>();
 	const pending = [entry];
@@ -203,7 +207,7 @@ export function analyzeProgram(
 		const text = files.get(id);
 		if (text === undefined) throw new Error(`no module ${id}`);
 		const role: ModuleRole = id === entry ? "entry" : "dependency";
-		const module = analyzeModule(id, role, text, { digest: sha256 });
+		const module = analyzeModule(id, role, text, { digest: sha256, ...options });
 		modules.set(id, module);
 		for (const record of module.outline.imports)
 			pending.push(resolveSpecifier(id, record.specifier)!);
@@ -226,7 +230,7 @@ export interface UsePlan extends FamilyPlan {
  */
 export function planUse(
 	files: Readonly<Record<string, string>>,
-	options?: Pick<PlanOptions, "keepCalls">,
+	{ keepCalls, ...options }: Pick<PlanOptions, "keepCalls"> & BuildOptions = {},
 ): UsePlan {
 	const [entry] = Object.keys(files);
 	const modules = new Map<string, AnalyzedModule>();
@@ -237,6 +241,7 @@ export function planUse(
 		if (modules.has(id)) continue;
 		const module = analyzeModule(id, id === entry ? "entry" : "dependency", files[id]!, {
 			digest: sha256,
+			...options,
 			...(id.endsWith(".cjs") ? { commonJS: [] } : {}),
 		});
 		modules.set(id, module);
@@ -267,7 +272,7 @@ export function planUse(
 	const inputsOf = ({ module, summary }: (typeof families)[number]) =>
 		familyInputs(program, module.outline, summary);
 	const plan = (family: (typeof families)[number]) =>
-		planFamily(family.module, family.summary.name, inputsOf(family), options);
+		planFamily(family.module, family.summary.name, inputsOf(family), { keepCalls });
 	return {
 		...plan(named("use")),
 		inputs: inputsOf(named("use")),

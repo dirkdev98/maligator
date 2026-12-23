@@ -91,7 +91,7 @@ export function use(n) { return range.limit(+n, 9) - 1 }`,
 
 	test("an argument of another kind stays boxed next to a Number", () => {
 		expect(
-			conventions(`function at(text, index) { return text[index * 2] }
+			conventions(`function at(text, index) { return index * 2 > 9 ? text : null }
 export function use(text, n) { return at(text, +n) }`),
 		).toEqual(["1 -> boxed"]);
 	});

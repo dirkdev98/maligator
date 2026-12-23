@@ -6,6 +6,8 @@ import {
 } from "../compiler/compile.ts";
 import type { AnalyzedModule, FamilyInputs, ModuleShape } from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
+import { EntryContradiction } from "../compiler/entries.ts";
+import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
 import { VerificationError } from "../compiler/verify.ts";
 import type { StagedSegments } from "../store/store.ts";
@@ -17,8 +19,8 @@ import type {
 	JobRequest,
 	JobStats,
 	ModuleHandle,
+	OutputFault,
 	OutputRequest,
-	ProductKind,
 } from "./protocol.ts";
 
 type UnplacedOutput = FamilyOutput extends infer Output
@@ -37,22 +39,18 @@ type UnplacedOutput = FamilyOutput extends infer Output
 export class JobHandler {
 	readonly #store: Store;
 	readonly #threadId: number;
-	readonly #refuse: ProductKind | undefined;
+	readonly #fault: OutputFault | undefined;
 	readonly #resident = new Map<string, AnalyzedModule>();
 
-	/**
-	 * `refuse` is test-only: entering that output's encoder throws, so a build for the
-	 * other output proves it did no work for this one.
-	 */
 	constructor(
 		storeRoot: string,
 		threadId: number,
-		refuse?: ProductKind,
+		fault?: OutputFault,
 		staged?: StagedSegments,
 	) {
 		this.#store = new Store(storeRoot, staged === undefined ? {} : { staged });
 		this.#threadId = threadId;
-		this.#refuse = refuse;
+		this.#fault = fault;
 	}
 
 	/** Runs one job; `onShape` receives a compile job's shape when the request asks for it. */
@@ -95,6 +93,8 @@ export class JobHandler {
 						erasedSource: request.erasedSource,
 						evalPolicy: request.output.evalPolicy,
 						mutablePrimordials: request.output.mutablePrimordials === true,
+						limits: request.output.limits,
+						contradicted: request.contradicted,
 						...(request.script ? { script: request.script } : {}),
 						commonJS: request.commonJS,
 						...(request.ffiModule ? { ffiModule: true } : {}),
@@ -199,6 +199,14 @@ export class JobHandler {
 					verification: { subject: error.subject, rule: error.rule },
 				};
 			}
+			if (error instanceof EntryContradiction) {
+				return {
+					ok: false,
+					job: request.job,
+					threadId: this.#threadId,
+					contradiction: { symbol: error.symbol, message: error.message },
+				};
+			}
 			return {
 				ok: false,
 				job: request.job,
@@ -225,8 +233,13 @@ export class JobHandler {
 		output: OutputRequest,
 		stats: JobStats,
 	): { output: UnplacedOutput; object: Uint8Array } {
-		if (this.#refuse === output.kind)
+		if (this.#fault === `refuse-${output.kind}-output`)
 			throw new Error(`test fault: the ${output.kind} encoder was entered for ${name}`);
+		if (this.#fault === "contradict-entries" && module.entry(name) !== undefined)
+			throw new EntryContradiction(
+				familySymbol(module.outline.id, module.outline.role, name),
+				`test fault: ${name} contradicts its entry`,
+			);
 		if (output.kind === "portable") {
 			const family = emitPortableFamily(
 				module,

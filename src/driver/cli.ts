@@ -75,6 +75,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --allocation <mode>      linear-scan (default) gives values registers; spill-only keeps
                            every value in its frame slot, the reference allocated code is
                            compared with; native only
+  --limits <profile>       standard (default) or wide, which lets the compiler spend twice as
+                           much on optimizing each function
   --perturb <seed>         shuffle job order and delay completions; output must not change
   --fault <name>           duplicate-late-reply, kill-worker (the first helper exits in its
                            second job), exhaust-worker-memory (the first helper allocates
@@ -89,7 +91,9 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            race or cancel the build), kill-before-publish,
                            kill-after-publish, refuse-native-output or
                            refuse-portable-output (that output's encoder, pack reader,
-                           linker or image writer throws when entered)
+                           linker or image writer throws when entered),
+                           contradict-entries (no private entry keeps what it was chosen
+                           for, so the build does without)
 
 watch keeps workers warm, rebuilds after a change to any observed input, and prints
 one JSON report per generation on stdout, or a \`settled\` line for a file event that
@@ -111,11 +115,13 @@ const FAULTS = [
 	"kill-after-publish",
 	"refuse-native-output",
 	"refuse-portable-output",
+	"contradict-entries",
 ] as const;
 const PRODUCTS = ["native", "portable"] as const;
 const PERSISTENCE = ["full", "keys", "off"] as const;
 const PLACEMENTS = ["production", "development"] as const;
 const ALLOCATIONS = ["linear-scan", "spill-only"] as const;
+const LIMIT_PROFILES = ["standard", "wide"] as const;
 const LINK_MODES = ["linker", "standalone"] as const;
 
 async function main(): Promise<number> {
@@ -139,6 +145,7 @@ async function main(): Promise<number> {
 			"trace-brief": { type: "boolean", default: false },
 			"trace-transport": { type: "boolean", default: false },
 			allocation: { type: "string" },
+			limits: { type: "string" },
 			"precise-roots": { type: "boolean", default: false },
 			link: { type: "string" },
 			"ffi-template": { type: "string" },
@@ -169,6 +176,7 @@ async function main(): Promise<number> {
 				: "production"
 			: PLACEMENTS.find((mode) => mode === values.placement);
 	const allocation = ALLOCATIONS.find((mode) => mode === values.allocation);
+	const limits = LIMIT_PROFILES.find((profile) => profile === values.limits);
 	const link = LINK_MODES.find((mode) => mode === values.link);
 	const target = PACK_TARGETS.find((triple) => triple === values.target);
 	const perturb = values.perturb === undefined ? undefined : Number(values.perturb);
@@ -192,6 +200,7 @@ async function main(): Promise<number> {
 		(values["ffi-template"] !== undefined &&
 			(command !== "build" || link !== "standalone" || !pack)) ||
 		(values.allocation !== undefined && allocation === undefined) ||
+		(values.limits !== undefined && limits === undefined) ||
 		(values.target !== undefined && target === undefined) ||
 		placement === undefined ||
 		(values.fault !== undefined && fault === undefined) ||
@@ -267,6 +276,7 @@ async function main(): Promise<number> {
 		...(fault === undefined ? {} : { fault }),
 		...(placement === "production" ? {} : { placement }),
 		...(allocation === undefined ? {} : { allocation }),
+		...(limits === undefined ? {} : { limits }),
 		...(values["precise-roots"] ? { preciseRoots: true } : {}),
 		...(link === undefined ? {} : { link }),
 	};

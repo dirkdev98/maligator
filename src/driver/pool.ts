@@ -3,6 +3,7 @@ import { availableParallelism, totalmem } from "node:os";
 import { helperHost } from "#driver/helper-host";
 import type { ModuleShape } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
+import { EntryContradiction } from "../compiler/entries.ts";
 import { VerificationError } from "../compiler/verify.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { describeError } from "./helper-host.ts";
@@ -14,7 +15,7 @@ import type {
 	JobReply,
 	JobRequest,
 	ModuleHandle,
-	ProductKind,
+	OutputFault,
 	ReleaseMessage,
 	ReplyEnvelope,
 	RequestEnvelope,
@@ -84,8 +85,8 @@ export interface SchedulerOptions {
 	 * while helpers hold work.
 	 */
 	readonly fault?: SchedulerFault;
-	/** Test-only: the output whose encoder throws on every participant; see `JobHandler`. */
-	readonly refuse?: ProductKind;
+	/** Test-only, on every participant; see `OUTPUT_FAULTS`. */
+	readonly outputFault?: OutputFault;
 	/**
 	 * Measures exact structured-clone sizes of every message; costs CPU, so off in
 	 * timed runs. Only a host with `HelperHost.measure` can.
@@ -711,7 +712,9 @@ export class Scheduler {
 					this.#spawned === 0)
 					? { fault }
 					: {}),
-				...(this.#options.refuse === undefined ? {} : { refuse: this.#options.refuse }),
+				...(this.#options.outputFault === undefined
+					? {}
+					: { outputFault: this.#options.outputFault }),
 			},
 		};
 		this.#spawned++;
@@ -894,7 +897,7 @@ export class Scheduler {
 			this.#handler = new JobHandler(
 				this.#options.storeRoot,
 				0,
-				this.#options.refuse,
+				this.#options.outputFault,
 				this.#options.staged,
 			);
 		}
@@ -956,9 +959,14 @@ export class Scheduler {
 					? new CompileError(reply.diagnostics)
 					: reply.verification
 						? new VerificationError(reply.verification.subject, reply.verification.rule)
-						: new Error(
-								`job ${job.identity.job} for ${span.module} failed on participant ${participant}:\n${reply.error}`,
-							),
+						: reply.contradiction
+							? new EntryContradiction(
+									reply.contradiction.symbol,
+									reply.contradiction.message,
+								)
+							: new Error(
+									`job ${job.identity.job} for ${span.module} failed on participant ${participant}:\n${reply.error}`,
+								),
 			);
 			return;
 		}

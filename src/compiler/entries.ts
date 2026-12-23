@@ -1,0 +1,467 @@
+import type { CallRequest, FamilyCalls, NumericUse, ParameterSet } from "./calls.ts";
+import { NEVER, rootOf, SIGNATURE_PARAMETERS } from "./calls.ts";
+import { MEAN_BYTES } from "./code-size.ts";
+import { MAX_FIELDS } from "./demand.ts";
+import type { Signature } from "./ir.ts";
+import type { LimitsProfile } from "./limits.ts";
+import { ANY, Type } from "./types.ts";
+
+/**
+ * Which functions of a module get a second entry, for the calls that need less than the
+ * public one gives. A function gets at most one, for what its callers in the module ask
+ * for together. The choice reads the summaries alone, so a build that lowers one
+ * declaration makes the same one as a clean build.
+ */
+
+export interface PrivateEntry {
+	readonly family: string;
+	/**
+	 * The fields it returns, in order, for the callers in its module that read nothing
+	 * else of the object it makes. Empty when it returns what the function returns.
+	 */
+	readonly fields: ReadonlyArray<string>;
+	/** Left out when it takes an argument vector like the public entry. */
+	readonly signature?: Signature;
+	/** A builtin that the function is passed to calls it with Numbers. */
+	readonly callback?: true;
+}
+
+/**
+ * Thrown when code can't keep what a private entry was chosen for: a call passes it
+ * something else than it takes, or it returns something else than its callers count on.
+ * The build then does without the entry and those that were chosen together with it.
+ */
+export class EntryContradiction extends Error {
+	/** Names the entry that can't be kept. */
+	readonly symbol: string;
+
+	constructor(symbol: string, message: string) {
+		super(message);
+		this.name = "EntryContradiction";
+		this.symbol = symbol;
+	}
+}
+
+/**
+ * The size of a body worth a second copy, per request that calls it instead of the
+ * public one: such a call makes at most one small object less.
+ */
+const OPERATIONS_PER_RECORD = 64;
+
+interface EntryCandidate {
+	readonly name: string;
+	readonly operations: number;
+	readonly calls?: FamilyCalls;
+}
+
+/** Names the function of the module that a request most likely reaches. */
+type CalleeOf = (request: CallRequest) => string | undefined;
+
+/**
+ * An entry that `isContradicted` is left out, and so is every one that calls it or that it
+ * calls, however many calls are between them: they were chosen for what the others take
+ * and give.
+ */
+export function privateEntries(
+	families: ReadonlyArray<EntryCandidate>,
+	calleeOf: CalleeOf,
+	limits: LimitsProfile,
+	isContradicted: (entry: PrivateEntry) => boolean = () => false,
+): Array<PrivateEntry> {
+	const records = recordEntries(families);
+	const numbers = numericEntries(families, records, calleeOf, limits);
+	const entries = families.flatMap(({ name }) => {
+		const fields = records.get(name) ?? [];
+		const numeric = numbers.get(name);
+		return fields.length === 0 && numeric === undefined
+			? []
+			: [{ family: name, fields, ...numeric }];
+	});
+	const contradicted = entries.filter(isContradicted);
+	if (contradicted.length === 0) return entries;
+	const refused = connected(families, calleeOf, entries, contradicted);
+	return entries.filter(({ family }) => !refused.has(family));
+}
+
+/** Per function that gets an entry for its fields: those fields. */
+function recordEntries(
+	families: ReadonlyArray<EntryCandidate>,
+): Map<string, ReadonlyArray<string>> {
+	const records = new Map<string, { fields: Set<string>; requests: number }>();
+	for (const { name, calls } of families)
+		if (calls?.result?.record === true)
+			records.set(name, { fields: new Set(), requests: 0 });
+	const entries = new Map<string, ReadonlyArray<string>>();
+	if (records.size === 0) return entries;
+	const defined = new Map(
+		families.map(({ name, calls }) => [name, calls?.result?.fields ?? {}]),
+	);
+	for (const { calls } of families)
+		for (const request of calls?.requests ?? []) {
+			const demand = request.consumes?.demand;
+			if (demand === undefined) continue;
+			const family = recordOf(request);
+			const record = records.get(family);
+			const has = defined.get(family)!;
+			if (record === undefined || !demand.every((name) => Object.hasOwn(has, name)))
+				continue;
+			record.requests++;
+			for (const name of demand) record.fields.add(name);
+		}
+	for (const { name, operations } of families) {
+		const record = records.get(name);
+		if (
+			record !== undefined &&
+			record.fields.size <= MAX_FIELDS &&
+			operations <= OPERATIONS_PER_RECORD * record.requests
+		)
+			entries.set(name, [...record.fields].sort());
+	}
+	return entries;
+}
+
+/** The function that a request for some fields of its result names. */
+function recordOf({ callee }: CallRequest): string {
+	return rootOf(callee[0]!).slice(1);
+}
+
+/** The arguments of a request that are Numbers in a family given Numbers for `known`. */
+function numbersOf({ numbers = [] }: CallRequest, known: ParameterSet): ParameterSet {
+	let passed = 0;
+	for (const [at, needs] of numbers.entries())
+		if (needs !== NEVER && (needs & ~known) === 0) passed |= 1 << at;
+	return passed;
+}
+
+/** The parameters of `passed` that save something when they are Numbers. */
+function useful(
+	{ converts, returns = 0 }: Pick<NumericUse, "converts" | "returns">,
+	passed: ParameterSet,
+): ParameterSet {
+	return [...converts, returns]
+		.filter((needs) => (needs & ~passed) === 0)
+		.reduce((all, needs) => all | needs, 0);
+}
+
+function returnsNumber({ returns }: NumericUse, known: ParameterSet): boolean {
+	return returns !== undefined && (returns & ~known) === 0;
+}
+
+function sizeOf(set: ParameterSet): number {
+	let size = 0;
+	for (let left = set; left !== 0; left &= left - 1) size++;
+	return size;
+}
+
+/** What calls gain by an entry: how many it answers, and the conversions they lose. */
+interface Support {
+	served: number;
+	saved: number;
+}
+
+/** A function whose body saves something with Numbers, and the entries it offers. */
+interface Candidate {
+	readonly name: string;
+	readonly use: NumericUse;
+	/**
+	 * The entries that still stand, by the parameters they take as Numbers. Each holds what
+	 * the function's calls of itself gain by it, from the entry's own body.
+	 */
+	readonly offers: Map<ParameterSet, Support>;
+	/**
+	 * What the bodies that count now ask: requests by `2 * useful parameters`, plus one
+	 * when they use the kind of the result.
+	 */
+	readonly tally: Array<number>;
+	/** The calls it makes of other candidates. */
+	readonly calls: Array<readonly [callee: Candidate, request: CallRequest]>;
+	readonly recursive: Array<CallRequest>;
+	/** The parameters that are Numbers in the body of its entry, as its calls are counted. */
+	counted?: ParameterSet | undefined;
+	/** It has an entry for its fields, which takes what every caller of that passes. */
+	fixed: boolean;
+	/** Whether a builtin is one of those that ask. */
+	callback: boolean;
+	pending: boolean;
+}
+
+/**
+ * The Numbers that entries take and give, for functions with an entry for their fields too.
+ *
+ * Every entry that a chain of calls could ask for is offered first, at a cost that was
+ * fixed when its function was lowered. All of them stand at the start, and each function's
+ * calls count as if they pass all that any of its entries would. From there offers are
+ * only withdrawn: one whose calls don't pay for its size, or that saves less than another
+ * of the same function. Its calls then count for less, so the functions that it calls are
+ * looked at again. Functions that call each other so keep the entries that pay together.
+ *
+ * An offer is withdrawn once at most, and a function offers at most one per set of
+ * parameters. A look reads a tally of fixed size, so the work follows the number of calls.
+ */
+function numericEntries(
+	families: ReadonlyArray<EntryCandidate>,
+	records: ReadonlyMap<string, ReadonlyArray<string>>,
+	calleeOf: CalleeOf,
+	limits: LimitsProfile,
+): Map<string, Pick<PrivateEntry, "signature" | "callback">> {
+	const candidates = new Map<string, Candidate>();
+	for (const { name, calls } of families)
+		if (calls?.numeric !== undefined)
+			candidates.set(name, {
+				name,
+				use: calls.numeric,
+				offers: new Map(),
+				tally: new Array<number>(2 << SIGNATURE_PARAMETERS).fill(0),
+				calls: [],
+				recursive: [],
+				fixed: records.has(name),
+				callback: false,
+				pending: true,
+			});
+	const chosen = new Map<string, Pick<PrivateEntry, "signature" | "callback">>();
+	if (candidates.size === 0) return chosen;
+
+	const publicCalls = requestsOfCandidates(families, candidates, calleeOf);
+	offerAll(families, publicCalls, candidates, records);
+	const all = [...candidates.values()];
+	const count = (callee: Candidate, request: CallRequest, known: number, by: number) => {
+		const set = useful(callee.use, numbersOf(request, known));
+		callee.tally[2 * set + usesKind(request)]! += by;
+	};
+	for (const [callee, request] of publicCalls) count(callee, request, 0, 1);
+	const countEntry = (candidate: Candidate, known: ParameterSet | undefined) => {
+		const { counted, calls } = candidate;
+		if (known === counted) return;
+		for (const [callee, request] of calls) {
+			if (counted !== undefined) count(callee, request, counted, -1);
+			if (known !== undefined) count(callee, request, known, 1);
+			if (callee.pending) continue;
+			callee.pending = true;
+			all.push(callee);
+		}
+		candidate.counted = known;
+	};
+	for (const candidate of candidates.values())
+		if (candidate.offers.size > 0)
+			countEntry(
+				candidate,
+				[...candidate.offers.keys()].reduce((sets, set) => sets | set, 0),
+			);
+	for (const candidate of all) {
+		candidate.pending = false;
+		if (!candidate.fixed) countEntry(candidate, settle(candidate, limits.entry));
+	}
+
+	for (const { name, use, counted: known, fixed, callback } of candidates.values()) {
+		if (known === undefined) continue;
+		const signature: Signature = {
+			parameters: Array.from({ length: use.parameters }, (_, at) =>
+				(known & (1 << at)) === 0 ? ANY : Type.number,
+			),
+			returns: !fixed && returnsNumber(use, known) ? Type.number : ANY,
+		};
+		chosen.set(name, {
+			signature,
+			...(!fixed && callback && takesNumbers(signature) ? { callback: true } : {}),
+		});
+	}
+	return chosen;
+}
+
+function usesKind({ consumes }: CallRequest): 0 | 1 {
+	return consumes?.kinds === true ? 1 : 0;
+}
+
+/**
+ * The requests that public bodies make of candidates, those of builtins included. Files
+ * each with the candidate that makes it, whose entry makes it as well.
+ */
+function requestsOfCandidates(
+	families: ReadonlyArray<EntryCandidate>,
+	candidates: ReadonlyMap<string, Candidate>,
+	calleeOf: CalleeOf,
+): Array<readonly [callee: Candidate, request: CallRequest]> {
+	const requests: Array<readonly [Candidate, CallRequest]> = [];
+	const candidateOf = (request: CallRequest) => {
+		const name = calleeOf(request);
+		return name === undefined ? undefined : candidates.get(name);
+	};
+	for (const { name, calls } of families) {
+		const from = candidates.get(name);
+		for (const request of calls?.requests ?? []) {
+			if (request.numbers === undefined && usesKind(request) === 0) continue;
+			const callee = candidateOf(request);
+			if (callee === undefined) continue;
+			requests.push([callee, request]);
+			if (from === callee) from.recursive.push(request);
+			else from?.calls.push([callee, request]);
+		}
+		for (const request of calls?.callbacks ?? []) {
+			const callee = candidateOf(request);
+			if (callee === undefined) continue;
+			// Nothing says what the elements are but what the callback computes with them.
+			const { converts, parameters } = callee.use;
+			const all = (1 << parameters) - 1;
+			if (
+				parameters < 2 ||
+				useful({ converts }, 0b111) !== all ||
+				!returnsNumber(callee.use, all)
+			)
+				continue;
+			requests.push([callee, request]);
+			callee.callback = true;
+		}
+	}
+	return requests;
+}
+
+/** Offers every entry that a chain of calls from the public bodies could ask for. */
+function offerAll(
+	families: ReadonlyArray<EntryCandidate>,
+	publicCalls: ReadonlyArray<readonly [callee: Candidate, request: CallRequest]>,
+	candidates: ReadonlyMap<string, Candidate>,
+	records: ReadonlyMap<string, ReadonlyArray<string>>,
+): void {
+	const offered: Array<readonly [candidate: Candidate, known: ParameterSet]> = [];
+	const shared = new Map<Candidate, ParameterSet>();
+	const offer = (candidate: Candidate, request: CallRequest, from: ParameterSet) => {
+		const { use, offers, fixed, recursive } = candidate;
+		const known = useful(use, numbersOf(request, from));
+		if (fixed || offers.has(known)) return;
+		if (known === 0 && (usesKind(request) === 0 || !returnsNumber(use, 0))) return;
+		const own: Support = { served: 0, saved: 0 };
+		for (const call of recursive)
+			if ((known & ~numbersOf(call, known)) === 0)
+				support(own, use, known, usesKind(call), 1);
+		offers.set(known, own);
+		offered.push([candidate, known]);
+	};
+	for (const { calls } of families)
+		for (const request of calls?.requests ?? []) {
+			if (request.consumes?.demand === undefined) continue;
+			const name = recordOf(request);
+			const candidate = candidates.get(name);
+			if (candidate === undefined || !records.has(name)) continue;
+			const passed = numbersOf(request, 0);
+			shared.set(candidate, passed & (shared.get(candidate) ?? passed));
+		}
+	for (const [candidate, passed] of shared) {
+		const known = useful(candidate.use, passed);
+		if (known === 0) continue;
+		candidate.offers.set(known, { served: 0, saved: 0 });
+		offered.push([candidate, known]);
+	}
+	for (const [callee, request] of publicCalls) offer(callee, request, 0);
+	for (const [candidate, known] of offered)
+		for (const [callee, request] of candidate.calls) offer(callee, request, known);
+}
+
+/** Adds what `requests` calls gain by an entry that takes `known` as Numbers. */
+function support(
+	total: Support,
+	use: NumericUse,
+	known: ParameterSet,
+	kind: number,
+	requests: number,
+): void {
+	const saves = sizeOf(known) + (returnsNumber(use, known) ? kind : 0);
+	if (saves > 0) total.served += requests;
+	total.saved += saves * requests;
+}
+
+/**
+ * Withdraws the offers of a function that don't pay, and names the best of the others.
+ * That one stays the only offer, unless the calls that count change again.
+ */
+function settle(
+	{ use, offers, tally, counted }: Candidate,
+	perRequest: number,
+): ParameterSet | undefined {
+	let best: ParameterSet | undefined;
+	let most = 0;
+	for (const known of [...offers.keys()].sort((left, right) => left - right)) {
+		const total = { ...offers.get(known)! };
+		for (const [vote, requests] of tally.entries())
+			if (requests > 0 && (known & ~(vote >> 1)) === 0)
+				support(total, use, known, vote & 1, requests);
+		if (
+			total.saved === 0 ||
+			use.operations > perRequest * total.served ||
+			use.bytes > perRequest * MEAN_BYTES * total.served
+		)
+			offers.delete(known);
+		else if (total.saved >= most) {
+			best = known;
+			most = total.saved;
+		}
+	}
+	if (counted !== undefined && counted !== best) offers.delete(counted);
+	return best;
+}
+
+/** The functions whose entries call each other, starting from those of `first`. */
+function connected(
+	families: ReadonlyArray<EntryCandidate>,
+	calleeOf: CalleeOf,
+	entries: ReadonlyArray<PrivateEntry>,
+	first: ReadonlyArray<PrivateEntry>,
+): Set<string> {
+	const neighbours = new Map(entries.map(({ family }) => [family, new Array<string>()]));
+	for (const { name, calls } of families) {
+		const own = neighbours.get(name);
+		if (own === undefined) continue;
+		for (const request of calls?.requests ?? []) {
+			const callee = calleeOf(request);
+			const other = callee === undefined ? undefined : neighbours.get(callee);
+			if (other === undefined) continue;
+			own.push(callee!);
+			other.push(name);
+		}
+	}
+	const reached = new Set(first.map(({ family }) => family));
+	for (const name of reached)
+		for (const next of neighbours.get(name) ?? []) reached.add(next);
+	return reached;
+}
+
+/** The requests of a function's entry, whose own parameters are known. */
+export function requestsWithin(
+	requests: ReadonlyArray<CallRequest>,
+	{ signature }: PrivateEntry,
+): ReadonlyArray<CallRequest> {
+	const known = (signature?.parameters ?? []).reduce(
+		(all, kinds, at) => (kinds === Type.number ? all | (1 << at) : all),
+		0,
+	);
+	if (known === 0) return requests;
+	return requests.map((request) =>
+		request.numbers === undefined
+			? request
+			: {
+					...request,
+					numbers: request.numbers.map((needs) =>
+						needs === NEVER || (needs & ~known) !== 0 ? NEVER : 0,
+					),
+				},
+	);
+}
+
+/** Whether a call gives an entry the Numbers it takes, and gains by calling it. */
+export function satisfies(
+	{ numbers, consumes }: CallRequest,
+	{ parameters, returns }: Signature,
+): boolean {
+	return (
+		(numbers !== undefined || (consumes?.kinds === true && returns === Type.number)) &&
+		parameters.every((kinds, at) => kinds !== Type.number || numbers?.[at] === 0)
+	);
+}
+
+/** Whether an entry takes what a builtin passes a callback and gives it a Number. */
+function takesNumbers({ parameters, returns }: Signature): boolean {
+	return (
+		(parameters.length === 2 || parameters.length === 3) &&
+		parameters.every((kinds) => kinds === Type.number) &&
+		returns === Type.number
+	);
+}

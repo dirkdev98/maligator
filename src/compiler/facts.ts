@@ -7,7 +7,6 @@ import {
 	NOTHING,
 	Root,
 	rootOf,
-	satisfies,
 	SEVERAL,
 	stepOf,
 	UNKNOWN_RESULT,
@@ -19,7 +18,6 @@ import type {
 	FamilyResult,
 	Found,
 	Origin,
-	PrivateEntry,
 	ResultFact,
 	Step,
 } from "./calls.ts";
@@ -27,6 +25,8 @@ import { copyTerms, mayCopy } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { formatDiagnostic } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
+import { satisfies } from "./entries.ts";
+import type { PrivateEntry } from "./entries.ts";
 import {
 	COMMONJS_WRAPPER,
 	ENTRY_LAUNCHER,

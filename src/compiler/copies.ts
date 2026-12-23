@@ -28,6 +28,7 @@ import type {
 	PositionTable,
 	RuntimeName,
 } from "./ir.ts";
+import type { LimitsProfile } from "./limits.ts";
 import { foldBinary, foldUnary, optimize, sameValue } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { kindsByOperation, Type } from "./types.ts";
@@ -515,10 +516,12 @@ export function chooseCopies(
 	{
 		isGuarded,
 		calleeOf,
+		limits,
 	}: {
 		readonly isGuarded: (target: ResolvedCall, at: number) => boolean;
 		/** The symbol that an entry of the family's `callees` links to. */
 		readonly calleeOf: (index: number) => string;
+		readonly limits: LimitsProfile;
 	},
 	revisits: OptionalRevisits,
 ): ReadonlyMap<number, Copy> {
@@ -594,7 +597,7 @@ export function chooseCopies(
 		worth.push({ growth, at, copy: { symbol, body, guarded, constants } });
 	}
 	if (worth.length === 0) return copies;
-	const left = growthLimit(ir);
+	const left = growthLimit(ir, limits);
 	worth.sort(
 		(one, other) => one.growth.operations - other.growth.operations || one.at - other.at,
 	);

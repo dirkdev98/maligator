@@ -1,12 +1,13 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
+import { FRAME_BYTES, operationBytes } from "./code-size.ts";
 import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
-import { demandOf, MAX_FIELDS, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
+import { demandOf, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
 import type { Demand } from "./demand.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import { isBinary, isComparison, LAST_OP, Op, runtime } from "./ir.ts";
-import type { FamilyIr, Signature } from "./ir.ts";
+import type { FamilyIr } from "./ir.ts";
 import { ANY, kindsByOperation, Type } from "./types.ts";
 
 /**
@@ -123,15 +124,17 @@ export interface CallRequest {
 }
 
 /** Parameters of a family, a bit each. */
-type ParameterSet = number;
+export type ParameterSet = number;
 /** The set of a value that is no Number whatever the parameters are. */
-const NEVER: ParameterSet = -1;
+export const NEVER: ParameterSet = -1;
 
 /** What a family's code saves once some of its parameters are known to be Numbers. */
 export interface NumericUse {
 	readonly parameters: number;
 	/** The operations of its body that leave code behind, which a second copy repeats. */
 	readonly operations: number;
+	/** Its machine code, by estimate, when every parameter that can make a difference is a Number. */
+	readonly bytes: number;
 	/** The parameters that conversions read, each set in no particular order. */
 	readonly converts: ReadonlyArray<ParameterSet>;
 	/** The parameters that have to be Numbers for every result to be one. */
@@ -1044,15 +1047,6 @@ function callbacksOf(
 	return requests;
 }
 
-/** Whether an entry takes what a builtin of `NUMBER_CALLBACKS` passes and gives it a Number. */
-function takesNumbers({ parameters, returns }: Signature): boolean {
-	return (
-		(parameters.length === 2 || parameters.length === 3) &&
-		parameters.every((kinds) => kinds === Type.number) &&
-		returns === Type.number
-	);
-}
-
 /** How many operations a value is followed through before it counts as no Number. */
 const NUMBER_TRACE = 32;
 /** The set of a value that is a Number when the family's own result is. */
@@ -1162,7 +1156,7 @@ function passesOn(needs: ParameterSet): boolean {
 }
 
 /** An entry has a register for this many arguments on every target. */
-const SIGNATURE_PARAMETERS = 4;
+export const SIGNATURE_PARAMETERS = 4;
 /** A longer body never has enough callers in its module to be worth a second copy. */
 const NUMERIC_OPERATIONS = 128;
 
@@ -1200,20 +1194,23 @@ function numericUseOf(
 	const converts = new Set<ParameterSet>();
 	const calls: Array<number> = [];
 	let operations = 0;
+	let bytes = FRAME_BYTES;
 	let returns: ParameterSet = ir.op.includes(Op.Return) ? 0 : NEVER;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		if (op === Op.Rest || op === Op.Invocation) return undefined;
 		if (LEAVES_CODE[op] === 1) operations++;
 		if (op === Op.Call && callsFamily(ir, index, name)) calls.push(index);
+		let needs = NEVER;
 		if (op === Op.Return) {
 			if (returns !== NEVER) returns = union(returns, numbersIn.of(ir.a[index]!));
 		} else if (convertsOperands(op)) {
-			const left = numbersIn.of(ir.a[index]!);
-			const needs =
-				left !== NEVER && isBinary(op) ? union(left, numbersIn.of(ir.b[index]!)) : left;
+			needs = numbersIn.of(ir.a[index]!);
+			if (needs !== NEVER && isBinary(op))
+				needs = union(needs, numbersIn.of(ir.b[index]!));
 			if (needs > 0) converts.add(needs);
 		}
+		bytes += operationBytes(op, needs !== NEVER);
 	}
 	if (returns !== NEVER && (returns & OWN_RESULT) !== 0)
 		returns = closeOverCalls(ir, numbersIn, returns & ~OWN_RESULT, calls, [...converts]);
@@ -1225,6 +1222,7 @@ function numericUseOf(
 	return {
 		parameters: ir.params,
 		operations,
+		bytes,
 		converts: [...known],
 		...(returns === NEVER ? {} : { returns }),
 	};
@@ -1268,294 +1266,6 @@ function closeOverCalls(
 			if (passed === NEVER || (passed & ~(closed | (1 << at))) !== 0) return NEVER;
 		}
 	return closed;
-}
-
-/** A second entry of a function, for the calls that need less than the public one gives. */
-export interface PrivateEntry {
-	readonly family: string;
-	/**
-	 * The fields it returns, in order, for the callers in its module that read nothing
-	 * else of the object it makes. Empty when it returns what the function returns.
-	 */
-	readonly fields: ReadonlyArray<string>;
-	/** Left out when it takes an argument vector like the public entry. */
-	readonly signature?: Signature;
-	/** A builtin that the function is passed to calls it with Numbers. */
-	readonly callback?: true;
-}
-
-/**
- * The size of a body worth a second copy, per request that calls it instead of the
- * public one: such a call makes at most one small object less.
- */
-const OPERATIONS_PER_RECORD = 64;
-/** The same for a call that boxes no Numbers, which saves a few instructions each. */
-const OPERATIONS_PER_NUMBERS = 8;
-
-interface EntryCandidate {
-	readonly name: string;
-	readonly operations: number;
-	readonly calls?: FamilyCalls;
-}
-
-/**
- * Decides which functions of a module get a private entry. A function gets at most one,
- * for what its callers in the module ask for together, so the choice follows from the
- * summaries alone and a build that lowers one declaration makes the same one as a clean
- * build. `calleeOf` names the function of the module that a request most likely reaches.
- */
-export function privateEntries(
-	families: ReadonlyArray<EntryCandidate>,
-	calleeOf: (request: CallRequest) => string | undefined,
-): Array<PrivateEntry> {
-	const records = recordEntries(families);
-	return numericEntries(families, records, calleeOf);
-}
-
-/** Per function that gets an entry for its fields: those fields. */
-function recordEntries(
-	families: ReadonlyArray<EntryCandidate>,
-): Map<string, ReadonlyArray<string>> {
-	const records = new Map<string, { fields: Set<string>; requests: number }>();
-	for (const { name, calls } of families)
-		if (calls?.result?.record === true)
-			records.set(name, { fields: new Set(), requests: 0 });
-	const entries = new Map<string, ReadonlyArray<string>>();
-	if (records.size === 0) return entries;
-	const defined = new Map(
-		families.map(({ name, calls }) => [name, calls?.result?.fields ?? {}]),
-	);
-	for (const { calls } of families)
-		for (const { callee, consumes } of calls?.requests ?? []) {
-			if (consumes?.demand === undefined) continue;
-			const family = rootOf(callee[0]!).slice(1);
-			const record = records.get(family);
-			const has = defined.get(family)!;
-			if (
-				record === undefined ||
-				!consumes.demand.every((name) => Object.hasOwn(has, name))
-			)
-				continue;
-			record.requests++;
-			for (const name of consumes.demand) record.fields.add(name);
-		}
-	for (const { name, operations } of families) {
-		const record = records.get(name);
-		if (
-			record !== undefined &&
-			record.fields.size <= MAX_FIELDS &&
-			operations <= OPERATIONS_PER_RECORD * record.requests
-		)
-			entries.set(name, [...record.fields].sort());
-	}
-	return entries;
-}
-
-/** The arguments of a request that are Numbers in a family given Numbers for `known`. */
-function numbersOf({ numbers = [] }: CallRequest, known: ParameterSet): ParameterSet {
-	let passed = 0;
-	for (const [at, needs] of numbers.entries())
-		if (needs !== NEVER && (needs & ~known) === 0) passed |= 1 << at;
-	return passed;
-}
-
-/** The parameters of `passed` that save something when they are Numbers. */
-function useful(
-	{ converts, returns = 0 }: NumericUse,
-	passed: ParameterSet,
-): ParameterSet {
-	return [...converts, returns]
-		.filter((needs) => (needs & ~passed) === 0)
-		.reduce((all, needs) => all | needs, 0);
-}
-
-function returnsNumber({ returns }: NumericUse, known: ParameterSet): boolean {
-	return returns !== undefined && (returns & ~known) === 0;
-}
-
-function sizeOf(set: ParameterSet): number {
-	let size = 0;
-	for (let left = set; left !== 0; left &= left - 1) size++;
-	return size;
-}
-
-/** What the requests of one function pass, and what those it makes of itself could. */
-interface Votes {
-	/** Requests by `2 * useful parameters`, plus one when they use the result's kind. */
-	readonly tally: Array<number>;
-	/** Whether a builtin is one of those that ask. */
-	callback: boolean;
-	readonly recursive: Array<CallRequest>;
-}
-
-/**
- * Adds the parameters and results that entries pass as Numbers. Each request votes for
- * the largest set it can pass, and the set that saves the most conversions wins; a
- * request that passes less keeps the public entry. A function that gets an entry makes
- * calls from there too, where more of what it passes on is a Number, so those vote as
- * well and the functions they reach are decided again. A request votes at most twice
- * and a decision reads a tally of fixed size, so the work follows the number of requests.
- */
-function numericEntries(
-	families: ReadonlyArray<EntryCandidate>,
-	records: ReadonlyMap<string, ReadonlyArray<string>>,
-	calleeOf: (request: CallRequest) => string | undefined,
-): Array<PrivateEntry> {
-	const uses = new Map<string, NumericUse>();
-	for (const { name, calls } of families)
-		if (calls?.numeric !== undefined) uses.set(name, calls.numeric);
-	const votes = new Map<string, Votes>();
-	const made = new Map<string, Array<readonly [callee: string, request: CallRequest]>>();
-	/** What every caller of a record's entry passes, since each has to be able to call it. */
-	const shared = new Map<string, ParameterSet>();
-	const usesKind = ({ consumes }: CallRequest) => (consumes?.kinds === true ? 1 : 0);
-	const votesOf = (callee: string) => {
-		let found = votes.get(callee);
-		if (found === undefined) {
-			const tally = new Array<number>(2 << SIGNATURE_PARAMETERS).fill(0);
-			found = { tally, recursive: [], callback: false };
-			votes.set(callee, found);
-		}
-		return found;
-	};
-	const cast = (callee: string, request: CallRequest, known: ParameterSet) => {
-		const set = useful(uses.get(callee)!, numbersOf(request, known));
-		votesOf(callee).tally[2 * set + usesKind(request)]!++;
-	};
-	if (uses.size > 0)
-		for (const { name: from, calls } of families)
-			for (const request of calls?.requests ?? []) {
-				if (request.consumes?.demand !== undefined) {
-					const record = rootOf(request.callee[0]!).slice(1);
-					if (records.has(record))
-						shared.set(record, (shared.get(record) ?? NEVER) & numbersOf(request, 0));
-				}
-				if (request.numbers === undefined && usesKind(request) === 0) continue;
-				const callee = calleeOf(request);
-				if (callee === undefined || !uses.has(callee)) continue;
-				cast(callee, request, 0);
-				if (from === callee) votesOf(callee).recursive.push(request);
-				const others = made.get(from);
-				if (others === undefined) made.set(from, [[callee, request]]);
-				else others.push([callee, request]);
-			}
-
-	if (uses.size > 0)
-		for (const { calls } of families)
-			for (const request of calls?.callbacks ?? []) {
-				const callee = calleeOf(request);
-				const use = callee === undefined ? undefined : uses.get(callee);
-				if (use === undefined) continue;
-				// Nothing says what the elements are but what the callback computes with them.
-				const { converts, parameters, operations } = use;
-				const all = (1 << parameters) - 1;
-				if (
-					parameters < 2 ||
-					useful({ converts, parameters, operations }, 0b111) !== all ||
-					!returnsNumber(use, all)
-				)
-					continue;
-				cast(callee!, request, 0);
-				votesOf(callee!).callback = true;
-			}
-
-	const decide = (name: string): ParameterSet | undefined => {
-		const { tally, recursive } = votes.get(name)!;
-		const use = uses.get(name)!;
-		let best: ParameterSet | undefined;
-		let most = 0;
-		for (let known = 0; 2 * known < tally.length; known++) {
-			if (tally[2 * known] === 0 && tally[2 * known + 1] === 0) continue;
-			const gives = returnsNumber(use, known);
-			let served = 0;
-			let saved = 0;
-			const serve = (requests: number, kind: number) => {
-				const saves = sizeOf(known) + (gives ? kind : 0);
-				if (saves > 0) served += requests;
-				saved += saves * requests;
-			};
-			for (const [vote, requests] of tally.entries())
-				if ((known & ~(vote >> 1)) === 0) serve(requests, vote & 1);
-			for (const request of recursive)
-				if ((known & ~numbersOf(request, known)) === 0) serve(1, usesKind(request));
-			if (
-				saved >= most &&
-				saved > 0 &&
-				use.operations <= OPERATIONS_PER_NUMBERS * served
-			) {
-				best = known;
-				most = saved;
-			}
-		}
-		return best;
-	};
-	/** Per function with an entry: the parameters it takes as Numbers. */
-	const chosen = new Map<string, ParameterSet>();
-	const pending = [...votes.keys()];
-	const choose = (name: string, known: ParameterSet) => {
-		chosen.set(name, known);
-		for (const [callee, request] of made.get(name) ?? []) {
-			cast(callee, request, known);
-			pending.push(callee);
-		}
-	};
-	for (const [name, passed] of shared) {
-		const known = uses.has(name) ? useful(uses.get(name)!, passed) : 0;
-		if (known > 0) choose(name, known);
-	}
-	for (const name of pending) {
-		if (chosen.has(name) || records.has(name)) continue;
-		const known = decide(name);
-		if (known !== undefined) choose(name, known);
-	}
-	return families.flatMap(({ name }) => {
-		const fields = records.get(name) ?? [];
-		const known = chosen.get(name);
-		if (known === undefined) return fields.length === 0 ? [] : [{ family: name, fields }];
-		const use = uses.get(name)!;
-		const signature = {
-			parameters: Array.from({ length: use.parameters }, (_, at) =>
-				(known & (1 << at)) === 0 ? ANY : Type.number,
-			),
-			returns: fields.length === 0 && returnsNumber(use, known) ? Type.number : ANY,
-		};
-		const callback =
-			fields.length === 0 && votes.get(name)?.callback && takesNumbers(signature);
-		return [{ family: name, fields, signature, ...(callback ? { callback: true } : {}) }];
-	});
-}
-
-/** The requests of a function's entry, whose own parameters are known. */
-export function requestsWithin(
-	requests: ReadonlyArray<CallRequest>,
-	{ signature }: PrivateEntry,
-): ReadonlyArray<CallRequest> {
-	const known = (signature?.parameters ?? []).reduce(
-		(all, kinds, at) => (kinds === Type.number ? all | (1 << at) : all),
-		0,
-	);
-	if (known === 0) return requests;
-	return requests.map((request) =>
-		request.numbers === undefined
-			? request
-			: {
-					...request,
-					numbers: request.numbers.map((needs) =>
-						needs === NEVER || (needs & ~known) !== 0 ? NEVER : 0,
-					),
-				},
-	);
-}
-
-/** Whether a call gives an entry the Numbers it takes, and gains by calling it. */
-export function satisfies(
-	{ numbers, consumes }: CallRequest,
-	{ parameters, returns }: Signature,
-): boolean {
-	return (
-		(numbers !== undefined || (consumes?.kinds === true && returns === Type.number)) &&
-		parameters.every((kinds, at) => kinds !== Type.number || numbers?.[at] === 0)
-	);
 }
 
 /** Whether an operation's code gets shorter once the kinds of its operand are known. */

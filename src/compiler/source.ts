@@ -6,8 +6,8 @@ import { publicPlatformModuleIds } from "../platform/catalog.ts";
 import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { OptionalRevisits } from "./analysis.ts";
-import { describeCalls, privateEntries, requestsWithin } from "./calls.ts";
-import type { CallSites, DeclaredFamily, FamilyCalls, PrivateEntry } from "./calls.ts";
+import { describeCalls } from "./calls.ts";
+import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { copyableBody } from "./copies.ts";
 import { CompileError } from "./diagnostics.ts";
@@ -17,6 +17,8 @@ import {
 	EMBED_REQUEST_PREFIX,
 	transformEmbedDeclarations,
 } from "./embed-declarations.ts";
+import { privateEntries, requestsWithin } from "./entries.ts";
+import type { PrivateEntry } from "./entries.ts";
 import { traverseEstree } from "./estree-traversal.ts";
 import type {
 	EvalScopeBinding,
@@ -64,6 +66,8 @@ import type {
 } from "./ir.ts";
 import { globalObjectMembers, languageMembers } from "./language-members.ts";
 import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
+import { LIMITS } from "./limits.ts";
+import type { LimitsName, LimitsProfile } from "./limits.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import {
@@ -140,6 +144,10 @@ export interface AnalyzeOptions {
 	 * lowered only when one of its families is emitted.
 	 */
 	readonly previous?: ReadonlyArray<FamilySummary>;
+	/** The profile of what optional work may take; `standard` unless set. */
+	readonly limits?: LimitsName;
+	/** The symbols of private entries to do without, which an `EntryContradiction` named. */
+	readonly contradicted?: ReadonlyArray<string>;
 	/**
 	 * Called once the module is parsed and its imports, exports and constants are
 	 * known, before any declaration is lowered, so a host can act on them while the
@@ -306,6 +314,7 @@ export interface AnalyzedModule {
 	positions(name: string): PositionTable;
 	/** The operations of `family(name)` that make each call its summary describes. */
 	callSites(name: string): CallSites;
+	readonly limits: LimitsProfile;
 	/** How many `OptionalRevisits` of a family are left for its plan. */
 	revisits(name: string): number;
 	/** What a family returns when it is the private entry of another one. */
@@ -652,6 +661,7 @@ export function analyzeModule(
 	input: string,
 	options: AnalyzeOptions,
 ): AnalyzedModule {
+	const limits = LIMITS[options.limits ?? "standard"];
 	const evalCode = options.evalCode !== undefined;
 	const runtimeScript = options.runtimeScript === true;
 	// Its text is all it brings: imports and built-in modules are found when it runs.
@@ -1665,14 +1675,22 @@ export function analyzeModule(
 		unit.summaries!.map((summary) => ({ ...summary, origin: unit.origin })),
 	);
 	const outline = { ...shape, families };
-	const added = privateEntries(families, calleesWithin(outline));
+	const entryName = ({ family, fields }: PrivateEntry) =>
+		`${family}:${fields.length > 0 ? "fields" : "numbers"}`;
+	const added = privateEntries(
+		families,
+		calleesWithin(outline),
+		limits,
+		(entry) =>
+			options.contradicted?.includes(familySymbol(id, role, entryName(entry))) === true,
+	);
 	const byName = new Map(
 		added.length > 0 ? families.map((base) => [base.name, base]) : [],
 	);
 	for (const entry of added) {
 		const base = byName.get(entry.family)!;
 		const { calls, ...shared } = base;
-		const name = `${base.name}:${entry.fields.length > 0 ? "fields" : "numbers"}`;
+		const name = entryName(entry);
 		addEntry(outline, {
 			...shared,
 			name,
@@ -1696,6 +1714,7 @@ export function analyzeModule(
 		outline,
 		text: input,
 		work,
+		limits,
 		family,
 		positions(name: string): PositionTable {
 			family(name);
@@ -1910,7 +1929,7 @@ export function analyzeModule(
 			lap("ssa");
 			verifySsa(ir);
 			lap("verify");
-			const revisits = OptionalRevisits.of(ir);
+			const revisits = OptionalRevisits.of(ir, limits);
 			optional.set(name, revisits);
 			const result = optimize(ir, { revisits });
 			lap("optimize");

@@ -8,6 +8,7 @@ import type {
 } from "../compiler/compile.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
+import type { LimitsName } from "../compiler/limits.ts";
 import type { FileIdentity } from "../store/store.ts";
 
 /**
@@ -21,6 +22,18 @@ import type { FileIdentity } from "../store/store.ts";
 export type ProductKind = "native" | "portable";
 
 /**
+ * Test-only. The encoder and the publication step of one output throw when a build enters
+ * them, so a build of the other output proves it did no work for this one. With
+ * `contradict-entries`, every private entry turns out not to keep what it was chosen for.
+ */
+export const OUTPUT_FAULTS = [
+	"refuse-native-output",
+	"refuse-portable-output",
+	"contradict-entries",
+] as const;
+export type OutputFault = (typeof OUTPUT_FAULTS)[number];
+
+/**
  * The output a job emits families for. A job enters only that output's encoder, so
  * a build does no work for the product it was not asked for; the target exists only
  * for machine code.
@@ -31,6 +44,7 @@ export type OutputRequest = (
 ) & {
 	readonly mutablePrimordials?: true;
 	readonly evalPolicy?: Exclude<EvalPolicy, false>;
+	readonly limits?: Exclude<LimitsName, "standard">;
 };
 
 /**
@@ -58,6 +72,8 @@ export interface CompileRequest {
 	 * record of; declarations they still describe are not lowered unless emitted.
 	 */
 	readonly previous: ReadonlyArray<FamilySummary>;
+	/** Private entries that this build found it can't keep, by symbol. */
+	readonly contradicted?: ReadonlyArray<string>;
 	/**
 	 * Families to emit. Null emits every family when none of them needs facts from
 	 * other modules, and none otherwise, so that the one emit job that follows writes
@@ -123,8 +139,8 @@ export interface InitMessage {
 		readonly threadId: number;
 		readonly storeRoot: string;
 		readonly fault?: string;
-		/** Test-only: the output whose encoder throws when a job enters it. */
-		readonly refuse?: ProductKind;
+		/** Test-only, on every participant; see `OUTPUT_FAULTS`. */
+		readonly outputFault?: OutputFault;
 	};
 }
 
@@ -206,6 +222,8 @@ export type JobReply =
 			readonly diagnostics?: ReadonlyArray<Diagnostic>;
 			/** A compiler defect, kept apart from other failures so callers can still tell it from infrastructure errors. */
 			readonly verification?: { readonly subject: string; readonly rule: string };
+			/** An `EntryContradiction`, which the build answers by doing without the entry. */
+			readonly contradiction?: { readonly symbol: string; readonly message: string };
 			readonly error?: string;
 	  };
 

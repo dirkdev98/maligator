@@ -1,0 +1,39 @@
+/**
+ * What a build may spend on optimizing a function. Every limit is a share of the function
+ * as it was lowered or of the calls that ask, so the same source gets the same code
+ * whatever else is compiled, in whatever order, and wherever its parts come from.
+ */
+export interface LimitsProfile {
+	/** The looks that a function's optional passes share, by its operations. */
+	readonly revisits: Share;
+	/** What copies of other functions and guards may add to a function together. */
+	readonly growth: Share;
+	/** The size of an entry for Numbers, in operations of the usual size, per call that asks for it. */
+	readonly entry: number;
+}
+
+interface Share {
+	readonly percent: number;
+	/** What a small function gets instead. */
+	readonly least: number;
+}
+
+export const LIMITS = {
+	standard: {
+		revisits: { percent: 25, least: 8 },
+		growth: { percent: 10, least: 8 },
+		entry: 8,
+	},
+	/** Twice as much of everything, to see what a program would gain before `standard` changes. */
+	wide: {
+		revisits: { percent: 50, least: 16 },
+		growth: { percent: 20, least: 16 },
+		entry: 16,
+	},
+} as const satisfies Record<string, LimitsProfile>;
+
+export type LimitsName = keyof typeof LIMITS;
+
+export function shareOf({ percent, least }: Share, size: number): number {
+	return Math.max(least, Math.floor((size * percent) / 100));
+}

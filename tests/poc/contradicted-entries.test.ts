@@ -1,0 +1,112 @@
+import { writeFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
+import {
+	build,
+	buildsNative,
+	cleanCopy,
+	executableDigest,
+	outputs,
+	preparedPack,
+	removeProjects,
+	sourceProject,
+} from "./support.ts";
+import type { Project } from "./support.ts";
+
+/**
+ * Owner: G2. An entry that the code of a body turns out not to keep costs the entry and
+ * those chosen with it, never the build. `contradict-entries` makes that happen to all.
+ */
+
+afterAll(removeProjects);
+
+const program = (last: number): Record<string, string> => ({
+	"main.js": `import { sum, turns } from "./numbers.js";
+function point(x, y) { if (x > y) return { x: y, y: x }; return { x: x * 2, y: y * 3 }; }
+function length(x, y) { const { x: a, y: b } = point(x, y); return a * a + b * b; }
+const orders = [3, 1, 2].sort((left, right) => left - right);
+console.log(sum(+process.argv.length, 4), turns(9), length(1, 2), orders.join(), ${last});
+`,
+	"numbers.js": `export function sum(a, b) { return a - b + 1; }
+function even(n) { return n < 1 ? 1 : odd(n - 1) * 2; }
+function odd(n) { return n < 1 ? 0 : even(n - 1) + 1; }
+export const turns = (n) => even(+n) - odd(+n);
+`,
+});
+
+const CONTRADICTED = ["--fault", "contradict-entries"];
+
+describe.skipIf(!buildsNative)("a build whose entries contradict their code", () => {
+	let pack: string;
+	beforeAll(() => {
+		pack = preparedPack();
+	});
+
+	const entriesOf = (target: Project, args: ReadonlyArray<string> = []) => {
+		const { status, stderr, trace } = build(target, pack, args);
+		expect(status, stderr).toBe(0);
+		const { product, node } = outputs(target);
+		expect(product).toBe(node);
+		return {
+			linked: trace!.families
+				.map(({ id }) => id)
+				.filter((id) => /:(?:numbers|fields)$/u.test(id)),
+			contradicted: (trace!.details.contradictedEntries ?? []) as Array<string>,
+		};
+	};
+
+	test.each([["0"], ["2"]])(
+		"finishes with the public functions alone, with %s helpers",
+		(workers) => {
+			const target = sourceProject(program(1));
+			const args = ["--workers", workers];
+			const chosen = entriesOf(cleanCopy(target), args);
+			expect(chosen.contradicted).toEqual([]);
+			expect(chosen.linked.some((id) => id.endsWith(":fields"))).toBe(true);
+			const { linked, contradicted } = entriesOf(target, [...args, ...CONTRADICTED]);
+			expect(linked).toEqual([]);
+			// One of each group that calls each other is enough to drop the whole group.
+			expect(contradicted.length).toBeGreaterThan(1);
+			expect(contradicted.length).toBeLessThan(chosen.linked.length);
+		},
+	);
+
+	test("leaves nothing that the next build would keep", () => {
+		const target = sourceProject(program(1));
+		entriesOf(target);
+		const { graph } = target;
+		writeFileSync(graph.entry, program(2)["main.js"]!);
+		entriesOf(target, CONTRADICTED);
+		entriesOf(target);
+		const clean = cleanCopy(target);
+		entriesOf(clean);
+		expect(executableDigest(target)).toBe(executableDigest(clean));
+	});
+
+	test("goes on in a watch session", async () => {
+		const target = sourceProject(program(1));
+		const watcher = new WatchProcess({
+			entry: target.graph.entry,
+			output: target.output,
+			store: target.store,
+			pack,
+			args: CONTRADICTED,
+		});
+		try {
+			expect((await watcher.build(0, 60_000)).ok).toBe(true);
+			const from = watcher.messages.length;
+			writeFileSync(target.graph.entry, program(2)["main.js"]!);
+			// The first may have read the entry while it was written, and then refuses.
+			const rebuilt = await watcher.next(
+				({ type, ok }) => type === "build" && ok === true,
+				from,
+				60_000,
+			);
+			expect(rebuilt).toBeDefined();
+			const { product, node } = outputs(target);
+			expect(product).toBe(node);
+		} finally {
+			await watcher.quit();
+		}
+	});
+});

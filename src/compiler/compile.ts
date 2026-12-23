@@ -24,6 +24,8 @@ import {
 	withCopiedPositions,
 } from "./copies.ts";
 import { CompileError } from "./diagnostics.ts";
+import { EntryContradiction } from "./entries.ts";
+import type { PrivateEntry } from "./entries.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs, ResolvedCall } from "./facts.ts";
 import type { ModuleRole } from "./graph.ts";
@@ -35,15 +37,18 @@ import {
 	scriptFile,
 } from "./graph.ts";
 import {
+	calledSignature,
 	compact,
 	familyIr,
+	guardedPrefix,
+	isGuardedCall,
 	mayThrow,
 	Op,
 	readsRegistersAlone,
 	runtime,
 	toGraph,
 } from "./ir.ts";
-import type { FamilyIr, PositionTable, RuntimeName } from "./ir.ts";
+import type { FamilyIr, PositionTable, RuntimeName, Signature } from "./ir.ts";
 import { writeObject } from "./macho.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
@@ -54,7 +59,7 @@ import type { AllocationMode } from "./regalloc.ts";
 import { moduleFile, sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
-import { Type } from "./types.ts";
+import { ANY, Type } from "./types.ts";
 import { rowPointers, verifyObject, verifySsa } from "./verify.ts";
 import type { RowTargets } from "./verify.ts";
 import type { X64Features } from "./x64/codegen.ts";
@@ -164,6 +169,8 @@ export interface FamilyPlan {
 	readonly callees: ReadonlyArray<string>;
 	/** The symbol of its entry that a builtin calls with Numbers. */
 	readonly numbers?: string | undefined;
+	/** In a private entry: the `Type` bits its callers count on, per result it gives. */
+	readonly returns?: ReadonlyArray<number>;
 	/** What the positions of its operations name, those of copied bodies included. */
 	readonly positions: PositionTable;
 	/** The source offset that a diagnostic about the operation at a position names. */
@@ -202,6 +209,7 @@ export function planFamily(
 ): FamilyPlan {
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
+	const symbol = familySymbol(id, role, name);
 	const entry = module.entry(name);
 	const body = module.family(name);
 	const analyzed =
@@ -230,6 +238,7 @@ export function planFamily(
 				{
 					isGuarded: (target, at) => isGuarded(module, body, inputs, target, at),
 					calleeOf: (index) => symbolOf(body.callees[index]!),
+					limits: module.limits,
 				},
 				revisits,
 			);
@@ -246,7 +255,7 @@ export function planFamily(
 	const apart =
 		separate.size === 0 && returned === undefined
 			? called
-			: takeRecordsApart(called, separate, returned);
+			: takeRecordsApart(called, symbol, separate, returned);
 	let ir = linkInputs(apart, inputs, revisits);
 	if (ir === linked && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
 	// The kinds of its parameters let an entry drop the conversions its body has.
@@ -281,23 +290,87 @@ export function planFamily(
 	}
 	return {
 		ir,
-		symbol: familySymbol(id, role, name),
+		symbol,
 		reported: familySymbol(id, role, entry?.family ?? name),
 		callees: ir.callees.map(symbolOf),
 		numbers: inputs.numbers,
+		...(entry === undefined ? {} : { returns: resultsOf(module, entry) }),
 		positions: withCopiedPositions(module.positions(name), copied),
 		sourceOffset: (position) => sourcePosition(position, copied),
-		guards: () => guardsLeft(body, linked, called),
+		guards: () => guardsLeft(growthLimit(body, module.limits), linked, called),
 		revisits: revisits.left,
 	};
 }
 
+/** What the callers of a private entry read from the summaries about its results. */
+function resultsOf(
+	{ outline }: AnalyzedModule,
+	{ family, fields, signature }: PrivateEntry,
+): ReadonlyArray<number> {
+	if (fields.length === 0) return [signature?.returns ?? ANY];
+	const known = outline.families.find(({ name }) => name === family)?.calls?.result;
+	return fields.map((name) => known?.fields?.[name] ?? ANY);
+}
+
 /**
- * How many guards the code of `body` may get after copies of other functions made
- * `linked` into `called`, which count against the same limit.
+ * Refuses a plan whose code couldn't keep what a private entry was chosen for: its own, or
+ * one it calls. The summaries that decide on entries follow from the same operations by
+ * weaker rules, so this doesn't happen as long as those rules are right. A wrong one then
+ * costs the entry instead of the program.
  */
-function guardsLeft(body: FamilyIr, linked: FamilyIr, called: FamilyIr): number {
-	const limit = growthLimit(body);
+export function checkEntries({ ir, symbol, returns = [] }: FamilyPlan): void {
+	const promises = returns.some((kinds) => kinds !== ANY);
+	const calls: Array<readonly [call: number, signature: Signature]> = [];
+	if (ir.callees.some((callee) => callee.kind === "symbol" && callee.entry !== undefined))
+		for (let index = 0; index < ir.length; index++) {
+			const op = ir.op[index]!;
+			if (op !== Op.Call && !isGuardedCall(op)) continue;
+			const signature = calledSignature(ir, index);
+			if (signature !== undefined) calls.push([index, signature]);
+		}
+	if (!promises && calls.length === 0) return;
+	const analysis = FamilyAnalysis.begin(ir, "entries");
+	// A Number travels unboxed, so a value that may be nothing at all doesn't stand for one.
+	const keeps = (value: number | undefined, kinds: number) =>
+		kinds === Type.number
+			? value !== undefined && analysis.types[value] === kinds
+			: ((value === undefined ? Type.undefined : analysis.types[value]!) & ~kinds) === 0;
+	for (let index = 0; promises && index < ir.length; index++) {
+		if (ir.op[index] !== Op.Return) continue;
+		const others = ir.operands.subarray(ir.b[index], ir.b[index]! + ir.c[index]!);
+		const wrong = [ir.a[index]!, ...others].findIndex(
+			(value, at) => !keeps(value, returns[at]!),
+		);
+		if (wrong >= 0)
+			throw new EntryContradiction(
+				symbol,
+				`${ir.name}: v${index} returns something else as result ${wrong}`,
+			);
+	}
+	for (const [call, { parameters }] of calls) {
+		const op = ir.op[call]!;
+		const prefix = op === Op.Call ? 0 : guardedPrefix(op);
+		const passed = ir.operands.subarray(ir.b[call]! + prefix, ir.b[call]! + ir.c[call]!);
+		const wrong = parameters.findIndex((kinds, at) => !keeps(passed[at], kinds));
+		if (wrong < 0) continue;
+		const callee = ir.callees[ir.a[call]!]!;
+		throw new EntryContradiction(
+			callee.kind === "symbol" ? (callee.entry?.symbol ?? symbol) : symbol,
+			`${ir.name}: v${call} passes something else as argument ${wrong}`,
+		);
+	}
+	analysis.handOver();
+}
+
+/**
+ * How many guards a family's code may get after copies of other functions made `linked`
+ * into `called`, which count against the same limit.
+ */
+function guardsLeft(
+	limit: ReturnType<typeof growthLimit>,
+	linked: FamilyIr,
+	called: FamilyIr,
+): number {
 	const copied = called === linked ? 0 : familyBytes(called) - familyBytes(linked);
 	return Math.min(
 		limit.operations - (called.length - linked.length),
@@ -307,11 +380,12 @@ function guardsLeft(body: FamilyIr, linked: FamilyIr, called: FamilyIr): number 
 
 function takeRecordsApart(
 	ir: FamilyIr,
+	symbol: string,
 	calls: ReadonlyMap<number, ReadonlyArray<string>>,
 	returned: ReadonlyArray<string> | undefined,
 ): FamilyIr {
 	const analysis = FamilyAnalysis.begin(ir, "calls");
-	const apart = takeApart(analysis, calls, returned);
+	const apart = takeApart(analysis, symbol, calls, returned);
 	analysis.finish();
 	return apart;
 }
@@ -1009,6 +1083,7 @@ export function emitFamily(
 		profile,
 		keepCalls: target.realms === true,
 	});
+	checkEntries(plan);
 	const { ir, symbol, callees, positions } = plan;
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
