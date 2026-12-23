@@ -6,6 +6,7 @@ import {
 } from "../abi.ts";
 import { CodegenLimit } from "../codegen.ts";
 import {
+	calledSymbol,
 	definitionRow,
 	neededSymbols,
 	planFamily,
@@ -39,7 +40,6 @@ export function emitFamilyX64(
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
 	const symbol = elfSymbol(plan.symbol);
-	const callees = plan.callees.map(elfSymbol);
 	const definitions = ir.closures.map((closure) =>
 		elfSymbol(definitionSymbol(familySymbol(id, role, closure))),
 	);
@@ -56,8 +56,9 @@ export function emitFamilyX64(
 				reported,
 				positions,
 				callee: (index) => {
-					references.add(callees[index]!);
-					return callees[index]!;
+					const called = elfSymbol(calledSymbol(plan, index));
+					references.add(called);
+					return called;
 				},
 				definition: (index) => {
 					references.add(definitions[index]!);

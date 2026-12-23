@@ -95,7 +95,8 @@ function implicitRootReads(
 }
 
 export interface RootInputs {
-	readonly args: number;
+	/** The argument vector, unless every parameter comes in a register. */
+	readonly args: number | undefined;
 	readonly env: number;
 	readonly thisValue: number;
 	readonly newTarget: number;
@@ -118,9 +119,9 @@ export function frameInputRoots(
 			switch (ir.op[index]) {
 				case Op.Param:
 				case Op.Rest:
-					return [frame.args];
+					return frame.args === undefined ? [] : [frame.args];
 				case Op.GetElement:
-					return vectorReads?.has(a) ? [frame.args] : [];
+					return frame.args !== undefined && vectorReads?.has(a) ? [frame.args] : [];
 				case Op.This:
 					return [frame.thisValue];
 				case Op.CaptureRead:

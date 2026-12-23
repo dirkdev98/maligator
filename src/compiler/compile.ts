@@ -147,6 +147,12 @@ export interface FamilyPlan {
 	readonly callees: ReadonlyArray<string>;
 }
 
+/** The symbol native code calls for an entry of a plan's `ir.callees`. */
+export function calledSymbol({ ir, callees }: FamilyPlan, index: number): string {
+	const callee = ir.callees[index]!;
+	return (callee.kind === "symbol" ? callee.entry?.symbol : undefined) ?? callees[index]!;
+}
+
 /**
  * Plans one family from its module's resident SSA and its explicit inputs. Nothing
  * else reaches the plan: constants are folded in from `inputs`, and callee symbols
@@ -160,18 +166,29 @@ export function planFamily(
 ): FamilyPlan {
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
-	const analyzed = module.family(name);
+	const entry = module.entry(name);
+	const body = module.family(name);
+	const analyzed =
+		entry?.signature === undefined
+			? body
+			: familyIr({ ...body, signature: entry.signature }, body);
 	const sites = module.callSites(name);
 	const separate = separateCalls(analyzed, sites, inputs);
 	const called = linkTargets(analyzed, sites, inputs, separate);
-	const entry = module.entry(name);
+	const returned =
+		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
 	const apart =
-		separate.size === 0 && entry === undefined
+		separate.size === 0 && returned === undefined
 			? called
-			: takeApart(called, separate, entry?.fields);
+			: takeApart(called, separate, returned);
 	let ir = linkInputs(apart, inputs);
-	if (ir === called && ir !== analyzed) FamilyAnalysis.relink(analyzed, ir);
-	if (apart !== called && ir === apart && ir.constantRefs.length === 0) {
+	if (ir === called && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
+	// The kinds of its parameters let an entry drop the conversions its body has.
+	if (
+		(apart !== called || analyzed !== body) &&
+		ir === apart &&
+		ir.constantRefs.length === 0
+	) {
 		ir = optimize(ir);
 		lap("optimize");
 		verifySsa(ir);
@@ -253,7 +270,7 @@ function separateCalls(
 ): ReadonlyMap<number, ReadonlyArray<string>> {
 	const calls = new Map<number, ReadonlyArray<string>>();
 	for (const { request, entry } of targets ?? [])
-		if (entry !== undefined)
+		if (entry !== undefined && entry.fields.length > 0)
 			for (const at of sites[request]!)
 				calls.set(
 					at,
@@ -293,6 +310,13 @@ function linkTargets(
 	for (const { request, symbol, result, entry, ...target } of targets) {
 		const entries = new Map<boolean, number>();
 		let separated: number | undefined;
+		const numeric =
+			entry?.signature !== undefined && entry.fields.length === 0
+				? { symbol: entry.symbol, signature: entry.signature }
+				: undefined;
+		// With these arguments the result is a Number, whatever other calls return.
+		const returned =
+			numeric?.signature.returns === Type.number ? { kinds: Type.number } : result;
 		for (const at of sites[request]!) {
 			if (entry !== undefined && separate.has(at)) {
 				const kinds = entry.fields.map(([, known]) => known);
@@ -302,6 +326,9 @@ function linkTargets(
 						symbol: entry.symbol,
 						returns: kinds[0]!,
 						fields: kinds,
+						...(entry.signature === undefined
+							? {}
+							: { entry: { symbol: entry.symbol, signature: entry.signature } }),
 					}) - 1;
 				a[at] = separated;
 				continue;
@@ -310,19 +337,21 @@ function linkTargets(
 			const isMethod = op[at] === Op.CallMethod;
 			const guarded = target.guarded && (isMethod || !loadsImport(loaded));
 			const known =
-				result !== undefined && (!guarded || isWorthGuessing(result, ir.length));
+				returned !== undefined &&
+				(!guarded || (result !== undefined && isWorthGuessing(returned, ir.length)));
 			let callee = entries.get(known);
 			if (callee === undefined) {
 				callee =
 					callees.push({
 						kind: "symbol",
 						symbol,
-						...(known ? { returns: result.kinds } : {}),
+						...(known ? { returns: returned.kinds } : {}),
+						...(numeric === undefined ? {} : { entry: numeric }),
 					}) - 1;
 				entries.set(known, callee);
 			}
 			a[at] = callee;
-			if (known && result.fields !== undefined) fields.set(at, result.fields);
+			if (known && returned.fields !== undefined) fields.set(at, returned.fields);
 			if (!guarded) {
 				op[at] = Op.Call;
 				continue;
@@ -888,8 +917,9 @@ export function emitFamily(
 				reported,
 				positions,
 				callee: (index) => {
-					references.add(callees[index]!);
-					return callees[index]!;
+					const called = calledSymbol(plan, index);
+					references.add(called);
+					return called;
 				},
 				definition: (index) => {
 					references.add(definitions[index]!);

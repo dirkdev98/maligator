@@ -235,6 +235,15 @@ export function use(i) { return ${read} }
 export function other(i) { const at = place(i); return at.line + 1 }
 export function noise() { return ${noise} }
 `;
+	const scaling = (
+		result: string,
+		passed = "+i",
+		noise = 1,
+	) => `export function scale(a, b) { return ${result} }
+export function use(i) { return scale(${passed}, 2) - 1 }
+export function label(i) { return [scale(i, 2)] }
+export function noise() { return ${noise} }
+`;
 	const programs: Record<string, CallProgram> = {
 		"a CommonJS export": {
 			files: {
@@ -352,6 +361,46 @@ console.log(use(7), other(7))
 						),
 					},
 					emitted: ["place.js#other", "place.js#place", "place.js#place/<get column>"],
+				},
+			],
+		},
+		"a function that is passed Numbers": {
+			files: {
+				"main.js": `import { label, use } from "./scale.js"
+import { area, other } from "./use.js"
+console.log(use(7), label(7), area(7), other(7))
+`,
+				"scale.js": scaling("a * b - 1"),
+				"use.js": `import { scale } from "./scale.js"
+export function area(i) { return scale(+i, 3) - 1 }
+export function other(i) { return scale(i, 3) }
+`,
+			},
+			edits: [
+				{
+					change: "another function",
+					files: { "scale.js": scaling("a * b - 1", undefined, 2) },
+					emitted: ["scale.js#noise"],
+				},
+				{
+					change: "the body with a result of the same kind",
+					files: { "scale.js": scaling("a * b - 2", undefined, 2) },
+					emitted: ["scale.js#scale", "scale.js#scale:numbers"],
+				},
+				{
+					change: "the kind of its result",
+					files: { "scale.js": scaling("a > 9 ? 'most' : a * b", undefined, 2) },
+					emitted: [
+						"scale.js#scale",
+						"scale.js#scale:numbers",
+						"scale.js#use",
+						"use.js#area",
+					],
+				},
+				{
+					change: "the only caller in its module that passes Numbers",
+					files: { "scale.js": scaling("a > 9 ? 'most' : a * b", "i", 2) },
+					emitted: ["scale.js#use", "use.js#area"],
 				},
 			],
 		},

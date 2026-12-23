@@ -520,6 +520,17 @@ export const OP_NAMES: Readonly<Record<number, string>> = Object.fromEntries(
 	Object.entries(Op).map(([name, code]) => [code, name]),
 );
 
+/**
+ * What a private entry and its callers agree on: the kinds of each parameter and of the
+ * result, as `Type` bits. Every argument comes in a register, a missing one as
+ * `undefined`, and each backend passes a Number in the representation it keeps Numbers
+ * in. A call by any other way reaches the public entry, which takes an argument vector.
+ */
+export interface Signature {
+	readonly parameters: ReadonlyArray<number>;
+	readonly returns: number;
+}
+
 /** A direct call target: an import binding resolved through facts, or a family of the same module. */
 export type CalleeRef =
 	| { readonly kind: "import"; readonly specifier: string; readonly imported: string }
@@ -534,6 +545,11 @@ export type CalleeRef =
 			 * its value; `Element` reads the others.
 			 */
 			readonly fields?: ReadonlyArray<number>;
+			/**
+			 * The private entry that native code calls instead of `symbol`. A guard still
+			 * compares the loaded function with `symbol`.
+			 */
+			readonly entry?: { readonly symbol: string; readonly signature: Signature };
 	  };
 
 /** A module constant: an import binding, or a constant of the same module when `specifier` is null. */
@@ -603,6 +619,8 @@ export interface FamilyHeader {
 	readonly moduleEntry?: boolean;
 	/** The source offset a stack overflow at the function's entry check reports. */
 	readonly entry: number;
+	/** In a private entry: how its callers pass the arguments and take the result. */
+	readonly signature?: Signature | undefined;
 }
 
 export interface FamilyIr extends FamilyHeader {
@@ -750,6 +768,66 @@ export function pollsOnReturn(ir: FamilyIr): boolean {
 export function furtherFields(ir: FamilyIr, call: number): number {
 	const callee = ir.callees[ir.a[call]!]!;
 	return callee.kind === "symbol" ? Math.max(0, (callee.fields?.length ?? 0) - 1) : 0;
+}
+
+/**
+ * A direct call of any function passes up to this many arguments in registers. It tells so
+ * by the complement of their count, which is negative, in the place of the count, and
+ * leaves out the vector and `new.target`. Every function takes both forms, so no caller has
+ * to know what it calls; the runtime always passes a vector.
+ */
+export const REGISTER_ARGUMENTS = 3;
+export const IN_REGISTERS: Signature = {
+	parameters: new Array<number>(REGISTER_ARGUMENTS).fill(0xff),
+	returns: 0xff,
+};
+
+export function passesInRegisters(count: number): boolean {
+	return count <= REGISTER_ARGUMENTS;
+}
+
+/**
+ * Whether a function reads nothing of its arguments but what a direct call can pass in
+ * registers, and reads that before anything can collect or reuse a register. Any other
+ * function writes such arguments to a vector of its own.
+ */
+export function readsRegistersAlone(ir: FamilyIr): boolean {
+	const { op } = ir;
+	return (
+		ir.kind !== "module" &&
+		op[0] !== Op.Resuming &&
+		parametersLead(ir) &&
+		parametersOf(ir).every((index) => ir.a[index]! < REGISTER_ARGUMENTS) &&
+		!op.includes(Op.Rest) &&
+		!op.includes(Op.Invocation) &&
+		returnedFields(ir) === 0
+	);
+}
+
+/** The operations that read a parameter. */
+export function parametersOf({ op }: FamilyIr): Array<number> {
+	const found: Array<number> = [];
+	for (let at = op.indexOf(Op.Param); at >= 0; at = op.indexOf(Op.Param, at + 1))
+		found.push(at);
+	return found;
+}
+
+/** Whether a body reads every parameter before it does anything else. */
+export function parametersLead(ir: FamilyIr): boolean {
+	let lead = 0;
+	while (ir.op[lead] === Op.Param || isConstant(ir.op[lead]!)) lead++;
+	return !ir.op.includes(Op.Param, lead);
+}
+
+/** Whether code materializes a value where it is read, so that its operation leaves none. */
+export function isConstant(op: number): boolean {
+	return op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Null;
+}
+
+/** How a call passes its arguments to a private entry; undefined for the public entry. */
+export function calledSignature(ir: FamilyIr, call: number): Signature | undefined {
+	const callee = ir.callees[ir.a[call]!]!;
+	return callee.kind === "symbol" ? callee.entry?.signature : undefined;
 }
 
 /** How many fields every return of a private entry leaves after the first. */
@@ -1067,6 +1145,7 @@ export function emptyGraph(header: FamilyHeader): Graph {
 		sloppy: header.sloppy === true,
 		moduleEntry: header.moduleEntry === true,
 		entry: header.entry,
+		signature: header.signature,
 		op: [],
 		a: [],
 		b: [],
@@ -1340,6 +1419,7 @@ export function familyIr(
 		sloppy: header.sloppy === true,
 		moduleEntry: header.moduleEntry === true,
 		entry: header.entry,
+		signature: header.signature,
 		length: body.length,
 		op: body.op,
 		a: body.a,

@@ -5,7 +5,7 @@ import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
 import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
-import { describeCalls, privateEntries } from "./calls.ts";
+import { describeCalls, privateEntries, requestsWithin } from "./calls.ts";
 import type { CallSites, FamilyCalls, PrivateEntry } from "./calls.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { CompileError } from "./diagnostics.ts";
@@ -21,7 +21,7 @@ import type {
 	EvalScopeEnvironment,
 	EvalScopeLayout,
 } from "./eval-scope.ts";
-import { encodeConstant } from "./facts.ts";
+import { addEntry, calleesWithin, encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
 import {
 	CommonJSParameter,
@@ -260,8 +260,8 @@ export interface FamilySummary {
 	readonly operations: number;
 	readonly blocks: number;
 	/**
-	 * In a private entry: the function whose body it shares, and the fields it returns
-	 * instead of the object that body makes.
+	 * In a private entry: the function whose body it shares, and how its calls differ
+	 * from those of that function.
 	 */
 	readonly entry?: PrivateEntry;
 }
@@ -1659,19 +1659,28 @@ export function analyzeModule(
 	const families: Array<FamilySummary> = units.flatMap((unit) =>
 		unit.summaries!.map((summary) => ({ ...summary, origin: unit.origin })),
 	);
-	for (const entry of privateEntries(families)) {
-		const base = families.find(({ name }) => name === entry.family)!;
+	const outline = { ...shape, families };
+	const added = privateEntries(families, calleesWithin(outline));
+	const byName = new Map(
+		added.length > 0 ? families.map((base) => [base.name, base]) : [],
+	);
+	for (const entry of added) {
+		const base = byName.get(entry.family)!;
 		const { calls, ...shared } = base;
-		const name = `${base.name}:fields`;
-		families.push({
+		const name = `${base.name}:${entry.fields.length > 0 ? "fields" : "numbers"}`;
+		addEntry(outline, {
 			...shared,
 			name,
 			symbol: familySymbol(id, role, name),
 			exported: false,
 			body: options.digest(
-				new TextEncoder().encode(JSON.stringify([base.body, ...entry.fields])),
+				new TextEncoder().encode(
+					JSON.stringify([base.body, entry.fields, entry.signature]),
+				),
 			),
-			...(calls?.requests === undefined ? {} : { calls: { requests: calls.requests } }),
+			...(calls?.requests === undefined
+				? {}
+				: { calls: { requests: requestsWithin(calls.requests, entry) } }),
 			entry,
 		});
 		unitOf.set(name, unitOf.get(base.name)!);
@@ -1679,7 +1688,7 @@ export function analyzeModule(
 	}
 
 	return {
-		outline: { ...shape, families },
+		outline,
 		text: input,
 		work,
 		family,

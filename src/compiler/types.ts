@@ -824,6 +824,8 @@ function typeOf(
 			return speculate ? NUMBER : ANY;
 		case Op.Call:
 			return returnedKinds(ir, index);
+		case Op.Param:
+			return ir.signature?.parameters[ir.a[index]!] ?? ANY;
 		case Op.Element: {
 			const producer = ir.a[index]!;
 			if (ir.op[producer] !== Op.Call) return ANY;

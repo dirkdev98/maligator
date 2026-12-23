@@ -1,5 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import {
+	isConstant,
 	compact,
 	definesValue,
 	forEachValueOperand,
@@ -425,8 +426,4 @@ function repair(
 	// Compact lists the inputs of these blocks' new phis by these edges.
 	for (const block of joined) graph.edges[block] = predecessors[block]!;
 	return find;
-}
-
-function isConstant(op: number): boolean {
-	return op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Null;
 }

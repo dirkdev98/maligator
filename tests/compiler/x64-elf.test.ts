@@ -123,6 +123,20 @@ function report(text) {
 console.log(report(process.argv[2]), report("a1"))
 `,
 	},
+	"arguments in registers, for functions that take them and that need a vector": {
+		"main.js": `class Cursor { move(by, width) { return by * width } }
+const cursor = new Cursor()
+function shift(at, by = 2) { return at + by }
+function rest(first, ...others) { return first + others.length }
+function many(a, b, c, d) { return a + b + c + d }
+function place(at, width) { return { line: at - width, column: at + width } }
+function report(value) {
+  const { line, column } = place(+value, 4)
+  return cursor.move(+value, 3) + shift(+value, 1) + shift(value) + rest(value, 2) + many(value, 1, 2) + line * column
+}
+console.log(report(process.argv[2]), report("a1"))
+`,
+	},
 	"nested closures with live iteration slots": {
 		"main.js": `function builders() {
   const fs = []

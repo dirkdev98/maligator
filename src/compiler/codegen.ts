@@ -221,7 +221,15 @@ import { effectsOf, mayCollect, OBSERVABLE } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
+	isConstant,
 	argumentVectorReads,
+	IN_REGISTERS,
+	parametersLead,
+	parametersOf,
+	passesInRegisters,
+	readsRegistersAlone,
+	REGISTER_ARGUMENTS,
+	calledSignature,
 	definesValue,
 	equalityImmediate,
 	GlobalRead,
@@ -244,7 +252,7 @@ import {
 	RUNTIME,
 	successors,
 } from "./ir.ts";
-import type { FamilyIr, PositionTable } from "./ir.ts";
+import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import {
 	allocate,
 	DOUBLE_BASE,
@@ -372,6 +380,13 @@ const PROBE_STEP = 4096;
 const VM = 19;
 /** Frame addressing beyond `DIRECT_OFFSET`; the verifier tracks it as a frame base. */
 const SCRATCH = 17;
+/**
+ * Where a private entry takes its parameters by position: a Number in the double register
+ * of that number, anything else in one of these. No value lives in any of them.
+ */
+const ENTRY_REGISTERS = [2, 4, 7, 3] as const;
+/** Where such an entry takes the vector it leaves its further fields in. */
+const ENTRY_VECTOR = 6;
 /** General temporaries no value is allocated to. x16 is reserved for tag tests. */
 const T0 = 9;
 const T1 = 10;
@@ -473,10 +488,6 @@ interface Plan {
 	readonly location: Int16Array;
 }
 
-function isConstant(op: number): boolean {
-	return op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Null;
-}
-
 /** `&`, `|`, `^`, the shifts and `~`, which apply ToInt32 to Number operands. */
 function isInt32Operator(op: number): boolean {
 	return isBitwise(op) || op === Op.BitNot;
@@ -548,6 +559,20 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			op === Op.Destructure
 				? RegClass.none
 				: RegClass.general;
+	}
+	// An entry takes and gives its Numbers unboxed.
+	const unboxes =
+		ir.signature !== undefined ||
+		ir.callees.some((callee) => callee.kind === "symbol" && callee.entry !== undefined);
+	for (let index = 0; unboxes && index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (op === Op.Return && ir.signature?.returns === Type.number)
+			numericUse[ir.a[index]!] = 1;
+		if (op !== Op.Call && !isGuardedCall(op)) continue;
+		const first = ir.b[index]! + (op === Op.Call ? 0 : guardedPrefix(op));
+		calledSignature(ir, index)?.parameters.forEach((kinds, at) => {
+			if (kinds === Type.number) numericUse[ir.operands[first + at]!] = 1;
+		});
 	}
 	return { numericUse, fused, located, analysis };
 }
@@ -915,7 +940,11 @@ function emit(
 	// resumption receives its mode, sent value and activation in their registers.
 	const resumable = ir.op[0] === Op.Resuming;
 	const invocation = ir.op.includes(Op.Invocation);
-	const regionBase = invocationSlot + (resumable ? 24 : invocation ? 16 : 0);
+	const takes = ir.signature ?? (readsRegistersAlone(ir) ? IN_REGISTERS : undefined);
+	/** Where a function that needs a vector writes the arguments it gets in registers. */
+	const passedSlot = invocationSlot + (resumable ? 24 : invocation ? 16 : 0);
+	const takesVector = takes === undefined && (ir.kind !== "module" || resumable);
+	const regionBase = passedSlot + (takesVector ? REGISTER_ARGUMENTS * 8 : 0);
 	const capacity = resumable ? ir.a[ir.op.indexOf(Op.Resume)]! : 0;
 	const savedGeneral = [VM, ...allocation.savedGeneral];
 	const savedDouble = allocation.savedDouble;
@@ -979,7 +1008,7 @@ function emit(
 				ir,
 				readPositions,
 				{
-					args: argsSlot,
+					args: takesVector ? argsSlot : undefined,
 					env: envSlot,
 					thisValue: thisSlot,
 					newTarget: invocationSlot,
@@ -996,8 +1025,9 @@ function emit(
 			rootCapacity,
 			values.length + (implicitRoots?.get(read)?.size ?? 0),
 		);
-	// The guarded Math path owns its argument vector and up to two temporary values.
-	rootCapacity += options.preciseRoots ? outgoing / 8 + 3 : 0;
+	// The guarded Math path owns its argument vector and up to two temporary values, and the
+	// entry check what came in registers.
+	rootCapacity += options.preciseRoots ? outgoing / 8 + REGISTER_ARGUMENTS : 0;
 	const rootBytes = options.preciseRoots ? RootFrame.values + 8 * rootCapacity : 0;
 	const frameSize = Math.ceil((rootBase + rootBytes + FRAME_RECORD_SIZE) / 16) * 16;
 	if (frameSize > MAX_FRAME) {
@@ -1023,6 +1053,7 @@ function emit(
 	const exceptionExit = asm.label();
 	/** Where a return goes while a collection waits, or -1 when returns do not poll. */
 	const leavePoll = pollsOnReturn(ir) ? asm.label() : -1;
+	const returnsDouble = ir.signature?.returns === Type.number;
 	let current = first;
 	let blockLabels: Array<number> = [];
 	/** The block emitted after the current one in the current version, or -1. */
@@ -2450,6 +2481,113 @@ function emit(
 		});
 	};
 
+	const passBoxed = (value: number, at: number) => {
+		const to = ENTRY_REGISTERS[at]!;
+		const from = readBoxed(value, to);
+		if (from !== to) asm.emit(mov(to, from));
+	};
+	/** Puts the arguments of a call where a private entry with this signature takes them. */
+	const passArguments = ({ parameters }: Signature, start: number, count: number) => {
+		for (const [at, kinds] of parameters.entries()) {
+			const value = at < count ? ir.operands[start + at]! : undefined;
+			if (kinds === Type.number) {
+				if (value === undefined || !isNumber(value))
+					throw new Error(`${ir.name}: v${site} passes no Number as argument ${at}`);
+				const from = readDouble(value, at);
+				if (from !== at) asm.emit(fmovD(at, from));
+				continue;
+			}
+			if (value === undefined) asm.movConstant(ENTRY_REGISTERS[at]!, Value.undefined);
+			else passBoxed(value, at);
+		}
+	};
+	const passRegisters = (start: number, count: number) => {
+		for (let at = 0; at < count; at++) passBoxed(ir.operands[start + at]!, at);
+		asm.movInt32(3, ~count);
+	};
+	/** Takes the result of a call that a private entry with this signature answered. */
+	const takeResult = (index: number, { returns }: Signature) => {
+		if (returns === Type.number) resultDouble(index, D0);
+		else resultBoxed(index, 0);
+		checkException();
+	};
+	/**
+	 * The parameters that come in registers. They stay there when the body reads them all
+	 * before anything else. Otherwise the prologue spills them.
+	 */
+	const parameters = takes === undefined ? [] : parametersOf(ir);
+	const inRegisters = parametersLead(ir);
+	const spillParameters = (move: typeof store, moveDouble: typeof storeDouble) => {
+		for (const index of parameters) {
+			const at = ir.a[index]!;
+			if (takes!.parameters[at] === Type.number) moveDouble(at, slot(index));
+			else move(ENTRY_REGISTERS[at]!, slot(index));
+		}
+	};
+	const takeParameter = (index: number, kinds: number) => {
+		const at = ir.a[index]!;
+		if (kinds === Type.number) {
+			if (!inRegisters) loadDouble(D0, slot(index));
+			resultDouble(index, inRegisters ? at : D0);
+		} else {
+			if (!inRegisters) load(T0, slot(index));
+			resultBoxed(index, inRegisters ? ENTRY_REGISTERS[at]! : T0);
+		}
+	};
+
+	/**
+	 * Gets the parameters the body reads into their registers when they are not there: from
+	 * the vector an ordinary call passes, or `undefined` for one that a direct call left out.
+	 */
+	const loadParameters = () => {
+		const incomplete = asm.label();
+		const vector = asm.label();
+		const taken = asm.label();
+		const read = [...new Set(parameters.map((index) => ir.a[index]!))];
+		// The complement of a count is at most that of a smaller one.
+		asm.emit(addsWImm(ZR, 3, Math.max(...read) + 2));
+		branchTo(Cond.GT, incomplete);
+		asm.bind(taken);
+		later(() => {
+			asm.bind(incomplete);
+			asm.movConstant(T0, Value.undefined);
+			asm.tbz(3, 31, vector);
+			for (const at of read) {
+				const to = ENTRY_REGISTERS[at]!;
+				asm.emit(addsWImm(ZR, 3, at + 2), csel(to, to, T0, Cond.LE));
+			}
+			asm.b(taken);
+			asm.bind(vector);
+			asm.emit(mov(T0, 2));
+			for (const at of read) {
+				const missing = asm.label();
+				asm.movConstant(ENTRY_REGISTERS[at]!, Value.undefined);
+				asm.emit(cmpWImm(3, at));
+				asm.bcond(Cond.LE, missing);
+				asm.emit(ldr(ENTRY_REGISTERS[at]!, T0, at * 8));
+				asm.bind(missing);
+			}
+			asm.b(taken);
+		});
+	};
+	/** Writes arguments that came in registers to a vector of the function's own. */
+	const buildVector = () => {
+		const passed = asm.label();
+		const built = asm.label();
+		branchIfNegative(3, passed);
+		asm.bind(built);
+		later(() => {
+			asm.bind(passed);
+			for (let at = 0; at < REGISTER_ARGUMENTS; at++)
+				store(ENTRY_REGISTERS[at]!, passedSlot + at * 8);
+			frameAddress(2, passedSlot);
+			asm.emit(mvnW(3, 3));
+			asm.movConstant(4, Value.undefined);
+			asm.movConstant(7, 0n);
+			asm.b(built);
+		});
+	};
+
 	/**
 	 * Calls the loaded function directly when its code is the callee's. The property or
 	 * binding read that loaded it already ran, so the comparison also covers a replaced
@@ -2470,7 +2608,16 @@ function emit(
 			checkException();
 			exitTo(generic, index, 0);
 		};
-		storeArguments(start + prefix, count);
+		const signature = realms ? undefined : calledSignature(ir, index);
+		// Only the callee's own code takes registers, so a miss writes the vector first.
+		const passes = signature !== undefined || (!realms && passesInRegisters(count));
+		const passVector = () => {
+			asm.emit(movSp(2, SP));
+			asm.movInt32(3, count);
+			asm.movConstant(4, Value.undefined);
+			asm.movConstant(7, 0n);
+		};
+		if (!passes) storeArguments(start + prefix, count);
 		publishRoots(operationRoots(), [], false);
 		storePosition();
 		const callee = readBoxed(ir.operands[start]!, 6);
@@ -2479,10 +2626,8 @@ function emit(
 			const receiver = readBoxed(ir.operands[start + 1]!, 1);
 			if (receiver !== 1) asm.emit(mov(1, receiver));
 		} else asm.movConstant(1, Value.undefined);
-		asm.emit(mov(0, VM), movSp(2, SP));
-		asm.movInt32(3, count);
-		asm.movConstant(4, Value.undefined);
-		asm.movConstant(7, 0n);
+		asm.emit(mov(0, VM));
+		if (!passes) passVector();
 		// Entering a function of another realm switches realms, which the runtime does.
 		if (realms) callLoaded();
 		else {
@@ -2496,12 +2641,31 @@ function emit(
 			);
 			branchTo(Cond.NE, miss);
 			asm.emit(ldr(5, 5, FUNCTION_ENVIRONMENT_OFFSET));
+			if (signature !== undefined) passArguments(signature, start + prefix, count);
+			else if (passes) passRegisters(start + prefix, count);
 			asm.bl(inputs.callee(ir.a[index]!));
+			const unboxed = signature?.returns === Type.number;
+			if (unboxed) {
+				unpublishRoots();
+				takeResult(index, signature);
+				asm.bind(returned);
+			}
 			later(() => {
 				asm.bind(miss);
+				if (passes) {
+					storeArguments(start + prefix, count);
+					passVector();
+				}
 				callLoaded();
-				if (!speculative) asm.b(returned);
+				if (speculative) return;
+				if (unboxed) {
+					unpublishRoots();
+					resultBoxed(index, 0);
+					checkException();
+				}
+				asm.b(returned);
 			});
+			if (unboxed) return;
 		}
 		if (realms && speculative) return;
 		asm.bind(returned);
@@ -3610,6 +3774,10 @@ function emit(
 			case Op.Null:
 				return;
 			case Op.Param: {
+				if (takes !== undefined) {
+					takeParameter(index, takes.parameters[a]!);
+					return;
+				}
 				const missing = asm.label();
 				const to = defGeneral(index);
 				load(T1, argsSlot);
@@ -3686,17 +3854,35 @@ function emit(
 				emitMathCall(index);
 				return;
 			case Op.Call: {
-				storeArguments(b, c);
+				const signature = calledSignature(ir, index);
+				if (signature !== undefined) {
+					publishRoots(operationRoots(), [], false);
+					storePosition();
+					passArguments(signature, b, c);
+					asm.emit(mov(0, VM));
+					asm.movConstant(1, Value.undefined);
+					asm.movConstant(5, 0n);
+					if (furtherFields(ir, index) > 0) asm.emit(movSp(ENTRY_VECTOR, SP));
+					asm.bl(inputs.callee(a));
+					unpublishRoots();
+					takeResult(index, signature);
+					return;
+				}
+				const inRegisters = passesInRegisters(c) && furtherFields(ir, index) === 0;
+				if (!inRegisters) storeArguments(b, c);
 				publishRoots(operationRoots(), [], false);
 				storePosition();
 				asm.emit(mov(0, VM));
 				asm.movConstant(1, Value.undefined);
-				asm.emit(movSp(2, SP));
-				asm.movInt32(3, c);
-				asm.movConstant(4, Value.undefined);
+				if (inRegisters) passRegisters(b, c);
+				else {
+					asm.emit(movSp(2, SP));
+					asm.movInt32(3, c);
+					asm.movConstant(4, Value.undefined);
+					asm.movConstant(7, 0n);
+				}
 				asm.movConstant(5, 0n);
 				asm.movConstant(6, Value.undefined);
-				asm.movConstant(7, 0n);
 				asm.bl(inputs.callee(a));
 				unpublishRoots();
 				helperResult();
@@ -4349,8 +4535,14 @@ function emit(
 						for (let entry = 0; entry < c; entry++)
 							asm.emit(str(readBoxed(ir.operands[b + entry]!, T0), CELL, entry * 8));
 					}
-					const value = readBoxed(a, 0);
-					if (value !== 0) asm.emit(mov(0, value));
+					if (returnsDouble) {
+						if (!isNumber(a)) throw new Error(`${ir.name}: v${index} returns no Number`);
+						const value = readDouble(a, D0);
+						if (value !== D0) asm.emit(fmovD(D0, value));
+					} else {
+						const value = readBoxed(a, 0);
+						if (value !== 0) asm.emit(mov(0, value));
+					}
 				}
 				if (leavePoll >= 0) {
 					asm.emit(ldr(TAG, VM, VM_ENTRY_STACK_LIMIT_OFFSET), cmnImm(TAG, 1));
@@ -4522,8 +4714,16 @@ function emit(
 	asm.emit(mov(VM, 0));
 	// A module body reads no arguments, unless top-level await makes it resumable.
 	if (ir.kind !== "module" || resumable) {
-		store(2, argsSlot);
-		store(3, argcSlot);
+		if (takesVector) {
+			buildVector();
+			store(2, argsSlot);
+			store(3, argcSlot);
+		} else if (ir.signature === undefined) {
+			if (parameters.length > 0) loadParameters();
+		} else {
+			if (returnedFields(ir) > 0) store(ENTRY_VECTOR, argsSlot);
+			if (!inRegisters) spillParameters(store, storeDouble);
+		}
 		store(5, envSlot);
 		if (resumable || ir.op.includes(Op.This)) store(1, thisSlot);
 		if (resumable || invocation) {
@@ -4543,7 +4743,7 @@ function emit(
 		store(ZR, rootBase + RootFrame.inactiveTail);
 		store(ZR, rootBase + RootFrame.inactiveCount);
 	}
-	// Every argument is in the frame, so the entry check's call clobbers nothing live.
+	// What the entry check's call clobbers is in the frame, or put there around it.
 	const entered = asm.label();
 	const enterLimit = asm.label();
 	asm.emit(ldr(TAG, VM, VM_ENTRY_STACK_LIMIT_OFFSET), movSp(T0, SP), cmp(T0, TAG));
@@ -4557,14 +4757,25 @@ function emit(
 	if (generic && exits.some((exit) => exit.target === generic)) emitVersion(generic);
 
 	asm.bind(enterLimit);
-	callHelper(HELPERS.enter, 0);
+	if (inRegisters) spillParameters(store, storeDouble);
+	// The caller of a private entry keeps what it passes alive; the runtime does not.
+	callHelper(
+		HELPERS.enter,
+		0,
+		ir.signature === undefined ? parameters.map(slot) : undefined,
+	);
 	asm.emit(tstByte(0));
 	branchTo(Cond.EQ, exceptionExit);
+	if (inRegisters) spillParameters(load, loadDouble);
 	asm.b(entered);
 
 	// Only what it returns is live, and the helper roots that.
 	if (leavePoll >= 0) {
 		asm.bind(leavePoll);
+		if (returnsDouble) {
+			storeDouble(D0, slot(0));
+			asm.movConstant(0, Value.undefined);
+		}
 		asm.emit(mov(1, 0), mov(0, VM));
 		const further = returnedFields(ir);
 		if (further > 0) {
@@ -4572,6 +4783,7 @@ function emit(
 			asm.movInt32(3, further);
 		}
 		asm.bl(further > 0 ? HELPERS.leaveFields : HELPERS.leave);
+		if (returnsDouble) loadDouble(D0, slot(0));
 		epilogue();
 	}
 

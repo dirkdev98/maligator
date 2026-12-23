@@ -7,6 +7,7 @@ import {
 	NOTHING,
 	Root,
 	rootOf,
+	satisfies,
 	SEVERAL,
 	stepOf,
 	UNKNOWN_RESULT,
@@ -18,10 +19,10 @@ import type {
 	FamilyResult,
 	Found,
 	Origin,
+	PrivateEntry,
 	ResultFact,
 	Step,
 } from "./calls.ts";
-import type { Demand } from "./demand.ts";
 import { formatDiagnostic } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import {
@@ -35,6 +36,7 @@ import {
 } from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, Op } from "./ir.ts";
+import type { Signature } from "./ir.ts";
 import {
 	canonicalHostSpecifier,
 	HOST_IMPORTS,
@@ -999,9 +1001,9 @@ export function evaluationOrder(
 /** A module's families and stores, indexed for resolution. */
 interface ModuleCalls {
 	readonly outline: ModuleOutline;
-	readonly families: ReadonlyMap<string, FamilySummary>;
+	readonly families: Map<string, FamilySummary>;
 	/** By the function they belong to. */
-	readonly entries: ReadonlyMap<string, FamilySummary>;
+	readonly entries: Map<string, FamilySummary>;
 	readonly slots: ReadonlyMap<number, { readonly value: Found; readonly exact: boolean }>;
 	/** By the path to the member. */
 	readonly members: ReadonlyMap<Origin, Found>;
@@ -1074,6 +1076,29 @@ function moduleCalls(outline: ModuleOutline): ModuleCalls {
 			store(members, stepOf(place, `.${name}`), value);
 	}
 	return calls;
+}
+
+/** Names the function of a module that a request most likely reaches, for `privateEntries`. */
+export function calleesWithin(
+	outline: ModuleOutline,
+): (request: CallRequest) => string | undefined {
+	const module = moduleCalls(outline);
+	return ({ callee, exact }) =>
+		(exact
+			? module.local.exactFunctionOf(module, callee[0]!)
+			: module.local.functionOf(module, callee)
+		)?.family;
+}
+
+/** Adds a private entry to an outline, whose calls may be indexed by now. */
+export function addEntry(
+	outline: ModuleOutline & { readonly families: Array<FamilySummary> },
+	summary: FamilySummary & { readonly entry: PrivateEntry },
+): void {
+	outline.families.push(summary);
+	const indexed = indexedCalls.get(outline);
+	indexed?.families.set(summary.name, summary);
+	indexed?.entries.set(summary.entry.family, summary);
 }
 
 /** A place in one module, after every binding on the way to it was followed. */
@@ -1296,11 +1321,12 @@ interface ResolvedTarget {
 	readonly guarded: boolean;
 	/** The part of the result the family uses, when it is known. */
 	readonly result?: ResultFact;
-	/** The private entry that returns all the family asks for, in place of the object. */
+	/** The private entry that gives all the family asks for. */
 	readonly entry?: {
 		readonly symbol: string;
-		/** Per field it returns, in order: its kinds as `Type` bits. */
+		/** Per field it returns in place of the object, in order: its kinds as `Type` bits. */
 		readonly fields: ReadonlyArray<readonly [name: string, kinds: number]>;
+		readonly signature?: Signature;
 	};
 }
 
@@ -1316,8 +1342,9 @@ export function storesBinding(moduleId: string): string {
 }
 
 /**
- * The binding of one part of a family's result: its kinds, a field, or `from`, the
- * calls and classes that decide the rest of it.
+ * The binding of one part of what a call of a family can rely on: the kinds of its
+ * result, a field, `from`, the calls and classes that decide the rest of it, or
+ * `entry`, its private entry.
  */
 function resultBinding(moduleId: string, family: string, part: string): string {
 	return `${moduleId}#<result ${family} ${part}>`;
@@ -1374,30 +1401,36 @@ function localAnswer(module: ModuleCalls, request: CallRequest): LocalAnswer {
 function resolveRequest(
 	resolver: Resolver,
 	module: ModuleCalls,
-	{ callee, exact, consumes }: CallRequest,
+	request: CallRequest,
 	dependencies?: Set<string>,
 ): ResolvedTarget | undefined {
+	const { callee, exact, consumes, numbers } = request;
 	const target = exact
 		? resolver.exactFunctionOf(module, callee[0]!)
 		: resolver.functionOf(module, callee);
 	if (target === undefined) return undefined;
 	const { calls, symbol } = target.module.families.get(target.family)!;
 	if (calls?.needsNew === true) return undefined;
+	const entry = entryFor(target.module, target.family, request);
+	if (
+		target.module !== module &&
+		(numbers !== undefined || consumes?.kinds === true) &&
+		dependencies !== undefined
+	)
+		dependencies.add(resultBinding(target.module.outline.id, target.family, "entry"));
 	const result =
 		consumes === undefined
 			? undefined
-			: consumedPart(
-					resultFacts(resolver, target, consumes, (read, family) => {
-						if (dependencies === undefined || read === module.outline.id) return;
-						for (const part of consumedParts(consumes))
-							dependencies.add(resultBinding(read, family, part));
-					}),
-					consumes,
-				);
-	const entry =
-		consumes?.demand === undefined
-			? undefined
-			: entryFor(target.module, target.family, consumes.demand);
+			: consumes.kinds && entry?.signature?.returns === Type.number
+				? { kinds: Type.number }
+				: consumedPart(
+						resultFacts(resolver, target, consumes, (read, family) => {
+							if (dependencies === undefined || read === module.outline.id) return;
+							for (const part of consumedParts(consumes))
+								dependencies.add(resultBinding(read, family, part));
+						}),
+						consumes,
+					);
 	if (exact && result === undefined && entry === undefined) return undefined;
 	return {
 		symbol,
@@ -1407,21 +1440,26 @@ function resolveRequest(
 	};
 }
 
-/** The private entry of a function when it returns every field of `demand`. */
+/** The private entry of a function when it takes what a request passes and gives what it asks. */
 function entryFor(
 	module: ModuleCalls,
 	family: string,
-	demand: Demand,
+	request: CallRequest,
 ): ResolvedTarget["entry"] {
 	const found = module.entries.get(family);
-	const kinds = module.families.get(family)?.calls?.result?.fields;
-	if (found?.entry === undefined || kinds === undefined) return undefined;
-	const { fields } = found.entry;
-	if (!demand.every((name) => fields.includes(name))) return undefined;
-	return {
+	if (found?.entry === undefined) return undefined;
+	const { fields, signature } = found.entry;
+	if (signature !== undefined && !satisfies(request, signature)) return undefined;
+	const shared = {
 		symbol: found.symbol,
-		fields: fields.map((name) => [name, kinds[name]!] as const),
+		...(signature === undefined ? {} : { signature }),
 	};
+	if (fields.length === 0) return { ...shared, fields: [] };
+	const kinds = module.families.get(family)?.calls?.result?.fields;
+	const demand = request.consumes?.demand;
+	if (kinds === undefined || demand?.every((name) => fields.includes(name)) !== true)
+		return undefined;
+	return { ...shared, fields: fields.map((name) => [name, kinds[name]!] as const) };
 }
 
 function consumedParts({
@@ -1569,6 +1607,17 @@ export function changedCalls(before: ModuleOutline, after: ModuleOutline): Set<s
 		new Map(families.map(({ name, calls }) => [name, calls]));
 	const old = results(before);
 	const current = results(after);
+	const entries = ({ families }: ModuleOutline) =>
+		new Map(
+			families.flatMap(({ symbol, entry }) =>
+				entry === undefined ? [] : [[entry.family, JSON.stringify([symbol, entry])]],
+			),
+		);
+	const oldEntries = entries(before);
+	const currentEntries = entries(after);
+	for (const family of new Set([...oldEntries.keys(), ...currentEntries.keys()]))
+		if (oldEntries.get(family) !== currentEntries.get(family))
+			changed.add(resultBinding(id, family, "entry"));
 	const unknown: FamilyResult = UNKNOWN_RESULT;
 	for (const family of new Set([...old.keys(), ...current.keys()])) {
 		const left = old.get(family);

@@ -47,7 +47,14 @@ import { CodegenLimit, positionTableBytes } from "../codegen.ts";
 import { mayCollect } from "../effects.ts";
 import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
+	isConstant,
 	argumentVectorReads,
+	calledSignature,
+	IN_REGISTERS,
+	parametersOf,
+	passesInRegisters,
+	readsRegistersAlone,
+	REGISTER_ARGUMENTS,
 	definesValue,
 	equalityImmediate,
 	GlobalRead,
@@ -68,7 +75,7 @@ import {
 	positionRow,
 	successors,
 } from "../ir.ts";
-import type { FamilyIr, PositionTable } from "../ir.ts";
+import type { FamilyIr, PositionTable, Signature } from "../ir.ts";
 import { liveness } from "../regalloc.ts";
 import {
 	captureVectors,
@@ -181,6 +188,13 @@ export const INT3 = 0xcc;
 const POSITION_TABLE_ALIGNMENT = 8;
 /** General scratch for tag tests and constants; no operand is ever loaded into it. */
 const TAG = R11;
+/**
+ * Where a private entry takes its parameters, by position, and any other function what a
+ * direct call passes in registers. This backend keeps every value boxed in the frame, so a
+ * Number is passed boxed too and its kind saves the checks. The vector for further fields
+ * takes the place of the callee, which no such entry reads.
+ */
+const ENTRY_REGISTERS: ReadonlyArray<Gpr> = [RDX, R8, R10, RCX];
 const XMM0 = 0;
 const XMM1 = 1;
 const XMM2 = 2;
@@ -231,10 +245,6 @@ const SSE_ARITHMETIC: Readonly<Record<number, SseOp>> = {
 
 const helper = (role: keyof typeof HELPERS) => elfSymbol(HELPERS[role]);
 const SITES = elfSymbol(SITE_SYMBOL);
-
-function isConstant(op: number): boolean {
-	return op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Null;
-}
 
 /** ToBoolean is inline for Numbers, booleans, undefined and null. */
 function truthinessCalls(type: number): boolean {
@@ -331,8 +341,12 @@ export function generateX64(
 	// resumption receives its mode, sent value and activation in their places.
 	const resumable = ir.op[0] === Op.Resuming;
 	const capacity = resumable ? ir.a[ir.op.indexOf(Op.Resume)]! : 0;
-	const regionBase =
+	const takes = ir.signature ?? (readsRegistersAlone(ir) ? IN_REGISTERS : undefined);
+	/** Where a function that needs a vector writes the arguments it gets in registers. */
+	const passedSlot =
 		invocationSlot + (resumable ? 24 : incomingCallee ? 16 : newTarget ? 8 : 0);
+	const takesVector = takes === undefined && (ir.kind !== "module" || resumable);
+	const regionBase = passedSlot + (takesVector ? REGISTER_ARGUMENTS * 8 : 0);
 	const stagingBase = regionBase + regionBytes;
 	const saveBase = stagingBase + stagingBytes;
 	const slotBase = saveBase + 8;
@@ -374,7 +388,7 @@ export function generateX64(
 				ir,
 				new Set(reads),
 				{
-					args: argsSlot,
+					args: takesVector ? argsSlot : undefined,
 					env: envSlot,
 					thisValue: thisSlot,
 					newTarget: invocationSlot,
@@ -391,7 +405,7 @@ export function generateX64(
 			rootCapacity,
 			values.length + (implicitRoots?.get(read)?.size ?? 0),
 		);
-	rootCapacity += features.preciseRoots ? 2 : 0;
+	rootCapacity += features.preciseRoots ? REGISTER_ARGUMENTS : 0;
 	const rootBytes = features.preciseRoots ? RootFrame.values + 8 * rootCapacity : 0;
 	const frameSize = Math.ceil((rootBase + rootBytes + FRAME_RECORD_SIZE) / 16) * 16;
 	if (frameSize > MAX_FRAME)
@@ -1327,6 +1341,27 @@ export function generateX64(
 		});
 	};
 
+	/** Puts the arguments of a call where a private entry with this signature takes them. */
+	const passArguments = ({ parameters }: Signature, start: number, count: number) => {
+		for (const [entry, kinds] of parameters.entries()) {
+			const value = entry < count ? ir.operands[start + entry]! : undefined;
+			if (kinds === Type.number && (value === undefined || !isNumber(value)))
+				throw new Error(`${ir.name}: v${site} passes no Number as argument ${entry}`);
+			const to = ENTRY_REGISTERS[entry]!;
+			if (value === undefined) asm.movImm(to, Value.undefined);
+			else loadBoxed(to, value);
+		}
+	};
+	/** The entry registers of a call that passes no vector, but for receiver and callee. */
+	const passRegisters = (start: number, count: number) => {
+		for (let entry = 0; entry < count; entry++)
+			loadBoxed(ENTRY_REGISTERS[entry]!, ir.operands[start + entry]!);
+		asm.mov(64, RDI, VM);
+		asm.movImm(RCX, BigInt(~count));
+		asm.movImm(R9, 0n);
+		asm.storeImm(64, at(8), 0);
+	};
+
 	/**
 	 * Calls the loaded function directly when its code is the callee's, as in the arm64
 	 * backend. The runtime takes the callee's registers, so a miss only changes the target.
@@ -1336,10 +1371,15 @@ export function generateX64(
 		const start = ir.b[value]!;
 		const prefix = guardedPrefix(op);
 		const count = ir.c[value]! - prefix;
-		storeArguments(start + prefix, count);
+		const signature = features.realms ? undefined : calledSignature(ir, value);
+		// Only the callee's own code takes registers, so a miss writes the vector first.
+		const passes =
+			signature !== undefined || (!features.realms && passesInRegisters(count));
+		if (!passes) storeArguments(start + prefix, count);
 		publishRoots(operationRoots(), []);
 		storePosition();
-		loadEntryArguments(count);
+		if (!passes) loadEntryArguments(count);
+		else asm.mov(64, RDI, VM);
 		if (op === Op.GuardedCallMethod) loadBoxed(RSI, ir.operands[start + 1]!);
 		else asm.movImm(RSI, Value.undefined);
 		loadBoxed(RAX, ir.operands[start]!);
@@ -1361,10 +1401,16 @@ export function generateX64(
 			asm.load(32, TAG, memory(TAG, DefinitionField.function));
 			asm.aluLoad("cmp", 32, TAG, memory(RAX, FUNCTION_INDEX_OFFSET));
 			asm.jcc(Cc.ne, miss);
+			if (signature !== undefined) passArguments(signature, start + prefix, count);
+			else if (passes) passRegisters(start + prefix, count);
 			asm.load(64, R9, memory(RAX, FUNCTION_ENVIRONMENT_OFFSET));
 			asm.call(inputs.callee(callee));
 			later(() => {
 				asm.bind(miss);
+				if (passes) {
+					storeArguments(start + prefix, count);
+					loadEntryArguments(count);
+				}
 				asm.call(helper("callLoaded"));
 				asm.jmp(returned);
 			});
@@ -1416,7 +1462,8 @@ export function generateX64(
 			case Op.Null:
 				return;
 			case Op.Param: {
-				if (located[value] === 0) return;
+				// The prologue stores what comes in registers.
+				if (located[value] === 0 || takes !== undefined) return;
 				const missing = asm.label();
 				asm.movImm(RAX, Value.undefined);
 				asm.aluImm("cmp", 32, at(argcSlot), a);
@@ -1485,9 +1532,29 @@ export function generateX64(
 				emitMathCall(value);
 				return;
 			case Op.Call: {
-				storeArguments(b, c);
-				publishRoots(operationRoots(), []);
-				loadEntryArguments(c);
+				const signature = calledSignature(ir, value);
+				if (signature !== undefined) {
+					publishRoots(operationRoots(), []);
+					storePosition();
+					asm.lea(RAX, at(vectorBase));
+					asm.mov(64, at(0), RAX);
+					passArguments(signature, b, c);
+					asm.mov(64, RDI, VM);
+					asm.movImm(RSI, Value.undefined);
+					asm.movImm(R9, 0n);
+					asm.call(inputs.callee(a));
+					unpublishRoots();
+					helperResult(value);
+					return;
+				}
+				if (passesInRegisters(c) && furtherFields(ir, value) === 0) {
+					publishRoots(operationRoots(), []);
+					passRegisters(b, c);
+				} else {
+					storeArguments(b, c);
+					publishRoots(operationRoots(), []);
+					loadEntryArguments(c);
+				}
 				asm.movImm(RSI, Value.undefined);
 				asm.movImm(RAX, Value.undefined);
 				asm.mov(64, at(0), RAX);
@@ -2001,6 +2068,63 @@ export function generateX64(
 		}
 	};
 
+	/** The parameters that come in registers and are read. */
+	const parameters =
+		takes === undefined ? [] : parametersOf(ir).filter((value) => located[value] === 1);
+	/**
+	 * Gets the parameters the body reads into their registers when they are not there: from
+	 * the vector an ordinary call passes, or `undefined` for one that a direct call left out.
+	 */
+	const loadParameters = () => {
+		const incomplete = asm.label();
+		const vector = asm.label();
+		const taken = asm.label();
+		const read = [...new Set(parameters.map((value) => ir.a[value]!))];
+		// The complement of a count is at most that of a smaller one.
+		asm.aluImm("cmp", 32, RCX, ~(Math.max(...read) + 1));
+		asm.jcc(Cc.g, incomplete);
+		asm.bind(taken);
+		later(() => {
+			asm.bind(incomplete);
+			asm.movImm(RAX, Value.undefined);
+			asm.test(32, RCX, RCX);
+			asm.jcc(Cc.ns, vector);
+			for (const entry of read) {
+				asm.aluImm("cmp", 32, RCX, ~(entry + 1));
+				asm.cmov(Cc.g, 64, ENTRY_REGISTERS[entry]!, RAX);
+			}
+			asm.jmp(taken);
+			asm.bind(vector);
+			asm.mov(64, RAX, RDX);
+			for (const entry of read) {
+				const missing = asm.label();
+				asm.movImm(ENTRY_REGISTERS[entry]!, Value.undefined);
+				asm.aluImm("cmp", 32, RCX, entry);
+				asm.jcc(Cc.le, missing);
+				asm.load(64, ENTRY_REGISTERS[entry]!, memory(RAX, 8 * entry));
+				asm.bind(missing);
+			}
+			asm.jmp(taken);
+		});
+	};
+	/** Writes arguments that came in registers to a vector of the function's own. */
+	const buildVector = () => {
+		const passed = asm.label();
+		const built = asm.label();
+		asm.test(32, RCX, RCX);
+		asm.jcc(Cc.s, passed);
+		asm.bind(built);
+		later(() => {
+			asm.bind(passed);
+			for (let entry = 0; entry < REGISTER_ARGUMENTS; entry++)
+				asm.mov(64, at(passedSlot + 8 * entry), ENTRY_REGISTERS[entry]!);
+			asm.lea(RDX, at(passedSlot));
+			asm.aluImm("xor", 32, RCX, -1);
+			asm.movImm(R8, Value.undefined);
+			asm.jmp(built);
+		});
+	};
+
 	function epilogue(): void {
 		asm.storeImm(64, record(FrameRecord.descriptor), 0);
 		asm.load(64, RBX, at(saveBase));
@@ -2059,8 +2183,19 @@ export function generateX64(
 	);
 	// A module body reads no arguments, unless top-level await makes it resumable.
 	if (ir.kind !== "module" || resumable) {
-		asm.mov(64, at(argsSlot), RDX);
-		asm.mov(64, at(argcSlot), RCX);
+		if (takesVector) {
+			buildVector();
+			asm.mov(64, at(argsSlot), RDX);
+			asm.mov(64, at(argcSlot), RCX);
+		} else {
+			if (ir.signature === undefined && parameters.length > 0) loadParameters();
+			for (const value of parameters)
+				asm.mov(64, slot(value), ENTRY_REGISTERS[ir.a[value]!]!);
+			if (returnedFields(ir) > 0) {
+				asm.load(64, RAX, memory(RBP, 16));
+				asm.mov(64, at(argsSlot), RAX);
+			}
+		}
 		asm.mov(64, at(envSlot), R9);
 		if (resumable || ir.op.includes(Op.This)) asm.mov(64, at(thisSlot), RSI);
 		if (resumable || newTarget) asm.mov(64, at(invocationSlot), R8);
@@ -2128,7 +2263,12 @@ export function generateX64(
 	}
 
 	asm.bind(enterLimit);
-	callHelper("enter", 0);
+	// The caller of a private entry keeps what it passes alive; the runtime does not.
+	callHelper(
+		"enter",
+		0,
+		ir.signature === undefined ? parameters.map((value) => slotBase + 8 * value) : [],
+	);
 	asm.test(8, RAX, RAX);
 	asm.jcc(Cc.e, exceptionExit);
 	asm.jmp(entered);
@@ -2172,7 +2312,10 @@ export function generateX64(
 		relocations,
 		frameSize,
 		savedRbx: saveBase,
-		incomingCallee: resumable || incomingCallee,
+		incomingCallee:
+			resumable ||
+			incomingCallee ||
+			(ir.signature !== undefined && returnedFields(ir) > 0),
 		incomingEntryState: resumable,
 		sites: sites.bytes,
 		siteCount: sites.siteCount,

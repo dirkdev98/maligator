@@ -17,6 +17,7 @@ import {
 import { decodeLocalBranch, FP, isAddImm, isAdrp, isBl, RET, stur, ZR } from "./arm64.ts";
 import { dominates, dominatorTree } from "./dominators.ts";
 import {
+	isConstant,
 	definesValue,
 	forEachValueOperand,
 	GlobalRead,
@@ -388,10 +389,6 @@ export function verifySsa(ir: FamilyIr): void {
 		const end = ir.blockStart[use + 1]!;
 		for (; index < end; index++) forEachValueOperand(ir, index, checkOperand);
 	}
-}
-
-function isConstant(op: number): boolean {
-	return op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Null;
 }
 
 export interface ObjectExpectation {

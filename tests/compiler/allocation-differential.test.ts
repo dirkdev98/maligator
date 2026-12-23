@@ -6335,6 +6335,203 @@ ${source}`);
 	});
 });
 
+describe.skipIf(!buildsNative)("arguments and results in registers", () => {
+	const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+	const show = `const n = +process.argv[2]
+const show = (...values) => console.log(...values.map((value) => Object.is(value, -0) ? "-0" : value))
+`;
+	const everywhere = (files: string | Record<string, string>, entry?: string) => {
+		agreeWithNode(files, undefined, [["7"], ["abc"]], entry);
+		agreeWithNode(files, stress, [["7"]], entry, true);
+	};
+
+	test.each<[name: string, source: string]>([
+		[
+			"values at the edges of an int32 and a double",
+			`
+function add(a, b) { return a + b }
+function scale(a, b) { return a * b - a }
+const clip = (a, b) => (a > b ? b : a)
+const odd = [0, -0, 1, -1, 2147483647, -2147483648, 4294967296, 0.1, 1e308, 5e-324, NaN, Infinity, -Infinity, n]
+for (const x of odd) for (const y of odd) show(add(+x, +y), scale(+x, +y), clip(+x, +y), 1 / clip(+x, +y))
+let sum = 2147483600
+for (let i = 0; i < 100; i++) sum = add(+sum, i)
+show(sum, add(2147483647, 1), scale(65536, 65536), add(-0, -0))`,
+		],
+		[
+			"missing and extra arguments, beside calls that pass all",
+			`
+const log = []
+const seen = (value) => { log.push(value); return +value }
+function add(a, b) { return a + b }
+function step(at, by = 2) { return at * by }
+function either(a, b, c) { return c === undefined ? a - b : a - b + c }
+show(add(+n, 1), add(+n), add(), add(+n, 2, 3), add(+n, seen(4), seen(5), seen(6)))
+show(step(+n, 3), step(+n), step(), step(+n, undefined), step(+n, null))
+show(either(+n, 1), either(+n, 1, 2), either(+n, 1, undefined), log.join())`,
+		],
+		[
+			"every way to call a function that has such an entry",
+			`
+function add(a, b) { return a + b }
+const twice = (a) => a * 2
+function Point(x, y) { this.x = x * 2; this.y = y * 2; this.kind = new.target === undefined }
+function Size(a) { if (this instanceof Size) this.a = a * 2; else return a * 2 }
+const by = add
+show(add(+n, 1), by(+n, 1), add.call(null, +n, 1), add.apply(null, [+n, 1]), add.apply(null, ["a", 1]))
+show(Reflect.apply(add, undefined, [+n, "b"]), add(...[+n, 3]), add.bind(null, +n)(4), [1, 2, "c"].map(add).join())
+show([3, 1, 2].map(twice).join(), [1, 2, 3].reduce(add), ["x", 2].reduce(add, +n), twice(+n))
+show(new Point(+n, 1), new Size(+n).a, new Size("4").a, Reflect.construct(Size, [2]).a)
+function* each() { yield add(+n, 1); return twice(+n) }
+const late = async () => { const first = add(+n, 5); await 0; return add(first * 1, twice(+n)) }
+show([...each()].join()); late().then(show)`,
+		],
+		[
+			"callers that pass another kind",
+			`
+function add(a, b) { return a + b }
+function less(a, b) { return a < b ? "less" : a * b }
+show(add(+n, 1), add("a", 1), add(+n, "b"), add(null, true), add(undefined, 1), add([1], {}), add(3n, 4n))
+show(less(+n, 1), less(1, +n), less("a", "b"), less("2", 3), less({ valueOf: () => 4 }, 2))
+for (const wrong of [[1n, 1], [Symbol.iterator, 1]]) try { add(...wrong) } catch (error) { show(error.name) }
+try { show(add(4n, +n)) } catch (error) { show(error.name) }`,
+		],
+		[
+			"a method, a binding and a prototype replaced while the program runs",
+			`
+class Cursor { constructor() { this.at = 0 } move(by, width) { return this.at = this.at + by * width } }
+const store = (object, name, value) => { object[name] = value }
+const cursor = new Cursor()
+let grow = function (a, b) { return a * b }
+const use = (i) => [cursor.move(+i, 2) - 1, grow(+i, 3) - 1]
+show(...use(n), ...use(1.5))
+grow = (a, b) => \`\${a}/\${b}\`
+show(...use(n))
+store(cursor, "move", function (by, width) { return [this === cursor, by, width, arguments.length] })
+show(...use(2).map(String))
+delete cursor.move
+store(Cursor.prototype, "move", (by) => -by)
+show(...use(0), ...use(3))
+grow = undefined
+try { use(1) } catch (error) { show(error.name) }`,
+		],
+		[
+			"recursion, also until the stack is full",
+			`
+function fib(i) { return i < 2 ? i : fib(i - 1) + fib(i - 2) }
+function gcd(a, b) { return b === 0 ? a : gcd(b, a % b) }
+function down(i) { return i === 0 ? "ground" : down(i - 1) }
+function deep(i) { return deep(i + 1) + 1 }
+const even = (i) => (i === 0 ? true : odd(i - 1)), odd = (i) => (i === 0 ? false : even(i - 1))
+show(fib(12), fib(+n), gcd(48, 36), gcd(1.5, 0.5), gcd(+n, 0), down(9), even(10), odd(+n || 3))
+for (let round = 0; round < 2; round++)
+  try { show(deep(+n)) } catch (error) { show(error.name, error instanceof RangeError) }
+show(fib(5))`,
+		],
+		[
+			"a throw, with its trace",
+			`
+function check(value, most) { if (value * 2 > most) throw new RangeError("over " + most); return value * 2 }
+function outer(value) { return check(+value, 9) + 1 }
+const trace = (run) => {
+  try { return run() } catch (error) {
+    return error.message + error.stack.split("\\n").slice(1, 3).map((line) => /at (\\w+).*:(\\d+:\\d+)/.exec(line).slice(1).join(" ")).join()
+  }
+}
+show(trace(() => outer(1)), trace(() => outer(5)), trace(() => outer(n)))
+let seen = 0
+for (let i = 0; i < 9; i++) try { seen += check(i, 9) } catch { seen += 100 } finally { seen++ }
+show(seen)`,
+		],
+		[
+			"a trace that leaves out the frames up to the function itself",
+			`
+function grow(value, at) { Error.captureStackTrace(at, grow); return value * 2 }
+const caller = (at) => /at (\\w+)/.exec(at.stack.split("\\n")[1])[1]
+function direct(value) { const at = {}; return grow(+value, at) + 1 + caller(at) }
+function indirect(value) { const at = {}; return Reflect.apply(grow, null, [+value, at]) + caller(at) }
+show(direct(n), indirect(n))`,
+		],
+		[
+			"collections while arguments and results are in registers",
+			`
+function label(text, at, size) { return [[text], { at: at * 2 }, text + size * 3] }
+function build(at, size) { let kept = null; for (let i = 0; i < size; i++) kept = { kept: i % 9 ? kept : null, at }; return at * 2 + kept.at }
+function wait(at, rounds) { let sum = 0; for (let i = 0; i < rounds * 1000; i++) sum += at; return sum }
+class Page { constructor(name) { this.name = name } line(text, at) { return [this.name + text, { at: at * 2 }] } }
+const page = new Page("page " + n)
+for (let i = 0; i < 20; i++) show(JSON.stringify(label("text" + i, i * 1.5, +n)), build(i * 0.5, 40), wait(i, 3), JSON.stringify(page.line("line" + i, i / 2)))
+function nest(i, depth) { const own = { i }; return depth > 0 ? nest(i * 2, depth - 1) + own.i : own.i * 1 }
+show(nest(1, 200), nest(+n, 40))`,
+		],
+		[
+			"any arguments, to functions that take registers and that need a vector",
+			`
+const text = (value) => JSON.stringify(value) + typeof value
+const none = () => "none"
+function one(a) { return text(a) }
+function two(a, b) { return [text(a), { b }] }
+function three(a, b, c) { let made = null; for (let i = 0; i < 9; i++) made = { made: i ? made : a }; return [made, b, text(c)] }
+function four(a, b, c, d) { return [text(a), text(b), text(c), text(d)] }
+function second(_, b, __, d) { return [b, text(d)] }
+function some(a, b = [text(a)], c = b) { return [a, b, c] }
+function rest(a, ...others) { return [a, others, others.length] }
+function listed(a) { arguments[0] = "set"; return [a, arguments.length, [...arguments]] }
+function made(a) { return [new.target === undefined, text(a)] }
+function* each(a, b) { yield text(a); yield [b] }
+const late = async (a, b, c) => { await a; return [a, text(b), c] }
+function captured(a, b) { return () => [a, text(b)] }
+class Page { #name = "page"; line(a, b, c) { return [this.#name, a, text(b), c] } all(...lines) { return [this.#name, lines] } }
+const page = new Page()
+const print = (...values) => console.log(JSON.stringify(values))
+for (let i = 0; i < 4; i++) {
+  const x = "x" + i, y = [i], z = i * 1.5
+  print(none(), none(x), none(x, y, z, i), one(), one(x), one(x, y), one(x, y, z), one(x, y, z, i))
+  print(two(), two(x), two(x, y), two(x, y, z), two(x, y, z, i), three(), three(x), three(x, y), three(x, y, z), three(x, y, z, i))
+  print(four(), four(x), four(x, y), four(x, y, z), four(x, y, z, i), second(x, y, z), second(x, y, z, i), second(x))
+  print(some(), some(x), some(x, y), some(x, undefined, z), rest(), rest(x), rest(x, y), rest(x, y, z), rest(x, y, z, i))
+  print(listed(), listed(x), listed(x, y, z), listed(x, y, z, i), made(), made(x), made(x, y), captured(x)(), captured(x, y)(z))
+  print([...each()], [...each(x)], [...each(x, y, z)], page.line(), page.line(x), page.line(x, y, z), page.line(x, y, z, i), page.all(), page.all(x, y, z))
+  late(x, y).then(print); late(x, y, z, i).then(print)
+}`,
+		],
+		[
+			"fields and Numbers through one entry",
+			`
+function place(at, width) { return { line: at - (at % width), column: at % width, text: "at " + at, half: at / 2 } }
+const use = (i) => { const { line, column } = place(+i, 4); return line * 10 + column }
+const all = (i) => { const { half, text, line } = place(i * 3, 5); return text + half + line }
+const keep = (i) => place(i, 4)
+for (const i of [n, 0, -0, 9.5, NaN]) show(use(i), all(i), keep(i).column, JSON.stringify(keep(i)))
+show(keep("6").text)`,
+		],
+	])("%s", (_, source) => {
+		everywhere(show + source);
+	});
+
+	test("functions of another module, also when it stores another one later", () => {
+		everywhere(
+			{
+				"main.mjs": `import * as space from "./math.mjs"
+import { add, clip, swap, Cursor } from "./math.mjs"
+${show}
+const cursor = new Cursor()
+const use = (i) => [add(+i, 1) - 1, clip(i * 2, 9), space.add(+i, 2), cursor.move(+i, 2)]
+show(...use(n), ...use(-0), add("a", 1))
+swap()
+show(...use(n))`,
+				"math.mjs": `export let add = function (a, b) { return a + b }
+export function clip(value, most) { return value > most ? most : value * 1 }
+export class Cursor { move(by, width) { return by * width } }
+export function swap() { add = (a, b) => [a, b].join("+") }
+export const own = [add(1, 2) * 1, clip(3, 4) * 1, clip(5, 4) * 1, new Cursor().move(1, 2) * 1]
+`,
+			},
+			"main.mjs",
+		);
+	});
+});
+
 describe.skipIf(!canLink)("element accesses whose checks ran before their loop", () => {
 	// Each program meets one compiled loop with receivers and limits its guard accepts and
 	// refuses, so the ordinary path runs in the same code as the short one.
