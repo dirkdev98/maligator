@@ -182,6 +182,8 @@ console.log(f(), g(), marker())
 		readonly edits: ReadonlyArray<CallEdit>;
 	}
 
+	/** A call keeps a function from being copied into its callers. */
+	const kept = "function mark() {}\n";
 	const commonJsMain =
 		"import { use, other } from './use.cjs'\nconsole.log(use(7), other(7))\n";
 	const exporting = (a: string, b: string, read: "A" | "B", noise = 1) =>
@@ -190,25 +192,28 @@ function B(s) { return ${b} }
 exports.read = ${read}
 exports.noise = function noise() { return ${noise} }
 `;
-	const numbers = (a: string, b: string) => `export function A(s) { return ${a} }
-export function B(s) { return ${b} }
+	const numbers = (
+		a: string,
+		b: string,
+	) => `${kept}export function A(s) { mark(); return ${a} }
+export function B(s) { mark(); return ${b} }
 `;
 	const forwarding = (read: "A" | "B") => `import { A, B } from "./numbers.js"
 export function read(s) { return ${read}(s) }
 `;
-	const store = (at: string, noise = 1) => `export class Store {
+	const store = (at: string, noise = 1) => `${kept}export class Store {
 	constructor(base) { this.base = base }
-	at(i) { return ${at} }
+	at(i) { mark(); return ${at} }
 	noise() { return ${noise} }
 }
 `;
-	const parsing = (rest = "") => `function A(s) { return s | 0 }
-function B(s) { return \`b\${s}\` }
+	const parsing = (rest = "") => `function A(s) { return Object(s) | 0 }
+function B(s) { return \`b\${Object(s)}\` }
 exports.read = A
-exports.settle = function settle() {}
+exports.settle = function settle() { Object() }
 ${rest}`;
-	const token = (body: string) => `export const kept = []
-export function token(s) { ${body} }
+	const token = (body: string) => `${kept}export const kept = []
+export function token(s) { mark(); ${body} }
 `;
 	const member = (next: string) => `class Token { end = 1; ${next} }
 export function token() { return new Token() }
@@ -228,7 +233,8 @@ export function place(at) { return ${made} }
 		literal: string,
 		read = "place(i).line",
 		noise = 1,
-	) => `function place(i) {
+	) => `${kept}function place(i) {
+	mark()
 	return ${literal}
 }
 export function use(i) { return ${read} }
@@ -239,12 +245,131 @@ export function noise() { return ${noise} }
 		result: string,
 		passed = "+i",
 		noise = 1,
-	) => `export function scale(a, b) { return ${result} }
+	) => `${kept}export function scale(a, b) { mark(); return ${result} }
 export function use(i) { return scale(${passed}, 2) + 1 }
 export function label(i) { return [scale(i, 2)] }
 export function noise() { return ${noise} }
 `;
+	const copying = (result: string, noise = 1) => `export function scale(a, b) {
+	return ${result}
+}
+export function use(i) { return [scale(i, 2)] }
+export function noise() { return ${noise} }
+export class Box { constructor(of) { this.of = of } get(key) { return this.of[key] } }
+`;
+	const picking = (last: string, noise = 1) => `export function pick(record, name) {
+	if (name === "from") return record.from
+	if (name === "to") return record.to
+	return ${last}
+}
+export function first(record) { return pick(record, "from") }
+export function noise() { return ${noise} }
+`;
+	const pickingUse = (name: string) => `import { pick } from "./pick.js"
+export function use(record) { return pick(record, "${name}") }
+export function other(record) { return record.to - 1 }
+`;
+	const wide = Array.from({ length: 12 }, (_, at) => `record.r${at}`).join(" + ");
 	const programs: Record<string, CallProgram> = {
+		"a body that a constant argument shortens": {
+			files: {
+				"main.js": `import { first, noise } from "./pick.js"
+import { other, use } from "./use.js"
+const record = { from: 3, to: 7, rest: { kind: 11 }, kind: 5 }
+console.log(first(record), noise(), use(record), other(record))
+`,
+				"pick.js": picking("record.rest[name]"),
+				"use.js": pickingUse("to"),
+			},
+			edits: [
+				{
+					change: "an unrelated function of the module",
+					files: { "pick.js": picking("record.rest[name]", 2) },
+					emitted: ["pick.js#noise"],
+				},
+				{
+					change: "the constant argument",
+					files: { "use.js": pickingUse("kind") },
+					emitted: ["use.js#use"],
+				},
+				{
+					change: "the body",
+					files: { "pick.js": picking("record[name]", 2) },
+					emitted: ["pick.js#first", "pick.js#pick", "use.js#use"],
+				},
+				{
+					change: "the body, over the size that is copied",
+					files: { "pick.js": picking(wide, 2) },
+					emitted: ["pick.js#first", "pick.js#pick", "use.js#use"],
+				},
+				{
+					change: "the body, back to one whose products are stored",
+					files: { "pick.js": picking("record[name]", 2) },
+					emitted: [],
+				},
+				{
+					// For a caller this equals the body over the size: there is none to copy, and
+					// the record of `use.js` still holds that product.
+					change: "the body, which now calls itself",
+					files: {
+						"pick.js": picking('name === "kind" ? pick(record, "to") : record[name]', 2),
+					},
+					emitted: ["pick.js#first", "pick.js#pick"],
+				},
+			],
+		},
+		"a body that its callers copied": {
+			files: {
+				"main.js": `import { use } from "./scale.js"
+import { area, other, read } from "./use.js"
+console.log(use(7), area(7), other(7), read("a"))
+`,
+				"scale.js": copying("a * b"),
+				"use.js": `import { Box, scale } from "./scale.js"
+const box = new Box({ a: 1 })
+export function area(i) { return scale(i, 3) - 1 }
+export function other(i) { return i - 1 }
+export function read(key) { return box.get(key) }
+`,
+			},
+			edits: [
+				{
+					change: "another function",
+					files: { "scale.js": copying("a * b", 2) },
+					emitted: ["scale.js#noise"],
+				},
+				{
+					change: "the body",
+					files: { "scale.js": copying("a + b", 2) },
+					emitted: ["scale.js#scale", "scale.js#use", "use.js#area"],
+				},
+				{
+					change: "only where the body reports a throw",
+					files: { "scale.js": copying("  a + b", 2) },
+					emitted: ["scale.js#scale", "scale.js#use", "use.js#area"],
+				},
+				{
+					change: "the body into one that is not copied",
+					files: { "scale.js": copying("[a, b].join()", 2) },
+					emitted: ["scale.js#scale", "scale.js#use", "use.js#area"],
+				},
+				{
+					change: "a body that is not copied",
+					files: { "scale.js": copying("[b, a].join()", 2) },
+					emitted: ["scale.js#scale"],
+				},
+				{
+					change: "a copied method",
+					files: {
+						"scale.js": copying("[b, a].join()", 2).replace(
+							"this.of[key]",
+							'this.of["a"]',
+						),
+					},
+					emitted: ["scale.js#<module>/<get>", "use.js#read"],
+				},
+			],
+		},
 		"a CommonJS export": {
 			files: {
 				"main.js": commonJsMain,
@@ -502,15 +627,11 @@ exports.settle = function settle() { parse.settle() }
 				{
 					change: "a cycle that reads the exports before they are complete",
 					files: {
-						"parse.cjs": `const { use } = require("./use.cjs")\n${parsing("exports.settle = () => { console.log(typeof use) }\n")}`,
+						"parse.cjs": parsing(
+							'const { use } = require("./use.cjs")\nexports.settle = () => { console.log(typeof use) }\n',
+						),
 					},
-					emitted: [
-						"parse.cjs#<commonjs>",
-						"parse.cjs#<commonjs>/<arrow 1>",
-						"parse.cjs#<commonjs>/A",
-						"parse.cjs#<commonjs>/B",
-						"parse.cjs#<commonjs>/settle",
-					],
+					emitted: ["parse.cjs#<commonjs>", "parse.cjs#<commonjs>/<arrow 1>"],
 				},
 				{
 					change: "a write through an alias in a third module",

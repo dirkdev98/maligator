@@ -7,7 +7,7 @@ import {
 	POSITION_ROW_SIZE,
 	SITE_SYMBOL,
 } from "../abi.ts";
-import { VerificationError, verifyDefinitionRow } from "../verify.ts";
+import { rowPointers, VerificationError, verifyDefinitionRow } from "../verify.ts";
 import { decode, Opcode, RBP, RBX, RDI, RDX, RAX, RIP, RSP } from "./assembler.ts";
 import type { Decoded } from "./assembler.ts";
 import {
@@ -24,6 +24,8 @@ export interface X64ObjectExpectation {
 	readonly symbol: string;
 	/** The family's definition row symbol and section. */
 	readonly definition: { readonly symbol: string; readonly section: string };
+	/** The definition row symbols its copied positions name. */
+	readonly copied?: ReadonlyArray<string>;
 	/** The size of the family's site section, when it has one. */
 	readonly sites?: number;
 	/** ELF symbols the family may reference besides the pack's helpers. */
@@ -186,15 +188,19 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 	if (!defined.has(expected.symbol)) fail("family symbol is not defined");
 	if (sites && !defined.has(SITES)) fail("site symbol is not defined");
 	if (!defined.has(expected.definition.symbol)) fail("definition symbol is not defined");
+	const pointers = rowPointers(row.length, expected.symbol, expected.copied ?? []);
 	const rows = image.relocations(data.index);
 	if (
-		rows.length !== 1 ||
-		rows[0]!.offset !== 0 ||
-		rows[0]!.type !== RelocationType.abs64 ||
-		rows[0]!.addend !== 0 ||
-		rows[0]!.symbol.name !== expected.symbol
+		rows.length !== pointers.length ||
+		pointers.some(
+			({ offset, symbol }, index) =>
+				rows[index]!.offset !== offset ||
+				rows[index]!.type !== RelocationType.abs64 ||
+				rows[index]!.addend !== 0 ||
+				rows[index]!.symbol.name !== symbol,
+		)
 	)
-		fail("definition row does not point at the family");
+		fail("definition row does not point at the family and what it copied");
 
 	const textBytes = image.content(text!);
 	const table = new DataView(

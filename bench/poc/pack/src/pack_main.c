@@ -193,6 +193,9 @@ static_assert(offsetof(MalPocDefinition, positions) == 32, "mal_poc.h definition
 static_assert(offsetof(MalPocDefinition, file_length) == 36, "mal_poc.h definition file length");
 static_assert(offsetof(MalPocDefinition, line) == 40, "mal_poc.h definition line");
 static_assert(offsetof(MalPocDefinition, column) == 44, "mal_poc.h definition column");
+static_assert(offsetof(MalPocDefinition, copied_count) == 60, "mal_poc.h definition copied count");
+static_assert(sizeof(MalPocCopiedPosition) == 16 && offsetof(MalPocCopiedPosition, caller) == 8,
+    "mal_poc.h copied position");
 static_assert(offsetof(MalPocDefinition, site_count) == 48, "mal_poc.h definition site count");
 static_assert(offsetof(MalPocDefinition, key_count) == 52, "mal_poc.h definition key count");
 static_assert(sizeof(MalPocPosition) == 8, "mal_poc.h position row size");
@@ -295,7 +298,8 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
         (!(row->worker_alias_bytes || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY)) ||
             (row->flags & MAL_POC_DEFINITION_WORKER_ENTRY)) &&
         row->position_count >= 0 && (row->position_count == 0 || row->positions > 0) && row->line >= 1 &&
-        row->column >= 0 && row->site_count >= 0 && row->key_count >= 0;
+        row->column >= 0 && row->site_count >= 0 && row->key_count >= 0 &&
+        row->copied_count >= 0 && row->copied_count <= row->position_count;
 }
 
 /*
@@ -319,12 +323,18 @@ const char *mal_poc_worker_aliases(const MalPocDefinition *row) {
     return mal_poc_row_file(row) + mal_poc_padded((usize) row->file_length);
 }
 
+static const MalPocCopiedPosition *mal_poc_copied_positions(const MalPocDefinition *row) {
+    return (const MalPocCopiedPosition *)
+        (mal_poc_worker_aliases(row) + mal_poc_padded((usize) row->worker_alias_bytes));
+}
+
 /* The row after `row`, or nullptr when the row overruns the section. */
 static MalPocDefinition *mal_poc_next_definition(MalPocDefinition *row) {
     usize left = (usize) (mal_poc_definitions_end - (byte *) row);
     if (left < sizeof *row || !mal_poc_row_well_formed(row)) return nullptr;
     usize size = sizeof *row + mal_poc_padded(mal_poc_name_bytes(row)) + mal_poc_padded((usize) row->file_length)
-        + mal_poc_padded((usize) row->worker_alias_bytes);
+        + mal_poc_padded((usize) row->worker_alias_bytes)
+        + (usize) row->copied_count * sizeof *mal_poc_copied_positions(row);
     if (size > left || (row->worker_alias_bytes > 0 &&
         mal_poc_worker_aliases(row)[row->worker_alias_bytes - 1] != '\0')) return nullptr;
     return (MalPocDefinition *) ((byte *) row + size);
@@ -516,6 +526,8 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     i32 module_records = -1;
     bool module_entry = false;
     for (i32 index = 1; index <= count; index++) {
+        // Copied positions name functions of later rows.
+        definition_rows[index]->function = index;
         if (definition_rows[index]->flags & MAL_POC_DEFINITION_MODULE_GRAPH)
             module_records = definition_rows[index]->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT;
         if (definition_rows[index]->flags & MAL_POC_DEFINITION_MODULE_ENTRY) module_entry = true;
@@ -552,7 +564,6 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     i32 commonjs = 0;
     for (i32 index = 1; index <= count; index++) {
         MalPocDefinition *row = definition_rows[index];
-        row->function = index;
         if (row->flags & MAL_POC_DEFINITION_COMMONJS) {
             commonjs_ids[index] = commonjs;
             commonjs_functions[commonjs++] = index;
@@ -576,17 +587,34 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
         else free(file);
         const MalPocPosition *rows = mal_poc_row_positions(row, index > linked);
         MalLineEntry *entries = &line_entries[position];
+        i32 first = position;
+        i32 own = row->position_count - row->copied_count;
+        const MalPocCopiedPosition *copied = mal_poc_copied_positions(row);
         for (i32 entry = 0; entry < row->position_count; entry++) {
             MalPocPosition at = rows[entry];
             if (at.line < 0 || at.column < 1) {
                 fprintf(stderr, "mal_poc: a position table row is malformed\n");
                 abort();
             }
+            const MalPocDefinition *function = row;
+            i32 inlined = -1;
+            i32 caller = -1;
+            if (entry >= own) {
+                MalPocCopiedPosition from = copied[entry - own];
+                if (from.function == nullptr || from.function->function < 1 || from.function->function > count ||
+                    from.caller < 0 || from.caller > own) {
+                    fprintf(stderr, "mal_poc: a copied position is malformed\n");
+                    abort();
+                }
+                function = from.function;
+                inlined = function->function;
+                if (from.caller > 0) caller = first + from.caller - 1;
+            }
             source_positions[position] = (MalSourcePos) {
-                .line = row->line + at.line,
-                .column = (at.line == 0 ? row->column : 0) + at.column - 1,
-                .inlined_function_index = -1,
-                .caller_pos_id = -1,
+                .line = function->line + at.line,
+                .column = (at.line == 0 ? function->column : 0) + at.column - 1,
+                .inlined_function_index = inlined,
+                .caller_pos_id = caller,
             };
             entries[entry] = (MalLineEntry) {.start_ip = 0, .pos_id = position};
             position++;

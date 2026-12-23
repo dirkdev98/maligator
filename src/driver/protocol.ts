@@ -33,6 +33,14 @@ export type OutputRequest = (
 	readonly evalPolicy?: Exclude<EvalPolicy, false>;
 };
 
+/**
+ * Whether an output copies no function's body to its callers, as `planFamily` plans it. The
+ * inputs of its families then leave out the bodies, which an edit would else change.
+ */
+export function keepsCalls(output: OutputRequest): boolean {
+	return output.kind === "portable" || output.target.realms === true;
+}
+
 export interface CompileRequest {
 	readonly type: "compile";
 	readonly job: number;

@@ -545,7 +545,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		}
 		const op = ir.op[index]!;
 		if (
-			(isComparison(op) || op === Op.UnitEq || op === Op.UnitNe) &&
+			(isComparison(op) || op === Op.UnitEq || op === Op.UnitNe || op === Op.IsCallee) &&
 			reads === 1 &&
 			ir.op[index + 1] === Op.Branch &&
 			ir.a[index + 1] === index
@@ -779,6 +779,7 @@ function mayCallAt(
 		case Op.Check:
 		case Op.IsEmpty:
 		case Op.IsNullish:
+		case Op.IsCallee:
 		case Op.Resuming:
 		case Op.Restore:
 			return false;
@@ -1994,6 +1995,20 @@ function emit(
 				commitGeneral(index, to);
 			}
 		};
+		if (op === Op.IsCallee) {
+			const miss = targets?.falsy ?? asm.label();
+			requireCell(T1, readBoxed(b, T0), heapType.function, miss);
+			asm.address(T2, inputs.calleeRow(a));
+			asm.emit(
+				ldrW(T2, T2, DefinitionField.function),
+				ldrW(TAG, T1, FUNCTION_INDEX_OFFSET),
+				cmpW(TAG, T2),
+			);
+			// Whatever branches here compared unequal, so the flags hold the answer.
+			if (targets === undefined) asm.bind(miss);
+			finish(Cond.EQ, true);
+			return;
+		}
 		if (op === Op.UnitEq || op === Op.UnitNe) {
 			const cond = op === Op.UnitEq ? Cond.EQ : Cond.NE;
 			const unit = ir.c[index]!;
@@ -3827,6 +3842,7 @@ function emit(
 			case Op.StrictNe:
 			case Op.UnitEq:
 			case Op.UnitNe:
+			case Op.IsCallee:
 				if (body.fused[index] === 0) emitComparison(index);
 				return;
 			case Op.Neg:

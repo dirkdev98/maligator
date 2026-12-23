@@ -87,6 +87,8 @@ const EFFECTS = (() => {
 		Op.CodeUnit,
 		Op.UnitEq,
 		Op.UnitNe,
+		// The code of a function is no state either.
+		Op.IsCallee,
 		Op.Resuming,
 	])
 		effects[op] = NONE;

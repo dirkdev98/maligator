@@ -1,13 +1,17 @@
 import { describe, expect, test } from "vitest";
 import { indexPhis, isGuardedCall, Op } from "../../src/compiler/ir.ts";
 import { inferTypes, Type } from "../../src/compiler/types.ts";
-import { planUse } from "./program.ts";
+import { planUse as planUseOf } from "./program.ts";
 
 /**
  * Item C: which function a call reaches and what its callers may assume about the
  * result. Each case compiles whole modules and reads the linked plan of `use`, which
  * every output lowers.
  */
+
+/** The helpers here are small enough to copy, and the subject is the call that is left. */
+const planUse = (files: Parameters<typeof planUseOf>[0]) =>
+	planUseOf(files, { keepCalls: true });
 
 type Files = Parameters<typeof planUse>[0];
 

@@ -1,13 +1,17 @@
 import { describe, expect, test } from "vitest";
 import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
 import { Type } from "../../src/compiler/types.ts";
-import { planUse } from "./program.ts";
+import { planUse as planUseOf } from "./program.ts";
 
 /**
  * Owner: F, representations across known calls. A function whose callers in its module
  * pass Numbers gets a private entry that takes them unboxed; every other caller keeps
  * the public one. Each case reads the linked plan of `use` and of the entries it calls.
  */
+
+/** The helpers here are small enough to copy, and the subject is the call that is left. */
+const planUse = (files: Parameters<typeof planUseOf>[0]) =>
+	planUseOf(files, { keepCalls: true });
 
 type Case = readonly [name: string, source: string];
 

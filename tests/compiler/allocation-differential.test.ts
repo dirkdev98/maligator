@@ -6557,6 +6557,327 @@ export const own = [add(1, 2) * 1, clip(3, 4) * 1, clip(5, 4) * 1, new Cursor().
 	});
 });
 
+describe.skipIf(!buildsNative)("calls that run a copy of the body they reach", () => {
+	const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+	const show = `const n = +process.argv[2]
+const text = (value) => Object.is(value, -0) ? "-0" : typeof value === "symbol" ? "symbol" : String(value)
+const show = (...values) => console.log(...values.map(text))
+const attempt = (run) => { try { return text(run()) } catch (error) { return error?.name ?? text(error) } }
+const frames = (error, count) => error.stack.split("\\n").slice(1, count + 1)
+  .map((line) => /([\\w$]+) \\(.*?([\\w.]+:\\d+:\\d+)\\)$/.exec(line)?.slice(1).join(" ")).join(", ")
+const trace = (run, count) => { try { return text(run()) } catch (error) { return error.name + ": " + frames(error, count) } }
+const odd = [0, -0, 1, -7, 2147483647, 0.5, NaN, Infinity, "12", "pear", null, undefined, true, 9n, Symbol.iterator, {}, n]
+`;
+	const everywhere = (files: string | Record<string, string>, entry?: string) => {
+		agreeWithNode(files, undefined, [["7"], ["abc"]], entry);
+		agreeWithNode(files, stress, [["7"]], entry, true);
+	};
+
+	test.each<[name: string, source: string]>([
+		[
+			"any operands, whose conversions run user code in the same order",
+			`
+function blend(a, b) { return (a - b) * (a + b) }
+function within(value, low, high) { return value >= low && value <= high }
+const log = []
+const noisy = (name, value) => ({ valueOf() { log.push(name); if (value === "throw") throw new RangeError(name); return value } })
+const use = (a, b) => blend(a, b)
+const between = (a, b, c) => within(a, b, c)
+for (const a of odd) for (const b of odd) show(attempt(() => use(a, b)), attempt(() => between(a, b, 9)))
+show(attempt(() => use(noisy("a", 3), noisy("b", 4))), attempt(() => use(noisy("c", 3), noisy("d", "throw"))), attempt(() => between(noisy("e", 5), noisy("f", 1), noisy("g", 8))))
+show(log.join())`,
+		],
+		[
+			"arguments in order, extra ones too, and one that throws",
+			`
+const log = []
+const seen = (value) => { log.push(value); return value }
+const fail = (value) => { log.push("fail " + value); throw new TypeError("fail") }
+function first(a) { return a }
+function sum(a, b) { return a + b }
+const use = (i) => [first(seen(i), seen(i + 1), seen(i + 2)), sum(seen(i), seen(2)), sum(first(seen(3)), first(seen(4)))]
+const broken = (i) => sum(seen(i), fail(i), seen("never"))
+show(...use(n), attempt(() => broken(n)), attempt(() => first(1, fail(2))), log.join())`,
+		],
+		[
+			"missing arguments, defaults and a parameter the body assigns",
+			`
+function step(at, by = 2) { return at + by }
+function half(at) { at = at / 2; return at }
+function either(a, b) { return b === undefined ? a : b }
+function clamp(value, low) { if (value < low) value = low; return value }
+const use = (i) => [step(i), step(i, undefined), step(i, null), step(i, 5, 6), step(), half(i), i, half(), either(i), either(i, 0), either(), clamp(i, 9), clamp(9, i), i]
+show(...use(n)); show(...use("4")); show(...use(-0))
+for (let i = 0; i < 3; i++) { let j = i; j = half(j) + step(j); show(i, j) }`,
+		],
+		[
+			"recursion of one function and of two",
+			`
+function down(i) { return i === 0 ? "ground" : down(i - 1) }
+const even = (i) => (i === 0 ? true : odds(i - 1)), odds = (i) => (i === 0 ? false : even(i - 1))
+function twice(i) { return i * 2 }
+function deep(i) { return twice(i) + deep(i + 1) }
+const use = (i) => [down(i), even(i), odds(i)]
+show(...use(6), ...use(1))
+for (let round = 0; round < 2; round++) show(attempt(() => deep(n)))
+show(twice(n))`,
+		],
+		[
+			"methods, their receivers, and classes that override them",
+			`
+class Shape {
+  constructor(width) { this.width = width }
+  get area() { return this.width * this.width }
+  scaled(by) { return this.width * by }
+  self() { return this }
+  add(by) { this.width += by; return this.width }
+}
+class Square extends Shape { scaled(by) { return "square " + super.scaled(by) } }
+const shape = new Shape(3)
+const use = (of, by) => [of.scaled(by), of.self() === of, of.add(by), of.width, of.area]
+show(...use(shape, 2), ...use(new Square(4), 5))
+const { self, scaled } = shape
+show(self(), attempt(() => scaled(2)), self.call(5), attempt(() => use({ scaled: () => 1, self: () => 2, add: () => 3 }, 1)), attempt(() => use(null, 1)))
+shape.scaled = (by) => "own " + by
+show(...use(shape, 2))
+Shape.prototype.scaled = function (by) { return [this.width, by, arguments.length].join("/") }
+delete shape.scaled
+show(...use(shape, 2))`,
+		],
+		[
+			"a method that stops being the one a call was resolved to",
+			`
+class Meter {
+  constructor(at) { this.at = at }
+  move(by) { this.at += by; return this.at }
+  peek(name) { return this[name] }
+  whole() { return this }
+}
+const meter = new Meter(1)
+const use = (i) => [meter.move(i), meter.peek("at"), meter.whole() === meter, meter.move(), meter.peek("at", i)]
+const during = (i) => meter.move((Meter.prototype.move = function (by) { return [this === meter, by, arguments.length].join() }, i))
+show(...use(2)); meter.at = 5; show(during(3)); show(...use(4))
+meter.peek = (name) => "own " + name; show(...use(5))
+meter.whole = null; show(attempt(() => use(6)))
+delete meter.whole; Object.setPrototypeOf(meter, { move: () => "moved", get whole() { throw new RangeError("whole") } }); show(attempt(() => use(7)))
+Object.setPrototypeOf(meter, null); show(attempt(() => use(8)), meter.at)`,
+		],
+		[
+			"a function called by its name and through a value that may hold another",
+			`
+const seen = []
+function tick() { seen.push("tick") }
+function long() { for (let i = 0; i < 3; i++) seen.push(i); for (let i = 0; i < 3; i++) seen.push([i]) }
+const other = () => { seen.push("other") }
+function first(f = tick, g = long) { tick(); f(); long(); g() }
+function last(f = tick, g = long) { f(); tick(); g(); long() }
+for (const f of [undefined, other]) { first(f, f); last(f, f); show(seen.splice(0).join()) }`,
+		],
+		[
+			"functions that are replaced while the program runs",
+			`
+let pick = (value) => value + 1
+const table = { read: (value) => value * 2 }
+const other = (value) => "other " + value
+const use = (i) => [pick(i), table.read(i)]
+const during = (i) => pick((pick = other, i))
+show(...use(n)); show(during(n), ...use(n))
+table.read = other; show(...use(n))
+pick = undefined; show(attempt(() => use(n)))
+pick = { valueOf: () => 1 }; show(attempt(() => use(n)))
+pick = class { constructor() { this.a = 1 } }; show(attempt(() => use(n)))
+pick = new Proxy(other, { apply: (target, self, [value]) => "trapped " + target(value) }); show(...use(n))
+pick = other.bind(null, "bound"); show(...use(n))`,
+		],
+		[
+			"bodies that see how they were called or keep their variables",
+			`
+function count(a) { return arguments.length + a }
+function linked(a) { arguments[0] = 9; return a }
+function kind(a) { return new.target === undefined ? a : { a } }
+function later(a) { return () => a++ }
+function rest(a, ...others) { return others.length + a }
+const use = (i) => { const one = later(i), two = later(i); return [count(i, 2, 3), linked(i), kind(i), new kind(i).a, one(), one(), two(), rest(i, 1, 2)] }
+show(...use(n)); show(...use(1))`,
+		],
+		[
+			"a copy in a loop, a handler, a generator and an async function",
+			`
+function mix(a, b) { return (a * 31 + b) % 1009 }
+function field(record, name) { if (name === "a") return record.a; if (name === "b") return record.b; return record.c[name] }
+let sum = 0
+for (let i = 0; i < 400; i++) { sum = mix(sum, i); if (sum % 7 === 0) continue; for (let j = 0; j < 2; j++) sum = mix(j, sum) }
+show(sum)
+const guarded = (record) => { let at = 0; try { at = 1; at += field(record, "a"); at += field(record, "b") } catch (error) { return [at, error.name].join() } finally { at = mix(at, 5) } return at }
+show(guarded({ a: 1, b: 2 }), guarded(null), guarded({ a: 2, get b() { throw new RangeError("b") } }))
+function* each(from) { for (let i = from; i < 4; i++) { const got = yield mix(i, from); from = mix(got ?? 1, i) } return mix(from, 1) }
+const steps = each(1); show(steps.next().value, steps.next(5).value, steps.next(6).value, JSON.stringify(steps.next()))
+const wait = async (a) => { const one = mix(a, 1); const two = mix(await one, await mix(one, 2)); return [one, two, field({ a: two }, "a")].join() }
+wait(n).then(show, show)
+wait("4").then(show, show)`,
+		],
+		[
+			"a body with a loop of its own",
+			`
+function count(to) { let at = 0; while (at < to) at++; return at }
+const once = (i) => count(i)
+const nested = (i) => { let sum = 0; for (let j = 0; j < i; j++) sum += count(j); return sum }
+show(once(n), once("4"), once(-1), once(null), nested(n), nested(3))
+show(attempt(() => once({ valueOf() { throw new RangeError("to") } })), attempt(() => once(1n)))`,
+		],
+		[
+			"several copies of one body in a caller, which keep their own values",
+			`
+function wrap(value, name) { return { value, name } }
+function pickBy(record, flag) { return flag ? record.value : record.name }
+const use = (i) => {
+  const a = wrap(i, "a"), b = wrap(a, "b"), c = wrap(b, "c")
+  return [pickBy(a, true), pickBy(a, false), pickBy(b, true) === a, pickBy(c, i > 3) === b, pickBy(c, i <= 3)]
+}
+show(...use(n)); show(...use(2)); show(wrap(1) === wrap(1))
+const kept = []
+for (let i = 0; i < 50; i++) kept.push(wrap("text" + i, [i]))
+show(kept.map((one) => pickBy(one, true) + pickBy(one, false)).join())`,
+		],
+		[
+			"a throw in a copy, with the frames and positions of a call",
+			`
+function read(record) { return record.inner.value }
+function total(a, b) {
+  return a * 2 +
+    a / b
+}
+class Cell { constructor(of) { this.of = of } load(key) { return this.of[key] } }
+const bad = { get value() { throw new RangeError("value") }, valueOf() { throw new RangeError("number") } }
+const one = (record) => read(record)
+const two = (a, b) => { const before = 1; return before + total(a, b) + total(b, a) }
+const cell = new Cell(bad), empty = new Cell(null)
+const three = (key) => cell.load(key)
+const four = (key) => empty.load(key)
+const twice = (record, other) => read(record) + read(other)
+show(trace(() => one({}), 3), trace(() => one({ inner: bad }), 4))
+show(trace(() => two(1, bad), 4), trace(() => two(bad, 1), 4), trace(() => two(1n, 2), 3))
+show(trace(() => three("value"), 4), trace(() => four("value"), 3))
+show(trace(() => twice({ inner: 1 }, { inner: bad }), 4), trace(() => twice({ inner: bad }, {}), 4), trace(() => twice({ inner: 1 }, {}), 3))`,
+		],
+		[
+			"a throw in a copy that a private entry holds, with three frames",
+			`
+const bad = { get value() { throw new RangeError("value") } }
+function read(record) { return record.value }
+function scale(value, record) { return value * 2 + value / 3 - read(record) }
+function place(value, record) { return { at: value, read: read(record), text: "at " + value } }
+const numbers = (value, record) => scale(+value, record) + 1
+const fields = (value, record) => { const { at, read } = place(value, record); return at + read }
+show(numbers(n, { value: 1 }), fields(n, { value: 1 }))
+show(trace(() => numbers(n, bad), 4), trace(() => fields(n, bad), 4))
+show(trace(() => numbers(n, null), 3), trace(() => fields(n, null), 3))`,
+		],
+		[
+			"a trace cut at a copied function, and at the caller of one",
+			`
+let cut
+const target = { get value() { const at = {}; Error.captureStackTrace(at, cut); return frames(at, 2).replace(/, run module_job.*|^run module_job.*/, "") } }
+function read(record) { return record.value }
+function outer(record) { return read(record) + "." }
+function scale(value, record) { return value * 2 + value / 3 + ": " + read(record) }
+function place(value, record) { return { at: value, read: read(record), text: "at " + value } }
+const plain = (record) => outer(record)
+const numbers = (value, record) => scale(+value, record) + "!"
+const fields = (value, record) => { const { at, read } = place(value, record); return at + read }
+for (cut of [undefined, read, outer, scale, place, plain, numbers, fields])
+  show(plain(target), numbers(n, target), fields(n, target))`,
+		],
+		[
+			"a stack overflow in a caller, with its own frames",
+			`
+function half(value) { return value / 2 }
+function deep(value) {
+  return half(value) +
+    deep(value + 1)
+}
+try { deep(n) } catch (error) { show(error.name, frames(error, 6).split(", ").slice(2).join()) }`,
+		],
+		[
+			"collections while a copy runs",
+			`
+function pair(a, b) { return [a, { b }] }
+function join(a, b) { return a + "-" + b }
+function named(record, key) { return record[key] + record.tail }
+const use = (i) => { const [a, { b }] = pair("left" + i, "right" + i); return join(a, b) + named({ ["key" + i]: join(b, a), tail: "tail" + i }, "key" + i) }
+for (let i = 0; i < 30; i++) show(use(i))`,
+		],
+	])("%s", (_, source) => {
+		everywhere(show + source);
+	});
+
+	test("sloppy functions, whose receiver is an object", () => {
+		everywhere(
+			{
+				"package.json": "{}",
+				"main.js": `${show}
+function self() { return this }
+function strict() { "use strict"; return this }
+const direct = () => [self() === globalThis, strict() === undefined]
+const through = (record) => [typeof record.self(), typeof record.strict(), record.self() === record]
+show(...direct(), ...through({ self, strict }), typeof self.call(n), typeof strict.call(n))
+function assign(a) { a = a + 1; return a }
+show(assign(n), n)`,
+			},
+			"main.js",
+		);
+	});
+
+	test("stores and deletes in the mode of the function they come from", () => {
+		everywhere(
+			{
+				"package.json": "{}",
+				"main.js": `${show}
+const { sloppy, strict } = require("./modes.js")
+const fromSloppy = (record) => [attempt(() => strict.store(record, 2)), attempt(() => strict.drop(record))]
+const inSloppy = (record) => strict.store(record, 3)
+const within = (record) => { "use strict"; return [attempt(() => sloppy.store(record, 4)), attempt(() => sloppy.drop(record))] }
+const inStrict = (record) => { "use strict"; return sloppy.store(record, 5) }
+for (const make of [() => Object.freeze({ at: 1 }), () => ({ at: 1 }), () => ({ get at() { return 6 } })])
+  show(...fromSloppy(make()), attempt(() => inSloppy(make())), ...within(make()), attempt(() => inStrict(make())))`,
+				"modes.js": `exports.sloppy = {
+  store(record, value) { record.at = value; return record.at },
+  drop(record) { return delete record.at }
+}
+exports.strict = {
+  store(record, value) { "use strict"; record.at = value; return record.at },
+  drop(record) { "use strict"; return delete record.at }
+}
+`,
+			},
+			"main.js",
+		);
+	});
+
+	test("functions of another module, also in a trace", () => {
+		everywhere(
+			{
+				"main.mjs": `import { add, clip, Cursor, read, swap } from "./shared.mjs"
+${show}
+const cursor = new Cursor()
+const use = (i) => [add(i, 1), clip(i, 3), clip("x", 3), cursor.move(i, 2)]
+const nested = (record) => read(record)
+show(...use(n)); swap(); show(...use(n))
+show(trace(() => nested(null), 3), trace(() => nested({ get value() { throw new RangeError("value") } }), 4))`,
+				"shared.mjs": `export let add = (a, b) => a + b
+export function clip(value, most) { return value > most ? most : value }
+export function read(record) {
+  return record.value
+}
+export class Cursor { move(by, width) { return by * width } }
+export function swap() { add = (a, b) => [a, b].join("+") }
+`,
+			},
+			"main.mjs",
+		);
+	});
+});
+
 describe.skipIf(!canLink)("element accesses whose checks ran before their loop", () => {
 	// Each program meets one compiled loop with receivers and limits its guard accepts and
 	// refuses, so the ordinary path runs in the same code as the short one.

@@ -1,4 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
+import { refusedCopies } from "./copies.ts";
+import type { CopyableBody } from "./copies.ts";
 import { demandOf, MAX_FIELDS, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
 import type { Demand } from "./demand.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
@@ -105,7 +107,7 @@ export interface ConsumedResult {
 /** The calls of a family that ask the same: one callee, and one use of its result. */
 export interface CallRequest {
 	readonly callee: ReadonlyArray<Origin>;
-	/** The language fixes the callee, so only the result is asked for. */
+	/** The language fixes the callee, so only its result and its body are asked for. */
 	readonly exact?: true;
 	readonly consumes?: ConsumedResult;
 	/**
@@ -113,6 +115,8 @@ export interface CallRequest {
 	 * be one, or `NEVER`. Left out when that says nothing about any argument.
 	 */
 	readonly numbers?: ReadonlyArray<ParameterSet>;
+	/** None of its calls can take a copy of the callee's body, so none depends on it. */
+	readonly kept?: true;
 }
 
 /** Parameters of a family, a bit each. */
@@ -159,6 +163,8 @@ export interface FamilyCalls {
 	/** In a class without a parent: the fields each instance has once constructed. */
 	readonly instance?: Readonly<Record<string, number>>;
 	readonly numeric?: NumericUse;
+	/** Its body, when a caller can gain by a copy of it. */
+	readonly copy?: CopyableBody;
 	/** In the family that stands for the declaration. */
 	readonly definitions?: CallDefinitions;
 }
@@ -281,6 +287,7 @@ export function describeCalls(
 			result,
 			instance,
 			numeric,
+			copy: undefined,
 			definitions: undefined,
 		};
 		described.set(body.name, { calls, sites });
@@ -867,6 +874,7 @@ function requestsOf(
 	const requests: Array<CallRequest> = [];
 	const sites: Array<Array<number>> = [];
 	const known = new Map<string, Array<number>>();
+	const refuses = refusedCopies(ir);
 	for (const index of body.calls) {
 		const exact = ir.op[index] === Op.Call;
 		const named = exact ? calledFamily(ir, index) : undefined;
@@ -878,12 +886,14 @@ function requestsOf(
 		if (callee === SEVERAL || callee.length === 0) continue;
 		const consumes = consumedResult(analysis, index);
 		const numbers = numbersPassed(ir, numbersIn, index, specializes);
-		if (exact && consumes === undefined && numbers === undefined) continue;
 		// One answer serves every call of a request, so calls share one only when all they ask
-		// is equal. The usual request is its one origin, which never starts with a bracket.
+		// is equal, and whether they need a guard. The usual request is its one origin, which
+		// starts with a letter.
 		const key =
 			callee.length === 1 && consumes === undefined && numbers === undefined
-				? callee[0]!
+				? exact
+					? `!${callee[0]!}`
+					: callee[0]!
 				: JSON.stringify([callee, exact, consumes, numbers]);
 		const same = known.get(key);
 		if (same !== undefined) {
@@ -900,7 +910,17 @@ function requestsOf(
 			...(numbers === undefined ? {} : { numbers }),
 		});
 	}
-	return { requests, sites };
+	for (const [index, at] of sites.entries())
+		if (at.every((call) => refuses(call) !== undefined))
+			requests[index] = { ...requests[index]!, kept: true };
+	const asks = requests.map(
+		({ exact, consumes, numbers, kept }) =>
+			!(exact && kept && consumes === undefined && numbers === undefined),
+	);
+	return {
+		requests: requests.filter((_, index) => asks[index]),
+		sites: sites.filter((_, index) => asks[index]),
+	};
 }
 
 /** How many operations a value is followed through before it counts as no Number. */

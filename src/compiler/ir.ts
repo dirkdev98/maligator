@@ -244,6 +244,11 @@ export const Op = {
 	GuardedCallValue: 85,
 	/** As `GuardedCallValue` for a `CallMethod`, whose receiver follows the function. */
 	GuardedCallMethod: 86,
+	/**
+	 * a: callee index, b: value. Whether the value is a function whose code is the
+	 * callee's, as a guarded call tests it.
+	 */
+	IsCallee: 87,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -502,7 +507,7 @@ export function runtime(name: RuntimeName): number {
 }
 
 /** The highest operation code. */
-export const LAST_OP = Op.GuardedCallMethod;
+export const LAST_OP = Op.IsCallee;
 
 export const Suspension = {
 	await: 0,
@@ -659,6 +664,12 @@ export interface PositionTable {
 	readonly offsets: Int32Array;
 	/** Per row: lines after the origin's line, then the 1-based column. */
 	readonly rows: Int32Array;
+	/**
+	 * Of the last rows, which operations of copied bodies report: the function each came
+	 * from, whose origin it counts from, and one more than the row of the call it replaced.
+	 * The runtime shows such a row as a frame of that function above the caller's.
+	 */
+	readonly copied?: ReadonlyArray<{ readonly symbol: string; readonly caller: number }>;
 }
 
 /** The row of the position table at a source offset, or -1 when the table has none. */
@@ -721,6 +732,7 @@ export function mayThrow(op: number): boolean {
 		case Op.ResumeMode:
 		case Op.Restore:
 		case Op.CodeUnit:
+		case Op.IsCallee:
 			return false;
 		default:
 			return !isTerminator(op);
@@ -867,7 +879,11 @@ export function guardedPrefix(op: number): number {
 /** Whether column `a` of an operation is an index into `callees`. */
 export function namesCallee(op: number): boolean {
 	return (
-		op === Op.Call || isGuardedCall(op) || op === Op.FunctionValue || isModuleBinding(op)
+		op === Op.Call ||
+		op === Op.IsCallee ||
+		isGuardedCall(op) ||
+		op === Op.FunctionValue ||
+		isModuleBinding(op)
 	);
 }
 
@@ -910,7 +926,7 @@ const OPERAND_SHAPE = (() => {
 		Op.Restore,
 	])
 		shape[op] = A;
-	shape[Op.Closure] = B;
+	shape[Op.Closure] = shape[Op.IsCallee] = B;
 	shape[Op.CaptureStore] = B | C;
 	shape[Op.SetGlobal] = C;
 	shape[Op.SetNamed] = shape[Op.SetNamedSloppy] = A | C;
@@ -1185,11 +1201,13 @@ function graphSuccessors(graph: Graph, block: number): Array<number> {
  * Lays a graph out as compact SSA. `replace` forwards removed values (collapsed
  * phis, folded operations) to their replacement. A phi's inputs come from
  * `phiInputs`, aligned with the predecessor edges in `edges`, or, for a graph read
- * back from compact SSA, from the predecessors' existing jump arguments.
+ * back from compact SSA, from the predecessors' existing jump arguments. `placed`
+ * receives where each operation of the graph went, or -1 for one that is gone.
  */
 export function compact(
 	graph: Graph,
 	replace: (value: number) => number = (value) => value,
+	placed?: (index: Int32Array) => void,
 ): FamilyIr {
 	// Reverse postorder over reachable blocks. The search takes a branch's falsy
 	// successor first, so a loop body follows its header and a then-block precedes
@@ -1292,6 +1310,7 @@ export function compact(
 	for (const block of layout) {
 		for (const index of blocks[block]!) valueIndex[index] = length++;
 	}
+	placed?.(valueIndex);
 	const resolve = (value: number): number => {
 		const mapped = valueIndex[replace(value)];
 		if (mapped === undefined || mapped < 0)
@@ -1677,6 +1696,9 @@ export function formatIr(ir: FamilyIr): string {
 					break;
 				case Op.Check:
 					parts.push(`b${ir.b[index]}, b${ir.c[index]}`);
+					break;
+				case Op.IsCallee:
+					parts.push(JSON.stringify(ir.callees[ir.a[index]!]), `v${ir.b[index]}`);
 					break;
 				case Op.ModuleRead:
 				case Op.ModuleInitialize:

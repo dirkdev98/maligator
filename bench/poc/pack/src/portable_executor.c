@@ -656,7 +656,7 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
     uint64_t aliases = sizeof(MalPocDefinition) + padded(name) + padded((uint64_t) (uint32_t) row->file_length);
     uint64_t row_size = aliases + padded((uint64_t) (uint32_t) row->worker_alias_bytes);
     if (row->name_length < 0 || row->flags < 0 ||
-        row->file_length < 0 || row->worker_alias_bytes < 0 || row->position_count < 0 ||
+        row->file_length < 0 || row->worker_alias_bytes < 0 || row->copied_count != 0 || row->position_count < 0 ||
         (!(row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) &&
             (row->worker_alias_bytes > 0 || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY))) ||
         (uint64_t) row->positions != row_size ||

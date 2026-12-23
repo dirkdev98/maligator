@@ -1,0 +1,262 @@
+import { describe, expect, test } from "vitest";
+import { bodyRejection, observeCopies } from "../../src/compiler/copies.ts";
+import type { CopyDecision } from "../../src/compiler/copies.ts";
+import { familySymbol } from "../../src/compiler/graph.ts";
+import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
+import { analyzeProgram, planUse } from "./program.ts";
+
+/**
+ * Owner: G, inlining from the shared call analysis. A call of a resolved function gets a
+ * copy of its body only when the copy, with what its arguments decide taken out, costs
+ * less than the call. Each case reads the linked plan of `use`.
+ */
+
+type Case = readonly [name: string, files: Readonly<Record<string, string>>];
+
+const CALLS = new Set<number>([
+	Op.Call,
+	Op.CallValue,
+	Op.CallMethod,
+	Op.GuardedCallValue,
+	Op.GuardedCallMethod,
+]);
+
+/** The operations of `use` that `counted` names, by name. */
+function operations(
+	files: Readonly<Record<string, string>>,
+	counted: ReadonlyArray<number>,
+): Array<string> {
+	const { ir } = planUse(files);
+	return [...ir.op].filter((op) => counted.includes(op)).map((op) => OP_NAMES[op]!);
+}
+
+function calls(files: Readonly<Record<string, string>>): Array<string> {
+	return operations(files, [...CALLS]);
+}
+
+/** What became of the calls in a family of functions the compiler resolved. */
+function outcomes(source: string, family = "use"): Array<CopyDecision["outcome"]> {
+	const decisions: Array<CopyDecision> = [];
+	const { planOf } = planUse(main(source));
+	observeCopies({ call: (decision) => decisions.push(decision) });
+	try {
+		planOf(familySymbol("main.js", "entry", family));
+	} finally {
+		observeCopies(undefined);
+	}
+	return decisions.map(({ outcome }) => outcome);
+}
+
+const main = (source: string) => ({ "main.js": source });
+
+/** A reader whose name decides which of its fields to read. */
+const readField = `function readField(record, name) {
+	if (name === "start") return record.start
+	if (name === "end") return record.end
+	if (name === "kind") return record.kind
+	return record.other[name]
+}\n`;
+
+describe("a call whose constant argument decides the branches of a small function reads the field itself", () => {
+	const reads = [Op.GetNamed, Op.GetElement, Op.StrictEq, Op.Branch, ...CALLS];
+
+	test.each<Case>([
+		[
+			"directly",
+			main(`${readField}export function use(record) { return readField(record, "end") }`),
+		],
+		[
+			"under other names",
+			main(`function pick(p, q) {
+	if (q === "a") return p.a
+	if (q === "b") return p.b
+	if (q === "c") return p.c
+	return p.rest[q]
+}
+export function use(k) { return pick(k, "b") }`),
+		],
+		[
+			"through a local",
+			main(`${readField}export function use(record) {
+	const read = readField
+	const name = "end"
+	return read(record, name)
+}`),
+		],
+		[
+			"from an imported helper",
+			{
+				"main.js": `import { readField } from "./fields.js"
+export function use(record) { return readField(record, "end") }`,
+				"fields.js": `export ${readField}`,
+			},
+		],
+	])("%s", (_, files) => {
+		expect(operations(files, reads)).toEqual(["GetNamed"]);
+	});
+
+	test("as a method, behind a test of the function it loaded", () => {
+		const files = main(`class Reader {
+	field(record, name) {
+		if (name === "start") return record.start
+		if (name === "end") return record.end
+		if (name === "kind") return record.kind
+		return record.other[name]
+	}
+}
+const reader = new Reader()
+export function use(record) { return reader.field(record, "end") }`);
+		expect(operations(files, [Op.IsCallee, Op.StrictEq, ...CALLS])).toEqual([
+			"IsCallee",
+			"CallMethod",
+		]);
+	});
+
+	test("when the argument that is left out decides them", () => {
+		const files = main(`function step(at, by) {
+	if (by === undefined) return at
+	return (at * by + at / by - (at % by)) * (by - at) + by * by * by
+}
+export function use(at) { return step(at) }`);
+		expect(operations(files, [Op.Mul, ...CALLS])).toEqual([]);
+	});
+});
+
+/** Arithmetic that is short only for Numbers. */
+const blend = `function blend(left, right) {
+	return (left - right) * (left + right) - left * right + right
+}\n`;
+
+describe("a call that passes Numbers computes them itself", () => {
+	test.each<Case>([
+		["directly", main(`${blend}export function use(a, b) { return blend(+a, +b) }`)],
+		[
+			"under other names",
+			main(`function mixed(p, q) { return (p - q) * (p + q) - p * q + q }
+export function use(m, n) { return mixed(m >>> 0, n >>> 0) }`),
+		],
+		[
+			"through locals",
+			main(`${blend}export function use(a, b) {
+	const from = blend
+	const left = +a
+	return from(left, left * 2)
+}`),
+		],
+		[
+			"from an imported helper",
+			{
+				"main.js": `import { blend } from "./blend.js"
+export function use(a, b) { return blend(+a, +b) }`,
+				"blend.js": `export ${blend}`,
+			},
+		],
+	])("%s", (_, files) => {
+		expect(calls(files)).toEqual([]);
+	});
+
+	test("but not values of any kind, whose conversions it would repeat", () => {
+		expect(
+			calls(main(`${blend}export function use(a, b) { return blend(a, b) }`)),
+		).toEqual(["Call"]);
+	});
+});
+
+describe("a record a small function makes for its caller is never made", () => {
+	test("where only one of its fields is read", () => {
+		const files = main(`function place(line, column) { return { line, column } }
+export function use(a, b) { return place(a, b).column }`);
+		expect(operations(files, [Op.Object, Op.GetNamed, ...CALLS])).toEqual([]);
+	});
+});
+
+describe("a call stays a call, for one reason", () => {
+	test.each<readonly [string, string, CopyDecision["outcome"]]>([
+		[
+			"an argument that is not constant",
+			`${readField}export function use(record, name) { return readField(record, name) }`,
+			"no gain",
+		],
+		[
+			"a body over the size of a call after its branches are gone",
+			`function total(record, name) {
+	if (name === "none") return 0
+	return record.a + record.b + record.c + record.d + record.e + record.f
+}
+export function use(record) { return total(record, "all") }`,
+			"size",
+		],
+		[
+			"a handler around the call",
+			`function end(record) { return record.end }
+export function use(record) { try { return end(record) } catch { return 0 } }`,
+			"handler",
+		],
+	])("%s", (_, source, reason) => {
+		expect(calls(main(source))).not.toEqual([]);
+		expect(outcomes(source)).toEqual([reason]);
+	});
+
+	test("a module body copies only into its loops", () => {
+		const source = `const end = (record) => record.end
+const first = end({ end: 1 })
+let last = 0
+for (let i = 0; i < 2; i++) last += end({ end: i })
+export function use() { return [first, last] }`;
+		expect(outcomes(source, "<module>")).toEqual(["no gain", "copied"]);
+	});
+
+	test("a private entry copies what its public function copies, for one position table", () => {
+		const { ir, planOf, symbolOf } = planUse(
+			main(`function read(record) { return record.value }
+function scale(value, record) { return value * 2 + value / 3 - read(record) }
+export function use(value, record) { return scale(+value, record) + 1 }`),
+		);
+		const entries = ir.callees.flatMap((callee) =>
+			callee.kind === "symbol" && callee.entry !== undefined ? [callee.entry.symbol] : [],
+		);
+		expect(entries).not.toEqual([]);
+		const { positions } = planOf(symbolOf("scale"));
+		expect(positions.copied).not.toBeUndefined();
+		for (const entry of entries) expect(planOf(entry).positions).toEqual(positions);
+	});
+
+	test("a caller grows by its share alone", () => {
+		const source = `function sum(record) { return record.a + record.b + record.c }
+export function use(one, two, three) { return [sum(one), sum(two), sum(three)] }`;
+		expect(outcomes(source).toSorted()).toEqual(["budget", "budget", "copied"]);
+	});
+
+	test.each<readonly [string, string, ReturnType<typeof bodyRejection>]>([
+		[
+			"recursion",
+			"function use(n) { return n === 0 ? 0 : use(n - 1) }\nexport { use }",
+			"recursion",
+		],
+		[
+			"a call in the body",
+			"function other() {}\nexport function use() { other() }",
+			"call",
+		],
+		[
+			"captured state",
+			"let count = 0\nexport function use() { return count++ }",
+			"captures",
+		],
+		[
+			"the argument vector",
+			"export function use() { return arguments.length }",
+			"arguments",
+		],
+		["`new.target`", "export function use() { return new.target }", "arguments"],
+		[
+			"a handler",
+			"export function use(f) { try { return f.x } catch { return 0 } }",
+			"handler",
+		],
+		["a generator", "export function* use() { yield 1 }", "suspension"],
+	])("%s keeps a body from being offered", (_, source, reason) => {
+		const module = analyzeProgram(new Map(Object.entries(main(source))), "main.js");
+		expect(bodyRejection(module.get("main.js")!.family("use"))).toBe(reason);
+	});
+});

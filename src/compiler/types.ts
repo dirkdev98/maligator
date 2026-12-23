@@ -765,6 +765,7 @@ function typeOf(
 		case Op.StrictNe:
 		case Op.UnitEq:
 		case Op.UnitNe:
+		case Op.IsCallee:
 			return Type.boolean;
 		case Op.Undefined:
 		case Op.ModuleInitialize:

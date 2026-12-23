@@ -10,6 +10,7 @@ import { emitPortableFamily } from "../compiler/portable.ts";
 import { VerificationError } from "../compiler/verify.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store, StoreFullError } from "../store/store.ts";
+import { keepsCalls } from "./protocol.ts";
 import type {
 	FamilyOutput,
 	JobReply,
@@ -137,7 +138,13 @@ export class JobHandler {
 							: undefined) ??
 						(needsProgramFacts(outline, family)
 							? undefined
-							: localInputs(outline, family)));
+							: localInputs(
+									outline,
+									family,
+									undefined,
+									undefined,
+									keepsCalls(request.output),
+								)));
 				if (inputs === undefined) {
 					pending.push(family.name);
 					continue;

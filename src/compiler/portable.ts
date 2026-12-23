@@ -132,7 +132,10 @@ export function emitPortableFamily(
 	profile?: StageProfile,
 	preciseRoots = false,
 ): PortableFamily {
-	const { ir, symbol, reported, callees } = planFamily(module, name, inputs, profile);
+	const { ir, symbol, reported, callees } = planFamily(module, name, inputs, {
+		profile,
+		keepCalls: true,
+	});
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
 	const op = Uint8Array.from(ir.op.subarray(0, ir.length));

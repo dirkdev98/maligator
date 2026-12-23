@@ -102,7 +102,7 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 			emitPortableFamily(
 				module,
 				family.name,
-				localInputs(outline, family),
+				localInputs(outline, family, undefined, undefined, true),
 				undefined,
 				policy.preciseRoots,
 			).record,

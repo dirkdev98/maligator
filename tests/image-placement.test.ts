@@ -140,13 +140,13 @@ describe.skipIf(!patchesMachO)("development placement", () => {
 		mkdirSync(source, { recursive: true });
 		writeFileSync(path.join(source, "package.json"), '{ "type": "module" }\n');
 		// `forward` precedes `left` in link order, so growing `left` moves `right` but
-		// not the call that has to be repointed.
+		// not the call that has to be repointed. A call in `right` keeps it from being copied.
 		const writeLeft = (statements: number) =>
 			writeFileSync(
 				path.join(source, "lib.js"),
 				"export function forward(n) {\n\treturn right(n);\n}\n" +
 					`export function left(n) {\n\t${"n = n * 3 + 1; ".repeat(statements)}\n\treturn n % 1000003;\n}\n` +
-					"export function right(n) {\n\treturn (n * 7 + 2) % 1000003;\n}\n",
+					"export function right(n) {\n\treturn (n.valueOf() * 7 + 2) % 1000003;\n}\n",
 			);
 		writeLeft(1);
 		const entry = path.join(source, "main.js");

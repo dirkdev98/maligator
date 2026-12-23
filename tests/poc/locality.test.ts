@@ -51,13 +51,14 @@ function program(files: Readonly<Record<string, string>>): Project {
 /**
  * 32 modules of independent private leaves; each module exports the sum of its
  * leaves and the entry prints the sum of all 32. Leaf `j` returns `x + (j + 1)`, so
- * rewriting `leaf0` of one module to `x + 9` raises the checksum by exactly 8.
+ * rewriting `leaf0` of one module to `x + 9` raises the checksum by exactly 8. A call in
+ * each leaf keeps `sum` from copying it.
  */
 function wideProgram(leavesPerModule: number): Project {
 	const files: Record<string, string> = {};
 	const leaves = Array.from({ length: leavesPerModule }, (_, index) => `leaf${index}`);
 	const bodies = leaves.map(
-		(name, index) => `function ${name}(x) {\n\treturn x + ${index + 1};\n}\n`,
+		(name, index) => `function ${name}(x) {\n\treturn x.valueOf() + ${index + 1};\n}\n`,
 	);
 	const calls = leaves.map((name) => `${name}(x)`).join(" + ");
 	for (let module = 0; module < MODULES; module++)
@@ -153,8 +154,8 @@ describe.skipIf(!buildsNative)("R10 edit locality on 32 modules", () => {
 
 			rewrite(target, EDITED, (text) =>
 				text.replace(
-					"function leaf0(x) {\n\treturn x + 1;",
-					"function leaf0(x) {\n\treturn x + 9;",
+					"function leaf0(x) {\n\treturn x.valueOf() + 1;",
+					"function leaf0(x) {\n\treturn x.valueOf() + 9;",
 				),
 			);
 			const edit = traced(target, pack);
@@ -320,8 +321,8 @@ describe.skipIf(!buildsNative)("R10 edit work as the module graph grows", () => 
 				moduleVisits: 0,
 				bodyOpens: 1,
 				moduleRecordReads: 1,
-				// The leaf and its private entry for Numbers.
-				emissions: 2,
+				// The leaf, its private entry for Numbers and the caller that copied its body.
+				emissions: 3,
 			});
 			// The same counters grow with a cold build's graph, so the edit's stay put by reusing it.
 			for (const counter of [

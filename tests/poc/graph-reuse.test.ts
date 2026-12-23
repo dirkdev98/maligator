@@ -17,12 +17,15 @@ import type { Project } from "./support.ts";
 
 afterAll(removeProjects);
 
-/** `main` prints `a(n)` and `b(n)`; `b` calls a private leaf. */
+/**
+ * `main` prints `a(n)` and `b(n)`; `b` calls a private leaf. A call in the leaf keeps `b`
+ * from copying its body, so an edit of the leaf reaches no other function.
+ */
 function pair(): Project {
 	return sourceProject({
 		"lib/a.js": "export function a(x) {\n\treturn x + 1\n}\n",
 		"lib/b.js":
-			"function leaf(x) {\n\treturn x * 3\n}\nexport function b(x) {\n\treturn leaf(x) + 2\n}\n",
+			"function leaf(x) {\n\treturn x.valueOf() * 3\n}\nexport function b(x) {\n\treturn leaf(x) + 2\n}\n",
 		"main.js":
 			'import { a } from "./lib/a.js"\nimport { b } from "./lib/b.js"\nconst n = Number(process.argv[2])\nconsole.log(a(n), b(n))\n',
 	});
@@ -142,7 +145,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		});
 		expectCorrect(target, pack);
 
-		rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
+		rewrite(target, "lib/b.js", "return x.valueOf() * 3", "return x.valueOf() * 5");
 		expect(graph(traced(target, pack))).toEqual({
 			mode: "built",
 			emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
@@ -171,7 +174,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		});
 		expectCorrect(target, pack);
 
-		rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
+		rewrite(target, "lib/b.js", "return x.valueOf() * 3", "return x.valueOf() * 5");
 		expect(traced(target, pack).mode).toBe("unchanged");
 	});
 
@@ -215,7 +218,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 	test("with an awaiting entry, a private edit keeps the graph, and the next entry edit rebuilds it", () => {
 		const target = awaitingPair();
 		traced(target, pack);
-		rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
+		rewrite(target, "lib/b.js", "return x.valueOf() * 3", "return x.valueOf() * 5");
 		expect(graph(traced(target, pack))).toEqual({
 			mode: "built",
 			emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
@@ -267,7 +270,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		);
 		expectCorrect(target, pack);
 
-		rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
+		rewrite(target, "lib/b.js", "return x.valueOf() * 3", "return x.valueOf() * 5");
 		expect(graph(traced(target, pack))).toMatchObject({
 			emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
 			nodesCreated: 1,
@@ -305,7 +308,7 @@ function namespaceReader(): Project {
 		"lib/values.js": "export const LIMIT = 4\n",
 		"lib/all.js": 'export * from "./values.js"\n',
 		"lib/b.js":
-			"function leaf(x) {\n\treturn x * 3\n}\nexport function b(x) {\n\treturn leaf(x) + 2\n}\n",
+			"function leaf(x) {\n\treturn x.valueOf() * 3\n}\nexport function b(x) {\n\treturn leaf(x) + 2\n}\n",
 		"main.js":
 			'import * as all from "./lib/all.js"\nimport "./lib/values.js"\nimport { b } from "./lib/b.js"\nconst n = Number(process.argv[2])\nconsole.log(all.LIMIT, b(n))\n',
 	});
@@ -321,8 +324,8 @@ describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 		const target = namespaceReader();
 		traced(target, pack);
 		for (const [from, to] of [
-			["return x * 3", "return x * 5"],
-			["return x * 5", "return x * 7"],
+			["return x.valueOf() * 3", "return x.valueOf() * 5"],
+			["return x.valueOf() * 5", "return x.valueOf() * 7"],
 		] as const) {
 			rewrite(target, "lib/b.js", from, to);
 			const edit = traced(target, pack);
@@ -399,7 +402,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 	);
 
 	test("an import edge change places modules again, so a module switched to stays incremental and one left to a dynamic import rebuilds", () => {
-		const scale = "export function scale(x) {\n\treturn x * 3\n}\n";
+		const scale = "export function scale(x) {\n\treturn x.valueOf() * 3\n}\n";
 		const target = sourceProject({
 			"lib/a.js": scale,
 			"lib/b.js": scale,
@@ -415,7 +418,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 			"imports of lib/use.js changed",
 		);
 		expectCorrect(target, pack);
-		rewrite(target, "lib/b.js", "x * 3", "x * 5");
+		rewrite(target, "lib/b.js", "x.valueOf() * 3", "x.valueOf() * 5");
 		expect(graph(traced(target, pack))).toMatchObject({
 			nodesCreated: 1,
 			rediscoverBecause: null,
@@ -450,7 +453,7 @@ describe.skipIf(!buildsNative)(
 			writeFileSync(config, "export default { engine: { eval: true } };\n");
 			const args = ["--config", config, "--realms"];
 			traced(target, pack, args);
-			rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
+			rewrite(target, "lib/b.js", "return x.valueOf() * 3", "return x.valueOf() * 5");
 			expect(graph(traced(target, pack, args))).toMatchObject({
 				emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
 				nodesCreated: 1,

@@ -1,12 +1,16 @@
 import { describe, expect, test } from "vitest";
 import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
-import { planUse } from "./program.ts";
+import { planUse as planUseOf } from "./program.ts";
 
 /**
  * What a family asks of a value decides what has to exist. Each case reads the
  * linked plan of `use`, and those of the functions it calls, which every output lowers.
  */
+
+/** The helpers here are small enough to copy, and the subject is the call that is left. */
+const planUse = (files: Parameters<typeof planUseOf>[0]) =>
+	planUseOf(files, { keepCalls: true });
 
 type Case = readonly [name: string, source: string];
 

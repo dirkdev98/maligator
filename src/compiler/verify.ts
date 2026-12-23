@@ -1,4 +1,5 @@
 import {
+	COPIED_ROW_SIZE,
 	HELPER_SYMBOLS,
 	DEFINITION_ALIGNMENT,
 	DEFINITION_HEADER_SIZE,
@@ -152,6 +153,7 @@ export function verifySsa(ir: FamilyIr): void {
 				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				break;
 			case Op.Call:
+			case Op.IsCallee:
 			case Op.FunctionValue:
 				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				break;
@@ -396,6 +398,8 @@ export interface ObjectExpectation {
 	readonly symbol: string;
 	/** The family's definition row symbol. */
 	readonly definition: string;
+	/** The definition row symbols its copied positions name. */
+	readonly copied?: ReadonlyArray<string>;
 	/** The size of the family's site section, when it has one. */
 	readonly sites?: number;
 	/** Symbols the family may reference besides the pack's helpers. */
@@ -550,15 +554,43 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	});
 
 	verifyDefinitionRow(field, data!.size, fail);
+	// Mach-O lists the relocations of a section from its end.
+	const pointers = rowPointers(
+		data!.size,
+		expected.symbol,
+		expected.copied ?? [],
+	).reverse();
 	const rows = relocationsOf(image, data!);
 	if (
-		rows.length !== 1 ||
-		rows[0]!.address !== 0 ||
-		rows[0]!.type !== RelocationType.unsigned ||
-		rows[0]!.length !== 3 ||
-		rows[0]!.symbol !== expected.symbol
+		rows.length !== pointers.length ||
+		pointers.some(
+			({ offset, symbol }, index) =>
+				rows[index]!.address !== offset ||
+				rows[index]!.type !== RelocationType.unsigned ||
+				rows[index]!.length !== 3 ||
+				rows[index]!.symbol !== symbol,
+		)
 	)
-		fail("definition row does not point at the family");
+		fail("definition row does not point at the family and what it copied");
+}
+
+/**
+ * Where a definition row of `size` bytes holds pointers: its function first, and at its
+ * end, per copied position, the definition row of the function that came from.
+ */
+export function rowPointers(
+	size: number,
+	symbol: string,
+	copied: ReadonlyArray<string>,
+): Array<{ readonly offset: number; readonly symbol: string }> {
+	const start = size - copied.length * COPIED_ROW_SIZE;
+	return [
+		{ offset: 0, symbol },
+		...copied.map((definition, index) => ({
+			offset: start + index * COPIED_ROW_SIZE,
+			symbol: definition,
+		})),
+	];
 }
 
 /** Checks the embedded source positions, local branches and frame of a family. */
@@ -647,10 +679,13 @@ export function verifyDefinitionRow(
 	const padded = (bytes: number) =>
 		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
 	const nameBytes = nameLength * (wide + 1);
-	if (
-		size !==
-		DEFINITION_HEADER_SIZE + padded(nameBytes) + padded(fileLength) + padded(aliasBytes)
-	)
+	const copiedCount = field(DefinitionField.copiedCount);
+	const positionCount = field(DefinitionField.positionCount);
+	if (copiedCount < 0 || copiedCount > positionCount)
+		fail(`${copiedCount} copied positions of ${positionCount}`);
+	const texts = padded(nameBytes) + padded(fileLength) + padded(aliasBytes);
+	const copiedAt = DEFINITION_HEADER_SIZE + texts;
+	if (size !== copiedAt + copiedCount * COPIED_ROW_SIZE)
 		fail(
 			`definition row of ${size} bytes for a name of ${nameBytes} a file of ${fileLength} and aliases of ${aliasBytes}`,
 		);

@@ -8,6 +8,8 @@ import type {
 	Question,
 	QuestionCounts,
 } from "../../../src/compiler/analysis.ts";
+import { observeCopies } from "../../../src/compiler/copies.ts";
+import type { CopyDecision, CopyRejection } from "../../../src/compiler/copies.ts";
 import type { FamilyIr } from "../../../src/compiler/ir.ts";
 import { build } from "../../../src/driver/build.ts";
 
@@ -19,13 +21,17 @@ import { build } from "../../../src/driver/build.ts";
  * Every job runs on this one worker, so the identity of a revision joins the requests
  * its consumers make at different times. `repeated` counts what was computed before
  * about the very same SSA, whatever ran in between.
+ *
+ * With `--copies` it also lists every resolved call with what became of it: a copy of its
+ * callee's body, or the one reason that it stays a call. Only a native build copies.
  */
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
-	options: { pack: { type: "string" } },
+	options: { pack: { type: "string" }, copies: { type: "boolean", default: false } },
 });
 const [entry] = positionals;
-if (entry === undefined) throw new Error("usage: analyses.ts <entry> [--pack <file>]");
+if (entry === undefined)
+	throw new Error("usage: analyses.ts <entry> [--pack <file>] [--copies]");
 
 type Row = QuestionCounts & { revisions: number; repeated: number };
 const rows = new Map<`${AnalysisConsumer}.${Question}`, Row>();
@@ -64,6 +70,13 @@ observeAnalyses(({ ir, consumer, questions, rebuilt, liveBytes }) => {
 	}
 });
 
+const decisions: Array<CopyDecision> = [];
+const kept = new Map<string, CopyRejection>();
+observeCopies({
+	call: (decision) => decisions.push(decision),
+	kept: (symbol, reason) => kept.set(symbol, reason),
+});
+
 const directory = mkdtempSync(path.join(tmpdir(), "mal-analyses-"));
 try {
 	await build({
@@ -82,3 +95,10 @@ try {
 console.table(Object.fromEntries(rows));
 console.table(rebuilds);
 console.log(`peak live bytes: ${peakLiveBytes}`);
+const outcomes: Record<string, number> = {};
+for (const { caller, callee, position, outcome } of decisions) {
+	const reason = outcome ?? kept.get(callee) ?? "not analyzed";
+	outcomes[reason] = (outcomes[reason] ?? 0) + 1;
+	if (values.copies) console.log(`${caller} @${position} ${callee}: ${reason}`);
+}
+console.table(outcomes);

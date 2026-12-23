@@ -266,7 +266,7 @@ export function generateX64(
 		const op = ir.op[value]!;
 		const reads = userStart[value + 1]! - userStart[value]!;
 		if (
-			(isComparison(op) || op === Op.UnitEq || op === Op.UnitNe) &&
+			(isComparison(op) || op === Op.UnitEq || op === Op.UnitNe || op === Op.IsCallee) &&
 			reads === 1 &&
 			ir.op[value + 1] === Op.Branch &&
 			ir.a[value + 1] === value
@@ -834,6 +834,21 @@ export function generateX64(
 		jumpUnless(falsy, next);
 	};
 
+	/** rax = the cell of the function in rax when its code is the callee's; else jumps to `miss`. */
+	const requireCode = (callee: number, miss: number) => {
+		asm.movImm(TAG, Value.heapLow);
+		asm.alu("cmp", 64, RAX, TAG);
+		asm.jcc(Cc.b, miss);
+		asm.movImm(TAG, Value.payload);
+		asm.alu("and", 64, RAX, TAG);
+		asm.aluImm("cmp", 8, memory(RAX, HEAP_TYPE_OFFSET), HeapType.function);
+		asm.jcc(Cc.ne, miss);
+		asm.leaSymbol(TAG, inputs.calleeRow(callee), 0);
+		asm.load(32, TAG, memory(TAG, DefinitionField.function));
+		asm.aluLoad("cmp", 32, TAG, memory(RAX, FUNCTION_INDEX_OFFSET));
+		asm.jcc(Cc.ne, miss);
+	};
+
 	/**
 	 * A comparison as a branch. Boxed operands try int32, then Numbers (except for
 	 * loose equality, which the helper decides), then the helper. Only code emitted
@@ -843,6 +858,12 @@ export function generateX64(
 		const op = ir.op[value]!;
 		const a = ir.a[value]!;
 		const b = ir.b[value]!;
+		if (op === Op.IsCallee) {
+			loadBoxed(RAX, b);
+			requireCode(a, falsy);
+			jumpUnless(truthy, next);
+			return;
+		}
 		if (op === Op.UnitEq || op === Op.UnitNe) {
 			const equal = op === Op.UnitEq ? Cc.e : Cc.ne;
 			const unit = ir.c[value]!;
@@ -1390,17 +1411,7 @@ export function generateX64(
 		else {
 			const callee = ir.a[value]!;
 			const miss = asm.label();
-			asm.movImm(TAG, Value.heapLow);
-			asm.alu("cmp", 64, RAX, TAG);
-			asm.jcc(Cc.b, miss);
-			asm.movImm(TAG, Value.payload);
-			asm.alu("and", 64, RAX, TAG);
-			asm.aluImm("cmp", 8, memory(RAX, HEAP_TYPE_OFFSET), HeapType.function);
-			asm.jcc(Cc.ne, miss);
-			asm.leaSymbol(TAG, inputs.calleeRow(callee), 0);
-			asm.load(32, TAG, memory(TAG, DefinitionField.function));
-			asm.aluLoad("cmp", 32, TAG, memory(RAX, FUNCTION_INDEX_OFFSET));
-			asm.jcc(Cc.ne, miss);
+			requireCode(callee, miss);
 			if (signature !== undefined) passArguments(signature, start + prefix, count);
 			else if (passes) passRegisters(start + prefix, count);
 			asm.load(64, R9, memory(RAX, FUNCTION_ENVIRONMENT_OFFSET));
@@ -1515,6 +1526,7 @@ export function generateX64(
 			case Op.StrictNe:
 			case Op.UnitEq:
 			case Op.UnitNe:
+			case Op.IsCallee:
 				if (fused[value] === 0)
 					booleanFrom(value, (truthy, falsy) => compareBranch(value, truthy, falsy));
 				return;

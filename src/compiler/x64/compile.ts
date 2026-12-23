@@ -7,6 +7,7 @@ import {
 import { CodegenLimit } from "../codegen.ts";
 import {
 	calledSymbol,
+	copiedDefinitions,
 	definitionRow,
 	neededSymbols,
 	planFamily,
@@ -18,6 +19,7 @@ import { MODULE_BODY } from "../graph.ts";
 import { familySymbol } from "../graph.ts";
 import { stageTimer } from "../profile.ts";
 import type { AnalyzedModule } from "../source.ts";
+import { rowPointers } from "../verify.ts";
 import { generateX64 } from "./codegen.ts";
 import type { X64Features } from "./codegen.ts";
 import { elfSymbol, writeElfObject } from "./elf.ts";
@@ -35,8 +37,11 @@ export function emitFamilyX64(
 	features: X64Features,
 	profile?: StageProfile,
 ): EmittedFamily {
-	const plan = planFamily(module, name, inputs, profile);
-	const { ir } = plan;
+	const plan = planFamily(module, name, inputs, {
+		profile,
+		keepCalls: features.realms === true,
+	});
+	const { ir, positions } = plan;
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
 	const symbol = elfSymbol(plan.symbol);
@@ -44,7 +49,6 @@ export function emitFamilyX64(
 		elfSymbol(definitionSymbol(familySymbol(id, role, closure))),
 	);
 	const definition = elfSymbol(definitionSymbol(plan.symbol));
-	const positions = module.positions(name);
 	const reported = elfSymbol(definitionSymbol(plan.reported));
 	const references = new Set([reported]);
 	let machine;
@@ -76,9 +80,12 @@ export function emitFamilyX64(
 		);
 	} catch (error) {
 		if (error instanceof CodegenLimit)
-			throw sourceDiagnostic(module, error.position, error.message);
+			throw sourceDiagnostic(module, plan.sourceOffset(error.position), error.message);
 		throw error;
 	}
+	const needed = new Set<string>();
+	const copied = copiedDefinitions(positions, needed).map(elfSymbol);
+	for (const name of needed) references.add(elfSymbol(name));
 	references.delete(symbol);
 	references.delete(definition);
 	lap("encode");
@@ -88,6 +95,7 @@ export function emitFamilyX64(
 		origin: module.origin(name),
 		positionCount: machine.positionCount,
 		positions: machine.codeSize,
+		copied: positions.copied,
 		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
 		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
 		role,
@@ -102,7 +110,11 @@ export function emitFamilyX64(
 		data: {
 			name: ELF_DEFINITION_SECTION,
 			bytes: row,
-			relocations: [{ offset: 0, symbol, kind: "abs64" as const, addend: 0 }],
+			relocations: rowPointers(row.length, symbol, copied).map((pointer) => ({
+				...pointer,
+				kind: "abs64" as const,
+				addend: 0,
+			})),
 		},
 		...(sites ? { sites: { bytes: machine.sites, relocations: [] } } : {}),
 		symbols: [
@@ -125,6 +137,7 @@ export function emitFamilyX64(
 	verifyX64Object(written.bytes, {
 		symbol,
 		definition: { symbol: definition, section: ELF_DEFINITION_SECTION },
+		copied,
 		...(sites ? { sites: machine.sites.length } : {}),
 		references: new Set([...references, symbol]),
 		frameSize: machine.frameSize,
@@ -142,7 +155,7 @@ export function emitFamilyX64(
 			written.textOffset + written.textSize,
 		),
 		origin: written.dataOffset! + DefinitionField.line,
-		relocations: machine.relocations.length + 1,
+		relocations: machine.relocations.length + 1 + copied.length,
 		frameSize: machine.frameSize,
 		defines: [symbol, definition],
 		references: neededSymbols(references),

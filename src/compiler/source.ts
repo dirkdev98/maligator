@@ -8,6 +8,7 @@ import type { SourceOrigin } from "./abi.ts";
 import { describeCalls, privateEntries, requestsWithin } from "./calls.ts";
 import type { CallSites, FamilyCalls, PrivateEntry } from "./calls.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
+import { copyableBody } from "./copies.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic, EarlyError } from "./diagnostics.ts";
 import {
@@ -1947,6 +1948,7 @@ export function analyzeModule(
 			positions.set(name, table);
 			const calls = described.get(name);
 			if (calls !== undefined) callSites.set(name, calls.sites);
+			const copy = copyableBody(ir, table, () => familySymbol(id, role, name));
 			summaries.push(
 				summarize(
 					ir,
@@ -1956,7 +1958,7 @@ export function analyzeModule(
 					layout,
 					unit.identity,
 					table,
-					calls?.calls,
+					copy === undefined ? calls?.calls : { ...calls?.calls, copy },
 					calls?.sites ?? [],
 				),
 			);

@@ -1,4 +1,5 @@
 import {
+	COPIED_ROW_SIZE,
 	DEFINITION_ALIGNMENT,
 	DEFINITION_HEADER_SIZE,
 	DEFINITION_SECTION,
@@ -15,10 +16,16 @@ import { FamilyAnalysis } from "./analysis.ts";
 import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
 import type { CallSites, ResultFact } from "./calls.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
+import {
+	chooseCopies,
+	copyBodies,
+	sourcePosition,
+	withCopiedPositions,
+} from "./copies.ts";
 import { separableCalls, takeApart } from "./demand.ts";
 import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
-import type { FamilyInputs } from "./facts.ts";
+import type { FamilyInputs, ResolvedCall } from "./facts.ts";
 import type { ModuleRole } from "./graph.ts";
 import {
 	CommonJSParameter,
@@ -28,7 +35,7 @@ import {
 	scriptFile,
 } from "./graph.ts";
 import { compact, familyIr, mayThrow, Op, runtime, toGraph } from "./ir.ts";
-import type { FamilyIr, RuntimeName } from "./ir.ts";
+import type { FamilyIr, PositionTable, RuntimeName } from "./ir.ts";
 import { writeObject } from "./macho.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
@@ -39,7 +46,7 @@ import { moduleFile, sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { Type } from "./types.ts";
-import { verifyObject, verifySsa } from "./verify.ts";
+import { rowPointers, verifyObject, verifySsa } from "./verify.ts";
 import type { X64Features } from "./x64/codegen.ts";
 import { emitFamilyX64 } from "./x64/compile.ts";
 import { elfSymbol } from "./x64/elf.ts";
@@ -145,6 +152,19 @@ export interface FamilyPlan {
 	readonly reported: string;
 	/** The symbol of each entry of `ir.callees`. */
 	readonly callees: ReadonlyArray<string>;
+	/** What the positions of its operations name, those of copied bodies included. */
+	readonly positions: PositionTable;
+	/** The source offset that a diagnostic about the operation at a position names. */
+	readonly sourceOffset: (position: number) => number;
+}
+
+export interface PlanOptions {
+	readonly profile?: StageProfile | undefined;
+	/**
+	 * Leaves every call a call. A function of another realm runs in that realm, which only
+	 * a call enters, and the runner of a portable image finds no function by its code.
+	 */
+	readonly keepCalls?: boolean;
 }
 
 /** The symbol native code calls for an entry of a plan's `ir.callees`. */
@@ -162,7 +182,7 @@ export function planFamily(
 	module: AnalyzedModule,
 	name: string,
 	inputs: FamilyInputs,
-	profile?: StageProfile,
+	{ profile, keepCalls = false }: PlanOptions = {},
 ): FamilyPlan {
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
@@ -173,8 +193,22 @@ export function planFamily(
 			? body
 			: familyIr({ ...body, signature: entry.signature }, body);
 	const sites = module.callSites(name);
-	const separate = separateCalls(analyzed, sites, inputs);
-	const called = linkTargets(analyzed, sites, inputs, separate);
+	const separable = separateCalls(analyzed, sites, inputs);
+	const copies = keepCalls
+		? new Map()
+		: chooseCopies(body, sites, inputs.targets ?? [], {
+				isGuarded: (target, at) => isGuarded(module, body, inputs, target, at),
+				symbolOf: (family) => familySymbol(id, role, family),
+			});
+	const linked = linkTargets(module, analyzed, sites, inputs, separable, copies);
+	const {
+		ir: called,
+		positions: copied,
+		separate,
+		simplifies,
+	} = copies.size === 0
+		? { ir: linked, positions: [], separate: separable, simplifies: false }
+		: copyBodies(linked, copies, separable);
 	const returned =
 		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
 	const apart =
@@ -182,15 +216,15 @@ export function planFamily(
 			? called
 			: takeApart(called, separate, returned);
 	let ir = linkInputs(apart, inputs);
-	if (ir === called && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
+	if (ir === linked && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
 	// The kinds of its parameters let an entry drop the conversions its body has.
-	if (
-		(apart !== called || analyzed !== body) &&
-		ir === apart &&
-		ir.constantRefs.length === 0
-	) {
-		ir = optimize(ir);
-		lap("optimize");
+	const shortens =
+		simplifies || (ir === apart && (apart !== called || analyzed !== body));
+	if (ir.constantRefs.length === 0 && (shortens || copies.size > 0)) {
+		if (shortens) {
+			ir = optimize(ir);
+			lap("optimize");
+		}
 		verifySsa(ir);
 		lap("verify");
 	}
@@ -229,6 +263,8 @@ export function planFamily(
 		symbol: familySymbol(id, role, name),
 		reported: familySymbol(id, role, entry?.family ?? name),
 		callees,
+		positions: withCopiedPositions(module.positions(name), copied),
+		sourceOffset: (position) => sourcePosition(position, copied),
 	};
 }
 
@@ -280,18 +316,56 @@ function separateCalls(
 }
 
 /**
+ * Whether a call has to compare the function it loaded with its target. The value can
+ * only be the target when it is that function by name, or an import that is linked.
+ */
+function isGuarded(
+	{ outline: { id, role } }: AnalyzedModule,
+	ir: FamilyIr,
+	{ calls }: FamilyInputs,
+	target: ResolvedCall,
+	at: number,
+): boolean {
+	const loaded = ir.a[at]!;
+	if (!target.guarded || ir.op[at] === Op.CallMethod) return target.guarded;
+	if (ir.op[loaded] === Op.FunctionValue) {
+		const callee = ir.callees[ir.a[loaded]!]!;
+		return (
+			callee.kind !== "local" || familySymbol(id, role, callee.family) !== target.symbol
+		);
+	}
+	if (ir.op[loaded] !== Op.ConstantRead) return true;
+	const { specifier, name: imported } = ir.constantRefs[ir.a[loaded]!]!;
+	return !calls.some(
+		(call) => call.specifier === specifier && call.imported === imported,
+	);
+}
+
+/**
  * Makes each resolved call of a family direct, and writes down what it returns where the
  * types of the family are read from. A guard compares the function the call already
  * loaded, so the read before it, and everything that read can run, stays. No value moves,
- * so only the columns that change are copied.
+ * so only the columns that change are copied. A call in `copies` keeps its form, which is
+ * what it does when its guard fails.
  */
 function linkTargets(
+	module: AnalyzedModule,
 	ir: FamilyIr,
 	sites: CallSites,
-	{ targets, calls }: FamilyInputs,
+	inputs: FamilyInputs,
 	separate: ReadonlyMap<number, ReadonlyArray<string>>,
+	copies: ReadonlyMap<number, unknown>,
 ): FamilyIr {
-	if (targets === undefined || targets.length === 0) return ir;
+	const { targets } = inputs;
+	// An exact call already names its callee, so a body it may copy links nothing.
+	if (
+		targets === undefined ||
+		targets.every(
+			({ guarded, entry, result }) =>
+				!guarded && entry === undefined && result === undefined,
+		)
+	)
+		return ir;
 	const op = ir.op.slice();
 	const a = ir.a.slice();
 	const b = ir.b.slice();
@@ -299,15 +373,8 @@ function linkTargets(
 	const callees = [...ir.callees];
 	const added: Array<number> = [];
 	const fields = new Map<number, Readonly<Record<string, number>>>();
-	// Once an import is linked, the language fixes the callee its value had to load.
-	const loadsImport = (value: number) => {
-		if (ir.op[value] !== Op.ConstantRead) return false;
-		const { specifier, name: imported } = ir.constantRefs[ir.a[value]!]!;
-		return calls.some(
-			(call) => call.specifier === specifier && call.imported === imported,
-		);
-	};
-	for (const { request, symbol, result, entry, ...target } of targets) {
+	for (const target of targets) {
+		const { request, symbol, result, entry } = target;
 		const entries = new Map<boolean, number>();
 		let separated: number | undefined;
 		const numeric =
@@ -318,6 +385,7 @@ function linkTargets(
 		const returned =
 			numeric?.signature.returns === Type.number ? { kinds: Type.number } : result;
 		for (const at of sites[request]!) {
+			if (copies.has(at)) continue;
 			if (entry !== undefined && separate.has(at)) {
 				const kinds = entry.fields.map(([, known]) => known);
 				separated ??=
@@ -335,7 +403,7 @@ function linkTargets(
 			}
 			const loaded = a[at]!;
 			const isMethod = op[at] === Op.CallMethod;
-			const guarded = target.guarded && (isMethod || !loadsImport(loaded));
+			const guarded = isGuarded(module, ir, inputs, target, at);
 			const known =
 				returned !== undefined &&
 				(!guarded || (result !== undefined && isWorthGuessing(returned, ir.length)));
@@ -896,8 +964,11 @@ export function emitFamily(
 ): EmittedFamily {
 	if (target.arch === "x86-64")
 		return emitFamilyX64(module, name, inputs, target, profile);
-	const plan = planFamily(module, name, inputs, profile);
-	const { ir, symbol, callees } = plan;
+	const plan = planFamily(module, name, inputs, {
+		profile,
+		keepCalls: target.realms === true,
+	});
+	const { ir, symbol, callees, positions } = plan;
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
 	const references = new Set<string>();
@@ -907,7 +978,6 @@ export function emitFamily(
 	const definition = definitionSymbol(symbol);
 	const reported = definitionSymbol(plan.reported);
 	references.add(reported);
-	const positions = module.positions(name);
 	let machine;
 	try {
 		machine = generate(
@@ -942,9 +1012,10 @@ export function emitFamily(
 		);
 	} catch (error) {
 		if (error instanceof CodegenLimit)
-			throw sourceDiagnostic(module, error.position, error.message);
+			throw sourceDiagnostic(module, plan.sourceOffset(error.position), error.message);
 		throw error;
 	}
+	const copied = copiedDefinitions(positions, references);
 	references.delete(symbol);
 	references.delete(definition);
 	lap("encode");
@@ -957,6 +1028,7 @@ export function emitFamily(
 		origin: module.origin(name),
 		positionCount: machine.positionCount,
 		positions: machine.codeSize,
+		copied: positions.copied,
 		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
 		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
 		role,
@@ -975,7 +1047,7 @@ export function emitFamily(
 			: { symbol, definition, references };
 	const written =
 		target.format === "elf"
-			? writeArm64FamilyObject(machine, row, names)
+			? writeArm64FamilyObject(machine, row, names, copied.map(elfSymbol))
 			: writeObject({
 					text: {
 						segment: "__TEXT",
@@ -987,7 +1059,10 @@ export function emitFamily(
 						segment: DEFINITION_SEGMENT,
 						name: DEFINITION_SECTION,
 						bytes: row,
-						relocations: [{ offset: 0, symbol, kind: "pointer64" }],
+						relocations: rowPointers(row.length, symbol, copied).map((pointer) => ({
+							...pointer,
+							kind: "pointer64",
+						})),
 					},
 					...(sites
 						? {
@@ -1010,11 +1085,13 @@ export function emitFamily(
 					sdk: target.sdk,
 				});
 	lap("object");
-	if (target.format === "elf") verifyArm64ElfObject(written.bytes, names, machine);
+	if (target.format === "elf")
+		verifyArm64ElfObject(written.bytes, names, machine, copied.map(elfSymbol));
 	else
 		verifyObject(written.bytes, {
 			symbol,
 			definition,
+			copied,
 			...(sites ? { sites: machine.sites.length } : {}),
 			references: new Set([...references, symbol]),
 			frameSize: machine.frameSize,
@@ -1029,11 +1106,26 @@ export function emitFamily(
 			written.textOffset + written.textSize,
 		),
 		origin: written.dataOffset! + DefinitionField.line,
-		relocations: machine.relocations.length + 1,
+		relocations: machine.relocations.length + 1 + copied.length,
 		frameSize: machine.frameSize,
 		defines: [names.symbol, names.definition],
 		references: neededSymbols(names.references),
 	};
+}
+
+/**
+ * The definition row of the function each copied position came from, in the order of the
+ * table. An object that names one needs that function, like a guarded call.
+ */
+export function copiedDefinitions(
+	{ copied = [] }: PositionTable,
+	references: Set<string>,
+): Array<string> {
+	return copied.map(({ symbol }) => {
+		const row = definitionSymbol(symbol);
+		references.add(symbol).add(row);
+		return row;
+	});
 }
 
 /** What a definition row says about the family's source besides its function. */
@@ -1044,6 +1136,8 @@ export interface RowSource {
 	readonly positionCount: number;
 	/** Where the position table starts, in bytes from the entry or, at launch, the row. */
 	readonly positions: number;
+	/** What the last rows of the position table say about copied bodies. */
+	readonly copied?: PositionTable["copied"];
 	/** The binding cells a module body owns. */
 	readonly moduleCells?: number;
 	/**
@@ -1082,7 +1176,9 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
 	const fileAt = DEFINITION_HEADER_SIZE + padded(nameBytes);
 	const aliasesAt = fileAt + padded(file.length);
-	const row = new Uint8Array(aliasesAt + padded(aliases.length));
+	const copied = source.copied ?? [];
+	const copiedAt = aliasesAt + padded(aliases.length);
+	const row = new Uint8Array(copiedAt + copied.length * COPIED_ROW_SIZE);
 	const view = new DataView(row.buffer);
 	view.setInt32(DefinitionField.length, ir.functionLength, true);
 	view.setInt32(DefinitionField.parameterCount, ir.params, true);
@@ -1122,5 +1218,9 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	}
 	row.set(file, fileAt);
 	row.set(aliases, aliasesAt);
+	view.setInt32(DefinitionField.copiedCount, copied.length, true);
+	copied.forEach(({ caller }, index) =>
+		view.setInt32(copiedAt + index * COPIED_ROW_SIZE + 8, caller, true),
+	);
 	return row;
 }

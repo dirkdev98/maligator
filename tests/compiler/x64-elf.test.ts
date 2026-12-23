@@ -95,7 +95,7 @@ console.log(child.kind, child.measure(), child instanceof Base)
 `,
 	},
 	"a method called on its class's instance": {
-		"main.js": `class Box { measure(by) { return this.size * by } }
+		"main.js": `class Box { measure(by) { return String(this.size * by) } }
 const box = new Box()
 box.size = Number(process.argv[2])
 function report(by) { return box.measure(by) }
@@ -704,7 +704,8 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		).toBe(true);
 	});
 
-	test("a family's definition row is a global object in mal_poc_defs holding an R_X86_64_64 to its family", () => {
+	test("a family's definition row is a global object in mal_poc_defs holding an R_X86_64_64 to its family, then one per copied position to its function's row", () => {
+		let copied = 0;
 		for (const entry of compiled) {
 			const { symbol } = entry.family;
 			expect(entry.read.symbols).toContainEqual(
@@ -716,10 +717,15 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 					value: 0,
 				}),
 			);
-			expect(relocationsOf(entry, DEFINITION_SECTION)).toEqual([
-				{ offset: 0, type: "R_X86_64_64", symbol, addend: 0 },
-			]);
+			const [own, ...others] = relocationsOf(entry, DEFINITION_SECTION);
+			expect(own).toEqual({ offset: 0, type: "R_X86_64_64", symbol, addend: 0 });
+			for (const pointer of others) {
+				copied++;
+				expect(pointer).toMatchObject({ type: "R_X86_64_64", addend: 0 });
+				expect(pointer.symbol).toMatch(/\$def$/);
+			}
 		}
+		expect(copied).toBeGreaterThan(0);
 	});
 
 	test("an object defines its family as a global function over its code, keeps its site table local and marks the stack non-executable", () => {

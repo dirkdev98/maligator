@@ -23,6 +23,7 @@ import type {
 	ResultFact,
 	Step,
 } from "./calls.ts";
+import type { CopyableBody } from "./copies.ts";
 import { formatDiagnostic } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import {
@@ -1328,6 +1329,8 @@ interface ResolvedTarget {
 		readonly fields: ReadonlyArray<readonly [name: string, kinds: number]>;
 		readonly signature?: Signature;
 	};
+	/** The callee's body, when it offers one. */
+	readonly copy?: CopyableBody;
 }
 
 /** A family's request, resolved. The receiver and arguments stay each call's own operands. */
@@ -1343,8 +1346,8 @@ export function storesBinding(moduleId: string): string {
 
 /**
  * The binding of one part of what a call of a family can rely on: the kinds of its
- * result, a field, `from`, the calls and classes that decide the rest of it, or
- * `entry`, its private entry.
+ * result, a field, `from`, the calls and classes that decide the rest of it, `entry`,
+ * its private entry, or `copy`, the body it offers.
  */
 function resultBinding(moduleId: string, family: string, part: string): string {
 	return `${moduleId}#<result ${family} ${part}>`;
@@ -1352,13 +1355,15 @@ function resultBinding(moduleId: string, family: string, part: string): string {
 
 /**
  * Resolves the calls of a family. `dependencies` receives a binding for every part of
- * another module the answers rest on, so that a build knows whom an edit reaches.
+ * another module the answers rest on, so that a build knows whom an edit reaches. With
+ * `keepCalls` the product copies no body, so its families depend on none.
  */
 export function resolveCalls(
 	scope: ExportScope,
 	outline: ModuleOutline,
 	calls: FamilyCalls | undefined,
 	dependencies?: Set<string>,
+	keepCalls = false,
 ): Array<ResolvedCall> {
 	const resolved: Array<ResolvedCall> = [];
 	if (calls?.requests === undefined) return resolved;
@@ -1369,7 +1374,11 @@ export function resolveCalls(
 		const target = local.leaves
 			? resolveRequest((resolver ??= new Resolver(scope)), module, request, dependencies)
 			: local.target;
-		if (target !== undefined) resolved.push({ request: index, ...target });
+		if (target === undefined) continue;
+		const { copy, ...others } = target;
+		if (copy === undefined || !keepCalls) resolved.push({ request: index, ...target });
+		else if (target.guarded || target.result !== undefined || target.entry !== undefined)
+			resolved.push({ request: index, ...others });
 	}
 	for (const read of resolver?.modules ?? [])
 		if (read !== outline.id) dependencies?.add(storesBinding(read));
@@ -1404,13 +1413,16 @@ function resolveRequest(
 	request: CallRequest,
 	dependencies?: Set<string>,
 ): ResolvedTarget | undefined {
-	const { callee, exact, consumes, numbers } = request;
+	const { callee, exact, consumes, numbers, kept } = request;
 	const target = exact
 		? resolver.exactFunctionOf(module, callee[0]!)
 		: resolver.functionOf(module, callee);
 	if (target === undefined) return undefined;
 	const { calls, symbol } = target.module.families.get(target.family)!;
 	if (calls?.needsNew === true) return undefined;
+	const copy = kept ? undefined : calls?.copy;
+	if (target.module !== module && !kept)
+		dependencies?.add(resultBinding(target.module.outline.id, target.family, "copy"));
 	const entry = entryFor(target.module, target.family, request);
 	if (
 		target.module !== module &&
@@ -1431,12 +1443,14 @@ function resolveRequest(
 						}),
 						consumes,
 					);
-	if (exact && result === undefined && entry === undefined) return undefined;
+	if (exact && result === undefined && entry === undefined && copy === undefined)
+		return undefined;
 	return {
 		symbol,
 		guarded: exact !== true,
 		...(result === undefined ? {} : { result }),
 		...(entry === undefined ? {} : { entry }),
+		...(copy === undefined ? {} : { copy }),
 	};
 }
 
@@ -1628,6 +1642,8 @@ export function changedCalls(before: ModuleOutline, after: ModuleOutline): Set<s
 			JSON.stringify([is.calls, is.constructs])
 		)
 			changed.add(resultBinding(id, family, "from"));
+		if (JSON.stringify(left?.copy) !== JSON.stringify(right?.copy))
+			changed.add(resultBinding(id, family, "copy"));
 		if (was.kinds !== is.kinds) changed.add(resultBinding(id, family, "kinds"));
 		const fieldsBefore = left?.instance ?? was.fields ?? {};
 		const fieldsAfter = right?.instance ?? is.fields ?? {};
@@ -1770,6 +1786,7 @@ export function localInputs(
 	summary: FamilySummary,
 	scope: ExportScope = LOCAL_SCOPE,
 	dependencies?: Set<string>,
+	keepCalls?: boolean,
 ): FamilyInputs {
 	let slots: Array<readonly [string, number]> = [];
 	if (summary.owner !== null) {
@@ -1783,7 +1800,7 @@ export function localInputs(
 			return [binding, slot] as const;
 		});
 	}
-	const targets = resolveCalls(scope, outline, summary.calls, dependencies);
+	const targets = resolveCalls(scope, outline, summary.calls, dependencies, keepCalls);
 	return {
 		calls: [],
 		...(targets.length === 0 ? {} : { targets }),
@@ -2296,8 +2313,9 @@ export function resolvedInputs(
 	summary: FamilySummary,
 	factOf: (binding: string) => ConstantFact | undefined,
 	callDependencies?: Set<string>,
+	keepCalls?: boolean,
 ): FamilyInputs {
-	const local = localInputs(outline, summary, scope, callDependencies);
+	const local = localInputs(outline, summary, scope, callDependencies, keepCalls);
 	const resolutionOf = (specifier: string, name: string) => {
 		const id = scope.resolve(outline.id, specifier);
 		const found = id === undefined ? undefined : resolveExport(scope, id, name);

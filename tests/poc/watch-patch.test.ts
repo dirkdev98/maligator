@@ -30,7 +30,8 @@ const STEP_SYMBOL = "_mal$lib_2ejs$step";
 
 /**
  * `step` with `statements` extra lines of work, so its code grows with the count. It
- * comes last, so that growing it moves no other declaration to another line.
+ * comes last, so that growing it moves no other declaration to another line. It calls
+ * `twice`, so its own callers call it, while `twice` is small enough that they copy it.
  */
 function lib(statements = 0, added = false): string {
 	const work = Array.from(
@@ -39,7 +40,7 @@ function lib(statements = 0, added = false): string {
 	).join("");
 	return `function twice(n) { return n * 2; }
 ${added ? "function added(n) { return n - 1; }\n" : ""}export function probe(n) { return step(n) + twice(n) + step(n + 1)${added ? " + added(n)" : ""}; }
-function step(n) {\n${work}\treturn n + 1000;\n}
+function step(n) {\n${work}\treturn twice(n) + 1000;\n}
 `;
 }
 
@@ -138,6 +139,18 @@ describe.skipIf(!patchesMachO)("watch patches the previous executable", () => {
 			const report = await save(watcher, target, "lib.js", lib().replace("1000", "2000"));
 			expect(report.publication.path).toBe("patch");
 			expect(report.counters?.linkJobs).toBe(0);
+			expect(isValidlySigned(target)).toBe(true);
+			expect(matchesNode(target)).toBe(true);
+			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
+		});
+	});
+
+	test("an edit of a copied body is patched in the function and in its callers", async () => {
+		const target = program();
+		await withWatch(target, pack, async (watcher) => {
+			const edited = lib().replace("n * 2", "n * 5");
+			const report = await save(watcher, target, "lib.js", edited);
+			expect(report.publication.path).toBe("patch");
 			expect(isValidlySigned(target)).toBe(true);
 			expect(matchesNode(target)).toBe(true);
 			expect(behavesLikeCleanBuild(target, pack)).toBe(true);

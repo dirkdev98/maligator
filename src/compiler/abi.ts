@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 91;
+export const PACK_ABI_VERSION = 92;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -377,7 +377,8 @@ export const ELF_DEFINITION_SECTION = "mal_poc_defs";
  * `sizeof(MalPocDefinition)`, the fixed part of a row: the entry pointer, then the
  * `int32_t` fields at `DefinitionField`. The function's `name` follows as Latin-1
  * bytes, or as UTF-16 units when any unit exceeds 0xFF, then the module's file as
- * UTF-8 and any worker entry URL aliases, each padded to `DEFINITION_ALIGNMENT`.
+ * UTF-8 and any worker entry URL aliases, each padded to `DEFINITION_ALIGNMENT`, and
+ * last what its copied positions stand for.
  * The pack walks the variable-size rows to assign their function indices.
  */
 export const DEFINITION_HEADER_SIZE = 64;
@@ -410,6 +411,8 @@ export const DefinitionField = {
 	/** The interned-key words that follow them. */
 	keyCount: 52,
 	workerAliasBytes: 56,
+	/** How many of the last position rows a copied body reports; see `COPIED_ROW_SIZE`. */
+	copiedCount: 60,
 } as const;
 
 /** `MalPocDefinitionFlag`: what a definition row says about its function besides its fields. */
@@ -471,6 +474,13 @@ export const AwaitWord = {
  * word.
  */
 export const POSITION_ROW_SIZE = 8;
+/**
+ * `sizeof(MalPocCopiedPosition)`: what one copied position stands for, at the end of the
+ * definition row. First the definition row of the function its body came from, whose
+ * origin the position counts from, then one more than the position row of the call it
+ * replaced.
+ */
+export const COPIED_ROW_SIZE = 16;
 /** The largest line delta or column a position table holds. */
 export const POSITION_LIMIT = 2 ** 24 - 1;
 

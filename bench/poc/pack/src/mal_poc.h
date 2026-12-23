@@ -236,6 +236,7 @@ typedef MalValue (*MalPocEntry)(
  * relative to the source root (see MalPocLaunch), padded the same way.
  * Worker entry rows can then carry additional NUL-terminated URLs relative to
  * the source root, together padded to the row alignment.
+ * Last come `copied_count` MalPocCopiedPosition entries.
  */
 typedef struct MalPocDefinition {
     /* A MalPocEntry. */
@@ -270,7 +271,22 @@ typedef struct MalPocDefinition {
     int32_t site_count;
     int32_t key_count;
     int32_t worker_alias_bytes;
+    /*
+     * How many of the last position table rows operations of copied bodies report. The
+     * stack walk shows such a row as a frame of the function the body came from, above
+     * the frame of the call it replaced.
+     */
+    int32_t copied_count;
 } MalPocDefinition;
+
+/* What one copied position stands for, in the order of the position table. */
+typedef struct MalPocCopiedPosition {
+    /* The function the body came from, whose line and column the position counts from. */
+    const MalPocDefinition *function;
+    /* One more than the position table row of the call the copy replaced, or zero. */
+    int32_t caller;
+    int32_t reserved;
+} MalPocCopiedPosition;
 
 /*
  * A source position of a function: `line` lines after its definition row's line,

@@ -8,7 +8,12 @@ import {
 import { isAddImm, isAdrp, isBl } from "./arm64.ts";
 import type { Relocation } from "./arm64.ts";
 import type { MachineFunction } from "./codegen.ts";
-import { VerificationError, verifyArm64Text, verifyDefinitionRow } from "./verify.ts";
+import {
+	rowPointers,
+	VerificationError,
+	verifyArm64Text,
+	verifyDefinitionRow,
+} from "./verify.ts";
 import {
 	Arm64RelocationType,
 	EM_AARCH64,
@@ -32,6 +37,7 @@ export function writeArm64FamilyObject(
 	machine: MachineFunction,
 	row: Uint8Array,
 	names: FamilySymbols,
+	copied: ReadonlyArray<string>,
 ) {
 	const { symbol, definition } = names;
 	const sites = machine.sites.length > 0;
@@ -49,7 +55,11 @@ export function writeArm64FamilyObject(
 		data: {
 			name: ELF_DEFINITION_SECTION,
 			bytes: row,
-			relocations: [{ offset: 0, symbol, kind: "pointer64", addend: 0 }],
+			relocations: rowPointers(row.length, symbol, copied).map((pointer) => ({
+				...pointer,
+				kind: "pointer64" as const,
+				addend: 0,
+			})),
 		},
 		...(sites ? { sites: { bytes: machine.sites, relocations: [] } } : {}),
 		symbols: [
@@ -87,6 +97,7 @@ export function verifyArm64ElfObject(
 	bytes: Uint8Array,
 	names: FamilySymbols,
 	machine: MachineFunction,
+	copied: ReadonlyArray<string>,
 ): void {
 	const { symbol, definition, references } = names;
 	const fail = (message: string): never => {
@@ -159,15 +170,18 @@ export function verifyArm64ElfObject(
 			fail(`unresolvable reference to ${entry.name}`);
 	}
 	const rows = file.relocations(row.index);
-	const pointer = rows[0];
+	const pointers = rowPointers(row.size, symbol, copied);
 	if (
-		rows.length !== 1 ||
-		pointer?.offset !== 0 ||
-		pointer.symbol.name !== symbol ||
-		pointer.type !== Arm64RelocationType.pointer64 ||
-		pointer.addend !== 0
+		rows.length !== pointers.length ||
+		pointers.some(
+			(pointer, index) =>
+				rows[index]!.offset !== pointer.offset ||
+				rows[index]!.symbol.name !== pointer.symbol ||
+				rows[index]!.type !== Arm64RelocationType.pointer64 ||
+				rows[index]!.addend !== 0,
+		)
 	)
-		fail("definition row does not point at the family");
+		fail("definition row does not point at the family and what it copied");
 
 	const relocations = file.relocations(text.index);
 	const byOffset = new Map(relocations.map((entry) => [entry.offset, entry]));

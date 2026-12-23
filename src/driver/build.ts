@@ -176,6 +176,7 @@ import type {
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
+import { keepsCalls } from "./protocol.ts";
 import type { FamilyOutput, JobRequest, OutputRequest, ProductKind } from "./protocol.ts";
 import {
 	directoryMembership,
@@ -3070,6 +3071,7 @@ class BuildRun {
 			summary,
 			(binding) => this.#constants?.get(binding)?.fact,
 			node.callReads,
+			keepsCalls(this.#c.product.request),
 		);
 		const hasFamily = (id: string, name: string) => {
 			const current = this.#nodes.get(id)?.outline;

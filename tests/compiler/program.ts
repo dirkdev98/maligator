@@ -16,6 +16,7 @@ import type {
 	FamilyInputs,
 	FamilyPlan,
 	FamilySummary,
+	PlanOptions,
 	ProgramFacts,
 	TargetOptions,
 } from "../../src/compiler/compile.ts";
@@ -219,9 +220,13 @@ export interface UsePlan extends FamilyPlan {
 
 /**
  * Plans the function named `use` of a program, whose entry module is the first of
- * `files`. A `.cjs` file is a CommonJS module.
+ * `files`. A `.cjs` file is a CommonJS module. With `keepCalls` no call becomes a copy
+ * of its callee's body, for a test of what a call is linked to.
  */
-export function planUse(files: Readonly<Record<string, string>>): UsePlan {
+export function planUse(
+	files: Readonly<Record<string, string>>,
+	options?: Pick<PlanOptions, "keepCalls">,
+): UsePlan {
 	const [entry] = Object.keys(files);
 	const modules = new Map<string, AnalyzedModule>();
 	const pending = [entry!];
@@ -259,7 +264,12 @@ export function planUse(files: Readonly<Record<string, string>>): UsePlan {
 				summary.entry === undefined && module.family(summary.name).functionName === name,
 		);
 	const plan = ({ module, summary }: (typeof families)[number]) =>
-		planFamily(module, summary.name, familyInputs(program, module.outline, summary));
+		planFamily(
+			module,
+			summary.name,
+			familyInputs(program, module.outline, summary),
+			options,
+		);
 	return {
 		...plan(named("use")),
 		symbolOf: (name) => named(name).summary.symbol,
