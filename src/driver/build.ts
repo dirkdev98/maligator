@@ -373,6 +373,7 @@ interface ImportEdge {
 /** An import edge with the names the module imports through it. */
 interface ImportUse extends ImportEdge {
 	readonly names: ReadonlyArray<string>;
+	/** It reads the module's namespace object, or evaluates the module when it runs. */
 	readonly all?: true;
 }
 
@@ -467,7 +468,7 @@ interface HeadIndex {
 	readonly constantReaders: Readonly<Record<string, ReadonlyArray<string>>>;
 	/**
 	 * The modules no chain of static imports from the entry reaches, by module id:
-	 * only dynamic, namespace or `require` imports load them. Only discovery changes
+	 * only dynamic or namespace imports load them. Only discovery changes
 	 * import edges, so an edit on the head's graph keeps the set.
 	 */
 	readonly dynamicOnly: Readonly<Record<string, true>>;
@@ -1709,8 +1710,9 @@ class BuildRun {
 	 * whose interface changed or reads a constant whose fact changed. Every other
 	 * module stays the previous head's entry, found through the head's index, so the
 	 * build neither copies the graph nor walks it. A changed import list falls back
-	 * to rediscovery, which rebuilds the edges, and so does an edit that the entry's
-	 * launcher or a dynamic import observes, since both read facts of every module.
+	 * to rediscovery, which rebuilds the edges, and so does an edit that a worker, the
+	 * names of another CommonJS module, the entry's launcher or a dynamic import
+	 * observes, since those follow from more modules than the ones it reopens.
 	 */
 	async #incremental(
 		previous: ProductHead,
@@ -1718,13 +1720,18 @@ class BuildRun {
 	): Promise<BuildOutcome> {
 		const { trace } = this.#c;
 		const entry = previous.modules.at(-1)!.id;
-		for (const { id } of dirty) {
+		for (const { id, commonJS } of dirty) {
 			const reason =
 				solveRequirement(previous, id) ??
-				(dataModule(id) === undefined ? undefined : `${id} is a data module`) ??
-				(own(previous.index.reexporters, id) === undefined
-					? undefined
-					: `a CommonJS module reexports ${id}`) ??
+				// A JSON file that a module requires is also a manifest when it is a `package.json`.
+				(dataModule(id) !== undefined || id.endsWith(".json")
+					? `${id} is a data module`
+					: undefined) ??
+				// The names of a CommonJS module come from scanning the ES modules it reexports,
+				// apart from what those export.
+				(!commonJS && own(previous.index.reexporters, id) !== undefined
+					? `a CommonJS module reexports ${id}`
+					: undefined) ??
 				// A clean build turns an error in a module only a dynamic import loads into
 				// that import's rejection, which only discovery can place.
 				(previous.namespaces && own(previous.index.dynamicOnly, id)
@@ -1752,7 +1759,22 @@ class BuildRun {
 				trace.details.rediscoverBecause = `${prior.id} changed module format`;
 				return await this.#rediscover();
 			}
-			edited.push(this.#createNode(prior.id, prior.path, prior.role, observed, prior));
+			const node = this.#createNode(prior.id, prior.path, prior.role, observed, prior);
+			if (node.commonJS) {
+				if (!sameList(node.reexports!, prior.reexports ?? [])) {
+					trace.details.rediscoverBecause = `${prior.id} reexports other modules`;
+					return await this.#rediscover();
+				}
+				// Equal names of an equal set of files leave those of every module above it equal.
+				if (
+					own(previous.index.reexporters, prior.id) !== undefined &&
+					!sameList(node.commonJSExports!, commonJSNames(prior))
+				) {
+					trace.details.rediscoverBecause = `a CommonJS module reexports ${prior.id}`;
+					return await this.#rediscover();
+				}
+			}
+			edited.push(node);
 		}
 		trace.details.dirtyModules = edited.map((node) => node.id);
 		await trace.stageAsync("discover", async () => {
@@ -1765,6 +1787,19 @@ class BuildRun {
 				return await this.#rediscover();
 			}
 			const before = node.prior!.imports;
+			if (node.commonJS) {
+				const record = this.#priorRecord(node);
+				if (record === undefined) {
+					trace.details.rediscoverBecause = `the record of ${node.id} is missing`;
+					return await this.#rediscover();
+				}
+				// The head has no edge for a request that resolves to nothing, which only
+				// fails when it runs, so the edges alone can't show that a request is new.
+				if (!sameList(requestsOf(record.outline), requestsOf(node.outline!))) {
+					trace.details.rediscoverBecause = `requests of ${node.id} changed`;
+					return await this.#rediscover();
+				}
+			}
 			// Whether any module awaits at top level decides how the program evaluates.
 			if (node.outline!.topLevelAwait !== node.prior!.topLevelAwait) {
 				trace.details.rediscoverBecause = `${node.id} ${node.outline!.topLevelAwait ? "awaits" : "no longer awaits"} at top level`;
@@ -2322,7 +2357,8 @@ class BuildRun {
 		// edited module that imports anything else sends the build to rediscovery.
 		const discovering = this.#base === undefined;
 		const imports: Array<ImportEdge> = [];
-		for (const [index, record] of shape.imports.entries()) {
+		let next = 0;
+		for (const record of shape.imports) {
 			const at = {
 				id: node.id,
 				line: record.line,
@@ -2330,7 +2366,12 @@ class BuildRun {
 				specifier: record.specifier,
 				...(record.require === undefined ? {} : { require: true as const }),
 			};
-			const previous = node.prior?.imports[index];
+			// A request without an edge doesn't move the ones after it.
+			const previous = node.prior?.imports[next];
+			const known =
+				previous?.specifier === record.specifier &&
+				previous.resolveOnly === record.resolveOnly;
+			if (known) next++;
 			const module = discovering
 				? this.#importedModule(
 						node,
@@ -2343,8 +2384,7 @@ class BuildRun {
 							record.createdRequireBase,
 						),
 					)
-				: previous?.specifier === record.specifier &&
-					  previous.resolveOnly === record.resolveOnly
+				: known
 					? previous.module
 					: undefined;
 			if (
@@ -3351,9 +3391,7 @@ class BuildRun {
 			prior.commonJS
 				? {
 						...prior,
-						commonJSExports: prior.exports
-							.map(({ name }) => name)
-							.filter(isCommonJSNamedExport),
+						commonJSExports: commonJSNames(prior),
 					}
 				: prior,
 		);
@@ -4559,9 +4597,7 @@ class BuildRun {
 								module: target,
 								names: record.names,
 								...(record.resolveOnly ? { resolveOnly: true } : {}),
-								...(record.namespace || record.dynamic || record.require !== undefined
-									? { all: true }
-									: {}),
+								...(record.namespace || record.dynamic ? { all: true } : {}),
 							},
 						];
 			}) ?? module.prior!.imports
@@ -4897,6 +4933,18 @@ function startsThread(role: ModuleRole): boolean {
 	return role === "worker" || role === "entry-worker" || role === "pool";
 }
 
+/** The names that importers of a CommonJS module can use, as discovery found them. */
+function commonJSNames({ exports }: HeadModule): Array<string> {
+	return exports.map(({ name }) => name).filter(isCommonJSNamedExport);
+}
+
+/** What the requests of a module ask for, in source order. */
+function requestsOf({ imports }: ModuleOutline): Array<string> {
+	return imports.map(({ line: _line, column: _column, names: _names, ...request }) =>
+		JSON.stringify(request),
+	);
+}
+
 /** The modules of `head` that evaluate before its entry's body, in that order, then the entry. */
 function startupOrder({ modules, index }: ProductHead): Array<string> {
 	const last = modules.length - 1;
@@ -4917,7 +4965,6 @@ function solveRequirement(head: ProductHead, id: string): string | undefined {
 	const module = headEntry(head, id);
 	if (module?.startsWorkers) return `${id} can start workers`;
 	if (module !== undefined && startsThread(module.role)) return `${id} starts a worker`;
-	if (module?.commonJS) return `${id} is a CommonJS module`;
 	if (id === entry && head.topLevelAwait)
 		return `${entry} evaluates modules that await at top level`;
 	if (id === entry && head.workers !== undefined)

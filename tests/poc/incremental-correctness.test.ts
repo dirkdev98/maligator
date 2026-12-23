@@ -340,7 +340,93 @@ export function start() { return load().then(({ Worker }) => url() && Worker && 
 	const passesOn = (value: number) => `export { LIMIT } from "./limit.js"
 console.log("child", ${value})
 `;
+	const use = (added: number) => `const { scale } = require("./scale.js")
+function add(n) { mark(); return n + ${added} }
+function mark() {}
+exports.scaled = (n) => add(scale(n))
+exports.kept = "kept"
+if (globalThis.missing) module.exports = require("./bare.js")
+`;
+	const facade = (chosen: string) => `const one = require("./one.cjs")
+const two = require("./two.cjs")
+exports.both = [one, two]
+module.exports = ${chosen === "one" ? 'require("./one.cjs")' : 'require("./two.cjs")'}
+`;
+	const application = (factor: number, ...lines: ReadonlyArray<string>) =>
+		`if (globalThis.missing) require("./absent.js")
+const { add } = require("./add.js")
+const data = require("./data.json")
+console.log(require("./nested/package.json").type)
+require("./nested/format.js")
+function times(n) { mark(); return add(n) * ${factor} }
+function mark() {}
+exports.step = times
+${lines.join("\n")}
+console.log(times(3), data.value)
+`;
+	const LATER = 'if (globalThis.missing) require("./later.js")';
 	const graphs: Record<string, GraphProgram> = {
+		"a program of CommonJS modules": {
+			files: {
+				"package.json": '{ "type": "commonjs" }\n',
+				"main.js": application(2),
+				"add.js": "exports.add = (n) => n + 1\n",
+				"value.js": 'exports.value = "value"\n',
+				"data.json": '{ "value": 1 }\n',
+				"nested/package.json": '{ "type": "commonjs" }\n',
+				"nested/format.js": "console.log(typeof module)\n",
+			},
+			edits: [
+				{
+					change: "a private function of the entry",
+					file: "main.js",
+					source: application(3),
+					keepsGraph: true,
+				},
+				{
+					change: "the function that the entry requires",
+					file: "add.js",
+					source: "exports.add = (n) => n + 2\n",
+					keepsGraph: true,
+				},
+				{
+					change: "how that function is exported",
+					file: "add.js",
+					source: "function add(n) { return n + 3 }\nmodule.exports = { add }\n",
+				},
+				{
+					change: "what the module runs and exports besides",
+					file: "add.js",
+					source: 'console.log("add")\nexports.other = 1\nexports.add = (n) => n + 3\n',
+				},
+				{
+					change: "a required JSON file",
+					file: "data.json",
+					source: '{ "value": 2 }\n',
+				},
+				{
+					change: "a request for a module that isn't there",
+					file: "main.js",
+					source: application(3, LATER),
+				},
+				{
+					change: "the private function above that request",
+					file: "main.js",
+					source: application(4, LATER),
+					keepsGraph: true,
+				},
+				{
+					change: "a request for a module the program doesn't hold yet",
+					file: "main.js",
+					source: application(4, LATER, 'console.log(require("./value.js").value)'),
+				},
+				{
+					change: "a required manifest that decides a format",
+					file: "nested/package.json",
+					source: '{ "type": "module" }\n',
+				},
+			],
+		},
 		"an ES module entry over CommonJS modules": {
 			files: {
 				"main.js": wrapperMain("wrapped", "wrapped(4)"),
@@ -372,6 +458,7 @@ console.log("child", ${value})
 					change: "a private function of the CommonJS module",
 					file: "dependency.cjs",
 					source: dependency(4, "wrapped", "spare"),
+					keepsGraph: true,
 				},
 				{
 					change: "an export added behind the unchanged wrapper",
@@ -397,6 +484,31 @@ console.log("child", ${value})
 				},
 			],
 		},
+		"a CommonJS module whose own names come from another": {
+			files: {
+				"main.js": `import { first } from "./facade.cjs"\nconsole.log(first)\n`,
+				"facade.cjs": facade("one"),
+				"one.cjs": "exports.first = 1\n",
+				"two.cjs": "exports.first = 2\nexports.second = 2\n",
+			},
+			edits: [
+				{
+					change: "which of the modules it requires it reexports",
+					file: "facade.cjs",
+					source: facade("two"),
+				},
+				{
+					change: "an import of a name that only this one has",
+					file: "main.js",
+					source: `import { second } from "./facade.cjs"\nconsole.log(second)\n`,
+				},
+				{
+					change: "that name renamed behind it",
+					file: "two.cjs",
+					source: "exports.first = 2\nexports.third = 3\nexports.second = 4\n",
+				},
+			],
+		},
 		"a CommonJS module that requires ES modules": {
 			files: {
 				"main.js": `import { kept, scaled } from "./use.cjs"
@@ -404,11 +516,7 @@ import { scale } from "./scale.js"
 import "./bare.js"
 console.log(scaled(4), scale(5), kept)
 `,
-				"use.cjs": `const { scale } = require("./scale.js")
-exports.scaled = (n) => scale(n) + 1
-exports.kept = "kept"
-if (globalThis.missing) module.exports = require("./bare.js")
-`,
+				"use.cjs": use(1),
 				"scale.js": scale(2),
 				"bare.js": bare("zero"),
 			},
@@ -417,6 +525,12 @@ if (globalThis.missing) module.exports = require("./bare.js")
 					change: "a private function of the required module",
 					file: "scale.js",
 					source: scale(3),
+					keepsGraph: true,
+				},
+				{
+					change: "a private function of the module that requires it",
+					file: "use.cjs",
+					source: use(2),
 					keepsGraph: true,
 				},
 				{
