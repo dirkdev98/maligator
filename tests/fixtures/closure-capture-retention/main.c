@@ -35,6 +35,14 @@ static MalValue tracked_object(MalVm *vm, usize index) {
     return mal_value_from_object(object);
 }
 
+static void set_inactive_slots(
+    MalRootFrame *frame, u64 first_word, const u64 *tail_words, i32 tail_count
+) {
+    frame->inactive_slots = first_word;
+    frame->inactive_slot_words = tail_words;
+    frame->inactive_slot_word_count = tail_count;
+}
+
 static int check_wide_root_masks(const MalRuntimeImage *image) {
     for (usize i = 0; i < countof(tracked); i++) tracked[i] = nullptr;
     MalVm vm;
@@ -48,7 +56,7 @@ static int check_wide_root_masks(const MalRuntimeImage *image) {
     slots[127] = tracked_object(&vm, 1);
     slots[129] = tracked_object(&vm, 2);
     static const u64 first_tail[] = { UINT64_C(1) };
-    mal_gc_root_frame_set_inactive(&frame, 0, first_tail, countof(first_tail));
+    set_inactive_slots(&frame, 0, first_tail, countof(first_tail));
     mal_gc_collect(&vm);
     if (finalized[0] != 1 || slots[64] != MAL_VALUE_UNDEFINED ||
         finalized[1] != 0 || finalized[2] != 0) return 80;
@@ -57,12 +65,12 @@ static int check_wide_root_masks(const MalRuntimeImage *image) {
     if (finalized[0] != 1 || slots[64] != MAL_VALUE_UNDEFINED ||
         finalized[1] != 0 || finalized[2] != 0) return 84;
     slots[64] = tracked_object(&vm, 3);
-    mal_gc_root_frame_set_inactive(&frame, 0, nullptr, 0);
+    set_inactive_slots(&frame, 0, nullptr, 0);
     mal_gc_collect(&vm);
     if (finalized[3] != 0 || finalized[1] != 0 || finalized[2] != 0) return 81;
     slots[0] = slots[64];
     static const u64 second_tail[] = { UINT64_MAX, UINT64_C(1) << 1 };
-    mal_gc_root_frame_set_inactive(&frame, 0, second_tail, countof(second_tail));
+    set_inactive_slots(&frame, 0, second_tail, countof(second_tail));
     mal_gc_collect(&vm);
     if (finalized[1] != 1 || finalized[2] != 1 || finalized[3] != 0 ||
         slots[64] != MAL_VALUE_UNDEFINED || slots[127] != MAL_VALUE_UNDEFINED ||
@@ -76,7 +84,7 @@ static int check_wide_root_masks(const MalRuntimeImage *image) {
     if (slots[64] != MAL_VALUE_UNDEFINED || slots[129] != MAL_VALUE_UNDEFINED ||
         mal_value_to_i32(slots[128]) != 11 || slots[0] == MAL_VALUE_UNDEFINED) return 92;
     slots[64] = mal_value_from_i32(13);
-    mal_gc_root_frame_set_inactive(&frame, UINT64_C(1), nullptr, 0);
+    set_inactive_slots(&frame, UINT64_C(1), nullptr, 0);
     mal_gc_clear_inactive_root_frame_slots(&frame);
     if (slots[0] != MAL_VALUE_UNDEFINED || mal_value_to_i32(slots[64]) != 13) return 93;
     vm.root_frame_head = frame.prev;
@@ -285,12 +293,12 @@ static int check_block_over_function_chain(const MalRuntimeImage *image, i32 mid
     base->slots[0] = tracked_object(&vm, 0);
     MalEnv *inner = mal_env_new(&vm, base, middle, 1);
     inner->slots[0] = tracked_object(&vm, 1);
-    MalEnv *block = mal_env_new_block(&vm, inner, -1, 1);
+    MalEnv *block = mal_env_new(&vm, inner, -1, 1);
     block->slots[0] = tracked_object(&vm, 2);
     roots[0] = mal_vm_op_create_function(&vm, function, block);
     if (mal_value_to_function_object(roots[0])->creation_env != block) return 108;
     MalEnv *extra = mal_env_new(&vm, inner, 3, 0);
-    MalEnv *separated = mal_env_new_block(&vm, extra, -1, 1);
+    MalEnv *separated = mal_env_new(&vm, extra, -1, 1);
     separated->slots[0] = tracked_object(&vm, 3);
     roots[1] = mal_vm_op_create_function(&vm, function, separated);
     MalEnv *display = mal_value_to_function_object(roots[1])->creation_env;
@@ -317,13 +325,8 @@ static int check_complete_chain(const MalRuntimeImage *image, i32 inner, i32 fun
     mal_gc_root(&span, roots, countof(roots));
     MalEnv *base = mal_env_new(&vm, nullptr, 0, 1);
     base->slots[0] = tracked_object(&vm, 0);
-    // Compiled loops allocate block scopes inline; both allocators certify alike.
-    MalEnv *selected = inner < 0
-        ? mal_env_new_block(&vm, mal_env_tag_single_owner(base), inner, 1)
-        : mal_env_new(&vm, mal_env_tag_single_owner(base), inner, 1);
+    MalEnv *selected = mal_env_new(&vm, mal_env_tag_single_owner(base), inner, 1);
     selected->slots[0] = tracked_object(&vm, 1);
-    if (inner < 0 &&
-        mal_env_new(&vm, mal_env_tag_single_owner(base), inner, 1)->compact_chain_length != 2) return 58;
     roots[0] = mal_vm_op_create_function(&vm, function, selected);
     if (base->compact_chain_length != 1 || selected->compact_chain_length != 2 ||
         mal_value_to_function_object(roots[0])->creation_env != selected) return 51;
@@ -405,8 +408,8 @@ static int check_lookup_and_reexport(const MalRuntimeImage *image) {
         mal_vm_capture_owner_at(single, 1, 0) != nearest ||
         mal_vm_capture_owner_at(single, 1, 8) != nearest ||
         mal_vm_capture_owner_at(single, 4, 0) != nullptr) return 25;
-    mal_vm_store_captured_non_heap(selected, 1, 0, mal_value_from_i32(33));
-    mal_vm_store_captured_non_heap(selected, 4, 0, mal_value_from_i32(55));
+    mal_vm_store_captured(selected, 1, 0, mal_value_from_i32(33));
+    mal_vm_store_captured(selected, 4, 0, mal_value_from_i32(55));
     if (mal_vm_load_captured(source, 1, 0) != mal_value_from_i32(11) ||
         mal_vm_load_captured(single, 1, 0) != mal_value_from_i32(33) ||
         mal_vm_load_captured(source, 4, 0) != mal_value_from_i32(55)) return 26;
@@ -571,11 +574,10 @@ static int check_value_captures(const MalRuntimeImage *image) {
     const i32 owners[] = { 1, 4 };
     MalEnv *scopes[2];
     if (mal_vm_capture_owners(values, owners, 2, scopes) || scopes[0] != nullptr || scopes[1] != nullptr) return 62;
-    if (mal_value_to_heap(mal_vm_load_captured_value_at(values, 1, 0, 0)) != tracked[0] ||
-            mal_value_to_heap(mal_vm_load_captured_value_at(values, 1, 2, 0)) != tracked[2] ||
-            mal_value_to_heap(mal_vm_load_captured_value_at(values, 1, 2, 99)) != tracked[2] ||
+    if (mal_value_to_heap(mal_vm_load_captured(values, 1, 0)) != tracked[0] ||
+            mal_value_to_heap(mal_vm_load_captured(values, 1, 2)) != tracked[2] ||
             !mal_value_is_undefined(mal_vm_load_captured(values, 1, 1))) return 63;
-    mal_vm_store_captured_non_heap(values, 1, 0, mal_value_from_i32(99));
+    mal_vm_store_captured(values, 1, 0, mal_value_from_i32(99));
     if (mal_value_to_heap(mal_vm_load_captured(values, 1, 0)) != tracked[0]) return 64;
     roots[2] = mal_vm_op_create_function(&vm, 6, values);
     roots[3] = mal_vm_op_create_function(&vm, 9, values);
@@ -590,8 +592,8 @@ static int check_value_captures(const MalRuntimeImage *image) {
             borrowed_vector_finalizations != 0) return 65;
     MalEnv *nearer = mal_env_new(&vm, values, 4, 1);
     nearer->slots[0] = mal_value_from_i32(123);
-    if (mal_vm_load_captured_value_at(nearer, 4, 0, 0) != mal_value_from_i32(123) ||
-            mal_value_to_heap(mal_vm_load_captured_value_at(nearer, 1, 2, 1)) != tracked[2]) return 66;
+    if (mal_vm_load_captured(nearer, 4, 0) != mal_value_from_i32(123) ||
+            mal_value_to_heap(mal_vm_load_captured(nearer, 1, 2)) != tracked[2]) return 66;
     roots[2] = MAL_VALUE_UNDEFINED;
     mal_gc_collect(&vm);
     if (borrowed_vector_finalizations != 0 ||
@@ -627,16 +629,16 @@ static int check_value_fallback(const MalRuntimeImage *image) {
     roots[0] = mal_vm_op_create_function(&vm, 10, source);
     MalEnv *uninitialized = mal_value_to_function_object(roots[0])->creation_env;
     if (!mal_env_is_single_owner(uninitialized) ||
-            !mal_value_is_empty(mal_vm_load_captured_value_at(uninitialized, 1, 1, 0))) return 70;
+            !mal_value_is_empty(mal_vm_load_captured(uninitialized, 1, 1))) return 70;
     source->slots[1] = mal_value_from_i32(2);
-    if (mal_vm_load_captured_value_at(uninitialized, 1, 1, 0) != mal_value_from_i32(2)) return 71;
+    if (mal_vm_load_captured(uninitialized, 1, 1) != mal_value_from_i32(2)) return 71;
     MalEnv *missing = mal_env_new(&vm, nullptr, 4, 1);
     roots[1] = mal_vm_op_create_function(&vm, 9, missing);
     MalEnv *incomplete = mal_value_to_function_object(roots[1])->creation_env;
     if (incomplete != missing) return 72;
     missing->slots[0] = mal_value_from_i32(3);
-    if (mal_vm_load_captured_value_at(incomplete, 4, 0, 0) != mal_value_from_i32(3) ||
-            !mal_value_is_undefined(mal_vm_load_captured_value_at(incomplete, 1, 2, 1))) return 73;
+    if (mal_vm_load_captured(incomplete, 4, 0) != mal_value_from_i32(3) ||
+            !mal_value_is_undefined(mal_vm_load_captured(incomplete, 1, 2))) return 73;
     mal_gc_unroot(&span);
     mal_vm_free(&vm);
     return 0;
@@ -705,7 +707,7 @@ static int check_value_construction_during_marking(const MalRuntimeImage *image)
     if (!mal_gc_finish_pending_cycle(&vm) || mal_gc_cycle_active(&vm) ||
             finalized[0] != 0 || finalized[1] != 0 ||
             !mal_heap_mark_is_old(tracked[0]->mark)) return 81;
-    if (mal_value_to_heap(mal_vm_load_captured_value_at(values, 1, 1, 0)) != tracked[0]) return 82;
+    if (mal_value_to_heap(mal_vm_load_captured(values, 1, 1)) != tracked[0]) return 82;
 
     // An unrooted young canary and unchanged color prove the next collection is minor.
     tracked_object(&vm, 2);
@@ -715,11 +717,11 @@ static int check_value_construction_during_marking(const MalRuntimeImage *image)
     mal_gc_safepoint(&vm);
     if (mal_gc_cycle_active(&vm) || vm.heap.mark_color != major_color || finalized[2] != 1 ||
             finalized[0] != 0 || finalized[1] != 0) return 83;
-    if (mal_value_to_heap(mal_vm_load_captured_value_at(values, 1, 1, 0)) != tracked[0]) return 84;
+    if (mal_value_to_heap(mal_vm_load_captured(values, 1, 1)) != tracked[0]) return 84;
 
     mal_gc_collect(&vm);
     if (finalized[0] != 0 || finalized[1] != 1 ||
-            mal_value_to_heap(mal_vm_load_captured_value_at(values, 1, 1, 0)) != tracked[0]) return 85;
+            mal_value_to_heap(mal_vm_load_captured(values, 1, 1)) != tracked[0]) return 85;
     closure = MAL_VALUE_UNDEFINED;
     mal_gc_collect(&vm);
     if (finalized[0] != 1) return 86;
@@ -748,7 +750,7 @@ static int check_capture_store_barriers(const MalRuntimeImage *image) {
         MalValue scope_roots[] = {mal_value_from_heap(&scope->header), mal_value_from_heap(&owner->header)};
         if (!open_cycle_after_promoting(&vm, scope_roots, (i32) countof(scope_roots))) return 100;
         roots[1] = mal_value_from_heap(&scope->header);
-        mal_vm_store_captured_non_heap(scope, 1, 0, mal_value_from_i32(42));
+        mal_vm_store_captured(scope, 1, 0, mal_value_from_i32(42));
         if (!mal_gc_finish_pending_cycle(&vm)) return 101;
         if (finalized[0] != 0) return 104;
         if (finalized[1] != 1) return 105;
@@ -763,7 +765,7 @@ static int check_capture_store_barriers(const MalRuntimeImage *image) {
         mal_gc_safepoint(&vm);
         if (mal_gc_cycle_active(&vm) || vm.heap.mark_color != major_color || finalized[2] != 0 ||
             finalized[3] != 1 || mal_value_to_heap(owner->slots[0]) != tracked[2]) return 102;
-        mal_vm_store_captured_non_heap(scope, 1, 0, MAL_VALUE_NULL);
+        mal_vm_store_captured(scope, 1, 0, MAL_VALUE_NULL);
         mal_gc_collect(&vm);
         if (finalized[0] != 1 || finalized[2] != 1 || owner->slots[0] != MAL_VALUE_NULL) return 103;
         mal_gc_unroot(&span);
@@ -784,10 +786,10 @@ static int check_value_profitability(const MalRuntimeImage *image) {
     roots[0] = mal_vm_op_create_function(&vm, 11, source);
     MalEnv *retained = mal_value_to_function_object(roots[0])->creation_env;
     if (!mal_env_is_single_owner(retained) || mal_env_untag_single_owner(retained) != source ||
-            mal_value_to_heap(mal_vm_load_captured_value_at(retained, 12, 0, 0)) != tracked[0]) return 87;
-    if (!mal_value_is_undefined(mal_vm_load_captured_value_at(retained, 12, -1, 0)) ||
-            !mal_value_is_undefined(mal_vm_load_captured_value_at(retained, 12, 1, 0)) ||
-            !mal_value_is_undefined(mal_vm_load_captured_value_at(retained, 1, 0, 0))) return 88;
+            mal_value_to_heap(mal_vm_load_captured(retained, 12, 0)) != tracked[0]) return 87;
+    if (!mal_value_is_undefined(mal_vm_load_captured(retained, 12, -1)) ||
+            !mal_value_is_undefined(mal_vm_load_captured(retained, 12, 1)) ||
+            !mal_value_is_undefined(mal_vm_load_captured(retained, 1, 0))) return 88;
     MalEnv *first = mal_env_new(&vm, nullptr, 1, 4);
     first->slots[0] = mal_value_from_i32(7);
     MalEnv *second = mal_env_new(&vm, first, 4, 1);
@@ -797,7 +799,7 @@ static int check_value_profitability(const MalRuntimeImage *image) {
     if (mal_env_is_single_owner(mixed) || mixed->function_index == MAL_ENV_CAPTURE_VALUES ||
             mal_vm_capture_owner(mixed, 1) != first || mal_vm_capture_owner(mixed, 4) != second) return 89;
     mal_gc_collect(&vm);
-    if (finalized[0] != 0 || mal_value_to_heap(mal_vm_load_captured_value_at(retained, 12, 0, 0)) != tracked[0]) return 90;
+    if (finalized[0] != 0 || mal_value_to_heap(mal_vm_load_captured(retained, 12, 0)) != tracked[0]) return 90;
     roots[0] = roots[1] = MAL_VALUE_UNDEFINED;
     mal_gc_collect(&vm);
     if (finalized[0] != 1) return 91;

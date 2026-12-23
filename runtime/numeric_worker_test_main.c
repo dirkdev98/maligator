@@ -7,11 +7,18 @@
 
 extern const MalRuntimeImage mal_runtime_image;
 
-static i32 spin_function_index = -1;
 static bool saw_spin_poll;
 
+// By name, since a function compiled for numbers too has more than one row in the image.
+static bool spinning(MalVm *vm) {
+    i32 index = mal_vm_innermost_compiled_function(vm);
+    if (index < 0) return false;
+    i32 name = vm->runtime_image->functions[index].name_string_index;
+    return name >= 0 && mal_string_equals_ascii(mal_vm_string_constant(vm, name), "numericWorkerSpin");
+}
+
 static void terminate_at_spin_poll(MalVm *vm) {
-    if (mal_vm_innermost_compiled_function(vm) == spin_function_index) {
+    if (spinning(vm)) {
         saw_spin_poll = true;
         mal_gc_preempt_hook = nullptr;
         mal_gc_request_termination(mal_gc_current_termination_target(), mal_gc_current_poll_target());
@@ -33,18 +40,12 @@ int main(void) {
         mal_intrinsic_ascii(&vm, "numericWorkerSpinCaller")));
     if (!mal_vm_get_property(&vm, vm.intrinsics[MAL_INTRINSIC_GLOBAL_THIS], key, &callback))
         return 2;
-    for (i32 index = 0; index < vm.runtime_image->function_count; index++) {
-        i32 name = vm.runtime_image->functions[index].name_string_index;
-        if (name >= 0 && mal_string_equals_ascii(mal_vm_string_constant(&vm, name), "numericWorkerSpin"))
-            spin_function_index = index;
-    }
-    if (spin_function_index < 0) return 3;
     mal_gc_preempt_hook = terminate_at_spin_poll;
     mal_gc_request_safepoint(mal_gc_current_poll_target());
     MalCompletion completion = mal_vm_call_value(
         &vm, callback, MAL_VALUE_UNDEFINED, nullptr, 0);
     if (!saw_spin_poll || completion.kind != MAL_COMPLETION_THROW || vm.native_frame_count != 0)
-        return 4;
+        return 3;
     mal_gc_unroot(&root);
     mal_vm_free_callable(entry);
     mal_vm_free(&vm);

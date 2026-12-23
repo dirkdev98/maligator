@@ -50,10 +50,6 @@ describe("static-value baseline differential", () => {
 						},
 					}),
 					outDir,
-					onNativeBuildPhase: (event) =>
-						process.stderr.write(
-							`[static-worlds] ${event.phase} ${event.durationMs}ms\n`,
-						),
 				}),
 			);
 		}, 1_200_000);

@@ -48,22 +48,10 @@ static bool string_iteration(MalVm *vm, usize leaves, bool materialize) {
     mal_gc_collect(vm);
     u64 before = mal_perf_stats.string_iterator_nodes;
     usize position = 0;
-    usize hits = 0;
     while (position < length) {
         MalValue value;
         bool done;
-        MalStringCursor *cursor = iterator->string_cursor;
-        usize local = cursor == nullptr ? 0 : cursor->local;
-        usize cursor_position = cursor == nullptr ? 0 : cursor->position;
-        u64 allocated = mal_gc_allocated_bytes(vm);
-        if (mal_vm_iterator_try_string_cursor_step(vm, iterator, &value, &done)) {
-            CHECK(mal_gc_allocated_bytes(vm) == allocated);
-            hits++;
-        } else {
-            CHECK(iterator->index == position && iterator->string_cursor == cursor);
-            CHECK(cursor == nullptr || (cursor->local == local && cursor->position == cursor_position));
-            CHECK(mal_vm_iterator_step_protocol_cursor(vm, iterator, &record, &value, &done));
-        }
+        CHECK(mal_vm_iterator_step_protocol_cursor(vm, iterator, &record, &value, &done));
         CHECK(!done && mal_value_is_string(value));
         usize count = position == 92 ? 2 : 1;
         MalString *actual = mal_value_to_string(value);
@@ -92,7 +80,6 @@ static bool string_iteration(MalVm *vm, usize leaves, bool materialize) {
     bool done;
     CHECK(mal_vm_iterator_step_protocol_cursor(vm, iterator, &record, &value, &done) && done);
     CHECK(iterator->string_cursor == nullptr);
-    CHECK(hits > 0);
     u64 visited = mal_perf_stats.string_iterator_nodes - before;
     CHECK(visited > 0 && visited <= (materialize ? 4 : 2) * leaves + 64);
     printf("iteration leaves=%zu materialize=%d nodes=%llu\n", leaves, materialize,

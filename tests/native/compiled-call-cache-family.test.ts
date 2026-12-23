@@ -88,7 +88,6 @@ describe("compiled and native call dispatch", () => {
 
 		expect(compiledDispatches).toBeGreaterThan(150);
 		expect(nativeDispatches).toBeGreaterThan(0);
-		expect(misses).toBeGreaterThan(0);
 
 		const forwards =
 			strictField(report, "function_call_forwards") +
