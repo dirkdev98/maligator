@@ -85,6 +85,11 @@ export interface CopyableBody extends Size {
 	/** Per operation: the parameters that have to be Numbers for its value to be one. */
 	readonly numberWith: ReadonlyArray<ParameterSet>;
 	readonly blockStart: ReadonlyArray<number>;
+	/**
+	 * Per block: the operations that finding out what is left of the body visits. Constants
+	 * aren't among them, so that walk has nothing to look at that it doesn't pay for.
+	 */
+	readonly visited: ReadonlyArray<ReadonlyArray<number>>;
 	readonly operands: ReadonlyArray<number>;
 	/** By `numberText`. */
 	readonly constants: ReadonlyArray<string>;
@@ -391,6 +396,7 @@ export function copyableBody(
 	const b: Array<number> = [];
 	const c: Array<number> = [];
 	const row: Array<number> = [];
+	const visited: Array<Array<number>> = [];
 	const tables = {
 		names: new Table<string>(),
 		constants: new Table<string>(),
@@ -422,6 +428,8 @@ export function copyableBody(
 		b.push(operation.b);
 		c.push(operation.c);
 		row.push(reported);
+		if (ir.blockStart[visited.length] === index) visited.push([]);
+		if (index >= head && !isConstant(op) && op !== Op.String) visited.at(-1)!.push(index);
 	}
 	observer?.body?.(symbol(), undefined);
 	return {
@@ -434,6 +442,7 @@ export function copyableBody(
 		c,
 		row,
 		blockStart: Array.from(ir.blockStart),
+		visited,
 		operands: Array.from(ir.operands),
 		constants: tables.constants.entries,
 		names: tables.names.entries,
@@ -653,6 +662,9 @@ export function varyingArguments(ir: FamilyIr, call: number): ParameterSet {
 	return varying;
 }
 
+/** What an operation without a list of operands reads at most. A longer list costs visits. */
+const UNLISTED_OPERANDS = 3;
+
 /** Operations of a copy, its returns counted as the jumps they become, and their code. */
 interface Placed {
 	readonly operations: number;
@@ -781,16 +793,11 @@ function measure(
 	while (reached.size > 0) {
 		const block = Math.min(...reached);
 		reached.delete(block);
-		const end = body.blockStart[block + 1]!;
-		for (
-			let index = block === 0 ? body.head : body.blockStart[block]!;
-			index < end;
-			index++
-		) {
+		for (const index of body.visited[block]!) {
 			if (!revisits.spend()) return "work";
 			const op = body.op[index]!;
-			// What reads a constant sees which it is.
-			if (isConstant(op) || op === Op.String) continue;
+			const further = hasOperandList(op) ? body.c[index]! - UNLISTED_OPERANDS : 0;
+			if (further > 0 && !revisits.spend(further)) return "work";
 			const a = body.a[index]!;
 			const operands: Array<number> = [];
 			if (op === Op.Phi) operands.push(...passed.get(index)!);

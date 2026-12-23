@@ -292,10 +292,10 @@ export class OptionalRevisits {
 		return this.#left;
 	}
 
-	/** Takes one. Returns false when none is left. */
-	spend(): boolean {
-		if (this.#left === 0) return false;
-		this.#left--;
+	/** Takes that many, or returns false when fewer are left. */
+	spend(visits = 1): boolean {
+		if (this.#left < visits) return false;
+		this.#left -= visits;
 		return true;
 	}
 }

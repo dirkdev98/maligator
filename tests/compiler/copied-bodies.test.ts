@@ -363,34 +363,17 @@ describe("finding out what is left of a body takes a share of the caller's own s
 			outcomes(
 				`${compares(6)}export function use(record) { return pick(record, ${count - 1}) }`,
 			);
-		expect(last(2)).toEqual(["copied"]);
-		expect(last(3)).toEqual(["work"]);
+		expect(last(3)).toEqual(["copied"]);
+		expect(last(4)).toEqual(["work"]);
 	});
 
 	test("and a longer one doesn't", () => {
-		const own = Array.from({ length: 64 }, (_, at) => `record.own${at}`).join(", ");
+		const own = Array.from({ length: 48 }, (_, at) => `record.own${at}`).join(", ");
 		expect(
 			outcomes(
 				`${compares(6)}export function use(record) { return [${own}, pick(record, 3)] }`,
 			),
 		).toEqual(["copied"]);
-	});
-
-	test("a body's constants included", () => {
-		const own = Array.from({ length: 24 }, (_, at) => `record.own${at}`).join(", ");
-		const picking = (constants: number) => {
-			const numbers = Array.from({ length: constants }, (_, at) => `n${at} = ${at}.5`);
-			const names = Array.from({ length: constants }, (_, at) => `n${at}`).join(", ");
-			return `function pick(record, name) {
-	const none = null${numbers.map((number) => `, ${number}`).join("")}
-	if (name === "first") return record.first
-	if (name === "second") return record.second
-	return [record.third, record.fourth, record.fifth, record.sixth, none, ${names}]
-}
-export function use(record) { return [${own}, pick(record, "first")] }`;
-		};
-		expect(outcomes(picking(2))).toEqual(["copied"]);
-		expect(outcomes(picking(20))).toEqual(["work"]);
 	});
 
 	test("which the records it takes apart itself use first", () => {
@@ -414,14 +397,26 @@ export function use(record) { return [${own}, pick(record, "first")] }`;
 		]);
 	});
 
-	test("and a share that is used up leaves the bodies alone", () => {
-		const names = Array.from({ length: 20 }, (_, at) => `n${at}`);
+	test("so what is read of the bodies is bounded by that share", () => {
+		const constants = Array.from({ length: 70 }, (_, at) => `${at}.5`).join(", ");
+		const names = Array.from({ length: 20 }, (_, at) => `pick(record, "n${at}")`);
 		const module = analyzeProgram(
-			new Map(Object.entries(main(use(`return [${reading(...names)}]`)))),
+			new Map(
+				Object.entries(
+					main(`function pick(record, name) {
+	const list = [${constants}]
+	if (name === "first") return record.first
+	if (name === "second") return record.second
+	if (name === "third") return record.third
+	return list
+}
+export function use(record) { return [${names.join(", ")}] }`),
+				),
+			),
 			"main.js",
 		).get("main.js")!;
 		const { symbol, calls } = module.outline.families.find(
-			({ name }) => name === "readField",
+			({ name }) => name === "pick",
 		)!;
 		const looks = (revisits: number) => {
 			let count = 0;
@@ -435,8 +430,11 @@ export function use(record) { return [${own}, pick(record, "first")] }`;
 			);
 			return count;
 		};
-		expect(looks(1)).toBeGreaterThan(0);
 		expect(looks(0)).toBe(0);
+		for (const revisits of [1, 10, 100]) {
+			expect(looks(revisits)).toBeGreaterThan(0);
+			expect(looks(revisits), `with ${revisits} revisits`).toBeLessThan(3 * revisits + 1);
+		}
 	});
 });
 
