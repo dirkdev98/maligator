@@ -49,7 +49,7 @@ function add_shrinking(sum, value) {
 	return sum * 2 + value;
 }
 function add_replacing(sum, value) {
-	elements[1] = elements[2] = "text";
+	elements.fill("text", 1, 3);
 	return sum + value;
 }
 function add_collecting(sum, value) {
@@ -172,7 +172,7 @@ function order_collecting(left, right) {
 	return left - right;
 }
 function order_nested(left, right) {
-	return +[left, right].toSorted(order_plain)[0] - right || left - right;
+	return +[left, right].toSorted(order_plain).at(0) - right || left - right;
 }
 
 const sorts = {
