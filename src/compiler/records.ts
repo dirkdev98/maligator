@@ -59,11 +59,7 @@ export function takeLiteralsApart(analysis: FamilyAnalysis): FamilyIr {
 	const { ir } = analysis;
 	const literals: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
-		if (
-			ir.op[index] === Op.Object &&
-			ir.literals[ir.a[index]!]!.every(({ kind }) => kind === "data")
-		)
-			literals.push(index);
+		if (ir.op[index] === Op.Object) literals.push(index);
 	if (literals.length === 0) return ir;
 	const fields = new RecordFields(analysis, optionalRevisits(ir));
 	for (const literal of literals) fields.add(literal);

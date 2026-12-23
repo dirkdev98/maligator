@@ -6712,12 +6712,14 @@ function inner(limit) { const p = { n: 0 }; let turns = 0; while (step("n" + p.n
 show(count(n), text(n), exchange(n), exchange(2), least(n), inner(n))`,
 		],
 		[
-			"a record stays one object under two names, for a caller and in a comparison",
+			"a record stays one object under two names, in another object, for a caller and in a comparison",
 			`
 function names(flag) { const a = { n: 0 }; let p = { n: 1 }; if (flag) p = a; p.n = 7; return a.n }
 function twice(flag) { const a = { n: 0 }; let p = { n: 1 }, q = { n: 2 }; if (flag) { p = a; q = a } p.n = 7; return q.n + "," + (p === q) }
 function handed(use) { const p = { n: 1 }; use(p); p.n += 1; return p.n }
-show(names(true), names(false), twice(true), twice(false), handed((p) => { p.n = n }), handed((p) => { Object.defineProperty(p, "n", { get: () => step("get", 5), set() { step("set") } }) }))`,
+function nested(value) { const p = { n: 0 }, q = { p: null }; q.p = p; p.n = value; const { ...copy } = p; p.n = "after"; return [q, copy] }
+function shared(flag, use) { const q = { n: 0 }; use(q); let p = { n: 1 }; if (flag) p = q; p.n += 2; return p.n + ":" + q.n }
+show(nested(n), shared(true, (q) => { q.n = n }), shared(false, (q) => { q.n = n })); show(names(true), names(false), twice(true), twice(false), handed((p) => { p.n = n }), handed((p) => { Object.defineProperty(p, "n", { get: () => step("get", 5), set() { step("set") } }) }))`,
 		],
 		[
 			"a missing field asks the prototype",

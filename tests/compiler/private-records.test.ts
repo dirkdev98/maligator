@@ -28,6 +28,8 @@ const RECORD_OPERATIONS = new Set<number>([
 const recordOperations = ({ op }: FamilyIr) =>
 	[...op].filter((code) => RECORD_OPERATIONS.has(code)).length;
 const objects = ({ op }: FamilyIr) => [...op].filter((code) => code === Op.Object).length;
+const writes = ({ op }: FamilyIr) =>
+	[...op].filter((code) => code === Op.SetNamed || code === Op.SetNamedSloppy).length;
 
 type Case = readonly [name: string, source: string];
 
@@ -87,7 +89,7 @@ describe("a record that never leaves its function is no object", () => {
 	});
 });
 
-describe("a record that something else may observe stays an object", () => {
+describe("a record that something else may observe stays an object with all its writes", () => {
 	test.each<Case>([
 		[
 			"a callback that receives it",
@@ -104,12 +106,24 @@ describe("a record that something else may observe stays an object", () => {
 		],
 		["itself as a field", "function f(a) { const p = { n: a }; p.n = p; return p.n }"],
 		[
+			"another object that takes it as a field",
+			"function f(a) { const p = { n: a }, q = { m: 0 }; q.m = p; p.n = 1; return q }",
+		],
+		[
+			"a rest pattern",
+			"function f(a) { const p = { n: a, m: 0 }; p.n = 1; const { m, ...rest } = p; return rest }",
+		],
+		[
 			"a second name that is still used after a join and a write",
 			"function f(flag) { const a = { n: 0 }; let p = { n: 1 }; if (flag) p = a; p.n = 7; return a.n }",
 		],
 		[
 			"two joined names of one record",
 			"function f(flag) { const a = { n: 0 }; let p = { n: 1 }, q = { n: 2 }; if (flag) { p = a; q = a } p.n = 7; return q.n }",
+		],
+		[
+			"a join with a record that a callback received",
+			"function f(flag, a) { const q = { n: 0 }; a(q); let p = { n: 1 }; if (flag) p = q; p.n = 2; return p.n }",
 		],
 		[
 			"a join with a value of unknown origin",
@@ -129,10 +143,16 @@ describe("a record that something else may observe stays an object", () => {
 			"a setter",
 			"function f(a) { const p = { set n(v) { a(v) } }; p.n = 1; return p.n }",
 		],
+		[
+			"a getter of one of the joined records",
+			"function f(flag, a) { const p = flag ? { n: 1 } : { get n() { return a() } }; return p.n }",
+		],
 		["a prototype", "function f(a) { const p = { n: 1, __proto__: a }; return p.n }"],
 		["a computed key", "function f(key) { const p = { n: 1 }; p.n = 2; return p[key] }"],
 	])("%s", (_, source) => {
-		expect(objects(optimized(source))).toBeGreaterThan(0);
+		const ir = optimized(source);
+		expect(objects(ir)).toBeGreaterThan(0);
+		expect(writes(ir)).toBe([...source.matchAll(/\.\w+ = /g)].length);
 	});
 });
 
