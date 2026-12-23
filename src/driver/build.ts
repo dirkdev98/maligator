@@ -76,6 +76,7 @@ import {
 } from "../compiler/facts.ts";
 import type { ProgramFacts, ProgramScope, SolvedConstant } from "../compiler/facts.ts";
 import {
+	DATA_TYPES,
 	familySymbol,
 	importFailures,
 	isEntryRole,
@@ -85,7 +86,7 @@ import {
 	SCRIPT_MODULE_PREFIX,
 	scriptFile,
 } from "../compiler/graph.ts";
-import type { ImportResolver, ModuleRole } from "../compiler/graph.ts";
+import type { DataType, ImportResolver, ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
 import {
@@ -2590,7 +2591,7 @@ class BuildRun {
 				if (!optional) node.loadErrors.push(notFound(at, message));
 				return undefined;
 			}
-			return `maligator:data:${data[1]}:${moduleId(this.#rootDirectory, file)}`;
+			return dataModuleId(data[1] as DataType, moduleId(this.#rootDirectory, file));
 		}
 		if (at.specifier.startsWith(EMBED_REQUEST_PREFIX)) {
 			const request = JSON.parse(
@@ -4868,10 +4869,17 @@ function committedPaths(head: ProductHead): CommittedPaths {
 	};
 }
 
-/** The modules of a head whose source is `file`: its Module record and its Script. */
+/**
+ * Every module of a head whose source is `file`: its Module record, its Script and the
+ * data modules that wrap it. One file can be several of them at once.
+ */
 function modulesAt(head: ProductHead, file: string): Array<HeadModule> {
 	const id = moduleId(head.root, file);
-	return [id, SCRIPT_MODULE_PREFIX + id].flatMap((candidate) => {
+	return [
+		id,
+		SCRIPT_MODULE_PREFIX + id,
+		...DATA_TYPES.map((type) => dataModuleId(type, id)),
+	].flatMap((candidate) => {
 		const module = headEntry(head, candidate);
 		return module?.path === file ? [module] : [];
 	});
@@ -4890,6 +4898,11 @@ function createdRequirePath(
 		// The runtime reports an invalid createRequire argument when the call executes.
 	}
 	return undefined;
+}
+
+/** The id of the module that wraps the file with module id `file` as data of `type`. */
+function dataModuleId(type: DataType, file: string): string {
+	return `maligator:data:${type}:${file}`;
 }
 
 /** What the id of a module that wraps a data file names. */

@@ -107,6 +107,30 @@ describe.skipIf(!buildsNative)("incremental correctness across CLI restarts", ()
 		},
 	);
 
+	test("an edit of a file that is imported as a module and as data reaches both", () => {
+		const leaf = (comment: string) => `export const value = 1 // ${comment}\n`;
+		const project = sourceProject({
+			"leaf.js": leaf("first"),
+			"main.js": `import { value } from "./leaf.js"
+import text from "./leaf.js" with { type: "text" }
+import bytes from "./leaf.js" with { type: "bytes" }
+console.log(value, text.trim(), String.fromCharCode(...bytes).trim())
+`,
+		});
+		const checkBuild = (step: string, comment: string) => {
+			const trace = rebuild(project, step);
+			const source = leaf(comment).trim();
+			expect(output(project.output, []), step).toBe(`1 ${source} ${source}\n`);
+			const { executable } = controlBuild(project, pack);
+			expect(readFileSync(project.output).equals(executable), step).toBe(true);
+			return trace;
+		};
+		checkBuild("seed", "first");
+		edit(project, "leaf.js", leaf("second"));
+		checkBuild("an edit that leaves the module's code alone", "second");
+		expect(checkBuild("restart", "second").mode).toBe("unchanged");
+	});
+
 	test("an edit that only moves a function's limits compiles it as a clean build does", () => {
 		const fields = Array.from({ length: 16 }, (_, index) => `#f${index}`);
 		const box = (unused: string) => `export class Box {
