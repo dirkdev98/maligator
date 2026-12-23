@@ -6114,6 +6114,10 @@ const use = (i) => store.at(i);
 				"let runs = 0; class Token { end = 1; get next() { runs++; this.end = `next`; return 0 } } function token() { return new Token() } class Maker { token() { return new Token() } } const maker = new Maker(); function exact() { const t = token(); t.next; return t.end + 1 } function guarded() { const t = maker.token(); return [t.end + 1, t.next, t.end + 1] } function looped() { const t = token(); let sum = 0; for (let i = 0; i < 3; i++) { sum += t.end + 1; t.next } return sum } console.log(exact(), guarded(), looped(), runs)",
 			],
 			[
+				"two results of one function, of which one runs a getter that changes a field",
+				"class Token { end = 1; get next() { this.end = `next`; return 0 } } class Maker { token() { return new Token() } } const maker = new Maker(); function first() { const a = maker.token(), x = a.end + 1, b = maker.token(); b.next; return [x, b.end + 1] } function last() { const b = maker.token(); b.next; const y = b.end + 1, a = maker.token(); return [a.end + 1, y] } console.log(first(), last())",
+			],
+			[
 				"a subclass that adds and redefines a field",
 				"class Base { end = 1 } class Sub extends Base { extra = 2; end = `sub` } function token(s) { return s ? new Sub() : new Base() } console.log(token(1).end + 1, token(0).end + 1, token(1).extra + 1)",
 			],

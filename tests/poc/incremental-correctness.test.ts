@@ -576,12 +576,23 @@ export function other(s) { return s + 1 }
 		},
 		"a field read after another member": {
 			files: {
-				"main.js": `import { end, other } from "./readers.js"
-console.log(end(), other(7))
+				"main.js": `import { end, first, last, other } from "./readers.js"
+console.log(end(), first(), last(), other(7))
 `,
 				"token.js": member("next = 0"),
 				"readers.js": `import { token } from "./token.js"
 export function end() { const made = token(); made.next; return made.end + 1 }
+export function first() {
+	const plain = token(), one = plain.end + 1, read = token()
+	read.next
+	return [one, read.end + 1].join("|")
+}
+export function last() {
+	const read = token()
+	read.next
+	const one = read.end + 1, plain = token()
+	return [plain.end + 1, one].join("|")
+}
 export function other(s) { return s + 1 }
 `,
 			},
@@ -596,6 +607,8 @@ export function other(s) { return s + 1 }
 					files: { "token.js": member("get next() { return 0 }") },
 					emitted: [
 						"readers.js#end",
+						"readers.js#first",
+						"readers.js#last",
 						"token.js#<module>",
 						"token.js#<module>/<class Token>",
 						"token.js#<module>/<get next>",

@@ -876,22 +876,12 @@ function requestsOf(
 		const consumes = consumedResult(analysis, index);
 		const numbers = numbersPassed(analysis, index, specializes);
 		if (exact && consumes === undefined && numbers === undefined) continue;
-		// The usual request is its one origin, which never starts with a line break.
+		// One answer serves every call of a request, so calls share one only when all they ask
+		// is equal. The usual request is its one origin, which never starts with a bracket.
 		const key =
 			callee.length === 1 && consumes === undefined && numbers === undefined
 				? callee[0]!
-				: [
-						"",
-						exact,
-						consumes?.kinds,
-						...(consumes?.fields ?? []),
-						"",
-						...(consumes?.demand ?? []),
-						"",
-						...(numbers ?? []),
-						"",
-						...callee,
-					].join("\n");
+				: JSON.stringify([callee, exact, consumes, numbers]);
 		const same = known.get(key);
 		if (same !== undefined) {
 			same.push(index);

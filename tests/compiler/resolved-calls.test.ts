@@ -191,12 +191,16 @@ describe("a method of the one class a receiver can have is called directly", () 
 	])("not with %s", staysDynamic);
 });
 
-/** The types of the values of `use` that its first `+` adds. */
-function addedTypes({ ir }: ReturnType<typeof planUse>, speculate = false) {
+/** The types of the values that each `+` of `use` adds, in the order of its code. */
+function allAddedTypes({ ir }: ReturnType<typeof planUse>, speculate = false) {
 	const types = inferTypes(ir, indexPhis(ir), speculate);
-	const add = ir.op.indexOf(Op.Add);
-	return [types[ir.a[add]!], types[ir.b[add]!]];
+	return [...ir.op].flatMap((op, index) =>
+		op === Op.Add ? [[types[ir.a[index]!]!, types[ir.b[index]!]!] as const] : [],
+	);
 }
+
+const addedTypes = (plan: ReturnType<typeof planUse>, speculate = false) =>
+	allAddedTypes(plan, speculate)[0]!;
 
 const program = (...source: ReadonlyArray<string>): Files => ({
 	"main.js": source.join("\n"),
@@ -368,8 +372,33 @@ describe("a caller adds Numbers only when every return or writer makes one", () 
 		],
 	])("not with %s", (_, files) => {
 		const [left] = addedTypes(planUse(files), true);
-		expect(left! & ~Type.number).not.toBe(0);
+		expect(left & ~Type.number).not.toBe(0);
 	});
+
+	test.each<[order: string, body: string, numbers: ReadonlyArray<boolean>]>([
+		[
+			"before",
+			"const a = token(), x = a.end + 1, b = token(); b.next; return [x, b.end + 1]",
+			[true, false],
+		],
+		[
+			"after",
+			"const b = token(); b.next; const y = b.end + 1, a = token(); return [a.end + 1, y]",
+			[false, true],
+		],
+	])(
+		"a second call of the function keeps its Number %s one whose result runs a getter",
+		(_, body, numbers) => {
+			const plan = planUse({
+				"main.js": `import { token } from "./token.js"; export function use() { ${body} }`,
+				"token.js":
+					"class Token { end = 1; get next() { return 0 } } export function token() { return new Token() }",
+			});
+			expect(allAddedTypes(plan, true).map(([left]) => left === Type.number)).toEqual(
+				numbers,
+			);
+		},
+	);
 
 	test("a guarded result is a Number only where the guard held", () => {
 		const plan = planUse(
@@ -379,7 +408,7 @@ describe("a caller adds Numbers only when every return or writer makes one", () 
 			),
 		);
 		expect(addedTypes(plan, true)).toEqual([Type.number, Type.number]);
-		expect(addedTypes(plan)[0]! & ~Type.number).not.toBe(0);
+		expect(addedTypes(plan)[0] & ~Type.number).not.toBe(0);
 	});
 });
 
@@ -410,7 +439,7 @@ ${each(functions, (at) => `const f${at + 1} = (s) => f${at}(s);`)}`,
 			);
 		expect(addedTypes(planUse(passed(5)), true)).toEqual([Type.number, Type.number]);
 		const [left] = addedTypes(planUse(passed(300)), true);
-		expect(left! & ~Type.number).not.toBe(0);
+		expect(left & ~Type.number).not.toBe(0);
 	});
 });
 
