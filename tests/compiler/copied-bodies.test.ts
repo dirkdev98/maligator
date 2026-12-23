@@ -1,5 +1,6 @@
-import { describe, expect, test } from "vitest";
-import { bodyRejection, observeCopies } from "../../src/compiler/copies.ts";
+import { describe, expect, test, vi } from "vitest";
+import { OptionalRevisits } from "../../src/compiler/analysis.ts";
+import { bodyRejection, chooseCopies, observeCopies } from "../../src/compiler/copies.ts";
 import type { CopyDecision } from "../../src/compiler/copies.ts";
 import { familySymbol } from "../../src/compiler/graph.ts";
 import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
@@ -368,4 +369,50 @@ describe("finding out what is left of a body takes a share of the caller's own s
 			"work",
 		]);
 	});
+
+	test("and a share that is used up leaves the bodies alone", () => {
+		const names = Array.from({ length: 20 }, (_, at) => `n${at}`);
+		const module = analyzeProgram(
+			new Map(Object.entries(main(use(`return [${reading(...names)}]`)))),
+			"main.js",
+		).get("main.js")!;
+		const { symbol, calls } = module.outline.families.find(
+			({ name }) => name === "readField",
+		)!;
+		const looks = (revisits: number) => {
+			let count = 0;
+			const op = new Proxy(calls!.copy!.op, {
+				get: (ops, key): unknown => {
+					count++;
+					return Reflect.get(ops, key);
+				},
+			});
+			chooseCopies(
+				module.family("use"),
+				module.callSites("use"),
+				[{ request: 0, symbol, guarded: false, copy: { ...calls!.copy!, op } }],
+				{ isGuarded: () => false, symbolOf: String },
+				new OptionalRevisits(revisits),
+			);
+			return count;
+		};
+		expect(looks(1)).toBeGreaterThan(0);
+		expect(looks(0)).toBe(0);
+	});
+});
+
+test("copies that pass on each other's results are followed once each", () => {
+	/** How often planning that many calls in a row looks something up. */
+	const lookups = (calls: number, argument: string) => {
+		const source = main(`function echo(value) { return value }
+export function use(x, a, out) { ${`x = echo(${argument}); out.push(x); `.repeat(calls)}}`);
+		const get = vi.spyOn(Map.prototype, "get");
+		try {
+			planUse(source);
+			return get.mock.calls.length;
+		} finally {
+			get.mockRestore();
+		}
+	};
+	expect(lookups(400, "x")).toBeLessThan(1.5 * lookups(400, "a"));
 });

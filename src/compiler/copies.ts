@@ -509,10 +509,11 @@ export function chooseCopies(
 	// revisits run out, so neither workers nor kept records can change the choice.
 	candidates.sort((one, other) => one.at - other.at);
 	const measured = new Map<string, ReturnType<typeof measure>>();
+	const whole = new Map<string, Placed>();
 	const worth: Array<{ growth: Placed; at: number; copy: Copy }> = [];
 	for (const { at, given, symbol, body, guarded } of candidates) {
 		const { numbers, constants } = given;
-		let placed: Placed | undefined;
+		let placed: Placed;
 		const operations = operationsWith(body, numbers);
 		if (operations > CALL_OPERATIONS) {
 			const known = [...constants.keys()].reduce((all, at) => all | (1 << at), 0);
@@ -522,15 +523,25 @@ export function chooseCopies(
 				continue;
 			}
 			const key = JSON.stringify([symbol, numbers, [...constants]]);
-			let left = measured.get(key);
-			if (left === undefined) measured.set(key, (left = measure(body, given, revisits)));
+			const left =
+				measured.get(key) ??
+				// Reading the body's constants is no revisit, so don't start on it for nothing.
+				(revisits.left === 0 ? "work" : measure(body, given, revisits));
+			measured.set(key, left);
 			if (typeof left === "string") {
 				report(at, symbol, left);
 				continue;
 			}
 			placed = left;
+		} else {
+			const comparesUnit = [...constants.values()].some((constant) =>
+				isUnit(constantValue(...constant)),
+			);
+			const key = JSON.stringify([symbol, numbers, comparesUnit]);
+			placed = whole.get(key) ?? wholeBody(body, numbers, comparesUnit);
+			whole.set(key, placed);
 		}
-		const growth = growthOf(ir, at, body, placed ?? wholeBody(body, given), guarded);
+		const growth = growthOf(ir, at, body, placed, guarded);
 		worth.push({ growth, at, copy: { symbol, body, guarded, constants } });
 	}
 	if (worth.length === 0) return copies;
@@ -596,11 +607,9 @@ interface Placed {
 /** All of a body, for one that is short enough as it is. */
 function wholeBody(
 	{ op, head, a, b, numberWith }: CopyableBody,
-	{ numbers, constants }: Given,
+	numbers: ParameterSet,
+	comparesUnit: boolean,
 ): Placed {
-	const comparesUnit = [...constants.values()].some((constant) =>
-		isUnit(constantValue(...constant)),
-	);
 	const isNumber = (value: number) =>
 		numberWith[value] !== NEVER && (numberWith[value]! & ~numbers) === 0;
 	let operations = op.length - head;
@@ -952,12 +961,11 @@ export function copyBodies(
 	const graph = toGraph(ir);
 	const positions: Array<CopiedPosition> = [];
 	const forward = new Map<number, number>();
-	const find = (value: number): number => {
-		let found = value;
-		for (let next = forward.get(found); next !== undefined; next = forward.get(found))
-			found = next;
-		return found;
-	};
+	// A value is forwarded to what its replacement stands for by then, so that a chain of
+	// copies that return each other's results isn't followed again for every reader.
+	const find = (value: number): number => forward.get(value) ?? value;
+	/** The copies that differ in nothing, laid out once. */
+	const bodies = new Map<string, FamilyIr>();
 	const records = new Map(separate);
 	const operation = (op: number, position: number, a = 0, b = 0, c = 0) => {
 		graph.a.push(a);
@@ -986,8 +994,10 @@ export function copyBodies(
 			const start = ir.b[call]!;
 			const missing = operation(Op.Undefined, position);
 			const passed = Array.from(ir.operands.subarray(start, start + ir.c[call]!));
-			const receiver = isMethod ? passed.shift()! : missing;
-			const callee = shortened(copy, revisits);
+			const receiver = find(isMethod ? passed.shift()! : missing);
+			const key = JSON.stringify([copy.symbol, [...copy.constants]]);
+			const callee = bodies.get(key) ?? shortened(copy, revisits);
+			bodies.set(key, callee);
 			if (
 				callee.op.some((op, at) =>
 					op === Op.This ? !isMethod : op === Op.Param && callee.a[at]! >= passed.length,
@@ -1005,7 +1015,7 @@ export function copyBodies(
 			}
 			const returned = placeBody(graph, callee, copy, position, body, {
 				receiver,
-				argument: (at) => passed[at] ?? missing,
+				argument: (at) => find(passed[at] ?? missing),
 				newBlock,
 				operation,
 				forward,
@@ -1018,7 +1028,7 @@ export function copyBodies(
 			}
 			const [only] = returned;
 			if (miss === undefined && callee.blocks === 1 && only !== undefined) {
-				forward.set(call, only.value);
+				forward.set(call, find(only.value));
 				continue;
 			}
 			// The call that a miss makes is another operation, so `call` can name the result.
