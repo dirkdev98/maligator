@@ -2979,12 +2979,13 @@ class BuildRun {
 	/**
 	 * Publishes the previous product unchanged when this production build would link
 	 * exactly what it was linked from: the same archives, by content digest, in the same
-	 * order with the same symbol order, against the same pack (part of the head's key)
-	 * at the same destination. `ld` is deterministic, so a link would reproduce the
-	 * product byte for byte; an edit that changed a module's bytes but none of its code
-	 * then costs no link. The destination must still verify as that product, exactly as
-	 * for an unchanged build, and the archives stay as verified as for any link: a later
-	 * link checks them again. Returns undefined when the build has to link.
+	 * order with the same symbol order and the same installers, against the same pack
+	 * (part of the head's key) at the same destination. `ld` is deterministic, so a link
+	 * would reproduce the product byte for byte; an edit that changed a module's bytes but
+	 * none of its code then costs no link. The destination must still verify as that
+	 * product, exactly as for an unchanged build, and the archives stay as verified as for
+	 * any link: a later link checks them again. Returns undefined when the build has to
+	 * link.
 	 */
 	#keep(publication: Publication): PublishedProduct | undefined {
 		const { trace, previous } = this.#c;
@@ -3009,6 +3010,11 @@ class BuildRun {
 					order.some((module, index) =>
 						differs(this.#linked(module), head.modules[index]),
 					)
+		)
+			return undefined;
+		// Code that a constant removes is in no archive, but its globals select installers.
+		if (
+			!sameList(this.#installers(this.#installerUses()), this.#installers(head.modules))
 		)
 			return undefined;
 		const verified = trace.stage("verify-product", () => this.#verifiedProduct());
@@ -3679,22 +3685,7 @@ class BuildRun {
 					);
 				records.push(...read);
 			}
-			const selected = selectInstallers(
-				[
-					...modules.map((module) => ({
-						id: module.id,
-						globals: this.#globals(module),
-						languageMembers: this.#languageMembers(module),
-					})),
-					...(product.runtimeCompiler === undefined
-						? []
-						: [evalCodeUse(product.runtimeCompiler)]),
-				],
-				INSTALLERS.map(({ name }) => name),
-				"portable runner",
-				options.engine,
-			);
-			const installers = programInstallers(selected, product);
+			const installers = this.#installers(this.#installerUses());
 			return assembleImage(
 				records,
 				sourceRoot(this.#rootDirectory),
@@ -3769,11 +3760,7 @@ class BuildRun {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
 		}
-		const installerUses = modules.map((module) => ({
-			id: module.id,
-			globals: this.#globals(module),
-			languageMembers: this.#languageMembers(module),
-		}));
+		const installerUses = this.#installerUses();
 		const development = native.placement === "development";
 		const reserve = development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {
@@ -3908,14 +3895,9 @@ class BuildRun {
 		)
 			return decline("the module graph changed");
 		// A patch keeps the executable's installer table, so it may not change.
-		const installers = this.#installers(
-			[...this.#modules()].map((module) => ({
-				id: module.id,
-				globals: this.#globals(module),
-				languageMembers: this.#languageMembers(module),
-			})),
-		);
-		if (!sameList(installers, this.#installers(head.modules)))
+		if (
+			!sameList(this.#installers(this.#installerUses()), this.#installers(head.modules))
+		)
 			return decline("the installers the program selects changed");
 		const changes = this.#familyChanges();
 		if (typeof changes === "string") return decline(changes);
@@ -4067,17 +4049,21 @@ class BuildRun {
 		return module.prior!.symbols;
 	}
 
-	/** The installers `modules` select from the native build's pack, in table order. */
-	#installers(
-		modules: ReadonlyArray<{
-			readonly id: string;
-			readonly globals: ReadonlyArray<GlobalUse>;
-			readonly languageMembers: ReadonlyArray<LanguageMember>;
-		}>,
-	): ReadonlyArray<string> {
+	/** What the product's modules, as this build left them, select installers by. */
+	#installerUses(): Array<InstallerUse> {
+		return Array.from(this.#modules(), (module) => ({
+			id: module.id,
+			globals: this.#globals(module),
+			languageMembers: this.#languageMembers(module),
+		}));
+	}
+
+	/**
+	 * The installers `modules` select, in table order: from the pack of a native build,
+	 * or from every row a portable runner has.
+	 */
+	#installers(modules: ReadonlyArray<InstallerUse>): ReadonlyArray<string> {
 		const { product, options } = this.#c;
-		if (product.kind !== "native")
-			throw new Error("a portable build links no installers");
 		// A C entry object can call any runtime API, and eval code can name any global,
 		// so like a program that reads the global object they reach every installer
 		// the pack provides.
@@ -4094,8 +4080,10 @@ class BuildRun {
 		];
 		const selected = selectInstallers(
 			reached,
-			product.pack.installers,
-			options.pack!,
+			product.kind === "native"
+				? product.pack.installers
+				: INSTALLERS.map(({ name }) => name),
+			product.kind === "native" ? options.pack! : "portable runner",
 			options.engine,
 		);
 		return programInstallers(selected, product);
@@ -4757,6 +4745,8 @@ function toRecord(output: FamilyOutput): FamilyRecord {
 	const { worker: _worker, name: _name, ...record } = output;
 	return record;
 }
+
+type InstallerUse = Pick<HeadModule, "id" | "globals" | "languageMembers">;
 
 /** A module of the link order: this build's node, or the previous head's entry for one it never touched. */
 type Linked = Node | HeadModule;

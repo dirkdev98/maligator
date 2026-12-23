@@ -10,6 +10,7 @@ import {
 	preparedPack,
 	project,
 	removeProjects,
+	sourceProject,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -40,6 +41,20 @@ describe.skipIf(!buildsNative)("links that would reproduce the product", () => {
 		expect(build(clean, pack).status).toBe(0);
 		expect(executableDigest(clean)).toBe(before);
 		expect(build(target, pack).trace!.mode).toBe("unchanged");
+	});
+
+	test("an edit in code that a constant removes links the installers a clean build selects", () => {
+		const removed = (global: string) => `const enabled = false;
+function next(n) { if (enabled) ${global}; return n + 1; }
+console.log(next(1));
+`;
+		const target = sourceProject({ "main.js": removed("Set") });
+		expect(build(target, pack).status).toBe(0);
+		writeFileSync(target.graph.entry, removed("Map"));
+		expect(build(target, pack).status).toBe(0);
+		const clean = cleanCopy(target);
+		expect(build(clean, pack).status).toBe(0);
+		expect(executableDigest(target)).toBe(executableDigest(clean));
 	});
 
 	test("an edit that leaves every link input unchanged links when the executable is not the recorded product", () => {
