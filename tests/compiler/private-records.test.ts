@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
 	FamilyAnalysis,
 	observeAnalyses,
@@ -248,8 +248,11 @@ describe("finding out about many records or fields looks at each of them a few t
 		return revisions.find(({ name }) => name === "f")!;
 	}
 
-	/** How often taking records apart reads a property of a literal or a value passed on. */
-	function looks(source: string): number {
+	/**
+	 * How often taking records apart reads a property of a literal or a value passed on, or
+	 * looks up what it knows of a value.
+	 */
+	function looks(source: string, reads: number): number {
 		const ir = lowered(source);
 		let count = 0;
 		const look = () => count++;
@@ -259,29 +262,58 @@ describe("finding out about many records or fields looks at each of them a few t
 			operands: watched(ir.operands, look),
 		};
 		const analysis = FamilyAnalysis.begin(seen, "optimize");
-		const apart = takeLiteralsApart(analysis, {
-			revisits: new OptionalRevisits(ir.length),
-		});
-		analysis.finish();
-		expect([...apart.op]).not.toContain(Op.GetNamed);
-		return count;
+		const get = vi.spyOn(Map.prototype, "get");
+		try {
+			const { op } = takeLiteralsApart(analysis, {
+				revisits: new OptionalRevisits(ir.length),
+			});
+			const total = count + get.mock.calls.length;
+			expect([...op].filter((code) => code === Op.GetNamed)).toHaveLength(reads);
+			return total;
+		} finally {
+			get.mockRestore();
+			analysis.finish();
+		}
 	}
 
 	const many = (count: number, text: (at: number) => string, by = ", ") =>
 		Array.from({ length: count }, (_, at) => text(at)).join(by);
 
-	test.each<readonly [string, (count: number) => string]>([
+	const none = () => 0;
+	const all = (count: number) => count;
+	test.each<
+		readonly [
+			name: string,
+			source: (count: number) => string,
+			reads: (count: number) => number,
+		]
+	>([
 		[
 			"a wide literal whose every field is read",
 			(count) =>
 				`function f(a) { const p = { ${many(count, (at) => `k${at}: a`)} }; return [${many(count, (at) => `p.k${at}`)}] }`,
+			none,
 		],
 		[
 			"records that meet at one join",
 			(count) =>
 				`function f(go) { let ${many(count, (at) => `p${at}`)}; if (go()) { ${many(count, (at) => `p${at} = { n: go() }`, "; ")} } else { ${many(count, (at) => `p${at} = { n: ${at} }`, "; ")} } return [${many(count, (at) => `p${at}.n`)}] }`,
+			none,
 		],
-	])("%s", (_, source) => {
-		expect(looks(source(200))).toBeLessThan(2.5 * looks(source(100)));
+		[
+			"a literal with a getter that meets a record at many joins",
+			(count) =>
+				`function f(go) { const wide = { ${many(count, (at) => `k${at}: go`)}, get last() { return 1 } }; return [${many(count, () => "(go() ? wide : { n: 1 }).n")}] }`,
+			all,
+		],
+		[
+			"records that each take a field of the one before",
+			(count) =>
+				`function f(a) { const p0 = { n: a }; ${many(count, (at) => `const p${at + 1} = { n: p${at}.n }`, "; ")}; return [${many(count, (at) => `p${at}.n`)}] }`,
+			none,
+		],
+	])("%s", (_, source, reads) => {
+		const [half, whole] = [100, 200].map((count) => looks(source(count), reads(count)));
+		expect(whole).toBeLessThan(2.5 * half!);
 	});
 });

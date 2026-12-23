@@ -324,6 +324,42 @@ describe("the bounds of int32 values", () => {
 		expect(proven).toEqual(provable);
 	});
 
+	test.each<readonly [string, (count: number) => string]>([
+		[
+			"a value that is compared often",
+			(count) =>
+				`function f(x, go) { x = x | 0; ${Array.from({ length: count }, (_, at) => `if (x < ${at}) go(x + ${at});`).join(" ")} }`,
+		],
+		[
+			"loop variables that all get the value of one switch",
+			(count) => {
+				const every = (text: (at: number) => string) =>
+					Array.from({ length: count }, (_, at) => text(at)).join(" ");
+				return `function f(go) { ${every((at) => `let v${at} = 0;`)} while (go()) { let s = 0; switch (go()) { ${every((at) => `case ${at}: s = ${at + 1}; break;`)} } ${every((at) => `v${at} = s;`)} } go(${every((at) => `v${at},`)}) }`;
+			},
+		],
+	])("take as many looks as the function is long: %s", (_, source) => {
+		const looksAt = (ir: FamilyIr) => {
+			let looks = 0;
+			const look = () => looks++;
+			const analysis = FamilyAnalysis.begin(ir, "arm64");
+			const int32 = inferInt32(ir, analysis);
+			const { phiStart, phiValues, phiJumps } = analysis.phis;
+			const seen = new Proxy(analysis, {
+				get(target, key): unknown {
+					if (key === "blockOf") return watched(target.blockOf, look);
+					if (key === "phis")
+						return { phiStart, phiJumps, phiValues: watched(phiValues, look) };
+					return Reflect.get(target, key, target);
+				},
+			});
+			analyzeInt32(ir, seen, int32, OptionalRevisits.of(ir));
+			analysis.finish();
+			return looks;
+		};
+		expect(looksAt(family(source(200)))).toBeLessThan(2.5 * looksAt(family(source(100))));
+	});
+
 	test.each([
 		["i = 2147483645; i < 2147483647; i++", false],
 		["i = 2147483645; i <= 2147483647; i++", true],

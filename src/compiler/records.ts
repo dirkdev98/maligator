@@ -184,6 +184,8 @@ class RecordFields {
 	readonly #calls: ReadonlyMap<number, ReadonlyArray<string>>;
 	readonly #returned: ReadonlyArray<string> | undefined;
 	readonly #records = new Map<number, PrivateRecord>();
+	/** What phis join records with and is no record itself. */
+	readonly #others = new Set<number>();
 	readonly #groups: Array<Group> = [];
 	readonly #phis: Array<FieldPhi> = [];
 	readonly #created: Array<NewOperation> = [];
@@ -271,10 +273,13 @@ class RecordFields {
 		}
 		const op = ir.op[value]!;
 		if (
-			op !== Op.Phi &&
-			!this.#calls.has(value) &&
-			(op !== Op.Object || ir.literals[ir.a[value]!]!.some(({ kind }) => kind !== "data"))
+			this.#others.has(value) ||
+			(op !== Op.Phi &&
+				!this.#calls.has(value) &&
+				(op !== Op.Object ||
+					ir.literals[ir.a[value]!]!.some(({ kind }) => kind !== "data")))
 		) {
+			this.#others.add(value);
 			group.whole = true;
 			return;
 		}
@@ -643,6 +648,13 @@ class RecordFields {
 			let found = value;
 			for (let next = forward.get(found); next !== undefined; next = forward.get(found))
 				found = next;
+			// Fields that were copied from record to record make a chain, so each value on it
+			// leads straight to its end from now on.
+			for (let at = value; at !== found;) {
+				const next = forward.get(at)!;
+				forward.set(at, found);
+				at = next;
+			}
 			return found;
 		};
 		for (let block = 0; block < ir.blocks; block++) {

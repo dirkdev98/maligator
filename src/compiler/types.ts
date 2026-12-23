@@ -684,8 +684,10 @@ export function analyzeInt32(
 				if (enters(value, phi)) include(value, jump);
 				else if (value !== phi && !seen.has(value)) {
 					seen.add(value);
-					if (!revisits.spend()) return;
-					if (ir.op[value] === Op.Phi) phis.add(value);
+					const isPhi = ir.op[value] === Op.Phi;
+					const inputs = isPhi ? phiStart[value + 1]! - phiStart[value]! : 1;
+					if (!revisits.spend(Math.max(1, inputs - 1))) return;
+					if (isPhi) phis.add(value);
 					else {
 						const steps = stepsTo(value, phi);
 						if (steps === undefined) return;
@@ -982,7 +984,17 @@ export const mirrored: ReadonlyArray<Relation> = [
 	Relation.equal,
 ];
 
-/** What each branch on an int32 comparison says about its operands, per value. */
+/**
+ * How many facts are kept about one value, so that reading its bounds takes the same time
+ * however often the function compares it.
+ */
+const FACTS_PER_VALUE = 16;
+
+/**
+ * What branches on int32 comparisons say about their operands, per value. A constant has
+ * none, as its bounds are known. A fact is kept about both operands or about neither: when
+ * the bounds of one change, its facts lead to what reads the other.
+ */
 function branchFacts(
 	ir: FamilyIr,
 	{ predecessorStart }: PredecessorIndex,
@@ -1000,16 +1012,15 @@ function branchFacts(
 			predecessorStart[target + 1]! - predecessorStart[target]! !== 1
 		)
 			return;
-		(facts.get(left) ?? facts.set(left, []).get(left)!).push({
-			block: target,
-			relation,
-			other: right,
-		});
-		(facts.get(right) ?? facts.set(right, []).get(right)!).push({
-			block: target,
-			relation: mirrored[relation]!,
-			other: left,
-		});
+		const ofLeft = listOf(left);
+		const ofRight = listOf(right);
+		if (Math.max(ofLeft?.length ?? 0, ofRight?.length ?? 0) === FACTS_PER_VALUE) return;
+		ofLeft?.push({ block: target, relation, other: right });
+		ofRight?.push({ block: target, relation: mirrored[relation]!, other: left });
+	};
+	const listOf = (value: number) => {
+		if (ir.op[value] === Op.Number) return undefined;
+		return facts.get(value) ?? facts.set(value, []).get(value)!;
 	};
 	for (let block = 0; block < ir.blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
