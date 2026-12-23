@@ -234,6 +234,7 @@ function wait(ir: FamilyIr, answers: Answers): void {
 			receiver: int32(loopChecks.receiver),
 			limit: int32(loopChecks.limit),
 			extra: int32(loopChecks.extra),
+			steps: loopChecks.steps,
 		},
 		types: types && uint8(types),
 		speculativeTypes: speculativeTypes && uint8(speculativeTypes),
@@ -428,7 +429,7 @@ export class FamilyAnalysis {
 			this.#answers.loopChecks = checks;
 			this.#computed(
 				"loopChecks",
-				this.ir.length + this.ir.blocks,
+				this.ir.length + this.ir.blocks + checks.steps,
 				buffer.bytes - before,
 			);
 		}

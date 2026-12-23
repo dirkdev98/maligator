@@ -223,3 +223,42 @@ describe("a loop that a resumption can enter past its header has no proof", () =
 		expect(covers(source)).toEqual(["bounds"]);
 	});
 });
+
+describe("the search for proofs grows with the family and not with its nesting", () => {
+	/** As many reads of `v[i]` in one block as there are loops around it. */
+	const nested = (depth: number, reads = depth) =>
+		`export function f(v, n, g) { let s = 0; for (let i = 0; i < n; i++) { ${Array.from({ length: depth }, (_, at) => `while (g(${at})) {`).join(" ")} ${"s += v[i];".repeat(reads)} ${"}".repeat(depth)} } return s }`;
+	const steps = (source: string) => {
+		const analysis = FamilyAnalysis.begin(family(source), "arm64");
+		const taken = analysis.loopChecks.steps;
+		analysis.finish();
+		return taken;
+	};
+
+	test("twice the loops and twice the reads take twice the steps", () => {
+		const [small, medium, large] = [40, 80, 160].map((depth) => steps(nested(depth)));
+		expect(medium! / small!).toBeLessThan(2.2);
+		expect(large! / medium!).toBeLessThan(2.2);
+	});
+
+	test("reads past the last step keep their checks and those before it their proof", () => {
+		const found = covers(nested(160));
+		const proven = found.lastIndexOf("bounds") + 1;
+		expect(proven).toBeGreaterThan(0);
+		expect(found.slice(0, proven)).toEqual(Array(proven).fill("bounds"));
+		// The read at which the steps run out may still have the view's proof.
+		expect(new Set(found.slice(proven + 1))).toEqual(new Set(["checked"]));
+	});
+
+	test("a nest with a way back to each of its loops leaves the next loop its proof", () => {
+		const depth = 80;
+		const loops = Array.from({ length: depth }, (_, at) => `l${at}: while (g(${at})) {`);
+		const ways = loops.map((_, at) => `if (g(s)) continue l${at};`);
+		const source = `export function f(v, n, g) { let s = 0; ${loops.join(" ")} ${ways.join(" ")} ${"}".repeat(depth)} for (let i = 0; i < n; i++) s += v[i]; return s }`;
+		expect(covers(source)).toEqual(["bounds"]);
+	});
+
+	test("any number of reads in one loop have their proof", () => {
+		expect(new Set(covers(nested(0, 400)))).toEqual(new Set(["bounds"]));
+	});
+});

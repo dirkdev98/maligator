@@ -38,12 +38,20 @@ export interface LoopChecks {
 	readonly limit: Int32Array;
 	/** Per proof: how many elements past the limit its accesses reach. */
 	readonly extra: Int32Array;
+	/** How many loops the search climbed, also in vain. */
+	readonly steps: number;
 }
 
 /** Guards a family may have; accesses beyond them keep their checks. */
 const MAX_PROOFS = 32;
 /** How many readers and inputs of a counter are looked at before it counts as unknown. */
 const MAX_TRIED = 16;
+/**
+ * How many loops the search may climb per operation of the family. Every access climbs
+ * out of its loops, so as many nested loops as accesses would cost their product. An
+ * access after the last step keeps its checks.
+ */
+const SEARCH_STEPS = 4;
 /** The largest distance between a counter and a key that a guard adds to its limit. */
 const MAX_EXTRA = 4095;
 
@@ -82,13 +90,16 @@ function isNoView(op: number): boolean {
 }
 
 /**
- * The natural loops of a family. Both columns hold one more than a header's block, or
- * 0: `innermost` per block, for the smallest loop it is in, a header's own included,
- * and `parent` per header, for the loop around that.
+ * The natural loops of a family. `innermost` and `parent` hold one more than a header's
+ * block, or 0: per block, for the smallest loop it is in, a header's own included, and
+ * per header, for the loop around that. The loops are numbered so that a loop and those
+ * inside it are the numbers from its header's `start` up to its `end`.
  */
 interface Loops {
 	readonly innermost: Int32Array;
 	readonly parent: Int32Array;
+	readonly start: Int32Array;
+	readonly end: Int32Array;
 }
 
 /**
@@ -109,24 +120,56 @@ function findLoops(analysis: FamilyAnalysis, alloc: Allocator): Loops | undefine
 				pending.push(from);
 		}
 		if (pending.length === 0) continue;
-		found ??= { innermost: alloc.int32(ir.blocks), parent: alloc.int32(ir.blocks) };
-		const { innermost, parent } = found;
+		found ??= {
+			innermost: alloc.int32(ir.blocks),
+			parent: alloc.int32(ir.blocks),
+			start: alloc.int32(ir.blocks),
+			end: alloc.int32(ir.blocks),
+		};
+		const { innermost, parent, start: outer } = found;
 		innermost[header] = header + 1;
 		while (pending.length > 0) {
 			const block = pending.pop()!;
+			// The outermost loop around the block so far. `start` holds a way there that every
+			// climb halves, so a deep nest is not climbed again for each edge out of it.
 			let loop = innermost[block]!;
-			while (loop !== 0 && loop !== header + 1 && parent[loop - 1] !== 0)
-				loop = parent[loop - 1]!;
+			while (loop !== 0 && outer[loop - 1] !== 0) {
+				const next = outer[loop - 1]!;
+				if (outer[next - 1] !== 0) outer[loop - 1] = outer[next - 1]!;
+				loop = outer[loop - 1]!;
+			}
 			if (loop === header + 1) continue;
 			// A loop found before is inside this one, and is entered at its header only.
 			const entered = loop === 0 ? block : loop - 1;
 			if (loop === 0) innermost[block] = header + 1;
-			else parent[entered] = header + 1;
+			else parent[entered] = outer[entered] = header + 1;
 			for (let at = predecessorStart[entered]!; at < predecessorStart[entered + 1]!; at++)
 				pending.push(predecessors[at]!);
 		}
 	}
+	if (found !== undefined) numberLoops(found);
 	return found;
+}
+
+/** Fills `start` and `end`. An outer loop's header comes before those of its inner loops. */
+function numberLoops({ innermost, parent, start, end }: Loops): void {
+	const isHeader = (block: number) => innermost[block] === block + 1;
+	// First `end` counts the loops in each loop, itself included.
+	for (let block = innermost.length - 1; block >= 0; block--) {
+		if (!isHeader(block)) continue;
+		end[block]!++;
+		if (parent[block] !== 0) end[parent[block]! - 1]! += end[block]!;
+	}
+	// Then it is where the next loop inside starts, which leaves it past the last one.
+	let next = 0;
+	for (let block = 0; block < innermost.length; block++) {
+		if (!isHeader(block)) continue;
+		const around = parent[block]! - 1;
+		start[block] = around < 0 ? next : end[around]!;
+		if (around < 0) next += end[block]!;
+		else end[around]! += end[block]!;
+		end[block] = start[block]! + 1;
+	}
 }
 
 /**
@@ -146,21 +189,23 @@ export function analyzeLoopChecks(
 	const limit = alloc.int32(MAX_PROOFS);
 	const extra = alloc.int32(MAX_PROOFS);
 	let count = 0;
-	const checks = () => ({ count, proofOf, header, receiver, limit, extra });
+	let steps = 0;
+	const checks = () => ({ count, proofOf, header, receiver, limit, extra, steps });
 	// Most families have no element access or no loop, and ask nothing further.
 	let first = 0;
 	while (first < length && !isElementAccess(op[first]!)) first++;
 	const loops = first < length ? findLoops(analysis, alloc) : undefined;
 	if (loops === undefined) return checks();
-	const { innermost, parent } = loops;
+	const { innermost, parent, start, end } = loops;
 	const { blockOf, dominators } = analysis;
 	const { predecessorStart, predecessors } = analysis.predecessors;
 
 	const contains = (header: number, block: number): boolean => {
-		for (let loop = innermost[block]!; loop !== 0; loop = parent[loop - 1]!)
-			if (loop - 1 === header) return true;
-		return false;
+		const loop = innermost[block]! - 1;
+		return loop >= 0 && start[header]! <= start[loop]! && start[loop]! < end[header]!;
 	};
+	/** Counts one step to a loop around another, when the search may still take it. */
+	const mayClimb = () => steps < SEARCH_STEPS * length && ++steps > 0;
 	/** Whether `value` is the same throughout the loop at `header`. */
 	const isInvariant = (value: number, header: number) =>
 		op[value] === Op.Number || !contains(header, blockOf[value]!);
@@ -182,7 +227,7 @@ export function analyzeLoopChecks(
 	/** The outermost loop from `loop` out, up to `last`, that a guard on `value` fits before. */
 	const outermost = (value: number, loop: number, last: number): number => {
 		let found = -1;
-		for (let at = loop + 1; at !== 0; at = parent[at - 1]!) {
+		for (let at = loop + 1; at !== 0 && mayClimb(); at = parent[at - 1]!) {
 			if (!isInvariant(value, at - 1)) break;
 			if (isGuardable(at - 1)) found = at - 1;
 			if (at - 1 === last) break;
@@ -213,21 +258,40 @@ export function analyzeLoopChecks(
 		return true;
 	};
 
-	// Where `boundOf` leaves the limit below which it found a counter, and by how much.
+	/** The smallest loop from `loop` out that `block` is in as well, or -1 when out of steps. */
+	const commonLoop = (loop: number, block: number): number => {
+		let at = loop;
+		while (!contains(at, block)) {
+			if (!mayClimb()) return -1;
+			at = parent[at]! - 1;
+		}
+		return at;
+	};
+
+	// Where `boundOf` leaves the limit below which it found a counter, by how much, and the
+	// smallest loop that holds both the test and the access.
 	let boundLimit = -1;
 	let boundExtra = 0;
-	/** Finds a branch in the loop at `header` that let only a counter below a limit into `block`. */
-	const boundOf = (counter: number, block: number, header: number): boolean => {
+	let boundLoop = -1;
+	/**
+	 * Finds a branch that let only a counter below a limit into `block`, a block of `loop`.
+	 * The branch is in the loop at `outer` as well, and the nearest one counts.
+	 */
+	const boundOf = (
+		counter: number,
+		block: number,
+		loop: number,
+		outer: number,
+	): boolean => {
 		const { userStart, users } = analysis.uses;
-		const end = Math.min(userStart[counter + 1]!, userStart[counter]! + MAX_TRIED);
-		for (let use = userStart[counter]!; use < end; use++) {
+		const last = Math.min(userStart[counter + 1]!, userStart[counter]! + MAX_TRIED);
+		boundLoop = -1;
+		for (let use = userStart[counter]!; use < last; use++) {
 			const test = users[use]!;
 			if (!isComparison(op[test]!)) continue;
 			const swapped = b[test] === counter;
 			const limit = swapped ? a[test]! : b[test]!;
-			// The test keeps the limit alive around the loop, so the guard can read it.
-			if (limit === counter || !contains(header, blockOf[test]!)) continue;
-			if (!isInvariant(limit, header)) continue;
+			if (limit === counter || !contains(outer, blockOf[test]!)) continue;
 			const branch =
 				userStart[test + 1]! - userStart[test]! === 1 ? users[userStart[test]!]! : -1;
 			if (branch < 0 || op[branch] !== Op.Branch) continue;
@@ -241,11 +305,16 @@ export function analyzeLoopChecks(
 			const below = proves === whenTrue ? b[branch]! : c[branch]!;
 			if (predecessorStart[below + 1]! - predecessorStart[below]! !== 1) continue;
 			if (!dominates(dominators, below, block)) continue;
+			// The test keeps the limit alive around this loop, so the guard can read it.
+			const around = commonLoop(loop, blockOf[test]!);
+			if (around < 0) break;
+			if (!isInvariant(limit, around)) continue;
+			if (boundLoop >= 0 && start[around]! <= start[boundLoop]!) continue;
+			boundLoop = around;
 			boundLimit = limit;
 			boundExtra = proves === Relation.less ? 0 : 1;
-			return true;
 		}
-		return false;
+		return boundLoop >= 0;
 	};
 
 	const proofFor = (
@@ -295,15 +364,11 @@ export function analyzeLoopChecks(
 				}
 			}
 		}
-		for (let at = loop; proofOf[index] === 0; at = parent[at]! - 1) {
-			if (boundOf(key, block, at)) {
-				const around = outermost(boundLimit, at, outer);
-				const reach = Math.max(0, past + boundExtra);
-				if (around >= 0 && reach <= MAX_EXTRA)
-					proofOf[index] = proofFor(around, object, boundLimit, reach);
-				break;
-			}
-			if (at === outer) break;
+		if (boundOf(key, block, loop, outer)) {
+			const around = outermost(boundLimit, boundLoop, outer);
+			const reach = Math.max(0, past + boundExtra);
+			if (around >= 0 && reach <= MAX_EXTRA)
+				proofOf[index] = proofFor(around, object, boundLimit, reach);
 		}
 		if (proofOf[index] === 0) proofOf[index] = proofFor(outer, object, -1, 0);
 	}

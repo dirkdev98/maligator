@@ -6752,6 +6752,34 @@ for (const first of views) for (const second of views)
 `);
 	});
 
+	test("loops nested past what the search for proofs climbs read what is there", () => {
+		const depth = 40;
+		const opened = Array.from({ length: depth }, (_, at) => `while (enter(${at})) {`);
+		const reads = Array.from(
+			{ length: depth },
+			() => "sum = sum * 3 + (view[i] ?? 7) | 0",
+		);
+		everywhere(`
+let entered = new Set(), taken
+const enter = (at) => !entered.has(at) && Boolean(entered.add(at))
+function nested(view, n, detachAt) {
+  let sum = 0
+  for (let i = 0; i < n; i++) {
+    entered = new Set()
+    ${opened.join(" ")}
+    ${reads.slice(0, depth / 2).join("; ")}
+    if (i === detachAt) taken = view.buffer.transfer()
+    ${reads.slice(depth / 2).join("; ")}
+    ${"}".repeat(depth)}
+  }
+  return sum
+}
+for (const Kind of [Uint8Array, Float64Array, Array])
+  console.log(nested(Kind.from([3, 1, 4]), 3, -1), nested(Kind.from([3, 1, 4]), 5, -1))
+console.log(nested(Uint8Array.from([3, 1, 4]), 3, 1), nested(Float64Array.from([3, 1, 4]), 3, 0), taken.byteLength)
+`);
+	});
+
 	test("a loop that leaves early, moves its counter, throws or nests keeps its state", () => {
 		everywhere(`
 function find(view, n, wanted) { for (let i = 0; i < n; i++) if (view[i] === wanted) return i; return -1 }
