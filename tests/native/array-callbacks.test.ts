@@ -145,25 +145,28 @@ test("the functions of the Numbers program are called with Numbers", () => {
 describe("Array callbacks behave as in Node", () => {
 	const reference = (program: string) => nodeReferenceOutput(["--expose-gc", program]);
 
-	test("and as the ordinary call that a Proxy takes", () => {
-		const pair = buildBackendPairFromOneProgramImage({
-			fixture: BEHAVIOR,
-			name: "array-callback-ordinary",
-			outDir,
-			mainFile: HOST_MAIN,
-			config: resolveBuildConfig({
-				engine: { primordials: "mutable", eval: false, realms: false },
-			}),
-		});
-		for (const binary of [pair.compiled, pair.interpreted])
-			for (const calls of [{}, { MAL_ORDINARY_CALLS: "1" }])
-				expect(
-					runToStdout(binary, {
-						env: { MAL_HOST_GC: "1", ...calls },
-						timeoutMs: 120_000,
-					}),
-				).toBe(reference(BEHAVIOR));
-	});
+	test.each(["mutable", "locked"] as const)(
+		"and as the ordinary call that a Proxy takes, under %s primordials",
+		(primordials) => {
+			const pair = buildBackendPairFromOneProgramImage({
+				fixture: BEHAVIOR,
+				name: `array-callback-ordinary-${primordials}`,
+				outDir,
+				mainFile: HOST_MAIN,
+				config: resolveBuildConfig({
+					engine: { primordials, eval: false, realms: false },
+				}),
+			});
+			for (const binary of [pair.compiled, pair.interpreted])
+				for (const calls of [{}, { MAL_ORDINARY_CALLS: "1" }])
+					expect(
+						runToStdout(binary, {
+							env: { MAL_HOST_GC: "1", ...calls },
+							timeoutMs: 120_000,
+						}),
+					).toBe(reference(BEHAVIOR));
+		},
+	);
 
 	describe.each([BEHAVIOR, NUMBERS_BEHAVIOR])("%s", (fixture) => {
 		test.each([

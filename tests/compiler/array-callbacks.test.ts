@@ -139,6 +139,31 @@ export const use = (list) => list.sort(callback)`,
 	});
 });
 
+describe("callbacks that call each other", () => {
+	const up = (otherwise: string) =>
+		`function up(l, r) { return l - r > 9 ? (down(r - 1, l - 1) < 0 ? 1 : -1) : ${otherwise} }`;
+	const down =
+		"function down(l, r) { return r - l > 9 ? (up(r - 1, l - 1) < 0 ? 1 : -1) : r - l }";
+	const use = "export const use = (list) => [list.toSorted(up), list.toSorted(down)]";
+	/** The entries that a builtin calls, by function. */
+	const entries = (...declarations: ReadonlyArray<string>) =>
+		analyzeProgram(new Map([["main.js", declarations.join("\n")]]), "main.js")
+			.get("main.js")!
+			.outline.families.filter(({ entry }) => entry?.callback)
+			.map(({ name }) => name)
+			.toSorted();
+
+	test("get one entry each, in whatever order they are declared", () => {
+		expect(entries(up("l - r"), down, use)).toEqual(["down:numbers", "up:numbers"]);
+		expect(entries(use, down, up("l - r"))).toEqual(["down:numbers", "up:numbers"]);
+	});
+
+	test("lose only the entry of the one that stops giving a Number", () => {
+		expect(entries(up("'less'"), down, use)).toEqual(["down:numbers"]);
+		expect(entries(use, down, up("'less'"))).toEqual(["down:numbers"]);
+	});
+});
+
 test("a caller looks for its callbacks within a quarter of its operations", () => {
 	const entries = (sorts: number) => {
 		const orders = Array.from({ length: sorts }, (_, at) => at);
