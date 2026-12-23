@@ -29,7 +29,8 @@ import { planFamily } from "../../src/compiler/plan.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import type { AnalyzedModule } from "../../src/compiler/source.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
-import { analyzeInt32, inferInt32, Type } from "../../src/compiler/types.ts";
+import { analyzeInt32, inferInt32 } from "../../src/compiler/types.ts";
+import { Type } from "../../src/compiler/value-types.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 import { solvedInt32, solvedRanges, solvedTypes } from "./type-oracle.ts";
 

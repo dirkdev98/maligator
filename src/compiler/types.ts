@@ -6,159 +6,32 @@ import {
 	isComparison,
 	isGuardedCall,
 	Op,
-	RUNTIME,
 	savedOperands,
 	savedValue,
 } from "./ir.ts";
-import type { RuntimeName } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex, SavedOperands } from "./ir.ts";
+import { RUNTIME } from "./runtime-operations.ts";
+import type { ResultRule } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
+import { ANY, PRIMITIVE, Type } from "./value-types.ts";
 
-/**
- * The JavaScript types a value may hold, as a bit set. Code generation keeps a value
- * typed exactly `NUMBER` as an unboxed double, so every rule below must be sound:
- * a value whose set lacks a type never holds it.
- */
-export const Type = {
-	number: 1,
-	boolean: 2,
-	undefined: 4,
-	null: 8,
-	string: 16,
-	object: 32,
-	bigint: 64,
-	symbol: 128,
-} as const;
-
-export const ANY = 0xff;
-
-/** Types whose conversions neither run code nor throw: no BigInt, Symbol or object. */
-export const PRIMITIVE =
-	Type.number | Type.boolean | Type.undefined | Type.null | Type.string;
-
-/** What each `Runtime` operation produces. */
-const RUNTIME_TYPES: Readonly<
-	Record<Exclude<RuntimeName, "toNumeric" | "numericUpdate">, number>
-> = {
-	construct: Type.object,
-	constructSpread: Type.object,
-	callSpread: ANY,
-	arrayAppend: Type.undefined,
-	arraySpread: Type.undefined,
-	getIterator: Type.object,
-	// A value, or the empty marker, which code only tests with `IsEmpty`.
-	iteratorStep: ANY,
-	iteratorSkip: ANY,
-	iteratorClose: Type.undefined,
-	iteratorCloseQuietly: Type.undefined,
-	requireDestructurable: Type.undefined,
-	objectRest: Type.object,
-	instanceOf: Type.boolean,
-	classHeritage: Type.object | Type.null,
-	classLink: Type.undefined,
-	defineMethod: Type.undefined,
-	defineGetter: Type.undefined,
-	defineSetter: Type.undefined,
-	defineField: Type.undefined,
-	superConstruct: Type.object,
-	superConstructSpread: Type.object,
-	superGet: ANY,
-	superSet: Type.undefined,
-	requireThis: ANY,
-	uninitialized: Type.undefined,
-	derivedReturn: ANY,
-	key: Type.string | Type.symbol | Type.number,
-	getPrototype: Type.object | Type.null,
-	privateName: Type.symbol,
-	definePrivate: Type.undefined,
-	loadPrivate: ANY,
-	storePrivate: Type.undefined,
-	hasPrivate: Type.boolean,
-	newContext: Type.object,
-	rawContext: ANY,
-	readContext: ANY,
-	initializeContext: Type.undefined,
-	assignContext: Type.undefined,
-	copyContext: Type.object,
-	bigintLiteral: Type.bigint,
-	literalDefine: Type.undefined,
-	literalProto: Type.undefined,
-	assignPrivateMethod: Type.undefined,
-	hostRead: ANY,
-	moduleNamespace: Type.object,
-	populateNamespace: Type.undefined,
-	requireCommonJS: ANY,
-	requireFunction: Type.object,
-	snapshotCommonJSExport: ANY,
-	evaluateModule: Type.undefined,
-	importModule: Type.object,
-	importRegisteredModule: Type.object,
-	importModuleRequest: Type.object,
-	objectSpread: Type.undefined,
-	privateAccessorGet: ANY,
-	privateAccessorSet: Type.undefined,
-	sloppyThis: Type.object,
-	argumentsObject: Type.object,
-	assignConstant: Type.undefined,
-	bindThis: Type.undefined,
-	hasProperty: Type.boolean,
-	deleteProperty: Type.boolean,
-	deleteSuper: Type.undefined,
-	globalObject: Type.object,
-	arrayAppendHoles: Type.undefined,
-	stringCodeUnits: Type.string,
-	regexpLiteral: Type.object,
-	forInKeys: Type.object,
-	forInHas: Type.boolean,
-	templateObject: Type.object,
-	importMeta: Type.object,
-	asyncStart: Type.object,
-	asyncResolve: Type.undefined,
-	asyncReject: Type.undefined,
-	getAsyncIterator: Type.object,
-	iteratorInvoke: ANY,
-	iteratorResult: Type.object,
-	missingIteratorThrow: Type.undefined,
-	jsonModule: ANY,
-	setMainModule: Type.undefined,
-	evaluateModuleGraph: Type.undefined,
-	attachCreatedRequire: ANY,
-	deferredNamespace: Type.object,
-	newDisposeCapability: Type.object,
-	addDisposableResource: ANY,
-	disposeScope: Type.undefined,
-	disposeScopeStep: ANY,
-	assetHandle: Type.object,
-	withObject: Type.object,
-	withHasBinding: Type.boolean,
-	withGetBinding: ANY,
-	withSetBinding: Type.undefined,
-	publishSourceBuiltin: Type.undefined,
-	scriptDeclarations: Type.undefined,
-	deleteGlobal: Type.boolean,
-	hasModuleNamespace: Type.boolean,
-	templatePart: Type.string | Type.number,
-	templateLength: Type.number,
-	templateConcat: Type.string,
-	regexpExecCall: ANY,
-	regexpTestCall: ANY,
-	stringCharCodeAtCall: ANY,
-	countedCall: ANY,
-	evalDeclarations: Type.undefined,
-	isEvalIntrinsic: Type.boolean,
-	directEval: ANY,
-	evalModuleRead: ANY,
-	evalModuleAssign: Type.undefined,
-	hasGlobal: Type.boolean,
-	referenceError: Type.undefined,
-	bytesModule: Type.object,
-};
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */
 const NUMBER_LIKE = Type.number | Type.boolean | Type.undefined | Type.null;
 /** Operands whose ToNumeric cannot produce a BigInt. */
 const NOT_NUMERIC_BIGINT = NUMBER_LIKE | Type.string;
+
+/** What each runtime operation produces, whichever path it takes. */
+const runtimeResults: ReadonlyArray<ResultRule> = RUNTIME.map(({ paths }) => {
+	let kinds = 0;
+	const rules = new Set<Exclude<ResultRule, number>>();
+	for (const { returns } of paths)
+		if (typeof returns === "number") kinds |= returns;
+		else rules.add(returns);
+	if (rules.size === 0) return kinds;
+	return (input) => [...rules].reduce((all, rule) => all | rule(input), kinds);
+});
 
 /**
  * Forward type inference over SSA to a fixed point. Phis start empty and only
@@ -1287,8 +1160,7 @@ function readsKinds(ir: FamilyIr, index: number): boolean {
 		case Op.BitNot:
 			return true;
 		case Op.Runtime: {
-			const { name } = RUNTIME[ir.a[index]!]!;
-			return name === "toNumeric" || name === "numericUpdate";
+			return typeof runtimeResults[ir.a[index]!] === "function";
 		}
 		default:
 			return isBinary(op) && !isComparison(op) && op !== Op.ShiftRightUnsigned;
@@ -1350,17 +1222,10 @@ export function typeOf(
 		case Op.ToString:
 			return Type.string;
 		case Op.Runtime: {
-			const name = RUNTIME[ir.a[index]!]!.name;
-			if (name === "toNumeric") {
-				const input = types[ir.operands[ir.b[index]!]!]!;
-				return (
-					((input & (NOT_NUMERIC_BIGINT | Type.object)) !== 0 ? NUMBER : 0) |
-					((input & (Type.bigint | Type.object)) !== 0 ? Type.bigint : 0)
-				);
-			}
-			if (name === "numericUpdate")
-				return types[ir.operands[ir.b[index]!]!]! & (NUMBER | Type.bigint);
-			return RUNTIME_TYPES[name];
+			const result = runtimeResults[ir.a[index]!]!;
+			return typeof result === "number"
+				? result
+				: result(types[ir.operands[ir.b[index]!]!]!);
 		}
 		case Op.Neg:
 		case Op.BitNot:

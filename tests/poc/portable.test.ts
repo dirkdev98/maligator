@@ -13,7 +13,11 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { MODULE_BODY } from "../../src/compiler/graph.ts";
+import { Op } from "../../src/compiler/ir.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
+import { analyzeProgram } from "../compiler/program.ts";
 import { buildsNative, preparedPack } from "./support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -210,6 +214,31 @@ describe.skipIf(!buildsNative)("portable two-function image", () => {
 				run(process.execPath, [main, ...args]),
 			);
 		}
+	});
+
+	test("a runner refuses an image whose operation has part of a group of operands", () => {
+		const space = workspace();
+		const main = "console.log(process.argv instanceof Array)\n";
+		writeFileSync(path.join(space.source, "main.js"), main);
+		const { status, stderr } = buildImage(space);
+		expect(status, stderr).toBe(0);
+		expect(runImage(space, [])).toMatchObject({ stdout: "true\n", status: 0 });
+
+		const { op } = analyzeProgram(new Map([["main.js", main]]), "main.js")
+			.get("main.js")!
+			.family(MODULE_BODY);
+		const image = readFileSync(space.image);
+		// The first operand column follows the operation codes.
+		const operands = image.indexOf(op) + op.length;
+		const at = operands + 4 * op.indexOf(Op.Runtime);
+		expect(image.readInt32LE(at)).toBe(runtime("instanceOf"));
+		image.writeInt32LE(runtime("evalDeclarations"), at);
+		writeFileSync(space.image, image);
+		const refused = spawnSync(runnerForImage(runners, image), [space.image], {
+			encoding: "utf8",
+		});
+		expect(refused.stderr).toContain("wrong number of operands");
+		expect(refused.signal).toBeNull();
 	});
 
 	test("a caught error's stack in an image names each frame's function, file, line and column as Node does", () => {

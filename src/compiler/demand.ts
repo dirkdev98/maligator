@@ -1,7 +1,8 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
-import { Op, runtime } from "./ir.ts";
+import { Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { runtime } from "./runtime-operations.ts";
 
 /**
  * What a family asks of a value: the names of the properties that are all it reads of

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
-import { Type } from "../../src/compiler/types.ts";
+import { Type } from "../../src/compiler/value-types.ts";
 import { planUse as planUseOf } from "./program.ts";
 
 /**

@@ -1,4 +1,4 @@
-import { forEachValueOperand, GlobalRead, Op, RUNTIME } from "./ir.ts";
+import { forEachValueOperand, GlobalRead, Op } from "./ir.ts";
 import type { FamilyIr, OperandSlot } from "./ir.ts";
 import {
 	affectsInstallers,
@@ -10,6 +10,7 @@ import {
 } from "./member-installers.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import { HOST_IMPORTS, NODE_HOST_NAMESPACE } from "./node-host.ts";
+import { RUNTIME } from "./runtime-operations.ts";
 
 /** Preserve engine reachability after optimization, including members obtained as values. */
 export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {

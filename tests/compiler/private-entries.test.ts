@@ -7,7 +7,7 @@ import type { LimitsName } from "../../src/compiler/limits.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import { checkEntries } from "../../src/compiler/plan.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
-import { Type } from "../../src/compiler/types.ts";
+import { Type } from "../../src/compiler/value-types.ts";
 import { analyzeProgram, planUse, repositoryRoot } from "./program.ts";
 
 /**

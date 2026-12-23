@@ -9,8 +9,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const int8_t runtime_arities[] = MAL_RUNNER_RUNTIME_ARITIES;
-static_assert(sizeof runtime_arities == MAL_POC_RUNTIME_FUNCTION_COUNT, "portable runtime arities");
+static const struct {
+    int32_t least;
+    int32_t most;
+    int32_t group;
+} runtime_operands[] = MAL_RUNNER_RUNTIME_OPERANDS;
+static_assert(sizeof runtime_operands / sizeof *runtime_operands == MAL_POC_RUNTIME_FUNCTION_COUNT,
+    "portable runtime operands");
 
 typedef struct Family Family;
 
@@ -502,10 +507,8 @@ static const char *prepare_operation(
                    ? nullptr : "a module binding is out of range";
     case MAL_OP_RUNTIME: {
         if (a < 0 || a >= MAL_POC_RUNTIME_FUNCTION_COUNT) return "a runtime operation is unknown";
-        if (a == MAL_POC_RUNTIME_TEMPLATE_CONCAT && c > MAL_RUNNER_TEMPLATE_CONCAT_MAX_INPUTS)
-            return "a template concatenation has too many operands";
-        int8_t expected = runtime_arities[a];
-        return (expected < 0 ? c >= -expected : c == expected)
+        int32_t least = runtime_operands[a].least;
+        return c >= least && c <= runtime_operands[a].most && (c - least) % runtime_operands[a].group == 0
                    ? nullptr : "a runtime operation has the wrong number of operands";
     }
     case MAL_OP_JUMP:
@@ -1351,63 +1354,44 @@ static __attribute__((noinline)) MalValue execute(
                 result = mal_poc_module_binding(vm, binding->rows[data->definition], list, family->op[index] - MAL_OP_MODULE_READ);
                 break;
             case MAL_OP_RUNTIME:
-                switch (a) {
-                case MAL_POC_RUNTIME_GET_ITERATOR:
-                    result = mal_poc_get_iterator(vm, values[family->operands[b]], values[family->operands[b + 1]]);
-                    break;
-                case MAL_POC_RUNTIME_ITERATOR_STEP:
-                    result = mal_poc_iterator_step(vm, values[family->operands[b]]);
-                    break;
-                case MAL_POC_RUNTIME_ITERATOR_SKIP:
-                    result = mal_poc_iterator_skip(vm, values[family->operands[b]]);
-                    break;
-                case MAL_POC_RUNTIME_ITERATOR_CLOSE:
-                    result = mal_poc_iterator_close(vm, values[family->operands[b]]);
-                    break;
-                case MAL_POC_RUNTIME_ITERATOR_CLOSE_QUIETLY:
-                    result = mal_poc_iterator_close_quietly(vm, values[family->operands[b]]);
-                    break;
-                case MAL_POC_RUNTIME_STRING_CHAR_CODE_AT_CALL:
-                    gather(list, values, family->operands, b, c);
-                    result = mal_poc_string_char_code_at_call(vm, list[0], list[1], list[2]);
-                    break;
-                case MAL_POC_RUNTIME_COUNTED_CALL:
-                    gather(list, values, family->operands, b, c);
-                    result = mal_poc_counted_call(vm, list[0], list[1], list[2]);
-                    break;
+#define RUNTIME_OPERAND(at) values[family->operands[b + (at)]]
+#pragma GCC diagnostic push
+// The compiler's table generates all cases but those written out here, which are the ones it leaves.
+#pragma GCC diagnostic error "-Wswitch"
+                switch ((MalPocRuntimeFunction) a) {
+                MAL_RUNNER_RUNTIME_CALLS(RUNTIME_OPERAND)
                 case MAL_POC_RUNTIME_EVAL_DECLARATIONS:
                     gather(list, values, family->operands, b, c);
-                    if (c < 1 || (c - 1) % 3 != 0) abort();
                     mal_poc_eval_declarations(vm, list[0], list + 1, (c - 1) / 3);
                     result = MAL_POC_UNDEFINED;
                     break;
-                case MAL_POC_RUNTIME_REGEXP_EXEC_CALL:
-                case MAL_POC_RUNTIME_REGEXP_TEST_CALL:
-                    gather(list, values, family->operands, b, c);
-                    result = a == MAL_POC_RUNTIME_REGEXP_EXEC_CALL
-                        ? mal_poc_regexp_exec_call(vm, list[0], list[1], list[2])
-                        : mal_poc_regexp_test_call(vm, list[0], list[1], list[2]);
-                    break;
-#if MAL_RUNNER_REALMS
-                case MAL_POC_RUNTIME_MODULE_NAMESPACE:
-                    gather(list, values, family->operands, b, c);
-                    // Only a module registration's code creates namespaces outside startup.
-                    result = binding->vm != nullptr
-                        ? mal_poc_registered_namespace(vm, binding->owner, list[0], true)
-                        : mal_poc_runtime(vm, a, list, c);
-                    break;
-#endif
-                default:
-                    gather(list, values, family->operands, b, c);
+                case MAL_POC_RUNTIME_ASSET_HANDLE:
 #if MAL_RUNNER_ASSETS
-                    if (a == MAL_POC_RUNTIME_ASSET_HANDLE) {
-                        result = mal_poc_asset_handle(vm, a, list, c);
+                    gather(list, values, family->operands, b, c);
+                    result = mal_poc_asset_handle(vm, a, list, c);
+                    break;
+#else
+                    // An image with assets names their installer, so this runner refused it.
+                    abort();
+#endif
+                case MAL_POC_RUNTIME_MODULE_NAMESPACE:
+#if MAL_RUNNER_REALMS
+                    // Only a module registration's code creates namespaces outside startup.
+                    if (binding->vm != nullptr) {
+                        result = mal_poc_registered_namespace(vm, binding->owner, RUNTIME_OPERAND(0), true);
                         break;
                     }
 #endif
+                    [[fallthrough]];
+                MAL_RUNNER_RUNTIME_DISPATCHED
+                    gather(list, values, family->operands, b, c);
                     result = mal_poc_runtime(vm, a, list, c);
                     break;
+                case MAL_POC_RUNTIME_FUNCTION_COUNT:
+                    abort();
                 }
+#pragma GCC diagnostic pop
+#undef RUNTIME_OPERAND
                 break;
             case MAL_OP_REST:
                 result = mal_poc_array_new(vm, a < argc ? args + a : nullptr, a < argc ? argc - a : 0);

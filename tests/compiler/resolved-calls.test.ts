@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
 import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
-import { Type } from "../../src/compiler/types.ts";
+import { Type } from "../../src/compiler/value-types.ts";
 import { analyzeProgram, planUse as planUseOf } from "./program.ts";
 
 /**

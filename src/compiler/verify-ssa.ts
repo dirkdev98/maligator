@@ -9,13 +9,12 @@ import {
 	isTerminator,
 	LAST_OP,
 	MATH_INTRINSICS,
-	RUNTIME,
-	STRING_CONCAT_MAX_INPUTS,
 	mayThrow,
 	Op,
 	Suspension,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { RUNTIME, takesOperands } from "./runtime-operations.ts";
 
 /**
  * Structural checks between compiler stages. A violation is a compiler defect, not a
@@ -201,11 +200,9 @@ export function verifySsa(ir: FamilyIr): void {
 					fail(`v${index}: invalid suspension before lowering`);
 				break;
 			case Op.Runtime: {
-				const operands = RUNTIME[a]?.operands;
-				if (operands === undefined || (operands < 0 ? c < -operands : c !== operands))
-					fail(`v${index}: runtime operation ${a} with ${c} operands`);
-				if (RUNTIME[a]?.name === "templateConcat" && c > STRING_CONCAT_MAX_INPUTS)
-					fail(`v${index}: template concatenation with ${c} operands`);
+				const operation = RUNTIME[a];
+				if (operation === undefined || !takesOperands(operation.operands, c))
+					fail(`v${index}: runtime operation ${operation?.name ?? a} with ${c} operands`);
 				break;
 			}
 			case Op.ConstantRead:

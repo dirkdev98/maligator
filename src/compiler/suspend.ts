@@ -5,12 +5,12 @@ import {
 	definesValue,
 	forEachValueOperand,
 	Op,
-	runtime,
 	Suspension,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
-import { Type } from "./types.ts";
+import { runtime } from "./runtime-operations.ts";
+import { Type } from "./value-types.ts";
 
 /**
  * Operations a resume block recomputes instead of saving: they read nothing a

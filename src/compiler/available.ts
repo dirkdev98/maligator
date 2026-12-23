@@ -1,8 +1,9 @@
 import type { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
-import { Effect, isPure } from "./effects.ts";
+import { isPure } from "./effects.ts";
 import { equalityImmediate, isBinary, isComparison, mayThrow, Op } from "./ir.ts";
 import type { Graph } from "./ir.ts";
+import { Effect } from "./runtime-operations.ts";
 
 /** Which edge of its final `Branch` a block always takes. */
 export const Taken = { either: 0, truthy: 1, falsy: 2 } as const;

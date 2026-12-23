@@ -9,6 +9,7 @@ import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
 import { exactRootCandidates } from "../../src/compiler/root-map.ts";
+import { RUNTIME, runtime } from "../../src/compiler/runtime-operations.ts";
 import type { AnalyzedModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { verifyObject, verifySymbolClosure } from "../../src/compiler/verify.ts";
@@ -195,6 +196,21 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 			`v${sum}: operand v${product} does not dominate its use`,
 		);
 	});
+
+	test.each(RUNTIME.filter(({ operands }) => operands.group > 1).map(({ name }) => name))(
+		"%s with part of a group of operands is rejected",
+		(name) => {
+			const ir = compile({
+				"main.js": "function f(o) { return delete o.k }\nconsole.log(f({ k: 1 }))\n",
+			})
+				.modules.get("main.js")!
+				.family("f");
+			const a = Int32Array.from(ir.a);
+			a[ir.op.indexOf(Op.Runtime)] = runtime(name);
+			expect(() => verifySsa(ir)).not.toThrow();
+			expect(() => verifySsa({ ...ir, a })).toThrow(`${name} with 3 operands`);
+		},
+	);
 
 	test("a protected block that may throw before its last operation is rejected", () => {
 		const ir = protectedCall();

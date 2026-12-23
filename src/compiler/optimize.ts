@@ -15,14 +15,14 @@ import {
 	MATH_INTRINSICS,
 	mayThrow,
 	Op,
-	RUNTIME,
-	runtime,
 	sameBody,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { takeLiteralsApart } from "./records.ts";
-import { kindsByOperation, PRIMITIVE, Type } from "./types.ts";
+import { RUNTIME, runtime } from "./runtime-operations.ts";
+import { kindsByOperation } from "./types.ts";
+import { PRIMITIVE, Type } from "./value-types.ts";
 
 /** A compile-time JavaScript value: a primitive that is no symbol or BigInt. */
 export type ConstantValue = number | boolean | undefined | null | string;

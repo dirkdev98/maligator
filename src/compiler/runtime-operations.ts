@@ -1,0 +1,600 @@
+import type { HELPERS } from "./abi.ts";
+import { ANY, Type } from "./value-types.ts";
+
+/**
+ * What an operation may do besides producing its value. Everything that leaves
+ * operations out, reuses their values or keeps values alive across them goes by this one
+ * definition. The bits are independent: an array literal collects and does nothing else,
+ * and a closure's write to a binding never collects.
+ */
+export const Effect = {
+	/** May end in an exception without running other code first. */
+	throws: 1,
+	/** Changes a binding, a property or the pending exception. */
+	writes: 2,
+	/**
+	 * May run code outside the operation: a getter, a setter, a proxy trap, a
+	 * conversion, a callee or, across a suspension, other jobs. That code can change
+	 * every object the program reaches.
+	 */
+	reenters: 4,
+	/**
+	 * Its value depends on state that a write can change: a binding, a property, the
+	 * pending exception or the words another operation left in the frame. An earlier
+	 * value stands in for it only while a fact about that state holds.
+	 */
+	reads: 8,
+	/**
+	 * May allocate, which is where the collector may run. No program can tell, so an
+	 * unread allocation still need not run, but what is live has to be a root.
+	 */
+	collects: 16,
+} as const;
+
+/** What an operation nobody described may do. */
+export const UNKNOWN =
+	Effect.throws | Effect.writes | Effect.reenters | Effect.reads | Effect.collects;
+
+/** The types an operation gives, or how they follow from those of its first operand. */
+export type ResultRule = number | ((input: number) => number);
+
+/**
+ * One way in which an operation is performed. Its description covers this way alone; what
+ * holds for the operation is the union over all of them.
+ */
+export interface OperationPath {
+	/** Machine code without a call, or the function of the pack that is called, by role. */
+	readonly by:
+		| "inline"
+		| keyof typeof HELPERS
+		| "evalDeclarations"
+		| "registeredNamespace";
+	/** What it is taken for. The path without one, if any, covers the rest. */
+	readonly when?: string;
+	/** The only engine that takes it. */
+	readonly engine?: "native" | "portable";
+	/**
+	 * How the function gets the operands, when it takes all of them as they are: as
+	 * arguments, or as the operation's index, a vector and a count.
+	 */
+	readonly passes?: "arguments" | "vector";
+	readonly returns: ResultRule;
+	/** `Effect` bits: what the program or the collector can notice. */
+	readonly effects: number;
+	/**
+	 * Whether an exception is pending afterwards. A failed allocation leaves one too, which
+	 * `effects` leaves out: an unread allocation need not run.
+	 */
+	readonly exception: "never" | "possible" | "always";
+	/** The runtime polls for a collection once code of the program returned to it. */
+	readonly polls: boolean;
+}
+
+/** How many operands an operation takes: `least`, then whole groups up to `most`. */
+export interface OperandCount {
+	readonly least: number;
+	readonly most: number;
+	readonly group: number;
+}
+
+export function takesOperands(
+	{ least, most, group }: OperandCount,
+	count: number,
+): boolean {
+	return count >= least && count <= most && (count - least) % group === 0;
+}
+
+function exactly(count: number): OperandCount {
+	return { least: count, most: count, group: 1 };
+}
+
+function atLeast(least: number, { most = Infinity, group = 1 } = {}): OperandCount {
+	return { least, most, group };
+}
+
+type Paths = ReadonlyArray<OperationPath>;
+
+interface RuntimeOperation {
+	readonly name: string;
+	readonly operands: OperandCount;
+	readonly paths: Paths;
+}
+
+/** What a path may do that nobody narrowed down: anything, and it need not poll. */
+const ANYTHING = {
+	returns: ANY,
+	effects: UNKNOWN,
+	exception: "possible",
+	polls: false,
+} as const;
+
+/** The dispatcher of the pack, `mal_poc_runtime`. */
+const DISPATCHER = { ...ANYTHING, by: "runtime", passes: "vector" } as const;
+
+function dispatched(returns: ResultRule): Paths {
+	return [{ ...DISPATCHER, returns }];
+}
+
+/** A helper of its own, in both engines. */
+function direct(by: keyof typeof HELPERS, returns: ResultRule): Paths {
+	return [{ ...ANYTHING, by, passes: "arguments", returns }];
+}
+
+/** Machine code that answers the common case itself. */
+function inline(
+	when: string,
+	returns: ResultRule,
+	effects: number = Effect.reads,
+): OperationPath {
+	return {
+		by: "inline",
+		when,
+		engine: "native",
+		returns,
+		effects,
+		exception: "never",
+		polls: false,
+	};
+}
+
+/** A call of its own helper by machine code, and the dispatcher in the portable engine. */
+function allocated(by: "newContext" | "copyContext", effects: number): Paths {
+	const makes = { ...ANYTHING, returns: Type.object, effects };
+	return [
+		{ ...makes, by, engine: "native", passes: "arguments" },
+		{ ...makes, by: "runtime", engine: "portable", passes: "vector" },
+	];
+}
+
+/** The slot of a capture context, which is no JavaScript object: only operations see it. */
+const KNOWN_SLOT = "the index of the slot is a constant";
+/** A store that has to tell the collector. */
+const BARRIER: OperationPath = {
+	by: "captureStore",
+	when: "the collector has to know about the store",
+	engine: "native",
+	returns: Type.undefined,
+	effects: Effect.writes,
+	exception: "never",
+	polls: false,
+};
+/** Reading or assigning an uninitialized binding throws a new ReferenceError. */
+const UNINITIALIZED: OperationPath = {
+	by: "throwUninitialized",
+	when: "the binding is uninitialized",
+	engine: "native",
+	returns: 0,
+	effects: Effect.throws | Effect.collects,
+	exception: "always",
+	polls: false,
+};
+
+/** ToNumeric gives a BigInt only for a BigInt, or for what an object converts to. */
+function numeric(input: number): number {
+	return (
+		((input & ~(Type.bigint | Type.symbol)) !== 0 ? Type.number : 0) |
+		((input & (Type.bigint | Type.object)) !== 0 ? Type.bigint : 0)
+	);
+}
+
+/** An update keeps the type of the numeric value it changes. */
+function sameNumeric(input: number): number {
+	return input & (Type.number | Type.bigint);
+}
+
+/** The operands of a declaration: its kind, its name and what it declares. */
+const DECLARATION = 3;
+
+// Match the native concatenation helper's bounded scratch space.
+export const STRING_CONCAT_MAX_INPUTS = 64;
+
+const OPERATIONS = [
+	/** `new callee(...arguments)`: callee, source spelling, then the arguments. */
+	{ name: "construct", operands: atLeast(2), paths: dispatched(Type.object) },
+	/** `new callee(...array)`: callee, source spelling, then the argument array. */
+	{ name: "constructSpread", operands: exactly(3), paths: dispatched(Type.object) },
+	/** A call with an argument array: callee, receiver, argument array, source spelling. */
+	{ name: "callSpread", operands: exactly(4), paths: dispatched(ANY) },
+	/** Appends each value after the array's last element: the array, then the values. */
+	{ name: "arrayAppend", operands: atLeast(1), paths: dispatched(Type.undefined) },
+	/** Appends what iterating a value yields after the array's last element: array, iterable, source spelling or undefined for an argument list. */
+	{ name: "arraySpread", operands: exactly(3), paths: dispatched(Type.undefined) },
+	/**
+	 * GetIterator(iterable, sync): an iterator record, the iterator and its `next`
+	 * method, which only the other iterator operations read.
+	 */
+	{
+		name: "getIterator",
+		operands: exactly(2),
+		paths: direct("getIterator", Type.object),
+	},
+	/**
+	 * IteratorStepValue on a record: the next value, or the empty marker `IsEmpty`
+	 * tests for once the iterator is done. The runtime steps a builtin array
+	 * iterator without calling its `next` while nothing could observe the difference.
+	 */
+	{
+		name: "iteratorStep",
+		operands: exactly(1),
+		paths: [
+			inline("an array iterator is active", ANY, Effect.reads | Effect.writes),
+			...direct("iteratorStep", ANY),
+		],
+	},
+	/** IteratorClose of a record for a normal completion: calls `return` and checks its result. */
+	{
+		name: "iteratorClose",
+		operands: exactly(1),
+		paths: direct("iteratorClose", Type.undefined),
+	},
+	/**
+	 * IteratorClose of a record for a throw completion: calls `return` and discards
+	 * what it returns or throws, so the original exception propagates. An isolate's
+	 * termination stays pending.
+	 */
+	{
+		name: "iteratorCloseQuietly",
+		operands: exactly(1),
+		paths: direct("iteratorCloseQuietly", Type.undefined),
+	},
+	/**
+	 * RequireObjectCoercible for a destructuring pattern: the value, the first
+	 * property name the pattern reads, and the source text V8's message names the
+	 * value by, each a string or undefined.
+	 */
+	{
+		name: "requireDestructurable",
+		operands: exactly(3),
+		paths: dispatched(Type.undefined),
+	},
+	/**
+	 * CopyDataProperties into a new object, for a rest property: the source, then
+	 * the names the pattern listed before the rest, which it leaves out.
+	 */
+	{ name: "objectRest", operands: atLeast(1), paths: dispatched(Type.object) },
+	{ name: "instanceOf", operands: exactly(2), paths: dispatched(Type.boolean) },
+	{
+		name: "classHeritage",
+		operands: exactly(1),
+		paths: dispatched(Type.object | Type.null),
+	},
+	{ name: "classLink", operands: exactly(4), paths: dispatched(Type.undefined) },
+	{ name: "defineMethod", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{ name: "defineGetter", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{ name: "defineSetter", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{ name: "defineField", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{ name: "superConstruct", operands: atLeast(3), paths: dispatched(Type.object) },
+	{ name: "superConstructSpread", operands: exactly(4), paths: dispatched(Type.object) },
+	{ name: "superGet", operands: exactly(3), paths: dispatched(ANY) },
+	{ name: "superSet", operands: exactly(5), paths: dispatched(Type.undefined) },
+	{ name: "requireThis", operands: exactly(1), paths: dispatched(ANY) },
+	{ name: "uninitialized", operands: exactly(1), paths: dispatched(Type.undefined) },
+	/** A derived constructor's raw result: the value, else for undefined the receiver, empty before super(). */
+	{ name: "derivedReturn", operands: exactly(2), paths: dispatched(ANY) },
+	{
+		name: "key",
+		operands: exactly(1),
+		paths: dispatched(Type.string | Type.symbol | Type.number),
+	},
+	{
+		name: "getPrototype",
+		operands: exactly(1),
+		paths: dispatched(Type.object | Type.null),
+	},
+	{ name: "privateName", operands: exactly(0), paths: dispatched(Type.symbol) },
+	{ name: "definePrivate", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{
+		name: "loadPrivate",
+		operands: exactly(2),
+		paths: [inline("the object has a slot for the name", ANY), ...dispatched(ANY)],
+	},
+	{ name: "storePrivate", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{ name: "hasPrivate", operands: exactly(2), paths: dispatched(Type.boolean) },
+	{
+		name: "newContext",
+		operands: exactly(1),
+		paths: allocated("newContext", Effect.collects),
+	},
+	{
+		name: "rawContext",
+		operands: exactly(2),
+		paths: [
+			inline(KNOWN_SLOT, ANY),
+			{ ...DISPATCHER, effects: Effect.reads, exception: "never" },
+		],
+	},
+	{
+		name: "readContext",
+		operands: exactly(3),
+		paths: [
+			inline(KNOWN_SLOT, ANY),
+			UNINITIALIZED,
+			{ ...DISPATCHER, effects: Effect.reads | Effect.throws | Effect.collects },
+		],
+	},
+	{
+		name: "initializeContext",
+		operands: exactly(3),
+		paths: [
+			inline(KNOWN_SLOT, Type.undefined, Effect.writes),
+			BARRIER,
+			{
+				...DISPATCHER,
+				returns: Type.undefined,
+				effects: Effect.writes,
+				exception: "never",
+			},
+		],
+	},
+	{
+		name: "assignContext",
+		operands: exactly(4),
+		paths: [
+			inline(KNOWN_SLOT, Type.undefined, Effect.reads | Effect.writes),
+			BARRIER,
+			UNINITIALIZED,
+			{
+				...DISPATCHER,
+				returns: Type.undefined,
+				effects: Effect.reads | Effect.throws | Effect.writes | Effect.collects,
+			},
+		],
+	},
+	{
+		name: "copyContext",
+		operands: exactly(1),
+		paths: allocated("copyContext", Effect.reads | Effect.collects),
+	},
+	{ name: "bigintLiteral", operands: exactly(1), paths: dispatched(Type.bigint) },
+	{ name: "literalDefine", operands: exactly(4), paths: dispatched(Type.undefined) },
+	{ name: "literalProto", operands: exactly(2), paths: dispatched(Type.undefined) },
+	{
+		name: "assignPrivateMethod",
+		operands: exactly(3),
+		paths: dispatched(Type.undefined),
+	},
+	{ name: "hostRead", operands: exactly(1), paths: dispatched(ANY) },
+	{
+		name: "moduleNamespace",
+		operands: exactly(1),
+		paths: [
+			...dispatched(Type.object),
+			{
+				...ANYTHING,
+				by: "registeredNamespace",
+				when: "code registered at run time names a module of its own",
+				engine: "portable",
+				returns: Type.object,
+			},
+		],
+	},
+	{ name: "populateNamespace", operands: exactly(2), paths: dispatched(Type.undefined) },
+	{ name: "requireCommonJS", operands: exactly(1), paths: dispatched(ANY) },
+	{ name: "requireFunction", operands: exactly(2), paths: dispatched(Type.object) },
+	{ name: "snapshotCommonJSExport", operands: exactly(2), paths: dispatched(ANY) },
+	{ name: "evaluateModule", operands: exactly(1), paths: dispatched(Type.undefined) },
+	/** Imports a namespace with its initializer array, or undefined when the host already installed it. */
+	{ name: "importModule", operands: exactly(3), paths: dispatched(Type.object) },
+	{ name: "objectSpread", operands: exactly(2), paths: dispatched(Type.undefined) },
+	{
+		name: "toNumeric",
+		operands: exactly(1),
+		paths: [inline("the operand is a Number", numeric, 0), ...dispatched(numeric)],
+	},
+	{
+		name: "numericUpdate",
+		operands: exactly(2),
+		paths: [inline("an int32 stays one", sameNumeric, 0), ...dispatched(sameNumeric)],
+	},
+	{ name: "privateAccessorGet", operands: exactly(2), paths: dispatched(ANY) },
+	{ name: "privateAccessorSet", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{ name: "sloppyThis", operands: exactly(1), paths: dispatched(Type.object) },
+	{
+		name: "argumentsObject",
+		operands: atLeast(3),
+		paths: [
+			// Leaves a placeholder that only reads of the incoming vector get to see.
+			inline("only fixed reads of the arguments are left", Type.object, 0),
+			...dispatched(Type.object),
+		],
+	},
+	{ name: "assignConstant", operands: exactly(0), paths: dispatched(Type.undefined) },
+	{ name: "bindThis", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{ name: "hasProperty", operands: exactly(2), paths: dispatched(Type.boolean) },
+	{ name: "deleteProperty", operands: exactly(3), paths: dispatched(Type.boolean) },
+	{ name: "deleteSuper", operands: exactly(0), paths: dispatched(Type.undefined) },
+	{ name: "globalObject", operands: exactly(0), paths: dispatched(Type.object) },
+	{ name: "arrayAppendHoles", operands: exactly(2), paths: dispatched(Type.undefined) },
+	{ name: "stringCodeUnits", operands: exactly(1), paths: dispatched(Type.string) },
+	{ name: "regexpLiteral", operands: exactly(2), paths: dispatched(Type.object) },
+	{ name: "forInKeys", operands: exactly(1), paths: dispatched(Type.object) },
+	{ name: "forInHas", operands: exactly(3), paths: dispatched(Type.boolean) },
+	{ name: "templateObject", operands: exactly(2), paths: dispatched(Type.object) },
+	{
+		name: "importMeta",
+		operands: atLeast(2, { group: 4, most: 6 }),
+		paths: dispatched(Type.object),
+	},
+	/** The result promise of an async function call, before its body runs. */
+	{ name: "asyncStart", operands: exactly(0), paths: dispatched(Type.object) },
+	/** Settles an async function's result promise: the promise, then the returned value. */
+	{ name: "asyncResolve", operands: exactly(2), paths: dispatched(Type.undefined) },
+	/** Rejects an async function's result promise: the promise, then the thrown value. */
+	{ name: "asyncReject", operands: exactly(2), paths: dispatched(Type.undefined) },
+	{ name: "jsonModule", operands: exactly(1), paths: dispatched(ANY) },
+	{ name: "getAsyncIterator", operands: exactly(1), paths: dispatched(Type.object) },
+	{ name: "iteratorInvoke", operands: exactly(4), paths: dispatched(ANY) },
+	{ name: "iteratorResult", operands: exactly(1), paths: dispatched(Type.object) },
+	{
+		name: "missingIteratorThrow",
+		operands: exactly(0),
+		paths: dispatched(Type.undefined),
+	},
+	/**
+	 * Makes a CommonJS entry's `module` the main module, before its body runs:
+	 * `process.mainModule`, and `require.main` for every `require` created afterwards.
+	 */
+	{ name: "setMainModule", operands: exactly(1), paths: dispatched(Type.undefined) },
+	/**
+	 * Evaluates the program's modules through module records, in the evaluation
+	 * order of top-level await and deferred imports. The first operand holds each
+	 * module's body, or undefined for a module without one, followed by an array of
+	 * its module requests in source order: the index of a module it imports, or its
+	 * bitwise complement for an `import defer`. The entry comes first. The second
+	 * holds each namespace a dynamic or deferred import reads, followed by its
+	 * module's index.
+	 */
+	{
+		name: "evaluateModuleGraph",
+		operands: exactly(3),
+		paths: dispatched(Type.undefined),
+	},
+	{ name: "attachCreatedRequire", operands: exactly(2), paths: dispatched(ANY) },
+	/** The deferred namespace of a module, which evaluates it on first property access. */
+	{ name: "deferredNamespace", operands: exactly(1), paths: dispatched(Type.object) },
+	{ name: "newDisposeCapability", operands: exactly(0), paths: dispatched(Type.object) },
+	{ name: "addDisposableResource", operands: exactly(3), paths: dispatched(ANY) },
+	{ name: "disposeScope", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{ name: "disposeScopeStep", operands: exactly(3), paths: dispatched(ANY) },
+	{
+		name: "assetHandle",
+		operands: exactly(1),
+		// In an object of its own, which only a program with assets links.
+		paths: [{ ...ANYTHING, by: "assetHandle", passes: "vector", returns: Type.object }],
+	},
+	{
+		name: "importRegisteredModule",
+		operands: exactly(2),
+		paths: dispatched(Type.object),
+	},
+	{ name: "withObject", operands: exactly(1), paths: dispatched(Type.object) },
+	{ name: "withHasBinding", operands: exactly(2), paths: dispatched(Type.boolean) },
+	{ name: "withGetBinding", operands: exactly(3), paths: dispatched(ANY) },
+	{ name: "withSetBinding", operands: exactly(4), paths: dispatched(Type.undefined) },
+	{
+		name: "publishSourceBuiltin",
+		operands: exactly(2),
+		paths: dispatched(Type.undefined),
+	},
+	/**
+	 * GlobalDeclarationInstantiation of a script: the module body's function value,
+	 * then a kind, a name and a cell slot or function value per declaration, as
+	 * `MalPocScriptDeclaration` describes.
+	 */
+	{
+		name: "scriptDeclarations",
+		operands: atLeast(1, { group: DECLARATION }),
+		paths: dispatched(Type.undefined),
+	},
+	/** Sloppy `delete name` of a free identifier, which a global lexical binding refuses. */
+	{ name: "deleteGlobal", operands: exactly(1), paths: dispatched(Type.boolean) },
+	{ name: "hasModuleNamespace", operands: exactly(1), paths: dispatched(Type.boolean) },
+	{ name: "importModuleRequest", operands: exactly(4), paths: dispatched(Type.object) },
+	/** Converts a substitution with the string hint and leaves Numbers in their unformatted form. */
+	{
+		name: "templatePart",
+		operands: exactly(1),
+		paths: [
+			inline("the operand is a String or a Number", Type.string | Type.number, 0),
+			{
+				...ANYTHING,
+				by: "toString",
+				when: "anything else is converted",
+				engine: "native",
+				passes: "arguments",
+				returns: Type.string,
+				polls: true,
+			},
+			{ ...DISPATCHER, engine: "portable", returns: Type.string | Type.number },
+		],
+	},
+	/** Checks the prefix length after a substitution and its following quasi. */
+	{ name: "templateLength", operands: exactly(3), paths: dispatched(Type.number) },
+	/** Builds text from already coerced String or Number parts. */
+	{
+		name: "templateConcat",
+		operands: atLeast(2, { most: STRING_CONCAT_MAX_INPUTS }),
+		paths: dispatched(Type.string),
+	},
+	{ name: "regexpExecCall", operands: exactly(3), paths: direct("regexpExecCall", ANY) },
+	{ name: "regexpTestCall", operands: exactly(3), paths: direct("regexpTestCall", ANY) },
+	{
+		name: "stringCharCodeAtCall",
+		operands: exactly(3),
+		paths: direct("stringCharCodeAtCall", ANY),
+	},
+	/**
+	 * Global EvalDeclarationInstantiation: a record for Annex B flags or undefined,
+	 * then a kind, name and function value or undefined per declaration, as
+	 * `MalPocScriptDeclaration` describes. Only portable plans carry it.
+	 */
+	{
+		name: "evalDeclarations",
+		operands: atLeast(1, { group: DECLARATION }),
+		paths: [
+			{
+				...ANYTHING,
+				by: "evalDeclarations",
+				engine: "portable",
+				returns: Type.undefined,
+			},
+		],
+	},
+	{ name: "isEvalIntrinsic", operands: exactly(1), paths: dispatched(Type.boolean) },
+	{ name: "directEval", operands: exactly(4), paths: dispatched(ANY) },
+	{ name: "evalModuleRead", operands: exactly(3), paths: dispatched(ANY) },
+	{ name: "evalModuleAssign", operands: exactly(4), paths: dispatched(Type.undefined) },
+	/** Whether the global environment binds a name, an uninitialized lexical binding included. */
+	{ name: "hasGlobal", operands: exactly(1), paths: dispatched(Type.boolean) },
+	{ name: "referenceError", operands: exactly(1), paths: dispatched(Type.undefined) },
+	/** CreateBytesModule: the `Uint8Array` of a bytes module, from the file's bytes as base64. */
+	{ name: "bytesModule", operands: exactly(1), paths: dispatched(Type.object) },
+	/**
+	 * IteratorStep on a record, for a value nobody reads: undefined, or the empty
+	 * marker once the iterator is done. It never reads the result's `value`.
+	 */
+	{
+		name: "iteratorSkip",
+		operands: exactly(1),
+		paths: [
+			inline("an array iterator is active", ANY, Effect.reads | Effect.writes),
+			...direct("iteratorSkip", ANY),
+		],
+	},
+	/**
+	 * The call of a member with one argument, for a result of which only the length is
+	 * read. `Object.keys` and `Object.values` of an object they can count without running
+	 * code give a marker that holds the count, and `GetNamed` reads its length.
+	 */
+	{ name: "countedCall", operands: exactly(3), paths: direct("countedCall", ANY) },
+] as const satisfies ReadonlyArray<RuntimeOperation>;
+
+export type RuntimeName = (typeof OPERATIONS)[number]["name"];
+
+/**
+ * The operations `Op.Runtime` performs, by index, as `MalPocRuntimeFunction` in the
+ * pack's `mal_poc.h` numbers them. The order is the encoding of portable images too.
+ *
+ * A row is the one description of what an operation takes, gives and may do. The passes
+ * read the union over its paths, the code generators may only call what a path names, and
+ * the switches of the pack don't compile when they perform other operations than the rows
+ * say. `exits.ts` describes the helpers on its own, and refuses the call where a row and
+ * its helper differ.
+ */
+export const RUNTIME: ReadonlyArray<RuntimeOperation & { readonly name: RuntimeName }> =
+	OPERATIONS;
+
+const runtimeIndices = new Map(RUNTIME.map((entry, index) => [entry.name, index]));
+
+/** The `RUNTIME` index of a runtime operation. */
+export function runtime(name: RuntimeName): number {
+	return runtimeIndices.get(name) ?? -1;
+}
+
+/** The paths of an operation that `engine` can take. */
+export function pathsOf(
+	{ paths }: RuntimeOperation,
+	engine: "native" | "portable",
+): ReadonlyArray<OperationPath> {
+	return paths.filter((path) => (path.engine ?? engine) === engine);
+}

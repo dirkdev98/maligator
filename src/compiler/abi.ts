@@ -77,27 +77,6 @@ export const HELPERS = {
 	resume: "_mal_poc_resume",
 } as const;
 
-/**
- * The helper generated code calls for a `Runtime` operation instead of the pack's
- * `runtime` dispatch, with the operands in the argument registers after the VM.
- */
-export function directRuntimeHelper(name: string) {
-	switch (name) {
-		case "getIterator":
-		case "iteratorStep":
-		case "iteratorSkip":
-		case "iteratorClose":
-		case "iteratorCloseQuietly":
-		case "newContext":
-		case "copyContext":
-		case "regexpExecCall":
-		case "regexpTestCall":
-		case "stringCharCodeAtCall":
-		case "countedCall":
-			return name;
-	}
-}
-
 /** Native callbacks whose identity licenses a generated Number kernel. */
 export const MATH_CALLBACKS = {
 	max: "_mal_builtin_math_max",

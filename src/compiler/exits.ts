@@ -1,8 +1,8 @@
 import { HELPERS } from "./abi.ts";
 import type { FamilyAnalysis } from "./analysis.ts";
 import { mayCollect, mayReenter } from "./effects.ts";
-import { Op, RUNTIME, successors } from "./ir.ts";
-import type { FamilyIr, RuntimeName } from "./ir.ts";
+import { Op, successors } from "./ir.ts";
+import type { FamilyIr } from "./ir.ts";
 import { liveAfter } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import {
@@ -12,6 +12,9 @@ import {
 	liveRootCandidates,
 } from "./root-map.ts";
 import type { RootInputs } from "./root-map.ts";
+import { Effect, pathsOf, RUNTIME } from "./runtime-operations.ts";
+import type { OperationPath } from "./runtime-operations.ts";
+import { ANY, Type } from "./value-types.ts";
 
 /** What the code after a call does about an exception that is pending then. */
 type Answer =
@@ -57,6 +60,14 @@ export interface Exit {
 	 */
 	readonly traces: boolean;
 	readonly answer: Answer;
+	/** The types of the value it returns, or `ANY` when no operation goes by them. */
+	readonly returns: number;
+}
+
+/** An exit that code takes: its description, looked up once, and what it calls. */
+export interface TakenExit {
+	readonly symbol: string;
+	readonly exit: Exit;
 }
 
 const LEAF: Exit = {
@@ -66,6 +77,7 @@ const LEAF: Exit = {
 	rooted: false,
 	traces: false,
 	answer: "none",
+	returns: ANY,
 };
 /** What a call nobody described asks, and so does every call of a function. */
 const ANYTHING: Exit = {
@@ -75,6 +87,7 @@ const ANYTHING: Exit = {
 	rooted: false,
 	traces: true,
 	answer: "test",
+	returns: ANY,
 };
 /** Runs code of the program only through `mal_vm_call_value` or a poll of its own. */
 const POLLS: Exit = { ...ANYTHING, polls: true };
@@ -90,13 +103,13 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.stringEqualsCodeUnit, LEAF],
 	[HELPERS.codeUnit, LEAF],
 	[HELPERS.cachedCodeUnit, LEAF],
-	[HELPERS.captureStore, LEAF],
+	[HELPERS.captureStore, { ...LEAF, returns: Type.undefined }],
 	[HELPERS.catch, { ...LEAF, answer: "terminated" }],
 	[HELPERS.resume, LEAF],
 	// The value it throws has its trace already.
 	[HELPERS.throw, { ...LEAF, answer: "leave" }],
 	// Code asks for these once it found the binding empty.
-	[HELPERS.throwUninitialized, { ...CREATES, answer: "leave" }],
+	[HELPERS.throwUninitialized, { ...CREATES, answer: "leave", returns: 0 }],
 	[HELPERS.moduleRead, { ...CREATES, answer: "leave" }],
 	[HELPERS.moduleBinding, CREATES],
 	[HELPERS.string, INTERNS],
@@ -106,14 +119,14 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.closure, CREATES],
 	[HELPERS.array, CREATES],
 	[HELPERS.object, CREATES],
-	[HELPERS.newContext, CREATES],
-	[HELPERS.copyContext, CREATES],
+	[HELPERS.newContext, { ...CREATES, returns: Type.object }],
+	[HELPERS.copyContext, { ...CREATES, returns: Type.object }],
 	[HELPERS.binary, POLLS],
 	[HELPERS.negate, POLLS],
 	[HELPERS.unary, POLLS],
 	[HELPERS.toNumber, POLLS],
 	[HELPERS.number, POLLS],
-	[HELPERS.toString, POLLS],
+	[HELPERS.toString, { ...POLLS, returns: Type.string }],
 	[HELPERS.propertyKey, POLLS],
 	[HELPERS.global, POLLS],
 	[HELPERS.globalTypeof, POLLS],
@@ -137,15 +150,38 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	// Resolving a promise reads `constructor` or `then`, which can be getters.
 	[HELPERS.await, { ...POLLS, answer: "return" }],
 	[HELPERS.generatorComplete, { ...POLLS, answer: "return" }],
+	[HELPERS.getIterator, { ...ANYTHING, returns: Type.object }],
+	[HELPERS.iteratorClose, { ...ANYTHING, returns: Type.undefined }],
+	[HELPERS.iteratorCloseQuietly, { ...ANYTHING, returns: Type.undefined }],
+	[HELPERS.assetHandle, { ...ANYTHING, returns: Type.object }],
 ]);
 
-/** What the runtime's dispatcher does for the operations that only access a context slot. */
-const SLOT_EXITS: ReadonlyMap<RuntimeName, Exit> = new Map([
-	["rawContext", { ...LEAF, answer: "test" }],
-	["initializeContext", { ...LEAF, answer: "test" }],
-	["readContext", CREATES],
-	["assignContext", CREATES],
-]);
+/**
+ * What the runtime's dispatcher does for each operation it performs. It has no description
+ * of its own, as that depends on the operation. The code that calls it always tests for an
+ * exception, also after an operation that leaves none.
+ */
+const DISPATCHER_EXITS: ReadonlyArray<Exit | undefined> = RUNTIME.map(({ paths }) => {
+	const path = paths.find(({ by }) => by === "runtime");
+	if (path === undefined) return undefined;
+	const { collects, reenters } = effectsOfPath(path);
+	return {
+		collects,
+		reenters,
+		polls: path.polls,
+		rooted: false,
+		traces: reenters || path.exception !== "never",
+		answer: "test",
+		returns: ANY,
+	};
+});
+
+function effectsOfPath({ effects }: OperationPath) {
+	return {
+		collects: (effects & Effect.collects) !== 0,
+		reenters: (effects & Effect.reenters) !== 0,
+	};
+}
 
 /**
  * The description of a call of `symbol`, which is a helper or a function. For the
@@ -156,10 +192,65 @@ export function exitOf(
 	caller?: { readonly ir: Pick<FamilyIr, "op" | "a">; readonly index: number },
 ): Exit {
 	if (symbol === HELPERS.runtime && caller?.ir.op[caller.index] === Op.Runtime) {
-		const exit = SLOT_EXITS.get(RUNTIME[caller.ir.a[caller.index]!]!.name);
+		const exit = DISPATCHER_EXITS[caller.ir.a[caller.index]!];
 		if (exit !== undefined) return exit;
 	}
 	return HELPER_EXITS.get(symbol) ?? ANYTHING;
+}
+
+/** How a path says that its exceptions are answered. */
+const ANSWERS = { never: "none", possible: "test", always: "leave" } as const;
+
+/**
+ * Refuses a call of `symbol` that the row of runtime operation `operation` does not have.
+ * The helper's own description decides: the passes went by the row, so where the two
+ * differ one of them is wrong.
+ */
+function requirePath(where: string, operation: number, symbol: string, exit: Exit): void {
+	const { name } = RUNTIME[operation]!;
+	const path = NATIVE_HELPERS[operation]!.get(symbol);
+	const call = `${where} calls ${symbol} for ${name}`;
+	if (path === undefined) throw new Error(`${call}, which has no such path`);
+	// The dispatcher does what the row says.
+	if (path.by === "runtime") return;
+	if (path.by !== name && RUNTIME.some((other) => other.name === path.by))
+		throw new Error(`${call}, but it performs ${path.by}`);
+	const { collects, reenters } = effectsOfPath(path);
+	const differs =
+		collects !== exit.collects
+			? "collection"
+			: reenters !== exit.reenters
+				? "running other code"
+				: path.polls !== exit.polls
+					? "polling"
+					: ANSWERS[path.exception] !== exit.answer
+						? "exceptions"
+						: typeof path.returns === "number" && (exit.returns & ~path.returns) !== 0
+							? "its result"
+							: undefined;
+	if (differs !== undefined)
+		throw new Error(`${call}, but the two disagree about ${differs}`);
+}
+
+function isHelper(by: OperationPath["by"]): by is keyof typeof HELPERS {
+	return by in HELPERS;
+}
+
+/** By operation, the paths through helpers that machine code may call, by their symbol. */
+const NATIVE_HELPERS: ReadonlyArray<ReadonlyMap<string, OperationPath>> = RUNTIME.map(
+	(operation) => {
+		const helpers = new Map<string, OperationPath>();
+		for (const path of pathsOf(operation, "native"))
+			if (isHelper(path.by)) helpers.set(HELPERS[path.by], path);
+		return helpers;
+	},
+);
+
+/** The helper that performs runtime operation `operation` whole, and how it gets the operands. */
+export function nativeCall(operation: number) {
+	for (const { by, passes } of NATIVE_HELPERS[operation]!.values())
+		if (passes !== undefined && isHelper(by)) return { by, passes };
+	throw new Error(`${RUNTIME[operation]!.name} has no path in machine code`);
 }
 
 /** Whether the function has to publish what is live across the call. */
@@ -227,18 +318,20 @@ export interface ExitRoots {
 const NO_READ = -1;
 
 /**
- * The read position of an exit that `taker` takes. The passes before this one moved and
- * dropped code by what an operation may do, so its code may not call anything that does
- * more, however the call finds its roots. `leavePolls` says whether the returns of the
- * function poll for a collection, as they have to when it calls code of the program and
- * the runtime doesn't poll for it.
+ * The read position of the exit that `taker` takes to call `symbol`. The passes before
+ * this one moved and dropped code by what an operation may do, so its code may not call
+ * anything that does more, however the call finds its roots. `leavePolls` says whether
+ * the returns of the function poll for a collection, as they have to when it calls code
+ * of the program and the runtime doesn't poll for it.
  */
 export function exitRead(
 	ir: Pick<FamilyIr, "name" | "op" | "a" | "blockStart">,
 	taker: Taker,
-	{ collects, reenters, polls, traces }: Exit,
+	symbol: string,
+	exit: Exit,
 	leavePolls: boolean,
 ): number {
+	const { collects, reenters, polls, traces } = exit;
 	if (taker === "end") return NO_READ;
 	if (typeof taker !== "number") {
 		if (reenters || traces)
@@ -253,6 +346,8 @@ export function exitRead(
 		throw new Error(
 			`${ir.name}: v${taker} calls a helper that may run other code, but nothing polls after it`,
 		);
+	if (ir.op[taker] === Op.Runtime)
+		requirePath(`${ir.name}: v${taker}`, ir.a[taker]!, symbol, exit);
 	return 2 * taker;
 }
 

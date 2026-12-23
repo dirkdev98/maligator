@@ -12,9 +12,9 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { touchCacheEntry } from "../cache-management.ts";
 import { maligatorCacheDirectory } from "../cache-root.ts";
-import { Value } from "../compiler/abi.ts";
+import { HELPERS, Value } from "../compiler/abi.ts";
 import { ENTRY_SYMBOL } from "../compiler/graph.ts";
-import { Op, RUNTIME, STRING_CONCAT_MAX_INPUTS } from "../compiler/ir.ts";
+import { Op } from "../compiler/ir.ts";
 import { NODE_HOST_MODULES } from "../compiler/node-host.ts";
 import {
 	portableImageHeader,
@@ -22,12 +22,14 @@ import {
 	PortableRoot,
 	PortableEngineFlag,
 } from "../compiler/portable.ts";
+import { pathsOf, RUNTIME } from "../compiler/runtime-operations.ts";
 import { INSTALLERS } from "../driver/image/installers.ts";
 import { readPack } from "../driver/pack.ts";
 import type { RuntimePack } from "../driver/pack.ts";
 import { PREBUILT_RUNTIME_CC_FLAGS, prebuiltRuntimeTarget } from "../prebuilt-runtime.ts";
 import { sha256 } from "../store/store.ts";
 import { pinnedZigDownload } from "../toolchain-fetch.ts";
+import { runtimeCases, runtimeEnumerator } from "./compiler-abi.ts";
 
 const sourceDirectory = path.resolve(import.meta.dirname, "../../runtime/pack");
 const runnerSource = path.join(sourceDirectory, "runner.c");
@@ -250,6 +252,40 @@ function runnerToolchain(pack: RuntimePack): {
 	};
 }
 
+/**
+ * What the executor needs of the runtime operations: how many operands each takes, a case
+ * for each helper that takes them as they are, and the labels of what goes to the pack's
+ * dispatcher. It has cases of its own for the others.
+ */
+function runtimeOperations(): Array<string> {
+	const calls: Array<string> = [];
+	const dispatched: Array<(typeof RUNTIME)[number]> = [];
+	for (const operation of RUNTIME) {
+		const [path, ...others] = pathsOf(operation, "portable");
+		if (path === undefined || others.length > 0) continue;
+		if (path.by === "runtime") dispatched.push(operation);
+		else if (path.passes === "arguments") {
+			const helper = HELPERS[path.by as keyof typeof HELPERS].slice(1);
+			const operands = Array.from(
+				{ length: operation.operands.least },
+				(_, at) => `, operand(${at})`,
+			);
+			calls.push(
+				`case ${runtimeEnumerator(operation.name)}: result = ${helper}(vm${operands.join("")}); break;`,
+			);
+		}
+	}
+	const counts = RUNTIME.map(
+		({ operands: { least, most, group } }) =>
+			`{ ${least}, ${most === Infinity ? "INT32_MAX" : most}, ${group} }`,
+	);
+	return [
+		`#define MAL_RUNNER_RUNTIME_OPERANDS { ${counts.join(", ")} }`,
+		`#define MAL_RUNNER_RUNTIME_CALLS(operand) ${calls.join(" ")}`,
+		`#define MAL_RUNNER_RUNTIME_DISPATCHED ${runtimeCases(dispatched)}`,
+	];
+}
+
 /** The constants `runner.c` shares with the compiler, taken from the compiler's own tables. */
 export function operationsHeader(
 	providedInstallers: ReadonlyArray<string>,
@@ -290,8 +326,7 @@ export function operationsHeader(
 		`#define MAL_RUNNER_INSTALLER_COUNT ${installers.length}`,
 		`#define MAL_RUNNER_IMAGE_INSTALLERS { ${[...linkedRows, "nullptr"].join(", ")} }`,
 		`#define MAL_RUNNER_LINKED_INSTALLER_COUNT ${linkedRows.length}`,
-		`#define MAL_RUNNER_TEMPLATE_CONCAT_MAX_INPUTS ${STRING_CONCAT_MAX_INPUTS}`,
-		`#define MAL_RUNNER_RUNTIME_ARITIES { ${RUNTIME.map(({ operands }) => operands).join(", ")} }`,
+		...runtimeOperations(),
 	);
 	if (deferred.size > 0)
 		lines.push(`#define MAL_RUNNER_COMPANION ${JSON.stringify(fullRunnerName)}`);

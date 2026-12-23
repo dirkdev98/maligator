@@ -37,20 +37,21 @@ import {
 	mayThrow,
 	Op,
 	readsRegistersAlone,
-	runtime,
 	toGraph,
 } from "./ir.ts";
-import type { FamilyIr, PositionTable, RuntimeName, Signature } from "./ir.ts";
+import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { separableCalls, takeApart } from "./records.ts";
 import type { SplitResult, SplitResults } from "./records.ts";
+import { runtime } from "./runtime-operations.ts";
+import type { RuntimeName } from "./runtime-operations.ts";
 import { moduleFile, sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
-import { ANY, Type } from "./types.ts";
+import { ANY, Type } from "./value-types.ts";
 import { verifySsa } from "./verify-ssa.ts";
 
 /**

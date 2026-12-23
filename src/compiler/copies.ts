@@ -18,20 +18,16 @@ import {
 	numberText,
 	Op,
 	positionRow,
-	RUNTIME,
 	toGraph,
 } from "./ir.ts";
-import type {
-	FamilyIr,
-	Graph,
-	LiteralProperty,
-	PositionTable,
-	RuntimeName,
-} from "./ir.ts";
+import type { FamilyIr, Graph, LiteralProperty, PositionTable } from "./ir.ts";
 import { foldBinary, foldUnary, optimize, sameValue } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import type { SplitResult, SplitResults } from "./records.ts";
-import { kindsByOperation, Type } from "./types.ts";
+import { RUNTIME } from "./runtime-operations.ts";
+import type { RuntimeName } from "./runtime-operations.ts";
+import { kindsByOperation } from "./types.ts";
+import { Type } from "./value-types.ts";
 
 /**
  * Copies the body of a resolved callee to the place of a call. A copy saves what a direct

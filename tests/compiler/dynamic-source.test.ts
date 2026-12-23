@@ -4,8 +4,9 @@ import { compileDynamicSource } from "../../src/compiler/dynamic-source.ts";
 import type { DynamicSourcePolicy } from "../../src/compiler/dynamic-source.ts";
 import type { EvalScopeLayout } from "../../src/compiler/eval-scope.ts";
 import { localInputs } from "../../src/compiler/facts.ts";
-import { Op, runtime } from "../../src/compiler/ir.ts";
+import { Op } from "../../src/compiler/ir.ts";
 import { emitPortableFamily, portableImageHeader } from "../../src/compiler/portable.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 
 const digestText = (bytes: Uint8Array) =>

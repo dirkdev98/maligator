@@ -4,7 +4,7 @@ import { MEAN_BYTES } from "./code-size.ts";
 import { MAX_FIELDS } from "./demand.ts";
 import type { Signature } from "./ir.ts";
 import type { LimitsProfile } from "./limits.ts";
-import { ANY, Type } from "./types.ts";
+import { ANY, Type } from "./value-types.ts";
 
 /**
  * Which functions of a module get a second entry, for the calls that need less than the

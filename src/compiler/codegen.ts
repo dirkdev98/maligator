@@ -49,7 +49,6 @@ import {
 	COMPLETION_THROW,
 	DEFERRED_ITERATOR_RECORD_SLOTS,
 	DefinitionField,
-	directRuntimeHelper,
 	EXHAUSTED_ARRAY_CURSOR,
 	FRAME_RECORD_SIZE,
 	FrameRecord,
@@ -230,9 +229,10 @@ import {
 	exitIsShared,
 	exitOf,
 	exitRead,
+	nativeCall,
 	publishesRoots,
 } from "./exits.ts";
-import type { Exit, ExitSite } from "./exits.ts";
+import type { Exit, ExitSite, TakenExit } from "./exits.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
@@ -261,8 +261,6 @@ import {
 	returnedFields,
 	Suspension,
 	positionRow,
-	RUNTIME,
-	runtime,
 	successors,
 	positionTableBytes,
 } from "./ir.ts";
@@ -271,17 +269,17 @@ import { liveAfter, liveness, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { allocate, DOUBLE_BASE, IN_SLOT, NO_LOCATION } from "./regalloc.ts";
 import type { AllocationMode } from "./regalloc.ts";
+import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { Allocator } from "./scratch.ts";
 import { layoutSites } from "./sites.ts";
 import {
 	analyzeInt32,
 	Hazard,
 	inferInt32,
-	PRIMITIVE,
 	guessesResults,
 	speculatesResult,
-	Type,
 } from "./types.ts";
+import { PRIMITIVE, Type } from "./value-types.ts";
 
 /**
  * Lowers one family to A64 for the runtime's `MalCompiledFunction` ABI (AAPCS64):
@@ -1345,38 +1343,41 @@ function encode(
 		asm.emit(str(TAG, VM, VM_ROOT_FRAME_HEAD_OFFSET));
 	};
 	/** The last helper or function called whose exception the code after it has yet to answer. */
-	let unanswered: string | undefined;
+	let unanswered: TakenExit | undefined;
 	const requireAnswered = () => {
 		if (unanswered !== undefined)
-			throw new Error(`${ir.name}: v${site} ignores an exception of ${unanswered}`);
+			throw new Error(
+				`${ir.name}: v${site} ignores an exception of ${unanswered.symbol}`,
+			);
 	};
 	/** Refuses code that answers an exception in another way than its exit describes. */
 	const answer = (as: Exit["answer"]) => {
-		if (unanswered === undefined || exitOf(unanswered).answer !== as)
+		if (unanswered === undefined || unanswered.exit.answer !== as)
 			throw new Error(`${ir.name}: v${site} has no exception to ${as}`);
 		unanswered = undefined;
 	};
 	/** What an exit asks before the call of `symbol`. */
-	const beginExit = (symbol: string, from: ExitSite = {}) => {
+	const beginExit = (symbol: string, from: ExitSite = {}): TakenExit => {
 		requireAnswered();
 		const exit = exitOf(symbol, { ir, index: site });
-		const read = exitRead(ir, from.taker ?? site, exit, leavePoll >= 0);
+		const read = exitRead(ir, from.taker ?? site, symbol, exit, leavePoll >= 0);
 		if (exit.traces) {
 			if (from.taker === "end") hideFrame();
 			else storePosition();
 		}
 		if (publishesRoots(exit)) publishRoots(read, from);
+		return { symbol, exit };
 	};
-	const endExit = (symbol: string) => {
-		const exit = exitOf(symbol, { ir, index: site });
-		if (publishesRoots(exit)) unpublishRoots();
-		if (exit.answer !== "none") unanswered = symbol;
+	/** What it asks after the call. */
+	const endExit = (taken: TakenExit) => {
+		if (publishesRoots(taken.exit)) unpublishRoots();
+		if (taken.exit.answer !== "none") unanswered = taken;
 	};
 	const callHelper = (symbol: string, from?: ExitSite) => {
-		beginExit(symbol, from);
+		const taken = beginExit(symbol, from);
 		asm.emit(mov(0, VM));
 		asm.bl(symbol);
-		endExit(symbol);
+		endExit(taken);
 	};
 	/** Leaves the block after a call that always throws. */
 	const leaveWithException = (to: number) => {
@@ -1436,7 +1437,7 @@ function encode(
 		requireAnswered();
 		body.used = true;
 		const exit = exitOf(body.helper);
-		exitRead(ir, site, exit, leavePoll >= 0);
+		exitRead(ir, site, body.helper, exit, leavePoll >= 0);
 		if (exit.traces)
 			asm.movInt32(3, positionRow(inputs.positions, ir.position[site]!) + 1);
 		if (exit.answer === "leave") asm.b(body.label);
@@ -1452,14 +1453,14 @@ function encode(
 		asm.emit(mov(0, VM));
 		if (exit.answer === "leave") {
 			asm.bl(helper);
-			endExit(helper);
+			endExit({ symbol: helper, exit });
 			leaveWithException(exceptionExit);
 			return;
 		}
 		asm.emit(stpPre(FP, LR, SP, -16));
 		asm.bl(helper);
 		asm.emit(ldpPost(FP, LR, SP, 16));
-		endExit(helper);
+		endExit({ symbol: helper, exit });
 		if (exit.answer !== "none") {
 			answer("test");
 			testException();
@@ -1748,22 +1749,20 @@ function encode(
 	};
 
 	const callRuntime = (index: number, code: number, start: number, count: number) => {
-		const name = RUNTIME[code]!.name;
-		const direct = directRuntimeHelper(name);
-		if (direct !== undefined) {
+		const { by, passes } = nativeCall(code);
+		if (passes === "arguments") {
 			for (let argument = 0; argument < count; argument++) {
 				const to = argument + 1;
 				const from = readBoxed(ir.operands[start + argument]!, to);
 				if (from !== to) asm.emit(mov(to, from));
 			}
-			callHelper(HELPERS[direct]);
 		} else {
 			storeArguments(start, count);
 			asm.movInt32(1, code);
 			asm.emit(movSp(2, SP));
 			asm.movInt32(3, count);
-			callHelper(name === "assetHandle" ? HELPERS.assetHandle : HELPERS.runtime);
 		}
+		callHelper(HELPERS[by]);
 		resultBoxed(index, 0);
 		checkException();
 	};
@@ -2878,7 +2877,7 @@ function encode(
 		const callLoaded = () => {
 			asm.bl(HELPERS.callLoaded);
 			if (!speculative) return;
-			endExit(HELPERS.callLoaded);
+			endExit(taken);
 			checkException();
 			exitTo(generic, index, 0);
 		};
@@ -2892,7 +2891,7 @@ function encode(
 			asm.movConstant(7, 0n);
 		};
 		if (!passes) storeArguments(start + prefix, count);
-		beginExit(HELPERS.callLoaded);
+		const taken = beginExit(HELPERS.callLoaded);
 		const callee = readBoxed(ir.operands[start]!, 6);
 		if (callee !== 6) asm.emit(mov(6, callee));
 		if (op === Op.GuardedCallMethod) {
@@ -2919,7 +2918,7 @@ function encode(
 			asm.bl(inputs.callee(ir.a[index]!));
 			const unboxed = signature?.returns === Type.number;
 			if (unboxed) {
-				endExit(HELPERS.callLoaded);
+				endExit(taken);
 				takeResult(index, signature);
 				asm.bind(returned);
 			}
@@ -2932,7 +2931,7 @@ function encode(
 				callLoaded();
 				if (speculative) return;
 				if (unboxed) {
-					endExit(HELPERS.callLoaded);
+					endExit(taken);
 					resultBoxed(index, 0);
 					checkException();
 				}
@@ -2942,7 +2941,7 @@ function encode(
 		}
 		if (realms && speculative) return;
 		asm.bind(returned);
-		endExit(HELPERS.callLoaded);
+		endExit(taken);
 		resultBoxed(index, 0);
 		checkException();
 	};
@@ -4171,21 +4170,21 @@ function encode(
 				const signature = calledSignature(ir, index);
 				if (signature !== undefined) {
 					const callee = inputs.callee(a);
-					beginExit(callee);
+					const taken = beginExit(callee);
 					passArguments(signature, b, c);
 					asm.emit(mov(0, VM));
 					asm.movConstant(1, Value.undefined);
 					asm.movConstant(5, 0n);
 					if (furtherFields(ir, index) > 0) asm.emit(movSp(ENTRY_VECTOR, SP));
 					asm.bl(callee);
-					endExit(callee);
+					endExit(taken);
 					takeResult(index, signature);
 					return;
 				}
 				const inRegisters = passesInRegisters(c) && furtherFields(ir, index) === 0;
 				if (!inRegisters) storeArguments(b, c);
 				const callee = inputs.callee(a);
-				beginExit(callee);
+				const taken = beginExit(callee);
 				asm.emit(mov(0, VM));
 				asm.movConstant(1, Value.undefined);
 				if (inRegisters) passRegisters(b, c);
@@ -4198,7 +4197,7 @@ function encode(
 				asm.movConstant(5, 0n);
 				asm.movConstant(6, Value.undefined);
 				asm.bl(callee);
-				endExit(callee);
+				endExit(taken);
 				helperResult();
 				return;
 			}
@@ -4950,14 +4949,14 @@ function encode(
 			case Op.Branch: {
 				const truthy = blockLabels[b]!;
 				const falsy = blockLabels[c]!;
-				site = a;
-				if (body.fused[a] === 1)
+				if (body.fused[a] === 1) {
+					site = a;
 					emitComparison(a, {
 						truthy,
 						falsy,
 						next: following >= 0 ? blockLabels[following] : undefined,
 					});
-				else truthiness(a, truthy, falsy);
+				} else truthiness(a, truthy, falsy);
 				return;
 			}
 			case Op.Check:
@@ -5062,9 +5061,9 @@ function encode(
 		if ((frameSize & 0xfff) !== 0) asm.emit(addImm(TAG, TAG, frameSize & 0xfff));
 		asm.emit(movSp(T0, SP), cmp(T0, TAG));
 		asm.bcond(Cond.HS, fits);
-		beginExit(HELPERS.stackOverflow, { taker: "entry" });
+		const taken = beginExit(HELPERS.stackOverflow, { taker: "entry" });
 		asm.bl(HELPERS.stackOverflow);
-		endExit(HELPERS.stackOverflow);
+		endExit(taken);
 		answer("leave");
 		asm.movConstant(0, Value.undefined);
 		asm.emit(movSp(SP, FP), ldpPost(FP, LR, SP, 16), RET);
@@ -5171,9 +5170,9 @@ function encode(
 			asm.movInt32(3, further);
 		}
 		const leave = further > 0 ? HELPERS.leaveFields : HELPERS.leave;
-		beginExit(leave, { taker: "end" });
+		const taken = beginExit(leave, { taker: "end" });
 		asm.bl(leave);
-		endExit(leave);
+		endExit(taken);
 		if (returnsDouble) loadDouble(D0, slot(0));
 		epilogue();
 	}

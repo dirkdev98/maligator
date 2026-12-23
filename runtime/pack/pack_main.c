@@ -4567,13 +4567,20 @@ void mal_poc_install_direct_eval(MalVm *vm, MalPocDirectEval eval) {
 
 /* Whether a runtime operation is a slot access that compiled code performs without a call. */
 static bool mal_poc_runtime_accesses_slot(int32_t function) {
-    return function == MAL_POC_RUNTIME_RAW_CONTEXT || function == MAL_POC_RUNTIME_READ_CONTEXT ||
-        function == MAL_POC_RUNTIME_INITIALIZE_CONTEXT || function == MAL_POC_RUNTIME_ASSIGN_CONTEXT;
+    switch (function) {
+    MAL_POC_RUNTIME_SLOT_ACCESSES
+        return true;
+    default:
+        return false;
+    }
 }
 
+#pragma GCC diagnostic push
+// The compiler's table lists the operations that never get here. All others need a case.
+#pragma GCC diagnostic error "-Wswitch"
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
     if (!mal_poc_runtime_accesses_slot(function)) mal_poc_stress_effect(vm);
-    switch (function) {
+    switch ((MalPocRuntimeFunction) function) {
     case MAL_POC_RUNTIME_CONSTRUCT:
     case MAL_POC_RUNTIME_CONSTRUCT_SPREAD:
         if (count < 2 || (function == MAL_POC_RUNTIME_CONSTRUCT_SPREAD && count != 3)) abort();
@@ -5128,8 +5135,11 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         memcpy(parts, operands, (usize) count * sizeof(*parts));
         return mal_vm_concat_strings(vm, parts, count, true);
     }
-    default:
-        abort();
+    MAL_POC_RUNTIME_ELSEWHERE
+    case MAL_POC_RUNTIME_FUNCTION_COUNT:
+        break;
     }
+    abort();
 }
+#pragma GCC diagnostic pop
 

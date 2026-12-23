@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { OptionalRevisits } from "../../src/compiler/analysis.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
 import { Op } from "../../src/compiler/ir.ts";
-import { Type } from "../../src/compiler/types.ts";
+import { Type } from "../../src/compiler/value-types.ts";
 import { analyzeProgram, planUse, watched } from "./program.ts";
 
 /**

@@ -13,7 +13,6 @@ import {
 	VM_ISOLATE_OFFSET,
 	COMPLETION_THROW,
 	DefinitionField,
-	directRuntimeHelper,
 	FRAME_RECORD_SIZE,
 	FrameRecord,
 	FRAMES_SYMBOL,
@@ -44,8 +43,14 @@ import {
 import { FamilyAnalysis } from "../analysis.ts";
 import { CodegenLimit } from "../codegen.ts";
 import { pollsOnReturn } from "../effects.ts";
-import { describeExitRoots, exitOf, exitRead, publishesRoots } from "../exits.ts";
-import type { Exit, ExitSite } from "../exits.ts";
+import {
+	describeExitRoots,
+	exitOf,
+	exitRead,
+	nativeCall,
+	publishesRoots,
+} from "../exits.ts";
+import type { Exit, ExitSite, TakenExit } from "../exits.ts";
 import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
 	positionTableBytes,
@@ -70,15 +75,15 @@ import {
 	Op,
 	furtherFields,
 	returnedFields,
-	RUNTIME,
 	Suspension,
 	positionRow,
 	successors,
 } from "../ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "../ir.ts";
 import { liveness } from "../liveness.ts";
+import { RUNTIME } from "../runtime-operations.ts";
 import { layoutSites } from "../sites.ts";
-import { Type } from "../types.ts";
+import { Type } from "../value-types.ts";
 import {
 	Assembler,
 	Cc,
@@ -506,22 +511,24 @@ export function generateX64(
 		asm.mov(64, memory(VM, VM_ROOT_FRAME_HEAD_OFFSET), TAG);
 	};
 	/** The last helper or function called whose exception the code after it has yet to answer. */
-	let unanswered: string | undefined;
+	let unanswered: TakenExit | undefined;
 	const requireAnswered = () => {
 		if (unanswered !== undefined)
-			throw new Error(`${ir.name}: v${site} ignores an exception of ${unanswered}`);
+			throw new Error(
+				`${ir.name}: v${site} ignores an exception of ${unanswered.symbol}`,
+			);
 	};
 	/** Refuses code that answers an exception in another way than its exit describes. */
 	const answer = (as: Exit["answer"]) => {
-		if (unanswered === undefined || exitOf(unanswered).answer !== as)
+		if (unanswered === undefined || unanswered.exit.answer !== as)
 			throw new Error(`${ir.name}: v${site} has no exception to ${as}`);
 		unanswered = undefined;
 	};
 	/** What an exit asks before the call of `symbol`. */
-	const beginExit = (symbol: string, from: ExitSite = {}) => {
+	const beginExit = (symbol: string, from: ExitSite = {}): TakenExit => {
 		requireAnswered();
 		const exit = exitOf(symbol, { ir, index: site });
-		const read = exitRead(ir, from.taker ?? site, exit, leavePoll >= 0);
+		const read = exitRead(ir, from.taker ?? site, symbol, exit, leavePoll >= 0);
 		if (exit.traces) {
 			// A trace captured after the last operation leaves the function out.
 			if (from.taker === "end")
@@ -529,17 +536,18 @@ export function generateX64(
 			else storePosition();
 		}
 		if (publishesRoots(exit)) publishRoots(read, from);
+		return { symbol, exit };
 	};
-	const endExit = (symbol: string) => {
-		const exit = exitOf(symbol, { ir, index: site });
-		if (publishesRoots(exit)) unpublishRoots();
-		if (exit.answer !== "none") unanswered = symbol;
+	/** What it asks after the call. */
+	const endExit = (taken: TakenExit) => {
+		if (publishesRoots(taken.exit)) unpublishRoots();
+		if (taken.exit.answer !== "none") unanswered = taken;
 	};
 	const callHelper = (role: keyof typeof HELPERS, from?: ExitSite) => {
-		beginExit(HELPERS[role], from);
+		const taken = beginExit(HELPERS[role], from);
 		asm.mov(64, RDI, VM);
 		asm.call(helper(role));
-		endExit(HELPERS[role]);
+		endExit(taken);
 	};
 	/** Leaves the block after a call that always throws. */
 	const leaveWithException = (to: number) => {
@@ -1383,7 +1391,7 @@ export function generateX64(
 		const passes =
 			signature !== undefined || (!features.realms && passesInRegisters(count));
 		if (!passes) storeArguments(start + prefix, count);
-		beginExit(HELPERS.callLoaded);
+		const taken = beginExit(HELPERS.callLoaded);
 		if (!passes) loadEntryArguments(count);
 		else asm.mov(64, RDI, VM);
 		if (op === Op.GuardedCallMethod) loadBoxed(RSI, ir.operands[start + 1]!);
@@ -1412,7 +1420,7 @@ export function generateX64(
 			});
 		}
 		asm.bind(returned);
-		endExit(HELPERS.callLoaded);
+		endExit(taken);
 		helperResult(value);
 	};
 
@@ -1530,7 +1538,7 @@ export function generateX64(
 				const callee = inputs.callee(a);
 				const signature = calledSignature(ir, value);
 				if (signature !== undefined) {
-					beginExit(callee);
+					const taken = beginExit(callee);
 					asm.lea(RAX, at(vectorBase));
 					asm.mov(64, at(0), RAX);
 					passArguments(signature, b, c);
@@ -1538,23 +1546,24 @@ export function generateX64(
 					asm.movImm(RSI, Value.undefined);
 					asm.movImm(R9, 0n);
 					asm.call(callee);
-					endExit(callee);
+					endExit(taken);
 					helperResult(value);
 					return;
 				}
+				let taken: TakenExit;
 				if (passesInRegisters(c) && furtherFields(ir, value) === 0) {
-					beginExit(callee);
+					taken = beginExit(callee);
 					passRegisters(b, c);
 				} else {
 					storeArguments(b, c);
-					beginExit(callee);
+					taken = beginExit(callee);
 					loadEntryArguments(c);
 				}
 				asm.movImm(RSI, Value.undefined);
 				asm.movImm(RAX, Value.undefined);
 				asm.mov(64, at(0), RAX);
 				asm.call(callee);
-				endExit(callee);
+				endExit(taken);
 				helperResult(value);
 				return;
 			}
@@ -1801,21 +1810,20 @@ export function generateX64(
 						});
 					return;
 				}
-				const direct = directRuntimeHelper(name);
-				if (direct !== undefined) {
+				const { by, passes } = nativeCall(a);
+				if (passes === "arguments") {
 					const registers = [RSI, RDX, RCX] as const;
 					if (c > registers.length)
 						throw new Error(`${ir.name}: v${value} passes ${c} operands to ${name}`);
 					for (let operand = 0; operand < c; operand++)
 						loadBoxed(registers[operand]!, ir.operands[b + operand]!);
-					callHelper(direct);
 				} else {
 					storeArguments(b, c);
 					asm.movImm(RSI, BigInt(a));
 					asm.lea(RDX, at(vectorBase));
 					asm.movImm(RCX, BigInt(c));
-					callHelper(name === "assetHandle" ? "assetHandle" : "runtime");
 				}
+				callHelper(by);
 				checkException();
 				asm.bind(done);
 				storeResult(value, RAX);
@@ -1993,9 +2001,10 @@ export function generateX64(
 				jumpUnless(blockLabels[a]!, next);
 				return;
 			case Op.Branch:
-				site = a;
-				if (fused[a] === 1) compareBranch(a, blockLabels[b]!, blockLabels[c]!, next);
-				else truthiness(a, blockLabels[b]!, blockLabels[c]!);
+				if (fused[a] === 1) {
+					site = a;
+					compareBranch(a, blockLabels[b]!, blockLabels[c]!, next);
+				} else truthiness(a, blockLabels[b]!, blockLabels[c]!);
 				return;
 			case Op.Check:
 				jumpUnless(blockLabels[b]!, next);
@@ -2170,9 +2179,9 @@ export function generateX64(
 		asm.aluImm("add", 64, RAX, frameSize);
 		asm.alu("cmp", 64, RSP, RAX);
 		asm.jcc(Cc.ae, fits);
-		beginExit(HELPERS.stackOverflow, { taker: "entry" });
+		const taken = beginExit(HELPERS.stackOverflow, { taker: "entry" });
 		asm.call(helper("stackOverflow"));
-		endExit(HELPERS.stackOverflow);
+		endExit(taken);
 		answer("leave");
 		asm.movImm(RAX, Value.undefined);
 		asm.leave();
@@ -2318,9 +2327,9 @@ export function generateX64(
 			asm.movImm(RCX, BigInt(further));
 		}
 		const leave = further > 0 ? "leaveFields" : "leave";
-		beginExit(HELPERS[leave], { taker: "end" });
+		const taken = beginExit(HELPERS[leave], { taker: "end" });
 		asm.call(helper(leave));
-		endExit(HELPERS[leave]);
+		endExit(taken);
 		epilogue();
 	}
 

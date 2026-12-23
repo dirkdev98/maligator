@@ -13,7 +13,8 @@ import { planFamily } from "../../src/compiler/plan.ts";
 import type { AllocationMode } from "../../src/compiler/regalloc.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
-import { analyzeInt32, Hazard, inferInt32, Type } from "../../src/compiler/types.ts";
+import { analyzeInt32, Hazard, inferInt32 } from "../../src/compiler/types.ts";
+import { Type } from "../../src/compiler/value-types.ts";
 import { sha256, watched } from "./program.ts";
 import { solvedInt32, solvedRanges, solvedTypes } from "./type-oracle.ts";
 

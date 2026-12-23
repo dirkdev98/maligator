@@ -1,70 +1,22 @@
-import { isBinary, isGuardedCall, LAST_OP, Op, RUNTIME } from "./ir.ts";
-import type { FamilyIr, Graph, RuntimeName } from "./ir.ts";
-
-/**
- * What an operation may do besides producing its value. Everything that leaves
- * operations out, reuses their values or keeps values alive across them reads this one
- * definition. The bits are independent: an array literal collects and does nothing
- * else, and a closure's write to a binding never collects.
- *
- * `mayThrow`, `mayCollect` and `mayReenter` ask about an operation's code instead, which
- * may take a path that its operands rule out.
- */
-export const Effect = {
-	/** May end in an exception without running other code first. */
-	throws: 1,
-	/** Changes a binding, a property or the pending exception. */
-	writes: 2,
-	/**
-	 * May run code outside the operation: a getter, a setter, a proxy trap, a
-	 * conversion, a callee or, across a suspension, other jobs. That code can change
-	 * every object the program reaches.
-	 */
-	reenters: 4,
-	/**
-	 * Its value depends on state that a write can change: a binding, a property, the
-	 * pending exception or the words another operation left in the frame. An earlier
-	 * value stands in for it only while a fact about that state holds.
-	 */
-	reads: 8,
-	/**
-	 * May allocate, which is where the collector may run. No program can tell, so an
-	 * unread allocation still need not run, but what is live has to be a root.
-	 */
-	collects: 16,
-} as const;
+import { isBinary, isGuardedCall, LAST_OP, Op } from "./ir.ts";
+import type { FamilyIr, Graph } from "./ir.ts";
+import { Effect, RUNTIME, UNKNOWN } from "./runtime-operations.ts";
 
 /** The effects a program can observe. Without them an unread operation need not run. */
 export const OBSERVABLE = Effect.throws | Effect.writes | Effect.reenters;
 
 const NONE = 0;
-/** What an operation nobody described may do. */
-const UNKNOWN = OBSERVABLE | Effect.reads | Effect.collects;
 /** In `EFFECTS`: a conversion of its operands, which `effectsOf` looks at. */
 const CONVERTS = 0x80;
 
-/**
- * Runtime operations known to run no code of the program. A capture context is no
- * JavaScript object, so only the operations on it can change its slots.
- */
-const RUNTIME_EFFECTS: ReadonlyMap<RuntimeName, number> = new Map([
-	["newContext", Effect.collects],
-	["copyContext", Effect.reads | Effect.collects],
-	["rawContext", Effect.reads],
-	["initializeContext", Effect.writes],
-	// Reading or assigning an uninitialized binding throws a new ReferenceError.
-	["readContext", Effect.reads | Effect.throws | Effect.collects],
-	["assignContext", Effect.reads | Effect.throws | Effect.writes | Effect.collects],
-]);
-
-const runtimeEffects = Uint8Array.from(
-	RUNTIME,
-	({ name }) => RUNTIME_EFFECTS.get(name) ?? UNKNOWN,
+/** Per runtime operation, whichever path it takes. */
+const runtimeEffects = Uint8Array.from(RUNTIME, ({ paths }) =>
+	paths.reduce((effects, path) => effects | path.effects, NONE),
 );
 
 /**
  * Per operation, whatever its operands are. The list is closed, so an operation added
- * later may do anything.
+ * later may do anything. `runtimeEffects` tells the ones of `Op.Runtime` apart.
  */
 const EFFECTS = (() => {
 	const effects = new Uint8Array(LAST_OP + 1).fill(UNKNOWN);
@@ -186,7 +138,10 @@ export interface EffectFacts {
 	isOwnData?(index: number): boolean;
 }
 
-/** The `Effect` bits of operation `index`. */
+/**
+ * The `Effect` bits of operation `index`. `mayThrow`, `mayCollect` and `mayReenter` ask
+ * about its code instead, which may take a path that its operands rule out.
+ */
 export function effectsOf(
 	ir: Pick<FamilyIr | Graph, "op" | "a" | "b" | "c" | "constantRefs">,
 	index: number,

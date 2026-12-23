@@ -17,7 +17,7 @@ import type {
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import type { ModuleOutline } from "../../src/compiler/source.ts";
-import { Type } from "../../src/compiler/types.ts";
+import { Type } from "../../src/compiler/value-types.ts";
 import { sha256 } from "./program.ts";
 
 /**

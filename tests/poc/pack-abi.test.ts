@@ -3,14 +3,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type * as abiModule from "../../src/compiler/abi.ts";
-import type * as irModule from "../../src/compiler/ir.ts";
+import type * as operationsModule from "../../src/compiler/runtime-operations.ts";
 import { buildsNative } from "./support.ts";
 
 // Preparation compiles the runtime when the artifact cache lacks it.
 const PREPARE_TIMEOUT_MS = 20 * 60_000;
 
 type Abi = typeof abiModule;
-type Ir = typeof irModule;
+type Operations = typeof operationsModule;
 
 describe.skipIf(!buildsNative)("preparing a pack for a compiler", () => {
 	let store: string;
@@ -21,7 +21,7 @@ describe.skipIf(!buildsNative)("preparing a pack for a compiler", () => {
 
 	afterEach(() => {
 		vi.doUnmock("../../src/compiler/abi.ts");
-		vi.doUnmock("../../src/compiler/ir.ts");
+		vi.doUnmock("../../src/compiler/runtime-operations.ts");
 		vi.resetModules();
 	});
 
@@ -31,19 +31,19 @@ describe.skipIf(!buildsNative)("preparing a pack for a compiler", () => {
 
 	async function prepareFor(change: {
 		readonly abi?: (abi: Abi) => object;
-		readonly ir?: (ir: Ir) => object;
+		readonly operations?: (operations: Operations) => object;
 	}) {
 		vi.resetModules();
-		const { abi, ir } = change;
+		const { abi, operations } = change;
 		if (abi !== undefined)
 			vi.doMock("../../src/compiler/abi.ts", async (original) => {
 				const module = await original<Abi>();
 				return { ...module, ...abi(module) };
 			});
-		if (ir !== undefined)
-			vi.doMock("../../src/compiler/ir.ts", async (original) => {
-				const module = await original<Ir>();
-				return { ...module, ...ir(module) };
+		if (operations !== undefined)
+			vi.doMock("../../src/compiler/runtime-operations.ts", async (original) => {
+				const module = await original<Operations>();
+				return { ...module, ...operations(module) };
 			});
 		const { prepareHostPack } = await import("./support.ts");
 		return prepareHostPack({ store });
@@ -67,7 +67,7 @@ describe.skipIf(!buildsNative)("preparing a pack for a compiler", () => {
 		[
 			"numbers two runtime operations the other way around",
 			{
-				ir: ({ RUNTIME: [first, second, ...others] }) => ({
+				operations: ({ RUNTIME: [first, second, ...others] }) => ({
 					RUNTIME: [second, first, ...others],
 				}),
 			},
@@ -80,7 +80,7 @@ describe.skipIf(!buildsNative)("preparing a pack for a compiler", () => {
 		],
 		[
 			"lacks a runtime operation of the header",
-			{ ir: ({ RUNTIME }) => ({ RUNTIME: RUNTIME.slice(0, -1) }) },
+			{ operations: ({ RUNTIME }) => ({ RUNTIME: RUNTIME.slice(0, -1) }) },
 			"MAL_POC_RUNTIME_COUNTED_CALL",
 		],
 	])(

@@ -27,10 +27,21 @@ import { exitOf, exitRead } from "../../src/compiler/exits.ts";
 import type { Taker } from "../../src/compiler/exits.ts";
 import { familyInputs, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
-import { Op, runtime } from "../../src/compiler/ir.ts";
+import { Op } from "../../src/compiler/ir.ts";
 import type { Signature } from "../../src/compiler/ir.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
-import { Type } from "../../src/compiler/types.ts";
+import {
+	Effect,
+	pathsOf,
+	RUNTIME,
+	runtime,
+	UNKNOWN,
+} from "../../src/compiler/runtime-operations.ts";
+import type {
+	OperationPath,
+	RuntimeName,
+} from "../../src/compiler/runtime-operations.ts";
+import { Type } from "../../src/compiler/value-types.ts";
 import {
 	EVERY_SITE_MISSES,
 	MISSED_READS,
@@ -673,6 +684,7 @@ test("an exit that does more than the passes were told stops the build", () => {
 			exitRead(
 				ir,
 				taker,
+				helper,
 				exitOf(helper, typeof taker === "number" ? { ir, index: taker } : undefined),
 				leavePolls,
 			);
@@ -681,6 +693,7 @@ test("an exit that does more than the passes were told stops the build", () => {
 	expect(take(2, HELPERS.callMethod, false)).toThrow("nothing polls after it");
 	expect(take(2, "a helper nobody described", false)).toThrow("nothing polls after it");
 	expect(take(3, HELPERS.throwUninitialized)).toThrow("may collect");
+	expect(take(6, HELPERS.copyContext)).toThrow("which has no such path");
 	for (const slotAccess of [4, 5, 6])
 		expect(take(slotAccess, HELPERS.getNamed)).toThrow("may run other code");
 	expect(take({ poll: 0 }, HELPERS.getNamed)).toThrow("may do more");
@@ -701,15 +714,32 @@ test("an exit that does more than the passes were told stops the build", () => {
 		expect(allowed).not.toThrow();
 });
 
+test("every helper does what the operations that call it say", () => {
+	for (const [index, operation] of RUNTIME.entries())
+		for (const { by } of pathsOf(operation, "native")) {
+			if (by === "inline") continue;
+			const helper = HELPERS[by as keyof typeof HELPERS];
+			const ir = {
+				name: operation.name,
+				op: Uint8Array.of(Op.Runtime),
+				a: Int32Array.of(index),
+				blockStart: Int32Array.of(0, 1),
+			};
+			const exit = exitOf(helper, { ir, index: 0 });
+			expect(() => exitRead(ir, 0, helper, exit, true), by).not.toThrow();
+		}
+});
+
 describe("a call that does more than its operation may", () => {
 	afterEach(() => {
 		vi.doUnmock("../../src/compiler/effects.ts");
+		vi.doUnmock("../../src/compiler/runtime-operations.ts");
 		vi.resetModules();
 	});
 
 	type Effects = typeof effects;
 	/** Emits `f` with a compiler that is told something else about what operations do. */
-	const emitting = async (
+	const emitting = (
 		arch: Arch,
 		body: string,
 		told: (effects: Effects) => Partial<Effects>,
@@ -719,6 +749,40 @@ describe("a call that does more than its operation may", () => {
 			const effects = await original();
 			return { ...effects, ...told(effects) };
 		});
+		return emittingAsMocked(arch, body);
+	};
+
+	/** The same with another description of one path of a runtime operation. */
+	const emittingWithPath = (
+		arch: Arch,
+		body: string,
+		name: RuntimeName,
+		by: OperationPath["by"],
+		change: Partial<OperationPath>,
+	) => {
+		vi.resetModules();
+		vi.doMock(import("../../src/compiler/runtime-operations.ts"), async (original) => {
+			const operations = await original();
+			const { paths } = operations.RUNTIME[operations.runtime(name)]!;
+			expect(paths.map((path) => path.by)).toContain(by);
+			return {
+				...operations,
+				RUNTIME: operations.RUNTIME.map((operation) =>
+					operation.name === name
+						? {
+								...operation,
+								paths: paths.map((path) =>
+									path.by === by ? { ...path, ...change } : path,
+								),
+							}
+						: operation,
+				),
+			};
+		});
+		return emittingAsMocked(arch, body);
+	};
+
+	const emittingAsMocked = async (arch: Arch, body: string) => {
 		const { analyzeProgram } = await import("./program.ts");
 		const compiler = await import("../../src/compiler/compile.ts");
 		const source = `function f(g) { ${body} }\nconsole.log(f(() => {}))\n`;
@@ -762,6 +826,66 @@ describe("a call that does more than its operation may", () => {
 			expect(await emitting(arch, "return g.text", neverPolls)).not.toThrow();
 		},
 	);
+
+	const runsNoCode = { effects: UNKNOWN & ~Effect.reenters };
+	const CHAR_CODE = ["return g.charCodeAt(0)", "stringCharCodeAtCall"] as const;
+	const PART = ["return `${g}!`", "templatePart"] as const;
+	const CAPTURED = ["for (let i = 0; i < 3; g(() => i)) i++", "readContext"] as const;
+
+	describe.each(["arm64", "x86-64"] as const)("stops the build on %s", (arch) => {
+		test.each<
+			[
+				string,
+				readonly [string, RuntimeName],
+				OperationPath["by"],
+				Partial<OperationPath>,
+				string,
+			]
+		>([
+			[
+				"gives only Numbers",
+				CHAR_CODE,
+				"stringCharCodeAtCall",
+				{ returns: Type.number },
+				"disagree about its result",
+			],
+			[
+				"runs no other code",
+				CHAR_CODE,
+				"stringCharCodeAtCall",
+				runsNoCode,
+				"may run other code",
+			],
+			[
+				"runs no other code, which another path of it does",
+				PART,
+				"toString",
+				runsNoCode,
+				"disagree about running other code",
+			],
+			["never polls", PART, "toString", { polls: false }, "disagree about polling"],
+			[
+				"goes on after an uninitialized binding",
+				CAPTURED,
+				"throwUninitialized",
+				{ exception: "possible" },
+				"disagree about exceptions",
+			],
+			[
+				"calls the helper of another operation",
+				CHAR_CODE,
+				"stringCharCodeAtCall",
+				{ by: "countedCall" },
+				"it performs countedCall",
+			],
+		])(
+			"when the row of a runtime operation says that a path %s",
+			async (_, [body, name], by, change, refusal) => {
+				expect(await emittingWithPath(arch, body, name, by, change)).toThrow(refusal);
+				expect(await emittingWithPath(arch, body, name, by, {})).not.toThrow();
+			},
+		);
+	});
 });
 
 describe("guards in front of a private read", () => {

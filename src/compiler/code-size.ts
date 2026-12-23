@@ -2,7 +2,8 @@ import { isBinary, isBitwise, isComparison, LAST_OP, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { shareOf } from "./limits.ts";
 import type { LimitsProfile } from "./limits.ts";
-import { kindsByOperation, Type } from "./types.ts";
+import { kindsByOperation } from "./types.ts";
+import { Type } from "./value-types.ts";
 
 /**
  * Estimates the machine code of operations before any is emitted, for limits on how much

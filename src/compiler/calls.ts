@@ -6,9 +6,11 @@ import type { CopyableBody } from "./copies.ts";
 import { Demands, onlyRefusesNullish } from "./demand.ts";
 import type { Demand } from "./demand.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
-import { isBinary, isComparison, LAST_OP, Op, runtime } from "./ir.ts";
+import { isBinary, isComparison, LAST_OP, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
-import { ANY, kindsByOperation, Type } from "./types.ts";
+import { runtime } from "./runtime-operations.ts";
+import { kindsByOperation } from "./types.ts";
+import { ANY, Type } from "./value-types.ts";
 
 /**
  * Which function a call reaches, and what that function returns.

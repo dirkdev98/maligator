@@ -1,5 +1,6 @@
 import * as abi from "../compiler/abi.ts";
-import { Op, ResumeMode, RUNTIME, Suspension } from "../compiler/ir.ts";
+import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
+import { Effect, RUNTIME } from "../compiler/runtime-operations.ts";
 
 type Constant = number | bigint;
 
@@ -9,6 +10,18 @@ function upperSnake(name: string): string {
 		.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
 		.replace(/([A-Z])([A-Z][a-z])/g, "$1_$2")
 		.toUpperCase();
+}
+
+/** The enumerator of `MalPocRuntimeFunction` for a runtime operation. */
+export function runtimeEnumerator(name: string): string {
+	return `MAL_POC_RUNTIME_${upperSnake(name)}`;
+}
+
+/** `case` labels for operations, which a macro puts in a switch over the enumeration. */
+export function runtimeCases(
+	operations: ReadonlyArray<{ readonly name: string }>,
+): string {
+	return operations.map(({ name }) => `case ${runtimeEnumerator(name)}:`).join(" ");
 }
 
 /** Members the header names with `prefix`, spelled its own way where `spellings` says so. */
@@ -153,6 +166,22 @@ const HEADER_ONLY: ReadonlySet<string> = new Set([
 	"MAL_POC_FRAMES_SECTION",
 ]);
 
+type RuntimeOperation = (typeof RUNTIME)[number];
+
+function dispatcherPath({ paths }: RuntimeOperation) {
+	return paths.find(({ by }) => by === "runtime");
+}
+
+/** Whether machine code performs the operation without a call and it runs no other code. */
+function accessesSlot(operation: RuntimeOperation): boolean {
+	const path = dispatcherPath(operation);
+	return (
+		path !== undefined &&
+		(path.effects & Effect.reenters) === 0 &&
+		operation.paths.some(({ by }) => by === "inline")
+	);
+}
+
 /** The macros and enumerators `header` defines. */
 function headerConstants(header: string): Set<string> {
 	const code = header.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
@@ -232,7 +261,7 @@ export function compilerAbiAssertions(header: string): string {
 			assign: Op.ModuleAssign - Op.ModuleRead,
 		}),
 		...RUNTIME.map(({ name }, index) =>
-			assertion(`RUNTIME.${name}`, index, `MAL_POC_RUNTIME_${upperSnake(name)}`),
+			assertion(`RUNTIME.${name}`, index, runtimeEnumerator(name)),
 		),
 		assertion("RUNTIME.length", RUNTIME.length, "MAL_POC_RUNTIME_FUNCTION_COUNT"),
 	);
@@ -258,6 +287,8 @@ export function compilerAbiAssertions(header: string): string {
 		"#if MAL_REALMS",
 		...realms,
 		"#endif",
+		`#define MAL_POC_RUNTIME_SLOT_ACCESSES ${runtimeCases(RUNTIME.filter(accessesSlot))}`,
+		`#define MAL_POC_RUNTIME_ELSEWHERE ${runtimeCases(RUNTIME.filter((operation) => dispatcherPath(operation) === undefined))}`,
 		"",
 	].join("\n");
 }

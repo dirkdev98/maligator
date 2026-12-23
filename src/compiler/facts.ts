@@ -55,7 +55,7 @@ import type {
 	ModuleConstant,
 	ModuleOutline,
 } from "./source.ts";
-import { ANY, Type } from "./types.ts";
+import { ANY, Type } from "./value-types.ts";
 
 /**
  * Facts are what one family may assume about others: the symbol an imported

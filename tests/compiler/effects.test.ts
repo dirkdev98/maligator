@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { Effect, effectsOf, isPure } from "../../src/compiler/effects.ts";
+import { effectsOf, isPure } from "../../src/compiler/effects.ts";
 import { isTerminator, mayThrow, Op } from "../../src/compiler/ir.ts";
+import { Effect } from "../../src/compiler/runtime-operations.ts";
 
 function effectsWith(op: number, facts: { primitive: boolean }): number {
 	return effectsOf({ op: [op], a: [0], b: [0], c: [0], constantRefs: [] }, 0, {

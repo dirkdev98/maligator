@@ -53,9 +53,6 @@ import {
 	positionRow,
 	ResumeMode,
 	Suspension,
-	RUNTIME,
-	STRING_CONCAT_MAX_INPUTS,
-	runtime,
 } from "./ir.ts";
 import type {
 	FamilyHeader,
@@ -64,7 +61,6 @@ import type {
 	LiteralProperty,
 	OpCode,
 	PositionTable,
-	RuntimeName,
 } from "./ir.ts";
 import { globalObjectMembers, languageMembers } from "./language-members.ts";
 import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
@@ -88,6 +84,8 @@ import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
+import { RUNTIME, STRING_CONCAT_MAX_INPUTS, runtime } from "./runtime-operations.ts";
+import type { RuntimeName } from "./runtime-operations.ts";
 import { SsaBuilder } from "./ssa.ts";
 import { verifySsa } from "./verify-ssa.ts";
 

@@ -7,7 +7,7 @@ import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
 import { analyzeModule } from "../compiler/source.ts";
 import type { AnalyzedModule, ModuleShape } from "../compiler/source.ts";
-import { ANY } from "../compiler/types.ts";
+import { ANY } from "../compiler/value-types.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store, StoreFullError } from "../store/store.ts";
