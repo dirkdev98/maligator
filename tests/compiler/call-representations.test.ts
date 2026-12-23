@@ -34,6 +34,12 @@ function conventions(source: string) {
 	});
 }
 
+/** Enough callers for a body of some size to be worth a second entry. */
+const often = (call: string) =>
+	["use", "second", "third", "fourth"]
+		.map((name) => `export function ${name}(n, text) { return ${call} - 1 }`)
+		.join("\n");
+
 const advance = "function advance(offset, width) { return offset + width }\n";
 const limit = `function limit(value, most) {
 	if (value > most) return most
@@ -152,8 +158,8 @@ export function use(n) { return advance(+n, 4) }`,
 		],
 		[
 			"of a generator",
-			`function* advance(offset, width) { yield offset + width }
-export function use(n) { return advance(+n, 4) }`,
+			`function* advance(offset, width) { const area = offset * width; yield area - 1 }
+${often("advance(+n, 4)")}`,
 		],
 		[
 			"of a function that computes with no parameter",
@@ -178,5 +184,32 @@ export function use(n) { return advance(+n, 4) }`,
 			conventions(`function limit(value, most) { if (value > most) return "most"; return value * 2 }
 export function use(n) { return limit(+n, 9) }`),
 		).toEqual(["0+1 -> boxed"]);
+	});
+
+	test("a path that returns an argument of another kind boxes the result", () => {
+		expect(
+			conventions(`function pick(value, text) { if (value > 3) return text; return value * 2 }
+export function use(n, text) { return pick(+n, text) }`),
+		).toEqual(["0 -> boxed"]);
+	});
+
+	test.each<Case>([
+		[
+			"another kind",
+			`function walk(value, depth) { return depth < 1 ? value : walk("end", depth - 1) }
+${often("walk(+n, 3)")}`,
+		],
+		[
+			"another kind for a parameter that the result does not depend on",
+			`function walk(value, depth, next) { return depth < 1 ? value : walk(value, next, 0) }
+${often("walk(+n, 3, text)")}`,
+		],
+		[
+			"no Number at all",
+			`function walk(list) { return list.length < 1 ? 0 : walk(list.slice(1)) }
+${often("walk(text)")}`,
+		],
+	])("a function that passes itself %s boxes the result", (_, source) => {
+		expect(conventions(source)).toEqual([expect.stringMatching(/boxed$/)]);
 	});
 });

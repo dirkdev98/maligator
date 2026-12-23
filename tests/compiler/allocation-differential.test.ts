@@ -6401,6 +6401,12 @@ for (const wrong of [[1n, 1], [Symbol.iterator, 1]]) try { add(...wrong) } catch
 try { show(add(4n, +n)) } catch (error) { show(error.name) }`,
 		],
 		[
+			"a path that returns an argument of another kind",
+			`
+function pick(value, text) { if (value > 3) return text; return value * 2 }
+for (const at of [n, 1.5, 4]) show(pick(+at, "text"), pick(+at, at), pick(+at), pick(+at, 2n))`,
+		],
+		[
 			"a method, a binding and a prototype replaced while the program runs",
 			`
 class Cursor { constructor() { this.at = 0 } move(by, width) { return this.at = this.at + by * width } }
@@ -6511,6 +6517,21 @@ show(keep("6").text)`,
 		],
 	])("%s", (_, source) => {
 		everywhere(show + source);
+	});
+
+	test("a function that passes itself less than its callers do", () => {
+		everywhere(
+			{
+				"main.mjs": `${show}
+function other(value, depth, next) { return depth < 1 ? value : other(next, depth - 1, value) }
+function unread(value, depth, next) { return depth < 1 ? value : unread(value, next, 0) }
+function none(list) { return list.length < 1 ? 0 : none(list.slice(1)) }
+show(other(+n, 0, "a") + 1, other(+n, 1, "b") + 1, other(+n, 2, "c") + 1, other(+n, 3, null) + 1)
+show(unread(+n, 0, 1) + 1, unread(+n, 2, "0") + 1, unread(+n, 3, null) + 1, unread(+n, 4, 0) + 1)
+show(none([]) - 1, none([n]) - 1, none([n, 2]) * 2, none("text") - 1)`,
+			},
+			"main.mjs",
+		);
 	});
 
 	test("functions of another module, also when it stores another one later", () => {
