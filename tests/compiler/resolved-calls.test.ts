@@ -1,8 +1,8 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
 import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
 import { Type } from "../../src/compiler/types.ts";
-import { planUse as planUseOf } from "./program.ts";
+import { analyzeProgram, planUse as planUseOf } from "./program.ts";
 
 /**
  * Item C: which function a call reaches and what its callers may assume about the
@@ -470,4 +470,36 @@ test("a call keeps the property read, its receiver and the order of its argument
 		true,
 		true,
 	]);
+});
+
+describe("calls are followed in proportion to their number", () => {
+	const many = (count: number, one: (at: number) => string) =>
+		Array.from({ length: count }, (_, at) => one(at)).join("\n");
+	const shapes: ReadonlyArray<readonly [string, (count: number) => string]> = [
+		[
+			"from functions that share what they capture",
+			(count) => `export function make(scale, out) {
+	const helper = (x, at) => x * scale + at
+	${many(count, (at) => `out.push((x) => helper(x, ${at}))`)}
+}`,
+		],
+		[
+			"to the methods of the classes that theirs extend",
+			(count) => `export function make(Base) {
+	${many(count, (at) => `class C${at} extends Base { run() { return super.run(${at}) } }`)}
+}`,
+		],
+	];
+	test.each(shapes)("%s", (_, source) => {
+		const lookups = (count: number) => {
+			const get = vi.spyOn(Map.prototype, "get");
+			try {
+				analyzeProgram(new Map([["main.js", source(count)]]), "main.js");
+				return get.mock.calls.length;
+			} finally {
+				get.mockRestore();
+			}
+		};
+		expect(lookups(400)).toBeLessThan(4.4 * lookups(100));
+	});
 });

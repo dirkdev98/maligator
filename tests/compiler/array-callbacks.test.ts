@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
+import { OptionalRevisits } from "../../src/compiler/analysis.ts";
+import { describeCalls } from "../../src/compiler/calls.ts";
 import { Type } from "../../src/compiler/types.ts";
-import { analyzeProgram, planUse } from "./program.ts";
+import { analyzeProgram, planUse, watched } from "./program.ts";
 
 /**
  * Owner: G2, one call decision for the Array methods that take a callback. Every function
@@ -151,4 +153,63 @@ export const use = (list) => [${orders.map((at) => `list.sort(order${at})`).join
 	const found = entries(100);
 	expect(found).toBeGreaterThan(4);
 	expect(found).toBeLessThan(100);
+});
+
+describe("a search for one callback reads no more than is left", () => {
+	const many = Array.from({ length: 60 }, (_, at) => at);
+	const sources: ReadonlyArray<Case> = [
+		[
+			"through the branches of its owner",
+			`let order = down; ${many.map((at) => `if (which === ${at}) order = up;`).join(" ")}
+	const kept = order; return () => list.sort(kept)`,
+		],
+		[
+			"through the stores to a context",
+			`let order = up; ${many.map((at) => `if (which === ${at}) list.push(() => { order = up });`).join(" ")}
+	return () => list.sort(order)`,
+		],
+		[
+			"through the objects its method was stored on",
+			`const object = { order: up, ${many.map((at) => `m${at}() { return ${at} }`).join(", ")}, use() { return list.sort(this.order) } }
+	return object`,
+		],
+	];
+	test.each(sources)("%s", (_, body) => {
+		const module = analyzeProgram(
+			new Map([
+				[
+					"main.js",
+					`export function outer(list, which) {
+	const up = (left, right) => left - right, down = (left, right) => right - left
+	${body}
+}`,
+				],
+			]),
+			"main.js",
+		).get("main.js")!;
+		const search = (revisits: number) => {
+			let reads = 0;
+			const described = describeCalls(
+				new Map(
+					module.outline.families.map(({ name, owner }) => {
+						const ir = module.family(name);
+						const op = watched(ir.op, () => reads++);
+						return [
+							name,
+							{ ir: { ...ir, op }, owner, revisits: new OptionalRevisits(revisits) },
+						];
+					}),
+				),
+			);
+			const found = [...described.values()].some(({ calls }) => calls.callbacks);
+			return { found, reads };
+		};
+		const none = search(0).reads;
+		expect(search(1000).found).toBe(true);
+		expect(search(1000).reads - none).toBeGreaterThan(60);
+		for (const left of [1, 8, 40]) {
+			expect(search(left).found).toBe(false);
+			expect(search(left).reads - none, `with ${left} left`).toBeLessThanOrEqual(left);
+		}
+	});
 });

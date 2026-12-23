@@ -369,11 +369,14 @@ class OriginReader {
 	readonly #parents: Array<Store> = [];
 	#contextCells: Map<string, Array<CellStore>> | undefined;
 	#privateCells: Map<Origin, Array<Store>> | undefined;
+	#links: Map<Origin, Store> | undefined;
 	#receivers: Map<Body, Found> | undefined;
 	#contextsSeen: boolean | undefined;
 	#instances: ReadonlyMap<string, ReadonlyArray<Store>> | undefined;
-	/** How many operations it has looked at to answer `originOf`, each at most once. */
-	reads = 0;
+	/** What the search that runs may still look at, when its answer can be left out. */
+	#revisits: OptionalRevisits | undefined;
+	/** Whether that search ran out, so that what it was working on may be incomplete. */
+	#stopped = false;
 
 	constructor(declaration: Declaration) {
 		for (const [name, { ir, owner }] of declaration)
@@ -433,7 +436,8 @@ class OriginReader {
 				const known = body.captures.get(binding);
 				const entry = { body, object: ir.c[index]!, value: ir.b[index]! };
 				if (known === undefined) body.captures.set(binding, [entry]);
-				else known.push(entry);
+				// Each closure gets a vector of its own, nearly always of the same values.
+				else if (known.at(-1)!.value !== entry.value) known.push(entry);
 				break;
 			}
 			case Op.ModuleInitialize:
@@ -488,17 +492,38 @@ class OriginReader {
 
 	/** Where a value comes from. */
 	originOf(body: Body, value: number): Found {
+		if (!this.#mayLook()) return NONE;
 		const known = body.origins.get(value);
 		if (known !== undefined) return known;
 		// A value that depends on itself adds nothing to what its other sources say.
 		body.origins.set(value, NONE);
 		const found = this.#read(body, value);
-		if (found !== NONE) body.origins.set(value, found);
+		if (this.#stopped) body.origins.delete(value);
+		else if (found !== NONE) body.origins.set(value, found);
 		return found;
 	}
 
+	/**
+	 * `originOf` for an answer that can be left out. It takes each look from `revisits`
+	 * before it is made, and answers nothing when they end first. Only what the search had
+	 * finished by then is kept.
+	 */
+	originWithin(body: Body, value: number, revisits: OptionalRevisits): Found | undefined {
+		this.#revisits = revisits;
+		const found = this.originOf(body, value);
+		const stopped = this.#stopped;
+		this.#revisits = undefined;
+		this.#stopped = false;
+		return stopped ? undefined : found;
+	}
+
+	/** Pays for looking at that many operations or stores. */
+	#mayLook(visits = 1): boolean {
+		if (!this.#stopped && this.#revisits?.spend(visits) === false) this.#stopped = true;
+		return !this.#stopped;
+	}
+
 	#read(body: Body, value: number): Found {
-		this.reads++;
 		const { ir } = body;
 		const a = ir.a[value]!;
 		const b = ir.b[value]!;
@@ -508,9 +533,12 @@ class OriginReader {
 				if (a === CommonJSParameter.exports) return [EXPORTS];
 				return a === CommonJSParameter.module ? [Root.module] : NONE;
 			case Op.Phi: {
+				if (body.phis === undefined && !this.#mayLook(ir.blocks)) return NONE;
 				let found: Found = NONE;
-				for (const input of phiInputs(body).get(value)!)
+				for (const input of phiInputs(body).get(value)!) {
+					if (found === SEVERAL || this.#stopped) break;
 					found = join(found, this.originOf(body, input));
+				}
 				return found;
 			}
 			case Op.This:
@@ -563,7 +591,10 @@ class OriginReader {
 	/** Every origin the values of `stores` have. */
 	#storedAt(stores: ReadonlyArray<Store>): Found {
 		let found: Found = NONE;
-		for (const { body, value } of stores) found = join(found, this.originOf(body, value));
+		for (const { body, value } of stores) {
+			if (found === SEVERAL || this.#stopped) break;
+			found = join(found, this.originOf(body, value));
+		}
 		return found;
 	}
 
@@ -596,10 +627,7 @@ class OriginReader {
 				if (member === undefined || receiver?.startsWith(Root.function) !== true)
 					return NONE;
 				const root = rootOf(receiver);
-				const link = this.#parents.find((store) => {
-					const child = onlyOrigin(this.originOf(store.body, store.object));
-					return child !== undefined && rootOf(child) === root;
-				});
+				const link = this.#linkOf(root);
 				if (link === undefined) return NONE;
 				const parent = this.originOf(link.body, link.value);
 				return step(receiver === root ? parent : step(parent, "new"), `.${member}`);
@@ -607,6 +635,20 @@ class OriginReader {
 			default:
 				return NONE;
 		}
+	}
+
+	/** The first store that gives the class with this root a parent. */
+	#linkOf(root: Origin): Store | undefined {
+		if (this.#links === undefined) {
+			this.#links = new Map();
+			for (const link of this.#parents) {
+				const child = onlyOrigin(this.originOf(link.body, link.object));
+				if (this.#stopped) return (this.#links = undefined);
+				if (child !== undefined && !this.#links.has(rootOf(child)))
+					this.#links.set(rootOf(child), link);
+			}
+		}
+		return this.#links.get(root);
 	}
 
 	/**
@@ -713,6 +755,7 @@ class OriginReader {
 
 	/** `require` itself, which only the wrapper of a CommonJS module receives. */
 	#isRequire(body: Body, value: number): boolean {
+		if (!this.#mayLook()) return false;
 		const { ir } = body;
 		if (ir.op[value] === Op.Param)
 			return body.name === COMMONJS_WRAPPER && ir.a[value] === CommonJSParameter.require;
@@ -744,21 +787,28 @@ class OriginReader {
 	 * object it was stored on.
 	 */
 	#receiverOf(body: Body): Found {
-		if (this.#receivers === undefined) {
-			this.#receivers = new Map();
-			for (const own of this.bodies)
-				if (own.ir.classConstructor !== undefined)
-					this.#receivers.set(own, step(rooted(Root.function, own.name), "new"));
-			for (const stores of this.#stores.values())
-				for (const store of stores) this.#receive(store);
-			for (const store of this.#privates) this.#receive(store);
-		}
-		const found = this.#receivers.get(body);
+		const isClass = body.ir.classConstructor !== undefined;
+		const found = isClass ? undefined : this.#allReceivers()?.get(body);
 		if (found !== undefined) return found;
-		return body.ir.constructible ? step(rooted(Root.function, body.name), "new") : NONE;
+		return isClass || body.ir.constructible
+			? step(rooted(Root.function, body.name), "new")
+			: NONE;
+	}
+
+	/** The objects that methods were stored on, unless the search ends before all are known. */
+	#allReceivers(): ReadonlyMap<Body, Found> | undefined {
+		if (this.#receivers !== undefined) return this.#receivers;
+		this.#receivers = new Map();
+		for (const stores of [...this.#stores.values(), this.#privates])
+			for (const store of stores) {
+				this.#receive(store);
+				if (this.#stopped) return (this.#receivers = undefined);
+			}
+		return this.#receivers;
 	}
 
 	#receive({ body, object, value }: Store): void {
+		if (!this.#mayLook()) return;
 		const { ir } = body;
 		if (ir.op[value] !== Op.Closure) return;
 		const method = this.#byName.get(ir.closures[ir.a[value]!]!);
@@ -787,6 +837,10 @@ class OriginReader {
 			this.#contextCells = new Map();
 			for (const store of this.#contexts) {
 				const found = onlyOrigin(this.originOf(store.body, store.object));
+				if (this.#stopped) {
+					this.#contextCells = undefined;
+					return [];
+				}
 				if (found === undefined) continue;
 				const key = `${rootOf(found)}@${store.slot}`;
 				const known = this.#contextCells.get(key);
@@ -804,6 +858,10 @@ class OriginReader {
 			this.#privateCells = new Map();
 			for (const store of this.#privates) {
 				const found = onlyOrigin(this.originOf(store.body, store.key));
+				if (this.#stopped) {
+					this.#privateCells = undefined;
+					return [];
+				}
 				if (found === undefined) continue;
 				const known = this.#privateCells.get(rootOf(found));
 				if (known === undefined) this.#privateCells.set(rootOf(found), [store]);
@@ -975,12 +1033,8 @@ function callbacksOf(
 		const numbers = NUMBER_CALLBACKS.get(ir.names[ir.b[method]!]!);
 		if (numbers === undefined) continue;
 		if (revisits.left === 0) break;
-		const before = reader.reads;
-		const callee = reader.originOf(body, ir.operands[ir.b[index]! + 1]!);
-		let looks = Math.max(1, reader.reads - before);
-		while (looks > 0 && revisits.spend()) looks--;
-		if (looks > 0) break;
-		if (callee === SEVERAL || callee.length === 0) continue;
+		const callee = reader.originWithin(body, ir.operands[ir.b[index]! + 1]!, revisits);
+		if (callee === undefined || callee === SEVERAL || callee.length === 0) continue;
 		requests.push({
 			callee,
 			consumes: { kinds: true },
