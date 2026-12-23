@@ -246,10 +246,14 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 	(host) => {
 		let pack: string;
 		let packIdentity: string;
+		let evalPack: string;
+		let runner: string;
 		let driver: string | undefined;
 		beforeAll(() => {
 			pack = preparedPack();
 			packIdentity = readPackManifest(pack).identity;
+			evalPack = prepareHostEvalPack();
+			({ runner } = prepareRunner(evalPack));
 			driver = driverFor(host, pack);
 		}, 30 * 60_000);
 
@@ -414,7 +418,6 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 		);
 
 		test("an eval-enabled portable image takes the runtime compiler from --pack, as the build API does", async () => {
-			const evalPack = prepareHostEvalPack();
 			const target = sourceProject({ "main.js": CASE_1 });
 			const config = path.join(target.graph.root, "maligator.build.ts");
 			writeConfig(config, true);
@@ -438,14 +441,12 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 				persistence: "off",
 			});
 			expect(readFileSync(target.output).equals(readFileSync(image))).toBe(true);
-			const { runner } = prepareRunner(evalPack);
 			expect(spawnSync(runner, [target.output], { encoding: "utf8" }).stdout).toBe(
 				"42\n",
 			);
 		});
 
 		test("a direct eval changes what the reads after it see, natively and portably", () => {
-			const evalPack = prepareHostEvalPack();
 			const target = sourceProject({ "main.cjs": EXPOSED });
 			const entry = path.join(target.graph.root, "main.cjs");
 			const config = path.join(target.graph.root, "maligator.build.ts");
@@ -464,7 +465,6 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			const native = compile(target.output, []);
 			const precise = compile(`${target.output}-precise`, ["--precise-roots"]);
 			const image = compile(`${target.output}.image`, ["--product", "portable"]);
-			const { runner } = prepareRunner(evalPack);
 			// The runtime compiler allocates too much to collect at every allocation.
 			const env = { ...process.env, MAL_GC_STRESS: "1000", MAL_GC_VERIFY: "1" };
 			const run = (command: string, args: ReadonlyArray<string>) =>
