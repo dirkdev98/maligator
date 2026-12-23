@@ -198,17 +198,23 @@ export function inferTypes(
 	const unsettled = widen(ir, indices, saved, types, speculate, alloc, work, revisits);
 	if (unsettled.length > 0) {
 		work.finished = false;
+		const before = work.visits;
 		assumeAny(ir, indices, saved, types, speculate, alloc, work, unsettled);
+		work.safety = work.visits - before;
 	}
 	return types;
 }
 
 /**
  * What a solve cost: the operations and blocks it looked at, the edges it followed, what it
- * put on its list and the words of that it cleared and read, and the bytes of its columns.
+ * put on its list and the words of its columns that it cleared and read, and their bytes.
  */
 export interface SolverWork {
 	visits: number;
+	/** The visits that took back what was assumed, once the revisits had run out. */
+	safety: number;
+	/** The operations evaluated again, which is what a quota pays for. */
+	revisits: number;
 	bytes: number;
 	/** Whether the types are the narrowest, or its revisits ran out before that. */
 	finished: boolean;
@@ -322,11 +328,83 @@ function assumeAny(
 }
 
 /**
+ * Operations to look at: a bit for each, so that one is on it once, however often it was
+ * put there. Counts what is put on it and the words that it clears and reads.
+ */
+class OperationList {
+	visits: number;
+	readonly bytes: number;
+	readonly #list: Int32Array;
+	/** A bit per word of the list that holds any, so that a round skips the others. */
+	readonly #words: Int32Array;
+
+	constructor(operations: number, alloc: Allocator) {
+		this.#list = alloc.int32((operations + 31) >>> 5);
+		this.#words = alloc.int32((this.#list.length + 31) >>> 5);
+		this.visits = this.#list.length + this.#words.length;
+		this.bytes = this.#list.byteLength + this.#words.byteLength;
+	}
+
+	has(index: number): boolean {
+		return (this.#list[index >>> 5]! & (1 << index)) !== 0;
+	}
+
+	add(index: number): void {
+		this.visits++;
+		const word = index >>> 5;
+		this.#list[word]! |= 1 << index;
+		this.#words[word >>> 5]! |= 1 << word;
+	}
+
+	/** Takes the first operation from `from` on off the list. Returns -1 without one. */
+	next(from: number): number {
+		const list = this.#list;
+		const words = this.#words;
+		let word = from >>> 5;
+		let listed = 0;
+		if (word < list.length) {
+			listed = list[word]! & (-1 << from);
+			this.visits++;
+		}
+		if (listed === 0) {
+			let group = ++word >>> 5;
+			if (group >= words.length) return -1;
+			let filled = words[group]! & (-1 << word);
+			this.visits++;
+			while (filled === 0) {
+				if (++group >= words.length) return -1;
+				filled = words[group]!;
+				this.visits++;
+			}
+			word = 32 * group + lowestBit(filled);
+			listed = list[word]!;
+			this.visits++;
+		}
+		const bit = lowestBit(listed);
+		list[word]! &= ~(1 << bit);
+		if (list[word] === 0) words[word >>> 5]! &= ~(1 << word);
+		return 32 * word + bit;
+	}
+
+	/** `next` behind `index`, or from the start again when only earlier ones are left. */
+	after(index: number): number {
+		const further = this.next(index + 1);
+		return further < 0 ? this.next(0) : further;
+	}
+
+	clear(): void {
+		this.visits += this.#list.length + this.#words.length;
+		this.#list.fill(0);
+		this.#words.fill(0);
+	}
+}
+
+/**
  * Evaluates again what reads a value whose type widened, until nothing does or `revisits`
- * can't pay for the next one. Returns the operations that it didn't get to. The list is a
- * bit per operation, taken in order and from the start again for a loop, so each value goes
- * through the very types that evaluating every operation in turn would give it. That matters
- * for `+`, whose result can depend on the order in which its operands become known.
+ * can't pay for the next one. Returns the operations that it didn't get to. They are taken
+ * in order and from the start again for a loop, so each value goes through the very types
+ * that evaluating every operation in turn would give it. That matters for `+`, whose result
+ * can depend on the order in which its operands become known.
  */
 function widen(
 	ir: FamilyIr,
@@ -338,73 +416,45 @@ function widen(
 	work: SolverWork,
 	revisits: OptionalRevisits | undefined,
 ): Array<number> {
-	const list = alloc.int32((ir.length + 31) >>> 5);
-	/** A bit per word of the list that holds any, so that a round skips the others. */
-	const words = alloc.int32((list.length + 31) >>> 5);
+	const list = new OperationList(ir.length, alloc);
 	/** What a phi or restored slot takes when its turn comes, without reading its other inputs. */
 	const arriving = alloc.uint8(ir.length);
-	work.bytes += list.byteLength + words.byteLength + arriving.byteLength;
-	work.visits += list.length + words.length;
-	const revisit = (index: number) => {
-		work.visits++;
-		const word = index >>> 5;
-		list[word]! |= 1 << index;
-		words[word >>> 5]! |= 1 << word;
-	};
-	/** Takes the first operation from `from` on off the list. Returns -1 without one. */
-	const next = (from: number): number => {
-		let word = from >>> 5;
-		let listed = word < list.length ? list[word]! & (-1 << from) : 0;
-		work.visits++;
-		if (listed === 0) {
-			let group = ++word >>> 5;
-			let filled = group < words.length ? words[group]! & (-1 << word) : 0;
-			while (filled === 0) {
-				if (++group >= words.length) return -1;
-				filled = words[group]!;
-				work.visits++;
-			}
-			word = 32 * group + lowestBit(filled);
-			listed = list[word]!;
-		}
-		const bit = lowestBit(listed);
-		list[word]! &= ~(1 << bit);
-		if (list[word] === 0) words[word >>> 5]! &= ~(1 << word);
-		return 32 * word + bit;
-	};
+	work.bytes += list.bytes + arriving.byteLength;
+	work.visits += (arriving.length + 3) >>> 2;
 	/** Lists a phi or restored slot when it lacks a type of the value it takes. */
 	const take = (value: number, taker: number) => {
 		if ((types[value]! & ~types[taker]!) === 0) return;
 		arriving[taker]! |= types[value]!;
-		revisit(taker);
+		list.add(taker);
 	};
 
+	const unsettled: Array<number> = [];
 	forEachLate(ir, saved, work, take);
-	for (let index = next(0); index >= 0;) {
+	for (let index = list.next(0); index >= 0; index = list.after(index)) {
 		if (revisits?.spend() === false) {
-			const unsettled = [index];
-			while ((index = next(0)) >= 0) unsettled.push(index);
-			return unsettled;
+			unsettled.push(index);
+			for (let left = list.next(0); left >= 0; left = list.next(left + 1))
+				unsettled.push(left);
+			break;
 		}
 		work.visits++;
+		work.revisits++;
 		const taken = arriving[index]!;
 		const kinds = taken === 0 ? typeOf(ir, index, types, speculate) : taken;
 		if ((kinds & ~types[index]!) !== 0) {
 			types[index]! |= kinds;
 			const { userStart, users } = indices.uses;
 			for (let entry = userStart[index]!; entry < userStart[index + 1]!; entry++)
-				if (readsKinds(ir, users[entry]!)) revisit(users[entry]!);
+				if (readsKinds(ir, users[entry]!)) list.add(users[entry]!);
 			const { takerStart, takers } = indices.takers;
 			for (let entry = takerStart[index]!; entry < takerStart[index + 1]!; entry++)
 				take(index, takers[entry]!);
 			work.visits += userStart[index + 1]! - userStart[index]!;
 			work.visits += takerStart[index + 1]! - takerStart[index]!;
 		}
-		// What was listed behind this operation waits for the next round.
-		index = next(index + 1);
-		if (index < 0) index = next(0);
 	}
-	return [];
+	work.visits += list.visits;
+	return unsettled;
 }
 
 function lowestBit(bits: number): number {
@@ -422,9 +472,10 @@ function lowestBit(bits: number): number {
  * every result for overflow, -0 and NaN and leaves the speculative code when one
  * occurs.
  *
- * Each value that a phi of a loop spoils after the pass takes one of `revisits`. When none
- * is left, the others go all the same: keeping one would be wrong, and as each value goes
- * once, that takes less than another pass.
+ * Each value that goes after the pass takes one of `revisits`: a loop's phi that a jump back
+ * passes something else, and what follows from it. When none is left, the others go all the
+ * same: keeping one would be wrong, and as each value goes once, that takes less than
+ * another pass.
  */
 export function inferInt32(
 	ir: FamilyIr,
@@ -457,18 +508,16 @@ export function inferInt32(
 	// follows from them is extra. Each value is removed once, so that looks at each use at
 	// most once.
 	const removed: Array<number> = [];
-	forEachJumpBack(ir, (value, phi) => {
-		if (int32[value] === 1 || int32[phi] === 0) return;
-		int32[phi] = 0;
-		removed.push(phi);
-	});
-	if (removed.length === 0) return int32;
 	const remove = (value: number) => {
 		if (int32[value] === 0) return;
 		revisits.spend();
 		int32[value] = 0;
 		removed.push(value);
 	};
+	forEachJumpBack(ir, (value, phi) => {
+		if (int32[value] === 0) remove(phi);
+	});
+	if (removed.length === 0) return int32;
 	const { userStart, users } = indices.uses;
 	const { takerStart, takers } = indices.takers;
 	while (removed.length > 0) {
@@ -871,21 +920,17 @@ export function analyzeInt32(
 			: { from: "bounds", links, up: true, down: true };
 	};
 
-	/** The operations to look at again, and the first of them. */
-	const listed = alloc.uint8(count);
-	let pending = 0;
-	let first = count;
+	/** The operations to look at again. */
+	const list = new OperationList(count, alloc);
 	/** Whether an operation stays as it was although what it reads changed. */
 	let unpaid = false;
 	const revisit = (index: number) => {
-		if (int32[index] === 0 || index > reached || listed[index] === 1) return;
+		if (int32[index] === 0 || index > reached || list.has(index)) return;
 		if (!revisits.spend()) {
 			unpaid = true;
 			return;
 		}
-		listed[index] = 1;
-		pending++;
-		first = Math.min(first, index);
+		list.add(index);
 	};
 	/** Lists what reads `value`, operations only in the blocks that a given `dominator` dominates. */
 	const revisitReaders = (value: number, dominator?: number) => {
@@ -906,32 +951,25 @@ export function analyzeInt32(
 	 * guess goes to the limit at once, and `narrows` moves a phi twice at most.
 	 */
 	const update = (narrows: boolean) => {
-		while (pending > 0) {
-			let index = first;
-			first = count;
-			for (; pending > 0 && index < count; index++) {
-				if (listed[index] === 0) continue;
-				listed[index] = 0;
-				pending--;
-				evaluate(index);
-				const narrowed = loops.get(index);
-				if (narrowed !== undefined && narrows) {
-					if (narrowed === 2) continue;
-					exactMin = Math.max(exactMin, low[index]!);
-					exactMax = Math.min(exactMax, high[index]!);
-				} else if (narrowed !== undefined) {
-					exactMin = exactMin < low[index]! ? INT32_MIN : low[index]!;
-					exactMax = exactMax > high[index]! ? INT32_MAX : high[index]!;
-				}
-				if (exactMin === low[index] && exactMax === high[index]) continue;
-				if (narrowed !== undefined && narrows) loops.set(index, narrowed + 1);
-				else if (narrowed !== undefined) unknown.push(index);
-				low[index] = exactMin;
-				high[index] = exactMax;
-				revisitReaders(index);
-				for (const fact of facts.get(index) ?? []) revisitReaders(fact.other, fact.block);
-				if (unpaid && !narrows) return;
+		for (let index = list.next(0); index >= 0; index = list.after(index)) {
+			evaluate(index);
+			const narrowed = loops.get(index);
+			if (narrowed !== undefined && narrows) {
+				if (narrowed === 2) continue;
+				exactMin = Math.max(exactMin, low[index]!);
+				exactMax = Math.min(exactMax, high[index]!);
+			} else if (narrowed !== undefined) {
+				exactMin = exactMin < low[index]! ? INT32_MIN : low[index]!;
+				exactMax = exactMax > high[index]! ? INT32_MAX : high[index]!;
 			}
+			if (exactMin === low[index] && exactMax === high[index]) continue;
+			if (narrowed !== undefined && narrows) loops.set(index, narrowed + 1);
+			else if (narrowed !== undefined) unknown.push(index);
+			low[index] = exactMin;
+			high[index] = exactMax;
+			revisitReaders(index);
+			for (const fact of facts.get(index) ?? []) revisitReaders(fact.other, fact.block);
+			if (unpaid && !narrows) return;
 		}
 	};
 
@@ -942,9 +980,7 @@ export function analyzeInt32(
 	 * one look at an operation is enough, and as nothing guesses after it, it runs once.
 	 */
 	const assumeNothing = () => {
-		listed.fill(0);
-		pending = 0;
-		first = count;
+		list.clear();
 		unpaid = false;
 		const inside = tracked.filter((index) => index >= loopStart && index <= reached);
 		for (const index of inside) {

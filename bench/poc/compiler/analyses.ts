@@ -55,6 +55,7 @@ observeAnalyses(({ ir, consumer, questions, rebuilt, liveBytes }) => {
 			computations: 0,
 			repeated: 0,
 			visits: 0,
+			safety: 0,
 			bytes: 0,
 		};
 		rows.set(name, row);
@@ -66,6 +67,7 @@ observeAnalyses(({ ir, consumer, questions, rebuilt, liveBytes }) => {
 			known.add(question);
 		}
 		row.visits += counts.visits;
+		row.safety += counts.safety;
 		row.bytes += counts.bytes;
 	}
 });

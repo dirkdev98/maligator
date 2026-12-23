@@ -1,6 +1,13 @@
 import { dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
-import { blockOf, indexPhis, indexPredecessors, indexTakers, indexUses } from "./ir.ts";
+import {
+	blockOf,
+	forEachValueOperand,
+	indexPhis,
+	indexPredecessors,
+	indexTakers,
+	indexUses,
+} from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex, TakerIndex, UseIndex } from "./ir.ts";
 import { LIMITS, shareOf } from "./limits.ts";
 import type { LimitsProfile } from "./limits.ts";
@@ -23,6 +30,8 @@ export type Question =
 	| "types"
 	/** The types that hold while every `MathCall` and guarded callee is the one expected. */
 	| "speculativeTypes";
+
+type TypeQuestion = "types" | "speculativeTypes";
 
 /** Which part of the compiler works on a revision. */
 export type AnalysisConsumer =
@@ -47,6 +56,8 @@ export interface QuestionCounts {
 	computations: number;
 	/** Operations and blocks the computations stepped over, prefix sums included. */
 	visits: number;
+	/** Those of them that took back what was assumed, after a quota had run out. */
+	safety: number;
 	/** Bytes of the computed columns, each zeroed when the revision ends. */
 	bytes: number;
 }
@@ -100,6 +111,7 @@ function openDiary(
 		requests: 0,
 		computations: 0,
 		visits: 0,
+		safety: 0,
 		bytes: 0,
 	});
 	return {
@@ -136,8 +148,14 @@ interface Answers {
 	predecessors: PredecessorIndex | undefined;
 	dominators: DominatorTree | undefined;
 	loopChecks: LoopChecks | undefined;
-	types: Uint8Array | undefined;
-	speculativeTypes: Uint8Array | undefined;
+	types: SolvedTypes | undefined;
+	speculativeTypes: SolvedTypes | undefined;
+}
+
+interface SolvedTypes {
+	readonly kinds: Uint8Array;
+	/** The operations that the solve evaluated again. */
+	readonly revisits: number;
 }
 
 function noAnswers(): Answers {
@@ -212,9 +230,9 @@ function wait(ir: FamilyIr, answers: Answers): void {
 		bytes += view.byteLength;
 		return buffer.owns(view) ? int32Copy(view) : view;
 	};
-	const uint8 = (view: Uint8Array): Uint8Array => {
-		bytes += view.byteLength;
-		return buffer.owns(view) ? uint8Copy(view) : view;
+	const solved = ({ kinds, revisits }: SolvedTypes): SolvedTypes => {
+		bytes += kinds.byteLength;
+		return { kinds: buffer.owns(kinds) ? uint8Copy(kinds) : kinds, revisits };
 	};
 	const { phis, uses, takers, blocks, predecessors, dominators, loopChecks } = answers;
 	const { types, speculativeTypes } = answers;
@@ -248,8 +266,8 @@ function wait(ir: FamilyIr, answers: Answers): void {
 			extra: int32(loopChecks.extra),
 			steps: loopChecks.steps,
 		},
-		types: types && uint8(types),
-		speculativeTypes: speculativeTypes && uint8(speculativeTypes),
+		types: types && solved(types),
+		speculativeTypes: speculativeTypes && solved(speculativeTypes),
 	};
 	if (bytes === 0 || bytes > MAX_WAITING_BYTES) return;
 	if (waitingBytes + bytes > MAX_WAITING_BYTES) {
@@ -270,6 +288,19 @@ function takeWaiting(ir: FamilyIr): Waiting {
 	waiting.delete(ir);
 	waitingBytes -= found.bytes;
 	return found;
+}
+
+/** Whether two equally long revisions read the same values at every operation. */
+function readsTheSame(one: FamilyIr, other: FamilyIr): boolean {
+	const readBy = (ir: FamilyIr, index: number): string => {
+		const values: Array<number> = [];
+		forEachValueOperand(ir, index, (value) => values.push(value));
+		return values.join();
+	};
+	for (let index = 0; index < one.length; index++)
+		if (one.op[index] !== other.op[index] && readBy(one, index) !== readBy(other, index))
+			return false;
+	return true;
 }
 
 /**
@@ -315,12 +346,13 @@ export class OptionalRevisits {
  * hands over, and when the worker begins another one first. The optimizer hands over:
  * a backend starts with what was computed about the SSA it returned, also when other
  * families were compiled in between. So does a backend that emits a family again.
- * Linking replaces callees without moving a value, so what it returns starts with all
- * but the types (`relink`).
+ * Linking replaces callees without moving an operation, so what it returns starts with what
+ * that leaves true (`relink`).
  *
- * A consumer that could do without the types passes the quota that they may take from.
- * Types that ran out of it hold, but another consumer may need narrower ones, so they end
- * with the analysis.
+ * A consumer that could do without the types passes the quota that they may take from. It
+ * pays the same for types that an earlier consumer left, since whether those are still there
+ * depends on what else the worker did. Types that ran out of the quota hold, but another
+ * consumer may need narrower ones, so they end with the analysis.
  *
  * The answers are views of a buffer that the worker's next analysis reuses. Ending an
  * analysis zeroes them and makes further requests throw. A consumer never stores them
@@ -333,7 +365,9 @@ export class FamilyAnalysis {
 	readonly #revisits: OptionalRevisits | undefined;
 	#answers: Answers;
 	#takenBytes: number;
-	readonly #tooWide: Array<"types" | "speculativeTypes"> = [];
+	/** The types that an earlier consumer left, until this one asks for them. */
+	readonly #left: Pick<Answers, TypeQuestion>;
+	readonly #tooWide: Array<TypeQuestion> = [];
 
 	private constructor(
 		ir: FamilyIr,
@@ -345,7 +379,11 @@ export class FamilyAnalysis {
 		this.ir = ir;
 		this.#consumer = consumer;
 		this.#revisits = revisits;
-		this.#answers = taken.answers;
+		const { answers } = taken;
+		this.#left = { types: answers.types, speculativeTypes: answers.speculativeTypes };
+		answers.types = undefined;
+		answers.speculativeTypes = undefined;
+		this.#answers = answers;
 		this.#takenBytes = taken.bytes;
 		if (observer !== undefined)
 			this.#diary = openDiary(
@@ -370,12 +408,18 @@ export class FamilyAnalysis {
 	}
 
 	/**
-	 * Leaves what waits for `from` to `to`, whose operations read the same values in the
-	 * same order and blocks and differ only in what they compute from them.
+	 * Leaves what waits for `from` to `to`, which has the same operations in the same blocks
+	 * but may compute something else from what they read, or no longer read all of it.
 	 */
 	static relink(from: FamilyIr, to: FamilyIr): void {
 		const { answers } = takeWaiting(from);
-		wait(to, { ...answers, types: undefined, speculativeTypes: undefined });
+		answers.types = undefined;
+		answers.speculativeTypes = undefined;
+		if (!readsTheSame(from, to)) {
+			answers.uses = undefined;
+			answers.loopChecks = undefined;
+		}
+		wait(to, answers);
 	}
 
 	/** Continues with what a pass returned: the same analysis when it changed nothing. */
@@ -402,8 +446,10 @@ export class FamilyAnalysis {
 		this.#assertLive();
 		for (const question of this.#tooWide) {
 			this.#answers[question] = undefined;
-			this.#diary?.lost.set(question, "too wide");
+			if (this.#left[question] === undefined) this.#diary?.lost.set(question, "too wide");
 		}
+		this.#answers.types ??= this.#left.types;
+		this.#answers.speculativeTypes ??= this.#left.speculativeTypes;
 		wait(this.ir, this.#answers);
 		// What this consumer took over waits again.
 		this.#takenBytes = 0;
@@ -522,7 +568,7 @@ export class FamilyAnalysis {
 	/** `inferTypes` without assumptions. */
 	get types(): Uint8Array {
 		if (this.#diary !== undefined) this.#diary.questions.types.requests++;
-		return (this.#answers.types ??= this.#solve("types", false));
+		return (this.#answers.types ??= this.#solve("types", false)).kinds;
 	}
 
 	/** `inferTypes` for code that leaves when a guess about a call fails. */
@@ -530,16 +576,19 @@ export class FamilyAnalysis {
 		// Without a guess to assume, both questions have one answer.
 		if (!guessesResults(this.ir)) return this.types;
 		if (this.#diary !== undefined) this.#diary.questions.speculativeTypes.requests++;
-		return (this.#answers.speculativeTypes ??= this.#solve("speculativeTypes", true));
+		return (this.#answers.speculativeTypes ??= this.#solve("speculativeTypes", true))
+			.kinds;
 	}
 
-	#solve(question: "types" | "speculativeTypes", speculate: boolean): Uint8Array {
+	#solve(question: TypeQuestion, speculate: boolean): SolvedTypes {
+		const left = this.#left[question];
+		if (left !== undefined && this.#revisits?.spend(left.revisits) !== false) return left;
 		this.#begin(question);
-		const work = { visits: 0, bytes: 0, finished: true };
-		const types = inferTypes(this.ir, this, speculate, buffer, work, this.#revisits);
+		const work = { visits: 0, safety: 0, revisits: 0, bytes: 0, finished: true };
+		const kinds = inferTypes(this.ir, this, speculate, buffer, work, this.#revisits);
 		if (!work.finished) this.#tooWide.push(question);
-		this.#computed(question, work.visits, work.bytes);
-		return types;
+		this.#computed(question, work.visits, work.bytes, work.safety);
+		return { kinds, revisits: work.revisits };
 	}
 
 	/** Runs before a computation asks for what it needs itself, so a rebuild names its cause. */
@@ -549,12 +598,13 @@ export class FamilyAnalysis {
 		if (because !== undefined) this.#diary!.rebuilt ??= { question, because };
 	}
 
-	#computed(question: Question, visits: number, bytes: number): void {
+	#computed(question: Question, visits: number, bytes: number, safety = 0): void {
 		const diary = this.#diary;
 		if (diary === undefined) return;
 		const counts = diary.questions[question];
 		counts.computations++;
 		counts.visits += visits;
+		counts.safety += safety;
 		counts.bytes += bytes;
 	}
 
@@ -567,6 +617,7 @@ export class FamilyAnalysis {
 		this.#assertLive();
 		live = undefined;
 		const answers = this.#answers;
+		const left: Partial<Answers> = this.#left;
 		this.#answers = noAnswers();
 		const liveBytes = buffer.bytes + this.#takenBytes + waitingBytes;
 		buffer.reset();
@@ -574,7 +625,7 @@ export class FamilyAnalysis {
 		if (diary === undefined || diary.observe !== observer) return;
 		// Handed over answers are only missed when they were evicted.
 		for (const question of Object.keys(answers) as Array<Question>)
-			if (answers[question] !== undefined)
+			if (answers[question] !== undefined || left[question] !== undefined)
 				diary.lost.set(question, ended === "handed over" ? "evicted" : ended);
 		losses.set(this.ir, diary.lost);
 		const { questions, rebuilt } = diary;

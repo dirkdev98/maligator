@@ -61,9 +61,11 @@ function solve(ir: FamilyIr): Solved {
 		analysis.finish();
 		// A resumable body is also searched for what it saves and for what it restores.
 		const walks = ir.op[0] === Op.Resuming ? 3 : 1;
+		// The list is cleared, a bit per operation and one per word of those, and found empty.
 		const words = Math.ceil(ir.length / 32);
-		const emptyList = words + Math.ceil(words / 32) + 1;
-		const once = walks * ir.length + ir.blocks + passedOnce(ir) + emptyList;
+		const emptyList = words + 2 * Math.ceil(words / 32) + 1;
+		const arriving = Math.ceil(ir.length / 4);
+		const once = walks * ir.length + ir.blocks + passedOnce(ir) + emptyList + arriving;
 		return {
 			types,
 			speculativeTypes,

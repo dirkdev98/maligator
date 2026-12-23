@@ -10,8 +10,10 @@ import type { AnalysisReport, Question } from "../../src/compiler/analysis.ts";
 import {
 	analyzeModule,
 	emitFamily,
+	familyInputs,
 	localInputs,
 	planFamily,
+	solveProgram,
 } from "../../src/compiler/compile.ts";
 import type { AnalyzedModule, TargetOptions } from "../../src/compiler/compile.ts";
 import {
@@ -298,23 +300,108 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		expect(emitted.questions.uses.computations).toBe(1);
 	});
 
-	test("a worker that keeps too many drops them and computes them again", () => {
-		const ir = family(`function f(g) { ${"g(1); ".repeat(4_000)} }`);
-		const ask = (of: FamilyIr) => {
-			const analysis = FamilyAnalysis.begin(of, "optimize");
-			const uses = columnUses(analysis);
-			analysis.handOver();
-			return uses;
+	describe("types that an earlier consumer left cost a later one what solving them does", () => {
+		const ir = () =>
+			family(
+				"function f(go) { let a = 0, b = 0, c = 0, n = 1; while (go()) { n = n * 2.5; a = b; b = c; c = go() ? 1 : 'late' } return [a, b, c, n] }",
+			);
+		/** What a consumer with a quota sees and has left, after one without looked at `of`. */
+		const ask = (of: FamilyIr, quota: number, then: (first: FamilyAnalysis) => void) => {
+			const first = FamilyAnalysis.begin(of, "calls");
+			expect(first.types.length).toBe(of.length);
+			then(first);
+			const revisits = new OptionalRevisits(quota);
+			const second = FamilyAnalysis.begin(of, "optimize", revisits);
+			const types = [...second.types];
+			second.finish();
+			return { types, left: revisits.left };
 		};
+		const keep = (first: FamilyAnalysis) => first.handOver();
+		const drop = (first: FamilyAnalysis) => first.finish();
+		const plenty = 1000;
+		const cost = plenty - ask(ir(), plenty, drop).left;
+
+		test("which is more than nothing here", () => expect(cost).toBeGreaterThan(1));
+
+		test.each([
+			["nothing", 0],
+			["one operation too few", cost - 1],
+			["just enough", cost],
+			["plenty", plenty],
+		])("with %s to spend", (_, quota) => {
+			expect(ask(ir(), quota, keep)).toEqual(ask(ir(), quota, drop));
+		});
+
+		test("and are still there for the next when this one couldn't pay for them", () => {
+			const of = ir();
+			const reports = observed(() => {
+				const first = FamilyAnalysis.begin(of, "calls");
+				const narrow = [...first.types];
+				first.handOver();
+				const poor = FamilyAnalysis.begin(of, "optimize", new OptionalRevisits(0));
+				expect([...poor.types]).not.toEqual(narrow);
+				poor.handOver();
+				const last = FamilyAnalysis.begin(of, "arm64");
+				expect([...last.types]).toEqual(narrow);
+				last.finish();
+			});
+			expect(reports.at(-1)!.questions.types.computations).toBe(0);
+		});
+	});
+
+	const LARGE = `function f(g) { ${"g(1); ".repeat(4_000)} }`;
+
+	function askForUses(ir: FamilyIr): Array<Array<number>> {
+		const analysis = FamilyAnalysis.begin(ir, "optimize");
+		const uses = columnUses(analysis);
+		analysis.handOver();
+		return uses;
+	}
+
+	/** Has the worker keep so much for other families that it drops what it kept before. */
+	function fillWorker(large = family(LARGE)): void {
+		for (let other = 0; other < 200; other++) askForUses(unanswered(large));
+	}
+
+	test("a worker that keeps too many drops them and computes them again", () => {
+		const ir = family(LARGE);
 		const reports = observed(() => {
-			ask(ir);
-			for (let other = 0; other < 200; other++) ask({ ...ir });
-			expect(ask(ir)).toEqual(walkedUses(ir));
+			askForUses(ir);
+			fillWorker(ir);
+			expect(askForUses(ir)).toEqual(walkedUses(ir));
 		});
 		expect(reports.at(-1)!.rebuilt).toEqual({ question: "uses", because: "evicted" });
 		expect(Math.max(...reports.map(({ liveBytes }) => liveBytes))).toBeLessThan(
 			16 * 1024 * 1024,
 		);
+	});
+
+	describe("the machine code is the same when the worker dropped them", () => {
+		const object = (source: string, meanwhile: () => void) => {
+			const module = lower(source);
+			const program = solveProgram(
+				"main.js",
+				new Map([["main.js", module.outline]]),
+				() => undefined,
+			);
+			const summary = module.outline.families.find((entry) => entry.name === "f")!;
+			const inputs = familyInputs(program, module.outline, summary);
+			meanwhile();
+			return sha256(emitFamily(module, "f", inputs, ARM64).object);
+		};
+
+		test.each([
+			[
+				"of a loop whose types take what copies of its callees leave",
+				"function twice(v) { return v * 2 } function number(v) { return v - 0 } export function f() { let sum = 0; for (let at = 0; at < 200; at++) sum += number(at) + twice(at); return sum }",
+			],
+			[
+				"of a call that no longer reads the function it calls",
+				"const f = function f(depth) { return f(depth + 1) + 1 }; export { f }",
+			],
+		])("%s", (_, source) => {
+			expect(object(source, fillWorker)).toBe(object(source, () => {}));
+		});
 	});
 });
 
