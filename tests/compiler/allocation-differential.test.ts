@@ -2280,6 +2280,320 @@ console.log(kernel(new Int32Array(Number(process.argv[2]))))
 		});
 	});
 
+	describe("reads that leave for the runtime only when they miss", () => {
+		const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+		const everywhere = (files: string | Record<string, string>) => {
+			agreeWithNode(files, undefined, [["7"], ["abc"]]);
+			agreeWithNode(files, stress, [["7"]], undefined, true);
+		};
+
+		test("an empty binding throws inside and outside a handler, with every live value kept", () => {
+			everywhere(`
+const n = +process.argv[2]
+const text = "live " + n
+function read(which) {
+  const own = { text: text + which }, size = n * 1.5
+  try { return which ? [later, own] : [other(), own] } catch (error) { return [error.name, error.message, own, size] }
+}
+function other() { return kind + later }
+function bare(a, b) { const kept = [a, b]; later; return kept }
+console.log(read(0), read(1))
+try { bare({ a: n }, [n]) } catch (error) { console.log(error.message, /at (\\w+)/.exec(error.stack)[1]) }
+let kind = "kind", later = { value: n }
+console.log(read(0), read(1), bare({ a: n }, [n]))
+later = undefined
+console.log(read(0), read(1))`);
+		});
+
+		test("modules in a cycle see each other's writes, empty bindings and hoisted variables", () => {
+			everywhere({
+				"main.js": `import { step, seen } from "./other.js"
+export let count = 10
+export var hoisted = "set"
+export function up() { return ++count }
+for (let i = 0; i < 3; i++) console.log(step(i), count)
+count = { now: "an object" }
+console.log(step(9), seen)`,
+				"other.js": `import { count, hoisted, up } from "./main.js"
+export const seen = []
+const attempt = () => { try { return count } catch (error) { return error.message } }
+seen.push(attempt(), hoisted)
+export function step(by) {
+  const before = count
+  if (typeof before === "number") up()
+  seen.push(attempt(), hoisted)
+  return [before, count, by]
+}`,
+			});
+		});
+
+		test("private fields of objects that outgrew their cell, functions, arrays and proxies", () => {
+			everywhere(`
+const n = +process.argv[2]
+class Base { constructor(target) { return target } }
+class Mark extends Base {
+  #mark = { n }
+  #count = 0
+  static #total = [0]
+  static read(from) { from.#count++; this.#total[0]++; return [from.#mark, from.#count, this.#total] }
+  static swap(from, value) { const before = from.#mark; from.#mark = value; return before }
+}
+const large = {}
+for (let i = 0; i < 40; i++) large["key" + i] = i
+const late = {}
+const removed = { a: 1, b: 2, c: 3 }
+const targets = [{}, large, late, removed, function named() {}, [1, 2], new Map(), new Proxy({}, {}), Object.freeze({ x: 1 })]
+for (const target of targets) if (Object.isExtensible(target)) new Mark(target)
+for (let i = 0; i < 40; i++) late["key" + i] = i
+delete removed.a
+removed.d = 4
+const attempt = (run) => { try { return run() } catch (error) { return error.name } }
+for (let round = 0; round < 3; round++)
+  for (const target of targets) console.log(attempt(() => JSON.stringify(Mark.read(target))), attempt(() => Mark.swap(target, [round])))
+for (const target of [null, undefined, n, "text", Symbol.iterator, Object.create(large)]) console.log(attempt(() => Mark.read(target)))`);
+		});
+
+		test("named reads that share their miss keep their own position, handler and live values", () => {
+			everywhere(`
+const n = +process.argv[2]
+const log = []
+const at = (depth) => /:(\\d+:\\d+)\\)?$/.exec(new Error().stack.split("\\n")[depth])[1]
+const note = (name, value) => { log.push(name + "@" + at(4)); return value }
+class Row {
+  constructor(depth) { this.depth = depth }
+  get first() { return note("first", { n }) }
+  get second() { return note("second", this.depth > 0 ? read(new Row(this.depth - 1), n * 0.5).length : n / 3) }
+  get third() { return note("third", "text " + this.depth) }
+  get bad() { note("bad"); throw new RangeError("bad " + this.depth) }
+}
+function read(row, factor) {
+  const first = row.first; const scaled = n * factor
+  const second = row.second, third = row.third
+  return [first, scaled, second, third, row.depth, row.missing, row.third, factor]
+}
+function guarded(row, factor) {
+  let got = "nothing"; const scaled = n * factor
+  try { got = row.first; got = row.second; got = [row.third, row.bad]; got = row.depth } catch (error) { return [got, error.message, scaled, row.third] }
+  finally { log.push(row.missing, row.depth) }
+}
+function thrown(row, factor) { const all = [row.first, n * factor, row.second, row.third]; return [all, row.bad, row.depth] }
+function* steps(row) { const own = [n]; yield row.first; yield [row.second, own]; try { yield row.bad } catch (error) { yield error.message } yield [row.third, row.depth, own] }
+console.log(JSON.stringify([read(new Row(2), 1.5), guarded(new Row(1), 2.5), [...steps(new Row(1))]]))
+try { thrown(new Row(0), 3.5) } catch (error) { console.log(error.message, /at (\\w+).*:(\\d+:\\d+)/.exec(error.stack.split("\\n")[2]).slice(1).join(" ")) }
+const shapes = [new Row(0), { first: 1, second: 2, third: 3, depth: 4 }, { depth: 4, third: 3, second: 2, first: 1 }, "text", n, [1], new Proxy({}, { get: (_, key) => String(key) }), Object.create({ third: "inherited" }), null]
+for (let round = 0; round < 3; round++) for (const shape of shapes) {
+  try { console.log(JSON.stringify(read(shape, round))) } catch (error) { console.log(error.name, /at (\\w+).*:(\\d+:\\d+)/.exec(error.stack.split("\\n")[1]).slice(1).join(" ")) }
+}
+console.log(log.join(" "))`);
+		});
+
+		test("strings read for the first time in any order, in loops, handlers and resumed code", () => {
+			everywhere(`
+const n = +process.argv[2]
+function pick(which, scale) {
+  const kept = scale * 1.5
+  switch (which) {
+    case 0: return ["zero", kept]
+    case 1: return ["one" + kept, "zero"]
+    case 2: try { throw "two" } catch (caught) { return [caught, "after two", kept] }
+    case 3: return { three: "three", other: "one" }
+    case 4: return "\\u{1f600} caf\\u00e9" + kept + ""
+    default: return ["else", "zero", which]
+  }
+}
+for (const which of [4, 2, 9, 0, 3, 1, 0, 2, 4]) console.log(JSON.stringify(pick(which, n)))
+async function later(flag) { const own = [n]; const a = "before"; await null; return [a, flag ? "yes" : "no", "after", own] }
+Promise.all([later(false), later(true)]).then((all) => console.log(JSON.stringify(all)))`);
+		});
+
+		test("empty closure bindings throw at their own position, inside and outside a handler", () => {
+			everywhere(`
+const n = +process.argv[2]
+// An assignment is compared by its line: V8 points at the operator, this compiler at the name.
+const where = (error) => error.name + " " + error.message + " " + /at (assign.*:\\d+(?=:)|(\\w+).*:(\\d+:\\d+))/.exec(error.stack.split("\\n")[1]).slice(1).map((part) => part?.replace(/ .*:/, " ")).join(" ")
+const attempt = (run, ...args) => { try { return JSON.stringify(run(...args)) } catch (error) { return where(error) } }
+for (let round = 0; round < 2; round++) {
+  const read = function read(which, scale) {
+    const own = { text: "own " + which }, size = scale * 1.5
+    switch (which) {
+      case 0: return [a, own, size]
+      case 1: return [own, b, size]
+      case 2: return [size, own, c]
+      case 3: return [d + 1, own]
+      case 4: return [own, a, b, c, d, e]
+      default: return [size, a]
+    }
+  }
+  const assign = function assign(which, scale) {
+    const own = { text: "own " + which }, size = scale * 1.5
+    if (which === 0) { e = own; return [e, size] }
+    if (which === 1) { a = own; return [a, size] }
+    try { b = own; d = size; e = own; return [b, size] } catch (error) { return [own, size, where(error)] }
+  }
+  const guarded = function guarded(which, scale) {
+    let got = [scale * 2.5]; const own = { text: "own " + which }
+    try { got = [got, a]; got = [got, b]; got = [got, c, d, e] } catch (error) { return [got, own, where(error)] }
+    finally { try { d } catch (error) { got.push(where(error)) } }
+    return got
+  }
+  const all = () => { for (let which = 0; which < 6; which++) console.log(which, attempt(read, which, n), attempt(assign, which % 3, n)); console.log(attempt(guarded, round, n)) }
+  all()
+  let a = { round }; all()
+  let b = [n, round], c = "c" + n; all()
+  let d = n * 0.5; const e = null; all()
+}`);
+		});
+
+		test("a class whose instances have more private fields than a shape holds", () => {
+			const names = Array.from({ length: 150 }, (_, at) => `#f${at}`);
+			everywhere(`
+const n = +process.argv[2]
+class Wide {
+  ${names.map((name, at) => `${name} = n + ${at};`).join(" ")}
+  sum() { let sum = 0; ${names.map((name) => `sum += this.${name};`).join(" ")} return sum }
+  turn() { ${names.map((name, at) => `this.${name} = [this.${names[(at + 1) % names.length]}];`).join(" ")} return JSON.stringify([this.#f0, this.#f149, this.#f77]).length }
+}
+const wide = [new Wide(), new Wide()]
+console.log(wide.map((each) => each.sum()), wide[0].turn(), wide[1].sum(), attempt(() => wide[0].sum.call({})))
+function attempt(run) { try { return run() } catch (error) { return error.name } }`);
+		});
+	});
+
+	describe("collections that every kind of exit runs into", () => {
+		// Owner: H. Under stress every helper that can collect does, before it does its
+		// work, so what a site forgot to name is gone or reused by the time it is read.
+		const COLLECTING = `
+const n = +process.argv[2]
+const log = []
+const churn = () => { let last; for (let i = 0; i < 12; i++) last = { i, list: [i, "s" + i] }; return last.list.length }
+class Source {
+  constructor(tag) { this.tag = tag }
+  get value() { churn(); return { from: "getter " + this.tag, n } }
+  get bad() { churn(); throw new RangeError("bad " + this.tag + churn()) }
+}
+function getter(source, scale) {
+  const own = { tag: "own " + n }, size = n * scale
+  const got = source.value
+  return [own, size, got, source.value, [size, own]]
+}
+function thrown(source, scale) {
+  const own = [n, scale], size = n * scale
+  try { churn(); own.push(source.bad) } catch (error) { churn(); return [own, size, error.message] }
+}
+function cleanup(source) {
+  const own = { n }, size = n * 2.5
+  let seen = "none"
+  try {
+    try { return source.bad } finally { churn(); seen = [own, "finally", size] }
+  } catch (error) { return [seen, own, error.message] }
+}
+function returned(source) {
+  const own = { n }
+  try { return [source.value, own] } finally { churn(); log.push([own, "returned"]) }
+}
+function items(refuse) {
+  let at = 0
+  const held = { closed: n }
+  return { [Symbol.iterator]() { return {
+    next() { churn(); return { done: at > 5, value: { at: at++ } } },
+    return() { churn(); log.push([held, at]); if (refuse) throw new TypeError("refused " + churn()); return {} },
+  } } }
+}
+function closed(refuse, fail) {
+  const own = [{ n }], size = n * 0.5
+  try {
+    for (const item of items(refuse)) {
+      own.push(item)
+      if (item.at === 2) { if (fail) throw new RangeError("body " + churn()); break }
+    }
+    const [first, second] = items(refuse)
+    own.push(first, second)
+  } catch (error) { return [own, size, error.message] }
+  return [own, size]
+}
+function* steps(source) {
+  const own = { n }, size = n * 1.5
+  const sent = yield own
+  churn()
+  try { const next = yield [sent, source.value, size]; yield [own, next, source.bad] }
+  catch (error) { churn(); yield [own, error.message, size] }
+  finally { churn(); log.push([own, size, "ended"]) }
+}
+function drive(finish) {
+  const running = steps(new Source("generator"))
+  const seen = [running.next(), running.next({ sent: churn() })]
+  if (finish === "return") seen.push(running.return({ early: n }))
+  else if (finish === "throw") seen.push(running.throw(new RangeError("sent " + churn())), running.next())
+  else seen.push(running.next([n]), running.next(), running.next())
+  return seen
+}
+async function* stream() { const own = { n }; try { for (let i = 0; i < 4; i++) { await churn(); yield { i, own } } } finally { churn(); log.push([own, "stream"]) } }
+async function waits(source) {
+  const own = [{ n }], size = n * 1.25
+  own.push(await source.value)
+  churn()
+  try { await Promise.reject(source.value) } catch (error) { churn(); own.push(error) } finally { await null; churn() }
+  for await (const item of stream()) { own.push(item); if (item.i === 1) break }
+  try { own.push(await source.bad) } catch (error) { own.push(error.message) }
+  return [own, size]
+}
+const callbacks = () => [
+  [1, 2, 3].reduce((sum, item) => { const next = { total: sum.total + item }; churn(); return { total: next.total, last: sum } }, { total: n }),
+  [3, 1, 2].map((item) => ({ item })).sort((left, right) => { churn(); return left.item - right.item }),
+  [{ item: n }].flatMap((item, at, list) => { churn(); return [item, at, list] }),
+]
+const show = (name, value) => console.log(name, JSON.stringify(value))
+for (let round = 0; round < 2; round++) {
+  show("getter", getter(new Source(round), 1.5))
+  show("throw", thrown(new Source(round), 1.5))
+  show("finally", [cleanup(new Source(round)), returned(new Source(round))])
+  show("close", [closed(false, false), closed(false, true), closed(true, false), closed(true, true)])
+  show("generator", [drive("end"), drive("return"), drive("throw")])
+  show("callbacks", callbacks())
+}
+waits(new Source("async")).then((all) => { show("async", all); show("log", log) })`;
+
+		test.each([
+			["conservative roots", false],
+			["precise roots", true],
+		])(
+			"a getter, a throw, cleanup and a suspension keep what is live with %s",
+			(_, precise) => {
+				for (const env of [undefined, { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" }])
+					agreeWithNode(COLLECTING, env, [["7"], ["abc"]], undefined, precise);
+			},
+		);
+
+		test("one read site keeps its result, its trace and its live values at any rate of misses", () => {
+			for (const env of [undefined, { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" }])
+				agreeWithNode(
+					`
+const n = +process.argv[2]
+class Late { constructor(at) { this.at = at } get value() { if (this.at % 5 === 4) throw new RangeError("late " + this.at); return { got: this.at } } }
+const hit = (at) => ({ value: { got: at } })
+const miss = [
+  (at) => new Late(at),
+  (at) => Object.create({ value: { got: at } }),
+  (at) => ({ ["other" + at]: 0, value: { got: at } }),
+  (at) => new Proxy({}, { get: (_, key) => ({ got: at, key }) }),
+]
+function read(row, scale) { const own = { row }, size = scale * 1.5; const value = row.value; return [value.got, own.row === row, size, row.a, row.b, row.c, row.value.got] }
+function guarded(row, scale) { const own = [scale]; try { own.push(row.value.got); own.push(row.a, row.b, row.value.got) } catch (error) { own.push(error.message) } return own }
+for (const every of [Infinity, 2, 1]) {
+  const lines = []
+  for (let at = 0; at < 40; at++) {
+    const row = at % every === every - 1 || every === 1 ? miss[(at >> 1) % miss.length](at) : hit(at)
+    try { lines.push(read(row, n)) } catch (error) { lines.push(error.message, error.stack.split("\\n").slice(1, 3).map((line) => /at (.*) \\(.*:(\\d+:\\d+)/.exec(line).slice(1).join(" "))) }
+    lines.push(guarded(row, n))
+  }
+  console.log(JSON.stringify(lines))
+}`,
+					env,
+					[["7"]],
+				);
+		});
+	});
+
 	describe("private field hints", () => {
 		test("a field at the hinted index of another class does not satisfy the private brand", () => {
 			agreeWithNode(

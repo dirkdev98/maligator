@@ -695,22 +695,11 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 					graph.b[index] = graph.operands.push(slot) - 1;
 					graph.c[index] = 1;
 				} else if (live !== undefined) {
-					const slot = operation(
-						Op.Number,
-						position,
-						graph.constants.push(live.slot) - 1,
-					);
-					const name = operation(
-						Op.String,
-						position,
-						graph.names.push(ref.local ?? ref.name) - 1,
-					);
-					body.push(slot, name);
 					graph.op[index] = Op.ModuleRead;
 					graph.a[index] =
 						graph.callees.push({ kind: "symbol", symbol: live.symbol }) - 1;
-					graph.b[index] = graph.operands.push(slot, name) - 2;
-					graph.c[index] = 2;
+					graph.b[index] = graph.names.push(ref.local ?? ref.name) - 1;
+					graph.c[index] = live.slot;
 				}
 			} else if (
 				graph.op[index] === Op.Param &&

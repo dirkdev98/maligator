@@ -104,6 +104,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * VM, so a function loads its block from the VM it runs on, once per entry.
  */
 #define MAL_POC_VM_COMPILED_STATE_OFFSET 80
+/* From that array back to the pointer to the isolate's module cells, indexed like it. */
+#define MAL_POC_STATE_MODULE_CELLS_OFFSET (-40)
 
 /*
  * offsetof(MalVm, semantic_epochs.primordial_bindings): a uint64_t that equals
@@ -137,6 +139,11 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_OBJECT_STORAGE_MASK (3u << 14)
 #define MAL_POC_OBJECT_EXTERNAL_STORAGE (2u << 14)
 #define MAL_POC_OBJECT_SHAPE_OFFSET 8
+#define MAL_POC_SHAPE_COUNT_OFFSET 4
+#define MAL_POC_SHAPE_PROPERTIES_OFFSET 8
+#define MAL_POC_SHAPE_PROPERTY_SIZE 16
+#define MAL_POC_SYMBOL_FLAGS_OFFSET 4
+#define MAL_POC_SYMBOL_HINT_SHIFT 5
 #define MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET 24
 #define MAL_POC_OBJECT_STORAGE_OFFSET 16
 #define MAL_POC_STORAGE_FIELDS_OFFSET 8
@@ -805,6 +812,10 @@ MalValue mal_poc_to_number(MalVm *vm, MalValue value);
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right);
 /** `value === s` for a one-unit string `s`. Never runs JavaScript, allocates or throws. */
 MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t unit);
+/* Strict equality. It neither throws nor collects, unlike the other operators of `mal_poc_binary`. */
+bool mal_poc_strict_equals(MalVm *vm, MalValue left, MalValue right);
+/* `typeof`, which never throws, unlike the other operators of `mal_poc_unary`. */
+MalValue mal_poc_typeof(MalVm *vm, MalValue value);
 /**
  * The UTF-16 code unit `object[key]` reads when `object` is a string and `key` an int32
  * index below its length, or -1 when the read is anything else. Never runs JavaScript,
@@ -969,6 +980,13 @@ typedef enum MalPocModuleOperation {
 
 /* The slot is one's complement for a var binding, which starts as undefined. */
 MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const MalValue *operands, int32_t operation);
+/*
+ * What such a slot holds, or a ReferenceError that gives `name` while it is empty.
+ * Compiled code reads the cell itself and calls this for an empty one.
+ */
+MalValue mal_poc_module_read(MalVm *vm, const MalPocDefinition *row, const MalPocName *name, int32_t slot);
+/* Throws the ReferenceError of a binding that is read or assigned while it is empty. */
+void mal_poc_throw_uninitialized(MalVm *vm, MalValue name);
 MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name);
 MalValue mal_poc_iterator_step(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record);

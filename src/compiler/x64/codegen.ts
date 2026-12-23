@@ -19,7 +19,6 @@ import {
 	FRAMES_SYMBOL,
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
-	DIRECT_HELPERS,
 	HELPERS,
 	HIDDEN_FRAME,
 	INT32_CLASS,
@@ -32,8 +31,8 @@ import {
 	STATIC_CLASS_HIGH,
 	STRING_CLASS,
 	UnaryCode,
-	UNPOSITIONED_HELPERS,
 	Value,
+	STATE_MODULE_CELLS_OFFSET,
 	VM_COMPILED_STATE_OFFSET,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
@@ -44,7 +43,16 @@ import {
 } from "../abi.ts";
 import { FamilyAnalysis } from "../analysis.ts";
 import { CodegenLimit, positionTableBytes } from "../codegen.ts";
-import { mayCollect } from "../effects.ts";
+import {
+	describeExitRoots,
+	exitCollects,
+	exitThrows,
+	exitTraces,
+	NO_READ,
+	operationRead,
+	pollPosition,
+} from "../exits.ts";
+import type { ExitSite } from "../exits.ts";
 import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
 	isConstant,
@@ -65,7 +73,6 @@ import {
 	literalCodeUnit,
 	MATH_INTRINSICS,
 	mayThrow,
-	isModuleBinding,
 	Op,
 	furtherFields,
 	pollsOnReturn,
@@ -77,12 +84,6 @@ import {
 } from "../ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "../ir.ts";
 import { liveness } from "../regalloc.ts";
-import {
-	captureVectors,
-	exactRootCandidates,
-	frameInputRoots,
-	liveRootCandidates,
-} from "../root-map.ts";
 import { layoutSites } from "../sites.ts";
 import { Type } from "../types.ts";
 import {
@@ -306,7 +307,8 @@ export function generateX64(
 			op === Op.Object ||
 			op === Op.MathCall ||
 			op === Op.Runtime ||
-			isModuleBinding(op)
+			op === Op.ModuleInitialize ||
+			op === Op.ModuleAssign
 		)
 			vectorBytes = Math.max(
 				vectorBytes,
@@ -358,35 +360,12 @@ export function generateX64(
 	for (let block = 0; block < ir.blocks; block++)
 		for (const target of successors(ir, block))
 			if (target <= block) loopHeader[target] = 1;
-	const pollAt = (block: number) => {
-		let operation = ir.blockStart[block]!;
-		while (ir.op[operation] === Op.Phi) operation++;
-		return operation;
-	};
-	const reads: Array<number> = [];
-	if (features.preciseRoots) {
-		const polled = new Set<number>();
-		for (let block = 0; block < ir.blocks; block++)
-			if (loopHeader[block] === 1) polled.add(pollAt(block));
-		// The entry check collects before the first operation.
-		for (let value = 0; value < ir.length; value++)
-			if (value === 0 || polled.has(value) || mayCollect(ir.op[value]!))
-				reads.push(2 * value);
-	}
-	const live = features.preciseRoots
-		? liveness(ir, analysis, located, undefined)
-		: undefined;
-	const candidates = live
-		? exactRootCandidates(ir, located, liveRootCandidates(live, reads))
-		: undefined;
-	const rawVectors = features.preciseRoots
-		? captureVectors(ir, analysis.phis)
-		: undefined;
 	const entryState = invocationSlot + 16;
-	const implicitRoots = features.preciseRoots
-		? frameInputRoots(
-				ir,
-				new Set(reads),
+	const exitRoots = features.preciseRoots
+		? describeExitRoots(
+				analysis,
+				located,
+				liveness(ir, analysis, located, undefined),
 				{
 					args: takesVector ? argsSlot : undefined,
 					env: envSlot,
@@ -399,14 +378,9 @@ export function generateX64(
 				vectorReads,
 			)
 		: undefined;
-	let rootCapacity = 0;
-	for (const [read, values] of candidates ?? [])
-		rootCapacity = Math.max(
-			rootCapacity,
-			values.length + (implicitRoots?.get(read)?.size ?? 0),
-		);
-	rootCapacity += features.preciseRoots ? REGISTER_ARGUMENTS : 0;
-	const rootBytes = features.preciseRoots ? RootFrame.values + 8 * rootCapacity : 0;
+	const rootCapacity =
+		exitRoots === undefined ? 0 : exitRoots.capacity + REGISTER_ARGUMENTS;
+	const rootBytes = exitRoots === undefined ? 0 : RootFrame.values + 8 * rootCapacity;
 	const frameSize = Math.ceil((rootBase + rootBytes + FRAME_RECORD_SIZE) / 16) * 16;
 	if (frameSize > MAX_FRAME)
 		throw new CodegenLimit(
@@ -505,36 +479,19 @@ export function generateX64(
 		asm.alu("or", 64, TAG, R10);
 		asm.bind(empty);
 	};
-	const publishRoots = (read: number, extra: ReadonlyArray<number>) => {
-		if (!candidates) return;
-		const values = read < 0 ? [] : candidates.get(read);
-		if (!values) throw new Error(`${ir.name}: no root map for read position ${read}`);
-		const implicit = read < 0 ? [] : implicitRoots!.get(read)!;
-		let count = 0;
-		const copy = () => {
-			if (count >= rootCapacity)
-				throw new Error(`${ir.name}: root map exceeds its frame`);
-			asm.mov(64, at(rootBase + RootFrame.values + 8 * count++), TAG);
-		};
-		for (const value of values) {
-			if (located[value] !== 1)
+	const publishRoots = (read: number, site: ExitSite = {}) => {
+		if (exitRoots === undefined) return;
+		const { references, args, env } = exitRoots.at(read, site);
+		if (references.length > rootCapacity)
+			throw new Error(`${ir.name}: root map exceeds its frame`);
+		for (const [index, { value, word, raw }] of references.entries()) {
+			if (value >= 0 && located[value] !== 1)
 				throw new Error(`${ir.name}: v${value} has no tagged home at ${read}`);
-			asm.load(64, TAG, slot(value));
-			rootRegister(rawVectors![value] === 1);
-			copy();
+			asm.load(64, TAG, value < 0 ? at(word) : slot(value));
+			rootRegister(raw);
+			asm.mov(64, at(rootBase + RootFrame.values + 8 * index), TAG);
 		}
-		let argumentsLive = false;
-		let envLive = false;
-		for (const offset of new Set([...implicit, ...extra])) {
-			if (offset === argsSlot) argumentsLive = true;
-			else if (offset === envSlot) envLive = true;
-			else {
-				asm.load(64, TAG, at(offset));
-				rootRegister(resumable && offset === entryState);
-				copy();
-			}
-		}
-		if (argumentsLive) {
+		if (args) {
 			asm.load(64, TAG, at(argsSlot));
 			asm.mov(64, at(rootBase + RootFrame.args), TAG);
 			asm.load(32, R10, at(argcSlot));
@@ -542,36 +499,45 @@ export function generateX64(
 			asm.cmov(Cc.e, 32, R10, TAG);
 			asm.mov(32, at(rootBase + RootFrame.argc), R10);
 		} else asm.storeImm(32, at(rootBase + RootFrame.argc), 0);
-		if (envLive) {
+		if (env) {
 			asm.load(64, TAG, at(envSlot));
 			asm.mov(64, at(rootBase + RootFrame.env), TAG);
 		} else asm.storeImm(64, at(rootBase + RootFrame.env), 0);
-		asm.storeImm(32, at(rootBase + RootFrame.slotCount), count);
+		asm.storeImm(32, at(rootBase + RootFrame.slotCount), references.length);
 		asm.lea(TAG, at(rootBase));
 		asm.mov(64, memory(VM, VM_ROOT_FRAME_HEAD_OFFSET), TAG);
 	};
 	const unpublishRoots = () => {
-		if (!features.preciseRoots) return;
+		if (exitRoots === undefined) return;
 		asm.load(64, TAG, at(rootBase + RootFrame.prev));
 		asm.mov(64, memory(VM, VM_ROOT_FRAME_HEAD_OFFSET), TAG);
 	};
-	/** The root row of the current operation, whose contract has to expect a collection. */
-	const operationRoots = () => {
-		if (!mayCollect(ir.op[site]!))
-			throw new Error(`${ir.name}: v${site} calls a helper that may collect`);
-		return 2 * site;
+	/** The last helper or function called whose exception the code after it has yet to test. */
+	let untested: string | undefined;
+	const requireTested = () => {
+		if (untested !== undefined)
+			throw new Error(`${ir.name}: v${site} ignores an exception of ${untested}`);
 	};
-	const callHelper = (
-		role: keyof typeof HELPERS,
-		read?: number,
-		extra: ReadonlyArray<number> = [],
-	) => {
-		if (!UNPOSITIONED_HELPERS.has(HELPERS[role])) storePosition();
+	/** What an exit asks before the call of `symbol`: from the current operation or at `read`. */
+	const beginExit = (symbol: string, read?: number, exit?: ExitSite) => {
+		requireTested();
+		if (exitTraces(symbol)) storePosition();
+		if (exitCollects(symbol)) publishRoots(read ?? operationRead(ir, site), exit);
+	};
+	const endExit = (symbol: string) => {
+		if (exitCollects(symbol)) unpublishRoots();
+		if (exitThrows(symbol)) untested = symbol;
+	};
+	const callHelper = (role: keyof typeof HELPERS, read?: number, exit?: ExitSite) => {
+		beginExit(HELPERS[role], read, exit);
 		asm.mov(64, RDI, VM);
-		const collect = !DIRECT_HELPERS.has(HELPERS[role]);
-		if (collect) publishRoots(read ?? operationRoots(), extra);
 		asm.call(helper(role));
-		if (collect) unpublishRoots();
+		endExit(HELPERS[role]);
+	};
+	/** Leaves the block after a call that always throws. */
+	const leaveWithException = (to: number) => {
+		untested = undefined;
+		asm.jmp(to);
 	};
 	/**
 	 * A compiled function's entry registers and stack words, but for its receiver and
@@ -589,8 +555,9 @@ export function generateX64(
 	const checkException = () => {
 		// Lowering ends a protected block only after operations that may throw, so an
 		// exception it does not expect would skip the handler.
-		if (!mayThrow(ir.op[site]!))
+		if (untested === undefined || !mayThrow(ir.op[site]!))
 			throw new Error(`${ir.name}: v${site} tests for an exception it cannot throw`);
+		untested = undefined;
 		asm.aluImm("cmp", 8, memory(VM, VM_COMPLETION_KIND_OFFSET), COMPLETION_THROW);
 		asm.jcc(Cc.e, handler);
 	};
@@ -932,18 +899,20 @@ export function generateX64(
 				doubleBranch(op, truthy, falsy);
 			} else asm.jmp(slow);
 			asm.bind(slow);
+			if (strict) {
+				loadBoxed(RSI, a);
+				loadBoxed(RDX, b);
+				callHelper("strictEquals");
+				asm.test(8, RAX, RAX);
+				asm.jcc(op === Op.StrictEq ? Cc.ne : Cc.e, truthy);
+				jumpUnless(falsy, tail);
+				return;
+			}
 			asm.movImm(RSI, BigInt(BINARY_CODES[op]!));
 			loadBoxed(RDX, a);
 			loadBoxed(RCX, b);
-			if (strict) {
-				// The pack compares strictly without allocating.
-				storePosition();
-				asm.mov(64, RDI, VM);
-				asm.call(helper("binary"));
-			} else {
-				callHelper("binary");
-				checkException();
-			}
+			callHelper("binary");
+			checkException();
 			asm.movImm(TAG, Value.true);
 			asm.alu("cmp", 64, RAX, TAG);
 			asm.jcc(Cc.e, truthy);
@@ -1349,14 +1318,14 @@ export function generateX64(
 			asm.mov(64, RSI, RAX);
 			asm.leaSymbol(RDX, SITES, offset + NAME_SIZE);
 			stateAddress(RCX, state + SITE_SIZE);
-			callHelper("getNamed", 2 * value, [receiverSlot]);
+			callHelper("getNamed", 2 * value, { words: [receiverSlot] });
 			checkException();
 			asm.mov(64, at(methodSlot), RAX);
 			asm.mov(64, RSI, RAX);
 			asm.load(64, RDX, at(receiverSlot));
 			asm.lea(RCX, at(vectorBase));
 			asm.movImm(R8, BigInt(count));
-			callHelper("callMethod", 2 * value, [receiverSlot, methodSlot]);
+			callHelper("callMethod", 2 * value, { words: [receiverSlot, methodSlot] });
 			helperResult(value);
 			asm.jmp(done);
 		});
@@ -1397,8 +1366,7 @@ export function generateX64(
 		const passes =
 			signature !== undefined || (!features.realms && passesInRegisters(count));
 		if (!passes) storeArguments(start + prefix, count);
-		publishRoots(operationRoots(), []);
-		storePosition();
+		beginExit(HELPERS.callLoaded);
 		if (!passes) loadEntryArguments(count);
 		else asm.mov(64, RDI, VM);
 		if (op === Op.GuardedCallMethod) loadBoxed(RSI, ir.operands[start + 1]!);
@@ -1427,7 +1395,7 @@ export function generateX64(
 			});
 		}
 		asm.bind(returned);
-		unpublishRoots();
+		endExit(HELPERS.callLoaded);
 		helperResult(value);
 	};
 
@@ -1510,10 +1478,8 @@ export function generateX64(
 				return;
 			case Op.TypeOf:
 				if (located[value] === 0) return;
-				// The pack answers `typeof` without running code or throwing.
-				asm.movImm(RSI, BigInt(UnaryCode.typeOf));
-				loadBoxed(RDX, a);
-				callHelper("unary");
+				loadBoxed(RSI, a);
+				callHelper("typeof");
 				storeResult(value, RAX);
 				return;
 			case Op.Lt:
@@ -1544,35 +1510,34 @@ export function generateX64(
 				emitMathCall(value);
 				return;
 			case Op.Call: {
+				const callee = inputs.callee(a);
 				const signature = calledSignature(ir, value);
 				if (signature !== undefined) {
-					publishRoots(operationRoots(), []);
-					storePosition();
+					beginExit(callee);
 					asm.lea(RAX, at(vectorBase));
 					asm.mov(64, at(0), RAX);
 					passArguments(signature, b, c);
 					asm.mov(64, RDI, VM);
 					asm.movImm(RSI, Value.undefined);
 					asm.movImm(R9, 0n);
-					asm.call(inputs.callee(a));
-					unpublishRoots();
+					asm.call(callee);
+					endExit(callee);
 					helperResult(value);
 					return;
 				}
 				if (passesInRegisters(c) && furtherFields(ir, value) === 0) {
-					publishRoots(operationRoots(), []);
+					beginExit(callee);
 					passRegisters(b, c);
 				} else {
 					storeArguments(b, c);
-					publishRoots(operationRoots(), []);
+					beginExit(callee);
 					loadEntryArguments(c);
 				}
 				asm.movImm(RSI, Value.undefined);
 				asm.movImm(RAX, Value.undefined);
 				asm.mov(64, at(0), RAX);
-				storePosition();
-				asm.call(inputs.callee(a));
-				unpublishRoots();
+				asm.call(callee);
+				endExit(callee);
 				helperResult(value);
 				return;
 			}
@@ -1708,7 +1673,35 @@ export function generateX64(
 					asm.jmp(falsy);
 				});
 				return;
-			case Op.ModuleRead:
+			case Op.ModuleRead: {
+				asm.leaSymbol(RAX, inputs.calleeRow(a), 0);
+				asm.load(32, RAX, memory(RAX, DefinitionField.function));
+				asm.load(64, RCX, memory(VM, VM_COMPILED_STATE_OFFSET));
+				asm.load(64, RCX, memory(RCX, STATE_MODULE_CELLS_OFFSET));
+				asm.load(64, RCX, memory(RCX, 0, RAX, 8));
+				asm.load(64, RAX, memory(RCX, (c < 0 ? ~c : c) * 8));
+				asm.movImm(TAG, Value.empty);
+				asm.alu("cmp", 64, RAX, TAG);
+				if (c < 0) {
+					asm.movImm(RCX, Value.undefined);
+					asm.cmov(Cc.e, 64, RAX, RCX);
+					storeResult(value, RAX);
+					return;
+				}
+				const empty = asm.label();
+				asm.jcc(Cc.e, empty);
+				storeResult(value, RAX);
+				// An empty cell always throws, so this never comes back.
+				later(() => {
+					asm.bind(empty);
+					asm.leaSymbol(RSI, inputs.calleeRow(a), 0);
+					asm.leaSymbol(RDX, SITES, sites.offsets.get(value)!);
+					asm.movImm(RCX, BigInt(c));
+					callHelper("moduleRead");
+					leaveWithException(handler);
+				});
+				return;
+			}
 			case Op.ModuleInitialize:
 			case Op.ModuleAssign:
 				storeArguments(b, c);
@@ -1780,13 +1773,16 @@ export function generateX64(
 						asm.bind(stored);
 						if (located[value] !== 0) asm.movImm(RAX, Value.undefined);
 					}
-					asm.jmp(done);
-					if (tdz) asm.bind(miss);
-					else {
-						asm.bind(done);
-						storeResult(value, RAX);
-						return;
-					}
+					storeResult(value, RAX);
+					if (tdz)
+						// An empty slot always throws, so this never comes back.
+						later(() => {
+							asm.bind(miss);
+							loadBoxed(RSI, ir.operands[b + c - 1]!);
+							callHelper("throwUninitialized");
+							leaveWithException(handler);
+						});
+					return;
 				}
 				const direct = directRuntimeHelper(name);
 				if (direct !== undefined) {
@@ -1990,7 +1986,7 @@ export function generateX64(
 			case Op.Throw:
 				loadBoxed(RSI, a);
 				callHelper("throw");
-				asm.jmp(exceptionExit);
+				leaveWithException(exceptionExit);
 				return;
 			case Op.Resuming:
 				if (located[value] === 0) return;
@@ -2038,7 +2034,7 @@ export function generateX64(
 					asm.bind(thrown);
 					asm.load(64, RSI, at(invocationSlot));
 					callHelper("throw");
-					asm.jmp(handler);
+					leaveWithException(handler);
 				});
 				return;
 			}
@@ -2137,7 +2133,9 @@ export function generateX64(
 		});
 	};
 
+	/** Returns, which leaves a pending exception to the caller's own test. */
 	function epilogue(): void {
+		untested = undefined;
 		asm.storeImm(64, record(FrameRecord.descriptor), 0);
 		asm.load(64, RBX, at(saveBase));
 		asm.leave();
@@ -2251,7 +2249,7 @@ export function generateX64(
 		asm.bind(resume);
 		later(() => {
 			asm.bind(slow);
-			callHelper("enter", 2 * pollAt(block));
+			callHelper("enter", 2 * pollPosition(ir, block));
 			asm.test(8, RAX, RAX);
 			asm.jcc(Cc.e, exceptionExit);
 			asm.jmp(resume);
@@ -2265,13 +2263,18 @@ export function generateX64(
 		handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
 		if (loopHeader[block] === 1) poll(block);
 		const next = block + 1 < ir.blocks ? blockLabels[block + 1] : undefined;
-		for (let value = ir.blockStart[block]!; value <= last; value++)
+		for (let value = ir.blockStart[block]!; value <= last; value++) {
 			emitOperation(value, next);
+			requireTested();
+		}
 	}
 	while (deferred.length > 0) {
 		const pending = deferred;
 		deferred = [];
-		for (const code of pending) code();
+		for (const code of pending) {
+			code();
+			requireTested();
+		}
 	}
 
 	asm.bind(enterLimit);
@@ -2279,7 +2282,9 @@ export function generateX64(
 	callHelper(
 		"enter",
 		0,
-		ir.signature === undefined ? parameters.map((value) => slotBase + 8 * value) : [],
+		ir.signature === undefined
+			? { words: parameters.map((value) => slotBase + 8 * value) }
+			: undefined,
 	);
 	asm.test(8, RAX, RAX);
 	asm.jcc(Cc.e, exceptionExit);
@@ -2304,7 +2309,7 @@ export function generateX64(
 	if (ir.generator) {
 		asm.load(64, RSI, at(invocationSlot + 16));
 		asm.movImm(RDX, Value.undefined);
-		callHelper("generatorComplete", -1, [entryState]);
+		callHelper("generatorComplete", NO_READ, { words: [entryState] });
 	} else asm.movImm(RAX, Value.undefined);
 	epilogue();
 

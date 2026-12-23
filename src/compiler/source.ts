@@ -5572,11 +5572,9 @@ class FamilyLowering {
 			assign();
 			return;
 		}
-		const bound = this.#stateOperation(
-			Op.ModuleRead,
+		const bound = this.#readCell(
 			{ kind: "state", slot: flag, hoisted: true, mutable: true },
 			position,
-			[this.#string(name, name.name)],
 		);
 		const then = builder.newBlock();
 		const join = builder.newBlock();
@@ -7570,10 +7568,7 @@ class FamilyLowering {
 	}
 
 	#cachedSite(binding: ModuleCell, position: number, create: () => number): number {
-		const builder = this.builder;
-		const existing = this.#stateOperation(Op.ModuleRead, binding, position, [
-			builder.emit(Op.Undefined, position),
-		]);
+		const existing = this.#readCell(binding, position);
 		return this.#logical("??", existing, position, () => {
 			const value = create();
 			this.#stateOperation(Op.ModuleInitialize, binding, position, [value]);
@@ -8019,9 +8014,7 @@ class FamilyLowering {
 					builder.constantRef({ specifier: null, name: node.name }),
 				);
 			case "state":
-				return this.#stateOperation(Op.ModuleRead, binding, position, [
-					this.#string(node, node.name),
-				]);
+				return this.#readCell(binding, position, node.name);
 			case "module-lexical":
 				return this.#reject(
 					node,
@@ -8065,8 +8058,20 @@ class FamilyLowering {
 		);
 	}
 
+	/** Reads a cell of the module, whose `name` an error gives if it is still empty. */
+	#readCell(binding: ModuleCell, position: number, name?: string): number {
+		const { builder } = this;
+		return builder.emit(
+			Op.ModuleRead,
+			position,
+			builder.callee({ kind: "local", family: MODULE_BODY }),
+			name === undefined ? -1 : builder.propertyName(name),
+			binding.hoisted ? ~binding.slot : binding.slot,
+		);
+	}
+
 	#stateOperation(
-		op: typeof Op.ModuleRead | typeof Op.ModuleInitialize | typeof Op.ModuleAssign,
+		op: typeof Op.ModuleInitialize | typeof Op.ModuleAssign,
 		binding: Extract<ModuleBinding, { kind: "state" }>,
 		position: number,
 		rest: ReadonlyArray<number>,

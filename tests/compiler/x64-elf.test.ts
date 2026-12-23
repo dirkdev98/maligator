@@ -6,10 +6,10 @@ import {
 	FRAMES_SYMBOL,
 	HELPERS,
 	SITE_SYMBOL,
-	UNPOSITIONED_HELPERS,
 } from "../../src/compiler/abi.ts";
 import { familyInputs, solveProgram } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
+import { exitTraces } from "../../src/compiler/exits.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { X64Features } from "../../src/compiler/x64/codegen.ts";
 import { emitFamilyX64 } from "../../src/compiler/x64/compile.ts";
@@ -23,7 +23,11 @@ const elfName = (machO: string) => machO.replace(/^_/, "");
 const HELPER_NAMES = new Set(Object.values(HELPERS).map(elfName));
 const SITES = elfName(SITE_SYMBOL);
 const FRAMES = elfName(FRAMES_SYMBOL);
-const UNPOSITIONED = new Set([...UNPOSITIONED_HELPERS].map(elfName));
+const TRACELESS_HELPERS = new Set(
+	Object.values(HELPERS)
+		.filter((helper) => !exitTraces(helper))
+		.map(elfName),
+);
 const DEFINITION_SECTION = "mal_poc_defs";
 
 function fixture(directory: string): Record<string, string> {
@@ -777,7 +781,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 				const symbol = relocations.find(
 					(relocation) => relocation.offset === field,
 				)?.symbol;
-				if (symbol !== undefined && !UNPOSITIONED.has(symbol)) {
+				if (symbol !== undefined && !TRACELESS_HELPERS.has(symbol)) {
 					if (position === undefined || !(position >= 0 && position <= rows))
 						problems.push(
 							`${entry.family.symbol}+${instruction.offset.toString(16)}: ${position}`,

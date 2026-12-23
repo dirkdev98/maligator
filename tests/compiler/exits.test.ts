@@ -1,0 +1,248 @@
+import { describe, expect, test } from "vitest";
+import {
+	COMPLETION_THROW,
+	FrameRecord,
+	HELPERS,
+	VM_COMPLETION_KIND_OFFSET,
+	VM_ROOT_FRAME_HEAD_OFFSET,
+} from "../../src/compiler/abi.ts";
+import {
+	cmpWImm,
+	decodeLocalBranch,
+	FP,
+	isAddImm,
+	isBl,
+	ldrb,
+	RET,
+	str,
+	sturW,
+} from "../../src/compiler/arm64.ts";
+import { emitFamily, familyInputs, solveProgram } from "../../src/compiler/compile.ts";
+import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
+import { analyzeProgram } from "./program.ts";
+import { disassemble, objdump } from "./x64-disassembler.ts";
+
+/**
+ * Owner: H, one description of a collecting exit for both backends. What a call asks of
+ * its site is read back from the machine code of each: roots, a position, and where an
+ * exception goes.
+ */
+
+const TARGETS = {
+	arm64: { arch: "arm64", minimumOs: "15.0", sdk: "15.0" },
+	"x86-64": { arch: "x86-64", sse41: false },
+} as const;
+type Arch = keyof typeof TARGETS;
+
+interface Exit {
+	readonly helper: string;
+	/** Whether the call runs with a root frame of its function that the collector sees. */
+	readonly rooted: boolean;
+	readonly positioned: boolean;
+	/** Where the code after the call goes for a pending exception, if it tests for one. */
+	readonly handler: number | undefined;
+	/** Whether it lies behind the first return, where only code for a miss is. */
+	readonly outOfLine: boolean;
+}
+
+/** The registers that code of either backend keeps the VM in and copies roots through. */
+const ARM64 = { vm: 19, scratch: 16 };
+
+function arm64Exits(object: Uint8Array): Array<Exit> {
+	const image = readMachO(object);
+	const text = image.sections[0]!;
+	const words = new Uint32Array(
+		object.slice(text.offset, text.offset + text.size).buffer,
+	);
+	const symbols = new Map(
+		relocationsOf(image, text).map(({ address, symbol }) => [address / 4, symbol]),
+	);
+	const setHead = str(ARM64.scratch, ARM64.vm, VM_ROOT_FRAME_HEAD_OFFSET);
+	const readCompletion = ldrb(ARM64.scratch, ARM64.vm, VM_COMPLETION_KIND_OFFSET);
+	const isPosition = (word: number) =>
+		(word & 0xffffffe0) >>> 0 === sturW(0, FP, FrameRecord.position);
+	const firstReturn = words.indexOf(RET);
+	const calls = [...words.keys()].filter((at) => isBl(words[at]!) && symbols.has(at));
+	return calls.map((at, index) => {
+		const before = words.subarray((calls[index - 1] ?? -1) + 1, at);
+		const after = words.subarray(at + 1, calls[index + 1]);
+		const test = after.findIndex(
+			(word, next) =>
+				word === readCompletion &&
+				after[next + 1] === cmpWImm(ARM64.scratch, COMPLETION_THROW),
+		);
+		return {
+			helper: symbols.get(at)!,
+			// Leaving restores the previous frame from memory, entering takes an address.
+			rooted: before.some(
+				(word, next) => word === setHead && isAddImm(before[next - 1]!),
+			),
+			positioned: before.some(isPosition),
+			handler:
+				test < 0
+					? undefined
+					: decodeLocalBranch(after[test + 2]!, (at + 1 + test + 2) * 4),
+			outOfLine: at > firstReturn,
+		};
+	});
+}
+
+function x64Exits(object: Uint8Array): Array<Exit> {
+	const { instructions, relocations } = disassemble(object);
+	const head = `qword ptr [rbx + 0x${VM_ROOT_FRAME_HEAD_OFFSET.toString(16)}]`;
+	const position = `dword ptr [rbp - 0x${(-FrameRecord.position).toString(16)}]`;
+	// The prologue names the position of the function itself.
+	const entry = instructions.find(({ operands }) => operands[0] === position);
+	const firstReturn = instructions.findIndex(({ mnemonic }) => mnemonic === "ret");
+	const calls = [...instructions.keys()].filter(
+		(at) => instructions[at]!.mnemonic === "call",
+	);
+	return calls.map((at, index) => {
+		const before = instructions.slice((calls[index - 1] ?? -1) + 1, at);
+		const after = instructions.slice(at + 1, calls[index + 1]);
+		const test = after.findIndex(
+			({ mnemonic, operands }) => mnemonic === "cmp" && operands[0] === "byte ptr [rbx]",
+		);
+		const field = instructions[at + 1]!.offset - 4;
+		const { symbol } = relocations.get(".text")!.find(({ offset }) => offset === field)!;
+		return {
+			helper: `_${symbol}`,
+			rooted: before.some(
+				({ operands }, next) =>
+					operands[0] === head && before[next - 1]!.mnemonic === "lea",
+			),
+			positioned: before.some(
+				(instruction) => instruction !== entry && instruction.operands[0] === position,
+			),
+			handler: test < 0 ? undefined : after[test + 1]!.target,
+			outOfLine: at > firstReturn,
+		};
+	});
+}
+
+/** The exits of `f` in the machine code of a program, in the order of the code. */
+function exitsOf(
+	arch: Arch,
+	files: Readonly<Record<string, string>>,
+	preciseRoots = true,
+): Array<Exit> {
+	const modules = analyzeProgram(new Map(Object.entries(files)), "main.js");
+	const program = solveProgram(
+		"main.js",
+		new Map([...modules].map(([id, { outline }]) => [id, outline])),
+		resolveSpecifier,
+	);
+	expect(program.diagnostics).toEqual([]);
+	const module = modules.get("main.js")!;
+	const summary = module.outline.families.find(({ name }) => name === "f")!;
+	const inputs = familyInputs(program, module.outline, summary);
+	const { object } = emitFamily(module, "f", inputs, {
+		...TARGETS[arch],
+		...(preciseRoots && { preciseRoots }),
+	});
+	return arch === "arm64" ? arm64Exits(object) : x64Exits(object);
+}
+
+const STATE = "export let count = 1, limit = 2; count = limit = Number(process.argv[2])";
+
+describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
+	const readsCode = test.skipIf(arch === "x86-64" && !objdump);
+	const exits = (body: string, declaration = STATE) =>
+		exitsOf(arch, {
+			"main.js": `${declaration}\nfunction f(o, g) { ${body} }\nconsole.log(f({}, () => {}))\n`,
+			"state.js": STATE,
+		});
+	/** The exits that call `helper`, of which there has to be at least one. */
+	const callsOf = (helper: string, body: string) => {
+		const found = exits(body).filter((exit) => exit.helper === helper);
+		expect(found, body).not.toEqual([]);
+		return found;
+	};
+
+	readsCode("a read of an initialized binding takes no exit", () => {
+		const taken = (body: string, declaration?: string) =>
+			exits(body, declaration).filter(({ outOfLine }) => !outOfLine);
+		expect(taken("return count")).toEqual([]);
+		expect(taken("return count", 'import { count } from "./state.js"')).toEqual([]);
+		expect(taken("return count === limit ? count : limit")).toEqual([]);
+		expect(taken("return [count]")).not.toEqual([]);
+	});
+
+	readsCode(
+		"a strict comparison asks nothing of its site and a loose one everything",
+		() => {
+			for (const body of [
+				"return o === g",
+				"if (g() !== o) g()",
+				"switch (o) { case g: return 1; case g(): return 2 }",
+				"try { return g() === o } catch { return g }",
+			])
+				for (const exit of callsOf(HELPERS.strictEquals, body))
+					expect(exit).toMatchObject({
+						rooted: false,
+						positioned: false,
+						handler: undefined,
+					});
+			for (const body of ["return o == g", "if (g() != o) g()"])
+				for (const exit of callsOf(HELPERS.binary, body)) {
+					expect(exit).toMatchObject({ rooted: true, positioned: true });
+					expect(exit.handler).toBeDefined();
+				}
+		},
+	);
+
+	readsCode("a call that collects but cannot throw asks for roots alone", () => {
+		for (const [helper, body] of [
+			[HELPERS.string, 'g("text"); return o'],
+			[HELPERS.string, 'try { return g("text", o) } catch { return o }'],
+			[HELPERS.typeof, "g(typeof o); return o"],
+			[HELPERS.functionValue, "g(f); return o"],
+		] as const)
+			for (const exit of callsOf(helper, body))
+				expect(exit).toMatchObject({
+					rooted: true,
+					positioned: false,
+					handler: undefined,
+				});
+		for (const [helper, body] of [
+			[HELPERS.getNamed, "g(o.text); return o"],
+			[HELPERS.getElement, "g(o[g]); return o"],
+			[HELPERS.unary, "g(~o); return o"],
+		] as const)
+			for (const exit of callsOf(helper, body)) {
+				expect(exit).toMatchObject({ rooted: true, positioned: true });
+				expect(exit.handler).toBeDefined();
+			}
+	});
+
+	readsCode("equal reads leave for the handler of their own block", () => {
+		const handlers = (body: string) =>
+			new Set(callsOf(HELPERS.getNamed, body).map(({ handler }) => handler)).size;
+		expect(handlers("g(o.a); try { g(o.a) } catch { return o }")).toBe(2);
+		expect(handlers("try { g(o.a) } catch { g(o.a) }")).toBe(2);
+		expect(
+			handlers("try { try { g(o.a) } catch { g(1) } g(o.a) } catch { g(2) } g(o.a)"),
+		).toBe(3);
+		// Without the handler the same reads leave for the same place.
+		expect(handlers("g(o.a); { g(o.a) } return o")).toBe(1);
+	});
+
+	readsCode(
+		"conservative roots publish nothing and change no other part of an exit",
+		() => {
+			const files = {
+				"main.js":
+					'function f(o, g) { g(typeof o, "a", o === g); try { return o.a } catch { return o.b } }\nconsole.log(f({}, () => {}))\n',
+			};
+			const summary = (precise: boolean) =>
+				exitsOf(arch, files, precise).map(({ helper, positioned, handler }) => ({
+					helper,
+					positioned,
+					tested: handler !== undefined,
+				}));
+			expect(exitsOf(arch, files, false).some(({ rooted }) => rooted)).toBe(false);
+			expect(summary(false)).toEqual(summary(true));
+		},
+	);
+});

@@ -316,6 +316,8 @@ export function computeIndex(program: ProgramText): RelocationIndex {
 			if (a.isBl(instruction)) {
 				resolved = a.blTarget(instruction, site);
 				siteKind = BRANCH;
+				// A call to a body the family's own misses share moves along with its code.
+				if (resolved > at && resolved < at + bytesOf) continue;
 				if (!familyAt.has(resolved) && !contains(program.textStarts, resolved))
 					throw new StaleIndex(
 						`the call at 0x${site.toString(16)} does not land on a symbol`,

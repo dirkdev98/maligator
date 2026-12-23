@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { definitionSymbol, FrameRecord } from "../../src/compiler/abi.ts";
+import { definitionSymbol, FrameRecord, NAME_SIZE } from "../../src/compiler/abi.ts";
 import { decodeLocalBranch, FP, stur, ZR } from "../../src/compiler/arm64.ts";
 import {
 	emitFamily,
@@ -14,7 +14,7 @@ import type {
 } from "../../src/compiler/compile.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
-import { readMachO } from "../../src/compiler/macho.ts";
+import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
 import { exactRootCandidates } from "../../src/compiler/root-map.ts";
 import { verifyObject, verifySsa } from "../../src/compiler/verify.ts";
 import { analyzeProgram } from "./program.ts";
@@ -24,7 +24,11 @@ const TARGET = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
 function compile(files: Record<string, string>): {
 	modules: Map<string, AnalyzedModule>;
 	program: ProgramFacts;
-	emit(moduleId: string, family: string): EmittedFamily;
+	emit(
+		moduleId: string,
+		family: string,
+		options?: { preciseRoots?: true },
+	): EmittedFamily;
 } {
 	const modules = analyzeProgram(new Map(Object.entries(files)), "main.js");
 	const program = solveProgram(
@@ -36,15 +40,13 @@ function compile(files: Record<string, string>): {
 	return {
 		modules,
 		program,
-		emit(moduleId, family) {
+		emit(moduleId, family, options) {
 			const module = modules.get(moduleId)!;
 			const summary = module.outline.families.find((entry) => entry.name === family)!;
-			return emitFamily(
-				module,
-				family,
-				familyInputs(program, module.outline, summary),
-				TARGET,
-			);
+			return emitFamily(module, family, familyInputs(program, module.outline, summary), {
+				...TARGET,
+				...options,
+			});
 		},
 	};
 }
@@ -91,6 +93,66 @@ describe("optimization", () => {
 			undefinedSymbols(compile(debugProgram(debug)).emit("lib.js", "step").object);
 		expect(helpersOf(true)).toContain("_mal_poc_call_method");
 		expect(helpersOf(false)).not.toContain("_mal_poc_call_method");
+	});
+});
+
+describe("misses that share a body", () => {
+	/** How many places of `f` call a helper. */
+	const callsTo = (
+		helper: string,
+		body: string,
+		options: { preciseRoots?: true } = {},
+	) => {
+		const { object } = compile({
+			"main.js": `function f(o, g) { ${body} }\nconsole.log(f({}, () => {}))\n`,
+		}).emit("main.js", "f", options);
+		const image = readMachO(object);
+		return relocationsOf(image, image.sections[0]!).filter(
+			({ symbol }) => symbol === helper,
+		).length;
+	};
+	const reads = "return [o.a, o.b, o.c, o.d, o.e]";
+	const strings = 'return [g("a"), g("b"), g("c"), g("d"), g("e")]';
+
+	test("named reads and strings each call their helper from one place", () => {
+		expect(callsTo("_mal_poc_get", reads)).toBe(1);
+		expect(
+			callsTo("_mal_poc_get", "let s = 0; for (;;) s += o.a + o.b + o.c + o.d"),
+		).toBe(1);
+		expect(callsTo("_mal_poc_string", strings)).toBe(1);
+	});
+
+	test("a read inside a handler keeps the call that leaves for it", () => {
+		expect(callsTo("_mal_poc_get", `try { g(o.x); g(o.y) } catch { g() } ${reads}`)).toBe(
+			3,
+		);
+	});
+
+	test("exact roots differ per read, so each keeps its own call", () => {
+		expect(callsTo("_mal_poc_get", reads, { preciseRoots: true })).toBe(5);
+	});
+
+	test("a string can't throw, so it shares its call inside a handler too", () => {
+		expect(callsTo("_mal_poc_string", `try { ${strings} } catch { g() }`)).toBe(1);
+	});
+
+	test("empty bindings throw from one place, and to a handler from their own", () => {
+		const throwing = (body: string) => {
+			const { object } = compile({
+				"main.js": `const around = (g) => { const f = function f() { ${body} }; g(f); let a = g, b = g, c = g, d = g; g(() => { a = b; b = c; c = d; d = a }) }\naround((it) => { try { it() } catch {} })\n`,
+			}).emit("main.js", "around/f");
+			const image = readMachO(object);
+			return relocationsOf(image, image.sections[0]!).filter(
+				({ symbol }) => symbol === "_mal_poc_throw_uninitialized",
+			).length;
+		};
+		const bindings = "return [a, b, c, d]";
+		expect(throwing(bindings)).toBe(1);
+		expect(throwing(`try { ${bindings} } catch { return 0 }`)).toBe(4);
+	});
+
+	test("a few reads are shorter without a shared body", () => {
+		expect(callsTo("_mal_poc_get", "return [o.a, o.b]")).toBe(2);
 	});
 });
 
@@ -237,6 +299,51 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 				frameSize: family.frameSize,
 			}),
 		).toThrow(`branch at ${offset} leaves the function`);
+	});
+
+	test.each([
+		[
+			"a call into the middle of other code",
+			(words: Uint32Array, call: number) => {
+				words[call] = words[call]! + 1;
+			},
+			/call at \d+ enters code at \d+ that other code runs into/,
+		],
+		[
+			"a shared body that runs code while its return address is saved",
+			(words: Uint32Array) => {
+				const NOP = 0xd503201f;
+				words[words.lastIndexOf(0xa8c17bfd, words.lastIndexOf(0xa8c17bfd) - 1)] = NOP;
+			},
+			/return address saved at \d+ for more than a call/,
+		],
+	])("%s is rejected", (_, damage, message) => {
+		const family = compile({
+			"main.js":
+				"function f(o) { return [o.a, o.b, o.c, o.d, o.e] }\nconsole.log(f({}))\n",
+		}).emit("main.js", "f");
+		const object = family.object.slice();
+		const text = readMachO(object).sections[0]!;
+		const words = new Uint32Array(
+			object.buffer,
+			object.byteOffset + text.offset,
+			text.size / 4,
+		);
+		const call = words.findIndex(
+			(word) => word >>> 26 === 0x25 && (word & 0x03ffffff) !== 0,
+		);
+		expect(call).toBeGreaterThan(0);
+		const check = () =>
+			verifyObject(object, {
+				symbol: family.symbol,
+				definition: definitionSymbol(family.symbol),
+				sites: 5 * NAME_SIZE + 8,
+				references: new Set(family.references),
+				frameSize: family.frameSize,
+			});
+		expect(check).not.toThrow();
+		damage(words, call);
+		expect(check).toThrow(message);
 	});
 
 	test("a return that leaves its frame record for a later stack walk is rejected", () => {

@@ -424,7 +424,6 @@ static const char *prepare_operation(
     case MAL_OP_CALL_VALUE:
     case MAL_OP_CALL_METHOD:
     case MAL_OP_JUMP:
-    case MAL_OP_MODULE_READ:
     case MAL_OP_MODULE_INITIALIZE:
     case MAL_OP_MODULE_ASSIGN:
     case MAL_OP_RUNTIME:
@@ -441,6 +440,11 @@ static const char *prepare_operation(
                    : "a branch targets no block without parameters";
     case MAL_OP_CLOSURE:
         return in_range(a, closure_count) && is_vector(family, b) ? nullptr : "a closure is out of range";
+    case MAL_OP_MODULE_READ:
+        if (!in_range(a, callee_count) || !(b == -1 && c < 0 ? true : in_range(b, name_count)))
+            return "a module binding is out of range";
+        if (b >= 0) data->name = new_name(family->arena, names[b].bytes, names[b].length);
+        return b < 0 || data->name != nullptr ? nullptr : "out of memory";
     case MAL_OP_CAPTURE_READ:
         if (family->kind != FAMILY_CLOSURE || a < 0) return "a capture read is outside a closure";
         if ((uint32_t) a >= family->capture_reads) family->capture_reads = (uint32_t) a + 1;
@@ -492,7 +496,6 @@ static const char *prepare_operation(
         return in_range(a, length) ? nullptr : "a callee is out of range";
     case MAL_OP_CALL_METHOD:
         return in_range(a, length) && c >= 1 ? nullptr : "a method call has no receiver";
-    case MAL_OP_MODULE_READ:
     case MAL_OP_MODULE_INITIALIZE:
     case MAL_OP_MODULE_ASSIGN:
         return in_range(a, callee_count) && c == (family->op[index] == MAL_OP_MODULE_ASSIGN ? 3 : 2)
@@ -1340,6 +1343,8 @@ static __attribute__((noinline)) MalValue execute(
                 runtime = false;
                 break;
             case MAL_OP_MODULE_READ:
+                result = mal_poc_module_read(vm, binding->rows[data->definition], data->name, c);
+                break;
             case MAL_OP_MODULE_INITIALIZE:
             case MAL_OP_MODULE_ASSIGN:
                 gather(list, values, family->operands, b, c);

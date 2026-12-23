@@ -9,11 +9,13 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 93;
+export const PACK_ABI_VERSION = 94;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
 	binary: "_mal_poc_binary",
+	strictEquals: "_mal_poc_strict_equals",
+	typeof: "_mal_poc_typeof",
 	stringEqualsCodeUnit: "_mal_poc_string_equals_code_unit",
 	codeUnit: "_mal_poc_code_unit",
 	cachedCodeUnit: "_mal_poc_cached_code_unit",
@@ -66,6 +68,8 @@ export const HELPERS = {
 	copyContext: "_mal_poc_copy_context",
 	assetHandle: "_mal_poc_asset_handle",
 	moduleBinding: "_mal_poc_module_binding",
+	moduleRead: "_mal_poc_module_read",
+	throwUninitialized: "_mal_poc_throw_uninitialized",
 	functionValue: "_mal_poc_function_value",
 	await: "_mal_poc_await",
 	generatorComplete: "_mal_poc_generator_complete",
@@ -204,6 +208,12 @@ export const VM_ENTRY_STACK_LIMIT_OFFSET = 32;
  * there, so isolates that run one image never see each other's atoms and shapes.
  */
 export const VM_COMPILED_STATE_OFFSET = 80;
+/**
+ * From those state blocks back to the isolate's array of module cells, indexed like
+ * them: a module's bindings that other code can observe, each empty until initialized.
+ * The array and the cells stay where they are for as long as the isolate runs.
+ */
+export const STATE_MODULE_CELLS_OFFSET = -40;
 export const VM_ROOT_FRAME_HEAD_OFFSET = 64;
 
 /** A stack-owned MalRootFrame and its embedded MalFrameDescriptor. */
@@ -274,6 +284,13 @@ export const OBJECT_PROTOTYPE_FLAG = 1 << 5;
 export const OBJECT_STORAGE_MASK = 3 << 14;
 export const OBJECT_EXTERNAL_STORAGE = 2 << 14;
 export const OBJECT_SHAPE_OFFSET = 8;
+/** `MalShape`'s u16 count of properties, and its `MalShapeProp` rows, which begin with the key. */
+export const SHAPE_COUNT_OFFSET = 4;
+export const SHAPE_PROPERTIES_OFFSET = 8;
+export const SHAPE_PROPERTY_SIZE = 16;
+/** `MalSymbol`'s flag word; its high bits are the one-based property hint of a private name. */
+export const SYMBOL_FLAGS_OFFSET = 4;
+export const SYMBOL_HINT_SHIFT = 5;
 /** A compact object's first field, after the object and its prototype word. */
 export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
 /**
@@ -539,35 +556,6 @@ export const FrameRecord = {
 export const HIDDEN_FRAME = -1;
 /** `mal_poc_frames`, the descriptor every record names. */
 export const FRAMES_SYMBOL = "_mal_poc_frames";
-/**
- * Helpers that never allocate, run JavaScript or capture a stack trace, so a call
- * needs neither published roots nor a position: code calls them directly. An operation
- * that cannot collect calls no others.
- */
-export const DIRECT_HELPERS: ReadonlySet<string> = new Set([
-	HELPERS.toBoolean,
-	HELPERS.stringEqualsCodeUnit,
-	HELPERS.codeUnit,
-	HELPERS.cachedCodeUnit,
-	HELPERS.captureStore,
-	HELPERS.throw,
-	HELPERS.catch,
-	HELPERS.resume,
-]);
-/**
- * Helpers that neither run JavaScript nor throw, so no stack trace is captured
- * while they run and a call needs no position.
- */
-export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
-	...DIRECT_HELPERS,
-	HELPERS.exceptionPending,
-	HELPERS.enter,
-	HELPERS.leave,
-	HELPERS.leaveFields,
-	HELPERS.stackOverflow,
-	HELPERS.string,
-	HELPERS.functionValue,
-]);
 /**
  * `mal_poc_source_root`: the file URL of the package root with a trailing slash,
  * NUL-terminated, which a link defines in an object of its own. The pack prefixes it

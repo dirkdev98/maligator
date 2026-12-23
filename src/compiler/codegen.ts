@@ -47,7 +47,6 @@ import {
 	ISOLATE_MARKING_OFFSET,
 	VM_ISOLATE_OFFSET,
 	COMPLETION_THROW,
-	DIRECT_HELPERS,
 	DEFERRED_ITERATOR_RECORD_SLOTS,
 	DefinitionField,
 	directRuntimeHelper,
@@ -60,12 +59,18 @@ import {
 	HeapType,
 	HELPERS,
 	INT32_CLASS,
+	KEY_SIZE,
 	ITERATOR_RECORD_COUNT_OFFSET,
 	int32Of,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_FLAGS_OFFSET,
 	OBJECT_PROTOTYPE_FLAG,
 	OBJECT_SHAPE_OFFSET,
+	SHAPE_COUNT_OFFSET,
+	SHAPE_PROPERTIES_OFFSET,
+	SHAPE_PROPERTY_SIZE,
+	SYMBOL_FLAGS_OFFSET,
+	SYMBOL_HINT_SHIFT,
 	OBJECT_STORAGE_MASK,
 	OBJECT_STORAGE_OFFSET,
 	SEMANTIC_EPOCH_INITIAL,
@@ -73,7 +78,6 @@ import {
 	SITE_CACHE_OFFSET,
 	SITE_CONSTANT_OFFSET,
 	SITE_SIZE,
-	UNPOSITIONED_HELPERS,
 	UnaryCode,
 	SITE_SYMBOL,
 	STATIC_CLASS_HIGH,
@@ -93,6 +97,7 @@ import {
 	TYPED_ARRAY_LENGTH_OFFSET,
 	TypedArrayKind,
 	Value,
+	STATE_MODULE_CELLS_OFFSET,
 	VM_COMPILED_STATE_OFFSET,
 	VM_ROOT_FRAME_HEAD_OFFSET,
 	RootFrame,
@@ -170,6 +175,7 @@ import {
 	ldrFloatIndexed,
 	ldrh,
 	ldrIndexed,
+	ldur,
 	ldrIntIndexed,
 	ldrW,
 	lslvW,
@@ -217,8 +223,19 @@ import {
 } from "./arm64.ts";
 import type { Condition, FRegister, Register, Relocation } from "./arm64.ts";
 import { dominates } from "./dominators.ts";
-import { effectsOf, mayCollect, OBSERVABLE } from "./effects.ts";
+import { effectsOf, OBSERVABLE } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
+import {
+	describeExitRoots,
+	exitCollects,
+	exitIsShared,
+	exitThrows,
+	exitTraces,
+	NO_READ,
+	operationRead,
+	pollPosition,
+} from "./exits.ts";
+import type { ExitSite } from "./exits.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
@@ -242,7 +259,6 @@ import {
 	literalCodeUnit,
 	MATH_INTRINSICS,
 	mayThrow,
-	isModuleBinding,
 	Op,
 	furtherFields,
 	pollsOnReturn,
@@ -263,12 +279,6 @@ import {
 	RegClass,
 } from "./regalloc.ts";
 import type { AllocationMode, Liveness } from "./regalloc.ts";
-import {
-	captureVectors,
-	frameInputRoots,
-	liveRootCandidates,
-	exactRootCandidates,
-} from "./root-map.ts";
 import type { Allocator } from "./scratch.ts";
 import { layoutSites } from "./sites.ts";
 import {
@@ -380,6 +390,8 @@ const PROBE_STEP = 4096;
 const VM = 19;
 /** Frame addressing beyond `DIRECT_OFFSET`; the verifier tracks it as a frame base. */
 const SCRATCH = 17;
+/** From how many sites on a function's code out of line shares a body. */
+const SHARED_SITES = 4;
 /**
  * Where a private entry takes its parameters by position: a Number in the double register
  * of that number, anything else in one of these. No value lives in any of them.
@@ -783,6 +795,9 @@ function mayCallAt(
 		case Op.Resuming:
 		case Op.Restore:
 			return false;
+		// An empty cell throws, so only a handler still needs a value after that call.
+		case Op.ModuleRead:
+			return ir.c[index]! >= 0 && ir.op[index + 1] === Op.Check;
 		case Op.ToString:
 			return types[a] !== Type.string;
 		case Op.Add:
@@ -912,7 +927,8 @@ function emit(
 			op === Op.Object ||
 			op === Op.MathCall ||
 			op === Op.Runtime ||
-			isModuleBinding(op)
+			op === Op.ModuleInitialize ||
+			op === Op.ModuleAssign
 		)
 			outgoing = Math.max(
 				outgoing,
@@ -979,35 +995,12 @@ function emit(
 	const slotBase = proofBase + loopChecks.count * 8;
 	const slot = (value: number) => slotBase + value * 8;
 	const rootBase = slot(ir.length);
-	const readPositions = new Set<number>([0]);
-	const pollReads = new Map<number, number>();
-	if (options.preciseRoots) {
-		for (let block = 0; block < ir.blocks; block++) {
-			if (!loopHeader[block]) continue;
-			let index = ir.blockStart[block]!;
-			while (ir.op[index] === Op.Phi) index++;
-			pollReads.set(block, 2 * index);
-			readPositions.add(2 * index);
-		}
-		for (let index = 0; index < ir.length; index++)
-			if (mayCollect(ir.op[index]!)) readPositions.add(2 * index);
-	}
-	const rootCandidates = options.preciseRoots
-		? exactRootCandidates(
-				ir,
-				body.located,
-				liveRootCandidates(
-					live,
-					[...readPositions].sort((a, b) => a - b),
-				),
-			)
-		: undefined;
-	const rawVectors = options.preciseRoots ? captureVectors(ir, analysis.phis) : undefined;
 	const enterStateSlot = invocationSlot + 16;
-	const implicitRoots = options.preciseRoots
-		? frameInputRoots(
-				ir,
-				readPositions,
+	const exitRoots = options.preciseRoots
+		? describeExitRoots(
+				analysis,
+				body.located,
+				live,
 				{
 					args: takesVector ? argsSlot : undefined,
 					env: envSlot,
@@ -1020,16 +1013,11 @@ function emit(
 				vectorReads,
 			)
 		: undefined;
-	let rootCapacity = 0;
-	for (const [read, values] of rootCandidates ?? [])
-		rootCapacity = Math.max(
-			rootCapacity,
-			values.length + (implicitRoots?.get(read)?.size ?? 0),
-		);
 	// The guarded Math path owns its argument vector and up to two temporary values, and the
 	// entry check what came in registers.
-	rootCapacity += options.preciseRoots ? outgoing / 8 + REGISTER_ARGUMENTS : 0;
-	const rootBytes = options.preciseRoots ? RootFrame.values + 8 * rootCapacity : 0;
+	const rootCapacity =
+		exitRoots === undefined ? 0 : exitRoots.capacity + outgoing / 8 + REGISTER_ARGUMENTS;
+	const rootBytes = exitRoots === undefined ? 0 : RootFrame.values + 8 * rootCapacity;
 	const frameSize = Math.ceil((rootBase + rootBytes + FRAME_RECORD_SIZE) / 16) * 16;
 	if (frameSize > MAX_FRAME) {
 		throw new CodegenLimit(
@@ -1137,15 +1125,9 @@ function emit(
 	 * The copy area is private to the collector. No allocator home can be cleared
 	 * by the shadow-stack walker or by a callee's register spills.
 	 */
-	const publishRoots = (
-		read: number,
-		extra: ReadonlyArray<number>,
-		acrossOnly: boolean,
-	) => {
-		if (!rootCandidates) return;
-		const candidates = read < 0 ? [] : rootCandidates.get(read);
-		if (!candidates) throw new Error(`${ir.name}: no root map for read position ${read}`);
-		const implicit = read < 0 ? [] : implicitRoots!.get(read)!;
+	const publishRoots = (read: number, site: ExitSite = {}) => {
+		if (exitRoots === undefined) return;
+		const { references, args, env } = exitRoots.at(read, site);
 		let count = 0;
 		const homes = new Set<number>();
 		const copy = (reg: Register) => {
@@ -1158,82 +1140,159 @@ function emit(
 			asm.emit(csel(TAG, TAG, ZR, Cond.NE));
 			return TAG;
 		};
-		for (const value of candidates) {
-			if (current.rep[value] !== BOXED || (acrossOnly && !liveAfter(live, value, read)))
-				continue;
-			const at = current.location[value]!;
-			const key = at === IN_SLOT ? slot(value) : -1 - at;
-			if ((at < 0 && at !== IN_SLOT) || at >= DOUBLE_BASE || homes.has(key))
-				throw new Error(`${ir.name}: v${value} has no unique tagged home at ${read}`);
-			homes.add(key);
-			if (at === IN_SLOT) load(TAG, slot(value));
-			const from = at === IN_SLOT ? TAG : at;
-			copy(rawVectors![value] ? boxPointer(from) : from);
-		}
-		let argumentsLive = false;
-		let envLive = false;
-		for (const offset of new Set([...implicit, ...extra])) {
-			if (offset === argsSlot) argumentsLive = true;
-			else if (offset === envSlot) envLive = true;
+		for (const { value, word, raw } of references) {
+			let from: Register = TAG;
+			if (value < 0) load(TAG, word);
 			else {
-				load(TAG, offset);
-				copy(resumable && offset === enterStateSlot ? boxPointer(TAG) : TAG);
+				if (current.rep[value] !== BOXED) continue;
+				const at = current.location[value]!;
+				const key = at === IN_SLOT ? slot(value) : -1 - at;
+				if ((at < 0 && at !== IN_SLOT) || at >= DOUBLE_BASE || homes.has(key))
+					throw new Error(`${ir.name}: v${value} has no unique tagged home at ${read}`);
+				homes.add(key);
+				if (at === IN_SLOT) load(TAG, slot(value));
+				else from = at;
 			}
+			copy(raw ? boxPointer(from) : from);
 		}
-		if (argumentsLive) {
+		if (args) {
 			load(TAG, argsSlot);
 			load(T0, argcSlot);
 			asm.emit(cmpImm(TAG, 0), csel(T0, T0, ZR, Cond.NE));
 			store(TAG, rootBase + RootFrame.args);
 			store(T0, rootBase + RootFrame.argc);
 		} else store(ZR, rootBase + RootFrame.argc);
-		if (envLive) load(TAG, envSlot);
-		store(envLive ? TAG : ZR, rootBase + RootFrame.env);
+		if (env) load(TAG, envSlot);
+		store(env ? TAG : ZR, rootBase + RootFrame.env);
 		asm.movConstant(TAG, BigInt(count) << 32n);
 		store(TAG, rootBase + RootFrame.descriptorOffset);
 		frameAddress(TAG, rootBase);
 		asm.emit(str(TAG, VM, VM_ROOT_FRAME_HEAD_OFFSET));
 	};
 	const unpublishRoots = () => {
-		if (!options.preciseRoots) return;
+		if (exitRoots === undefined) return;
 		load(TAG, rootBase + RootFrame.prev);
 		asm.emit(str(TAG, VM, VM_ROOT_FRAME_HEAD_OFFSET));
 	};
-	/** The root row of the current operation, whose contract has to expect a collection. */
-	const operationRoots = () => {
-		if (!mayCollect(ir.op[site]!))
-			throw new Error(`${ir.name}: v${site} calls a helper that may collect`);
-		return 2 * site;
+	/** The last helper or function called whose exception the code after it has yet to test. */
+	let untested: string | undefined;
+	const requireTested = () => {
+		if (untested !== undefined)
+			throw new Error(`${ir.name}: v${site} ignores an exception of ${untested}`);
 	};
-	const call = (
-		symbol: string,
-		read = operationRoots(),
-		extra: ReadonlyArray<number> = [],
-		acrossOnly = false,
-	) => {
-		publishRoots(read, extra, acrossOnly);
-		asm.bl(symbol);
-		unpublishRoots();
+	/** What an exit asks before the call of `symbol`: from the current operation or at `read`. */
+	const beginExit = (symbol: string, read?: number, exit?: ExitSite) => {
+		requireTested();
+		if (exitTraces(symbol)) storePosition();
+		if (exitCollects(symbol)) publishRoots(read ?? operationRead(ir, site), exit);
 	};
-	const callHelper = (
-		symbol: string,
-		read?: number,
-		extra?: ReadonlyArray<number>,
-		acrossOnly = false,
-	) => {
-		if (!UNPOSITIONED_HELPERS.has(symbol)) storePosition();
+	const endExit = (symbol: string) => {
+		if (exitCollects(symbol)) unpublishRoots();
+		if (exitThrows(symbol)) untested = symbol;
+	};
+	const callHelper = (symbol: string, read?: number, exit?: ExitSite) => {
+		beginExit(symbol, read, exit);
 		asm.emit(mov(0, VM));
-		if (DIRECT_HELPERS.has(symbol)) asm.bl(symbol);
-		else call(symbol, read, extra, acrossOnly);
+		asm.bl(symbol);
+		endExit(symbol);
+	};
+	/** Leaves the block after a call that always throws. */
+	const leaveWithException = (to: number) => {
+		untested = undefined;
+		asm.b(to);
 	};
 	/** Leaves for the handler when an exception is pending. Clobbers x16. */
 	const checkException = () => {
 		// Lowering ends a protected block only after operations that may throw, so an
 		// exception it does not expect would skip the handler.
-		if (!mayThrow(ir.op[site]!))
+		if (untested === undefined || !mayThrow(ir.op[site]!))
 			throw new Error(`${ir.name}: v${site} tests for an exception it cannot throw`);
+		untested = undefined;
 		asm.emit(ldrb(TAG, VM, VM_COMPLETION_KIND_OFFSET), cmpWImm(TAG, COMPLETION_THROW));
 		branchTo(Cond.EQ, handler);
+	};
+	/**
+	 * Code out of line that is the same at every site of its kind, emitted once behind
+	 * the function's blocks and entered by a local call. A site passes what differs in
+	 * registers that hold no allocated value, and goes on where the body returns.
+	 *
+	 * `named` and `string` call the runtime for a miss, where `exitIsShared` lets the
+	 * site: it passes its row, position and operands and gets the result in x0. `named`
+	 * leaves for the exception exit itself. `fields` is a leaf: it finishes a hit that
+	 * the site's own code does not cover.
+	 */
+	const sharedBody = (helper: string | undefined) => ({
+		helper,
+		label: asm.label(),
+		sites: 0,
+		used: false,
+	});
+	const shared = {
+		named: sharedBody(HELPERS.getNamed),
+		string: sharedBody(HELPERS.string),
+		uninitialized: sharedBody(HELPERS.throwUninitialized),
+		fields: sharedBody(undefined),
+	};
+	type SharedBody = typeof shared.named;
+	/** Whether enough sites came before this code, which runs behind the blocks. */
+	const isShared = ({ helper, sites }: SharedBody) =>
+		sites >= SHARED_SITES &&
+		(helper === undefined ||
+			exitIsShared(helper, {
+				leavesFunction: handler === exceptionExit,
+				preciseRoots: exitRoots !== undefined,
+			}));
+	const callShared = (body: SharedBody) => {
+		body.used = true;
+		asm.blLocal(body.label);
+	};
+	/** A shared call of `helper`, whose site passed its position in w3 if the exit traces. */
+	const emitSharedCall = ({ label, helper }: SharedBody, passOperands: () => void) => {
+		asm.bind(label);
+		if (exitTraces(helper!)) asm.emit(sturW(3, FP, FrameRecord.position));
+		passOperands();
+		asm.emit(mov(0, VM), stpPre(FP, LR, SP, -16));
+		asm.bl(helper!);
+		asm.emit(ldpPost(FP, LR, SP, 16));
+		if (exitThrows(helper!)) {
+			asm.emit(ldrb(TAG, VM, VM_COMPLETION_KIND_OFFSET), cmpWImm(TAG, COMPLETION_THROW));
+			// The exit follows the shared bodies, whatever the size of the function.
+			asm.bcond(Cond.EQ, exceptionExit);
+		}
+		asm.emit(RET);
+	};
+	const emitSharedBodies = () => {
+		if (shared.named.used)
+			// In: x1 the receiver, w2 the row of the name and its site.
+			emitSharedCall(shared.named, () => {
+				load(TAG, stateSlot);
+				asm.movInt32(3, SITE_SIZE);
+				asm.emit(smull(3, 2, 3), add(3, TAG, 3));
+				siteAddress(TAG, 0);
+				asm.emit(addLsl(2, TAG, 2, Math.log2(NAME_SIZE)));
+			});
+		if (shared.string.used)
+			// In: w1 which of the distinct strings.
+			emitSharedCall(shared.string, () => {
+				stateAddress(2, sites.strings.state);
+				siteAddress(TAG, sites.strings.offset);
+				asm.emit(
+					addLsl(2, 2, 1, Math.log2(KEY_SIZE)),
+					addLsl(1, TAG, 1, Math.log2(NAME_SIZE)),
+				);
+			});
+		if (shared.uninitialized.used) {
+			// In: x1 the name, w3 the position. Sites jump here, since it never comes back.
+			asm.bind(shared.uninitialized.label);
+			asm.emit(sturW(3, FP, FrameRecord.position), mov(0, VM));
+			asm.bl(HELPERS.throwUninitialized);
+			asm.b(exceptionExit);
+		}
+		if (shared.fields.used) {
+			asm.bind(shared.fields.label);
+			storedFields();
+			asm.emit(RET);
+		}
 	};
 	/** Emits `code` after the current version's blocks, for the same operation and handler. */
 	const later = (code: () => void) => {
@@ -2111,20 +2170,21 @@ function emit(
 				if (!targets) asm.b(done);
 			} else asm.b(slow);
 			asm.bind(slow);
-			const left = readBoxed(a, 2);
-			if (left !== 2) asm.emit(mov(2, left));
-			const right = readBoxed(b, 3);
-			if (right !== 3) asm.emit(mov(3, right));
-			asm.movInt32(1, BINARY_CODES[op]!);
+			const first = strict ? 1 : 2;
+			const left = readBoxed(a, first);
+			if (left !== first) asm.emit(mov(first, left));
+			const right = readBoxed(b, first + 1);
+			if (right !== first + 1) asm.emit(mov(first + 1, right));
 			if (strict) {
-				// The pack compares strictly without allocating.
-				storePosition();
-				asm.emit(mov(0, VM));
-				asm.bl(HELPERS.binary);
-			} else {
-				callHelper(HELPERS.binary);
-				checkException();
+				callHelper(HELPERS.strictEquals);
+				asm.emit(tstByte(0));
+				finish(unequal ? Cond.EQ : Cond.NE);
+				if (!targets) asm.b(done);
+				return;
 			}
+			asm.movInt32(1, BINARY_CODES[op]!);
+			callHelper(HELPERS.binary);
+			checkException();
 			if (targets) {
 				asm.movConstant(T0, Value.true);
 				asm.emit(cmp(0, T0));
@@ -2468,19 +2528,20 @@ function emit(
 			asm.emit(mov(1, 0));
 			siteAddress(2, offset + NAME_SIZE);
 			stateAddress(3, state + SITE_SIZE);
-			callHelper(HELPERS.getNamed, 2 * index, [...argumentsOnStack, receiverSlot], true);
+			callHelper(HELPERS.getNamed, 2 * index, {
+				words: [...argumentsOnStack, receiverSlot],
+				usedOperands: true,
+			});
 			checkException();
 			store(0, methodSlot);
 			asm.emit(mov(1, 0));
 			load(2, receiverSlot);
 			asm.emit(movSp(3, SP));
 			asm.movInt32(4, count);
-			callHelper(
-				HELPERS.callMethod,
-				2 * index,
-				[...argumentsOnStack, receiverSlot, methodSlot],
-				true,
-			);
+			callHelper(HELPERS.callMethod, 2 * index, {
+				words: [...argumentsOnStack, receiverSlot, methodSlot],
+				usedOperands: true,
+			});
 			checkException();
 			if (!speculative) {
 				resultBoxed(index, 0);
@@ -2619,7 +2680,7 @@ function emit(
 		const callLoaded = () => {
 			asm.bl(HELPERS.callLoaded);
 			if (!speculative) return;
-			unpublishRoots();
+			endExit(HELPERS.callLoaded);
 			checkException();
 			exitTo(generic, index, 0);
 		};
@@ -2633,8 +2694,7 @@ function emit(
 			asm.movConstant(7, 0n);
 		};
 		if (!passes) storeArguments(start + prefix, count);
-		publishRoots(operationRoots(), [], false);
-		storePosition();
+		beginExit(HELPERS.callLoaded);
 		const callee = readBoxed(ir.operands[start]!, 6);
 		if (callee !== 6) asm.emit(mov(6, callee));
 		if (op === Op.GuardedCallMethod) {
@@ -2661,7 +2721,7 @@ function emit(
 			asm.bl(inputs.callee(ir.a[index]!));
 			const unboxed = signature?.returns === Type.number;
 			if (unboxed) {
-				unpublishRoots();
+				endExit(HELPERS.callLoaded);
 				takeResult(index, signature);
 				asm.bind(returned);
 			}
@@ -2674,7 +2734,7 @@ function emit(
 				callLoaded();
 				if (speculative) return;
 				if (unboxed) {
-					unpublishRoots();
+					endExit(HELPERS.callLoaded);
 					resultBoxed(index, 0);
 					checkException();
 				}
@@ -2684,7 +2744,7 @@ function emit(
 		}
 		if (realms && speculative) return;
 		asm.bind(returned);
-		unpublishRoots();
+		endExit(HELPERS.callLoaded);
 		resultBoxed(index, 0);
 		checkException();
 	};
@@ -3012,7 +3072,7 @@ function emit(
 				if (at >= DOUBLE_BASE) storeDouble(at - DOUBLE_BASE, offset);
 				else store(at, offset);
 			}
-			callHelper(HELPERS.enter, pollReads.get(block) ?? 0);
+			callHelper(HELPERS.enter, 2 * pollPosition(ir, block));
 			for (const at of kept) {
 				const offset = pollBase + pollSlot.get(at)! * 8;
 				if (at >= DOUBLE_BASE) loadDouble(at - DOUBLE_BASE, offset);
@@ -3060,12 +3120,16 @@ function emit(
 				while (entry < entries.length && entries[entry]!.after + 1 === index)
 					asm.bind(entries[entry++]!.label);
 				emitOperation(block, index);
+				requireTested();
 			}
 		}
 		while (deferred.length > 0) {
 			const pending = deferred;
 			deferred = [];
-			for (const code of pending) code();
+			for (const code of pending) {
+				code();
+				requireTested();
+			}
 		}
 	};
 
@@ -3128,6 +3192,40 @@ function emit(
 		branchTo(Cond.NE, miss);
 	};
 	/**
+	 * `fieldBase` for an object whose fields are not in its cell. A shape with fields
+	 * never sits on deferred storage, which leaves embedded storage, whose record begins
+	 * after the prefix, and external storage, which points at its record there.
+	 */
+	const storedFields = () => {
+		const record = asm.label();
+		asm.emit(addImm(CELL, CELL, OBJECT_STORAGE_OFFSET));
+		asm.tbz(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), record);
+		asm.emit(ldr(CELL, CELL, 0));
+		asm.bind(record);
+		asm.emit(
+			ldr(CELL, CELL, STORAGE_FIELDS_OFFSET),
+			subImm(CELL, CELL, OBJECT_COMPACT_FIELDS_OFFSET),
+		);
+	};
+	/**
+	 * Moves x<CELL>, an object with at least one field and its flags in w<TAG>, so that
+	 * `OBJECT_COMPACT_FIELDS_OFFSET` from it reaches the first field.
+	 */
+	const fieldBase = () => {
+		const stored = asm.label();
+		const fields = asm.label();
+		asm.emit(tstWImm(TAG, OBJECT_STORAGE_MASK));
+		branchTo(Cond.NE, stored);
+		asm.bind(fields);
+		shared.fields.sites++;
+		later(() => {
+			asm.bind(stored);
+			if (isShared(shared.fields)) callShared(shared.fields);
+			else storedFields();
+			asm.b(fields);
+		});
+	};
+	/**
 	 * x<CELL> = the address of the own data field a named access's site caches for the
 	 * object in x<object>, less `OBJECT_COMPACT_FIELDS_OFFSET`; otherwise branches to
 	 * `miss`. This is the runtime's monomorphic hit, `mal_vm_property_try_load_static`
@@ -3162,28 +3260,37 @@ function emit(
 			asm.emit(tstWImm(TAG, OBJECT_PROTOTYPE_FLAG));
 			branchTo(Cond.NE, miss);
 		}
-		const stored = asm.label();
-		const fields = asm.label();
-		asm.emit(tstWImm(TAG, OBJECT_STORAGE_MASK));
-		branchTo(Cond.NE, stored);
-		asm.bind(fields);
+		fieldBase();
 		asm.emit(ldrb(TAG, ROW, at + CACHE_SLOT_OFFSET), addLsl(CELL, CELL, TAG, 3));
-		later(() => {
-			// A shape with fields never sits on deferred storage, which leaves embedded
-			// storage, whose record begins after the prefix, and external storage,
-			// which points at its record there.
-			const record = asm.label();
-			asm.bind(stored);
-			asm.emit(addImm(CELL, CELL, OBJECT_STORAGE_OFFSET));
-			asm.tbz(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), record);
-			asm.emit(ldr(CELL, CELL, 0));
-			asm.bind(record);
-			asm.emit(
-				ldr(CELL, CELL, STORAGE_FIELDS_OFFSET),
-				subImm(CELL, CELL, OBJECT_COMPACT_FIELDS_OFFSET),
-			);
-			asm.b(fields);
-		});
+	};
+	/**
+	 * The own field that a private name's hint points at, loaded into x<LOADED>. The
+	 * hint is a one-based index into the shape's properties that any instance may have
+	 * set, so the property there has to carry the name itself. A miss, which leaves for
+	 * `miss`, says nothing yet about whether the object has the field.
+	 */
+	const privateField = (object: Register, key: Register, miss: number) => {
+		requireCell(CELL, object, heapType.object, miss);
+		asm.emit(
+			andImm(ROW, key, Value.payload),
+			ldrW(ROW, ROW, SYMBOL_FLAGS_OFFSET),
+			lsr(ROW, ROW, SYMBOL_HINT_SHIFT),
+			subsWImm(ROW, ROW, 1),
+			ldr(WORD, CELL, OBJECT_SHAPE_OFFSET),
+			ldrh(TAG, WORD, SHAPE_COUNT_OFFSET),
+			cmpW(ROW, TAG),
+		);
+		branchTo(Cond.HS, miss);
+		asm.emit(
+			ldr(WORD, WORD, SHAPE_PROPERTIES_OFFSET),
+			addLsl(WORD, WORD, ROW, Math.log2(SHAPE_PROPERTY_SIZE)),
+			ldr(WORD, WORD, 0),
+			cmp(WORD, key),
+		);
+		branchTo(Cond.NE, miss);
+		asm.emit(ldrh(TAG, CELL, OBJECT_FLAGS_OFFSET));
+		fieldBase();
+		asm.emit(addLsl(CELL, CELL, ROW, 3), ldr(LOADED, CELL, OBJECT_COMPACT_FIELDS_OFFSET));
 	};
 	/**
 	 * A register whose low word holds an element access's key as an array index, when
@@ -3825,10 +3932,9 @@ function emit(
 				emitBitwise(index);
 				return;
 			case Op.TypeOf: {
-				const from = readBoxed(a, 2);
-				if (from !== 2) asm.emit(mov(2, from));
-				asm.movInt32(1, UnaryCode.typeOf);
-				callHelper(HELPERS.unary);
+				const from = readBoxed(a, 1);
+				if (from !== 1) asm.emit(mov(1, from));
+				callHelper(HELPERS.typeof);
 				resultBoxed(index, 0);
 				return;
 			}
@@ -3872,22 +3978,22 @@ function emit(
 			case Op.Call: {
 				const signature = calledSignature(ir, index);
 				if (signature !== undefined) {
-					publishRoots(operationRoots(), [], false);
-					storePosition();
+					const callee = inputs.callee(a);
+					beginExit(callee);
 					passArguments(signature, b, c);
 					asm.emit(mov(0, VM));
 					asm.movConstant(1, Value.undefined);
 					asm.movConstant(5, 0n);
 					if (furtherFields(ir, index) > 0) asm.emit(movSp(ENTRY_VECTOR, SP));
-					asm.bl(inputs.callee(a));
-					unpublishRoots();
+					asm.bl(callee);
+					endExit(callee);
 					takeResult(index, signature);
 					return;
 				}
 				const inRegisters = passesInRegisters(c) && furtherFields(ir, index) === 0;
 				if (!inRegisters) storeArguments(b, c);
-				publishRoots(operationRoots(), [], false);
-				storePosition();
+				const callee = inputs.callee(a);
+				beginExit(callee);
 				asm.emit(mov(0, VM));
 				asm.movConstant(1, Value.undefined);
 				if (inRegisters) passRegisters(b, c);
@@ -3899,8 +4005,8 @@ function emit(
 				}
 				asm.movConstant(5, 0n);
 				asm.movConstant(6, Value.undefined);
-				asm.bl(inputs.callee(a));
-				unpublishRoots();
+				asm.bl(callee);
+				endExit(callee);
 				helperResult();
 				return;
 			}
@@ -4019,11 +4125,17 @@ function emit(
 				branchTo(Cond.EQ, slow);
 				commitGeneral(index, to);
 				asm.bind(done);
+				shared.string.sites++;
 				later(() => {
 					asm.bind(slow);
-					siteAddress(1, offset);
-					stateAddress(2, key);
-					callHelper(HELPERS.string);
+					if (isShared(shared.string)) {
+						asm.movInt32(1, (offset - sites.strings.offset) / NAME_SIZE);
+						callShared(shared.string);
+					} else {
+						siteAddress(1, offset);
+						stateAddress(2, key);
+						callHelper(HELPERS.string);
+					}
 					resultBoxed(index, 0);
 					asm.b(done);
 				});
@@ -4055,7 +4167,45 @@ function emit(
 				commitGeneral(index, to);
 				return;
 			}
-			case Op.ModuleRead:
+			case Op.ModuleRead: {
+				const to = defGeneral(index);
+				asm.address(T0, inputs.calleeRow(a));
+				asm.emit(
+					ldrW(T0, T0, DefinitionField.function),
+					ldr(T1, VM, VM_COMPILED_STATE_OFFSET),
+					ldur(T1, T1, STATE_MODULE_CELLS_OFFSET),
+					ldrIndexed(T1, T1, T0),
+				);
+				const offset = (c < 0 ? ~c : c) * 8;
+				if (offset <= DIRECT_OFFSET) asm.emit(ldr(to, T1, offset));
+				else {
+					asm.movInt32(TAG, offset >>> 3);
+					asm.emit(ldrIndexed(to, T1, TAG));
+				}
+				asm.movConstant(TAG, Value.empty);
+				asm.emit(cmp(to, TAG));
+				if (c < 0) {
+					asm.movConstant(TAG, Value.undefined);
+					asm.emit(csel(to, TAG, to, Cond.EQ));
+					resultBoxed(index, to);
+					return;
+				}
+				if (handler !== exceptionExit && ir.op[index + 1] !== Op.Check)
+					throw new Error(`${ir.name}: v${index} may throw inside its block`);
+				const empty = asm.label();
+				branchTo(Cond.EQ, empty);
+				resultBoxed(index, to);
+				// An empty cell always throws, so this never comes back.
+				later(() => {
+					asm.bind(empty);
+					asm.address(1, inputs.calleeRow(a));
+					siteAddress(2, sites.offsets.get(index)!);
+					asm.movInt32(3, c);
+					callHelper(HELPERS.moduleRead);
+					leaveWithException(handler);
+				});
+				return;
+			}
 			case Op.ModuleInitialize:
 			case Op.ModuleAssign:
 				storeArguments(b, c);
@@ -4115,6 +4265,20 @@ function emit(
 						return;
 					}
 				}
+				if (name === "loadPrivate") {
+					const miss = asm.label();
+					const done = asm.label();
+					const object = readBoxed(ir.operands[b]!, T0);
+					privateField(object, readBoxed(ir.operands[b + 1]!, T1), miss);
+					resultBoxed(index, LOADED);
+					asm.bind(done);
+					later(() => {
+						asm.bind(miss);
+						callRuntime(index, a, b, c);
+						asm.b(done);
+					});
+					return;
+				}
 				// Skipping an active array cursor differs from a step only in the runtime call.
 				if (name === "iteratorStep" || name === "iteratorSkip") {
 					emitIteratorStep(index, a, b, c);
@@ -4162,12 +4326,23 @@ function emit(
 					}
 				} else resultBoxed(index, LOADED);
 				asm.bind(done);
-				if (tdz)
+				if (tdz) {
+					shared.uninitialized.sites++;
+					// An empty slot always throws, so this never comes back.
 					later(() => {
 						asm.bind(miss);
-						callRuntime(index, a, b, c);
-						asm.b(done);
+						const name = readBoxed(ir.operands[b + c - 1]!, 1);
+						if (name !== 1) asm.emit(mov(1, name));
+						if (isShared(shared.uninitialized)) {
+							shared.uninitialized.used = true;
+							asm.movInt32(3, positionRow(inputs.positions, ir.position[site]!) + 1);
+							asm.b(shared.uninitialized.label);
+						} else {
+							callHelper(HELPERS.throwUninitialized);
+							leaveWithException(handler);
+						}
 					});
+				}
 				return;
 			}
 			case Op.Rest: {
@@ -4303,6 +4478,7 @@ function emit(
 					resultBoxed(index, LOADED);
 				} else emitOwnSlot(miss);
 				asm.bind(done);
+				shared.named.sites++;
 				later(() => {
 					asm.bind(miss);
 					if (specialized) {
@@ -4312,10 +4488,20 @@ function emit(
 						asm.bind(fallback);
 					}
 					if (object !== 1) asm.emit(mov(1, object));
-					siteAddress(2, siteOffset);
-					stateAddress(3, stateOffset);
-					callHelper(HELPERS.getNamed);
-					helperResult();
+					if (isShared(shared.named)) {
+						const row = siteOffset / NAME_SIZE;
+						if (row * SITE_SIZE !== stateOffset)
+							throw new Error(`${ir.name}: v${index} has no site at its name's row`);
+						asm.movInt32(2, row);
+						asm.movInt32(3, positionRow(inputs.positions, ir.position[site]!) + 1);
+						callShared(shared.named);
+						resultBoxed(index, 0);
+					} else {
+						siteAddress(2, siteOffset);
+						stateAddress(3, stateOffset);
+						callHelper(HELPERS.getNamed);
+						helperResult();
+					}
 					asm.b(done);
 				});
 				return;
@@ -4593,7 +4779,7 @@ function emit(
 				const value = readBoxed(a, 1);
 				if (value !== 1) asm.emit(mov(1, value));
 				callHelper(HELPERS.throw);
-				asm.b(exceptionExit);
+				leaveWithException(exceptionExit);
 				return;
 			}
 			case Op.Resuming: {
@@ -4639,7 +4825,7 @@ function emit(
 					asm.bind(thrown);
 					load(1, invocationSlot);
 					callHelper(HELPERS.throw);
-					asm.b(handler);
+					leaveWithException(handler);
 				});
 				return;
 			}
@@ -4778,7 +4964,7 @@ function emit(
 	callHelper(
 		HELPERS.enter,
 		0,
-		ir.signature === undefined ? parameters.map(slot) : undefined,
+		ir.signature === undefined ? { words: parameters.map(slot) } : undefined,
 	);
 	asm.emit(tstByte(0));
 	branchTo(Cond.EQ, exceptionExit);
@@ -4803,12 +4989,13 @@ function emit(
 		epilogue();
 	}
 
+	emitSharedBodies();
 	// A pending exception returns undefined; the caller's own check propagates it.
 	asm.bind(exceptionExit);
 	if (ir.generator) {
 		load(1, invocationSlot + 16);
 		asm.movConstant(2, Value.undefined);
-		callHelper(HELPERS.generatorComplete, -1, [enterStateSlot]);
+		callHelper(HELPERS.generatorComplete, NO_READ, { words: [enterStateSlot] });
 	} else asm.movConstant(0, Value.undefined);
 	epilogue();
 
@@ -4829,7 +5016,9 @@ function emit(
 		keyCount: sites.keyCount,
 	};
 
+	/** Returns, which leaves a pending exception to the caller's own test. */
 	function epilogue(): void {
+		untested = undefined;
 		asm.emit(stur(ZR, FP, FrameRecord.descriptor));
 		savedGeneral.forEach((reg, entry) => load(reg, saveBase + entry * 8));
 		savedDouble.forEach((reg, entry) =>

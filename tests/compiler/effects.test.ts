@@ -3,7 +3,7 @@ import { Effect, effectsOf, isPure } from "../../src/compiler/effects.ts";
 import { isTerminator, mayThrow, Op } from "../../src/compiler/ir.ts";
 
 function effectsWith(op: number, facts: { primitive: boolean }): number {
-	return effectsOf({ op: [op], a: [0], b: [0], constantRefs: [] }, 0, {
+	return effectsOf({ op: [op], a: [0], b: [0], c: [0], constantRefs: [] }, 0, {
 		isPrimitive: () => facts.primitive,
 		mayBeString: () => true,
 	});

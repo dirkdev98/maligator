@@ -24,10 +24,13 @@ export interface SiteLayout {
 	/** The section offset of the first row of each operation that has one. */
 	readonly offsets: ReadonlyMap<number, number>;
 	/**
-	 * The state block offset of each such operation's first site or key: the sites,
-	 * in operation order, then the literal state and interned string keys.
+	 * The state block offset of each such operation's first site or key: the sites of
+	 * named accesses, whose n-th belongs to the section's n-th row, the other sites, then
+	 * the literal state and interned string keys.
 	 */
 	readonly state: ReadonlyMap<number, number>;
+	/** The row and key of the first distinct string. The n-th has the n-th after them. */
+	readonly strings: { readonly offset: number; readonly state: number };
 	/** The `MalPocSite` rows and literal state words of the family's state block. */
 	readonly siteCount: number;
 	readonly keyCount: number;
@@ -44,6 +47,7 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 	const names: Array<{ row: number; name: string }> = [];
 	let size = 0;
 	let siteCount = 0;
+	const elements: Array<number> = [];
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const named = op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy;
@@ -56,10 +60,8 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 			});
 			size += NAME_SIZE;
 			siteCount++;
-		} else if (op === Op.GetElement || op === Op.UnitElement) {
-			state.set(index, siteCount * SITE_SIZE);
-			siteCount++;
-		} else if (op === Op.MathCall) {
+		} else if (op === Op.GetElement || op === Op.UnitElement) elements.push(index);
+		else if (op === Op.MathCall) {
 			offsets.set(index, size);
 			state.set(index, siteCount * SITE_SIZE);
 			names.push(
@@ -70,6 +72,7 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 			siteCount += 2;
 		}
 	}
+	for (const index of elements) state.set(index, siteCount++ * SITE_SIZE);
 	const keyBase = siteCount * SITE_SIZE;
 	let keyCount = 0;
 	const literals: Array<{ row: number; index: number }> = [];
@@ -92,6 +95,7 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 	// One row and key per distinct string: the key caches the interned string, which
 	// every operation producing that text may share.
 	const strings = new Map<string, { row: number; key: number }>();
+	const firstString = { offset: size, state: keyBase + keyCount * KEY_SIZE };
 	for (let index = 0; index < ir.length; index++) {
 		if (ir.op[index] !== Op.String) continue;
 		const text = ir.names[ir.a[index]!]!;
@@ -106,8 +110,29 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 		offsets.set(index, string.row);
 		state.set(index, string.key);
 	}
+	// Compiled code passes the name of an empty cell to the runtime, which caches no key.
+	const cells = new Map<string, number>();
+	for (let index = 0; index < ir.length; index++) {
+		if (ir.op[index] !== Op.ModuleRead || ir.c[index]! < 0) continue;
+		const name = ir.names[ir.b[index]!]!;
+		let row = strings.get(name)?.row ?? cells.get(name);
+		if (row === undefined) {
+			row = size;
+			cells.set(name, row);
+			names.push({ row, name });
+			size += NAME_SIZE;
+		}
+		offsets.set(index, row);
+	}
 	if (size === 0)
-		return { bytes: new Uint8Array(0), offsets, state, siteCount, keyCount };
+		return {
+			bytes: new Uint8Array(0),
+			offsets,
+			state,
+			strings: firstString,
+			siteCount,
+			keyCount,
+		};
 
 	const encoder = new TextEncoder();
 	const pool = new Map<string, { at: number; bytes: Uint8Array }>();
@@ -137,5 +162,5 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 			);
 		});
 	}
-	return { bytes, offsets, state, siteCount, keyCount };
+	return { bytes, offsets, state, strings: firstString, siteCount, keyCount };
 }

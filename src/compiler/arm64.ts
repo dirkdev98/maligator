@@ -96,6 +96,13 @@ export function stur(t: Register, n: Register, offset: number): number {
 	return (0xf8000000 | ((offset & 0x1ff) << 12) | (register(n) << 5) | register(t)) >>> 0;
 }
 
+/** LDUR x<t>, [x<n>, #offset] with an unscaled signed 9-bit offset. */
+export function ldur(t: Register, n: Register, offset: number): number {
+	if (!(Number.isInteger(offset) && offset >= -256 && offset <= 255))
+		fail(`ldur offset ${offset}`);
+	return (0xf8400000 | ((offset & 0x1ff) << 12) | (register(n) << 5) | register(t)) >>> 0;
+}
+
 /** STUR w<t>, [x<n>, #offset] with an unscaled signed 9-bit offset. */
 export function sturW(t: Register, n: Register, offset: number): number {
 	if (!(Number.isInteger(offset) && offset >= -256 && offset <= 255))
@@ -1084,6 +1091,11 @@ export class Assembler {
 	bl(symbol: string): void {
 		this.#relocations.push({ offset: this.offset, symbol, kind: "branch26" });
 		this.#push(0x94000000);
+	}
+
+	/** BL to a label of the function. */
+	blLocal(label: number): void {
+		this.#branch(0x94000000, label, 26);
 	}
 
 	/** x<d> = the address of an external symbol, through ADRP and ADD. */

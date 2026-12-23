@@ -179,7 +179,10 @@ export const Op = {
 	Null: 66,
 	/** a: operand. Whether it is null or undefined, as `?.` and `??` test. */
 	IsNullish: 67,
-	/** a: module body callee; operands: signed slot and binding name. */
+	/**
+	 * a: module body callee, b: name index, or -1 for a cell no binding names, c: slot of
+	 * the cell, complemented when an empty one reads as `undefined` like a `var` does.
+	 */
 	ModuleRead: 68,
 	/** a: module body callee; operands: signed slot and value. */
 	ModuleInitialize: 69,
@@ -947,7 +950,6 @@ const OPERAND_SHAPE = (() => {
 		Op.Jump,
 		Op.MathCall,
 		Op.Runtime,
-		Op.ModuleRead,
 		Op.ModuleInitialize,
 		Op.ModuleAssign,
 		Op.Suspend,
@@ -1701,6 +1703,10 @@ export function formatIr(ir: FamilyIr): string {
 					parts.push(JSON.stringify(ir.callees[ir.a[index]!]), `v${ir.b[index]}`);
 					break;
 				case Op.ModuleRead:
+					parts.push(
+						`${JSON.stringify(ir.callees[ir.a[index]!])}, ${ir.names[ir.b[index]!]}, slot ${ir.c[index]}`,
+					);
+					break;
 				case Op.ModuleInitialize:
 				case Op.ModuleAssign:
 				case Op.Call:

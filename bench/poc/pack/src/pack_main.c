@@ -81,6 +81,10 @@ static_assert(MAL_POC_OBJECT_SHAPE_OFFSET == offsetof(MalObject, shape), "mal_po
 static_assert(MAL_POC_OBJECT_FLAGS_OFFSET == offsetof(MalObject, header) + sizeof(MalHeapHeader), "mal_poc.h object flags");
 static_assert(
     MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET == sizeof(MalObject) + sizeof(void *), "mal_poc.h compact fields");
+static_assert(MAL_POC_SHAPE_COUNT_OFFSET == offsetof(MalShape, inline_count), "mal_poc.h shape count");
+static_assert(MAL_POC_SHAPE_PROPERTIES_OFFSET == offsetof(MalShape, props), "mal_poc.h shape properties");
+static_assert(MAL_POC_SHAPE_PROPERTY_SIZE == sizeof(MalShapeProp) && offsetof(MalShapeProp, key) == 0,
+    "mal_poc.h shape property");
 static_assert(MAL_OBJECT_COMPACT == 0, "mal_poc.h compact storage kind");
 static_assert(((MAL_OBJECT_EMBEDDED << 14) & MAL_POC_OBJECT_EXTERNAL_STORAGE) == 0,
     "generated code tells embedded from external storage by the external bit");
@@ -174,6 +178,10 @@ static_assert(
 static_assert(sizeof(((MalVm *) nullptr)->entry_stack_limit) == 8, "mal_poc.h entry stack limit size");
 static_assert(
     MAL_POC_VM_COMPILED_STATE_OFFSET == offsetof(MalVm, compiled_state), "mal_poc.h compiled state offset");
+static_assert(
+    (int) offsetof(MalPocIsolateState, module_cells) - (int) offsetof(MalPocIsolateState, blocks) ==
+        MAL_POC_STATE_MODULE_CELLS_OFFSET,
+    "mal_poc.h module cells offset");
 static_assert(
     (MAL_REALMS ? 74328 : MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET) == offsetof(MalVm, semantic_epochs.primordial_bindings),
     "mal_poc.h primordial epoch"
@@ -821,12 +829,18 @@ static void mal_poc_check_bitfields(void) {
     string.latin1 = 1;
     uint64_t string_flags;
     memcpy(&string_flags, (const byte *) &string + MAL_POC_STRING_FLAGS_OFFSET, sizeof string_flags);
-    if (object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_STORAGE_MASK |
+    MalSymbol symbol;
+    memset(&symbol, 0, sizeof symbol);
+    symbol.private_entry_hint = 5;
+    uint32_t symbol_flags;
+    memcpy(&symbol_flags, (const byte *) &symbol + MAL_POC_SYMBOL_FLAGS_OFFSET, sizeof symbol_flags);
+    if (symbol_flags != 5u << MAL_POC_SYMBOL_HINT_SHIFT ||
+        object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_STORAGE_MASK |
             MAL_POC_OBJECT_EXTENSIBLE_FLAG) ||
         array_flags != (MAL_POC_ARRAY_WRITABLE_FLAG | MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG |
             MAL_POC_ARRAY_DEOPTED_FLAG | MAL_POC_ARRAY_CONFIGURABLE_FLAG | MAL_POC_ARRAY_SHIFTED_FLAG) ||
         string_flags != ((UINT64_C(7) << MAL_POC_STRING_STORAGE_SHIFT) | (UINT64_C(1) << MAL_POC_STRING_LATIN1_BIT))) {
-        fputs("mal_poc.h: object, array or string flag bits moved; rebuild the pack against them\n", stderr);
+        fputs("mal_poc.h: object, array, string or symbol bits moved; rebuild the pack against them\n", stderr);
         abort();
     }
 }
@@ -1226,6 +1240,11 @@ MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
     return mal_vm_binary_op(vm, binary, left, right);
 }
 
+bool mal_poc_strict_equals(MalVm *vm, MalValue left, MalValue right) {
+    (void) vm;
+    return mal_ops_strict_equal_boxed(left, right);
+}
+
 MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t unit) {
     (void) vm;
     if (!mal_value_is_string(value)) return MAL_VALUE_FALSE;
@@ -1258,6 +1277,10 @@ MalValue mal_poc_negate(MalVm *vm, MalValue value) {
 MalValue mal_poc_unary(MalVm *vm, int32_t op, MalValue value) {
     if (op < 0 || op >= (int32_t) countof(unary_ops)) abort();
     return mal_vm_unary_op(vm, unary_ops[op], value);
+}
+
+MalValue mal_poc_typeof(MalVm *vm, MalValue value) {
+    return mal_vm_unary_op(vm, MAL_UNARY_TYPEOF, value);
 }
 
 bool mal_poc_to_boolean(MalVm *vm, MalValue value) {
@@ -1558,7 +1581,6 @@ static void mal_poc_throw_not_defined(MalVm *vm, const MalPocName *name) {
     mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
 }
 
-static void mal_poc_throw_uninitialized(MalVm *vm, MalValue name);
 
 /*
  * The global lexical binding a script declared under the site's name, which answers
@@ -2545,15 +2567,31 @@ static void mal_poc_require_destructurable(MalVm *vm, MalValue value, MalValue n
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
 }
 
-static void mal_poc_throw_uninitialized(MalVm *vm, MalValue name) {
+static void mal_poc_throw_uninitialized_name(MalVm *vm, const byte *name, usize length) {
+    char message[320];
+    snprintf(message, sizeof message, "Cannot access '%.*s' before initialization",
+        (int) (length < 256 ? length : 256), (const char *) name);
+    mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
+}
+
+void mal_poc_throw_uninitialized(MalVm *vm, MalValue name) {
     usize length = 0;
     byte *utf8 = mal_poc_utf8(vm, name, &length);
     if (utf8 == nullptr) return;
-    char message[320];
-    snprintf(message, sizeof message, "Cannot access '%.*s' before initialization",
-        (int) (length < 256 ? length : 256), (const char *) utf8);
+    mal_poc_throw_uninitialized_name(vm, utf8, length);
     free(utf8);
-    mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
+}
+
+MalValue mal_poc_module_read(MalVm *vm, const MalPocDefinition *row, const MalPocName *name, int32_t slot) {
+    bool var = slot < 0;
+    if (var) slot = ~slot;
+    if (slot >= mal_poc_module_cells(row)) abort();
+    i32 index = row->function;
+    MalHeapHeader *owner;
+    MalValue value = mal_poc_function_state(vm, &index, &owner)->module_cells[index][slot];
+    if (value != MAL_VALUE_EMPTY) return value;
+    if (!var) mal_poc_throw_uninitialized_name(vm, (const byte *) name + name->offset, (usize) name->length);
+    return MAL_VALUE_UNDEFINED;
 }
 
 MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const MalValue *operands, int32_t operation) {

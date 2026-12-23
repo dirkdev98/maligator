@@ -519,7 +519,7 @@ class OriginReader {
 				return namespace ? rooted(Root.namespace, specifier) : imported(specifier, name);
 			}
 			case Op.ModuleRead:
-				return [`${Root.slot}${cell(numberAt(ir, ir.operands[b]!))}`];
+				return [`${Root.slot}${cell(ir.c[value]!)}`];
 			case Op.CaptureRead:
 				return this.#storedAt(this.#captureStores(body, value));
 			case Op.GetNamed: {

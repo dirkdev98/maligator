@@ -158,6 +158,10 @@ export function verifySsa(ir: FamilyIr): void {
 				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				break;
 			case Op.ModuleRead:
+				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
+				if (b === -1 ? c >= 0 : !inRange(b, ir.names.length))
+					fail(`v${index}: module read without the name its error gives`);
+				break;
 			case Op.ModuleInitialize:
 			case Op.ModuleAssign:
 				if (!inRange(a, ir.callees.length) || c !== (op === Op.ModuleAssign ? 3 : 2))
@@ -421,6 +425,8 @@ const instructionClass = {
 	return: 3,
 	addSub: 4,
 	otherLoadStore: 5,
+	call: 6,
+	pair: 7,
 } as const;
 const instructionClasses = new Uint8Array(256);
 // 64-bit general and double loads and stores share the scaled unsigned-offset form.
@@ -434,6 +440,8 @@ for (const opcode of [0x38, 0x39, 0x78, 0x79, 0xb8, 0xb9, 0xf8])
 for (const opcode of [0x14, 0x34, 0xb4])
 	instructionClasses.fill(instructionClass.branch, opcode, opcode + 4);
 instructionClasses[0x54] = instructionClass.branch;
+instructionClasses.fill(instructionClass.call, 0x94, 0x98);
+instructionClasses[0xa9] = instructionClass.pair;
 instructionClasses[0xd6] = instructionClass.return;
 for (const opcode of [0x11, 0x51, 0x91, 0xd1])
 	instructionClasses[opcode] = instructionClass.addSub;
@@ -751,6 +759,18 @@ function verifyInstructions(
 			? new Uint32Array(view.buffer, codeOffset, size / 4)
 			: undefined;
 	const word = (offset: number) => view.getUint32(textOffset + offset, true);
+	// A body that several places of the function enter by a local call has one return, the
+	// first after its start. It is a leaf or saves its return address around its one call.
+	const bodies = new Set<number>();
+	let lastReturn = -1;
+	let lastCall = -1;
+	const isBodyReturn = (offset: number) => {
+		let body = -1;
+		for (const start of bodies) if (start <= offset && start > body) body = start;
+		if (body <= lastReturn) return false;
+		if (lastCall < body) return true;
+		return word(lastCall - 4) === STP_FRAME && word(lastCall + 4) === LDP_FRAME;
+	};
 	let base: number | undefined;
 	for (let index = start / 4; index < end / 4; index++) {
 		const offset = index * 4;
@@ -793,8 +813,39 @@ function verifyInstructions(
 					fail(`branch at ${offset} leaves the function`);
 				break;
 			}
+			case instructionClass.call: {
+				// The linker fills a call's displacement unless it stays in the function,
+				// where it calls a body that nothing falls into.
+				const words = (instruction << 6) >> 6;
+				if (words === 0) {
+					lastCall = offset;
+					break;
+				}
+				const target = offset + words * 4;
+				if (target < start || target >= end)
+					fail(`call at ${offset} leaves the function`);
+				const before = word(target - 4);
+				if (before !== RET && (before & 0xfc000000) !== 0x14000000)
+					fail(`call at ${offset} enters code at ${target} that other code runs into`);
+				bodies.add(target);
+				break;
+			}
+			case instructionClass.pair:
+				// A shared body saves its return address around one call. Nothing else runs
+				// there, so no access to the frame sees the moved stack pointer.
+				if (
+					instruction === STP_FRAME &&
+					(offset + 8 >= end || !isBl(word(offset + 4)) || word(offset + 8) !== LDP_FRAME)
+				)
+					fail(`return address saved at ${offset} for more than a call`);
+				break;
 			case instructionClass.return:
 				if (instruction !== RET) break;
+				if (isBodyReturn(offset)) {
+					lastReturn = offset;
+					break;
+				}
+				lastReturn = offset;
 				if (
 					offset < 8 ||
 					word(offset - 4) !== LDP_FRAME ||

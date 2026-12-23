@@ -108,6 +108,11 @@ const EFFECTS = (() => {
 	])
 		effects[op] = Effect.collects;
 	effects[Op.CaptureStore] = Effect.writes;
+	// Reading or assigning an uninitialized binding throws a new ReferenceError.
+	effects[Op.ModuleRead] = Effect.reads | Effect.throws | Effect.collects;
+	effects[Op.ModuleAssign] =
+		Effect.reads | Effect.throws | Effect.writes | Effect.collects;
+	effects[Op.ModuleInitialize] = Effect.writes | Effect.collects;
 	// Taking the exception ends it, even where nothing reads the value.
 	effects[Op.Exception] = Effect.reads | Effect.writes;
 	// Other jobs ran since the suspension, but taking up its state allocates nothing.
@@ -141,7 +146,7 @@ export interface EffectFacts {
 
 /** The `Effect` bits of operation `index`. */
 export function effectsOf(
-	ir: Pick<FamilyIr | Graph, "op" | "a" | "b" | "constantRefs">,
+	ir: Pick<FamilyIr | Graph, "op" | "a" | "b" | "c" | "constantRefs">,
 	index: number,
 	facts: EffectFacts,
 ): number {
@@ -165,6 +170,8 @@ export function effectsOf(
 		return facts.isOwnData?.(index) === true ? Effect.reads | Effect.collects : UNKNOWN;
 	if (op === Op.SetNamed || op === Op.SetNamedSloppy)
 		return facts.isOwnData?.(index) === true ? Effect.writes | Effect.collects : UNKNOWN;
+	// An empty cell of a `var` reads as undefined.
+	if (op === Op.ModuleRead && ir.c[index]! < 0) return Effect.reads;
 	// A constant of the same module is initialized before any code reads it.
 	if (op === Op.ConstantRead && ir.constantRefs[a]!.specifier === null) return NONE;
 	return effects;
