@@ -419,6 +419,11 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 		agreeWithNode(ARGUMENT_MOVES);
 	});
 
+	test("a function agrees whose own call decides whether its entry is worth it", () => {
+		const file = "tests/local/recursive-fast-entry-cycle.mjs";
+		agreeWithNode(readFileSync(path.join(repositoryRoot, file), "utf8"), undefined, [[]]);
+	});
+
 	test("private accessors share one brand and use the original receiver", () => {
 		agreeWithNode(
 			`

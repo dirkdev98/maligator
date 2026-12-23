@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
 import { describe, expect, test } from "vitest";
 import { checkEntries } from "../../src/compiler/compile.ts";
 import { EntryContradiction, privateEntries } from "../../src/compiler/entries.ts";
@@ -6,7 +8,7 @@ import type { LimitsName } from "../../src/compiler/limits.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { Type } from "../../src/compiler/types.ts";
-import { analyzeProgram, planUse } from "./program.ts";
+import { analyzeProgram, planUse, repositoryRoot } from "./program.ts";
 
 /**
  * Owner: G2, one call decision per function. A module offers entries for Numbers at a
@@ -95,6 +97,17 @@ describe("functions that call each other start with every entry", () => {
 		expect(
 			inner.callees.filter((callee) => callee.kind === "symbol" && callee.entry),
 		).toEqual([]);
+	});
+
+	test("and settle for one whose own call once decided whether its entry was small enough", () => {
+		const fixture = path.join(
+			repositoryRoot,
+			"tests/local/recursive-fast-entry-cycle.mjs",
+		);
+		const [comment, ...parts] = readFileSync(fixture, "utf8").split(/^(?=function )/mu);
+		expect(parts).toHaveLength(2);
+		for (const order of [parts, parts.toReversed()])
+			expect(entries([comment, ...order].join("\n"))).toEqual(["nearest"]);
 	});
 
 	test.each([
