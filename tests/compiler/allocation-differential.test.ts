@@ -25,7 +25,7 @@ import {
 	prepareHostPack,
 	preparedPack,
 } from "../poc/support.ts";
-import { EVERY_SITE_MISSES, MIXED_RATES } from "./exit-programs.ts";
+import { ENDS_WITH_REQUESTS, EVERY_SITE_MISSES, MIXED_RATES } from "./exit-programs.ts";
 import { repositoryRoot } from "./program.ts";
 
 /**
@@ -6422,9 +6422,16 @@ function attempt(run) { try { return run() } catch (error) { return error.name }
 		);
 
 		test.each([
-			["every site misses, runs its getter once", EVERY_SITE_MISSES],
-			["one read site answers at any rate of misses", MIXED_RATES],
-		])("%s and keeps its own position and live values", (_, source) => {
+			[
+				"every site misses, runs its getter once and keeps its position and live values",
+				EVERY_SITE_MISSES,
+			],
+			[
+				"one read site answers at any rate of misses and keeps its position and live values",
+				MIXED_RATES,
+			],
+			["a generator that ended is in no trace", ENDS_WITH_REQUESTS],
+		])("%s", (_, source) => {
 			for (const precise of [false, true])
 				for (const env of [undefined, stress])
 					agreeWithNode(source, env, [["7"]], undefined, precise);

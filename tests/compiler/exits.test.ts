@@ -22,11 +22,21 @@ import {
 } from "../../src/compiler/arm64.ts";
 import { GUARDED_READ_BYTES } from "../../src/compiler/codegen.ts";
 import { emitFamily, familyInputs, solveProgram } from "../../src/compiler/compile.ts";
-import { exitOf } from "../../src/compiler/exits.ts";
+import { exitOf, exitRead } from "../../src/compiler/exits.ts";
+import type { Taker } from "../../src/compiler/exits.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import { Op } from "../../src/compiler/ir.ts";
+import type { Signature } from "../../src/compiler/ir.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
-import { EVERY_SITE_MISSES, MIXED_RATES } from "./exit-programs.ts";
+import { Type } from "../../src/compiler/types.ts";
+import {
+	EVERY_SITE_MISSES,
+	MISSED_READS,
+	MIXED_RATES,
+	MIXED_READS,
+} from "./exit-programs.ts";
 import { walkExits } from "./exit-walk.ts";
+import type { WalkedCall } from "./exit-walk.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
 
@@ -58,6 +68,8 @@ interface Exit {
 	readonly leaves: number | undefined;
 	/** Whether it lies behind the first return, where only code for a miss is. */
 	readonly outOfLine: boolean;
+	/** Whether the code after it jumps back before another call, if the code is arm64. */
+	readonly goesBack?: boolean;
 }
 
 /** The registers that code of either backend keeps the VM in and copies roots through. */
@@ -109,6 +121,10 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 				? decodeLocalBranch(after[branch]!, (at + 1 + branch) * 4)
 				: undefined,
 			outOfLine: at > firstReturn,
+			goesBack: after.some(
+				(word, next) =>
+					isJump(word) && decodeLocalBranch(word, (at + 1 + next) * 4)! < at * 4,
+			),
 		};
 	});
 }
@@ -150,13 +166,24 @@ function x64Exits(object: Uint8Array): Array<Exit> {
 	});
 }
 
-/** The machine code of the functions of a program's first module, by name. */
-function objectsOf(
+interface Compiled {
+	readonly object: Uint8Array;
+	readonly symbol: string;
+	/** What a caller passes and gets unboxed, when this is an entry for that. */
+	readonly signature: Signature | undefined;
+	/** The source text from the operation on that an entry of the position table names. */
+	readonly sourceAt: (position: number) => string;
+}
+
+/** The compiled functions of a program's first module, by name. */
+function compiledFunctions(
 	arch: Arch,
 	files: Readonly<Record<string, string>>,
 	preciseRoots: boolean,
 	families?: ReadonlyArray<string>,
-): Map<string, Uint8Array> {
+	/** The looks that the optional passes of a function share, when not by its size. */
+	revisits?: number,
+): Map<string, Compiled> {
 	const modules = analyzeProgram(new Map(Object.entries(files)), "main.js");
 	const program = solveProgram(
 		"main.js",
@@ -170,11 +197,21 @@ function objectsOf(
 			.filter(({ name }) => families?.includes(name) ?? true)
 			.map((summary) => {
 				const inputs = familyInputs(program, module.outline, summary);
-				const { object } = emitFamily(module, summary.name, inputs, {
+				const paying =
+					revisits === undefined ? module : { ...module, revisits: () => revisits };
+				const { object } = emitFamily(paying, summary.name, inputs, {
 					...TARGETS[arch],
 					...(preciseRoots && { preciseRoots }),
 				});
-				return [summary.name, object];
+				const { offsets } = module.positions(summary.name);
+				const compiled = {
+					object,
+					symbol: summary.symbol,
+					signature: summary.entry?.signature,
+					sourceAt: (position: number) =>
+						files["main.js"]!.slice(offsets[position - 1] ?? Infinity),
+				};
+				return [summary.name, compiled];
 			}),
 	);
 }
@@ -186,7 +223,7 @@ function objectOf(
 	preciseRoots = true,
 	family = "f",
 ): Uint8Array {
-	return objectsOf(arch, files, preciseRoots, [family]).get(family)!;
+	return compiledFunctions(arch, files, preciseRoots, [family]).get(family)!.object;
 }
 
 /** The exits of `f` in the machine code of a program, in the order of the code. */
@@ -316,23 +353,35 @@ console.log(outer({}, () => {})())`,
 	readsCode(
 		"reads that leave the function miss into one call, others into their own",
 		() => {
-			const calls = (source: string, name: string, preciseRoots: boolean) => {
-				const object = objectOf(arch, { "main.js": source }, preciseRoots, name);
-				const taken = arch === "arm64" ? arm64Exits(object) : x64Exits(object);
-				return taken.filter(({ helper }) => helper === HELPERS.getNamed).length;
-			};
-			// The reads inside the `try` of `guarded` leave for its handler.
-			for (const [source, name, handled] of [
-				[EVERY_SITE_MISSES, "every", 0],
-				[MIXED_RATES, "read", 0],
-				[MIXED_RATES, "guarded", 8],
-			] as const) {
-				const sites = calls(source, name, true);
-				expect(sites, name).toBeGreaterThan(handled + 1);
-				expect(calls(source, name, false), name).toBe(
-					arch === "arm64" ? handled + 1 : sites,
-				);
-			}
+			for (const [source, name, reads, handled] of [
+				[EVERY_SITE_MISSES, "every", MISSED_READS, 0],
+				[MIXED_RATES, "read", MIXED_READS.read, 0],
+				// The last two are in the handler, where the others leave for.
+				[MIXED_RATES, "guarded", MIXED_READS.guarded, MIXED_READS.guarded.length - 2],
+			] as const)
+				for (const preciseRoots of [true, false]) {
+					const files = { "main.js": source };
+					const { object, sourceAt } = compiledFunctions(arch, files, preciseRoots, [
+						name,
+					]).get(name)!;
+					const sites = walkExits(arch, object, preciseRoots).filter(
+						({ symbol }) => symbol === HELPERS.getNamed,
+					);
+					expect(
+						sites.map(({ position }) => /\w+/.exec(sourceAt(position!))![0]).toSorted(),
+						name,
+					).toEqual([...reads].toSorted());
+					expect(
+						sites.filter((site) => site.handledAt().length > 0),
+						name,
+					).toHaveLength(handled);
+					const calls = (arch === "arm64" ? arm64Exits(object) : x64Exits(object)).filter(
+						({ helper }) => helper === HELPERS.getNamed,
+					);
+					expect(calls, name).toHaveLength(
+						arch === "arm64" && !preciseRoots ? handled + 1 : reads.length,
+					);
+				}
 		},
 	);
 
@@ -356,6 +405,81 @@ console.log(outer({}, () => {})())`,
 		).toBe(3);
 		// Without the handler the same reads leave for the same place.
 		expect(handlers("g(o.a); { g(o.a) } return o")).toBe(1);
+	});
+
+	/**
+	 * Where each read of `o` in `f` leaves for, by its name: `o.outer$start` is in the block
+	 * of the handler that starts with a read of `o.<its own block>$outer`.
+	 */
+	const destinations = (source: string, preciseRoots: boolean) => {
+		const { object, sourceAt } = compiledFunctions(
+			arch,
+			{ "main.js": source },
+			preciseRoots,
+			["f"],
+		).get("f")!;
+		const nameAt = (position: number) =>
+			/^[^$;\n]*?(\w+)\$(\w+)/.exec(sourceAt(position));
+		const handlers = (call: WalkedCall) =>
+			[...new Set(call.handledAt().map((position) => nameAt(position)?.[2]))].join();
+		const calls = walkExits(arch, object, preciseRoots);
+		return {
+			reads: calls
+				.filter(({ symbol }) => symbol === HELPERS.getNamed || symbol === HELPERS.call)
+				.map((call) => {
+					const [, block, name] = nameAt(call.position!)!;
+					return { read: `${block}$${name}`, block, handler: handlers(call) || "out" };
+				}),
+			rejected: calls
+				.filter(({ symbol }) => symbol === HELPERS.throw)
+				.map((call) => handlers(call) || "out"),
+		};
+	};
+
+	readsCode.each([
+		["exact", true],
+		["conservative", false],
+	])(
+		"every read leaves for the handler of its own block with %s roots",
+		(_, preciseRoots) => {
+			const source = `function f(o, g) {
+	g(o.out$before)
+	try {
+		g(o.outer$start)
+		try { g(o.inner$body); while (g(o.inner$loop)) g(o.inner$again) } catch { g(o.outer$inner) }
+		try { if (g(o.guarded$test)) return g(o.guarded$result) } finally { g(o.outer$guarded) }
+		g(o.outer$end)
+	} catch {
+		g(o.out$outer)
+		try { g(o.nested$body) } catch { g(o.out$nested) }
+	}
+	g(o.out$after)
+	return o.out$result
+}
+console.log(f({}, () => {}))
+`;
+			const { reads } = destinations(source, preciseRoots);
+			for (const { read, block, handler } of reads) expect(handler, read).toBe(block);
+			expect(new Set(reads.map(({ read }) => read))).toEqual(
+				new Set([...source.matchAll(/o\.(\w+\$\w+)/g)].map(([, read]) => read)),
+			);
+		},
+	);
+
+	readsCode("a rejection goes to the handler around its await", () => {
+		const { rejected } = destinations(
+			`async function f(o) {
+	await 1
+	try {
+		await 2
+		try { await 3 } finally { await o.outer$inner }
+	} catch { await o.out$outer }
+}
+console.log(await f({}))
+`,
+			true,
+		);
+		expect(rejected.toSorted()).toEqual(["inner", "out", "out", "outer", "outer"]);
 	});
 
 	readsCode(
@@ -393,11 +517,12 @@ class Counter {
 	#log = []
 	step(by) { this.#count += by; this.#log.push(half(by), this.#count); return this.#log }
 }
+function settled(size, run) { let at = size * 0.5; try { at -= run(at) } catch { at = 1 } return at * 1.5 }
 export function totals(list, run) {
 	const { left, right } = pair(run(list), run)
 	let last = half(list.length)
 	try { for (const item of list) last += half(item) } catch (error) { return [left, String(error)] }
-	return [list.reduce(add, 0), list.toSorted(order), left, right, last, new Counter().step(last)]
+	return [list.reduce(add, 0), list.toSorted(order), left, right, last, new Counter().step(last), settled(+list.length, run), settled(list.length * 2, run), settled(list.length - 1, run)]
 }
 export function wide(run) { return run(${"run,".repeat(9000)} later) }
 export async function* mixed(run) { try { yield* run(); await run } finally { later = typeof run } }
@@ -415,24 +540,55 @@ describe.each(["arm64", "x86-64"] as const)(
 			["conservative", false],
 		])("leaves each exit as it found it with %s roots", (_, preciseRoots) => {
 			const answers = new Set<string>();
-			for (const source of Object.values(PROGRAMS))
-				for (const [name, object] of objectsOf(
-					arch,
-					{ "main.js": source },
-					preciseRoots,
-				)) {
+			const called = new Set<string>();
+			const numeric = new Map<string, ReadonlyArray<string>>();
+			for (const source of Object.values(PROGRAMS)) {
+				const functions = compiledFunctions(arch, { "main.js": source }, preciseRoots);
+				for (const [name, { object, symbol, signature }] of functions) {
+					let calls: ReadonlyArray<string> = [];
 					const walk = () => {
-						for (const helper of walkExits(arch, object, preciseRoots))
-							answers.add(exitOf(helper).answer);
+						calls = walkExits(arch, object, preciseRoots).map((call) => call.symbol);
 					};
 					expect(walk, name).not.toThrow();
+					for (const callee of calls) {
+						called.add(callee);
+						answers.add(exitOf(callee).answer);
+					}
+					if (signature?.parameters.includes(Type.number)) numeric.set(symbol, calls);
 				}
+			}
+			// One of them takes its Numbers unboxed, is called for that and catches.
+			expect(
+				[...numeric].filter(
+					([symbol, calls]) => called.has(symbol) && calls.includes(HELPERS.catch),
+				),
+			).not.toEqual([]);
 			// Between them the programs answer an exception in every way there is.
 			for (const helper of Object.values(HELPERS))
 				expect(answers, helper).toContain(exitOf(helper).answer);
 		});
 	},
 );
+
+test("an exit that does more than the passes were told stops the build", () => {
+	const op = Uint8Array.of(Op.CaptureRead, Op.String, Op.GetNamed);
+	const ir = { name: "f", op, blockStart: Int32Array.of(0, 3) };
+	const take = (taker: Taker, helper: string) => () =>
+		exitRead(ir, taker, exitOf(helper));
+	expect(take(0, HELPERS.string)).toThrow("may collect");
+	expect(take(1, HELPERS.getNamed)).toThrow("may run other code");
+	expect(take({ poll: 0 }, HELPERS.getNamed)).toThrow("may do more");
+	expect(take("entry", HELPERS.captures)).toThrow("may do more");
+	for (const allowed of [
+		take(0, HELPERS.toBoolean),
+		take(1, HELPERS.string),
+		take(2, HELPERS.getNamed),
+		take({ poll: 0 }, HELPERS.enter),
+		take("entry", HELPERS.enter),
+		take("end", HELPERS.generatorComplete),
+	])
+		expect(allowed).not.toThrow();
+});
 
 describe("guards in front of a private read", () => {
 	const method = (reads: number, body = "") => {
@@ -471,34 +627,59 @@ console.log(new Box().read(() => {}, sum({}), sum([])))
 		);
 	});
 
-	test("go to the first reads in the source, in whatever order their blocks are", () => {
-		// The update of a loop comes before its body in the source and after it in the code.
-		const names = Array.from({ length: 16 }, (_, at) => `#f${at}`);
-		const read = (from: number, to: number) =>
+	/**
+	 * The private reads of a loop that call the runtime without looking themselves, in both
+	 * versions of its code when it counts, by their place in the source. The update of a
+	 * loop comes before its body in the source and after it in the code.
+	 */
+	const unguardedInLoop = (reads: number, counts = "", revisits?: number) => {
+		const names = Array.from({ length: reads }, (_, at) => `#f${at}`);
+		const values = (from: number, to: number) =>
 			names
 				.slice(from, to)
 				.map((name) => `this.${name}`)
 				.join(", ");
 		const source = `class Box {
 	${names.map((name) => `${name} = 1;`).join(" ")}
-	read(g) { for (; g(); g(${read(0, 8)})) g(${read(8, 16)}) }
+	read(g) { let i = 0; for (; g(); g(${values(0, reads / 2)})) { ${counts} g(${values(reads / 2, reads)}) } }
 }
 new Box().read(() => {})
 `;
-		const files = { "main.js": source };
-		const { offsets } = analyzeProgram(new Map(Object.entries(files)), "main.js")
-			.get("main.js")!
-			.positions("<module>/<read>");
-		const unguarded = arm64Exits(objectOf("arm64", files, false, "<module>/<read>"))
-			.filter(({ helper, outOfLine }) => helper === HELPERS.runtime && !outOfLine)
-			.map(({ position }) =>
-				names.indexOf(/#f\d+/.exec(source.slice(offsets[position! - 1]))![0]),
-			);
-		expect(unguarded).not.toEqual([]);
-		const guarded = 16 - unguarded.length;
-		expect(unguarded.sort((a, b) => a - b)).toEqual(
-			Array.from({ length: unguarded.length }, (_, at) => guarded + at),
+		const { object, sourceAt } = compiledFunctions(
+			"arm64",
+			{ "main.js": source },
+			false,
+			["<module>/<read>"],
+			revisits,
+		).get("<module>/<read>")!;
+		return arm64Exits(object)
+			.filter(({ helper, goesBack }) => helper === HELPERS.runtime && !goesBack)
+			.map(({ position }) => names.indexOf(/#f\d+/.exec(sourceAt(position!))![0]))
+			.sort((a, b) => a - b);
+	};
+
+	test.each([
+		["the first reads in the source, in whatever order their blocks are", 16, ""],
+		[
+			"the first reads in the source of a second version, once the first one has its own",
+			4,
+			`i = i + 1; g(i); ${"g(g[i], i[g]);".repeat(7)}`,
+		],
+	])("go to %s", (_, reads, counts) => {
+		const unguarded = unguardedInLoop(reads, counts);
+		expect(unguarded.length).toBeGreaterThan(0);
+		expect(unguarded.length).toBeLessThan(reads);
+		expect(unguarded).toEqual(
+			Array.from({ length: unguarded.length }, (_, at) => reads - unguarded.length + at),
 		);
+	});
+
+	test("are chosen with looks that the function has left, or not at all", () => {
+		const all = Array.from({ length: 16 }, (_, at) => at);
+		expect(unguardedInLoop(16, "", 0)).toEqual(all);
+		const some = unguardedInLoop(16, "", 4);
+		expect(some.length).toBeGreaterThan(unguardedInLoop(16, "", 64).length);
+		expect(some).toEqual(all.slice(-some.length));
 	});
 
 	test("take no more code than the limit counts for one", () => {

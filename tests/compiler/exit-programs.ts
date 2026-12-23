@@ -4,7 +4,8 @@
  * from the output.
  */
 
-const NAMES = ["a", "b", "c", "d", "e", "f"];
+/** The named reads of `every`. */
+export const MISSED_READS = ["a", "b", "c", "d", "e", "f"];
 
 /** The six reads of `every` never find a value of their own. */
 export const EVERY_SITE_MISSES = `
@@ -15,7 +16,7 @@ const caller = (error, depth) => /at (\\w+).*:(\\d+:\\d+)/.exec(error.stack.spli
 const churn = () => { let last; for (let i = 0; i < 12; i++) last = { i, list: [i] }; return last.list.length }
 class Row {
   constructor(refused) { this.refused = refused }
-  ${NAMES.map((name) => `get ${name}() { return this.miss("${name}") }`).join("\n  ")}
+  ${MISSED_READS.map((name) => `get ${name}() { return this.miss("${name}") }`).join("\n  ")}
   miss(name) {
     churn()
     log.push(name + " " + ++effects + " " + caller(new Error(), 3))
@@ -32,29 +33,105 @@ function every(row, scale) {
 }
 const lookups = (tag) => new Proxy({}, { get: (_, key) => { churn(); log.push(key + " " + ++effects); return tag + key } })
 for (let round = 0; round < 3; round++)
-  for (const row of [new Row(), lookups("proxy " + round), ...${JSON.stringify(NAMES)}.map((name) => new Row(name))])
+  for (const row of [new Row(), lookups("proxy " + round), ...${JSON.stringify(MISSED_READS)}.map((name) => new Row(name))])
     try { console.log(JSON.stringify(every(row, n + round))) } catch (error) { console.log(error.message, caller(error, 2), caller(error, 3)) }
 console.log(log.join())`;
 
-/** The reads of `read` and `guarded` miss never, every other time and always. */
+/** The named reads of `read` and of `guarded`, of which the last two are in the handler. */
+export const MIXED_READS = {
+	read: ["first", "got", "a", "b", "c", "last", "got"],
+	guarded: ["push", "first", "got", "push", "a", "b", "c", "last", "got", "push", "name"],
+} as const;
+
+/**
+ * Every read of `read` and `guarded` finds a value of its own, does so every other time and
+ * never. A getter or a trap counts the reads that asked it, per site.
+ */
 export const MIXED_RATES = `
 const n = +process.argv[2]
-class Late { constructor(at) { this.at = at } get value() { if (this.at % 5 === 4) throw new RangeError("late " + this.at); return { got: this.at } } }
-const hit = (at) => ({ value: { got: at } })
-const miss = [
-  (at) => new Late(at),
-  (at) => Object.create({ value: { got: at } }),
-  (at) => ({ ["other" + at]: 0, value: { got: at } }),
-  (at) => new Proxy({}, { get: (_, key) => ({ got: at, key }) }),
-]
-function read(row, scale) { const own = { row }, size = scale * 1.5; const value = row.value; return [value.got, own.row === row, size, row.a, row.b, row.c, row.value.got] }
-function guarded(row, scale) { const own = [scale]; try { own.push(row.value.got); own.push(row.a, row.b, row.value.got) } catch (error) { own.push(error.message) } return own }
-for (const every of [Infinity, 2, 1]) {
-  const lines = []
-  for (let at = 0; at < 40; at++) {
-    const row = at % every === every - 1 || every === 1 ? miss[(at >> 1) % miss.length](at) : hit(at)
-    try { lines.push(read(row, n)) } catch (error) { lines.push(error.message, error.stack.split("\\n").slice(1, 3).map((line) => /at (.*) \\(.*:(\\d+:\\d+)/.exec(line).slice(1).join(" "))) }
-    lines.push(guarded(row, n))
+const SITES = ["first", "first.got", "a", "b", "c", "last", "last.got"]
+const ROWS = 40
+let runs = {}
+const count = (site, value) => { runs[site] = (runs[site] ?? 0) + 1; return value }
+const refuse = (site) => { throw new RangeError("no " + site) }
+const hit = (at) => ({ first: { got: at }, a: "a" + at, b: at * 0.5, c: [at], last: { got: -at } })
+const inner = (site, got, refused) => ({ get got() { return refused === site ? refuse(site) : count(site, got) } })
+const valueOf = (site, at, refused) => {
+  if (site === refused) refuse(site)
+  return count(site, site === "first" || site === "last" ? inner(site + ".got", at, refused) : site + at)
+}
+class Asked {
+  constructor(at, refused) { this.at = at; this.refused = refused }
+  get first() { return valueOf("first", this.at, this.refused) }
+  get a() { return valueOf("a", this.at, this.refused) }
+  get b() { return valueOf("b", this.at, this.refused) }
+  get c() { return valueOf("c", this.at, this.refused) }
+  get last() { return valueOf("last", this.at, this.refused) }
+}
+const asked = [(at) => new Asked(at), (at) => new Proxy({}, { get: (_, key) => valueOf(key, at) })]
+const elsewhere = [(at) => Object.create(hit(at)), (at) => ({ ["other" + at]: 0, ...hit(at) })]
+function read(row, scale) {
+  const own = { row }, size = scale * 1.5
+  const first = row.first
+  return [first.got, own.row === row, size, row.a, row.b, row.c, row.last.got]
+}
+function guarded(row, scale) {
+  const own = [scale]
+  try { own.push(row.first.got); own.push(row.a, row.b, row.c, row.last.got) } catch (error) { own.push(error.name, trace(error)) }
+  return own
+}
+const trace = (error) => error.stack.split("\\n").slice(1).flatMap((line) => /at (?:.* )?(read|guarded|attempt) .*:(\\d+:\\d+)/.exec(line)?.slice(1).join(" ") ?? [])
+function attempt(run, row) { try { return run(row, n) } catch (error) { return [error.name, trace(error)] } }
+const rates = [["none", asked, Infinity], ["half", asked, 2], ["all", asked, 1], ["half in another place", elsewhere, 2]]
+for (const [rate, others, every] of rates)
+  for (const run of [read, guarded]) {
+    for (let at = 0; at < 20; at++) run(hit(at), n)
+    runs = {}
+    const lines = []
+    for (let at = 0; at < ROWS; at++) lines.push(run(at % every === every - 1 ? others[(at >> 1) % 2](at) : hit(at), n))
+    console.log(run.name, "asks a getter,", rate + ":", SITES.map((site) => site + " " + (runs[site] ?? 0) + "/" + ROWS).join(", "))
+    console.log(JSON.stringify(lines))
+    for (const site of SITES) console.log(rate, site, JSON.stringify(attempt(run, new Asked(0, site))))
+    for (const row of [{ ...hit(1), first: undefined }, { ...hit(1), last: null }]) console.log(rate, JSON.stringify(attempt(run, row)))
+    console.log(JSON.stringify(run(hit(n), n)))
+  }`;
+
+/** Generators that end while other requests wait, each of which runs a getter to settle. */
+export const ENDS_WITH_REQUESTS = `
+const n = +process.argv[2]
+const asked = (name) => {
+  const value = Promise.resolve(n)
+  Object.defineProperty(value, "constructor", { get() { console.log(name, "asked in", where(name)); return Promise } })
+  return value
+}
+const where = (name) => new Error().stack.split("\\n").slice(1).flatMap((line) => new RegExp("at (?:async )?" + name + " .*:(\\\\d+):\\\\d+").exec(line)?.[1] ?? []).join() || "no line of it"
+const refuse = (text) => { throw new RangeError(text + n) }
+async function* throwsAtOnce() { throw new RangeError("at once") }
+async function* throwsLater() {
+  await n
+  if (n < 1e9) throw new RangeError("later")
+  yield 1
+  await 2
+}
+async function* calls() {
+  await n
+  const kept = [n]
+  refuse("called ")
+  yield kept
+}
+async function* rejects() {
+  try { await n } finally {
+    await Promise.reject(new RangeError("rejected"))
   }
-  console.log(JSON.stringify(lines))
+}
+async function* catches() {
+  try { refuse("caught ") } catch (error) { await n; throw error }
+}
+async function* ends() {
+  await n
+}
+for (const make of [throwsAtOnce, throwsLater, calls, rejects, catches, ends]) {
+  const made = make(), first = made.next(), others = [made.return(asked(make.name)), made.return(asked(make.name)), made.next()]
+  console.log(make.name, await first.catch((error) => error.name + " " + error.message + " at " + /:(\\d+:\\d+)/.exec(error.stack)[1]))
+  console.log(JSON.stringify(await Promise.all(others)))
 }`;

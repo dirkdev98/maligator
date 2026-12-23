@@ -152,9 +152,17 @@ export interface LiveReferences {
 	readonly env: boolean;
 }
 
+/**
+ * What takes an exit: the operation with that index, the check of the loop whose first
+ * block is `poll`, or the function itself, before its first operation or after its last.
+ */
+export type Taker = number | { readonly poll: number } | "entry" | "end";
+
 /** What else a site knows about its exit. */
 export interface ExitSite {
-	/** Words of the frame that the operation's own code filled before it. */
+	/** What takes it, when that isn't the current operation. */
+	readonly taker?: Exclude<Taker, number>;
+	/** Words of the frame that the site's own code filled before it. */
 	readonly words?: ReadonlyArray<number>;
 	/** The exit follows the last use of the operands: only what outlives them is live. */
 	readonly usedOperands?: boolean;
@@ -168,29 +176,35 @@ export interface ExitRoots {
 	at(read: number, site: ExitSite): LiveReferences;
 }
 
-/** The read position of an exit that belongs to no operation. */
-export const NO_READ = -1;
+/** The read position of an exit after the last operation. */
+const NO_READ = -1;
 
 /**
- * The read position of an exit of operation `index`. The passes before this one moved and
- * dropped code by what the operation may do, so its code may not call anything that does
- * more.
+ * The read position of an exit that `taker` takes. The passes before this one moved and
+ * dropped code by what an operation may do, so its code may not call anything that does
+ * more, however the call finds its roots.
  */
-export function operationRead(
-	ir: FamilyIr,
-	index: number,
-	{ collects, reenters }: Exit,
+export function exitRead(
+	ir: Pick<FamilyIr, "name" | "op" | "blockStart">,
+	taker: Taker,
+	{ collects, reenters, traces }: Exit,
 ): number {
-	const op = ir.op[index]!;
+	if (taker === "end") return NO_READ;
+	if (typeof taker !== "number") {
+		if (reenters || traces)
+			throw new Error(`${ir.name}: a check of the stack calls a helper that may do more`);
+		return taker === "entry" ? 0 : 2 * pollPosition(ir, taker.poll);
+	}
+	const op = ir.op[taker]!;
 	if (collects && !mayCollect(op))
-		throw new Error(`${ir.name}: v${index} calls a helper that may collect`);
+		throw new Error(`${ir.name}: v${taker} calls a helper that may collect`);
 	if (reenters && !mayReenter(op))
-		throw new Error(`${ir.name}: v${index} calls a helper that may run other code`);
-	return 2 * index;
+		throw new Error(`${ir.name}: v${taker} calls a helper that may run other code`);
+	return 2 * taker;
 }
 
 /** The operation whose operands are live while the loop at `header` polls. */
-export function pollPosition(ir: FamilyIr, header: number): number {
+function pollPosition(ir: Pick<FamilyIr, "op" | "blockStart">, header: number): number {
 	let index = ir.blockStart[header]!;
 	while (ir.op[index] === Op.Phi) index++;
 	return index;

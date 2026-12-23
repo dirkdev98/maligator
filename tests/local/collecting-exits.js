@@ -9,28 +9,31 @@ let effects = 0;
 const effect = (name) => {
 	log.push(name + " " + ++effects);
 };
-// The native test defines this to see that the garbage in between is collected.
+// The native test defines this to see that the garbage in between is collected, by the name of where it is made.
 const churning = globalThis.churning ?? (() => {});
-const churn = () => {
+const churn = (where) => {
 	let last;
-	churning(false);
+	churning(where, false);
 	for (let i = 0; i < 12; i++) last = { i, list: [i, "s" + i] };
-	churning(true);
+	churning(where, true);
 	return last.list.length;
 };
 class Source {
-	constructor(tag) {
+	constructor(tag, reader) {
 		this.tag = tag;
+		this.reader = reader;
 	}
 	get value() {
 		effect("value");
-		churn();
+		churn("a getter read by " + this.reader);
 		return { from: "getter " + this.tag, n };
 	}
 	get bad() {
 		effect("bad");
-		churn();
-		throw new RangeError("bad " + this.tag + churn());
+		churn("a getter read by " + this.reader);
+		throw new RangeError(
+			"bad " + this.tag + churn("a throw in a getter read by " + this.reader),
+		);
 	}
 }
 function getter(source, scale) {
@@ -43,10 +46,10 @@ function thrown(source, scale) {
 	const own = [n, scale],
 		size = n * scale;
 	try {
-		churn();
+		churn("try");
 		own.push(source.bad);
 	} catch (error) {
-		churn();
+		churn("catch");
 		return [own, size, error.message];
 	}
 }
@@ -59,7 +62,7 @@ function cleanup(source) {
 			return source.bad;
 		} finally {
 			effect("finally");
-			churn();
+			churn("finally after a throw");
 			seen = [own, "finally", size];
 		}
 	} catch (error) {
@@ -72,7 +75,7 @@ function returned(source) {
 		return [source.value, own];
 	} finally {
 		effect("returned");
-		churn();
+		churn("finally after a return");
 		log.push([own, "returned"]);
 	}
 }
@@ -84,14 +87,17 @@ function items(refuse) {
 			return {
 				next() {
 					effect("next");
-					churn();
+					churn("a step of an iterator");
 					return { done: at > 5, value: { at: at++ } };
 				},
 				return() {
 					effect("close");
-					churn();
+					churn("the close of an iterator");
 					log.push([held, at]);
-					if (refuse) throw new TypeError("refused " + churn());
+					if (refuse)
+						throw new TypeError(
+							"refused " + churn("a throw in the close of an iterator"),
+						);
 					return {};
 				},
 			};
@@ -105,7 +111,7 @@ function closed(refuse, fail) {
 		for (const item of items(refuse)) {
 			own.push(item);
 			if (item.at === 2) {
-				if (fail) throw new RangeError("body " + churn());
+				if (fail) throw new RangeError("body " + churn("a throw in the body of a loop"));
 				break;
 			}
 		}
@@ -120,25 +126,32 @@ function* steps(source) {
 	const own = { n },
 		size = n * 1.5;
 	const sent = yield own;
-	churn();
+	churn("a resumed generator");
 	try {
 		const next = yield [sent, source.value, size];
 		yield [own, next, source.bad];
 	} catch (error) {
-		churn();
+		churn("catch in a generator");
 		yield [own, error.message, size];
 	} finally {
 		effect("ended");
-		churn();
+		churn("finally in a generator");
 		log.push([own, size, "ended"]);
 	}
 }
 function drive(finish) {
-	const running = steps(new Source("generator"));
-	const seen = [running.next(), running.next({ sent: churn() })];
+	const running = steps(new Source("generator", "a generator"));
+	const seen = [
+		running.next(),
+		running.next({ sent: churn("a generator suspended in its body") }),
+	];
+	churn("a generator suspended in try");
 	if (finish === "return") seen.push(running.return({ early: n }));
 	else if (finish === "throw")
-		seen.push(running.throw(new RangeError("sent " + churn())), running.next());
+		seen.push(
+			running.throw(new RangeError("sent " + churn("a throw sent to a generator"))),
+			running.next(),
+		);
 	else seen.push(running.next([n]), running.next(), running.next());
 	return seen;
 }
@@ -146,12 +159,13 @@ async function* stream() {
 	const own = { n };
 	try {
 		for (let i = 0; i < 4; i++) {
-			await churn();
+			await churn("an async generator");
+			churn("an async generator after its await");
 			yield { i, own };
 		}
 	} finally {
 		effect("stream");
-		churn();
+		churn("finally in an async generator");
 		log.push([own, "stream"]);
 	}
 }
@@ -159,17 +173,18 @@ async function waits(source) {
 	const own = [{ n }],
 		size = n * 1.25;
 	own.push(await source.value);
-	churn();
+	effect("resumed");
+	churn("a resumed async function");
 	try {
 		await Promise.reject(source.value);
 	} catch (error) {
-		churn();
+		churn("catch in an async function");
 		own.push(error);
 	} finally {
 		effect("before await");
 		await null;
 		effect("after await");
-		churn();
+		churn("finally in an async function");
 	}
 	for await (const item of stream()) {
 		own.push(item);
@@ -187,7 +202,7 @@ const callbacks = () => [
 		(sum, item) => {
 			const next = { total: sum.total + item };
 			effect("reduce");
-			churn();
+			churn("a callback of reduce");
 			return { total: next.total, last: sum };
 		},
 		{ total: n },
@@ -195,20 +210,23 @@ const callbacks = () => [
 	[3, 1, 2]
 		.map((item) => ({ item }))
 		.sort((left, right) => {
-			churn();
+			churn("a callback of sort");
 			return left.item - right.item;
 		}),
 	[{ item: n }].flatMap((item, at, list) => {
 		effect("flatMap");
-		churn();
+		churn("a callback of flatMap");
 		return [item, at, list];
 	}),
 ];
 const show = (name, value) => console.log(name, JSON.stringify(value));
 for (let round = 0; round < 2; round++) {
-	show("getter", getter(new Source(round), 1.5));
-	show("throw", thrown(new Source(round), 1.5));
-	show("finally", [cleanup(new Source(round)), returned(new Source(round))]);
+	show("getter", getter(new Source(round, "a function"), 1.5));
+	show("throw", thrown(new Source(round, "a function"), 1.5));
+	show("finally", [
+		cleanup(new Source(round, "a function")),
+		returned(new Source(round, "a function")),
+	]);
 	show("close", [
 		closed(false, false),
 		closed(false, true),
@@ -218,7 +236,10 @@ for (let round = 0; round < 2; round++) {
 	show("generator", [drive("end"), drive("return"), drive("throw")]);
 	show("callbacks", callbacks());
 }
-waits(new Source("async")).then((all) => {
+const waiting = waits(new Source("async", "an async function"));
+effect("suspended");
+churn("a suspended async function");
+waiting.then((all) => {
 	show("async", all);
 	show("log", log);
 });

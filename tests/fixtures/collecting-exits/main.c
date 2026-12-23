@@ -6,6 +6,7 @@
 #include "gc.h"
 #include "intrinsics.h"
 #include "mal_poc.h"
+#include "utf8.h"
 #include "vm.h"
 
 /*
@@ -15,10 +16,10 @@
  * which the next exit of its caller hides. Calls from the function's own module go past
  * this entry; the walk over the machine code in exits.test.ts sees those exits.
  *
- * It also checks that the garbage the program makes in each kind of exit, between two calls
- * of `churning`, was collected right there. The runtime holds collections back while a
- * builtin written in C runs, which is where a generator's body always runs: what such a
- * body keeps is only collected around while the generator is suspended.
+ * It also reports, by the name the program gives each place, whether the garbage made there
+ * between two calls of `churning` was collected right there. The runtime holds collections
+ * back while a builtin written in C runs that has not rooted what it holds, such as the
+ * `next` of a generator: what its body keeps is only collected around while it is suspended.
  */
 
 typedef struct Stacks {
@@ -32,10 +33,33 @@ typedef struct Stacks {
 
 static MalFunction *own;
 static i64 calls;
-static i64 collected_churns;
-static i64 held_churns;
-static i64 missed_churns;
+
+/* How often the garbage of one place was collected, held back by a builtin, or neither. */
+typedef struct Place {
+    byte *name;
+    usize length;
+    i64 collected;
+    i64 held;
+    i64 missed;
+} Place;
+
+static Place places[64];
+static usize place_count;
 static u64 collections_before;
+
+static Place *place_of(MalValue name) {
+    usize length = 0;
+    byte *bytes = mal_string_to_utf8(mal_value_to_string(name), &length);
+    if (bytes == nullptr) abort();
+    for (usize index = 0; index < place_count; index++) {
+        if (places[index].length != length || memcmp(places[index].name, bytes, length) != 0) continue;
+        free(bytes);
+        return &places[index];
+    }
+    if (place_count == countof(places)) abort();
+    places[place_count] = (Place) {.name = bytes, .length = length};
+    return &places[place_count++];
+}
 
 static MalValue churning(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee
@@ -44,11 +68,12 @@ static MalValue churning(
     (void) new_target;
     (void) callee;
     u64 collections = mal_gc_collection_count(vm);
-    if (arg_count > 0 && args[0] == MAL_VALUE_TRUE) {
+    if (arg_count > 1 && args[1] == MAL_VALUE_TRUE) {
+        Place *place = place_of(args[0]);
         // This function is a builtin written in C itself.
-        if (collections != collections_before) collected_churns++;
-        else if (vm->gc_native_frames > 1) held_churns++;
-        else missed_churns++;
+        if (collections != collections_before) place->collected++;
+        else if (vm->gc_native_frames > 1) place->held++;
+        else place->missed++;
     }
     collections_before = collections;
     return MAL_VALUE_UNDEFINED;
@@ -107,8 +132,12 @@ int main(int argc, char **argv) {
         functions[index].numbers = nullptr;
     }
     int status = mal_poc_isolate_run(isolate);
-    fprintf(stderr, "%lld balanced calls, churns: %lld collected, %lld held back, %lld missed\n",
-        (long long) calls, (long long) collected_churns, (long long) held_churns, (long long) missed_churns);
-    if (calls == 0 || (vm->gc_stress_enabled && (collected_churns == 0 || missed_churns > 0))) return 1;
-    return status;
+    fprintf(stderr, "balanced calls: %lld\n", (long long) calls);
+    for (usize index = 0; index < place_count; index++) {
+        const Place *place = &places[index];
+        fprintf(stderr, "place: %.*s: %lld collected, %lld held, %lld missed\n", (int) place->length,
+            (const char *) place->name, (long long) place->collected, (long long) place->held,
+            (long long) place->missed);
+    }
+    return calls == 0 ? 1 : status;
 }

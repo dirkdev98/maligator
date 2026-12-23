@@ -229,9 +229,7 @@ import {
 	describeExitRoots,
 	exitIsShared,
 	exitOf,
-	NO_READ,
-	operationRead,
-	pollPosition,
+	exitRead,
 	publishesRoots,
 } from "./exits.ts";
 import type { Exit, ExitSite } from "./exits.ts";
@@ -265,6 +263,7 @@ import {
 	Suspension,
 	positionRow,
 	RUNTIME,
+	runtime,
 	successors,
 } from "./ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
@@ -395,6 +394,7 @@ const VM = 19;
 const SCRATCH = 17;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
+const LOAD_PRIVATE = runtime("loadPrivate");
 /** The most a guarded hit adds to the code of a private read, its cold arm included. */
 export const GUARDED_READ_BYTES = 144;
 /**
@@ -533,6 +533,8 @@ interface Body {
 	readonly fused: Uint8Array;
 	/** `RegClass.general` for each value that needs a location, else `RegClass.none`. */
 	readonly located: Uint8Array;
+	/** The private reads, in runs that are each in the order of the source, as blocks mostly are. */
+	readonly privateReads: ReadonlyArray<ReadonlyArray<number>>;
 	readonly analysis: FamilyAnalysis;
 }
 
@@ -542,6 +544,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const numericUse = alloc.uint8(ir.length);
 	const fused = alloc.uint8(ir.length);
 	const located = alloc.uint8(ir.length);
+	const privateReads: Array<Array<number>> = [];
 	for (let index = 0; index < ir.length; index++) {
 		const reads = userStart[index + 1]! - userStart[index]!;
 		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
@@ -576,6 +579,12 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			op === Op.Destructure
 				? RegClass.none
 				: RegClass.general;
+		if (op === Op.Runtime && ir.a[index] === LOAD_PRIVATE) {
+			const run = privateReads.at(-1);
+			if (run !== undefined && ir.position[run.at(-1)!]! <= ir.position[index]!)
+				run.push(index);
+			else privateReads.push([index]);
+		}
 	}
 	// An entry takes and gives its Numbers unboxed.
 	const unboxes =
@@ -591,7 +600,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			if (kinds === Type.number) numericUse[ir.operands[first + at]!] = 1;
 		});
 	}
-	return { numericUse, fused, located, analysis };
+	return { numericUse, fused, located, privateReads, analysis };
 }
 
 /** `DOUBLE` for a Number worth keeping unboxed, else `BOXED`. */
@@ -645,13 +654,12 @@ function planVersions(
 	ir: FamilyIr,
 	body: Body,
 	mode: AllocationMode,
-	revisits: number,
+	optional: OptionalRevisits,
 	alloc: Allocator,
 ): Versions {
 	const count = ir.length;
 	const { analysis } = body;
 	const types = analysis.speculativeTypes;
-	const optional = new OptionalRevisits(revisits);
 	const int32 = inferInt32(ir, analysis, optional, alloc);
 	const { hazards, nonNegative } = analyzeInt32(ir, analysis, int32, optional, alloc);
 	// A bitwise operator's helper returns a BigInt for an operand whose ToNumeric is
@@ -852,17 +860,31 @@ function truthinessCalls(type: number): boolean {
 }
 
 /**
- * The private reads among which `count` guards go: the first in the source, so that neither
- * the order of the blocks nor that of the versions decides.
+ * The private reads of `runs` that get one of `count` guards: the first in the source, so
+ * that the order of the blocks doesn't decide. The next one is at the head of some run, and
+ * `revisits` pay for the look at each head. When they run out, the other reads get none.
  */
-function firstPrivateReads(ir: FamilyIr, count: number): ReadonlySet<number> {
-	const reads: Array<number> = [];
-	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Runtime && RUNTIME[ir.a[index]!]!.name === "loadPrivate")
-			reads.push(index);
-	if (reads.length > count)
-		reads.sort((a, b) => ir.position[a]! - ir.position[b]! || a - b);
-	return new Set(reads.slice(0, count));
+function firstPrivateReads(
+	runs: Body["privateReads"],
+	position: Int32Array,
+	count: number,
+	revisits: OptionalRevisits,
+): ReadonlySet<number> {
+	if (runs.reduce((sum, run) => sum + run.length, 0) <= count)
+		return new Set(runs.flat());
+	const chosen = new Set<number>();
+	const heads = runs.map(() => 0);
+	while (chosen.size < count && revisits.spend(runs.length)) {
+		let first = -1;
+		runs.forEach((run, at) => {
+			const read = run[heads[at]!];
+			if (read === undefined) return;
+			if (first < 0 || position[read]! < position[runs[first]![heads[first]!]!]!)
+				first = at;
+		});
+		chosen.add(runs[first]![heads[first]!++]!);
+	}
+	return chosen;
 }
 
 export function generate(
@@ -921,11 +943,12 @@ function emit(
 	const { scratch } = analysis;
 	const body = analyzeBody(ir, analysis);
 	const vectorReads = argumentVectorReads(ir, analysis.uses);
+	const optional = new OptionalRevisits(inputs.revisits);
 	const { first, doubles, generic, live, ...allocation } = planVersions(
 		ir,
 		body,
 		mode,
-		inputs.revisits,
+		optional,
 		scratch,
 	);
 
@@ -1066,16 +1089,20 @@ function emit(
 	const leavePoll = pollsOnReturn(ir) ? asm.label() : -1;
 	const returnsDouble = ir.signature?.returns === Type.number;
 	let current = first;
-	/** The guards left for the operations after this one, in every version together. */
-	let guards = 0;
-	let guarded: ReadonlySet<number> | undefined;
-	/** Whether the private read at `index` gets a guard. */
+	/** The guards left for the operations after this one, once something asks for any. */
+	let guards: number | undefined;
+	let guarded:
+		| { readonly version: Plan; readonly reads: ReadonlySet<number> }
+		| undefined;
+	/** Whether the private read at `index` gets a guard. A version gets what earlier ones left. */
 	const takesGuard = (index: number): boolean => {
-		if (guarded === undefined) {
-			guards = Math.max(0, inputs.guards());
-			guarded = firstPrivateReads(ir, guards);
-		}
-		if (guards === 0 || !guarded.has(index)) return false;
+		guards ??= Math.max(0, inputs.guards());
+		if (guarded?.version !== current)
+			guarded = {
+				version: current,
+				reads: firstPrivateReads(body.privateReads, ir.position, guards, optional),
+			};
+		if (guards === 0 || !guarded.reads.has(index)) return false;
 		guards--;
 		return true;
 	};
@@ -1155,6 +1182,11 @@ function emit(
 		asm.movInt32(TAG, entry);
 		asm.emit(sturW(TAG, FP, FrameRecord.position));
 	};
+	/** Leaves the function out of a trace that is captured from here on. Clobbers x16. */
+	const hideFrame = () => {
+		asm.movInt32(TAG, HIDDEN_FRAME);
+		asm.emit(sturW(TAG, FP, FrameRecord.function));
+	};
 	/**
 	 * Publishes the AAPCS64 allocation's live values before the callee can collect.
 	 * The copy area is private to the collector. No allocator home can be cleared
@@ -1221,20 +1253,24 @@ function emit(
 			throw new Error(`${ir.name}: v${site} has no exception to ${as}`);
 		unanswered = undefined;
 	};
-	/** What an exit asks before the call of `symbol`: from the current operation or at `read`. */
-	const beginExit = (symbol: string, read?: number, from?: ExitSite) => {
+	/** What an exit asks before the call of `symbol`. */
+	const beginExit = (symbol: string, from: ExitSite = {}) => {
 		requireAnswered();
 		const exit = exitOf(symbol);
-		if (exit.traces) storePosition();
-		if (publishesRoots(exit)) publishRoots(read ?? operationRead(ir, site, exit), from);
+		const read = exitRead(ir, from.taker ?? site, exit);
+		if (exit.traces) {
+			if (from.taker === "end") hideFrame();
+			else storePosition();
+		}
+		if (publishesRoots(exit)) publishRoots(read, from);
 	};
 	const endExit = (symbol: string) => {
 		const exit = exitOf(symbol);
 		if (publishesRoots(exit)) unpublishRoots();
 		if (exit.answer !== "none") unanswered = symbol;
 	};
-	const callHelper = (symbol: string, read?: number, exit?: ExitSite) => {
-		beginExit(symbol, read, exit);
+	const callHelper = (symbol: string, from?: ExitSite) => {
+		beginExit(symbol, from);
 		asm.emit(mov(0, VM));
 		asm.bl(symbol);
 		endExit(symbol);
@@ -1300,6 +1336,7 @@ function emit(
 		requireAnswered();
 		body.used = true;
 		const exit = body.helper === undefined ? undefined : exitOf(body.helper);
+		if (exit !== undefined) exitRead(ir, site, exit);
 		if (exit?.traces)
 			asm.movInt32(3, positionRow(inputs.positions, ir.position[site]!) + 1);
 		if (exit?.answer === "leave") asm.b(body.label);
@@ -2594,7 +2631,7 @@ function emit(
 			asm.emit(mov(1, 0));
 			siteAddress(2, offset + NAME_SIZE);
 			stateAddress(3, state + SITE_SIZE);
-			callHelper(HELPERS.getNamed, 2 * index, {
+			callHelper(HELPERS.getNamed, {
 				words: [...argumentsOnStack, receiverSlot],
 				usedOperands: true,
 			});
@@ -2604,7 +2641,7 @@ function emit(
 			load(2, receiverSlot);
 			asm.emit(movSp(3, SP));
 			asm.movInt32(4, count);
-			callHelper(HELPERS.callMethod, 2 * index, {
+			callHelper(HELPERS.callMethod, {
 				words: [...argumentsOnStack, receiverSlot, methodSlot],
 				usedOperands: true,
 			});
@@ -3138,7 +3175,7 @@ function emit(
 				if (at >= DOUBLE_BASE) storeDouble(at - DOUBLE_BASE, offset);
 				else store(at, offset);
 			}
-			callHelper(HELPERS.enter, 2 * pollPosition(ir, block));
+			callHelper(HELPERS.enter, { taker: { poll: block } });
 			for (const at of kept) {
 				const offset = pollBase + pollSlot.get(at)! * 8;
 				if (at >= DOUBLE_BASE) loadDouble(at - DOUBLE_BASE, offset);
@@ -4935,7 +4972,7 @@ function emit(
 		if ((frameSize & 0xfff) !== 0) asm.emit(addImm(TAG, TAG, frameSize & 0xfff));
 		asm.emit(movSp(T0, SP), cmp(T0, TAG));
 		asm.bcond(Cond.HS, fits);
-		beginExit(HELPERS.stackOverflow);
+		beginExit(HELPERS.stackOverflow, { taker: "entry" });
 		asm.bl(HELPERS.stackOverflow);
 		endExit(HELPERS.stackOverflow);
 		answer("leave");
@@ -5022,11 +5059,10 @@ function emit(
 	asm.bind(enterLimit);
 	if (inRegisters) spillParameters(store, storeDouble);
 	// The caller of a private entry keeps what it passes alive; the runtime does not.
-	callHelper(
-		HELPERS.enter,
-		0,
-		ir.signature === undefined ? { words: parameters.map(slot) } : undefined,
-	);
+	callHelper(HELPERS.enter, {
+		taker: "entry",
+		...(ir.signature === undefined && { words: parameters.map(slot) }),
+	});
 	leaveUnlessEntered();
 	if (inRegisters) spillParameters(load, loadDouble);
 	asm.b(entered);
@@ -5045,7 +5081,7 @@ function emit(
 			asm.movInt32(3, further);
 		}
 		const leave = further > 0 ? HELPERS.leaveFields : HELPERS.leave;
-		beginExit(leave);
+		beginExit(leave, { taker: "end" });
 		asm.bl(leave);
 		endExit(leave);
 		if (returnsDouble) loadDouble(D0, slot(0));
@@ -5058,7 +5094,7 @@ function emit(
 	if (ir.generator) {
 		load(1, invocationSlot + 16);
 		asm.movConstant(2, Value.undefined);
-		callHelper(HELPERS.generatorComplete, NO_READ, { words: [enterStateSlot] });
+		callHelper(HELPERS.generatorComplete, { taker: "end", words: [enterStateSlot] });
 	} else asm.movConstant(0, Value.undefined);
 	epilogue();
 

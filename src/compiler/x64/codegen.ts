@@ -43,14 +43,7 @@ import {
 } from "../abi.ts";
 import { FamilyAnalysis } from "../analysis.ts";
 import { CodegenLimit, positionTableBytes } from "../codegen.ts";
-import {
-	describeExitRoots,
-	exitOf,
-	NO_READ,
-	operationRead,
-	pollPosition,
-	publishesRoots,
-} from "../exits.ts";
+import { describeExitRoots, exitOf, exitRead, publishesRoots } from "../exits.ts";
 import type { Exit, ExitSite } from "../exits.ts";
 import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
@@ -523,20 +516,26 @@ export function generateX64(
 			throw new Error(`${ir.name}: v${site} has no exception to ${as}`);
 		unanswered = undefined;
 	};
-	/** What an exit asks before the call of `symbol`: from the current operation or at `read`. */
-	const beginExit = (symbol: string, read?: number, from?: ExitSite) => {
+	/** What an exit asks before the call of `symbol`. */
+	const beginExit = (symbol: string, from: ExitSite = {}) => {
 		requireAnswered();
 		const exit = exitOf(symbol);
-		if (exit.traces) storePosition();
-		if (publishesRoots(exit)) publishRoots(read ?? operationRead(ir, site, exit), from);
+		const read = exitRead(ir, from.taker ?? site, exit);
+		if (exit.traces) {
+			// A trace captured after the last operation leaves the function out.
+			if (from.taker === "end")
+				asm.storeImm(32, record(FrameRecord.function), HIDDEN_FRAME);
+			else storePosition();
+		}
+		if (publishesRoots(exit)) publishRoots(read, from);
 	};
 	const endExit = (symbol: string) => {
 		const exit = exitOf(symbol);
 		if (publishesRoots(exit)) unpublishRoots();
 		if (exit.answer !== "none") unanswered = symbol;
 	};
-	const callHelper = (role: keyof typeof HELPERS, read?: number, exit?: ExitSite) => {
-		beginExit(HELPERS[role], read, exit);
+	const callHelper = (role: keyof typeof HELPERS, from?: ExitSite) => {
+		beginExit(HELPERS[role], from);
 		asm.mov(64, RDI, VM);
 		asm.call(helper(role));
 		endExit(HELPERS[role]);
@@ -1335,14 +1334,14 @@ export function generateX64(
 			asm.mov(64, RSI, RAX);
 			asm.leaSymbol(RDX, SITES, offset + NAME_SIZE);
 			stateAddress(RCX, state + SITE_SIZE);
-			callHelper("getNamed", 2 * value, { words: [receiverSlot] });
+			callHelper("getNamed", { words: [receiverSlot] });
 			checkException();
 			asm.mov(64, at(methodSlot), RAX);
 			asm.mov(64, RSI, RAX);
 			asm.load(64, RDX, at(receiverSlot));
 			asm.lea(RCX, at(vectorBase));
 			asm.movImm(R8, BigInt(count));
-			callHelper("callMethod", 2 * value, { words: [receiverSlot, methodSlot] });
+			callHelper("callMethod", { words: [receiverSlot, methodSlot] });
 			helperResult(value);
 			asm.jmp(done);
 		});
@@ -2170,7 +2169,7 @@ export function generateX64(
 		asm.aluImm("add", 64, RAX, frameSize);
 		asm.alu("cmp", 64, RSP, RAX);
 		asm.jcc(Cc.ae, fits);
-		beginExit(HELPERS.stackOverflow);
+		beginExit(HELPERS.stackOverflow, { taker: "entry" });
 		asm.call(helper("stackOverflow"));
 		endExit(HELPERS.stackOverflow);
 		answer("leave");
@@ -2269,7 +2268,7 @@ export function generateX64(
 		asm.bind(resume);
 		later(() => {
 			asm.bind(slow);
-			callHelper("enter", 2 * pollPosition(ir, block));
+			callHelper("enter", { taker: { poll: block } });
 			leaveUnlessEntered();
 			asm.jmp(resume);
 		});
@@ -2298,13 +2297,12 @@ export function generateX64(
 
 	asm.bind(enterLimit);
 	// The caller of a private entry keeps what it passes alive; the runtime does not.
-	callHelper(
-		"enter",
-		0,
-		ir.signature === undefined
-			? { words: parameters.map((value) => slotBase + 8 * value) }
-			: undefined,
-	);
+	callHelper("enter", {
+		taker: "entry",
+		...(ir.signature === undefined && {
+			words: parameters.map((value) => slotBase + 8 * value),
+		}),
+	});
 	leaveUnlessEntered();
 	asm.jmp(entered);
 
@@ -2319,7 +2317,7 @@ export function generateX64(
 			asm.movImm(RCX, BigInt(further));
 		}
 		const leave = further > 0 ? "leaveFields" : "leave";
-		beginExit(HELPERS[leave]);
+		beginExit(HELPERS[leave], { taker: "end" });
 		asm.call(helper(leave));
 		endExit(HELPERS[leave]);
 		epilogue();
@@ -2330,7 +2328,7 @@ export function generateX64(
 	if (ir.generator) {
 		asm.load(64, RSI, at(invocationSlot + 16));
 		asm.movImm(RDX, Value.undefined);
-		callHelper("generatorComplete", NO_READ, { words: [entryState] });
+		callHelper("generatorComplete", { taker: "end", words: [entryState] });
 	} else asm.movImm(RAX, Value.undefined);
 	epilogue();
 
