@@ -81,6 +81,9 @@ export interface LaneOptions {
 	/** Run directory for the work tree, `report.json` and reproducers. */
 	readonly directory: string;
 	readonly minutes?: number;
+	/** What the generated program holds next to its ES modules. */
+	readonly commonJS?: boolean;
+	readonly worker?: boolean;
 	/** Run past `steps` until every enabled class ran once. */
 	readonly untilCovered?: boolean;
 	/** Replays recorded steps on a recorded program instead of generating them. */
@@ -386,7 +389,8 @@ export function normalizeOutput(stdout: string, frameBase: string): string {
 		.flatMap((line) => {
 			const frame = /^\s+at (?:(.+?) \()?([^()]+?)\)?$/.exec(line);
 			if (frame) {
-				const location = frame[2]!;
+				// Node names a CommonJS module by its path instead of its URL.
+				const location = frame[2]!.startsWith("/") ? `file://${frame[2]}` : frame[2]!;
 				if (!location.startsWith(frameBase)) return [];
 				const name = frame[1] === "<anonymous>" ? undefined : frame[1];
 				return [`    at ${name ? `${name} ` : ""}${location.slice(frameBase.length)}`];
@@ -658,6 +662,8 @@ class Lane {
 			const program = generate(new Choices(options.seed), {
 				modules: INITIAL_MODULES,
 				alias: options.classes.some((entry) => entry.name === "symlink-retarget"),
+				commonJS: options.commonJS === true,
+				worker: options.worker === true,
 			});
 			// Edits draw from their own stream, so the initial program does not shift them.
 			this.#generator = new Generator(
@@ -1135,7 +1141,7 @@ class Lane {
 				replay: `node ${runner} --replay ${directory} --pack ${this.#options.pack}`,
 				history: this.#options.replay
 					? undefined
-					: `node ${runner} --seed ${this.#options.seed} --steps ${index} --classes ${classes} --pack ${this.#options.pack}`,
+					: `node ${runner} --seed ${this.#options.seed}${this.#options.commonJS ? " --commonjs" : ""}${this.#options.worker ? " --worker" : ""} --steps ${index} --classes ${classes} --pack ${this.#options.pack}`,
 			},
 		};
 		writeFileSync(

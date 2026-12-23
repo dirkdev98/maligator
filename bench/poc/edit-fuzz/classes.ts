@@ -354,7 +354,7 @@ const sameSize: EditClass = {
 		const module = choices.pick(liveModules(program));
 		const helper = pickHelper(module, choices);
 		const term = choices.pick([1, 3, 4]);
-		const file = moduleFile(module.id);
+		const file = moduleFile(program, module.id);
 		const before = render(program).get(file)!;
 		helper.terms[term] = sameWidthValue(program, helper.terms[term]!);
 		const after = render(program).get(file)!;
@@ -566,7 +566,7 @@ const missingFile: EditClass = {
 		const created = edit(program, choices, () => {
 			late!.absent = false;
 		});
-		const file = moduleFile(late!.id);
+		const file = moduleFile(program, late!.id);
 		return [
 			step(
 				this.name,

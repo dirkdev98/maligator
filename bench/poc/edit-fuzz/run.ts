@@ -21,6 +21,8 @@ at the first divergence and writes a reproducer next to report.json.
                       ${EDIT_CLASSES.map((entry) => entry.name).join(", ")}
   --no-resolution     leave out the classes that need real-path resolution
   --until-covered     continue past --steps until every class ran once
+  --commonjs          make every third module a CommonJS module
+  --worker            start a worker that shares a module with the program
   --minutes <n>       stop starting new edits after this long
   --pack <pack.json>  prepared runtime pack (default: $MALIGATOR_DRIVER_PACK, else prepared now)
   --out <dir>         run directory (default .cache/edit-fuzz/<time>-seed<n>)
@@ -36,6 +38,8 @@ const { values } = parseArgs({
 		classes: { type: "string" },
 		"no-resolution": { type: "boolean", default: false },
 		"until-covered": { type: "boolean", default: false },
+		commonjs: { type: "boolean", default: false },
+		worker: { type: "boolean", default: false },
 		minutes: { type: "string" },
 		pack: { type: "string" },
 		out: { type: "string" },
@@ -115,6 +119,8 @@ async function main(): Promise<number> {
 			seed,
 			steps,
 			classes: classes.map((entry) => entry.name),
+			commonJS: values.commonjs,
+			worker: values.worker,
 			minutes,
 			inputs: INPUTS,
 			evidence: "indicative, Node-hosted PoC",
@@ -129,6 +135,8 @@ async function main(): Promise<number> {
 		directory,
 		manifest,
 		untilCovered: values["until-covered"],
+		commonJS: values.commonjs,
+		worker: values.worker,
 		keepWork: values["keep-work"],
 		...(minutes === undefined ? {} : { minutes }),
 		...(values["stale-control"] === undefined

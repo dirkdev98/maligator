@@ -194,45 +194,35 @@ describe.skipIf(!buildsNative)("incremental correctness across CLI restarts", ()
 		},
 	);
 
-	/**
-	 * Programs with one module that no edit below touches or reaches. Any edit still
-	 * discovers their whole graph again: for the reason given, with a visit of every module.
-	 */
-	const REDISCOVERED = {
+	/** Modules that no edit of a program beside them touches or reaches. */
+	const BESIDE = {
 		"a CommonJS module": {
 			files: { "unchanged.cjs": "exports.unchanged = 1\n" },
 			main: 'import "./unchanged.cjs"\n',
-			rediscoverBecause: "CommonJS inputs changed",
-			moduleVisits: { importSwitch: 5, leaf: 3 },
 		},
 		"a worker": {
 			files: { "child.mjs": "export {}\n" },
 			main: `import { Worker } from "node:worker_threads"
 new Worker(new URL("./child.mjs", import.meta.url))
 `,
-			rediscoverBecause: "module graph inputs changed",
-			moduleVisits: { importSwitch: 5, leaf: 3 },
 		},
 	} as const;
-	const mixed = Object.keys(REDISCOVERED) as Array<keyof typeof REDISCOVERED>;
+	const beside = Object.keys(BESIDE) as Array<keyof typeof BESIDE>;
 
-	function expectRediscovered(
-		trace: TraceDocument,
-		beside: keyof typeof REDISCOVERED,
-		program: "importSwitch" | "leaf",
-	): void {
-		const { rediscoverBecause, moduleVisits } = REDISCOVERED[beside];
-		expect({
-			rediscoverBecause: trace.details.rediscoverBecause,
-			moduleVisits: trace.counters.moduleVisits,
-		}).toEqual({ rediscoverBecause, moduleVisits: moduleVisits[program] });
+	/** What a build that kept the previous graph has in its trace. */
+	const KEPT_GRAPH = { rediscoverBecause: null, moduleVisits: 0 };
+	function graphWork({ counters, details }: TraceDocument) {
+		return {
+			rediscoverBecause: details.rediscoverBecause ?? null,
+			moduleVisits: counters.moduleVisits,
+		};
 	}
 
-	test.each(mixed)(
+	test.each(beside)(
 		"beside %s, only the last edit of a switch reaches the consumer",
-		(beside) => {
+		(other) => {
 			const { files, edits } = importSwitch("initializer");
-			const { main, files: added } = REDISCOVERED[beside];
+			const { main, files: added } = BESIDE[other];
 			const project = sourceProject({
 				...files,
 				...added,
@@ -245,15 +235,15 @@ new Worker(new URL("./child.mjs", import.meta.url))
 				expectPrinted(project, ["3"], printed);
 				expectControlBytes(project, pack, step);
 				expect(family(trace, CONSUMER).action === "emitted", step).toBe(reaches);
-				expectRediscovered(trace, beside, "importSwitch");
+				expect(graphWork(trace), step).toEqual(KEPT_GRAPH);
 			}
 		},
 	);
 
-	test.each(mixed)(
+	test.each(beside)(
 		"beside %s, an edit of a private leaf compiles only that leaf",
-		(beside) => {
-			const { main, files: added } = REDISCOVERED[beside];
+		(other) => {
+			const { main, files: added } = BESIDE[other];
 			const project = sourceProject({
 				...added,
 				"lib.js": leafModule(),
@@ -268,7 +258,437 @@ new Worker(new URL("./child.mjs", import.meta.url))
 				expect(output(project.output, [input])).toBe(output(control.output, [input]));
 			expect(emittedFamilies(trace)).toEqual(["lib.js#step"]);
 			expect(trace.counters).toMatchObject({ bodyOpens: 1, bodyLoads: 1 });
-			expectRediscovered(trace, beside, "leaf");
+			expect(graphWork(trace)).toEqual(KEPT_GRAPH);
+		},
+	);
+
+	interface GraphEdit {
+		readonly change: string;
+		readonly file: string;
+		readonly source: string;
+		/** The build has to use the previous graph; any other edit may discover it again. */
+		readonly keepsGraph?: true;
+	}
+	interface GraphProgram {
+		readonly files: Readonly<Record<string, string>>;
+		readonly edits: ReadonlyArray<GraphEdit>;
+	}
+
+	const LINES = {
+		wrapped: "exports.wrapped = (n) => half(n) + 1\n",
+		spare: "exports.spare = 1\n",
+		added: "exports.added = 2\n",
+	};
+	const dependency = (divisor: number, ...lines: Array<keyof typeof LINES>) =>
+		`${kept}function half(n) { mark(); return n / ${divisor} }\n${lines.map((line) => LINES[line]).join("")}`;
+	const counted = (factor: number, start = "") =>
+		`${kept}${start}function times(n) { mark(); return n * ${factor} }
+export function counted(n) { mark(); return times(n) }
+`;
+	const wrapperMain = (names: string, printed: string) =>
+		`import { ${names} } from "./wrapper.cjs"
+import { counted } from "./counted.js"
+import "./side.js"
+console.log(${printed}, counted(3))
+`;
+	const scale = (factor: number, rest = "") =>
+		`${kept}function times(n) { mark(); return n * ${factor} }
+export function scale(n) { mark(); return times(n) }
+${rest}`;
+	const bare = (name: string) => `if (globalThis.missing) exports.${name} = 1\n`;
+	const leafOfBoth = (factor: number, constant: number, passed = "message") =>
+		`${kept}function times(n) { mark(); return n * ${factor} }
+export function leaf(n) { mark(); return times(n) }
+export const LIMIT = ${constant}
+export function ${passed}(n) { mark(); return "from " + n }
+`;
+	const child = (
+		label: string,
+		used = "message",
+	) => `import { parentPort } from "node:worker_threads"
+import { leaf, LIMIT, ${used} } from "./leaf.js"
+export const DOUBLE = LIMIT * 2
+parentPort.postMessage([${used}("${label}"), leaf(2), DOUBLE, import.meta.url.split("/").at(-1)].join())
+`;
+	const threads = (...urls: ReadonlyArray<string>) => `import { once } from "node:events"
+import { Worker } from "node:worker_threads"
+export async function threads() {
+	const workers = [${urls.map((url) => `new Worker(new URL("${url}", import.meta.url))`).join(", ")}]
+	for (const [message] of await Promise.all(workers.map((worker) => once(worker, "message"))))
+		console.log(message)
+}
+`;
+	const threadMain = (
+		first: string,
+		second: string,
+		argument = 5,
+	) => `import "./${first}.js"
+import "./${second}.js"
+import { threads } from "./threads.js"
+import { leaf } from "./leaf.js"
+console.log(leaf(${argument}))
+threads()
+`;
+	const URL_OF_CHILD = `export const url = () => new URL("./child.mjs?x=1", import.meta.url)\n`;
+	// Its own output keeps the module evaluated without the import.
+	const loads = (loaded: string) =>
+		`console.log("load")\nexport const load = async () => ${loaded}\n`;
+	const starts = `import { load } from "./load.js"
+import { url } from "./url.js"
+export function start() { return load().then(({ Worker }) => url() && Worker && new Worker(url())) }
+`;
+	const passesOn = (value: number) => `export { LIMIT } from "./limit.js"
+console.log("child", ${value})
+`;
+	const graphs: Record<string, GraphProgram> = {
+		"an ES module entry over CommonJS modules": {
+			files: {
+				"main.js": wrapperMain("wrapped", "wrapped(4)"),
+				"wrapper.cjs": 'module.exports = require("./dependency.cjs")\n',
+				"dependency.cjs": dependency(2, "wrapped", "spare"),
+				"counted.js": counted(2),
+				"side.js": 'console.log("side")\n',
+			},
+			edits: [
+				{
+					change: "a private function of an ES module",
+					file: "counted.js",
+					source: counted(3),
+					keepsGraph: true,
+				},
+				{
+					change: "an ES module that gets a body to evaluate",
+					file: "counted.js",
+					source: counted(3, 'console.log("counted")\n'),
+					keepsGraph: true,
+				},
+				{
+					change: "the entry's own body",
+					file: "main.js",
+					source: wrapperMain("wrapped", "wrapped(6)"),
+					keepsGraph: true,
+				},
+				{
+					change: "a private function of the CommonJS module",
+					file: "dependency.cjs",
+					source: dependency(4, "wrapped", "spare"),
+				},
+				{
+					change: "an export added behind the unchanged wrapper",
+					file: "dependency.cjs",
+					source: dependency(4, "wrapped", "spare", "added"),
+				},
+				{
+					change: "an import of that export",
+					file: "main.js",
+					source: wrapperMain("wrapped, added", "wrapped(6), added"),
+					keepsGraph: true,
+				},
+				{
+					change: "an export removed behind the unchanged wrapper",
+					file: "dependency.cjs",
+					source: dependency(4, "wrapped", "added"),
+				},
+				{
+					change: "the private function of the ES module again",
+					file: "counted.js",
+					source: counted(5, 'console.log("counted")\n'),
+					keepsGraph: true,
+				},
+			],
+		},
+		"a CommonJS module that requires ES modules": {
+			files: {
+				"main.js": `import { kept, scaled } from "./use.cjs"
+import { scale } from "./scale.js"
+import "./bare.js"
+console.log(scaled(4), scale(5), kept)
+`,
+				"use.cjs": `const { scale } = require("./scale.js")
+exports.scaled = (n) => scale(n) + 1
+exports.kept = "kept"
+if (globalThis.missing) module.exports = require("./bare.js")
+`,
+				"scale.js": scale(2),
+				"bare.js": bare("zero"),
+			},
+			edits: [
+				{
+					change: "a private function of the required module",
+					file: "scale.js",
+					source: scale(3),
+					keepsGraph: true,
+				},
+				{
+					change: "an export added to the required module",
+					file: "scale.js",
+					source: scale(3, "export const added = 1\n"),
+				},
+				{
+					change: "that export removed",
+					file: "scale.js",
+					source: scale(3),
+				},
+				{
+					change: "a name that the wrapper takes from an ES module without exports",
+					file: "bare.js",
+					source: bare("another"),
+				},
+			],
+		},
+		"workers that share a module with the program": {
+			files: {
+				"main.js": threadMain("one", "two"),
+				"one.js": 'console.log("one")\n',
+				"two.js": 'console.log("two")\n',
+				"threads.js": threads("./child.mjs"),
+				"child.mjs": child("child"),
+				"other.mjs": child("other"),
+				"leaf.js": leafOfBoth(2, 4),
+			},
+			edits: [
+				{
+					change: "a private function both use",
+					file: "leaf.js",
+					source: leafOfBoth(3, 4),
+					keepsGraph: true,
+				},
+				{
+					change: "a constant that the worker's exports hold",
+					file: "leaf.js",
+					source: leafOfBoth(3, 5),
+				},
+				{
+					change: "the worker itself",
+					file: "child.mjs",
+					source: child("changed"),
+				},
+				{
+					change: "a second URL of the same entry",
+					file: "threads.js",
+					source: threads("./child.mjs", "./child.mjs?x=1"),
+				},
+				{
+					change: "another query in that URL",
+					file: "threads.js",
+					source: threads("./child.mjs", "./child.mjs?y=2"),
+				},
+				{
+					change: "one of the two requests removed",
+					file: "threads.js",
+					source: threads("./child.mjs?y=2"),
+				},
+				{
+					change: "a second entry",
+					file: "threads.js",
+					source: threads("./child.mjs?y=2", "./other.mjs"),
+				},
+				{
+					change: "the private function again",
+					file: "leaf.js",
+					source: leafOfBoth(5, 5),
+					keepsGraph: true,
+				},
+				{
+					change: "the program's own entry, after a build that kept the graph",
+					file: "main.js",
+					source: threadMain("one", "two", 6),
+				},
+				{
+					change: "a module that gets a body to evaluate",
+					file: "leaf.js",
+					source: `console.log("leaf")\n${leafOfBoth(5, 5)}`,
+				},
+				{
+					change: "the second entry removed",
+					file: "threads.js",
+					source: threads("./child.mjs"),
+				},
+				{
+					change: "the order in which modules evaluate",
+					file: "main.js",
+					source: threadMain("two", "one"),
+				},
+			],
+		},
+		"a worker that imports nothing but a constant it passes on": {
+			files: {
+				"main.js": 'import { start } from "./start.js"\nconsole.log("main")\nstart()\n',
+				"start.js": starts,
+				"url.js": URL_OF_CHILD,
+				"load.js": loads('import("node:worker_threads")'),
+				"child.mjs": passesOn(1),
+				"limit.js": "export const LIMIT = 1\n",
+			},
+			edits: [
+				{
+					change: "the worker itself",
+					file: "child.mjs",
+					source: passesOn(2),
+				},
+				{
+					change: "the constant it passes on",
+					file: "limit.js",
+					source: "export const LIMIT = 2\n",
+				},
+				{
+					change: "the only URL of the worker removed",
+					file: "url.js",
+					source: "export const url = () => undefined\n",
+				},
+				{
+					change: "that URL added again",
+					file: "url.js",
+					source: URL_OF_CHILD,
+				},
+				{
+					change: "the only import of the module that makes such a URL a worker's",
+					file: "load.js",
+					source: loads("({})"),
+				},
+				{
+					change: "that import added again",
+					file: "load.js",
+					source: loads('import("node:worker_threads")'),
+				},
+			],
+		},
+		"a dependency that is also a worker's entry": {
+			files: {
+				"main.js": `import { both } from "./both.mjs"
+import { threads } from "./threads.js"
+console.log(both(1))
+threads()
+`,
+				"threads.js": threads(),
+				"both.mjs": `import { isMainThread, parentPort } from "node:worker_threads"
+${kept}export function both(n) { mark(); return "both " + n }
+if (!isMainThread) parentPort.postMessage(both(2))
+`,
+			},
+			edits: [
+				{
+					change: "a request for the dependency",
+					file: "threads.js",
+					source: threads("./both.mjs"),
+				},
+				{
+					change: "that request removed",
+					file: "threads.js",
+					source: threads(),
+				},
+			],
+		},
+	};
+
+	test.each(
+		Object.keys(graphs).flatMap((name) =>
+			(["restart", "watch"] as const).map((mode) => [name, mode] as const),
+		),
+	)("each edit of %s equals the control (%s)", async (name, mode) => {
+		const { files, edits } = graphs[name]!;
+		const project = sourceProject(files);
+		await withRebuilds(mode, project, pack, async (rebuildAfter) => {
+			for (const { change, file, source, keepsGraph } of edits) {
+				const trace = await rebuildAfter(() => save(project, { [file]: source }));
+				expect(output(project.output, []), change).toBe(
+					output(process.execPath, [project.graph.entry]),
+				);
+				expectControlBytes(project, pack, change);
+				if (keepsGraph) expect(graphWork(trace), change).toEqual(KEPT_GRAPH);
+			}
+		});
+	});
+
+	test("an edit follows evaluation order where a worker's modules link in another", () => {
+		// The worker imports `base.js` back through `total.js`, which therefore links first.
+		const total = (value: number) => `import { BASE } from "./base.js"
+export const TOTAL = BASE + ${value}
+export function total() { return TOTAL }
+`;
+		const project = sourceProject({
+			"main.js": `import { start } from "./base.js"
+import { double } from "./double.js"
+console.log(double())
+start()
+`,
+			"base.js": `import { Worker } from "node:worker_threads"
+export const BASE = 2
+export function start() { new Worker(new URL("./child.mjs", import.meta.url)) }
+`,
+			"child.mjs":
+				'import { total } from "./total.js"\nif (total() === 0) console.log("zero")\n',
+			"total.js": total(1),
+			"double.js": `import { TOTAL } from "./total.js"
+export const DOUBLE = TOTAL * 2
+export function double() { return DOUBLE }
+`,
+		});
+		rebuild(project, "seed");
+		save(project, { "total.js": total(5) });
+		const trace = rebuild(project, "constant");
+		expect(graphWork(trace)).toEqual(KEPT_GRAPH);
+		expect(output(project.output, [])).toBe("14\n");
+		expectControlBytes(project, pack);
+	});
+
+	test("an import of `createPool` added to an import that was there starts its workers", () => {
+		const lib = (
+			used: string,
+			value: string,
+		) => `import { ${used} } from "maligator:workers"
+export function lib() { return typeof ${value} }
+`;
+		const project = sourceProject({
+			"main.js": 'import { lib } from "./lib.js"\nconsole.log(lib())\n',
+			"lib.js": lib("Worker", "Worker"),
+		});
+		rebuild(project, "seed");
+		save(project, { "lib.js": lib("Worker, createPool", "createPool") });
+		rebuild(project, "pool");
+		expect(output(project.output, [])).toBe("function\n");
+		expectControlBytes(project, pack);
+	});
+
+	test("an edit of an entry that imports a built-in compiled from source keeps its namespace", () => {
+		const main = (printed: string) => `import { connect } from "node:http2"
+console.log(typeof connect, ${printed})
+`;
+		const project = sourceProject({ "main.js": main("1") });
+		rebuild(project, "seed");
+		save(project, { "main.js": main("2") });
+		rebuild(project, "entry");
+		expectPrinted(project, [], "function 2\n");
+		expectControlBytes(project, pack);
+	});
+
+	test.each([
+		["a CommonJS module", "dependency.cjs", dependency(2, "spare")],
+		["a worker's module", "leaf.js", "export const = 1\n"],
+	])(
+		"an edit of %s that breaks the build reports what a clean build does",
+		(_, file, broken) => {
+			const name =
+				file === "leaf.js"
+					? "workers that share a module with the program"
+					: "an ES module entry over CommonJS modules";
+			const project = sourceProject(graphs[name]!.files);
+			rebuild(project, "seed");
+			const intact = readFileSync(project.output);
+			save(project, { [file]: broken });
+			const failed = build(project, pack);
+			const clean = build(cleanCopy(project), pack, [
+				"--workers",
+				"0",
+				"--persist",
+				"off",
+			]);
+			expect(failed.status).toBe(1);
+			expect(failed.stderr).toBe(clean.stderr);
+			expect(readFileSync(project.output).equals(intact)).toBe(true);
+			save(project, { [file]: graphs[name]!.files[file]! });
+			rebuild(project, "repaired");
+			expectControlBytes(project, pack);
 		},
 	);
 

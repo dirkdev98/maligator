@@ -12,7 +12,9 @@ import {
 	preparedPack,
 	project,
 	removeProjects,
+	save,
 	scratchRoot,
+	withRebuilds,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -48,28 +50,36 @@ function program(files: Readonly<Record<string, string>>): Project {
 }
 
 /**
- * 32 modules of independent private leaves; each module exports the sum of its
- * leaves and the entry prints the sum of all 32. Leaf `j` returns `x + (j + 1)`, so
+ * Modules of independent private leaves; each module exports the sum of its leaves and
+ * the entry prints the sum of them all. Leaf `j` returns `x + (j + 1)`, so
  * rewriting `leaf0` of one module to `x + 9` raises the checksum by exactly 8. A call in
- * each leaf keeps `sum` from copying it.
+ * each leaf keeps `sum` from copying it. `beside` adds files and what the entry does with
+ * them.
  */
-function wideProgram(leavesPerModule: number): Project {
-	const files: Record<string, string> = {};
+function wideProgram(
+	leavesPerModule: number,
+	modules = MODULES,
+	beside: { readonly files: Readonly<Record<string, string>>; readonly main: string } = {
+		files: {},
+		main: "",
+	},
+): Project {
+	const files: Record<string, string> = { ...beside.files };
 	const leaves = Array.from({ length: leavesPerModule }, (_, index) => `leaf${index}`);
 	const bodies = leaves.map(
 		(name, index) => `function ${name}(x) {\n\treturn x.valueOf() + ${index + 1};\n}\n`,
 	);
 	const calls = leaves.map((name) => `${name}(x)`).join(" + ");
-	for (let module = 0; module < MODULES; module++)
+	for (let module = 0; module < modules; module++)
 		files[moduleFile(module)] =
 			`${bodies.join("\n")}\nexport function sum(x) {\n\treturn ${calls};\n}\n`;
 	const imports = Array.from(
-		{ length: MODULES },
+		{ length: modules },
 		(_, module) => `import { sum as s${module} } from "./${moduleFile(module)}";`,
 	);
-	const sums = Array.from({ length: MODULES }, (_, module) => `s${module}(n)`);
+	const sums = Array.from({ length: modules }, (_, module) => `s${module}(n)`);
 	files["main.js"] =
-		`${imports.join("\n")}\n\nconst n = Number(process.argv[2]);\nconsole.log(${sums.join(" + ")});\n`;
+		`${imports.join("\n")}\n\nconst n = Number(process.argv[2]);\nconsole.log(${sums.join(" + ")});\n${beside.main}`;
 	return program(files);
 }
 
@@ -327,6 +337,48 @@ describe.skipIf(!buildsNative)("R10 edit work as the module graph grows", () => 
 				expect(cold).toEqual([...cold].sort((left, right) => left - right));
 				expect(new Set(cold).size).toBe(cold.length);
 			}
+		},
+		180_000,
+	);
+
+	// Neither is reached by an edit of a leaf, so its cost can't depend on them.
+	const BESIDE = {
+		"a CommonJS dependency": {
+			files: { "dependency.cjs": "exports.one = (n) => n + 1\n" },
+			main: 'import { one } from "./dependency.cjs"\none(n)\n',
+		},
+		"a worker entry": {
+			files: { "child.mjs": 'import { sum } from "./lib/m00.js"\nsum(1)\n' },
+			main: `import { Worker } from "node:worker_threads"
+new Worker(new URL("./child.mjs", import.meta.url))
+`,
+		},
+	};
+	test.each(
+		(Object.keys(BESIDE) as Array<keyof typeof BESIDE>).flatMap((beside) =>
+			(["restart", "watch"] as const).map((mode) => [beside, mode] as const),
+		),
+	)(
+		"with %s beside 128 modules, each leaf edit visits no module, emits that leaf and equals a clean build (%s)",
+		async (beside, mode) => {
+			const target = wideProgram(1, 128, BESIDE[beside]);
+			await withRebuilds(mode, target, pack, async (rebuildAfter) => {
+				let expected = nodeChecksum(target);
+				for (const file of [EDITED, moduleFile(100)]) {
+					const text = readFileSync(path.join(target.graph.root, file), "utf8");
+					const { counters, details } = await rebuildAfter(() =>
+						save(target, { [file]: text.replace("valueOf() + 1;", "valueOf() + 9;") }),
+					);
+					expect({
+						moduleVisits: counters.moduleVisits,
+						emissions: counters.emissions,
+						rediscoverBecause: details.rediscoverBecause ?? null,
+					}).toEqual({ moduleVisits: 0, emissions: 1, rediscoverBecause: null });
+					expected += 8;
+					expect(checksum(target.output)).toBe(expected);
+					expectControlBytes(target, pack, file);
+				}
+			});
 		},
 		180_000,
 	);

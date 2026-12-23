@@ -11,6 +11,7 @@ import {
 	readdirSync,
 	readFileSync,
 	readSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	writeFileSync,
@@ -522,10 +523,14 @@ export async function withRebuilds(
 		await use(async (edit) => {
 			const after = watcher.messages.length;
 			const changed = edit();
+			// A worker's entry is an input by its real path, other modules as they were imported.
+			const paths = [changed, realpathSync(changed)];
 			const report = await watcher.next(
 				({ type, changedInputs }) =>
 					type === "build" &&
-					((changedInputs as Array<string> | undefined) ?? []).includes(changed),
+					((changedInputs as Array<string> | undefined) ?? []).some((input) =>
+						paths.includes(input),
+					),
 				after,
 				30_000,
 			);

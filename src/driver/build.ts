@@ -380,8 +380,13 @@ interface HeadModule {
 	readonly id: string;
 	readonly path: string;
 	readonly role: ModuleRole;
+	readonly script?: "sloppy" | "strict";
 	readonly commonJS?: true;
 	readonly topLevelAwait?: true;
+	/** Its source can start workers, which decides the roles of other modules; see `canStartWorkers`. */
+	readonly startsWorkers?: true;
+	/** The other files whose exports the names of a CommonJS module include, as module ids. */
+	readonly reexports?: ReadonlyArray<string>;
 	readonly digest: string;
 	/** In source order, so that link order follows them. */
 	readonly imports: ReadonlyArray<ImportUse>;
@@ -406,16 +411,20 @@ interface HeadModule {
  * reopen only the modules that consume what changed.
  */
 interface ProductHead {
-	readonly schema: 10;
+	readonly schema: 11;
 	readonly assetDigest?: string;
 	readonly complexExports?: boolean;
 	/**
-	 * A module reads a namespace, code compiled at run time may import one, or a module
-	 * requires an ES module: the entry's launcher populates those namespaces.
+	 * A module reads a namespace, code compiled at run time may import one, a module
+	 * requires an ES module, or the program holds a built-in compiled from source: the
+	 * entry's launcher populates those namespaces.
 	 */
 	readonly namespaces?: true;
-	readonly commonJS?: true;
-	readonly workers?: true;
+	/**
+	 * The modules a thread starts with, by id. The launcher evaluates a program that has
+	 * any through a table of module records, and populates the namespaces of these.
+	 */
+	readonly workers?: ReadonlyArray<string>;
 	/** A module awaits at top level, so the entry's launcher reads the whole module graph. */
 	readonly topLevelAwait?: true;
 	readonly cyclicModules?: ReadonlyArray<string>;
@@ -462,6 +471,14 @@ interface HeadIndex {
 	 * import edges, so an edit on the head's graph keeps the set.
 	 */
 	readonly dynamicOnly: Readonly<Record<string, true>>;
+	/** Positions of the CommonJS modules whose names include a file's exports, by its module id. */
+	readonly reexporters: Readonly<Record<string, ReadonlyArray<number>>>;
+	/**
+	 * Positions in evaluation order, the modules that only run on demand after the entry.
+	 * Absent when that is the link order, which also follows `require`, dynamic imports
+	 * and worker entries.
+	 */
+	readonly evaluation?: ReadonlyArray<number>;
 }
 
 /**
@@ -1371,7 +1388,7 @@ function primordialOptions(policy: PrimordialPolicy | undefined) {
 
 function readHead(store: Store | undefined, key: string): StoredHead | undefined {
 	const head = store?.getRecord<ProductHead>("product", key);
-	if (head?.schema !== 10) return undefined;
+	if (head?.schema !== 11) return undefined;
 	return { head, identities: store!.getLocal<Identities>("identities", key) };
 }
 
@@ -1383,6 +1400,8 @@ interface Node {
 	readonly role: ModuleRole;
 	readonly commonJS?: true;
 	readonly commonJSExports?: ReadonlyArray<string>;
+	/** See `HeadModule.reexports`. */
+	readonly reexports?: ReadonlyArray<string>;
 	readonly script?: "sloppy" | "strict";
 	readonly digest: string;
 	readonly source: Uint8Array;
@@ -1698,20 +1717,14 @@ class BuildRun {
 		dirty: ReadonlyArray<HeadModule>,
 	): Promise<BuildOutcome> {
 		const { trace } = this.#c;
-		if (
-			previous.workers ||
-			dirty.some(({ id }) => id.startsWith("maligator:data:")) ||
-			previous.commonJS
-		) {
-			trace.details.rediscoverBecause = previous.commonJS
-				? "CommonJS inputs changed"
-				: "module graph inputs changed";
-			return await this.#rediscover();
-		}
 		const entry = previous.modules.at(-1)!.id;
 		for (const { id } of dirty) {
 			const reason =
 				solveRequirement(previous, id) ??
+				(dataModule(id) === undefined ? undefined : `${id} is a data module`) ??
+				(own(previous.index.reexporters, id) === undefined
+					? undefined
+					: `a CommonJS module reexports ${id}`) ??
 				// A clean build turns an error in a module only a dynamic import loads into
 				// that import's rejection, which only discovery can place.
 				(previous.namespaces && own(previous.index.dynamicOnly, id)
@@ -1747,8 +1760,10 @@ class BuildRun {
 			await this.#drain();
 		});
 		for (const node of edited) {
-			if (node.outline!.workerRequests || node.outline!.nodeWorkers)
+			if (canStartWorkers(node.outline!)) {
+				trace.details.rediscoverBecause = `${node.id} can start workers`;
 				return await this.#rediscover();
+			}
 			const before = node.prior!.imports;
 			// Whether any module awaits at top level decides how the program evaluates.
 			if (node.outline!.topLevelAwait !== node.prior!.topLevelAwait) {
@@ -1808,16 +1823,18 @@ class BuildRun {
 		if (changedFacts === undefined) return await this.#rediscover();
 		// A namespace object holds the value of an exported constant, which no reader
 		// index lists.
-		if (previous.namespaces)
+		if (previous.namespaces || previous.workers !== undefined)
 			for (const binding of changedFacts) {
 				const module = bindingModule(binding);
 				const name = binding.slice(module.length + 1);
 				if (
-					this.#exportsOf(module)?.some(
-						({ name: exported, interface: entry }) =>
-							(entry.kind === "constant" || entry.kind === "state") &&
-							(entry.local ?? exported) === name,
-					)
+					previous.namespaces
+						? this.#exportsOf(module)?.some(
+								({ name: exported, interface: entry }) =>
+									(entry.kind === "constant" || entry.kind === "state") &&
+									(entry.local ?? exported) === name,
+							)
+						: previous.workers!.some((id) => this.#mayExport(id, binding))
 				) {
 					trace.details.rediscoverBecause = `the namespace of ${module} holds ${name}`;
 					return await this.#rediscover();
@@ -1906,8 +1923,12 @@ class BuildRun {
 				touched.add(binding);
 			}
 		}
+		const { modules, index } = previous;
 		const scope: ProgramScope = {
-			evaluation: new RecordMap(previous.index.positions),
+			evaluation:
+				index.evaluation === undefined
+					? new RecordMap(index.positions)
+					: new Map(index.evaluation.map((at, order) => [modules[at]!.id, order])),
 			exportsOf: (id) => this.#exportsOf(id),
 			resolve: this.#resolver,
 		};
@@ -2003,6 +2024,20 @@ class BuildRun {
 	/** The previous head's entry for a module that has no node in this build. */
 	#baseModule(id: string): HeadModule | undefined {
 		return this.#base && headEntry(this.#base, id);
+	}
+
+	/** Whether module `id` exports the constant `binding`, or passes on exports that can include it. */
+	#mayExport(id: string, binding: string): boolean {
+		const scope = this.#exportScope();
+		return this.#exportsOf(id)!.some(({ name, interface: entry }) => {
+			if (entry.kind === "star" || entry.kind === "namespace") return true;
+			const found = resolveExport(scope, id, name);
+			return (
+				found !== undefined &&
+				found !== "ambiguous" &&
+				bindingKey(found.module, found.name) === binding
+			);
+		});
 	}
 
 	#exportsOf(id: string): ModuleOutline["exports"] | undefined {
@@ -2119,7 +2154,7 @@ class BuildRun {
 			...(commonJS
 				? {
 						commonJS: true,
-						commonJSExports: this.#commonJSExportNames(file, observed.bytes!),
+						...this.#commonJSExports(file, observed.bytes!),
 					}
 				: {}),
 			digest: observed.digest!,
@@ -2231,7 +2266,10 @@ class BuildRun {
 	 * Re-export edges contribute names only. The wrapper's own module body takes
 	 * their values from its final exports, regardless of which target declared them.
 	 */
-	#commonJSExportNames(file: string, source: Uint8Array): ReadonlyArray<string> {
+	#commonJSExports(
+		file: string,
+		source: Uint8Array,
+	): Required<Pick<Node, "commonJSExports" | "reexports">> {
 		const names = new Set<string>();
 		const visited = new Set<string>();
 		const pending = [file];
@@ -2267,7 +2305,11 @@ class BuildRun {
 			for (const name of scan.names) names.add(name);
 			for (const target of scan.targets) pending.push(target);
 		}
-		return [...names].sort();
+		visited.delete(file);
+		return {
+			commonJSExports: [...names].sort(),
+			reexports: [...visited].map((other) => moduleId(this.#rootDirectory, other)).sort(),
+		};
 	}
 
 	/**
@@ -2317,16 +2359,7 @@ class BuildRun {
 			});
 			if (record.resolveOnly) continue;
 			if (discovering && module !== undefined) this.#visit(module, "dependency", at);
-			if (
-				discovering &&
-				record.specifier === WORKERS_MODULE &&
-				(record.namespace ||
-					record.names.includes("createPool") ||
-					shape.exports.some(
-						({ interface: binding }) =>
-							binding.kind === "star" && binding.specifier === WORKERS_MODULE,
-					))
-			) {
+			if (discovering && requestsPool(record, shape.exports)) {
 				const pool = moduleId(
 					this.#rootDirectory,
 					fileURLToPath(new URL("../workers/pool-worker.ts", import.meta.url)),
@@ -3242,7 +3275,7 @@ class BuildRun {
 				? evaluationInputs(this.#program, hasFamily)
 				: {
 						initializers: moduleInitializers(
-							this.#base!.modules.map((module) => module.id),
+							startupOrder(this.#base!),
 							node.id,
 							hasFamily,
 						),
@@ -3307,22 +3340,23 @@ class BuildRun {
 		if (!node.prior || node.prior.digest === node.digest) return undefined;
 		if (!node.priorRecordLoaded) {
 			node.priorRecordLoaded = true;
-			node.priorRecord = this.#readModuleRecord({
-				id: node.id,
-				path: node.path,
-				role: node.role,
-				...(node.prior.commonJS
-					? {
-							commonJSExports: node.prior.exports
-								.map(({ name }) => name)
-								.filter(isCommonJSNamedExport),
-						}
-					: {}),
-				...(node.script === undefined ? {} : { script: node.script }),
-				digest: node.prior.digest,
-			});
+			node.priorRecord = this.#readHeadRecord(node.prior);
 		}
 		return node.priorRecord;
+	}
+
+	/** The record of a module as the previous head linked it. */
+	#readHeadRecord(prior: HeadModule): ModuleRecord | undefined {
+		return this.#readModuleRecord(
+			prior.commonJS
+				? {
+						...prior,
+						commonJSExports: prior.exports
+							.map(({ name }) => name)
+							.filter(isCommonJSNamedExport),
+					}
+				: prior,
+		);
 	}
 
 	#readModuleRecord(module: {
@@ -3330,6 +3364,7 @@ class BuildRun {
 		path: string;
 		role: ModuleRole;
 		commonJSExports?: ReadonlyArray<string>;
+		script?: string;
 		digest: string;
 	}): ModuleRecord | undefined {
 		const record = this.#c.durable?.getRecord<ModuleRecord>(
@@ -4453,13 +4488,16 @@ class BuildRun {
 			);
 		} else {
 			trace.count("indexRebuilds");
-			index = graphIndex(modules, trace);
+			index = graphIndex(modules, this.#program?.evaluation, trace);
 		}
+		// Roles follow from the graph.
+		const workers = this.#headGraph
+			? this.#base!.workers
+			: modules.filter(({ role }) => startsThread(role)).map(({ id }) => id);
 		const head: ProductHead = {
-			schema: 10,
+			schema: 11,
 			...(this.#assetDigest === undefined ? {} : { assetDigest: this.#assetDigest }),
-			...(modules.some((module) => module.commonJS) ? { commonJS: true } : {}),
-			...(this.#program?.workers ? { workers: true } : {}),
+			...(workers === undefined || workers.length === 0 ? {} : { workers }),
 			// A build on the previous head's graph has no program facts, and refused every
 			// edit that changes whether a module awaits at top level or reads namespaces.
 			...((
@@ -4473,8 +4511,10 @@ class BuildRun {
 				this.#headGraph
 					? this.#base!.namespaces
 					: this.#program &&
-						([...this.#program.outlines.values()].some((outline) =>
-							outline.imports.some((entry) => entry.namespace),
+						([...this.#program.outlines.values()].some(
+							(outline) =>
+								outline.sourceBuiltin !== undefined ||
+								outline.imports.some((entry) => entry.namespace),
 						) ||
 							this.#program.computedImports ||
 							requiresModules(this.#program))
@@ -4538,6 +4578,10 @@ class BuildRun {
 			...((node.outline ? node.outline.topLevelAwait : node.prior!.topLevelAwait)
 				? { topLevelAwait: true }
 				: {}),
+			...((node.outline ? canStartWorkers(node.outline) : node.prior!.startsWorkers)
+				? { startsWorkers: true }
+				: {}),
+			...(node.reexports?.length ? { reexports: node.reexports } : {}),
 			digest: node.digest,
 			imports: this.#importUses(node),
 			exports: node.exports ?? node.prior!.exports,
@@ -4699,7 +4743,7 @@ class BuildRun {
 		prior: HeadModule,
 		action: "reused-product" | "reused-record",
 	): Array<{ state: FamilyState; fresh: boolean; action: typeof action }> {
-		const record = this.#readModuleRecord(prior);
+		const record = this.#readHeadRecord(prior);
 		const current = record && linkedFamilies(record, prior);
 		return (current ?? []).map((state) => ({ state, fresh: false, action }));
 	}
@@ -4822,19 +4866,65 @@ function headEntry(head: ProductHead, id: string): HeadModule | undefined {
 }
 
 /**
- * Why planning a module of `head` again needs facts that only a solve over every
- * outline gives, which a build on the head's graph does not run. The entry's
+ * Whether a module's source can start workers, or let other modules start them:
+ * importing `node:worker_threads` anywhere makes every static file URL a request.
+ * Discovery alone turns requests into edges, roles and aliases of the modules they name.
+ */
+function canStartWorkers(
+	outline: Pick<ModuleOutline, "exports" | "imports" | "nodeWorkers" | "workerRequests">,
+): boolean {
+	return (
+		outline.workerRequests !== undefined ||
+		outline.nodeWorkers === true ||
+		outline.imports.some((record) => requestsPool(record, outline.exports))
+	);
+}
+
+/** Whether an import can reach `createPool`, whose workers start with a module of their own. */
+function requestsPool(record: ImportRecord, exports: ModuleOutline["exports"]): boolean {
+	return (
+		record.specifier === WORKERS_MODULE &&
+		(record.namespace === true ||
+			record.names.includes("createPool") ||
+			exports.some(
+				({ interface: binding }) =>
+					binding.kind === "star" && binding.specifier === WORKERS_MODULE,
+			))
+	);
+}
+
+function startsThread(role: ModuleRole): boolean {
+	return role === "worker" || role === "entry-worker" || role === "pool";
+}
+
+/** The modules of `head` that evaluate before its entry's body, in that order, then the entry. */
+function startupOrder({ modules, index }: ProductHead): Array<string> {
+	const last = modules.length - 1;
+	const order = index.evaluation ?? modules.map((_, position) => position);
+	return order.slice(0, order.indexOf(last) + 1).map((position) => modules[position]!.id);
+}
+
+/**
+ * Why planning a module of `head` again needs facts that only discovery or a solve over
+ * every outline gives, which a build on the head's graph does not run. The entry's
  * launcher evaluates the program through a table of every module's record when a
- * module awaits at top level, and it fills every module namespace object; a dynamic
- * import names the record its module has in that table.
+ * module awaits at top level or a worker starts, and it fills every module namespace
+ * object; a dynamic import names the record its module has in that table. The head
+ * holds neither the edges of worker requests nor the URLs a worker's entry answers to.
  */
 function solveRequirement(head: ProductHead, id: string): string | undefined {
 	const entry = head.modules.at(-1)!.id;
+	const module = headEntry(head, id);
+	if (module?.startsWorkers) return `${id} can start workers`;
+	if (module !== undefined && startsThread(module.role)) return `${id} starts a worker`;
+	if (module?.commonJS) return `${id} is a CommonJS module`;
 	if (id === entry && head.topLevelAwait)
 		return `${entry} evaluates modules that await at top level`;
+	if (id === entry && head.workers !== undefined)
+		return `${entry} prepares the records of workers`;
 	if (!head.namespaces) return undefined;
 	if (id === entry) return `${entry} prepares module namespaces`;
-	return headEntry(head, id)?.imports.some((use) => use.all)
+	return module?.imports.some((use) => use.all)
 		? `${id} imports whole modules`
 		: undefined;
 }
@@ -5006,11 +5096,16 @@ class RecordMap<V> implements ReadonlyMap<string, V> {
  * in a module extension, and bindings, which hold a `#`, so none names an inherited
  * property; reads still go through `own`.
  */
-function graphIndex(modules: ReadonlyArray<HeadModule>, trace: Trace): HeadIndex {
+function graphIndex(
+	modules: ReadonlyArray<HeadModule>,
+	order: ReadonlyMap<string, number> | undefined,
+	trace: Trace,
+): HeadIndex {
 	const positions: Record<string, number> = {};
 	const importers: Record<string, Array<number>> = {};
 	const readers: Record<string, Array<number>> = {};
 	const constantReaders: Record<string, Array<string>> = {};
+	const reexporters: Record<string, Array<number>> = {};
 	modules.forEach((module, position) => {
 		positions[module.id] = position;
 		for (const use of module.imports) {
@@ -5020,6 +5115,7 @@ function graphIndex(modules: ReadonlyArray<HeadModule>, trace: Trace): HeadIndex
 			if (list.at(-1) !== position) list.push(position);
 		}
 		for (const binding of module.reads) (readers[binding] ??= []).push(position);
+		for (const id of module.reexports ?? []) (reexporters[id] ??= []).push(position);
 		for (const [dependency, reader] of constantEdges(module))
 			(constantReaders[dependency] ??= []).push(reader);
 	});
@@ -5039,7 +5135,17 @@ function graphIndex(modules: ReadonlyArray<HeadModule>, trace: Trace): HeadIndex
 	}
 	const dynamicOnly: Record<string, true> = {};
 	for (const { id } of modules) if (!reached.has(id)) dynamicOnly[id] = true;
-	return { positions, importers, readers, constantReaders, dynamicOnly };
+	const evaluation: Array<number> = [];
+	for (const [id, at] of order ?? []) evaluation[at] = positions[id]!;
+	return {
+		positions,
+		importers,
+		readers,
+		constantReaders,
+		dynamicOnly,
+		reexporters,
+		...(evaluation.every((position, at) => position === at) ? {} : { evaluation }),
+	};
 }
 
 /**
@@ -5073,6 +5179,8 @@ function updatedIndex(
 		readers: withLists(index.readers, readers, (left, right) => left - right),
 		constantReaders: withLists(index.constantReaders, constantReaders),
 		dynamicOnly: index.dynamicOnly,
+		reexporters: index.reexporters,
+		...(index.evaluation === undefined ? {} : { evaluation: index.evaluation }),
 	};
 }
 

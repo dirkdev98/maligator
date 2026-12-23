@@ -111,6 +111,10 @@ export interface Program {
 	readonly modules: Array<Module>;
 	mainPadding: number;
 	alias: Alias | undefined;
+	/** Every third module is a CommonJS module, which others import and which requires others. */
+	readonly commonJS: boolean;
+	/** `main.js` starts `child.mjs`, a worker that shares a module with it. */
+	readonly worker: boolean;
 	/** `commonjs` makes Node reject every module; a class flips it and back. */
 	packageType: "module" | "commonjs";
 	/** Above every id ever used; ids below it without a module can be used again. */
@@ -130,8 +134,12 @@ export const MIN_MODULES = 3;
 export const MAX_MODULES = 10;
 const MODULUS = 1000003;
 
-export function moduleFile(id: number): string {
-	return `m${id}.js`;
+function isCommonJS(program: Program, id: number): boolean {
+	return program.commonJS && id % 3 === 0;
+}
+
+export function moduleFile(program: Program, id: number): string {
+	return `m${id}.${isCommonJS(program, id) ? "cjs" : "js"}`;
 }
 
 /**
@@ -253,12 +261,19 @@ export function newModule(program: Program, choices: Choices): Module {
 
 export function generate(
 	choices: Choices,
-	options: { readonly modules: number; readonly alias: boolean },
+	options: {
+		readonly modules: number;
+		readonly alias: boolean;
+		readonly commonJS?: boolean;
+		readonly worker?: boolean;
+	},
 ): Program {
 	const program: Program = {
 		modules: [],
 		mainPadding: 0,
 		alias: undefined,
+		commonJS: options.commonJS === true,
+		worker: options.worker === true,
 		packageType: "module",
 		nextId: 1,
 		nextValue: 1,
@@ -316,7 +331,7 @@ function renderModule(module: Module, program: Program): string {
 		lines.push(`// m${id} shifted ${index + 1}`);
 	for (const edge of module.imports)
 		lines.push(
-			`import { f${edge.module}, K${edge.module}${derives(edge.module) ? `, D${edge.module}` : ""} } from "./${moduleFile(edge.module)}";`,
+			`import { f${edge.module}, K${edge.module}${derives(edge.module) ? `, D${edge.module}` : ""} } from "./${moduleFile(program, edge.module)}";`,
 		);
 	lines.push(`export const K${id} = ${module.constant};`);
 	if (module.derived) {
@@ -377,7 +392,21 @@ function renderModule(module: Module, program: Program): string {
 				? "v + 0.5"
 				: "v % 3 === 0";
 	lines.push(`\treturn ${result};`, "}");
-	return `${lines.join("\n")}\n`;
+	return `${(isCommonJS(program, id) ? commonJSLines(lines) : lines).join("\n")}\n`;
+}
+
+/** The CommonJS form of a module, with every declaration on the line it had. */
+function commonJSLines(lines: ReadonlyArray<string>): Array<string> {
+	const names: Array<string> = [];
+	const converted = lines.map((line) =>
+		line
+			.replace(/^import (.*) from (.*);$/, "const $1 = require($2);")
+			.replace(/^export (const|function) (\w+)/, (_, kind: string, name: string) => {
+				names.push(name);
+				return `${kind} ${name}`;
+			}),
+	);
+	return [...converted, ...names.map((name) => `exports.${name} = ${name};`)];
 }
 
 function renderMain(program: Program): string {
@@ -386,7 +415,7 @@ function renderMain(program: Program): string {
 		lines.push(`// main shifted ${index + 1}`);
 	for (const { id, derived } of program.modules)
 		lines.push(
-			`import { f${id}, where${id}, K${id}${derived ? `, D${id}` : ""} } from "./${moduleFile(id)}";`,
+			`import { f${id}, where${id}, K${id}${derived ? `, D${id}` : ""} } from "./${moduleFile(program, id)}";`,
 		);
 	if (program.alias) lines.push('import { variant } from "./alias.js";');
 	lines.push("const n = Number(process.argv[2]);");
@@ -403,7 +432,20 @@ function renderMain(program: Program): string {
 			"\tconsole.log(error.stack);",
 			"}",
 		);
+	if (program.worker) {
+		lines.unshift('import { Worker } from "node:worker_threads";');
+		lines.push('new Worker(new URL("./child.mjs", import.meta.url));');
+	}
 	return `${lines.join("\n")}\n`;
+}
+
+function renderWorker(program: Program): string {
+	const [first] = liveModules(program);
+	if (first === undefined) return 'console.log("child");\n';
+	return `import { f${first.id}, K${first.id} } from "./${moduleFile(program, first.id)}";
+export const C = K${first.id};
+console.log("child", f${first.id}(7), C);
+`;
 }
 
 function renderVariant(factor: number): string {
@@ -421,7 +463,8 @@ export function render(program: Program): FileMap {
 	files.set("main.js", file(renderMain(program)));
 	for (const module of program.modules)
 		if (!module.absent)
-			files.set(moduleFile(module.id), file(renderModule(module, program)));
+			files.set(moduleFile(program, module.id), file(renderModule(module, program)));
+	if (program.worker) files.set("child.mjs", file(renderWorker(program)));
 	if (program.alias) {
 		for (const variant of ["variantA.js", "variantB.js"] as const)
 			files.set(variant, file(renderVariant(program.alias.factors[variant])));
