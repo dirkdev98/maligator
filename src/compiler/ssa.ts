@@ -92,6 +92,19 @@ export class SsaBuilder {
 		this.#current = block;
 	}
 
+	/**
+	 * Continues in the first block of a loop, which the current block enters. Code after a
+	 * terminator enters it from a block of its own: a loop that only its own end enters has
+	 * no start for the search of a variable to stop at.
+	 */
+	enterLoop(position: number): number {
+		if (this.terminated) this.switchTo(this.#unreachableBlock());
+		const header = this.newBlock();
+		this.jump(header, position);
+		this.switchTo(header);
+		return header;
+	}
+
 	/** Whether any edge enters `block` yet. */
 	entered(block: number): boolean {
 		return this.#graph.edges[block]!.length > 0;

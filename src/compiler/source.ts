@@ -4815,9 +4815,7 @@ class FamilyLowering {
 			builder.write(variable, builder.emit(Op.Param, param.start ?? 0, index));
 			return variable;
 		});
-		const header = builder.newBlock();
-		builder.jump(header, node.start ?? 0);
-		builder.switchTo(header);
+		const header = builder.enterLoop(node.start ?? 0);
 		return { header, args, tails, constant };
 	}
 
@@ -5436,11 +5434,9 @@ class FamilyLowering {
 				return;
 			}
 			case "WhileStatement": {
-				const header = builder.newBlock();
+				const header = builder.enterLoop(position);
 				const body = builder.newBlock();
 				const exit = builder.newBlock();
-				builder.jump(header, position);
-				builder.switchTo(header);
 				builder.branch(this.#expression(statement.test), body, exit, position);
 				builder.seal(body);
 				builder.switchTo(body);
@@ -5452,11 +5448,9 @@ class FamilyLowering {
 				return;
 			}
 			case "DoWhileStatement": {
-				const body = builder.newBlock();
+				const body = builder.enterLoop(position);
 				const test = builder.newBlock();
 				const exit = builder.newBlock();
-				builder.jump(body, position);
-				builder.switchTo(body);
 				this.#loopBody(statement.body, exit, test, labels);
 				builder.jump(test, position);
 				builder.seal(test);
@@ -5492,12 +5486,10 @@ class FamilyLowering {
 						if (init?.type === "VariableDeclaration") this.#declaration(init);
 						else if (init) this.#expression(init);
 						nextIteration();
-						const header = builder.newBlock();
+						const header = builder.enterLoop(position);
 						const body = builder.newBlock();
 						const update = builder.newBlock();
 						const exit = builder.newBlock();
-						builder.jump(header, position);
-						builder.switchTo(header);
 						if (test) builder.branch(this.#expression(test), body, exit, position);
 						else builder.jump(body, position);
 						builder.seal(body);
@@ -5726,12 +5718,10 @@ class FamilyLowering {
 		);
 		const index = builder.newVariable();
 		builder.write(index, builder.number(0, position));
-		const header = builder.newBlock();
+		const header = builder.enterLoop(position);
 		const test = builder.newBlock();
 		const body = builder.newBlock();
 		const exit = builder.newBlock();
-		builder.jump(header, position);
-		builder.switchTo(header);
 		const current = builder.read(index, position);
 		builder.branch(builder.emit(Op.Lt, position, current, length), test, exit, position);
 		builder.seal(test);
@@ -5820,12 +5810,10 @@ class FamilyLowering {
 		const record = node.await
 			? this.#runtime("getAsyncIterator", at, [iterable])
 			: this.#runtime("getIterator", at, [iterable, this.#sourceName(node.right)]);
-		const header = builder.newBlock();
+		const header = builder.enterLoop(position);
 		const body = builder.newBlock();
 		const closing = builder.newBlock();
 		const exit = builder.newBlock();
-		builder.jump(header, position);
-		builder.switchTo(header);
 		const result = node.await
 			? this.#runtime("iteratorResult", at, [
 					this.#suspend(
@@ -6198,7 +6186,7 @@ class FamilyLowering {
 		const reason = builder.newVariable();
 		builder.write(rejected, hasError);
 		builder.write(reason, error);
-		const header = builder.newBlock();
+		const header = builder.enterLoop(position);
 		const pending = builder.newBlock();
 		const done = builder.newBlock();
 		const rescue: CatchProtection = {
@@ -6207,8 +6195,6 @@ class FamilyLowering {
 			entry: builder.newBlock(),
 			thrown: builder.newVariable(),
 		};
-		builder.jump(header, position);
-		builder.switchTo(header);
 		const next = this.#runtime("disposeScopeStep", position, [
 			capability,
 			builder.read(rejected, position),
@@ -6603,11 +6589,9 @@ class FamilyLowering {
 					? this.#targetReference(element.argument)
 					: undefined;
 			const rest = builder.emit(Op.Array, where, 0, builder.operandList([]), 0);
-			const header = builder.newBlock();
+			const header = builder.enterLoop(where);
 			const body = builder.newBlock();
 			const exit = builder.newBlock();
-			builder.jump(header, where);
-			builder.switchTo(header);
 			builder.branch(builder.read(done, where), exit, body, where);
 			builder.seal(body);
 			builder.switchTo(body);
@@ -7282,11 +7266,9 @@ class FamilyLowering {
 		builder.write(sent, undefinedValue);
 		builder.write(mode, builder.number(ResumeMode.next, position));
 
-		const header = builder.newBlock();
+		const header = builder.enterLoop(position);
 		const missing = builder.newBlock();
 		const resultBlock = builder.newBlock();
-		builder.jump(header, position);
-		builder.switchTo(header);
 		const receivedMode = builder.read(mode, position);
 		const receivedValue = builder.read(sent, position);
 		const isReturn = builder.emit(

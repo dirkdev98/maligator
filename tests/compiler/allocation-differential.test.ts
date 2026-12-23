@@ -860,6 +860,20 @@ console.log(Object.is(truncate([-0.5]), -0), Object.is(truncate([-0]), -0));
 		});
 	});
 
+	test("loops that nothing reaches leave the code around them as it is", () => {
+		agreeWithNode(
+			`
+function returned(a, b) { return a; while (b) ; return b; }
+function thrown(a, b) { try { throw a; for (; b;) ; } catch (error) { return error; } return b; }
+function left(a, b) { while (a) { break; do ; while (b); } return a; }
+const from = process.argv.length;
+console.log(returned(from + 1), thrown(from + 2), left(from + 3));
+`,
+			undefined,
+			[[]],
+		);
+	});
+
 	test("calls, recursion, returns and values live across calls agree", () => {
 		agreeWithNode(CALLS);
 	});
