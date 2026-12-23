@@ -6696,7 +6696,9 @@ show(joined(n > 1, () => step("a", 1), () => step("b", 2)), joined(n < 1, () => 
 			"a handler sees the fields as the throw left them",
 			`
 function caught(values) { const p = { at: 0, seen: "none" }; try { for (const value of values) { p.at++; p.seen = step("v" + p.at, value); p.at += 10 } } catch (error) { return [error.message, p.at, p.seen] } finally { step("f" + p.at) } return [p.at, p.seen] }
-show(caught([n, "throw", 3]), caught([1, 2]), caught([]))`,
+function kept(act) { const p = { at: 0 }; try { act(0); p.at = 1; act(1); p.at = 2; act(2) } catch { return p.at } return 9 }
+const until = (last) => (at) => step("k" + at, at === last ? "throw" : at);
+show(caught([n, "throw", 3]), caught([1, 2]), caught([]), kept(until(0)), kept(until(1)), kept(until(2)), kept(until(n)))`,
 		],
 		[
 			"loops update, replace and exchange records",
@@ -6705,7 +6707,9 @@ function count(limit) { const p = { n: 0, last: "none" }; while (p.n < limit) { 
 function replace(limit) { let p = { n: 0, text: "" }; while (p.n < limit && p.n < 9) p = { text: p.text + p.n, n: p.n + 2 }; return p }
 function text(limit) { const { n: end, text: all } = replace(limit); let p = { n: 0, text: "" }; while (p.n < limit && p.n < 9) p = { text: p.text + p.n, n: p.n + 2 }; return [end, all, p.n, p.text] }
 function exchange(rounds) { let a = { n: 0 }, b = { n: 100 }; for (let i = 0; i < rounds && i < 9; i++) { const t = a; a = b; b = t; a.n++ } return a.n + "/" + b.n }
-show(count(n), text(n), exchange(n), exchange(2))`,
+function least(limit) { const p = { n: 0, last: "none" }; while (p.n < limit) { p.last = p.n; p.n++; if (p.n > 5) break } return [p.n, p.last] }
+function inner(limit) { const p = { n: 0 }; let turns = 0; while (step("n" + p.n, p.n < limit && p.n < 9)) for (;;) { if (++turns % 3 === 0) break; p.n++ } return p.n + "/" + turns }
+show(count(n), text(n), exchange(n), exchange(2), least(n), inner(n))`,
 		],
 		[
 			"a record stays one object under two names, for a caller and in a comparison",
@@ -6728,6 +6732,8 @@ show(missing(true), missing(false, { get end() { return step("get", n) } }), mis
 function* totals(start) { const p = { sum: start, count: 0 }; try { while (p.count < 4) { p.sum += yield p.sum; p.count++ } } catch (error) { p.count = error.message } finally { step("end" + p.count) } return p.sum + ":" + p.count }
 const run = (last) => { const it = totals(n), out = [it.next().value, it.next(1).value, it.next(2).value]; out.push(last(it)); return out };
 show(run((it) => it.throw(new Error("in")).value), run((it) => it.return(5).value), run((it) => { it.next(3); return it.next("s").value }))
+function* turns(start) { const p = { n: start }; while (p.n < 9) p.n += yield p.n; return p.n }
+const it = turns(n); show(it.next().value, it.next(1).value, it.next(1).value, it.next(1).done)
 async function slow(times) { const p = { sum: 0, text: "" }; for (let i = 0; i < times; i++) { p.sum += await i; p.text = [p.text, i] } return [p.sum, String(p.text)] }
 slow(4).then((value) => show(value))`,
 		],

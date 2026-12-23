@@ -161,22 +161,51 @@ test("a joined record is one phi over the values of its arms", () => {
 	analysis.finish();
 });
 
+test("the header of a loop sees what a loop inside it writes", () => {
+	const ir = optimized(`function f(go, leave) {
+	const p = { n: 0 };
+	while (go(p.n)) for (;;) { if (leave()) break; p.n++ }
+	return p.n }`);
+	expect(recordOperations(ir)).toBe(0);
+	const argument = [...ir.op.entries()].flatMap(([index, op]) =>
+		op === Op.CallValue && ir.c[index] === 1 ? [ir.operands[ir.b[index]!]!] : [],
+	);
+	expect(argument.map((value) => ir.op[value])).toEqual([Op.Phi]);
+	expect(ir.a[ir.op.indexOf(Op.Return)]).toBe(argument[0]);
+});
+
 describe("fields across many joins", () => {
 	const each = (count: number, text: (at: number) => string) =>
 		Array.from({ length: count }, (_, at) => text(at)).join(" ");
-	const wide = (fields: number, joins: number) =>
-		`function f(go) { const p = { ${each(fields, (i) => `p${i}: go(${i}),`)} };
-		${each(joins, (i) => `if (go()) p.p${i % fields} = go();`)}
-		return [${each(fields, (i) => `p.p${i},`)}] }`;
+	const updates = (record: string, count: number, value: string) =>
+		each(count, () => `if (go()) ${record}.n = ${value};`);
+	const LONG = "go() + go() + go() + go()";
 
-	test("a record with a few fields is taken apart", () => {
-		expect(objects(optimized(wide(4, 40)))).toBe(0);
+	test("a join gets a phi only for the field that a path to it writes", () => {
+		const ir =
+			optimized(`function f(go) { const p = { ${each(20, (i) => `p${i}: go(),`)} };
+		${each(20, (i) => `if (go()) p.p${i} = ${LONG};`)}
+		return [${each(20, (i) => `p.p${i},`)}] }`);
+		expect(objects(ir)).toBe(0);
+		expect([...ir.op].filter((op) => op === Op.Phi).length).toBe(20);
 	});
 
-	test("fields times joins do not multiply the function", () => {
-		const ir = optimized(wide(400, 400));
+	test("a record keeps its object when following it takes long next to its function", () => {
+		const updated = (value: string) =>
+			objects(
+				optimized(
+					`function f(go) { const p = { n: 0 }; ${updates("p", 40, value)} return p.n }`,
+				),
+			);
+		expect(updated(LONG)).toBe(0);
+		expect(updated("go()")).toBe(1);
+	});
+
+	test("a record that is done with before that is still taken apart", () => {
+		const ir = optimized(`function f(go) {
+		const first = { x: 0 }; if (go()) first.x = go(); go(first.x);
+		const p = { n: 0 }; ${updates("p", 40, "go()")} return p.n }`);
 		expect(objects(ir)).toBe(1);
-		const small = optimized(wide(40, 40));
-		expect(ir.length).toBeLessThan(20 * small.length);
+		expect([...ir.op.entries()].filter(([, op]) => op === Op.GetNamed).length).toBe(1);
 	});
 });

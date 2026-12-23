@@ -29,6 +29,23 @@ export function dominates(
 }
 
 /**
+ * Per block, the nearest other block that dominates it, or -1 for the entry block and for
+ * those it doesn't reach.
+ */
+export function immediateDominators(tree: DominatorTree): Int32Array {
+	const { reachable, start, end } = tree;
+	const inOrder = new Int32Array(reachable + 1);
+	for (let block = 0; block < start.length; block++) inOrder[start[block]!] = block;
+	const parents = new Int32Array(start.length).fill(-1);
+	for (let at = 2; at <= reachable; at++) {
+		let parent = inOrder[at - 1]!;
+		while (end[parent]! <= at) parent = parents[parent]!;
+		parents[inOrder[at]!] = parent;
+	}
+	return parents;
+}
+
+/**
  * The dominator tree of `ir`'s blocks, by the Semi-NCA algorithm: Lengauer and
  * Tarjan's semidominators with path compression, then each block's immediate
  * dominator as the nearest common ancestor of its DFS parent and its semidominator

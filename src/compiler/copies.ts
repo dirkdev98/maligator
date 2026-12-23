@@ -1,4 +1,4 @@
-import { FamilyAnalysis } from "./analysis.ts";
+import { FamilyAnalysis, optionalRevisits } from "./analysis.ts";
 import type { CallSites } from "./calls.ts";
 import type { ResolvedCall } from "./facts.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
@@ -125,11 +125,6 @@ const OFFERED_LENGTH = 96;
  * operations count, also those that leave no code, and so does the call behind a guard.
  */
 const GROWTH = 8;
-/**
- * Measuring copies may visit this many operations of callees for every caller, and a
- * quarter of its own number for a longer one.
- */
-const VISITS = 8;
 
 const LEAVES_CODE = new Uint8Array(LAST_OP + 1).fill(1);
 for (const op of [
@@ -526,7 +521,7 @@ export function chooseCopies(
 	// The place of a call in its caller decides which copies are measured before the
 	// visits run out, so neither workers nor kept records can change the choice.
 	candidates.sort((one, other) => one.at - other.at);
-	const visits = { left: Math.max(VISITS, ir.length >> 2) };
+	const visits = { left: optionalRevisits(ir) };
 	const measured = new Map<string, ReturnType<typeof measure>>();
 	const worth: Array<{ growth: number; at: number; copy: Copy }> = [];
 	for (const { at, given, symbol, body, guarded } of candidates) {

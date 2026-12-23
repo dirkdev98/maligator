@@ -1,6 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import { reuseAvailableValues, Taken } from "./available.ts";
-import { demandOf, privateRecords, takeApart } from "./demand.ts";
+import { demandOf } from "./demand.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import {
 	compact,
@@ -20,6 +20,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { takeLiteralsApart } from "./records.ts";
 import { Type } from "./types.ts";
 
 /** A compile-time JavaScript value: a primitive that is no symbol or BigInt. */
@@ -46,7 +47,7 @@ const MAX_NUMBER_TEXT_LENGTH = 32;
 export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr {
 	let analysis = FamilyAnalysis.begin(ir, "optimize");
 	for (const pass of [
-		takePrivateRecordsApart,
+		takeLiteralsApart,
 		propagateConstants,
 		fuseMathCalls,
 		fuseCodeUnits,
@@ -55,12 +56,6 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 		analysis = analysis.replace(pass(analysis, options));
 	analysis.handOver();
 	return analysis.ir;
-}
-
-/** Keeps the fields of private object literals in SSA, so that nothing makes the objects. */
-function takePrivateRecordsApart(analysis: FamilyAnalysis): FamilyIr {
-	const records = privateRecords(analysis);
-	return records.size === 0 ? analysis.ir : takeApart(analysis, records);
 }
 
 /**

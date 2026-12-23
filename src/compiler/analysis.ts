@@ -260,6 +260,17 @@ function takeWaiting(ir: FamilyIr): Waiting {
 	return found;
 }
 
+/** The operations a pass may look at again for its optional work, at least. */
+const LEAST_REVISITS = 8;
+
+/**
+ * How many operations of a family a pass may look at again for work that it can leave out.
+ * It follows from the family alone, so neither workers nor caches can change the outcome.
+ */
+export function optionalRevisits(ir: Pick<FamilyIr, "length">): number {
+	return Math.max(LEAST_REVISITS, ir.length >> 2);
+}
+
 /**
  * Owns every answer about one revision of a family. An answer is computed on its
  * first request and kept until the revision ends, so passes ask where they read

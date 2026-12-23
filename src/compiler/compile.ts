@@ -22,7 +22,6 @@ import {
 	sourcePosition,
 	withCopiedPositions,
 } from "./copies.ts";
-import { separableCalls, takeApart } from "./demand.ts";
 import { CompileError } from "./diagnostics.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs, ResolvedCall } from "./facts.ts";
@@ -49,6 +48,7 @@ import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
+import { separableCalls, takeApart } from "./records.ts";
 import type { AllocationMode } from "./regalloc.ts";
 import { moduleFile, sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";

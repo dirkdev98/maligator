@@ -1,4 +1,4 @@
-import { FamilyAnalysis } from "./analysis.ts";
+import { FamilyAnalysis, optionalRevisits } from "./analysis.ts";
 import { refusedCopies } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { demandOf, MAX_FIELDS, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
@@ -975,8 +975,6 @@ function takesNumbers({ parameters, returns }: Signature): boolean {
 
 /** How many operations a value is followed through before it counts as no Number. */
 const NUMBER_TRACE = 32;
-/** The operations that a family's values may be followed through together, at least. */
-const LEAST_REVISITS = 8;
 /** The set of a value that is a Number when the family's own result is. */
 const OWN_RESULT: ParameterSet = 1 << 30;
 const TO_NUMERIC = runtime("toNumeric");
@@ -1001,7 +999,7 @@ class NumberNeeds {
 	constructor(analysis: FamilyAnalysis, family: string) {
 		this.#analysis = analysis;
 		this.#family = family;
-		this.#revisits = Math.max(LEAST_REVISITS, analysis.ir.length >> 2);
+		this.#revisits = optionalRevisits(analysis.ir);
 	}
 
 	of(value: number): ParameterSet {

@@ -1,5 +1,9 @@
 import { expect, test } from "vitest";
-import { dominates, dominatorTree } from "../../src/compiler/dominators.ts";
+import {
+	dominates,
+	dominatorTree,
+	immediateDominators,
+} from "../../src/compiler/dominators.ts";
 import { Op } from "../../src/compiler/ir.ts";
 
 /** A seeded generator, so a failure names a graph that reproduces. */
@@ -82,4 +86,19 @@ test("a block dominates exactly the blocks the entry reaches only through it", (
 		}
 	}
 	expect(wrong).toEqual([]);
+});
+
+test("every other block that dominates a block dominates its immediate dominator", () => {
+	const next = random(2);
+	for (let round = 0; round < 500; round++) {
+		const tree = dominatorTree(randomGraph(next, 1 + next(12)));
+		immediateDominators(tree).forEach((parent, block) => {
+			const others = [...tree.start.keys()].filter(
+				(other) => other !== block && dominates(tree, other, block),
+			);
+			expect(others.includes(parent)).toBe(others.length > 0);
+			if (others.length === 0) expect(parent).toBe(-1);
+			expect(others.every((other) => dominates(tree, other, parent))).toBe(true);
+		});
+	}
 });
