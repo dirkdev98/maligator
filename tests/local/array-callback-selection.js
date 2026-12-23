@@ -2,6 +2,8 @@
 // that each function named here was called through. The name says the method and the case.
 "use strict";
 
+import sloppy from "./array-callbacks-sloppy.cjs";
+
 const values = [3, 1, 2];
 const methods = Array.prototype;
 
@@ -252,6 +254,19 @@ values.toSorted(
 );
 
 const { visit, fold, compare, from } = replacements;
+// Locked primordials refuse the replacement.
+const replaceable = Object.getOwnPropertyDescriptor(methods, "map").writable;
+let calls = 0;
+const counted = function replaced_callback(...all) {
+	calls++;
+	return all.length;
+};
+const reportReplaced = (object, method, replacement, run) => {
+	if (!replaceable) return;
+	calls = 0;
+	const result = replaced(object, method, replacement, run);
+	console.log(`${method} replaced: ${calls} call with ${result} arguments`);
+};
 for (const [method, replacement] of [
 	["map", visit],
 	["filter", visit],
@@ -267,20 +282,10 @@ for (const [method, replacement] of [
 	["reduceRight", fold],
 	["sort", compare],
 	["toSorted", compare],
-]) {
-	let calls = 0;
-	const result = replaced(methods, method, replacement, () =>
-		values[method]((...all) => (calls++, all.length)),
-	);
-	console.log(`${method} replaced: ${calls} call with ${result} arguments`);
-}
-for (const method of ["from", "fromAsync"]) {
-	let calls = 0;
-	const result = replaced(Array, method, from, () =>
-		Array[method](values, (...all) => (calls++, all.length)),
-	);
-	console.log(`${method} replaced: ${calls} call with ${result} arguments`);
-}
+])
+	reportReplaced(methods, method, replacement, () => values[method](counted));
+for (const method of ["from", "fromAsync"])
+	reportReplaced(Array, method, from, () => Array[method](values, counted));
 
 // What a function observes of its call decides which entries it has.
 values.map(function map_readsThree(value, index, array) {
@@ -312,6 +317,14 @@ values.reduce(function reduce_index(sum, value, index) {
 [{ at: 2 }, { at: 1 }].sort(function sort_fields(left, right) {
 	return left.at - right.at;
 });
+values.map(async function map_async(value) {
+	return value;
+});
+values.map(function* map_generator(value) {
+	yield value;
+});
+values.map(sloppy.visit);
+sloppy.sorted(values);
 new Float64Array(values).map(function typed_map(value) {
 	return value * 2;
 });

@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
@@ -21,6 +21,7 @@ const outDir = mkdtempSync(join(tmpdir(), "mal-array-callbacks-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 const BEHAVIOR = "tests/local/array-callbacks.js";
+const NUMBERS_BEHAVIOR = "tests/local/array-callback-numbers.js";
 const SELECTION = "tests/local/array-callback-selection.js";
 
 const VISITS = [
@@ -38,15 +39,24 @@ const VISITS = [
 ];
 const NUMBERS = ["reduce", "reduceRight", "sort", "toSorted"];
 
-/** How C called each function of the selection program that a builtin was given. */
-function selections(): { entries: Map<string, string>; printed: string } {
+/** On x86-64 C can name two of the three argument registers. */
+const threeRegisters = process.arch === "arm64";
+
+/** How C called each function of a program that has an underscore in its name. */
+function selections(
+	fixture: string,
+	primordials: "mutable" | "locked",
+): {
+	entries: Map<string, string>;
+	printed: string;
+} {
 	const { binaryPath } = buildNativeBinaryResult({
-		fixture: SELECTION,
-		name: "array-callback-selection",
+		fixture,
+		name: `${basename(fixture, ".js")}-${primordials}`,
 		outDir,
 		mainFile: "tests/fixtures/array-callbacks/main.c",
 		config: resolveBuildConfig({
-			engine: { primordials: "mutable", eval: false, realms: false },
+			engine: { primordials, eval: false, realms: false },
 		}),
 	});
 	const lines = runToStdout(binaryPath).trimEnd().split("\n");
@@ -57,83 +67,129 @@ function selections(): { entries: Map<string, string>; printed: string } {
 	};
 }
 
-describe("a builtin calls its callback through one resolved entry", () => {
-	let entries: Map<string, string>;
-	let printed: string;
-	beforeAll(() => {
-		({ entries, printed } = selections());
-	});
+describe.each(["mutable", "locked"] as const)(
+	"a builtin calls its callback through one resolved entry under %s primordials",
+	(primordials) => {
+		let entries: Map<string, string>;
+		let printed: string;
+		beforeAll(() => {
+			({ entries, printed } = selections(SELECTION, primordials));
+		});
 
-	test.each(VISITS)("%s passes its arguments in registers", (method) => {
-		expect(entries.get(`${method}_selected`)).toBe("registers");
-		// A builtin resolves the value it gets, so nothing has to be known of it.
-		expect(entries.get(`${method}_unknown`)).toBe("registers");
-	});
+		test.each(VISITS)("%s passes its arguments in registers", (method) => {
+			expect(entries.get(`${method}_selected`)).toBe("registers");
+			// A builtin resolves the value it gets, so nothing has to be known of it.
+			expect(entries.get(`${method}_unknown`)).toBe("registers");
+		});
 
-	test.each(NUMBERS)("%s passes Numbers to a function the compiler found", (method) => {
-		expect(entries.get(`${method}_selected`)).toBe("numbers");
-		expect(entries.get(`${method}_unknown`)).toBe("registers");
-	});
+		test.each(NUMBERS)("%s passes Numbers to a function the compiler found", (method) => {
+			expect(entries.get(`${method}_selected`)).toBe("numbers");
+			expect(entries.get(`${method}_unknown`)).toBe("registers");
+		});
 
-	test("fromAsync resolves its mapper for each resumption", () => {
-		expect(entries.get("fromAsync_selected")).toBe("prepared");
-		expect(entries.get("fromAsync_unknown")).toBe("prepared");
-	});
+		test("fromAsync resolves its mapper for each resumption", () => {
+			expect(entries.get("fromAsync_selected")).toBe("prepared");
+			expect(entries.get("fromAsync_unknown")).toBe("prepared");
+		});
 
-	test.each([...VISITS, ...NUMBERS, "fromAsync"])(
-		"%s leaves a Proxy to the ordinary call",
-		(method) => {
-			expect(entries.get(`${method}_proxied`)).toBe("vector");
-		},
-	);
+		test.each([...VISITS, ...NUMBERS, "fromAsync"])(
+			"%s leaves a Proxy to the ordinary call",
+			(method) => {
+				expect(entries.get(`${method}_proxied`)).toBe("vector");
+			},
+		);
 
-	test("a builtin that was replaced calls nothing through a prepared entry", () => {
-		expect(printed).toBe(nodeReferenceOutput([SELECTION]));
-	});
+		test.runIf(primordials === "mutable")(
+			"a builtin that was replaced calls nothing through a prepared entry",
+			() => {
+				expect(printed).toBe(nodeReferenceOutput([SELECTION]));
+				expect(entries.get("replaced_callback")).toBe("vector");
+			},
+		);
 
-	test.each([
-		["map_readsThree", "registers"],
-		["map_readsArguments", "registers"],
-		["map_rest", "registers"],
-		["map_bound", "registers"],
-		["reduce_readsFour", "vector"],
-		["reduce_strings", "registers"],
-		["reduce_mixed", "numbers registers"],
-		["reduce_index", "numbers"],
-		["sort_fields", "registers"],
-	])("%s is called with %s", (name, entry) => {
-		expect(entries.get(name)).toBe(entry);
-	});
+		test.each([
+			["map_readsThree", threeRegisters ? "registers" : "vector"],
+			["map_readsArguments", threeRegisters ? "registers" : "vector"],
+			["map_rest", threeRegisters ? "registers" : "vector"],
+			["map_bound", "registers"],
+			["reduce_readsFour", "vector"],
+			["reduce_strings", "registers"],
+			["reduce_mixed", "numbers registers"],
+			["reduce_index", threeRegisters ? "numbers" : "vector"],
+			["sort_fields", "registers"],
+			["map_async", "vector"],
+			["map_generator", "vector"],
+			["map_sloppy", "registers"],
+			["sort_sloppy", "numbers"],
+		])("%s is called with %s", (name, entry) => {
+			expect(entries.get(name)).toBe(entry);
+		});
 
-	test("a TypedArray method keeps its own call", () => {
-		expect(entries.get("typed_map")).toBe("vector");
-		expect(entries.get("typed_reduce")).toBe("vector");
-	});
+		test("a TypedArray method keeps its own call", () => {
+			expect(entries.get("typed_map")).toBe("vector");
+			expect(entries.get("typed_reduce")).toBe("vector");
+		});
+	},
+);
+
+test("the functions of the Numbers program are called with Numbers", () => {
+	const { entries } = selections(NUMBERS_BEHAVIOR, "mutable");
+	// Its entry takes one Number, for calls that no builtin makes.
+	expect(entries.get("add_partly")).toBe("registers");
+	entries.delete("add_partly");
+	if (!threeRegisters) entries.delete("add_weighed");
+	expect(entries.size).toBeGreaterThan(0);
+	for (const [name, entry] of entries) expect(entry, name).toMatch(/^numbers/);
 });
 
 describe("Array callbacks behave as in Node", () => {
-	const expected = nodeReferenceOutput(["--expose-gc", BEHAVIOR]);
+	const reference = (program: string) => nodeReferenceOutput(["--expose-gc", program]);
 
-	test.each([
-		["mutable", "conservative"],
-		["mutable", "precise"],
-		["locked", "conservative"],
-	] as const)("under %s primordials with %s roots", (primordials, nativeStackRoots) => {
+	test("and as the ordinary call that a Proxy takes", () => {
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture: BEHAVIOR,
-			name: `array-callback-behavior-${primordials}-${nativeStackRoots}`,
+			name: "array-callback-ordinary",
 			outDir,
 			mainFile: HOST_MAIN,
-			nativeStackRoots,
-			config: resolveBuildConfig({ engine: { primordials, eval: false, realms: false } }),
+			config: resolveBuildConfig({
+				engine: { primordials: "mutable", eval: false, realms: false },
+			}),
 		});
 		for (const binary of [pair.compiled, pair.interpreted])
-			for (const stress of [{}, STRESS_ENV])
+			for (const calls of [{}, { MAL_ORDINARY_CALLS: "1" }])
 				expect(
 					runToStdout(binary, {
-						env: { MAL_HOST_GC: "1", ...stress },
+						env: { MAL_HOST_GC: "1", ...calls },
 						timeoutMs: 120_000,
 					}),
-				).toBe(expected);
+				).toBe(reference(BEHAVIOR));
+	});
+
+	describe.each([BEHAVIOR, NUMBERS_BEHAVIOR])("%s", (fixture) => {
+		test.each([
+			["mutable", "conservative"],
+			["mutable", "precise"],
+			["locked", "conservative"],
+		] as const)("under %s primordials with %s roots", (primordials, nativeStackRoots) => {
+			const pair = buildBackendPairFromOneProgramImage({
+				fixture,
+				name: `${basename(fixture, ".js")}-${primordials}-${nativeStackRoots}`,
+				outDir,
+				mainFile: HOST_MAIN,
+				nativeStackRoots,
+				config: resolveBuildConfig({
+					engine: { primordials, eval: false, realms: false },
+				}),
+			});
+			const expected = reference(fixture);
+			for (const binary of [pair.compiled, pair.interpreted])
+				for (const stress of [{}, STRESS_ENV])
+					expect(
+						runToStdout(binary, {
+							env: { MAL_HOST_GC: "1", ...stress },
+							timeoutMs: 120_000,
+						}),
+					).toBe(expected);
+		});
 	});
 });

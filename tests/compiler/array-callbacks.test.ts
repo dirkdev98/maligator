@@ -91,6 +91,7 @@ describe("a callback keeps its public entry alone", () => {
 		passed("reduce", "(sum, ...items) { return sum + 1 + items.length }"),
 		passed("reduce", "(sum, item, at, list) { return sum + item * at * list.length }"),
 		passed("reduce", "(sum, item, unused) { return sum + item }"),
+		passed("reduce", "(sum) { return sum * 2 }"),
 		passed("map", "(item, at) { return item * at }"),
 	])("%s", (_, source) => {
 		expect(numbersEntry(source)).toBeUndefined();
@@ -134,4 +135,20 @@ export const use = (list) => list.sort(callback)`,
 			),
 		).toBeUndefined();
 	});
+});
+
+test("a caller looks for its callbacks within a quarter of its operations", () => {
+	const entries = (sorts: number) => {
+		const orders = Array.from({ length: sorts }, (_, at) => at);
+		const source = `${orders.map((at) => `const order${at} = (left, right) => left - right * ${at}`).join("\n")}
+export const use = (list) => [${orders.map((at) => `list.sort(order${at})`).join(", ")}]`;
+		const outlines = analyzeProgram(new Map([["main.js", source]]), "main.js").values();
+		return [...outlines].flatMap(({ outline }) =>
+			outline.families.filter(({ entry }) => entry !== undefined),
+		).length;
+	};
+	expect(entries(4)).toBe(4);
+	const found = entries(100);
+	expect(found).toBeGreaterThan(4);
+	expect(found).toBeLessThan(100);
 });

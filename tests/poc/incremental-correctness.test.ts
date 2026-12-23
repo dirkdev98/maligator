@@ -609,6 +609,16 @@ console.log(use([10, 9, 1, 30]), use(["b", "a"]), noise())
 					emitted: ["order.js#ascending"],
 				},
 				{
+					change: "its body back to a result that is always a Number",
+					files: { "order.js": sorting("a < b ? 1 : a > b ? -1 : 0", undefined, 2) },
+					emitted: [],
+				},
+				{
+					change: "the kind of its result again",
+					files: { "order.js": sorting("a < b ? '1' : '-1'", undefined, 2) },
+					emitted: [],
+				},
+				{
 					change: "another callback",
 					files: { "order.js": sorting("a < b ? '1' : '-1'", "descending", 2) },
 					emitted: ["order.js#descending", "order.js#descending:numbers", "order.js#use"],

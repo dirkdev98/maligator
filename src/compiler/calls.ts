@@ -274,12 +274,9 @@ export function describeCalls(
 	for (const body of reader.bodies) {
 		const { ir } = body;
 		const isClass = ir.classConstructor !== undefined;
+		const { revisits } = declaration.get(body.name)!;
 		const analysis = FamilyAnalysis.begin(ir, "calls");
-		const numbersIn = new NumberNeeds(
-			analysis,
-			body.name,
-			declaration.get(body.name)!.revisits,
-		);
+		const numbersIn = new NumberNeeds(analysis, body.name, revisits);
 		const numeric = numericUseOf(body, numbersIn);
 		const { requests, sites } = requestsOf(
 			reader,
@@ -293,7 +290,7 @@ export function describeCalls(
 			: (suspendedResult(ir) ?? resultOf(reader, body, analysis));
 		const instance = isClass ? instanceOf(analysis) : undefined;
 		analysis.handOver();
-		const callbacks = callbacksOf(reader, body);
+		const callbacks = callbacksOf(reader, body, revisits);
 		const calls: Description["calls"] = {
 			needsNew: isClass ? true : undefined,
 			evaluates: body.evaluates ? true : undefined,
@@ -373,6 +370,8 @@ class OriginReader {
 	#receivers: Map<Body, Found> | undefined;
 	#contextsSeen: boolean | undefined;
 	#instances: ReadonlyMap<string, ReadonlyArray<Store>> | undefined;
+	/** How many operations it has looked at to answer `originOf`, each at most once. */
+	reads = 0;
 
 	constructor(declaration: Declaration) {
 		for (const [name, { ir, owner }] of declaration)
@@ -497,6 +496,7 @@ class OriginReader {
 	}
 
 	#read(body: Body, value: number): Found {
+		this.reads++;
 		const { ir } = body;
 		const a = ir.a[value]!;
 		const b = ir.b[value]!;
@@ -951,8 +951,16 @@ const NUMBER_CALLBACKS: ReadonlyMap<string, number> = new Map([
 	["toSorted", 2],
 ]);
 
-/** One request per call that passes its first argument to a method of `NUMBER_CALLBACKS`. */
-function callbacksOf(reader: OriginReader, body: Body): Array<CallRequest> {
+/**
+ * One request per call that passes its first argument to a method of `NUMBER_CALLBACKS`.
+ * An entry for a callback is optional, so finding where the argument comes from takes
+ * from the family's revisits, and a call that needs more than are left asks for nothing.
+ */
+function callbacksOf(
+	reader: OriginReader,
+	body: Body,
+	revisits: OptionalRevisits,
+): Array<CallRequest> {
 	const { ir } = body;
 	const requests: Array<CallRequest> = [];
 	for (const index of body.calls) {
@@ -961,7 +969,12 @@ function callbacksOf(reader: OriginReader, body: Body): Array<CallRequest> {
 		if (ir.op[method] !== Op.GetNamed) continue;
 		const numbers = NUMBER_CALLBACKS.get(ir.names[ir.b[method]!]!);
 		if (numbers === undefined) continue;
+		if (revisits.left === 0) break;
+		const before = reader.reads;
 		const callee = reader.originOf(body, ir.operands[ir.b[index]! + 1]!);
+		let looks = Math.max(1, reader.reads - before);
+		while (looks > 0 && revisits.spend()) looks--;
+		if (looks > 0) break;
 		if (callee === SEVERAL || callee.length === 0) continue;
 		requests.push({
 			callee,

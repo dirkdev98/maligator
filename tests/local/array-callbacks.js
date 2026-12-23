@@ -2,6 +2,8 @@
 // another. Prints what each case returns or throws and the effects it had, in order.
 "use strict";
 
+import { notesReceiver } from "./array-callbacks-sloppy.cjs";
+
 const collect = globalThis.gc ?? (() => {});
 let effects = [];
 const note = (...parts) => effects.push(parts.map(show).join(" "));
@@ -40,6 +42,24 @@ const FINDS = ["find", "findIndex", "findLast", "findLastIndex"];
 const VISITS = [...LOOPS, ...FINDS];
 const FOLDS = ["reduce", "reduceRight"];
 const SORTS = ["sort", "toSorted"];
+
+// Behind a Proxy a callback takes the ordinary call, whose answers a prepared one shares.
+if (process.env.MAL_ORDINARY_CALLS === "1") {
+	const ordinary = (callback) =>
+		typeof callback === "function" ? new Proxy(callback, {}) : callback;
+	for (const method of [...VISITS, ...FOLDS, ...SORTS]) {
+		const builtin = Array.prototype[method];
+		Array.prototype[method] = function (callback, ...others) {
+			return Reflect.apply(builtin, this, [ordinary(callback), ...others]);
+		};
+	}
+	for (const method of ["from", "fromAsync"]) {
+		const builtin = Array[method];
+		Array[method] = function (items, mapper, ...others) {
+			return Reflect.apply(builtin, this, [items, ordinary(mapper), ...others]);
+		};
+	}
+}
 
 function sparse() {
 	const values = [1, , 3, , 5];
@@ -91,6 +111,8 @@ for (const method of VISITS) {
 			return on;
 		}),
 	);
+	report(`${method} sloppy`, () => [1][method](notesReceiver(note, on), "text"));
+	report(`${method} sloppy without thisArg`, () => [1][method](notesReceiver(note, on)));
 	report(`${method} holes`, () =>
 		sparse()[method]((value, index) => {
 			note(index, value);
@@ -372,6 +394,7 @@ for (const method of FOLDS) {
 			return arguments[1];
 		}, 0),
 	);
+	report(`${method} sloppy`, () => [1, 2][method](notesReceiver(note, "all")));
 	report(`${method} omitted seed`, () => ["a", "b", "c"][method](join));
 	report(`${method} undefined seed`, () => ["a", "b"][method](join, undefined));
 	report(`${method} empty`, () => [][method](join));
@@ -489,6 +512,7 @@ report("from arguments", () =>
 		{ tag: "receiver" },
 	),
 );
+report("from sloppy", () => Array.from([1], notesReceiver(note, 2), "text"));
 report("from closes the iterator", () =>
 	Array.from(counting(), (value) => {
 		if (value === 2) throw new RangeError("mapper");
@@ -590,6 +614,7 @@ for (const method of SORTS) {
 		});
 		return [most, receivers];
 	});
+	report(`${method} sloppy`, () => [2, 1][method](notesReceiver(note, 0)));
 	report(`${method} throws`, () => {
 		const values = [3, 2, 1];
 		try {
@@ -754,6 +779,9 @@ const later = (value) => Promise.resolve(value);
 			{ by: 4 },
 		),
 	);
+	await reportAsync("fromAsync sloppy", () =>
+		Array.fromAsync([1], notesReceiver(note, 2), "text"),
+	);
 	await reportAsync("fromAsync reassigned", () => {
 		let mapper = (value) => ((mapper = () => "second"), value);
 		return Array.fromAsync([1, 2, 3], mapper);
@@ -768,6 +796,16 @@ const later = (value) => Promise.resolve(value);
 		]);
 		return [...left, ...right];
 	});
+	await reportAsync("fromAsync reentry", () =>
+		Array.fromAsync([1, 2], async (value, index) => {
+			note("outer", value);
+			const inner = await Array.fromAsync([value, value * 10], (item) => {
+				note("inner", item);
+				return item + index;
+			});
+			return inner;
+		}),
+	);
 	await reportAsync("fromAsync collection", () =>
 		Array.fromAsync([{ n: 1 }, { n: 2 }], async (value) => {
 			collect();
