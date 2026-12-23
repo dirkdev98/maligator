@@ -93,8 +93,6 @@ export interface NativeFeatureInput {
 	temporalEnabled?: boolean;
 	/** `-DMAL_PROFILE=1` for the production-faithful profiling runtime. */
 	profileEnabled?: boolean;
-	/** Compile the private self-hosted CLI development and test API. */
-	developmentApiEnabled?: boolean;
 	/** Selected per-service Intl Cargo features; empty means the full Intl surface. */
 	intlFeatures?: Array<string>;
 }
@@ -124,7 +122,6 @@ export interface NativeFeatureSpec {
 	regexpEnabled: boolean;
 	temporalEnabled: boolean;
 	profileEnabled: boolean;
-	developmentApiEnabled: boolean;
 	intlFeatures: Array<string>;
 	cDefines: Array<string>;
 	cargoFeatures: Array<string>;
@@ -150,7 +147,6 @@ export function normalizeNativeFeatures(
 	const regexpEnabled = input.regexpEnabled ?? true;
 	const temporalEnabled = input.temporalEnabled ?? true;
 	const profileEnabled = input.profileEnabled ?? false;
-	const developmentApiEnabled = input.developmentApiEnabled ?? false;
 	const services = Object.values(INTL_SERVICE_FEATURES);
 	const knownCargoFeatures = new Set(services.map(({ cargo }) => cargo));
 	const intlFeatures = sortedUnique(input.intlFeatures ?? []);
@@ -167,7 +163,6 @@ export function normalizeNativeFeatures(
 		...(primordialsLocked ? [] : ["-DMAL_PRIMORDIALS_LOCKED=0"]),
 		...(realmsEnabled ? [] : ["-DMAL_REALMS=0"]),
 		...(profileEnabled ? ["-DMAL_PROFILE=1"] : []),
-		...(developmentApiEnabled ? ["-DMAL_DEVELOPMENT_API=1"] : []),
 	];
 	const cargoFeatures = sortedUnique([
 		...(intlEnabled ? (intlFeatures.length > 0 ? intlFeatures : ["intl-full"]) : []),
@@ -190,7 +185,6 @@ export function normalizeNativeFeatures(
 		regexpEnabled,
 		temporalEnabled,
 		profileEnabled,
-		developmentApiEnabled,
 		intlFeatures,
 		cDefines,
 		cargoFeatures,

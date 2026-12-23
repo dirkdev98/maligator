@@ -7,11 +7,7 @@ import type { ResolvedBuildConfig } from "../build-config-values.ts";
 import { ccExtraFlags } from "../build-flags.ts";
 import type { BuildConfigTypeStripper } from "../definition-module.ts";
 import { readPackManifest } from "../driver/pack.ts";
-import {
-	nativeRustTarget,
-	requireDevelopmentShimCompiler,
-	toolArguments,
-} from "../toolchain.ts";
+import { nativeRustTarget, requireBindingCompiler, toolArguments } from "../toolchain.ts";
 import type { LinkInput } from "./discovery.ts";
 import { FfiError } from "./ffi-error.ts";
 import { FfiInputs } from "./inputs.ts";
@@ -66,7 +62,7 @@ export async function prepareNativeFfi(
 				environment,
 			);
 	Object.assign(environment, linux?.environmentOverrides);
-	const cc = linux?.tools.cc ?? requireDevelopmentShimCompiler(environment);
+	const cc = linux?.tools.cc ?? requireBindingCompiler(environment);
 	const targetArgs = darwin
 		? [
 				"-arch",
@@ -144,7 +140,6 @@ export async function prepareNativeFfi(
 				prepared,
 				runtimeDirectory,
 				selected,
-				"compiled",
 			);
 			const scratch = mkdtempSync(path.join(tmpdir(), "mal-ffi-"));
 			try {

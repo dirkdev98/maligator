@@ -5709,29 +5709,3 @@ export function generateBindingUnit(
 		source,
 	};
 }
-
-/**
- * The resolver that images loaded from the wire format use to find each library's
- * installer by name. It replaces the runtime's empty weak default.
- */
-export function generateInstallerRegistry(units: ReadonlyArray<BindingUnit>): string {
-	return [
-		"// Generated C library installer registry.",
-		"#include <string.h>",
-		'#include "mal_ffi.h"',
-		"",
-		...units.map(
-			(unit) =>
-				`void ${unit.installer}(MalVm *vm, const MalHostInstallSlot *slots, int32_t count, const MalHostLaunchContext *launch);`,
-		),
-		"",
-		"MalFfiInstaller mal_ffi_resolve_installer(const char *name, size_t length) {",
-		...units.map(
-			(unit) =>
-				`\tif (length == ${String(unit.installer.length)} && memcmp(name, ${cString(unit.installer)}, length) == 0) return ${unit.installer};`,
-		),
-		"\treturn nullptr;",
-		"}",
-		"",
-	].join("\n");
-}

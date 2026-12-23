@@ -4,7 +4,6 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
-	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -15,13 +14,11 @@ import { writeFileAtomically } from "../src/atomic-file.ts";
 import { normalizeNativeFeatures } from "../src/build-flags.ts";
 import { resolveNativeBuildContext } from "../src/native-build-context.ts";
 import {
-	DEVELOPMENT_RUNNER,
 	PREBUILT_RUNTIME_CC_FLAGS,
 	PREBUILT_RUNTIME_MANIFEST,
 	PREBUILT_RUNTIME_OVERRIDE,
 	prebuiltRuntimeCxxLibraries,
 	prebuiltRuntimeTarget,
-	readPrebuiltDevelopmentRunner,
 	readPrebuiltRuntime,
 	readPrebuiltRust,
 	RELEASE_MACOS_VERSION,
@@ -34,10 +31,6 @@ import {
 	ensureNativeArtifacts,
 	runtimeReleaseArchiveIdentity,
 } from "../src/runtime-build.ts";
-import {
-	linkSeedDevelopmentRunner,
-	seedDevelopmentRunnerKey,
-} from "../src/runtime-development-runner.ts";
 import { ensureRustArtifacts } from "../src/rust-build.ts";
 import { PINNED_ZIG_VERSION } from "../src/toolchain-fetch.ts";
 import {
@@ -216,23 +209,10 @@ export function prebuildRuntime(
 				),
 			...bundledCxxFiles(toolchain, context.environment, work),
 		];
-		const key = seedDevelopmentRunnerKey(context, triple);
-		onProgress?.(`linking ${DEVELOPMENT_RUNNER}`);
-		const runnerFile = path.join(work, DEVELOPMENT_RUNNER);
-		linkSeedDevelopmentRunner(context, runnerFile);
-		if (seedDevelopmentRunnerKey(context, triple) !== key)
-			throw new Error(`runtime sources changed during ${DEVELOPMENT_RUNNER} preparation`);
 		if (runtimeReleaseArchiveIdentity(context).key !== identity.key)
 			throw new Error("runtime sources changed during archive preparation");
 		const manifest: PrebuiltRuntimeManifest = {
 			...identity,
-			runner: {
-				key,
-				evalComponent: false,
-				name: DEVELOPMENT_RUNNER,
-				sha256: artifactFileDigest(runnerFile),
-				size: statSync(runnerFile).size,
-			},
 			files: files
 				.filter(({ name }) => name.endsWith(".a"))
 				.map(({ name, file }) => ({
@@ -242,7 +222,6 @@ export function prebuildRuntime(
 				})),
 		};
 		for (const { name, file } of files) copyFileSync(file, path.join(output, name));
-		renameSync(runnerFile, path.join(output, DEVELOPMENT_RUNNER));
 		writeFileAtomically(
 			path.join(output, PREBUILT_RUNTIME_MANIFEST),
 			`${JSON.stringify(manifest, null, 2)}\n`,
@@ -251,9 +230,7 @@ export function prebuildRuntime(
 			throw new Error(`incomplete prebuilt runtime set in ${output}`);
 		if (readPrebuiltRust(output, triple, manifest.rustKey) === undefined)
 			throw new Error(`incomplete prebuilt Rust set in ${output}`);
-		if (readPrebuiltDevelopmentRunner(output, triple) === undefined)
-			throw new Error(`incomplete prebuilt runner in ${output}`);
-		onProgress?.(`runtime archives and development runner ready at ${output}`);
+		onProgress?.(`runtime archives ready at ${output}`);
 		return manifest;
 	} finally {
 		rmSync(work, { recursive: true, force: true });

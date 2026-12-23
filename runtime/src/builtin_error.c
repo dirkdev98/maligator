@@ -1174,19 +1174,6 @@ bool mal_runtime_image_selects_node_error_hooks(const MalRuntimeImage *image) {
     return false;
 }
 
-bool mal_runtime_image_include_node_error_hooks(MalRuntimeImage *root, MalHostInstall **owned_installs) {
-    if (mal_runtime_image_selects_node_error_hooks(root)) return true;
-    usize count = (usize) root->host_install_count;
-    MalHostInstall *installs = malloc((count + 1) * sizeof(*installs));
-    if (installs == nullptr) return false;
-    if (count > 0) memcpy(installs, root->host_installs, count * sizeof(*installs));
-    installs[count] = (MalHostInstall) {.installer = mal_host_install_node_error_hooks};
-    root->host_installs = installs;
-    root->host_install_count++;
-    *owned_installs = installs;
-    return true;
-}
-
 #if MAL_PRIMORDIALS_LOCKED
 static MalValue mal_builtin_error_node_hook_set(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,

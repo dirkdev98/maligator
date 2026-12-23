@@ -46,7 +46,6 @@ const preparationLabels = new Map([
 	["eval runtime (realms on, primordials locked, stats on)", "locked-perf-stats"],
 	["eval runtime (product defaults)", "product-eval-defaults"],
 	["FFI resource-array runtime", "ffi-resource-arrays"],
-	["maligator run development runtime", "development-runner"],
 ]);
 // Downloaded logs can also carry the caret-escaped rendering of colour codes.
 const caretColour = /\^\[\[[0-9;]*m/g;

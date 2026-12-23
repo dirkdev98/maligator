@@ -12,52 +12,28 @@
  * isolate's mutator. No language value is ever reachable from another thread.
  */
 
-/* Baked images are immutable for the process lifetime; wire images are decoded
- * separately for each isolate because splicing mutates their decoded data. */
+/* A worker's module, compiled into the program. The image is immutable for the process
+ * lifetime. */
 typedef struct MalWorkerEntry {
     const char *href;
     const MalRuntimeImage *image;
     i32 module_function;
-    const byte *wire;
-    usize wire_size;
-    // Wire hosts supply their registry; baked images retain only reached installers.
-    MalHostInstallerResolver resolve_installer;
-    MalLoadedRuntimeImage *(*load_wire)(
-        const u8 *bytes, usize size, const char **error, MalHostInstallerResolver resolver);
 } MalWorkerEntry;
 
 typedef struct MalWorkerDomain MalWorkerDomain;
 
-/* Copies names and wire bytes; only baked images and installer functions remain
- * borrowed. A domain is immutable and may be retained across isolate threads. */
-MalWorkerDomain *mal_worker_domain_new(
-    const MalWorkerEntry *entries, usize count, const char *pool_entry);
-/* Consumes the entries, names, wires and pool name on success or failure, avoiding
- * a second wire copy when a manifest reader already owns the backing buffers. */
+/* Consumes the entries, their names and the pool name on success or failure. A domain is
+ * immutable and may be retained across isolate threads. */
 MalWorkerDomain *mal_worker_domain_adopt(
     MalWorkerEntry *entries, usize count, char *pool_entry);
 void mal_worker_domain_retain(MalWorkerDomain *domain);
 void mal_worker_domain_release(MalWorkerDomain *domain);
 
-typedef struct MalWorkerDomainUsage {
-    u32 live_domains;
-    u64 wire_bytes;
-} MalWorkerDomainUsage;
-
-/* Native host diagnostics; fields are sampled independently during activity. */
-MalWorkerDomainUsage mal_worker_domain_usage(void);
-
 /* Owner-mutator only, after host attach. Existing descriptors and children retain
  * their original domain when this isolate installs a different generation. */
 bool mal_workers_bind_domain(MalVm *vm, MalWorkerDomain *domain);
 
-/* Startup-only default for compiled programs, sealed at the first worker install. */
-void mal_workers_register_entries(const MalWorkerEntry *entries, usize count);
-
-/* Startup-only canonical pool helper URL, belonging to the compiled default. */
-void mal_workers_set_pool_entry(const char *href);
-
-/* Worker threads in this process not yet joined, including every image domain. */
+/* Worker threads in this process not yet joined. */
 u32 mal_workers_live_count(void);
 
 /* maligator:internal/workers native exports (Worker, MessageChannel, MessagePort,
@@ -126,9 +102,3 @@ MalValue mal_workers_node_broadcast_channel_constructor(MalVm *vm);
 MalValue mal_workers_receive_message_function(MalVm *vm);
 MalValue mal_workers_parent_port(MalVm *vm);
 MalValue mal_workers_worker_data(MalVm *vm);
-
-bool mal_workers_is_application(void);
-bool mal_workers_application_ready(MalVm *vm);
-#if MAL_DEVELOPMENT_API
-void mal_workers_install_application_api(MalVm *vm, MalObject *mal);
-#endif

@@ -56,10 +56,6 @@ function fixtureContext(
 	writeFileSync(path.join(runtimeDirectory, "src/runtime.c"), "int runtime(void);\n");
 	writeFileSync(path.join(runtimeDirectory, "src/runtime.h"), "int runtime(void);\n");
 	writeFileSync(path.join(runtimeDirectory, "rust/src/lib.rs"), "pub fn demo() {}\n");
-	writeFileSync(
-		path.join(runtimeDirectory, "dev_main.c"),
-		"int main(void) { return 0; }\n",
-	);
 	const toolsDirectory = path.join(directory, "tools");
 	// The Rust build maps rustc's real install directory out of its archives, so the
 	// tools have to exist even though the runner never executes them.

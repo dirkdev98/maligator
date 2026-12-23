@@ -2614,10 +2614,9 @@ typedef struct MalVm {
      */
     MalValue entry_async_promise;
     i32 worker_module_function;
-    // Child isolates forward uncaught failures to their parent.
+    // Child isolates forward uncaught failures to their parent, so an unhandled rejection
+    // is fatal there regardless of host personality.
     bool errors_forwarded;
-    // Worker threads fail on unhandled rejections regardless of host personality.
-    bool worker_rejections_fatal;
     // The parent takes an unhandled rejection's reason itself, not Node's error for it.
     bool rejection_reasons_forwarded;
     // The pending throw was printed or is left for the parent, so the event loop only stops.
@@ -3689,8 +3688,6 @@ bool mal_vm_push_function_frame(
 void mal_vm_run(MalVm *vm, MalCallable *callable);
 /** Evaluate a linked image in the current job, leaving callbacks queued for its importer. */
 void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable);
-/** A spliced entry uses its own image's format even when the root image has a different one. */
-void mal_vm_run_image_entry(MalVm *vm, MalCallable *callable, bool module_entry);
 void mal_vm_interpret(MalVm *vm, i32 target_frame_count
 #if MAL_REALMS
     , MalRealm *outer_realm

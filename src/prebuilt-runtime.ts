@@ -1,4 +1,3 @@
-import { hash } from "node:crypto";
 import {
 	copyFileSync,
 	existsSync,
@@ -11,7 +10,6 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import {
-	artifactDigest,
 	artifactFileDigest,
 	artifactIdentity,
 	artifactProducer,
@@ -19,14 +17,10 @@ import {
 	readArtifactAction,
 	withArtifactActionLock,
 } from "./artifact-store.ts";
-import { ccExtraFlags, runtimeOptimizationFlags } from "./build-flags.ts";
-import type { NativeFeatureSpec } from "./build-flags.ts";
-import { hashDirectoryTreesCached, lexicalNameComparator } from "./file-tree.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
 import { PINNED_ZIG_VERSION } from "./toolchain-fetch.ts";
 import {
 	compilerMatchesRustTarget,
-	nativeRustTarget,
 	resolveZigCrossTarget,
 	SUPPORTED_ZIG_CROSS_TARGETS,
 } from "./toolchain.ts";
@@ -46,7 +40,6 @@ export const RUST_LIBRARY_OUTPUT = "libmal_rust.a";
 export const RUST_NO_STD_OUTPUT = "libmal_rust_no_std.a";
 export const NATIVE_OUTPUT_PREFIX = "native.";
 export const ADA_NO_EXCEPTIONS_OUTPUT = `${NATIVE_OUTPUT_PREFIX}ada-url.libcxx-noexceptions.a`;
-export const DEVELOPMENT_RUNNER = "maligator-dev";
 /**
  * The C++ runtime a prebuilt runtime ships for Ada. Zig compiles Ada against its own
  * libc++ headers, which call out-of-line routines that an older system libc++ lacks,
@@ -187,12 +180,6 @@ export interface PrebuiltRuntimeFile {
 
 export interface PrebuiltRuntimeManifest extends PrebuiltRuntimeIdentity {
 	files: Array<PrebuiltRuntimeFile>;
-	runner?: PrebuiltDevelopmentRunner;
-}
-
-export interface PrebuiltDevelopmentRunner extends PrebuiltRuntimeFile {
-	key: string;
-	evalComponent: boolean;
 }
 
 export interface PrebuiltRuntime {
@@ -248,16 +235,6 @@ export function packagedRuntimeDirectory(
 	}
 }
 
-/** A runner needs the host ABI, with no dependency on the host compiler's target. */
-export function prebuiltDevelopmentRunnerTarget(
-	environment: NodeJS.ProcessEnv,
-): string | undefined {
-	const target = nativeRustTarget(process.platform, process.arch);
-	return target !== undefined && canUsePrebuiltRuntime(target, target, environment)
-		? target
-		: undefined;
-}
-
 /** The consumer's compilation and link must target the producer's native ABI. */
 function canUsePrebuiltRuntime(
 	target: string,
@@ -284,103 +261,6 @@ function canUsePrebuiltRuntime(
 		([name, value]) =>
 			value && customCodegenVariables.some((variable) => variable.test(name)),
 	);
-}
-
-const runnerSourceDirectories = [
-	"src",
-	"rust",
-	"vendor/llhttp/include",
-	"vendor/llhttp/src",
-	"vendor/sqlite",
-	"vendor/simdutf",
-];
-const runnerSourceExtension = /\.(?:c|h|inc|cpp|rs|toml|lock)$/;
-const runnerMainSource = "dev_main.c";
-const ignoredRunnerDirectories = ["rust/target", "rust/.cache"];
-
-export interface DevelopmentRunnerSourceDigests {
-	runtimeSourceDigest: string;
-	mainSourceDigest: string;
-}
-
-export function readDevelopmentRunnerSourceDigests(
-	root: string,
-	cacheDirectory: string,
-): DevelopmentRunnerSourceDigests {
-	const ignored = ignoredRunnerDirectories.map((directory) => path.join(root, directory));
-	const source = hashDirectoryTreesCached(
-		{
-			root,
-			directories: runnerSourceDirectories
-				.map((directory) => path.join(root, directory))
-				.filter(existsSync),
-			include: (entry) => runnerSourceExtension.test(entry.name),
-			descend: ({ fullPath }) => !ignored.includes(fullPath),
-			compareNames: lexicalNameComparator,
-		},
-		path.join(
-			cacheDirectory,
-			"source-digests",
-			`development-runner-${artifactDigest(root).slice(0, 16)}.json`,
-		),
-		"release-development-runner-v1",
-	).digest;
-	return {
-		runtimeSourceDigest: source,
-		mainSourceDigest: artifactFileDigest(path.join(root, runnerMainSource)),
-	};
-}
-
-/** Hash the embedded files in the same root and depth-first order as the source tree. */
-export function embeddedDevelopmentRunnerSourceDigests(
-	files: ReadonlyArray<{ readonly path: string; readonly digest: string }>,
-): DevelopmentRunnerSourceDigests {
-	const mainSourceDigest = files.find((file) => file.path === runnerMainSource)?.digest;
-	if (mainSourceDigest === undefined)
-		throw new Error("embedded runtime is missing its development runner driver");
-	const sources = files.filter(
-		(file) =>
-			runnerSourceExtension.test(file.path) &&
-			!ignoredRunnerDirectories.some((directory) =>
-				file.path.startsWith(`${directory}/`),
-			),
-	);
-	const parts: Array<string> = [];
-	for (const directory of runnerSourceDirectories) {
-		// A whole directory segment sorts before any longer segment with that prefix.
-		const entries = sources
-			.filter((file) => file.path.startsWith(`${directory}/`))
-			.map((file) => ({
-				path: file.path,
-				digest: file.digest,
-				order: file.path.replaceAll("/", "\0"),
-			}))
-			.sort((left, right) => lexicalNameComparator(left.order, right.order));
-		for (const file of entries) parts.push(file.path, "\0", file.digest, "\0");
-	}
-	return { runtimeSourceDigest: hash("sha256", parts.join(""), "hex"), mainSourceDigest };
-}
-
-/** Portable link identity for an executable that embeds the release runtime. */
-export function prebuiltDevelopmentRunnerKey(inputs: {
-	target: string;
-	sources: DevelopmentRunnerSourceDigests;
-	features: Readonly<NativeFeatureSpec>;
-	environment: NodeJS.ProcessEnv;
-	anchorSource: string;
-}): string {
-	const target = prebuiltRuntimeTarget(inputs.target);
-	return artifactIdentity({
-		schema: 1,
-		target,
-		producer: releaseProducer,
-		zigFlags: PREBUILT_RUNTIME_CC_FLAGS,
-		features: inputs.features,
-		compileArguments: ccExtraFlags(undefined, inputs.environment, target.platform),
-		runtimeOptimization: runtimeOptimizationFlags(inputs.environment),
-		...inputs.sources,
-		anchorSource: inputs.anchorSource,
-	});
 }
 
 function validArchiveNames(
@@ -414,15 +294,10 @@ function validArchiveNames(
 	);
 }
 
-function matchesFile(
-	file: string,
-	expected: PrebuiltRuntimeFile,
-	executable = false,
-): boolean {
+function matchesFile(file: string, expected: PrebuiltRuntimeFile): boolean {
 	const stats = statSync(file);
 	return (
 		stats.isFile() &&
-		(!executable || (stats.mode & 0o111) !== 0) &&
 		stats.size === expected.size &&
 		artifactFileDigest(file) === expected.sha256
 	);
@@ -505,41 +380,6 @@ function readArchiveSet(
 		)
 			return undefined;
 		return { directory, manifest: { ...manifest, files } };
-	} catch {
-		return undefined;
-	}
-}
-
-/** Check only the executable being selected, so archive damage and runner damage are independent. */
-export function readPrebuiltDevelopmentRunner(
-	directory: string,
-	target: string,
-	selection?: {
-		requiresEval: boolean;
-		keyForEvalComponent: (evalComponent: boolean) => string;
-	},
-): string | undefined {
-	const runner = readRuntimeManifest(directory, target)?.runner;
-	if (
-		runner?.name !== DEVELOPMENT_RUNNER ||
-		typeof runner.key !== "string" ||
-		!/^[0-9a-f]{64}$/.test(runner.key) ||
-		typeof runner.evalComponent !== "boolean" ||
-		(selection?.requiresEval === true && !runner.evalComponent) ||
-		!Number.isSafeInteger(runner.size) ||
-		runner.size <= 0
-	)
-		return undefined;
-	// The wire image gates eval. Match the executable's component set after checking
-	// that it supplies the capabilities the image needs.
-	if (
-		selection !== undefined &&
-		runner.key !== selection.keyForEvalComponent(runner.evalComponent)
-	)
-		return undefined;
-	const file = path.join(directory, DEVELOPMENT_RUNNER);
-	try {
-		return matchesFile(file, runner, true) ? file : undefined;
 	} catch {
 		return undefined;
 	}

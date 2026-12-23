@@ -6,7 +6,6 @@ const optionalPreparations = [
 	"locked-perf-stats",
 	"product-eval-defaults",
 	"ffi-resource-arrays",
-	"development-runner",
 ] as const;
 
 type OptionalNativePreparation = (typeof optionalPreparations)[number];
@@ -53,18 +52,6 @@ const consumers: Readonly<Record<OptionalNativePreparation, ReadonlySet<string>>
 		"string-split-escape",
 	]),
 	"ffi-resource-arrays": new Set(["ffi-resource-arrays"]),
-	// CLI subprocesses on the shared cache. cold-external-project starts cold on purpose.
-	"development-runner": new Set([
-		"cli-async-local-storage",
-		"cli-driver",
-		"cli-drizzle-node-sqlite",
-		"cli-error-stack",
-		"development-module-images",
-		"development-runner",
-		"eval-private-bootstrap",
-		"ffi-bindings",
-		"http-watch-proxy",
-	]),
 };
 
 function relativeTestFile(root: string, file: string): string {

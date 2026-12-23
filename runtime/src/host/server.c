@@ -10,7 +10,6 @@
 #include <unistd.h>
 
 #include "host.h"
-#include "listener_pool.h"
 #include "mal_tls.h"
 #include "net.h"
 #include "reactor.h"
@@ -2003,7 +2002,7 @@ static void server_arm_accept(MalHttpServer *server) {
     server->accept_op.waker = (MalWaker) {.fn = server_accept_cb, .data = server};
     if (!mal_reactor_add_op(reactor, &server->accept_op)) {
         (void) mal_reactor_cancel_op(reactor, &server->accept_op);
-        mal_listener_pool_close(server->listen_fd);
+        mal_net_close(server->listen_fd);
         server->listen_fd = -1;
     }
 }
@@ -2090,15 +2089,13 @@ MalHttpServer *mal_http_server_start_address(
     MalVm *vm, const struct sockaddr *address, socklen_t length, int backlog, bool ipv6_only,
     MalHttpServerStreamHandler stream_handler, void *handler_data) {
     if (stream_handler == nullptr) return nullptr;
-    MalHost *owner = mal_host(vm);
-    int fd = mal_listener_pool_listen(owner->retain_listeners ? owner : nullptr,
-        address, length, backlog, ipv6_only);
+    int fd = mal_net_listen_address(address, length, backlog, ipv6_only);
     if (fd < 0) {
         return nullptr;
     }
     MalHttpServer *server = calloc(1, sizeof(MalHttpServer));
     if (server == nullptr) {
-        mal_listener_pool_close(fd);
+        mal_net_close(fd);
         return nullptr;
     }
     server->vm = vm;
@@ -2116,7 +2113,7 @@ MalHttpServer *mal_http_server_start_address(
     server->accept_op.interest = MAL_IO_READ;
     server->accept_op.waker = (MalWaker) {.fn = server_accept_cb, .data = server};
     if (!mal_reactor_add_op(&mal_host(vm)->reactor, &server->accept_op)) {
-        mal_listener_pool_close(fd);
+        mal_net_close(fd);
         free(server);
         return nullptr;
     }
@@ -2290,7 +2287,7 @@ void mal_http_server_close(
     server->close_data = data;
     (void) mal_reactor_cancel_op(&mal_host(server->vm)->reactor, &server->accept_op);
     mal_reactor_cancel_timer(&mal_host(server->vm)->reactor, &server->accept_backoff);
-    mal_listener_pool_close(server->listen_fd);
+    mal_net_close(server->listen_fd);
     server->listen_fd = -1;
     MalHttpConn *conn = server->connections;
     while (conn != nullptr) {

@@ -38,7 +38,6 @@ import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { checkLibraries, formatFfiCheck } from "./ffi/check.ts";
 import type { FfiCheckReport } from "./ffi/check.ts";
 import { generateDeclarations } from "./ffi/declarations.ts";
-import { buildDevelopmentShims } from "./ffi/development-shim.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
 import { formatInspection, inspectBindings } from "./ffi/inspect.ts";
 import { ffiJsonChunks } from "./ffi/json.ts";
@@ -362,11 +361,6 @@ async function runFfiCommand(
 				probed === undefined ? names : Object.keys(config.ffi).sort()
 			).map((name) => prepareLibrary(config, name, preparation));
 			const selected = libraries.filter(({ contract }) => names.includes(contract.name));
-			const development = buildDevelopmentShims(selected, {
-				...preparation,
-				runtimeDirectory,
-				portableDiagnostics: true,
-			});
 			const lockfile = path.resolve(
 				projectRoot,
 				command.outPath ?? "maligator-ffi.lock.json",
@@ -419,7 +413,6 @@ async function runFfiCommand(
 				if (probe.ok && command.update) checked = check(true);
 				checked = { ...checked, ok: checked.ok && probe.ok, probe };
 			}
-			checked = { ...checked, development };
 			if (command.json) {
 				writeSourceChunks(1, ffiJsonChunks(checked, "\t"));
 				process.stdout.write("\n");

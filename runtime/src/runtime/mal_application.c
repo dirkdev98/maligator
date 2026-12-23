@@ -10,16 +10,10 @@
 #include "intrinsics.h"
 #include "workers.h"
 
-#ifndef MAL_DEVELOPMENT_API
-#define MAL_DEVELOPMENT_API 0
-#endif
 
 static MalValue application_ready(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target; (void) callee;
-#if MAL_DEVELOPMENT_API
-    if (mal_workers_application_ready(vm)) return mal_value_new_boolean(true);
-#endif
     (void) vm;
     // A worker or a subprocess that inherits the environment is a separate application.
     if (mal_workers_is_worker()) return mal_value_new_boolean(false);

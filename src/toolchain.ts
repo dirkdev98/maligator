@@ -496,8 +496,8 @@ function inspectExecutable(
 	};
 }
 
-/** Header extraction and shim linking need Clang, independently of the runtime toolchain. */
-export function requireDevelopmentShimCompiler(env: NodeJS.ProcessEnv): ToolExecutable {
+/** Header extraction and binding units need Clang, independently of the runtime toolchain. */
+export function requireBindingCompiler(env: NodeJS.ProcessEnv): ToolExecutable {
 	const name = env.CC?.trim();
 	const candidates = name ? [name] : ["cc", "clang"];
 	for (const candidate of candidates) {
@@ -506,7 +506,7 @@ export function requireDevelopmentShimCompiler(env: NodeJS.ProcessEnv): ToolExec
 			return compiler;
 	}
 	throw new Error(
-		"C library bindings require a Clang C compiler and linker to build development shims. " +
+		"C library bindings require a Clang C compiler. " +
 			"Install Clang and set CC to its executable.",
 	);
 }

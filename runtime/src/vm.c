@@ -937,7 +937,6 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
 	vm->entry_async_promise = mal_value_new_undefined();
 	vm->worker_module_function = 0;
     vm->errors_forwarded = false;
-    vm->worker_rejections_fatal = false;
     vm->rejection_reasons_forwarded = false;
     vm->uncaught_reported = false;
     vm->resumed_async = nullptr;
@@ -4605,8 +4604,8 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
         MalPromiseObject *promise = mal_value_to_promise_object(promise_value);
         // A handler attached between rejection and the checkpoint clears it.
         if (promise->state == MAL_PROMISE_REJECTED && !promise->is_handled) {
-            bool forwarded = vm->errors_forwarded && (vm->host_node || vm->worker_rejections_fatal);
-            if (!forwarded && !vm->host_node && (vm->errors_forwarded || vm->handle_uncaught == nullptr)) {
+            bool forwarded = vm->errors_forwarded;
+            if (!forwarded && !vm->host_node && vm->handle_uncaught == nullptr) {
                 mal_vm_print_thrown(vm, promise->result, "Uncaught (in promise) ");
                 continue;
             }
@@ -4638,10 +4637,6 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
     }
 }
 
-void mal_vm_run(MalVm *vm, MalCallable *callable) {
-    mal_vm_run_image_entry(vm, callable, vm->runtime_image->module_entry);
-}
-
 static void mal_vm_throw_entry_reason(MalVm *vm, void *data, MalValue reason, bool rejected) {
     (void) data;
     (void) rejected;
@@ -4650,7 +4645,8 @@ static void mal_vm_throw_entry_reason(MalVm *vm, void *data, MalValue reason, bo
 
 static void mal_vm_call_image_entry(MalVm *vm, MalCallable *callable);
 
-void mal_vm_run_image_entry(MalVm *vm, MalCallable *callable, bool module_entry) {
+void mal_vm_run(MalVm *vm, MalCallable *callable) {
+    bool module_entry = vm->runtime_image->module_entry;
     if (module_entry) {
         mal_vm_call_image_entry(vm, callable);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {

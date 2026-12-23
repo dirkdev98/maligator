@@ -9,11 +9,7 @@ import type { ToolExecutable } from "../toolchain.ts";
 import { planBindings } from "./binding-plan.ts";
 import type { BindingPlan } from "./binding-plan.ts";
 import { callbackExports, reachableBindingPlan } from "./binding-reach.ts";
-import {
-	describeBindingUnit,
-	generateBindingUnit,
-	generateInstallerRegistry,
-} from "./binding-unit.ts";
+import { describeBindingUnit, generateBindingUnit } from "./binding-unit.ts";
 import type { BindingUnit } from "./binding-unit.ts";
 import { FFI_C_STANDARD, extractCSourceDependencies } from "./c-extract.ts";
 import type { CExtractionInput } from "./c-extract.ts";
@@ -235,16 +231,14 @@ function unitId(...parts: ReadonlyArray<string>): string {
 }
 
 /**
- * The native build inputs for prepared libraries: each binding, the installer
- * registry for images loaded from the wire format, the library sources, and the
- * libraries to link. Bindings see only `mal_ffi.h` from the runtime, so library
+ * The native build inputs for prepared libraries: each binding, the library sources,
+ * and the libraries to link. Bindings see only `mal_ffi.h` from the runtime, so library
  * headers can never shadow runtime headers.
  */
 export function nativeLibraryInputs(
 	prepared: PreparedLibraries,
 	runtimeDirectory: string,
 	selectedExports?: ReadonlyMap<string, ReadonlySet<string>>,
-	output: "wire" | "compiled" = "wire",
 ): {
 	externalUnits: Array<ExternalTranslationUnit>;
 	linkInputs: Array<LinkInput>;
@@ -267,26 +261,12 @@ export function nativeLibraryInputs(
 			selections[index]!.exports,
 		),
 	);
-	const externalUnits: Array<ExternalTranslationUnit> =
-		output === "compiled"
-			? []
-			: [
-					{
-						id: "ffi-registry",
-						source: {
-							text: generateInstallerRegistry(units),
-						},
-						compileArguments: bindingArguments,
-					},
-				];
+	const externalUnits: Array<ExternalTranslationUnit> = [];
 	for (const [index, entry] of prepared.libraries.entries()) {
 		externalUnits.push({
 			id: unitId("ffi", entry.contract.name, "binding"),
 			source: {
-				text:
-					output === "compiled"
-						? compiledBindingSource(entry, units[index]!)
-						: units[index]!.source,
+				text: compiledBindingSource(entry, units[index]!),
 			},
 			compileArguments: [...bindingArguments, ...entry.library.compileArguments],
 		});

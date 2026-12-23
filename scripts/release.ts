@@ -26,12 +26,10 @@ import {
 import type { ClangProfileName } from "../src/clang-profile-pins.ts";
 import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
 import {
-	DEVELOPMENT_RUNNER,
 	PREBUILT_RUNTIME_DIRECTORY,
 	PREBUILT_RUNTIME_MANIFEST,
 	PREBUILT_RUNTIME_OVERRIDE,
 	prebuiltRuntimeCxxLibraries,
-	readPrebuiltDevelopmentRunner,
 	readPrebuiltRuntime,
 	RELEASE_MACOS_VERSION,
 } from "../src/prebuilt-runtime.ts";
@@ -912,7 +910,6 @@ function smokePackedLauncher(
 		if (
 			run.status !== 0 ||
 			run.stdout.trim() !== "function localhost" ||
-			!run.stderr.includes(DEVELOPMENT_RUNNER) ||
 			run.stderr.includes("Native phase · link:")
 		) {
 			throw new Error(
@@ -941,7 +938,7 @@ function smokePackedLauncher(
 			);
 		if (
 			readdirSync(toolchainFreeTemporary, { recursive: true, withFileTypes: true }).some(
-				(entry) => entry.name === "dev_main.c",
+				(entry) => entry.name === "vm.c",
 			)
 		)
 			throw new Error(
@@ -1008,12 +1005,9 @@ function packRelease(args: Array<string>): void {
 		const bundle = readPrebuiltRuntime(runtimeDirectory, target.rust);
 		if (bundle === undefined)
 			throw new Error(`invalid prebuilt runtime for ${target.rust}`);
-		if (readPrebuiltDevelopmentRunner(runtimeDirectory, target.rust) === undefined)
-			throw new Error(`invalid prebuilt runner for ${target.rust}`);
 		const runtimeFiles = [
 			PREBUILT_RUNTIME_MANIFEST,
 			...bundle.manifest.files.map(({ name }) => name),
-			DEVELOPMENT_RUNNER,
 			...prebuiltRuntimeCxxLibraries(target.rust).map(
 				({ license }) => `LICENSE.${license}`,
 			),

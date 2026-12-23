@@ -1,12 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -14,14 +7,14 @@ import { afterAll, describe, expect, it } from "vitest";
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 // The child resolves its own cwd through symlinks, so the fixture directory has
 // to be compared in its real form.
-const directory = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-dev-runner-")));
+const directory = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-cli-run-")));
 
 afterAll(() => {
 	rmSync(directory, { recursive: true, force: true });
 });
 
 describe("maligator run", () => {
-	it("runs Node host modules and preserves the source entry without generated C", () => {
+	it("runs Node host modules and passes the entry and its arguments", () => {
 		const entrypoint = path.join(directory, "entry.mjs");
 		const dependencyDirectory = path.join(directory, "node_modules/example-dependency");
 		mkdirSync(dependencyDirectory, { recursive: true });
@@ -75,13 +68,6 @@ describe("maligator run", () => {
 			cwd: directory,
 			argv: [entrypoint, "two words", "--flag"],
 		});
-		const buildFiles = readdirSync(path.join(directory, ".cache", "mal-build"), {
-			recursive: true,
-			withFileTypes: true,
-		});
-		expect(
-			buildFiles.filter((file) => file.isFile() && /\.(c|image|wire)$/.test(file.name)),
-		).toEqual([]);
 	}, 300_000);
 
 	it("runs applications that use the text encoding globals", () => {

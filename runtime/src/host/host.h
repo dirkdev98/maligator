@@ -51,8 +51,6 @@ typedef struct MalHost {
     usize pending_http_completions;
     bool warned_negative_delay;
     bool warned_nan_delay;
-    // A supervised development generation: its listening sockets outlive it.
-    bool retain_listeners;
 } MalHost;
 
 /* Owner-embedded jobs run in FIFO order in the native check phase, before JS immediates.

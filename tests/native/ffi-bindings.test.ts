@@ -3,7 +3,6 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { FfiCheckReport } from "../../src/ffi/check.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const cliEntry = path.join(repositoryRoot, "src/index.ts");
@@ -236,19 +235,6 @@ describe("C library bindings", () => {
 					},
 				},
 			})};\n`,
-		);
-		const check = cli(project, [
-			"ffi",
-			"check",
-			"--config",
-			"static.build.ts",
-			"--update",
-			"--json",
-		]);
-		const { development } = JSON.parse(check.stdout) as FfiCheckReport;
-		const detected = development?.find((entry) => entry.library === "shapes");
-		expect(detected?.kind === "linked" ? detected.reason : undefined).toContain(
-			"the library links a static archive",
 		);
 		const executed = cli(project, ["run", "--config", "static.build.ts"]);
 		expect(outputLines(executed.stdout)).toEqual(runOutput);

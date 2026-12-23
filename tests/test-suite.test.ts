@@ -143,7 +143,7 @@ describe("test suite planner", () => {
 		expect(smoke).toContain("smoke: Test262 cross-section");
 		expect(smoke).not.toContain("check: native normal");
 		expect(smoke).not.toContain("check: native sanitizer-primary");
-		expect(smoke).toContain("tests/native/development-runner.test.ts");
+		expect(smoke).toContain("tests/native/cli-run.test.ts");
 		expect(smoke).not.toContain("tests/native/drivers.test.ts");
 		expect(smoke).not.toContain("tests/assets.test.ts");
 		expect(check).toContain("smoke: Test262 cross-section");

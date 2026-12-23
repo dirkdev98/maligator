@@ -164,9 +164,6 @@ typedef struct MalFfiDiscards {
     int32_t capacity;
 } MalFfiDiscards;
 
-/** Resolve an installer by symbol name for images loaded from the wire format. */
-MalFfiInstaller mal_ffi_resolve_installer(const char *name, size_t length);
-
 /*
  * The runtime's value encoding, so scalar conversions inline into every binding: a
  * double is its own bits below the tag base, an int32 sits in the low half under

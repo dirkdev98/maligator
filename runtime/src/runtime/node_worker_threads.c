@@ -113,7 +113,7 @@ void mal_host_install_node_worker_threads(
         module = roots[0];
         // SHARE_ENV must be published before workerData decoding or Worker use.
         vm->intrinsics[MAL_INTRINSIC_NODE_WORKER_THREADS_MODULE] = module;
-        roots[2] = mal_workers_is_application() ? mal_value_new_undefined() : mal_workers_worker_data(vm);
+        roots[2] = mal_workers_worker_data(vm);
         MalObject *function_prototype =
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
         roots[3] = mal_value_from_native_function_object(
@@ -129,7 +129,7 @@ void mal_host_install_node_worker_threads(
             node_worker_threads_set_environment_data);
         roots[7] = node_worker_threads_function(vm, "getEnvironmentData", 1,
             node_worker_threads_get_environment_data);
-        bool main_thread = !mal_workers_is_worker() || mal_workers_is_application();
+        bool main_thread = !mal_workers_is_worker();
         roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
         const char *names[] = {
             "Worker", "MessageChannel", "MessagePort", "parentPort", "workerData",
