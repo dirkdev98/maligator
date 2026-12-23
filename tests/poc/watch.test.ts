@@ -105,9 +105,9 @@ console.log("${prefix}", embedFile("./label.txt").text());
 		{
 			options,
 			session,
-			acceptEvent: () => {
-				// Events of the files' creation can still arrive before the edit.
-				if (edited) seen.resolve();
+			acceptEvent: (file) => {
+				// Events of the files' creation can still arrive, also after the edit.
+				if (edited && path.basename(file) === "main.js") seen.resolve();
 				return true;
 			},
 			async rebuild() {
