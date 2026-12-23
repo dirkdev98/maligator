@@ -452,9 +452,9 @@ export class FamilyAnalysis {
 
 	#solve(question: "types" | "speculativeTypes", speculate: boolean): Uint8Array {
 		this.#begin(question);
-		const work = { visits: 0 };
-		const types = inferTypes(this.ir, this.phis, speculate, buffer, work);
-		this.#computed(question, work.visits, types.byteLength);
+		const work = { visits: 0, bytes: 0 };
+		const types = inferTypes(this.ir, this, speculate, buffer, work);
+		this.#computed(question, work.visits, work.bytes);
 		return types;
 	}
 

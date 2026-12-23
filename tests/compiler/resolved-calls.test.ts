@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { indexPhis, isGuardedCall, Op } from "../../src/compiler/ir.ts";
-import { inferTypes, Type } from "../../src/compiler/types.ts";
+import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
+import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
+import { Type } from "../../src/compiler/types.ts";
 import { planUse as planUseOf } from "./program.ts";
 
 /**
@@ -197,10 +198,13 @@ describe("a method of the one class a receiver can have is called directly", () 
 
 /** The types of the values that each `+` of `use` adds, in the order of its code. */
 function allAddedTypes({ ir }: ReturnType<typeof planUse>, speculate = false) {
-	const types = inferTypes(ir, indexPhis(ir), speculate);
-	return [...ir.op].flatMap((op, index) =>
+	const analysis = FamilyAnalysis.begin(ir, "arm64");
+	const types = speculate ? analysis.speculativeTypes : analysis.types;
+	const added = [...ir.op].flatMap((op, index) =>
 		op === Op.Add ? [[types[ir.a[index]!]!, types[ir.b[index]!]!] as const] : [],
 	);
+	analysis.finish();
+	return added;
 }
 
 const addedTypes = (plan: ReturnType<typeof planUse>, speculate = false) =>

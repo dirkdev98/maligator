@@ -13,14 +13,15 @@ import type { AnalyzedModule, TargetOptions } from "../../src/compiler/compile.t
 import {
 	canonicalBytes,
 	forEachValueOperand,
-	indexPhis,
 	Op,
 	OP_NAMES,
 } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
-import { inferTypes, Type } from "../../src/compiler/types.ts";
+import { lowerSuspensions } from "../../src/compiler/suspend.ts";
+import { Type } from "../../src/compiler/types.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
+import { solvedTypes } from "./type-oracle.ts";
 
 const QUESTIONS: ReadonlyArray<Question> = [
 	"phis",
@@ -229,15 +230,12 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		);
 		const summary = module.outline.families.find((entry) => entry.name === "f")!;
 		const { ir } = planFamily(module, "f", localInputs(module.outline, summary));
-		const phis = indexPhis(ir);
-		expect(inferTypes(ir, phis, true)).not.toEqual(
-			inferTypes(module.family("f"), phis, true),
-		);
+		expect(solvedTypes(ir, true)).not.toEqual(solvedTypes(module.family("f"), true));
 		const linked = FamilyAnalysis.begin(ir, "arm64");
 		expect(columnUses(linked)).toEqual(walkedUses(ir));
 		expect(columnPhis(linked)).toEqual(walkedPhis(ir));
-		expect([...linked.types]).toEqual([...inferTypes(ir, phis, false)]);
-		expect([...linked.speculativeTypes]).toEqual([...inferTypes(ir, phis, true)]);
+		expect([...linked.types]).toEqual([...solvedTypes(ir)]);
+		expect([...linked.speculativeTypes]).toEqual([...solvedTypes(ir, true)]);
 		linked.finish();
 	});
 
@@ -418,7 +416,7 @@ describe("an ended analysis", () => {
 
 		const next = FamilyAnalysis.begin(retyped, "optimize");
 		expect(columnUses(next)).toEqual(walkedUses(retyped));
-		expect([...next.types]).toEqual([...inferTypes(retyped, indexPhis(retyped), false)]);
+		expect([...next.types]).toEqual([...solvedTypes(retyped)]);
 		expect(stale.uses.buffer).toBe(next.uses.users.buffer);
 		for (const ask of [
 			() => cancelled.uses,
@@ -444,7 +442,7 @@ describe("an ended analysis", () => {
 			expect(types.every((type) => type === 0)).toBe(true);
 			expect(() => analysis.types).toThrow("analysis of f was used after it ended");
 			const next = FamilyAnalysis.begin(kept, "arm64");
-			expect([...next.types]).toEqual([...inferTypes(kept, indexPhis(kept), false)]);
+			expect([...next.types]).toEqual([...solvedTypes(kept)]);
 			next.finish();
 		},
 	);
@@ -484,12 +482,10 @@ describe("diagnostics", () => {
 			["f", "cancelled"],
 			["g", "finished"],
 		]);
-		expect(reports[0]!.questions.types).toMatchObject({
-			requests: 2,
-			computations: 1,
-			bytes: ir.length,
-		});
-		expect(reports[0]!.questions.types.visits % ir.length).toBe(0);
+		const { types } = reports[0]!.questions;
+		expect(types).toMatchObject({ requests: 2, computations: 1 });
+		expect(types.visits).toBeGreaterThanOrEqual(ir.length);
+		expect(types.bytes).toBeGreaterThanOrEqual(ir.length);
 		expect(reports[1]!.questions.types.requests).toBe(0);
 		expect(reports[1]!.questions.uses.computations).toBe(1);
 		expect(reports[1]!.rebuilt).toBeUndefined();
@@ -582,16 +578,19 @@ test.each([
 		readFileSync(path.join(repositoryRoot, file), "utf8"),
 		{ digest: sha256 },
 	);
-	const irs = module.outline.families.map(({ name }) => module.family(name));
+	const irs = module.outline.families.flatMap(({ name }) => {
+		const ir = module.family(name);
+		const resumable = lowerSuspensions(ir);
+		return resumable === ir ? [ir] : [ir, resumable];
+	});
 	expect(irs.length).toBeGreaterThan(0);
 	const expectFresh = (analysis: FamilyAnalysis) => {
 		const { ir } = analysis;
-		const phis = indexPhis(ir);
 		const agree =
 			JSON.stringify(columnUses(analysis)) === JSON.stringify(walkedUses(ir)) &&
 			JSON.stringify(columnPhis(analysis)) === JSON.stringify(walkedPhis(ir)) &&
-			Buffer.compare(analysis.speculativeTypes, inferTypes(ir, phis, true)) === 0 &&
-			Buffer.compare(analysis.types, inferTypes(ir, phis, false)) === 0;
+			Buffer.compare(analysis.speculativeTypes, solvedTypes(ir, true)) === 0 &&
+			Buffer.compare(analysis.types, solvedTypes(ir)) === 0;
 		expect(agree, ir.name).toBe(true);
 	};
 	for (const [at, ir] of irs.entries()) {

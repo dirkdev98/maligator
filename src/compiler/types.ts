@@ -167,42 +167,186 @@ const NOT_NUMERIC_BIGINT = NUMBER_LIKE | Type.string;
  * returns: code generation leaves the speculative code when a fallback call returned
  * anything else. Without it, the fallback's result may be any value.
  *
+ * One pass in order gives most values their final types, since a definition comes before
+ * its uses. Only a phi can receive a value from further on, and a restored slot one that
+ * its suspension saves further on. From those `widen` follows the values that change.
+ *
  * Passes read types from their `FamilyAnalysis`, which keeps the two answers apart
- * and solves each at most once per revision. `work` counts the evaluated operations.
+ * and solves each at most once per revision.
  */
 export function inferTypes(
 	ir: FamilyIr,
-	{ phiStart, phiValues }: PhiIndex,
+	indices: Indices,
 	speculate: boolean,
-	alloc: Allocator = fresh,
-	work?: { visits: number },
+	alloc: Allocator,
+	work: SolverWork,
 ): Uint8Array {
 	const types = alloc.uint8(ir.length);
-	// A restored slot holds what its suspension saved there.
-	const suspensions: Array<number> = [];
-	if (ir.op[0] === Op.Resuming)
-		for (let index = 0; index < ir.length; index++)
-			if (ir.op[index] === Op.Suspend)
-				suspensions[ir.a[index]! >>> Suspension.kindBits] = ir.b[index]! + 2;
-	for (let changed = true; changed;) {
-		changed = false;
-		if (work !== undefined) work.visits += ir.length;
-		for (let index = 0; index < ir.length; index++) {
-			let next = 0;
-			if (ir.op[index] === Op.Phi) {
-				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-					next |= types[phiValues[entry]!]!;
-			} else if (ir.op[index] === Op.Restore)
-				next = types[ir.operands[suspensions[ir.c[index]!]! + ir.b[index]!]!]!;
-			else next = typeOf(ir, index, types, speculate);
-			const merged = next | types[index]!;
-			if (merged !== types[index]) {
-				types[index] = merged;
-				changed = true;
+	work.bytes += types.byteLength;
+	const { phis } = indices;
+	const slots = ir.op[0] === Op.Resuming ? savedSlots(ir, work) : NO_SLOTS;
+	for (let index = 0; index < ir.length; index++)
+		types[index] = kindsOf(ir, index, phis, slots, types, speculate);
+	work.visits += ir.length;
+	widen(ir, indices, slots, types, speculate, alloc, work);
+	return types;
+}
+
+/**
+ * What a solve cost: the operations and blocks it looked at, the edges it followed and the
+ * words of its list, and the bytes of its columns.
+ */
+export interface SolverWork {
+	visits: number;
+	bytes: number;
+}
+
+/** What type inference asks of a family's analysis, the uses only when a type widens. */
+export type Indices = Pick<FamilyAnalysis, "phis" | "uses">;
+
+/** Per suspension of a resumed body: who restores a slot, and where the operands it saves start. */
+interface SavedSlots {
+	readonly restores: ReadonlyArray<ReadonlyArray<number>>;
+	readonly start: ReadonlyArray<number>;
+}
+
+const NO_SLOTS: SavedSlots = { restores: [], start: [] };
+
+function savedSlots(ir: FamilyIr, work: SolverWork): SavedSlots {
+	const restores: Array<Array<number>> = [];
+	const start: Array<number> = [];
+	for (let index = 0; index < ir.length; index++) {
+		if (ir.op[index] === Op.Suspend) {
+			const suspension = ir.a[index]! >>> Suspension.kindBits;
+			restores[suspension] ??= [];
+			start[suspension] = ir.b[index]! + 2;
+		} else if (ir.op[index] === Op.Restore) (restores[ir.c[index]!] ??= []).push(index);
+	}
+	work.visits += ir.length;
+	return { restores, start };
+}
+
+/** The value that the slot `restore` reads had when its suspension saved it. */
+function savedValue(ir: FamilyIr, { start }: SavedSlots, restore: number): number {
+	return ir.operands[start[ir.c[restore]!]! + ir.b[restore]!]!;
+}
+
+/** The kinds of the value of operation `index`, given the `types` of what it reads. */
+function kindsOf(
+	ir: FamilyIr,
+	index: number,
+	{ phiStart, phiValues }: PhiIndex,
+	slots: SavedSlots,
+	types: Uint8Array,
+	speculate: boolean,
+): number {
+	const op = ir.op[index];
+	if (op === Op.Phi) {
+		let kinds = 0;
+		for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+			kinds |= types[phiValues[entry]!]!;
+		return kinds;
+	}
+	if (op === Op.Restore) return types[savedValue(ir, slots, index)]!;
+	return typeOf(ir, index, types, speculate);
+}
+
+/** Whether an operation hands its operands to phis or restored slots. */
+function passesValues(op: number): boolean {
+	return op === Op.Jump || op === Op.Suspend;
+}
+
+/**
+ * Evaluates again what reads a value whose type widened, until nothing does. The list is a
+ * bit per operation, taken in order and from the start again for a loop, so each value goes
+ * through the very types that evaluating every operation in turn would give it. That matters
+ * for `+`, whose result can depend on the order in which its operands become known.
+ */
+function widen(
+	ir: FamilyIr,
+	indices: Indices,
+	slots: SavedSlots,
+	types: Uint8Array,
+	speculate: boolean,
+	alloc: Allocator,
+	work: SolverWork,
+): void {
+	const list = alloc.int32((ir.length + 31) >>> 5);
+	work.bytes += list.byteLength;
+	/** How many operations the list holds, and the first of its words that has one. */
+	let listed = 0;
+	let first = 0;
+	const revisit = (index: number) => {
+		const word = index >>> 5;
+		if ((list[word]! & (1 << index)) !== 0) return;
+		list[word]! |= 1 << index;
+		if (listed++ === 0 || word < first) first = word;
+	};
+	/** Lists the phis or restored slots that a jump or suspension passes a type they lack. */
+	const pass = (index: number) => {
+		if (ir.op[index] === Op.Jump) {
+			const phi = ir.blockStart[ir.a[index]!]!;
+			for (let entry = 0; entry < ir.c[index]!; entry++) {
+				const value = ir.operands[ir.b[index]! + entry]!;
+				if ((types[value]! & ~types[phi + entry]!) !== 0) revisit(phi + entry);
+			}
+			work.visits += ir.c[index]!;
+			return;
+		}
+		const restores = slots.restores[ir.a[index]! >>> Suspension.kindBits]!;
+		for (const restore of restores)
+			if ((types[savedValue(ir, slots, restore)]! & ~types[restore]!) !== 0)
+				revisit(restore);
+		work.visits += restores.length;
+	};
+	/** Whether a jump or suspension passes `value` on to a place between the two. */
+	const passesBack = (value: number, index: number): boolean => {
+		if (ir.op[index] === Op.Jump) {
+			const phi = ir.blockStart[ir.a[index]!]!;
+			return phi < index && phi + ir.c[index]! - 1 > value;
+		}
+		const restores = slots.restores[ir.a[index]! >>> Suspension.kindBits]!;
+		return restores.length > 0 && restores[0]! < index && restores.at(-1)! > value;
+	};
+
+	work.visits += ir.blocks;
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (passesValues(ir.op[last]!) && passesBack(-1, last)) pass(last);
+	}
+	while (listed > 0) {
+		let word = first;
+		first = list.length;
+		for (; listed > 0 && word < list.length; word++) {
+			work.visits++;
+			// What this word lists behind the operation at hand waits for the next round.
+			let ahead = -1;
+			for (let bits; (bits = list[word]! & ahead) !== 0;) {
+				const bit = 31 - Math.clz32(bits & -bits);
+				ahead = -2 << bit;
+				list[word]! &= ~(1 << bit);
+				listed--;
+				const index = 32 * word + bit;
+				work.visits++;
+				if (passesValues(ir.op[index]!)) {
+					pass(index);
+					continue;
+				}
+				const kinds = kindsOf(ir, index, indices.phis, slots, types, speculate);
+				if ((kinds & ~types[index]!) === 0) continue;
+				types[index]! |= kinds;
+				const { userStart, users } = indices.uses;
+				const end = userStart[index + 1]!;
+				work.visits += end - userStart[index]!;
+				for (let entry = userStart[index]!; entry < end; entry++) {
+					const user = users[entry]!;
+					// A jump passes all its values at its own turn, unless one comes back before it.
+					if (passesValues(ir.op[user]!) && passesBack(index, user)) pass(user);
+					else if (passesValues(ir.op[user]!) || readsKinds(ir, user)) revisit(user);
+				}
 			}
 		}
 	}
-	return types;
 }
 
 /**
@@ -714,27 +858,30 @@ export function guessesResults(ir: FamilyIr): boolean {
 
 const NO_TYPES = new Uint8Array();
 
-/** The kinds of a value when its operation decides them whatever it reads. */
-export function kindsByOperation(ir: FamilyIr, index: number): number | undefined {
+/** Whether the kinds of a value depend on those of the values its operation reads. */
+function readsKinds(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index]!;
 	switch (op) {
 		case Op.Phi:
 		case Op.Neg:
 		case Op.BitNot:
-			return undefined;
+			return true;
 		case Op.Runtime: {
 			const { name } = RUNTIME[ir.a[index]!]!;
-			if (name === "toNumeric" || name === "numericUpdate") return undefined;
-			break;
+			return name === "toNumeric" || name === "numericUpdate";
 		}
 		default:
-			if (isBinary(op) && !isComparison(op) && op !== Op.ShiftRightUnsigned)
-				return undefined;
+			return isBinary(op) && !isComparison(op) && op !== Op.ShiftRightUnsigned;
 	}
-	return typeOf(ir, index, NO_TYPES, false);
 }
 
-function typeOf(
+/** The kinds of a value when its operation decides them whatever it reads. */
+export function kindsByOperation(ir: FamilyIr, index: number): number | undefined {
+	return readsKinds(ir, index) ? undefined : typeOf(ir, index, NO_TYPES, false);
+}
+
+/** The kinds of the value that an operation other than a phi or `Restore` makes of `types`. */
+export function typeOf(
 	ir: FamilyIr,
 	index: number,
 	types: Uint8Array,
