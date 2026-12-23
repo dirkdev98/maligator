@@ -14,7 +14,11 @@ import type { WatchMessage } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
 	cleanCopy,
+	controlBuild,
 	executableDigest,
+	LEAF_INPUTS,
+	LEAF_MAIN,
+	leafModule,
 	matchesNode,
 	patchesMachO,
 	preparedPack,
@@ -197,6 +201,41 @@ console.log(order([n, 5, 1, -4, 12]), order(["3", n, "1"]));
 				expect(matchesNode(target)).toBe(true);
 			}
 			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
+		});
+	});
+
+	test("a private leaf that moves is called, calls and throws as in the control", async () => {
+		const target = sourceProject({ "lib.js": leafModule(), "main.js": LEAF_MAIN });
+		await withWatch(target, pack, async (watcher) => {
+			const report = await save(watcher, target, "lib.js", leafModule(24));
+			expect(report.publication.path).toBe("patch");
+			expect(report.publication.moved).toEqual([STEP_SYMBOL]);
+			expect(report.publication.incomingFixups).toBeGreaterThan(0);
+			expect(report.counters).toMatchObject({
+				moduleVisits: 0,
+				bodyOpens: 1,
+				bodyLoads: 1,
+				emissions: 1,
+			});
+			expect(isValidlySigned(target)).toBe(true);
+
+			const control = controlBuild(target, pack);
+			const print = (command: string, args: ReadonlyArray<string>) =>
+				spawnSync(command, args, { encoding: "utf8", timeout: 10_000 }).stdout;
+			for (const input of LEAF_INPUTS)
+				expect(print(target.output, [input])).toBe(print(control.output, [input]));
+			const frames = (printed: string) =>
+				printed.split("\n").filter((line) => line.includes("/lib.js:"));
+			for (const [input, depth] of [
+				["-3", 3],
+				["0", 2],
+			] as const) {
+				const thrown = frames(print(target.output, [input]));
+				expect(thrown).toHaveLength(depth);
+				expect(thrown).toEqual(
+					frames(print(process.execPath, [target.graph.entry, input])),
+				);
+			}
 		});
 	});
 

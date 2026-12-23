@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { refreshFacts, solveFacts } from "../../src/compiler/facts.ts";
+import { analyzeModule } from "../../src/compiler/compile.ts";
+import type { ModuleOutline } from "../../src/compiler/compile.ts";
+import { refreshFacts, resolveCalls, solveFacts } from "../../src/compiler/facts.ts";
 import type { FactGraph, FactSolution } from "../../src/compiler/facts.ts";
+import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import { Type } from "../../src/compiler/types.ts";
+import { sha256 } from "./program.ts";
 
 /**
  * Every state of a three-node reachability problem: six possible edges and a seed
@@ -120,4 +125,70 @@ describe("fact solver", () => {
 		// The count matches the reference model of the faulty solver over the same pairs.
 		expect(wrongRefreshes(false, [NODES])).toBe(22_320);
 	});
+});
+
+/** `read` converts what `pass` returns, and `pass` and `token` pass on each other's results. */
+function recursion(own: string): ReadonlyMap<string, ModuleOutline> {
+	const sources = {
+		"read.js": `import { pass } from "./pass.js"
+export function read(s) { return pass(s) + 1 }
+`,
+		"pass.js": `import { token } from "./token.js"
+function mark() {}
+export function pass(s) { mark(); return s > 5 ? 0 : token(s + 1) }
+`,
+		"token.js": `import { pass } from "./pass.js"
+function mark() {}
+export function token(s) { mark(); ${own}; return pass(s + 1) }
+`,
+	};
+	return new Map(
+		Object.entries(sources).map(([id, source]) => [
+			id,
+			analyzeModule(id, "dependency", source, { digest: sha256 }).outline,
+		]),
+	);
+}
+
+/** The kinds of result the compiler gives `read` for its call. */
+function resolvedKinds(outlines: ReadonlyMap<string, ModuleOutline>): number | undefined {
+	const reader = outlines.get("read.js")!;
+	const scope = {
+		exportsOf: (id: string) => outlines.get(id)?.exports,
+		resolve: resolveSpecifier,
+		outlineOf: (id: string) => outlines.get(id),
+	};
+	const { calls } = reader.families.find(({ name }) => name === "read")!;
+	return resolveCalls(scope, reader, calls)[0]?.result?.kinds;
+}
+
+/** The same question about `pass` and `token` as a graph of what each returns of its own. */
+function resultKinds(outlines: ReadonlyMap<string, ModuleOutline>): FactGraph<number> {
+	const own = (name: string) =>
+		outlines.get(`${name}.js`)!.families.find((family) => family.name === name)!.calls!
+			.result!.kinds;
+	const passesOn: Readonly<Record<string, string>> = { pass: "token", token: "pass" };
+	return {
+		nodes: ["pass", "token"],
+		dependencies: (name) => [passesOn[name]!],
+		transfer: (name, value) => own(name) | value(passesOn[name]!),
+		bottom: 0,
+		join: (left, right) => left | right,
+		equal: (left, right) => left === right,
+	};
+}
+
+test("an answer that a removed return left in a call cycle differs from what the compiler resolves", () => {
+	const before = recursion("if (s < 0) return `${s}`");
+	const after = recursion("");
+	const old = solveFacts(resultKinds(before));
+	expect(old.values.get("pass")).toBe(Type.number | Type.string);
+
+	const refresh = (reset: boolean) =>
+		refreshFacts(resultKinds(after), old, new Set(["token"]), { reset }).values.get(
+			"pass",
+		);
+	expect(resolvedKinds(after)).toBe(Type.number);
+	expect(refresh(true)).toBe(resolvedKinds(after));
+	expect(refresh(false)).toBe(old.values.get("pass"));
 });

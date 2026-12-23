@@ -170,6 +170,7 @@ describe.skipIf(!buildsNative)("native two-function build", () => {
 		expect(status, stderr).toBe(0);
 		expect(trace.mode).toBe("relinked");
 		expect(trace.counters).toMatchObject({
+			bodyOpens: 0,
 			parses: 0,
 			emissions: 0,
 			jobs: 0,
@@ -177,6 +178,13 @@ describe.skipIf(!buildsNative)("native two-function build", () => {
 			linkJobs: 1,
 		});
 		expect(readFileSync(space.output).equals(before)).toBe(true);
+		const control = {
+			...space,
+			store: path.join(space.root, "control-store"),
+			output: path.join(space.root, "control", "app"),
+		};
+		expect(build(control, pack, ["--workers", "0", "--persist", "off"]).status).toBe(0);
+		expect(readFileSync(space.output).equals(readFileSync(control.output))).toBe(true);
 	});
 
 	test("editing left changes the output and re-emits only left", () => {

@@ -22,6 +22,7 @@ import {
 	damagedLinkInputs,
 	executableDigest,
 	exited,
+	expectControlBytes,
 	linkCommand,
 	matchesNode,
 	outputs,
@@ -224,6 +225,45 @@ describe.skipIf(!buildsNative)("publication", () => {
 		expect((await exited(rebuilt.child)).code).toBe(0);
 		expect(outputs(target).product).toBe("2\n");
 	});
+
+	test("an unchanged build that a newer build of another program overtook does not confirm", async () => {
+		const older = project();
+		const newer = otherEntry(older);
+		const stale = await pausedUnchanged(older);
+		const published = build(newer, pack);
+		expect(published.status, published.stderr).toBe(0);
+		const digest = executableDigest(newer);
+		stale.child.kill("SIGCONT");
+		expect((await exited(stale.child)).code).toBe(1);
+		expect(traceOf(stale).superseded).toBe(true);
+		expect(executableDigest(newer)).toBe(digest);
+		expect(matchesNode(newer)).toBe(true);
+	});
+
+	test.each(["older", "newer"] as const)(
+		"of two builds of successive edits, the newer one's product stays when the %s one resumes first",
+		async (first) => {
+			const target = project();
+			expect(build(target, pack).status).toBe(0);
+			const builds = {} as Record<"older" | "newer", ReturnType<typeof startBuild>>;
+			for (const [age, file] of [
+				["older", "lib/m03.js"],
+				["newer", "lib/m05.js"],
+			] as const) {
+				editSameSize(target, file);
+				builds[age] = startBuild(target, pack, ["--fault", "stop-before-publish"]);
+				await stopped(builds[age].child);
+			}
+			const codes = { older: 1, newer: 0 };
+			for (const age of [first, first === "older" ? "newer" : "older"] as const) {
+				builds[age].child.kill("SIGCONT");
+				expect((await exited(builds[age].child)).code, age).toBe(codes[age]);
+			}
+			expect(traceOf(builds.older).superseded).toBe(true);
+			expectControlBytes(target, pack);
+			expect(build(target, pack).trace!.mode).toBe("unchanged");
+		},
+	);
 
 	test("an older build of another program never replaces what a newer build published", async () => {
 		const older = project();

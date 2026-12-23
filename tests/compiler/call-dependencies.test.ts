@@ -27,6 +27,15 @@ const TOKENS = {
 	"a small body": "return { start: s | 0, end: 1 }",
 	"arithmetic on its parameter": marked("return s * s - 1"),
 	"an unknown value": marked("return s"),
+	"only a call back": marked("return pass(s)"),
+	"a call back or two Numbers": marked(
+		"if (s < 0) return { start: 0, end: 1 }; return pass(s)",
+	),
+	"a call back or a string field": marked(
+		'if (s < 0) return { start: 0, end: "" }; return pass(s)',
+	),
+	"a call back or a field less": marked("if (s < 0) return { start: 0 }; return pass(s)"),
+	"a call back or a string": marked("if (s < 0) return `${s}`; return pass(s)"),
 };
 
 const PASSES = {
@@ -104,7 +113,10 @@ function outlinesOf(
 const tokens = outlinesOf(
 	"token.js",
 	TOKENS,
-	(body) => `function mark() {}\n${CLASSES}export function token(s) { ${body} }\n`,
+	(body) => `import { pass } from "./pass.js"
+function mark() {}
+${CLASSES}export function token(s) { ${body} }
+`,
 );
 const passes = outlinesOf(
 	"pass.js",

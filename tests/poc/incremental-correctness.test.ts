@@ -1,21 +1,28 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { requireBuild } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import type { ModuleOutline } from "../../src/compiler/compile.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
+import { decodeRecord, Store } from "../../src/store/store.ts";
 import {
 	build,
 	buildsNative,
 	cleanCopy,
 	controlBuild,
+	expectControlBytes,
+	LEAF_INPUTS,
+	LEAF_MAIN,
+	leafModule,
 	preparedPack,
 	recordFiles,
 	recordValue,
 	removeProjects,
+	save,
 	sourceProject,
+	withRebuilds,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -35,6 +42,17 @@ function family(trace: TraceDocument, id: string) {
 	const found = trace.families.find((entry) => entry.id === id);
 	if (found === undefined) throw new Error(`missing family ${id} in trace`);
 	return found;
+}
+
+function emittedFamilies({ families }: TraceDocument): Array<string> {
+	return families
+		.filter(({ action }) => action === "emitted")
+		.map(({ id }) => id)
+		.toSorted();
+}
+
+function objects({ families }: TraceDocument) {
+	return families.map(({ id, object }) => ({ id, object }));
 }
 
 function newCaptureLayout(project: Project, priorRecords: ReadonlySet<string>) {
@@ -59,53 +77,253 @@ describe.skipIf(!buildsNative)("incremental correctness across CLI restarts", ()
 		return requireBuild(step, build(project, pack, args));
 	}
 
-	test.each(["initializer", "export alias"])(
-		"an equal answer replaces persisted reverse dependencies after editing the %s",
-		(change) => {
-			const alias = change === "export alias";
-			const values = (a: number, b: number, selected: "A" | "B") =>
-				`const A = ${a}\nconst B = ${b}\nexport { A, B, ${selected} as selected }\n`;
-			const reader = (input: string) =>
-				`import { A, B, selected } from "./values.js"\nexport const value = ${input} + 1\n`;
-			const project = sourceProject({
+	/** A call keeps a function from being copied into its callers. */
+	const kept = "function mark() {}\n";
+
+	type Switched = "initializer" | "export alias";
+	interface SwitchEdit {
+		readonly step: string;
+		readonly files: Readonly<Record<string, string>>;
+		readonly printed: string;
+		/** Whether the function behind the reader compiles again. */
+		readonly reaches: boolean;
+		readonly solverVisits: number;
+	}
+
+	/** `consume(3)` is `3 * (source + 1)`, where the source moves from A to B, which equals it. */
+	function importSwitch(switched: Switched): {
+		readonly files: Readonly<Record<string, string>> & { readonly "main.js": string };
+		readonly edits: ReadonlyArray<SwitchEdit>;
+	} {
+		const alias = switched === "export alias";
+		const values = (a: number, b: number, selected: "A" | "B") =>
+			`const A = ${a}\nconst B = ${b}\nexport { A, B, ${selected} as selected }\n`;
+		const reader = (input: string) =>
+			`import { A, B, selected } from "./values.js"\nexport const value = ${input} + 1\n`;
+		const selected = alias ? "B" : "A";
+		return {
+			files: {
 				"values.js": values(4, 4, "A"),
 				"reader.js": reader(alias ? "selected" : "A"),
 				"consumer.js":
 					'import { value } from "./reader.js"\nexport function consume(x) { return x * value }\n',
 				"main.js":
 					'import { consume } from "./consumer.js"\nconsole.log(consume(Number(process.argv[2])))\n',
-			});
-			const checkOutput = (expected: string) => {
-				const node = output(process.execPath, [project.graph.entry, "3"]);
-				expect(node).toBe(expected);
-				expect(output(project.output, ["3"])).toBe(node);
-			};
-			const consumer = "consumer.js#consume";
-			rebuild(project, `${change}: seed`);
-			checkOutput("15\n");
+			},
+			edits: [
+				{
+					step: "switch to B",
+					files: alias
+						? { "values.js": values(4, 4, "B") }
+						: { "reader.js": reader("B") },
+					printed: "15\n",
+					reaches: false,
+					solverVisits: 1,
+				},
+				{
+					step: "edit A",
+					files: { "values.js": values(12, 4, selected) },
+					printed: "15\n",
+					reaches: false,
+					solverVisits: 1,
+				},
+				{
+					step: "edit B",
+					files: { "values.js": values(12, 8, selected) },
+					printed: "27\n",
+					reaches: true,
+					solverVisits: 2,
+				},
+			],
+		};
+	}
 
-			if (alias) edit(project, "values.js", values(4, 4, "B"));
-			else edit(project, "reader.js", reader("B"));
-			const switched = rebuild(project, `${change}: switch to B`);
-			expect(switched.counters.solverVisits).toBe(1);
-			expect(family(switched, consumer).action).toBe("reused-product");
-			checkOutput("15\n");
+	const CONSUMER = "consumer.js#consume";
 
-			const selected = alias ? "B" : "A";
-			edit(project, "values.js", values(12, 4, selected));
-			const oldInput = rebuild(project, `${change}: edit A`);
-			expect(oldInput.counters.solverVisits).toBe(1);
-			expect(oldInput.counters.nodesCreated).toBe(1);
-			expect(family(oldInput, consumer).action).toBe("reused-product");
-			checkOutput("15\n");
+	function expectPrinted(project: Project, args: ReadonlyArray<string>, printed: string) {
+		expect(output(process.execPath, [project.graph.entry, ...args])).toBe(printed);
+		expect(output(project.output, args)).toBe(printed);
+	}
 
-			edit(project, "values.js", values(12, 8, selected));
-			const newInput = rebuild(project, `${change}: edit B`);
-			expect(newInput.counters.solverVisits).toBe(2);
-			expect(family(newInput, consumer).action).toBe("emitted");
-			checkOutput("27\n");
+	const SCHEDULES = {
+		"across restarts": { mode: "restart", args: [] },
+		"on shuffled workers": {
+			mode: "restart",
+			args: ["--workers", "7", "--perturb", "3"],
+		},
+		// Placed for development, where a session may patch the executable instead of linking.
+		"in a watch session": { mode: "watch", args: [] },
+	} as const;
+
+	test.each(
+		(["initializer", "export alias"] as const).flatMap((switched) =>
+			Object.keys(SCHEDULES).map(
+				(schedule) => [switched, schedule as keyof typeof SCHEDULES] as const,
+			),
+		),
+	)(
+		"an equal answer replaces persisted reverse dependencies after editing the %s %s",
+		async (switched, schedule) => {
+			const { mode, args } = SCHEDULES[schedule];
+			const { files, edits } = importSwitch(switched);
+			const project = sourceProject(files);
+			await withRebuilds(
+				mode,
+				project,
+				pack,
+				async (rebuild) => {
+					expectPrinted(project, ["3"], "15\n");
+					if (mode === "restart") expectControlBytes(project, pack, "seed");
+					for (const { step, files: edited, printed, reaches, solverVisits } of edits) {
+						const trace = await rebuild(() => save(project, edited));
+						expectPrinted(project, ["3"], printed);
+						if (mode === "restart") expectControlBytes(project, pack, step);
+						expect(trace.counters.solverVisits, step).toBe(solverVisits);
+						expect(family(trace, CONSUMER).action, step).toBe(
+							reaches ? "emitted" : "reused-product",
+						);
+						if (step === "edit A") expect(trace.counters.nodesCreated).toBe(1);
+					}
+				},
+				args,
+			);
+			if (mode === "watch") {
+				rebuild(project, "production build");
+				expectControlBytes(project, pack, "production build");
+			}
 		},
 	);
+
+	/**
+	 * Programs with one module that no edit below touches or reaches. Any edit still
+	 * discovers their whole graph again: for the reason given, with a visit of every module.
+	 */
+	const REDISCOVERED = {
+		"a CommonJS module": {
+			files: { "unchanged.cjs": "exports.unchanged = 1\n" },
+			main: 'import "./unchanged.cjs"\n',
+			rediscoverBecause: "CommonJS inputs changed",
+			moduleVisits: { importSwitch: 5, leaf: 3 },
+		},
+		"a worker": {
+			files: { "child.mjs": "export {}\n" },
+			main: `import { Worker } from "node:worker_threads"
+new Worker(new URL("./child.mjs", import.meta.url))
+`,
+			rediscoverBecause: "module graph inputs changed",
+			moduleVisits: { importSwitch: 5, leaf: 3 },
+		},
+	} as const;
+	const mixed = Object.keys(REDISCOVERED) as Array<keyof typeof REDISCOVERED>;
+
+	function expectRediscovered(
+		trace: TraceDocument,
+		beside: keyof typeof REDISCOVERED,
+		program: "importSwitch" | "leaf",
+	): void {
+		const { rediscoverBecause, moduleVisits } = REDISCOVERED[beside];
+		expect({
+			rediscoverBecause: trace.details.rediscoverBecause,
+			moduleVisits: trace.counters.moduleVisits,
+		}).toEqual({ rediscoverBecause, moduleVisits: moduleVisits[program] });
+	}
+
+	test.each(mixed)(
+		"beside %s, only the last edit of a switch reaches the consumer",
+		(beside) => {
+			const { files, edits } = importSwitch("initializer");
+			const { main, files: added } = REDISCOVERED[beside];
+			const project = sourceProject({
+				...files,
+				...added,
+				"main.js": main + files["main.js"],
+			});
+			rebuild(project, "seed");
+			for (const { step, files: edited, printed, reaches } of edits) {
+				save(project, edited);
+				const trace = rebuild(project, step);
+				expectPrinted(project, ["3"], printed);
+				expectControlBytes(project, pack, step);
+				expect(family(trace, CONSUMER).action === "emitted", step).toBe(reaches);
+				expectRediscovered(trace, beside, "importSwitch");
+			}
+		},
+	);
+
+	test.each(mixed)(
+		"beside %s, an edit of a private leaf compiles only that leaf",
+		(beside) => {
+			const { main, files: added } = REDISCOVERED[beside];
+			const project = sourceProject({
+				...added,
+				"lib.js": leafModule(),
+				"main.js": main + LEAF_MAIN,
+			});
+			rebuild(project, "seed");
+			save(project, { "lib.js": leafModule(24) });
+			const trace = rebuild(project, "leaf");
+			const control = controlBuild(project, pack);
+			expect(readFileSync(project.output).equals(control.executable)).toBe(true);
+			for (const input of LEAF_INPUTS)
+				expect(output(project.output, [input])).toBe(output(control.output, [input]));
+			expect(emittedFamilies(trace)).toEqual(["lib.js#step"]);
+			expect(trace.counters).toMatchObject({ bodyOpens: 1, bodyLoads: 1 });
+			expectRediscovered(trace, beside, "leaf");
+		},
+	);
+
+	test("code emitted while a module compiles equals code emitted from the coordinator's inputs", () => {
+		const posting = `import { parentPort } from "node:worker_threads"
+parentPort.postMessage(import.meta.url.split("/").at(-1))
+`;
+		const files = {
+			// Its call to `half` gives it inputs, all of which its own module decides.
+			"plain.js": `${kept}function half(n) { mark(); return n / 2 | 0 }
+export function plain(n) { return half(n) + 1 }
+export const twice = (n) => n * 2
+`,
+			"child.mjs": posting,
+			"linked.mjs": posting,
+			"main.js": `import { once } from "node:events"
+import { isMainThread, parentPort, Worker } from "node:worker_threads"
+import { plain, twice } from "./plain.js"
+if (isMainThread) {
+	const workers = [
+		new Worker(new URL("./child.mjs?x=1", import.meta.url)),
+		new Worker(new URL("./link.mjs", import.meta.url)),
+		new Worker(new URL("./main.js", import.meta.url)),
+	]
+	for (const [message] of await Promise.all(workers.map((worker) => once(worker, "message"))))
+		console.log(message)
+} else parentPort.postMessage(plain(twice(4)))
+`,
+		};
+		const project = sourceProject(files);
+		symlinkSync("linked.mjs", path.join(project.graph.root, "link.mjs"));
+		const workers = ["--workers", "2"];
+		const early = rebuild(project, "early", workers);
+		expectPrinted(project, [], "child.mjs\nlinked.mjs\n5\n");
+
+		// A module with an earlier revision emits nothing before the coordinator compared
+		// the two, and without the records of that revision it then has to emit everything.
+		const late = cleanCopy(project);
+		for (const [file, source] of Object.entries(files))
+			edit(project, file, `${source}// earlier\n`);
+		rebuild(late, "earlier revision", workers);
+		rmSync(path.join(late.store, "records", "module"), { recursive: true });
+		for (const [file, source] of Object.entries(files)) edit(project, file, source);
+		const coordinated = rebuild(late, "late", workers);
+
+		const emitJobs = ({ jobs }: TraceDocument) =>
+			new Set(jobs.filter(({ type }) => type === "emit").map(({ module }) => module));
+		expect(emitJobs(early)).not.toContain("plain.js");
+		expect(emitJobs(coordinated)).toEqual(new Set(Object.keys(files)));
+		expect(coordinated.families.every(({ action }) => action === "emitted")).toBe(true);
+		expect(objects(coordinated)).toEqual(objects(early));
+		const control = controlBuild(project, pack);
+		expect(objects(early)).toEqual(objects(control.trace));
+		expect(readFileSync(late.output).equals(control.executable)).toBe(true);
+	});
 
 	test("an edit of a file that is imported as a module and as data reaches both", () => {
 		const leaf = (comment: string) => `export const value = 1 // ${comment}\n`;
@@ -121,8 +339,7 @@ console.log(value, text.trim(), String.fromCharCode(...bytes).trim())
 			const trace = rebuild(project, step);
 			const source = leaf(comment).trim();
 			expect(output(project.output, []), step).toBe(`1 ${source} ${source}\n`);
-			const { executable } = controlBuild(project, pack);
-			expect(readFileSync(project.output).equals(executable), step).toBe(true);
+			expectControlBytes(project, pack, step);
 			return trace;
 		};
 		checkBuild("seed", "first");
@@ -150,8 +367,6 @@ console.log(new Box().read(process.argv[2]).length)
 		edit(project, "box.js", box(unused));
 		const edited = rebuild(project, "edited");
 		const { trace: clean } = controlBuild(project, pack);
-		const objects = ({ families }: TraceDocument) =>
-			families.map(({ id, object }) => ({ id, object }));
 		expect(objects(edited)).toEqual(objects(clean));
 		expect(output(project.output, ["3"])).toBe("16\n");
 	});
@@ -233,8 +448,6 @@ console.log(f(), g(), marker())
 		readonly edits: ReadonlyArray<CallEdit>;
 	}
 
-	/** A call keeps a function from being copied into its callers. */
-	const kept = "function mark() {}\n";
 	const commonJsMain =
 		"import { use, other } from './use.cjs'\nconsole.log(use(7), other(7))\n";
 	const exporting = (a: string, b: string, read: "A" | "B", noise = 1) =>
@@ -268,6 +481,18 @@ export function token(s) { mark(); ${body} }
 `;
 	const passingOn = (own: string) => `import { token } from "./token.js"
 ${kept}export function pass(s) { mark(); ${own}; return token(s) }
+`;
+	/** With `token` of `cycling`, a recursion over two modules that ends in `pass`. */
+	const cyclingPass = `import { token } from "./token.js"
+${kept}export function pass(s) { mark(); return s > 5 ? { start: 0, end: 1 } : token(s + 1) }
+`;
+	const cycling = (own: string, last = "pass(s + 1)") => `import { pass } from "./pass.js"
+${kept}export function token(s) { mark(); ${own}; return ${last} }
+`;
+	const endReaders = `import { pass } from "./pass.js"
+export function end(s) { return pass(s).end + 1 }
+export function missing(s) { return pass(s).end === undefined }
+export function other(s) { return s + 1 }
 `;
 	const member = (next: string) => `class Token { end = 1; ${next} }
 export function token() { return new Token() }
@@ -909,11 +1134,7 @@ for (const s of [7, -1]) console.log(end(s), missing(s), other(s))
 `,
 				"token.js": token("return { start: s | 0, end: s + 1 | 0 }"),
 				"pass.js": passingOn(""),
-				"readers.js": `import { pass } from "./pass.js"
-export function end(s) { return pass(s).end + 1 }
-export function missing(s) { return pass(s).end === undefined }
-export function other(s) { return s + 1 }
-`,
+				"readers.js": endReaders,
 			},
 			edits: [
 				{
@@ -930,6 +1151,38 @@ export function other(s) { return s + 1 }
 					change: "only the call again",
 					files: { "pass.js": passingOn("") },
 					emitted: [],
+				},
+			],
+		},
+		"a field behind two functions that pass on each other's results": {
+			files: {
+				"main.js": `import { end, missing, other } from "./readers.js"
+for (const s of [7, 0, -9]) console.log(end(s), missing(s), other(s))
+`,
+				"token.js": cycling("if (s < -5) return { start: 0 }"),
+				"pass.js": cyclingPass,
+				"readers.js": endReaders,
+			},
+			edits: [
+				{
+					change: "without the only return that lacks the field",
+					files: { "token.js": cycling("") },
+					emitted: ["readers.js#end", "readers.js#missing", "token.js#token"],
+				},
+				{
+					change: "that return again",
+					files: { "token.js": cycling("if (s < -5) return { start: 0 }") },
+					emitted: [],
+				},
+				{
+					change: "a string in its place",
+					files: { "token.js": cycling('if (s < -5) return "none"') },
+					emitted: ["token.js#token"],
+				},
+				{
+					change: "one function that no longer calls the other",
+					files: { "token.js": cycling("", "{ start: s | 0, end: s | 0 }") },
+					emitted: ["token.js#token"],
 				},
 			],
 		},
@@ -1083,14 +1336,46 @@ export function other(at) { return at + 1 }
 					"3",
 				]);
 				expect(readFileSync(shuffled.output).equals(executable), change).toBe(true);
-				expect(
-					trace.families
-						.filter(({ action }) => action === "emitted")
-						.map(({ id }) => id)
-						.toSorted(),
-					change,
-				).toEqual(emitted);
+				expect(emittedFamilies(trace), change).toEqual(emitted);
 			}
 		},
 	);
+
+	test("a build that lost a reader from its records differs from the control", () => {
+		const project = sourceProject({
+			"main.js": `import { missing } from "./reader.js"
+for (const s of [7, -1]) console.log(missing(s))
+`,
+			"pass.js": passingOn(""),
+			"reader.js": `import { pass } from "./pass.js"
+export function missing(s) { return pass(s).end === undefined }
+`,
+			"token.js": token("return { start: s | 0, end: s + 1 | 0 }"),
+		});
+		rebuild(project, "seed");
+		expectControlBytes(project, pack, "seed");
+
+		const [record] = recordFiles(project.store, "product");
+		const { key, value: head } = decodeRecord<{
+			index: {
+				positions: Record<string, number>;
+				readers: Record<string, Array<number>>;
+			};
+		}>(readFileSync(record!.file))!;
+		const { positions, readers } = head.index;
+		const position = positions["reader.js"]!;
+		const filed = Object.entries(readers).filter(([, by]) => by.includes(position));
+		expect(filed.length).toBeGreaterThan(0);
+		for (const [binding, by] of filed)
+			readers[binding] = by.filter((other) => other !== position);
+		new Store(project.store).putRecord("product", key, head);
+
+		edit(project, "pass.js", passingOn("if (s < 0) return { start: 0 }"));
+		const stale = rebuild(project, "without the reader");
+		expect(emittedFamilies(stale)).toEqual(["pass.js#pass"]);
+		const control = controlBuild(project, pack);
+		expect(output(control.output, [])).toBe("false\ntrue\n");
+		expect(output(project.output, [])).toBe("false\nfalse\n");
+		expect(readFileSync(project.output).equals(control.executable)).toBe(false);
+	});
 });
