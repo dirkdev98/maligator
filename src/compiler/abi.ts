@@ -517,34 +517,32 @@ export const HIDDEN_FRAME = -1;
 /** `mal_poc_frames`, the descriptor every record names. */
 export const FRAMES_SYMBOL = "_mal_poc_frames";
 /**
- * Helpers that never allocate, run JavaScript or throw, so a call needs neither
- * published roots nor a position: code calls them directly.
+ * Helpers that never allocate, run JavaScript or capture a stack trace, so a call
+ * needs neither published roots nor a position: code calls them directly. An operation
+ * that cannot collect calls no others.
  */
 export const DIRECT_HELPERS: ReadonlySet<string> = new Set([
 	HELPERS.toBoolean,
 	HELPERS.stringEqualsCodeUnit,
 	HELPERS.codeUnit,
 	HELPERS.cachedCodeUnit,
+	HELPERS.captureStore,
+	HELPERS.throw,
+	HELPERS.catch,
+	HELPERS.resume,
 ]);
 /**
  * Helpers that neither run JavaScript nor throw, so no stack trace is captured
  * while they run and a call needs no position.
  */
 export const UNPOSITIONED_HELPERS: ReadonlySet<string> = new Set([
-	HELPERS.toBoolean,
-	HELPERS.stringEqualsCodeUnit,
-	HELPERS.codeUnit,
-	HELPERS.cachedCodeUnit,
-	HELPERS.captureStore,
+	...DIRECT_HELPERS,
 	HELPERS.exceptionPending,
-	HELPERS.throw,
-	HELPERS.catch,
 	HELPERS.enter,
 	HELPERS.leave,
 	HELPERS.stackOverflow,
 	HELPERS.string,
 	HELPERS.functionValue,
-	HELPERS.resume,
 ]);
 /**
  * `mal_poc_source_root`: the file URL of the package root with a trailing slash,

@@ -40,6 +40,7 @@ import {
 } from "../abi.ts";
 import { FamilyAnalysis } from "../analysis.ts";
 import { CodegenLimit, positionTableBytes } from "../codegen.ts";
+import { mayCollect } from "../effects.ts";
 import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
 	argumentVectorReads,
@@ -320,9 +321,28 @@ export function generateX64(
 	const saveBase = stagingBase + stagingBytes;
 	const slotBase = saveBase + 8;
 	const rootBase = slotBase + 8 * ir.length;
-	const reads = features.preciseRoots
-		? Array.from({ length: ir.length }, (_, value) => 2 * value)
-		: [];
+	// A loop that calls nothing never reaches a function entry, so each loop header,
+	// which an edge that does not go forward in reverse postorder enters, polls the
+	// entry limit too, before its first operation after the phis.
+	const loopHeader = new Uint8Array(ir.blocks);
+	for (let block = 0; block < ir.blocks; block++)
+		for (const target of successors(ir, block))
+			if (target <= block) loopHeader[target] = 1;
+	const pollAt = (block: number) => {
+		let operation = ir.blockStart[block]!;
+		while (ir.op[operation] === Op.Phi) operation++;
+		return operation;
+	};
+	const reads: Array<number> = [];
+	if (features.preciseRoots) {
+		const polled = new Set<number>();
+		for (let block = 0; block < ir.blocks; block++)
+			if (loopHeader[block] === 1) polled.add(pollAt(block));
+		// The entry check collects before the first operation.
+		for (let value = 0; value < ir.length; value++)
+			if (value === 0 || polled.has(value) || mayCollect(ir.op[value]!))
+				reads.push(2 * value);
+	}
 	const live = features.preciseRoots
 		? liveness(ir, analysis, located, undefined)
 		: undefined;
@@ -505,15 +525,21 @@ export function generateX64(
 		asm.load(64, TAG, at(rootBase + RootFrame.prev));
 		asm.mov(64, memory(VM, VM_ROOT_FRAME_HEAD_OFFSET), TAG);
 	};
+	/** The root row of the current operation, whose contract has to expect a collection. */
+	const operationRoots = () => {
+		if (!mayCollect(ir.op[site]!))
+			throw new Error(`${ir.name}: v${site} calls a helper that may collect`);
+		return 2 * site;
+	};
 	const callHelper = (
 		role: keyof typeof HELPERS,
-		read = 2 * site,
+		read?: number,
 		extra: ReadonlyArray<number> = [],
 	) => {
 		if (!UNPOSITIONED_HELPERS.has(HELPERS[role])) storePosition();
 		asm.mov(64, RDI, VM);
 		const collect = !DIRECT_HELPERS.has(HELPERS[role]);
-		if (collect) publishRoots(read, extra);
+		if (collect) publishRoots(read ?? operationRoots(), extra);
 		asm.call(helper(role));
 		if (collect) unpublishRoots();
 	};
@@ -846,8 +872,15 @@ export function generateX64(
 			asm.movImm(RSI, BigInt(BINARY_CODES[op]!));
 			loadBoxed(RDX, a);
 			loadBoxed(RCX, b);
-			callHelper("binary");
-			if (mayThrow(op)) checkException();
+			if (strict) {
+				// The pack compares strictly without allocating.
+				storePosition();
+				asm.mov(64, RDI, VM);
+				asm.call(helper("binary"));
+			} else {
+				callHelper("binary");
+				checkException();
+			}
 			asm.movImm(TAG, Value.true);
 			asm.alu("cmp", 64, RAX, TAG);
 			asm.jcc(Cc.e, truthy);
@@ -1378,7 +1411,7 @@ export function generateX64(
 				return;
 			case Op.Call: {
 				storeArguments(b, c);
-				publishRoots(2 * value, []);
+				publishRoots(operationRoots(), []);
 				asm.mov(64, RDI, VM);
 				asm.movImm(RSI, Value.undefined);
 				asm.lea(RDX, at(vectorBase));
@@ -1968,17 +2001,9 @@ export function generateX64(
 	asm.jcc(Cc.b, enterLimit);
 	asm.bind(entered);
 
-	// A loop that calls nothing never reaches a function entry, so each loop header,
-	// which an edge that does not go forward in reverse postorder enters, polls the
-	// entry limit too. SP is the one the entry check passed, so the helper cannot
-	// throw a stack overflow; a termination leaves past every handler.
-	const loopHeader = new Uint8Array(ir.blocks);
-	for (let block = 0; block < ir.blocks; block++)
-		for (const target of successors(ir, block))
-			if (target <= block) loopHeader[target] = 1;
+	// SP is the one the entry check passed, so a loop's poll cannot throw a stack
+	// overflow; a termination leaves past every handler.
 	const poll = (block: number) => {
-		let operation = ir.blockStart[block]!;
-		while (ir.op[operation] === Op.Phi) operation++;
 		const slow = asm.label();
 		const resume = asm.label();
 		asm.load(64, RAX, memory(VM, VM_ENTRY_STACK_LIMIT_OFFSET));
@@ -1987,7 +2012,7 @@ export function generateX64(
 		asm.bind(resume);
 		later(() => {
 			asm.bind(slow);
-			callHelper("enter", 2 * operation);
+			callHelper("enter", 2 * pollAt(block));
 			asm.test(8, RAX, RAX);
 			asm.jcc(Cc.e, exceptionExit);
 			asm.jmp(resume);

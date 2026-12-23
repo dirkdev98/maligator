@@ -3,11 +3,12 @@ import type { FamilyIr, Graph, RuntimeName } from "./ir.ts";
 
 /**
  * What an operation may do besides producing its value. Everything that leaves
- * operations out reads this one definition: an unread operation without effects need
- * not run, and an effect ends the facts it can change.
+ * operations out, reuses their values or keeps values alive across them reads this one
+ * definition. The bits are independent: an array literal collects and does nothing
+ * else, and a closure's write to a binding never collects.
  *
- * `mayThrow` is a different question. It asks whether an operation's code tests for
- * a pending exception, which it may do on a path that its operands rule out.
+ * `mayThrow` and `mayCollect` ask about an operation's code instead, which may take a
+ * path that its operands rule out.
  */
 export const Effect = {
 	/** May end in an exception without running other code first. */
@@ -20,11 +21,25 @@ export const Effect = {
 	 * every object the program reaches.
 	 */
 	reenters: 4,
+	/**
+	 * Its value depends on state that a write can change: a binding, a property, the
+	 * pending exception or the words another operation left in the frame. An earlier
+	 * value stands in for it only while a fact about that state holds.
+	 */
+	reads: 8,
+	/**
+	 * May allocate, which is where the collector may run. No program can tell, so an
+	 * unread allocation still need not run, but what is live has to be a root.
+	 */
+	collects: 16,
 } as const;
+
+/** The effects a program can observe. Without them an unread operation need not run. */
+export const OBSERVABLE = Effect.throws | Effect.writes | Effect.reenters;
 
 const NONE = 0;
 /** What an operation nobody described may do. */
-const UNKNOWN = Effect.throws | Effect.writes | Effect.reenters;
+const UNKNOWN = OBSERVABLE | Effect.reads | Effect.collects;
 /** In `EFFECTS`: a conversion of its operands, which `effectsOf` looks at. */
 const CONVERTS = 0x80;
 
@@ -33,13 +48,13 @@ const CONVERTS = 0x80;
  * JavaScript object, so only the operations on it can change its slots.
  */
 const RUNTIME_EFFECTS: ReadonlyMap<RuntimeName, number> = new Map([
-	["newContext", NONE],
-	["copyContext", NONE],
-	["rawContext", NONE],
+	["newContext", Effect.collects],
+	["copyContext", Effect.reads | Effect.collects],
+	["rawContext", Effect.reads],
 	["initializeContext", Effect.writes],
-	// Reading or assigning an uninitialized binding throws a ReferenceError.
-	["readContext", Effect.throws],
-	["assignContext", Effect.throws | Effect.writes],
+	// Reading or assigning an uninitialized binding throws a new ReferenceError.
+	["readContext", Effect.reads | Effect.throws | Effect.collects],
+	["assignContext", Effect.reads | Effect.throws | Effect.writes | Effect.collects],
 ]);
 
 const runtimeEffects = Uint8Array.from(
@@ -47,7 +62,10 @@ const runtimeEffects = Uint8Array.from(
 	({ name }) => RUNTIME_EFFECTS.get(name) ?? UNKNOWN,
 );
 
-/** Per operation. The list is closed, so an operation added later may do anything. */
+/**
+ * Per operation, whatever its operands are. The list is closed, so an operation added
+ * later may do anything.
+ */
 const EFFECTS = (() => {
 	const effects = new Uint8Array(LAST_OP + 1).fill(UNKNOWN);
 	for (const op of [
@@ -57,40 +75,58 @@ const EFFECTS = (() => {
 		Op.Undefined,
 		Op.Boolean,
 		Op.Null,
-		// Interns its text, so every later read gets the same string.
-		Op.String,
 		Op.This,
 		Op.Invocation,
-		// Strict equality, `!`, `typeof` and the tests below convert nothing.
+		// Strict equality, `!` and the tests below convert nothing.
 		Op.StrictEq,
 		Op.StrictNe,
 		Op.Not,
-		Op.TypeOf,
 		Op.IsEmpty,
 		Op.IsNullish,
+		// Strings are immutable, so a unit is no state.
 		Op.CodeUnit,
 		Op.UnitEq,
 		Op.UnitNe,
-		Op.CaptureRead,
-		Op.Element,
 		Op.Resuming,
-		Op.Restore,
+	])
+		effects[op] = NONE;
+	for (const op of [Op.CaptureRead, Op.Element, Op.Restore, Op.ResumeMode])
+		effects[op] = Effect.reads;
+	for (const op of [
+		// These intern or create their value once, so every later read gets the same one.
+		Op.String,
+		Op.TypeOf,
+		Op.FunctionValue,
 		// Allocations nobody has seen yet.
 		Op.Captures,
 		Op.Closure,
 		Op.Array,
 		Op.Object,
 		Op.Rest,
-		Op.FunctionValue,
 	])
-		effects[op] = NONE;
+		effects[op] = Effect.collects;
 	effects[Op.CaptureStore] = Effect.writes;
 	// Taking the exception ends it, even where nothing reads the value.
-	effects[Op.Exception] = Effect.writes;
-	for (let op = Op.Add; op <= Op.Ne; op++) effects[op] = CONVERTS;
-	for (const op of [Op.Neg, Op.BitNot, Op.ToNumber, Op.ToString]) effects[op] = CONVERTS;
+	effects[Op.Exception] = Effect.reads | Effect.writes;
+	// Other jobs ran since the suspension, but taking up its state allocates nothing.
+	effects[Op.Resume] = Effect.reads | Effect.writes | Effect.reenters;
+	effects[Op.Resumed] = Effect.reads | Effect.throws;
+	// A block always runs its end. `Return` and `Suspend` call the runtime for theirs.
+	for (const op of [Op.Jump, Op.Branch, Op.Check, Op.Throw]) effects[op] = OBSERVABLE;
+	for (let op = Op.Add; op <= Op.Ne; op++) effects[op] = UNKNOWN | CONVERTS;
+	for (const op of [Op.Neg, Op.BitNot, Op.ToNumber, Op.ToString])
+		effects[op] = UNKNOWN | CONVERTS;
 	return effects;
 })();
+
+/**
+ * Whether an operation's code may call a helper that collects, on its fast or its slow
+ * path. Every value live across one that may is a root there, so the backends keep a
+ * root row for exactly these and refuse such a call in any other operation.
+ */
+export function mayCollect(op: number): boolean {
+	return (EFFECTS[op]! & Effect.collects) !== 0;
+}
 
 /** What the caller knows about the values and accesses of the family. */
 export interface EffectFacts {
@@ -111,20 +147,22 @@ export function effectsOf(
 	const effects = EFFECTS[op]!;
 	if (effects === NONE) return NONE;
 	const a = ir.a[index]!;
-	if (effects === CONVERTS) {
+	if ((effects & CONVERTS) !== 0) {
 		if (!facts.isPrimitive(a)) return UNKNOWN;
-		if (!isBinary(op)) return NONE;
+		if (!isBinary(op)) return Effect.collects;
 		const b = ir.b[index]!;
 		if (!facts.isPrimitive(b)) return UNKNOWN;
 		// A concatenation past the string length limit throws a RangeError.
 		return op === Op.Add && (facts.mayBeString(a) || facts.mayBeString(b))
-			? Effect.throws
-			: NONE;
+			? Effect.throws | Effect.collects
+			: Effect.collects;
 	}
 	if (op === Op.Runtime) return runtimeEffects[a]!;
-	if (op === Op.GetNamed) return facts.isOwnData?.(index) === true ? NONE : UNKNOWN;
+	// The inline cache of an own data property may still be cold, and filling it allocates.
+	if (op === Op.GetNamed)
+		return facts.isOwnData?.(index) === true ? Effect.reads | Effect.collects : UNKNOWN;
 	if (op === Op.SetNamed || op === Op.SetNamedSloppy)
-		return facts.isOwnData?.(index) === true ? Effect.writes : UNKNOWN;
+		return facts.isOwnData?.(index) === true ? Effect.writes | Effect.collects : UNKNOWN;
 	// A constant of the same module is initialized before any code reads it.
 	if (op === Op.ConstantRead && ir.constantRefs[a]!.specifier === null) return NONE;
 	return effects;
@@ -132,7 +170,7 @@ export function effectsOf(
 
 /**
  * Whether equal operands always give an equal value, so that an earlier result can
- * stand in for a later one: no fresh object, and no state that a write can change.
+ * stand in for a later one: no fresh object, and nothing it `reads`.
  */
 export function isPure(op: number): boolean {
 	return PURE[op] === 1;

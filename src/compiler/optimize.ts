@@ -1,6 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import { reuseAvailableValues, Taken } from "./available.ts";
-import { effectsOf } from "./effects.ts";
+import { effectsOf, OBSERVABLE } from "./effects.ts";
 import {
 	compact,
 	definesValue,
@@ -470,7 +470,10 @@ function rewrite(
 	};
 	for (let index = 0; index < ir.length; index++) {
 		if (!reachable(index)) continue;
-		if (isTerminator(ir.op[index]!) || (effects[index] !== 0 && find(index) === index)) {
+		if (
+			isTerminator(ir.op[index]!) ||
+			((effects[index]! & OBSERVABLE) !== 0 && find(index) === index)
+		) {
 			live[index] = 1;
 			work.push(index);
 		}
@@ -656,7 +659,7 @@ function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
 		if (intrinsic < 0 || ir.c[call]! - 1 < MATH_INTRINSICS[intrinsic]!.arity) continue;
 		let between = true;
 		for (let index = global + 1; index < call && between; index++)
-			between = index === member || effectsOf(ir, index, facts) === 0;
+			between = index === member || (effectsOf(ir, index, facts) & OBSERVABLE) === 0;
 		if (between) fused.push({ global, member, call, intrinsic });
 	}
 	if (fused.length === 0) return ir;

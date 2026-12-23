@@ -1949,6 +1949,36 @@ console.log(grow(Number(process.argv[2])).join(","))
 		);
 	});
 
+	test("precise roots stay complete around comparisons, captured writes, exceptions and resumptions", () => {
+		agreeWithNode(
+			`
+async function walk(seed) {
+	let kept = { weight: seed }
+	let seen = 0
+	const grow = () => { kept = { weight: kept.weight + 1 } }
+	for (let step = 0; step < 40; step++) {
+		const held = { text: "key" + (step % 4) }
+		if (held.text === "key" + (step % 3)) seen++
+		grow()
+		const before = kept
+		await step
+		try {
+			if (step % 5 === 0) throw { delta: before.weight }
+		} catch (error) {
+			seen += error.delta + held.text.length
+		}
+	}
+	return [kept.weight, seen]
+}
+walk(Number(process.argv[2])).then((result) => console.log(result.join(",")))
+`,
+			{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+			[["7"], ["-3"]],
+			undefined,
+			true,
+		);
+	});
+
 	test("termination stops a loop that calls nothing and runs none of its finally blocks", () => {
 		const { allocated, spillOnly, image } = buildAll(SPIN);
 		// The pack requests termination with a terminated worker's status 1.

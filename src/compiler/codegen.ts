@@ -214,7 +214,7 @@ import {
 	ZR,
 } from "./arm64.ts";
 import type { Condition, FRegister, Register, Relocation } from "./arm64.ts";
-import { effectsOf } from "./effects.ts";
+import { effectsOf, mayCollect, OBSERVABLE } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
@@ -930,7 +930,8 @@ function emit(
 			pollReads.set(block, 2 * index);
 			readPositions.add(2 * index);
 		}
-		for (let index = 0; index < ir.length; index++) readPositions.add(2 * index);
+		for (let index = 0; index < ir.length; index++)
+			if (mayCollect(ir.op[index]!)) readPositions.add(2 * index);
 	}
 	const rootCandidates = options.preciseRoots
 		? exactRootCandidates(
@@ -1132,9 +1133,15 @@ function emit(
 		load(TAG, rootBase + RootFrame.prev);
 		asm.emit(str(TAG, VM, VM_ROOT_FRAME_HEAD_OFFSET));
 	};
+	/** The root row of the current operation, whose contract has to expect a collection. */
+	const operationRoots = () => {
+		if (!mayCollect(ir.op[site]!))
+			throw new Error(`${ir.name}: v${site} calls a helper that may collect`);
+		return 2 * site;
+	};
 	const call = (
 		symbol: string,
-		read = 2 * site,
+		read = operationRoots(),
 		extra: ReadonlyArray<number> = [],
 		acrossOnly = false,
 	) => {
@@ -1144,7 +1151,7 @@ function emit(
 	};
 	const callHelper = (
 		symbol: string,
-		read = 2 * site,
+		read?: number,
 		extra?: ReadonlyArray<number>,
 		acrossOnly = false,
 	) => {
@@ -2029,8 +2036,15 @@ function emit(
 			const right = readBoxed(b, 3);
 			if (right !== 3) asm.emit(mov(3, right));
 			asm.movInt32(1, BINARY_CODES[op]!);
-			callHelper(HELPERS.binary);
-			if (mayThrow(op)) checkException();
+			if (strict) {
+				// The pack compares strictly without allocating.
+				storePosition();
+				asm.emit(mov(0, VM));
+				asm.bl(HELPERS.binary);
+			} else {
+				callHelper(HELPERS.binary);
+				checkException();
+			}
 			if (targets) {
 				asm.movConstant(T0, Value.true);
 				asm.emit(cmp(0, T0));
@@ -3392,7 +3406,10 @@ function emit(
 		const c = ir.c[index]!;
 		site = index;
 		// Nothing reads the value, or its readers compute it where they need it.
-		if (locationOf(index) === NO_LOCATION && effectsOf(ir, index, versionFacts) === 0)
+		if (
+			locationOf(index) === NO_LOCATION &&
+			(effectsOf(ir, index, versionFacts) & OBSERVABLE) === 0
+		)
 			return;
 		const helperResult = () => {
 			resultBoxed(index, 0);
@@ -3483,7 +3500,7 @@ function emit(
 				return;
 			case Op.Call: {
 				storeArguments(b, c);
-				publishRoots(2 * index, [], false);
+				publishRoots(operationRoots(), [], false);
 				storePosition();
 				asm.emit(mov(0, VM));
 				asm.movConstant(1, Value.undefined);
